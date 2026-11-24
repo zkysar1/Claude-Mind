@@ -18,7 +18,7 @@ pattern while two of its own siblings were fixed.
 
 The asymmetry is the entire point: for class (b) a stale If-Match token means
 every PUT fences against an etag the remote no longer has, and the 412 repeats
-forever against a remote that never changes (rb-2639 — a per-object, per-box
+forever against a remote that never changes (rb-2639@ayoai-mind — a per-object, per-box
 DEADLOCK, not transient contention). Class (a) degrades; class (b) wedges.
 
 ## How to classify a store (one lookup, no judgment)
@@ -40,10 +40,10 @@ BEFORE the dict lookup**:
 | 1 | `.../team-state/agents/<name>.yaml` | registers — basenames are per-agent |
 | 2 | `.../health/<YYYY-MM-DD>.jsonl` | registers — basenames are dates (g-306-118-e) |
 | 3 | `<kind>-<YYYY-MM-DD>.jsonl` for reasoning-bank / guardrails | registers — routed to that store's OWN id-keyed handler, not append-only (g-358-05) |
-| 4 | `gate-firings-<YYYY-MM-DD>.jsonl` | registers — routed to the legacy file's `merge_append_only_jsonl` (g-358-08 / g-328-51 cutover, 2026-08-17). Measured BEFORE registration: `merge_handler_for("meta/gate-firings-2026-08-17.jsonl")` was `None` — the hottest dynamic-basename store in the fleet (every box flushes into the same live segment at every iteration close) was class (b) while the legacy file it replaces had always been class (a). Cure chosen per guard-1816: handler-registration, NOT a writer conversion, because the writer (`gate-firings-flush.py` → `locked_modify_jsonl`) already satisfies the class-(b) pattern AND the segment has no removal path (store-hygiene G5's age-cap keys on the legacy basename), so a line-union can never resurrect a deletion |
+| 4 | `gate-firings-<YYYY-MM-DD>.jsonl` | registers — routed to the legacy file's `merge_append_only_jsonl` (g-358-08 / g-328-51 cutover, 2026-08-17). Measured BEFORE registration: `merge_handler_for("meta/gate-firings-2026-08-17.jsonl")` was `None` — the hottest dynamic-basename store in the fleet (every box flushes into the same live segment at every iteration close) was class (b) while the legacy file it replaces had always been class (a). Cure chosen per guard-1816@ayoai-mind: handler-registration, NOT a writer conversion, because the writer (`gate-firings-flush.py` → `locked_modify_jsonl`) already satisfies the class-(b) pattern AND the segment has no removal path (store-hygiene G5's age-cap keys on the legacy basename), so a line-union can never resurrect a deletion |
 | 5 | `core/config/**` | **un**-registers — a registered basename that also names an immutable framework config is deliberately NOT merged (g-115-3997) |
 | 6 | `world/knowledge/tree/**/*.md` | registers — section-union (g-115-7071). 1,555 unique basenames make per-node registration structurally impossible, so this is the same unenumerable-basename cure as 1-4 applied to tree nodes rather than to a JSONL segment |
-| 7 | `**/telemetry/**/*.jsonl` | registers — line-union (g-115-6947). **EXTENSION-DISCRIMINATED**, and matched at ANY depth. The same tree holds 1,145 `*.json` SNAPSHOTS against 6 `*.jsonl` streams; a snapshot is one JSON object (last-writer-wins) and a line-union over it concatenates two versions into invalid JSON — so widening this to a bare `telemetry/` directory prefix would turn the cure into the next corruption. The snapshots are additionally session-UUID / port-keyed machine-local telemetry, which guard-1055's scope correction (g-115-3863) routes to `.gitignore` rather than to this registry. Path-pattern rather than basename because the wedge is a property of the directory's write pattern: `zakpod1-thermal.jsonl` froze for 60 consecutive `diverged_skipped` sweeps, and a basename cure was re-litigated ONE DAY later when a second specimen (`bridge-sessions/<port>/…`) turned up frozen two levels down |
+| 7 | `**/telemetry/**/*.jsonl` | registers — line-union (g-115-6947). **EXTENSION-DISCRIMINATED**, and matched at ANY depth. The same tree holds 1,145 `*.json` SNAPSHOTS against 6 `*.jsonl` streams; a snapshot is one JSON object (last-writer-wins) and a line-union over it concatenates two versions into invalid JSON — so widening this to a bare `telemetry/` directory prefix would turn the cure into the next corruption. The snapshots are additionally session-UUID / port-keyed machine-local telemetry, which guard-1055@ayoai-mind's scope correction (g-115-3863) routes to `.gitignore` rather than to this registry. Path-pattern rather than basename because the wedge is a property of the directory's write pattern: `zakpod1-thermal.jsonl` froze for 60 consecutive `diverged_skipped` sweeps, and a basename cure was re-litigated ONE DAY later when a second specimen (`bridge-sessions/<port>/…`) turned up frozen two levels down |
 
 ```bash
 # authoritative, and cheaper than reasoning about it
@@ -100,7 +100,7 @@ Two further traps in the same family, both measured on the same pass:
 - **"Absent from `_HANDLERS`" is not "untriaged."** Several stores are
   deliberately unregistered with the reason recorded in a *comment block*
   adjacent to the dict — derived caches, basename collisions, writerless stubs,
-  rewrite-path stores whose union would resurrect deletes (guard-1816). A
+  rewrite-path stores whose union would resurrect deletes (guard-1816@ayoai-mind). A
   predicate that reads only the dict re-opens settled questions and can lead a
   reader to "fix" a disqualification back into a regression. Read the comments,
   not just the keys.
@@ -145,7 +145,7 @@ looks exactly like a stale fence.
 Do not register a handler for it. `experience.py:933-936` (`cmd_archive_sweep`
 phase 2) rewrites live as a strict subset —
 `[r for r in live_items if r.get("id") not in archived_ids]` — which is
-guard-1816's disqualifying signature exactly. A union handler would silently
+guard-1816@ayoai-mind's disqualifying signature exactly. A union handler would silently
 resurrect every archived record at conflict time, on the box that lost the race,
 and duplicate it against `experience-archive.jsonl`, which already holds it.
 
@@ -216,7 +216,7 @@ table's own instruction. Corrected 2026-07-28 by the fresh-eyes pass on this fil
 |---|---|---|
 | `changelog.py` | `changelog.jsonl` | (a) |
 | `endpoints/aspirations_write.py` | `aspirations.jsonl`, `-archive.jsonl`, `-meta.json` | (a) |
-| `endpoints/board_write.py` | the five board channels + `*-reads.jsonl` | (a) — but a ROTATED (a): the hygiene glob archives and drops their front slice, which is the removal path guard-1816 disqualifies for a plain union. The cure chosen was to keep the registration and swap the handler, not to convert to `locked_rmw` (g-358-81). Under `board/`, `merge_handler_for` returns `merge_rotated_board_jsonl`, which removes a clean rotated-out front slice and otherwise unions. Why not `locked_rmw`: every box appends to these stores, so un-registering them brings back the both-diverged freeze the registration cured. A handler that drops only a slice the rotation already archived keeps the no-freeze property and closes the resurrection. |
+| `endpoints/board_write.py` | the five board channels + `*-reads.jsonl` | (a) — but a ROTATED (a): the hygiene glob archives and drops their front slice, which is the removal path guard-1816@ayoai-mind disqualifies for a plain union. The cure chosen was to keep the registration and swap the handler, not to convert to `locked_rmw` (g-358-81). Under `board/`, `merge_handler_for` returns `merge_rotated_board_jsonl`, which removes a clean rotated-out front slice and otherwise unions. Why not `locked_rmw`: every box appends to these stores, so un-registering them brings back the both-diverged freeze the registration cured. A handler that drops only a slice the rotation already archived keeps the no-freeze property and closes the resurrection. |
 | `world/pipeline_write.py` | `pipeline.jsonl`, `-archive.jsonl`, `-meta.json` | (a) |
 | `world/tree_write.py` | `_tree.yaml`, `tree-debt.jsonl` | (a) |
 | `world/pattern_signatures_write.py` | `pattern-signatures.jsonl` | (a) |
@@ -239,7 +239,7 @@ table's own instruction. Corrected 2026-07-28 by the fresh-eyes pass on this fil
 basename across the split. `test_scope_write_classes_are_what_the_cure_assumed`
 fired exactly as its docstring intends — "the signal to re-derive the cure, not
 a silent behaviour change in production." Re-derived here so the next reader
-inherits the decision rather than repeating it (guard-1816 step 4):
+inherits the decision rather than repeating it (guard-1816@ayoai-mind step 4):
 
 - **The handler STAYS; the pin updates.** Unregistering it restores class (b)
   and re-opens the measured incident that motivated it — a fleet box could not
@@ -256,7 +256,7 @@ inherits the decision rather than repeating it (guard-1816 step 4):
   precisely why the pin exists.** g-115-4253 never mentions write classes,
   `locked_rmw`, or this convention; it asked for a *class-closing* remedy and
   explicitly warned "do not just add a third handler and close." The handler is
-  sound on its own terms (its docstring carries the full guard-1816
+  sound on its own terms (its docstring carries the full guard-1816@ayoai-mind
   append-only-vs-draining-queue analysis), but its write-class consequence was
   invisible to the goal that produced it. A registry move nobody reasoned about
   still reaches this table, and only an executable assertion catches it.
@@ -270,7 +270,7 @@ and in BOTH cases the paths straddle the split: `goal-selection-strategy.yaml`
 is merge-protected while its same-directory, near-identically-named siblings are
 fence-only. `meta_generations` was listed (b) on the stated grounds that its
 `_persist` is "byte-identical in shape" to the fence-only ones — it is, and it is
-class (a) anyway. Shape-similarity is precisely the inference `guard-1733`
+class (a) anyway. Shape-similarity is precisely the inference `guard-1733@ayoai-mind`
 forbids; registration is by BASENAME. Run the one lookup per PATH, never per
 module, per directory, or per sibling.
 
@@ -306,7 +306,7 @@ omissions.** g-115-3834 was titled "7 un-cured sites"; re-deriving the
 population from the tree rather than from that list found an **eighth**
 (`meta_dead_ends.py`, now g-115-4017). The module was in this table, correctly
 classified (b), and simply never carried into the goal's target list. An
-enumeration that under-counts reads exactly like a complete one — `guard-1715`:
+enumeration that under-counts reads exactly like a complete one — `guard-1715@ayoai-mind`:
 read the COUNT, not the word "all". So re-derive from the tree before trusting
 any remediation list built from this table, including one built from the
 corrected table above. The probe is cheap:
@@ -341,7 +341,7 @@ carried that none of the seven before it did, both worth recognising elsewhere:
    `add` allocated `_next_id(records)` onto the request payload `item`, which
    outlives the cycle — so a retry saw `"id" in item`, SKIPPED re-allocation,
    and re-wrote the id computed from the pre-conflict snapshot. This is
-   `guard-5322` (a CAS fence proves no lost update, never that a DERIVED value
+   `guard-5322@ayoai-mind` (a CAS fence proves no lost update, never that a DERIVED value
    is unique) meeting constraint 3 above (hoisted accumulators). It is a real
    duplicate, not a theoretical one: the mutation proof reverting `dict(item)`
    to `item` lands **`['de-001', 'de-002', 'de-002']`** — our record colliding
@@ -353,7 +353,7 @@ conflict leaves one extra pre-write snapshot and one extra `edit` changelog line
 per retry, for a single landed write. That is inherited verbatim from the cured
 siblings (`meta_backpressure._persist_unlocked` has the same two calls in the
 same position), so it is a property of the shared pattern rather than of this
-module, and a module-local divergence would break the uniformity `guard-1733`
+module, and a module-local divergence would break the uniformity `guard-1733@ayoai-mind`
 asks the next reader to rely on. Recorded here rather than silently accepted.
 
 `meta_yaml.py` is FIXED: `set_field`/`append_item` (g-115-3177) and
@@ -366,7 +366,7 @@ claim was wrong, and the correction is worth more than the ranking. This
 paragraph used to say `experience.jsonl` and `working-memory.yaml` are per-AGENT
 paths, so contention "needs the same agent live on two boxes — real (transplant,
 multi-box fleets) but rarer." **Falsified** (g-115-3783): that is not the
-trigger. Staleness is per-object AND per-box (rb-2639/rb-3280), and every box
+trigger. Staleness is per-object AND per-box (rb-2639@ayoai-mind/rb-3280@ayoai-mind), and every box
 mirrors every agent's files, so ANY cross-box write to a file stales the
 OBSERVER's mirror — routine traffic in a ≥5-box fleet, not an edge case.
 Measured: alpha's `experience.jsonl` read [DRIFT] on a fleet box during ordinary work,
@@ -623,7 +623,7 @@ branch back out.
 
 **Both writer copies carry the predicate, and BOTH must be under test.**
 `core/scripts/team-state.py` is the mirror; `mind_api/src/world/team_state_write.py`
-is the LIVE path, because `team-state-update.sh` is daemon-only. guard-2323 is
+is the LIVE path, because `team-state-update.sh` is daemon-only. guard-2323@ayoai-mind is
 recorded against this very block for exactly that reason — the g-115-5294 bump
 originally landed CLI-side only and was inert for as long as nobody looked. The
 CLI arm alone is NOT sufficient coverage: measured 2026-08-29, reverting only
@@ -676,12 +676,12 @@ of this cure's own coupling test set up the *opposite* of the adverse case they
 claimed, and pass vacuously.
 
 **WHAT AN AMENDER MUST DO ABOUT IT — the tiebreak is not a corner case, it is the
-merge rule whenever the LWW key is COARSER THAN THE EDIT CADENCE** (`rb-6977`;
+merge rule whenever the LWW key is COARSER THAN THE EDIT CADENCE** (`rb-6977@ayoai-mind`;
 third instance g-115-5171, bravo). The correction above explains the
 mechanism; this is the operating procedure.
 
 - **Where it binds.** Two prior instances had a FROZEN timestamp by house style
-  (forged-skills `triggers`, g-115-3638; `strategic_focus` text, rb-6977) — an
+  (forged-skills `triggers`, g-115-3638; `strategic_focus` text, rb-6977@ayoai-mind) — an
   amender who bumped the stamp escaped it. The `_tree.yaml` per-node case is
   STRUCTURAL and offers no such escape: `_classify_tree_field` is TOTAL and
   defaults to BASE, BASE rides the newer-`last_updated` LWW base, and a node's
@@ -694,7 +694,7 @@ mechanism; this is the operating procedure.
   `_canon(va) >= _canon(vb)` — lexicographic, and it decides at the FIRST
   DIVERGENT CHARACTER. Run both candidate strings through `_canon` and compare
   them yourself; do not reason about it from length or from which edit came
-  later. (`guard-1703` — never rely on this tiebreak to preserve an amendment.)
+  later. (`guard-1703@ayoai-mind` — never rely on this tiebreak to preserve an amendment.)
 - **The remedy is the leading character.** Because the append's first divergent
   character decides, a **space-led** append sorts BELOW the pre-amendment text
   and is silently reverted by the next peer merge, while a **newline-led** append
@@ -707,7 +707,7 @@ mechanism; this is the operating procedure.
 **Verified vs not.** Mutation matrix: baseline 11/11; restoring `out = dict(win)`
 kills `test_loser_only_key_survives`; removing the stamp bump kills
 `test_writing_primary_bumps_set_at` AND the coupling test. Writer-side tests run
-as subprocesses with `STORAGE_BACKEND=local` pinned explicitly (guard-955). NOT
+as subprocesses with `STORAGE_BACKEND=local` pinned explicitly (guard-955@ayoai-mind). NOT
 verified: no two-box live convergence run — the handler is exercised against
 fixtures, so the argument that both machines emit identical bytes rests on the
 commutativity tests, not on observation.
@@ -791,7 +791,7 @@ compare; see "The base, re-examined" below.)**
 
 **What that costs the surviving candidate.** Base-free section-union cannot distinguish
 "ours ADDED section B" from "remote DELETED section B" — it resurrects, which is
-guard-3645's evicted-section hazard, and not hypothetical here: read-cap work trims
+guard-3645@ayoai-mind's evicted-section hazard, and not hypothetical here: read-cap work trims
 nodes deliberately.
 
 **But resurrection does not favour the status quo, and this is easy to get backwards.**
@@ -806,7 +806,7 @@ candidate that needs its own detection, not a reason to keep freezing.
 | candidate | verdict | why |
 |---|---|---|
 | (a) whole-file LWW on front-matter `last_updated` | REJECTED | **The same-date two-section case.** Two agents appending *different* sections on the same date produce equal `last_updated`; LWW picks one whole file and the loser's section is lost entirely. The tie-break is also lexicographic, not by length (see the `_canon` correction above), so which file survives is arbitrary. |
-| (b) front-matter LWW + body **line**-union | REJECTED | Not for (a)'s reason. rb-3683: line-level auto-merge on markdown can DROP an interleaved section body while KEEPING its heading — silent corruption *inside* a section. |
+| (b) front-matter LWW + body **line**-union | REJECTED | Not for (a)'s reason. rb-3683@ayoai-mind: line-level auto-merge on markdown can DROP an interleaved section body while KEEPING its heading — silent corruption *inside* a section. |
 | (c) status quo (freeze + hand-union) | REJECTED as the DEFAULT, retained as the RESIDUAL | Narrows from "every concurrent edit freezes" to "same-heading divergence freezes", which is the only case where freezing is the right answer. |
 | (d) section-union by `## heading` | **SURVIVES** — and LANDED in g-115-7071 (see the box above; not landed in g-115-6954 itself) | Section-granular: a section is wholly present or wholly absent, never half-merged. That granularity is the entire distinction from (b). Wins the same-date case outright, because the two sections have different headings. |
 
@@ -884,7 +884,7 @@ unpushed edit (`merge_put` -> `_merge_reconcile_put`), and the result is PUT fen
 (`If-Match`) on the S3 version it was merged against. The other box never recomputes
 it: it PULLS the merged object. S3's version history is linear, which is what the fence
 buys, so the mirror converges on one lineage as git does. What the canonical side order
-(guard-907) protects is the narrower case of two boxes merging the SAME pair, which the
+(guard-907@ayoai-mind) protects is the narrower case of two boxes merging the SAME pair, which the
 412 retry and the identity-skip lane (merge equals remote, no PUT) lean on. The based
 merge keeps it: its three-way decisions are symmetric in the two sides, so the same sort
 makes it byte-commutative too (pinned, and measured on real bytes below).
@@ -931,7 +931,7 @@ stale point: it reads as an unedited copy and is dropped. No path writes conflic
 into a node: a conflict still returns None and the backend raises its REFUSED freeze.
 
 **Lanes that never use a base**, and so keep the base-less union and the resurrection
-residual (guard-3645; detection stays g-115-7176): the four `_put` paths into
+residual (guard-3645@ayoai-mind; detection stays g-115-7176): the four `_put` paths into
 `_merge_reconcile_put` (their `body` comes from a read inside a lock hold, with no proof it
 matches a baseline), a node with no snapshot or whose snapshot does not hash to its
 baseline, and every lane that carries no baseline (`pushed_merged`, `nobaseline_merged`,
@@ -949,7 +949,7 @@ base-less control resurrected the evicted section 1,642 of 1,642. Disjoint edits
 section edited on one side, the last on the other; 1,922 nodes with two or more sections):
 the based merge was clean and byte-commutative 1,922 of 1,922, and the base-less control
 refused 1,922 of 1,922. Pins: `test_tree_node_md_merge.py` (37; its base section flips
-guard-6585's one-sided refusal), `test_tree_node_merge_base_g115_10044.py` (15, the snapshot
+guard-6585@ayoai-mind's one-sided refusal), `test_tree_node_merge_base_g115_10044.py` (15, the snapshot
 store), `test_tree_node_merge_base_two_box_g115_10044.py` (12, two boxes on moto, each
 positive test paired with a snapshot-less twin) and the flipped
 `test_sync_file_baseline_fast_path_g115_8029.py`. Mutation proof: 16 single-site sabotages
@@ -968,7 +968,7 @@ of what those lanes still resurrect; g-115-7744 (the front-matter preamble branc
 and g-115-8677 are not this change.
 
 **NOT VERIFIED.** A live two-box convergence run on real hosts. A committed handler is
-dormant until the daemon restarts (rb-2952), and each box must run this code to capture and
+dormant until the daemon restarts (rb-2952@ayoai-mind), and each box must run this code to capture and
 use snapshots, so the measurement needs the change deployed and both daemons restarted. It is
 the one open outcome on g-115-10044. A mixed fleet is safe meanwhile: a box without the
 change never captures or passes a base, so its merges stay base-less, and a box with it
@@ -1041,7 +1041,7 @@ Assertion points that actually discriminate:
 
 ### Decision: `world/audit-reports/operator-verdict-seen.json` — class (b), fence NOT handler (g-115-10526, 2026-09-21, zeta, `uname -r` 6.8.0-139-generic, own-cloud)
 
-Recorded per guard-1816 step 4, at the REGISTRATION moment rather than at a
+Recorded per guard-1816@ayoai-mind step 4, at the REGISTRATION moment rather than at a
 later audit — the store was created 2026-09-21T14:47 by `operator-verdict-pull.sh`
 (g-370-58) and is still single-writer, which is the cheap moment to choose.
 
@@ -1052,7 +1052,7 @@ because the operator re-publishes its full verdict set every run by design.
 
 **Why not a merge handler, despite the obvious appeal of a key-union.** A union
 on `seen` looks perfectly commutative and is the first thing a reader reaches
-for. It is disqualified by guard-1816 step 2: `save_ledger`
+for. It is disqualified by guard-1816@ayoai-mind step 2: `save_ledger`
 (`world/scripts/operator_verdict_pull.py:114`) evicts oldest-first past
 `MAX_LEDGER_ENTRIES = 500` [2026-09-24, g-115-10526: FIRST-in-dict-order, which
 after the writer's `sort_keys` round-trip is alphabetical, not oldest; see Built
@@ -1078,7 +1078,7 @@ holding a peer's superset marks verdicts seen that this box never posted. The
 noisy direction (duplicate posts) is survivable; that one is not.
 
 **Class, honestly stated.** Class (b) is the DECISION, not yet a measured
-finding: guard-7204 is explicit that a None from `merge_handler_for` does not
+finding: guard-7204@ayoai-mind is explicit that a None from `merge_handler_for` does not
 establish class (b) — the tell is the sweep's own verdict for the path
 (`diverged_skipped` / `merge_na_unregistered` = (b); an error line naming
 `union-merge-push` / `ConflictError` = (a)). No live wedge existed on this path
@@ -1090,7 +1090,7 @@ this line.
 `locked_rmw` + an in-cycle `force_fresh` read, so a retry re-applies the stamp
 on top of the peer's landed version instead of unioning it away. The writer
 currently reads at `main()` and writes ~65 lines later with no fence and no
-re-read. Per guard-1719 the DIAGNOSIS above is measured and this REMEDY half is
+re-read. Per guard-1719@ayoai-mind the DIAGNOSIS above is measured and this REMEDY half is
 not: the conversion is a real change across the CLI/daemon boundary
 (`mind_api/src/file_locks.locked_rmw` is daemon-side; `core/scripts/_fileops.py`
 exposes `acquire_lock` and `_rmw_with_conflict_retry` but no public
@@ -1117,7 +1117,7 @@ hold telemetry, neither of which a single-threaded CLI uses, on top of the same
   the cycle; eviction runs inside the same cycle. The snapshot `main()` reads for
   its dedup decision is never written back. Writing it was both the lost update
   and the resurrection.
-- The board posts stay outside the cycle (guard-1965): a conflict re-runs the
+- The board posts stay outside the cycle (guard-1965@ayoai-mind): a conflict re-runs the
   cycle, and a post is not idempotent.
 - A failed post is simply never stamped, so the ledger only ever holds verdicts
   that reached the board, which is the direction that must not fail.
@@ -1125,12 +1125,12 @@ hold telemetry, neither of which a single-threaded CLI uses, on top of the same
   pre-fix heal (rebuild from this run's posts) is kept explicitly through
   `locked_write_json`, which snapshots the bad bytes to `.history` first and
   writes under the same fence.
-- No `_SNAPSHOT_BLACKLIST` entry, decided rather than defaulted (guard-2415): the
+- No `_SNAPSHOT_BLACKLIST` entry, decided rather than defaulted (guard-2415@ayoai-mind): the
   file is ~670 B, written once per g-370-58 cadence (`interval_hours` 4) plus any
   manual `--apply` run, snapshots are capped at 500, and they are the recovery
   layer the heal relies on.
 
-**Mutation-proven** on copies only (guard-6701), with a stub backend that models
+**Mutation-proven** on copies only (guard-6701@ayoai-mind), with a stub backend that models
 the own-cloud fence: `refresh` records the ETag, `atomic_write` 412s when the
 remote moved, and a scripted peer PUT lands right after the writer's FIRST read.
 Suite: `world/scripts/tests/test_operator_verdict_ledger_fence.py`, 9/9 green on
@@ -1163,14 +1163,14 @@ write never took.
 
 **NOT fixed, stated so nobody infers otherwise.**
 - Duplicate posts remain possible. The dedup decision still reads outside the
-  lock, and a fence proves no lost update, never uniqueness (guard-5322). That is
+  lock, and a fence proves no lost update, never uniqueness (guard-5322@ayoai-mind). That is
   the survivable direction.
 - Eviction order. `list(seen)[:n]` evicts the FIRST keys in dict order; the file
   is written `sort_keys=True`, so after a round-trip that is alphabetical by
   `<task>|<recipe>|<verdict>`, not oldest-first as the pre-fix comment claimed.
   Kept as-is (the goal said preserve). It has never run: 7 of 500 entries on
-  2026-09-24 (guard-4294).
-- The fence cures a wedge only on a box that WRITES this file (guard-6190), which
+  2026-09-24 (guard-4294@ayoai-mind).
+- The fence cures a wedge only on a box that WRITES this file (guard-6190@ayoai-mind), which
   means every box that runs the pull with `--apply`.
 
 #### Transition dedup (g-370-68, 2026-09-28, alpha worker Body, `uname -r` 6.8.0-142-generic, own-cloud)
@@ -1184,7 +1184,7 @@ direction "The suppression direction" above says must never fail. A key-union
 handler would now also resurrect the retired key, leaving the recipe with two
 verdicts and re-arming exactly that suppression.
 
-**Stamp order is decided in the cycle** (guard-5322). A stamp older than an
+**Stamp order is decided in the cycle** (guard-5322@ayoai-mind). A stamp older than an
 announcement the ledger already holds for the recipe is dropped, not applied, and an
 applied stamp REPLACES the recipe's key, so its value is the latest announcement (the
 `setdefault` above kept the first). Tests: `world/scripts/tests/test_operator_verdict_transitions.py`,
@@ -1194,7 +1194,7 @@ newest-completion-decides each turn at least one test red.
 
 ### Decision: `world/cost-snapshot.json` — class (a), whole-file newest-wins handler (g-115-8742, 2026-10-20, alpha worker Body, hostname desktop-host, `uname -r` 3.4.10-87d57229.x86_64)
 
-Recorded per guard-1816 step 4, at the registration. Before it, `merge_handler_for`
+Recorded per guard-1816@ayoai-mind step 4, at the registration. Before it, `merge_handler_for`
 returned `None` for this path (96 handlers registered, 97 after), so the sweep
 froze it on every both-diverged pass: 539 consecutive sweeps on 2026-09-02 (a
 CRLF/LF split ALONE — the same reading in two line endings), 300+ on 2026-09-22,
@@ -1202,7 +1202,7 @@ and 1,633 on 2026-10-17..19 (store 04:43:24 against local 12:00:17), per the
 g-115-8742 record. The latest was cleared by a hand-run fenced `mirror_put` at
 2026-10-19T19:25:38.
 
-**The store, writers read per rb-245.** One JSON object: `generated_at` (naive
+**The store, writers read per rb-245@ayoai-mind.** One JSON object: `generated_at` (naive
 UTC, second precision) plus the reading it stamps. Two producers write it,
 `world/scripts/cost-snapshot-refresh.py` and `world/scripts/daily-cost-report.sh`,
 and both do `open(dest, "w")` + `json.dump(snap, fh, indent=1)` on the WHOLE
@@ -1210,20 +1210,20 @@ object, which they build through the one shared `build_snapshot()` (g-326-500).
 Neither reads the file back to modify it. A grep of `cost-snapshot` across
 `world/scripts` (`*.sh`, `*.py`, `*.cmd`) and `core/` finds no third write site.
 
-**Why newest-wins and not a union.** guard-1816 step 2 asks whether the store has
+**Why newest-wins and not a union.** guard-1816@ayoai-mind step 2 asks whether the store has
 a removal path a union would resurrect. This store has nothing to union: it is
 one point-in-time reading, so the newest reading IS the state, and the older one
 is superseded rather than missing a record. Every writer describes the SAME
-subject and the object carries no per-box field, so rb-9872's mis-keyed-snapshot
+subject and the object carries no per-box field, so rb-9872@ayoai-mind's mis-keyed-snapshot
 hazard (a per-box subject read as one) does not arise. The refresh gate reads
 staleness from the in-file `generated_at` (`snapshot_age_hours`), never from
-mtime, so writing the winner cannot switch the stale trigger off (guard-1871).
+mtime, so writing the winner cannot switch the stale trigger off (guard-1871@ayoai-mind).
 
 **The handler.** `merge_cost_snapshot` compares the two `generated_at` values
 (`_newer`: fixed-width ISO, so lexical order is chronological) and returns the
 winner's OWN bytes verbatim. A side that is empty, torn, not an object, or has no
 `generated_at` sorts oldest. An equal stamp, the pure CRLF/LF case included,
-falls to a raw-byte compare: a function of content, never of role (guard-907),
+falls to a raw-byte compare: a function of content, never of role (guard-907@ayoai-mind),
 so both boxes land on the same bytes. Tests:
 `core/scripts/tests/test_coordination_merge_cost_snapshot.py` (including a sweep
 level arm where removing the registration restores the `diverged_skipped`
@@ -1232,7 +1232,7 @@ injected mutants each turn the suite red.
 
 **NOT fixed, stated so nobody infers otherwise.**
 - A handler committed to the registry is dormant on a box until that box's daemon
-  restarts (rb-2952), so until then it does not resolve a path already frozen
+  restarts (rb-2952@ayoai-mind), so until then it does not resolve a path already frozen
   there: the existing hand repair is unchanged.
 - The writers still emit CRLF on Windows and LF elsewhere. The handler makes the
   difference harmless; it does not remove it.
@@ -1241,7 +1241,7 @@ injected mutants each turn the suite red.
 
 ### Decision: `world/readings/strategic-scan-world-snapshot.json` — class (a), whole-file newest-wins handler (g-115-10714, 2026-10-27, zeta, `uname -r` 6.8.0-142-generic)
 
-Recorded per guard-1816 step 4, at the registration (98 handlers before, 99 after).
+Recorded per guard-1816@ayoai-mind step 4, at the registration (98 handlers before, 99 after).
 One JSON object: `computed_at` (naive UTC, second precision) plus the world-scoped
 strategic-scan readings it stamps. One producer writes it, `strategic_scan_world.py`
 (through `strategic-scan-world.sh ensure`), and it rebuilds the WHOLE object inside a
@@ -1254,23 +1254,23 @@ scripts finds no second write site (read 2026-10-27).
 point-in-time reading of one subject, no per-box field, nothing to union and no removal
 path to resurrect. Freshness is read from the in-file `computed_at` against
 `strategic_scan.hours_cadence`, never from mtime, so writing the winner cannot extend a
-window (guard-1871).
+window (guard-1871@ayoai-mind).
 
 **The handler.** `merge_strategic_scan_world_snapshot` is kept as its own pair beside
 `merge_cost_snapshot` so the pinned cost handler stays untouched: newest `computed_at`
 wins, the winner's OWN bytes are returned, an empty, torn or non-object side sorts oldest,
-and an equal stamp falls to the raw-byte compare (guard-907). Tests:
+and an equal stamp falls to the raw-byte compare (guard-907@ayoai-mind). Tests:
 `core/scripts/tests/test_coordination_merge_strategic_scan_world_snapshot.py`. Design and
 hazards: `core/config/rationale/strategic-scan-world-snapshot.md`.
 
 **NOT fixed.** A handler committed to the registry is dormant on a box until its daemon
-restarts (rb-2952). `computed_at` is the producer's own wall clock; the reader refuses a
+restarts (rb-2952@ayoai-mind). `computed_at` is the producer's own wall clock; the reader refuses a
 stamp dated more than five minutes ahead and otherwise lets a fast clock win for at most
 the skew.
 
 ### Decision: `world/readings/intake-pressure.json` — class (a), the same newest-wins handler (owner directive 2026-10-28, alpha assistant session, `uname -r` 3.4.10-87d57229.x86_64)
 
-Recorded per guard-1816 step 4, at the registration (99 handlers before, 100 after). One
+Recorded per guard-1816@ayoai-mind step 4, at the registration (99 handlers before, 100 after). One
 JSON object: `computed_at` (naive UTC, second precision) plus one reading of the world
 queue's depth in days, the intake-pressure state the candidate tier acts on
 (`world/conventions/goal-intake-management.md` §3a). One producer writes it,
@@ -1282,22 +1282,22 @@ finds no second write site (read 2026-10-28).
 
 **Why newest-wins.** The strategic-scan reasoning applies unchanged: one point-in-time
 reading of one subject, no per-box field (`computed_by` is provenance, not a subject, so
-rb-9872 does not arise), nothing to union and no removal path to resurrect. Freshness is
+rb-9872@ayoai-mind does not arise), nothing to union and no removal path to resurrect. Freshness is
 read from the in-file `computed_at` against `candidate_tier.pressure.recompute_hours` and
-`stale_after_hours`, never from mtime (guard-1871).
+`stale_after_hours`, never from mtime (guard-1871@ayoai-mind).
 
 **The handler.** `merge_strategic_scan_world_snapshot` is registered for the second
 basename instead of a third copy of the same function: its tests already pin the
-commutativity (guard-907), the torn-side ordering and the BOM read, and
+commutativity (guard-907@ayoai-mind), the torn-side ordering and the BOM read, and
 `core/scripts/tests/test_intake_pressure.py` pins this registration.
 
-**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952), like every
+**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952@ayoai-mind), like every
 registration. A fast clock can win for at most the skew; a stamp more than five minutes
 ahead reads as invalid, and an invalid reading reads as `normal` (I1, fail open).
 
 ### Decision: `world/readings/burn-meter.jsonl` — class (b), fence NOT handler (owner directive 2026-10-28, alpha assistant session, `uname -r` 3.4.10-87d57229.x86_64)
 
-Recorded per guard-1816 step 4, at creation. Append-only JSONL, one row per UTC day: the
+Recorded per guard-1816@ayoai-mind step 4, at creation. Append-only JSONL, one row per UTC day: the
 burn meter of `intake_pressure.py`, the daily queue report the completion digest shows.
 One producer writes it, `intake_pressure.record_day` (through `intake-pressure-tick.sh` →
 `intake_pressure.py ensure`, and only when that box's measurement wins the publish), with
@@ -1308,7 +1308,7 @@ conflict retry re-reads and stops instead of appending twice. Nothing rotates or
 `.claude/` and `mind_api/` finds no second write site (read 2026-10-28).
 
 **Why the fence and not a union handler.** Both cures are open to an append-only store
-(guard-1816), but this writer needs the in-cycle fresh read anyway: one row per day is a
+(guard-1816@ayoai-mind), but this writer needs the in-cycle fresh read anyway: one row per day is a
 decision taken on what the store already holds, not a blind append. A line-union handler
 would add a second path that never takes that decision, since a conflict reconciled below
 the writer can keep two rows of one date. The reader (`burn_report`) keeps a day's earliest
@@ -1324,7 +1324,7 @@ past 36 h.
 
 ### Decision: the six `world/readings/*.md` dated-entry ledgers — class (a), base-less tail-append union (g-115-13304, 2026-11-02, alpha, `uname -r` 6.8.0-142-generic)
 
-Recorded per guard-1816 step 4. `completion-report-coverage-readings`, `felt-sense-readings`,
+Recorded per guard-1816@ayoai-mind step 4. `completion-report-coverage-readings`, `felt-sense-readings`,
 `fresh-eyes-shard-readings`, `replay-instrument-readings`, `run-full-suite-baselines` and
 `strategic-scan-readings` are evidence ledgers every agent appends to. g-115-10047 moved them
 from `core/config` to `world/readings` on 2026-10-22 and the git `merge=ayoai-append-ledger`
@@ -1338,7 +1338,7 @@ alpha+echo), the first one 65 sweeps and about 2 h of stale reads on one box.
 of the six (the only other mentions of their names are the old `core/config/...` paths in the
 promotion and seed exclusion lists), and `core/config/store-hygiene.yaml` names no path under
 `world/readings`. So no writer removes an entry, which is what lets a base-less union stand
-(guard-1816). An agent can still edit an entry in place (a `[CORRECTED ...]` note, a finalised stamp): that is the shape
+(guard-1816@ayoai-mind). An agent can still edit an entry in place (a `[CORRECTED ...]` note, a finalised stamp): that is the shape
 the handler refuses.
 
 **Why a handler and not the fence.** The writers are agent Edits with no `locked_*` cycle to
@@ -1374,7 +1374,7 @@ ledger). `core/scripts/tests/test_readings_ledger_merge.py` pins it, with a cont
 removes the registration and reproduces the wedge; twelve mutations of the handler and its
 registration each turn a named test red.
 
-**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952), like every registration.
+**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952@ayoai-mind), like every registration.
 Without a base, an entry deleted on one side comes back from the other, and an entry rewritten
 from heading to last line, sharing no long line with its old copy, is kept beside it
 (`test_readings_ledger_merge_a_full_rewrite_is_kept_beside_the_old_copy` pins that as a
@@ -1384,12 +1384,12 @@ applies.
 
 ### Decision: `world/commons-lane-ledger.jsonl` — class (a), line-union handler (g-306-652, 2026-11-12, alpha, `uname -r` 6.8.0-142-generic)
 
-Recorded per guard-1816 step 4. The store is new with the commons contribution lane
+Recorded per guard-1816@ayoai-mind step 4. The store is new with the commons contribution lane
 (`commons-contribution.md`) and every box of a world appends to it, so it was registered before any
 writer ran: it never existed as an unclassified class (b) file.
 
 **Writers enumerated (read 2026-11-13, after the send stage landed).** Two writers, both through
-`_fileops.locked_append_jsonl_many` (the list API, not N single appends: guard-5469):
+`_fileops.locked_append_jsonl_many` (the list API, not N single appends: guard-5469@ayoai-mind):
 `commons_lane.sweep` (one call per sweep: the sweep's rows and one summary row) and
 `commons_send._append` (one call for the run's `duplicate` rows, one per batch of outcome rows, one
 for the run's `send` summary row; a ledger that cannot be written after a contribute is reported and
@@ -1397,8 +1397,8 @@ the next run resends the same content, which the gateway merges). A grep of `com
 across `core/`, `.claude/` and `mind_api/` finds it named only by the lane (module and wrapper),
 its registration, its snapshot-blacklist entry, their tests and the docs; `commons_send` is
 imported by nothing (a test reads the importers). Nothing rotates, prunes, rewrites or deletes a
-row, so there is no removal path, which is what lets a base-less union stand (guard-1816). A
-retired source entry is retracted by a later tombstone row, never by deleting one (rb-3127).
+row, so there is no removal path, which is what lets a base-less union stand (guard-1816@ayoai-mind). A
+retired source entry is retracted by a later tombstone row, never by deleting one (rb-3127@ayoai-mind).
 The send rows are union-safe for the same reason the sweep's are: each is keyed by `key` and
 chosen by `ts`, and two boxes that send the same record append two equal `contributed` rows.
 Observed: `_fileops.acquire_lock`, which the sender's one-per-world lock rides, delegates to the
@@ -1412,8 +1412,8 @@ an idempotence check against a read made before the append. Two boxes sweeping t
 append two rows of equal content, which is harmless: the reader keys by `key` and takes the
 latest row by `ts` (`commons_lane.ledger_state`), and the earliest `baseline` row wins. There is
 no in-cycle decision for a fence to protect, unlike a one-row-per-day store. The handler is
-`merge_append_only_jsonl`, the commutative line union (guard-1055). `merge_handler_for(<world
-path>/commons-lane-ledger.jsonl)` returns it (guard-1733, read 2026-11-12), and
+`merge_append_only_jsonl`, the commutative line union (guard-1055@ayoai-mind). `merge_handler_for(<world
+path>/commons-lane-ledger.jsonl)` returns it (guard-1733@ayoai-mind, read 2026-11-12), and
 `core/scripts/tests/test_commons_lane.py` pins the registration AND that the operator-edited
 `commons-lane.yaml` beside it is NOT registered (fence-only).
 
@@ -1424,11 +1424,11 @@ config, so there is no in-cycle decision for a handler to protect. Not measured:
 in the same moment on an own-cloud backend.
 
 **Snapshot blacklist.** Added to the world `_SNAPSHOT_BLACKLIST` in `_fileops.py`, decision
-recorded in `history.md` (guard-2415): an append-only file IS its own history, and each
+recorded in `history.md` (guard-2415@ayoai-mind): an append-only file IS its own history, and each
 `locked_append_jsonl_many` call would snapshot the whole file.
 `core/scripts/tests/test_fileops_snapshot_blacklist_and_gzip.py` pins the entry.
 
-**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952), like every registration. A
+**NOT fixed.** Dormant on a box until its daemon restarts (rb-2952@ayoai-mind), like every registration. A
 union keeps no order, so no reader may rely on position (`ledger_state` sorts by `ts`). Equal
 rows from two boxes both persist; every count is by key, not by row.
 
@@ -1449,14 +1449,14 @@ rows from two boxes both persist; every count is by key, not by row.
   import the daemon module". That was true of the name, and it hid the composed
   primitives from the goal it was written for
 - `core/scripts/tests/test_meta_yaml_conflict_retry.py` — the reference suite
-- `rb-2639` — per-object stale-IfMatch deadlock (why class (b) wedges)
-- `rb-3636` — own-cloud write_conflict triage: retry-less / silent-loss /
+- `rb-2639@ayoai-mind` — per-object stale-IfMatch deadlock (why class (b) wedges)
+- `rb-3636@ayoai-mind` — own-cloud write_conflict triage: retry-less / silent-loss /
   fence-wedge sub-mechanisms
-- `rb-5250` — mutation-proof, because local-backend green is not evidence
-- `guard-472` — new `locked_*` callers in `_fileops.py`
-- `guard-1816` — enumerate the writers before choosing a merge semantic; step 4
+- `rb-5250@ayoai-mind` — mutation-proof, because local-backend green is not evidence
+- `guard-472@ayoai-mind` — new `locked_*` callers in `_fileops.py`
+- `guard-1816@ayoai-mind` — enumerate the writers before choosing a merge semantic; step 4
   is "record the decision here so the next reader inherits it"
-- `guard-1153` — the cross-granularity transplant a one-sided-key cure must NOT
+- `guard-1153@ayoai-mind` — the cross-granularity transplant a one-sided-key cure must NOT
   become (preserve absent keys; never field-level tiebreak a key both sides hold)
 - `core/scripts/tests/test_strategic_focus_merge_and_stamp.py` — the coupled
   merge+writer suite for the class-(a) handler-conservation defect above

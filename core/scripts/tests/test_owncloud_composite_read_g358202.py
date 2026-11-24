@@ -316,8 +316,9 @@ def _publish(s3, key, raw, old_head=None, gzip_segments=False):
 
 
 def _manifest(tmp_path):
+    from _manifest_read import read_manifest
     p = tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    return read_manifest(p, {})
 
 
 def _is_segment_key(k):

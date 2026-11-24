@@ -113,12 +113,12 @@ runtime by domain knowledge articles or forged skills.
 
 Several skills persist cadence-tracking state as ad-hoc slots. These are read
 each iteration by their owning skill's cadence gate. Single-writer per slot
-(guard-155): only the owning skill is authorized to write, to avoid dual-write
+(guard-155@ayoai-mind): only the owning skill is authorized to write, to avoid dual-write
 drift where one site resets the stamp while another skips the update.
 
 | Slot | Owner | Content | Used by |
 |------|-------|---------|---------|
-| `last_strategic_scan` | `aspirations-strategic-scan` | ISO timestamp of last scan | Orchestrator Phase 1.5 `hours_cadence` check, AND `strategic-scan-cadence-check.sh` -> precheck Phase 0.5e cadence battery (g-115-4691; READ-ONLY there per guard-155). Bare ISO string, NOT the `{timestamp, goals_count_at_last_fire}` dict its siblings use -- so no goal-count cadence can be computed from it. |
+| `last_strategic_scan` | `aspirations-strategic-scan` | ISO timestamp of last scan | Orchestrator Phase 1.5 `hours_cadence` check, AND `strategic-scan-cadence-check.sh` -> precheck Phase 0.5e cadence battery (g-115-4691; READ-ONLY there per guard-155@ayoai-mind). Bare ISO string, NOT the `{timestamp, goals_count_at_last_fire}` dict its siblings use -- so no goal-count cadence can be computed from it. |
 | `last_fresh_eyes_review` | `fresh-eyes-review` | `{timestamp, goals_count_at_last_fire}` | `fresh-eyes-cadence-check.sh` → precheck Phase 0.5e |
 | `portfolio_health_signal` | `aspirations-strategic-scan` (S3 phase) | Category concentration + uncovered-priority findings | Consumed by `/fresh-eyes-review` Phase 2.5 + evolution gap analysis |
 | `cooldown_active` | `productivity-stop-gate.sh` `_write_blocked_sleep_until` | Boolean — true while a productivity-cooldown sleep is pending; cleared on every `blocked_sleep_until=null` cleanup path in `core/config/blocked-sleep-recovery-digest.md` | `blocked-sleep-recovery-digest.md` Phase -0.5e light-precheck — suppresses the `proactive_escalation` "still blocked" notification when the wake came from productivity-paced rest rather than B7-backoff (g-251-08). |
@@ -171,7 +171,7 @@ Nothing DECIDES on `accessed_at` — its sole consumer is a report field
 (`cmd_ages` → `minutes_since_access`). Whether to restore the writer or retire
 the field is an open decision, not settled here.
 
-**Other describers of this same claim** (enumerate by SUBJECT, per guard-2333):
+**Other describers of this same claim** (enumerate by SUBJECT, per guard-2333@ayoai-mind):
 `core/config/conventions/session-state.md` L712,
 `core/config/blocked-sleep-recovery-digest.md` L21,
 `core/config/verification-checklist.md` L2262,
@@ -221,7 +221,7 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
 - **Unflagged relay warning** (g-115-11077): appending an unflagged `sq_trigger: "sq-013"`
   entry to `spark_capture` on a worker **Body WM** returns a `warning` that wm-append.sh
   prints. Only `load_bearing` entries are mirrored to the carrier the reducer reads before
-  the Body closes, so an unflagged relay waits for the close, which can be never (guard-6181).
+  the Body closes, so an unflagged relay waits for the close, which can be never (guard-6181@ayoai-mind).
   A relay its lane evicts before then is carried at eviction (g-115-14735): that closes the
   loss for the eviction path only.
 - **Item staleness**: Per-slot age thresholds for array items
@@ -294,7 +294,7 @@ Measured shapes:
 **Run `bash core/scripts/wm-mirror-adopt.sh --agent <agent>` (g-375-226).** One call does the
 classify, archive, adopt and read-back below, and HALTs with a named reason (`stale-pull`,
 `local-ahead`, `reducer-files-present`, ...) when the evidence does not allow it. It also
-adopts a mirror whose bytes equal a RETAINED non-latest store version (rb-100146), and it
+adopts a mirror whose bytes equal a RETAINED non-latest store version (rb-100146@ayoai-mind), and it
 refuses on a box holding `running-session-id` or `runner-token`, where the local WM is the
 reducer's own file. Since g-375-248 it also adopts (`session-start-only`) a mirror that differs
 from a store still holding the baseline ONLY in its top-level `session_start` line, the stamp a
@@ -354,7 +354,7 @@ The pull's own `.history` snapshot does not replace step 1: it is fail-open and 
 or `ROUTED` marker is invisible to it, and the entry holds a slot forever (measured 2026-09-24:
 5 of 15 slots, echo). A `node_key: null` entry is not upserted; pay it by rewriting the slot.
 
-**Schema gate** (wm-append.sh, rb-248 + g-115-59): entries are validated at write time.
+**Schema gate** (wm-append.sh, rb-248@ayoai-mind + g-115-59): entries are validated at write time.
 One of three forms is required — anything else is rejected:
 
 1. **Node-scoped**: `node_key` resolves to a real entry in `world/knowledge/tree/_tree.yaml`

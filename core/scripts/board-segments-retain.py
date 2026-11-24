@@ -199,15 +199,21 @@ def cold_copy(name: str, data: bytes, archive_dir: Path) -> dict:
     that removes the file mid-run cannot make this copy something other than
     what gets archived. A byte-identical copy already present is reused, so a
     re-run after a failed delete proceeds. A DIFFERENT file of the same name
-    refuses: never overwrite what a receipt already names.
+    is never overwritten (a receipt may name it): the new bytes land beside it as
+    <name>.resurrected-<md5 prefix> (g-115-11713).
     """
     archive_dir.mkdir(parents=True, exist_ok=True)
     dst = archive_dir / name
     want = (hashlib.md5(data).hexdigest(), len(data))
-    if dst.exists():
-        if (_md5(dst), dst.stat().st_size) != want:
+    if dst.exists() and (_md5(dst), dst.stat().st_size) != want:
+        # : a different file of this name means an earlier run removed the
+        # segment and a peer re-uploaded a rewritten copy. Refusing aborted the whole
+        # channel; the receipt-named file is still never overwritten, so the new bytes
+        # land beside it under their md5 prefix.
+        dst = dst.with_name(f"{name}.resurrected-{want[0][:8]}")
+        if dst.exists() and (_md5(dst), dst.stat().st_size) != want:
             raise FileExistsError(f"cold copy differs, refusing to overwrite: {dst}")
-    else:
+    if not dst.exists():
         dst.write_bytes(data)
         if (_md5(dst), dst.stat().st_size) != want:
             raise OSError(f"cold copy verify FAILED for {name}")

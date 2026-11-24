@@ -265,6 +265,20 @@ def _bump_tree_yaml_last_updated(key, today):
         return False
 
 
+def _target_refusal(md_path):
+    """Return a refusal reason when md_path is not a tree-node .md under the
+    tree root, else None. Never raises: an unresolvable path is refused."""
+    if md_path.suffix.lower() != ".md":
+        return f"target does not end in .md ({md_path.suffix or 'no extension'})"
+    try:
+        root = (Path(WORLD_DIR) / "knowledge" / "tree").resolve()
+        target = md_path.resolve()
+        target.relative_to(root)
+    except (OSError, ValueError):
+        return "target is not under the knowledge tree root"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -278,6 +292,19 @@ def main():
 
     md_path = Path(args.file)
     if not md_path.is_file():
+        sys.exit(0)
+
+    # File-type guard (): this script prepends a YAML block, so a
+    # target that is not a tree-node .md (a shell script, a .py) would get it
+    # ABOVE its shebang and fail silently at a distance. Refuse like the
+    # malformed-front-matter case below: advisory, exit 0, no write.
+    refusal = _target_refusal(md_path)
+    if refusal:
+        print(
+            f"FRONT-MATTER-SYNC: {args.virtual_path} — REFUSED: {refusal}. "
+            f"Layer A only syncs tree-node .md files under the tree root.",
+            file=sys.stderr,
+        )
         sys.exit(0)
 
     try:

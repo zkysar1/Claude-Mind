@@ -132,7 +132,7 @@ A fresh session or a post-compaction re-injection both carry the full set.
 **Do not** try to recover the preamble from the session transcript
 (`~/.claude/projects/<slug>/<sid>.jsonl`). Measured on this box with a positive
 control: it is not persisted there. Both apparent hits in a 40k-line transcript
-were the probing Bash command echoed back — a `guard-1238` self-match. Rule out
+were the probing Bash command echoed back — a `guard-1238@ayoai-mind` self-match. Rule out
 self-matches before believing any transcript grep for preamble text.
 
 ## Worked example: the first scoped rule

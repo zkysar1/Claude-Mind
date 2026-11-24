@@ -32,12 +32,17 @@ import json
 import os
 import re
 import shutil
-import signal
+import socket
 import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+try:
+    import psutil
+except ImportError:  # OPTIONAL in requirements.txt: stop_daemons says so out loud when it needs it
+    psutil = None
 
 HUSK = "zz-harness"
 HUSK_DIRS = ("temp", "temp/drained")  # the agent dirs init-agent.sh creates that a test write lands in
@@ -49,6 +54,7 @@ PROBE_NAME = "zz_deployment_probe"
 PROBE_REL = "core/scripts/tests/%s.py" % PROBE_NAME
 FACTORS = ("agents", "gitignore", "world", "meta")
 STRIPPED_META_KEYS = ("per_goal_saturation",)
+DAEMON_STOP_GRACE = 5  # seconds terminate() gets before kill(), and kill() gets before stop_daemons gives up
 
 
 def is_memo_ignore(line):
@@ -215,23 +221,123 @@ def control_verdict(probes):
     return (not problems), problems
 
 
-def stop_daemons(rt_dir):
-    """Stop any daemon a test spawned into this run's private RUNTIME_DIR; returns the pids stopped.
+def is_daemon_cmdline(cmdline):
+    """True for "<python> -m mind_api.src": the daemon, and on Windows the py.exe launcher in front of it."""
+    return any(a == "-m" and (b == "mind_api.src" or b.startswith("mind_api.src."))
+               for a, b in zip(cmdline, cmdline[1:]))
 
-    A pid file alone is not trusted: the process must carry RUNTIME_DIR=<rt_dir> in its environment.
+
+def foreign_host(rt_dir):
+    """The other host named in <rt_dir>/daemon.host, else None (guard-7625).
+
+    A pid published by another host is that host's: a process here with the same number is a stranger, so it
+    is never signalled, whether or not the marker's heartbeat is fresh. This is a local copy of
+    mind_api.src.lifecycle.read_host and local_host_id, which a Layer-1 script may not import
+    (layer1-no-runtime-imports-gate.py); test_foreign_host_agrees_with_the_runtime_lifecycle pins the pair.
     """
-    stopped = []
-    rt_dir = str(rt_dir)
-    for pid_file in Path(rt_dir).glob("daemon.pid"):
+    try:
+        recorded = (Path(rt_dir) / "daemon.host").read_text(encoding="utf-8").strip().lower()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return recorded if recorded and recorded != socket.gethostname().strip().lower() else None
+
+
+def own_proc_view():
+    """False when /proc is another PID namespace's, so a pid read from it is not one this process can signal.
+
+    "unshare --fork --pid" without --mount-proc leaves the parent's /proc mounted, and there /proc/self names
+    this process by its parent-namespace pid (the g-358-244 rerun-3 launch shape). With no /proc/self
+    (Windows, macOS) psutil does not read /proc and the question does not arise.
+    """
+    try:
+        return os.readlink("/proc/self") == str(os.getpid())
+    except OSError:
+        return True
+
+
+def find_daemons(rt_dir, wt=None):
+    """psutil handles for the daemons a leg's tests left running: the roots stop_daemons takes down.
+
+    Two routes, neither reading /proc (native Windows has none). (1) The pid in <rt_dir>/daemon.pid, trusted
+    only when that process carries RUNTIME_DIR=<rt_dir> in its environment and daemon.host does not name
+    another host. (2) With wt, every "-m mind_api.src" process whose cwd is under that worktree, because a
+    test may point its daemon at a RUNTIME_DIR of its own: one scan of the process table, 10-15 s on Windows.
+    """
+    def norm(p):
+        return os.path.normcase(os.path.realpath(p))
+
+    found = []
+    if foreign_host(rt_dir) is None:
         try:
-            pid = int(pid_file.read_text(encoding="utf-8").strip())
-            env = Path("/proc/%d/environ" % pid).read_bytes().split(b"\0")
-            if ("RUNTIME_DIR=%s" % rt_dir).encode() in env:
-                os.kill(pid, signal.SIGTERM)
-                stopped.append(pid)
-        except (OSError, ValueError):
+            proc = psutil.Process(int((Path(rt_dir) / "daemon.pid").read_text(encoding="utf-8").strip()))
+            carried = {k.upper(): v for k, v in proc.environ().items()}.get("RUNTIME_DIR")
+            if carried is not None and norm(carried) == norm(rt_dir):
+                found.append(proc)
+        except (OSError, ValueError, psutil.Error):
+            pass  # no pid file, or a pid this process cannot verify: refused
+    if wt is not None:
+        top = norm(wt) + os.sep
+        for proc in psutil.process_iter(["cmdline"]):
+            try:
+                if is_daemon_cmdline(proc.info["cmdline"] or []) and (norm(proc.cwd()) + os.sep).startswith(top):
+                    found.append(proc)
+            except (OSError, psutil.Error):
+                continue
+    return found
+
+
+def stop_daemons(rt_dir, wt=None):
+    """Stop the daemons a leg's tests left running; returns the pids stopped ().
+
+    Each root find_daemons names goes down with the launchers above it (Windows runs a py.exe parent above the
+    python.exe child that daemon.pid names, and nothing cascades from the child to it, rb-953@ayoai-mind) and
+    every descendant; each gets DAEMON_STOP_GRACE seconds to exit before it is killed. What cannot be identified is
+    left alone and said so on stderr, so a missing psutil or a foreign /proc does not read as "no daemon"
+    (40 of 40 legs once reported an empty list).
+    """
+    if psutil is None:
+        print("stop_daemons: psutil is not installed, so no daemon can be identified without /proc; none stopped",
+              file=sys.stderr)
+        return []
+    if not own_proc_view():
+        print("stop_daemons: /proc is another PID namespace's, so its pids are not ours to signal; none stopped",
+              file=sys.stderr)
+        return []
+    try:
+        roots = find_daemons(rt_dir, wt)
+    except OSError as e:
+        print("stop_daemons: the process table is unreadable (%s); none stopped" % e, file=sys.stderr)
+        return []
+    procs = {}
+    for root in roots:
+        procs[root.pid] = root
+        try:
+            parent = root.parent()
+            while parent is not None and is_daemon_cmdline(parent.cmdline()):
+                procs[parent.pid] = parent
+                parent = parent.parent()
+        except psutil.Error:
+            pass
+    for proc in list(procs.values()):
+        try:
+            procs.update({c.pid: c for c in proc.children(recursive=True)})
+        except psutil.Error:
+            pass
+    stopped = []
+    for proc in procs.values():
+        try:
+            proc.terminate()
+            stopped.append(proc)
+        except psutil.Error:
             continue
-    return stopped
+    alive = psutil.wait_procs(stopped, timeout=DAEMON_STOP_GRACE)[1]
+    for proc in alive:
+        try:
+            proc.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(alive, timeout=DAEMON_STOP_GRACE)
+    return sorted(p.pid for p in stopped)
 
 
 def parse_invisible(text):
@@ -377,7 +483,7 @@ def main(argv=None):
         res["invisible"] = run_invisible(wt, env, pending, out / "invisible.log", a.timeout) if pending else {}
         res["missing"] = [t for t in named if not (wt / t).is_file()]
     finally:
-        stopped = stop_daemons(out / "rt")
+        stopped = stop_daemons(out / "rt", wt)
         if not a.keep:
             subprocess.run(["git", "-C", str(repo), "-c", "core.longpaths=true",
                             "worktree", "remove", "--force", str(wt)],
@@ -403,7 +509,7 @@ def main(argv=None):
         for f in res["missing"]:
             print("  %-60s NOT IN THIS REF" % Path(f).name)
         if stopped:
-            print("DAEMONS: stopped %d spawned into the scratch runtime dir (pids %s)"
+            print("DAEMONS: stopped %d left running by this leg's tests (pids %s)"
                   % (len(stopped), ",".join(map(str, stopped))))
         print("CLASSES: " + (" ".join("%s=%d" % kv for kv in sorted(res["classes"].items())) or "none"))
         print("TOTAL: %d red of %d tests (%d skipped, NOT run) in %d files; log %s" % (

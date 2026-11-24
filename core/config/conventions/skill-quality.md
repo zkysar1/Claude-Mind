@@ -82,7 +82,7 @@ floors fire on a mixture nobody can reconstruct.
   architecture the writer is the long-lived daemon, which inherits the
   environment of whichever session spawned it and holds it for its whole
   lifetime, so an environment read there reports one arbitrary session's values
-  for every agent's request (guard-2480). g-306-394 shipped exactly that, with
+  for every agent's request (guard-2480@ayoai-mind). g-306-394 shipped exactly that, with
   15 green tests — measured 2026-09-01, daemon pid 505894: `MIND_JUDGE_MODEL`
   absent, so `judge_model` was `"unknown"` on every record, and `CLAUDECODE`
   present, so `harness` was stamped `"claude-code"` on every evaluation forever.
@@ -92,7 +92,7 @@ floors fire on a mixture nobody can reconstruct.
   → `/v1/skill-quality/score` → `skill_evaluate._score_write`. The second is the
   Phase 8.76 per-goal call site and therefore the dominant producer of
   evaluations, so fixing only the first leaves the defect on the path that
-  actually runs (guard-3448).
+  actually runs (guard-3448@ayoai-mind).
 - **`judge_model`** — the caller resolves it ONLY from an explicit
   `MIND_JUDGE_MODEL`; otherwise `"unknown"`. It is deliberately NOT inferred
   from `CLAUDE_CODE_SUBAGENT_MODEL`: that names the SUBAGENT model while scoring
@@ -100,7 +100,7 @@ floors fire on a mixture nobody can reconstruct.
   one box — subagent env read `claude-opus-4-6` while the session ran
   `claude-opus-5`). A confidently wrong judge is worse than an absent one,
   because it corrupts the exact comparison the field exists to enable
-  (guard-1925).
+  (guard-1925@ayoai-mind).
 - **`harness`** — the caller resolves `claude-code` when `CLAUDECODE` is set,
   `zakcode` when a `ZAKCODE_*` marker is, else empty. The writer maps empty —
   and any value outside the closed set `claude-code | zakcode | unknown` — to
@@ -134,7 +134,7 @@ WIRING rather than the function — an exported `MIND_JUDGE_MODEL` reaching the
 recorded evaluation through each real wrapper, and the writer recording
 `"unknown"` while judge variables are set in its own process. That second
 assertion is the regression pin: it is what a function-level test cannot make
-(guard-1943 — a green suite certifies the FUNCTION, never the WIRING).
+(guard-1943@ayoai-mind — a green suite certifies the FUNCTION, never the WIRING).
 
 ### Can these grades FAIL? — measured miss rate (g-306-403)
 

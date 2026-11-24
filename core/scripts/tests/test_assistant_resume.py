@@ -203,7 +203,8 @@ def test_compact_behind_idle_assistant_is_told_to_resync(fake_repo):
     r = _assert_fires(fake_repo)
     out = r.stdout
     assert "iteration-push.sh --no-push" in out, out
-    assert str(fake_repo) in out, "the command must name the clone root it runs in"
+    # The shell prints the root with forward slashes on Windows; as_posix() is str() elsewhere.
+    assert fake_repo.as_posix() in out, "the command must name the clone root it runs in"
     assert "BEFORE you Edit, Write or commit" in out, out
     assert "git pull --ff-only" in out and "rebase" in out and "guard-1863" in out, out
     assert "tell the user" in out, out

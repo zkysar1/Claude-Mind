@@ -149,6 +149,50 @@ def test_sweep_finds_nested_goal_descriptions(tmp_world):
     assert "g-1" in ids
 
 
+def _goal_verdicts(world, goals):
+    (world / "aspirations.jsonl").write_text(json.dumps(
+        {"id": "asp-002", "title": "wrapper", "description": "nothing here", "goals": goals}),
+        encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2)
+    return {h["record_id"]: h["verdict"] for h in res["all_hits"] if h["surface"] == "goals"}
+
+
+def test_progress_note_is_a_swept_goal_field(tmp_world):
+    """: an assertion that sits ONLY in progress_note is reported ASSERTS.
+
+    Anti-vacuity: the same text in a field the sweep does not read (`scratch`) is not reported,
+    so a pass cannot come from the sweep matching on the whole record.
+    """
+    world, _ = tmp_world
+    claim = "WidgetWatch counts processed keys because it lacks a delimiter."
+    got = _goal_verdicts(world, [
+        {"id": "g-pn", "title": "quiet", "progress_note": claim},
+        {"id": "g-other", "title": "quiet", "scratch": claim},
+    ])
+    assert got.get("g-pn") == "ASSERTS"
+    assert "g-other" not in got
+
+
+def test_a_long_append_ordered_note_is_classified_block_by_block(tmp_world):
+    """The LATEST block that speaks to the claim decides, and an unrelated retraction elsewhere
+    in the note does not mask a block that still asserts it."""
+    world, _ = tmp_world
+    asserts = "WidgetWatch counts processed keys because it lacks a delimiter."
+    corrects = "FALSIFIED: WidgetWatch does use a delimiter; processed keys are excluded."
+    unrelated_retraction = "FALSIFIED: the cache TTL is 30 s, it is 60 s."
+    got = _goal_verdicts(world, [
+        {"id": "g-asserted-then-corrected", "progress_note":
+            asserts + "\n[appended:a]\n" + corrects + "\n[appended:b]"},
+        {"id": "g-asserted-beside-unrelated-retraction", "progress_note":
+            asserts + "\n[appended:a]\n" + unrelated_retraction + "\n[appended:b]"},
+        {"id": "g-corrected-then-restated", "progress_note":
+            corrects + "\n[appended:a]\n" + asserts + "\n[appended:b]"},
+    ])
+    assert got["g-asserted-then-corrected"] == "ALREADY_CORRECTED"
+    assert got["g-asserted-beside-unrelated-retraction"] == "ASSERTS"
+    assert got["g-corrected-then-restated"] == "ASSERTS"
+
+
 def test_sweep_separates_the_three_verdicts_on_a_real_tree(tmp_world):
     res = mod.sweep(TOKENS, min_tokens=2)
     by_id = {h["record_id"]: h["verdict"] for h in res["all_hits"]
@@ -205,10 +249,28 @@ def test_truncation_at_the_cap_is_reported_not_silent(tmp_world):
     capped = mod.sweep(TOKENS, min_tokens=2, per_surface_limit=3)
     assert capped["coverage"]["knowledge_tree"]["truncated"] is True
     assert "knowledge_tree" in capped["truncated_surfaces"]
+    # A truncated surface must change the verdict, not just a table row ().
+    assert capped["verdict"] == "TRUNCATED_SURFACES"
 
     full = mod.sweep(TOKENS, min_tokens=2, per_surface_limit=999)
     assert full["coverage"]["knowledge_tree"]["truncated"] is False
     assert full["truncated_surfaces"] == []
+    assert full["verdict"] != "TRUNCATED_SURFACES"
+
+
+def test_one_file_over_the_limit_exits_nonzero(tmp_world, monkeypatch, capsys):
+    """A surface one file larger than --limit makes main() exit 4 ()."""
+    world, _ = tmp_world
+    tree = world / "knowledge" / "tree" / "sys"
+    for i in range(3):
+        (tree / f"m{i}.md").write_text("quiet\n", encoding="utf-8")
+    n = sum(1 for _ in tree.rglob("*.md"))
+    monkeypatch.setattr(sys, "argv", ["x", "--tokens", "ZZZnotpresent,QQQabsent",
+                                      "--limit", str(n - 1)])
+    assert mod.main() == 4
+    monkeypatch.setattr(sys, "argv", ["x", "--tokens", "ZZZnotpresent,QQQabsent",
+                                      "--limit", str(n + 1000)])
+    assert mod.main() == 0
 
 
 def test_vendor_dirs_are_excluded(tmp_world):

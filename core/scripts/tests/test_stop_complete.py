@@ -318,10 +318,16 @@ def _stage_wrapper(tmp_path, probe_rc, probe_out):
 
 
 def _run_staged(root, shim, *args):
-    env = dict(os.environ)
-    env["PATH"] = shim.as_posix() + os.pathsep + env.get("PATH", "")
+    # The stub ps must come first on PATH. Git for Windows' bin/bash.exe puts /mingw64/bin:/usr/bin ahead of a
+    # dir injected through the env, so the real ps ran there (guard-4445): prepend inside bash, in MSYS form
+    # (/c/..., no drive colon to split PATH on).
+    stub = shim.as_posix()
+    if len(stub) > 1 and stub[1] == ":":
+        stub = "/" + stub[0].lower() + stub[2:]
+    env = dict(os.environ, STUB_DIR=stub)
     return subprocess.run(
-        [BASH, (root / "core" / "scripts" / "stop-complete-check.sh").as_posix(), *args],
+        [BASH, "-c", 'PATH="$STUB_DIR:$PATH"; exec bash "$0" "$@"',
+         (root / "core" / "scripts" / "stop-complete-check.sh").as_posix(), *args],
         cwd=str(root), capture_output=True, text=True, timeout=300, env=env,
     )
 

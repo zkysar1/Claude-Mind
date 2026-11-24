@@ -80,12 +80,12 @@ complete-as-noop.
 
 ## Enforcing Guardrails
 
-- **`guard-97`** — Framework-capability changes originate at the dev source and
+- **`guard-97@ayoai-mind`** — Framework-capability changes originate at the dev source and
   flow DOWN; a downstream prod that validates a pattern routes it UP for
   formalization rather than building it locally (dev-origination for
   mechanism/KERNEL; PHENOTYPE parametric may originate anywhere and reconcile
   up under gate).
-- **`guard-98`** — KERNEL never reconciles up (human-locked, down-only,
+- **`guard-98@ayoai-mind`** — KERNEL never reconciles up (human-locked, down-only,
   forever); NICHE never promotes either direction.
 
 ## Cross-references

@@ -89,11 +89,12 @@ ADVANCE = textwrap.dedent("""\
 
 
 def _install_ref_mover(tmp_path: Path, advance_repo: Path, integrate_repo: Path,
-                       push_env: dict, bare_origin: Path) -> Path:
+                       bare_origin: Path) -> tuple:
     """A PATH dir whose `git` wrapper moves origin/main once, on the first
     commit-tree of the run (i.e. after the merge-tree, before the
-    commit-tree's own git resolves anything else). Returns the marker; the
-    test asserts BOTH the marker and the bare origin ref."""
+    commit-tree's own git resolves anything else). Returns the marker and the
+    dir, which _push_cmd puts first on PATH; the test asserts BOTH the marker
+    and the bare origin ref."""
     bindir = tmp_path / "gitwrap"
     bindir.mkdir()
     real = subprocess.run(
@@ -116,16 +117,21 @@ def _install_ref_mover(tmp_path: Path, advance_repo: Path, integrate_repo: Path,
         encoding="utf-8",
     )
     (bindir / "git").chmod(0o755)
-    push_env["PATH"] = f"{bindir}{os.pathsep}{push_env.get('PATH', '')}"
     # The bare origin ref BEFORE the move: the test's independent evidence
     # that the ref moved (a marker alone would be a self-attesting signal).
     (tmp_path / "pre-move-origin.txt").write_text(
         _must(bare_origin, "rev-parse", "refs/heads/main"), encoding="utf-8")
-    return marker
+    return marker, bindir
 
 
-def _push_cmd(repo: Path, *flags: str) -> list:
-    return [BASH, str(PUSH_SH), "--repo", str(repo), *flags]
+def _push_cmd(repo: Path, *flags: str, stub_dir: Path = None) -> list:
+    if stub_dir is None:
+        return [BASH, str(PUSH_SH), "--repo", str(repo), *flags]
+    # Git Bash puts its own bin dirs ahead of an inherited PATH, so a stub dir placed there
+    # cannot shadow git (guard-4445). Prepend it inside the shell instead, through `pwd`:
+    # a C:/ path would split at its drive colon (as in test_iteration_push).
+    return [BASH, "-c", 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec bash "$@"', "_",
+            stub_dir.as_posix(), str(PUSH_SH), "--repo", str(repo), *flags]
 
 
 def test_ref_move_between_merge_tree_and_commit_tree_records_the_merged_id(tmp_path):
@@ -147,10 +153,10 @@ def test_ref_move_between_merge_tree_and_commit_tree_records_the_merged_id(tmp_p
     log_file = tmp_path / "push.log"
     env["ITERATION_PUSH_LOG_FILE"] = str(log_file)
     pre_move_bare = (tmp_path / "pre-move-origin.txt")  # written by the installer
-    marker = _install_ref_mover(tmp_path, b, a, env, origin)
+    marker, bindir = _install_ref_mover(tmp_path, b, a, origin)
     pre_move_bare_ref = pre_move_bare.read_text(encoding="utf-8").strip()
 
-    r = subprocess.run(_push_cmd(a, *_default_flags("--no-push")),
+    r = subprocess.run(_push_cmd(a, *_default_flags("--no-push"), stub_dir=bindir),
                        capture_output=True, text=True, timeout=120, env=env)
     assert r.returncode == 0, r.stderr
     advlog = tmp_path / "advance.log"

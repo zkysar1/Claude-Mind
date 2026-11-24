@@ -2443,27 +2443,26 @@ class OwnCloudBackend:
         concurrent sweep save could drop the stamp as "never worse than
         pre-fix". It was worse: the sweep put back the older value it had read
         mid-walk, and the next edit wedged the file (bravo, cc-05, 2026-09-23).
-        The read raises instead of reading an unreadable manifest as empty, so
-        a stamp never shrinks the manifest to its one entry. Lazy import mirrors
+        The stamp appends one journal line and rewrites nothing, so it cannot
+        shrink the manifest to its one entry. Lazy import mirrors
         _overwrite_decision (keeps owncloud_sync off the backend's import path).
 
         RESTORED 2026-07-14 (g-115-2179). Deleted as collateral by the c5814933
         origin-checkout — see stranded-checkout-check.sh."""
         try:
-            from owncloud_sync import (_load_manifest_strict, _manifest_lock,
-                                       _save_manifest)
-            # g-001-41 / g-115-10677: one load+mutate+save under the lock every
-            # manifest writer holds (per-path daemon locks do not cover the
-            # shared manifest, and the other writers include other processes).
+            from owncloud_sync import _append_manifest_changes, _manifest_lock
+            # g-001-41 / g-115-10677: under the lock every manifest writer holds
+            # (per-path daemon locks do not cover the shared manifest, and the
+            # other writers include other processes). The entry is APPENDED to
+            # the manifest journal: re-reading and re-saving the whole manifest
+            # here cost a 30 MB parse, dump and fsync per write (2026-11-23).
             with _manifest_lock():
-                m = _load_manifest_strict()
-                m[self._rel(path)] = self._baseline_entry(
-                    path, body, etag, record_mtime)
+                entry = self._baseline_entry(path, body, etag, record_mtime)
                 # g-115-10044: the baseline IS `body`; keep the bytes it names,
                 # under the same lock, so the md5 and its bytes are written by
                 # one writer at a time. Never raises (it would void the stamp).
                 self._capture_merge_base(path, body)
-                _save_manifest(m)
+                _append_manifest_changes({self._rel(path): entry})
         except Exception as e:  # noqa: BLE001 — fail-open by contract
             _LOG.warning(
                 "manifest baseline stamp failed for %s: %s (stale-baseline "
@@ -2981,6 +2980,77 @@ class OwnCloudBackend:
             else:
                 break
         return out
+
+    def list_objects_isolated(self, path: PathLike, skip_dir=None) -> tuple:
+        """list_objects, walked one top-level child directory at a time, so a single
+        failing page costs that child and not the whole root (g-115-15635).
+
+        Returns (objs, failures). objs holds the same (rel_posix, etag, size) rows
+        list_objects returns, in a different order (the root's own objects first, then
+        each child's). failures is a list of (child_name, exception) for the children
+        whose walk raised part-way; the rows such a child yielded before it raised stay
+        in objs, so only that child's list is incomplete.
+
+        Why: list_objects is ONE flat walk of the root, and one page that exhausts its
+        boto retries raised out of it, so the pull sweep dropped the whole root --
+        including board/ and knowledge/, which sort after a slow audit-reports/ page.
+        One Delimiter listing splits the root into its own objects and its child
+        prefixes; each child is then walked on its own. skip_dir(name) -> bool prunes a
+        child before it is listed (the pull sweep passes its walk-exclusion predicate,
+        so .composite/, about a quarter of the pages, is never requested).
+
+        The split listing must succeed (nothing is known without it), and a permission
+        gap anywhere raises OwnCloudPermissionError exactly as list_objects does: only
+        the non-permission failure of ONE child is isolated. Same customer/env scope
+        assert as list_objects."""
+        prefix = self._s3_key(path)
+        if prefix.endswith("/."):
+            prefix = prefix[:-1]
+        if not prefix.endswith("/"):
+            prefix += "/"
+        expected = self._customer_prefix() + self.env_id + "/"
+        assert prefix.startswith(expected), (
+            f"list_objects_isolated prefix {prefix!r} escapes customer/env scope "
+            f"{expected!r} — IAM ListBucket is prefix-conditioned on it")
+
+        def pages(under, delimiter=None):
+            token = None
+            while True:
+                kw = dict(Bucket=self.bucket, Prefix=under)
+                if delimiter:
+                    kw["Delimiter"] = delimiter
+                if token:
+                    kw["ContinuationToken"] = token
+                try:
+                    resp = self.s3.list_objects_v2(**kw)
+                except ClientError as e:
+                    _reraise_access_denied(e, "list_objects_isolated ListObjectsV2")
+                    raise
+                yield resp
+                if not resp.get("IsTruncated"):
+                    return
+                token = resp.get("NextContinuationToken")
+
+        out, children, failures = [], [], []
+        for resp in pages(prefix, "/"):
+            for c in resp.get("Contents", []):
+                rel = c["Key"][len(prefix):]
+                if rel:
+                    out.append((rel, c["ETag"], int(c["Size"])))
+            children.extend(cp["Prefix"] for cp in resp.get("CommonPrefixes", []))
+        for child in children:
+            name = child[len(prefix):].rstrip("/")
+            if skip_dir is not None and skip_dir(name):
+                continue
+            try:
+                for resp in pages(child):
+                    for c in resp.get("Contents", []):
+                        out.append((c["Key"][len(prefix):], c["ETag"], int(c["Size"])))
+            except OwnCloudPermissionError:
+                raise
+            except Exception as e:  # noqa: BLE001 — one child's failure must not cost its siblings
+                failures.append((name, e))
+        return out, failures
 
     def ensure_local(self, path: PathLike) -> Path:
         return self._refresh(path, force_fresh=False)

@@ -106,7 +106,7 @@ that cited a since-purged temp file is an accurate record of what was true when
 it was written. Rewriting it would corrupt history, and the never-delete /
 append-only rules forbid it. Only LIVE reference surfaces — where a reader
 arrives by grep expecting a current answer — are in scope for any repair
-mechanism. This is the same access-pattern argument `guard-1606` makes about
+mechanism. This is the same access-pattern argument `guard-1606@ayoai-mind` makes about
 reference documents.
 
 ## Consequences
@@ -146,6 +146,6 @@ reference documents.
 - `core/config/conventions/temp-store.md` — the folding precedent; temp lifecycle
 - `core/config/conventions/learning-routing.md` — where a drained artifact's value goes
 - `core/scripts/tree-inbound-ref-fix.py` — the existing, deliberately narrow repairer
-- `guard-1247` — grep-and-repoint discipline when retiring/moving a tree node
-- `guard-1606` — reference-doc readers arrive by grep at one row; corrections must be inline
-- `guard-1710` — a half-applied correction is the worst state (why partial migration was rejected)
+- `guard-1247@ayoai-mind` — grep-and-repoint discipline when retiring/moving a tree node
+- `guard-1606@ayoai-mind` — reference-doc readers arrive by grep at one row; corrections must be inline
+- `guard-1710@ayoai-mind` — a half-applied correction is the worst state (why partial migration was rejected)

@@ -487,17 +487,8 @@ doubt between framework and domain, pick domain.
         # unverified claim. guard-821 reinforces: a status with a resolution note IS the
         # mechanism that stops re-qualification.)
         #
-        # WHY `deferred-to-goal` EXISTS (g-115-4457, measured 2026-08-01). gap-028's
-        # description had carried an explicit DO-NOT-FILE directive naming its tracker
-        # (g-115-3767) since 2026-07-28, and a forge goal was filed anyway. Every
-        # suppression gate in this block reads STATUS or GOAL RECORDS; none reads the
-        # gap's own description — which is where that decision had to go, because no
-        # status value fit "resolution decided, tracker still open". The dedup probes
-        # were not wrong: they correctly found no duplicate, BECAUSE the prior decision
-        # was to file nothing. Absence of a forge goal was the EVIDENCE OF THE DECISION,
-        # and the sweep read it as evidence of starvation. A prose disposition that no
-        # reader reads is not a disposition — give the decision a field, or it does not
-        # exist.
+        # WHY `deferred-to-goal` EXISTS: aspirations-evolve Step 9, "WHY this status exists"
+        # (g-115-4457) — a decision no gate reads must be a FIELD, or it does not exist.
         IF gap.status in ("forged", "dismissed", "satisfied-by-extension"): skip forge criteria check
         IF gap.status == "deferred-to-goal":
             # RE-CHECK the tracker; do NOT blindly suppress. A deferral whose tracker
@@ -512,13 +503,17 @@ doubt between framework and domain, pick domain.
                 # not live: set gap.status back to "registered", note why in the
                 # description, and CONTINUE to the forge criteria check below.
             # Tracker NAMED but unreadable is the opposite case — see fail-CLOSED below.
+            # QUEUE-LOCAL IDS: a per-agent tracker id (g-001-NN) names a different goal in every
+            # agent's queue (guard-5887). Probe it as `MIND_AGENT=<gap.registered_by>`; no
+            # registered_by, or a row whose title does not match resolution_note, is UNREADABLE.
+            # Rationale (WHY queue-local): core/config/rationale/gap-tracker-queue-local-ids.md
             Bash: aspirations-query.sh --goal-field id "{tracker}" --full
             # EITHER NAME WORKS — `id` and `goal_id` both resolve; `goal_id` is a
             # REGISTERED alias (aspirations-query.sh:99-101 help; _goal_fields.py:113).
             # SUPERSEDES the pre-2026-08-22 claim here that only `id` was queryable:
             # re-measured on that claim's own goal (g-115-3767) -> rows=1 BOTH shapes
             # (g-115-4430). Fail-CLOSED branch below unchanged — never name-dependent.
-            IF the probe ERRORS or returns 0 rows: WARN + SKIP (fail CLOSED, guard-487 —
+            IF the probe ERRORS, returns 0 rows, or is UNREADABLE (above): WARN + SKIP (fail CLOSED, guard-487 —
                 an unreadable tracker is not a dead one, and a spurious re-file does not
                 self-heal). Do NOT treat 0 rows as "tracker is gone".
             ELIF tracker status in (skipped, expired): the deferral is VOID — set

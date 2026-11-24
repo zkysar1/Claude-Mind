@@ -849,6 +849,41 @@ META_GOAL_SELECTION = META_DIR / "goal-selection-strategy.yaml"
 # : cap on applications_log entries to prevent unbounded growth.
 # Proof-of-concept lane for meta-strategy "when was this applied" telemetry.
 _APPLICATIONS_LOG_CAP = 200
+# : at most one applications_log entry per this many seconds, fleet-wide.
+# Each append is a locked whole-file read-modify-write of a SHARED store: measured
+# 2026-11-22 on the worker Bodies at 3-18 s of a selection's main thread (py-spy,
+# whole runs), 20-25 appends an hour, and no reader decides on the log.
+_APPLICATIONS_LOG_MIN_INTERVAL_S = 900
+
+
+def _newest_application_age_s(strategy_path):
+    """Seconds since the newest applications_log entry in the LOCAL copy, or None.
+
+    A plain read, no lock: it only decides whether to attempt the append, and the
+    append itself still re-reads under the lock, so no update is lost (rb-737).
+    Entries stamped in the future (a skewed clock) are ignored. None (no file, bad
+    YAML, no log, no readable stamp) means "append", the behaviour before sampling.
+    Should a reader ever need every application, the pattern is a machine-local
+    spool with a batched flush (rb-3732), not removing this check.
+    """
+    try:
+        with open(strategy_path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        log = data.get("applications_log") if isinstance(data, dict) else None
+        if not isinstance(log, list):
+            return None
+        now = datetime.now()
+        ages = []
+        for e in log:
+            try:
+                age = (now - datetime.fromisoformat(str(e.get("ts")))).total_seconds()
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if age >= 0:
+                ages.append(age)
+        return min(ages) if ages else None
+    except Exception:
+        return None
 
 
 def _agent_is_resident():
@@ -914,6 +949,8 @@ def _record_strategy_application(strategy_path, summary):
     YAML alone tells you the parameters but not whether anything ever consumed
     them. Log is FIFO-capped at _APPLICATIONS_LOG_CAP to prevent unbounded
     growth. Fail-open: any error logs to stderr but does NOT crash the caller.
+    Sampled (g-115-12913): skipped, with one stderr line, while the local copy
+    already holds an entry younger than _APPLICATIONS_LOG_MIN_INTERVAL_S.
     """
     agent = os.environ.get("MIND_AGENT", "unknown")
     sid = os.environ.get("MIND_SID", "unknown")
@@ -931,6 +968,12 @@ def _record_strategy_application(strategy_path, summary):
     # meta-strategy consumers to reuse it; they inherit the protection.
     if not _agent_is_resident():
         _suppress_cross_agent_write("applications_log")
+        return
+    age = _newest_application_age_s(strategy_path)
+    if age is not None and age < _APPLICATIONS_LOG_MIN_INTERVAL_S:
+        print(f"[goal-selector] applications_log append sampled out: newest entry "
+              f"{int(age)}s old, window {_APPLICATIONS_LOG_MIN_INTERVAL_S}s (g-115-12913)",
+              file=sys.stderr)
         return
     def _mut(data):
         if not isinstance(data, dict):
@@ -1425,6 +1468,56 @@ def load_starvation_boost_config():
 STARVATION_CONFIG = load_starvation_boost_config()
 
 
+# Hoisted to module level for the reason _PULL_BOOST_DEFAULTS gives below: the loader
+# swallows every overlay failure, so the FALLBACK must be pinnable apart from the
+# shipped YAML that overrides it.
+_DEADLINE_FLOOR_DEFAULTS = {
+    "enabled": True,
+    "window_days": 1,
+    "margin": 0.5,
+    "priorities": ["HIGH", "MEDIUM"],
+}
+
+
+def load_deadline_floor_config():
+    """Load hard-deadline floor params from core/config/aspirations.yaml.
+
+    g-115-11004 (2026-11-23). Params for apply_deadline_floor, the post-scoring pass
+    that puts a goal whose OWN deadline is within window_days above the whole pool.
+    DEFAULT ON, and no-regression by construction: a goal with no own deadline in the
+    window gets no row key and no lift. window_days 1 is the deadline_urgency
+    ladder's own top rung (<= 1 day, raw 3), so "due soon" means one thing in both
+    places. margin is how far above the pool's top score a held row lands; 0.5 is
+    the margin the pool-relative substantive-demotion cap already uses. priorities
+    is a list and is read whole, never type-coerced.
+    """
+    defaults = dict(_DEADLINE_FLOOR_DEFAULTS)
+    defaults["priorities"] = list(_DEADLINE_FLOOR_DEFAULTS["priorities"])
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_config_overlay", Path(__file__).parent / "_config_overlay.py"
+        )
+        overlay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(overlay)
+        asp_config = overlay.merged_config("aspirations.yaml")
+        df = asp_config.get("deadline_floor", {})
+        if isinstance(df, dict):
+            for k, default in defaults.items():
+                v = df.get(k)
+                if v is not None and k != "priorities":
+                    defaults[k] = type(default)(v)
+            pr = df.get("priorities")
+            if isinstance(pr, list) and pr:
+                defaults["priorities"] = [str(p).upper() for p in pr]
+    except Exception:
+        pass
+    return defaults
+
+
+DEADLINE_FLOOR_CONFIG = load_deadline_floor_config()
+
+
 # Hoisted to module level so the FALLBACK values are directly pinnable. They are
 # not merely a formality: the loader swallows every overlay failure, and a world
 # whose aspirations.yaml carries no pull_boost block runs on exactly these numbers.
@@ -1457,8 +1550,11 @@ def load_pull_boost_config():
     applied to 99.6% of candidates, with 44 candidates inside one noise width of
     the deterministic top. The goal's own acceptance bar is a pulled goal beating a
     top substantive 2 points above it, so the boost must clear 2 + 1.210 = 3.21.
-    4.0 clears that and stays BELOW directive_boost's 4.5 raw ceiling, so a fresh
-    USER directive still outranks a machine-generated pull — the same ordering
+    4.0 clears that and stays BELOW the 4.5 one 3.0-raw directive adds at the seed
+    weight 1.5. That 4.5 is a reference point, NOT a ceiling: directive_boost is an
+    unclamped sum of directive weights plus the strategic-focus weight
+    (directive_boost_score, g-115-11004), so stacked directives exceed it. A single
+    fresh USER directive still outranks a machine-generated pull — the same ordering
     argument load_starvation_boost_config makes for its own 4.0.
 
     max_age_hours is a SAFETY VALVE, not decoration, and it is why this pass does
@@ -2957,6 +3053,62 @@ def _sibling_body_holds(goal_id, sid):
                            now=datetime.now())["holds"]
 
 
+# Threads for the staged precondition pass (). The environment variable
+# SELECTOR_PRECONDITION_WORKERS overrides it; 1 restores one-at-a-time evaluation.
+_PRECONDITION_WORKERS_DEFAULT = 4
+
+
+def _precondition_workers():
+    try:
+        n = int(os.environ.get("SELECTOR_PRECONDITION_WORKERS", _PRECONDITION_WORKERS_DEFAULT))
+    except ValueError:
+        n = _PRECONDITION_WORKERS_DEFAULT
+    return max(1, min(n, 16))
+
+
+def _eval_staged_preconditions(pcs_lists):
+    """Return one passed-bool per structured-precondition list, in order ().
+
+    Measured 2026-11-22 on the worker Bodies: the selector spent 66-99% of a claim's
+    selection waiting on command_succeeds subprocesses (py-spy, two runs), evaluated one
+    goal at a time -- about 190 per pass on that day's queue, 1-6 s each. Three changes,
+    none of which can change a verdict: collect_candidates stages a goal only after every
+    cheap pure filter kept it; identical lists (ignoring each predicate's own `id`) are
+    evaluated once, because predicate.evaluate_all is given the list and never the goal
+    (one curriculum check sat on 30 goals); distinct lists run on a small thread pool,
+    because each evaluation mostly waits on a child process. The call is unchanged
+    (fail_fast, selector_skip honoured) and an exception still propagates.
+    """
+    verdicts = [True] * len(pcs_lists)
+    groups = {}
+    for i, pcs in enumerate(pcs_lists):
+        if pcs:
+            key = json.dumps([{k: v for k, v in p.items() if k != "id"} for p in pcs],
+                             sort_keys=True, default=str)
+            groups.setdefault(key, []).append(i)
+    if not groups:
+        return verdicts
+    from predicate import evaluate_all as _eval_preconditions
+
+    def _passed(idxs):
+        res = _eval_preconditions(pcs_lists[idxs[0]], mode="fail_fast",
+                                  include_skippable=False)
+        return not any(not r.passed for r in res)
+
+    members = list(groups.values())
+    workers = min(_precondition_workers(), len(members))
+    if workers <= 1:
+        outcomes = [_passed(m) for m in members]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(_passed, members))
+    for idxs, ok in zip(members, outcomes):
+        for i in idxs:
+            verdicts[i] = ok
+    return verdicts
+
+
 def collect_candidates(aspirations, known_blockers=None, source="world",
                        global_done_ids=None, claim_timeout_hours=None,
                        reallocation_hours=None,
@@ -2986,6 +3138,9 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
     """
     today = date.today()
     results = []
+    # Goals every cheap filter kept, in order, with their structured preconditions;
+    # evaluated after the loop (_eval_staged_preconditions, ).
+    staged = []
     # Per-runner capability set ( Slice 2) — derived once, cached
     # module-wide so cmd_select AND quiescence-gate's candidate check skip
     # locally-unexecutable goals consistently (no call-site threading).
@@ -3362,7 +3517,9 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             if _awaiting_review(goal_record_id(asp, goal), goal):
                 continue
 
-            # Structured preconditions (cheap filter; strings stay on the LLM path).
+            # Structured preconditions (strings stay on the LLM path). The ONE
+            # expensive filter: built here, EVALUATED after this loop for the goals
+            # the cheap filters below keep (_eval_staged_preconditions, ).
             # SYMMETRY: must be the logical complement of the struct_pc check in
             # collect_blocked. If you change one, change the other.
             # No try/except on the import — predicate is a required sibling module;
@@ -3386,18 +3543,6 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             fw = goal.get("fire_when")
             if isinstance(fw, dict) and "type" in fw:
                 struct_pcs.append(fw)
-            if struct_pcs:
-                from predicate import evaluate_all as _eval_preconditions
-                # NOTE: do NOT name this `results` — outer `results = []` (L644)
-                # is the candidate accumulator and L820 appends to it. Function
-                # scope means a `results = ...` assignment here would clobber
-                # the accumulator and L822 would return the wrong object type.
-                # Filed as fresh-eyes-code F-001 (alpha-fec, msg-715), fixed
-                # in  — the regression came in with commit 0f42275.
-                pc_results = _eval_preconditions(struct_pcs, mode="fail_fast",
-                                                 include_skippable=False)
-                if any(not r.passed for r in pc_results):
-                    continue
 
             # Agent eligibility check (filters user-only AND other-agent goals)
             participants = _ensure_list(goal.get("participants"), ["agent"])
@@ -3498,19 +3643,28 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
             if runner_caps and not goal_is_locally_executable(goal, runner_caps):
                 continue
 
-            # Lane-pin skip (): drop goals the CLAIM-TIME lane-pin gate
-            # would refuse for this agent, so a pinned agent's top-K is in-lane
-            # instead of ranking, surfacing and then being refused at claim. A pin
-            # is exclusionary and no additive selector mechanism can express it
-            # (guard-2912). LAST filter, mirroring collect_blocked branch 8, its
-            # inverse: a dropped goal is classified there as not_my_lane, so it is
-            # visible in exactly one direction (guard-1698) and the dropped ids
-            # are reported (_LANE_PINNED_OUT -> cmd_select's pinned_out_count).
-            if lane_pin_check is not None and lane_pin_check(goal) is not None:
-                _LANE_PINNED_OUT.add(goal.get("id"))
-                continue
+            staged.append((goal, asp, struct_pcs))
 
-            results.append({"goal": goal, "aspiration": asp, "source": source})
+    # Structured preconditions, then the lane-pin skip, for the staged goals in
+    # their original order. Only the ORDER of the filters changed ():
+    # each one is a pure test of the goal, so the candidate set is the one the
+    # old inline order produced.
+    verdicts = _eval_staged_preconditions([pcs for _, _, pcs in staged])
+    for (goal, asp, _pcs), passed in zip(staged, verdicts):
+        if not passed:
+            continue
+        # Lane-pin skip (): drop goals the CLAIM-TIME lane-pin gate
+        # would refuse for this agent, so a pinned agent's top-K is in-lane
+        # instead of ranking, surfacing and then being refused at claim. A pin
+        # is exclusionary and no additive selector mechanism can express it
+        # (guard-2912). LAST filter, mirroring collect_blocked branch 8, its
+        # inverse: a dropped goal is classified there as not_my_lane, so it is
+        # visible in exactly one direction (guard-1698) and the dropped ids
+        # are reported (_LANE_PINNED_OUT -> cmd_select's pinned_out_count).
+        if lane_pin_check is not None and lane_pin_check(goal) is not None:
+            _LANE_PINNED_OUT.add(goal.get("id"))
+            continue
+        results.append({"goal": goal, "aspiration": asp, "source": source})
 
     return results
 
@@ -4131,8 +4285,9 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
             # command_succeeds predicates that opt in with cache_ttl_minutes
             # (, 2026-10-28) -- whose only readers are predicate.py and
             # its own tests (grep-measured across core/ and .claude/ 2026-09-21)
-            # — and collect_candidates evaluates the identical predicate set on
-            # every ordinary selector run, so both memos keep refreshing.
+            # — and collect_candidates evaluates the same predicates for every
+            # goal its cheap filters keep (), so both memos keep
+            # refreshing for any goal that can become a candidate.
             if _skip_tail:
                 continue
 
@@ -5321,6 +5476,10 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         1 if remaining is not None and remaining <= 7 else
         0.5 if remaining is not None and remaining <= 30 else
         0.25 if remaining is not None and remaining <= 90 else 0)
+    # : the goal's OWN deadline only, never the aspiration's inherited one
+    # ( gives a whole lane a gentle pull; flooring it would lift all of it).
+    # Read by apply_deadline_floor through the sparse row key `deadline_floor_days`.
+    _own_deadline_days = remaining if (goal.get("resolves_by") or goal.get("deadline")) else None
 
     # 3. agent_executable (+2 if current agent is eligible)
     participants = _ensure_list(goal.get("participants"), ["agent"])
@@ -5790,8 +5949,9 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # penalty assumes to be absent.
     #
     # THE TWO TERMS WERE SIZED INDEPENDENTLY AND CANCEL EXACTLY. pull_boost is
-    # +4.0 (sized against exploration-noise width, deliberately capped below
-    # directive_boost 4.5) and per_goal_saturation is raw -5.0 x weight 0.8 =
+    # +4.0 (sized against exploration-noise width, deliberately kept below the 4.5 a
+    # 3.0-raw directive adds at the seed weight) and per_goal_saturation is raw -5.0 x
+    # weight 0.8 =
     # -4.0. Neither config block references the other. Measured 2026-08-30 on the
     # live store:  -- pull_boost own HARDCODED carrier_consumer_goal --
     # scored 11.25 at RANK 370 of 1392 WITH the boost fully applied, because it
@@ -5826,11 +5986,12 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # alternative costs a measured zero (blast radius on the live store this day:
     # 0 of 1388 candidates carry per_goal_saturation at all).
     #
-    # WORTH KNOWING WHILE READING THE CONFIG COMMENTS: aspirations.yaml says
-    # pull_boost is "kept BELOW directive_boost's 4.5 raw max", but pull_boost is
-    # a POST-WEIGHT flat add to the final score while 4.5 is a PRE-WEIGHT raw
-    # ceiling. Those are not the same units, so that comparison does not mean what
-    # it reads as; the real margin is whatever the weight makes it.
+    # WORTH KNOWING WHILE READING THE CONFIG COMMENTS: they set pull_boost against the
+    # 4.5 one 3.0-raw directive adds at the seed weight. pull_boost is a flat add to
+    # the FINAL score, while that 4.5 moves with WEIGHTS["directive_boost"], and
+    # directive_boost has no ceiling at all (an unclamped sum, ). The
+    # comparison is a reference point and not a bound; the real margin is whatever the
+    # weight and the stacked directives make it.
     #
     # NOTE the pre-existing test of the invariant asserts only
     # load_pull_boost_config()["boost"] <= 4.5 -- a CONFIG VALUE -- so it cannot
@@ -6019,6 +6180,13 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
         goal.get("release_negatives"), datetime.now())
+    # The newest kind=not-due entry inside its 2 h window, unless the goal is recurring
+    # or its deferred_until is the releaser's own later time, so a worker's walk on ANY
+    # box skips a goal another Body just found not due. Sparse too.
+    _not_due_release_at = reducer_selection_policy.latest_not_due_release_at(
+        goal.get("release_negatives"), datetime.now(),
+        recurring=bool(goal.get("recurring")),
+        deferred_until=goal.get("deferred_until"))
 
     return {
         "goal_id": goal.get("id"),
@@ -6059,6 +6227,12 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # the only evidence a Body declined the goal on role grounds. Sparse key.
         **({"role_release_at": _role_release_at} if _role_release_at else {}),
         **({"locus_release_boxes": _locus_release_boxes} if _locus_release_boxes else {}),
+        **({"not_due_release_at": _not_due_release_at} if _not_due_release_at else {}),
+        # : sparse. Present only while the goal's OWN deadline is inside the
+        # floor window (0 <= days <= window_days) and the floor is enabled; the
+        # post-scoring apply_deadline_floor is its sole reader.
+        **({"deadline_floor_days": _own_deadline_days}
+           if _deadline_floor_in_window(_own_deadline_days, DEADLINE_FLOOR_CONFIG) else {}),
         "skill": goal.get("skill"),
         "category": category,
         "tags": _ensure_list(goal.get("tags")),
@@ -6283,8 +6457,10 @@ def apply_starvation_boost(scored, config):
     population. Recurring goals are skipped (recurring_urgency already covers them).
     The lift ramps linearly from 0 at min_age_hours to max_boost at
     full_boost_age_hours, is scaled by the goal's priority_multiplier (HIGH-only by
-    default), and is clamped at max_boost. max_boost defaults BELOW directive_boost's
-    4.5 raw ceiling so a fresh user directive still outranks a starved goal.
+    default), and is clamped at max_boost. max_boost defaults BELOW the 4.5 one 3.0-raw
+    directive adds at the seed weight (a reference point, not a ceiling:
+    directive_boost is an unclamped sum, g-115-11004), so a single fresh user
+    directive still outranks a starved goal.
 
     Mutates and returns ``scored`` in place; records the lift in each boosted
     candidate's breakdown + raw for telemetry. Same in-place + no-op-when-disabled
@@ -6438,9 +6614,11 @@ def apply_fan_in_boost(scored, all_aspirations, config):
     is ~U(0, 1.220) on 100% of candidates. The acceptance bar is a goal with 3
     HIGH dependents outranking a SAME-PRIORITY lane goal, whose deterministic
     deficit is ~0, so the boost need only clear the noise width -- 3 x 1.2 = 3.6
-    clears 1.220 about threefold. The cap holds the total BELOW directive_boost's
-    4.5 raw ceiling, so a fresh USER directive still outranks a machine-derived
-    fan-in: the same ordering argument both sibling passes make for their own 4.0.
+    clears 1.220 about threefold. The cap holds the total BELOW the 4.5 one
+    3.0-raw directive adds at the seed weight (a reference point, not a ceiling:
+    directive_boost is an unclamped sum, g-115-11004), so a single fresh USER
+    directive still outranks a machine-derived fan-in: the same ordering argument
+    both sibling passes make for their own 4.0.
 
     NO-REGRESSION BY CONSTRUCTION: a goal nothing depends on gets no map entry
     and is scored byte-identically, which on this queue is the overwhelming
@@ -6739,6 +6917,115 @@ def reapply_substantive_demotion_cap(scored, config):
         s["raw"]["substantive_demotion_recap_applied"] = True
         s["score"] = new_score
         s.setdefault("breakdown", {})["substantive_demotion"] = round(new_score - pre, 2)
+    return scored
+
+
+def _deadline_floor_in_window(days, config):
+    """True when `days` (days until a goal's OWN deadline, as days_until returns it)
+    is inside the floor window, 0 <= days <= window_days, and the floor is enabled.
+
+    ONE predicate for the emitter (score_goal) and the pass, so they cannot differ.
+    A PAST deadline (days < 0) is never inside it: a stale copy of a superseded
+    resolves_by (guard-5038) would otherwise pin its goal above the pool for good.
+    """
+    return (bool(config.get("enabled")) and days is not None
+            and 0 <= days <= int(config.get("window_days", 1)))
+
+
+def apply_deadline_floor(scored, config, agent_name, agent_dir=None):
+    """Hard-deadline floor (): a goal whose OWN deadline is within
+    window_days ranks above the whole pool, whatever the directive terms say.
+
+    THE DEFECT. deadline_urgency tops out at raw 3 (weight 1.0) while directive_boost
+    is an UNCLAMPED SUM: directive_boost_score adds the `weight:` of every live
+    directive naming the goal or its category, and the strategic-focus weight rides on
+    top, so nothing bounds it (the ceiling the config comments used to cite is the 4.5
+    one 3.0-raw directive adds at the seed weight 1.5: a reference point, not a limit).
+    Measured in
+    the filer's source runs: a HIGH goal due the next day ranked 10th (13.04) behind
+    a +6.0-boosted goal (14.59) and needed a --deviation to claim, and 35 of 120
+    candidates carried +6.0 or +7.5. A SECOND instance had a different competitor: a
+    MEDIUM hypothesis-resolution goal whose claim window closed at 04:02 sat at list
+    position 445 of 2,901, and the largest term in 370 of the 443 rows above it was
+    completion_pressure, not directive_boost. So no re-weighting of one term closes
+    this, and a clamp on directive_boost would not have moved that goal at all.
+
+    WHY A FLOOR RELATIVE TO THE POOL. A held row's score becomes at least
+    pool_top + margin, pool_top being the highest score among rows NOT held, so it
+    beats every term, penalty and noise draw at once by construction, on whatever
+    pool the day brings (rb-7501: a precedence written as one additive term is only
+    as strong as the largest opposing swing; guard-5601: a term sized against one
+    reference can be cancelled by another). Boost-only: no score decreases, and the
+    held rows move by ONE common shift, so the gaps between them are unchanged and
+    their own order stands.
+
+    WHO IS HELD (all of):
+      * the goal's OWN resolves_by/deadline is 0..window_days days out (score_goal
+        emits it as the sparse row key `deadline_floor_days`). An INHERITED
+        aspiration deadline never holds: g-318-04's long-horizon ramp gives a lane a
+        gentle pull, and flooring it would lift the whole lane.
+      * not past due. An overdue row keeps its raw 3 but is not floored (see
+        _deadline_floor_in_window).
+      * priority in config["priorities"] (HIGH and MEDIUM by default: the filer's
+        scope said HIGH, and the MEDIUM instance above is why it is widened),
+        non-recurring (recurring rows carry cadence urgency and the demotion cap),
+        and agent_executable.
+      * claimable by THIS Body: the _strategic_focus_claimable predicate and the
+        split_reducer_bound role gate the post-sort hoists use (g-115-10686,
+        g-115-13107). A floor that held a routed-away or reducer-bound row would put
+        it at the top of every walk and watch the claim be refused each time.
+
+    NO-REGRESSION BY CONSTRUCTION: a goal with no own deadline in the window carries
+    no key and gets no lift, so selection is byte-identical outside the held set.
+
+    LIMITS, stated so they are not read as coverage. Day granularity, as in the
+    deadline_urgency ladder (a date-only value means the end of that day). The floor
+    ranks a goal that is IN `scored`; it cannot rescue one the collect stage dropped
+    as blocked, deferred or claimed (rb-9584). Every held row outranks the pool, so a
+    day with many deadlines turns the day over to them, in their own order. The drain
+    lane may still take index 0 on its cadence; the policy hoists after it yield to a
+    held row (`deadline_floor_held`, read in cmd_select).
+
+    Mutates and returns ``scored`` in place. Lifted rows record
+    `breakdown.deadline_floor` (the shift) and `raw.deadline_floor_pre_score`; every
+    held row, lifted or not, carries `deadline_floor_held`.
+    """
+    if not config.get("enabled") or not scored:
+        return scored
+    prios = set(config.get("priorities") or ())
+    held = []
+    for s in scored:
+        if s.get("recurring"):
+            continue
+        if not _deadline_floor_in_window(s.get("deadline_floor_days"), config):
+            continue
+        raw = s.get("raw") or {}
+        if _PRIORITY_NUM_TO_NAME.get(raw.get("priority")) not in prios:
+            continue
+        if raw.get("agent_executable", 0) <= 0:
+            continue
+        if not _strategic_focus_claimable(s, agent_name):
+            continue
+        held.append(s)
+    if not held:
+        return scored
+    held, _gated = split_reducer_bound(held, agent_dir)
+    if not held:
+        return scored
+    held_ids = {id(s) for s in held}
+    pool = [s["score"] for s in scored if id(s) not in held_ids]
+    for s in held:
+        s["deadline_floor_held"] = True
+    if not pool:
+        return scored
+    target = round(max(pool) + float(config.get("margin", 0.5)), 2)
+    lift = round(target - min(s["score"] for s in held), 2)
+    if lift <= 0:
+        return scored  # the held rows already clear the pool by the margin
+    for s in held:
+        s.setdefault("raw", {})["deadline_floor_pre_score"] = s["score"]
+        s["score"] = round(s["score"] + lift, 2)
+        s.setdefault("breakdown", {})["deadline_floor"] = lift
     return scored
 
 
@@ -7232,7 +7519,7 @@ def split_reducer_bound(rows, agent_dir):
 
 
 def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
-                                agent_dir=None):
+                                agent_dir=None, deadline_held=False):
     """Hard selection-time floor for the standing user directive ().
 
     REORDERS so ONE directive-lane goal takes the top slot whenever that lane
@@ -7278,6 +7565,13 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     stealing a correction defers it another full K-cycle. The floor carries no
     cadence bound and can take the very next invocation, so it yields.
 
+    WHY IT ALSO YIELDS TO A HELD HARD-DEADLINE ROW (g-115-11004). apply_deadline_floor
+    lifts a goal whose own deadline is within a day above the whole pool. This floor
+    would otherwise hoist lane work over it on EVERY call, so while the lane has
+    claimable work the lifted goal could never reach the sanctioned top, which is the
+    starvation the deadline floor exists to end. The yield lasts only while a held
+    row is at the top, i.e. inside the deadline window.
+
     NOMINEES ARE FILTERED BY lane_nominee_exclusion, the shared source of the
     directive's exclusion classes (g-115-5354) -- recurring sweeps (clause ii),
     hypothesis-resolution goals (clause i), and owner-PARKED goals. This site
@@ -7302,6 +7596,7 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     """
     status = {"lanes": [], "pool_lane_rows": 0, "claimable": 0,
               "picked": None, "yielded_to_drain_lane": False,
+              "yielded_to_deadline_floor": False,
               "honored_by_merit": False,
               "role_excluded_reducer_only": 0, "role_excluded_role_released": 0}
     if not agent_name or not scored:
@@ -7334,6 +7629,10 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
 
     if drain_lane_fired:
         status["yielded_to_drain_lane"] = True
+        return None, status
+
+    if deadline_held:
+        status["yielded_to_deadline_floor"] = True
         return None, status
 
     # Already honored: the scorer's own top eligible pick is lane work.
@@ -8034,6 +8333,8 @@ def _brief_rows(scored, n):
             **({"role_release_at": row["role_release_at"]} if row.get("role_release_at") else {}),
             # The walk reads only this brief: a box named here skips the row ().
             **({"locus_release_boxes": row["locus_release_boxes"]} if row.get("locus_release_boxes") else {}),
+            # Every box's walk skips a row released not-due inside its window.
+            **({"not_due_release_at": row["not_due_release_at"]} if row.get("not_due_release_at") else {}),
         })
     return brief
 
@@ -8363,6 +8664,19 @@ def cmd_select(args):
     # boosts that just fired. See reapply_substantive_demotion_cap.
     reapply_substantive_demotion_cap(scored, RECURRING_CONFIG)
 
+    # Hard-deadline floor (): a goal whose OWN deadline is within
+    # window_days is lifted above the whole pool, which the directive terms cannot
+    # otherwise be made to respect (directive_boost is an unclamped sum). Runs AFTER
+    # every score term and the demotion re-cap, so it sees the FINAL pool top, and
+    # BEFORE the sort so the lift drives the ranking. Boost-only, and inert for a goal
+    # with no own deadline in the window. See apply_deadline_floor. Fail-open: a floor
+    # bug must never suppress the ranked output every agent depends on.
+    try:
+        apply_deadline_floor(scored, DEADLINE_FLOOR_CONFIG, AGENT_NAME, AGENT_DIR)
+    except Exception as e:  # pragma: no cover - defensive; floor must never block
+        print(f"[goal-selector] deadline floor error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+
     # Sort: highest score first, then MOST OVERDUE first among equal scores, then
     # lower aspiration id, then lower goal id. See candidate_sort_key for why
     # the overdue tiebreak exists (the  stall, 2026-08-17).
@@ -8393,6 +8707,16 @@ def cmd_select(args):
         print(f"[goal-selector] drain-lane error "
               f"({type(e).__name__}: {e})", file=sys.stderr)
 
+    # HELD HARD-DEADLINE ROW (). apply_deadline_floor lifted every goal whose
+    # own deadline is within window_days above the pool, so such a row is at index 0
+    # unless the drain lane just took the slot. Read ONCE here and handed to the three
+    # policy hoists below, which yield to it: a commitment with a date outranks a
+    # standing preference or a re-detection nudge, and the yield ends with the window.
+    # Without it the strategic-focus floor (no cadence bound) would hoist lane work
+    # over the lifted goal on every call, and the goal would never reach the
+    # sanctioned top while the lane has claimable work.
+    _dl_held = bool(scored) and bool(scored[0].get("deadline_floor_held"))
+
     # STRATEGIC-FOCUS FLOOR (). Runs AFTER the drain lane so it can yield
     # to a live lane pick rather than re-starve it (guard-2331 direction B), and
     # BEFORE write_scorer_verdict below so the sidecar records the hoist as the
@@ -8415,7 +8739,7 @@ def cmd_select(args):
     try:
         _sf_pick, _sf_floor_status = apply_strategic_focus_floor(
             scored, AGENT_NAME, drain_lane_fired=(_lane_pick is not None),
-            agent_dir=AGENT_DIR)
+            agent_dir=AGENT_DIR, deadline_held=_dl_held)
         emit_strategic_focus_floor_banner(_sf_pick, _sf_floor_status)
         _sf_inert_warnings = emit_strategic_focus_inert_banner(_sf_floor_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
@@ -8442,7 +8766,8 @@ def cmd_select(args):
     try:
         _od_pick, _od_status = apply_owned_redetection_floor(
             scored,
-            prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None),
+            prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None
+                               or _dl_held),
             agent_dir=AGENT_DIR)
         _od_banner = emit_owned_redetection_banner(_od_pick, _od_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
@@ -8490,7 +8815,7 @@ def cmd_select(args):
         _ro_pick, _ro_status = apply_reducer_only_floor(
             scored, AGENT_DIR,
             prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None
-                               or _od_pick is not None
+                               or _od_pick is not None or _dl_held
                                or bool(_sf_floor_status.get("honored_by_merit"))))
         emit_reducer_only_floor_banner(_ro_pick, _ro_status)
     except Exception as e:  # pragma: no cover - defensive; policy must never block

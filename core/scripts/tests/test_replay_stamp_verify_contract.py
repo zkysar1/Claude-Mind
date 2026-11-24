@@ -12,10 +12,13 @@ absent from the batched surface while an independent per-id read confirmed the w
 
 That inversion is what these tests exist to keep out.
 """
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _bash_helpers import BASH  # noqa: E402
@@ -27,6 +30,7 @@ def _body():
     return SCRIPT.read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: NTFS keeps no execute bit (os.stat reads 0o100666)")
 def test_script_exists_and_is_executable():
     assert SCRIPT.is_file(), f"{SCRIPT} is missing"
     assert SCRIPT.stat().st_mode & 0o111, f"{SCRIPT} is not executable"

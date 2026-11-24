@@ -22,9 +22,9 @@ Contract: `core/config/conventions/character-loop.md`.
 
 ## Iteration 1 (once, right after /start)
 
-1. Bash: `bash core/scripts/character-next.sh --first` (if it prints an `error` row instead of the
-   context, go to the loop). If it prints `{"next": "idle"}` instead, do the `idle` row of the
-   table below and go no further.
+1. Bash: `bash core/scripts/character-next.sh --first` (if it prints `{"next": "idle"}`, do the `idle`
+   row of the table below and go no further; if it prints an `error` row instead of the context, go
+   to the loop)
 2. Do what it says: exactly ONE aspire with the Bash tool, then
    `bash core/scripts/character-record.sh --source <source> <goal-id> done "first aspire"`,
    with the source its goal line names.

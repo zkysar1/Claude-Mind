@@ -23,6 +23,9 @@
 #   ARGV_POS[]      the positionals, in order (0-indexed)
 #   ARGV_VALUE_FILE path given to --value-file, or ""
 #   ARGV_VALUE_STDIN 1 if --value-stdin was passed, else 0
+#   ARGV_EXPECT_KEY  the content key given to --expect-key, or "" (OPT-IN: the flag exists only for
+#                   a wrapper that sets ARGV_ALLOW_EXPECT_KEY=1 before the parse; see
+#                   argv_strict_expect_echo_check at the end of this file, )
 # On refusal it prints a diagnostic to stderr and exits 2.
 #
 # EXIT 2 IS PART OF THE CONTRACT — not merely "non-zero". The wrappers' daemon
@@ -35,6 +38,9 @@ argv_strict_usage() {
     {
         printf 'Usage: %s takes exactly %s positional argument(s).\n' "$script" "$maxpos"
         printf '  Optional: --value-file <path> | --value-stdin  (for long values)\n'
+        if [ "${ARGV_ALLOW_EXPECT_KEY:-0}" = "1" ]; then
+            printf '  Optional: --expect-key <content key>  (refuse the write unless the record this id holds has that key)\n'
+        fi
         printf '  There are no other flags; anything else is refused (exit 2).\n'
     } >&2
 }
@@ -46,8 +52,35 @@ argv_strict_parse() {
     ARGV_POS=()
     ARGV_VALUE_FILE=""
     ARGV_VALUE_STDIN=0
+    ARGV_EXPECT_KEY=""
 
     while [ $# -gt 0 ]; do
+        # --expect-key is OPT-IN (). This parser is shared by wrappers whose daemon
+        # endpoint never reads the parameter, and accepting a flag they would then DROP is the
+        # defect this file exists to remove: without the opt-in it falls through to the
+        # unknown-option refusal below, exit 2, as before.
+        if [ "${ARGV_ALLOW_EXPECT_KEY:-0}" = "1" ]; then
+            case "$1" in
+                --expect-key|--expect-key=*)
+                    if [ "$1" = "--expect-key" ]; then
+                        if [ $# -lt 2 ]; then
+                            printf '%s: --expect-key requires a content key\n' "$script" >&2
+                            argv_strict_usage "$script" "$maxpos"; exit 2
+                        fi
+                        ARGV_EXPECT_KEY="$2"; shift 2
+                    else
+                        ARGV_EXPECT_KEY="${1#--expect-key=}"; shift
+                    fi
+                    # An EMPTY key is refused here, not skipped: it would send no assertion
+                    # at all while the caller believes it made one.
+                    if [ -z "$ARGV_EXPECT_KEY" ]; then
+                        printf '%s: --expect-key needs the content key, got an empty value — refusing.\n' "$script" >&2
+                        argv_strict_usage "$script" "$maxpos"; exit 2
+                    fi
+                    argv_strict_refuse_flaglike_value "$script" --expect-key "$ARGV_EXPECT_KEY"
+                    continue;;
+            esac
+        fi
         case "$1" in
             --value-file)
                 if [ $# -lt 2 ]; then
@@ -363,4 +396,44 @@ argv_strict_resolve_value() {
     else
         printf '%s' "$positional"
     fi
+}
+
+# argv_strict_expect_echo_check <script-name> <response-json>   ()
+#
+# WHAT --expect-key PROMISES AND WHAT CAN BREAK THE PROMISE. The daemon refuses a set-field
+# write whose id no longer names the record the caller means (the record's content key is not
+# the one asserted, or the id has a re-id'd successor and no key was given). The refusal is
+# the daemon's, and a daemon that PREDATES the parameter ignores it and still answers 200
+# (guard-5505): the write lands unasserted while the caller believes it was checked. So a
+# caller that sent a key must see proof the compare RAN. The daemon echoes it as
+# precondition{checked, expect_key}; this prints it on stderr as
+#     [<script>] precondition_checked record-key=<key>
+# and, when the echo is missing or names another key, exits 5 — distinct from the argv
+# refusal (2), the guard refusal (3) and the daemon's own refusals (1). The write HAS landed
+# in that case, which the message says: the record was already printed above it.
+#
+# Call it after the wrapper has printed a 200. A no-op when no --expect-key was given.
+# Needs rt_python_launcher, so source _runtime.sh first. Same shape as the update-goal
+# wrapper's precondition_checked line, whose callers also require it.
+argv_strict_expect_echo_check() {
+    local script="$1" resp="$2" got
+    [ -n "${ARGV_EXPECT_KEY:-}" ] || return 0
+    # shellcheck disable=SC2086
+    got="$(printf '%s' "$resp" | EXPECT="$ARGV_EXPECT_KEY" $(rt_python_launcher) -c "
+import json, os, sys
+want = os.environ['EXPECT'].strip().lower()
+pc = json.load(sys.stdin).get('precondition') or {}
+print(want if pc.get('checked') and pc.get('expect_key') == want else '')
+")"
+    if [ -n "$got" ]; then
+        printf '[%s] precondition_checked record-key=%s\n' "$script" "$got" >&2
+        return 0
+    fi
+    {
+        printf '%s: --expect-key was sent but the daemon answered 200 with no precondition echo — the\n' "$script"
+        printf '  compare did NOT run: this daemon predates --expect-key and ignored it (guard-5505).\n'
+        printf '  The write HAS landed (the record is printed above). Check it is the record you meant,\n'
+        printf '  and restart the daemon so it loads this release before relying on --expect-key.\n'
+    } >&2
+    exit 5
 }

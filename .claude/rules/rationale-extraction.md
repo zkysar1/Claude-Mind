@@ -124,6 +124,6 @@ extract to `core/config/rationale/`. Otherwise inline.
 
 Pattern formalized 2026-04-19 to 2026-04-20 across three rationale files
 (`signal-mutation.md`, `circuit-breaker.md`, `maintenance-tick.md`). Formal
-convention decided in g-115-127 (rb-375), filed as user-gated goal g-115-140.
+convention decided in g-115-127 (rb-375@ayoai-mind), filed as user-gated goal g-115-140.
 The three existing files already implement the pattern — this rule makes it
 discoverable for future extractions.

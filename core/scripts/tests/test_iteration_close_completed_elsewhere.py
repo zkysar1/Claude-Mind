@@ -168,11 +168,12 @@ def test_the_refusal_leaves_no_retry_and_no_revert_for_the_trap_to_print(tmp_pat
     assert not (tmp_path / "probe-called").exists(), "the trap probed the store after a clean refusal"
 
 
-def test_a_later_refusal_keeps_the_traps_retry_and_revert():
+def test_a_later_refusal_keeps_the_traps_retry():
     """POSITIVE CONTROL for the test above: without the flag the same trap still prints the
-    plain retry and the conditional revert, so the short-circuit is the guard's alone."""
+    plain retry, so the short-circuit is the guard's alone. No branch prints a revert any
+    more (2026-11-24)."""
     stderr = _recovery_only("pending")
-    assert "Retry:" in stderr and "Revert (mark pending)" in stderr, stderr
+    assert "Retry:" in stderr and "Revert (mark pending)" not in stderr, stderr
     assert "Refused before any write" not in stderr, stderr
 
 

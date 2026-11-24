@@ -1,4 +1,4 @@
-# Log-Statement Credential Gate (guard-4525, guard-7377, g-306-572)
+# Log-Statement Credential Gate (guard-4525@ayoai-mind, guard-7377@ayoai-mind, g-306-572)
 
 A write-time gate on the Write / Edit / MultiEdit hook. It refuses a Python write that ADDS a log
 statement carrying a whole object that holds credentials: a header block, an argument list, an
@@ -47,14 +47,14 @@ allowed (the gate cannot tell what changed), and so is a file over `MAX_SOURCE_B
 
 ## No override
 
-There is none, by design (guard-5502). The refusal names the lines and what each statement writes, never
+There is none, by design (guard-5502@ayoai-mind). The refusal names the lines and what each statement writes, never
 the code, and names no flag that waives the gate: the way through is to write the statement the rule asks
 for. The registry entry has `override_flag: null`.
 
 ## Telemetry
 
 One gate-firings row per refusal, per write whose file holds a statement of this shape that is not new,
-and per fail-open; a clean parse leaves none. `extra.decision_path` (guard-502):
+and per fail-open; a clean parse leaves none. `extra.decision_path` (guard-502@ayoai-mind):
 
 | decision_path | decision | meaning |
 |---|---|---|

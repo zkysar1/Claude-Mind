@@ -49,7 +49,7 @@ The `PreToolUse[Agent|Task]` hook `core/scripts/agent-spawn-check.sh`
 2. **Deliverables list** — a line starting `Deliverables:` followed, within
    10 lines, by at least one FILE or RECORD name (a path with a directory
    component or extension, or a record id like `g-115-12588`,
-   `msg-20261016-221918-alpha-477`, `guard-323`).
+   `msg-20261016-221918-alpha-477`, `guard-323@ayoai-mind`).
 3. **Primer** — the builder's `AGENT CONTEXT` block: run
    `bash core/scripts/build-agent-context.sh --category <cat> --role <role>`
    and paste its output into the brief. (The builder's output contains the
@@ -76,7 +76,7 @@ prompt; omitting it is a refusal, not a style preference.
 in `settings.json` (`PreToolUse` matchers `Agent`/`Task`/`task` →
 `core/scripts/agent-spawn-check.sh`). A live session takes a hook-definition
 change at its next tool call on current builds (`promotion-runbook.md` Phase 6
-step 2; rb-9625), so the live-plant default applies; the residents-restart
+step 2; rb-9625@ayoai-mind), so the live-plant default applies; the residents-restart
 fallback (USER-executed) is only for a harness build that predates the
 settings refresh.
 
@@ -134,12 +134,12 @@ Agent(team_name="{team}", name="{id}",
 
 The parent keeps the claim, the verification and the close. A subagent never
 claims, closes or marks a goal complete, and never posts to the board. Its
-report is a claim, not a write receipt (guard-7624): before the parent uses a
+report is a claim, not a write receipt (guard-7624@ayoai-mind): before the parent uses a
 figure, a write or a verdict from it, the parent re-derives that from the
 stores through their own read paths, because the delegate's own writes (its
-note, its post, its report) are one source, not corroboration (guard-6737).
+note, its post, its report) are one source, not corroboration (guard-6737@ayoai-mind).
 The parent makes the report checkable by briefing the durable home of every
-artifact (guard-7561) and a script for every figure (rb-12871).
+artifact (guard-7561@ayoai-mind) and a script for every figure (rb-12871@ayoai-mind).
 
 The primer prints the rule for both roles in three lines. Their one source is
 `SPAWN_RULE_LINES` in `core/scripts/build-agent-context.py`; this section
@@ -149,8 +149,8 @@ the primer for both roles and this quote, so a reword lands in one place:
 ```
 ── WHO CLAIMS, VERIFIES AND CLOSES ──
 1. Your parent keeps the claim, the verification and the close: never claim, close or mark a goal complete, and never post to the board.
-2. Your report is a claim, not a write receipt: your parent re-derives what it uses from the stores before relying on it, and your own writes are one source, not corroboration (guard-7624, guard-6737).
-3. Make it checkable: name the durable home of every artifact and the command that printed every figure, and say what you did not check (guard-7561, rb-12871).
+2. Your report is a claim, not a write receipt: your parent re-derives what it uses from the stores before relying on it, and your own writes are one source, not corroboration (guard-7624@ayoai-mind, guard-6737@ayoai-mind).
+3. Make it checkable: name the durable home of every artifact and the command that printed every figure, and say what you did not check (guard-7561@ayoai-mind, rb-12871@ayoai-mind).
 ```
 
 **Worked example** — `msg-20261015-094548-bravo-155` (coordination board,
@@ -215,7 +215,7 @@ measured the options the goal named and rejected both:
   `ZAKCODE_SESSION` on zakcode boxes; `CLAUDECODE` on Claude Code boxes)
   that LACKS `MIND_SID` — the stamp the parent-side PreToolUse hook
   (`bash-agent-inject.py`) injects unconditionally onto every parent Bash
-  call (guard-341 / rb-386) — is an unmarked writer: refused as default
+  call (guard-341@ayoai-mind / rb-386@ayoai-mind) — is an unmarked writer: refused as default
   researcher. Non-harness processes (daemons, cron, human terminals) are
   allowed by design: the guard must never wedge the fleet's maintenance.
   (`MIND_AGENT` is deliberately NOT a marker — it leaks into non-hook

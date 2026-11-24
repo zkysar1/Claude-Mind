@@ -75,7 +75,7 @@ is judged on the whole set:
   `context.net_bytes`.
 
 `--check` appends the HEAD total to its verdict line and FAILs while it is over
-the ceiling. That is corpus STATE, not a verdict on any one diff (guard-5436).
+the ceiling. That is corpus STATE, not a verdict on any one diff (guard-5436@ayoai-mind).
 
 ## Why a skill needs a CEILING and not a ratchet
 

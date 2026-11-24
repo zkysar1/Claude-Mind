@@ -237,6 +237,107 @@ def test_update_field_rejects_created(running_daemon):
         raise AssertionError("expected 400 rejecting created update")
 
 
+def _seed_unrepairable_record(agent_dir: Path, rec_id: str) -> None:
+    """A chat_session record as the pre-fix session-end hook wrote it: no
+    category, no content_path, created_at in place of created (g-115-11646)."""
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    rec = {"id": rec_id, "type": "chat_session", "summary": "legacy hook record",
+           "created_at": "2026-06-24T10:00:00"}
+    with (agent_dir / "experience.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+def _http_error(port, query):
+    try:
+        _post_json(port, "/v1/experience/update-field", query, None)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+    raise AssertionError("expected an HTTP error")
+
+
+def test_update_fields_repairs_record_missing_two_required_fields(running_daemon):
+    """ outcome 2: one field at a time can never repair it; the
+    `fields` batch does, in one call, and utilization feedback then lands."""
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    _seed_unrepairable_record(agent_dir, "exp-legacy-hook")
+    cp = _make_trace(project_root, "agents/alpha/experience/legacy-hook.md")
+
+    # Control: the single-field form refuses, each time, for the field still missing.
+    code, err = _http_error(port, {"id": "exp-legacy-hook", "field": "category",
+                                   "value": "chat"})
+    assert code == 400 and err["error"] == "validation_failed", err
+    assert "content_path" in err["detail"], err
+    code, err = _http_error(port, {"id": "exp-legacy-hook", "field": "content_path",
+                                   "value": cp})
+    assert code == 400 and "category" in err["detail"], err
+    stored = next(r for r in _live_records(agent_dir) if r["id"] == "exp-legacy-hook")
+    assert "category" not in stored and "content_path" not in stored, stored
+
+    # The batch repairs it in one call.
+    status, body = _post_json(port, "/v1/experience/update-field",
+                              {"id": "exp-legacy-hook",
+                               "fields": json.dumps({"category": "chat", "content_path": cp})},
+                              None)
+    assert status == 200, body
+    rec = json.loads(body)["record"]
+    assert rec["category"] == "chat" and rec["content_path"] == cp, rec
+    stored = next(r for r in _live_records(agent_dir) if r["id"] == "exp-legacy-hook")
+    assert stored["category"] == "chat" and stored["created_at"] == "2026-06-24T10:00:00"
+
+    # Utilization feedback (a retrieval_stats write through update-field) now lands.
+    status, body = _post_json(port, "/v1/experience/update-field",
+                              {"id": "exp-legacy-hook", "field": "retrieval_stats",
+                               "value": json.dumps({"retrieval_count": 4, "times_useful": 1,
+                                                    "times_noise": 2})}, None)
+    assert status == 200, body
+    assert json.loads(body)["record"]["retrieval_stats"]["times_noise"] == 2
+
+
+def test_update_fields_batch_with_retrieval_stats_recomputes_ratio(running_daemon):
+    project_root, port = running_daemon
+    cp = _make_trace(project_root, "agents/alpha/experience/batch-ur.md")
+    rec = {"id": "exp-batch-ur", "type": "research", "category": "c",
+           "summary": "summary text long enough here", "content_path": cp}
+    _post_json(port, "/v1/experience/add", {}, rec)
+    status, body = _post_json(port, "/v1/experience/update-field",
+                              {"id": "exp-batch-ur",
+                               "fields": json.dumps({"summary": "batch revised summary",
+                                                     "retrieval_stats": {"retrieval_count": 4,
+                                                                         "times_useful": 2}})},
+                              None)
+    assert status == 200, body
+    out = json.loads(body)["record"]
+    assert out["summary"] == "batch revised summary"
+    assert out["retrieval_stats"]["utility_ratio"] == 0.5, out
+
+
+def test_update_fields_rejections_write_nothing(running_daemon):
+    """created, a dotted name, a non-object, an empty object and a batch that
+    still fails validation are all refused, and the record is left as it was."""
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    cp = _make_trace(project_root, "agents/alpha/experience/rej.md")
+    rec = {"id": "exp-rej", "type": "research", "category": "c",
+           "summary": "summary text long enough here", "content_path": cp}
+    _post_json(port, "/v1/experience/add", {}, rec)
+    before = next(r for r in _live_records(agent_dir) if r["id"] == "exp-rej")
+
+    cases = [
+        ({"summary": "x", "created": "2020-01-01T00:00:00"}, "immutable_field"),
+        ({"summary": "x", "retrieval_stats.retrieval_count": 3}, "dotted_field_rejected"),
+        ({"content_path": "agents/alpha/experience/does-not-exist.md"}, "validation_failed"),
+    ]
+    for fields, want in cases:
+        code, err = _http_error(port, {"id": "exp-rej", "fields": json.dumps(fields)})
+        assert code == 400 and err["error"] == want, (fields, err)
+    for raw in ("[1, 2]", "{}", "not json"):
+        code, err = _http_error(port, {"id": "exp-rej", "fields": raw})
+        assert code == 400 and err["error"] == "bad_fields", (raw, err)
+    after = next(r for r in _live_records(agent_dir) if r["id"] == "exp-rej")
+    assert after == before, (before, after)
+
+
 def test_archive_goal_roundtrip(running_daemon):
     project_root, port = running_daemon
     agent_dir = project_root / "agents" / "alpha"

@@ -183,9 +183,12 @@ def _seed_body_heartbeat(project_root: Path, agent: str, sid: str) -> None:
     (d / "body-heartbeat").write_text("", encoding="utf-8")
 
 
-def _release(port: int, agent: str) -> tuple[int, dict]:
+def _release(port: int, agent: str, force: bool = True) -> tuple[int, dict]:
+    # : a release of a LIVE holder's claim is refused unless force_release is
+    # sent. The cases below assert the WARNING a release carries, so they force it;
+    # test_cross_agent_live_holder_release_is_refused_without_force sends no force.
     url = (f"http://127.0.0.1:{port}/v1/aspirations/release"
-           f"?id={GOAL_ID}&source=world")
+           f"?id={GOAL_ID}&source=world" + ("&force_release=test-fixture" if force else ""))
     req = urllib.request.Request(url, data=b"", method="POST")
     req.add_header("X-Mind-Agent", agent)
     req.add_header("X-Mind-Override-All", "test-fixture")
@@ -218,6 +221,18 @@ def test_cross_agent_live_holder_on_other_box_warns():
                 f"produce the g-115-4232 warning; got warnings={warns} {body}")
             assert "DIFFERENT AGENT" in warns[0], warns[0]
             assert HOLDER in warns[0], warns[0]
+
+
+def test_cross_agent_live_holder_release_is_refused_without_force():
+    os.environ["STORAGE_BACKEND"] = "local"
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        _seed_shard(world, HOLDER, last_active=_now(), in_flight_goal=GOAL_ID)
+        with DaemonFixture(world, agent=CALLER) as df:
+            _seed_holder_session(df.project_root, running_sid=None)
+            code, body = _release(df.port, CALLER, force=False)
+            assert code == 409 and "release_refused_live_holder" in json.dumps(body), (code, body)
+            assert HOLDER in json.dumps(body), body
 
 
 # --- 2. foreign mind working a DIFFERENT goal -> QUIET ----------------------

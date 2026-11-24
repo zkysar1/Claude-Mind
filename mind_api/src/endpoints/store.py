@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,7 +38,8 @@ from ..agent_paths import assert_not_cruft  # noqa: E402
 # amend_stamp_field value is byte-identical in format to `created` — the merge
 # compares these as normalized strings, so a format divergence would order them
 # wrongly. Private-by-underscore but same-package; the shared format IS the point.
-from ..store_registry import STORE_REGISTRY, apply_defaults, _stamp_now
+from ..store_registry import STORE_REGISTRY, apply_defaults, content_key, _stamp_now
+from ._jsonl_common import displacement_notice, find_displacers
 
 
 # ---------------------------------------------------------------------------
@@ -183,6 +185,36 @@ def _find(items: List[dict], spec, key) -> Optional[Tuple[int, dict]]:
         if rec.get(spec.id_field) == key:
             return (i, rec)
     return None
+
+
+def _record_desc(spec, rec: dict) -> str:
+    """One record as the identity refusals name it: its id, content key and created stamp."""
+    return (f"{rec.get(spec.id_field)} (key {content_key(spec, rec)}, "
+            f"created {rec.get('created')})")
+
+
+def _identity_refusal(spec, key, field_name: str, rec: dict,
+                      displacers: List[dict], expect_key: Optional[str]) -> str:
+    """Detail of a set-field refusal that names WHICH record an id means ().
+
+    Says what `key` holds now and which records were re-id'd off it, each with the
+    content key the caller passes as expect_key to say which one it means."""
+    held = _record_desc(spec, rec)
+    others = "; ".join(_record_desc(spec, r) for r in displacers)
+    if expect_key is not None:
+        why = (f"{key} holds {held}, not the record with key {expect_key}. "
+               + (f"Re-id'd off {key} by a concurrent-allocation collision: {others}."
+                  if others else
+                  f"No record was re-id'd off {key}, so the record you mean may have been "
+                  "dropped by a merge or changed identity."))
+    else:
+        why = (f"{key} names more than one record: it holds {held}, and a "
+               f"concurrent-allocation collision re-id'd {others} off it. A write by id alone "
+               f"cannot say which you mean, and a citation of {key} written before that merge "
+               "refers to one of the others.")
+    return (f"Refusing to write {field_name} on {key}: {why} NOTHING WAS WRITTEN. Re-issue "
+            f"against the id of the record you mean, or pass expect_key=<its key> to confirm "
+            f"which record {key} names.")
 
 
 def _commit(ctx, spec, path: Path, items: List[dict], summary: str) -> None:
@@ -538,7 +570,14 @@ def append(ctx) -> "Response":  # type: ignore[name-defined]
             _commit(ctx, spec, path, items,
                     f"store-append {ctx.query.get('store')} "
                     f"{rec.get(spec.id_field)}")
-            return Response.json({"ok": True, "record": rec})
+            body = {"ok": True, "record": rec}
+            # The key that names THIS record across a re-id (), returned beside
+            # the id so the author can cite it and later assert it (set-field expect_key).
+            # Absent for a store with no identity fields, so its answer is byte-identical.
+            ckey = content_key(spec, rec)
+            if ckey is not None:
+                body["content_key"] = ckey
+            return Response.json(body)
         near_dup_refusal: Dict[str, Any] = {}
         resp = file_locks.locked_rmw(path, _cycle)
         if near_dup_refusal:
@@ -754,6 +793,28 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
                               "query parameter 'value' required")
     value = _parse_value(value_str)
 
+    # Identity assertion (). An id names a record only until the next cross-box
+    # merge: when two boxes mint the same id the merge re-ids one of the two
+    # (`displaced_from`), so an update-by-id written before that merge lands on the OTHER
+    # record, with nothing in the answer to say so. `expect_key` is the caller's statement of
+    # WHICH record it means (store_registry.content_key: the merge identity, which the add
+    # path returns). Shape-checked here so a bad value costs no lock; compared inside the
+    # lock below, the only place it is atomic with the write. An empty value is refused:
+    # it would skip the assertion while the caller believes it made one.
+    expect_key = ctx.query.get("expect_key")
+    if expect_key is not None:
+        expect_key = expect_key.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{16}", expect_key):
+            return Response.error(
+                400, "invalid_expect_key",
+                "expect_key must be the 16 hex chars content_key returns, "
+                f"got {expect_key[:40]!r}")
+        if not spec.immutable_fields:
+            return Response.error(
+                400, "expect_key_unsupported",
+                f"store '{ctx.query.get('store')}' declares no identity fields, so its "
+                "records have no content key to assert.")
+
     # Erase mode ( u3b): the one write that may change an immutable field. A member's
     # forget blanks a guardrail's rule with it once the undo window is over. Refused before the
     # store is read unless the field is erasable here and this backend is a single box's: a rule
@@ -792,6 +853,20 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
                 return Response.error(
                     404, "not_found", f"{spec.id_field} {key} not found")
             idx, rec = found
+            # Which record does this id name NOW? () A displacer is a record the
+            # merge re-id'd OFF this id: its author still cites the id, and an unasserted
+            # write would land on the record that kept it. Refused before anything is
+            # changed, so a refusal writes nothing.
+            displacers = find_displacers(items, key)
+            if expect_key is not None:
+                if content_key(spec, rec) != expect_key:
+                    return Response.error(
+                        409, "expect_key_mismatch",
+                        _identity_refusal(spec, key, field_name, rec, displacers, expect_key))
+            elif displacers:
+                return Response.error(
+                    409, "displaced_id_unasserted",
+                    _identity_refusal(spec, key, field_name, rec, displacers, None))
             rec = apply_defaults(rec, spec.default_fields)
             if erase and rec.get("status") != "retired":
                 # Read inside the lock: a record un-retired since the sweep looked is shown again.
@@ -839,7 +914,19 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
             items[idx] = rec
             _commit(ctx, spec, path, items,
                     f"store-set-field {ctx.query.get('store')} {key} {field_name}")
-            return Response.json({"ok": True, "record": rec})
+            out = rec
+            if displacers:
+                # The annotation the read path adds (), on a COPY and after the
+                # commit: the notice is advice to this caller and is never stored.
+                out = dict(rec)
+                out["_displacement_notice"] = displacement_notice(key, displacers)
+            body = {"ok": True, "record": out}
+            if expect_key is not None:
+                # Echo that the compare RAN. A daemon that predates expect_key ignores the
+                # parameter and still answers 200 (guard-5505), so a caller that sent one
+                # must require this block.
+                body["precondition"] = {"checked": True, "expect_key": expect_key}
+            return Response.json(body)
         return file_locks.locked_rmw(path, _cycle)
     except OSError as e:
         return Response.error(500, "write_failed", str(e))

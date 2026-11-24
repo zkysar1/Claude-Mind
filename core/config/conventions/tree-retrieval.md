@@ -48,7 +48,7 @@ an absence probe must read `meta_lessons` too.** Measured 2026-09-23: 9,394 of
 11,094 active RB entries (84.7%) are universal. The "unreachable entries"
 lineage (g-115-4899, from 2026-08-04) parsed `reasoning_bank` only, and all 22
 records it called unreachable or reachable split exactly on this predicate
-(rb-11714; the capacity question is g-374-99).
+(rb-11714@ayoai-mind; the capacity question is g-374-99).
 
 **Default is metadata-only (2026-04-23).** Long-form body fields in the
 supplementary stores — reasoning bank `content`, meta lesson `content`,
@@ -124,7 +124,7 @@ Each tree node entry includes `match_channel` (how it was matched) and `match_sc
    and the daemon imports this same `_match_nodes` (`mind_api/src/world/tree.py:38`
    — no reimplementation), so a running daemon serves the OLD ranking until it
    next restarts. A live-path measurement taken before that reload shows
-   pre-fix numbers and is not evidence the fix failed (guard-742 class).
+   pre-fix numbers and is not evidence the fix failed (guard-742@ayoai-mind class).
    **Coverage boundary, stated so nobody re-derives it:** the pin is a UNIT
    test against `_match_nodes`; nothing asserts this behaviour THROUGH the
    daemon endpoint. `mind_api/tests/test_runtime_tree.py` does exercise
@@ -201,7 +201,7 @@ not pad).
   expansion (same rule as `_include_siblings`); the NEAREST marked ancestor
   wins when the chain carries several marks. No marks in the tree → the stage
   adds nothing: byte-identical retrieval for pre-existing trees (additive
-  only, guard-2201's class). Measured 2026-10-11 over the 28 tree-node exam
+  only, guard-2201@ayoai-mind's class). Measured 2026-10-11 over the 28 tree-node exam
   tasks of the two real editions (audit-reports/g-379-01/
   real-editions-u5-20261010): verbatim source-node reach at medium 19/28 →
   28/28 (100%), agent-style short queries 10/28 → 23/28 (82%), deep 27/28 →
@@ -395,6 +395,16 @@ Scripts apply defaults for missing fields: `article_count` (0), `growth_state` (
 `node_type` ("leaf" if no children, "interior" if children exist).
 
 All backed by `core/scripts/tree.py` (Python 3 + PyYAML).
+
+A re-home owes no date step (g-115-15306). `tree-update.sh --reparent`, `--set <key> file <path>`
+(it stamps `amended_fields.file` only) and `world-move.sh` write no node `last_updated`, so index and
+front matter keep agreeing. Do NOT follow one with `--set <key> last_updated <today>`: the body did not
+change, so the index reads AHEAD of the front matter for good (`last_updated` merges NEWER-wins, so the
+backward repair cannot land, g-115-5509), and the recency bonus above and the strategic-scan staleness
+screen read that day as the body's age (guard-6455@ayoai-mind). guard-830@ayoai-mind's `--set last_updated` remedy repairs an
+index that LAGS an edited `.md` and takes that `.md`'s own front-matter date.
+`tree-last-updated-drift-check.py` sets aside, as `index_ahead_rehomed` (not `index_ahead`, no exit 2),
+the ahead rows dated by a REPARENT `tree_growth_log` row or an `amended_fields.file` stamp.
 
 ### Batch Update
 

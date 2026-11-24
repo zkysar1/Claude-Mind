@@ -38,8 +38,8 @@ its owner, tmp files this session created, or append-only writes.
    enumeration — it is the future integrity baseline.
 2. **Verify recovery layers BEFORE the destructive step — read the config,
    don't assume.** "Versioned" is not "archived" until the retention config
-   says so (rb-2859). **Unreadable config = UNVERIFIABLE = ABSENT**
-   (g-115-2692, guard-1787): the step 3 archive becomes MANDATORY.
+   says so (rb-2859@ayoai-mind). **Unreadable config = UNVERIFIABLE = ABSENT**
+   (g-115-2692, guard-1787@ayoai-mind): the step 3 archive becomes MANDATORY.
    Detail: `core/config/rationale/archive-before-delete.md`.
 3. **Archive independently, outside the blast radius.** COPY (never move) to
    a location that (a) the live system does not read, sync, or restore from,
@@ -69,12 +69,12 @@ its owner, tmp files this session created, or append-only writes.
    in a durable retrievable store (knowledge tree node + reasoning bank).
 
    **Name it `RECEIPT.*` at top level; match case-insensitively in readers
-   (g-115-3397, guard-2860). A receipt never lives INSIDE the store it
+   (g-115-3397, guard-2860@ayoai-mind). A receipt never lives INSIDE the store it
    describes.**
 7. **Blast-radius check before the delete fires**: enumerate what READS this
    data. Read-through/restore-on-miss sync layers, session-binding caches,
    and registry rows can re-materialize or depend on "deleted" data (the
-   donor-agent resurrection class, rb-2859).
+   donor-agent resurrection class, rb-2859@ayoai-mind).
 
 ## Anti-patterns
 
@@ -93,11 +93,11 @@ its owner, tmp files this session created, or append-only writes.
 - Treating an ADJACENT backup routine as coverage without intersecting its
   SET with the deletion's set. Ask "does the backup's set intersect the set
   this step destroys?" — where the intersection is empty, coverage is zero no
-  matter how good the backup is (g-115-4471, rb-6344; twin: rb-4267).
+  matter how good the backup is (g-115-4471, rb-6344@ayoai-mind; twin: rb-4267@ayoai-mind).
 
 ## Cross-references
 
-- rb-2859 — agent-retirement (graft/kill) checklist; carries the 2026-07-07
+- rb-2859@ayoai-mind — agent-retirement (graft/kill) checklist; carries the 2026-07-07
   incident trace, the archive location, and the receipt path
 - `.claude/rules/verify-before-assuming.md` — "versioned = archived" was an
   unverified positive claim; recovery-layer capability requires reading the

@@ -89,7 +89,7 @@ WORLD_PATH / META_PATH the chain is (asp-330 M1, g-330-01):
    `None` (Python). Plan v1 step 0.1 (2026-05-19) removed the
    `PROJECT_ROOT/world|meta` fallback to prevent silent root-cruft creation.
    Module-level callers should invoke `assert_world_dir()` / `assert_meta_dir()`
-   to fail with a clear diagnostic (guard-551).
+   to fail with a clear diagnostic (guard-551@ayoai-mind).
 
 **Key consequence**: when `.mind-data/` exists, tiers 2-3 OVERRIDE the
 local-paths.conf tier (4). A repo WITHOUT `.mind-data/` keeps the legacy
@@ -339,7 +339,7 @@ write and lists the standard alternatives.
   for that class the fallback named here does not exist — nothing reports
   it at all. Measured cost: a stray `core/agents/<name>/session/` sat 7
   days unseen and silently narrowed `provision-from-vault.sh`'s roster glob
-  to a single entry, so its all-empty-roster guard never fired (rb-5190).
+  to a single entry, so its all-empty-roster guard never fired (rb-5190@ayoai-mind).
   The globs are read out of `.gitignore` BY CONTENT — do not cite line
   numbers for them; four of the five the filing goal cited had already
   drifted (108→117, 137→146, 141→150, 173→182), three now landing on a
@@ -444,7 +444,7 @@ json.dumps, never hand-quoted shell strings. Closures: (1)
 `bash-path-resolution-hook.py` now emits a persistent 4-channel ADVISORY on
 every write-shaped Bash call while a stray `PROJECT_ROOT/world|meta` exists
 (detection within a call or two of creation, regardless of lane); (2)
-`validate-paths.sh` (L3) warns on the stray at session start; (3) guard-5362 —
+`validate-paths.sh` (L3) warns on the stray at session start; (3) guard-5362@ayoai-mind —
 verify a world/meta file against the AUTHORITATIVE store before citing its
 path in any artifact other agents will read. Tests:
 `core/scripts/tests/test_bash_hook_stray_root_advisory.py`.

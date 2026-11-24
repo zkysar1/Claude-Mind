@@ -612,6 +612,219 @@ def test_resolve_keeps_on_flaky_positive_control_reconfirm():
             "transient gh error on re-confirm must never retire (Finding 1 fail-safe)"
 
 
+# ── : the landed waiver and a FAILED merge commit ─────────────────
+# A merge-registered entry () records GitHub's merge commit. That sha is
+# landed BY CONSTRUCTION: it is an ancestor of its base branch, and it belongs to
+# the merged PR it closes in every case, so `_landed_on_default` answers "landed"
+# for it on any verdict. The waiver exists for PR-BRANCH shas (rb-4616 sub-classes
+# A and B), which a merge commit is not. A completed FAILURE on the merge commit
+# is the red deploy the gate exists to hold, so only that verdict is withheld.
+
+def _add_entry(store, repo, sha, *, merge=False, goal="g-1"):
+    """Write an entry the way its production writer does: `add` for a push,
+    `register-merge` (via + pr) for a merge."""
+    extra = {"via": "pr-merge", "pr": 7} if merge else {}
+    assert _PD._append_entry(Path(store), repo, sha, goal, "", **extra)
+
+
+def _ledger_rows(store):
+    led = Path(store).with_name("pending-deploy-resolutions.jsonl")
+    if not led.is_file():
+        return []
+    return [json.loads(l) for l in led.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def test_resolve_keeps_a_failed_merge_commit_although_it_is_landed():
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        sha = "a" * 40
+        _add_entry(store, "o/r", sha, merge=True)
+        # both landed probes answer "landed": the old waiver would clear this entry
+        rc, out = _resolve_in_process(store, "o/r", sha,
+                                      _fake_run(1, "failed", ahead_by="0", merged="1"))
+        assert rc == 1, out
+        assert out["cleared"] is False, out
+        assert out["waiver_withheld"] == "merge-commit-failed", out
+        assert sha in _store_shas(store), "a failed merge commit must stay pending"
+
+
+def test_resolve_still_clears_a_failed_superseded_pr_branch_entry():
+    """rb-4616 sub-class A: a PR-branch sha whose CI failed, then the PR merged under
+    another commit. The entry is push-registered, so the waiver still applies."""
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        sha = "b" * 40
+        _add_entry(store, "o/r", sha)
+        rc, out = _resolve_in_process(store, "o/r", sha,
+                                      _fake_run(1, "failed", ahead_by="7", merged="1"))
+        assert rc == 0, out
+        assert out["cleared"] is True and out["landed_via"] == "merged-pr", out
+        assert "waiver_withheld" not in out, out
+        assert sha not in _store_shas(store), "a superseded PR-branch entry must clear"
+
+
+def test_resolve_still_retires_a_rebased_away_entry_of_either_kind():
+    """The rule withholds the landed waiver only: a sha the remote never saw has
+    nothing to verify, whichever way it was registered. A push entry reaches the
+    absent-check through a not-landed answer; a merge commit is landed by
+    construction, so its probes answer landed and only the withheld waiver lets it
+    through to the same check."""
+    for merge, probes in ((False, {"ahead_by": "7", "merged": "0"}),
+                          (True, {"ahead_by": "0", "merged": "1"})):
+        with tempfile.TemporaryDirectory() as td:
+            store = Path(td) / "pd.yaml"
+            sha = "c" * 40
+            _add_entry(store, "o/r", sha, merge=merge)
+            rc, out = _resolve_in_process(store, "o/r", sha,
+                                          _fake_run(1, "failed", sha_present=False, **probes))
+            assert rc == 0, (merge, out)
+            assert out.get("retired_via") == "rebased-away", (merge, out)
+            assert sha not in _store_shas(store), merge
+
+
+def test_resolve_still_waives_an_unverified_merge_commit():
+    """The boundary of this change: only a FAILED verdict is withheld. An unverified
+    one (run pending, no run for the sha, API error) clears as before; whether it
+    should is measured by `outcomes` before it is decided."""
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        sha = "d" * 40
+        _add_entry(store, "o/r", sha, merge=True)
+        rc, out = _resolve_in_process(store, "o/r", sha,
+                                      _fake_run(2, "unverified", ahead_by="0", merged="1"))
+        assert rc == 0, out
+        assert out["cleared"] is True and out["landed_via"].startswith("ancestor:"), out
+
+
+def test_resolve_ledger_has_one_row_per_verdict_with_the_registration_kind():
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        a, b, c = "a" * 40, "b" * 40, "c" * 40
+        _add_entry(store, "o/r", a)                       # push, failed, landed
+        _add_entry(store, "o/r", b, merge=True)           # merge, failed, landed by construction
+        _add_entry(store, "o/r", c, goal="g-2")           # push, ok
+        _resolve_in_process(store, "o/r", a, _fake_run(1, "failed", ahead_by="0"))
+        _resolve_in_process(store, "o/r", b, _fake_run(1, "failed", ahead_by="0", merged="1"))
+        _resolve_in_process(store, "o/r", c, _fake_run(0, "ok"))
+        rows = _ledger_rows(store)
+        assert [(r["sha"], r["registered_via"], r["status"], r["rc"], r["outcome"]) for r in rows] == [
+            (a, "push", "failed", 0, "waived-landed"),
+            (b, "pr-merge", "failed", 1, "kept"),
+            (c, "push", "ok", 0, "verified"),
+        ], rows
+        assert rows[0]["landed_via"].startswith("ancestor:") and rows[0]["goal_id"] == "g-1", rows[0]
+        assert rows[1]["waiver_withheld"] == "merge-commit-failed", rows[1]
+        assert rows[2]["goal_id"] == "g-2" and all(r["repo"] == "o/r" and r["ts"] for r in rows), rows
+
+
+def test_resolve_verdict_survives_an_unwritable_ledger():
+    """The ledger write runs between the decision and the print, and main() turns any
+    exception into rc 0, which the gate reads as `verified`. It must never raise."""
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        (Path(td) / "pending-deploy-resolutions.jsonl").mkdir()   # appending to a directory fails
+        a, b = "a" * 40, "b" * 40
+        _add_entry(store, "o/r", a)
+        _add_entry(store, "o/r", b, merge=True)
+        rc, out = _resolve_in_process(store, "o/r", a, _fake_run(1, "failed", ahead_by="0"))
+        assert (rc, out["cleared"]) == (0, True), out
+        rc, out = _resolve_in_process(store, "o/r", b, _fake_run(1, "failed", ahead_by="0", merged="1"))
+        assert (rc, out["cleared"]) == (1, False), out
+        assert _store_shas(store) == {b}
+
+
+def _outcomes(store, *extra):
+    r = _tracker(store, "outcomes", *extra)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_outcomes_counts_failed_waivers_per_kind_and_a_zero_is_reachable():
+    """The query for  outcome 1: resolves cleared with a landed_via while
+    deploy-verify's status was failed, per registration kind. The control is in the
+    same run: the push kind counts 2 from real resolves, and the merge kind's zero
+    is shown reachable by a row shaped as the pre-change resolve wrote it."""
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        shas = ["1" * 40, "2" * 40, "3" * 40, "4" * 40]
+        _add_entry(store, "o/r", shas[0])
+        _add_entry(store, "o/r", shas[1])
+        _add_entry(store, "o/r", shas[2], merge=True)
+        _add_entry(store, "o/r", shas[3])
+        _resolve_in_process(store, "o/r", shas[0], _fake_run(1, "failed", ahead_by="0"))
+        _resolve_in_process(store, "o/r", shas[1], _fake_run(1, "failed", ahead_by="9", merged="1"))
+        _resolve_in_process(store, "o/r", shas[2], _fake_run(1, "failed", ahead_by="0", merged="1"))
+        _resolve_in_process(store, "o/r", shas[3], _fake_run(0, "ok"))
+        out = _outcomes(store)
+        assert out["verdict"] == "measured" and out["ledger_rows"] == 4, out
+        push, merge = out["by_registered_via"]["push"], out["by_registered_via"]["pr-merge"]
+        assert (push["entries"], push["verified"], push["failed_cleared_landed"]) == (3, 1, 2), push
+        assert (merge["entries"], merge["failed_cleared_landed"], merge["failed_kept_withheld"]) == (1, 0, 1), merge
+        # reachability of the merge kind's zero: the pre-change shape of the same row
+        led = Path(td) / "pending-deploy-resolutions.jsonl"
+        with open(led, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "2026-11-21T00:00:00", "repo": "o/r", "sha": "5" * 40,
+                                 "goal_id": "g-9", "registered_via": "pr-merge", "status": "failed",
+                                 "rc": 0, "outcome": "waived-landed", "landed_via": "ancestor:main"}) + "\n")
+        assert _outcomes(store)["by_registered_via"]["pr-merge"]["failed_cleared_landed"] == 1
+
+
+def test_outcomes_says_no_data_when_nothing_was_ever_resolved():
+    """An empty ledger is not a measured zero: a writer that never fired and a guard
+    that never needed to waive read the same, and only the denominator separates them."""
+    with tempfile.TemporaryDirectory() as td:
+        out = _outcomes(Path(td) / "pd.yaml")
+        assert out["verdict"] == "no-data" and out["ledger_rows"] == 0 and out["ledger_exists"] is False, out
+
+
+def test_outcomes_window_and_unparsed_lines_are_stated():
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        led = Path(td) / "pending-deploy-resolutions.jsonl"
+        row = {"repo": "o/r", "sha": "6" * 40, "goal_id": "g-1", "registered_via": "push",
+               "status": "failed", "rc": 0, "outcome": "waived-landed", "landed_via": "merged-pr"}
+        led.write_text("\n".join([json.dumps(dict(row, ts="2026-01-01T00:00:00")),
+                                  "{torn line",
+                                  json.dumps(dict(row, ts="2026-11-21T00:00:00", sha="7" * 40))]) + "\n",
+                       encoding="utf-8")
+        whole = _outcomes(store)
+        assert whole["ledger_rows"] == 2 and whole["unparsed_lines"] == 1, whole
+        assert whole["by_registered_via"]["push"]["failed_cleared_landed"] == 2, whole
+        win = _outcomes(store, "--since", "2026-06-01T00:00:00")
+        assert win["rows_in_window"] == 1 and win["since"] == "2026-06-01T00:00:00", win
+        assert win["by_registered_via"]["push"]["failed_cleared_landed"] == 1, win
+        led.write_text("{torn\n{torn\n", encoding="utf-8")
+        assert _outcomes(store)["verdict"] == "unreadable", "all-unparsed must not read as no-data"
+
+
+def test_outcomes_counts_entries_by_their_latest_row_not_probes():
+    """A kept entry is re-probed at every close, so rows are probes, not outcomes: one
+    failed merge commit kept three times is ONE entry, and a push entry kept twice and
+    then waived is one waiver, not two keeps plus a waiver."""
+    with tempfile.TemporaryDirectory() as td:
+        store = Path(td) / "pd.yaml"
+        led = Path(td) / "pending-deploy-resolutions.jsonl"
+        base = {"repo": "o/r", "goal_id": "g-1", "rc": 1, "landed_via": ""}
+        rows = [dict(base, sha="a" * 40, registered_via="pr-merge", status="failed", outcome="kept",
+                     waiver_withheld="merge-commit-failed", ts="2026-11-20T01:00:00"),
+                dict(base, sha="a" * 40, registered_via="pr-merge", status="failed", outcome="kept",
+                     waiver_withheld="merge-commit-failed", ts="2026-11-20T02:00:00"),
+                dict(base, sha="a" * 40, registered_via="pr-merge", status="failed", outcome="kept",
+                     waiver_withheld="merge-commit-failed", ts="2026-11-20T03:00:00"),
+                dict(base, sha="b" * 40, registered_via="push", status="failed", outcome="kept",
+                     ts="2026-11-20T01:00:00"),
+                dict(base, sha="b" * 40, registered_via="push", status="failed", outcome="kept",
+                     ts="2026-11-20T02:00:00"),
+                dict(base, sha="b" * 40, registered_via="push", status="failed", rc=0,
+                     outcome="waived-landed", landed_via="merged-pr", ts="2026-11-20T03:00:00")]
+        led.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        out = _outcomes(store)
+        merge, push = out["by_registered_via"]["pr-merge"], out["by_registered_via"]["push"]
+        assert (merge["entries"], merge["probes"], merge["failed_kept_withheld"]) == (1, 3, 1), merge
+        assert (push["entries"], push["probes"], push["failed_cleared_landed"],
+                push["failed_kept_not_landed"]) == (1, 3, 1, 0), push
+
+
 def _setup_branch_repo(td) -> Path:
     """A real git repo whose current branch is `main` and whose origin/HEAD is
     set locally (no network) to origin/main, so _push_branch_deploys can resolve
@@ -1127,3 +1340,62 @@ def test_hook_hot_path_spawns_no_python_for_unrelated_commands():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ── : a rebased-away sha is retired BEFORE the deploy-verify poll ──
+
+def _real_repo_with_commit(td):
+    import subprocess as sp
+    r = Path(td) / "r"
+    r.mkdir()
+    for c in (["init", "-q"], ["config", "user.email", "t@e"], ["config", "user.name", "t"],
+              ["commit", "-q", "--allow-empty", "-m", "x"]):
+        sp.run(["git", "-C", str(r), *c], check=True, capture_output=True)
+    sha = sp.run(["git", "-C", str(r), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return r, sha
+
+
+def _resolve_with_dir(store, repo, sha, d, absent, dv_calls):
+    def _runner(cmd, *a, **k):
+        if "deploy-verify" in " ".join(map(str, cmd)):
+            dv_calls.append(cmd)
+        return _real_run(cmd, *a, **k)
+    args = SimpleNamespace(repo=repo, sha=sha, dir=str(d), timeout_mins=None,
+                           subprocess_timeout=None, store=str(store), agent=None)
+    buf = io.StringIO()
+    with patch.object(_PD, "_sha_absent_from_origin", lambda r, s: absent), \
+            patch.object(_PD.subprocess, "run", _runner), contextlib.redirect_stdout(buf):
+        rc = _PD.cmd_resolve(args)
+    line = [l for l in buf.getvalue().splitlines() if l.strip().startswith("{")][-1]
+    return rc, json.loads(line)
+
+
+import subprocess as _sp_real
+_real_run = _sp_real.run
+
+
+def test_resolve_retires_a_rebased_away_sha_before_polling_deploy_verify():
+    with tempfile.TemporaryDirectory() as td:
+        d, sha = _real_repo_with_commit(td)
+        store = Path(td) / "pd.yaml"
+        _seed_store(store, "o/r", sha)
+        calls = []
+        rc, out = _resolve_with_dir(store, "o/r", sha, d, absent=True, dv_calls=calls)
+        assert rc == 0 and out["cleared"] is True and out.get("retired_via") == "rebased-away", out
+        assert calls == [], "deploy-verify was polled for a sha that cannot appear"
+        assert sha not in _store_shas(store)
+
+
+def test_resolve_does_not_retire_early_when_origin_has_the_sha():
+    """Control: the local clone says unpushed but GitHub knows the sha (a push whose remote ref was not
+    fetched): the early retire must not fire, so deploy-verify runs."""
+    with tempfile.TemporaryDirectory() as td:
+        d, sha = _real_repo_with_commit(td)
+        store = Path(td) / "pd.yaml"
+        _seed_store(store, "o/r", sha)
+        calls = []
+        try:
+            _resolve_with_dir(store, "o/r", sha, d, absent=False, dv_calls=calls)
+        except Exception:
+            pass
+        assert calls, "deploy-verify must run when origin has the sha"

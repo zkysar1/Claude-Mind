@@ -811,9 +811,17 @@ def test_a_series_replace_with_no_announcement_stays_clobbered(tmp_path, monkeyp
 
 # -- main(), end to end ----------------------------------------------------------------
 
-def _run_main(monkeypatch, capsys, writes, author="alpha", as_json=True):
+# What restore() says for a snapshot whose blob and patch chain are gone ().
+GONE_MSG = "No reachable blob or patch for hash f53bf84b"
+
+
+def _run_main(monkeypatch, capsys, writes, author="alpha", as_json=True, gone=(), broken=(),
+              examine=100, with_err=False):
     """main() over a synthetic .history, as _run_audit does, returning (output, rc).
-    Write n is stamped 2026-09-22T00:00:<n>."""
+    Write n is stamped 2026-09-22T00:00:<n>. `gone` lists the writes whose PRE-write snapshot
+    raises FileNotFoundError on restore and `broken` those that raise ValueError (a vacuumed
+    snapshot, g-115-15536); `examine` is the --examine bound; `with_err` returns (output, rc,
+    stderr)."""
     state = {gid: "" for gid, _ in writes}
     pre = []
     for n, (gid, note) in enumerate(writes):
@@ -825,17 +833,28 @@ def _run_main(monkeypatch, capsys, writes, author="alpha", as_json=True):
     snaps = [types.SimpleNamespace(name=name) for name, _, _ in reversed(pre)]
     summaries = {name: summary for name, summary, _ in pre}
     contents = {name: content for name, _, content in pre}
-    monkeypatch.setattr(nca._history_store, "restore", lambda target, name, base: contents[name])
+    missing = {pre[n][0] for n in gone}
+    vacuumed = {pre[n][0] for n in broken}
+
+    def restore(target, name, base):
+        if name in missing:
+            raise FileNotFoundError(GONE_MSG)
+        if name in vacuumed:
+            raise ValueError("Snapshot %r content was vacuumed (metadata-only)" % name)
+        return contents[name]
+
+    monkeypatch.setattr(nca._history_store, "restore", restore)
     monkeypatch.setattr(nca, "_summary", lambda p: summaries[p.name])
     monkeypatch.setattr(nca.H, "resolve_target", lambda f: "target")
     monkeypatch.setattr(nca.H, "resolve_base_dir", lambda t: "base")
     monkeypatch.setattr(nca.H, "_find_history_snapshots", lambda t: snaps)
     monkeypatch.setattr(nca.H, "parse_snapshot_name", lambda n: (n[:19], author))
-    monkeypatch.setattr(sys, "argv", ["narrative-clobber-audit.py", "--examine", "100"]
+    monkeypatch.setattr(sys, "argv", ["narrative-clobber-audit.py", "--examine", str(examine)]
                         + (["--json"] if as_json else []))
     rc = nca.main()
-    out = capsys.readouterr().out
-    return (json.loads(out) if as_json else out), rc
+    cap = capsys.readouterr()
+    data = json.loads(cap.out) if as_json else cap.out
+    return (data, rc, cap.err) if with_err else (data, rc)
 
 
 # write 1 replaces write 0 wholesale; write 2 follows so write 1 is examinable
@@ -965,3 +984,143 @@ def test_every_row_reports_direction_and_delta_beside_the_verdict(tmp_path, monk
     row = [r for r in rep["rows"] if r["snapshot"] == "2026-09-22T00-00-01"][0]
     assert row["direction"] == "grew" and row["delta_chars"] == row["post_chars"] - row["pre_chars"] > 0
     assert nca._direction(10, 4) == ("shrank", -6) and nca._direction(5, 5) == ("same", 0)
+
+
+# -- : a snapshot whose storage is gone must not end the whole run -------------------
+#
+# The goal's traceback: restore() raised FileNotFoundError from _resolve_chain ("No reachable blob or
+# patch for hash f53bf84b") and the audit died with no rows, so the lane was blind. An unreadable
+# snapshot hides every write that needed it, so the run names it and exits 2 (blind, never clean)
+# while the rest is still judged, and a real clobber among the rest still wins the exit code.
+
+# Rows by write, newest first: 4 preserved, 3 preserved, 2 new, 1 preserved, 0 new. Write 5 is the
+# newest, so its post-state is the live file and it is never examined.
+_INTACT = [("g-1-1", "alpha"), ("g-1-1", "alpha beta"), ("g-1-2", "one"),
+           ("g-1-1", "alpha beta gamma"), ("g-1-2", "one two"), ("g-1-1", "zeta")]
+# Write 1 replaces "first note" with unrelated text: its row is a real clobber.
+_WITH_CLOBBER = [("g-1-1", "first note"), ("g-1-1", "an unrelated replacement"),
+                 ("g-1-1", "an unrelated replacement, extended"), ("g-1-2", "other"),
+                 ("g-1-2", "other, extended"), ("g-1-1", "last")]
+# Write 3 re-inserts the text write 1 left and drops what write 2 left: a restore.
+_RESTORE = [("g-1-1", "alpha"), ("g-1-1", "alpha beta"), ("g-1-1", "gamma"),
+            ("g-1-1", "restored: alpha beta"), ("g-1-1", "last")]
+SNAP3 = "2026-09-22T00-00-03_alpha"  # the snapshot of write 3: pre of write 3, post of write 2
+
+
+def test_an_unreadable_snapshot_does_not_end_the_run_and_the_rest_is_judged(monkeypatch, capsys):
+    rep, rc = _run_main(monkeypatch, capsys, _INTACT, gone=(3,))
+    assert [r["verdict"] for r in rep["rows"]] == ["preserved", "preserved", "new"], rep["rows"]
+    assert rep["examined"] == 3 and rep["clobbered"] == 0
+    assert rc == 2
+
+
+def test_the_unreadable_snapshot_is_named_with_the_writes_it_blocked(monkeypatch, capsys):
+    rep, _ = _run_main(monkeypatch, capsys, _INTACT, gone=(3,))
+    assert rep["unreadable"] == 1 and rep["unjudged"] == 2
+    (snap,) = rep["unreadable_snapshots"]
+    assert snap["snapshot"] == SNAP3 and "f53bf84b" in snap["error"], snap
+    assert sorted((b["goal"], b["snapshot"]) for b in snap["blocked"]) == [
+        ("g-1-1", "2026-09-22T00-00-03"), ("g-1-2", "2026-09-22T00-00-02")]
+
+
+def test_an_unreadable_snapshot_is_loud_on_both_streams_and_never_a_clean_result(
+        monkeypatch, capsys):
+    out, rc, err = _run_main(monkeypatch, capsys, _INTACT, as_json=False, gone=(3,), with_err=True)
+    assert rc == 2
+    assert ("UNREADABLE=1 snapshot(s) could not be restored; 2 narrative write(s) were NOT judged"
+            in out)
+    assert SNAP3 in out and GONE_MSG in out
+    assert "NOT a clean result" in err and SNAP3 in err and GONE_MSG in err
+    # The lane selects findings on CLOBBERED=[1-9]. No clobber was found, so none may be printed:
+    # this run reads as BLIND through its exit code instead.
+    assert not re.search(r"CLOBBERED=[1-9]", out + err), out
+
+
+def test_an_intact_history_is_clean_beside_the_unreadable_cases(monkeypatch, capsys):
+    """Positive control: the same history with nothing missing judges all five writes, exits 0."""
+    rep, rc, err = _run_main(monkeypatch, capsys, _INTACT, with_err=True)
+    assert rep["examined"] == 5 and rep["unreadable"] == 0 and rep["unjudged"] == 0
+    assert rc == 0 and "UNREADABLE" not in err
+
+
+def test_a_real_clobber_still_wins_the_exit_code_beside_an_unreadable_snapshot(
+        monkeypatch, capsys):
+    monkeypatch.setattr(nca, "_board_correction", lambda *a, **k: None)
+    # Snapshot 4 is the pre of write 4 and the post of write 3; the clobbering write 1 stays judged.
+    rep, rc = _run_main(monkeypatch, capsys, _WITH_CLOBBER, gone=(4,))
+    assert [r["verdict"] for r in rep["rows"]] == ["preserved", "CLOBBERED", "new"], rep["rows"]
+    assert rep["clobbered"] == 1 and rep["unreadable"] == 1 and rep["unjudged"] == 2
+    assert rc == 1
+
+
+@pytest.mark.parametrize("gone, restored_from, unreadable", [
+    ((), "2026-09-22T00-00-02", 0), ((2,), "2026-09-22T00-00-01", 1)],
+    ids=["intact", "nearest-older-snapshot-gone"])
+def test_an_unreadable_older_snapshot_in_a_restore_lookback_is_skipped(
+        monkeypatch, capsys, gone, restored_from, unreadable):
+    """The lookback loads OLDER snapshots to find the value a repair re-inserted. One whose storage
+    is gone cannot witness it, so it is skipped and the next older one still gets its turn: the row
+    is still found to be a restore and nothing is left unjudged. --examine 1 keeps every older
+    snapshot out of the examined rows, so this is the lookback path and no other."""
+    rep, rc = _run_main(monkeypatch, capsys, _RESTORE, gone=gone, examine=1)
+    (row,) = rep["rows"]
+    assert row["verdict"] == "restored" and restored_from in row["note"], row
+    assert rep["unreadable"] == unreadable and rep["unjudged"] == 0 and rc == 0
+
+
+def test_only_a_missing_snapshot_is_unreadable_any_other_restore_failure_still_crashes(
+        monkeypatch, capsys):
+    """guard-373: the catch is the one documented condition, storage gone. A vacuumed snapshot, a
+    corrupt blob or a malformed manifest must still end the run loudly, never read as a skip."""
+    with pytest.raises(ValueError, match="vacuumed"):
+        _run_main(monkeypatch, capsys, _INTACT, broken=(3,))
+
+
+def _real_store(tmp_path, monkeypatch, writes):
+    """A REAL .history store for `writes` (every snapshot a full blob, anchor_interval=1), with the
+    audit pointed at it. Returns (target, base, manifest names oldest first)."""
+    hs = nca._history_store
+    base = tmp_path / "world"
+    base.mkdir()
+    target = base / "aspirations.jsonl"
+    clock = iter(range(1000))
+    monkeypatch.setattr(hs, "_now_iso", lambda: "2026-09-22T00-00-%02d.000000" % next(clock))
+    state = {gid: "" for gid, _ in writes}
+    names = []
+    for gid, note in writes:
+        goals = [{"id": g, "progress_note": v} for g, v in state.items()]
+        content = json.dumps({"id": "asp-1", "goals": goals}).encode("utf-8")
+        names.append(hs.save(target, content, base, "alpha", "update-goal %s progress_note" % gid,
+                             anchor_interval=1).name)
+        state[gid] = note
+    monkeypatch.setattr(nca, "_board_correction", lambda *a, **k: None)
+    monkeypatch.setattr(nca.H, "resolve_target", lambda f: target)
+    monkeypatch.setattr(nca.H, "resolve_base_dir", lambda t: base)
+    monkeypatch.setattr(nca.H, "_find_history_snapshots", lambda t: hs._list_manifest_files(base, t))
+    monkeypatch.setattr(sys, "argv", ["narrative-clobber-audit.py", "--examine", "100", "--json"])
+    return target, base, names
+
+
+@pytest.mark.parametrize("patches_dir", [False, True], ids=["no-patches-dir", "empty-patches-dir"])
+def test_a_real_history_store_with_an_unreadable_blob_is_survived(
+        tmp_path, monkeypatch, capsys, patches_dir):
+    """The seam test. The audit's catch only helps if _history_store really raises
+    FileNotFoundError for a snapshot whose blob is gone, so both raise sites are driven: no patches
+    directory for the hash prefix, and an empty one, which is the state in the goal's traceback
+    (the last line of _resolve_chain)."""
+    hs = nca._history_store
+    target, base, names = _real_store(tmp_path, monkeypatch, _INTACT)
+    assert nca.main() == 0  # positive control: the intact store audits clean
+    assert json.loads(capsys.readouterr().out)["examined"] == 5
+    victim = names[3]
+    vhash = hs._read_manifest(hs._manifest_dir(base, target) / victim)["hash"]
+    hs._blob_path(base, vhash).unlink()
+    if patches_dir:
+        (base / ".history" / "patches" / vhash[:2]).mkdir(parents=True, exist_ok=True)
+    with pytest.raises(FileNotFoundError, match=vhash[:8]):
+        hs.restore(target, victim, base)  # the contract the audit relies on
+    rc = nca.main()
+    rep = json.loads(capsys.readouterr().out)
+    assert rc == 2 and rep["examined"] == 3 and rep["unreadable"] == 1 and rep["unjudged"] == 2
+    (snap,) = rep["unreadable_snapshots"]
+    assert snap["snapshot"] == victim and vhash[:8] in snap["error"], snap

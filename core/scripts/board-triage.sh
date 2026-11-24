@@ -8,6 +8,7 @@
 #
 # Usage: bash core/scripts/board-triage.sh scan [--begin-iteration] [--since <hours>] [--json]
 #        bash core/scripts/board-triage.sh dispose --msg-id <id> --disposition <d> [flags]
+#        bash core/scripts/board-triage.sh flush   # once after the pass's last dispose (queued HANDLED receipts)
 # The flags are defined ONCE, in board_triage.py (argparse refuses an unknown
 # flag with exit 2): `board-triage.sh dispose --help` lists the per-disposition set.
 # The agent is --agent <a> or MIND_AGENT (injected by the bash hook).

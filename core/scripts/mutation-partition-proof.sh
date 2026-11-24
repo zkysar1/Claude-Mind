@@ -31,7 +31,7 @@ set -uo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: mutation-partition-proof.sh --plan <plan.json> [--jobs 1] [--quiet]
+Usage: mutation-partition-proof.sh --plan <plan.json> [--quiet]
 
 plan.json:
 {
@@ -138,6 +138,11 @@ for i, m in enumerate(muts):
         m.get("sabotage_old", "") if have_old else m.get("sabotage_sed", ""),
         m.get("sabotage_new", ""),
     ]))
+# The read loop below splits rows on LF. On Windows a text-mode stdout writes
+# CRLF, and read kept each CR on the last field of its row, sabotage_new:
+# mid-line the mutant no longer parsed and the row read as refused
+# (). Write LF on every platform, as _body_stamp.py does.
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 print("\n".join(rows))
 ')" || exit 2
 

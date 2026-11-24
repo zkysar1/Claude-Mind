@@ -353,7 +353,7 @@ Signal file location:
 
 **Coordination contract — SEVEN sites, not four.** This paragraph named four
 (`_wake_signals.py`, `interruptible-sleep.sh`, `session.py VALID_SIGNALS`,
-`core/config/session-manifest.yaml`) and guard-374 names three; both undercount.
+`core/config/session-manifest.yaml`) and guard-374@ayoai-mind names three; both undercount.
 The measured live non-test surface is enumerated in the `SIGNAL SYNC SITES`
 header block of `interruptible-sleep.sh`, which is the SSOT for it — the two it
 adds that are easiest to miss are `session-signal-exists.sh` (a load-bearing
@@ -524,7 +524,7 @@ it enforces nothing at write time.
   rule-5 violation. A checker that merely counted occurrences would fail every
   transcript that encoded anything at all, which is the shape of a detector
   nobody keeps switched on.
-- **`no-perception` is NOT a pass** (guard-1760): nothing arrived, so nothing
+- **`no-perception` is NOT a pass** (guard-1760@ayoai-mind): nothing arrived, so nothing
   was verified, and an empty transcript must not stand in for a good one.
 - **Shape is the discriminator, not spelling** (g-373-87). Each predicate was
   once a substring search, and each fired on MENTIONS. Measured on a fleet box,
@@ -595,7 +595,7 @@ it enforces nothing at write time.
   ARGUMENTS (timeout, env, nice, nohup, xargs, `sudo -u <user>`), and any
   interpreter options (`bash -x`, `python3 -u`). None of that is decoration,
   and each layer was measured over a real Bash-call corpus before shipping
-  (guard-6850): 172 writer invocations sat behind `timeout` alone, and the
+  (guard-6850@ayoai-mind): 172 writer invocations sat behind `timeout` alone, and the
   keyword layer recovers loop-body and condition calls — `for …; do bash
   …reasoning-bank-add.sh` (one such line wrote six entries) and `if bash
   …guardrails-update-field.sh …` — which read as a pass until g-373-101.
@@ -632,7 +632,7 @@ it enforces nothing at write time.
 
 The ruling set behind this section is cited in the source material by ZDS-world
 guardrail id. **Those ids name DIFFERENT guardrails in this world** (measured:
-`guard-1805` here is "fetch before designing against a shared-repo file"). A
+`guard-1805@ayoai-mind` here is "fetch before designing against a shared-repo file"). A
 cross-world citation must name the world, or cite the tree node and board
 message instead. Never carry a bare `guard-NNNN` across a world boundary.
 

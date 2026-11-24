@@ -53,7 +53,10 @@ def _write_binding_atomic(target: Path, body: str) -> None:
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(body, encoding="utf-8")
+    # LF on every OS: session-binding-read.sh's bash fast path answers only this
+    # writer's own bytes (), and text mode writes CRLF on Windows, so
+    # there every read fell through to the python resolver ().
+    tmp.write_text(body, encoding="utf-8", newline="\n")
     os.replace(tmp, target)
 
 

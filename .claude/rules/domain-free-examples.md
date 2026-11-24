@@ -125,6 +125,6 @@ silently breaks every consumer).
 pattern-matched the marker placement from `.claude/rules/probe-before-defer.md`
 (legitimately HTML-comment-at-top because rule files don't have front matter)
 to 7 SKILL.md files (which DO have front matter). All 7 silently lost their
-front matter from every parser's view. The rb-840 / guard-518 / Section SFI
+front matter from every parser's view. The rb-840@ayoai-mind / guard-518@ayoai-mind / Section SFI
 in `/verify-learning` triple-defend the regression class, but documenting
 placement here closes the source-of-the-mistake.

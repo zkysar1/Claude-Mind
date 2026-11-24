@@ -776,6 +776,9 @@ def test_a_held_claim_is_returned_instead_of_a_walk(tmp_path, monkeypatch, capsy
         "(it skipped Phase 2, where the claim IS the resume)")
     assert "HELD: this session already holds g-900-07 (claimed 2026-10-28T07:07:44)" in err
     assert "do NOT claim another goal" in err
+    assert "worker_execute.py entry-brief <goal-id> --source <source>" in err, (
+        "a held goal is re-read through its entry brief (g-115-15676)")
+    assert "--goal-field id <goal-id> --full" not in err, "never a whole-record dump"
     assert not (sess / we.SELECT_CENSUS_FILENAME).exists(), "no walk ran, so no census"
 
 
@@ -1139,6 +1142,23 @@ def test_claim_top_claims_the_scorer_top_with_no_code(tmp_path, monkeypatch, cap
     assert out[-1] == "CLAIMED g-900-01", "the last line is the verdict"
     assert '"id": "g-900-01"' in "\n".join(out[:-1]), "the claimed record comes back for Phase 2.9"
     assert "showing the census line" in err, "the walk's stderr reaches the Body"
+
+
+def test_claim_top_hands_an_oversized_record_over_as_its_entry_brief(tmp_path, monkeypatch, capsys):
+    """: a claim response over ENTRY_BRIEF_WHOLE_MAX reaches the Body as guard-7076's
+    entry brief, under the harness's 30,000-char cut, with the verdict line still last."""
+    note = "\n\n".join(["original " * 600]
+                       + [f"[appended:b{i}]\nMIDDLE-{i} " + "w " * 2_000 for i in range(10)]
+                       + ["[appended:last]\nLEDGER-END"])
+    big = json.dumps({"goal": {"id": "g-900-01", "status": "in-progress", "progress_note": note}})
+    assert len(big) > we.ENTRY_BRIEF_WHOLE_MAX
+    rc, out, _, _ = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
+                               answers={"g-900-01": (0, big, "")})
+    text = "\n".join(out[:-1])
+    assert rc == 0 and out[-1] == "CLAIMED g-900-01"
+    assert text.startswith("ENTRY BRIEF g-900-01:") and "LEDGER-END" in text
+    assert "MIDDLE-4" not in text, "the skipped middle stays in the store, named, not printed"
+    assert len(text) < 30_000, "the brief lands whole, under the harness's 30,000-char cut"
 
 
 @pytest.mark.parametrize("code", ["already_claimed", "same_agent_other_session"])

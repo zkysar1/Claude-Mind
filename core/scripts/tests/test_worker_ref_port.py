@@ -76,17 +76,29 @@ class Fx:
         _git(self.work, "checkout", "-q", "-b", "tmp-" + sid, self.base)
         shas = []
         for n, files in enumerate(steps):
+            execs, links = [], []
             for rel, data in files.items():
                 if data is None:
                     _git(self.work, "rm", "-q", "--", rel)
+                elif isinstance(data, Link) and os.name == "nt":
+                    links.append((rel, data.target))           # os.symlink needs a privilege on Windows
                 elif isinstance(data, Link):
                     os.symlink(data.target, Path(self.work) / rel)
                 elif isinstance(data, Exec):
                     self.write({rel: data.data})
                     os.chmod(Path(self.work) / rel, 0o755)
+                    execs.append(rel)
                 else:
                     self.write({rel: data})
             _git(self.work, "add", "-A")
+            for rel in execs:          # the index too, where the filesystem has no mode bits (core.fileMode false)
+                _git(self.work, "update-index", "--chmod=+x", rel)
+            for rel, target in links:  # the mode-120000 entry straight into the index; with core.symlinks false,
+                oid = subprocess.run(  # checkout writes the link text as a plain file and git keeps the type
+                    ["git", "-C", str(self.work), "hash-object", "-w", "--stdin"], input=target,
+                    capture_output=True, text=True, check=True).stdout.strip()
+                _git(self.work, "update-index", "--add", "--cacheinfo", f"120000,{oid},{rel}")
+                _git(self.work, "checkout", "--", rel)
             _git(self.work, "commit", "-q", "-m", f"worker {sid} step {n}")
             shas.append(_git(self.work, "rev-parse", "HEAD"))
         _git(self.work, "push", "-q", "origin", f"{shas[-1]}:refs/workers/alpha/{sid}")

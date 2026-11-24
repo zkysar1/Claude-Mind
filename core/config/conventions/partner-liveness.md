@@ -34,7 +34,7 @@ still `alive` under the value-based read, since a working partner's authoritativ
 2026-08-03). The underlying `_team_state.read_shard_authoritative` fails open to the
 LOCAL MIRROR — on a non-own-cloud backend, a backend-init error, a read error, or an
 empty document — and used to return a bare row that could not say which layer produced
-it (guard-1753). So a transient store error against a partner whose mirror was pulled
+it (guard-1753@ayoai-mind). So a transient store error against a partner whose mirror was pulled
 recently but has since DIED produced verdict `alive` with a reason asserting "the local
 mirror lagged", about a value read FROM that mirror: a false ALIVE reached through the
 error path. The read now carries provenance, and a mirror-sourced value degrades to
@@ -78,11 +78,11 @@ need the pushed snapshot value, not a liveness verdict):
 bash core/scripts/team-state-read.sh --field agent_status.<partner>.last_active --json
 ```
 
-## 2. The signal is asymmetric — the one known FRESH false positive (guard-3604)
+## 2. The signal is asymmetric — the one known FRESH false positive (guard-3604@ayoai-mind)
 
 A **FRESH** `last_active` (within threshold) IS positive evidence of life; that
 direction is sound and is the fast path — with ONE known false-positive
-generator (guard-3604): a CROSS-AGENT `in_flight` clear (fleet-police duty,
+generator (guard-3604@ayoai-mind): a CROSS-AGENT `in_flight` clear (fleet-police duty,
 `team-state-clear-in-flight.sh`) bumps the CLEARED agent's
 `last_active`, so a freshly-policed DORMANT peer reads `alive` for up
 to the full 6h window. Measured 2026-08-13 on echo: `dormant` at age
@@ -99,7 +99,7 @@ coordination-board correction names the peer, or the shard's
 `row_updated_by` is not the row's owner — do NOT stop at the fast
 path: read a signal with an INDEPENDENT writer from the authoritative
 store (`execution-diary.jsonl`, `working-memory.yaml`), per rule 6
-Branch 2 and guard-3604 action item 4.
+Branch 2 and guard-3604@ayoai-mind action item 4.
 
 A **STALE** `last_active` is **NOT** evidence of death. It is *ambiguous*,
 because a stale value has two causes that look identical from outside: the
@@ -113,7 +113,7 @@ failing this way in production (§4 below). Never conclude silence from a stale
 Never conclude silence without walking it. The two branches were found a day
 apart and are *complementary* — one is about your box, one about theirs.
 
-**Branch 1 — is EVERY peer stale simultaneously?** (g-115-2119, rb-3150)
+**Branch 1 — is EVERY peer stale simultaneously?** (g-115-2119, rb-3150@ayoai-mind)
 Then `last_active` is telling you about **YOUR** box, not the fleet. The
 field reflects the *observer's last successful pull* of the peer's shard,
 not the peer's health; a local pull-merge wedge freezes it for all peers
@@ -126,7 +126,7 @@ is demonstrably fine)? (g-115-2181) Then the stale peer may be **alive
 with a broken heartbeat writer.** Corroborate with a signal that has an
 *independent writer*, read from the **store of record — never the local
 cache** (a never-pulled local file is absent for cache reasons and proves
-nothing; guard-980, and the `owncloud-local-cache-staleness` tree node):
+nothing; guard-980@ayoai-mind, and the `owncloud-local-cache-staleness` tree node):
 ```python
 # canonical: S3/daemon HEAD, never Path.exists() on the local mirror
 b.s3.head_object(Bucket=b.bucket,
@@ -211,7 +211,7 @@ about an agent, name the QUESTION the instrument answers:
 |---|---|---|
 | `runner-claim.sh status` | is the **reducer lease** held, fresh, by whom | whether any Body of that agent is executing |
 | `team-state` `last_active` | when this box last **merged** that peer's shard | whether the peer's mind is alive (rule 5/6 above) |
-| `liveness-check.sh --agent X` | composite verdict over the above | your OWN reducer (guard-6259) |
+| `liveness-check.sh --agent X` | composite verdict over the above | your OWN reducer (guard-6259@ayoai-mind) |
 
 A fresh signal is not a broad signal. When the question you are asking is
 "is this agent working?", the lease is the wrong instrument entirely — read a
@@ -232,7 +232,7 @@ any skill at the time of writing — the incident that produced this
 rule occurred in narrative reasoning, not in pseudocode. This rule
 is preventive: it gates BOTH future pseudocode authors AND in-session
 LLM narration from concluding silence without the probe. The
-guardrail (`guard-321`) fires whenever the agent's narrative or
+guardrail (`guard-321@ayoai-mind`) fires whenever the agent's narrative or
 execution path approaches the conclusion.
 
 ### 2026-07-14 — the rule's own signal was found broken (g-115-2181)
@@ -265,14 +265,14 @@ been written off as 59h dead and never told.
 
 ## 5. Cross-references and code consumers
 
-- `world/guardrails.jsonl` → `guard-321` (the active guardrail
+- `world/guardrails.jsonl` → `guard-321@ayoai-mind` (the active guardrail
   enforcing this rule at execution time)
-- `world/guardrails.jsonl` → `guard-3604` (rule 5's known false-positive
+- `world/guardrails.jsonl` → `guard-3604@ayoai-mind` (rule 5's known false-positive
   generator: a cross-agent `in_flight` clear stamps the cleared peer's
   `last_active`; expect it, post the board correction, never restore the
   old timestamp, and read independent-writer signals inside the window)
-- `world/reasoning-bank.jsonl` → `rb-350` (the 2026-04-19 incident
-  trace with rb-245 + rb-258 "trust the signal you already have"
+- `world/reasoning-bank.jsonl` → `rb-350@ayoai-mind` (the 2026-04-19 incident
+  trace with rb-245@ayoai-mind + rb-258@ayoai-mind "trust the signal you already have"
   lineage)
 - `core/config/conventions/coordination.md` → "Team State Protocol"
   section, `agent_status.<agent>.last_active` field documentation
@@ -289,6 +289,6 @@ been written off as 59h dead and never told.
   `test_goal_selector_idle_reallocation.py` (liveness cross-check block).
   When adding any new code path that ACTS on agent staleness (backoff,
   take-back, reallocation), wire it the same way.
-- `world/reasoning-bank.jsonl` → `rb-3150` (peer-shard merge-handler
+- `world/reasoning-bank.jsonl` → `rb-3150@ayoai-mind` (peer-shard merge-handler
   gap) — the pull-wedge mechanism behind rule 6 Branch 1; fix lane
   g-115-2133 / g-115-2001; hypothesis trace g-115-2119

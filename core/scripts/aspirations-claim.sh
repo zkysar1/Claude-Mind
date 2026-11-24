@@ -216,6 +216,20 @@ fi
 # --- Daemon path ----------------------------------------------------------
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"
+# Native python reads an MSYS /c/... path as C:\c\... whenever it inherits
+# MSYS_NO_PATHCONV=1 (_platform.sh exports it), so every python helper below got
+# a path that does not exist, and python's rc 2 for "can't open file" read as
+# the scorer gate's refusal: the claim exited 2 (). Hand python the
+# C:/... form, as _platform.sh does for CORE_ROOT; bash takes either form. It
+# goes HERE, after _runtime.sh: that sources _paths.sh, which recomputes
+# CORE_ROOT from pwd in the /c/... form. A drive path converts in-shell, as in
+# subagent-write-guard.sh (no cygpath spawn).
+if [ -n "${MSYSTEM:-}" ]; then
+    case "$CORE_ROOT" in
+        /[a-zA-Z]/*) _drive="${CORE_ROOT:1:1}"; CORE_ROOT="${_drive^}:${CORE_ROOT:2}" ;;
+        *) if command -v cygpath >/dev/null 2>&1; then CORE_ROOT="$(cygpath -m "$CORE_ROOT")"; fi ;;
+    esac
+fi
 
 # --- Scorer Sovereignty Layer B gate () -------------------------
 # BEFORE the daemon claim POST, refuse an UNSANCTIONED divergence from the

@@ -114,6 +114,14 @@ GOAL_KNOWN_FIELDS = frozenset({
     'deadline',                          # 3
     'defer_reason',                      # 234
     'defer_reason_set_at',               # 232
+    # : the CARRIER-side ledger of verification that other goals pushed
+    # into this one. Entries are written by whoever defers an outcome here; the
+    # completion gate (gates/deferred_outcomes.py) refuses closing this goal while
+    # any entry has no disposition, and the write check refuses a list that drops
+    # one. Schema: goal-schemas.md "Deferred Outcomes". 0 live at introduction BY
+    # CONSTRUCTION: a going-forward field, so the census behind the counts here
+    # cannot show it. Its writer is the existing aspirations-update-goal.sh.
+    'deferred_outcomes',                 # 0 (new)
     'deferred_until',                    # 28
     'deliverable_file',                  # 2
     'depends_on',                        # 6
@@ -139,9 +147,10 @@ GOAL_KNOWN_FIELDS = frozenset({
     'findings',                          # 1
     'goal_id',                           # 2791
     'goal_source',                       # 2741
-    'groom_touched_at',                  # 0 --  grooming `keep` stamp
-                                         # (goal-intake-management.md §5);
-                                         # writer + reader: groom.py
+    'groom_touched_at',                  # 0 --  grooming `keep` stamp, LEGACY since
+                                         # 874d624e76 (): a keep now writes its touch
+                                         # to the ledger row (goal-intake-management.md §5);
+                                         # reader only: groom.py (the legacy read)
     'handoff_created_at',                # 25
     'handoff_from',                      # 40
     'handoff_to',                        # 49
@@ -151,6 +160,8 @@ GOAL_KNOWN_FIELDS = frozenset({
     'injected_by',                       # 17
     'intended_agent',                    # 2753
     'interval_hours',                    # 86
+    'interval_min_hours',                # 0 (new, ): hard lower bound the
+                                         # auto-contract path will not cross
     'interval_pinned_by',                # 0 (new, ): directive id that
                                          # pins interval_hours against auto-tuning
     'key_finding',                       # 275

@@ -29,10 +29,10 @@ null when the lesson is user-provided or not tied to a specific execution.
 `preventive_guardrail` is intentionally dual-purpose:
 
 - **Linked form**: a `guard-NNN` ID (optionally a comma-separated list
-  like `"guard-340,guard-341"`) pointing at already-filed guardrails that
+  like `"guard-340@ayoai-mind,guard-341@ayoai-mind"`) pointing at already-filed guardrails that
   enforce the RB entry's lesson.
 - **Candidate form**: prose describing the rule that *should* become a
-  guardrail but has not been filed yet (e.g., rb-464's "guard-stale-narrative
+  guardrail but has not been filed yet (e.g., rb-464@ayoai-mind's "guard-stale-narrative
   (to be filed): ..."). This is a backlog signal — the author is capturing
   the rule text inline so it can be filed later in a guardrail-mining pass.
 
@@ -42,7 +42,7 @@ values surface under `guardrail_candidates_unfiled` as an opportunity queue,
 not a schema error. Mining candidate-form prose into real guardrails drains
 the queue over time without forced migration.
 
-ID format: `rb-NNN` (regex: `^rb-\d+$`, open-ended per guard-1161; new IDs zero-padded to 3+ digits, but legacy sub-3-digit record IDs exist, e.g. rb-1)
+ID format: `rb-NNN` (regex: `^rb-\d+$`, open-ended per guard-1161@ayoai-mind; new IDs zero-padded to 3+ digits, but legacy sub-3-digit record IDs exist, e.g. rb-1@ayoai-mind)
 Valid types: `success`, `failure`, `user_provided`
 Valid statuses: `active`, `retired`
 Valid `entry_type`: `procedure` (or null — the default)
@@ -85,8 +85,8 @@ The LLM NEVER reads or edits `world/reasoning-bank.jsonl` directly. All operatio
 | `reasoning-bank-read.sh --category <cat>` | Entries by category | — |
 | `reasoning-bank-read.sh --type <type>` | Entries by type | — |
 | `reasoning-bank-read.sh --summary` | Compact one-liner per entry | — |
-| `reasoning-bank-add.sh` | Validate + append new entry | JSON |
-| `reasoning-bank-update-field.sh <id> <field> <value>` | Update single field | — |
+| `reasoning-bank-add.sh` | Validate + append new entry; prints `content_key` right after `id` | JSON |
+| `reasoning-bank-update-field.sh <id> <field> <value> [--expect-key <content_key>]` | Update single field; `--expect-key` asserts WHICH record the id means (see "Citing a record across a re-id") | — |
 | `reasoning-bank-increment.sh <id> <field>` | Atomic increment of utilization field | — |
 | `utilization-correct.sh --store <s> --id <id> --counter <c> --reason <why> [--by N]` | Correct a MIS-CREDITED utilization counter (both stores) — see “Correcting a mis-credit” below | — |
 
@@ -106,10 +106,10 @@ its `else` branch silently carries the list cases — while the `--id` case fall
 into the dict branch, finds no envelope key, and yields `None`, which reads as
 **"record not found"** for a record that exists. That is a false negative about
 your own store, and it looks exactly like a real absence. Observed twice within
-ten minutes during one felt-sense sweep: `guard-2260`, `guard-1719` and
-`guard-1870` were each declared absent and were all present. Print the shape
-before parsing (guard-2298), or accept all three shapes explicitly. The tables
-here list FLAGS, not shapes — do not infer one from the other (guard-2301).
+ten minutes during one felt-sense sweep: `guard-2260@ayoai-mind`, `guard-1719@ayoai-mind` and
+`guard-1870@ayoai-mind` were each declared absent and were all present. Print the shape
+before parsing (guard-2298@ayoai-mind), or accept all three shapes explicitly. The tables
+here list FLAGS, not shapes — do not infer one from the other (guard-2301@ayoai-mind).
 
 ---
 
@@ -161,10 +161,10 @@ recurring caller sees what is new since its own last run. A row with no usable `
 is excluded and counted, and the summary's `created_since` entry closes the partition
 (`rows + older + created_unknown = candidates`). It is a window over the listing, not a
 stored baseline: a ratchet over a legitimately growing population pins at REGRESSED and
-stops detecting (rb-10903). Definition and measured boundary:
+stops detecting (rb-10903@ayoai-mind). Definition and measured boundary:
 `core/scripts/guardrail_enforcement_census.py`.
 
-ID format: `guard-NNN` (regex: `^guard-\d+$`, open-ended per guard-1161; new IDs zero-padded to 3+ digits, but legacy sub-3-digit record IDs exist, e.g. guard-97)
+ID format: `guard-NNN` (regex: `^guard-\d+$`, open-ended per guard-1161@ayoai-mind; new IDs zero-padded to 3+ digits, but legacy sub-3-digit record IDs exist, e.g. guard-97@ayoai-mind)
 Valid statuses: `active`, `retired`
 
 ## Script-Based Access (Exclusive Data Layer)
@@ -176,8 +176,8 @@ The LLM NEVER reads or edits `world/guardrails.jsonl` directly. All operations g
 | `guardrails-read.sh --id <id>` | Single guardrail by ID | — |
 | `guardrails-read.sh --category <cat>` | Guardrails by category | — |
 | `guardrails-read.sh --summary` | Compact one-liner per guardrail | — |
-| `guardrails-add.sh` | Validate + append new guardrail | JSON |
-| `guardrails-update-field.sh <id> <field> <value>` | Update single field | — |
+| `guardrails-add.sh` | Validate + append new guardrail; prints `content_key` right after `id` | JSON |
+| `guardrails-update-field.sh <id> <field> <value> [--expect-key <content_key>]` | Update single field; `--expect-key` asserts WHICH record the id means (see "Citing a record across a re-id") | — |
 | `guardrails-increment.sh <id> <field>` | Atomic increment of utilization/trigger field | — |
 | `guardrail-enforcement-census.sh [--json] [--honor-system-only] [--created-since STAMP]` | Read-only census: owner/user-directive guardrails with their `enforced_by` gate or `honor-system` | — |
 | `utilization-correct.sh --store <s> --id <id> --counter <c> --reason <why> [--by N]` | Correct a MIS-CREDITED utilization counter (both stores) — see “Correcting a mis-credit” below | — |
@@ -186,7 +186,11 @@ All backed by the `core/scripts/guardrails-*.sh` wrappers above (Python 3, stdli
 
 ## Designated minter (g-115-14785)
 
-**Where a deployment names ONE box that mints reasoning-bank and guardrail ids, every other box is refused before an id is allocated.** Two boxes that each mint "the next number" clash at the cross-box merge: `coordination_merge` keeps the earlier-created record at the number and re-ids the loser with `displaced_from`, and every citation of the loser's old id then points at a different record (standing stores carry it on 15 of 14,438 reasoning-bank records and 30 of 7,437 guardrails, measured 2026-11-21 as cumulative shares). The setting is `MIND_API_DESIGNATED_MINTER` in the box's `.env.local`, whose value is the minter's `MACHINE_ID` (the identity `_session_telemetry._machine_id()` resolves: MACHINE_ID, else the hostname); the daemon loads it through its explicit allowlist and reads it per request, so recycle the daemon after editing `.env.local`, and put the same value on every box. Unset, empty or blank means no gate and behaviour exactly as before, and every ambiguity fails open: an identity that cannot be resolved, or any error in the verdict, allows the write, and the only refusal is a SET minter that differs from a RESOLVED identity (case-insensitive after strip). The check sits in `store.append()` above both ways of minting (the allocator and a caller-supplied id), so `reasoning-bank-add.sh`, `guardrails-add.sh`, `knowledge-edit-apply.py` and a raw POST all meet it; it answers HTTP 403 `designated_minter_only` with the facts (store, this box's id, the minter's) and one line naming the route, takes no lock and leaves the store byte-identical. The route off a non-minter box is to hand the lesson over: from a worker Body a capture lane (`wm-append.sh spark_capture` for a lesson, `encoding_capture` for a fact), otherwise an Encode goal that carries the verbatim text and is cited by title; `knowledge-edit-apply.py` already leaves a refused record in `processing/` for the operator. Where this box must mint anyway, `--override-minter "<why>"` on either add script (a bare flag is a usage error) lets the write land and, after the commit, appends one shape-2 row to `override-bypass-ledger.jsonl` (`gate: designated-minter-gate`, `context` carrying the store, this box's id, the configured minter and the persisted record id; `slots_filled` absent, see `gate-overrides.md`) plus one gate-firing row; the refusal line deliberately does not name the flag (guard-5502). A renamed minter box is refused until the setting is re-pointed, and the override covers the gap. Goal ids are out of scope: `_allocate_goal_id` is per-aspiration max-plus-one from the box's own view, a goal carries an immutable `alloc_nonce` that the merge keys first, and filing from several boxes is by design (7 of 5,408 live goals carry `displaced_from`); a unique-per-box goal allocation is a separate unit. Registry entry: `designated-minter-gate` in `core/config/gates.yaml`; tests: `mind_api/tests/test_runtime_store_designated_minter.py` and `mind_api/tests/test_wrapper_designated_minter.py`.
+**Where a deployment names ONE box that mints reasoning-bank and guardrail ids, every other box is refused before an id is allocated.** Two boxes that each mint "the next number" clash at the cross-box merge: `coordination_merge` keeps the earlier-created record at the number and re-ids the loser with `displaced_from`, and every citation of the loser's old id then points at a different record (standing stores carry it on 15 of 14,438 reasoning-bank records and 30 of 7,437 guardrails, measured 2026-11-21 as cumulative shares). The setting is `MIND_API_DESIGNATED_MINTER` in the box's `.env.local`, whose value is the minter's `MACHINE_ID` (the identity `_session_telemetry._machine_id()` resolves: MACHINE_ID, else the hostname); the daemon loads it through its explicit allowlist and reads it per request, so recycle the daemon after editing `.env.local`, and put the same value on every box. Unset, empty or blank means no gate and behaviour exactly as before, and every ambiguity fails open: an identity that cannot be resolved, or any error in the verdict, allows the write, and the only refusal is a SET minter that differs from a RESOLVED identity (case-insensitive after strip). The check sits in `store.append()` above both ways of minting (the allocator and a caller-supplied id), so `reasoning-bank-add.sh`, `guardrails-add.sh`, `knowledge-edit-apply.py` and a raw POST all meet it; it answers HTTP 403 `designated_minter_only` with the facts (store, this box's id, the minter's) and one line naming the route, takes no lock and leaves the store byte-identical. The route off a non-minter box is to hand the lesson over: from a worker Body a capture lane (`wm-append.sh spark_capture` for a lesson, `encoding_capture` for a fact), otherwise an Encode goal that carries the verbatim text and is cited by title; `knowledge-edit-apply.py` already leaves a refused record in `processing/` for the operator. Where this box must mint anyway, `--override-minter "<why>"` on either add script (a bare flag is a usage error) lets the write land and, after the commit, appends one shape-2 row to `override-bypass-ledger.jsonl` (`gate: designated-minter-gate`, `context` carrying the store, this box's id, the configured minter and the persisted record id; `slots_filled` absent, see `gate-overrides.md`) plus one gate-firing row; the refusal line deliberately does not name the flag (guard-5502@ayoai-mind). A renamed minter box is refused until the setting is re-pointed, and the override covers the gap. Goal ids are out of scope: `_allocate_goal_id` is per-aspiration max-plus-one from the box's own view, a goal carries an immutable `alloc_nonce` that the merge keys first, and filing from several boxes is by design (7 of 5,408 live goals carry `displaced_from`); a unique-per-box goal allocation is a separate unit. Registry entry: `designated-minter-gate` in `core/config/gates.yaml`; tests: `mind_api/tests/test_runtime_store_designated_minter.py` and `mind_api/tests/test_wrapper_designated_minter.py`.
+
+## Citing a record across a re-id (g-115-11557)
+
+**An id is a record's address, not its identity, and a cross-box merge can move the address.** `coordination_merge` keeps the earlier-created record at a clashing number and re-ids the other with `displaced_from: <old id>`, so an author who cites the old id afterwards points at the OTHER record, and a write by that id used to land there silently. Three things close it. (1) Every add script (`reasoning-bank-add.sh`, `guardrails-add.sh`, `pattern-signatures-add.sh`, `spark-questions-add.sh`) prints a `content_key` right after the `id`: 16 hex characters, the hash of the store's merge-identity fields (`created` + `title` for reasoning-bank, `created` + `rule` for guardrails, `created` + `name` for pattern-signatures, `text` for spark-questions). It is computed from the stored record and never stored, so it survives a re-id, counter bumps and content edits, and changes only when an identity field does. Keep it with the id you cite. (2) `*-update-field.sh <id> <field> <value> --expect-key <content_key>` (reasoning-bank, guardrails, pattern-signatures) asserts which record the id means: when the record the id holds now has another key, the daemon answers 409 `expect_key_mismatch` and writes nothing, naming the record the id holds and each re-id'd successor with its key, so the author re-issues against the id the successor now carries (the successor's own key then passes). (3) Without `--expect-key`, a write by an id that has a re-id'd successor is refused 409 `displaced_id_unasserted` (nothing written) instead of landing on whichever record holds the id; an id with no successor behaves exactly as before. A write allowed on a displaced id (the right key) carries a `_displacement_notice` in its RESPONSE only. HTTP 400 `invalid_expect_key` means the value is not 16 hex characters; 400 `expect_key_unsupported` means the store has no identity fields (the journal). A daemon that predates the parameter ignores it and answers 200, so a caller that sent a key must see proof the compare ran: the daemon echoes `precondition{checked, expect_key}`, the wrapper prints `[<script>] precondition_checked record-key=<key>` on stderr, and it exits 5 when the echo is missing or names another key (the write HAS landed then; restart the daemon so it loads this release, guard-5505@ayoai-mind). Scope: the set-field route only. `replace`, `merge` and `increment` on the same stores, and update-by-id on goals, do not carry the assertion yet. Tests: `mind_api/tests/test_store_set_field_displacement.py`, `mind_api/tests/test_wrapper_content_key.py`, `core/scripts/tests/test_update_field_expect_key.py`.
 
 ## Correcting a mis-credit (g-115-4349)
 
@@ -197,7 +201,7 @@ these counters feed retirement scoring (`utilization_score_v2`), so a mis-credit
 is not cosmetic.
 
 ```bash
-bash core/scripts/utilization-correct.sh --store guardrails --id guard-352 \
+bash core/scripts/utilization-correct.sh --store guardrails --id guard-352@ayoai-mind \
     --counter times_helpful --by 1 \
     --reason "credited on a citation that named the wrong entry"
 ```
@@ -233,7 +237,7 @@ record's embedded `utilization` block is FROZEN by design post-cutover
 effective value through `_utilization_store.utilization_of(rec, counters)`, which
 applies the correction. And the endpoint whitelist lives in daemon code, so a
 freshly-added counter name is only live after the daemon reloads — which happens
-on COMMIT, not on edit (guard-4804).
+on COMMIT, not on edit (guard-4804@ayoai-mind).
 
 ---
 

@@ -236,6 +236,9 @@ def _default_root_env(monkeypatch, tmp_path, uid=4242):
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.delenv("TMP", raising=False)
     monkeypatch.delenv("TEMP", raising=False)
+    if os.name == "nt":   # Node's win32 os.tmpdir() reads TEMP, then TMP, and never TMPDIR
+        monkeypatch.setenv("TEMP", str(tmp_path))
+        monkeypatch.setenv("TMPDIR", str(tmp_path / "tmpdir-decoy"))   # Python's order would take this one
     monkeypatch.setattr(HK.tempfile, "gettempdir", lambda: str(tmp_path))
     if uid is None:
         monkeypatch.delattr(HK.os, "getuid", raising=False)
@@ -675,6 +678,8 @@ def _lane_b_base(monkeypatch, env: dict, uid=4242):
     return str(Path(out["root_candidates"][0]).parent)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only order: Node's win32 os.tmpdir() reads TEMP before TMP, "
+                    "as Python does, so this env does not split the two resolvers there")
 def test_lane_b_base_prefers_tmp_over_temp_like_node(tmp_path, monkeypatch):
     """TMPDIR unset, TEMP and TMP both set -> Node takes TMP, Python takes TEMP.
 
@@ -693,6 +698,7 @@ def test_lane_b_base_prefers_tmp_over_temp_like_node(tmp_path, monkeypatch):
         "Node's, so Lane B would sweep a root the harness never created")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX-only: Node's win32 os.tmpdir() never reads TMPDIR")
 def test_lane_b_base_keeps_an_unwritable_tmpdir_like_node(tmp_path, monkeypatch):
     """TMPDIR set but unwritable -> Node keeps it, gettempdir() falls through.
 
@@ -710,11 +716,12 @@ def test_lane_b_base_keeps_an_unwritable_tmpdir_like_node(tmp_path, monkeypatch)
 
 def test_node_tmpdir_strips_a_trailing_separator_but_not_a_root(monkeypatch):
     """Node strips trailing separators UNLESS the path is a root."""
-    monkeypatch.setenv("TMPDIR", "/tmp/withslash/")
-    monkeypatch.delenv("TMP", raising=False)
-    monkeypatch.delenv("TEMP", raising=False)
+    name = "TEMP" if os.name == "nt" else "TMPDIR"   # the name Node's os.tmpdir() reads first on this platform
+    for other in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setenv(name, "/tmp/withslash/")
     assert HK._node_tmpdir() == "/tmp/withslash"
-    monkeypatch.setenv("TMPDIR", "/")
+    monkeypatch.setenv(name, "/")
     assert HK._node_tmpdir() == "/", "a root must not be stripped to empty"
 
     # THE OTHER ROOT SHAPE, which this test's NAME has always promised and its
@@ -722,7 +729,7 @@ def test_node_tmpdir_strips_a_trailing_separator_but_not_a_root(monkeypatch):
     # "C:", which is TRUTHY, so the falsy branch that rescues "/" never fires.
     # FAILS against the pre-fix rstrip-only form (measured: it returned "C:"),
     # which is what makes this assertion evidence rather than decoration.
-    monkeypatch.setenv("TMPDIR", "C:\\")
+    monkeypatch.setenv(name, "C:\\")
     assert HK._node_tmpdir() == "C:\\", (
         "a Windows drive root must not be reduced to the DRIVE-RELATIVE 'C:' "
         "-- PureWindowsPath('C:') / 'claude-0' is 'C:claude-0', is_absolute() "
@@ -732,17 +739,21 @@ def test_node_tmpdir_strips_a_trailing_separator_but_not_a_root(monkeypatch):
     # separator, so Node strips nothing and neither may we. Without this, a fix
     # that unconditionally re-appended "\\" to any drive-shaped result would
     # pass the assertion above while corrupting a path nobody asked it to touch.
-    monkeypatch.setenv("TMPDIR", "C:")
+    monkeypatch.setenv(name, "C:")
     assert HK._node_tmpdir() == "C:", "nothing was stripped, so nothing is owed back"
 
 
 def test_node_tmpdir_falls_back_when_every_name_is_unset(monkeypatch):
-    """All three unset -> /tmp on POSIX. The one case where the two resolvers
-    AGREE, which is why the bug was invisible on the authoring box (cc-05 has
+    """All three unset -> /tmp on POSIX, %SystemRoot%\\temp on Windows. On POSIX the one case where the two
+    resolvers AGREE, which is why the bug was invisible on the authoring box (cc-05 has
     all four vars unset)."""
     for name in ("TMPDIR", "TMP", "TEMP"):
         monkeypatch.delenv(name, raising=False)
-    assert HK._node_tmpdir() == "/tmp"
+    if os.name == "nt":   # Node's win32 fallback is %SystemRoot%\temp
+        monkeypatch.setenv("SystemRoot", "D:\\WinRoot")
+        assert HK._node_tmpdir() == "D:\\WinRoot\\temp"
+    else:
+        assert HK._node_tmpdir() == "/tmp"
 
 
 def test_the_gettempdir_form_fails_both_cases(tmp_path, monkeypatch):

@@ -121,10 +121,11 @@ def test_a_refused_drained_close_is_counted_and_held_never_retried_or_reverted()
     assert not _line(stderr, "Retry:") and "Revert (mark pending)" not in stderr, stderr
 
 
-def test_control_a_refused_loop_close_still_gets_its_retry_and_its_revert():
+def test_control_a_refused_loop_close_still_gets_its_retry():
     stderr = _recovery("in-progress", 1, drain="", key_finding="")
     retry = _line(stderr, "Retry:")
-    assert DRAIN_REMEDY not in stderr and "Revert (mark pending)" in stderr, stderr
+    # No branch prints a revert any more (2026-11-24).
+    assert DRAIN_REMEDY not in stderr and "Revert (mark pending)" not in stderr, stderr
     assert retry and "--drain" not in retry, retry
 
 

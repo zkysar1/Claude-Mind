@@ -85,7 +85,7 @@ implementation state: ✓=implemented this session, ✗=open, ◐=partial.
 | G6 | ✓ R10 | Inbound board post / email | New external signal should trigger a delta-retrieve for relevant context before the agent acts | `access-email/SKILL.md` — Inbound Signal Retrieval section added; `aspirations-execute/SKILL.md` Phase 3.97 — Inbound Signal Sweep added |
 | G7 | ✓ R9 | `create-aspiration` dedup | R/G that constrain or refine the new aspiration; today only title-matches existing aspirations | `create-aspiration/SKILL.md` Step 5.1.5 — Cross-store contradiction check added inside Step 5 |
 | G8 | ✓ R13 | Framework rules + conventions not retrievable | F store is loaded by skill-frontmatter convention key, not searchable by content; the agent cannot retrieve a rule by topic | `core/scripts/retrieve.py` — `load_framework_rules()` walks `.claude/rules/*.md`, `core/config/conventions/*.md`, `world/conventions/*.md`; parses title + section headers + first 500 chars of body per file; reuses `_entry_matches_text` token-overlap. Opt-in via new `--include-framework` flag; result returned under new `framework_rules` key. Index rebuilt every call (corpus is ~94 files, body samples ~50KB total — O(ms) cost; no parallel YAML). **Wired (g-001-232, 2026-05-12)**: `.claude/skills/respond/SKILL.md` Tier 1 retrieve passes `--include-framework` for all user queries; e2e probe confirmed query "implementation discipline avoid scope creep" surfaces `.claude/rules/implementation-discipline.md`. |
-| G9 | ✓ R3 | Supplementary-store matcher is bimodal with tree nodes | T uses token-overlap; R/G/P used `_entry_matches_category` (substring on category field only); free-text queries returned zero supplementary hits | `core/scripts/retrieve.py` — `_entry_matches_text` token-overlap fallback added; 3 loaders updated to use `_entry_matches` combined predicate. Verified: all 5 paraphrased queries now return rb=8-40, g=14-40. **R3 was a PARTIAL application, completed 2026-07-30 by g-115-3855.** It updated the three engine LOADERS and missed a fourth consumer in another layer: the daemon session writer (`mind_api/src/endpoints/retrieve.py`) kept re-deriving `supplementary_items` membership with the narrow `_entry_matches_category`. So free-text-matched entries were returned and counter-bumped but dropped from the attestation manifest — `utilization-feedback --helpful` could never credit them, and `utility_ratio` drove them out of ranking. Membership is now taken from the loaders' return set (computed once). Measured on one query: 48 returned / 14 recorded → 48/48; attestation `helpful` 0 → 4. Note the sweep that missed it grepped the NEW predicate name, which structurally cannot find sites still calling the OLD one — grep `_entry_matches_category` (rb-5824, guard-1455). |
+| G9 | ✓ R3 | Supplementary-store matcher is bimodal with tree nodes | T uses token-overlap; R/G/P used `_entry_matches_category` (substring on category field only); free-text queries returned zero supplementary hits | `core/scripts/retrieve.py` — `_entry_matches_text` token-overlap fallback added; 3 loaders updated to use `_entry_matches` combined predicate. Verified: all 5 paraphrased queries now return rb=8-40, g=14-40. **R3 was a PARTIAL application, completed 2026-07-30 by g-115-3855.** It updated the three engine LOADERS and missed a fourth consumer in another layer: the daemon session writer (`mind_api/src/endpoints/retrieve.py`) kept re-deriving `supplementary_items` membership with the narrow `_entry_matches_category`. So free-text-matched entries were returned and counter-bumped but dropped from the attestation manifest — `utilization-feedback --helpful` could never credit them, and `utility_ratio` drove them out of ranking. Membership is now taken from the loaders' return set (computed once). Measured on one query: 48 returned / 14 recorded → 48/48; attestation `helpful` 0 → 4. Note the sweep that missed it grepped the NEW predicate name, which structurally cannot find sites still calling the OLD one — grep `_entry_matches_category` (rb-5824@ayoai-mind, guard-1455@ayoai-mind). |
 | G10 | ✓ R12 | "Retrieval influence:" not captured in journal | Phase 4 Step 5c output existed in protocol but never reached journal entries | `core/config/execute-protocol-digest.md` Step 5c — writes `retrieval_influence_last` to working memory; `core/scripts/iteration-close.sh` — reads slot and passes via new `--retrieval-influence` flag; `core/scripts/journal-append.sh` — accepts flag and emits "Retrieval influence:" line |
 | G11 | ✓ R14 | `/respond` Step 5 directive writes | Self update / new aspiration / paused aspiration / remembered fact / recurring task all write to a store without first retrieving to check for contradictions, constraints, or duplicates. Non-autonomous-mode counterpart to G7. | `.claude/skills/respond/SKILL.md` Step 5.0 — Pre-Write Retrieval added between Mode Gate and directive routing. Reuses Step 4 retrieval when subject matches; re-retrieves for divergent subjects. Surfaces contradictions to user; user is authoritative. |
 | G12 | ✓ R15 | `/respond` Step 6 Knowledge Freshness | User correction triggered `_tree.yaml` scan only — missed RB/guards/beliefs/patterns that depend on the falsified knowledge. Sister mechanism to G3 surprise→broad-retrieve. | `.claude/skills/respond/SKILL.md` Step 6.1.a' — Broad re-retrieve added; builds reconciliation_candidates set across all stores; sub-step e' marks contradicting rb/guard/bel/sig for review (retire via existing `*-update.sh` scripts). |
@@ -97,7 +97,7 @@ implementation state: ✓=implemented this session, ✗=open, ◐=partial.
 | G18 | ✓ | State-update deep encoding pre-read | `/aspirations-state-update` deep-path encoding wrote tree nodes without first reading the target node's current content | `aspirations-state-update/SKILL.md` deep-path — "Read node.file" step added before tree-node write. |
 | G19 | ✓ | Phase 4 missing Tier-2 codebase probe | Goal execution Intelligent Retrieval fired Tier 1 (tree) but skipped Tier 2 (codebase grep/glob) for implementation goals that modify code | `core/config/execute-protocol-digest.md` Step 5d — Tier-2 codebase probe added for goals whose primary action targets source files. |
 | G20 | ✓ | CREATE_BLOCKER missing pre-filing retrieval | Blockers filed without retrieving R/G about the failure category — prior lessons about the same failure mode were ignored | `core/config/create-blocker-protocol-digest.md` — pre-evidence `retrieve.sh` call added before blocker evidence assembly. |
-| G21 | ✓ | Accepting a background-task verdict | A `<task-notification>` reports the exit code of the process the harness launched, which is routinely NOT the one that matters — a trailing pipe substitutes the pipe's status (guard-1150), a self-classifying runner writes its verdict to a LOG not to `$?`, and a fail-open wrapper exits 0 by contract. Measured: a notification read exit 0 while the run's log read `RUNNER_EXIT=2 VERDICT=INVALID`. guard-1431 / guard-1341 / guard-1150 / guard-1096 all encode this and it still landed a 4th time in one session — so it is a retrieval gap, not a knowledge gap: nothing surfaces those four at the moment of acceptance. | Layer A: `.claude/rules/verify-before-assuming.md` rule 4a — read the log before accepting the verdict. **Layer B built 2026-08-21**: `core/scripts/task-output-read-advisory.sh` (PreToolUse[Read], registered in `.claude/settings.json`) fires ONLY on `tasks/*.output` paths — the one chokepoint that IS a tool call (a notification is not one, so this is the entire buildable surface) — and surfaces guard-1150/1431/1341/1096 at the moment of acceptance. Advisory-only, never blocks, pure-bash prefilter so every other Read exits instantly. |
+| G21 | ✓ | Accepting a background-task verdict | A `<task-notification>` reports the exit code of the process the harness launched, which is routinely NOT the one that matters — a trailing pipe substitutes the pipe's status (guard-1150@ayoai-mind), a self-classifying runner writes its verdict to a LOG not to `$?`, and a fail-open wrapper exits 0 by contract. Measured: a notification read exit 0 while the run's log read `RUNNER_EXIT=2 VERDICT=INVALID`. guard-1431@ayoai-mind / guard-1341@ayoai-mind / guard-1150@ayoai-mind / guard-1096@ayoai-mind all encode this and it still landed a 4th time in one session — so it is a retrieval gap, not a knowledge gap: nothing surfaces those four at the moment of acceptance. | Layer A: `.claude/rules/verify-before-assuming.md` rule 4a — read the log before accepting the verdict. **Layer B built 2026-08-21**: `core/scripts/task-output-read-advisory.sh` (PreToolUse[Read], registered in `.claude/settings.json`) fires ONLY on `tasks/*.output` paths — the one chokepoint that IS a tool call (a notification is not one, so this is the entire buildable surface) — and surfaces guard-1150@ayoai-mind/1431/1341/1096 at the moment of acceptance. Advisory-only, never blocks, pure-bash prefilter so every other Read exits instantly. |
 | G22 | ✓ | **Entry-point honor-system gap** — every other row in this table wires retrieval at the SKILL layer, so all of them share one unstated precondition: that a retrieval-bearing skill fires at all. Nothing guarantees that when a user message arrives. If the model simply answers, retrieval count is zero and **no gate, audit or counter notices** — the absence produces no artifact, which is why this sat undetected while 21 rows above it read as complete coverage. Measured (coach deployment, 2026-08-31): reducer log 97 `retrieve.sh` calls, worker 6, assistant session 5 — and all 5 of those were from boot, i.e. **zero** per-message retrievals in the mode the user named as worst. Model-independence is the second half of the argument: a harness can route turns to a different model (measured — zak-code's zakpick routed assistant turns off-Claude), so behavioural discipline tuned on one model does not transfer, while a hook binds every turn regardless of routing. | `core/scripts/user-prompt-retrieval-inject.sh` (UserPromptSubmit, registered in `.claude/settings.json`) runs a read-only `retrieve.sh --depth shallow --read-only --include-framework` pre-pass and injects a ranked INDEX (not an answer) before the model starts thinking. **Structurally fail-open**: exit 2 on UserPromptSubmit *erases the user's prompt*, so every path exits 0 or 1 and an `ERR` trap pins failures to 1. Skips slash/expansion prompts, sentinels, acks, sub-24-char text, and **autonomous sessions** (the loop retrieves for itself — session binding mode wins over the agent-wide file, so an observer beside a RUNNING loop still gets injection). **Latency budget `RETRIEVE_TIMEOUT_S = 5`** — a UX bound, not a correctness one, since blowing it costs one un-injected message; measured 957/1037/1575 ms on 2026-09-03, and it was 18s until then. **Session dedup** suppresses hits already injected this session (state: `agents/<agent>/sessions/<sid>/prompt-injected-hits.txt`), filtering *before* the per-store cap so a repeat session surfaces the NEXT hits rather than none; when every hit is a repeat it emits a one-line id recap rather than silence, because silence reads to the model as "nothing matched". Dedup fails OPEN toward injecting — a state-file fault must never suppress retrieval. Pins: `core/scripts/tests/test_user_prompt_retrieval_inject.py` (18, mutation-verified). |
 
 ## Engine behavior notes
@@ -176,9 +176,9 @@ the remedy carries only momentum. Whoever executes it then inherits
 that remedy as scope and implements it, because the goal reads as
 evidence-backed throughout. Retrieve against the *remedy* before
 writing it down — the cheaper fix is often already encoded. See
-`rb-5669` (a runtime-provisioning goal whose one-line remedy was
+`rb-5669@ayoai-mind` (a runtime-provisioning goal whose one-line remedy was
 already in the knowledge tree, and collapsed to one command on
-execution) and `guard-1719` (the same diagnosis-vs-remedy split seen
+execution) and `guard-1719@ayoai-mind` (the same diagnosis-vs-remedy split seen
 from the guardrail-reading side).
 
 ### Point 12 — running a probe whose EMPTY result will authorize an action
@@ -200,7 +200,7 @@ a parser, read as a clean empty, and used as evidence of no owner;
 both times a duplicate goal was filed against a live pre-existing one
 (the second was g-335-1187 against g-335-1185, both product goals in
 the same aspiration — so the cost is two agents doing the same product
-work). `guard-3362` was written after the first occurrence, is
+work). `guard-3362@ayoai-mind` was written after the first occurrence, is
 correct, is about this exact script and flag, and did not fire the
 second time — because the discipline it carries is only reachable by
 someone who retrieves before probing. A guardrail cannot defend a
@@ -226,11 +226,11 @@ flags and depth, only phrasing varied), the mechanism query returned
 **15, 19, 20 and 19 guardrails of 20 that the subject query did not**,
 including the ones that decide whether a count is trustworthy at all:
 run a known-non-empty positive control before believing a zero
-(`guard-2421`), print the unfiltered population beside the filtered
-count (`guard-2273`), never conclude zero from truncated output
-(`guard-1941`), a 0 is ambiguous between "counted zero" and "never ran"
-(`guard-1641`), a status filter is a valid filter but an invalid
-denominator (`guard-1700`). None of these are about any census's
+(`guard-2421@ayoai-mind`), print the unfiltered population beside the filtered
+count (`guard-2273@ayoai-mind`), never conclude zero from truncated output
+(`guard-1941@ayoai-mind`), a 0 is ambiguous between "counted zero" and "never ran"
+(`guard-1641@ayoai-mind`), a status filter is a valid filter but an invalid
+denominator (`guard-1700@ayoai-mind`). None of these are about any census's
 subject, so no subject phrasing reaches them.
 
 The tree-maturity census is the sharpest case: its subject query
@@ -247,7 +247,7 @@ ranks by token overlap, so it is nearly blind to a paraphrase that describes
 the same idea in different words — including a paraphrase that is correctly
 mechanism-phrased.
 
-Measured 2026-08-26 (bravo) against `guard-1826` (`times_active`
+Measured 2026-08-26 (bravo) against `guard-1826@ayoai-mind` (`times_active`
 2101), whose rule ends *"A sweep hit is evidence that a condition HOLDS,
 never evidence that it is UNREPORTED"*. Same flags, same depth, only
 phrasing varied:
@@ -272,8 +272,8 @@ the words of your problem.
 the answer, so this is a structural property of token-overlap retrieval over
 a paraphrase-rich corpus, not a skill deficit. The instruction is therefore
 "query twice in different vocabularies", never "phrase it better" — the
-latter is unfollowable. `guard-5231` carries the behavioural rule and the
-distinction from `guard-3665` (whose empty comes from a TIMEOUT and whose
+latter is unfollowable. `guard-5231@ayoai-mind` carries the behavioural rule and the
+distinction from `guard-3665@ayoai-mind` (whose empty comes from a TIMEOUT and whose
 remedy, re-run it, cannot fix a vocabulary miss).
 
 ### Invocation table
@@ -349,7 +349,7 @@ The cause is **token DILUTION under the top-20 cap, not token disjointness.**
 This distinction is load-bearing and the originating hypothesis had it wrong:
 g-115-4521's subject query *contained the word "daemon"* ("refuse claim on
 terminal-status goal in **daemon** claim endpoint...") and still did not return
-guard-742; the mechanism query returned it at rank 1. One mechanism token among
+guard-742@ayoai-mind; the mechanism query returned it at rank 1. One mechanism token among
 twelve subject tokens cannot lift its guardrail past the cap. This matters for
 the fix direction: were the cause disjointness, the remedy would be a retrieval
 change (synonym expansion). Because it is dilution, a dedicated second query —
@@ -366,12 +366,12 @@ Worked examples — the mechanism is the OPERATION, not the topic:
 
 | Fix (subject) | Mechanism query | Recovered |
 |---|---|---|
-| refuse claim on terminal-status goal in daemon claim endpoint | `editing logic behind a daemon-routed wrapper where the live path is the daemon reimplementation` | guard-742, guard-547 |
-| align a date-only deadline comparison between two sweeps | `changing a shared predicate that two independent consumers both read` | guard-2275 |
-| conf-based test world-isolation defeated by .mind-data | `editing pytest conftest fixtures and test environment isolation` | guard-1165, guard-588 |
-| phantom tree nodes recurred | `writing a knowledge tree node and registering it in _tree.yaml` | guard-2317, guard-1195, guard-610 |
-| pre-apply-consult-gate skips self-filed goals | `editing a gate predicate under core/scripts/gates` | guard-502, guard-142 |
-| generalize the embedded-python-block compile guard | `authoring a new repo-wide scanner and wiring it into the pre-commit gate chain` | guard-1426, guard-914 |
+| refuse claim on terminal-status goal in daemon claim endpoint | `editing logic behind a daemon-routed wrapper where the live path is the daemon reimplementation` | guard-742@ayoai-mind, guard-547@ayoai-mind |
+| align a date-only deadline comparison between two sweeps | `changing a shared predicate that two independent consumers both read` | guard-2275@ayoai-mind |
+| conf-based test world-isolation defeated by .mind-data | `editing pytest conftest fixtures and test environment isolation` | guard-1165@ayoai-mind, guard-588@ayoai-mind |
+| phantom tree nodes recurred | `writing a knowledge tree node and registering it in _tree.yaml` | guard-2317@ayoai-mind, guard-1195@ayoai-mind, guard-610@ayoai-mind |
+| pre-apply-consult-gate skips self-filed goals | `editing a gate predicate under core/scripts/gates` | guard-502@ayoai-mind, guard-142@ayoai-mind |
+| generalize the embedded-python-block compile guard | `authoring a new repo-wide scanner and wiring it into the pre-commit gate chain` | guard-1426@ayoai-mind, guard-914@ayoai-mind |
 
 Control run: pairing each goal's subject query against a MISMATCHED goal's
 mechanism query returned guardrails relevant to the other goal's operation and
@@ -379,7 +379,7 @@ irrelevant to this one — so the effect is the mechanism framing, not an artifa
 of the 20-cap. (The one partial overlap was two genuinely adjacent mechanisms,
 both "editing a bash wrapper", which is the control behaving correctly.)
 
-**Enforcement reality (guard-302 — name the real mechanism, not an inferred
+**Enforcement reality (guard-302@ayoai-mind — name the real mechanism, not an inferred
 one):** no gate counts queries. `pre-apply-consult-gate.py` fires per-goal on
 framework-file prose, and `pre-apply-consult-drift-gate.py` keys the Phase
 0-pre6 sentinel on `retrieval-summary: performed=false` — a boolean. Running one
@@ -401,10 +401,10 @@ since the undercount applies equally to both.
 ## Why the pre-apply consultation exists at all (moved from `code-review-protocol.md` § "Why step 4 matters")
 
 Without consultation, ad-hoc fixes can violate existing learnings.
-Canonical incident (2026-05-09, rb-774): a fresh-eyes review fixed an
+Canonical incident (2026-05-09, rb-774@ayoai-mind): a fresh-eyes review fixed an
 `os.environ['WORLD_DIR']` KeyError in a SKILL.md by switching to
 `'$WORLD_DIR'` bash interpolation inside `python3 -c` source. That fix
-DIRECTLY violated `guard-165` ("never interpolate bash variables into the
+DIRECTLY violated `guard-165@ayoai-mind` ("never interpolate bash variables into the
 Python source text — pass values via env, single-quote python source").
 The wrong-direction fix was caught only by a subsequent /encode-session
 retrospective. Step 4 closes that gap.
@@ -413,7 +413,7 @@ Use `retrieve.sh --category "<free-text>"` for token-overlap retrieval,
 not a strict category key. The parameter name is historical — the
 engine treats the value as free text and runs Substring/Entity-index/
 Word-prefix/Concept matching on tree nodes. Categorization is exactly
-where the canonical incident failed: `guard-165` lives under
+where the canonical incident failed: `guard-165@ayoai-mind` lives under
 `framework-architecture`, not where one would naturally look for a
 SKILL.md python-in-bash fix. Token-overlap on free-text retrieves
 tree nodes regardless of category key.
@@ -463,7 +463,7 @@ all-clear.
 independent defects, either sufficient alone: it bailed on an unset
 `MIND_AGENT`, which PreToolUse[Edit] never provides, so it exited before its
 own check on every real invocation; and it wrote only to stderr, which a
-non-blocking PreToolUse hook cannot deliver to the model (guard-1680). It
+non-blocking PreToolUse hook cannot deliver to the model (guard-1680@ayoai-mind). It
 hand-tested green the whole time, because a hand-run shell HAS `MIND_AGENT`
 set — the only environment where it failed was the only environment where it
 ran. If you are reading a version of this rule dated before that fix, it was
@@ -493,7 +493,7 @@ reason the original 59-day inertia did — an interactive shell has no
 path uses forward slashes. **The only environment where the gate failed
 remained the only environment where it actually ran.** A green suite on one
 OS is not evidence a hook works; this gate has now been declared fixed twice
-while inert. Treat platform as part of the production shape (guard-920), and
+while inert. Treat platform as part of the production shape (guard-920@ayoai-mind), and
 record the box and OS with any claim that a hook is live.
 
 The gate fires ONLY for the path classes the context-reads manifest
@@ -547,7 +547,7 @@ design names: it desensitizes you to the banner, so the TRUE positives stop
 being read too.
 
 **`record-prov` does NOT clear it — do not reach for the obvious remedy.**
-guard-4407's `context-reads.py record-prov` writes the *provenance* manifest
+guard-4407@ayoai-mind's `context-reads.py record-prov` writes the *provenance* manifest
 (citations); the gate reads the *file-read* tracked set via `check-file`. Two
 different stores. Measured in one pass with both controls:
 

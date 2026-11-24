@@ -339,9 +339,13 @@ def _wired_table(tmp_path, extra=()):
 
 
 def _stamp(minutes_ago):
-    """wm-read.sh's answer for a consolidation_health slot written `minutes_ago`."""
+    """wm-read.sh's answer for a consolidation_health slot whose SKILL stamp is `minutes_ago` old.
+    The snapshot's own `computed_at` is deliberately fresh: the stage refreshes it every entry
+    (g-115-9270), so it must never be what the verdict reads."""
     t = io_mod._dt.datetime.now() - io_mod._dt.timedelta(minutes=minutes_ago)
-    return {"wm-read.sh": (0, json.dumps({"computed_at": t.isoformat(timespec="seconds")}), None)}
+    now = io_mod._dt.datetime.now().isoformat(timespec="seconds")
+    return {"wm-read.sh": (0, json.dumps({"computed_at": now,
+                                          "skill_stamp_at": t.isoformat(timespec="seconds")}), None)}
 
 
 def _precheck_verdict(tmp_path, responses, capsys, extra_lanes=()):
@@ -363,13 +367,13 @@ def test_a_clean_complete_entry_with_a_fresh_stamp_skips_the_precheck_skill(
 
 @pytest.mark.parametrize("responses, fragment", [
     (_stamp(io_mod._PRECHECK_SKILL_MAX_AGE_MIN + 15), "the skill last ran"),
-    ({"wm-read.sh": (0, "null\n", None)}, "empty or carries no computed_at"),
-    ({"wm-read.sh": (0, json.dumps({"active_count": 3}), None)}, "no computed_at"),
+    ({"wm-read.sh": (0, "null\n", None)}, "empty or carries no skill_stamp_at"),
+    ({"wm-read.sh": (0, json.dumps({"active_count": 3}), None)}, "no skill_stamp_at"),
     (_stamp(-10), "in the future"),
     ({"wm-read.sh": (3, "", None)}, "rc=3"),
     ({"wm-read.sh": (124, "", "wm-read.sh: timeout after 30s")}, "stamp unreadable"),
     ({"wm-read.sh": (0, "no daemon\n", None)}, "not JSON"),
-    ({"wm-read.sh": (0, json.dumps({"computed_at": "yesterday"}), None)}, "unparseable"),
+    ({"wm-read.sh": (0, json.dumps({"skill_stamp_at": "yesterday"}), None)}, "unparseable"),
 ], ids=["stale", "absent-slot", "no-timestamp-key", "future", "reader-rc",
         "reader-timeout", "reader-prose", "garbled-timestamp"])
 def test_every_doubt_about_the_stamp_falls_toward_loading_the_skill(
@@ -617,11 +621,13 @@ def test_the_digest_defers_the_precheck_skill_to_the_printed_verdict():
     assert "NEXT ACTION" in line, line
 
 
-def test_the_stamp_slot_has_exactly_one_writer_and_it_is_the_skill():
-    """The whole verdict rests on `consolidation_health.computed_at` meaning "the skill
-    reached Phase 0.5". A second writer (a battery, a hook, a cadence script) would
+def test_the_skill_stamp_has_exactly_one_setter_and_it_is_the_skill():
+    """The whole verdict rests on `consolidation_health.skill_stamp_at` meaning "the skill
+    reached Phase 0.5". A second setter (a battery, a hook, a cadence script) would
     keep the stamp fresh while the residue never ran -- `skip` forever, silently. So
-    the writer set is pinned: the precheck SKILL.md and nothing else."""
+    the setter set is pinned: the precheck SKILL.md's `--write` call and nothing else.
+    The snapshot REFRESH is a second dispatch site (the stage, g-115-9270), and it must
+    reach the script through `--stage`, which never sets the stamp."""
     root = SCRIPTS.parent.parent
     needle = ("consolidation-health.sh --write", "consolidation-health.py --write")
     hits = set()
@@ -633,6 +639,25 @@ def test_the_stamp_slot_has_exactly_one_writer_and_it_is_the_skill():
             if any(n in f.read_text(encoding="utf-8", errors="replace") for n in needle):
                 hits.add(str(f.relative_to(root)).replace("\\", "/"))
     assert hits == {".claude/skills/aspirations-precheck/SKILL.md"}, hits
+    stage = next(s for s in io_mod.STAGES if s["script"] == "consolidation-health.sh")
+    assert "--stage" in stage["args"] and "--write" not in stage["args"], stage["args"]
+
+
+def test_a_fresh_snapshot_without_a_skill_stamp_still_requires_the_skill(tmp_path, capsys):
+    """The stage keeps `computed_at` fresh on every entry. A verdict that read it would
+    say `skip` on a box whose skill never ran; the missing stamp must read as a doubt."""
+    now = io_mod._dt.datetime.now().isoformat(timespec="seconds")
+    v = _precheck_verdict(
+        tmp_path, {"wm-read.sh": (0, json.dumps({"computed_at": now}), None)}, capsys)
+    assert v["verdict"] == "required", v
+    assert any("skill_stamp_at" in r for r in v["reasons"]), v["reasons"]
+
+
+def test_the_consolidation_health_stage_is_registered_and_covers_no_tier_table_lane():
+    """Phase 0.5 is not a tier-table row, so the stage must not claim one: a `covers` entry
+    here would count a lane as dispatched that the table never listed."""
+    stage = next(s for s in io_mod.STAGES if s["key"] == "consolidation-health")
+    assert stage["covers"] == () and stage["apply_flag"] is True
 
 
 def test_the_stamp_is_read_from_the_slot_the_skill_writes(tmp_path, capsys, monkeypatch):

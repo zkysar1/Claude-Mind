@@ -11,9 +11,12 @@
 # stdout — byte-compat with the old CLI (experience.py archive-goal).
 #
 # Usage: [echo '{"tree_nodes_related":["x"]}' |] bash core/scripts/experience-archive-goal.sh \
-#          --goal  --skill-slug aspirations-execute \
+#          --goal  --skill-slug <run-scoped-slug> \
 #          --category npc --summary "One-line summary" \
 #          --trace-file agents/alpha/experience/trace.md
+# The record id is exp-<goal>-<slug> and the script MOVES the trace file into experience/<id>.md
+# (the source is unlinked), so a wrong slug consumes the trace. For a recurring goal never copy an
+# example slug: use a run-scoped, content-bearing one such as groom-firing-43 (guard-3271, guard-5686).
 set -euo pipefail
 
 # --- Skinny PROJECT_ROOT resolve ------------------------------------------

@@ -258,10 +258,14 @@ def test_dry_run_no_archive_no_delete(tmp_path):
 # Tick: cadence gate + per-box lock (shell, via subprocess, SYNC mode)
 # --------------------------------------------------------------------------- #
 
-def _tick_env():
+def _tick_env(tmp_path):
     env = dict(os.environ)
     env["STORAGE_BACKEND"] = "local"
     env["HISTORY_VACUUM_TICK_SYNC"] = "1"
+    # A run that succeeds needs a resolvable graveyard bucket, because a failed
+    # run no longer advances the stamp (). The log goes to tmp.
+    env["STORAGE_S3_BUCKET"] = "example-bucket"
+    env["HISTORY_VACUUM_TICK_LOG"] = str(tmp_path / "tick.log")
     return env
 
 
@@ -278,7 +282,7 @@ def test_tick_cadence_gate(tmp_path):
     tick = str(SCRIPT_DIR / "history-vacuum-tick.sh")
     stamp = hist / ".vacuum-last-run"
 
-    r1 = subprocess.run([BASH, tick, str(base)], env=_tick_env(),
+    r1 = subprocess.run([BASH, tick, str(base)], env=_tick_env(tmp_path),
                         capture_output=True, text=True, timeout=180)
     assert r1.returncode == 0, r1.stderr
     assert stamp.exists(), f"stamp not created; stderr={r1.stderr}"
@@ -286,7 +290,7 @@ def test_tick_cadence_gate(tmp_path):
     first = stamp.stat().st_mtime
 
     # Second run immediately: fresh stamp within 24h -> gated no-op.
-    r2 = subprocess.run([BASH, tick, str(base)], env=_tick_env(),
+    r2 = subprocess.run([BASH, tick, str(base)], env=_tick_env(tmp_path),
                         capture_output=True, text=True, timeout=180)
     assert r2.returncode == 0, r2.stderr
     assert stamp.stat().st_mtime == first  # stamp NOT advanced (gated)
@@ -298,7 +302,7 @@ def test_tick_lock_blocks_concurrent(tmp_path):
     lock = hist / ".vacuum.lock.d"
     lock.mkdir()  # simulate a vacuum already running
 
-    r = subprocess.run([BASH, tick, str(base)], env=_tick_env(),
+    r = subprocess.run([BASH, tick, str(base)], env=_tick_env(tmp_path),
                        capture_output=True, text=True, timeout=180)
     assert r.returncode == 0, r.stderr
     # Locked out -> no run, no stamp; the (fresh) lock is untouched.

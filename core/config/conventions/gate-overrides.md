@@ -79,7 +79,7 @@ justification, passed as the `cross_lane` query param rather than an env var).
 A daemon gate SHOULD fail open on its own dependency errors and log a
 distinguishable sentinel justification when it does, so a rash of
 gate-dependency failures is visible in this ledger rather than silent
-(guard-142).
+(guard-142@ayoai-mind).
 
 ## Anti-patterns
 

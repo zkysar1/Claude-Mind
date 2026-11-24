@@ -11,11 +11,12 @@ on every occurrence. This module is that audit, and `--check` runs it beside the
 MIXED line.
 
 NOT merge_record_audit.py. That sibling audits a merge that already HAPPENED, across
-every store with a handler in coordination_merge.py, and scores loss and backward
-lifecycle moves. It has no handler for the experience or journal ledgers (which
-carry the MIXED shape most often) and cannot take a merge-tree result, which is a
-tree and not a commit. This module audits the PREVIEW of one carrier merge, path by
-path, from the three blobs plus the merge base, for any one-record-per-line ledger.
+every store with a handler in coordination_merge.py and the three ledgers the git merge
+driver dispatches itself (experience, experience archive, journal; g-115-11566), and
+scores loss and backward lifecycle moves. It reads a COMMIT PAIR, so it cannot take a
+merge-tree result, which is a tree and not a commit. This module audits the PREVIEW of
+one carrier merge, path by path, from the three blobs plus the merge base, for any
+one-record-per-line ledger.
 
 INPUTS. Three blobs of ONE path, all read from git objects: PRE (HEAD, what main
 holds), TIP (the Body's snapshot) and MERGED (the tree `git merge-tree` wrote,

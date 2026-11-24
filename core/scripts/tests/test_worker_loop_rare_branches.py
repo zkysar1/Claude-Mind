@@ -22,6 +22,7 @@ BRANCHES = (
     ("# THE PREAMBLE", "# Phase -0.5 ", "IF PARK:", "THE PARK SEQUENCE"),
     ("# THE PREAMBLE", "# Phase -0.5 ", "IF MANUAL:", "The preamble by hand"),
     ("# Phase 1 — SELECT", "# Phase 2 ", "IF no goal: PARK AWAITING SUPPLY", "Park awaiting supply"),
+    ("# Phase 3.4 ", "# CAPTURE LANES", "IF rc 0 (NOT YOURS ANY MORE", "Claim lost mid-unit"),
     ("# Phase 3.65 ", "# Phase 3.66 ", "IF it did:", "Hypothesis-evidence capture"),
 )
 

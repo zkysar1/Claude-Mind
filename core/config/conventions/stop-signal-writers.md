@@ -55,7 +55,7 @@ triggers:
 Every other signal HOLDS, and that is the load-bearing half: a transient
 daemon blip, an unreadable holder id, an unrecognised rc, and `rc=4`
 (ABSENT | NOT-RUNNING | STALE | REFUSE) all keep the loop running. Stopping a
-healthy loop on a plumbing fault is worse than the disease (guard-1562). Note
+healthy loop on a plumbing fault is worse than the disease (guard-1562@ayoai-mind). Note
 `rc=4` is DECISIVE in the sibling `worker_reducer_liveness.py` and INERT here
 — the two modules are deliberate mirrors with opposite fail-safe directions,
 and `test_reducer_self_fence.py` pins that divergence against the real worker
@@ -85,7 +85,7 @@ external-wait sleep (on the Gate 2.6 ALLOW exit, which has no payload to carry
 that text, it leaves a `loop-stall-notice` file instead, which `stop-signal-relay`
 hands the model at its next tool call: `loop_stall_notice.py`, g-115-11090);
 `stop` at 10 writes the signal. Every unreadable input
-HOLDS — stopping a healthy loop is worse than the disease (guard-1562).
+HOLDS — stopping a healthy loop is worse than the disease (guard-1562@ayoai-mind).
 
 ### 4. The vessel sidecar (2026-09-12, g-373-16)
 
@@ -110,7 +110,7 @@ person's typed `/stop` reaches the RUNNING runner session of the agent: `data.sk
 `stop` and `data.source` is `command`. `tool` is the model's own choice and `harness` the
 loop's; neither arms anything. A served run's ending is such a command: the platform
 queues `/stop <agent>` into the say inbox and the mind reads it as typed. This is the
-`/stop` skill's own first act moved into code (guard-399): the model had to elect to do
+`/stop` skill's own first act moved into code (guard-399@ayoai-mind): the model had to elect to do
 it, and in the one run read line by line it did not.
 
 ADDRESSED, like the sidecar above. The payload carries no arguments, so a bare `/stop`
@@ -123,7 +123,7 @@ names. A workspace with no ending line is untouched.
 Same two-write shape, order and revert-on-failure as the siblings above, and idempotent:
 a signal already armed is left alone, so the skill's Step 1 (it rewrites the mode before
 its guard, so a `--reader` flag still lands) and its chain into the loop run as before.
-The trigger is a person's command, so guard-158's ban on budget, count and time triggers
+The trigger is a person's command, so guard-158@ayoai-mind's ban on budget, count and time triggers
 is untouched. The decision is script-gated in `core/scripts/typed_stop_arm.py::decide`
 (pure, fully branch-tested). It refuses, with a reason, a workspace with no ending line or
 one naming another agent, a worker Body, an observer session, a session id it cannot read,

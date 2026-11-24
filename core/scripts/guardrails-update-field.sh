@@ -39,6 +39,9 @@ if [ -f "$CORE_ROOT/scripts/subagent-write-guard.sh" ] \
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_argv_strict.sh"
 
+# --expect-key <content key> (): refuse the write unless the record this id holds has
+# that key, the one the add printed. An id names a record only until the next cross-box merge.
+ARGV_ALLOW_EXPECT_KEY=1
 argv_strict_parse "guardrails-update-field.sh" 3 "$@"
 REC_ID="${ARGV_POS[0]:-}"
 FIELD="${ARGV_POS[1]:-}"
@@ -61,9 +64,14 @@ resp = json.load(sys.stdin)
 rec = resp.get('record') or resp
 print(json.dumps(rec, indent=2, ensure_ascii=False))
 "
+    # A key was sent: require the proof that the daemon compared it (exit 5 when it did not).
+    argv_strict_expect_echo_check "guardrails-update-field.sh" "$1"
 }
 
 QUERY="store=guardrails&id=$(rt_url_encode "$REC_ID")&field=$(rt_url_encode "$FIELD")&value=$(rt_url_encode "$VALUE")"
+if [ -n "$ARGV_EXPECT_KEY" ]; then
+    QUERY="$QUERY&expect_key=$(rt_url_encode "$ARGV_EXPECT_KEY")"
+fi
 
 rc=0
 RESPONSE="$(rt_call POST /v1/store/set-field \

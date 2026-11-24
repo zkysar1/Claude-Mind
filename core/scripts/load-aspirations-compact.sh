@@ -14,9 +14,13 @@ if [ -z "$AGENT_DIR" ]; then
     # fallback the script exits 0 + empty stdout AND the caller
     # ('IF path returned: Read it' pattern) blindly proceeds with no compact.
     # Use python3 directly on _resolve_agent_from_sid.py rather than the
-    # session-binding-read.sh wrapper: _platform.sh sets MSYS_NO_PATHCONV=1
-    # which breaks nested bash invocations of Windows-form paths from a
-    # subshell, but Python's argv parsing is unaffected.
+    # session-binding-read.sh wrapper. _platform.sh (sourced above) exports
+    # MSYS_NO_PATHCONV=1, and the wrapper's python fallback is handed a path
+    # built with cd+pwd, in /c/... form, which Windows python cannot open, so
+    # the wrapper prints nothing (guard-727, rb-1647). On Windows _platform.sh
+    # has made CORE_ROOT C:/ form, which python opens. Bash itself runs a
+    # Windows-form path inside $(...) fine under the switch (measured
+    # 2026-11-22, ; rb-1131 corrected in part).
     if [ -n "${MIND_SID:-}" ]; then
         AGENT_NAME="$(python3 "$CORE_ROOT/scripts/_resolve_agent_from_sid.py" "$MIND_SID" 2>/dev/null || true)"
         if [ -n "$AGENT_NAME" ]; then

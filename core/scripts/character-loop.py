@@ -24,8 +24,8 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
           post), so a waiting Mind spends nothing. The caller gives the call a 600 s timeout.
           --peek decides without waiting, pausing or writing a diary line.
   first   (character-next.sh --first)   the small first context of iteration 1, or the same
-          {"next": "idle"} line when agent-state is not RUNNING. A failure in it ends
-          in the same error line, as in next.
+          {"next": "idle"} line when agent-state is not RUNNING. A failure in it ends in the same
+          error line, as in next.
   record  (character-record.sh)         the light record of one goal run: done or failed. One JSON
           line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written but
           not its diary line, 5 the write sent and its outcome unknown (record() says why).
@@ -531,7 +531,7 @@ def _decide(peek):
         return emit({"next": "stop"})
     if not agent_running():
         return emit({"next": "idle"})
-    problem = _storage_problem()  # after the stop check: a Mind on a wrong backend can still be stopped
+    problem = _storage_problem()  # after the stop and idle checks: a Mind on a wrong backend can still be stopped
     if problem:
         return error(problem, peek)
     first, next_due, held = pick(load_goals(), _now())

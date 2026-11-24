@@ -1,4 +1,4 @@
-# Destructive-Op Gate (guard-939, archive-before-delete)
+# Destructive-Op Gate (guard-939@ayoai-mind, archive-before-delete)
 
 `core/scripts/destructive_op_gate.py` turns the honor-system rule
 `.claude/rules/archive-before-delete.md` into a PreToolUse[Bash] refusal. It is
@@ -26,7 +26,7 @@ symlink named without a trailing slash (removed as the link alone). A command th
 `mkdir`s a wildcard target itself is exempt for that target.
 
 A governed target the gate cannot resolve (`rm -rf agents/$X` with `$X` unset) is
-**refused**: measuring nothing must never read as nothing wrong (guard-2560). A path
+**refused**: measuring nothing must never read as nothing wrong (guard-2560@ayoai-mind). A path
 that STARTS with an unresolved variable is only noted (`unresolved_target:`).
 
 ## Path spelling (Windows hosts)
@@ -48,15 +48,15 @@ ARCHIVE_COPY=<archive dir | .tar | .tgz> rm -rf <target>
 The assignment may be inline, assigned earlier in the command, or `export`ed earlier
 in it. The gate does not trust the token: it re-reads both trees and requires, for every
 regular file and symlink under the target, the same relative path in the archive
-(directly or under the target's basename) with the same size and sha256 (guard-6388,
-guard-6946), a top-level `RECEIPT` / `RECEIPT.*` of at least 40 bytes that names the
+(directly or under the target's basename) with the same size and sha256 (guard-6388@ayoai-mind,
+guard-6946@ayoai-mind), a top-level `RECEIPT` / `RECEIPT.*` of at least 40 bytes that names the
 target path or basename (`archive-before-delete.md` step 6; beside the tarball for a
 tar), and an archive that is not inside the target nor the target inside it.
 Budgets: 50000 files, 512 MiB hashed (archive and target reads both count), 20 s; over
 budget refuses. **A copy made by the same command cannot satisfy it** — the archive is
 read at hook time, so archive, verify, THEN delete are separate commands.
 
-The refusal names this proof and no override. Do not add a waiver flag (guard-5502).
+The refusal names this proof and no override. Do not add a waiver flag (guard-5502@ayoai-mind).
 
 ## The remote registry (world overlay)
 
@@ -91,7 +91,7 @@ py -3 core/scripts/destructive_op_gate.py --check-registry     # rc 1 on any ine
 
 Every internal fault **fails open** (a broken gate is recoverable, a fail-closed one
 stalls every loop) and is reported in the verdict's notes; a missing gate file reads as
-"could not run", never as a block (guard-5430). Hits go to
+"could not run", never as a block (guard-5430@ayoai-mind). Hits go to
 `core/logs/hook-fires/store-write-guard.jsonl`: kind `deny-destructive` and
 `fail-open-destructive`. Notes: `partial_parse` (an unclosed quote: the text before the
 break is checked, the command it broke inside is dropped), `unresolved_target:<raw>`,

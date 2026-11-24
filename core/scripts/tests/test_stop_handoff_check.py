@@ -171,12 +171,34 @@ def test_empty_handoff_is_not_a_handoff(tmp_path, capsys):
 
 
 def test_internal_crash_fails_open(tmp_path, capsys, monkeypatch):
+    import _gate_log
+    calls = []
+    monkeypatch.setattr(_gate_log, "log", lambda *a, **k: calls.append((a, k)))
     monkeypatch.setattr(shc, "inspect_handoff",
                         lambda _d: (_ for _ in ()).throw(RuntimeError("boom")))
     rc, out = _run(tmp_path, capsys=capsys)
     assert rc == 0
     assert out.startswith("Handoff NOT VERIFIED") and "RuntimeError: boom" in out
     assert "Handoff saved" not in out
+    # The cause reaches the telemetry row, not only stdout ().
+    (args, kwargs), = calls
+    assert args == ("stop-handoff-check", "fail_open")
+    assert kwargs["gate_error"] == "RuntimeError: boom"
+
+
+def test_no_agent_fails_open_with_the_cause_on_the_row(capsys, monkeypatch):
+    import _gate_log
+    calls = []
+    monkeypatch.setattr(_gate_log, "log", lambda *a, **k: calls.append((a, k)))
+    for var in ("MIND_AGENT", "MIND_AGENT"):
+        monkeypatch.delenv(var, raising=False)
+    rc = shc.main([])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.startswith("Handoff NOT VERIFIED")
+    (args, kwargs), = calls
+    assert args == ("stop-handoff-check", "fail_open")
+    assert kwargs["trigger_matched"] == "no-agent"
+    assert "no agent resolved" in kwargs["gate_error"]
 
 
 def test_step9_extraction_skips_headers_inside_fences(tmp_path):

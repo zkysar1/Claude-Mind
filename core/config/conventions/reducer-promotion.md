@@ -4,7 +4,7 @@
 tested; nothing is wired to act on it. Promotion cannot occur until the
 kill-test lane below has run and `fence_verified_at` has been written.
 
-This is a deliberate spec-first S0 milestone (rb-4452): the invariant is fixed
+This is a deliberate spec-first S0 milestone (rb-4452@ayoai-mind): the invariant is fixed
 in reviewable, merged form *before* its dependency exists, so it constrains the
 kill-test lane's design instead of being retrofitted onto it afterwards.
 
@@ -63,7 +63,7 @@ this argument must be re-derived before promotion is safe again.
 | `reducer_promotion` | may I BECOME the reducer? | hold (do not promote) |
 
 Each carries its own fail-safe direction. Fusing them puts opposite defaults
-behind one branch and the next edit silently inverts one of them (guard-2783).
+behind one branch and the next edit silently inverts one of them (guard-2783@ayoai-mind).
 The clearest expression of the divergence is what `rc=4` means in each:
 **decisive** in liveness, **inert** in the fence, and
 **necessary-but-not-sufficient** here. That three-way split is pinned against
@@ -91,7 +91,7 @@ names *which* gate refused.
 
 ### G3 is exact identity, never a pattern
 
-guard-2860: when loosening a fail-closed ownership/role gate, compute the exempt
+guard-2860@ayoai-mind: when loosening a fail-closed ownership/role gate, compute the exempt
 set from **identity**, never relax the predicate to a glob or prefix. What a
 loosened gate newly *admits* is not enumerable at review time when the predicate
 is a pattern — its membership is decided later, by whatever happens to be on
@@ -127,7 +127,7 @@ opposite directions**, which is exactly what makes picking one feel safe:
 
 | read | failure | direction |
 |---|---|---|
-| **LOCAL only** | cannot see a sibling's carrier on another box — under own-cloud the local tree is a read-through cache (guard-980), so a carrier this box never pulled is simply absent, and D3 reads `True` while a live sibling holds one | **DANGEROUS** — this is the dual-reducer race G6 exists to prevent |
+| **LOCAL only** | cannot see a sibling's carrier on another box — under own-cloud the local tree is a read-through cache (guard-980@ayoai-mind), so a carrier this box never pulled is simply absent, and D3 reads `True` while a live sibling holds one | **DANGEROUS** — this is the dual-reducer race G6 exists to prevent |
 | **STORE only** | can miss this Body's **own** carrier in the window between the local write and the push, so D3 reads `False` **by absence** | safe, but it makes the gate unreliable rather than conservative — and an unreliable gate gets overridden |
 
 So: **siblings from the authoritative store, self from the local file.** Reading
@@ -137,7 +137,7 @@ answer, because this process just ticked that carrier.
 The sibling enumerator is **`worker_stall.enumerate_carriers`**, reused rather
 than reimplemented: it already ranks authoritative-over-mirror, reports its own
 completeness, and carries the g-306-247 read-error accounting. A private copy
-here would be a second predicate for one question (guard-2783) and the two would
+here would be a second predicate for one question (guard-2783@ayoai-mind) and the two would
 disagree the first time either is fixed.
 
 #### D3 DEPENDS ON D2 — they are not three independent booleans
@@ -168,8 +168,8 @@ That error has already been made once on this same store.
 
 The measurement therefore returns `(value, evidence)` and the evidence always
 carries `carriers_scanned`, the fresh list, the stale and unreadable counts, the
-window, and the read path. **A bare boolean here is unfalsifiable** (rb-245,
-guard-1922) — and a `False` that came from an empty scan is indistinguishable
+window, and the read path. **A bare boolean here is unfalsifiable** (rb-245@ayoai-mind,
+guard-1922@ayoai-mind) — and a `False` that came from an empty scan is indistinguishable
 from a `False` that came from a live sibling unless the population is printed
 beside it.
 
@@ -198,7 +198,7 @@ announcement), but it must be recorded.
    until its next heartbeat-tick sees the different-holder claim. The dual
    window is bounded by one tick cadence, and a wedged reducer was not merging
    anyway. Accepted, not closed.
-1b. **A forked Body's carrier can be invisible to the store** — guard-3917
+1b. **A forked Body's carrier can be invisible to the store** — guard-3917@ayoai-mind
    failure mode (2): a same-box forked Body writes into an isolated worktree the
    sync layer never sees, so its carrier never reaches the authoritative store.
    A promoter measuring D3 from another box would find no fresh carrier for it
@@ -238,7 +238,7 @@ announcement), but it must be recorded.
    The fingerprint improves DETECTION, not that guarantee.
 
 Risk 1 is named here rather than omitted, because a design that reports only what
-it looked at reads as coverage (guard-1760). Risk 2 is kept, struck rather than
+it looked at reads as coverage (guard-1760@ayoai-mind). Risk 2 is kept, struck rather than
 deleted and NOT renumbered, for the same reason: a closed risk whose original
 remedy was wrong is worth more on the page than off it, and the retirement
 criterion below cites it by number.
@@ -335,7 +335,7 @@ its holder the ability to forge a heartbeat or release a live claim. It is not
 representable on `RunnerClaim` for that reason — see
 `owncloud_backend.runner_token_fingerprint`.
 
-## Retirement criterion (recorded at birth, guard-769)
+## Retirement criterion (recorded at birth, guard-769@ayoai-mind)
 
 The additive gradient has four enforcement layers; the subtractive gradient is
 only advisory, so a new gate must say at birth what would show it is safe to
@@ -377,7 +377,7 @@ never reached — check which before removing it.
 | `core/scripts/tests/test_reducer_promotion_dry_run.py` | 26 tests, negatives-first; pins never-promote structurally (no value in the returned mapping may equal or embed `promote`), no-config-write, no-mutation, and that `decide()` cannot reach `dry_run()` |
 | `.claude/skills/worker-loop/SKILL.md` Phase 0.5 | where NEVER-PROMOTE is declared; the **only** sanctioned wiring site |
 
-**Wiring constraint (guard-2783):** wire promotion at the worker-loop poll site
+**Wiring constraint (guard-2783@ayoai-mind):** wire promotion at the worker-loop poll site
 only. It must **never** go into `heartbeat-tick.sh`, which both roles run — the
 observation that means "you may promote" for a worker is meaningless-to-inverted
 for the reducer executing the same line.

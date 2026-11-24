@@ -563,9 +563,12 @@ def _file_rebase_up_idea(asp: dict, asp_id: str, source: str, goal_id: str,
             f"streak state. Per guard-1015, any interval_hours write outside "
             f"cargo-cult-detector's update_interval_hours() MUST persist "
             f"original_interval_hours in the same write when absent. "
-            f"Discriminator context: recurring-cadence-mechanics tree node "
-            f"(three floor-hit regimes; this is regime c: actual>>interval + "
-            f"genuine deeps -> rebase UP)."
+            f"Discriminator context: the Decision Rules in tree node "
+            f"recurring-cadence-mechanics-decision-rules-through-2026-08, moved "
+            f"there from recurring-cadence-mechanics on 2026-11-21 (three "
+            f"floor-hit regimes; this is regime c: actual>>interval + genuine "
+            f"deeps -> rebase UP). The rule that opens 'IF resolving an "
+            f"auto-filed Idea: Rebase interval UP' governs this goal."
         ),
         "verification": {
             "outcomes": [
@@ -1444,6 +1447,17 @@ def cmd_contract_per_goal(args, cfg: dict, contract_cfg: dict) -> int:
     proposed = round(float(interval_hours) / divisor, 2)
     floor = original * floor_ratio
     above_floor = proposed >= floor
+
+    # PER-GOAL FLOOR (): `interval_min_hours` is a hard lower bound set
+    # by whoever knows what the cadence is coupled to (an engine window, a
+    # trailing-span budget). A contraction that would cross it declines cleanly,
+    # before any side effect, like the pin above. Absent/empty = no floor.
+    min_hours = goal.get("interval_min_hours")
+    if min_hours not in (None, "") and proposed < float(min_hours):
+        print(f"[cargo-cult-contract] DECLINED (floor): {args.goal_id} would "
+              f"contract {interval_hours}h -> {proposed}h, below its "
+              f"interval_min_hours {float(min_hours)}h (g-115-8368)")
+        return 0
 
     # Cadence-aware contract suppression (, regime-c detector fix).
     # For selection-gated goals on a busy loop, the ACTUAL firing cadence is

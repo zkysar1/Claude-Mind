@@ -883,11 +883,110 @@ def _manifest_path() -> Path:
     return _runtime_dir() / "owncloud-sync-manifest.json"
 
 
-def _load_manifest() -> dict:
-    p = _manifest_path()
+# The manifest is that base file plus an append-only journal beside it. The
+# manifest a reader sees is the base, then each journal line in order:
+# {"k": rel, "v": entry} sets an entry and {"k": rel, "v": null} removes it. A
+# writer that changes a few entries appends them instead of re-dumping the base.
+# Measured 2026-11-23 on the busiest box: the whole-file save ran 0.4 to 0.6
+# times a second, each a 30 MB dump and fsync of 154,569 entries (11 to 19 MB/s
+# onto the disk the object store shares), and a world goal write paid it twice
+# inside the fleet lock (its refresh stamp and its put stamp). The journal folds
+# into the base once it passes _JOURNAL_FOLD_BYTES.
+#
+# Each line also carries "b", the identity of the base it was appended over, and
+# a reader applies only the lines whose "b" is the base it read. Any rewrite of
+# the base (a fold, a wholesale save, or a writer from before the journal, which
+# rewrites the base and never reads the journal) so retires every earlier line:
+# a line can never replay over a base newer than it. Measured 2026-11-23 on one
+# box: edit hooks on the journal code appended 23 lines while the daemon, still on
+# the old code, rewrote the base under them; a rollout opens the same window on
+# every box between its pull and its daemon's restart.
+_JOURNAL_FOLD_BYTES = 2 * 1024 * 1024
+_FOLD_RETRY_AFTER_S = 600
+_FOLD_FAILED_AT = 0.0
+
+
+def _journal_path() -> Path:
+    return _runtime_dir() / "owncloud-sync-manifest.journal"
+
+
+def _file_ident(p: Path):
+    """(dev, inode, size, mtime_ns) of `p`, or None when it is absent."""
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, OSError):
+        st = p.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _base_tag(ident):
+    """The journal's "b" for a base of identity `ident` (_file_ident): a JSON list."""
+    return None if ident is None else list(ident)
+
+
+def _apply_journal(m: dict, text: str, strict: bool, base) -> None:
+    """Apply to `m`, in order, the journal lines of `text` appended over the base
+    whose tag (_base_tag) is `base`; a line with another "b", or none, belongs to
+    a base since replaced and is skipped. A last line with no newline is an
+    append cut short by a crash and is skipped. Any other line that is not a
+    {"k": str, "v": object or null} record raises ValueError when `strict` and
+    is skipped otherwise."""
+    lines = text.split("\n")
+    lines.pop()  # "" after the final newline, else the cut-short tail
+    for n, line in enumerate(lines, 1):
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+            k, v = rec["k"], rec["v"]
+            if not isinstance(k, str) or not (v is None or isinstance(v, dict)):
+                raise ValueError("not a {k, v} record")
+        except (ValueError, KeyError, TypeError) as e:
+            if strict:
+                raise ValueError(f"journal {_journal_path()} line {n}: {e}") from None
+            continue
+        if "b" not in rec or rec["b"] != base:
+            continue
+        if v is None:
+            m.pop(k, None)
+        else:
+            m[k] = v
+
+
+def _read_manifest_files(strict: bool) -> dict:
+    """The base plus the journal, read without the lock. Raises what the reads
+    and json.loads raise (FileNotFoundError never: an absent file is empty).
+
+    The base's identity is taken before both reads and compared after them: a
+    base replaced in between means the read starts again, and otherwise only the
+    journal lines appended over that identity apply. A journal read before a
+    fold's swap holds only lines over the replaced base, which the new base
+    already holds and which no longer apply."""
+    p, j = _manifest_path(), _journal_path()
+    for _ in range(4):
+        before = _file_ident(p)
+        try:
+            jtext = j.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            jtext = ""
+        try:
+            text = p.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = None
+        if _file_ident(p) != before:
+            continue
+        m = {} if text is None else json.loads(text)
+        if not isinstance(m, dict):
+            raise ValueError(f"top level is {type(m).__name__}, not an object")
+        _apply_journal(m, jtext, strict, _base_tag(before))
+        return m
+    raise OSError(f"manifest {p} was replaced during four reads in a row")
+
+
+def _load_manifest() -> dict:
+    try:
+        return _read_manifest_files(strict=False)
+    except (ValueError, OSError):
         return {}
 
 
@@ -926,10 +1025,11 @@ def _write_runtime_file(p: Path, text: str) -> None:
 def _save_manifest(m: dict) -> None:
     # Atomic write via _write_runtime_file, so a concurrent _load_manifest()
     # never reads a TRUNCATED file (pattern per the `atomic-primitives` tree
-    # node). WHOLESALE: it erases every entry another writer saved since `m`
-    # was read. So it is correct only inside _manifest_lock(), with `m` read in
-    # the same hold, as _commit_manifest and the backend's per-write stamp do.
-    # A writer that loads the manifest at its start and saves at its end goes
+    # node). WHOLESALE: the base becomes `m`, which retires every journal line,
+    # so it erases every entry another writer saved since `m` was read. So it is
+    # correct only inside _manifest_lock(), with `m` read in the same hold. The
+    # writers that change entries append them (_append_manifest_changes); a
+    # writer that loads the manifest at its start and saves at its end goes
     # through _commit_manifest ().
     p = _manifest_path()
     try:
@@ -938,6 +1038,68 @@ def _save_manifest(m: dict) -> None:
         _note_manifest_save_lost()
         _sync_print(f"[sync] WARN: could not persist manifest {p}: {e}",
               file=sys.stderr)
+        return
+    ji = _file_ident(_journal_path())
+    if ji is None or ji[2] == 0:
+        return  # no retired lines to clear
+    try:
+        _write_runtime_file(_journal_path(), "")
+    except OSError as e:
+        _sync_print(f"[sync] WARN: manifest journal {_journal_path()} not emptied "
+                    f"({e}); its lines were over the old base and no longer apply",
+                    file=sys.stderr)
+
+
+def _append_manifest_changes(changes: dict) -> None:
+    """Append `changes` (rel -> entry, or None to remove the entry) to the
+    journal and fsync it, then fold the journal into the base once it passes
+    _JOURNAL_FOLD_BYTES. Only inside _manifest_lock(), like _save_manifest: the
+    lock orders the lines and keeps a fold from running between them. Raises
+    OSError when the append fails; a fold that fails is retried later."""
+    if not changes:
+        return
+    j = _journal_path()
+    j.parent.mkdir(parents=True, exist_ok=True)
+    b = _base_tag(_file_ident(_manifest_path()))
+    data = "".join(json.dumps({"k": k, "v": v, "b": b}) + "\n"
+                   for k, v in changes.items()).encode("utf-8")
+    with open(j, "a+b") as f:
+        size = f.seek(0, os.SEEK_END)
+        if size:
+            f.seek(size - 1)
+            if f.read(1) != b"\n":  # an append cut short by a crash: drop that line
+                start = max(0, size - 65536)
+                f.seek(start)
+                cut = f.read().rfind(b"\n")
+                if cut >= 0 or start == 0:
+                    f.truncate(start + cut + 1)
+                else:  # no line end in 64 KB: leave it for the strict read to refuse
+                    data = b"\n" + data
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+        size = f.tell()
+    if size >= _JOURNAL_FOLD_BYTES:
+        _fold_manifest_journal()
+
+
+def _fold_manifest_journal() -> None:
+    """Fold the journal into the base, inside _manifest_lock(): write the whole
+    manifest as the new base, then swap in an empty journal. A crash between the
+    two leaves lines over the replaced base, which the new base holds and which no
+    longer apply. A failure leaves both files as they are, and the fold waits
+    _FOLD_RETRY_AFTER_S."""
+    global _FOLD_FAILED_AT
+    if time.time() - _FOLD_FAILED_AT < _FOLD_RETRY_AFTER_S:
+        return
+    try:
+        m = _load_manifest_strict()
+        _write_runtime_file(_manifest_path(), json.dumps(m))
+        _write_runtime_file(_journal_path(), "")
+    except (OSError, ValueError) as e:
+        _FOLD_FAILED_AT = time.time()
+        _sync_print(f"[sync] WARN: manifest journal {_journal_path()} not folded "
+                    f"({e}); next try in {_FOLD_RETRY_AFTER_S} s", file=sys.stderr)
 
 
 # : who writes the manifest, and so what the lock has to cover. In
@@ -1017,15 +1179,9 @@ def _load_manifest_strict() -> dict:
     one, or one whose top level is not an object, ValueError, where
     _load_manifest returns {}: a save built on a falsely-empty read would drop
     every baseline on the box, and a decision built on one treats every file as
-    having no baseline (g-115-13068)."""
-    try:
-        text = _manifest_path().read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    m = json.loads(text)
-    if not isinstance(m, dict):
-        raise ValueError(f"top level is {type(m).__name__}, not an object")
-    return m
+    having no baseline (g-115-13068). The journal is read too, and a bad line
+    in it raises ValueError like a bad base."""
+    return _read_manifest_files(strict=True)
 
 
 # : the backend read path asks "is this key's baseline already the
@@ -1033,9 +1189,9 @@ def _load_manifest_strict() -> dict:
 # of files (a selector's tree walk: 2,428 nodes). Answering with
 # _load_manifest_strict() re-parsed the whole file each time (1.9 s for 184,281
 # entries at load 64) and the stamp that followed re-saved it, so one walk took
-# 45 minutes. The parse is memoized on the file's identity instead. Every save
-# replaces the file (_write_runtime_file), so any writer changes the identity
-# and the next peek re-reads. The cached dict is read-only.
+# 45 minutes. The parse is memoized on the files' identities instead. Every
+# write replaces the base or appends to the journal, so any writer changes an
+# identity and the next peek re-reads. The cached dict is read-only.
 _MANIFEST_PEEK = None  # (identity, parsed manifest)
 
 
@@ -1050,8 +1206,9 @@ def _manifest_peek(rel):
     could keep an older parse under a newer identity and serve it as current."""
     global _MANIFEST_PEEK
     p = _manifest_path()
-    st = p.stat()
-    ident = (str(p), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    ident = (str(p), _file_ident(p), _file_ident(_journal_path()))
+    if ident[1] is None and ident[2] is None:
+        raise FileNotFoundError(f"no sync manifest at {p}")
     cached = _MANIFEST_PEEK
     if cached is None or cached[0] != ident:
         cached = (ident, _load_manifest_strict())
@@ -1105,10 +1262,23 @@ def _commit_manifest(new: dict, base: dict) -> None:
     from this pass's copy dropped every baseline the pass had not loaded, and
     all of them when the pass had read the bad file as empty. Each loss is
     counted (_note_manifest_save_lost)."""
+    # A pass that changed no entry has nothing to merge, and a merge that
+    # leaves the file as it is has nothing to write: each such save re-parsed,
+    # re-dumped and fsynced the whole manifest for no change (measured
+    # 2026-11-23 on an idle daemon: 153,496 entries, 30 MB, 0 changed per
+    # rewrite; ).
+    if new == base:
+        return
     try:
         with _manifest_lock():
             cur = _load_manifest_strict()
-            _save_manifest(_merge_manifest_changes(cur, base, new))
+            merged = _merge_manifest_changes(cur, base, new)
+            # merged differs from cur only at the keys this pass changed
+            changed = {k for k, v in new.items() if base.get(k) != v}
+            changed.update(base.keys() - new.keys())
+            delta = {k: merged.get(k) for k in changed if merged.get(k) != cur.get(k)}
+            if delta:
+                _append_manifest_changes(delta)
     except ValueError as e:
         _note_manifest_save_lost()
         _sync_print(f"[sync] WARN: manifest {_manifest_path()} is unparseable "
@@ -1131,9 +1301,9 @@ def _load_pass_manifest(stats: dict, who: str):
     rewrote the manifest with only its own entries. The file stays as it is, and
     the refusal is an error in the pass's stats, so the summary shows it every
     pass until someone repairs it. To repair, let the edit hook's sync-file path
-    push the local edits first (it still pushes), then move the file aside: the
-    next pass rebuilds the baselines, pulling the store copy over any local file
-    that still differs."""
+    push the local edits first (it still pushes), then move the file and its
+    journal (owncloud-sync-manifest.journal) aside: the next pass rebuilds the
+    baselines, pulling the store copy over any local file that still differs."""
     try:
         return _load_manifest_strict()
     except (OSError, ValueError) as e:  # UnicodeDecodeError is a ValueError
@@ -1710,6 +1880,15 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
     list_versions = getattr(be, "_composite_object_versions", None)
     if list_versions is None or not hasattr(be, "_rel"):
         return _na("backend has no version listing")
+    #  F6: a transport-encoded object's version ETags digest the COMPRESSED bytes, so none can
+    # equal the mirror's md5; say so and skip the full version listing (one HEAD instead of a listing per sweep).
+    try:
+        import _owncloud_codec
+        if _owncloud_codec.head_plain_md5(be.s3.head_object(Bucket=be.bucket, Key=be._s3_key(full))):
+            return _na("the store object is transport-encoded: its version ETags digest the compressed bytes, "
+                       "so version identity cannot apply")
+    except Exception:  # noqa: BLE001 — a failed HEAD only means the listing below decides, as before
+        pass
     try:
         chain = list_versions(be._s3_key(full))
     except Exception as e:  # noqa: BLE001 — a denied listing proves nothing
@@ -1730,6 +1909,14 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
         # in-sync case, read late. Record the baseline as that branch does.
         stats["in_sync"] = stats.get("in_sync", 0) + 1
         return local_md5
+    #  F3: a mirror OLDER than the synced baseline is a revert, not a stale cache
+    # whose stamp was lost (that mirror is always AHEAD of its baseline), so it is not adopted away.
+    base_v = next((v for v in chain if not v["marker"]
+                   and _etag_matches(v["etag"], baseline_md5)), None)
+    # The chain is newest-first (the listing's own order), so an earlier index is a newer version.
+    if base_v is not None and chain.index(base_v) < chain.index(match):
+        return _na("local bytes are a retained version OLDER than the synced baseline "
+                   "(a revert, not a stale cache)")
     if dry_run:
         stats["version_adopt_would"] = stats.get("version_adopt_would", 0) + 1
         return None
@@ -1758,14 +1945,16 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
             if hashlib.md5(io_path.read_bytes()).hexdigest() != local_md5:
                 return _na("local changed since this pass read it")
             entry = {"mtime": io_path.stat().st_mtime_ns, "md5": local_md5}
-            cur[rel] = entry
-            _save_manifest(cur)
+            _append_manifest_changes({rel: entry})
             if _load_manifest_strict().get(rel) != entry:
                 return _na("the baseline re-stamp did not land")
     except (OSError, ValueError) as e:
         return _na(f"baseline re-stamp failed: {e}"[:200])
     now_md5 = None
     try:
+        #  F5: a fence token left by an earlier failed push equals the store's ETag, and
+        # refresh() then returns early as "the store has not moved", so the adopt pull would be a no-op.
+        getattr(be, "forget_fence", lambda _p: None)(full)
         be.refresh(full)
         now_md5 = hashlib.md5(io_path.read_bytes()).hexdigest()
         st_now = be.stat(full)
@@ -1829,6 +2018,17 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
 # peer whose daemon still runs older code pushes its copy straight back.
 HONORS_DELETION_RECORD = True
 
+# : the push lane's rule for a delete NO record covers (the deletion record
+# above holds world/ files only; gate-firings and board date segments live under meta/
+# and are deleted by their expiry scripts through be.delete()). A multi-machine box whose
+# manifest baseline EQUALS its local bytes reconciled exactly those bytes with the store
+# before, so an absent store object means a peer deleted it, not that the file is new:
+# the push is withheld (counted as deletion_peer_withheld), and the box's own copy ages
+# out through whatever retention deleted the peer's. A box with NO baseline (first
+# bootstrap, a rebuilt manifest) still pushes, as rb-1512 requires. Set False to return
+# to "S3 absent -> new local content -> push", e.g. to re-seed an emptied bucket.
+WITHHOLD_PEER_DELETES = True
+
 
 # --- core: one file --------------------------------------------------------
 def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
@@ -1851,6 +2051,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
       local == S3                        -> in sync                 (record baseline)
       S3 absent                          -> new local content       (push)
       S3 absent, recorded deleted        -> _deletion_record.withhold_push decides
+      S3 absent, local == baseline       -> a peer deleted it            (withhold; multi-machine)
       local != baseline, S3 == baseline  -> local changed only      (push)
       local == baseline, S3 != baseline  -> peer moved S3 -> STALE  (skip, no clobber)
       local != baseline, S3 != baseline  -> concurrent divergence   (skip + warn)
@@ -1977,6 +2178,17 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
                 if adopted_md5 is not _ADOPT_NA:
                     return adopted_md5
                 version_adopt_na_reason = stats.get("last_version_adopt_na_reason")
+                #  F4: a not-applicable verdict can mean another writer moved the mirror
+                # since this pass read it; the pushes below carry the bytes read BEFORE, so skip the
+                # pass and let the next sweep classify what the mirror holds now.
+                try:
+                    _now_md5 = hashlib.md5(io_path.read_bytes()).hexdigest()
+                except OSError:
+                    _now_md5 = None
+                if _now_md5 != local_md5:
+                    stats["version_adopt_na_local_moved"] = stats.get("version_adopt_na_local_moved", 0) + 1
+                    stats.setdefault("conflict_paths", []).append(str(full))  # still counted this pass
+                    return None
             # : a merge-REGISTERED store reconciles by UNION instead
             # of skipping — both sides' records survive (commutative handler,
             # guard-907), the merged bytes land on S3 (fenced CAS) AND local,
@@ -2233,6 +2445,12 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
     if st is None and _deletion_record.withhold_push(
             be, full, io_path, local_md5, stats,
             log=lambda m: _sync_print(m, file=sys.stderr)):
+        return None
+    # : baseline proves this box synced these exact bytes, so S3-absent is a
+    # peer's delete (WITHHOLD_PEER_DELETES above). Before dry_run so a dry run counts it.
+    if (WITHHOLD_PEER_DELETES and st is None and multi_machine
+            and baseline_md5 is not None and local_md5 == baseline_md5):
+        _deletion_record.note(stats, "deletion_peer_withheld", full)
         return None
     if dry_run:
         stats["would_push"] += 1
@@ -4303,9 +4521,12 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
     which raw reads never trigger. Measured cost: 162/2952 world/ objects
     diverged on one box; a stale alert-sweep.sh ran in production.
 
-    This is the S3-LIST-driven inverse: one flat paginated LIST per governed
-    root (be.list_objects — ~1 request per 1000 objects, no per-file HEAD),
-    then a cheap local ETag-vs-manifest-baseline pre-filter; only candidates
+    This is the S3-LIST-driven inverse: one paginated LIST per governed root,
+    walked one top-level child directory at a time so a failing page costs its
+    child and not the root (be.list_objects_isolated, g-115-15635; ~1 request
+    per 1000 objects, no per-file HEAD; a backend without it keeps the single
+    flat be.list_objects walk), then a cheap local ETag-vs-manifest-baseline
+    pre-filter; only candidates
     whose S3 ETag moved off this box's baseline (or that have no baseline /
     no local copy) reach `_pull_one`, which applies the full no-clobber
     decision table (local-ahead skip, multipart defer, no-baseline snapshot
@@ -4343,13 +4564,29 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
             continue
         for root_path, _pfx in _roots(be, prefix):
             try:
-                objs = be.list_objects(root_path)
+                # One failing page must cost ITS child directory, not the root
+                # (): the isolated lister returns the children it could
+                # not finish beside every row it did list, and prunes a walk-excluded
+                # child before listing it (.composite/ is about a quarter of the
+                # pages). A backend without the method (the test doubles) keeps the
+                # single flat walk.
+                lister = getattr(be, "list_objects_isolated", None)
+                if lister is not None:
+                    objs, list_failures = lister(root_path, skip_dir=_is_excluded_dir)
+                else:
+                    objs, list_failures = be.list_objects(root_path), []
             except Exception as e:  # noqa: BLE001 — enumeration failed: count + next root
                 _record_error(stats, root_path, e, phase="pull-sweep-list")
                 print(f"[pull-sweep] WARN: list_objects failed for {root_path}: {e}",
                       file=sys.stderr)
                 continue
-            stats["pulled_roots"].append(prefix)
+            for child, child_exc in list_failures:
+                _record_error(stats, root_path / child, child_exc, phase="pull-sweep-list")
+                print(f"[pull-sweep] WARN: list_objects failed for {root_path / child}: "
+                      f"{child_exc} (its later pages were not listed; its siblings were)",
+                      file=sys.stderr)
+            if not list_failures:
+                stats["pulled_roots"].append(prefix)
             for rel, etag, _size in objs:
                 parts = rel.split("/")
                 if any(_is_excluded_dir(seg) for seg in parts[:-1]):

@@ -29,8 +29,10 @@ Design (see ``mind_api/docs/lodestar-own-cloud-architecture.md`` s0 decisions):
     record store for the hot aspirations store). ``LocalBackend`` implements
     them via whole-file I/O,
     byte-identical to ``_fileops`` today: ``json.dumps(item, ensure_ascii=True)
-    + "\\n"`` per record, written through the same text-mode ``open`` so OS
-    newline handling matches exactly.
+    + "\\n"`` per record, written with ``newline=""`` so no OS newline
+    translation applies: the bytes on disk are the characters written, LF on
+    every platform (g-115-15299; ``OwnCloudBackend`` gets the same bytes by
+    encoding an ``io.StringIO``).
 
 ``LocalBackend`` reimplements the low-level ops self-contained (it does NOT
 import ``_fileops``) to avoid an import cycle — ``_fileops`` imports THIS module
@@ -692,7 +694,12 @@ class LocalBackend:
             os.umask(umask)
             file_mode = 0o666 & ~umask
         mode = "wb" if binary else "w"
-        open_kw = {} if binary else {"encoding": encoding}
+        # newline="": no OS newline translation. The default (None) turns every
+        # "\n" the writer emits into os.linesep, so on Windows an LF store lands
+        # CRLF, and a "\r\n" the writer already carries lands "\r\r\n"
+        # (, guard-7127, rb-100346). OwnCloudBackend.atomic_write
+        # encodes an io.StringIO, so this keeps both backends byte-identical.
+        open_kw = {} if binary else {"encoding": encoding, "newline": ""}
         fd, tmp_name = tempfile.mkstemp(
             dir=str(target.parent), prefix=target.name + ".", suffix=".tmp")
         tmp = Path(tmp_name)
@@ -748,7 +755,8 @@ class LocalBackend:
     def atomic_write(self, target: PathLike, write_to_handle, *,
                      max_retries: int = 10) -> WriteResult:
         """Text-mode durable write — the canonical op _fileops routes through.
-        ``write_to_handle(handle)`` writes the FULL content. The caller is
+        ``write_to_handle(handle)`` writes the FULL content; what it writes is
+        what lands (``newline=""``: no OS newline translation). The caller is
         responsible for the parent dir and (where needed) the lock."""
         return self._atomic_write(target, write_to_handle, binary=False,
                                   max_retries=max_retries)
@@ -817,7 +825,8 @@ class LocalBackend:
         # append risks a duplicate record). Caller holds the lock.
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        with open(p, "a", encoding="utf-8") as f:
+        # newline="": an appended line is LF on every OS (see _atomic_write).
+        with open(p, "a", encoding="utf-8", newline="") as f:
             f.write(json.dumps(record, ensure_ascii=True) + "\n")
         st = p.stat()
         return WriteResult(version=str(st.st_mtime_ns), fallback_used=False)
@@ -835,7 +844,7 @@ class LocalBackend:
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         if records:
-            with open(p, "a", encoding="utf-8") as f:
+            with open(p, "a", encoding="utf-8", newline="") as f:
                 f.write(self._jsonl_text(records))
         st = p.stat() if p.exists() else None
         return WriteResult(version=str(st.st_mtime_ns) if st else "0",

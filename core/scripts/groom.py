@@ -78,7 +78,8 @@ run every 24 h, so every goal a groomer kept had left the 20 h touch fence by it
 sorted back to the front by age: on 2026-11-07, 99 of 100 bite rows at the next claim already
 carried a stamp while 89% of the candidates had never been read, and a first read left the tier
 61.8% of the time against 13.1% for a re-read. So, inside the focus-lane split, a candidate
-with no groom_touched_at sorts ahead of one that has it, above tier, age and id. The focus lane
+with no touch sorts ahead of one that has it, above tier, age and id (a touch is the newest keep
+or demote ledger row's stamp, or a legacy groom_touched_at field; g-115-12913). The focus lane
 stays the first key: a lane the owner boosts is shown first, kept rows included. A candidate
 the verdict door refuses as in flight (verdict_refusal: a claim held, a close stamped) is left
 out and counted in skipped_in_flight: it can never take a stamp, so unread-first would pin it
@@ -533,9 +534,11 @@ def _age(goal):
 
 
 def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scope=None,
-               lift=None, pressured=False):
+               lift=None, pressured=False, touches=None):
     """`lift` is the owned_redetection knobs (None: no repeat-detection lane); `pressured` is
-    whether intake pressure holds, which decides which lane rows carry `lift_relief`."""
+    whether intake pressure holds, which decides which lane rows carry `lift_relief`. `touches`
+    is {goal id: newest keep/demote ledger stamp} (ledger_touches); a goal's touch is the later
+    of that and its legacy groom_touched_at field."""
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
     focus = set(focus)
 
@@ -551,7 +554,10 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
             if tier is None:
                 continue
             visible += 1
-            touched_at = parse_naive_iso(goal.get("groom_touched_at"))
+            touched_at = parse_naive_iso(goal.get("groom_touched_at"))  # legacy goal-field stamp
+            led = (touches or {}).get(goal.get("id"))
+            if led is not None and (touched_at is None or led > touched_at):
+                touched_at = led
             if touched_at is not None and touched_at > stale_before:
                 touched += 1  # another groomer (or this one) holds it this firing
                 continue
@@ -634,7 +640,8 @@ def cmd_bite(args):
     out["focus_scope"] = {k: sorted(v) for k, v in scope.items()}
     lift = owned_redetection_knobs()
     out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus, scope,
-                          lift=lift if lift["enabled"] else None, pressured=_pressured(pressure)))
+                          lift=lift if lift["enabled"] else None, pressured=_pressured(pressure),
+                          touches=ledger_touches(read_ledger()[0])))
     out["owned_redetection"] = dict(lift, lane_rows=sum("recheck_lift" in r for r in out["bite"]))
     out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief)
     print(json.dumps(out, indent=2))
@@ -668,6 +675,20 @@ def read_ledger():
     except FileNotFoundError:
         return [], 0
     return rows, malformed
+
+
+def ledger_touches(rows):
+    """{goal id: newest touch} from keep and demote rows, which carry the stamp that the goal's
+    groom_touched_at field used to hold (g-115-12913); the row's own ts when the stamp is absent."""
+    touches = {}
+    for row in rows:
+        if row.get("verdict") not in ("keep", "demote"):
+            continue
+        at = parse_naive_iso((row.get("evidence") or {}).get("groom_touched_at") or row.get("ts"))
+        gid = row.get("goal_id")
+        if at is not None and gid and (gid not in touches or at > touches[gid]):
+            touches[gid] = at
+    return touches
 
 
 def promotes_in_window(rows, agent, since):
@@ -1087,16 +1108,15 @@ def cmd_verdict(args):
         result["necessity"] = necessity
 
     if verdict == "keep":
-        if not args.dry_run:
-            resp = _rt.aspirations_update_goal(goal_id, "groom_touched_at", ts, source=source)
-            stored = ((resp or {}).get("goal") or {}).get("groom_touched_at")
-            if stored != ts:
-                raise GroomError(RC_ERROR, f"{goal_id}: groom_touched_at reads {stored!r} "
-                                           f"after the write, not {ts!r}")
-            if not ct.append_ledger(Path(WORLD_DIR), goal_id=goal_id, new_status="candidate",
-                                    agent=agent, verdict="keep",
-                                    evidence={"groom_touched_at": ts, "note": evidence}):
-                result["warnings"].append("keep ledger row was not appended")
+        # A keep changes nothing on the goal, so it writes no goal field: its ledger row carries
+        # the touch stamp the bite reads (). The goal-field stamp was a whole-store
+        # rewrite under the fleet-wide store lock, and a 20-verdict sweep held that lock about
+        # half the time (2026-11-22, 15 of its 20 verdicts were keeps).
+        if not args.dry_run and not ct.append_ledger(
+                Path(WORLD_DIR), goal_id=goal_id, new_status="candidate", agent=agent,
+                verdict="keep", evidence={"groom_touched_at": ts, "note": evidence}):
+            raise GroomError(RC_ERROR, f"{goal_id}: the keep's ledger row was not appended, so "
+                                       f"no touch is recorded; run the verdict again")
         return _finish(result)
 
     block = note_block(verdict, agent, ts, evidence, args.survivor, args.rb_id)
@@ -1284,13 +1304,8 @@ def cmd_demote(args):
             raise
         result["warnings"].append(f"the status write answered with an error but read back "
                                   f"as landed ({e}); the stamp and the row follow")
-    # a just-judged goal sorts with the kept ones, not ahead of the unread ()
-    try:
-        resp = _rt.aspirations_update_goal(goal_id, "groom_touched_at", ts, source=source)
-        if ((resp or {}).get("goal") or {}).get("groom_touched_at") != ts:
-            result["warnings"].append("groom_touched_at did not read back")
-    except _rt.RtError as e:
-        result["warnings"].append(f"groom_touched_at not written: {e.body or e}")
+    # a just-judged goal sorts with the kept ones, not ahead of the unread (): the
+    # ledger row's stamp marks it, with no second store write ()
     if not ct.append_ledger(Path(WORLD_DIR), goal_id=goal_id, new_status="candidate",
                             agent=agent, verdict="demote", from_status=DEMOTE_FROM,
                             evidence={"note": evidence, "groom_touched_at": ts}):

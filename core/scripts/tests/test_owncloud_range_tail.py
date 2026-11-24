@@ -162,8 +162,8 @@ def test_append_takes_range_tail_and_mirror_matches_remote(cloud, monkeypatch):
     # The fence and the persistent baseline must both advance, or the next
     # refresh re-downloads and the saving evaporates.
     assert b._etags[key].strip('"') == hashlib.md5(BASE + TAIL).hexdigest()
-    man = json.loads((cloud["root"] / "_owncloud_rt"
-                      / "owncloud-sync-manifest.json").read_text())
+    from _manifest_read import read_manifest
+    man = read_manifest(cloud["root"] / "_owncloud_rt" / "owncloud-sync-manifest.json")
     assert man["world/board/general.jsonl"]["md5"] == \
         hashlib.md5(BASE + TAIL).hexdigest()
 

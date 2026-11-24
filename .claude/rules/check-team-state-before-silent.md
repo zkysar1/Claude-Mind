@@ -65,11 +65,11 @@ slower (e.g., a daily-cadence reviewer agent).
    no exemption for "I'm just thinking out loud" — the probe is one
    shell call.
 5. **THE SIGNAL IS ASYMMETRIC.** FRESH `last_active` IS evidence of life —
-   trust it (exception: guard-3604 cross-agent clear). STALE is NOT evidence
+   trust it (exception: guard-3604@ayoai-mind cross-agent clear). STALE is NOT evidence
    of death — never conclude silence from stale alone.
 6. **Stale obliges the 2-branch tree:** Branch 1 (every peer stale = suspect
    your pull path); Branch 2 (some stale = corroborate from the store of
-   record, never the local cache — guard-980). Full protocol:
+   record, never the local cache — guard-980@ayoai-mind). Full protocol:
    `core/config/conventions/partner-liveness.md`.
 
 ## Anti-patterns
@@ -87,19 +87,19 @@ slower (e.g., a daily-cadence reviewer agent).
   (rule 6)
 - Probing the partner's execution-diary on the LOCAL filesystem — under
   own-cloud the local tree is a read-through cache (`Path.exists()` on the
-  own-cloud mirror proves nothing; guard-980, and the
+  own-cloud mirror proves nothing; guard-980@ayoai-mind, and the
   `owncloud-local-cache-staleness` tree node)
 
 ## Cross-references
 
 - `core/config/conventions/partner-liveness.md` — verdict semantics and
-  provenance, the guard-3604 narrative, the two-branch protocol with code,
+  provenance, the guard-3604@ayoai-mind narrative, the two-branch protocol with code,
   the 2026-07-14 incident (g-115-2181), code consumers (goal-selector
   `_liveness_confirms_dormant`, g-115-2315)
-- `guard-321` — the active guardrail enforcing this rule at execution time;
-  `guard-3604` — rule 5's known false-positive generator
-- `rb-350` — the 2026-04-19 incident trace (rb-245 + rb-258 "trust the
-  signal you already have" lineage); `rb-3150` — the pull-wedge mechanism
+- `guard-321@ayoai-mind` — the active guardrail enforcing this rule at execution time;
+  `guard-3604@ayoai-mind` — rule 5's known false-positive generator
+- `rb-350@ayoai-mind` — the 2026-04-19 incident trace (rb-245@ayoai-mind + rb-258@ayoai-mind "trust the
+  signal you already have" lineage); `rb-3150@ayoai-mind` — the pull-wedge mechanism
   behind rule 6 Branch 1
 - `core/scripts/liveness-check.sh` + `liveness_check.py`; `core/scripts/team-state-read.sh`
 - `core/config/conventions/coordination.md` → "Team State Protocol",

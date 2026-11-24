@@ -202,6 +202,7 @@ if [ -d "$PROJECT_ROOT" ]; then
     # source — no shell interpolation into source text.
     cruft_stream="$(SCRIPT_DIR="$SCRIPT_DIR" PROJECT_ROOT="$PROJECT_ROOT" $PYLAUNCH -c '
 import os, sys
+sys.stdout.reconfigure(newline="\n")  # no CR on the inner lines of the capture (g-115-13661)
 sys.path.insert(0, os.environ["SCRIPT_DIR"])
 from _orphan_root_helpers import is_mode_d_cruft
 proj_root = os.environ["PROJECT_ROOT"]

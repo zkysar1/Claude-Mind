@@ -45,9 +45,10 @@ the environment at run time, never written.
 KNOWN LIMITS, stated so a clean verdict is not over-read (the chokepoint map is
 g-115-6702): a write made through Bash (heredoc, redirect, sed -i, an inline
 script) is not seen; a JSONL store record written through the store scripts
-is not seen; NotebookEdit is not seen; an address that is spelled out, URL-encoded
-or split across fields is not matched; PII other than the owner's address (a
-signature block, guard-7602) is not matched.
+is not seen HERE (owner_pii_store_gate.py is that chokepoint, for the five
+authored stores); NotebookEdit is not seen; an address that is spelled out,
+URL-encoded or split across fields is not matched; PII other than the owner's
+address (a signature block, guard-7602) is not matched.
 """
 from __future__ import annotations
 

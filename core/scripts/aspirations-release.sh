@@ -36,7 +36,7 @@ GOAL_NORMALIZE_TARGET=positional source "$CORE_ROOT/scripts/_goal-arg-normalize.
 source "$CORE_ROOT/scripts/_argv_strict.sh"
 
 # ONE literal, referenced by BOTH the --help arm and the refusal ().
-_ACCEPTED_FLAGS="--source --reason --reason-kind"
+_ACCEPTED_FLAGS="--source --reason --reason-kind --force-release"
 
 # --- Parse args -----------------------------------------------------------
 GOAL_ID=""
@@ -116,6 +116,7 @@ REASON_VAL=""
 # by test_release_reason_kind.py::test_wrapper_and_daemon_token_sets_agree — a
 # shell/daemon constant pair drifts silently otherwise (guard-742/547 class).
 REASON_KIND_VAL=""
+FORCE_RELEASE_VAL=""
 _REASON_KINDS="locus capability role not-due progress other"
 
 while [[ $# -gt 0 ]]; do
@@ -170,6 +171,13 @@ while [[ $# -gt 0 ]]; do
             REASON_KIND_VAL="$2"; shift 2;;
         --reason-kind=*)
             REASON_KIND_VAL="${1#--reason-kind=}"; shift;;
+        --force-release)
+            # : release a LIVE holder's claim anyway; the daemon refuses without it.
+            if [ $# -lt 2 ]; then
+                echo "Error: --force-release requires a justification." >&2
+                exit 2
+            fi
+            FORCE_RELEASE_VAL="$2"; shift 2;;
         -h|--help)
             # BEFORE the -*) arm: --help is a `-*` token, and refusing it with
             # exit 2 would be a regression the refusal introduced rather than a
@@ -289,6 +297,9 @@ fi
 # token can reach the endpoint from this wrapper.
 if [ -n "$REASON_KIND_VAL" ]; then
     QUERY="${QUERY}&reason_kind=$(rt_url_encode "$REASON_KIND_VAL")"
+fi
+if [ -n "$FORCE_RELEASE_VAL" ]; then
+    QUERY="${QUERY}&force_release=$(rt_url_encode "$FORCE_RELEASE_VAL")"
 fi
 # : carry this Body's role so the daemon can stop a WORKER from
 # releasing a claim that another session holds (_worker_release_keeps_claim in

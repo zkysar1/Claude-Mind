@@ -54,8 +54,12 @@ reducer WM. It activates only once a 2nd worker Body forks (Phase 2, g-306-65).
 
 CLI:
   py -3 core/scripts/body-merge.py generalize-down --agent <mindKey> [--output json]
+      [--budget-seconds N]
 
-Prints a JSON summary {agent, scanned, merged[], noop[], skipped[], passes}.
+Prints a JSON summary {agent, scanned, merged[], noop[], skipped[], passes,
+staged_remaining}. `--budget-seconds N` stops the staged drain from taking new units
+once N seconds have passed (g-115-15707): the batch in hand is still finalized, and
+`staged_remaining` counts the untombstoned staged units left for the next run.
 Exit 0 on success (incl. nothing-to-merge); non-zero + stderr on a hard error.
 """
 from __future__ import annotations
@@ -67,12 +71,17 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import yaml  # noqa: E402
+# : every YAML READ in this module goes through libyaml, retrying the pure
+# scanner on a refusal, never through `yaml.safe_load`: a staged ~10 MB Body WM parsed
+# in 5.8-6.9 s pure and 0.62-0.72 s this way, to identical objects (, 2026-11-23).
+from _yaml_load import safe_load as _safe_load  # noqa: E402
 
 # wm.py is importable by name (no hyphen) and four sibling CLI scripts already
 # import it this way — goal-selector.py, compact-restore-slots.py,
@@ -134,6 +143,22 @@ _STAGED_BASELINE_SUFFIX = "-wm-baseline.yaml"
 # body-manifest.unit_already_consumed READS. Mirrors the suffix constant there
 # (the same hand-mirroring the three above already carry across this boundary).
 _STAGED_CONSUMED_SUFFIX = "-wm.consumed"
+# : a staged drain finalizes (persists the reducer WM, tombstones, deletes) its
+# merged units in batches of this many. It used to hold EVERY merged unit until its whole
+# loop ended, so a run killed partway kept none of them and only the no-op / dedup /
+# skipped units it had passed. A held (WM + baseline) pair is ~50 MB resident (peak RSS
+# 404 MB at 10 held pairs, 508 MB at 12), so a batch also bounds memory. A batch holds the
+# WM lock for one reducer read, its merges and the pure-Python dump in
+# `_write_yaml_atomic`: 10 real ~10 MB units held it 7.6 s (read 0.5, merges 2.6, dump 4.5)
+# and 11.4 s on a busier run, 2 units 5.0-6.2 s (, 2026-11-23). wm_lock breaks
+# at 10 s: do not raise this number. It is 5 (), from those holds: the dump is
+# the fixed cost (read 2 s + dump 4.5 s), each merged unit adds 0.15-0.26 s. Timed run on a
+# ~9.4 MB WM at loadavg 11-12 (): 5 units held it 7.6 s, 10 units 8.3 s; where 10
+# broke the lock at 11.4 s. The batch size is the small lever; the dumper is the big one
+# ().
+_STAGED_FLUSH_EVERY = 5
+# Module-level clock seam, like `_get_backend`: the budget tests drive a fake clock.
+_monotonic = time.monotonic
 # The fork-time WM snapshot (the 3-way-delta common ancestor) filename is owned
 # by body-manifest.py (the fork writer); read here as bm._BASELINE_FILENAME.
 
@@ -409,17 +434,19 @@ def merge_wm(reducer: dict, body: dict, baseline: dict | None = None,
 def _read_yaml(path: Path) -> dict:
     if not path.is_file():
         return {}
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = _safe_load(path.read_text(encoding="utf-8"))
     return data if isinstance(data, dict) else {}
 
 
 def _write_yaml_atomic(path: Path, data: dict) -> None:
-    """Atomic YAML write matching wm.py write_yaml (same dump flags + tmp rename)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-    os.replace(tmp, path)
+    """Atomic YAML write: wm.write_yaml itself, not a copy ().
+
+    The copy that lived here derived its temp name from the target, so two writers of one
+    reducer WM shared a temp file (the g-115-9983 D3 splice), and it renamed with no fsync
+    (g-001-44). wm.write_yaml has a per-writer temp name, an fsync before the rename and the
+    Windows replace retry.
+    """
+    wm.write_yaml(path, data)
 
 
 # Machine-local write-ahead journal for capture victims evicted during
@@ -537,7 +564,7 @@ def _enumerate_pending(sessions_root: Path, already: set, backend=None) -> list:
             # manifest at all — skip rather than invent one.
             continue
         try:
-            manifest = yaml.safe_load(raw) or {}
+            manifest = _safe_load(raw) or {}
         except yaml.YAMLError:
             continue
         if isinstance(manifest, dict) and manifest.get("body_state") == _PENDING_STATE:
@@ -669,7 +696,7 @@ def _read_staged_yaml(backend, path: Path):
     """
     if backend is not None:
         try:
-            data = yaml.safe_load(backend.read_authoritative_bytes(path.resolve()))
+            data = _safe_load(backend.read_authoritative_bytes(path.resolve()))
             return data if isinstance(data, dict) and data else None
         except Exception:  # noqa: BLE001
             pass
@@ -769,8 +796,70 @@ def _delete_staged(backend, *paths: Path) -> None:
                 file=sys.stderr)
 
 
+def _flush_staged_merges(state_dir: Path, reducer_wm_path: Path, summary: dict,
+                         backend, world_staged: Path,
+                         pending_merges: list, merged_files: list) -> None:
+    """Persist one batch of merged staged units, THEN tombstone and delete them.
+
+    What `_consume_staged` used to run once, after its whole loop. It now runs once
+    per `_STAGED_FLUSH_EVERY` merged units and once more for the remainder
+    (g-115-15707). It empties both lists in place, so the caller starts the next batch
+    from nothing: no unit is persisted twice, and a run killed after this returns
+    keeps everything this batch did.
+
+    The order is the g-115-9876 invariant, unchanged: PERSIST the merged reducer WM,
+    then TOMBSTONE (the ACK the origin box reads), then DELETE. A persist that
+    raises does so before any tombstone, so the batch stays staged and a later drain
+    delivers it.
+    """
+    if pending_merges:
+        # : the read AND the write happen inside ONE lock hold, and
+        # the read is taken fresh HERE rather than before the loop -- the loop
+        # does authoritative-store I/O per unit, so a WM read taken before it
+        # is arbitrarily stale by the time the write lands, and a concurrent
+        # daemon /v1/wm/set is silently reverted (guard-5818: a lock cannot
+        # protect a read-modify-write it does not span).
+        # The store I/O stays deliberately OUTSIDE the lock: wm_lock breaks at
+        # stale_seconds=10 and an S3 drain can exceed that, which would make
+        # this a stale-break GENERATOR rather than a mutex (guard-1965 -- audit
+        # the whole cycle body, not just the read and the persist).
+        # : a capture victim gets a durable copy BEFORE it is popped.
+        # The journal append is local and fsync'd, so it adds no store round
+        # trip to the lock hold below; the drain that follows is the store I/O
+        # and is deliberately outside it, for the reason the block above gives.
+        _journal = _capture_eviction_journal(state_dir)
+        _journal.parent.mkdir(parents=True, exist_ok=True)
+
+        def _archive_victim(slot_name, victim):
+            return wm.archive_evicted_capture_local(
+                _journal, slot_name, victim, "generalize_down_array_limit")
+
+        with wm.wm_lock_for(reducer_wm_path):
+            reducer_wm = _read_yaml(reducer_wm_path)
+            for _body_wm, _baseline_wm in pending_merges:
+                reducer_wm = merge_wm(reducer_wm, _body_wm, _baseline_wm,
+                                      archive_victim=_archive_victim)
+            _write_yaml_atomic(reducer_wm_path, reducer_wm)
+        _archived = _drain_capture_eviction_journal(_journal, state_dir.parent)
+        summary.setdefault("capture_eviction_archive", []).append(_archived)
+    # Consume merged units only now — after their content is durably in the
+    # reducer WM (see the CROSS-BOX docstring paragraph for the crash trade).
+    # TOMBSTONE FIRST, THEN DELETE, and both only after the persist above
+    # (). The tombstone now means "durably merged", never "decided to
+    # merge". A crash between the persist and this loop leaves a triple with no
+    # tombstone: the next drain re-merges it idempotently (content-hash dedup)
+    # and the origin may re-push it, both harmless. A crash BEFORE the persist
+    # now also leaves no tombstone, which is the whole repair — previously it
+    # left one, gating the producer against a delivery that never happened.
+    for unit_key, files in merged_files:
+        _mark_consumed(backend, world_staged, unit_key)
+        _delete_staged(backend, *files)
+    pending_merges.clear()
+    merged_files.clear()
+
+
 def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
-                    already: set) -> None:
+                    already: set, *, deadline: float | None = None) -> None:
     """Drain orphan Body WMs staged by cleanup-stale-bindings.sh ().
 
     When cleanup-stale-bindings.sh reaps a stale Body dir before the Body's
@@ -840,8 +929,21 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
     TRANSPORT error with no local copy is left staged (`staged_deferred`) —
     consuming bytes never seen would destroy the worker's divergence on an
     S3 hiccup.
+
+    BATCHED (g-115-15707): merged units are NOT held for the whole loop. Every
+    `_STAGED_FLUSH_EVERY` merged units the batch goes through `_flush_staged_merges`:
+    one lock hold (fresh reducer-WM read, merge, write), the capture-eviction journal
+    drained, and only then each unit tombstoned and deleted. A run killed partway
+    keeps every finished batch, where before it kept none of its merges. A crash
+    INSIDE a batch re-merges at most that batch, idempotently by content-hash dedup
+    (the counter re-add the paragraph above already accepts).
+    `deadline` (a `_monotonic()` value, None = unlimited) is the BUDGET: once it has
+    passed, no new untombstoned unit is taken, the batch in hand is finalized as above
+    and `summary["staged_remaining"]` counts the untombstoned units left staged. The
+    budget bounds when new units are TAKEN: finishing the batch in hand is not cut
+    short, so a run can overrun it by one batch's persist and finalize.
     Mutates `summary` (staged_merged / staged_dedup / staged_deferred / noop
-    / skipped / scanned).
+    / skipped / scanned / staged_remaining).
     In single-runner no Body forks -> the staging dir is absent locally and
     empty in the store -> no-op (dormant).
     """
@@ -891,9 +993,11 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
     pending_merges: list = []  # (body_wm, baseline_wm) -- applied under the lock
     # (unit_key, paths) — the TOMBSTONE and the authoritative delete are both
     # deferred past the WM write (); unit_key rides along so the
-    # deferred loop can tombstone what it is about to delete.
+    # batch flush can tombstone what it is about to delete.
     merged_files: list = []
-    for name in sorted(staged_names):
+    names = sorted(staged_names)
+    remaining = 0
+    for idx, name in enumerate(names):
         # A unitKey in BOTH means this box staged it under the old code and
         # again under the new. Prefer WORLD (written later, and the only copy a
         # worker's push can have delivered); the legacy triple is SHADOWED and
@@ -906,6 +1010,13 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
         staged_dir = world_staged if in_world else legacy_staged_dir
         staged_path = staged_dir / name
         unit_key = name[: -len("-wm.yaml")]
+        #  BUDGET. Once the clock has run out, this unit and every unit after
+        # it stay staged, with no tombstone, for the next run. A tombstoned unit costs
+        # nothing and is left for no one, so it is not counted as remaining.
+        if deadline is not None and _monotonic() >= deadline:
+            remaining = sum(
+                1 for n in names[idx:] if n[: -len("-wm.yaml")] not in tombstoned)
+            break
         summary["scanned"] += 1
         # Guard 0: a tombstoned unit is left exactly where it is (docstring).
         if unit_key in tombstoned:
@@ -936,7 +1047,7 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
         body_wm = None
         if body_bytes is not None:
             try:
-                body_wm = yaml.safe_load(body_bytes) or {}
+                body_wm = _safe_load(body_bytes) or {}
             except yaml.YAMLError:
                 body_wm = None
         if isinstance(body_wm, dict) and body_wm:
@@ -967,9 +1078,10 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
                 # the ACK the ORIGIN box reads, and the persist below is a
                 # SEPARATE durable write that can fail while this drain keeps
                 # going — so a disposition-time tombstone ACKs a delivery that
-                # has not happened. It moves to the deferred loop after the
-                # persist, still BEFORE the delete, preserving _mark_consumed's
-                # tombstone-then-delete invariant. See that docstring.
+                # has not happened. It moves to the batch flush
+                # (_flush_staged_merges) after the persist, still BEFORE the
+                # delete, preserving _mark_consumed's tombstone-then-delete
+                # invariant. See that docstring.
                 merged_files.append(
                     (unit_key, (staged_path, hash_path, baseline_path)))
             if shadowed_triple is not None:
@@ -980,48 +1092,15 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
             _delete_staged(backend, staged_path, hash_path, baseline_path)
             if shadowed_triple is not None:
                 _delete_staged(backend, *shadowed_triple)
-    if pending_merges:
-        # : the read AND the write happen inside ONE lock hold, and
-        # the read is taken fresh HERE rather than before the loop -- the loop
-        # does authoritative-store I/O per unit, so a WM read taken before it
-        # is arbitrarily stale by the time the write lands, and a concurrent
-        # daemon /v1/wm/set is silently reverted (guard-5818: a lock cannot
-        # protect a read-modify-write it does not span).
-        # The store I/O stays deliberately OUTSIDE the lock: wm_lock breaks at
-        # stale_seconds=10 and an S3 drain can exceed that, which would make
-        # this a stale-break GENERATOR rather than a mutex (guard-1965 -- audit
-        # the whole cycle body, not just the read and the persist).
-        # : a capture victim gets a durable copy BEFORE it is popped.
-        # The journal append is local and fsync'd, so it adds no store round
-        # trip to the lock hold below; the drain that follows is the store I/O
-        # and is deliberately outside it, for the reason the block above gives.
-        _journal = _capture_eviction_journal(state_dir)
-        _journal.parent.mkdir(parents=True, exist_ok=True)
-
-        def _archive_victim(slot_name, victim):
-            return wm.archive_evicted_capture_local(
-                _journal, slot_name, victim, "generalize_down_array_limit")
-
-        with wm.wm_lock_for(reducer_wm_path):
-            reducer_wm = _read_yaml(reducer_wm_path)
-            for _body_wm, _baseline_wm in pending_merges:
-                reducer_wm = merge_wm(reducer_wm, _body_wm, _baseline_wm,
-                                      archive_victim=_archive_victim)
-            _write_yaml_atomic(reducer_wm_path, reducer_wm)
-        _archived = _drain_capture_eviction_journal(_journal, state_dir.parent)
-        summary.setdefault("capture_eviction_archive", []).append(_archived)
-    # Consume merged units only now — after their content is durably in the
-    # reducer WM (see the CROSS-BOX docstring paragraph for the crash trade).
-    # TOMBSTONE FIRST, THEN DELETE, and both only after the persist above
-    # (). The tombstone now means "durably merged", never "decided to
-    # merge". A crash between the persist and this loop leaves a triple with no
-    # tombstone: the next drain re-merges it idempotently (content-hash dedup)
-    # and the origin may re-push it, both harmless. A crash BEFORE the persist
-    # now also leaves no tombstone, which is the whole repair — previously it
-    # left one, gating the producer against a delivery that never happened.
-    for unit_key, files in merged_files:
-        _mark_consumed(backend, world_staged, unit_key)
-        _delete_staged(backend, *files)
+        # : a full batch is finalized NOW (persist -> tombstone -> delete),
+        # not after the whole loop, so a run killed partway keeps every finished batch.
+        if len(pending_merges) >= _STAGED_FLUSH_EVERY:
+            _flush_staged_merges(state_dir, reducer_wm_path, summary, backend,
+                                 world_staged, pending_merges, merged_files)
+    # The remainder: the last (short) batch, or the one in hand when the budget ran out.
+    _flush_staged_merges(state_dir, reducer_wm_path, summary, backend, world_staged,
+                         pending_merges, merged_files)
+    summary["staged_remaining"] = remaining
 
 
 def _completed_goal_ids(wm: dict) -> list:
@@ -1087,7 +1166,7 @@ def _stamp_merged_goal_ids(reducer_wm_path: Path, pre_ids: set, summary: dict) -
 
 
 def generalize_down(agent: str, project_root: Path | None = None,
-                    max_passes: int = 2) -> dict:
+                    max_passes: int = 2, budget_seconds: float | None = None) -> dict:
     """Merge every closed-pending-merge Body's WM into the reducer's WM.
 
     Returns a summary dict. No-op (empty merged/noop/skipped) when no
@@ -1098,7 +1177,17 @@ def generalize_down(agent: str, project_root: Path | None = None,
     answer that question. It is the input to the consolidate retrospective
     sub-step (worker_retrospective.py), which runs the reducer-only lanes a
     worker Body structurally skipped.
+
+    `budget_seconds` (g-115-15707) is a wall-clock budget for the STAGED drain: once
+    it has run out no new untombstoned staged unit is taken, the batch in hand is
+    still persisted and finalized, and `staged_remaining` counts the units left
+    staged for the next run. The clock starts here, so the sessions-pass counts
+    against it but is never cut short. A drain KILLED after it persisted a batch
+    keeps that batch but never reaches `_stamp_merged_goal_ids`, and the next run's
+    snapshot already holds those goals, so their ids are never reported as
+    `merged_goal_ids`; a run that returns, budgeted or not, reports every batch.
     """
+    deadline = None if budget_seconds is None else _monotonic() + budget_seconds
     pr = project_root or _project_root()
     adir = bm._agent_dir(pr, agent)  # validates agent name; raises on bad input
     state_dir = adir / bm._STATE_DIRNAME
@@ -1119,6 +1208,7 @@ def generalize_down(agent: str, project_root: Path | None = None,
         "staged_merged": [],
         "staged_dedup": [],  # : staged orphans skipped (already merged this run)
         "staged_deferred": [],  # : authoritative read failed transiently — retry next run
+        "staged_remaining": 0,  # : untombstoned staged units a budget stop left for the next run
         "merged_goal_ids": [],  # : completed goals that arrived from a Body
         "passes": 0,
     }
@@ -1135,7 +1225,7 @@ def generalize_down(agent: str, project_root: Path | None = None,
         # dir lives under session/ (not sessions/), so cleanup-stale-bindings
         # can leave staged WMs even when no sessions/ dir exists. . No
         # sessions-pass ran -> the already-merged set is empty.
-        _consume_staged(state_dir, reducer_wm_path, summary, set())
+        _consume_staged(state_dir, reducer_wm_path, summary, set(), deadline=deadline)
         _stamp_merged_goal_ids(reducer_wm_path, pre_goal_ids, summary)
         return summary  # nothing else to merge
 
@@ -1180,7 +1270,7 @@ def generalize_down(agent: str, project_root: Path | None = None,
                 _mark_merged(unit_key, agent, pr, manifest)
                 summary["noop"].append(unit_key)
                 continue
-            body_wm = yaml.safe_load(body_bytes) or {}
+            body_wm = _safe_load(body_bytes) or {}
             if not isinstance(body_wm, dict):
                 _mark_merged(unit_key, agent, pr, manifest)
                 summary["skipped"].append(unit_key)
@@ -1230,7 +1320,7 @@ def generalize_down(agent: str, project_root: Path | None = None,
 
     # /: drain staged orphans, skipping any unit_key already
     # merged in the sessions-pass above (the concurrent-double-merge guard).
-    _consume_staged(state_dir, reducer_wm_path, summary, already)
+    _consume_staged(state_dir, reducer_wm_path, summary, already, deadline=deadline)
     _stamp_merged_goal_ids(reducer_wm_path, pre_goal_ids, summary)
     return summary
 
@@ -1241,11 +1331,14 @@ def main(argv=None) -> int:
     gd = sub.add_parser("generalize-down")
     gd.add_argument("--agent", required=True)
     gd.add_argument("--output", default="json", choices=["json", "text"])
+    gd.add_argument("--budget-seconds", type=float, default=None,
+                    help="stop taking new staged units after this many seconds; the batch in "
+                         "hand is still finalized, so a run can overrun by one batch")
     args = parser.parse_args(argv)
 
     try:
         if args.cmd == "generalize-down":
-            summary = generalize_down(args.agent)
+            summary = generalize_down(args.agent, budget_seconds=args.budget_seconds)
             if args.output == "json":
                 print(json.dumps(summary))
             else:
@@ -1253,6 +1346,8 @@ def main(argv=None) -> int:
                     f"generalize-down {args.agent}: "
                     f"{len(summary['merged'])} merged, {len(summary['noop'])} noop, "
                     f"{len(summary['skipped'])} skipped (scanned {summary['scanned']})"
+                    + (f", {summary['staged_remaining']} staged remaining"
+                       if summary["staged_remaining"] else "")
                 )
     except (ValueError, FileNotFoundError) as e:
         print(f"body-merge: {e}", file=sys.stderr)

@@ -60,6 +60,7 @@ if bash "$ROOT/core/scripts/mind-api-code-changed.sh" "HEAD~1" >/dev/null 2>&1; 
     # commit. The ( ... & ) subshell orphans the job; </dev/null guards the
     # Git-for-Windows console-handle-inheritance hang. --restart is required
     # because plain mind-api-start.sh is health-only idempotent (guard-559).
-    ( bash "$ROOT/core/scripts/mind-api-start.sh" --restart >/dev/null 2>&1 </dev/null & ) >/dev/null 2>&1 </dev/null
+    # --restart-if-stale (g-115-13623) is that restart, skipped when the live daemon already serves HEAD.
+    ( bash "$ROOT/core/scripts/mind-api-start.sh" --restart-if-stale >/dev/null 2>&1 </dev/null & ) >/dev/null 2>&1 </dev/null
 fi
 exit 0

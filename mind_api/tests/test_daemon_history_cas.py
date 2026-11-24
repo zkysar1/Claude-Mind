@@ -83,7 +83,7 @@ def test_manifest_restores_byte_exact(tmp_path):
     base = _mk_base(tmp_path)
     f = base / "store.jsonl"
     v1 = '{"id": 1, "v": "one"}\n'
-    f.write_text(v1, encoding="utf-8")
+    f.write_text(v1, encoding="utf-8", newline="\n")   # LF on every OS: the restore is compared as bytes
 
     history.snapshot(f, base, "echo", summary="before v2")
     manifest = _manifests(base, "store.jsonl")[0]

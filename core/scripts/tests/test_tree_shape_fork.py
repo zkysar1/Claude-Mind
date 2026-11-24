@@ -35,7 +35,7 @@ _spec.loader.exec_module(tsf)
 
 def _node(tmp_path, body, name="node.md"):
     p = tmp_path / name
-    p.write_text(body, encoding="utf-8")
+    p.write_text(body, encoding="utf-8", newline="\n")   # LF, as a real node is: CRLF would add a byte per line
     return p
 
 

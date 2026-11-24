@@ -253,3 +253,29 @@ def test_unreadable_node_does_not_mask_a_real_self_encoding(tmp_path):
     res = _run(tmp_path)
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
     assert "mine.md" in res.stdout
+
+
+def test_list_mode_writes_no_carriage_return_even_on_a_translating_stdout(tmp_path):
+    """: on Windows sys.stdout turns every "\\n" into "\\r\\n", and a shell capture
+    (NODES=$(...)) strips only the LAST CR LF, so every inner --list line kept a CR and
+    encode-readback.sh probed each node path with it. The fix is at the producer. This runs the real
+    script with a stdout that translates exactly as Windows does (so it has teeth on Linux) and reads the
+    BYTES: a text-mode read would translate the CRs away again and read clean (rb-100942)."""
+    tree = _make_tree(tmp_path)
+    _write(tree / "system" / "one.md", SELF_NODE, AFTER)
+    _write(tree / "system" / "two.md", SELF_NODE, AFTER)
+    env = os.environ.copy()
+    env["MIND_WORLD"] = str(tmp_path)
+    env["STORAGE_BACKEND"] = "local"
+    env["MIND_SID"] = SELF_SID
+    driver = (
+        "import io, runpy, sys\n"
+        "sys.stdout = io.TextIOWrapper(sys.stdout.buffer, newline='\\r\\n', write_through=True)\n"
+        "sys.argv = [sys.argv[1], sys.argv[2], '--list']\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    res = subprocess.run([sys.executable, "-c", driver, str(SCRIPT), CUTOFF_ISO],
+                         env=env, capture_output=True, timeout=120)
+    assert res.returncode == 0, (res.stdout, res.stderr)
+    assert b"one.md" in res.stdout and b"two.md" in res.stdout, res.stdout
+    assert b"\r" not in res.stdout, res.stdout

@@ -636,6 +636,49 @@ class InlinePythonOrphanTest(unittest.TestCase):
         self.assertEqual(sjs.classify_orphan(cmd, "py.exe"), "hook-python")
 
 
+# The command line Windows reports for an MSYS tail, read from Win32_Process on the owner
+# desktop 2026-11-22 (two live 15 s tails): quoted exe path, arguments verbatim.
+TAIL_WAIT = '"C:\\Program Files\\Git\\usr\\bin\\tail.exe" -f /dev/null'
+
+
+class TailDevnullOrphanTest(unittest.TestCase):
+    """rb-101849: a `tail -f /dev/null` wait whose wrapper was hard-killed on Windows has no
+    parent and never ends; 200 piled up unseen on one desktop. Listed, never auto-killed."""
+
+    def _listed(self, *procs):
+        cands = sjs.identify_candidates(list(procs), None, [], set(), sjs.DEFAULT_THRESHOLDS)
+        return {c["pid"]: c["type"] for c in cands}
+
+    def test_a_dead_parent_aged_wait_is_listed(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 2.0, TAIL_WAIT, "tail.exe")),
+                         {7001: "tail-devnull"})
+
+    def test_a_live_parent_keeps_a_running_wait_off_the_list(self):
+        wait = _proc(7001, 6001, 2.0, TAIL_WAIT, "tail.exe")
+        self.assertEqual(self._listed(wait, _parent(6001, 3.0)), {})
+
+    def test_a_young_orphan_is_not_listed(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 0.5, TAIL_WAIT, "tail.exe")), {})
+
+    def test_the_follow_forms_match(self):
+        for args in ("-f", "-F", "-qF", "--follow", "--follow=name", "-f --"):
+            with self.subTest(args):
+                cmd = '"C:\\Program Files\\Git\\usr\\bin\\tail.exe" %s /dev/null' % args
+                self.assertEqual(sjs.classify_orphan(cmd, "tail.exe"), "tail-devnull")
+
+    def test_bounded_and_non_waiting_tails_are_not_this_signature(self):
+        for cmd in ('"C:\\Git\\usr\\bin\\tail.exe" --pid=1234 -f /dev/null',
+                    '"C:\\Git\\usr\\bin\\tail.exe" -f log.txt',
+                    '"C:\\Git\\usr\\bin\\tail.exe" -n 5 /dev/null'):
+            with self.subTest(cmd):
+                self.assertIsNone(sjs.classify_orphan(cmd, "tail.exe"))
+
+    def test_a_shell_holding_the_wait_text_is_not_this_signature(self):
+        """The name filter: the bash.exe whose -c text names the wait is not the tail."""
+        self.assertIsNone(sjs.classify_orphan('bash.exe -c "timeout 300 tail -f /dev/null"',
+                                              "bash.exe"))
+
+
 HELPER = ('"\\\\?\\C:\\Program Files\\Git\\usr\\bin\\cygwin-console-helper.exe" '
           '0x1D8 0x20C')
 HELPER_NAME = "cygwin-console-helper.exe"
@@ -757,7 +800,7 @@ class ReportOnlyLabelsTest(unittest.TestCase):
         return [{"pid": p, "type": label} for p in pids]
 
     def test_report_only_labels_are_never_killed(self):
-        for label in ("console-helper", "inline-python"):
+        for label in ("console-helper", "inline-python", "tail-devnull"):
             with self.subTest(label):
                 self.assertEqual(self._kill(self._cands(label, [1, 2])), [])
 

@@ -200,8 +200,9 @@ from the registry, where the variable is not exported (the docstring of `_gate_l
 records the same trap). Anything but the local backend is an `error` row that names the backend and
 the convention's section. A backend the resolver cannot make is the `error` row of its exception,
 like any exception in the call. The check runs on every call, because each call is its own process
-and the loop has no start of its own to hang a check on, and it runs after the stop check so that a
-Mind on the wrong backend can still be stopped. The first context (`--first`) reads the same
+and the loop has no start of its own to hang a check on, and it runs after the stop and idle checks so that a
+Mind on the wrong backend can still be stopped, and a stopped one goes idle and does not repeat an
+error about a backend it no longer uses (g-374-2391). The first context (`--first`) reads the same
 files, so under a wrong backend its goals section carries the same sentence in place of a list, in
 the idiom it already uses for goals it cannot read.
 

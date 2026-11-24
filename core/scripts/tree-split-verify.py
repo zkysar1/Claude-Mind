@@ -20,7 +20,8 @@ Design constraints, each earned in a live run:
 NAMED EXCLUSIONS (guard-1462 — what this seam cannot falsify):
   - The ORIGINAL's leading YAML front-matter block is excluded: metadata is
     EXPECTED to change at split time and the parent-reconcile step owns it.
-    Front-matter loss is therefore not detected here.
+    Front-matter loss is therefore not detected here. The OUTPUTS' front matter
+    is judged for one thing only: that it PARSES to a mapping (g-115-8626).
   - The ORIGINAL's first H1 title line (`# ...`) is excluded for the same
     reason: children/stub retitle it by design. ALL deeper headers (##, ###)
     remain in the comparable set — section identity is content.
@@ -34,8 +35,11 @@ Usage:
   py -3 core/scripts/tree-split-verify.py --original <backup.md> \
       --outputs <child1.md> <child2.md> [...] [--json]
 
-Exit codes: 0 = all content preserved; 1 = content MISSING (listed);
-            2 = VACUOUS (original yielded 0 comparable lines) or usage error.
+Exit codes: 0 = all content preserved and every output's front matter parses;
+            1 = content MISSING (listed);
+            2 = VACUOUS (original yielded 0 comparable lines) or usage error;
+            3 = content preserved, but an output's front matter does not parse
+                (named under the counts; content loss, exit 1, outranks it).
 """
 import argparse
 import json
@@ -43,6 +47,8 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+import yaml
 
 _DECOR_EDGE = re.compile(r"^[\s>#*\-+|]+|[\s|]+$")          # leading markers / table pipes
 _DECOR_INLINE = re.compile(r"(\*\*|~~|__|`)")                # emphasis / strike / code
@@ -85,6 +91,33 @@ def body_lines(text: str, strip_front_matter: bool) -> list[str]:
     return out
 
 
+def front_matter_problem(text: str) -> "str | None":
+    """Why this output's leading front-matter block is unusable, or None.
+
+    None also covers an output with NO front matter: absence is not a parse
+    failure (a stub or archive may carry none). The ORIGINAL's front matter is
+    never read here; this judges the OUTPUTS only. The carve assembles them
+    through the shell (guard-7704), where the PreToolUse tree gate cannot see the
+    write, so this is the one parse they get before registration (g-115-8626,
+    g-115-12356; 2026-10-10: two children shipped an unquoted
+    topic: <text> (<date>): <text>, which yaml.safe_load rejects). A parse is
+    not a schema check (guard-1794): the block must also load as a MAPPING.
+    """
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            try:
+                data = yaml.safe_load("\n".join(lines[1:i]))
+            except yaml.YAMLError as exc:
+                return "does not parse: " + " ".join(str(exc).split())[:240]
+            if not isinstance(data, dict):
+                return f"parses as {type(data).__name__}, not a mapping"
+            return None
+    return "opening '---' on line 1 is never closed"
+
+
 def main() -> int:
     # The missing-sample loop below prints tree-node content verbatim, and that
     # content is em-dash/arrow-heavy. On native Windows with PIPED stdout Python
@@ -119,9 +152,13 @@ def main() -> int:
     orig = Counter(body_lines(orig_p.read_text(encoding="utf-8-sig", errors="replace"),
                               strip_front_matter=True))
     union: Counter = Counter()
+    fm_problems = []
     for p in args.outputs:
-        union.update(body_lines(Path(p).read_text(encoding="utf-8-sig", errors="replace"),
-                                strip_front_matter=False))
+        text = Path(p).read_text(encoding="utf-8-sig", errors="replace")
+        union.update(body_lines(text, strip_front_matter=False))
+        problem = front_matter_problem(text)
+        if problem:
+            fm_problems.append({"file": str(p), "problem": problem})
 
     total = sum(orig.values())
     if total == 0:
@@ -138,8 +175,14 @@ def main() -> int:
     missing_instances = sum(deficit.values())
     matched = total - missing_instances
 
+    if missing_instances:
+        verdict = "MISSING_CONTENT"
+    elif fm_problems:
+        verdict = "UNPARSEABLE_FRONT_MATTER"
+    else:
+        verdict = "pass"
     result = {
-        "verdict": "pass" if missing_instances == 0 else "MISSING_CONTENT",
+        "verdict": verdict,
         "lines": total,
         "distinct": len(orig),
         "matched": matched,
@@ -148,6 +191,8 @@ def main() -> int:
             {"line": ln, "deficit": d}
             for ln, d in sorted(deficit.items(), key=lambda kv: -kv[1])[:20]
         ],
+        "front_matter": {"outputs": len(args.outputs), "unparseable": len(fm_problems),
+                         "problems": fm_problems},
     }
     if args.as_json:
         print(json.dumps(result, indent=1))
@@ -156,8 +201,13 @@ def main() -> int:
               f"missing={missing_instances}")
         for row in result["missing_sample"]:
             print(f"  MISSING x{row['deficit']}: {row['line'][:120]}")
+        print(f"front_matter outputs={len(args.outputs)} unparseable={len(fm_problems)}")
+        for row in fm_problems:
+            print(f"  UNPARSEABLE FRONT MATTER: {row['file']}: {row['problem']}")
         print(f"verdict: {result['verdict']}")
-    return 0 if missing_instances == 0 else 1
+    if missing_instances:
+        return 1
+    return 3 if fm_problems else 0
 
 
 if __name__ == "__main__":

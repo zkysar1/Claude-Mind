@@ -41,7 +41,7 @@ _SPEC.loader.exec_module(mod)
 
 def _seg(meta: pathlib.Path, day: str, body: str = '{"gate":"x"}\n') -> pathlib.Path:
     p = meta / f"gate-firings-{day}.jsonl"
-    p.write_text(body, encoding="utf-8")
+    p.write_text(body, encoding="utf-8", newline="\n")   # LF like the store's copy: the lanes are compared as bytes
     return p
 
 

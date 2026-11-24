@@ -211,7 +211,7 @@ looking like the T1 hook; it was REMOVED after both halves of that appearance
 were re-measured false: it was registered in NO settings file and had zero
 invokers anywhere in the repo (it had never executed), and it gated on
 `MIND_COMMONS_POLICY` / `shared|open` -- the PRODUCT-side value-spine switch
-(rb-1541, `lib/commons/policy.ts`), a different variable with an incompatible
+(rb-1541@ayoai-mind, `lib/commons/policy.ts`), a different variable with an incompatible
 vocabulary that appears in no Mind-repo code at all. So `COMMONS_POLICY=selective`
 could never fire it, at any value. Do NOT read its absence as a regression and do
 NOT re-create it: the forward path is not a file, it is an authorization.
@@ -219,7 +219,7 @@ Registering it would have armed `npm run pipe` in a sibling repo -- live knowled
 egress -- behind three gates none of which is agent-provisionable (the product
 dial is unset; enabling is recorded as gated on Gate B GO + a commons-table IAM
 grant; and the engine it feeds has zero production callers). Full evidence,
-restore command, and a byte-verified copy of the removed file: **rb-9216**.
+restore command, and a byte-verified copy of the removed file: **rb-9216@ayoai-mind**.
 
 The generalization engine exists (11 modules, 77 tests in Lodestar-Web-App).
 "Zero production callers" is the shape of the gap but not its location, and the
@@ -299,7 +299,7 @@ so it can never bind a caller's storage backend) with 28 tests in
   all at CREATION time.
 - `stamp_provenance()` -- G5; returns a new dict, never mutates its input.
 
-**The verdict split that matters** (guard-142 vs G1 -- trivially confusable, and
+**The verdict split that matters** (guard-142@ayoai-mind vs G1 -- trivially confusable, and
 collapsing them breaks the gate in whichever direction the author picked):
 `DENY` means the store READ FINE and policy says no (G1 default-private working);
 `UNAVAILABLE` means the gate's OWN dependency failed and the caller fails OPEN.
@@ -310,7 +310,7 @@ that was never granted anything correctly has no store, and returning
 **What is WIRED**: G5 provenance is live on the real outbound influence path --
 `peer_board_post.build_record()` stamps `origin_env`, `influence_chain`,
 `source_trace_ids`, `contributor_ids` onto the record THE PEER RECEIVES (not a
-local log -- guard-3221). Pinned by a producer-coupling test plus a negative
+local log -- guard-3221@ayoai-mind). Pinned by a producer-coupling test plus a negative
 control, mutation-verified 2026-08-27 (unconditional-stamp mutant fails the
 control; revert passes).
 
@@ -321,7 +321,7 @@ channel that has been live since 2026-06-02. The order is: seed the grants that
 describe existing relationships, THEN arm. Successors: g-368-11 (subtree-granular
 grants), g-368-12 (generalization engine).
 
-**Retirement criterion** (guard-769, recorded at birth): retire this entity if
+**Retirement criterion** (guard-769@ayoai-mind, recorded at birth): retire this entity if
 the fleet consolidates to a single world, or if cross-world influence moves to a
 transport that carries its own authorization. The telemetry that would show it is
 safe to remove: zero `evaluate()` calls and an empty grant store across all

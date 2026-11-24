@@ -62,7 +62,7 @@ Incident traces and sweep-tooling map: `core/config/conventions/defer-routing.md
 
 4. **Name grants machine-findably**: when recording a standing grant, name the
    specific `defer_reason` text or `user_leg_scope` token it invalidates
-   (guard-5518, guard-6262).
+   (guard-5518@ayoai-mind, guard-6262@ayoai-mind).
 
 5. **Escalate what genuinely remains.** Items that survive both axes are the
    real human-only residue. Batch them into a digest for the next user
@@ -77,8 +77,8 @@ Incident traces and sweep-tooling map: `core/config/conventions/defer-routing.md
    record that they were skipped.
 
 7. **A reclaim predicate must not be narrower than the creating gate** —
-   diff predicates literally (guard-1802, rb-5650), and check which store
-   the gate writes DURABLY vs which store you read (guard-1978, guard-1242).
+   diff predicates literally (guard-1802@ayoai-mind, rb-5650@ayoai-mind), and check which store
+   the gate writes DURABLY vs which store you read (guard-1978@ayoai-mind, guard-1242@ayoai-mind).
 
 ## Anti-patterns
 

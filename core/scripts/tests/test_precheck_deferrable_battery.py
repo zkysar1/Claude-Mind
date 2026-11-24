@@ -544,6 +544,36 @@ def test_rows_of_another_host_or_mode_and_blind_lanes_that_were_not_killed_say_n
     assert db._lane_needs(junk, "apply", host) == {}
 
 
+def test_a_row_from_a_run_given_more_time_does_not_set_a_standard_runs_need():
+    """. A run widened to 300 s killed lane-a holding 120 s (120.04 s on the clock); the
+    standard runs around it finished it in 30 s. Read by a standard run, that window is a 121 s need
+    on a 100 s budget, so the lane could not start for the 24 rows the row stayed in the window. The
+    first two controls read the SAME rows with no budget and as the widened run itself: there the
+    window is the need, so the pin cannot pass by dropping the row for some other reason."""
+    host = "box-a"
+    wide = _end_row(killed=["lane-a"], lane_ms={"lane-a": 120_040}, budget_s=300)
+    std = [_end_row(executed=["lane-a"], lane_ms={"lane-a": 30_000}, budget_s=100) for _ in range(3)]
+    rows = [wide, *std]
+    killed = {"lane-a": (120.04, "kill window")}
+    assert db._lane_needs(rows, "apply", host) == killed                   # control: no budget given
+    assert db._lane_needs(rows, "apply", host, 300) == killed              # control: the widened run itself
+    assert db._lane_needs(rows, "apply", host, 100) == {"lane-a": (30.0, "p90 finish")}
+    assert db._lane_needs([wide], "apply", host, 100) == {}                # nothing else to read
+    # its finishes go with its kills: a 150 s finish in the widened run is not a standard run's p90
+    slow = _end_row(executed=["lane-a"], lane_ms={"lane-a": 150_000}, budget_s=300)
+    assert db._lane_needs([slow, *std], "apply", host, 300)["lane-a"] == (150.0, "p90 finish")
+    assert db._lane_needs([slow, *std], "apply", host, 100)["lane-a"] == (30.0, "p90 finish")
+    # a run widened to 200 s does not read a 300 s row either, but reads the standard ones
+    assert db._lane_needs(rows, "apply", host, 200) == {"lane-a": (30.0, "p90 finish")}
+    # the floor is the standard budget: a 45 s hand run still reads the standard rows
+    assert db._lane_needs(std, "apply", host, 45) == {"lane-a": (30.0, "p90 finish")}
+    # a row with no budget_s predates the field and is kept, and so is one whose budget_s is no number
+    old = _end_row(killed=["lane-a"], lane_ms={"lane-a": 120_040})
+    assert db._lane_needs([old], "apply", host, 100) == killed
+    for odd in (None, True, "300", [300]):
+        assert db._lane_needs([{**old, "budget_s": odd}], "apply", host, 100) == killed
+
+
 def test_a_lane_is_not_started_when_what_the_box_measured_exceeds_the_time_left(
         capsys, tmp_path):
     """A lane at the 3 s floor that took 20 s on each of its last runs is not started with 19
@@ -584,6 +614,25 @@ def test_a_lane_killed_in_a_window_is_not_started_in_that_window_again(capsys, t
     [drop] = run(12)["dropped"]
     assert "kill window 13s exceeds the 12s left" in drop["reason"]
     assert run(13)["executed"] == [lane["name"]]
+
+
+def test_a_standard_run_starts_a_lane_only_a_widened_run_killed(capsys, tmp_path):
+    """, through run(): the one thing that differs between the two runs is the budget the
+    KILLING run was given. Written by a standard run, a kill holding 121 s drops the lane from the
+    next standard run (a 122 s need on 100 s left), the control. Written by a run widened to 300 s,
+    the same row is not read, and the lane starts."""
+    lane = BY_NAME["locus-sweep"]
+    ag = tmp_path / "alpha"
+
+    def run(killing_run_budget):
+        _seed_log(ag, [_end_row(killed=[lane["name"]], lane_ms={lane["name"]: 121_040},
+                                budget_s=killing_run_budget)])
+        return _run(capsys, apply=True, runner=Rec(agent_dir=ag), only={lane["name"]}, jobs=1,
+                    clock=lambda: 0.0, budget_s=100, env={"MIND_AGENT_DIR": str(ag)})
+
+    [drop] = run(100)["dropped"]
+    assert "kill window 122s exceeds the 100s left" in drop["reason"]
+    assert run(300)["executed"] == [lane["name"]]
 
 
 def test_the_registry_est_s_stays_the_floor_under_a_faster_history(capsys, tmp_path):

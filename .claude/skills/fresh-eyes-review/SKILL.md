@@ -359,11 +359,11 @@ Bash: board-read.sh --channel findings --since 30d --unread-only --json
     dropped on the wrong key, 28 on `text`.** No error and no empty result to
     notice; the count just comes back inflated by 28, which forces a false
     `act_later` forever.
-  → ⚠ **THE `--since 30d` ABOVE IS A NO-OP — this step has never had the 30-day
-    window every rule below assumes.** Measured 2026-09-10: `30d` returns the
-    ENTIRE channel and a date-only value returns 0, both silently at exit 0; only
-    a full naive timestamp filters. Owned by **g-115-9651**; numbers in the
-    rationale file. Until it lands, read the row set as "whole channel".
+  → **THE `--since 30d` ABOVE FILTERS: read the row set as the last 30 days.**
+    Corrected 2026-11-23 (g-115-9651): this step used to call it "A NO-OP"; a
+    date-only value now fails loudly (`invalid_param`) instead of returning 0. The
+    measurements and the old text: core/config/rationale/fresh-eyes-board-signal-attribution.md
+    § "The `--since 30d` window".
   → **RUN THE BASELINE FIRST — do not hand-apply (a-pre) and (a0) (guard-399).**
 ```
 Bash: board-read.sh --channel findings --since 30d --unread-only --json \
@@ -911,6 +911,17 @@ This wrapper reads the current completed-goals count via
 `last_fresh_eyes_review` WM slot atomically, and verifies the slot is
 non-null after the write (fails exit 1 on silent write failure). One
 script call, one failure mode — no chaining.
+
+### Step 1.4: Read back the tree nodes this review encoded (g-115-8029)
+
+```
+Bash: bash core/scripts/encode-readback.sh
+```
+
+rc 0 = every tree node this session encoded (Phase 5.6) reads in sync with the store, or none
+was encoded. rc 3 = a node is DRIFTED (an own-cloud merge refusal froze it, guard-4778): do not
+report it as encoded in Step 2's post; name it and the repair (rb-9443). rc 4 = unverified: say
+so. Never skip Step 1's stamp for this, and never chain it with `&&`.
 
 ### Step 1.5: Archive the briefing out of the drain queue (g-115-1838)
 

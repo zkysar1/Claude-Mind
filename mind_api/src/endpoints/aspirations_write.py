@@ -135,6 +135,11 @@ from gates.residual_work import (  # noqa: E402
     build_successor_goal as _rw_build_successor,
     candidate_carrier_remedy as _rw_candidate_remedy,
 )
+from gates.deferred_outcomes import (  # noqa: E402  ()
+    evaluate as _deferred_outcomes_eval,
+    refusal_text as _deferred_outcomes_refusal,
+    validate_value as _deferred_outcomes_validate,
+)
 from _override_helpers import audit_bulk_override as _audit_bulk_override  # noqa: E402
 # PR 7c additions:
 from gates.scaffolded_exploration import evaluate as _scaff_eval  # noqa: E402
@@ -4647,6 +4652,30 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             f"{_rw_remedy_tail}"),
                     }, status=400)
 
+            # Deferred-outcomes gate (). Refuses status=completed while this
+            # goal's deferred_outcomes field holds an entry with no disposition:
+            # verification another goal pushed into this one is owed HERE, and nothing
+            # else makes this goal answer for it. Reads the STORED field, so the entries
+            # are addressed by a prior field write (validated by the write check below).
+            # No override header, on purpose: the remedy is data (set the disposition),
+            # so there is no second remedy to plumb through iteration-close.sh
+            # (exp-). Pure and in-memory, safe in-lock; NOT wrapped in a
+            # fail-open handler for the field-shrink reason (guard-3803). CLI twin:
+            # core/scripts/aspirations.py cmd_update_goal (guard-742/2323: this daemon
+            # is the LIVE path).
+            if field == "status" and value == "completed":
+                _do_result = _deferred_outcomes_eval(goal)
+                if _do_result.get("would_block"):
+                    # A refusal is a non-mutation, as for the residual gate above
+                    # (): put back the note the companion apply swapped in.
+                    goal["outcome_note"] = _pre_call_note
+                    return Response.json({
+                        "error": "deferred_outcomes_unaddressed",
+                        "gate": "deferred-outcomes-gate",
+                        "gate_output": _do_result,
+                        "detail": _deferred_outcomes_refusal(goal_id, _do_result, source),
+                    }, status=400)
+
             # Closure would-block observation (). REPORT ONLY: it
             # computes what a closure-evidence gate would decide for this close
             # and stashes it; nothing below reads it to refuse, and the row is
@@ -4756,6 +4785,23 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     meta_dir=ctx.paths.meta,
                     agent_name=ctx.paths.agent_name,
                 )
+
+            # deferred_outcomes write check (), DAEMON HALF. It needs the OLD
+            # value (an entry is never dropped: it is answered by a disposition), so it sits
+            # here in-lock beside the field-shrink guard, not in the pre-lock chain. CLI
+            # twin: core/scripts/aspirations.py cmd_update_goal (guard-742/2323). A refusal
+            # names each wrong entry; there is no override, the write is retried corrected.
+            if field == "deferred_outcomes":
+                _do_problems = _deferred_outcomes_validate(value, goal.get(field))
+                if _do_problems:
+                    return Response.json({
+                        "error": "deferred_outcomes_invalid",
+                        "gate": "deferred-outcomes-gate",
+                        "field": field,
+                        "problems": _do_problems,
+                        "detail": (f"{field} write on {goal_id} refused, nothing landed. "
+                                   + "; ".join(_do_problems)),
+                    }, status=400)
 
             # Capture old_status BEFORE the mutation — the selection_count
             # cascade compares old vs new to stay idempotent on redundant
@@ -7013,6 +7059,14 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
             # Compute BEFORE the pops — the warning reads the holder fields.
             nonholder_warning = _nonholder_claim_warning(
                 ctx, goal, goal_id, "release")
+            # : the warning fires only for a LIVE holder (a dormant holder's
+            # claim is ordinary cleanup, so the sweeps never reach this branch). A
+            # release of a live holder's claim is refused unless the caller states why.
+            if nonholder_warning and not (ctx.query.get("force_release") or "").strip():
+                return Response.error(
+                    409, "release_refused_live_holder",
+                    nonholder_warning + " REFUSED, nothing was written. Pass "
+                    "--force-release \"<why>\" only for a genuine hand-off (g-115-8196).")
             goal.pop("claimed_by", None)
             goal.pop("claimed_at", None)
             # : clear the session stamp WITH the claim it belongs to.
@@ -7085,6 +7139,11 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 # by test_release_reason_kind.py::test_wrapper_and_daemon_token_sets_agree.
                 reason_kind = (ctx.query.get("reason_kind") or "").strip()
                 entry_kind = reason_kind if reason_kind in RELEASE_REASON_KINDS else None
+                # : a lane-pinned Body's decline is a LANE choice, and kind
+                # role hides the row from EVERY worker walk for 24 h. Retype it to locus
+                # (hidden per box only) when the claim gate's own question says the
+                # standing lane rule excludes this goal for the releasing agent.
+                entry_kind = _lane_decline_kind(entry_kind, agent, goal, ctx)
                 released_at = datetime.now().isoformat(timespec="seconds")
 
                 negatives.append({
@@ -7395,6 +7454,24 @@ def _audit_no_sid_claim_inline(ctx, *, goal_id: str, agent_claiming: str,
     except Exception as e:
         print(f"[daemon claim] WARN: no-sid ledger write failed: {e}",
               file=sys.stderr)
+
+
+def _lane_decline_kind(entry_kind, agent, goal, ctx):
+    """: `role` -> `locus` when the releasing agent's standing lane rule
+    excludes the goal. Fails open (guard-1977): any error keeps the kind as given."""
+    if entry_kind != "role":
+        return entry_kind
+    try:
+        verdict = _lane_pin_eval(
+            agent, goal,
+            world_dir=getattr(ctx.paths, "world", None),
+            meta_dir=getattr(ctx.paths, "meta", None),
+            caller="aspirations-release", telemetry=False)
+        return "locus" if verdict.get("would_block") else entry_kind
+    except Exception as err:
+        print(f"[daemon release] WARN: lane-decline retype raised, keeping kind "
+              f"{entry_kind}: {type(err).__name__}: {err}", file=sys.stderr)
+        return entry_kind
 
 
 def _audit_lane_pin_override_inline(ctx, *, goal_id: str, agent_claiming: str,

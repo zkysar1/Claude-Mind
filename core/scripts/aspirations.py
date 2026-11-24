@@ -286,6 +286,11 @@ from gates.defer_classifier import STRUCTURED_DEFER_PREFIXES  # noqa: E402,F401
 # create-blocker.py uses.
 from gates.blocker_ref import BLOCKER_REF_TYPES, is_live_lease  # noqa: E402
 from gates.field_shrink import evaluate as _field_shrink_eval  # noqa: E402
+from gates.deferred_outcomes import (  # noqa: E402  ()
+    evaluate as _deferred_outcomes_eval,
+    refusal_text as _deferred_outcomes_refusal,
+    validate_value as _deferred_outcomes_validate,
+)
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402
 
 
@@ -2321,6 +2326,22 @@ def cmd_update_goal(args):
                     file=sys.stderr,
                 )
 
+        # Deferred-outcomes gate (). MIRROR of the daemon's in-lock gate in
+        # mind_api/src/endpoints/aspirations_write.py (update_goal), the LIVE path
+        # (guard-742/2323); both call gates.deferred_outcomes, so the verdict cannot
+        # differ. Refuses status=completed while this goal's deferred_outcomes holds an
+        # entry with no disposition. No override flag, on purpose: the remedy is data
+        # (set the disposition), so there is no second remedy to plumb through
+        # iteration-close.sh (exp-). A refusal exits before any persist, so
+        # the record is untouched (a refusal is a non-mutation, ).
+        if field == "status" and value == "completed":
+            _do_result = _deferred_outcomes_eval(goal)
+            if _do_result.get("would_block"):
+                print(_deferred_outcomes_refusal(
+                    goal_id, _do_result, getattr(args, "source", "world")),
+                    file=sys.stderr)
+                sys.exit(1)
+
         # Pre-completion uncommitted-work gate (, 2026-05-07).
         # Goals close as 'completed' when the file edit lands on disk, but
         # commit/push is described in world/conventions/post-execution.md as
@@ -2897,6 +2918,21 @@ def cmd_update_goal(args):
                        "new_len": _shrink["new_len"],
                        "ratio": _shrink["ratio"]},
             )
+
+        # deferred_outcomes write check (), CLI HALF. Byte-parallel with the
+        # daemon half in mind_api/src/endpoints/aspirations_write.py (guard-547/2323).
+        # It needs the OLD value (an entry is never dropped: it is answered by a
+        # disposition), so it sits here beside the field-shrink guard. No override: a
+        # refusal names each wrong entry and the write is retried corrected.
+        if field == "deferred_outcomes":
+            _do_problems = _deferred_outcomes_validate(value, goal.get(field))
+            if _do_problems:
+                print(
+                    f"BLOCKED: {field} write on {goal_id} refused, nothing landed. "
+                    + "; ".join(_do_problems),
+                    file=sys.stderr,
+                )
+                sys.exit(1)
 
         # CRITICAL: capture BEFORE the mutation below — the  selection_count
         # bump compares old_status vs the new value to stay idempotent on redundant

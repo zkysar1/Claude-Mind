@@ -492,6 +492,138 @@ def test_a_note_that_is_not_stored_gets_the_format_and_each_fix_a_new_marker():
                         "output | path | sha>")
 
 
+# ─── a NOT MET row past the declared outcomes () ───────────────
+#
+# Measured 2026-10-30 ( occurrence 16).  declared ONE outcome and
+# closed on a note with two rows: "OUTCOME 1: MET" (a local, uncommitted label
+# edit, for an outcome that asks for a merged fix and a dev run) and "OUTCOME 2:
+# NOT MET ... Residual carried by ." Row 2 maps to no declared outcome,
+# and the loop that checks each NOT MET row ran over the declared outcomes only,
+# so the close passed with one warning, and once  closed on unrelated work
+# nothing owned the label edit for 14 h 46 min. The note is the stored one,
+# verbatim (guard-920), signatures included;  was pending when the close
+# landed.
+
+G382_59 = {"id": "g-382-59", "verification": {"outcomes": [
+    "After the fix merges and one dev run publishes its contact sheet, a 3x crop of one frame "
+    "shows the Dock_Compact label as a recognisable menu mark (not a hollow rectangle), and the "
+    "run's frames are named in the closing note."]}}
+G382_59_NOTE = (
+    "OUTCOME 1: MET — The compact dock button's label was changed from the glyph \"☰\" (U+2630) "
+    "to the ASCII string \"Menu\" in GameScripts/StarterGui/AyoaiPlayerGuis/EnviroButton.client.lua "
+    "(line 365, compactButton.Text), keeping Size, Position and BackgroundColor3 untouched. "
+    "Source: git diff of the file showed exactly one changed line (the Text assignment); "
+    "post-edit grep for U+2630/☰ in the file returned no hit. Verification: the single-line diff "
+    "confirmed only the label changed.\n\n"
+    "OUTCOME 2: NOT MET — Post-merge / post-deploy acceptance (a dev run publishing its contact "
+    "sheet, 3x crop showing a recognisable menu mark, frames named in the closing note) could "
+    "not be banked at this unit's close: the fix is local-uncommitted and not yet merged to "
+    "origin/main, and no dev run has published frames since the fix. Residual carried by "
+    "g-382-111.\n\n"
+    "Auto-signed: alpha worker Body dec9c5e65d2c4a0db99e4c582597e6e7, hostname cc-04.\n\n"
+    "Auto-signed: alpha worker Body dec9c5e6, hostname zc-05.")
+G382_59_FIXED = G382_59_NOTE.replace("Residual carried by g-382-111.", "Residual deferred to g-382-111.")
+PAST = ("OUTCOME 2 (NOT MET, matches none of the 1 declared outcome(s)): a NOT MET row on a "
+        "completed close must say \"deferred to <goal-id>\" so the residual-work gate can "
+        "require that goal to be live")
+
+
+def test_a_not_met_row_past_the_declared_outcomes_needs_its_deferral_like_any_row():
+    look = _status({"g-382-111": "pending"})
+    r = _eval(G382_59_NOTE, goal=G382_59, carrier_status=look)
+    assert r["decision"] == "block"
+    assert r["problems"] == [PAST]
+    assert r["fix"] == [{"n": 2, "status": "NOT MET", "needs_carrier": True}]
+    assert "row(s) [2] match no outcome (1 in outcomes)" in r["warnings"]
+    assert look.calls == []  # the row names no carrier, so there was nothing to look up
+    # The structural half needs no lookup, so the pure path refuses it too: that is the path
+    # closure-would-block observes.
+    assert _eval(G382_59_NOTE, goal=G382_59)["decision"] == "block"
+    # Control, the replay's own: the same row deferred to a live goal passes, warning kept.
+    ok = _eval(G382_59_FIXED, goal=G382_59, carrier_status=look)
+    assert (ok["decision"], ok["problems"], ok["fix"]) == ("pass", [], [])
+    assert ok["warnings"] == ["row(s) [2] match no outcome (1 in outcomes)"]
+    assert look.calls == ["g-382-111"]
+
+
+def test_a_row_past_the_declared_outcomes_needs_a_live_carrier_of_its_own():
+    dead = _eval(G382_59_FIXED, goal=G382_59, carrier_status=_status({"g-382-111": "completed"}))
+    assert dead["decision"] == "block"
+    assert dead["problems"] == [
+        "OUTCOME 2 (NOT MET, matches none of the 1 declared outcome(s)): it defers to g-382-111 "
+        "(completed), and none of them is live (pending or in-progress), so nothing owns this "
+        "gap. Name a live goal that does"]
+    # A carrier the lookup cannot answer is a warning, never a refusal.
+    unknown = _eval(G382_59_FIXED, goal=G382_59, carrier_status=_status({}))
+    assert unknown["decision"] == "pass"
+    assert ("OUTCOME 2: carrier lookup failed, so its liveness is unchecked: "
+            "g-382-111 (store unreadable)") in unknown["warnings"]
+
+
+def test_each_not_met_row_past_the_declared_outcomes_is_checked_on_its_own():
+    """Row 3's live carrier must not carry row 2, and a row numbered 0 is past the table too."""
+    note = ("OUTCOME 1: MET - 42 lines written.\n\n"
+            "OUTCOME 2: NOT MET - soak not run; deferred to g-9-6\n"
+            "OUTCOME 3: NOT MET - reprovision blocked; deferred to g-9-30\n"
+            "OUTCOME 0: NOT MET - nothing named.")
+    r = _eval(note, goal=GOAL1, carrier_status=_status())
+    assert r["decision"] == "block"
+    assert [p.split(":")[0] for p in r["problems"]] == [
+        "OUTCOME 0 (NOT MET, matches none of the 1 declared outcome(s))",
+        "OUTCOME 2 (NOT MET, matches none of the 1 declared outcome(s))"]
+    assert r["fix"] == [{"n": 0, "status": "NOT MET", "needs_carrier": True},
+                        {"n": 2, "status": "NOT MET", "needs_carrier": True}]
+    # Control: with row 2 on a live carrier and row 0 gone, the same note passes.
+    fixed = note.replace("g-9-6", "g-9-31").replace("\nOUTCOME 0: NOT MET - nothing named.", "")
+    assert _eval(fixed, goal=GOAL1, carrier_status=_status())["decision"] == "pass"
+
+
+def test_a_met_row_or_an_agent_leg_close_past_the_declared_outcomes_stays_a_warning():
+    met = "OUTCOME 1: MET - 42 lines written.\n\nOUTCOME 2: MET - merged, sha 1a2b3c4d."
+    r = _eval(met, goal=GOAL1)
+    assert (r["decision"], r["problems"]) == ("pass", [])
+    assert r["warnings"] == ["row(s) [2] match no outcome (1 in outcomes)"]
+    # A collaborative goal's agent-leg close has its user leg past the leg's count. That row
+    # waits on a person, which no goal id can carry, so it is not read as a deferral.
+    goal = {"id": "g-1-1", "participants": ["agent", "user"], "verification": {
+        "outcomes": ["a", "b"], "outcomes_agent_leg": ["the draft is in world/x.md"]}}
+    leg = ("agent-leg-complete; user-leg pending\nOUTCOME 1: MET — world/x.md written, 4 KB.\n\n"
+           "OUTCOME 2: NOT MET — the owner has not read it.")
+    r = _eval(leg, goal=goal)
+    assert (r["decision"], r["field"]) == ("pass", "outcomes_agent_leg")
+    # Not checked past the table when the goal declares no outcome at all: a gate-filed carrier
+    # is given its outcome where it is minted (test_residual_work_gate.py, ).
+    assert _eval("OUTCOME 1: NOT MET - x.", goal={"id": "g-1-1", "verification": {"outcomes": []}}
+                 )["decision"] == "noop"
+
+
+def test_the_fix_the_refusal_hands_over_for_a_row_past_the_declared_outcomes_passes():
+    look = _status({"g-382-111": "pending"})
+    r = _eval(G382_59_NOTE, goal=G382_59, carrier_status=look)
+    lines = remedy_lines("g-382-59", r, goal=G382_59, note=G382_59_NOTE, stored=True)
+    j = next(n for n, ln in enumerate(lines) if ln.startswith("bash core/scripts/goal-field-append.sh"))
+    assert lines[j + 1] == "OUTCOME 2 (corrected): NOT MET - <what is missing>; deferred to <live goal-id>"
+    row = lines[j + 1].replace("<what is missing>", "no dev run has published frames").replace(
+        "<live goal-id>", "g-382-111")
+    fixed = GFA.compose(G382_59_NOTE, row, "closure-fix-1")
+    assert _eval(fixed, goal=G382_59, carrier_status=look)["decision"] == "pass"
+
+
+def test_cli_refuses_the_close_whose_not_met_row_the_table_check_never_read(tmp_path):
+    """Through the real script, the call site do_verify runs (rb-8581): rc 3 and the fix."""
+    carriers = tmp_path / "carriers.json"
+    carriers.write_text(json.dumps({"g-382-111": "pending"}), encoding="utf-8")
+    goal = {**G382_59, "outcome_note": G382_59_NOTE}
+    rc, doc, err, _ = _cli(tmp_path, goal, "--carriers-json", str(carriers))
+    assert (rc, doc["decision"]) == (3, "block")
+    assert doc["problems"] == [PAST]
+    assert "OUTCOME 2 (corrected): NOT MET" in "\n".join(doc["remedy"])
+    assert "REFUSED. g-382-59 status was NOT changed" in err
+    # Control: the same note with its row deferred to the live carrier passes the same script.
+    rc, doc, _, _ = _cli(tmp_path, {**goal, "outcome_note": G382_59_FIXED}, "--carriers-json", str(carriers))
+    assert (rc, doc["decision"]) == (0, "pass")
+
+
 # ─── the session-scratch advisory () ─────────────────────────────
 #
 # Measured 2026-09-27: 14 of 39 close reviews flagged evidence that only the
@@ -841,12 +973,21 @@ VOID_NOTE = (  # the incident note's shape, abridged
     "by design of the loop.\n\nAuto-signed: alpha worker Body 889bf1b4, hostname zc-02.")
 
 
-def test_open_claims_reads_the_incident_note_that_the_table_check_passes():
+def test_open_claims_reads_the_incident_note_whatever_the_table_check_says():
     assert [h["match"] for h in open_claims(VOID_NOTE, "g-383-21")] == [
         "the goal g-383-21 itself remains open"]
-    # the gap: the table check alone passes this note
-    assert _eval(VOID_NOTE, goal=G38321,
-                 carrier_status=lambda gid: "pending")["decision"] == "pass"
+    # The table check let this note through when it read only the declared outcomes. Since
+    #  it refuses row 6 too: a NOT MET row past the table needs its deferral.
+    r = _eval(VOID_NOTE, goal=G38321, carrier_status=lambda gid: "pending")
+    assert r["decision"] == "block" and [p.split(":")[0] for p in r["problems"]] == [
+        "OUTCOME 6 (NOT MET, matches none of the 2 declared outcome(s))"]
+    # The two checks stay independent: with row 6 deferred to a live goal the table check
+    # passes the same words, and only this check reads them (a skipped close, or a note
+    # with no row at all, never reaches the table check).
+    deferred = VOID_NOTE.replace("by design of the loop.", "by design of the loop; deferred to g-374-2136.")
+    assert _eval(deferred, goal=G38321, carrier_status=lambda gid: "pending")["decision"] == "pass"
+    assert [h["match"] for h in open_claims(deferred, "g-383-21")] == [
+        "the goal g-383-21 itself remains open"]
 
 
 @pytest.mark.parametrize("said", ["This goal remains open until the PROD leg lands.",

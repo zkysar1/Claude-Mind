@@ -254,6 +254,7 @@ FOR EACH post listed (`work_ask` is a hint, never a verdict — read the post):
     # NOTED_NOT_FILING  --reason "<one line>": a decision not to act, on the record
     # Over budget = the post stays unhandled for the next iteration. A post with work_ask false can still ask
     # for work in its text: pick GOAL.
+Bash: board-triage.sh flush   # ONCE after the last dispose: the HANDLED receipts the pass queued, one write per channel (g-374-1318)
 
 # Insight trigger scan (cross-agent findings that affect our goals)
 Bash: board-read.sh --channel findings --type finding --since 24h --json

@@ -52,7 +52,7 @@ gate refuses to recover (returns 0 with reason).
 | 2.7 | `execution-diary.jsonl` mtime older than `DIARY_STALE_MINUTES` (default 15 min) | `mtime` check | Second multi-signal liveness fix from g-115-494 (2026-05-10). Execution diary appends at sub-minute granularity and survives stop-hook interruptions where heartbeat-tick may not — covers race where heartbeat is stale but the session was actually mid-iteration. |
 | 3 | `stop-requested` is NOT set | `session-signal-exists.sh stop-requested` | If the user explicitly typed `/stop`, the in-flight obligation path (Phase -1.4 graceful stop) is the correct recovery path — not this gate. |
 | 4 | `background-jobs.sh has-pending` exits 1 (no Tier-A registered job) | `core/scripts/background-jobs.sh has-pending` | A Tier-A background job (forged-skill long-running task) means the loop is legitimately blocked on external work, not crashed. |
-| 5 | **Pre-kill re-check** (g-357-51): `runner-liveness-evidence.sh` finds no positive LIFE signal (rc≠0) and nothing unreadable (rc≠2). Evaluated only once 1–4 all hold. | `core/scripts/runner-liveness-evidence.sh` | Conditions 1–4 are all ABSENCE-of-activity signals, and a multi-hour provider rate-limit backoff makes every one of them true on a LIVE loop (2026-09-01: a live, rate-limited reducer was demoted to IDLE and its runner manifest wiped). This condition asks the complementary question — is there positive evidence of life (a live runner process by pid+starttime, a recent assistant turn in the transcript or zakcode session doc, a live sidecar on this SID, recent provider-retry activity)? Any one vetoes the kill (guard-2364). A vetoed firing is logged to `recovery-log.jsonl` as `action: suppressed` with the full evaluation. |
+| 5 | **Pre-kill re-check** (g-357-51): `runner-liveness-evidence.sh` finds no positive LIFE signal (rc≠0) and nothing unreadable (rc≠2). Evaluated only once 1–4 all hold. | `core/scripts/runner-liveness-evidence.sh` | Conditions 1–4 are all ABSENCE-of-activity signals, and a multi-hour provider rate-limit backoff makes every one of them true on a LIVE loop (2026-09-01: a live, rate-limited reducer was demoted to IDLE and its runner manifest wiped). This condition asks the complementary question — is there positive evidence of life (a live runner process by pid+starttime, a recent assistant turn in the transcript or zakcode session doc, a live sidecar on this SID, recent provider-retry activity)? Any one vetoes the kill (guard-2364@ayoai-mind). A vetoed firing is logged to `recovery-log.jsonl` as `action: suppressed` with the full evaluation. |
 
 All conditions are evaluated AT THE SCRIPT LEVEL — the LLM cannot
 override the AND, cannot pass `--force-recover`, cannot bypass any single
@@ -166,7 +166,7 @@ plus the `execute-in-flight` suppressor (a genuine long `phase-4-execute` within
 240min is NOT recovered). Because A/C gate on STALE and D on FRESH, at most one
 path's heartbeat gate passes for a given liveness state — no double-recovery.
 Detector: `core/scripts/phase-wedge-check.py` (exit `0`=wedged, `1`=clean,
-`2`=error → fail-open to no-recovery). rb-2768: the wedge signal is the LAST
+`2`=error → fail-open to no-recovery). rb-2768@ayoai-mind: the wedge signal is the LAST
 unclosed `phase_start`, never the oldest — the execution-diary accumulates
 20+ historically-unclosed `phase_start`s across autocompact boundaries, so an
 oldest-marker detector false-positives on every call.

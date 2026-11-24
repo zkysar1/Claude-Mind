@@ -44,7 +44,7 @@ governs claims about a FILE, this one claims about the WORLD — positive (rules
    verdict on this framework's machinery, and no source token can back an
    absence. Run `core/config/conventions/exhaustive-search-before-negation.md`
    (2+ independent surfaces) BEFORE the write and put the trail in the row
-   (`RELATIVES: <paths>` or `searched A, B — absent`). Twin: guard-7544.
+   (`RELATIVES: <paths>` or `searched A, B — absent`). Twin: guard-7544@ayoai-mind.
    2026-09-29: 2 of 2 such rows in one encode batch were wrong.
 
 ## Anti-patterns

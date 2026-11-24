@@ -169,17 +169,34 @@ def _archive_one(src: Path, archive_dir: Path) -> dict:
     original, which would leave nothing to fall back to if the verify fails."""
     archive_dir.mkdir(parents=True, exist_ok=True)
     dst = archive_dir / src.name
-    if dst.exists():
-        raise FileExistsError(f"archive target already exists: {dst}")
     src_md5, src_size = _md5(src), src.stat().st_size
+    resurrected = dst.exists()
+    if resurrected:
+        # : an archive target that already exists means a PRIOR run removed
+        # this segment and it CAME BACK (a box still holding a copy re-uploaded it).
+        # Aborting the whole run for it left every other expired segment undeleted. The
+        # archive is never overwritten: identical bytes are already archived; different
+        # bytes (a rewritten copy) land beside it under the md5 prefix.
+        if _md5(dst) == src_md5:
+            return {"name": src.name, "bytes": src_size, "md5": src_md5,
+                    "archived_to": str(dst), "resurrected": True}
+        dst = dst.with_name(f"{src.name}.resurrected-{src_md5[:8]}")
+        if dst.exists() and _md5(dst) == src_md5:
+            return {"name": src.name, "bytes": src_size, "md5": src_md5,
+                    "archived_to": str(dst), "resurrected": True}
+        if dst.exists():
+            raise FileExistsError(f"archive target already exists: {dst}")
     shutil.copy2(src, dst)
     dst_md5, dst_size = _md5(dst), dst.stat().st_size
     if (dst_md5, dst_size) != (src_md5, src_size):
         raise OSError(
             f"archive verify FAILED for {src.name}: "
             f"src {src_size}B/{src_md5} != dst {dst_size}B/{dst_md5}")
-    return {"name": src.name, "bytes": src_size, "md5": src_md5,
-            "archived_to": str(dst)}
+    rec = {"name": src.name, "bytes": src_size, "md5": src_md5,
+           "archived_to": str(dst)}
+    if resurrected:
+        rec["resurrected"] = True
+    return rec
 
 
 def _write_receipt(archive_dir: Path, records: list, cutoff: _dt.date,
@@ -215,7 +232,9 @@ def _write_receipt(archive_dir: Path, records: list, cutoff: _dt.date,
         "ENUMERATION (name / bytes / md5):",
     ]
     for r in records:
-        lines.append(f"  - {r['name']}  {r['bytes']}  {r['md5']}")
+        lines.append(f"  - {r['name']}  {r['bytes']}  {r['md5']}"
+                     + ("  RESURRECTED: an earlier run removed this segment and it came "
+                        f"back; archived at {r['archived_to']}" if r.get("resurrected") else ""))
     lines += [
         "",
         "RESTORE: to READ these rows, read the archived copy in place - no restore is "
@@ -346,6 +365,11 @@ def main(argv=None) -> int:
             print(json.dumps(rep, indent=2))
             return 1
 
+    rep["resurrected"] = [r["name"] for r in rep["archived"] if r.get("resurrected")]
+    if rep["resurrected"]:
+        print(f"[expire] WARN: {len(rep['resurrected'])} segment(s) RESURRECTED after an "
+              f"earlier removal (a peer re-uploaded a copy): {', '.join(rep['resurrected'])}",
+              file=sys.stderr)
     rep["receipt"] = _write_receipt(archive_dir, rep["archived"], cutoff,
                                     days, meta_dir)
 

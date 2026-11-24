@@ -65,8 +65,17 @@ def _git(repo, *args):
     return r.stdout.strip()
 
 
-def _consume(repo, *args, env=None):
-    return _run([BASH, CONSUME.as_posix(), "--repo", str(repo), *args], env=env)
+def _consume(repo, *args, env=None, stub_dir=None):
+    """stub_dir: a dir of stub executables that must come first on PATH. Git for Windows' bin/bash.exe puts
+    /mingw64/bin:/usr/bin ahead of a dir injected through the env, so the real git ran there (guard-4445):
+    the dir is prepended inside bash, in MSYS form (/c/..., no drive colon to split PATH on)."""
+    if stub_dir is None:
+        return _run([BASH, CONSUME.as_posix(), "--repo", str(repo), *args], env=env)
+    stub = Path(stub_dir).as_posix()
+    if len(stub) > 1 and stub[1] == ":":
+        stub = "/" + stub[0].lower() + stub[2:]
+    return _run([BASH, "-c", 'PATH="$STUB_DIR:$PATH"; exec bash "$0" "$@"', CONSUME.as_posix(),
+                 "--repo", str(repo), *args], env={**(env or {}), "STUB_DIR": stub})
 
 
 @pytest.fixture(autouse=True)
@@ -995,8 +1004,7 @@ def test_failed_remerge_show_keeps_legacy_reading_and_is_never_cached(repo, tmp_
         'for a in "$@"; do [ "$a" = "--remerge-diff" ] && exit 128; done\n'
         f'exec "{shutil.which("git")}" "$@"\n')
     (shim / "git").chmod(0o755)
-    broken = {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
-    r = _consume(work, "--json", env=broken)
+    r = _consume(work, "--json", stub_dir=shim)
     assert r.returncode == 0, r.stderr
     by_sid, _ = _refs_by_sid(r.stdout)
     assert by_sid["sid-evil"]["commits_ahead"] == 0, "a failed show reads content-free (legacy)"
@@ -1149,10 +1157,7 @@ def test_unreadable_merge_tree_is_named_on_the_merge_recommendation(repo, tmp_pa
     blob = _git(work, "hash-object", "-w", str(src))
     shim = _git_merge_tree_shim(tmp_path, blob)
 
-    txt = _consume(
-        work, "--check",
-        env={"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"},
-    )
+    txt = _consume(work, "--check", stub_dir=shim)
     assert txt.returncode == 0, txt.stderr
     assert "merge with:" in txt.stdout, (
         "fail-open is the intended behaviour — under-signalling strands "
@@ -2337,8 +2342,7 @@ def test_a_failed_ignore_check_reads_unmeasured_not_safe(retrack_repo, tmp_path)
     names no rule, and keeps its shape verdict withheld."""
     work = retrack_repo["work"]
     shim = _git_check_ignore_fails_shim(tmp_path)
-    txt = _consume(work, "--check",
-                   env={"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"})
+    txt = _consume(work, "--check", stub_dir=shim)
     assert txt.returncode == 0, txt.stderr
     block = _ref_block(txt.stdout, "sid-retrack")
     assert "RE-TRACK check UNMEASURED" in block, block
@@ -2523,9 +2527,8 @@ def test_fwstore_unreadable_numstat_reads_unmeasured_never_silence(fwstore_repo,
     diagnostic can fire): the report must say UNMEASURED, name no path, claim no shape, and keep
     the merge line."""
     shim = _git_nf_numstat_fails_shim(tmp_path)
-    txt = _consume(fwstore_repo["work"], "--check",
-                   env={"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}",
-                        "WORKER_REF_CARRY_LEDGER": str(tmp_path / "carries.jsonl")})
+    txt = _consume(fwstore_repo["work"], "--check", stub_dir=shim,
+                   env={"WORKER_REF_CARRY_LEDGER": str(tmp_path / "carries.jsonl")})
     assert txt.returncode == 0, txt.stderr
     lines = _ref_block(txt.stdout, "sid-overwrite").splitlines()
     merge_at = next(i for i, ln in enumerate(lines) if "merge with:" in ln)

@@ -152,12 +152,15 @@ _emit_notice() {
     # function and aborts the wrapper before its `exit 0` (the lesson already
     # learned one branch below). A null/absent placement prints nothing — the
     # resolver never ran, which is a third fact, not a placement.
+    # The line opens with "OK: appended" and "Nothing to fix" because it prints on
+    # EVERY successful append (rb-7658): worded as a warning, 18 of 27 worker-Body
+    # appends were followed by re-appends and code reads, measured 2026-11-23.
     case "$_p" in
         top-level)
-            echo "[wm-append] '$SLOT' lives at the YAML TOP LEVEL of working-memory.yaml, NOT under slots: — a hand-rolled read under slots: returns a clean, wrong 0. Use wm-read.sh, which resolves both." >&2
+            echo "[wm-append] OK: appended to '$SLOT'. Nothing to fix. It lives at the YAML TOP LEVEL of working-memory.yaml, not under slots:, so read it back with wm-read.sh, which resolves both." >&2
             ;;
         slots)
-            echo "[wm-append] '$SLOT' lives under slots: in working-memory.yaml, NOT at the top level — a hand-rolled read of the top level returns a clean, wrong 0. Use wm-read.sh, which resolves both." >&2
+            echo "[wm-append] OK: appended to '$SLOT'. Nothing to fix. It lives under slots: in working-memory.yaml, not at the top level, so read it back with wm-read.sh, which resolves both." >&2
             ;;
     esac
     # The captured group is a JSON string BODY, so its inner quotes are still

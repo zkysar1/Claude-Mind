@@ -1431,6 +1431,28 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                         for _i in reversed(_matches[1:]):
                             arr.pop(_i)
                         _upserted = True
+            # spark_capture EXACT-DUPLICATE SKIP (, foxtrot datum
+            # 2026-11-15): 5 of 6 slot entries were one relay (same goal_id,
+            # same 1,672-char observation) under five _item_ts stamps, so a
+            # whole-record comparison never matched and four copies pinned
+            # cap slots. Keyed on (goal_id, observation, sq_trigger) and scoped
+            # to spark_capture only: sensory_buffer repeats carry signal. A
+            # byte-identical copy is not re-added; if the new one is flagged
+            # load_bearing and the held one is not, the flag is kept.
+            # TWIN of core/scripts/wm.py cmd_append — keep in sync (guard-742).
+            if (not _upserted and root_slot_for_validation == "spark_capture"
+                    and isinstance(item, dict)):
+                _obs = item.get("observation")
+                if isinstance(_obs, str) and _obs.strip() and item.get("goal_id"):
+                    for _e in arr:
+                        if (isinstance(_e, dict)
+                                and _e.get("goal_id") == item.get("goal_id")
+                                and _e.get("observation") == _obs
+                                and _e.get("sq_trigger") == item.get("sq_trigger")):
+                            if item.get("load_bearing") and not _e.get("load_bearing"):
+                                _e["load_bearing"] = True
+                            _upserted = True
+                            break
             if not _upserted:
                 arr.append(item)
             # Enforce array limits.

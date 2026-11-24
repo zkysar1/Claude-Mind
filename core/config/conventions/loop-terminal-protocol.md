@@ -8,7 +8,7 @@ terminal PAIR, and re-arm FIRST on a resurrection or an autocompact resume. This
 file carries the incident that produced the two-case split, how the contract is
 verified and enforced at runtime, and the layered defense against the
 Explanatory-output-style collision. The deadman design and its measured incident
-traces (rb-4345 / g-115-2771 / g-115-5834) are in
+traces (rb-4345@ayoai-mind / g-115-2771 / g-115-5834) are in
 `core/config/rationale/deadman-switch.md` and are NOT duplicated here. Loaded on
 demand (`load-conventions.sh loop-terminal-protocol`); moved out of the rule on
 2026-08-17 under g-115-6581 (context-window diet).
@@ -64,7 +64,7 @@ The Explanatory output style mandates trailing `✶ Insight ─────` blo
 "before AND after writing code." That mandate collides with rule (2) above:
 the trailing insight makes prose, not the tool, the last content of the
 message, and the turn ends. Four screenshot-evidenced silent loop deaths on
-2026-04-29 (rb-629, guard-454) all matched this shape.
+2026-04-29 (rb-629@ayoai-mind, guard-454@ayoai-mind) all matched this shape.
 
 The combination has four enforcement layers — the same pattern documented
 under `capability-routing-enforcement` for honor-system rules:
@@ -101,7 +101,7 @@ sentinel (`is_bad_slash_prefix` returns False) while agent-state is RUNNING and
 the call carries `noop`, so the deadman call as documented is approved. It is
 NOT approved unconditionally: a sentinel arm while NOT RUNNING, or any arm
 without `noop` (g-115-10755), is denied with a reason naming the fix.
-guard-511 carries the matching carve-out.
+guard-511@ayoai-mind carries the matching carve-out.
 
 Fail-safe property: if the live Q5 re-validation shows `Skill(aspirations)`
 does NOT re-enter after ScheduleWakeup, the worst case is a SLOW loop

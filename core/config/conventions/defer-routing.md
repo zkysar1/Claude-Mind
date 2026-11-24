@@ -4,7 +4,7 @@ Mechanism reference behind `.claude/rules/probe-before-defer.md`. The rule keeps
 the imperatives (probe before deferring; narrative defers are suspect; defer is
 expensive; re-probe on re-entry; expect two independent refusals). This file
 carries the enforcement table with the ungated chat lane and why no gate is
-possible there, the Layer-D auto-conversion invariants, the guard-3882
+possible there, the Layer-D auto-conversion invariants, the guard-3882@ayoai-mind
 "best-probed defers get refused" gradient, the `blocker_ref_required` second
 refusal, the `human_blocked:` caveats, and traceability. Loaded on demand
 (`load-conventions.sh defer-routing`); moved out of the rule on 2026-08-17 under
@@ -104,10 +104,10 @@ Four invariants govern the auto-conversion:
    that happens to contain that token but whose actual action is unrelated).
    The title tells the agent what to DO; `matched_capability` is preserved
    separately for callers needing the gate's signal independent of the
-   title. (rb-574)
+   title. (rb-574@ayoai-mind)
 4. **Single-writer responsibility.** `capability-gate.py` emits the SPEC
    for the Unblock; `cmd_update_goal` does the filing. The gate never
-   spawns a subprocess that would deadlock on the same lock. (rb-403)
+   spawns a subprocess that would deadlock on the same lock. (rb-403@ayoai-mind)
 
 Override: `--force-defer "<justification>"` bypasses the entire gate (no
 refusal, no Unblock filed, defer applies). Use only for genuine false
@@ -115,7 +115,7 @@ positives — the override is echoed to stderr for audit and disqualifies
 the goal from quiescence eligibility.
 
 **The best-probed defers are the ones most likely to be refused, and it is the
-EVIDENCE that trips the gate, not the routing** (guard-3882, measured
+EVIDENCE that trips the gate, not the routing** (guard-3882@ayoai-mind, measured
 2026-08-15). The gate keyword-matches the `defer_reason` TEXT against
 agent-provisionable capabilities. Rule 1 tells you to probe first, and a defer
 that honors it CITES its probe output — which is exactly where service, tool and
@@ -163,7 +163,7 @@ D: constructive auto-routing at block time).
   human-only catalog
 - `world/conventions/post-execution.md` — commit/push autonomy (the
   canonical example of a capability that kept being wrongly deferred)
-- rb-246, guard-147 — prior lessons on synthetic-probe false-positive
+- rb-246@ayoai-mind, guard-147@ayoai-mind — prior lessons on synthetic-probe false-positive
   blockers
 
 
@@ -205,8 +205,8 @@ correctly-routed goal landed exactly where the audit could not see it.
 Live candidate set: zero, against 28 invisible goals. Before trusting any
 reclaim sweep, diff its predicate against the creating gate's, literally,
 and measure what it EXCLUDES rather than what it returns. A zero-result
-run and a genuinely clean queue produce the same output (guard-1802,
-rb-5650).
+run and a genuinely clean queue produce the same output (guard-1802@ayoai-mind,
+rb-5650@ayoai-mind).
 
 **Second instance, and the variant a predicate diff will NOT catch:**
 `blocker-recheck.py` enumerated only the `known_blockers` working-memory
@@ -224,19 +224,19 @@ gate writes. So diffing predicates cannot find this variant. The question
 that does: **which store does the creating gate write DURABLY, and is that
 the store I am reading?** Widen the READ; do not assume the WRITE widens
 with it — this sweep's clear path is a keyword match with no probe behind
-it (guard-1978), and extending it over goal records would mutate other
+it (guard-1978@ayoai-mind), and extending it over goal records would mutate other
 agents' goals, so the goal-sourced half is deliberately report-only.
-(guard-1242 — the `--goal-status blocked` projection omits `blocker_ref`
+(guard-1242@ayoai-mind — the `--goal-status blocked` projection omits `blocker_ref`
 entirely, so the obvious probe for this population returns a false zero
 too.)
 
 ### Sweep tooling and cross-references
 
-- `guard-1783` — the enforcement-time rail: when a premise probe comes back
+- `guard-1783@ayoai-mind` — the enforcement-time rail: when a premise probe comes back
   still-true, check the RULE axis before re-deferring
-- `rb-5633` — the measured incident trace behind this rule (orphaned sweeps,
+- `rb-5633@ayoai-mind` — the measured incident trace behind this rule (orphaned sweeps,
   the 72.5% structured-prefix launder, and the untested rule axis)
-- `guard-1802` / `rb-5650` — rule 4a: the audit predicate that was a strict
+- `guard-1802@ayoai-mind` / `rb-5650@ayoai-mind` — rule 4a: the audit predicate that was a strict
   subset of its creating gate's, so correct routing drained it to zero; plus
   the `user_leg_scope` <-> standing-grant join and why it matches only a
   grant's declarative head
@@ -250,14 +250,14 @@ too.)
   four. Its consumer `core/scripts/defer-scope-coverage.py` turns each
   sweep's printed exclusion count into keyable/unkeyable per lane WITH the
   observed text — report-only, it never writes a scope onto a goal
-- `rb-7289` — the measured warning about those exclusion counts: a sweep's
+- `rb-7289@ayoai-mind` — the measured warning about those exclusion counts: a sweep's
   "cannot key N items" is a claim about the SWEEP's key-space, not the
   population. `credential-defer-recheck` called 16 of 17 defers human-only
   when 7 of 7 in its lane were keyable, 6 by an IAM action string its
   env-var-shaped predicate could not see. Read five skipped items verbatim
   before believing any such aggregate
-- `guard-349` — read the standing-grants section before routing to the user.
-  This rule generalizes it: guard-349 is scoped to commit/push approval and
+- `guard-349@ayoai-mind` — read the standing-grants section before routing to the user.
+  This rule generalizes it: guard-349@ayoai-mind is scoped to commit/push approval and
   is honor-system only, because no code reads that section.
 - `.claude/rules/capability-before-user.md` — gates the routing decision at
   creation; this rule governs the accumulated backlog it leaves behind

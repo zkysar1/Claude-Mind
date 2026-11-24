@@ -86,8 +86,12 @@ import calendar
 import hashlib
 import json
 import math
+import os
 import re
+import threading
 import time
+import uuid
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import _owncloud_codec as _codec
@@ -176,7 +180,352 @@ def _in_head_order(asp: Any, goals: List[dict], tail: Any) -> List[dict]:
     return sorted((g for g in goals if g["id"] not in tailed), key=lambda g: g["id"]) + [by_id[i] for i in tail]
 
 
+# --- The fast path (, ) ---------------------------------------------------------------
+# `split` and `join` used to re-derive everything from the bytes on every call: `split` parses every goal,
+# re-serializes it, then proves its round trip with a `join` that parses and re-serializes every goal again.
+# One write calls `split` twice (the refresh's `plan_refresh` over the local file, the write's `plan_write`
+# over the new bytes) and, after a peer's write, `join` once. Measured 2026-11-23 on a 42.5 MB queue of
+# 5,253 goals: split 2.09 s, plan_refresh 2.21 s, plan_write 2.12 s, join 1.07 s, about 5.4 s of CPU per
+# write inside the store's write lock, which every writer in the fleet waits on. Almost all of it re-derives
+# what the process already knew: a write changes one aspiration line, a refresh fetches a segment or two.
+#
+# So the fast path keeps what it derived, keyed by the md5 of the bytes it was derived from:
+#   _LINES     (line md5, span) -> the parts of one canonical record line (its shell, goal texts, segments)
+#   _SEGMENTS  segment md5 -> the (goal id, goal text) pairs that segment body holds, and the body itself, so a
+#              body this process cut or verified is recognized by identity and never hashed again
+#   _CARRIED   (file md5, span) -> the segments `split` cut that whole file into (what plan_refresh needs)
+# A cached value is a pure function of the bytes its key digests, so a hit cannot be stale.
+#
+# THE EQUIVALENCE RULE. The fast path returns only on the happy path and only after the slow path's own
+# integrity checks (each segment's md5 against the manifest, the joined md5, the round trip). On ANY anomaly
+# it returns None and the slow path runs, so every refusal and every error message is the slow path's, byte
+# for byte. OWNCLOUD_COMPOSITE_CACHE_MB=0 turns the fast path off; unset, the caches may hold CACHE_DEFAULT_MB.
+CACHE_ENV = "OWNCLOUD_COMPOSITE_CACHE_MB"
+CACHE_DEFAULT_MB = 256  # my value, not a measurement: 5/8 for lines, 3/8 for segments; one full set of the 42.5 MB queue is charged about 84 MB to each, and the two share those bytes
+_CARRIED_MAX = 4
+_cache_lock = threading.Lock()
+_LINES: "OrderedDict[Tuple[str, int], _Line]" = OrderedDict()
+_SEGMENTS: "OrderedDict[str, Tuple[Tuple[Tuple[str, str], ...], int]]" = OrderedDict()
+_CARRIED: "OrderedDict[Tuple[str, int], Dict[str, bytes]]" = OrderedDict()
+_cache_cost = {"lines": 0, "segments": 0}
+_SENTINEL = "\x00composite-goals-" + uuid.uuid4().hex  # stands in for a record's goals while its shell is serialized
+_SENTINEL_JSON = json.dumps(_SENTINEL, ensure_ascii=True)
+
+
+class _Line(NamedTuple):
+    asp: Optional[str]                              # the aspiration id; None for a record without goals
+    shell: str                                      # dumps of the record with goals emptied (the head's copy)
+    goals: Tuple[Tuple[str, str], ...]              # (goal id, goal text) in file order
+    tail: Tuple[str, ...]                           # what _order_tail gives for those ids
+    segments: Tuple[Tuple[str, bytes, str, int], ...]  # (key, body, md5, goal count), keys in sorted order
+    cost: int                                       # bytes this entry holds, roughly
+
+
+def _cache_budget() -> int:
+    raw = os.environ.get(CACHE_ENV, "").strip()
+    try:
+        mb = float(raw) if raw else float(CACHE_DEFAULT_MB)
+    except ValueError:
+        mb = float(CACHE_DEFAULT_MB)
+    return int(mb * 1024 * 1024) if mb > 0 else 0
+
+
+def _cache_put(cache: OrderedDict, slot: str, key, value, cost: int, budget: int) -> None:
+    with _cache_lock:
+        old = cache.pop(key, None)
+        if old is not None:
+            _cache_cost[slot] -= old[-1]
+        cache[key] = value
+        _cache_cost[slot] += cost
+        while _cache_cost[slot] > budget and len(cache) > 1:
+            _key, evicted = cache.popitem(last=False)
+            _cache_cost[slot] -= evicted[-1]
+
+
+def _cache_get(cache: OrderedDict, key):
+    with _cache_lock:
+        value = cache.get(key)
+        if value is not None:
+            cache.move_to_end(key)
+        return value
+
+
+def clear_caches() -> None:
+    """Drop everything the fast path holds (tests; an operator who suspects it)."""
+    with _cache_lock:
+        _LINES.clear()
+        _SEGMENTS.clear()
+        _CARRIED.clear()
+        _cache_cost["lines"] = _cache_cost["segments"] = 0
+
+
+def _lines_budget() -> int:
+    return _cache_budget() * 5 // 8
+
+
+def _segments_budget() -> int:
+    return _cache_budget() * 3 // 8
+
+
+def _assemble(shell: dict, texts: List[str]) -> Optional[str]:
+    """The record line dumps(shell with these goals) gives, from the goals' own texts: the shell is serialized
+    with a sentinel where its goals belong and the texts are spliced in, so no goal is parsed or re-dumped.
+    Equal to the slow path's line because a nested value serializes exactly as it does alone (no indent,
+    default separators). None if the sentinel does not appear exactly once. The pieces are joined once, so
+    the line is copied once (pairwise concatenation copied a 24 MB line four times)."""
+    obj = dict(shell)
+    obj["goals"] = _SENTINEL
+    text = dumps(obj)
+    if text.count(_SENTINEL_JSON) != 1:
+        return None
+    at = text.find(_SENTINEL_JSON)
+    pieces = [text[:at], "["]
+    for n, piece in enumerate(texts):
+        if n:
+            pieces.append(", ")
+        pieces.append(piece)
+    pieces.append("]")
+    pieces.append(text[at + len(_SENTINEL_JSON):])
+    return "".join(pieces)
+
+
+def _ordered(entries: List[Tuple[str, str]], tail: Any) -> Optional[List[Tuple[str, str]]]:
+    """`_in_head_order` over (goal id, text) pairs: the same sort, the same tail, the same last-wins id map.
+    None wherever `_in_head_order` would raise."""
+    if not tail:
+        return sorted(entries, key=lambda e: e[0])
+    if not isinstance(tail, list) or any(not isinstance(i, str) for i in tail) or len(set(tail)) != len(tail):
+        return None
+    by_id = {}
+    for entry in entries:
+        by_id[entry[0]] = entry
+    if any(gid not in by_id for gid in tail):
+        return None
+    tailed = set(tail)
+    return sorted((e for e in entries if e[0] not in tailed), key=lambda e: e[0]) + [by_id[i] for i in tail]
+
+
+def _line_record(asp: str, shell: str, goals: Tuple[Tuple[str, str], ...], span: int) -> Optional[_Line]:
+    """The parts `split` cuts one aspiration line into, from its goals in file order. None where `split`
+    would refuse (a goal id repeated in a bucket) or where ordering the goals by `join`'s rule would not give
+    the file order back."""
+    buckets: Dict[str, Dict[str, str]] = {}
+    for gid, text in goals:
+        bucket = buckets.setdefault("%s/%s" % (asp, goal_token(gid, span)), {})
+        if gid in bucket:
+            return None
+        bucket[gid] = text
+    tail = tuple(_order_tail([gid for gid, _text in goals]))
+    if _ordered(list(goals), list(tail)) != list(goals):
+        return None
+    segments = []
+    held = 0
+    for key in sorted(buckets):
+        items = tuple(sorted(buckets[key].items()))
+        body = "".join(text + "\n" for _gid, text in items).encode("ascii")
+        md5 = _md5(body)
+        known = _cache_get(_SEGMENTS, md5)
+        if known is not None and known[1] == body:
+            body = known[1]  # one object per body, so `_known_md5` recognizes it wherever it is passed
+        else:
+            _cache_put(_SEGMENTS, "segments", md5, (items, body, 2 * len(body)), 2 * len(body), _segments_budget())
+        segments.append((key, body, md5, len(items)))
+        held += len(body)
+    return _Line(asp, shell, goals, tail, tuple(segments), held * 2 + len(shell))
+
+
+def _parse_line(bline: bytes, span: int) -> Optional[_Line]:
+    """One record line, parsed once: None for anything `split` would refuse or could not reproduce exactly."""
+    try:
+        text = bline.decode("utf-8")
+        obj = json.loads(text)
+    except ValueError:  # UnicodeDecodeError is a ValueError
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if "goals" not in obj:
+        shell = dumps(obj)
+        return _Line(None, shell, (), (), (), len(shell)) if shell == text else None
+    asp = obj.get("id")
+    if not isinstance(asp, str) or not _SAFE_ASP.match(asp) or not isinstance(obj["goals"], list):
+        return None
+    goals = []
+    for g in obj["goals"]:
+        gid = g.get("id") if isinstance(g, dict) else None
+        if not isinstance(gid, str):
+            return None
+        goals.append((gid, dumps(g)))
+    obj["goals"] = []
+    shell = dumps(obj)
+    if _assemble(obj, [t for _gid, t in goals]) != text:  # not the canonical form: split refuses its round trip
+        return None
+    return _line_record(asp, shell, tuple(goals), span)
+
+
+def _line_parts(bline, span: int) -> Optional[_Line]:
+    """`bline` is one record line without its newline: bytes, or a memoryview over the file, which is copied
+    only when this process has never cut that line."""
+    key = (_md5(bline), span)
+    part = _cache_get(_LINES, key)
+    if part is None:
+        part = _parse_line(bytes(bline), span)
+        if part is not None:
+            _cache_put(_LINES, "lines", key, part, part.cost, _lines_budget())
+    return part
+
+
+def _remember_carried(raw_md5: str, span: int, segments: Mapping[str, bytes]) -> None:
+    with _cache_lock:
+        _CARRIED[(raw_md5, span)] = dict(segments)
+        _CARRIED.move_to_end((raw_md5, span))
+        while len(_CARRIED) > _CARRIED_MAX:
+            _CARRIED.popitem(last=False)
+
+
+def _split_fast(raw: bytes, span: int) -> Optional[Split]:
+    """`split` from cached line parts: only a line whose bytes this process has not cut before is parsed. The
+    lines are read through a memoryview, so the file is not copied into one object per line (90 ms here)."""
+    if _cache_budget() <= 0 or is_head(raw) or (raw and not raw.endswith(b"\n")):
+        return None
+    parts = []
+    seen = set()
+    view = memoryview(raw)
+    start = 0
+    while start < len(raw):
+        end = raw.index(b"\n", start)  # the last line ends with one: checked above
+        part = _line_parts(view[start:end], span)
+        if part is None:
+            return None
+        if part.asp is not None:
+            if part.asp in seen:
+                return None
+            seen.add(part.asp)
+        parts.append(part)
+        start = end + 1
+    segments: Dict[str, bytes] = {}
+    manifest: Dict[str, dict] = {}
+    tails: Dict[str, List[str]] = {}
+    for part in parts:
+        for key, body, md5, count in part.segments:
+            segments[key] = body
+            manifest[key] = {"md5": md5, "bytes": len(body), "goals": count}
+        if part.tail:
+            tails[part.asp] = list(part.tail)
+    keys = sorted(segments)
+    segments = {k: segments[k] for k in keys}
+    manifest = {k: manifest[k] for k in keys}
+    joined = _md5(raw)
+    doc = {"composite": FORMAT, "span": span, "joined_md5": joined, "joined_bytes": len(raw),
+           "aspirations": [json.loads(part.shell) for part in parts], "segments": manifest}
+    if tails:
+        doc["tails"] = tails
+    head = (dumps(doc) + "\n").encode("ascii")
+    # The round trip, as the slow path proves it, minus the digests: these segments are the bytes this process
+    # just hashed into the manifest, and the join is compared with `raw` itself, which its md5 only stands for.
+    if _join_fast(head, segments, remember=False, verify=False) != raw:
+        return None
+    _remember_carried(joined, span, segments)
+    return Split(head, segments, manifest)
+
+
+def _segment_entries(md5: str, body: bytes) -> Optional[Tuple[Tuple[str, str], ...]]:
+    """The (goal id, goal text) pairs of one segment body whose md5 the caller has checked. A text is taken
+    as it stands only when it is already the canonical dumps of its goal, which every body `split` writes is."""
+    held = _cache_get(_SEGMENTS, md5)
+    if held is not None:
+        return held[0]
+    entries = []
+    for line in body.decode("utf-8").split("\n")[:-1]:
+        goal = json.loads(line)
+        gid = goal.get("id") if isinstance(goal, dict) else None
+        if not isinstance(gid, str) or dumps(goal) != line:
+            return None
+        entries.append((gid, line))
+    entries = tuple(entries)
+    _cache_put(_SEGMENTS, "segments", md5, (entries, body, 2 * len(body)), 2 * len(body), _segments_budget())
+    return entries
+
+
+def _known_md5(body: bytes, md5: Any) -> bool:
+    """True when `body` is the very object `_SEGMENTS` holds under `md5`: its digest was taken when it was
+    stored and bytes cannot change, so the digest need not be taken again. An equal but distinct object, or
+    any md5 that is not a string, answers False and is hashed exactly as before."""
+    if not isinstance(md5, str) or _cache_budget() <= 0:
+        return False
+    held = _cache_get(_SEGMENTS, md5)
+    return held is not None and held[1] is body
+
+
+def _join_fast(head: bytes, segments: Mapping[str, bytes], remember: bool = True,
+               verify: bool = True) -> Optional[bytes]:
+    """`join` without parsing or re-serializing a goal: segment entries come from the cache (or are parsed
+    once), each record line is assembled from its shell and its goals' texts, and the result must match the
+    head's joined md5. With `remember`, the lines it assembles are kept for the next `split`. With `verify`
+    off, no digest is taken: only `split` passes that, for segments it has just cut and hashed itself, and it
+    compares the result with the bytes it split."""
+    if _cache_budget() <= 0:
+        return None
+    try:
+        doc = _parse_head(head)
+        manifest = doc["segments"]
+        tails = doc.get("tails", {})
+        if not isinstance(tails, dict):
+            return None
+        held = {shell.get("id") for shell in doc["aspirations"] if "goals" in shell}
+        if any(asp not in held for asp in tails):
+            return None
+        span = doc.get("span", SEGMENT_SPAN)
+        keys_of: Dict[str, List[str]] = {}
+        for key in manifest:
+            keys_of.setdefault(key.split("/", 1)[0], []).append(key)
+        lines: List[bytes] = []
+        pending = []
+        for shell in doc["aspirations"]:
+            if "goals" not in shell:
+                lines.append(dumps(shell).encode("ascii"))
+                continue
+            entries: List[Tuple[str, str]] = []
+            for key in keys_of.get(shell.get("id"), ()):
+                body = segments.get(key)
+                if body is None:
+                    return None
+                md5 = manifest[key]["md5"]
+                if verify and not _known_md5(body, md5) and _md5(body) != md5:
+                    return None
+                got = _segment_entries(md5, body)
+                if got is None:
+                    return None
+                entries.extend(got)
+            ordered = _ordered(entries, tails.get(shell.get("id")))
+            if ordered is None:
+                return None
+            text = _assemble(shell, [t for _gid, t in ordered])
+            if text is None:
+                return None
+            line = text.encode("ascii")
+            lines.append(line)
+            pending.append((line, shell, ordered))
+        lines.append(b"")  # the file's last newline, in the same join: one copy of the file, not two
+        raw = b"\n".join(lines)
+        if verify and _md5(raw) != doc["joined_md5"]:
+            return None
+    except Exception:  # noqa: BLE001 - any surprise means: let the slow path decide, and raise its own error
+        return None
+    if remember and isinstance(span, int) and span > 0:
+        for line, shell, ordered in pending:
+            key = (_md5(line), span)
+            if _cache_get(_LINES, key) is None and isinstance(shell.get("id"), str):
+                part = _line_record(shell["id"], dumps(shell), tuple(ordered), span)
+                if part is not None:
+                    _cache_put(_LINES, "lines", key, part, part.cost, _lines_budget())
+    return raw
+
+
 def split(raw: bytes, span: int = SEGMENT_SPAN) -> Split:
+    return _split_fast(raw, span) or _split_slow(raw, span)
+
+
+def _split_slow(raw: bytes, span: int = SEGMENT_SPAN) -> Split:
     if is_head(raw):
         raise NotSplittable("input is already a composite head")
     if raw and not raw.endswith(b"\n"):
@@ -254,6 +603,11 @@ def _parse_head(head: bytes) -> dict:
 
 
 def join(head: bytes, segments: Mapping[str, bytes]) -> bytes:
+    raw = _join_fast(head, segments)
+    return raw if raw is not None else _join_slow(head, segments)
+
+
+def _join_slow(head: bytes, segments: Mapping[str, bytes]) -> bytes:
     doc = _parse_head(head)
     manifest = doc["segments"]
     tails = doc.get("tails", {})
@@ -337,15 +691,20 @@ def plan_refresh(local_raw: Optional[bytes], remote_head: bytes) -> Refresh:
     doc = _parse_head(remote_head)
     have: Dict[str, bytes] = {}
     if local_raw:
-        try:
-            have = split(local_raw, doc.get("span", SEGMENT_SPAN)).segments
-        except NotSplittable:
-            have = {}
+        span = doc.get("span", SEGMENT_SPAN)
+        carried = _cache_get(_CARRIED, (_md5(local_raw), span)) if _cache_budget() > 0 else None
+        if carried is not None:
+            have = carried  # what `split` cut these exact bytes into, kept when it did
+        else:
+            try:
+                have = split(local_raw, span).segments
+            except NotSplittable:
+                have = {}
     fetch: Dict[str, str] = {}
     reuse: Dict[str, bytes] = {}
     for key, meta in doc["segments"].items():
         body = have.get(key)
-        if body is not None and _md5(body) == meta["md5"]:
+        if body is not None and (_known_md5(body, meta["md5"]) or _md5(body) == meta["md5"]):
             reuse[key] = body
         else:
             fetch[key] = segment_object_name(key, meta["md5"])

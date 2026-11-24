@@ -743,12 +743,55 @@ def _junit_key(nodeid: str):
 _LOCATION_RE = re.compile(r"^(.+?):(\d+): (\w[\w.]*)$")
 
 
+def _cygpath_u(windows_path: str):
+    """The MSYS spelling cygpath gives a Windows path, or None where there is none."""
+    try:
+        done = subprocess.run(["cygpath", "-u", windows_path], capture_output=True,
+                              text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
+_TREE_FORMS: dict = {}
+
+
+def _tree_forms(tree: Path) -> list:
+    """Every spelling of `tree` a failure line can carry, longest first.
+
+    Besides the Windows and resolved forms, a tree reaches a message through
+    MSYS (g-115-15662): Windows python reads /c/... and /tmp/... as
+    drive-root-relative, so they come back as C:\\c\\... and C:\\tmp\\..., and a
+    repr doubles each backslash, which is '//' once backslashes are slashes.
+    The temp copies need cygpath: /tmp is a mount, not a drive rule. Runs of
+    '/' are collapsed here and in the message alike.
+    """
+    key = str(tree)
+    if key not in _TREE_FORMS:
+        forms = {str(tree).replace("\\", "/"), str(tree.resolve()).replace("\\", "/")}
+        for form in list(forms):
+            drive_path = re.match(r"([A-Za-z]):/(.+)", form)
+            if not drive_path:
+                continue
+            drive, rest = drive_path.groups()
+            for msys in {f"/{drive.lower()}/{rest}", _cygpath_u(form)}:
+                if msys:
+                    forms |= {msys, f"{drive}:{msys}"}
+        collapsed = {re.sub(r"/{2,}", "/", form).rstrip("/") for form in forms}
+        _TREE_FORMS[key] = sorted((form for form in collapsed if form), key=len, reverse=True)
+    return _TREE_FORMS[key]
+
+
 def normalize(text: str, tree: Path) -> str:
     """A failure line with what differs between two trees and two runs taken
-    out: the tree's own path, pytest's tmp dirs, object addresses."""
-    out = text.replace("\\", "/")
-    for form in {str(tree).replace("\\", "/"), str(tree.resolve()).replace("\\", "/")}:
-        out = re.sub(re.escape(form), "<ROOT>", out, flags=re.IGNORECASE)
+    out: the tree's own path in any spelling, pytest's tmp dirs, object
+    addresses. One pass over every spelling, longest first, so a shorter
+    spelling never cuts into a longer one (rb-2896, guard-778)."""
+    out = re.sub(r"/{2,}", "/", text.replace("\\", "/"))
+    roots = "|".join(re.escape(form) for form in _tree_forms(tree))
+    out = re.sub(roots, "<ROOT>", out, flags=re.IGNORECASE)
     out = re.sub(r"pytest-of-[^/]+/pytest-\d+", "<PYTEST_TMP>", out)
     out = re.sub(r"0x[0-9a-fA-F]{6,}", "0x?", out)
     return " ".join(out.split())

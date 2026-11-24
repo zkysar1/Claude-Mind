@@ -28,6 +28,7 @@ while [[ $# -gt 0 ]]; do
             # A stdin-body reader HANGS on --help without this branch (guard-3145).
             echo "Usage: bash $0 < record.json   — the record is JSON on STDIN; there are NO field flags." >&2
             echo "Canonical form: core/config/conventions/stdin-json-inputs.md" >&2
+            echo "Fields: core/config/conventions/journal.md. 'session' is assigned (next integer) when omitted or null; an explicit integer must be unused and is NOT the aspirations session_count." >&2
             exit 0;;
         *)
             # Was `*) shift;;` — silently discarded flags, then blocked forever in

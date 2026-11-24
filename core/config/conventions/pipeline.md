@@ -62,7 +62,7 @@ A resolved record carries TWO resolution dates, and they are not interchangeable
 
 Count resolutions inside a window [since, now) on `resolved_at`. Fall back to `outcome_date` only
 when `resolved_at` is absent, and report the records carrying NEITHER field beside the count
-(guard-6828). The fallback is itself a date-only key: a record whose `outcome_date` is `since`'s
+(guard-6828@ayoai-mind). The fallback is itself a date-only key: a record whose `outcome_date` is `since`'s
 own date cannot be placed. Report it as UNPLACEABLE beside the count; never include it (date floor)
 or exclude it (midnight parse) silently.
 
@@ -73,7 +73,7 @@ A date key at a mid-day boundary errs in a direction set by how it is compared:
 Measured 2026-09-23 (g-001-04, window since 2026-09-22T11:16:58):
 - a date floor gave 5 CONFIRMED / 5 CORRECTED;
 - `resolved_at` gave 3 / 1, which is exactly the `--accuracy` numerator's delta over the same
-  interval (rb-11681).
+  interval (rb-11681@ayoai-mind).
 
 Coverage: `resolved_at` is present on 167 of 168 scoreable records with `outcome_date` >=
 2026-09-01. The one without it carries `resolved_by` but no `resolved_at`, so it was resolved on a
@@ -116,7 +116,7 @@ rejected with `formation_quality_failed`:
 
 Include these in the INITIAL `pipeline-add.sh` payload to avoid the
 add-clean-then-move-rejected round-trip. Source of truth:
-`core/scripts/pipeline.py::validate_formation_quality`. (rb-2609)
+`core/scripts/pipeline.py::validate_formation_quality`. (rb-2609@ayoai-mind)
 
 ## Script-Based Access (Exclusive Data Layer)
 The LLM NEVER reads or edits pipeline JSONL files directly. All operations go through scripts:
@@ -219,14 +219,14 @@ below 4 — measured same run, 98 of 98 in-window CORRECTED records passed it. T
 discriminating cut is `>= 7` (6 of those 98). A `surprise >= 4` filter over
 CORRECTED selects the whole population while reading like a quality bar.
 
-Related: `guard-5065` (check the token is in `VALID_OUTCOMES` BEFORE
-pre-registering a resolution criterion that names one) and `guard-5709`
-(uppercase only). `guard-5065` already existed through every one of the 52
+Related: `guard-5065@ayoai-mind` (check the token is in `VALID_OUTCOMES` BEFORE
+pre-registering a resolution criterion that names one) and `guard-5709@ayoai-mind`
+(uppercase only). `guard-5065@ayoai-mind` already existed through every one of the 52
 rediscoveries — the gap was never the missing rule, it was that this file, which
 callers are explicitly told to load rather than guess from, omitted the fact
-(`guard-1984`: a guardrail cannot outvote the instrument it guards).
+(`guard-1984@ayoai-mind`: a guardrail cannot outvote the instrument it guards).
 
-Adding `REFUTED` to the enum is deliberately NOT done here: `guard-334` requires
+Adding `REFUTED` to the enum is deliberately NOT done here: `guard-334@ayoai-mind` requires
 identifying every consumer of `VALID_OUTCOMES` first (accuracy stats, calibration
 bands, `/reflect` reflectable-outcome sets, dashboards), which is a separate
 change with its own migration for the 30 existing CORRECTED-as-REFUTED records.
@@ -276,9 +276,9 @@ the node on a claim it never made.
 At RESOLUTION, add `node_verdict` to the resolve merge JSON: `survived`, `refuted`,
 `revised` or `unknown`. It judges the NODE's claim, not the prediction. Give it on
 every CORRECTED: a bare CORRECTED is never mapped, because a prediction can miss
-its criterion while the node's mechanism held (guard-2728), so without it the row
+its criterion while the node's mechanism held (guard-2728@ayoai-mind), so without it the row
 is recorded as `unknown`. On CONFIRMED it may be omitted: `supports` maps to
-`survived` and `challenges` to `refuted`, on an exact outcome match (guard-654).
+`survived` and `challenges` to `refuted`, on an exact outcome match (guard-654@ayoai-mind).
 
 What it produces: once the daemon has written a move INTO `resolved` (or an add at
 stage `resolved`), `pipeline-move.sh` / `pipeline-add.sh` append one row to

@@ -37,16 +37,34 @@ which is keyed on the id, when the prefix aspiration answered and does not hold 
         record) | 1 not completed, or completed by <session> itself | 2 unknown (no
         clean read of the record, no <session>, or completed with no completed_by_sid
         to compare). Read through the single-goal query, not the whole aspiration.
+    goal-store-resolve.py --goal <id> --source <store> --sid <session> --still-mine
+        Is this goal still <session>'s to work? (g-115-12828) The one question worker-loop
+        Phase 3.4 asks: the completed-elsewhere verdict above, plus whether the record still
+        carries <session>'s claim. stdout: one JSON line {goal, sid, verdict, branch, ...evidence}.
+        verdict: completed-elsewhere | held | completed-by-self | cleared | overwritten | taken |
+        closed | unknown. branch (what the verdict asks of the Body, worker-loop-rare-branches.md
+        "Claim lost mid-unit"): stop | continue | re-assert | contest | salvage.
+        rc 0 NOT yours any more (completed-elsewhere, cleared, overwritten, taken, closed) |
+        1 still yours (held, completed-by-self) | 2 unknown. A cleared, overwritten or taken
+        verdict is confirmed by a reverse lookup on the claim stamp (`confirmed`); a lookup that
+        contradicts it makes the answer unknown, because a loss is a negative conclusion.
+    goal-store-resolve.py --sid <session> --stranded-unit
+        The deadman wake text's question (g-115-12828): was this Body's unit in flight and is it
+        still its own? Reads the Body's iteration checkpoint for the goal and asks the --still-mine
+        question about it. No checkpoint, or one whose phase_completed is verify (the close
+        landed), is {verdict: no-unit}, rc 1.
 
-`decide()` and `completed_elsewhere()` are pure and branch-tested; the probe is the
-daemon-only aspirations-read.sh wrapper (never a direct store read — guard-996).
+`decide()`, `completed_elsewhere()`, `claim_state()` and `still_mine()` are pure and branch-tested;
+the probe is the daemon-only aspirations-read.sh wrapper (never a direct store read — guard-996).
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -107,7 +125,15 @@ def _same_sid(a: str, b: str) -> bool:
     return a.replace("-", "").lower() == b.replace("-", "").lower()
 
 
-def completed_elsewhere(record: dict | None, sid: str) -> tuple[str, dict]:
+def _ts(value) -> "datetime | None":
+    """Naive-UTC ISO timestamp -> datetime, or None when absent or unparseable."""
+    try:
+        return datetime.fromisoformat(str(value).strip()) if value else None
+    except ValueError:
+        return None
+
+
+def completed_elsewhere(record: dict | None, sid: str, claimed_at: str | None = None) -> tuple[str, dict]:
     """(verdict, evidence): did a session other than `sid` already COMPLETE this goal?
 
     g-369-369, 2026-10-16: a Body took the goal over, the original holder completed it
@@ -123,6 +149,12 @@ def completed_elsewhere(record: dict | None, sid: str) -> tuple[str, dict]:
 
     `completed_by_sid` is the daemon's first-wins stamp, so it names the session that
     completed the goal and no later writer can have replaced it.
+
+    A RECURRING goal is pending again after every close (g-115-15723), so its status never
+    reads completed. For it, `claimed_at` (this session's claim time) is the other half of
+    the test: a close with `lastAchievedAt` AFTER the claim, stamped by `completed_by_sid`
+    (restamped each cycle, so it names the latest closer; guard-6228), is a completion of
+    the occurrence this session holds. Without `claimed_at` the old verdict stands.
     """
     sid = (sid or "").strip()
     if not isinstance(record, dict) or not sid:
@@ -133,10 +165,121 @@ def completed_elsewhere(record: dict | None, sid: str) -> tuple[str, dict]:
                 "completed_at": record.get("completed_at") or None,
                 "outcome_class": record.get("outcome_class") or None}
     if status != "completed":
+        closed, claim = _ts(record.get("lastAchievedAt")), _ts(claimed_at)
+        if record.get("recurring") and by and closed and claim and closed > claim:
+            evidence["last_achieved_at"] = record.get("lastAchievedAt")
+            return ("completed-by-self" if _same_sid(by, sid) else "completed-elsewhere"), evidence
         return "not-completed", evidence
     if not by:
         return "unknown", evidence
     return ("completed-by-self" if _same_sid(by, sid) else "completed-elsewhere"), evidence
+
+
+def _checkpoint_claim_time(goal_id: str, sid: str) -> str | None:
+    """This session's claim time for `goal_id`: the in-flight checkpoint's selected_at, only
+    when the checkpoint names this goal (a worker's claim and its selection are one step).
+    None on any miss, so the caller keeps the status-only verdict."""
+    agent = os.environ.get("MIND_AGENT", "").strip()
+    if not agent or not sid:
+        return None
+    try:
+        from _paths import agent_session_dir
+        cp = json.loads((Path(agent_session_dir(agent, sid)) / "iteration-checkpoint.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - fail-open: no checkpoint, no claim time
+        return None
+    return cp.get("selected_at") if isinstance(cp, dict) and cp.get("goal_id") == goal_id else None
+
+
+# --- still-mine () -----------------------------------------------------------------
+#
+# A Body can finish a unit and find its claim gone: five measured cases on four goals
+# (core/config/rationale/worker-claim-lost-mid-unit.md). completed_elsewhere() above sees only a
+# COMPLETED goal; claim_state() reads what the other ways of losing a claim leave on the record.
+
+# Statuses no claim comes back from: a Body still working one has lost the goal, not just the claim.
+_CLOSED_STATUSES = ("skipped", "expired", "superseded", "decomposed")
+# The checkpoint's selected_at lands a few seconds AFTER the claim it belongs to.
+_SINCE_SLACK = timedelta(seconds=60)
+# A checkpoint whose phase_completed is one of these has seen its unit's close land.
+_CLOSED_PHASES = ("verify",)
+# What each verdict asks of the Body (worker-loop-rare-branches.md "Claim lost mid-unit").
+BRANCHES = {
+    "held": "continue", "completed-by-self": "continue", "unknown": "continue", "no-unit": "continue",
+    "completed-elsewhere": "stop", "cleared": "re-assert", "overwritten": "contest",
+    "taken": "salvage", "closed": "salvage",
+}
+# The verdicts that mean "not yours any more" (rc 0), and the three a reverse lookup must confirm.
+_LOST = ("completed-elsewhere", "cleared", "overwritten", "taken", "closed")
+_CONFIRM = ("cleared", "overwritten", "taken")
+
+
+def _parse_iso(value) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value or "").strip()).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def claim_state(record: dict | None, sid: str, since: str | None = None) -> tuple[str, dict]:
+    """(verdict, evidence): does the record still carry THIS session's claim?
+
+    A claim is a PAIR of stamps (claimed_by + claimed_by_sid, with claimed_at); the claim's --start
+    also writes executed_by_sid. The cases, from the records of g-374-763, g-353-13578, g-374-2558
+    and g-374-1415:
+
+      held         in-progress and claimed_by_sid is `sid`.
+      cleared      no claim stamp at all and `sid` still the executor: a sweep or a release took the
+                   claim and nobody has started the goal since. A RECURRING goal needs `since` (the
+                   unit's start): a close of this occurrence since then is completed-by-self.
+      overwritten  another session's claim stamp over a goal `sid` still executes: a late claim
+                   write landed over a live executor.
+      taken        another session holds the claim stamp, or has started the goal since.
+      closed       skipped, expired, superseded or decomposed: the goal is gone, not just the claim.
+      unknown      no record or no `sid`, a claimed_by name with no sid (an absent sid fails closed,
+                   guard-2889), a combination nothing above measured, or a recurring goal with no
+                   `since`. Never a verdict either way: the caller carries on.
+
+    Evidence is scalars (the record carries kilobytes of notes); another session's id is cut to 8
+    characters, the width a board post needs.
+    """
+    sid = (sid or "").strip()
+    if not isinstance(record, dict) or not sid:
+        return "unknown", {}
+    status = str(record.get("status") or "").strip().lower()
+    claimed_sid = str(record.get("claimed_by_sid") or "").strip()
+    claimed_name = str(record.get("claimed_by") or "").strip()
+    executed_sid = str(record.get("executed_by_sid") or "").strip()
+    evidence = {"status": status or None, "claimed_by": claimed_name or None,
+                "claimed_by_sid": claimed_sid[:8] or None, "executed_by_sid": executed_sid[:8] or None,
+                "claimed_at": record.get("claimed_at") or None}
+    if status in _CLOSED_STATUSES:
+        return "closed", evidence
+    if claimed_sid:
+        if _same_sid(claimed_sid, sid):
+            return ("held" if status == "in-progress" else "unknown"), evidence
+        return ("overwritten" if executed_sid and _same_sid(executed_sid, sid) else "taken"), evidence
+    if claimed_name or status not in ("pending", "in-progress") or not executed_sid:
+        return "unknown", evidence
+    if not _same_sid(executed_sid, sid):
+        return "taken", evidence
+    if record.get("recurring"):
+        start = _parse_iso(since)
+        if start is None:
+            return "unknown", evidence
+        achieved = _parse_iso(record.get("lastAchievedAt"))
+        if achieved is not None and achieved >= start - _SINCE_SLACK:
+            by = str(record.get("completed_by_sid") or "").strip()
+            return ("completed-by-self" if by and _same_sid(by, sid) else "unknown"), evidence
+    return "cleared", evidence
+
+
+def still_mine(record: dict | None, sid: str, since: str | None = None) -> tuple[str, dict]:
+    """(verdict, evidence): the completed-elsewhere verdict where a session has COMPLETED the goal,
+    otherwise the claim's."""
+    verdict, evidence = completed_elsewhere(record, sid)
+    if verdict in ("completed-elsewhere", "completed-by-self"):
+        return verdict, evidence
+    return claim_state(record, sid, since)
 
 
 def _read_aspiration(store: str, asp_id: str) -> dict | None:
@@ -211,8 +354,88 @@ def probe(goal_id: str):
     return found, answered
 
 
+def _clean_record(goal_id: str, given: str | None) -> dict | None:
+    """The one CLEAN single-goal row for `goal_id`. The single-goal query (0.04-0.31 s), not probe():
+    probe() reads the whole aspiration (2.09 s for asp-115) and this runs on every worker close. Only a
+    CLEAN row counts -- `read_from` marks a peer-mirror row, which can lag the store of record
+    (iteration-close.sh _refuse_candidate_close reads it the same way). `given` picks the store;
+    without one a lone row is the answer and two are no answer."""
+    clean = {s: r for s, r in _query_holders(goal_id).items() if not r.get("read_from")}
+    if given in STORES:
+        return clean.get(given)
+    return next(iter(clean.values())) if len(clean) == 1 else None
+
+
+def _read_checkpoint() -> dict | None:
+    """This Body's own iteration checkpoint (loop-state-save.sh read): the one local record of the
+    goal its unit is on and when the unit began. None when there is none or it cannot be read."""
+    try:
+        proc = subprocess.run(bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "read"),
+                              capture_output=True, text=True, timeout=30)
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _holds_by_sid(sid: str) -> set[str] | None:
+    """Ids of the goals whose claim stamp names `sid`: the reverse lookup the deadman wake text runs.
+    It filters on the claim stamp where the per-goal query filters on the goal id, so it is a second,
+    independent reading of the same fact. None when it did not answer."""
+    try:
+        proc = subprocess.run(bash_cmd(SCRIPT_DIR / "aspirations-query.sh", "--goal-field", "claimed_by_sid", sid, "--full"),
+                              capture_output=True, text=True, timeout=60)
+    except Exception:  # noqa: BLE001
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        rows = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(rows, list):
+        return None
+    return {r["id"] for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)
+            and _same_sid(str(r.get("claimed_by_sid") or ""), sid)}
+
+
+def _answer_still_mine(goal_id: str, given: str | None, sid: str, since: str | None) -> int:
+    """Print the still-mine verdict line and return its rc. A cleared, overwritten or taken verdict is
+    a negative conclusion about the Body's own state, so it needs a second signal (verify-before-
+    assuming rule 1): the reverse lookup must NOT find the goal under this session's claim stamp. A
+    lookup that does find it overrules the verdict to unknown; one that cannot answer leaves it."""
+    verdict, ev = still_mine(_clean_record(goal_id, given), sid, since)
+    if verdict in _CONFIRM:
+        held = _holds_by_sid(sid)
+        ev["confirmed"] = None if held is None else goal_id not in held
+        if ev["confirmed"] is False:
+            verdict = "unknown"
+    print(json.dumps({"goal": goal_id, "sid": sid, "verdict": verdict, "branch": BRANCHES[verdict], **ev}))
+    if verdict in _LOST:
+        return 0
+    return 1 if verdict in ("held", "completed-by-self") else 2
+
+
+def _stranded_unit(sid: str) -> int:
+    """The deadman wake's question: was a unit in flight, and is it still this session's? The
+    checkpoint names the unit; a close that landed (phase_completed verify) or no checkpoint is no unit."""
+    ckpt = _read_checkpoint() or {}
+    goal_id = str(ckpt.get("goal_id") or "").strip()
+    if not goal_id or str(ckpt.get("phase_completed") or "") in _CLOSED_PHASES:
+        print(json.dumps({"sid": sid, "verdict": "no-unit", "branch": BRANCHES["no-unit"],
+                          "phase_completed": ckpt.get("phase_completed")}))
+        return 1
+    return _answer_still_mine(goal_id, str(ckpt.get("source") or ""), sid, ckpt.get("selected_at"))
+
+
 def main(argv: list[str]) -> int:
-    goal_id, given, evidence, sid, elsewhere = "", None, False, "", False
+    goal_id, given, evidence, sid, elsewhere, still, stranded = "", None, False, "", False, False, False
+    claimed_at = None
     i = 1
     while i < len(argv):
         a = argv[i]
@@ -222,28 +445,32 @@ def main(argv: list[str]) -> int:
             given = argv[i + 1]; i += 2
         elif a == "--sid" and i + 1 < len(argv):
             sid = argv[i + 1]; i += 2
+        elif a == "--claimed-at" and i + 1 < len(argv):
+            claimed_at = argv[i + 1]; i += 2
         elif a == "--blocker-evidence":
             evidence = True; i += 1
         elif a == "--completed-elsewhere":
             elsewhere = True; i += 1
+        elif a == "--still-mine":
+            still = True; i += 1
+        elif a == "--stranded-unit":
+            stranded = True; i += 1
         else:
             i += 1
+    if stranded:
+        return _stranded_unit(sid)
     if not goal_id:
         print("goal-store-resolve: --goal required", file=sys.stderr)
         return 2
     if elsewhere:
-        # The single-goal query (0.04-0.31 s), not probe(): probe() reads the whole
-        # aspiration (2.09 s for ) and this runs on every worker close. Only a
-        # CLEAN row counts -- `read_from` marks a peer-mirror row, which can lag the store
-        # of record (iteration-close.sh _refuse_candidate_close reads it the same way).
-        clean = {s: r for s, r in _query_holders(goal_id).items() if not r.get("read_from")}
-        if given in STORES:
-            rec = clean.get(given)
-        else:
-            rec = next(iter(clean.values())) if len(clean) == 1 else None
-        verdict, ev = completed_elsewhere(rec, sid)
+        verdict, ev = completed_elsewhere(_clean_record(goal_id, given), sid,
+                                          claimed_at or _checkpoint_claim_time(goal_id, sid))
         print(json.dumps({"goal": goal_id, "sid": sid, "verdict": verdict, **ev}))
         return {"completed-elsewhere": 0, "not-completed": 1, "completed-by-self": 1}.get(verdict, 2)
+    if still:
+        ckpt = _read_checkpoint() or {}
+        return _answer_still_mine(goal_id, given, sid,
+                                  ckpt.get("selected_at") if ckpt.get("goal_id") == goal_id else None)
     found, answered = probe(goal_id)
     if evidence:
         store = given if given in STORES else (sorted(found)[0] if found else None)
@@ -264,4 +491,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")  # CRLF would ride every inner line of a multi-line $(...) capture (, guard-5779)
     sys.exit(main(sys.argv))

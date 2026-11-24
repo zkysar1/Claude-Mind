@@ -20,6 +20,8 @@ import sys
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]  # core/scripts (this file is core/scripts/tests/)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bash_helpers import BASH  # noqa: E402
 
 
 def _load():
@@ -91,9 +93,10 @@ def test_empty_string_field_is_present_not_absent():
 
 
 def test_wrapper_help_runs():
-    """The .sh wrapper must exec python3 (CLAUDE.md) and reach argparse."""
+    """The .sh wrapper must exec python3 (CLAUDE.md) and reach argparse. Run through BASH: Windows cannot
+    execute a .sh as argv[0] (OSError, WinError 193)."""
     r = subprocess.run(
-        [str(SCRIPTS / "history-field.sh"), "--help"],
+        [BASH, str(SCRIPTS / "history-field.sh"), "--help"],
         capture_output=True, text=True, timeout=60,
     )
     assert r.returncode == 0, r.stderr

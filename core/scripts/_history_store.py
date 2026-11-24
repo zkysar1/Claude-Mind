@@ -65,6 +65,7 @@ import io
 import json
 import os
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -77,6 +78,13 @@ BINARY_SAMPLE_BYTES = 8192  # bytes to scan for null when detecting text
 MATCH_BLOCK_BYTES = 64 * 1024  # bytes compared per step when measuring a shared run
 SPLICE_ANCHOR_BYTES = 4096  # unchanged block a splice looks for to split a changed span
 SPLICE_MAX_SPLITS = 64  # bounds the anchor searches one splice may make
+# A full blob is written at the fastest gzip level (). save() runs
+# inside the store's write lock, which for the world goal store is fleet-wide:
+# one re-anchor of that 43 MB store took 4.06 s at level 6 and 1.47 s at level
+# 1, for 17.5 MB instead of 14.8 MB (measured 2026-11-23 on a Windows box).
+# gunzip reads every level, so blobs written before this restore unchanged.
+FULL_BLOB_COMPRESSLEVEL = 1
+LAST_SAVED_MAX_BYTES = 256 * 1024 * 1024  # cap on the prior versions _LAST_SAVED holds
 
 
 # ---------------------------------------------------------------------------
@@ -225,9 +233,9 @@ def _atomic_write_text(target, text):
 # gzip helpers
 # ---------------------------------------------------------------------------
 
-def _gzip_bytes(content_bytes):
+def _gzip_bytes(content_bytes, compresslevel=6):
     buf = io.BytesIO()
-    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=6, mtime=0) as gz:
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=compresslevel, mtime=0) as gz:
         gz.write(content_bytes)
     return buf.getvalue()
 
@@ -442,14 +450,23 @@ _MANIFEST_KEYS = ("hash", "encoding", "base", "size_bytes",
 
 
 def _list_manifest_files(base_dir, file_path):
-    """Return manifest files for file_path, newest-first by lex sort on name."""
+    """Return manifest files for file_path, newest-first by lex sort on name.
+
+    os.scandir, not iterdir() + Path.is_file(): a DirEntry carries the file
+    type from the directory read itself, so the listing makes no stat per
+    manifest. save() runs this inside the store write lock, which for the world
+    goal store is fleet-wide, and manifests are never pruned there. Measured
+    2026-11-23 on a Windows box, 20,489 manifests: 3.4 s with a stat each (about
+    50 s under load), 0.12 s from the directory entries, same list (g-115-14262).
+    """
     mdir = _manifest_dir(base_dir, file_path)
-    if not mdir.exists():
+    try:
+        with os.scandir(mdir) as entries:
+            names = [e.name for e in entries
+                     if e.name.endswith(".yaml") and e.is_file()]
+    except (FileNotFoundError, NotADirectoryError):
         return []
-    return sorted(
-        [p for p in mdir.iterdir() if p.is_file() and p.name.endswith(".yaml")],
-        reverse=True,
-    )
+    return sorted((mdir / n for n in names), reverse=True)
 
 
 def _read_manifest(manifest_path):
@@ -511,12 +528,62 @@ def _write_manifest(manifest_path, data):
 # Public API: save
 # ---------------------------------------------------------------------------
 
+# The bytes this process last saved for each file (). To encode a
+# delta, save() needs the prior version's bytes, and rebuilding them gunzips the
+# anchor and replays up to anchor_interval - 1 patches: 1.51 s for the 43 MB goal
+# store at chain length 19, inside its write lock (measured 2026-11-23). When the
+# newest manifest is the one this process wrote, its hash is the cached one, and
+# that version's own storage file is still on disk, the cached bytes ARE the
+# prior version, so the rebuild is skipped. Bytes are immutable, so no caller can
+# alter an entry once it is stored.
+_LAST_SAVED = {}  # str(manifest dir) -> (manifest name, content hash, bytes)
+_LAST_SAVED_LOCK = threading.Lock()
+
+
+def _remember_saved(base_dir, file_path, manifest_path, content_hash, content_bytes):
+    key = str(_manifest_dir(base_dir, file_path))
+    with _LAST_SAVED_LOCK:
+        _LAST_SAVED.pop(key, None)
+        if len(content_bytes) > LAST_SAVED_MAX_BYTES:
+            return
+        # Insertion order is the eviction order: the least recently saved goes first.
+        _LAST_SAVED[key] = (Path(manifest_path).name, content_hash, content_bytes)
+        total = sum(len(entry[2]) for entry in _LAST_SAVED.values())
+        for k in list(_LAST_SAVED):
+            if total <= LAST_SAVED_MAX_BYTES:
+                break
+            total -= len(_LAST_SAVED.pop(k)[2])
+
+
+def _remembered_prior(base_dir, file_path, newest_manifest_path, prior_manifest):
+    """The prior version's bytes if this process saved them, else None."""
+    with _LAST_SAVED_LOCK:
+        entry = _LAST_SAVED.get(str(_manifest_dir(base_dir, file_path)))
+    if entry is None:
+        return None
+    name, content_hash, content_bytes = entry
+    prior_hash = prior_manifest.get("hash")
+    if name != newest_manifest_path.name or content_hash != prior_hash:
+        return None
+    if prior_manifest.get("encoding") == "full":
+        storage = _blob_path(base_dir, prior_hash)
+    else:
+        storage = _patch_path(base_dir, prior_hash, prior_manifest.get("base"))
+    return content_bytes if storage.exists() else None
+
+
 def save(file_path, content_bytes, base_dir, agent, summary="",
-         anchor_interval=DEFAULT_ANCHOR_INTERVAL):
+         anchor_interval=DEFAULT_ANCHOR_INTERVAL, timestamp=None):
     """Save a snapshot of content_bytes for file_path.
 
     Writes a content-addressed blob OR patch + a unique-named manifest.
     All file writes are write-once-immutable (idempotent on retry).
+
+    `timestamp` names the manifest and stamps it (a `_now_iso()` string); left
+    None it is the moment of this call. A caller that writes the snapshot AFTER
+    the moment it read the bytes (the deferred writer in _fileops, g-115-15190)
+    passes that earlier moment, so the manifest sorts where its content belongs
+    and not where a queue delivered it.
 
     Returns the manifest file Path that was written.
     """
@@ -539,13 +606,16 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     if (prior_manifest is not None
             and prior_manifest.get("hash") == content_hash
             and prior_manifest.get("encoding") in ("full", "delta")):
-        return _write_new_manifest(
+        manifest_path = _write_new_manifest(
             base_dir, file_path, agent, summary, content_bytes,
             content_hash=content_hash,
             encoding=prior_manifest.get("encoding", "full"),
             base_hash=prior_manifest.get("base"),
             chain_length=prior_manifest.get("chain_length", 0),
+            timestamp=timestamp,
         )
+        _remember_saved(base_dir, file_path, manifest_path, content_hash, content_bytes)
+        return manifest_path
 
     # Revert path (): content that already has storage (a file that
     # returned to bytes it held before) needs only a manifest. Writing a second
@@ -570,11 +640,14 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
                 if m.get("hash") == content_hash and m.get("encoding") == "delta":
                     chain_length = m.get("chain_length", chain_length)
                     break
-        return _write_new_manifest(
+        manifest_path = _write_new_manifest(
             base_dir, file_path, agent, summary, content_bytes,
             content_hash=content_hash, encoding=encoding,
             base_hash=base_hash, chain_length=chain_length,
+            timestamp=timestamp,
         )
+        _remember_saved(base_dir, file_path, manifest_path, content_hash, content_bytes)
+        return manifest_path
 
     # Decide encoding: full or delta?
     encoding = "full"
@@ -598,7 +671,9 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     )
     if can_try_delta:
         try:
-            prior_content = _resolve_chain(prior_manifest["hash"], base_dir)
+            prior_content = _remembered_prior(base_dir, file_path, prior_manifests[0], prior_manifest)
+            if prior_content is None:
+                prior_content = _resolve_chain(prior_manifest["hash"], base_dir)
             # (1) Pure-append fast path: content = prior + tail. O(n), no cap.
             suffix = _encode_suffix(prior_content, content_bytes)
             if suffix is not None:
@@ -648,7 +723,7 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
     try:
         if encoding == "full":
             _atomic_write_bytes(_blob_path(base_dir, content_hash),
-                                _gzip_bytes(content_bytes))
+                                _gzip_bytes(content_bytes, FULL_BLOB_COMPRESSLEVEL))
         else:
             _atomic_write_bytes(_patch_path(base_dir, content_hash, base_hash),
                                 delta_bytes)
@@ -665,13 +740,16 @@ def save(file_path, content_bytes, base_dir, agent, summary="",
         chain_length = 0
         delta_bytes = None
         _atomic_write_bytes(_blob_path(base_dir, content_hash),
-                            _gzip_bytes(content_bytes))
+                            _gzip_bytes(content_bytes, FULL_BLOB_COMPRESSLEVEL))
 
-    return _write_new_manifest(
+    manifest_path = _write_new_manifest(
         base_dir, file_path, agent, summary, content_bytes,
         content_hash=content_hash, encoding=encoding,
         base_hash=base_hash, chain_length=chain_length,
+        timestamp=timestamp,
     )
+    _remember_saved(base_dir, file_path, manifest_path, content_hash, content_bytes)
+    return manifest_path
 
 
 def _existing_storage(base_dir, content_hash):
@@ -688,9 +766,10 @@ def _existing_storage(base_dir, content_hash):
 
 
 def _write_new_manifest(base_dir, file_path, agent, summary, content_bytes,
-                        *, content_hash, encoding, base_hash, chain_length):
+                        *, content_hash, encoding, base_hash, chain_length,
+                        timestamp=None):
     """Write a uniquely-named manifest. Returns the manifest Path."""
-    timestamp = _now_iso()
+    timestamp = timestamp or _now_iso()
     manifest_name = f"{timestamp}_{agent}.yaml"
     manifest_path = _manifest_dir(base_dir, file_path) / manifest_name
     _write_manifest(manifest_path, {

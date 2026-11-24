@@ -281,3 +281,164 @@ def test_receipt_is_written_beside_the_archive(dest, live, tmp_path, capsys):
     rec = list((tmp_path / "archive" / "transcripts" / "BOX" / "receipts").glob("RECEIPT-*.json"))
     assert len(rec) == 1, "archive-before-delete step 6: RECEIPT.* at the top level"
     assert json.loads(rec[0].read_text(encoding="utf-8"))["archived_count"] == 4
+
+
+# ── append-only segments () ────────────────────────────────────────
+
+def _run(dest, tmp_path, capsys):
+    TA.do_archive(dest, "BOX", tmp_path / "stage", None, False, True)
+    return json.loads(capsys.readouterr().out)
+
+
+def _entry(dest, k):
+    return TA.load_index(dest, "BOX")["entries"][k]
+
+
+def test_a_grown_file_uploads_only_its_growth_and_restores_whole(dest, live, tmp_path, capsys):
+    """The goal's outcome: a transcript that grows between two runs restores with a
+    sha256 equal to the index's, and the second run PUTs the growth, not the file."""
+    a, _ = live
+    p = a / "proj-two" / "ccc.jsonl"
+    p.write_bytes(b'{"t":3}\n' * 5000)
+    _run(dest, tmp_path, capsys)
+    tail = b'{"t":6}\n' * 300
+    p.write_bytes(p.read_bytes() + tail)
+    r = _run(dest, tmp_path, capsys)
+    assert r["archived_count"] == 1 and r["by_mode"]["append"] == 1
+    assert r["archived_bytes"] == len(tail), "a grown file costs its growth, not its size"
+    e = _entry(dest, "nested/proj-two/ccc.jsonl")
+    assert [s["offset"] for s in e["segments"]] == [40000] and e["base_size"] == 40000
+    out = tmp_path / "grown.jsonl"
+    assert TA.do_restore(dest, "BOX", "nested/proj-two/ccc.jsonl", out) == 0
+    assert out.read_bytes() == p.read_bytes()
+    assert hashlib.sha256(out.read_bytes()).hexdigest() == e["sha256"]
+
+
+def test_growth_during_the_upload_is_never_stored(dest, live, tmp_path, capsys, monkeypatch):
+    """The first layout hashed a file and then uploaded it again by name, so one that
+    grew in between was stored LONGER than its entry (+613,494 B on a live key) and
+    its restore refused on a sha256 mismatch. Grow the file at the upload itself."""
+    _, b = live
+    p = b / "ddd.jsonl"
+    body = p.read_bytes()
+    real_put, real_stream = dest.put, getattr(dest, "put_stream", None)
+
+    def grow(key):
+        if key.endswith("/flat/ddd.jsonl"):
+            with open(p, "ab") as g:
+                g.write(b'{"late":1}\n')
+
+    def put(local, key):
+        grow(key)
+        return real_put(local, key)
+
+    def put_stream(fh, length, key, hashers=()):
+        grow(key)
+        return real_stream(fh, length, key, hashers)
+
+    monkeypatch.setattr(dest, "put", put)
+    monkeypatch.setattr(dest, "put_stream", put_stream, raising=False)
+    _run(dest, tmp_path, capsys)
+    out = tmp_path / "late.jsonl"
+    assert TA.do_restore(dest, "BOX", "flat/ddd.jsonl", out) == 0
+    assert out.read_bytes() == body, "exactly the bytes there at open were stored"
+    capsys.readouterr()
+    assert TA.do_verify(dest, "BOX", 0, True) == 0
+
+
+def test_a_rewritten_prefix_is_uploaded_whole_never_spliced(dest, live, tmp_path, capsys):
+    """Growth alone does not prove an append (guard-3033): a file whose old bytes
+    changed AND that grew must be stored whole, or a restore would splice versions."""
+    a, _ = live
+    p = a / "proj-two" / "ccc.jsonl"
+    _run(dest, tmp_path, capsys)
+    p.write_bytes(b'{"t":9}\n{"t":5}\n')
+    r = _run(dest, tmp_path, capsys)
+    assert r["by_mode"]["rewrite"] == 1 and r["archived_bytes"] == 16
+    e = _entry(dest, "nested/proj-two/ccc.jsonl")
+    assert e["segments"] == [] and e["base_size"] == e["size"] == 16
+    out = tmp_path / "rw.jsonl"
+    assert TA.do_restore(dest, "BOX", "nested/proj-two/ccc.jsonl", out) == 0
+    assert out.read_bytes() == p.read_bytes()
+
+
+def test_a_rewrite_keeps_the_superseded_segments_listed(dest, live, tmp_path, capsys):
+    a, _ = live
+    p = a / "proj-two" / "ccc.jsonl"
+    _run(dest, tmp_path, capsys)
+    p.write_bytes(p.read_bytes() + b'{"t":5}\n')
+    _run(dest, tmp_path, capsys)
+    seg = _entry(dest, "nested/proj-two/ccc.jsonl")["segments"][0]["key"]
+    p.write_bytes(b'{"t":0}\n')
+    _run(dest, tmp_path, capsys)
+    e = _entry(dest, "nested/proj-two/ccc.jsonl")
+    assert [s["key"] for s in e["superseded_segments"]] == [seg]
+    assert (tmp_path / "archive" / seg).is_file(), "superseded, never deleted"
+
+
+def test_a_touched_file_uploads_nothing(dest, live, tmp_path, capsys):
+    a, _ = live
+    _run(dest, tmp_path, capsys)
+    p = a / "proj-one" / "aaa.jsonl"
+    st = p.stat()
+    os.utime(p, (st.st_atime, st.st_mtime + 60))
+    r = _run(dest, tmp_path, capsys)
+    assert r["by_mode"]["touch"] == 1 and r["archived_bytes"] == 0
+    assert _run(dest, tmp_path, capsys)["unchanged_skipped"] == 4
+
+
+def test_verify_reads_every_segment(dest, live, tmp_path, capsys):
+    a, _ = live
+    p = a / "proj-two" / "ccc.jsonl"
+    _run(dest, tmp_path, capsys)
+    p.write_bytes(p.read_bytes() + b'{"t":5}\n')
+    _run(dest, tmp_path, capsys)
+    assert TA.do_verify(dest, "BOX", 0, True) == 0
+    v = json.loads(capsys.readouterr().out)
+    assert v["ok"] == 4 and v["pieces_verified"] == 5
+    seg = _entry(dest, "nested/proj-two/ccc.jsonl")["segments"][0]["key"]
+    (tmp_path / "archive" / seg).write_bytes(b'{"t":X}\n')
+    assert TA.do_verify(dest, "BOX", 0, True) != 0
+    assert json.loads(capsys.readouterr().out)["mismatched"] == 1
+    with pytest.raises(SystemExit):
+        TA.do_restore(dest, "BOX", "nested/proj-two/ccc.jsonl", tmp_path / "bad.jsonl")
+    assert not list(tmp_path.glob("bad.jsonl*")), "a refused restore leaves nothing behind"
+
+
+def test_a_v1_entry_stored_longer_than_indexed_becomes_the_base(dest, live, tmp_path, capsys):
+    """A v1 entry indexed the bytes it HASHED while its object held the bytes it
+    UPLOADED a moment later, which can be more. The first append must read only the
+    certified first `size` bytes of that object."""
+    a, _ = live
+    p = a / "proj-two" / "ccc.jsonl"
+    body, late = p.read_bytes(), b'{"t":7}\n'
+    k = "nested/proj-two/ccc.jsonl"
+    key = "transcripts/BOX/" + k
+    blob = tmp_path / "archive" / key
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(body + late)
+    TA.save_index(dest, "BOX", {"entries": {k: {
+        "size": len(body), "mtime": p.stat().st_mtime,
+        "sha256": hashlib.sha256(body).hexdigest(), "archive_key": key,
+        "archived_at": "2026-11-01T00:00:00", "first_seen": "2026-11-01T00:00:00",
+        "last_seen": "2026-11-01T00:00:00", "deleted_at": None, "harness": "nested"}}},
+        tmp_path / "stage")
+    p.write_bytes(body + late + b'{"t":8}\n')
+    r = _run(dest, tmp_path, capsys)
+    e = _entry(dest, k)
+    assert r["by_mode"]["append"] == 1 and e["base_size"] == len(body)
+    out = tmp_path / "v1.jsonl"
+    assert TA.do_restore(dest, "BOX", k, out) == 0 and out.read_bytes() == p.read_bytes()
+
+
+def test_read_tail_returns_the_newest_bytes_across_pieces(dest, live, tmp_path, capsys):
+    """goal-cycle-time reads a session's newest model line from the archive: the
+    newest bytes are in the last segment, not at the end of the base object."""
+    a, _ = live
+    p = a / "proj-two" / "ccc.jsonl"
+    _run(dest, tmp_path, capsys)
+    p.write_bytes(p.read_bytes() + b'{"t":5}\n')
+    _run(dest, tmp_path, capsys)
+    e = _entry(dest, "nested/proj-two/ccc.jsonl")
+    assert TA.read_tail(dest, e, 12) == p.read_bytes()[-12:]
+    assert TA.read_tail(dest, e, 1000) == p.read_bytes()

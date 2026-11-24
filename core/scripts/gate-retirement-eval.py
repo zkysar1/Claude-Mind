@@ -412,9 +412,15 @@ def _apply_inert_transform(scored, recent_total,
     return scored
 
 
+def _top_causes(counter, n=2):
+    """"text xN, text xM" for the n most common causes in a Counter."""
+    return ", ".join(f"{k} x{v}" for k, v in counter.most_common(n))
+
+
 def _score_gate(gate, counts, min_fires,
                 recent_fail_open=None, latest_fail_open_ts=None,
-                recent_counts=None, recent_counts_widen=None):
+                recent_counts=None, recent_counts_widen=None,
+                recent_fail_open_causes=None):
     """Apply recommendation rules to one gate's count summary.
 
     Returns dict with `recommendation`, `reason`, and the raw evidence.
@@ -460,6 +466,19 @@ def _score_gate(gate, counts, min_fires,
                   (positive evidence the gate now catches cases). Insufficient
                   recent samples, or a still-high recent noop rate, → widen
                   preserved (no false suppression).
+
+    `recent_fail_open_causes` says how the recent fail_open rows explain
+    themselves (g-115-9677): {"fault": Counter of gate_error text, "named":
+    Counter of extra.decision_path / extra.reason, "unattributed": int}. A row
+    with gate_error is a fault; a row with a named path and no gate_error is a
+    designed branch that recorded no exception (guard-7077); a row with
+    neither dropped its cause.
+      - None    → caller supplied no split (self-test / legacy). Any recent
+                  fail_open → investigate, with the original wording.
+      - dict    → investigate only when a recent row is a fault or carries no
+                  cause, and the reason says which. Recent rows that ALL name a
+                  path and record no exception fall through to the asymmetry
+                  rules; the split stays in evidence["fail_open_recent_causes"].
     """
     # Two volume guards — named for the sample set each gates, NOT the
     # threshold value. Do not collapse them: MIN_RATE_SAMPLES gates
@@ -526,7 +545,7 @@ def _score_gate(gate, counts, min_fires,
                               f"raised an exception at least once. Inspect the "
                               f"`gate_error` field on those firings and fix.",
                     "evidence": evidence}
-        if recent_fail_open > 0:
+        if recent_fail_open > 0 and recent_fail_open_causes is None:
             return {"recommendation": "investigate",
                     "reason": f"Gate fail_open count = {fail_open} "
                               f"({recent_fail_open} in the last "
@@ -535,6 +554,38 @@ def _score_gate(gate, counts, min_fires,
                               f"exception recently. Inspect the `gate_error` "
                               f"field on those firings and fix.",
                     "evidence": evidence}
+        if recent_fail_open > 0:
+            faults = sum(recent_fail_open_causes["fault"].values())
+            named = sum(recent_fail_open_causes["named"].values())
+            dark = recent_fail_open_causes["unattributed"]
+            evidence["fail_open_recent_causes"] = {
+                "fault": faults, "named": named, "unattributed": dark,
+                "fault_top": dict(recent_fail_open_causes["fault"].most_common(3)),
+                "named_top": dict(recent_fail_open_causes["named"].most_common(3)),
+            }
+            if faults or dark:
+                parts = []
+                if faults:
+                    parts.append(f"{faults} carry gate_error "
+                                 f"({_top_causes(recent_fail_open_causes['fault'])})")
+                if named:
+                    parts.append(f"{named} name a path and record no exception "
+                                 f"({_top_causes(recent_fail_open_causes['named'])})")
+                if dark:
+                    parts.append(f"{dark} carry neither gate_error nor a named "
+                                 f"path, so the emitter dropped the cause")
+                fix = ("Inspect the gate_error text above and fix." if faults
+                       else "Fix the emitter so the cause reaches the row.")
+                return {"recommendation": "investigate",
+                        "reason": f"Gate fail_open count = {fail_open} "
+                                  f"({recent_fail_open} in the last "
+                                  f"{FAIL_OPEN_RECENCY_DAYS}d; latest "
+                                  f"{latest_fail_open_ts}). Of the "
+                                  f"{recent_fail_open} recent: "
+                                  f"{'; '.join(parts)}. {fix}",
+                        "evidence": evidence}
+            # Every recent fail_open names a path and records no exception: a
+            # designed branch, not a fault. Fall through; the split is in evidence.
         # recent_fail_open == 0: every fail_open is older than the recency
         # window. Historical burst, not a current bug — do NOT early-return.
         # Fall through to the normal asymmetry rules. The cumulative count
@@ -1138,6 +1189,7 @@ def main(argv=None):
     widen_recency_cutoff = datetime.now() - timedelta(days=WIDEN_RECENCY_DAYS)
     counts_per_gate = {}
     recent_fail_open_per_gate = {}      # fail_opens within FAIL_OPEN_RECENCY_DAYS
+    recent_fail_open_causes_per_gate = {}   # how those rows explain themselves
     latest_fail_open_ts_per_gate = {}   # ISO ts of the most recent fail_open
     recent_counts_per_gate = {}         # block/override within TIGHTEN_RECENCY_DAYS
     recent_counts_widen_per_gate = {}   # ALL decisions within WIDEN_RECENCY_DAYS
@@ -1189,6 +1241,19 @@ def main(argv=None):
             if ts >= recency_cutoff:
                 recent_fail_open_per_gate[gid] = \
                     recent_fail_open_per_gate.get(gid, 0) + 1
+                # How this row explains itself (). gate_error is the
+                # exception text; a designed branch is named by extra.decision_path
+                # (guard-502) or extra.reason. A row with neither dropped its cause.
+                causes = recent_fail_open_causes_per_gate.setdefault(
+                    gid, {"fault": Counter(), "named": Counter(), "unattributed": 0})
+                extra = rec.get("extra") if isinstance(rec.get("extra"), dict) else {}
+                named = extra.get("decision_path") or extra.get("reason")
+                if rec.get("gate_error"):
+                    causes["fault"][str(rec["gate_error"])[:80]] += 1
+                elif isinstance(named, str) and named.strip():
+                    causes["named"][named.strip()[:80]] += 1
+                else:
+                    causes["unattributed"] += 1
 
     rows = []
     for gate in gates:
@@ -1202,7 +1267,8 @@ def main(argv=None):
             recent_fail_open=recent_fail_open_per_gate.get(gid, 0),
             latest_fail_open_ts=latest_fail_open_ts_per_gate.get(gid),
             recent_counts=recent_counts_per_gate.get(gid, Counter()),
-            recent_counts_widen=recent_counts_widen_per_gate.get(gid, Counter()))
+            recent_counts_widen=recent_counts_widen_per_gate.get(gid, Counter()),
+            recent_fail_open_causes=recent_fail_open_causes_per_gate.get(gid))
         scored["gate_id"] = gid
         # Min-age transform (): lazy — the registry git probe runs
         # ONLY for gates that scored an action recommendation (typically 0-3

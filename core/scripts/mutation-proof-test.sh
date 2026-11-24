@@ -127,8 +127,16 @@ fi
 # tree is worse than no matrix" hazard. This catches the SELF case, which is the
 # knowable one; mutating any OTHER script that is live in the current process
 # tree has the same hazard and cannot be detected from here.
+# Both refusals compare FILES, never path text (): -ef is true when two
+# names reach the same file. readlink -f leaves one file with two spellings on Git
+# Bash (C:/x and /c/x; /tmp/x and C:/Users/<u>/AppData/Local/Temp/x) and keeps two
+# hard-linked names apart everywhere, so the text compare let this refusal pass and
+# refused the same-file case below.
 _abs() { readlink -f "$1" 2>/dev/null || echo "$1"; }
-if [[ "$(_abs "$TARGET")" == "$(_abs "${BASH_SOURCE[0]}")" ]]; then
+# A path as this platform's own tools print it: on Git Bash the C:\ form that
+# pathlib and Explorer show, not the MSYS /tmp/... spelling.
+_shown() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$(_abs "$1")"; else _abs "$1"; fi; }
+if [[ "$TARGET" -ef "${BASH_SOURCE[0]}" ]]; then
   echo "ERROR: --target is this script itself. bash re-reads a running script by byte offset, so self-mutation corrupts the running instance (length-dependent: small edits look fine, large ones syntax-error). Copy the script to a scratch path and mutate the copy, or drive the proof from a separate harness." >&2
   exit 2
 fi
@@ -138,8 +146,8 @@ fi
 # against a scratch COPY of the repo layout therefore mutated the LIVE file and
 # tested the untouched copy, so every mutant read VACUOUS (2026-11-19: 11 of 11,
 # each live file restored). A live file must never be mutated at all (guard-6701).
-if [[ "$TARGET" != /* && -f "$WORKDIR/$TARGET" && "$(_abs "$TARGET")" != "$(_abs "$WORKDIR/$TARGET")" ]]; then
-  echo "ERROR: --target '$TARGET' is relative and names two different files: $(_abs "$TARGET") from the caller's cwd, which would be mutated, and $(_abs "$WORKDIR/$TARGET") under --workdir, where --test-cmd runs. Run this way, the proof mutates the first and tests the second, so every verdict reads VACUOUS. Pass an absolute --target." >&2
+if [[ "$TARGET" != /* && -f "$WORKDIR/$TARGET" && ! "$TARGET" -ef "$WORKDIR/$TARGET" ]]; then
+  echo "ERROR: --target '$TARGET' is relative and names two different files: $(_shown "$TARGET") from the caller's cwd, which would be mutated, and $(_shown "$WORKDIR/$TARGET") under --workdir, where --test-cmd runs. Run this way, the proof mutates the first and tests the second, so every verdict reads VACUOUS. Pass an absolute --target." >&2
   exit 2
 fi
 if [[ $((have_old + have_sed)) -ne 1 ]]; then

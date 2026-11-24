@@ -48,7 +48,10 @@ Dispatch by basename:
                            path-scoped, a base-aware delete filter
                            (_drop_one_sided_deletes) for the agent ledgers and,
                            rotation-gated, for the world and meta changelog
-  STILL unregistered    -> _validated_text_merge (see below), else exit 1
+  STILL unregistered    -> a .jsonl whose two sides only ADDED lines to %O is
+                           line-unioned (_append_only_line_union, g-115-11566);
+                           anything else _validated_text_merge (see below),
+                           else exit 1
 
 UNREGISTERED BASENAMES ARE THE COMMON CASE, NOT THE EDGE (g-115-4253). The
 .gitattributes globs route .mind-data/{world,meta}/**/*.{jsonl,yaml,json} — a
@@ -81,6 +84,8 @@ are full-file REWRITES, so a union resurrects rows their writers deleted. Git's
 3-way text merge has the opposite property — it APPLIES both sides' deletions —
 which is precisely what those stores need. So the fallback is git's own merge,
 accepted only when it is clean AND the result still parses, never a union.
+The one union in front of it (_append_only_line_union, g-115-11566) fires only
+when %O itself shows that neither side removed or rewrote a line.
 
 This takes the best cell of each column: disjoint merges clean (integrate
 proceeds), overlapping/add-add conflicts exit 1 with %A untouched (markers=0,
@@ -578,12 +583,63 @@ def _validated_text_merge(pathname: str, base: bytes, ours: bytes,
     return proc.stdout if _wellformed(pathname, proc.stdout) else None
 
 
+def _append_only_line_union(pathname: str, base: bytes, ours: bytes,
+                            theirs: bytes) -> "bytes | None":
+    """The registry's append-only line union, for an UNREGISTERED ``.jsonl`` whose
+    two sides only ADDED lines to %O. None on any doubt, and the caller goes on to
+    the text merge (g-115-11566, from g-115-11609).
+
+    WHY. Two boxes appending to one log is the commonest hard stop left in the
+    fallback chain: git's text merge needs an unchanged line between the two
+    changed regions (guard-2556), two appends at the end of a file have none, and
+    a conflict aborts the whole integrate, not just the file.
+
+    THE EVIDENCE a union loses nothing is read from %O, as rb-3037 prescribes:
+    every line of the base is still on BOTH sides, byte for byte. A side that
+    deleted a line (a rotation, a prune) or rewrote one (an edit, a
+    re-serialization) is missing it, and a union would put the row back or keep
+    both versions (guard-1068, guard-1816), so that merge takes the text merge as
+    before. The test is on LINES, not on a byte prefix of the file: a prefix test
+    also refuses the ordinary second exchange of two appending boxes, where one
+    side has already merged the peer's earlier row in ahead of its own newer one,
+    and so still holds every base line without starting with the base.
+
+    THE UNION IS cm.merge_append_only_jsonl, the handler every registered log
+    already gets: the writers' bytes (ensure_ascii=True), chronological order with
+    a canonical tiebreak, and merge(a, b) equal to merge(b, a) byte for byte
+    (guard-4641). Declined: a path that is not ``.jsonl``; an empty base (git's
+    %O on an add/add says nothing about either writer, so that shape keeps the
+    historical conflict); a base line missing from a side; a line repeated within
+    a side (the union collapses repeats, which would rewrite that side); a torn
+    line (that handler would drop it).
+
+    A ROTATED log does not reach the union: the rotation cut base lines off its
+    front, so the test fails, correctly, since a union would resurrect them. It
+    takes the text merge, which applies the cut when the two changes are apart and
+    conflicts when they touch (guard-2556). Telling a rotation from a truncation is
+    coordination_merge._front_evicted_lines' job (g-115-11474)."""
+    if os.path.splitext(pathname)[1].lower() != ".jsonl" or not base.strip():
+        return None
+
+    def _lines(blob: bytes) -> list:
+        return [ln for ln in blob.split(b"\n") if ln.strip()]
+
+    base_lines = set(_lines(base))
+    for side in (ours, theirs):
+        lines = _lines(side)
+        if len(set(lines)) != len(lines) or not base_lines <= set(lines):
+            return None
+        if not _wellformed(pathname, side):
+            return None
+    return cm.merge_append_only_jsonl(ours, theirs)
+
+
 def merge_bytes(pathname: str, ours: bytes, theirs: bytes,
                 base: bytes = b"") -> bytes:
     """Return the merged bytes for ``pathname`` given the ours/theirs contents.
 
-    Raises when no handler matches AND the text-merge fallback declines — the
-    caller maps any exception to exit 1 (git keeps the conflict; %A is never
+    Raises when no handler matches AND both fallbacks (the append-only line union,
+    then the text merge) decline — the caller maps any exception to exit 1 (git keeps the conflict; %A is never
     overwritten)."""
     bn = os.path.basename(pathname)
     if bn in _JSONL_ID_UNION:
@@ -625,6 +681,9 @@ def merge_bytes(pathname: str, ours: bytes, theirs: bytes,
             merged = _drop_one_sided_deletes(merged, ours, theirs, base,
                                              rotation_only=True)
         return merged
+    union = _append_only_line_union(pathname, base, ours, theirs)
+    if union is not None:
+        return union
     merged = _validated_text_merge(pathname, base, ours, theirs)
     if merged is not None:
         return merged

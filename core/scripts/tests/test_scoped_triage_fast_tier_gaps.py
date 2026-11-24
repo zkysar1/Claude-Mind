@@ -236,7 +236,8 @@ def selected(monkeypatch):
         zero: "runs widget-tool.sh", Path(__file__).resolve(): "runs widget-tool.sh"})
     monkeypatch.setattr(RSS, "run_pytest",
                         lambda files, log_path, timeout: (1, "FAILED x.py::test_a - boom"))
-    return str(zero.relative_to(RSS.PROJECT_ROOT))
+    # The runner names files with forward slashes on every OS (as_posix() is str() off Windows).
+    return zero.relative_to(RSS.PROJECT_ROOT).as_posix()
 
 
 def _run(monkeypatch, capsys, *extra):

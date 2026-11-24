@@ -13,7 +13,8 @@
 #        [--output json|text] [--show N]
 #
 # Exit: 0 ok (CLEAN or CORRECTIONS_REQUIRED) · 2 bad args · 3 a surface was
-# UNREADABLE (its zero is vacuous — never read it as "clean", rb-245).
+# UNREADABLE (its zero is vacuous — never read it as "clean", rb-245) · 4 a surface
+# was TRUNCATED at --limit (coverage incomplete — re-run with a higher --limit).
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

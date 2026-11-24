@@ -45,7 +45,7 @@ for any NEW call site — converting legacy sites is tracked separately.
 The sections above govern how to QUOTE the body. This one governs what
 happens when a caller supplies no body at all. A stdin-body wrapper has
 **two structurally independent failure doors**, and closing one does not
-close the other (guard-3393):
+close the other (guard-3393@ayoai-mind):
 
 | Door | Trigger | The only fix |
 |---|---|---|
@@ -100,7 +100,7 @@ about the idle-stdin door for any of them.
   `journal-add.sh`, `pattern-signatures-add.sh`, `reasoning-bank-add.sh`,
   `spark-questions-add.sh`. Each also carries a `--help` branch, because a
   stdin-body reader otherwise **hangs on `--help`** rather than printing
-  usage (guard-3145).
+  usage (guard-3145@ayoai-mind).
 - **Idle-stdin door** — `pipeline-move.sh`, `aspirations-complete-intent.sh`
   (body optional: they degrade). For a **required body**, the 11 store-writers
   `aspirations-add.sh`, `experience-add.sh`, `guardrails-add.sh`,
@@ -109,7 +109,7 @@ about the idle-stdin door for any of them.
   `meta-log-append.sh` and `wm-append.sh` share one helper: `source
   core/scripts/_stdin_body.sh`, then `stdin_body_read <script>.sh`. It is the
   same bounded probe, but an idle stdin exits 2 with a usage error, because a
-  missing record is a refusal rather than a degraded run (guard-664).
+  missing record is a refusal rather than a degraded run (guard-664@ayoai-mind).
   `evolution-log-append.sh` and `meta-log-append.sh` take no flags, so they
   also carry the flag-door arms. A new wrapper that sources the helper must
   have it staged by any test fixture that copies the wrapper into a tmp tree.
@@ -125,14 +125,14 @@ pins the helper and all 11 call sites, and its census fails when any
 dispatcher invokes them with a real payload on stdin, so neither guard above
 fits: there are no flags to refuse, and the first-line probe returns once any
 input has arrived while the `cat` behind it still waits for an EOF that, in the
-real wedge, never comes (rb-1568: the payload had arrived whole and the pipe was
+real wedge, never comes (rb-1568@ayoai-mind: the payload had arrived whole and the pipe was
 never closed). Their stdin read carries a TOTAL-time bound instead: `source
 core/scripts/_hook_stdin.sh`, then `hook_stdin_read <VAR> <ceiling_s>`. It is
 `timeout N cat`, the bash twin of `hook_helpers._read_stdin_bounded`. A trip
 leaves `<VAR>` empty (never the partial bytes), warns on stderr, appends a line
 to `core/logs/hook-stdin-timeouts.jsonl`, and still returns 0 so the hook fails
-open (guard-141). The ceiling must sit strictly under the hook's grant
-(guard-1737). The wired roster, the ordering check and the end-to-end cover are
+open (guard-141@ayoai-mind). The ceiling must sit strictly under the hook's grant
+(guard-1737@ayoai-mind). The wired roster, the ordering check and the end-to-end cover are
 `core/scripts/tests/test_hook_stdin_bash_bound.py`.
 
 ## Applies To

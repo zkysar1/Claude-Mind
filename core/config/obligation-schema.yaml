@@ -84,6 +84,7 @@ condition_aliases:
   zone tight: context_budget.zone == tight
   zone=tight: context_budget.zone == tight
   context zone tight: context_budget.zone == tight
+  tight: context_budget.zone == tight
   outcome_class routine: outcome_class == routine
   outcome_class=routine: outcome_class == routine
 

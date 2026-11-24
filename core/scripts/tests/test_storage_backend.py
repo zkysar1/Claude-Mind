@@ -541,3 +541,185 @@ def test_atomic_write_cleans_up_tmp_when_the_serializer_raises(tmp_path):
 
     leftovers = [p.name for p in tmp_path.iterdir()]
     assert not leftovers, f"failed _atomic_write left tmp orphan(s): {leftovers}"
+
+
+# ---------------------------------------------------------------------------
+# Newline fidelity (). LocalBackend lands the characters the writer
+# produced, on EVERY platform: no "\n" -> os.linesep translation. The default
+# text-mode open translates, so on Windows an LF store landed CRLF, and a
+# "\r\n" the writer already carried landed "\r\r\n". A POSIX box cannot show
+# that natively (guard-7127: a green hand-test there is not evidence), so the
+# fixture below makes THIS module's text opens translate the way Windows' do,
+# and a positive control proves it before any test leans on it. On a real
+# Windows box the patches change nothing (same linesep, same semantics).
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def windows_newlines(monkeypatch):
+    import _pyio
+    import storage_backend
+
+    # _pyio's TextIOWrapper reads os.linesep when a wrapper is built.
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    monkeypatch.setattr(
+        os, "fdopen",
+        lambda fd, mode="r", *a, **kw: _pyio.open(fd, mode, *a, **kw))
+    monkeypatch.setattr(storage_backend, "open", _pyio.open, raising=False)
+
+
+def test_newline_emulation_translates_a_default_text_open(windows_newlines, tmp_path):
+    """Positive control: without newline="" both text-open paths land CRLF here,
+    so a test below that expects LF cannot be green because nothing translated."""
+    import tempfile
+    import storage_backend
+
+    p = tmp_path / "control.txt"
+    with storage_backend.open(p, "w", encoding="utf-8") as f:
+        f.write("a\nb\n")
+    assert p.read_bytes() == b"a\r\nb\r\n"
+
+    fd, name = tempfile.mkstemp(dir=str(tmp_path))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("a\nb\n")
+    assert Path(name).read_bytes() == b"a\r\nb\r\n"
+
+    with storage_backend.open(p, "w", encoding="utf-8", newline="") as f:
+        f.write("a\nb\n")
+    assert p.read_bytes() == b"a\nb\n"
+
+
+_ITEMS = [{"id": "a", "v": 1}, {"id": "b", "v": 2}, {"id": "c", "v": 3}]
+_ITEMS_LF = "".join(
+    json.dumps(i, ensure_ascii=True) + "\n" for i in _ITEMS).encode("ascii")
+
+
+def _via_atomic_write(b, p):
+    def _write(h):
+        for it in _ITEMS:
+            h.write(json.dumps(it, ensure_ascii=True) + "\n")
+    b.atomic_write(p, _write)
+
+
+def _via_write_text(b, p):
+    b.write_text(p, _ITEMS_LF.decode("ascii"))
+
+
+def _via_write_jsonl(b, p):
+    b.write_jsonl(p, _ITEMS)
+
+
+def _via_append_jsonl_record(b, p):
+    for it in _ITEMS:
+        b.append_jsonl_record(p, it)
+
+
+def _via_append_jsonl_records(b, p):
+    b.append_jsonl_records(p, _ITEMS)
+
+
+@pytest.mark.parametrize("write", [
+    _via_atomic_write, _via_write_text, _via_write_jsonl,
+    _via_append_jsonl_record, _via_append_jsonl_records,
+], ids=lambda f: f.__name__)
+def test_every_text_write_lands_lf_as_lf(windows_newlines, tmp_path, write):
+    """ outcome 1: a write through LocalBackend adds 0 CR bytes."""
+    p = tmp_path / "store.jsonl"
+    write(LocalBackend(), p)
+    assert p.read_bytes() == _ITEMS_LF
+
+
+def test_the_in_place_fallback_write_lands_lf_as_lf(
+        windows_newlines, tmp_path, monkeypatch):
+    """The fallback rewrites the target through a SECOND open; it must not
+    translate either."""
+    p = tmp_path / "store.jsonl"
+    p.write_bytes(b"old\n")
+
+    def always_fail(src, dst, *a, **k):
+        raise PermissionError(13, "Simulated cloud-sync lock")
+
+    monkeypatch.setattr(os, "replace", always_fail)
+    monkeypatch.setattr("storage_backend._rescue_held_target", lambda src, dst: False)
+    monkeypatch.setattr(time, "sleep", lambda *a, **k: None)
+    res = LocalBackend().write_text(p, "new\nlines\n")
+
+    assert res.fallback_used is True      # the second open is the one under test
+    assert p.read_bytes() == b"new\nlines\n"
+
+
+def test_crlf_content_is_written_byte_for_byte(windows_newlines, tmp_path):
+    """ outcome 2: a file that already holds CRLF keeps its bytes on
+    the lines the write did not change. A text-mode write lands every CR doubled
+    (CR CR LF) when the writer read the bytes and hands them back."""
+    p = tmp_path / "crlf.txt"
+    original = b"unchanged one\r\nunchanged two\r\nold three\r\n"
+    p.write_bytes(original)
+    edited = original.replace(b"old three", b"new three")
+
+    LocalBackend().write_text(p, edited.decode("utf-8"))
+
+    assert p.read_bytes() == edited
+    assert b"\r\r" not in p.read_bytes()
+
+
+def test_a_local_text_write_is_the_stringio_bytes_a_remote_backend_puts(
+        windows_newlines, tmp_path):
+    """Both backends take write_to_handle; the remote one encodes an io.StringIO.
+    The same writer must land the same bytes here, CR-carrying text included."""
+    import io
+
+    def _write(h):
+        h.write("lf line\n")
+        h.write("crlf line\r\n")
+        h.write("no terminator")
+
+    buf = io.StringIO()
+    _write(buf)
+    p = tmp_path / "mixed.txt"
+    LocalBackend().atomic_write(p, _write)
+
+    assert p.read_bytes() == buf.getvalue().encode("utf-8")
+
+
+def test_locked_modify_jsonl_adds_no_cr_to_an_lf_store(
+        windows_newlines, tmp_path, monkeypatch):
+    """The measured case: one locked read-modify-write of an LF store flipped
+    every line (7,430 of 7,430 in the rehearsal). Caller -> _fileops -> backend."""
+    import _fileops
+
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    reset_backend_for_tests()
+    assert isinstance(get_backend(), LocalBackend)
+    p = tmp_path / "store.jsonl"
+    rows = [{"id": i, "v": 0} for i in range(200)]
+    p.write_bytes("".join(
+        json.dumps(r, ensure_ascii=True) + "\n" for r in rows).encode("ascii"))
+
+    def _bump(items):
+        items[7]["v"] = 1
+        return items
+
+    _fileops.locked_modify_jsonl(p, _bump)
+
+    rows[7]["v"] = 1
+    expected = "".join(
+        json.dumps(r, ensure_ascii=True) + "\n" for r in rows).encode("ascii")
+    assert p.read_bytes() == expected      # 0 CR, unchanged lines byte-identical
+    reset_backend_for_tests()
+
+
+def test_locked_append_jsonl_adds_no_cr_to_an_lf_store(
+        windows_newlines, tmp_path, monkeypatch):
+    """An appended line must not leave a store with mixed endings."""
+    import _fileops
+
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    reset_backend_for_tests()
+    assert isinstance(get_backend(), LocalBackend)
+    p = tmp_path / "log.jsonl"
+    p.write_bytes(b'{"id": 1}\n{"id": 2}\n')
+
+    _fileops.locked_append_jsonl(p, {"id": 3})
+
+    assert p.read_bytes() == b'{"id": 1}\n{"id": 2}\n{"id": 3}\n'
+    reset_backend_for_tests()

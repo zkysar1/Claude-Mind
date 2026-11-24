@@ -66,8 +66,8 @@ def _tree(tmp_path):
 
 
 def _manifest(tmp_path):
-    p = tmp_path / "rt" / "owncloud-sync-manifest.json"
-    return json.loads(p.read_text(encoding="utf-8"))
+    from _manifest_read import read_manifest
+    return read_manifest(tmp_path / "rt" / "owncloud-sync-manifest.json")
 
 
 def test_keys_are_the_backends_and_mtimes_the_files_own(tmp_path):

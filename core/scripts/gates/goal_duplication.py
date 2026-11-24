@@ -52,12 +52,15 @@ N>=1 world contract (see g-115-633 / rb-846).
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import math
 import os
 import re
 import subprocess
 import sys
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
@@ -83,7 +86,7 @@ from _paths import agents_root as _agents_root  # type: ignore
 from _dt import parse_naive_iso  # type: ignore  (shared tzinfo-stripping naive-ISO parse, /)
 # : board channels are read through the path-list seam, never by
 # hardcoding `<channel>.jsonl`. See `_board_channel_records` below.
-from _board_paths import channel_paths, read_paths  # type: ignore
+from _board_paths import channel_paths  # type: ignore
 from _pending_question_goal import ORIGIN_PREFIX as _QUESTION_ORIGIN  # type: ignore  (: an owner question is a goal)
 from _spawn_failures import note_child_exit  # type: ignore
 from _target_state import (  # type: ignore
@@ -667,6 +670,164 @@ def _is_expected_path(fp: str, expected_paths) -> bool:
     return False
 
 
+# --- Whole-file reads, memoized by content () ---------------------
+# This gate runs before the store lock on every filing, and on the Windows
+# desktop that stage took 6 to 409 s. Offline, against a copy of the live world
+# (2026-11-23: 42.7 MB queue, 3.3 MB tree index, 41 MB of board channels), it
+# spent about 5 s of CPU: about 2 s parsing the tree index for a handful of
+# saturated nodes, about 1 s parsing the world queue twice (_recurring_goal_ids,
+# then _check_pending_queue) and about 0.5 s parsing the board channels. Each
+# read below is a pure function of the file's bytes, so its result is kept under
+# the md5 of those bytes: a hit cannot be stale, and a changed file is a miss.
+# One entry per (kind, path), for the newest bytes only; at most _FILE_MEMO_MAX.
+_FILE_MEMO_MAX = 64
+_file_memo: "OrderedDict" = OrderedDict()
+_file_memo_lock = threading.Lock()
+
+
+def _file_memo_key(kind, path):
+    return (kind, os.path.normcase(os.path.abspath(str(path))))
+
+
+def _file_memo_get(kind, path):
+    """The entry last kept for (kind, path), or None. An entry is a tuple whose
+    first item is the md5 of the bytes it was computed from; the caller compares
+    that with the md5 of the bytes it holds now."""
+    key = _file_memo_key(kind, path)
+    with _file_memo_lock:
+        held = _file_memo.get(key)
+        if held is not None:
+            _file_memo.move_to_end(key)
+        return held
+
+
+def _file_memo_put(kind, path, entry):
+    key = _file_memo_key(kind, path)
+    with _file_memo_lock:
+        _file_memo[key] = entry
+        _file_memo.move_to_end(key)
+        while len(_file_memo) > _FILE_MEMO_MAX:
+            _file_memo.popitem(last=False)
+
+
+def _universal_newlines(text):
+    """What a text-mode open (newline=None) returns for these characters."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _jsonl_objects_streamed(jsonl_path):
+    with open(jsonl_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                yield json.loads(line)
+            except Exception:
+                continue
+
+
+_UNSEEN = object()
+_NO_VALUE = object()
+
+
+def _jsonl_objects(jsonl_path):
+    """The JSON values of a JSONL file's lines, in order, exactly as the
+    text-mode loop above reads them: each line stripped, and a blank line or a
+    line json.loads refuses skipped.
+
+    Shared with the memo, so a caller reads them and never mutates them. The
+    queue is rewritten whole on every write, so its md5 changes on every filing
+    anywhere in the fleet; but a write changes one line of it, so each line's
+    value is also kept under the md5 of that line, and a changed file parses only
+    its changed lines. A file that is not valid UTF-8 is not memoized: the
+    streaming loop serves it, so the lines before the bad byte are read and the
+    decode error is raised where that loop always raised it. OSError propagates,
+    as open() did.
+    """
+    with open(jsonl_path, "rb") as f:
+        raw = f.read()
+    digest = hashlib.md5(raw).hexdigest()
+    held = _file_memo_get("jsonl", jsonl_path)
+    if held is not None and held[0] == digest:
+        return held[1]
+    seen = held[2] if held is not None else {}
+    by_line = {}
+    values = []
+    # CR and LF are single bytes that never occur inside a UTF-8 multi-byte
+    # sequence, so splitting the bytes on them splits exactly where the
+    # text-mode loop splits the decoded text.
+    for line in raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n"):
+        line_md5 = hashlib.md5(line).digest()
+        value = by_line.get(line_md5, _UNSEEN)
+        if value is _UNSEEN:
+            value = seen.get(line_md5, _UNSEEN)
+        if value is _UNSEEN:
+            try:
+                text = line.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                return _jsonl_objects_streamed(jsonl_path)
+            value = _NO_VALUE
+            if text:
+                try:
+                    value = json.loads(text)
+                except Exception:
+                    pass
+        by_line[line_md5] = value
+        if value is not _NO_VALUE:
+            values.append(value)
+    held = (digest, tuple(values), by_line)
+    _file_memo_put("jsonl", jsonl_path, held)
+    return held[1]
+
+
+def _board_read_paths(paths, type_filter=None):
+    """`_board_paths.read_paths`, with each file's records kept under the md5 of
+    its bytes: the same (records, missing) for the same files. Only the day's
+    live segment of a channel changes between filings.
+
+    A truthy `type_filter` keeps only the records whose "type" equals it, which
+    is the first test `_scan_affects_tags` applies to a record. The coordination
+    channel held 24,266 records here, and that scan reads only its review
+    requests, so only those are kept. The records are shared with the memo, so
+    a caller reads them and never mutates them.
+    """
+    records = []
+    missing = []
+    for p in paths:
+        p = Path(p)
+        try:
+            with open(p, "rb") as fh:
+                raw = fh.read()
+        except FileNotFoundError as exc:
+            missing.append({"path": str(p), "reason": "evicted", "error": str(exc)})
+            continue
+        except OSError as exc:
+            missing.append({"path": str(p), "reason": "unreadable", "error": str(exc)})
+            continue
+        kind = ("board", type_filter or None)
+        digest = hashlib.md5(raw).hexdigest()
+        held = _file_memo_get(kind, p)
+        if held is None or held[0] != digest:
+            kept = []
+            text = _universal_newlines(raw.decode("utf-8", "replace"))
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and (
+                        not type_filter or obj.get("type") == type_filter):
+                    kept.append(obj)
+            held = (digest, tuple(kept))
+            _file_memo_put(kind, p, held)
+        records.extend(held[1])
+    return records, missing
+
+
 def _recurring_goal_ids(world_dir):
     """Goal ids of RECURRING goals across the world + every per-agent queue.
 
@@ -703,20 +864,12 @@ def _recurring_goal_ids(world_dir):
         try:
             if not jp.exists():
                 continue
-            with open(jp, "r", encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        asp = json.loads(line)
-                    except Exception:
-                        continue
-                    for g in asp.get("goals", []) or []:
-                        if isinstance(g, dict) and g.get("recurring") is True:
-                            gid = g.get("id")
-                            if gid:
-                                ids.add(gid)
+            for asp in _jsonl_objects(jp):
+                for g in asp.get("goals", []) or []:
+                    if isinstance(g, dict) and g.get("recurring") is True:
+                        gid = g.get("id")
+                        if gid:
+                            ids.add(gid)
         except Exception:
             continue
     return ids
@@ -1682,7 +1835,7 @@ def _check_insight_triggers(goal, file_paths, self_agent, world_dir,
     cutoff = dt.datetime.now() - dt.timedelta(hours=48)
     entries = []
     try:
-        records, missing = read_paths(findings_paths)
+        records, missing = _board_read_paths(findings_paths)
         faults = [m for m in (missing or []) if m.get("reason") == "unreadable"]
         if faults:
             print("warning: findings channel window shortened by %d unreadable "
@@ -1756,7 +1909,8 @@ def _check_insight_triggers(goal, file_paths, self_agent, world_dir,
     }
 
 
-def _board_channel_records(world_dir: Optional[Path], channel: str):
+def _board_channel_records(world_dir: Optional[Path], channel: str,
+                           type_filter=None):
     """Every record of one board channel, through the path-list seam ().
 
     Replaces three hardcoded `world_dir / "board" / "<channel>.jsonl"` opens.
@@ -1770,6 +1924,9 @@ def _board_channel_records(world_dir: Optional[Path], channel: str):
     nothing rather than blocking a filing. That is deliberate here and is the
     opposite of the choice `insight-trigger-gate` makes, because this gate
     REFUSES work on a hit -- a read fault must not manufacture a refusal.
+
+    A truthy `type_filter` returns only the records of that "type"
+    (`_board_read_paths`, g-378-13964).
     """
     if world_dir is None:
         return []
@@ -1778,7 +1935,7 @@ def _board_channel_records(world_dir: Optional[Path], channel: str):
                               include_archive=False)
         if not paths:
             return []
-        records, missing = read_paths(paths)
+        records, missing = _board_read_paths(paths, type_filter)
         faults = [m for m in (missing or []) if m.get("reason") == "unreadable"]
         if faults:
             print("warning: %s channel window shortened by %d unreadable path(s): %s"
@@ -1801,7 +1958,7 @@ def _scan_affects_tags(world_dir: Optional[Path], channel: str, type_filter,
     """
     expected = set()
     try:
-        for rec in _board_channel_records(world_dir, channel):
+        for rec in _board_channel_records(world_dir, channel, type_filter):
             if type_filter and rec.get("type") != type_filter:
                 continue
             ts = rec.get("timestamp") or rec.get("posted_at") or rec.get("created")
@@ -2201,24 +2358,18 @@ def _iter_pending_goals_from_jsonl(jsonl_path: Path, proposed_id: str,
     if not jsonl_path.exists():
         return
     try:
-        with open(jsonl_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
+        for asp in _jsonl_objects(jsonl_path):
+            asp_id = asp.get("id") or ""
+            for g in asp.get("goals", []) or []:
+                if not isinstance(g, dict):
                     continue
-                try:
-                    asp = json.loads(line)
-                except Exception:
+                if statuses is not None and g.get("status") not in statuses:
                     continue
-                asp_id = asp.get("id") or ""
-                for g in asp.get("goals", []) or []:
-                    if not isinstance(g, dict):
-                        continue
-                    if statuses is not None and g.get("status") not in statuses:
-                        continue
-                    if proposed_id and g.get("id") == proposed_id:
-                        continue
-                    yield (asp_id, g)
+                if proposed_id and g.get("id") == proposed_id:
+                    continue
+                # A copy: the record is shared with the memo, and a caller that
+                # set a key on it would change what the next filing reads.
+                yield (asp_id, dict(g))
     except Exception:
         return
 
@@ -3040,9 +3191,27 @@ def _load_saturated_nodes(world_dir):
         return []
     tree_path = Path(world_dir) / "knowledge" / "tree" / "_tree.yaml"
     try:
-        with open(tree_path, "r", encoding="utf-8") as f:
-            tree = _yaml_safe_load(f)
-    except (OSError, yaml.YAMLError, UnicodeDecodeError):
+        with open(tree_path, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return []
+    # : the 3.3 MB index parses in about 2 s on every measurement-verb
+    # filing, for the handful of nodes that declare saturation. The answer is a
+    # pure function of the bytes, so it is kept under their md5.
+    digest = hashlib.md5(raw).hexdigest()
+    held = _file_memo_get("saturated", tree_path)
+    if held is None or held[0] != digest:
+        held = (digest, tuple(_saturated_nodes_from(raw)))
+        _file_memo_put("saturated", tree_path, held)
+    return [(key, node_file, list(topics)) for key, node_file, topics in held[1]]
+
+
+def _saturated_nodes_from(raw):
+    """`_load_saturated_nodes` over the tree index's bytes, read as the text-mode
+    open it replaces read them (UTF-8, universal newlines)."""
+    try:
+        tree = _yaml_safe_load(_universal_newlines(raw.decode("utf-8")))
+    except (yaml.YAMLError, UnicodeDecodeError):
         return []
     if not isinstance(tree, dict):
         return []

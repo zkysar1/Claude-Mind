@@ -288,6 +288,30 @@ def test_forge_filters_name_every_declared_suppressing_status():
         assert not missing, f"{rel} does not name suppressing status {missing} as a delimited token"
 
 
+_QUEUE_LOCAL_TOKENS = ("QUEUE-LOCAL IDS", "MIND_AGENT=<gap.registered_by>")
+
+
+def _missing_queue_local_tokens(body: str) -> list:
+    return [t for t in _QUEUE_LOCAL_TOKENS if t not in body]
+
+
+def test_tracker_recheck_carries_queue_local_ids_clause_in_both_skills():
+    """The `deferred-to-goal` tracker re-check is prose in TWO skills (guard-426: a copy
+    needs a drift check). A per-agent tracker id (g-001-NN) names a different goal in
+    every agent's queue, so a bare probe answers about the CALLER's goal and can void or
+    complete a live deferral from an unrelated one. Both copies must keep the clause
+    (rationale: core/config/rationale/gap-tracker-queue-local-ids.md).
+
+    The helper is positive-controlled first: a body without the clause must report BOTH
+    tokens missing, so a green result below cannot be a vacuous pass."""
+    assert _missing_queue_local_tokens("a body with no such clause") == list(_QUEUE_LOCAL_TOKENS)
+    for rel in (".claude/skills/aspirations-evolve/SKILL.md",
+                ".claude/skills/aspirations-spark/SKILL.md"):
+        body = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        missing = _missing_queue_local_tokens(body)
+        assert not missing, f"{rel} lost the tracker queue-local-ids clause: missing {missing}"
+
+
 # ---------------------------------------------------------------------------
 # Aggregate runner (mirrors the repo's def-main test convention)
 # ---------------------------------------------------------------------------

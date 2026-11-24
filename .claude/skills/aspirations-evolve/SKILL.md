@@ -817,8 +817,8 @@ Trigger evolution check — the system evaluates its own strategy and generates 
      this status, probe its tracker before honoring it:
      `Bash: aspirations-query.sh --goal-field id "{gap.resolution_tracked_by}" --full`
      — EITHER NAME WORKS: `goal_id` is a REGISTERED alias of `id` (`_goal_fields.py:113`).
-     SUPERSEDES the pre-2026-08-22 "only `id` is queryable" claim — re-measured on that
-     claim's own goal g-115-3767: 1 row BOTH ways (g-115-4430). Fail-CLOSED below unchanged.
+     QUEUE-LOCAL IDS (spark Phase 6.5): a per-agent tracker id (`g-001-NN`) is probed as
+     `MIND_AGENT=<gap.registered_by>`; an unattributable row is UNREADABLE (fail CLOSED).
      Then: `resolution_tracked_by` ABSENT or empty → the deferral names nothing to re-check and so
      could never self-clear; treat it as MALFORMED, set the gap back to `registered`, note why, and
      evaluate forge criteria normally. This is the ONE case that fails OPEN, deliberately — a
@@ -999,15 +999,14 @@ FOR EACH skill in flagged.skills:
     # FIELD NAME (g-115-1403): skill-discovery.py emits the skill name under
     # key "skill" (record["skill"]), NOT "name". Use skill.skill — skill.name
     # is None (silent schema drift, guard-359). Do NOT "correct" it back.
-    # Bounded: one goal per skill at a time. The goal-selector and
-    # aspirations-execute prevent duplicate execution; this guard prevents
-    # duplicate FILING while a prior follow-up is still active. Resolved
-    # goals do not block re-filing — if a prior investigation closed
-    # without addressing the silence, we want a fresh signal.
-    # PROBE THE SKILL NAME ALONE — not a keyword list, not an exact
-    # origin_signal (its status suffix drifts). Both miss owners. rb-8741.
+    # Bounded: one goal per skill at a time. Execution is already deduped; this
+    # prevents duplicate FILING while a follow-up is active. Resolved goals do not
+    # block re-filing: a missed silence earns a fresh signal.
+    # PROBE THE SKILL NAME ALONE on title AND description, never a keyword list
+    # or an exact origin_signal (its status suffix drifts): rb-8741, rb-5532.
     Bash: aspirations-query.sh --title-contains "{skill.skill}"
-    IF any returned goal has status in (pending, in-progress, blocked):
+    Bash: aspirations-query.sh --description-contains "{skill.skill}"
+    IF any goal in either result has status in (pending, in-progress, blocked, candidate):
         Log: "DISCOVERY AUDIT: {skill.skill} already has active follow-up — skipping"
         continue
 

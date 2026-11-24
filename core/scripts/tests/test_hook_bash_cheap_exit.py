@@ -90,6 +90,8 @@ CRED = _credential_script()
 HOOK_WORLD = _hook_world()
 # The hooks that read the world see HOOK_WORLD, wrapper and body alike; every other gate keeps the ambient world.
 GATE_ENV = {g: {"MIND_WORLD": HOOK_WORLD} for g in ("merge-hold-advisory-gate", "bash-store-write-guard")}
+# The tail-devnull gate denies only on Windows; pinning the platform keeps its rows meaning the same on every box.
+GATE_ENV["tail-devnull-wait-gate"] = {"TAIL_DEVNULL_GATE_PLATFORM": "windows"}
 # Store rows are command text: the guard never opens the file, and exempts any path holding a temp marker (/tmp/, /temp/,
 # /scratch/), which a checkout's own world can sit under. A fixed path keeps the rows independent of where the suite runs.
 STORE = "/srv/acme-mind/world"
@@ -299,6 +301,22 @@ GATES = {
             ("echo while", False),
         ],
         ["pgrep|pkill|(while|until).*sleep"],
+    ),
+    # denies only on Windows: GATE_ENV pins TAIL_DEVNULL_GATE_PLATFORM=windows for this gate
+    "tail-devnull-wait-gate": (
+        CORE_SCRIPTS / "tail-devnull-wait-gate.sh",
+        CORE_SCRIPTS / "tail-devnull-wait-gate.py",
+        [
+            ("timeout 300 tail -f /dev/null", True),
+            ("tail -F /dev/null &", True),
+            ("bash -c 'tail -f /dev/null'", True),
+            ("timeout 300 tail --pid=1234 -f /dev/null", False),
+            ("timeout 300 sleep 330", False),
+            ("tail -f log.txt", False),
+            ("grep 'tail -f /dev/null' notes.md", False),
+            ("ls -la", False),
+        ],
+        ["tail.*/dev/null"],
     ),
     # fires only when run_in_background is the JSON literal true; the third element of a row adds tool_input keys
     "trailing-echo-exit-gate": (

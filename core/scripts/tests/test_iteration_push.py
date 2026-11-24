@@ -1873,9 +1873,10 @@ def _install_ledger_attrs(repo: Path, pattern: str = "agents/*/aspirations.jsonl
 
 
 def _install_ledger_driver(repo: Path) -> None:
-    """Unversioned half: the DRIVER, registered per-clone by install-git-hooks.sh."""
-    _must(repo, "config", "merge.ayoai-ledger.driver",
-          f"{BASH} {CORE_SCRIPTS / 'git-merge-ayoai-ledger.sh'} %O %A %B %P")
+    """Unversioned half: the DRIVER, registered per-clone by install-git-hooks.sh. git runs the
+    command through sh, so it is _LEDGER_DRIVER's form: an unquoted Windows BASH path split at its
+    space and lost its backslashes there, and the driver never ran (guard-581)."""
+    _must(repo, "config", "merge.ayoai-ledger.driver", _LEDGER_DRIVER)
     _must(repo, "config", "merge.ayoai-ledger.name", "test ledger merge")
 
 
@@ -2140,6 +2141,9 @@ def _recovery_dirty_fixture(tmp_path, rel, base, incoming, local):
     the dirt meeting git only at the recovery merge. Under the integrate arm's
     own flags (no throttle) the same state blocks at the FIRST merge instead."""
     origin, a, b = _clone_pair(tmp_path)
+    # Every write here is LF, so check out LF too, as on Linux: Git for Windows' system gitconfig sets
+    # core.autocrlf=true, and the merge would write the incoming bytes back as CRLF.
+    _must(a, "config", "core.autocrlf", "false")
     _seed_and_sync(a, b, {rel: base})
     _must(a, "fetch", "origin", "main")        # prime FETCH_HEAD so the throttle holds
     _put(b / rel, incoming)
@@ -3495,6 +3499,7 @@ def _stale_tree(tmp_path: Path, command: str = _LEDGER_DRIVER):
     """A cache copy OLDER than HEAD with a row of its own, and a peer's newer rows incoming:
     (origin, a, b, the cache's bytes, the incoming bytes)."""
     origin, a, b = _clone_pair(tmp_path)
+    _must(a, "config", "core.autocrlf", "false")    # LF writes, LF checkouts (as in _recovery_dirty_fixture)
     _register_ledger_driver(a, command)
     _seed_and_sync(a, b, {_STORE: _rows("r1", "r2", "r3", "r4", "r5")})
     incoming = _rows("r1", "r2", "r3", "r4", "r5", "r6", "r7")
@@ -3643,6 +3648,7 @@ _DAY = "agents/alpha/journal/2026/10/2026-10-27.md"
 def _journal_tree(tmp_path: Path, cache: bytes):
     """A journal day a peer rewrote one section of, and a cache copy of it: (origin, a)."""
     origin, a, b = _clone_pair(tmp_path)
+    _must(a, "config", "core.autocrlf", "false")    # LF writes, LF checkouts (as in _recovery_dirty_fixture)
     with open(a / ".git" / "info" / "attributes", "a", encoding="utf-8", newline="\n") as f:
         f.write("agents/*/journal/**/*.md merge=ayoai-journal-md\n")
     _must(a, "config", "merge.ayoai-journal-md.driver",

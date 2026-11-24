@@ -138,8 +138,9 @@ def _act_as(monkeypatch, cloud, machine_id):
 
 
 def _manifest(cloud, machine_id) -> dict:
+    from _manifest_read import read_manifest
     p = cloud["root"] / machine_id / "_owncloud_rt" / "owncloud-sync-manifest.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    return read_manifest(p, {})
 
 
 def _snap(cloud, monkeypatch, machine_id) -> dict:

@@ -237,6 +237,28 @@ def _invocation_lines(path: Path, needle: str) -> list[str]:
     return hits
 
 
+def _banner_runner_callers(repo):
+    roots = [repo / "core" / "scripts", repo / ".claude", repo / "mind_api"]
+    callers = []
+    for root in roots:
+        if not root.exists():
+            continue
+        for p in root.rglob("*"):
+            if p.suffix not in (".py", ".sh") or not p.is_file():
+                continue
+            # A linked worktree under .claude/worktrees is another checkout, not this
+            # tree: a stale copy of a caller there must not count ().
+            if p.relative_to(repo).parts[:2] == (".claude", "worktrees"):
+                continue
+            if p.name.startswith("context-budget-banner"):
+                continue  # the script itself
+            if "tests" in p.parts:
+                continue  # a test invoking it is not production wiring
+            for line in _invocation_lines(p, "context-budget-banner"):
+                callers.append(f"{p.relative_to(repo)}: {line[:100]}")
+    return callers
+
+
 def test_the_banner_has_at_least_one_runner_caller():
     """The regression that started this goal, stated as a population check.
 
@@ -254,24 +276,20 @@ def test_the_banner_has_at_least_one_runner_caller():
     as good as `_invocation_lines`; that is why the helper carries its own
     positive and negative cases below rather than being trusted from here.
     """
-    roots = [REPO / "core" / "scripts", REPO / ".claude", REPO / "mind_api"]
-    callers = []
-    for root in roots:
-        if not root.exists():
-            continue
-        for p in root.rglob("*"):
-            if p.suffix not in (".py", ".sh") or not p.is_file():
-                continue
-            if p.name.startswith("context-budget-banner"):
-                continue  # the script itself
-            if "tests" in p.parts:
-                continue  # a test invoking it is not production wiring
-            for line in _invocation_lines(p, "context-budget-banner"):
-                callers.append(f"{p.relative_to(REPO)}: {line[:100]}")
+    callers = _banner_runner_callers(REPO)
     assert callers, (
         "context-budget-banner.sh has NO runner caller — every consultation is "
         "back to being LLM prose, which is the exact g-115-9588 defect"
     )
+
+
+def test_runner_caller_scan_skips_a_linked_worktree_under_dot_claude(tmp_path):
+    """: a stale caller under .claude/worktrees is not production wiring."""
+    (tmp_path / ".claude" / "worktrees" / "w1").mkdir(parents=True)
+    (tmp_path / ".claude" / "worktrees" / "w1" / "a.sh").write_text("bash core/scripts/context-budget-banner.sh\n")
+    (tmp_path / ".claude" / "hooks").mkdir(parents=True)
+    (tmp_path / ".claude" / "hooks" / "b.sh").write_text("bash core/scripts/context-budget-banner.sh\n")
+    assert [Path(c.split(":")[0]).as_posix() for c in _banner_runner_callers(tmp_path)] == [".claude/hooks/b.sh"]
 
 
 def test_both_narrowing_paths_still_invoke_the_banner():

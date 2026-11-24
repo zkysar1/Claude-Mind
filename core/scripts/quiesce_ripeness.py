@@ -1,4 +1,4 @@
-"""Quiesce-window ripeness evaluator — pure parse + verdict, no I/O side effects.
+"""Quiesce-window ripeness evaluator — pure parse + verdict, behind a thin I/O edge (main).
 
 WHAT THIS OWNS. `world/conventions/fleet-quiesce-window.md` states that ripeness
 "is evaluated on a recurring cadence so the SYSTEM surfaces 'the window is ripe'
@@ -29,17 +29,29 @@ machine-readable signal, NOT ground truth: it can be stale in BOTH directions. A
 row silently dropped for a terminal goal would hide exactly the disagreement a
 human needs to see, so the drop is always named in the payload.
 
-Pure: no file reads, no network, no writes. The caller supplies the markdown text
-and a goal-status map; this returns a verdict dict. That split is what lets the
-whole ladder be unit-tested without a world.
+The verdict functions are pure: no file reads, no network, no writes. The caller
+supplies the markdown text and a goal-status map; they return a verdict dict. That
+split is what lets the whole ladder be unit-tested without a world. The I/O edge
+(main, at the bottom) gathers those inputs and writes the stamp; it takes its
+goal-store query as a parameter, so a test drives it the same way (g-115-15761).
 """
 from __future__ import annotations
 
+import datetime
+import json
 import re
-from typing import Any, Dict, List, Optional
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-# Terminal goal statuses — a row pointing at one of these has already run.
-TERMINAL = frozenset({"completed", "skipped", "expired"})
+# Terminal goal statuses — a row pointing at one of these has already run. This is
+# the engine's own set (aspirations.TERMINAL_GOAL_STATUSES), kept as a LITERAL
+# because this module is stdlib-only; tests/test_quiesce_ripeness.py pins the copy.
+# It held three of the five once: a row naming a goal that was decomposed into
+# children, or superseded by another, counted as ready work ().
+TERMINAL = frozenset({"completed", "skipped", "expired", "decomposed", "superseded"})
 
 # Criterion (a) floor, from the convention: "the window-READY items total >= 30
 # min of work. Below 30 min the ceremony costs more than the work."
@@ -95,16 +107,23 @@ QUIESCE_DEFER_TOKENS = ("quiesce", "quiet-window")
 def is_quiesce_frozen_defer(defer_reason: Optional[str]) -> bool:
     """True when a goal's defer_reason registers it as waiting on a quiesced fleet.
 
-    Single source of truth for criterion (b). The shell wrapper calls THIS —
-    it must not re-inline a substring test, or the two drift the next time the
+    Single source of truth for criterion (b). The defer scan (gather_goal_state)
+    calls THIS; nothing may re-inline a substring test, or the two drift the next time the
     registration vocabulary moves (which is exactly how the 2026-09-05 gap
     opened: the vocabulary moved on 2026-08-23 and the inline test did not).
     """
     return any(t in (defer_reason or "").lower() for t in QUIESCE_DEFER_TOKENS)
 
 
-_GOAL_ID_RE = re.compile(r"\bg-\d{1,4}-\d+\b")  # seq is open-ended: guard-1161
-_ROW_RE = re.compile(r"^\|\s*(Q\d+)\s*\|(.*)$")
+# One goal-id grammar for both readers of the convention -- the manifest's goal
+# cells and the master marker below -- so the two cannot drift apart (rb-13175).
+_GOAL_ID_BODY = r"g-\d{1,4}-\d+"  # seq is open-ended: guard-1161
+_GOAL_ID_RE = re.compile(r"\b" + _GOAL_ID_BODY + r"\b")
+# The first cell of a manifest row: Q<N>, however an author decorated it (bold,
+# code, italics) and with a suffix for a split item (Q5a). A row whose id was bold
+# or suffixed used to be dropped without a word, and a dropped READY row is
+# invisible: there is nothing to count and nothing to warn about ().
+_Q_ID_RE = re.compile(r"^[*\x60_\s]*(Q\d+[A-Za-z0-9.\-]*)[*\x60_\s]*$")
 # Ranges use an EN DASH in this file ("~70–90 min"), not a hyphen. Matching only
 # ASCII '-' silently reads "70–90" as the single number 70 with trailing junk;
 # it happens to land on the conservative value here, so it would never announce
@@ -122,6 +141,15 @@ _MINUTES_RE = re.compile(r"(\d+)\s*(?:[-–—]\s*(\d+)\s*)?m", re.IGNORECASE)
 _READY_WORD_RE = re.compile(r"(?<![A-Z0-9])YES(?![A-Z0-9])")
 _DONE_WORD_RE = re.compile(r"(?<![A-Z0-9])(?:DONE|TOMBSTONE[DS]?|ABANDONED)(?![A-Z0-9])")
 
+# Struck-through text is retracted text: a cell that strikes out YES or DONE does
+# not claim it. GFM ~~x~~, and the HTML forms an author may use instead.
+_STRUCK_RE = re.compile(r"~~.*?~~|<(del|s|strike)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+
+
+def _live_text(cell: str) -> str:
+    """The cell upper-cased, with its struck-through spans removed."""
+    return _STRUCK_RE.sub(" ", cell).upper()
+
 
 def _cell_says_done(cell: str) -> bool:
     """True when the readiness cell is a tombstone rather than a readiness claim.
@@ -130,11 +158,24 @@ def _cell_says_done(cell: str) -> bool:
     tokens ("DONE ... do not re-run" alongside a stale bold YES elsewhere in the
     row), and reading it as ready would re-admit finished work.
     """
-    return bool(_DONE_WORD_RE.search(cell.upper()))
+    return bool(_DONE_WORD_RE.search(_live_text(cell)))
+
+
+# A cell whose HEAD says NO is not ready, whatever it says later. A not-ready
+# cell naturally names the condition that would make it ready ("NO -- ... set
+# YES once a target is chosen"), and the whole-word YES test read exactly that
+# as ready: caught while writing a row on 2026-11-23, and a false ready is the
+# costly error. The head is the first WORD of the cell: whatever precedes it that
+# is not a letter is decoration, however an author dressed it (bold, code, an
+# emoji, a dash, brackets, a date). A list of known decorations was the first
+# version of this and it missed an hourglass, a warning sign and N/A ().
+# NOTE and NONE are not NO; N/A is.
+_HEAD_NO_RE = re.compile(r"^[^A-Z]*(?:NOT?|N/A)(?![A-Z0-9])")
 
 
 def _cell_says_ready(cell: str) -> bool:
-    return bool(_READY_WORD_RE.search(cell.upper()))
+    up = _live_text(cell)
+    return not _HEAD_NO_RE.match(up) and bool(_READY_WORD_RE.search(up))
 
 
 def parse_minutes(cell: str) -> Optional[int]:
@@ -186,30 +227,70 @@ def _split_cells(rest: str) -> List[str]:
     return cells
 
 
-def parse_rows(markdown: str) -> List[Dict[str, Any]]:
-    """Extract manifest rows from the convention's markdown.
+# The manifest's columns by HEADER NAME, each matched on a normalised prefix: the
+# live header says "Owner" where a fixture says "Who", and "Why quiesce is REQUIRED
+# (evidence)" where another says "Why". Position is not a contract: a positional
+# read (cells[4] is the estimate) shifted silently whenever a column was inserted
+# mid-table, with no error and no failing test (guard-3457). Underscores are NOT
+# stripped from the names as emphasis (review_by would become reviewby).
+_COLUMNS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("item", ("item",)),
+    ("why", ("why",)),
+    ("shape", ("shape",)),
+    ("who", ("who", "owner")),
+    ("est", ("est",)),
+    ("ready", ("window-ready", "window ready")),
+)
 
-    Rows are identified by a leading `| Q<N> |` cell. The file also contains
-    OUTCOME tables keyed by the same Q-ids (`| Q2 | ✅ 4/4 passed ... |`), so a
-    row is only admitted when it has the manifest table's 7-column shape. The
-    outcome tables are 2-column, which is what separates them -- not their
-    position in the file, which moves every time a window is held. Columns are
-    split on unescaped pipes only (see _split_cells).
-    """
-    rows: List[Dict[str, Any]] = []
-    for line in markdown.splitlines():
-        m = _ROW_RE.match(line.strip())
-        if not m:
+
+def _header_name(cell: str) -> str:
+    return re.sub(r"[*\x60]", "", cell).strip().lower()
+
+
+def _split_row(line: str) -> Optional[Tuple[str, List[str]]]:
+    """(first cell, the cells after it) of a table line, or None for any other line."""
+    s = line.strip()
+    if not s.startswith("|"):
+        return None
+    cells = [c.strip() for c in _split_cells(s[1:])]
+    if len(cells) > 1 and not cells[-1]:
+        cells.pop()  # the closing pipe
+    return cells[0], cells[1:]
+
+
+def _read_table(block: List[str], first_line: int, rows: List[Dict[str, Any]],
+                problems: List[str]) -> None:
+    """Add the manifest rows of one table to rows, or say why it cannot be read."""
+    qrows: List[Tuple[str, List[str]]] = []
+    for line in block:
+        parts = _split_row(line)
+        m = _Q_ID_RE.match(parts[0]) if parts else None
+        if m and len(parts[1]) >= 6:
+            qrows.append((m.group(1), parts[1]))
+    if not qrows:
+        return  # no row of the manifest's width: an outcome table, or not a table of ours
+    head = _split_row(block[0])
+    names = [_header_name(c) for c in head[1]] if head else []
+    col: Dict[str, int] = {}
+    for field, prefixes in _COLUMNS:
+        for idx, name in enumerate(names):
+            if name.startswith(prefixes):
+                col[field] = idx
+                break
+    missing = [prefixes[0] for field, prefixes in _COLUMNS if field not in col]
+    if missing:
+        problems.append(
+            f"the manifest table at line {first_line} has no column named "
+            f"{', '.join(missing)} (header: {' | '.join(names)})")
+        return
+    width = max(col.values()) + 1
+    for qid, cells in qrows:
+        if len(cells) < width:
+            problems.append(
+                f"{qid} has {len(cells)} cells, the header at line {first_line} needs {width}")
             continue
-        qid, rest = m.group(1), m.group(2)
-        cells = [c.strip() for c in _split_cells(rest)]
-        # Trailing empty cell from the row's closing pipe.
-        if cells and not cells[-1]:
-            cells.pop()
-        if len(cells) < 6:
-            # 2-column outcome-record row, not a manifest row.
-            continue
-        item, why, shape, who, est, ready = cells[0], cells[1], cells[2], cells[3], cells[4], cells[5]
+        item, shape, who = cells[col["item"]], cells[col["shape"]], cells[col["who"]]
+        est, ready = cells[col["est"]], cells[col["ready"]]
         goal_ids = _GOAL_ID_RE.findall(item)
         rows.append({
             "qid": qid,
@@ -223,7 +304,66 @@ def parse_rows(markdown: str) -> List[Dict[str, Any]]:
             "done": _cell_says_done(ready),
             "ready_claimed": _cell_says_ready(ready) and not _cell_says_done(ready),
         })
-    return rows
+
+
+def parse_manifest(markdown: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Manifest rows, and the reasons any manifest-shaped table could not be read.
+
+    A table is the manifest when it holds a row keyed Q<N> of the manifest's width
+    (six cells after the id). The outcome tables are keyed by the SAME Q-ids but are
+    two columns wide, which is what separates them -- not their place in the file,
+    which moves every time a window is held. Columns are then found by header name
+    (see _COLUMNS), split on unescaped pipes only (see _split_cells). A header that
+    does not name every column, or a row too narrow for its header, is a PROBLEM and
+    never a guess: evaluate() refuses to score, because a positional guess reads the
+    wrong cell as the readiness claim without a word (g-115-15761).
+    """
+    rows: List[Dict[str, Any]] = []
+    problems: List[str] = []
+    lines = markdown.splitlines()
+    i = 0
+    while i < len(lines):
+        if not lines[i].lstrip().startswith("|"):
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and lines[j].lstrip().startswith("|"):
+            j += 1
+        _read_table(lines[i:j], i + 1, rows, problems)
+        i = j
+    return rows, problems
+
+
+def parse_rows(markdown: str) -> List[Dict[str, Any]]:
+    """The manifest rows alone; parse_manifest also says what it could not read."""
+    return parse_manifest(markdown)[0]
+
+
+# The ONE machine-read line naming the CURRENT master quiet-window goal, at the
+# start of a line: `<!-- quiet-window-master: <goal-id> -->`. Two readers share
+# it: `evaluate` below, and the domain script that files new window members under
+# the master. Prose that keeps the history of masters is not a "current" value:
+# that script's first version matched the registration sentence, took the first
+# of two, and filed a member under a superseded master (2026-11-23).
+# ANCHORED AT LINE START on purpose (guard-6989): a document that explains the
+# marker quotes it mid-line, and an unanchored match would turn documenting the
+# marker into setting it.
+_MASTER_MARKER_RE = re.compile(
+    r"^<!--\s*quiet-window-master:\s*(" + _GOAL_ID_BODY + r")\s*-->", re.MULTILINE)
+
+
+def parse_master_markers(markdown: str) -> List[str]:
+    """Distinct goal ids named by master-marker lines, in file order.
+
+    The caller owns the policy for anything but exactly one id. A reader that ACTS
+    on the master must refuse: filing a member under the wrong goal is the failure
+    the marker exists to prevent. `evaluate` excludes nothing and says so.
+    """
+    ids: List[str] = []
+    for gid in _MASTER_MARKER_RE.findall(markdown):
+        if gid not in ids:
+            ids.append(gid)
+    return ids
 
 
 # Sentinel marking the ONE line this tool owns in the convention. A dedicated
@@ -235,8 +375,25 @@ def parse_rows(markdown: str) -> List[Dict[str, Any]]:
 # would fork the instrument"). One owner per line, in both directions.
 STAMP_SENTINEL = "<!-- ripeness-stamp -->"
 
+# The stamp's SLOT is the first line that is the sentinel and nothing else, followed
+# by a stamp line (or by nothing, at the end of the file). A document that explains
+# the stamp quotes the sentinel mid-line, and a substring match took that prose for
+# the slot and overwrote the line after it (; the master marker above is
+# anchored at the line start for the same reason, guard-6989).
+STAMP_LINE_PREFIX = "**Last evaluated"
 
-def render_stamp(result: Dict[str, Any], now_iso: str) -> str:
+
+def _stamp_slot(lines: List[str]) -> Optional[int]:
+    """Index of the sentinel line of the stamp slot, or None when there is none."""
+    for i, line in enumerate(lines):
+        if line.strip() != STAMP_SENTINEL:
+            continue
+        if i + 1 >= len(lines) or lines[i + 1].startswith(STAMP_LINE_PREFIX):
+            return i
+    return None
+
+
+def render_stamp(result: Dict[str, Any], now_iso: str, key: Optional[str] = None) -> str:
     """One line recording that an evaluation HAPPENED, and what it said.
 
     Written on GO **and on HOLD**. The hold case is the load-bearing one and the
@@ -246,41 +403,127 @@ def render_stamp(result: Dict[str, Any], now_iso: str) -> str:
     "nobody is evaluating". A stamp that only appeared when ripe would reproduce
     the original defect exactly (guard-2352 -- a recorder placed only on the fire
     path is absent precisely on the population you need to account for).
+
+    `key` (from `notify_decision`) rides at the end of the line as an HTML
+    comment, invisible when the markdown renders, so the next run can tell a GO
+    it already reported from a new one.
     """
     counts = result["counts"]
+    tail = f" <!-- report-key: {key} -->" if key is not None else ""
     return (
         f"**Last evaluated: {now_iso} — {result['verdict']}** — {result['reason']}. "
         f"({counts['ready']} ready / {result['total_ready_minutes']} min, "
         f"{counts['stale_row']} stale-row, {counts['tombstoned']} tombstoned, "
         f"{counts['unverifiable']} unverifiable; "
         f"auto-written by `core/scripts/quiesce-ripeness-check.sh --update-verdict`.)"
+        f"{tail}"
     )
 
 
+# A GO IS REPORTED ONCE. The recurring sweep notifies the owner on every GO, so a
+# standing GO -- members registered, the window date still pending -- re-sent the
+# same report on every run, about 10.7 h apart (measured 2026-11-23, when two
+# registered host-reboot members made the verdict GO for weeks ahead of the
+# window). The stamp line now carries the CONTENT of the verdict, and a GO
+# notifies only when that content changes: the verdict, the counted members, or
+# the ready rows. Content, never a time window (rb-9388): a TTL cannot tell a
+# report that was handled from one that merely waited long enough.
+REPORT_KEY_RE = re.compile(r"<!-- report-key: (.*?) -->")
+
+
+def report_key(result: Dict[str, Any]) -> str:
+    """Verdict, counted members and ready rows, each sorted and de-duplicated.
+
+    Sorted because the defer scan lists goals in store order, which moves when a
+    goal changes status: an order change is not news.
+    """
+    members = ",".join(sorted({g for g in result.get("quiesce_deferred_goals") or [] if g}))
+    ready = ",".join(sorted({r.get("qid") or "" for r in result.get("ready") or []}))
+    return f"{result['verdict']};members={members};ready={ready}"
+
+
+def previous_report_key(markdown: str) -> Optional[str]:
+    """The key in the stamp line, or None: no stamp slot, no line after it, or a
+    stamp written before keys existed. None never equals a key, so the first GO
+    after any of those notifies."""
+    lines = markdown.splitlines()
+    i = _stamp_slot(lines)
+    if i is None or i + 1 >= len(lines):
+        return None
+    m = REPORT_KEY_RE.search(lines[i + 1])
+    return m.group(1) if m else None
+
+
+def notify_decision(
+    result: Dict[str, Any], prev_key: Optional[str], degraded: bool = False
+) -> Tuple[bool, Optional[str]]:
+    """Return (notify, key to stamp).
+
+    Only a GO notifies, and only when its key differs from the stamped one. The
+    suppression sits BELOW the read-quality guards (guard-6943): a run that could
+    not be trusted -- CANNOT-EVALUATE, or `degraded` (the caller's read of the goal
+    store was incomplete: a scan or lookup failed, or the scan read no goals) --
+    never suppresses a GO and never overwrites the stamped key, so a
+    bad read can neither silence a report nor reset what the next sound run
+    compares against.
+    """
+    is_go = result["verdict"] == "GO"
+    if degraded or result["verdict"] == "CANNOT-EVALUATE":
+        return is_go, prev_key
+    key = report_key(result)
+    return is_go and key != prev_key, key
+
+
 def apply_stamp(markdown: str, stamp: str) -> Optional[str]:
-    """Replace the line after STAMP_SENTINEL. None when the sentinel is absent.
+    """Replace the line after the sentinel. None when there is no stamp slot.
 
     Returns None rather than inserting the sentinel: a tool that creates its own
     write target on a file it does not find as expected will happily stamp a
-    renamed, moved, or half-migrated document. Absent sentinel is a condition for
-    the caller to report, not to repair.
+    renamed, moved, or half-migrated document. No slot is a condition for the
+    caller to report, not to repair -- and that includes a sentinel whose next line
+    is not a stamp, which means the document changed under the tool.
     """
     lines = markdown.splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        if STAMP_SENTINEL in line:
-            nl = "\n" if not stamp.endswith("\n") else ""
-            if i + 1 < len(lines):
-                lines[i + 1] = stamp + nl
-            else:
-                lines.append(stamp + nl)
-            return "".join(lines)
-    return None
+    i = _stamp_slot(lines)
+    if i is None:
+        return None
+    nl = "\n" if not stamp.endswith("\n") else ""
+    if i + 1 < len(lines):
+        lines[i + 1] = stamp + nl
+    else:
+        if not lines[i].endswith("\n"):
+            lines[i] += "\n"  # else the stamp is glued to the sentinel and no slot is found next run
+        lines.append(stamp + nl)
+    return "".join(lines)
+
+
+def _cannot_evaluate(n_rows: int, reason: str, counted: List[str],
+                     master_info: Dict[str, Any], unregistered: List[str]) -> Dict[str, Any]:
+    """The refusal payload: no verdict beats a plausible wrong one."""
+    return {
+        "verdict": "CANNOT-EVALUATE",
+        "criterion_a": False,
+        "criterion_b": False,
+        "total_ready_minutes": 0,
+        "batch_floor_minutes": BATCH_FLOOR_MINUTES,
+        "reason": reason,
+        "counts": {
+            "rows_parsed": n_rows, "ready": 0, "stale_row": 0,
+            "tombstoned": 0, "not_ready": 0, "unverifiable": 0,
+            "unscoreable_estimate": 0,
+        },
+        "ready": [], "stale_row": [], "unverifiable": [], "unscoreable_estimate": [],
+        "quiesce_deferred_goals": counted,
+        "master": master_info,
+        "unregistered_quiesce_mentions": unregistered,
+    }
 
 
 def evaluate(
     markdown: str,
     goal_status: Optional[Dict[str, Dict[str, Any]]] = None,
     quiesce_deferred: Optional[List[str]] = None,
+    defer_text: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Score the manifest and return a ripeness verdict.
 
@@ -297,10 +540,58 @@ def evaluate(
     `quiesce_deferred` is the list of goal ids frozen on
     `precondition_unmet:fleet_quiesced_window`, which the convention names as an
     independent criterion-(b) trigger.
+
+    `defer_text` maps those ids to their defer_reason. The master marked in
+    `markdown` never counts, and with exactly one master marked and the text
+    supplied, only goals whose defer NAMES the master count; the rest are listed
+    as `unregistered_quiesce_mentions`, not counted.
     """
     goal_status = goal_status or {}
     quiesce_deferred = quiesce_deferred or []
-    rows = parse_rows(markdown)
+    rows, problems = parse_manifest(markdown)
+
+    # CRITERION (b) MEMBERSHIP. The defer scan matches words, and two kinds of
+    # match each hold criterion (b) true for as long as they exist -- a GO that
+    # never ends, and the sweep notifies the owner on every GO. Measured
+    # 2026-11-23, 4 frozen goals: one was the MASTER, whose own defer waits for
+    # the owner to set the window date (it is the window, not work waiting on
+    # one); one was a 5,280-char defer that named ANOTHER deployment's quiesced
+    # window in passing. The registration convention makes every member's defer
+    # name the master, so with a master marked, members are the matches that name
+    # it: the registration gate's own predicate, not a narrower one (guard-1802).
+    # A match that does not name the master is LISTED, never dropped -- a goal
+    # nobody registered, or a mention not about this window; only a reader can
+    # say which. No marker, or an ambiguous one: every match counts, as before.
+    masters = parse_master_markers(markdown)
+    master = masters[0] if len(masters) == 1 else None
+    counted: List[str] = []
+    unregistered: List[str] = []
+    for g in quiesce_deferred:
+        if not g or g == master:
+            continue
+        text = (defer_text or {}).get(g)
+        if master and text is not None and not re.search(
+                r"\b" + re.escape(master) + r"\b", text):
+            unregistered.append(g)
+        else:
+            counted.append(g)  # no text is no evidence it is incidental
+    master_info = {
+        "marker": "one" if master else ("ambiguous" if masters else "absent"),
+        "ids": masters,
+        "goal_id": master,
+        "frozen_not_counted": bool(master) and master in quiesce_deferred,
+    }
+
+    # THE MANIFEST COULD NOT BE READ. A header that does not name every column, or a
+    # row narrower than its header, would be scored by guessing which cell is which,
+    # and a guess reads the wrong cell as the readiness claim without a word
+    # (). Refuse, and say which table.
+    if problems:
+        return _cannot_evaluate(
+            len(rows),
+            "the manifest could not be read: " + "; ".join(problems)
+            + ". Refusing to score rather than guess which cell is which.",
+            counted, master_info, unregistered)
 
     # WHOLESALE-LOOKUP-FAILURE GUARD. Individually, an absent goal is "unknown,
     # not terminal" -- deliberate, see the docstring. But if the manifest names
@@ -317,26 +608,15 @@ def evaluate(
     # permissive-direction. So: refuse to score, rather than score optimistically.
     named = [r["goal_id"] for r in rows if r["goal_id"]]
     if named and not goal_status:
-        return {
-            "verdict": "CANNOT-EVALUATE",
-            "criterion_a": False,
-            "criterion_b": False,
-            "total_ready_minutes": 0,
-            "batch_floor_minutes": BATCH_FLOOR_MINUTES,
-            "reason": (
+        return _cannot_evaluate(
+            len(rows),
+            (
                 f"status lookup returned NOTHING for all {len(named)} goal(s) named by the "
                 f"manifest -- the lookup failed rather than finding nothing. Refusing to "
                 f"score: with an empty status map every stale row counts and the batch "
                 f"inflates silently."
             ),
-            "counts": {
-                "rows_parsed": len(rows), "ready": 0, "stale_row": 0,
-                "tombstoned": 0, "not_ready": 0, "unverifiable": 0,
-                "unscoreable_estimate": 0,
-            },
-            "ready": [], "stale_row": [], "unverifiable": [], "unscoreable_estimate": [],
-            "quiesce_deferred_goals": list(quiesce_deferred),
-        }
+            counted, master_info, unregistered)
 
     ready: List[Dict[str, Any]] = []
     stale: List[Dict[str, Any]] = []
@@ -374,7 +654,7 @@ def evaluate(
     crit_a = total_minutes >= BATCH_FLOOR_MINUTES
 
     high_rows = [r for r in ready if str(r.get("live_priority", "")).upper() == "HIGH"]
-    crit_b_defer = [g for g in quiesce_deferred if g]
+    crit_b_defer = counted
     crit_b = bool(high_rows) or bool(crit_b_defer)
 
     reasons: List[str] = []
@@ -397,6 +677,20 @@ def evaluate(
         reasons.append(
             f"hold: {total_minutes} min ready < {BATCH_FLOOR_MINUTES} min floor "
             f"and no HIGH ready item or quiesce-deferred goal"
+        )
+    # Appended AFTER the hold line, so a HOLD still states its own reason.
+    if master_info["frozen_not_counted"]:
+        reasons.append(f"master {master} not counted (it is the window, not a member)")
+    if unregistered:
+        reasons.append(
+            f"{len(unregistered)} goal(s) mention a quiesced window without naming "
+            f"master {master}, not counted -- register any that wait on this window "
+            f"({', '.join(unregistered)})"
+        )
+    if master_info["marker"] == "ambiguous":
+        reasons.append(
+            f"quiet-window-master marker names {len(masters)} goals "
+            f"({', '.join(masters)}): no master excluded"
         )
 
     return {
@@ -438,4 +732,289 @@ def evaluate(
             for r in unscoreable
         ],
         "quiesce_deferred_goals": crit_b_defer,
+        "master": master_info,
+        "unregistered_quiesce_mentions": unregistered,
     }
+
+
+# ---------------------------------------------------------------------------
+# THE I/O EDGE (). Everything above is pure; everything below reads the
+# goal store and writes the stamp. It lives here and not in the shell wrapper so a
+# test can drive it with a stub query: the wrapper's embedded python used to be
+# exercised only by grepping its text, which says nothing about what it does when
+# a query fails (guard-1943).
+# ---------------------------------------------------------------------------
+
+# The non-terminal statuses the defer scan reads.
+SCANNED_STATUSES = ("pending", "blocked", "in-progress")
+
+STAMP_TARGET_NOT_FOUND = (
+    "STAMP TARGET NOT FOUND (sentinel absent, or the line after it is not a "
+    f"'{STAMP_LINE_PREFIX}' line) -- verdict line not written (checker refuses to "
+    "create its own write target)"
+)
+
+# A goal-store query: an argument list in, (exit code, stdout) out.
+Query = Callable[[List[str]], Tuple[int, str]]
+
+
+def _bash_query(script: str) -> Query:
+    # Imported here, not at the top: only the command-line path shells out, and the
+    # other reader of this module (host-reboot-check) needs no bash resolver.
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+
+    def run(args: List[str]) -> Tuple[int, str]:
+        p = subprocess.run(
+            bash_cmd(script, *args), stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding="utf-8", errors="replace")
+        return p.returncode, p.stdout
+    return run
+
+
+def _json_list(rc: int, text: str) -> Optional[list]:
+    """The list a query printed, or None when it did not print one: a non-zero exit,
+    text that is not JSON, or JSON that is not a list."""
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, list) else None
+
+
+def gather_goal_state(goal_ids: List[str], query: Query) -> Dict[str, Any]:
+    """The live status of the goals the manifest names, and the goals frozen on a window.
+
+    A query that failed, or printed anything but a list of goal records, is a FAILURE
+    named in "failures", never an empty answer (rb-245). The shell gave a failed scan
+    the same treatment as a scan that found nothing, so a partial read could flip a
+    standing GO to HOLD and re-arm its report (g-115-15761). An EMPTY list for one
+    goal id is a real answer -- no such record -- and is not a failure.
+
+    Per-goal lookups and not a derivation from the scans: absence from a non-terminal
+    dump cannot separate "completed" from "unreadable", and the evaluator treats those
+    oppositely (a stale row against an unknown one).
+    """
+    status: Dict[str, Dict[str, Any]] = {}
+    deferred: List[str] = []
+    defer_text: Dict[str, str] = {}
+    failures: List[str] = []
+    scanned = 0
+
+    def fail(why: str) -> None:
+        if why not in failures:
+            failures.append(why)
+
+    for gid in goal_ids:
+        arr = _json_list(*query(["--goal-field", "id", gid, "--full"]))
+        if arr is None:
+            fail(f"goal lookup {gid}")
+        elif arr:
+            g = arr[0]
+            if isinstance(g, dict) and g.get("goal_id"):
+                status[g["goal_id"]] = {"status": g.get("status"), "priority": g.get("priority")}
+            else:
+                fail(f"goal lookup {gid}: unreadable record")
+    # SUBSTRING scan over every non-terminal goal, not an exact-match query and not
+    # the structured prefix the convention names: --goal-field defer_reason is
+    # exact-match, and the goal actually frozen on this window carried prose
+    # (measured 2026-08-13). Which substrings is is_quiesce_frozen_defer's to say.
+    for s in SCANNED_STATUSES:
+        arr = _json_list(*query(["--goal-status", s, "--full"]))
+        if arr is None:
+            fail(f"scan {s}")
+            continue
+        for g in arr:
+            if not isinstance(g, dict) or not g.get("goal_id"):
+                fail(f"scan {s}: record without a goal_id")
+                continue
+            scanned += 1
+            if is_quiesce_frozen_defer(g.get("defer_reason")):
+                deferred.append(g["goal_id"])
+                # The text lets evaluate() tell a member (its defer names the master)
+                # from a passing mention of some other window (2026-11-23).
+                defer_text[g["goal_id"]] = g.get("defer_reason") or ""
+    return {"status": status, "deferred": deferred, "defer_text": defer_text,
+            "scanned": scanned, "failures": failures}
+
+
+def stamp_convention(conv: Any, stamp: str) -> str:
+    """Write the stamp line into the convention and say what happened.
+
+    The file is a synced document with other writers, and the verdict was computed
+    from a read made seconds ago, so the stamp goes onto the file AS IT IS NOW: take
+    the file's own lock, re-read it, replace the one line, and publish the result
+    with one atomic replace. The old path rewrote the text it had read at the start,
+    in place -- a lost update for anything edited meanwhile, and a truncated file for
+    any reader, or a crash, in the middle of the write (g-115-15761; guard-472,
+    rb-100358). The lock serialises stampers and anything else that takes it; a plain
+    edit that takes none can still land between the re-read and the replace, a window
+    of microseconds where it was minutes. Bytes in and bytes out, so line endings stay
+    as found (guard-7127). The write is machine-local on purpose, exactly as before:
+    how the stamp then reaches the shared store is the sync layer's business.
+    """
+    path = Path(conv)
+    lock = path.with_suffix(".lock")
+    try:
+        from _fileops import acquire_lock, release_lock
+        from storage_backend import LocalBackend
+
+        acquire_lock(lock)
+        try:
+            current = path.read_bytes().decode("utf-8")
+            updated = apply_stamp(current, stamp)
+            if updated is None:
+                return STAMP_TARGET_NOT_FOUND
+            if updated == current:
+                return "unchanged"
+            LocalBackend().write_bytes(path, updated.encode("utf-8"))
+        finally:
+            release_lock(lock)
+    except Exception as e:  # never let a stamp failure change the verdict
+        return "write failed: %s" % e
+    return "written"
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _print_report(res: Dict[str, Any], mode: str) -> None:
+    if mode == "json":
+        print(json.dumps(res, indent=2))
+    elif mode == "quiet":
+        if res["verdict"] == "GO" and res["notify"]:
+            print("QUIESCE WINDOW RIPE: %s" % res["reason"])
+            for r in res["ready"]:
+                print("  %s %s (%s min)" % (r["qid"], r["goal_id"] or "-", r["est_minutes"]))
+        elif res["verdict"] == "GO":
+            print("quiesce ripeness: GO, unchanged since the last stamp (same members and ready rows) "
+                  "-- already reported, do not notify again")
+    else:
+        c = res["counts"]
+        print("quiesce ripeness: %s" % res["verdict"])
+        print("  reason      : %s" % res["reason"])
+        if res["verdict"] == "GO":
+            print("  notify      : %s" % ("yes -- new or changed since the last stamp" if res["notify"]
+                                          else "no -- same members and ready rows as the last stamp, already reported"))
+        print("  ready       : %d row(s), %d min (floor %d)" % (c["ready"], res["total_ready_minutes"], res["batch_floor_minutes"]))
+        print("  rows parsed : %d (tombstoned %d, not-ready %d, stale-row %d, unverifiable %d)"
+              % (c["rows_parsed"], c["tombstoned"], c["not_ready"], c["stale_row"], c["unverifiable"]))
+        for r in res["ready"]:
+            print("    READY %s %s %s min %s" % (r["qid"], r["goal_id"] or "-", r["est_minutes"], r["live_status"] or ""))
+        for r in res["stale_row"]:
+            print("    STALE %s %s -- manifest says ready, goal is %s" % (r["qid"], r["goal_id"], r["live_status"]))
+        for r in res["unverifiable"]:
+            print("    UNVERIFIABLE %s %s -- manifest says ready, not counted: %s" % (r["qid"], r["goal_id"] or "-", r["reason"]))
+        for r in res["unscoreable_estimate"]:
+            print("    NO-EST %s %s -- %r" % (r["qid"], r["goal_id"], r["est_raw"]))
+        if res["quiesce_deferred_goals"]:
+            print("  quiesce-frozen goals: %s (counted)" % ", ".join(res["quiesce_deferred_goals"]))
+        m = res["master"]
+        if m["frozen_not_counted"]:
+            print("  master      : %s, frozen on its own window -- not counted" % m["goal_id"])
+        for g in res["unregistered_quiesce_mentions"]:
+            print("    UNREGISTERED %s -- mentions a quiesced window, does not name master %s; not counted" % (g, m["goal_id"]))
+        if m["marker"] == "ambiguous":
+            print("  master      : marker names %s -- no master excluded" % ", ".join(m["ids"]))
+
+
+def _run(argv: List[str], query: Optional[Query], now: Optional[Callable[[], str]]) -> int:
+    mode, update, conv, script = "human", False, None, None
+    it = iter(argv)
+    for a in it:
+        if a == "--json":
+            mode = "json"
+        elif a == "--quiet":
+            mode = "quiet"
+        elif a == "--update-verdict":
+            update = True
+        elif a == "--conv":
+            conv = next(it, None)
+        elif a == "--query-script":
+            script = next(it, None)
+    if not conv or not Path(conv).is_file():
+        print("quiesce-ripeness: convention not found: %s" % conv, file=sys.stderr)
+        return 2
+    if query is None:
+        if not script:
+            print("quiesce-ripeness: --query-script is required", file=sys.stderr)
+            return 2
+        query = _bash_query(script)
+    md = Path(conv).read_text(encoding="utf-8")
+
+    # Parsing is the pure module's job, so the id list and the later scoring can
+    # never disagree about which rows exist.
+    ids = sorted({r["goal_id"] for r in parse_rows(md) if r["goal_id"]})
+    state = gather_goal_state(ids, query)
+    failures, scanned = state["failures"], state["scanned"]
+    res = evaluate(md, state["status"], state["deferred"], state["defer_text"])
+    res["defer_scan"] = {"non_terminal_scanned": scanned, "quiesce_frozen": state["deferred"]}
+
+    # A READ THAT FAILED IS NOT A READ THAT FOUND NOTHING. A scan or lookup that
+    # failed can only HIDE evidence: a frozen member in the scan that failed, a row's
+    # goal in the lookup that failed. So a GO that survives it is still a GO and is
+    # still reported, but a HOLD from it may be false, and is no verdict at all: it
+    # is CANNOT-EVALUATE (exit 2), and never stamped as a HOLD. notify_decision then
+    # carries the last sound key, so the next sound run still sees what was already
+    # reported. Only a scan that read zero goals used to count as degraded, which let
+    # a PARTIAL read flip a standing GO to HOLD, replace its key, and re-arm the
+    # report ().
+    degraded = bool(failures) or scanned == 0
+    if degraded:
+        if failures:
+            res["defer_scan"]["warning"] = (
+                "read incomplete (%s) -- criterion (b) and goal status are UNEVALUATED "
+                "where a read failed, not clean" % "; ".join(failures))
+            res["read_failures"] = failures
+        else:
+            res["defer_scan"]["warning"] = (
+                "scan read 0 goals -- criterion (b) defer leg is UNEVALUATED, not clean")
+        if res["verdict"] == "HOLD":
+            res = dict(
+                res, verdict="CANNOT-EVALUATE",
+                reason="read incomplete (%s) -- a HOLD from a partial read can hide a GO, so none "
+                       "is given" % ("; ".join(failures) or "the defer scan read 0 goals"))
+
+    # ---- notify: a GO is reported once, then again only when it changes --------
+    prev_key = previous_report_key(md)
+    notify, stamp_key = notify_decision(res, prev_key, degraded=degraded)
+    res["notify"] = notify
+    res["report_key"] = stamp_key
+    res["previous_report_key"] = prev_key
+
+    # ---- stamp: written on GO **and** HOLD --------------------------------------
+    # The hold case is the load-bearing one. Skipping it would restore the exact
+    # ambiguity this wiring closed: a never-wired evaluator and a standing hold both
+    # leave the file untouched, and nothing tells them apart.
+    if update:
+        res["stamp"] = stamp_convention(conv, render_stamp(res, (now or _now_iso)(), stamp_key))
+
+    _print_report(res, mode)
+    if mode != "json" and "stamp" in res and res["stamp"] not in ("written", "unchanged"):
+        print("  stamp       : %s" % res["stamp"], file=sys.stderr)
+    # A defer scan that read NOTHING must be LOUD in every mode, not only in the JSON
+    # payload: --quiet is the mode the recurring lane runs in, so a warning visible
+    # only in --json is a warning nobody sees.
+    w = res.get("defer_scan", {}).get("warning")
+    if w:
+        print("  defer-scan  : %s" % w, file=sys.stderr)
+    if res["verdict"] == "CANNOT-EVALUATE":
+        print("quiesce-ripeness: CANNOT EVALUATE -- %s" % res["reason"], file=sys.stderr)
+        return 2
+    return 0 if res["verdict"] == "GO" else 1
+
+
+def main(argv: Optional[List[str]] = None, query: Optional[Query] = None,
+         now: Optional[Callable[[], str]] = None) -> int:
+    """Gather, evaluate, stamp, report. The exit code is the contract: 0 ripe (GO),
+    1 not ripe (HOLD), 2 could not evaluate. A crash is 2 as well, never the 1 a
+    Python traceback exits with, which is the contract's healthy HOLD (g-115-15761)."""
+    try:
+        return _run(sys.argv[1:] if argv is None else list(argv), query, now)
+    except Exception:
+        traceback.print_exc()
+        print("quiesce-ripeness: CANNOT EVALUATE -- unexpected error (traceback above)",
+              file=sys.stderr)
+        return 2

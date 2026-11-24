@@ -88,6 +88,10 @@ def _run(tmp_path, body: str, env_extra=None, timeout=120) -> subprocess.Complet
         encoding="utf-8", newline="\n")
     env = dict(os.environ)
     env.pop("MIND_API_TOKEN", None)
+    # Per-shell once-markers a parent wrapper exports: one in the ambient env makes
+    # rt_check_staleness return before its health curl (as test_core_scripts_token_not_in_curl_argv.py pops them).
+    for name in ("RT_STALENESS_WARNED", "RT_STALENESS_RESTART_PENDING", "RT_STALENESS_RESTARTED"):
+        env.pop(name, None)
     env.update(env_extra or {})
     return subprocess.run([BASH, _bash_path(script)], capture_output=True, timeout=timeout,
                           stdin=subprocess.DEVNULL, env=env, cwd=str(tmp_path))

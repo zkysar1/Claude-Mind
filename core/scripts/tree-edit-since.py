@@ -266,6 +266,13 @@ def attributable_to_session(path, sid):
 
 
 def main():
+    # Producer-side newline (): a Windows stdout writes "\r\n" for every "\n", and a shell capture
+    # (NODES=$(...)) strips only the last CR LF, so each inner --list line reaches its consumer with a CR.
+    # Fix it here, once, for every consumer; stripping the CR downstream is the wrong end (guard-1688).
+    try:
+        sys.stdout.reconfigure(newline="\n")
+    except (AttributeError, ValueError):
+        pass  # stdout replaced by something that is not a TextIOWrapper: it has no translation to switch off
     # Explicit flag whitelist (rb-538): an unknown flag must be REFUSED, not
     # silently dropped — a multi-layer parser that ignores what it does not
     # recognise would accept `--lst` and answer the boolean question while the

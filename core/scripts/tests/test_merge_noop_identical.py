@@ -171,10 +171,10 @@ def test_skip_no_put_when_merged_identical_to_remote(cloud, monkeypatch, tmp_pat
     # manifest baseline stamped against the union (skip must not leave the
     # persistent baseline stale — that would present as "unpushed local
     # writes" to the next sweep and re-trigger the merge forever)
-    manifest = tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json"
-    assert manifest.exists()
+    from _manifest_read import read_manifest
     import hashlib
-    assert hashlib.md5(REMOTE).hexdigest() in manifest.read_text(encoding="utf-8")
+    manifest = read_manifest(tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json")
+    assert hashlib.md5(REMOTE).hexdigest() in json.dumps(manifest)
 
 
 def test_skip_preserves_mtime_when_local_already_merged(cloud, monkeypatch):

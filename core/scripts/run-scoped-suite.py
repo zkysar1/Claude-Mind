@@ -294,7 +294,8 @@ def run_pytest(test_files: list[Path], log_path: Path, timeout: int) -> tuple[in
            # The JUnit report is the count: pytest.ini's -q plus this -q print no
            # closing "N failed" line (, measured 2026-10-23).
            f"--junitxml={log_path.with_suffix('.xml')}",
-           *[str(p.relative_to(PROJECT_ROOT)) for p in sorted(test_files)]]
+           # Forward slashes, as every path this runner prints ().
+           *[p.relative_to(PROJECT_ROOT).as_posix() for p in sorted(test_files)]]
     with log_path.open("w", encoding="utf-8") as fh:
         try:
             rc = subprocess.run(cmd, cwd=PROJECT_ROOT, env=env,
@@ -373,11 +374,13 @@ def main() -> int:
         "selected_count": len(selected),
         "corpus_count": len(idx),          # population control beside every count
         "selected_share_pct": round(100.0 * len(selected) / len(idx), 2) if idx else 0.0,
-        "selected": sorted(str(p.relative_to(PROJECT_ROOT)) for p in selected),
+        # Forward slashes on every OS (as_posix() is str() off Windows): the consumers compare these
+        # paths with git's, and a Windows str() made every comparison miss (, ).
+        "selected": sorted(p.relative_to(PROJECT_ROOT).as_posix() for p in selected),
         # pytest collects 0 tests from these (main()-style), so a green run says
         # nothing about them (, guard-1653).
         "zero_test_files": _zero_test_files(selected),
-        "testpaths": [str(r.relative_to(PROJECT_ROOT)) for r in roots],
+        "testpaths": [r.relative_to(PROJECT_ROOT).as_posix() for r in roots],
         "log": None,
         "elapsed_s": None,
         "reason": None,
@@ -637,7 +640,7 @@ def _zero_test_files(paths) -> list:
             continue
         if not _TOP_LEVEL_TEST.search(text):
             try:
-                zero.append(str(Path(p).relative_to(PROJECT_ROOT)))
+                zero.append(Path(p).relative_to(PROJECT_ROOT).as_posix())
             except ValueError:
                 zero.append(str(p))
     return sorted(zero)
@@ -675,7 +678,7 @@ def _module_skip_files(selected, log_text: str) -> list:
         cand = Path(raw)
         resolved = cand if cand.is_absolute() else PROJECT_ROOT / cand
         try:
-            hits.add(str(resolved.resolve().relative_to(PROJECT_ROOT)))
+            hits.add(resolved.resolve().relative_to(PROJECT_ROOT).as_posix())
         except (ValueError, OSError):
             if cand.name in selected_names:
                 hits.add(cand.name)

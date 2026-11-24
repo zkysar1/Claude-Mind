@@ -85,8 +85,10 @@ a served resident whose window compacts every few minutes -- is the residue the
 table does not hold. A clean, complete entry whose skill last reached its Phase 0.5
 within _PRECHECK_SKILL_MAX_AGE_MIN says `skip`; anything else, and every doubt,
 says `required` (what the digest did unconditionally before). The stamp is the
-skill's OWN output (the consolidation_health slot, one writer), never a step
-anyone has to remember. Reducer-side only: a worker Body runs no precheck.
+skill's OWN output (the `skill_stamp_at` field of the consolidation_health slot,
+which only the skill's `--write` sets; the `consolidation-health` stage refreshes
+the snapshot beside it and never the stamp), never a step anyone has to remember.
+Reducer-side only: a worker Body runs no precheck.
 Configuration can also decline the load: ITERATION_OPEN_PRECHECK_SKILL=skip says
 `skip` whatever the entry found and names the doubts it overrode. It is a policy and
 never an identity, so every tree reads it alike (rb-11257); unset, it changes nothing.
@@ -385,6 +387,24 @@ STAGES = (
         # No spelled-out count, for the reason the medium note above gives.
         "note": "the deferrable-tier lanes (reducer-side, self-bounded)",
     },
+    {
+        # The consolidation_health snapshot (). Its only writer was the
+        # precheck SKILL's Phase 0.5, which no stage dispatches, so the slot read
+        # stale or null on a box whose loop followed this script's NEXT ACTION
+        # line, and three consumers (create-aspiration's consolidation-gate,
+        # aspirations-select's near-complete bias, aspirations-evolve's
+        # fragmentation refusal) all fail open on a missing slot. Phase 0.5 is not
+        # a tier-table row, so `covers` stays empty. `--stage` refreshes the DATA
+        # and carries `skill_stamp_at` forward untouched: that field is the skill's
+        # own reached-Phase-0.5 mark (see _precheck_skill_verdict) and only the
+        # skill's `--write` may set it.
+        "key": "consolidation-health",
+        "script": "consolidation-health.sh",
+        "args": ("--stage",),
+        "apply_flag": True,
+        "covers": (),
+        "note": "consolidation_health snapshot refresh (reducer-side; never sets the skill stamp)",
+    },
 )
 
 
@@ -614,12 +634,16 @@ def _coverage(rows):
 # and 13 of 29 passes, and skill text is ~70% of what it appends.
 #
 # The verdict says WHEN that load is due, from evidence the skill itself leaves:
-# the `consolidation_health` slot, whose single writer is the skill's Phase 0.5
-# (the consolidation-health snapshot write). No stage here writes it, so its
-# `computed_at` is the last time the skill REACHED that phase -- not a stamp this
-# script, or a step somebody must remember, could set by running. Every doubt
-# falls toward LOADING: a missing, unreadable, future-dated or stale stamp, a
-# skill that died before Phase 0.5, a dead daemon. `skip` is the one state that
+# the `skill_stamp_at` field of the `consolidation_health` slot, which only the
+# skill's Phase 0.5 call (the health script's `--write` mode) sets. The slot's
+# `computed_at` is NOT that evidence since : the `consolidation-health`
+# stage above refreshes the snapshot on every entry, so `computed_at` is always
+# fresh and would read "the skill ran a moment ago" on a box that never loaded it.
+# The stage carries `skill_stamp_at` forward untouched, so the field is the last
+# time the skill REACHED that phase -- not a stamp this script, or a step somebody
+# must remember, could set by running. Every doubt falls toward LOADING: a missing,
+# unreadable, future-dated or stale stamp, a slot written before the field existed,
+# a skill that died before Phase 0.5, a dead daemon. `skip` is the one state that
 # must be earned, `required` is the digest's old unconditional behaviour.
 #
 # THE BOUND IS A CAP ON DARKNESS, NOT A MEASUREMENT: nothing measured picks 30
@@ -632,6 +656,7 @@ def _coverage(rows):
 # discriminates nothing and would pin the verdict to `required` forever.
 _PRECHECK_SKILL_MAX_AGE_MIN = 30
 _PRECHECK_SKILL_STAMP_SLOT = "consolidation_health"
+_PRECHECK_SKILL_STAMP_FIELD = "skill_stamp_at"
 
 # CONFIGURATION CAN DECLINE THE LOAD (). A deployment whose window cannot
 # afford ~34k tokens for residue it never runs sets this to `skip`; the verdict then
@@ -657,11 +682,12 @@ def _precheck_skill_stamp_age(runner, now=None):
         slot = json.loads(out)
     except Exception:
         return None, "stamp unparseable (reader output is not JSON)"
-    if not isinstance(slot, dict) or "computed_at" not in slot:
-        # An absent slot prints `null` at rc 0 (measured 2026-10-06).
-        return None, "stamp slot is empty or carries no computed_at"
+    if not isinstance(slot, dict) or _PRECHECK_SKILL_STAMP_FIELD not in slot:
+        # An absent slot prints `null` at rc 0 (measured 2026-10-06). A slot with a
+        # fresh `computed_at` and no stamp is the stage's work, not the skill's.
+        return None, "stamp slot is empty or carries no %s" % _PRECHECK_SKILL_STAMP_FIELD
     try:
-        stamped = _dt.datetime.fromisoformat(str(slot["computed_at"]))
+        stamped = _dt.datetime.fromisoformat(str(slot[_PRECHECK_SKILL_STAMP_FIELD]))
         age = ((now or _dt.datetime.now()) - stamped).total_seconds() / 60.0
     except Exception as exc:
         return None, "stamp unparseable (%s)" % type(exc).__name__

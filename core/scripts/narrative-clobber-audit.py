@@ -66,6 +66,13 @@ the resident agent on this box"; it can never mean "the fleet is clean"
 (guard-1715: a scan with an empty population reports clean identically to one
 that examined everything). To cover the fleet, run this on each box.
 
+EXIT CODE. 1 = a CLOBBERED row. 2 = none among the writes it could judge, but a snapshot's
+storage is gone (restore() raises FileNotFoundError because no blob or patch chain reaches its
+hash), so the writes that needed it were NOT judged: a blind run, never a clean one. It names
+the snapshot, and precheck-deferrable-battery.py reads rc 2 as BLIND. A clobber always wins the
+code, so an unreadable snapshot cannot hide one. 0 = every examined write was judged and none
+is an unresolved clobber (g-115-15536).
+
 Read-only. Never writes, never mutates the store.
 """
 import argparse, collections, datetime, difflib, json, re, sys, pathlib
@@ -575,7 +582,13 @@ def _restored_from(post, gid, field, i, hits, load, stats=None):
                 stats["restore_lookback_truncated"] += 1
             return None
         checked += 1
-        old = _note(load(p2), gid, field)
+        try:
+            old = _note(load(p2), gid, field)
+        except FileNotFoundError:  # lookback: an older snapshot whose storage is gone
+            # It cannot witness a restore, which can only UNDER-detect restores and so fails
+            # toward CLOBBERED, the loud side. load() has recorded it, so the report names it
+            # ().
+            continue
         if old and old.strip() and old.strip() in post:
             return p2.name[:19]
     return None
@@ -617,6 +630,7 @@ def main():
         return 2
 
     cache = collections.OrderedDict()  # least recently used first
+    unreadable = {}  # snapshot name -> {"error": str, "blocked": [(row snapshot, goal, field)]}
 
     def load(p):
         if p.name in cache:
@@ -624,7 +638,15 @@ def main():
             return cache[p.name]
         while cache and len(cache) >= SNAPSHOT_CACHE:
             cache.popitem(last=False)  # evict BEFORE restoring, so the peak stays bounded
-        c = _history_store.restore(target, p.name, base)
+        try:
+            c = _history_store.restore(target, p.name, base)
+        except FileNotFoundError as e:  # load: the snapshot, or its blob/patch chain, is gone
+            # Only this class (guard-373): it is the documented "storage is gone" condition, and
+            # a corrupt blob or a malformed manifest must still crash loudly. Record it, then let
+            # the caller skip the writes that needed it: one snapshot must not end the run
+            # (). _history_store keeps raising: save() and the restore CLI rely on it.
+            unreadable.setdefault(p.name, {"error": str(e), "blocked": []})
+            raise
         cache[p.name] = c.decode("utf-8") if isinstance(c, bytes) else c
         return cache[p.name]
 
@@ -633,8 +655,14 @@ def main():
     stats = {"restore_lookback_truncated": 0, "board_unreadable": 0}
     for i, p, gid, field in hits[:a.examine]:
         _ts, agent = H.parse_snapshot_name(p.name)
-        pre = _note(load(p), gid, field)
-        post = _note(load(snaps[i - 1]), gid, field)
+        loading = p  # the snapshot being restored, so a failure names the right one
+        try:
+            pre = _note(load(p), gid, field)
+            loading = snaps[i - 1]
+            post = _note(load(loading), gid, field)
+        except FileNotFoundError:  # main loop: this write cannot be judged; the rest still are
+            unreadable[loading.name]["blocked"].append((p.name[:19], gid, field))
+            continue
         if pre is None or post is None:
             continue
         verdict, note = _classify(
@@ -668,6 +696,7 @@ def main():
     res = [r for r in rows if r["verdict"] == "restored"]
     rot = [r for r in rows if r["verdict"] == "rotated"]
     rsv = [r for r in rows if r["verdict"] == "RESOLVED"]
+    blocked = [r for u in unreadable.values() for r in u["blocked"]]  # unjudged writes
     by_agent = {}
     for r in clob:
         by_agent[r["agent"]] = by_agent.get(r["agent"], 0) + 1
@@ -679,6 +708,12 @@ def main():
                           "rotated": len(rot), "resolved": len(rsv),
                           "restore_lookback_truncated": stats["restore_lookback_truncated"],
                           "board_unreadable": stats["board_unreadable"],
+                          "unreadable": len(unreadable), "unjudged": len(blocked),
+                          "unreadable_snapshots": [
+                              {"snapshot": n, "error": u["error"],
+                               "blocked": [{"snapshot": s, "goal": g, "field": f}
+                                           for s, g, f in u["blocked"]]}
+                              for n, u in unreadable.items()],
                           "by_agent": by_agent, "rows": rows}, indent=1))
     else:
         print("scanned=%d manifests | narrative writes found=%d | examined=%d"
@@ -714,6 +749,17 @@ def main():
                   "looking for correction announcements — a row listed as CLOBBERED may be a "
                   "deliberate correction. An unread board can only UNDER-detect, so it fails "
                   "toward the loud side." % stats["board_unreadable"])
+        if unreadable:
+            # A snapshot whose storage is gone hides every write that needed it, and a clobber in
+            # one of those writes would be invisible here, so each is named ().
+            print("UNREADABLE=%d snapshot(s) could not be restored; %d narrative write(s) were NOT "
+                  "judged%s." % (len(unreadable), len(blocked), "" if blocked else
+                                 " (each was only a restore-lookback candidate, which can only "
+                                 "under-detect restores and so fails toward CLOBBERED)"))
+            for n, u in unreadable.items():
+                print("  %s  %s" % (n, u["error"]))
+                for s, g, f in u["blocked"]:
+                    print("    not judged: %s %s (the write at %s)" % (g, f, s))
         print("SCOPE: box-local. .history is never synced, so only writes made ON THIS "
               "MACHINE are visible — a single-agent result is expected and is NOT a "
               "fleet all-clear. Run on each box to cover the fleet.")
@@ -751,6 +797,17 @@ def main():
                   "self-correction or retraction (or typed correction), naming this goal. A row "
                   "still listed has no such post — read its pre-write text read-only before "
                   "deciding it is loss (guard-5904)." % (CORRECTION_WINDOW_S // 60))
+    if blocked:
+        # On stderr, so the battery's BLIND reason (it keeps a stderr tail) names the snapshot.
+        first = next(n for n, u in unreadable.items() if u["blocked"])
+        print("[narrative-clobber-audit] UNREADABLE: %d write(s) were NOT judged because a "
+              "snapshot could not be restored — this is NOT a clean result (first: %s: %s)."
+              % (len(blocked), first, unreadable[first]["error"]), file=sys.stderr)
+    if blocked and not clob:
+        # A clobber wins the code, so an unreadable snapshot cannot hide one. With none found, the
+        # writes it could not judge make this a BLIND run: 2, the code the manifest check above
+        # uses and the battery lane reads as BLIND ().
+        return 2
     return 1 if clob else 0
 
 

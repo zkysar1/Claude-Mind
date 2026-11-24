@@ -12,6 +12,21 @@ the parent's pointer. decision-rules-increment.py is deliberately not a caller: 
 adds a counter to a rule already in the node (about 28 bytes, once per rule), and a
 refused counter would leave a used rule reading `applied: 0`, the predicate
 reflect-maintain Step 2.55 retires rules on.
+
+Callers also include knowledge-edit-apply.py (a member edit REPLACES the body, so a
+refused edit exits 1 and the node stays byte-identical; g-115-13104).
+
+Exempt, each with its reason (g-115-13104; the census found these as the remaining
+direct writers of node bodies):
+- tree-inbound-ref-fix.py repoints backticked paths after a reparent. The growth per
+  node is the path-length difference times the refs it holds, tens of bytes, and a
+  refusal would strand the very dangling cross-reference the tool exists to repair
+  (validate flags that as a warning, which is the worse state).
+- coordination_merge.py unions sections of a node two boxes both changed. A merge
+  cannot refuse without losing one side's data, so it has no bound; an over-cap
+  result is DETECTED, not prevented: tree.py's distill-candidate sweep flags a node
+  past the Read cap (crit3, oversized-append-grown) and the verbatim carve recipe
+  splits it.
 """
 
 from __future__ import annotations

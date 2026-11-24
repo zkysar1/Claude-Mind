@@ -128,7 +128,7 @@ DEFINES this contract — a downstream operator aligns the vault to the contract
 rather than the provisioner reverse-engineering an ad-hoc format. This is the
 "re-encode per current conventions" discipline (same as heritage porting).
 
-## Companion: clone-home principle (guard-131)
+## Companion: clone-home principle (guard-131@ayoai-mind)
 
 Provisioning credentials is one of two secret-bearing halves of standing up a
 fleet node. The other is the **home-repo clone**: when provisioning a machine or
@@ -136,7 +136,7 @@ container to HOST an agent, clone THAT agent's home repo onto it (the agent's
 private state travels with its repo, per the promotion chain — each agent has a
 distinct home). The provisioner (`.env.local`) and the clone-home step (framework
 + agent repo) together stand up a complete node from the single bootstrap secret.
-Encoded as `guard-131` (clone-home-repo).
+Encoded as `guard-131@ayoai-mind` (clone-home-repo).
 
 ## GitHub write-access lane (`provision-github-from-vault.sh`)
 
@@ -165,9 +165,9 @@ Mechanism (per agent, at container bring-up — the same five-step shape as the
    `POST` with `read_only:false` via the raw REST API (no `gh` install needed on
    containers). Idempotent: skip when our key MATERIAL is already registered.
    GitHub's `read_only` flag is authoritative for write-status (never a
-   key-name heuristic — guard-133); a pre-existing READ-ONLY registration of the
+   key-name heuristic — guard-133@ayoai-mind); a pre-existing READ-ONLY registration of the
    same material is a clear WARN + non-zero (deleting a deploy key is a
-   destructive, operator-gated op left to the operator — guard-1021,
+   destructive, operator-gated op left to the operator — guard-1021@ayoai-mind,
    archive-before-delete), not an auto-delete.
 4. **Route ssh** — ensure `<SSH_KEY_DIR>/config` sends `Host github.com` through
    the deploy key (`IdentitiesOnly yes`), appended exactly once.
@@ -194,7 +194,7 @@ This capability handles credentials; every rule in
 
 - Credential VALUES MUST NEVER appear in any file under `world/`, `<agent>/`,
   `meta/`, in the journal/knowledge tree/working memory, or in stdout/stderr
-  (`guard-724`). The provisioner's LOCATOR/mapping (which key, from where) is
+  (`guard-724@ayoai-mind`). The provisioner's LOCATOR/mapping (which key, from where) is
   documentable; the VALUE is not.
 - When reading a value, consume it in the same process/shell invocation — never
   round-trip it through a disk file or a logged variable.
@@ -208,7 +208,7 @@ Fleet-node bring-up composes three framework pieces:
 | Step | Framework surface | What it delivers |
 |------|-------------------|------------------|
 | Plant the mind | `core/scripts/seed-transplant.sh` (`/seed plant`) | framework code + seeded state onto the destination |
-| Clone the home repo | guard-131 clone-home principle | the hosting agent's private repo |
+| Clone the home repo | guard-131@ayoai-mind clone-home principle | the hosting agent's private repo |
 | **Provision secrets** | **this capability** (`provision-from-vault.sh`) | the mode-600 `.env.local` from one bootstrap key |
 | **Provision GitHub write** | **the GitHub lane** (`provision-github-from-vault.sh`) | a per-agent WRITE deploy key so the container can `git push` — no agent holding repo-admin |
 
@@ -236,7 +236,7 @@ no exemption.
 ## Promotion
 
 This is framework-capability development: per the promotion cycle
-(`guard-97`/`guard-98`), it MUST originate in the dev source and flow DOWN the
+(`guard-97@ayoai-mind`/`guard-98@ayoai-mind`), it MUST originate in the dev source and flow DOWN the
 promotion chain to the downstream prod operator, never be built in a downstream
 prod. A downstream prod operator that validates the pattern routes it UP for
 formalization at the dev source — it does not implement it locally. No secret
@@ -259,6 +259,6 @@ per current framework conventions rather than copying the reference verbatim.
   injection for spawned agents).
 - `.claude/rules/probe-with-canonical-code-path.md` — use the canonical
   remote-shell wrapper, not a raw connection.
-- `guard-131` — clone-home-repo companion principle.
-- `guard-724` — never let a credential value travel.
-- `guard-97` / `guard-98` — the dev-originates promotion cycle.
+- `guard-131@ayoai-mind` — clone-home-repo companion principle.
+- `guard-724@ayoai-mind` — never let a credential value travel.
+- `guard-97@ayoai-mind` / `guard-98@ayoai-mind` — the dev-originates promotion cycle.

@@ -38,8 +38,8 @@ memorialises drift you already fixed. Then re-run the shipped check once and
 confirm it reports `STABLE:` against the value you just wrote — a seed you have
 not read back is a claim, not a measurement.
 
-Same root as `guard-920` (a regression test must replicate the literal shape its
-production call site passes, not the contract-ideal shape) and `rb-245` (verify
+Same root as `guard-920@ayoai-mind` (a regression test must replicate the literal shape its
+production call site passes, not the contract-ideal shape) and `rb-245@ayoai-mind` (verify
 the population exists before believing a zero) — measure the real thing, not the
 convenient stand-in.
 
@@ -51,10 +51,10 @@ bound a population. Measured g-115-9541: the goal prescribed "grep for
 BASH_SOURCE or `rev-parse --show-toplevel` under the world scripts dir", which
 matches **174 files** on the live corpus, because nearly every script
 legitimately uses BASH_SOURCE to locate ITSELF. Seeding that faithfully would
-have shipped a permanently-red check (`guard-329`, `guard-574`) whose first
+have shipped a permanently-red check (`guard-329@ayoai-mind`, `guard-574@ayoai-mind`) whose first
 honest reading is "everything is broken". The narrowed four-condition predicate
 that shipped reports 8. One `--list` run against the real corpus separates a
-wrong number from a wrong question (`guard-5994`).
+wrong number from a wrong question (`guard-5994@ayoai-mind`).
 
 ## Schema
 
@@ -133,7 +133,7 @@ number comes back (g-115-9813). Two mechanisms undo it, both in the own-cloud sy
 sync lanes (simulated store, one manifest per machine), with a control (no handler: the
 divergence freezes and nothing is lowered) and a counterfactual (a MAX handler lets the edit
 stick). A local backend has no merge, so an edit there sticks and says nothing about the
-fleet (guard-1943).
+fleet (guard-1943@ayoai-mind).
 
 When the count moved because the PREDICATE did (a matcher widened, a population derived
 differently, a parser re-spelled), the stored floor and the new reading measure different
@@ -141,9 +141,9 @@ things, and no writer can repair that in place:
 
 | The new predicate counts | What to do |
 |---|---|
-| LOWER | Land the measuring code on every box before any box records (guard-6633). The first box to record sinks the shared floor and pins every un-upgraded peer at `regressed`. |
+| LOWER | Land the measuring code on every box before any box records (guard-6633@ayoai-mind). The first box to record sinks the shared floor and pins every un-upgraded peer at `regressed`. |
 | HIGHER | Start a NEW metric key in the same change, named for the predicate generation. It seeds on its first run and is MIN-merged only against readings of the same predicate; the old key stays as history. Re-seeding the SAME key holds only while no peer still carries the old entry; a peer that does merges it back to the lower baseline (`experience_orphan_traces` was re-seeded on 2026-09-15, its entry now starting at a `seeded` row of 422, and has held). A new key has no old entry to merge against. It has been used twice on this file. First: `goal_field_distinct_keys` became `goal_field_undeclared_names` in g-115-8691 (commit 4784d47465, 2026-10-03). The new key seeded at 3 on 2026-10-03T10:11:25 and its 15 rows through 19:07:22 are one `seeded` and 14 `stable`; the old key stayed in the file, its last row at 10:54:55, until a reset dropped it in October; it is archived and was not restored, because nothing reads or writes it. Second: `human_blocked_goals` became `human_blocked_work_goals` in g-115-13265 (2026-11-09), when open owner questions were counted apart (reported as `owner_questions_open`, with no key of their own). Judge HIGHER against the STORED FLOOR, not against the last reading: the new predicate read 16 where the old one read 26, which looks LOWER, but the floor stored for the old key was 9, so the old key could only read `regressed` against a floor that cannot rise. The new key seeded at 16 on 2026-11-09T22:37:22 and read `stable` on the next run; the old key stays in the file with its floor of 9 and nothing on the new code writes it. |
-| DIFFERENT PER BOX for a reason other than drift (each box's checkout, an uncommitted edit) | Measure something every box computes identically (rb-6062). Otherwise the floor is the lowest reading any box ever took, from whatever tree it had. |
+| DIFFERENT PER BOX for a reason other than drift (each box's checkout, an uncommitted edit) | Measure something every box computes identically (rb-6062@ayoai-mind). Otherwise the floor is the lowest reading any box ever took, from whatever tree it had. |
 
 ## Restoring keys a reset dropped
 
@@ -166,7 +166,7 @@ and a presence check on that key is false. Repair it in this order:
    receipt; a ratchet's owner can re-seed deliberately.
 4. **Insert only, through `_fileops.locked_modify_yaml`**, which refreshes from the store inside the lock, so another
    box's rows land first. A key that is already present is left alone. The modifier can be re-run by the retry wrapper,
-   so reset its outcome container whole at entry (rb-2162). Run it as a dry run first that prints each block.
+   so reset its outcome container whole at entry (rb-2162@ayoai-mind). Run it as a dry run first that prints each block.
 
    ```python
    def modifier(data):
@@ -182,16 +182,16 @@ and a presence check on that key is false. Repair it in this order:
    no key that was there is gone; the store's md5 equals the local file's. Do not compare the other keys against a copy
    taken minutes earlier: lanes on other boxes add rows in between, and the write refreshes first.
 6. **The proof of repair is the recorder's next run.** It must read `stable`, `ratcheted` or `regressed`. `seeded` again
-   means the key is still absent or was re-seeded (rb-7390).
+   means the key is still absent or was re-seeded (rb-7390@ayoai-mind).
 7. **Remove stranded copies with `backend.delete(path)`, one exact name at a time, never `rm`.** A plain delete of a
    mirrored file leaves the store object, and read-through brings the file back. Re-list the store afterwards. The
    removal holds on this box only: a peer that still has a copy re-creates the store object when its sweep next HEADs
-   the path (guard-7748), and the deletion record `world_delete.py` writes covers the world root alone, so a `meta/`
+   the path (guard-7748@ayoai-mind), and the deletion record `world_delete.py` writes covers the world root alone, so a `meta/`
    removal has none. Re-count a day later (`ls "$META_PATH" | grep -c race-test-backup`); a non-zero count is a
    returned copy, and the archive already holds it.
 
 **Survival is a separate claim from repair.** Steps 5 and 6 prove the restore landed. They cannot prove it outlives the
-fleet's writes, because a write that read back clean can be undone later by a peer's stale copy (rb-3632). Measure
+fleet's writes, because a write that read back clean can be undone later by a peer's stale copy (rb-3632@ayoai-mind). Measure
 survival by pre-registering it: after N days, read the store of record (`backend-cat.sh cat meta/audit-baselines.yaml`,
 not the mirror) and test that each restored key is a dict with `baseline` at or under its restored floor AND a history
 row carrying the `recorded_at` and hostname the recorder wrote on its first run after the restore. The fingerprint row
@@ -227,7 +227,7 @@ no earlier reading from this box (<host>) among the 50 recorded; 50 earlier row(
 - **By time.** The merge sorts `history` by canonical content, so the newest row of this box
   is found by `recorded_at`, never by position.
 - **No goal id in the line.** A tracking-goal id printed in tool output outlives the goal and
-  tells later readers the defect is covered (guard-3263).
+  tells later readers the defect is covered (guard-3263@ayoai-mind).
 - **Read before the append.** The comparison is made inside the lane's lock, before the new
   row is added, so a row is never its own predecessor.
 
@@ -240,7 +240,7 @@ Rollout is order-independent. `hostname` sits inside a history row, which the me
 content, and a box still on the old code writes rows without it: the lookup skips them and the
 first run after an upgrade prints the "no earlier reading" form until that box has recorded a
 row of its own. Nothing here changes a matcher, a predicate or a count, so the
-land-fleet-wide-first rule for a change that lowers a MIN-merged metric (guard-6633) does not
+land-fleet-wide-first rule for a change that lowers a MIN-merged metric (guard-6633@ayoai-mind) does not
 apply.
 
 ## Localising a regression
@@ -288,7 +288,7 @@ pattern-signatures, and the knowledge tree. Baseline seeded 2026-04-23 at 0.
 - Seeding from an exploratory measurement instead of the shipped predicate's own
   output (see § Seeding — a narrower stand-in seeds GREEN and hides the drift)
 - Seeding a predicate the commissioning goal NAMED but nobody RAN — that is a
-  wrong question, not a wrong number, and it ships permanently red (`guard-5994`)
+  wrong question, not a wrong number, and it ships permanently red (`guard-5994@ayoai-mind`)
 - Letting the baseline grow on regression (defeats the ratchet)
 - Hand-editing `baseline` upward, or re-seeding the same key after a predicate change: the
   merge reverts it (see § Correcting a baseline)

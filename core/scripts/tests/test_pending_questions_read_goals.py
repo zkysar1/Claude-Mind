@@ -359,12 +359,14 @@ def test_a_goal_wins_over_a_yaml_entry_on_a_shared_id(rd, writer):
 def test_the_same_id_for_a_different_agent_is_a_different_question(rd, writer):
     rd.legacy("bravo", [{"id": "pq-same", "question": "bravo's", "default_action": "x",
                          "status": "pending"}])
-    rd.set_goals([record(filed_body(writer, "pq-same", question="echo's"), "g-100-81",
+    # No lone single quote in argv: MSYS bash re-parses its Windows command line and merges the args after one
+    # (rb-12556), so "echo's" would swallow --default-action.
+    rd.set_goals([record(filed_body(writer, "pq-same", question="from echo"), "g-100-81",
                          agent="echo")])
     rc, out, err = rd.run("--all-agents")
     assert rc == 0, err
     assert sorted((e["agent"], e["question"]) for e in out) == [
-        ("bravo", "bravo's"), ("echo", "echo's")]
+        ("bravo", "bravo's"), ("echo", "from echo")]
 
 
 # --- 6. scope: single agent vs the fleet -------------------------------------

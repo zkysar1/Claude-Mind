@@ -90,9 +90,9 @@ up-and-mid-boot to the user.
   MAC-absent separates "not on the network" from "came back on a new address."
 
 Sibling false-positive traps, same shape — a zero-looking success meaning the
-opposite: `guard-1150` (a trailing `echo` replaces a command's exit code with
-the echo's) and `guard-2298` (a self-written parser turns a shape mismatch into
-a confident zero). Guardrail: `guard-4902`.
+opposite: `guard-1150@ayoai-mind` (a trailing `echo` replaces a command's exit code with
+the echo's) and `guard-2298@ayoai-mind` (a self-written parser turns a shape mismatch into
+a confident zero). Guardrail: `guard-4902@ayoai-mind`.
 
 ## Enforcement Points
 
@@ -115,7 +115,7 @@ a confident zero). Guardrail: `guard-4902`.
    claim in the result text or Q2 failure-mode answer is routed to the
    appropriate gate script. See `aspirations-verify/SKILL.md` Q2 NEGATIVE CHECK.
 
-## Statistical / Audit Negations (rb-245)
+## Statistical / Audit Negations (rb-245@ayoai-mind)
 
 A class of negative conclusion distinct from operational and knowledge
 negations: claims about *data values across many records*. Examples:
@@ -156,7 +156,7 @@ not be accepted.
 
 ### Two gates, one principle (g-115-58)
 
-Two scripts enforce rb-245 at different points in the audit lifecycle —
+Two scripts enforce rb-245@ayoai-mind at different points in the audit lifecycle —
 they are **complementary, not redundant**:
 
 | Gate | When it fires | Input | What it checks |
@@ -218,7 +218,7 @@ the same call: `bytes: 8044449` beside `records: 0` is self-refuting, while
 not per parse (measured: 161 distinct scripts across 4,108 parse events —
 1.4% of Bash calls). Do NOT reach for retrieval here: querying the bare
 script name returns **zero** guardrails, and the query that does surface the
-lesson requires already suspecting the shape. guard-2298 carries the full
+lesson requires already suspecting the shape. guard-2298@ayoai-mind carries the full
 form; its `times_active` is 932 against `times_helpful` 4, which is why the
 habit is stated here rather than left to be retrieved.
 
@@ -228,14 +228,14 @@ habit is stated here rather than left to be retrieved.
 (g-115-3202). When a `<task-notification>` arrives saying "completed (exit
 code 0)", that is a claim about the process the harness launched, and it is
 routinely a different number from the one you care about: a trailing pipe
-replaces it with the pipe's status (guard-1150), a runner that classifies its
+replaces it with the pipe's status (guard-1150@ayoai-mind), a runner that classifies its
 own result writes the verdict to a LOG rather than to `$?`, and a wrapper
 that fails open exits 0 by contract. **Read the log before accepting the
 verdict.** Measured: a notification reported exit 0 while the same run's log
 read `RUNNER_EXIT=2 VERDICT=INVALID`.
 
-This is encoded four times over — guard-1431, guard-1341, guard-1150,
-guard-1096 — and still landed a 4th time in one session, so treat it as a
+This is encoded four times over — guard-1431@ayoai-mind, guard-1341@ayoai-mind, guard-1150@ayoai-mind,
+guard-1096@ayoai-mind — and still landed a 4th time in one session, so treat it as a
 RETRIEVAL problem, not a knowledge one: the moment of acceptance is where the
 obligation has to be present, and nothing surfaces it there. **No hook is
 possible at that moment** — a task notification is not a tool call, so
@@ -326,7 +326,7 @@ Causal claims appear most often in:
 The same rigor applies to all of them: same-turn evidence, or no causal
 language.
 
-Canonical incident (rb-734, 2026-05-08): a comment in
+Canonical incident (rb-734@ayoai-mind, 2026-05-08): a comment in
 `aspirations-spark/SKILL.md` sq-013 handler claimed "the 16 sq-013-derived
 goals all carry valid origin_signal because the LLM has been compensating
 after rejection." Two observations (16 goals exist + a gate exists that
@@ -342,7 +342,7 @@ plausible-mechanism separately, never blurred.
 
 The fix above ("write observation + plausible-mechanism separately, never
 blurred") was FOLLOWED and still failed, which is why this sub-section exists.
-guard-4449 was filed carrying a correct neutral form in its own text:
+guard-4449@ayoai-mind was filed carrying a correct neutral form in its own text:
 
 > Mechanism INFERRED as an argv/exec length ceiling [...] — measured behaviour
 > is certain, the exact cause is not.
@@ -356,7 +356,7 @@ were falsified within the hour (`--set` reproduced clean at 12,000 / 17,708 /
 20,000 B through the exact failing shape). The observation was real; only the
 mechanism was invented.
 
-**Why the head of the field is the whole budget.** guard-1421 measured, across
+**Why the head of the field is the whole budget.** guard-1421@ayoai-mind measured, across
 1,382 active guardrails, that a survey slice shows the topic and hides the
 imperative ~85% of the time, and that no slice width fixes it. Its remedy is to
 survey by **id + title ONLY**, treating rule text as absent.
@@ -367,7 +367,7 @@ record has NO title field" — is FALSE: ~12% carry one (5 of a 40-record live
 sample via `retrieve.sh`; the reasoning bank is 100%). The true constraint is
 the instrument, not the schema. `guardrails-read.sh --summary` — the actual
 survey surface, 4,190 lines — emits `id: [category] <rule truncated>` and
-**never the title, even for records that have one** (verified on guard-1244,
+**never the title, even for records that have one** (verified on guard-1244@ayoai-mind,
 which does). So there is no title lane to survey by, for any record.
 
 This STRENGTHENS the writer-side rule rather than weakening it. The head of
@@ -375,18 +375,18 @@ This STRENGTHENS the writer-side rule rather than weakening it. The head of
 hedge placed anywhere but that head is unread BY CONSTRUCTION, and the entry
 radiates a confidence its author did not intend. (Measured alpha,
 desktop-host, 2026-08-19, during the /encode-session pass that shipped this
-section — found by reading guard-1244 for an unrelated reason and noticing it
+section — found by reading guard-1244@ayoai-mind for an unrelated reason and noticing it
 had a `title`. The section's advice survived; its stated justification did not.)
 
-**This is not guard-1421's rejected "tune the slice."** That was a READER-side
-move — widen the window until the payload fits — and guard-1421 killed it with
+**This is not guard-1421@ayoai-mind's rejected "tune the slice."** That was a READER-side
+move — widen the window until the payload fits — and guard-1421@ayoai-mind killed it with
 numbers (at 200 chars you still miss 70%), because the author's payload position
 and the reader's cut point are uncorrelated. The rule here is the WRITER-side
 complement: move the payload into the window that already survives. It is what
-makes guard-1421's own remedy epistemically sound rather than systematically
+makes guard-1421@ayoai-mind's own remedy epistemically sound rather than systematically
 over-confident, so the two compose — do not read them as opposed.
 
-**Scope is deliberately two surfaces, not "everywhere"** (guard-336): a goal's
+**Scope is deliberately two surfaces, not "everywhere"** (guard-336@ayoai-mind): a goal's
 `title` and the first clause of a guardrail's `rule`. Those are the two measured
 here and the two that survive truncation on the paths that matter (selector
 scan, `--summary` index, human skim). Widening it to "every field" would be a

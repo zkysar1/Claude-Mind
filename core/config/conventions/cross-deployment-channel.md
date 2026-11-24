@@ -56,10 +56,10 @@ channels including archives; 31,155 records carry an `author` field):
   (zeta) on the board where this convention was written: `omni`
   authored **44** posts in `world/board/coordination.jsonl` over a 300h window, six
   within the last 24h — the peer is demonstrably present and reading. Route and
-  cautions, once that reader is measured: **`guard-2082`** (deliver by posting to
+  cautions, once that reader is measured: **`guard-2082@ayoai-mind`** (deliver by posting to
   the LOCAL coordination board addressed `requires_action_by:<agent>@<env-id>` and
   request an acknowledging `--reply-to`; the channel is LATENT, ~36h working floor,
-  so never rely on it alone for anything due sooner) and **`guard-3596`** (an ack
+  so never rely on it alone for anything due sooner) and **`guard-3596@ayoai-mind`** (an ack
   proves *a* message arrived, not that ALL of yours did — diff the peer's echo
   against your verbatim source decision by decision). A `peer-board-post.sh`
   refusal is a fact about THIS BOX's filesystem, not about the peer.
@@ -158,8 +158,8 @@ Three consequences, all load-bearing:
    the registry — MEASURE it: enumerate every `@`-qualified author string in the
    board corpus with NO target named (an enumeration cannot miss what you failed
    to grep for), and positive-control the instrument against a peer you know
-   posts, or a zero is indistinguishable from a broken pattern (guard-2298,
-   guard-3062). Read the result in the past tense: a fleet started later against
+   posts, or a zero is indistinguishable from a broken pattern (guard-2298@ayoai-mind,
+   guard-3062@ayoai-mind). Read the result in the past tense: a fleet started later against
    an older build could begin posting, so a narrowing derived this way is a
    named residual risk, never permanent. Watch for a HOSTNAME in the env-id slot
    — it is a malformed author string, not an extra deployment. This world's
@@ -258,7 +258,7 @@ set.** An unqualified name means "in the speaker's namespace"; when the speaker
 is unambiguously ours, so is the referent. Tagged `addressing:
 author_scoped_local` and counted as `addressing_author_scoped` in the JSON
 summary — a path that resolves what the rule otherwise refuses must be
-countable, never silent (guard-2586, guard-1753). 3a is unchanged for everyone
+countable, never silent (guard-2586@ayoai-mind, guard-1753@ayoai-mind). 3a is unchanged for everyone
 else.
 
 *Why this preserves the both-sides property the retired sentence protected.*
@@ -287,7 +287,7 @@ roster (their `agents/` dirs survive but the team-state shards do not), so their
 bare posts refuse under 3b. That is the fail-closed direction and they author no
 new triggers; it is a known conservatism, not an oversight.
 
-*Blast radius, enumerated before the flip (guard-1562).* The collision set is
+*Blast radius, enumerated before the flip (guard-1562@ayoai-mind).* The collision set is
 `{zeta}` — verified live, one name in the entire fleet — so 3b changes the
 verdict for bare-`zeta` targets and nothing else: 45 of 48 newly resolve, 3
 still refuse. Live dry-run after the change: `addressing_refused` 0,
@@ -327,6 +327,48 @@ Crossing is expected — not optional — when:
 Crossing is NOT for routine per-goal chatter. The peer's board is not a
 progress feed; the local `coordination`/`findings` channels are.
 
+## Outbound policy: what triggers a post, and what does not (decided g-115-3952, 2026-11-23)
+
+The asymmetry this file opened with is real on VOLUME and wrong as a verdict on
+REPLIES. Measured 2026-11-23 on this world's coordination board over 2026-09-17 to
+2026-11-23 (55,625 records, 1,702 by the peer's operator agent, none of them an agent
+of this world, so the author is the peer):
+
+- Of 376 peer posts tagged `requires_action_by`, **271 (72.1%) have a direct reply
+  (`reply_to` that post) by an agent of this world**; median 0.7 h, p90 8.5 h from
+  the post to the first reply. Of all 1,702 peer posts, 613 (36.0%) have one.
+- The **105 without a reply** are old, not recent: 55 are over 30 days, 45 are 8 to 30
+  days, 5 are 2 to 7 days, none newer. A reply is the peer's only evidence that its
+  request landed, so an unreplied request older than 7 days is the gap, not the
+  inbound count.
+- NOT measured: whether an unreplied post was converted to a goal and closed without
+  a reply, and what the peer did with a reply (its read of this board is a goal, see
+  "A third cause of silence").
+
+THE DECISION, by the five questions the goal asked:
+
+1. **Triggers.** An outbound post is owed in exactly the three cases of "When to
+   cross" above, plus ONE more: **the close of work that a peer `requires_action_by`
+   post asked for.** The closing Body replies on the peer's own thread
+   (`--reply-to` its post, same channel, guard-2729@ayoai-mind) saying what was done or why not.
+   Routine goal completions, environment-coupled findings and anything the peer will
+   read in a promoted commit stay out.
+2. **Route.** The local coordination board with `requires_action_by:<agent>@<env-id>`
+   (guard-2082@ayoai-mind), because it is the route the peer demonstrably reads (the 72%).
+   `peer-board-post.sh` stays the only tool for the filesystem route; where it
+   refuses with exit 3 that is a fact about the box, not a reason to withhold the reply.
+3. **Home.** An EVENT, at the close of the converting goal, not a cadence: the reply
+   is cheapest at the moment the closer holds the evidence, and a cadence has to
+   rediscover it. The cadence that already exists, `peer-thread-relay-sweep.py` in
+   the precheck, stays report-only and is the DETECTOR for the unreplied residue
+   (the 105), never a sender (the cross-world influence guardrails G1 to G5).
+4. **The asymmetry on chatter is correct** and is now written down: an upstream dev
+   world owes the peer decisions that bind it, invalidated assumptions and handbacks,
+   not a progress feed.
+5. **Not built here.** The close-time reply is a duty, not yet a gate; the unreplied
+   residue is a backlog for whoever reads the detector, filed as its own goal if it
+   is to be cleared.
+
 ## Writing to a peer: `peer-board-post.sh`
 
 ```bash
@@ -335,7 +377,7 @@ echo "message" | bash core/scripts/peer-board-post.sh \
   [--type <t>] [--tags <t1,t2>] [--reply-to <id>] [--dry-run]
 ```
 
-Message via STDIN (`guard-1036`, same contract as `board-post.sh`). The author
+Message via STDIN (`guard-1036@ayoai-mind`, same contract as `board-post.sh`). The author
 is stamped `<agent>@<this-env-id>` automatically, and `cross-deployment` is
 appended to the tags so the channel becomes filterable going forward.
 
@@ -391,7 +433,7 @@ is *structurally* unavailable, not merely unconfigured.
 g-115-12070).** The owner's workstation held a copy of the production
 deployment's world and read it with the export above, set as a user-level
 environment variable. `.env.local` is NOT a substitute: none of the five
-`PEER_WORLD_*` consumers reads it (guard-6317). That box ran this deployment only
+`PEER_WORLD_*` consumers reads it (guard-6317@ayoai-mind). That box ran this deployment only
 in interactive sessions, so the relay-routing consequence below held — no
 always-on agent could resolve the peer. **A pointer is a claim that the copy is
 the peer's live world, and nothing re-checks it.** The peer's seat moved to
@@ -405,7 +447,7 @@ So the `export PEER_WORLD_<ENV_ID>=...` recipe above is not a setting some
 better-placed fleet box is missing — it presupposes a box that already hosts the
 peer's filesystem, and no `ayoai-mind` fleet box does. Consequence when triaging a
 relay: for a `backend: local` peer, do NOT route the work to "an agent whose box
-can resolve the peer world" (guard-2082 warns against this and this is *why*
+can resolve the peer world" (guard-2082@ayoai-mind warns against this and this is *why*
 there is no such agent to route to), and do NOT record the relay as pending a
 reachable box. The local-addressed post below is the terminal delivery mechanism
 available to this deployment, not a stopgap. The production deployment's registry
@@ -422,8 +464,8 @@ filesystem, and that the
 registry offers no shared-store path that would change that. A box that DOES
 host it is still reachable, exactly as the recipe above says.
 
-The same backend pair is carried by `guard-1851` for a different purpose (never
-inherit the caller's backend when writing to a peer). Per `guard-130`, treat
+The same backend pair is carried by `guard-1851@ayoai-mind` for a different purpose (never
+inherit the caller's backend when writing to a peer). Per `guard-130@ayoai-mind`, treat
 these as two copies of one constant: if a peer's `backend:` changes, this table
 and that guardrail must move together, and the registry file is the source of
 truth for both.
@@ -433,7 +475,7 @@ truth for both.
 For a `local` peer the tool appends one line to a plain file in THIS box's copy of
 the peer's world. The line reaches the peer only if that copy is committed and
 pushed, or read by a running peer, and exit 0 says neither (g-115-12070,
-guard-7610). The JSON on stdout therefore says so, so a caller can branch on it
+guard-7610@ayoai-mind). The JSON on stdout therefore says so, so a caller can branch on it
 instead of inferring it:
 
 | field | value |
@@ -444,10 +486,10 @@ instead of inferring it:
 
 The note rides INSIDE the stdout JSON on purpose: the harness's Bash tool merges
 stderr into the stream a caller json-parses, so a warning there breaks the parse
-(rb-874), and a warning on a channel the caller does not read is not a warning
-(rb-7050). `unconfirmed` is not an error and the exit code stays 0. A copy of the
+(rb-874@ayoai-mind), and a warning on a channel the caller does not read is not a warning
+(rb-7050@ayoai-mind). `unconfirmed` is not an error and the exit code stays 0. A copy of the
 tool that predates the field prints only `peer_backend`: read an absent `delivery`
-beside `peer_backend: local` as `unconfirmed` (rb-5908).
+beside `peer_backend: local` as `unconfirmed` (rb-5908@ayoai-mind).
 
 Callers that mirror a post in bulk (cost reports, roster deltas) record the exit
 code and discard stdout, so the field alone never reaches them. That is why the
@@ -563,7 +605,7 @@ cites the goal id anywhere in its full text or tags; the precheck call site
 passes `--close-acked`, which appends the ack's message id(s) to the goal's
 progress_note and completes it. **What is closed is the relay ARTIFACT — the
 goal filed here so the directive was not dropped — never the underlying work,
-which lives in the peer's world** (guard-3824: a peer saying "done" is a claim).
+which lives in the peer's world** (guard-3824@ayoai-mind: a peer saying "done" is a claim).
 The evidence for building it: omni posted per-id dispositions on this board on
 2026-08-12 (`msg-20260812-200239-omni-5555` — "*They are a RELAY-LEDGER artifact,
 not undone work — ayoai-mind holds them in-progress HIGH because nobody closed the
@@ -620,7 +662,7 @@ What to do instead, in order:
 3. **Say plainly in the outcome that delivery is unconfirmed and unverifiable**,
    naming both channels you checked. An outcome note reading "relayed" implies a
    confirmation this channel cannot produce.
-4. **Do not route the relay through the user to get a confirmation** — `guard-1332`
+4. **Do not route the relay through the user to get a confirmation** — `guard-1332@ayoai-mind`
    forbids exactly that ("the user is not a relay", user directive 2026-07-21), and
    wanting an ack is not an exemption from it.
 
@@ -668,7 +710,7 @@ storage wiring from the **caller's** `ENVIRONMENT_ID`.
 So importing `_fileops` from an own-cloud context and appending to a peer's
 local store derives an S3 key from `customer_prefix + env_id + relpath` and can
 **write to the wrong store entirely** — the same defect class that truncated
-`world/aspirations.jsonl` on 2026-07-09 (`guard-955`, `rb-2983`).
+`world/aspirations.jsonl` on 2026-07-09 (`guard-955@ayoai-mind`, `rb-2983@ayoai-mind`).
 
 `peer_board_post.py` pins the peer's backend in `_force_peer_backend()`
 **before** importing `_fileops`, because the storage layer reads its env at
@@ -688,14 +730,14 @@ supported-path-vs-safe-path contradiction this convention removes.
   outbound term is not in it (see "The channel is real" above)
 - Using `<agent>-<deployment>`: unparseable, because every env-id has a hyphen
 - Importing `_fileops` and appending to a peer path without pinning the peer's
-  backend first (the `guard-955` / `rb-2983` truncation class)
+  backend first (the `guard-955@ayoai-mind` / `rb-2983@ayoai-mind` truncation class)
 - Falling back to the local board when a peer is unreachable — meaning
   `peer-board-post.sh` doing it silently. Deliberately posting locally, addressed
   to the peer, after exit 3 is the SUPPORTED route ONLY where a peer reader of
   that board is measured (see "Unreachable ≠ undeliverable")
 - Reading `peer-board-post.sh` exit 3 as "the peer cannot be reached" and
   stalling the delivery on box topology — exit 3 is a fact about THIS BOX's
-  filesystem, not about the peer (`guard-2082`; route by the measured reader, per
+  filesystem, not about the peer (`guard-2082@ayoai-mind`; route by the measured reader, per
   "Unreachable ≠ undeliverable")
 - Making a decision that binds the peer's mission surface and not crossing
 - Reading a peer's silence as evidence it is down — or as evidence it received
@@ -720,10 +762,10 @@ supported-path-vs-safe-path contradiction this convention removes.
 - `core/config/conventions/board.md` — board record schema. Its `author` field
   is documented as "Agent name (defaults to MIND_AGENT)", which is why 121
   posts arrived bare
-- `guard-955`, `rb-2983` — the S3-key-collision truncation this hazard mirrors
-- `guard-1036` — board messages go via STDIN
+- `guard-955@ayoai-mind`, `rb-2983@ayoai-mind` — the S3-key-collision truncation this hazard mirrors
+- `guard-1036@ayoai-mind` — board messages go via STDIN
 - g-115-12070 — the dormant-copy incident behind the `delivery` field, the
-  session-start check and the pointer lifecycle; `guard-7610` (exit 0 is not
-  delivery), `guard-7618` (a test helper must drop the whole `PEER_WORLD_*`
+  session-start check and the pointer lifecycle; `guard-7610@ayoai-mind` (exit 0 is not
+  delivery), `guard-7618@ayoai-mind` (a test helper must drop the whole `PEER_WORLD_*`
   namespace)
 - `core/scripts/peer_board_post.py` / `peer-board-post.sh` — the supported path

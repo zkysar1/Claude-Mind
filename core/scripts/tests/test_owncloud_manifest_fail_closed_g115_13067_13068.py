@@ -228,7 +228,7 @@ def test_a_writer_that_meets_a_young_orphan_still_saves(monkeypatch):
                          dict(seed))
     waited = time.monotonic() - t0
 
-    m = json.loads(ocs._manifest_path().read_text(encoding="utf-8"))
+    m = ocs._load_manifest_strict()  # the base plus the journal the commit appends to
     assert m.get("world/new.md", {}).get("md5") == "new", (
         f"the save was lost to an orphaned lock after {waited:.2f} s: {m}")
     assert m.get("world/seed.md", {}).get("md5") == "seed", m
@@ -275,8 +275,10 @@ def test_an_unparseable_manifest_never_lets_the_store_overwrite_local_edits(clou
 
     # Paired control: an ABSENT manifest is the deliberate store-authoritative
     # first pull, and must stay "download" (test_refresh_no_baseline_pulls_
-    # s3_authoritative). Only a read FAILURE fails closed.
+    # s3_authoritative). Only a read FAILURE fails closed. Absent is the base
+    # AND its journal: the write's stamp went to the journal.
     mpath.unlink()
+    ocs._journal_path().unlink()
     assert be._overwrite_decision(f, be._local(f), store_etag) == "download"
 
 
@@ -354,7 +356,8 @@ def test_an_ABSENT_baseline_stays_fail_OPEN_for_every_etag_form(cloud, etag_form
     f.write_bytes(b"v1 plus an unpushed local edit\n")
     etag = (_MULTIPART_ETAG if etag_form == "multipart"
             else '"' + _md5(b"v2 written by a peer\n") + '"')
-    ocs._manifest_path().unlink()
+    ocs._manifest_path().unlink(missing_ok=True)
+    ocs._journal_path().unlink()  # the write's stamp is a journal line
 
     assert be._overwrite_decision(f, be._local(f), etag) == "download"
 

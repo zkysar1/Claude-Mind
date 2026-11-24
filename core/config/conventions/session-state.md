@@ -161,6 +161,12 @@ existing reducer:
   delta-merges each Body's forked WM into the reducer's WM, copies back, re-scans
   once for late arrivals, and marks each `merged`. Runs FIRST so merged Body data
   lands in the triage counts. Fail-open (a merge error never blocks consolidation).
+  It also drains the Body WMs staged in `world/body-staged-wm/<agent>/` (an orphaned or
+  cross-box Body): merged units are persisted, tombstoned and deleted in batches of
+  `_STAGED_FLUSH_EVERY` (5), so a drain killed partway keeps its finished batches, and
+  `--budget-seconds N` stops it taking new units after N seconds (the batch in hand is
+  still finalized) and reports `staged_remaining`, the untombstoned staged units left
+  for the next run (g-115-15707).
 
 **Per-slot merge policy** (`body-merge.merge_wm`, driven by the `wm.py` schema;
 recursive for `loop_state` / nested `signals`):
@@ -253,7 +259,7 @@ place worker-completion is recorded anywhere:
 | `claimed_by` / `claimed_by_sid` on the goal record | both erased at close by design (g-115-3176, `aspirations_write.update_goal`) — 0 of 4015 completed goals carry either |
 | the WM rows themselves | carry `goal_id`/`aspiration_id`/`work_class`, no session id |
 | `body-manifest.yaml` | records the Body, not the goals it closed |
-| absence of a lane (e.g. "no journal entry") | circular — that is the *effect* being repaired, so using it as the test makes the criterion unfalsifiable (guard-2950) |
+| absence of a lane (e.g. "no journal entry") | circular — that is the *effect* being repaired, so using it as the test makes the criterion unfalsifiable (guard-2950@ayoai-mind) |
 
 Consequences worth knowing before changing either half: re-running
 generalize-down does **not** recover the ids (the Bodies are already `merged`,
@@ -341,10 +347,10 @@ notified=sent                    # sent | throttled | failed | skipped-* | disab
 
 | Property | Value | Why |
 |---|---|---|
-| writer | `stop-reason-record.py` only | Single writer (guard-155); the four callers pass `--path`. |
+| writer | `stop-reason-record.py` only | Single writer (guard-155@ayoai-mind); the four callers pass `--path`. |
 | `recovery_action` | `clear` | **Load-bearing.** A file surviving a restart would make the fleet sweeper read a *later* crash as EXPECTED-IDLE — a false negative on the one case it exists to catch. |
 | `sync_tier` | `machine_local` | A stop on this box says nothing about a peer; syncing would manufacture phantom stop reasons fleet-wide (same rationale as `running-session-id`). |
-| write mode | atomic `.tmp` + `os.replace` | guard-320 — the sweeper may read it concurrently, and a torn read misclassifies the box. |
+| write mode | atomic `.tmp` + `os.replace` | guard-320@ayoai-mind — the sweeper may read it concurrently, and a torn read misclassifies the box. |
 | blocking | never | The recorder always exits 0. A stop must never be blocked by its own announcement. |
 
 **Consumer**: `g-115-6320` (the out-of-loop fleet-liveness sweeper) reads this
@@ -473,7 +479,7 @@ the writer always produces the same name.
 - Claude MUST NOT modify agent-state under any circumstances
 - Boot and aspirations check agent-state before executing (defense in depth)
 - All reads via `session-state-get.sh`, all writes via `session-state-set.sh`
-- **It is REDUCER state, not box state** (g-115-8657, guard-5821). A worker Body never writes it
+- **It is REDUCER state, not box state** (g-115-8657, guard-5821@ayoai-mind). A worker Body never writes it
   (the reducer owns the RUNNING/IDLE transition and the runner claim), so a box whose only Body
   is a worker reads `IDLE` for as long as that worker loops. Every reader named above asks the
   reducer question and is answered correctly. The BOX question ("is anything running here? is it
@@ -485,7 +491,7 @@ the writer always produces the same name.
   caveat). A gate on another tree on this box passes `--agents-root <dir>` (implies `--local-only`;
   a directory that does not exist is UNKNOWN, never NONE_SEEN). There is no environment variable
   for the root, on purpose: a consumer that has a root of its own passes the flag (g-115-15225,
-  guard-3925).
+  guard-3925@ayoai-mind).
 
 ---
 
@@ -602,7 +608,7 @@ via `/start <agent> --mode reader` or `/start <agent> --mode assistant`.
 
 ## Rules
 
-1. Observer sessions MUST NOT write to: `agent-state`, `agent-mode`, `persona-active`, `running-session-id`, `latest-session-id` (both SID files are runner-owned per `guard-340`; lockstep pair)
+1. Observer sessions MUST NOT write to: `agent-state`, `agent-mode`, `persona-active`, `running-session-id`, `latest-session-id` (both SID files are runner-owned per `guard-340@ayoai-mind`; lockstep pair)
 2. Observer sessions MUST NOT call: `session-state-set.sh`, `session-mode-set.sh`, `session-persona-set.sh`
 3. Observer sessions still bind via `.active-agent-<SID>` (per-session, no contention)
 4. Mode is tracked in-memory from the `/start` flow — no file needed
@@ -632,7 +638,7 @@ to know which Claude Code session it belongs to.
 - Scripts invoked by other scripts (not directly by the LLM) inherit
   `MIND_SID` from the parent environment.
 - **Never read `agents/<agent>/session/latest-session-id` as a proxy for
-  `MIND_SID`** (`guard-341`). That file holds the RUNNER's SID across the
+  `MIND_SID`** (`guard-341@ayoai-mind`). That file holds the RUNNER's SID across the
   agent's lifecycle; in observer/reader/assistant contexts the reading
   session's `$MIND_SID` differs from the runner's, so substituting the
   file content silently corrupts SID-comparison logic (the 2026-04-20
@@ -660,7 +666,7 @@ The runner vs observer distinction is ONLY meaningful during state == RUNNING.
 ## Two-file SID design (running-session-id + latest-session-id)
 
 The agent has TWO SID files in its session dir, written and read for distinct
-purposes. They are NOT redundant. Both are runner-owned (`guard-340`).
+purposes. They are NOT redundant. Both are runner-owned (`guard-340@ayoai-mind`).
 
 | File | Distinguishing role | Deleted on `/stop`? |
 |------|---------------------|---------------------|
@@ -707,14 +713,14 @@ divergence. Files stay in lockstep.
 - Reading `latest-session-id` content: only if you need a SID-shaped
   per-session key that survives `/stop` (rare — usually a different
   per-session marker is more appropriate). Never as a proxy for
-  `$MIND_SID` (`guard-341`).
+  `$MIND_SID` (`guard-341@ayoai-mind`).
 - Writing either: do not. The canonical writers above are exhaustive.
   If a new write site looks necessary, the design is probably wrong;
   file an Unblock goal first.
 
 ## Cross-references
 
-- `rb-386` — the 2026-04-20 `/stop` hang. Root cause: two files used as
+- `rb-386@ayoai-mind` — the 2026-04-20 `/stop` hang. Root cause: two files used as
   divergent detection inputs had been written by different callers and
   desynced. Fix was NOT to delete `latest-session-id` (the file persists
   for the reasons documented above) — it was to (1) make `$MIND_SID` the
@@ -722,8 +728,8 @@ divergence. Files stay in lockstep.
   to both files to runner-legitimacy gates, and (3) simplify `/stop` Step 5
   to compare `$MIND_SID` against `running-session-id` only. The file
   stayed; the protocol that misused it was removed.
-- `guard-340` — both SID files are runner-owned; lockstep pair-write
-- `guard-341` — do-not-read-latest-session-id-as-a-proxy-for-`$MIND_SID`
+- `guard-340@ayoai-mind` — both SID files are runner-owned; lockstep pair-write
+- `guard-341@ayoai-mind` — do-not-read-latest-session-id-as-a-proxy-for-`$MIND_SID`
 
 ---
 
@@ -740,7 +746,7 @@ invariants.
   - aspirations/SKILL.md Phase -0.5 — once per iteration.
   - `.claude/skills/start/SKILL.md` IDLE→RUNNING and Phase C8 — one-shot
     seed BEFORE `session-state-set.sh RUNNING` to uphold the "state=RUNNING
-    ⟹ fresh heartbeat exists" invariant (rb-323).
+    ⟹ fresh heartbeat exists" invariant (rb-323@ayoai-mind).
   - `core/scripts/interruptible-sleep.sh` — every 60s during B7 waits so
     mtime can't cross the staleness threshold during a 1800s cap sleep.
   - `core/scripts/execution-diary.py` — on every diary write, rate-limited by
@@ -1054,13 +1060,13 @@ callers with opposite meanings: an agent deliberately consulting the stores, and
 and may never read. The `retrieval-floor` query counts only the deliberate kinds
 (`DELIBERATE_RETRIEVAL_KINDS`). Collapsing the two would not merely add noise — it would make the
 floor **unreachable**, passing for every session in which a human typed a sentence while measuring
-nothing, which reads as coverage (guard-1760). Pinned by
+nothing, which reads as coverage (guard-1760@ayoai-mind). Pinned by
 `test_auto_prepass_alone_does_not_satisfy_the_floor`, which is mutation-proved.
 
 **Consumer:** `context-reads.py retrieval-floor` (exit 0 = this session consulted something,
 exit 1 = zero), read by `retrieval-floor-gate.sh`, the `PreToolUse[Edit|MultiEdit|Write]` advisory
 that warns when a NON-LOOP session writes to `knowledge/tree/**` or `**/conventions/**` having
-consulted nothing. Advisory only, and it must stay so: per guard-4407 the hook binds to the
+consulted nothing. Advisory only, and it must stay so: per guard-4407@ayoai-mind the hook binds to the
 Edit/Write TOOLS while the manifest binds to Read/WebFetch/WebSearch, so under a Bash-preference
 session both halves go blind together and silently — its silence is not evidence a session
 retrieved, and its firing is not proof one did not.
@@ -1081,7 +1087,7 @@ counted as a tracked file read and `cmd_status` renders it through `os.path.relp
 garbage. Pinned (and mutation-proved) by
 `core/scripts/tests/test_provenance_manifest.py::test_provenance_never_inflates_the_read_tracker`.
 
-**Append-cheap by contract** (guard-875): recording is one `open(..., "a")` + write, never a
+**Append-cheap by contract** (guard-875@ayoai-mind): recording is one `open(..., "a")` + write, never a
 read of the whole file — this runs on every read and every fetch. Only `provenance-check` pays
 a full read, once, on an explicit query, off the hook path.
 
@@ -1099,7 +1105,7 @@ WebFetch alike.
 **READ THE NEGATIVE CORRECTLY.** Exit 1 means *"no tool-fetch record in this session's
 manifest"* — never *"this URL was fabricated"*. The manifest is fed by hooks bound to the
 **Read / WebFetch / WebSearch tools**, so a page pulled with `curl` in a Bash call, or a file
-read with `cat`, is invisible to it by construction — the guard-4407 predicate (*before trusting
+read with `cat`, is invisible to it by construction — the guard-4407@ayoai-mind predicate (*before trusting
 any hook-fed instrument, ask which TOOL its hook binds to*) applies to this instrument too, and
 bites harder in a Bash-preference session. Anything retrieved before the manifest's last session
 reset is likewise absent. Exit 1 is a prompt to go verify, not a verdict.
@@ -1201,7 +1207,7 @@ under (a) report-within-24h precondition, (b) 3-kill-per-run cap,
 (c) 10-minute newborn cooldown, (d) graceful-taskkill-first with 30s wait
 before `/F`. The `report` and `reconcile` subcommands never kill anything.
 `inline-python` and `console-helper` name no repo, so they are listed and never
-auto-killed (guard-725), and they do not count against the cap. A `protect_hook`
+auto-killed (guard-725@ayoai-mind), and they do not count against the cap. A `protect_hook`
 that cannot run leaves the do-not-kill set incomplete: the report says so and
 `--auto-kill` kills nothing.
 
@@ -1237,7 +1243,7 @@ reached the other boxes' copies. The lane writes through the registry's own
 policy, so unlike lanes A and B it is not gated by `shadow`. A store the classifier
 cannot place is never acted on. The sweep trims TO the cap, so a store is a
 sawtooth, not a ceiling: it peaks at cap plus write rate times the interval
-(guard-7447). `world/changelog.jsonl` rotates into a per-box, per-month sink,
+(guard-7447@ayoai-mind). `world/changelog.jsonl` rotates into a per-box, per-month sink,
 `world/telemetry/changelog/{machine}-{month}-archive.jsonl`, because the sibling
 `world/changelog-archive.jsonl` was one shared object every box rewrote whole on
 each rotation. That old archive stays frozen as history.
@@ -1256,7 +1262,7 @@ Tier B only the known signatures, so an ad-hoc bash loop matches neither net and
 invisible to the reaper by construction: two orphaned copies of a 150 x 60 s
 `gh run list` loop outlived their parent shells in the 2026-08-06 outage and kept
 spawning python chains. Bare sleep-loop shells are deliberately NOT signature-matched
-(too generic; a false-positive kill is the recycled-PID hazard of rb-1620), which is
+(too generic; a false-positive kill is the recycled-PID hazard of rb-1620@ayoai-mind), which is
 why registration is the obligation and not a nicety.
 
 **Rule**: register on spawn, rely on scanner for cleanup.
@@ -1267,8 +1273,8 @@ why registration is the obligation and not a nicety.
 registered `completion_check` exit code (0 / 2) to decide completed-vs-failed.
 Neither signal catches the case where the process exits cleanly, the
 completion check exits 0, AND the declared output file is missing, zero-byte,
-or unparseable. That class of failure is historically real (rb-061, rb-085,
-guard-156, rb-247). The output-sanity gate closes it.
+or unparseable. That class of failure is historically real (rb-061@ayoai-mind, rb-085@ayoai-mind,
+guard-156@ayoai-mind, rb-247@ayoai-mind). The output-sanity gate closes it.
 
 ## Contract
 

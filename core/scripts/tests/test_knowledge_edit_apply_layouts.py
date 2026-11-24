@@ -90,7 +90,7 @@ def _plant_acme(tree: Path) -> Path:
     for rel, text in {"acme.md": "---\ntopic: Acme\n---\n\nAcme overview.\n",
                       "acme/acme-widgets.md": WIDGETS, "acme/acme-gears.md": GEARS,
                       "loner.md": LONER}.items():
-        (tree / rel).write_text(text, encoding="utf-8")
+        (tree / rel).write_text(text, encoding="utf-8", newline="\n")   # LF everywhere: pages are compared as bytes
     index = {"last_updated": "2026-01-01", "nodes": {
         "acme": _entry("acme.md", "Acme.", node_type="interior", child_count=2,
                        children=["acme-widgets", "acme-gears"]),

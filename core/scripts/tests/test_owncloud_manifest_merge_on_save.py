@@ -112,8 +112,8 @@ def _backend(cloud):
 
 
 def _manifest() -> dict:
-    p = ocs._manifest_path()
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    """The manifest a reader sees: the base file plus its journal."""
+    return ocs._load_manifest_strict()
 
 
 def _sweep_with_writes_before_save(be, monkeypatch, writes):
@@ -262,7 +262,8 @@ def test_a_failed_read_never_shrinks_the_manifest(cloud, monkeypatch):
     """A read-modify-write that read the manifest as EMPTY would save only its
     own entries and drop every other baseline on the box. So a read that fails
     (here: Windows refusing the read while another handle holds the file) must
-    abandon the write, for the bulk merge and for the per-write stamp alike."""
+    abandon the bulk merge's write. The per-write stamp reads nothing: it
+    appends its one entry to the journal, so it cannot shrink the manifest."""
     be, world = _backend(cloud)
     seed = {"world/a.md": _e(1, "a1"), "world/b.md": _e(1, "b1")}
     ocs._save_manifest(seed)
@@ -281,9 +282,11 @@ def test_a_failed_read_never_shrinks_the_manifest(cloud, monkeypatch):
     be._stamp_manifest_baseline(note, b"n\n")
     monkeypatch.setattr(Path, "read_text", real_read_text)
 
-    assert _manifest() == seed, (
-        "a failed read must leave the manifest as it was, not shrink it to the "
-        f"writer's own entries: {_manifest()}")
+    m = _manifest()
+    assert "world/c.md" not in m, f"the merge wrote although its read failed: {m}"
+    assert {k: m.get(k) for k in seed} == seed, (
+        f"a failed read must not shrink the manifest to the writer's own entries: {m}")
+    assert set(m) == set(seed) | {"world/n.md"}, m
 
 
 def _callers(path: Path, name: str) -> set:
@@ -301,14 +304,18 @@ def _callers(path: Path, name: str) -> set:
 
 def test_no_bulk_writer_saves_the_manifest_wholesale():
     """A writer that saves the whole manifest erases every entry written since
-    it loaded. Only the merge itself and the read-modify-writes that hold the
-    lock across their read and their write (the per-write stamp, the
-    version-identity adopt's re-stamp) may call _save_manifest; every bulk
-    writer goes through _commit_manifest."""
-    assert _callers(SCRIPTS / "owncloud_sync.py", "_save_manifest") == {
+    it loaded. No production path calls _save_manifest: the merge, the per-write
+    stamp and the version-identity adopt's re-stamp append the entries they
+    change to the journal, under the lock; only an append folds the journal into
+    the base; and every bulk writer goes through _commit_manifest."""
+    for script in ("owncloud_sync.py", "owncloud_backend.py"):
+        assert _callers(SCRIPTS / script, "_save_manifest") == set(), script
+    assert _callers(SCRIPTS / "owncloud_sync.py", "_append_manifest_changes") == {
         "_commit_manifest", "_version_identity_adopt"}
-    assert _callers(SCRIPTS / "owncloud_backend.py", "_save_manifest") == {
+    assert _callers(SCRIPTS / "owncloud_backend.py", "_append_manifest_changes") == {
         "_stamp_manifest_baseline"}
+    assert _callers(SCRIPTS / "owncloud_sync.py", "_fold_manifest_journal") == {
+        "_append_manifest_changes"}
     assert _callers(SCRIPTS / "owncloud_sync.py", "_commit_manifest") == {
         "sweep", "pull_continuity", "pull_temp", "materialize_firmware",
         "pull_bootstrap", "pull_sweep"}

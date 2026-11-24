@@ -45,7 +45,7 @@ Material updates (new primary drive, role change, added/removed operating
 principle or agent-provisionable action, multi-paragraph rewrites) trigger
 post-change user notification via the forged notification skill — pre-approval
 is NOT required. Cosmetic updates (typos, wording, formatting) log to journal
-only. Enforced by `guard-380` (autonomous-self-evolution). The previous
+only. Enforced by `guard-380@ayoai-mind` (autonomous-self-evolution). The previous
 pending-questions pre-approval gate is superseded — the user explicitly
 traded "ask first" for "notify after, revert if wrong" on 2026-04-22.
 
@@ -60,24 +60,24 @@ History is already preserved by `previous_revision_id` (the revision-chain
 pointer) + the git history of `agents/<agent>/self.md` + the journal/experience
 archive — the front matter does not need to re-carry it. An unbounded
 `last_update_trigger` re-grows self.md past the ~25k-**TOKEN** Read-tool cap
-(guard-1478 — TOKENS, **not bytes**; ~25k tokens is roughly 100k bytes, so a
+(guard-1478@ayoai-mind — TOKENS, **not bytes**; ~25k tokens is roughly 100k bytes, so a
 28k-BYTE self.md is at ~28% of the cap and reads WHOLE), which
 truncates post-compaction identity restoration (Session Start Protocol Phase
 -0.5d) at a fraction of the file. Narrative detail belongs in the journal,
-not the front matter. Enforced at edit time by `guard-380` action_hint step 4.
+not the front matter. Enforced at edit time by `guard-380@ayoai-mind` action_hint step 4.
 
 Do NOT trim a self.md on byte count alone — READ the file first and check
-whether the final line came back (guard-4689). The ~4 B/tok ratio is an
+whether the final line came back (guard-4689@ayoai-mind). The ~4 B/tok ratio is an
 unverified upper bound; id-dense markdown tokenizes far denser (measured as
 low as 2.228 B/tok). Measurements, the falsified floor, and the 2026-07-31
 trim incidents: `core/config/rationale/self-front-matter-hygiene.md`
-(g-115-1687, rb-2077, g-115-7060).
+(g-115-1687, rb-2077@ayoai-mind, g-115-7060).
 
 ## Maintenance
 - Written during first boot (/start UNINITIALIZED flow)
 - For existing agents: manually create agents/<agent>/self.md during upgrade
 - Evolved autonomously via sq-012 spark / fresh-eyes-review / ABC-chain drift
-  (material changes → post-notification email per guard-380; cosmetic → journal only)
+  (material changes → post-notification email per guard-380@ayoai-mind; cosmetic → journal only)
 - Updated when user provides corrections (/respond directive)
 - Survives session boundaries (lives in <agent>/)
 - Wiped when agent directory is deleted

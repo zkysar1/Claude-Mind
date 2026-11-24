@@ -453,11 +453,17 @@ def _log_override(payload: dict) -> None:
 def _emit(decision: str, goal_id: str, check: str, override: str | None = None, **fields) -> dict:
     doc = {"gate": GATE_ID, "decision": decision, "goal_id": goal_id, "check": check}
     doc.update(fields)
+    # "error" is this gate's own word for "could not complete, allowed". The telemetry
+    # enum has no such value: the bare string was coerced to fail_open and the reason
+    # was dropped. Log the valid decision with the cause on gate_error ().
+    faulted = decision == "error"
     try:
-        _gate_log(GATE_ID, decision, caller="iteration-close.sh do_verify",
+        _gate_log(GATE_ID, "fail_open" if faulted else decision,
+                  caller="iteration-close.sh do_verify",
                   trigger_matched=(decision in ("block", "override")),
                   payload={"goal_id": goal_id, "check": check},
-                  override_reason=override)
+                  override_reason=override,
+                  gate_error=fields.get("reason") if faulted else None)
     except Exception:
         pass
     if override:

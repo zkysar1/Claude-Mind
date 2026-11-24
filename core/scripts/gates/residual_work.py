@@ -735,7 +735,18 @@ def build_successor_goal(original_goal_id: str,
     """The successor record for Layer-D filing. The CALLER allocates
     `new_goal_id` under its chosen aspiration, appends, and persists under
     the lock it already holds — this function never writes (rb-403
-    single-writer)."""
+    single-writer).
+
+    The clause that tripped the gate is the carrier's one declared outcome
+    (g-115-13725). A carrier born with none closes through closure_evidence.evaluate
+    as "no outcomes to evidence": measured 2026-10-30, g-382-111 completed (03:11:20)
+    on unrelated work, with a NOT MET row naming itself as the carrier of the
+    deferred acceptance."""
+    clause = " ".join(str(gate_result.get("residual_clause") or "").split())
+    if len(clause) > 400:
+        clause = clause[:397].rstrip() + "..."
+    outcome = clause or (f"The work {original_goal_id} left open is done, and the "
+                         f"closing note evidences it.")
     return {
         "id": new_goal_id,
         "title": (gate_result.get("successor_title")
@@ -756,5 +767,5 @@ def build_successor_goal(original_goal_id: str,
         # passes through add_goal()'s setdefault — mint our own.
         "alloc_nonce": uuid.uuid4().hex,
         "tags": ["residual", "residual-gate-routed"],
-        "verification": {"outcomes": [], "checks": [], "preconditions": []},
+        "verification": {"outcomes": [outcome], "checks": [], "preconditions": []},
     }

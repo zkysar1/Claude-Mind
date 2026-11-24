@@ -22,7 +22,7 @@ Legacy field names (`hit_rate`, `times_triggered`, `false_positive_rate`, `false
 were replaced by `outcome_stats.*` and are actively tracked for drift in the registry's
 `stale_fields` map. DO NOT use these names in new pseudocode.
 
-ID format: `sig-NNN` (regex: `^sig-\d+$`, open-ended per guard-1161; new IDs zero-padded to 3+ digits, but many legacy sub-3-digit record IDs exist, e.g. sig-8)
+ID format: `sig-NNN` (regex: `^sig-\d+$`, open-ended per guard-1161@ayoai-mind; new IDs zero-padded to 3+ digits, but many legacy sub-3-digit record IDs exist, e.g. sig-8)
 Valid statuses: `active`, `retired`, `contradicted`
 
 ## Script-Based Access (Exclusive Data Layer)
@@ -35,11 +35,13 @@ The LLM NEVER reads or edits `world/pattern-signatures.jsonl` directly. All oper
 | `pattern-signatures-read.sh --id <id>` | Single signature by ID | — |
 | `pattern-signatures-read.sh --summary` | Compact one-liner per signature | — |
 | `pattern-signatures-read.sh --count` | Record count only, as `{"count": N}` | — |
-| `pattern-signatures-add.sh` | Validate + append new signature | JSON |
+| `pattern-signatures-add.sh` | Validate + append new signature; prints `content_key` right after `id` | JSON |
 | `pattern-signatures-update.sh <id>` | Validate + replace signature | JSON |
-| `pattern-signatures-update-field.sh <id> <field> <value>` | Update single field | — |
+| `pattern-signatures-update-field.sh <id> <field> <value> [--expect-key <content_key>]` | Update single field; `--expect-key` asserts WHICH record the id means | — |
 | `pattern-signatures-record-outcome.sh <id> <outcome>` | Append outcome + recalculate confidence | — |
 | `pattern-signatures-set-status.sh <id> <status>` | Change signature status | — |
+
+`content_key` and `--expect-key` (what they guard against, the error codes, exit 5): `reasoning-guardrails.md` § "Citing a record across a re-id".
 
 There is no `--category` flag, and the read script refuses unknown flags (g-115-4733).
 To select by category, read `--active` and filter on `category`.

@@ -759,3 +759,197 @@ def test_the_cli_text_counts_a_release_without_calling_it_loss(tmp_path, monkeyp
     out = capsys.readouterr().out
     assert rc == mra.RC_OK
     assert "RELEASE 1" in out and "NOTHING LOST" in out and "GENUINE LOSS" not in out
+
+
+# ── the git driver's three ledgers () ──────────────────────────────
+#
+# merge_bytes routes experience.jsonl, experience-archive.jsonl and journal.jsonl to the driver's own
+# three-way rule BEFORE it asks the registry this audit reads, so those stores were never audited: a
+# merge that put an old copy of an edited experience record back reported loss 0. Same discipline as
+# the rest of this module: every class the audit must report sits beside the neighbour it must
+# swallow, and each fixture carries an UNCHANGED record, because a revert check that fires on every
+# record the merge left alone is indistinguishable from one that works.
+
+EXP = "agents/x/experience.jsonl"
+EXPA = "agents/x/experience-archive.jsonl"
+JRN = "agents/x/journal.jsonl"
+
+
+def _exp(rid, **kw):
+    return {"id": rid, "title": f"title of {rid}", "status": "active",
+            "retrieval_stats": {"retrieval_count": 0}, **kw}
+
+
+def _row(n):
+    """A journal row: the journal carries no id, so the driver keys it by its whole content."""
+    return {"date": f"2026-11-0{n}", "entry": f"what happened on day {n}"}
+
+
+def _audit_driver_ledger(tmp_path, monkeypatch, path, base, ours, theirs, post):
+    """audit_store's verdict on the driver ledger `path` after a REAL merge whose four states are
+    lists of records."""
+    pre, post_sha = _three_way(tmp_path, monkeypatch, path, _jsonl(*base), _jsonl(*ours),
+                               _jsonl(*theirs), _jsonl(*post))
+    return mra.audit_store(pre, path, mra.DRIVER_HANDLER, post_sha)
+
+
+def test_the_driver_ledgers_are_read_from_the_driver_not_listed_here():
+    ledgers = mra._load_driver_dispatch()
+    assert set(ledgers) == {"experience.jsonl", "experience-archive.jsonl", "journal.jsonl"}
+    assert {h.__name__ for h in ledgers.values()} == {mra.DRIVER_HANDLER}
+
+
+def test_an_edit_by_theirs_that_the_merge_put_back_is_a_reverted_edit(tmp_path, monkeypatch):
+    """The incident the driver's own docstring records: an experience-archive correction silently
+    reverted to its pre-edit form. Ours is untouched, so the merge result EQUALS the pre-state: a
+    short-circuit on that equality would hide exactly this. The theirs edit also bumps a counter,
+    which must not be reported as an edited field."""
+    old, keep = _exp("exp-1"), _exp("exp-9")
+    new = _exp("exp-1", title="corrected", retrieval_stats={"retrieval_count": 7})
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXPA, [old, keep], [old, keep],
+                               [new, keep], [old, keep])
+    assert (res["verdict"], res["regression_count"], res["alarm_count"]) == ("LOSS", 1, 0)
+    assert res["regressions"] == [{"id": "exp-1", "kind": "reverted_edit",
+                                   "edited_by": "theirs", "fields": ["title"]}]
+
+
+def test_an_edit_by_theirs_that_the_merge_carried_is_clean(tmp_path, monkeypatch):
+    """The pair of the test above: the same inputs with the edit in the result."""
+    old, keep = _exp("exp-1"), _exp("exp-9")
+    new = _exp("exp-1", title="corrected", retrieval_stats={"retrieval_count": 7})
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXPA, [old, keep], [old, keep],
+                               [new, keep], [new, keep])
+    assert (res["verdict"], res["regression_count"], res["alarm_count"]) == ("CLEAN", 0, 0)
+
+
+def test_an_edit_by_ours_that_the_merge_put_back_is_a_reverted_edit(tmp_path, monkeypatch):
+    old, keep = _exp("exp-1"), _exp("exp-9")
+    new = _exp("exp-1", title="corrected")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [old, keep], [new, keep],
+                               [old, keep], [old, keep])
+    assert (res["verdict"], res["regression_count"]) == ("LOSS", 1)
+    assert [(r["edited_by"], r["fields"]) for r in res["regressions"]] == [("ours", ["title"])]
+
+
+def test_an_edit_by_ours_that_the_merge_carried_is_clean(tmp_path, monkeypatch):
+    old, keep = _exp("exp-1"), _exp("exp-9")
+    new = _exp("exp-1", title="corrected")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [old, keep], [new, keep],
+                               [old, keep], [new, keep])
+    assert (res["verdict"], res["regression_count"]) == ("CLEAN", 0)
+
+
+def test_two_edits_and_the_base_copy_coming_back_is_a_reverted_edit(tmp_path, monkeypatch):
+    """Both sides edited, and the base's copy is the one thing the driver can never pick."""
+    old = _exp("exp-1")
+    a, b = _exp("exp-1", title="edit a"), _exp("exp-1", title="edit b")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [old], [a], [b], [old])
+    assert (res["verdict"], res["regression_count"]) == ("LOSS", 1)
+    assert res["regressions"][0]["edited_by"] == "both"
+
+
+def test_two_edits_and_the_merge_keeping_one_of_them_is_clean(tmp_path, monkeypatch):
+    old = _exp("exp-1")
+    a, b = _exp("exp-1", title="edit a"), _exp("exp-1", title="edit b")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [old], [a], [b], [b])
+    assert (res["verdict"], res["regression_count"]) == ("CLEAN", 0)
+
+
+def test_a_difference_in_retrieval_stats_alone_is_not_a_reverted_edit(tmp_path, monkeypatch):
+    """The driver merges that counter per field; every reader bumps it, so reading it as an edit
+    would flag nearly every merge. The pair is the first test above, whose edit carries a counter
+    bump AND a title change."""
+    old = _exp("exp-1")
+    bumped = _exp("exp-1", retrieval_stats={"retrieval_count": 7})
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [old], [old], [bumped], [old])
+    assert (res["verdict"], res["regression_count"]) == ("CLEAN", 0)
+
+
+def test_a_record_the_other_side_deleted_is_a_peer_deletion_not_loss(tmp_path, monkeypatch):
+    """The driver applies a delete the other side made, so the post-state lacks the record on
+    purpose. Counted, never LOSS: a LOSS here stops a worker-ref drain."""
+    e1, e2 = _exp("exp-1"), _exp("exp-2")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [e1, e2], [e1, e2], [e1], [e1])
+    assert (res["verdict"], res["alarm_count"], res["peer_deleted_count"]) == ("CLEAN", 0, 1)
+    assert res["peer_deleted"] == [{"id": "exp-2"}] and res["mode"] == "three-way-by-record"
+
+
+def test_a_record_the_merge_dropped_that_nobody_deleted_is_loss(tmp_path, monkeypatch):
+    """The pair of the test above: the other side still holds the record, so the merge lost it."""
+    e1, e2 = _exp("exp-1"), _exp("exp-2")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [e1, e2], [e1, e2], [e1, e2], [e1])
+    assert (res["verdict"], res["alarm_count"], res["peer_deleted_count"]) == ("LOSS", 1, 0)
+    assert [a["id"] for a in res["alarm_ids"]] == ["exp-2"]
+
+
+def test_a_record_ours_added_that_vanished_is_loss_though_theirs_never_held_it(tmp_path, monkeypatch):
+    """Absent from theirs is not enough for a deletion: the base must have held it, or it was an
+    ADD on our side and the merge dropped it."""
+    e1, e3 = _exp("exp-1"), _exp("exp-3")
+    res = _audit_driver_ledger(tmp_path, monkeypatch, EXP, [e1], [e1, e3], [e1], [e1])
+    assert (res["verdict"], res["alarm_count"], res["peer_deleted_count"]) == ("LOSS", 1, 0)
+    assert [a["id"] for a in res["alarm_ids"]] == ["exp-3"]
+
+
+def test_a_journal_the_other_side_rotated_is_not_loss(tmp_path, monkeypatch):
+    """Journal rows carry no id, so they are keyed by content: the rotation removed two rows,
+    ours appended a fourth, and the merge applied both."""
+    r1, r2, r3, r4 = _row(1), _row(2), _row(3), _row(4)
+    res = _audit_driver_ledger(tmp_path, monkeypatch, JRN, [r1, r2, r3], [r1, r2, r3, r4],
+                               [r3], [r3, r4])
+    assert (res["verdict"], res["alarm_count"], res["peer_deleted_count"]) == ("CLEAN", 0, 2)
+
+
+def test_journal_rows_the_merge_dropped_that_nobody_rotated_are_loss(tmp_path, monkeypatch):
+    r1, r2, r3, r4 = _row(1), _row(2), _row(3), _row(4)
+    res = _audit_driver_ledger(tmp_path, monkeypatch, JRN, [r1, r2, r3], [r1, r2, r3, r4],
+                               [r1, r2, r3], [r3, r4])
+    assert (res["verdict"], res["alarm_count"], res["peer_deleted_count"]) == ("LOSS", 2, 0)
+
+
+def test_an_experience_record_moved_to_the_archive_is_not_loss(tmp_path, monkeypatch):
+    commit = _repo(tmp_path, monkeypatch)
+    e1, e2 = _exp("exp-1"), _exp("exp-2")
+    pre = commit(EXP, _jsonl(e1, e2))
+    commit(EXP, _jsonl(e2))
+    post = commit(EXPA, _jsonl(e1))
+    res = mra.audit_store(pre, EXP, mra.DRIVER_HANDLER, post)
+    assert (res["verdict"], res["alarm_count"], res["archived"]) == ("CLEAN", 0, 1)
+    assert res["mode"].startswith("pre-state only")
+
+
+def test_an_experience_record_in_neither_the_live_store_nor_the_archive_is_loss(tmp_path, monkeypatch):
+    """The pair of the test above, with no merge to read: every absent record is reported."""
+    commit = _repo(tmp_path, monkeypatch)
+    e1, e2 = _exp("exp-1"), _exp("exp-2")
+    pre = commit(EXP, _jsonl(e1, e2))
+    post = commit(EXP, _jsonl(e2))
+    res = mra.audit_store(pre, EXP, mra.DRIVER_HANDLER, post)
+    assert (res["verdict"], res["alarm_count"], res["archived"]) == ("LOSS", 1, 0)
+    assert [a["id"] for a in res["alarm_ids"]] == ["exp-1"]
+
+
+def test_the_cli_exits_1_on_a_reverted_experience_edit(tmp_path, monkeypatch, capsys):
+    """End to end through main(): the ledger is found by basename and audited by the driver's rule,
+    and the scope names the driver ledgers so a reader can see they were looked at."""
+    old, keep = _exp("exp-1"), _exp("exp-9")
+    new = _exp("exp-1", title="corrected")
+    pre, post = _three_way(tmp_path, monkeypatch, EXP, _jsonl(old, keep), _jsonl(old, keep),
+                           _jsonl(new, keep), _jsonl(old, keep))
+    rc = mra.main([pre, "--post", post, "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    (store,) = [s for s in payload["stores"] if s["path"] == EXP]
+    assert rc == mra.RC_LOSS
+    assert payload["scope"]["driver_dispatched"] == ["experience-archive.jsonl",
+                                                     "experience.jsonl", "journal.jsonl"]
+    assert (store["verdict"], store["regression_count"]) == ("LOSS", 1)
+
+
+def test_the_cli_text_counts_a_peer_deletion_without_calling_it_loss(tmp_path, monkeypatch, capsys):
+    e1, e2 = _exp("exp-1"), _exp("exp-2")
+    pre, post = _three_way(tmp_path, monkeypatch, EXP, _jsonl(e1, e2), _jsonl(e1, e2),
+                           _jsonl(e1), _jsonl(e1))
+    rc = mra.main([pre, "--post", post])
+    out = capsys.readouterr().out
+    assert rc == mra.RC_OK
+    assert "PEER-DELETED 1" in out and "NOTHING LOST" in out and "GENUINE LOSS" not in out

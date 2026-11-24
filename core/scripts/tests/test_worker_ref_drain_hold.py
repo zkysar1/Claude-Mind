@@ -90,6 +90,8 @@ class Fx:
         for d in delete:
             _git(self.work, "rm", "-q", "--", d)
         _git(self.work, "add", "-A")
+        for c in chmod:      # the index too, where the filesystem has no mode bits (core.fileMode false)
+            _git(self.work, "update-index", "--chmod=+x", c)
         _git(self.work, "commit", "-q", "-m", "worker " + sid)
         sha = _git(self.work, "rev-parse", "HEAD")
         _git(self.work, "push", "-q", "origin", f"{sha}:refs/workers/alpha/{sid}")
@@ -418,6 +420,7 @@ def test_the_mode_of_a_held_path_is_heads_mode(fx):
     fx.commit_main({"other.txt": "o2\n"})
     (Path(fx.work) / ALPHA).chmod(0o755)
     _git(fx.work, "add", "-A")
+    _git(fx.work, "update-index", "--chmod=+x", ALPHA)      # the index too, where the filesystem has no mode bits
     _git(fx.work, "commit", "-q", "-m", "make the queue executable")
     fx.tip("t1", {ALPHA: queue(a3="tip-edit")})
     r = fx.hold("t1")
@@ -626,8 +629,14 @@ def test_unrelated_history_is_refused(fx):
 
 
 def test_a_hold_path_that_is_a_symlink_is_refused(fx):
-    os.symlink("f.txt", Path(fx.work) / "link.jsonl")
-    _git(fx.work, "add", "link.jsonl")
+    if os.name == "nt":   # os.symlink needs a privilege on Windows: write the mode-120000 entry into the index
+        oid = subprocess.run(["git", "-C", str(fx.work), "hash-object", "-w", "--stdin"], input="f.txt",
+                             capture_output=True, text=True, check=True).stdout.strip()
+        _git(fx.work, "update-index", "--add", "--cacheinfo", f"120000,{oid},link.jsonl")
+        _git(fx.work, "checkout", "--", "link.jsonl")    # core.symlinks false: the link text as a plain file
+    else:
+        os.symlink("f.txt", Path(fx.work) / "link.jsonl")
+        _git(fx.work, "add", "link.jsonl")
     _git(fx.work, "commit", "-q", "-m", "a symlink")
     fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
     pre = fx.head()
@@ -1140,6 +1149,7 @@ def test_a_wanted_path_whose_mode_differs_from_the_tips_is_not_the_tips_copy(fx)
     # Main made the file executable and the tip edited its text: the result is the tip's blob under HEAD's mode.
     (Path(fx.work) / "f.txt").chmod(0o755)
     _git(fx.work, "add", "f.txt")
+    _git(fx.work, "update-index", "--chmod=+x", "f.txt")    # the index too, where the filesystem has no mode bits
     _git(fx.work, "commit", "-q", "-m", "main makes f.txt executable")
     fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
     res = wh.run_hold(str(fx.work), fx.ref("t1"), wanted=["f.txt"])

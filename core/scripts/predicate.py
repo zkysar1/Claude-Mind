@@ -408,6 +408,17 @@ def _resolve_goal_referent(goal_id: str):
           ("completed", "skipped", ...). THERE IS NO TIMESTAMP in this case.
       "unknown"  — no record and no census entry. Genuinely unresolvable here.
 
+    A retire-time disposition does NOT mask the census (g-115-15782). An
+    archived row carrying `stranded_on_retire` (g-115-2860) is bookkeeping the
+    retirement wrote while the goal was still open, never a decision about the
+    goal; when the live store kept running it and later evicted it as
+    completed, the census holds the outcome and the archived "skipped" row is
+    only older. That one pair resolves "evicted"/"completed", as if the
+    archive row were absent. Every other archived row, and every other census
+    status, resolves as before: only a census "completed" changes a verdict,
+    because a stranded "skipped" and the other terminal statuses are the same
+    decided NO.
+
     Replaces the old `_lookup_goal_record`, whose live+archive+bound-agent scan
     could not see the eviction census and so reported an evicted-COMPLETED goal
     as simply absent (g-353-108, guard-6762). Callers MUST branch on the
@@ -417,6 +428,15 @@ def _resolve_goal_referent(goal_id: str):
     from _goal_census import evicted_status_in
 
     census_sources: List[list] = []
+
+    def _census_status():
+        # First world store whose archived_census lists the id, else None.
+        for items in census_sources:
+            status = evicted_status_in(items, goal_id)
+            if status:
+                return status
+        return None
+
     paths = _goal_queue_paths()
     for idx, path in enumerate(paths):
         if not path.exists():
@@ -430,12 +450,15 @@ def _resolve_goal_referent(goal_id: str):
         if res:
             rec = res[2]["goals"][res[1]]
             disp = ("live", "archived")[idx] if idx < 2 else "agent"
+            if (disp == "archived" and rec.get("stranded_on_retire") is True
+                    and _census_status() == "completed"):
+                # : the retire-time disposition case in the docstring.
+                return None, "evicted", "completed"
             return rec, disp, rec.get("status")
 
-    for items in census_sources:
-        status = evicted_status_in(items, goal_id)
-        if status:
-            return None, "evicted", status
+    status = _census_status()
+    if status:
+        return None, "evicted", status
 
     return None, "unknown", None
 

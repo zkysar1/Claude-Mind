@@ -351,3 +351,62 @@ def locus_release_boxes(release_negatives, now: datetime.datetime,
             continue
         boxes.add(box)
     return sorted(boxes)
+
+
+#: How long a not-due release keeps a goal out of a worker's walk, in hours. Measured
+#: 2026-11-24 over 7 days of release_negatives (411 not-due releases of non-recurring
+#: goals): 72 were followed by another claim within 2 h and 53 of those ended not-due
+#: again. Two hours drops those 53 claims and delays 19 productive pick-ups and 4
+#: completions by at most 2 h; six hours would drop 39 more and delay 12 completions.
+NOT_DUE_RELEASE_WINDOW_HOURS = 2.0
+
+
+def latest_not_due_release_at(release_negatives, now: datetime.datetime,
+                              window_hours: float = NOT_DUE_RELEASE_WINDOW_HOURS, *,
+                              recurring: bool = False, deferred_until=None
+                              ) -> Optional[str]:
+    """The `at` of the newest `kind: not-due` release inside the window, else None.
+
+    A Body that finds a goal's gate still holds releases it with `--reason-kind
+    not-due`. The worker-loop recipe writes a structured defer in the same step, and a
+    goal that carries one never reaches a walk: the selector's defer arm skips it and
+    the release renews its clock (g-115-12257). Nothing read the not-due entry itself,
+    so a release with no defer beside it left the goal as offerable as before, and the
+    next Body found the same gate again: g-374-137-d was released at 21:24 and claimed
+    and released again at 21:28 (2026-11-23); g-382-314 passed through three Bodies
+    that way before a fourth wrote the defer. Derived and dated like
+    latest_role_release_at, so it ages out, and read for EVERY box: whether a goal is
+    due does not depend on the box asking.
+
+    Not for a RECURRING goal: its schedule decides when it is due, and a 2 h hold could
+    skip an occurrence of a short-interval one. Not when `deferred_until` is at or
+    after the release: that is the releaser's own time gate, which the selector's time
+    gate keeps while it is ahead and gives up the moment it passes. A deferred_until
+    from before the release is a lapsed gate, not a choice, and does not count.
+
+    Only `kind` exactly `not-due` counts. An entry whose `at` does not parse is
+    skipped, never counted. guard-487 asks a suppression gate to fail closed, but a
+    window cannot be bounded without its date: holding the goal on an undated entry
+    would hold it for good, the lasting mark these readers refuse to leave (see
+    latest_role_release_at). The open side costs one claim. `now` is passed in.
+    """
+    if recurring or not isinstance(release_negatives, list):
+        return None
+    cutoff = now - datetime.timedelta(hours=float(window_hours))
+    newest_ts, newest_at = None, None
+    for entry in release_negatives:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("kind") or "").strip().lower() != "not-due":
+            continue
+        ts = _parse_ts(entry.get("at"))
+        if ts is None or ts < cutoff:
+            continue
+        if newest_ts is None or ts > newest_ts:
+            newest_ts, newest_at = ts, entry.get("at")
+    if newest_ts is None:
+        return None
+    chosen = _parse_ts(deferred_until)
+    if chosen is not None and chosen >= newest_ts:
+        return None
+    return newest_at

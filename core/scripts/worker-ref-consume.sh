@@ -234,6 +234,43 @@ RETIRE_GATE_PY="${WORKER_REF_RETIRE_GATE_PY:-$SCRIPT_DIR/worker_ref_retire_gate.
 
 log() { echo "[worker-ref-consume] $*"; }
 
+# The two LONG drain steps, --verify and --post, run through this so the claim heartbeat stays fresh
+# while they work. The tool-call hooks tick only BEFORE a call, and a verify arm under
+# WORKER_REF_VERIFY_TIMEOUT_S=4500 outlasts OWNERSHIP_STALE_SECONDS (3900 s): the claim reads STALE
+# mid-step, and a worker Body that polls its reducer in that window parks for an hour (measured
+# 2026-11-24: the claim 3089 s old 44 min into one drain's verify). Each interval the ticker asks
+# _shared_tick.maybe_tick, which owns the role split, the pytest chokepoint and the 600 s rate limit,
+# as both hooks do. The command keeps the foreground (its stdin, signals and exit code are unchanged),
+# and the ticker checks this script's pid every interval, so a killed script stops it within one
+# interval: it cannot keep a dead reducer reading LIVE. WORKER_REF_DRAIN_TICK (a script run each
+# interval with the agent and sid) and WORKER_REF_DRAIN_TICK_EVERY_S are TEST-ONLY seams.
+_with_drain_heartbeat() {
+  local hb="" rc
+  if [ -n "${MIND_AGENT:-}" ] && [ -n "${MIND_SID:-}" ]; then
+    (
+      s=""
+      trap 'kill "$s" 2>/dev/null; exit 0' TERM INT HUP
+      while kill -0 $$ 2>/dev/null; do
+        if [ -n "${WORKER_REF_DRAIN_TICK:-}" ]; then
+          bash "$WORKER_REF_DRAIN_TICK" "$MIND_AGENT" "$MIND_SID" || true
+        else
+          $PYLAUNCH -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1])
+import _shared_tick; from _paths import agent_dir, PROJECT_ROOT
+_shared_tick.maybe_tick(sys.argv[2], sys.argv[3], Path(agent_dir(sys.argv[2])) / "session",
+                        Path(PROJECT_ROOT), Path(sys.argv[1]), via="drain")' \
+            "$SCRIPT_DIR" "$MIND_AGENT" "$MIND_SID" || true
+        fi
+        sleep "${WORKER_REF_DRAIN_TICK_EVERY_S:-60}" & s=$!
+        wait "$s"
+      done
+    ) </dev/null >/dev/null 2>&1 &
+    hb=$!
+  fi
+  "$@"; rc=$?
+  [ -n "$hb" ] && kill "$hb" 2>/dev/null
+  return "$rc"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-fetch)   DO_FETCH=0; shift;;
@@ -298,7 +335,7 @@ if [ "$DO_POST" = 1 ]; then
   [ -n "$PLAN_FILE" ] || { log "REFUSED: --post needs --plan <file>, a plan saved with: --drain --save <file>" >&2; exit 4; }
   [ -f "$POST_PY" ] || { log "REFUSED: the post-merge module $POST_PY does not exist; nothing was checked" >&2; exit 4; }
   post_args=(); [ "$AS_JSON" = 1 ] && post_args+=(--json)
-  $PYLAUNCH "$POST_PY" --repo "$REPO" --plan "$PLAN_FILE" ${post_args[@]+"${post_args[@]}"}
+  _with_drain_heartbeat $PYLAUNCH "$POST_PY" --repo "$REPO" --plan "$PLAN_FILE" ${post_args[@]+"${post_args[@]}"}
   exit $?
 fi
 
@@ -704,7 +741,7 @@ if [ "$DO_VERIFY" = 1 ]; then
   [ "$DO_LANDED" = 1 ] && { log "REFUSED: --verify and --landed are different questions (before the merges, after them); run one at a time; nothing was run" >&2; exit 4; }
   [ -n "$PLAN_FILE" ] || { log "REFUSED: --verify needs --plan <file>, a plan saved with: --drain --save <file>; nothing was run" >&2; exit 4; }
   verify_args=(); [ "$AS_JSON" = 1 ] && verify_args+=(--json)
-  $PYLAUNCH "$VERIFY_PY" --repo "$REPO" --plan "$PLAN_FILE" ${verify_args[@]+"${verify_args[@]}"}
+  _with_drain_heartbeat $PYLAUNCH "$VERIFY_PY" --repo "$REPO" --plan "$PLAN_FILE" ${verify_args[@]+"${verify_args[@]}"}
   exit $?
 fi
 

@@ -884,6 +884,40 @@ def _resolve_bind_port(cli_port, environ) -> int:
     return port
 
 
+def _unreferenced_outcome(project_root: Path):
+    """None when no unreferenced same-root daemon is alive; else 0 after ADOPTING the
+    orphan (its pid and port republished), or 2 after refusing to start beside it.
+    Called under the spawn lock; main()'s g-115-10336 comment says why this start must
+    never clear the runtime files over a live daemon."""
+    unreferenced = lifecycle.find_unreferenced_daemon_pids(project_root)
+    if not unreferenced:
+        return None
+    adopt, why = lifecycle.adoptable_orphan(unreferenced)
+    if adopt:
+        pid, port = adopt
+        lifecycle.write_pid_and_port_atomic(project_root, pid, port)
+        lifecycle.log_event(project_root, "orphan-adopted", __version__, pid=pid, port=port)
+        print(f"[runtime] adopted orphan daemon pid {pid} on port {port}: it serves this "
+              "root but no daemon.pid named it, so its files were republished instead of "
+              "refusing to start", file=sys.stderr)
+        return 0
+    lifecycle.log_event(
+        project_root, "start-refused", __version__,
+        reason="unreferenced-daemon-alive", pids=unreferenced, adopt_skip=why,
+        recovery="core/scripts/daemon-orphan-sweep.sh --clean",
+    )
+    print(
+        "[runtime] refusing to start: "
+        f"{len(unreferenced)} live mind_api.src process(es) {unreferenced} "
+        "are not named by daemon.pid/daemon.parent.pid. Starting now would "
+        "clear the runtime files and orphan them. Recover with "
+        "`bash core/scripts/daemon-orphan-sweep.sh` (report) then `--clean`. "
+        f"Not adopted: {why}.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m mind_api.src",
@@ -1033,22 +1067,13 @@ def main(argv=None) -> int:
             # so a healthy recycle finds no live predecessor here, and the recovery
             # for a genuinely unreapable process already exists and is documented in
             # guard-6154 / guard-6980 -- `daemon-orphan-sweep.sh` then `--clean`.
-            unreferenced = lifecycle.find_unreferenced_daemon_pids(project_root)
-            if unreferenced:
-                lifecycle.log_event(
-                    project_root, "start-refused", __version__,
-                    reason="unreferenced-daemon-alive", pids=unreferenced,
-                    recovery="core/scripts/daemon-orphan-sweep.sh --clean",
-                )
-                print(
-                    "[runtime] refusing to start: "
-                    f"{len(unreferenced)} live mind_api.src process(es) {unreferenced} "
-                    "are not named by daemon.pid/daemon.parent.pid. Starting now would "
-                    "clear the runtime files and orphan them. Recover with "
-                    "`bash core/scripts/daemon-orphan-sweep.sh` (report) then `--clean`.",
-                    file=sys.stderr,
-                )
-                return 2
+            # ADOPT WHEN UNAMBIGUOUS (): the refusal alone repaired nothing, so
+            # one orphan wedged every later start until someone ran the sweep by hand. The
+            # single case lifecycle.adoptable_orphan admits gets its files republished
+            # instead; nothing is killed, and every other case still refuses as above.
+            outcome = _unreferenced_outcome(project_root)
+            if outcome is not None:
+                return outcome
 
             #  (owner ruling 2026-11-18): one daemon per own-cloud mirror, in code.
             # The periodic gate only holds back a second daemon's PUSH sweep; refuse its

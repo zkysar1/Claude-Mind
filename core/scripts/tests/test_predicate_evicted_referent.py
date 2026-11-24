@@ -174,3 +174,89 @@ def test_live_completed_still_compares_timestamps(world):
         {"id": "g-900-05", "status": "completed", "completed_date": "2026-09-10"}]}])
     assert _eval_completed_after("g-900-04").passed is False   # before cutoff
     assert _eval_completed_after("g-900-05").passed is True    # after cutoff
+
+
+# --------------------------------------------------------------------------
+# a retire-time disposition does not mask the census ()
+# --------------------------------------------------------------------------
+
+def _archived_asp(goal_row):
+    """An ARCHIVED copy of an aspiration, as the retire path leaves it."""
+    return {"id": "asp-902", "status": "completed", "archived": True,
+            "goals": [goal_row]}
+
+
+def _retire_row(goal_id, stranded=True):
+    """A `skipped` archive row. stranded=True is what
+    `_disposition_open_goals_on_retire` writes for a goal still open when its
+    aspiration was retired (g-115-2860); False is a `skipped` the goal reached
+    on its own."""
+    row = {"id": goal_id, "status": "skipped", "skipped_at": "2026-11-15T03:51:50"}
+    if stranded:
+        row["stranded_on_retire"] = True
+    return row
+
+
+def test_stranded_archive_row_does_not_mask_census_completed(world):
+    """THE CASE  froze on: the live aspiration kept running the goal and
+    evicted it COMPLETED, while the archive still holds the `skipped` row the
+    retirement wrote beside it. Pre-fix the record scan found the archive row
+    first, so goal_completed_after read "no completion timestamp" (a decided NO)
+    for a prerequisite that had completed. Invariant pinned: the pair resolves
+    EXACTLY as the census alone does, so the archive row adds nothing."""
+    census = _asp_with_census("asp-902", {"completed": ["g-902-01"]})
+    world([census])
+    census_only = predicate._resolve_goal_referent("g-902-01")
+    assert census_only == (None, "evicted", "completed")
+
+    world([census], archive_rows=[_archived_asp(_retire_row("g-902-01"))])
+    assert predicate._resolve_goal_referent("g-902-01") == census_only
+    r = _eval_completed_after("g-902-01")
+    assert r.passed is True, r.reason
+    assert "evicted-completed" in r.reason
+
+
+def test_stranded_archive_row_without_census_stays_archived(world):
+    """Control: the marker alone changes nothing. With no census entry the
+    archive row is the only evidence there is, so it still resolves `archived`
+    and still decides NO."""
+    world([{"id": "asp-902", "goals": []}],
+          archive_rows=[_archived_asp(_retire_row("g-902-02"))])
+    rec, disp, status = predicate._resolve_goal_referent("g-902-02")
+    assert rec is not None and (disp, status) == ("archived", "skipped")
+    r = _eval_completed_after("g-902-02")
+    assert r.passed is False and r.evaluable is True
+
+
+@pytest.mark.parametrize("status", ["skipped", "expired", "superseded"])
+def test_stranded_archive_row_with_other_census_status_is_unchanged(world, status):
+    """Only a census `completed` changes a verdict: the stranded `skipped` and
+    these statuses are the same decided NO, so the archive row keeps its record
+    and callers that read its fields (vcs_commits_since) are untouched."""
+    world([_asp_with_census("asp-902", {status: ["g-902-03"]})],
+          archive_rows=[_archived_asp(_retire_row("g-902-03"))])
+    rec, disp, st = predicate._resolve_goal_referent("g-902-03")
+    assert rec is not None and (disp, st) == ("archived", "skipped")
+
+
+def test_unmarked_archive_skip_is_not_overridden_by_census(world):
+    """The marker is what makes an archived row bookkeeping. A `skipped` the goal
+    reached on its own is a recorded decision, and a bare id set cannot say which
+    of the two is newer, so the record keeps winning."""
+    world([_asp_with_census("asp-902", {"completed": ["g-902-04"]})],
+          archive_rows=[_archived_asp(_retire_row("g-902-04", stranded=False))])
+    rec, disp, st = predicate._resolve_goal_referent("g-902-04")
+    assert rec is not None and (disp, st) == ("archived", "skipped")
+
+
+def test_live_record_wins_over_stranded_archive_row_and_census(world):
+    """A live record is never second-guessed: it wins over the archived copy AND
+    the census, even when it carries the marker itself (re-applying an archive
+    disposition copies `stranded_on_retire` onto the live goal)."""
+    live = {"id": "asp-902",
+            "archived_census": {"evicted_ids": {"completed": ["g-902-05"]}},
+            "goals": [{"id": "g-902-05", "status": "skipped",
+                       "stranded_on_retire": True}]}
+    world([live], archive_rows=[_archived_asp(_retire_row("g-902-05"))])
+    rec, disp, st = predicate._resolve_goal_referent("g-902-05")
+    assert rec is not None and (disp, st) == ("live", "skipped")

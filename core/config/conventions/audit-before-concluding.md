@@ -12,7 +12,7 @@ Gate: `core/scripts/audit-schema-gate.py` (wrapper: `audit-schema-gate.sh`).
 
 ## Rationale
 
-This gate exists because of rb-245 in the reasoning bank — a lesson captured after
+This gate exists because of rb-245@ayoai-mind in the reasoning bank — a lesson captured after
 session-47 iter 51/52. The agent audited `times_triggered` (a legacy, unwritten
 top-level field) across 114 guardrails and concluded "98% zero utilization." The
 real counter was `utilization.times_active` — nested, actively written, and

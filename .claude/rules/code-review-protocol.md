@@ -69,7 +69,7 @@ review is the third moment: BEFORE applying fixes derived from review.
    guardrails indexed on the MECHANISM (measured 16/16 on framework goals;
    the cause is token DILUTION under the top-20 cap, so concatenation makes it
    worse). Evidence, worked examples, the rejected shortcut, and the incident
-   that motivated the step (rb-774 / guard-165): `retrieval-triggers.md`
+   that motivated the step (rb-774@ayoai-mind / guard-165@ayoai-mind): `retrieval-triggers.md`
    § "Why TWO queries" (`load-conventions.sh retrieval-triggers`).
 
 5. **Revise findings** — update the findings list based on probe +
@@ -87,7 +87,7 @@ review is the third moment: BEFORE applying fixes derived from review.
 ## Scope beyond framework files
 
 Step 4 also applies to product-repo merges and infrastructure operations
-(measured extensions: rb-1212, g-115-9291). For a merge, the MECHANISM query
+(measured extensions: rb-1212@ayoai-mind, g-115-9291). For a merge, the MECHANISM query
 is the merge itself ("merging a PR to an auto-deploying repo"). Incident
 narratives: `core/config/rationale/code-review-protocol.md`.
 
@@ -106,8 +106,8 @@ narratives: `core/config/rationale/code-review-protocol.md`.
 
 ## Cross-references
 
-- `rb-774` — verification-questions discipline (success pattern)
-- `guard-165` — env-var injection vs. bash interpolation (the specific
+- `rb-774@ayoai-mind` — verification-questions discipline (success pattern)
+- `guard-165@ayoai-mind` — env-var injection vs. bash interpolation (the specific
   guard whose miss motivated this rule)
 - `verify-before-assuming.md` — negative conclusions during execution
 - `pre-completion-review.md` — re-read your own work before declaring done

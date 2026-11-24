@@ -8,8 +8,10 @@ import importlib.util
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,56 @@ dsr = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dsr)
 
 DEV_AGENT, DEV_GOAL = "alpha", "g-115-1"
+
+HAVE_PSUTIL = importlib.util.find_spec("psutil") is not None
+needs_psutil = pytest.mark.skipif(not HAVE_PSUTIL, reason="stop_daemons identifies a daemon through psutil")
+psutil = dsr.psutil  # the harness's own import, held here clear of any monkeypatching of dsr
+
+SLEEP = "import time; time.sleep(60)"
+SLEEPER = [sys.executable, "-c", SLEEP]
+# Whatever follows -c's code is only argv to the stand-in, and "-m mind_api.src" in argv is all the harness reads.
+DAEMON_LIKE = [sys.executable, "-c", SLEEP, "-m", "mind_api.src"]
+# A process tree: depth 2 is the launcher, 1 the daemon it starts, 0 the daemon's own child. Each logs its pid,
+# and a parent polls its child so that a stopped child is reaped rather than left a zombie.
+TREE = "\n".join([
+    "import os, subprocess, sys, time",
+    "depth, log = int(sys.argv[1]), sys.argv[2]",
+    "f = open(log, 'a'); f.write(str(os.getpid()) + chr(10)); f.close()",
+    "mark = ['-m', 'mind_api.src'] if depth > 1 else []",
+    "kid = subprocess.Popen([sys.executable, __file__, str(depth - 1), log] + mark) if depth else None",
+    "end = time.time() + 60",
+    "while time.time() < end:",
+    "    kid and kid.poll()",
+    "    time.sleep(0.1)",
+])
+
+
+def _spawn(argv, rt=None, cwd=None):
+    """Start a stand-in. It carries RUNTIME_DIR only when rt names it, never the pytest run's own."""
+    env = {k: v for k, v in os.environ.items() if k != "RUNTIME_DIR"}
+    if rt is not None:
+        env["RUNTIME_DIR"] = str(rt)
+    return subprocess.Popen(argv, env=env, cwd=cwd)
+
+
+def _alive(pid):
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _wait_for(ready, timeout=20):
+    deadline = time.time() + timeout
+    while not ready():
+        assert time.time() < deadline, "timed out waiting for the stand-in processes"
+        time.sleep(0.05)
+
+
+def _reap(*procs):
+    for p in procs:
+        p.kill()
+        p.wait()
 
 
 def _dev_tree(root):
@@ -154,24 +206,32 @@ def test_summarize_classifies_failures_and_reads_probe_verdicts(tmp_path):
     assert dsr.control_verdict({f: "red" for f in dsr.FACTORS}) == (True, {})
 
 
+@needs_psutil
 def test_stop_daemons_stops_only_a_process_that_carries_this_runtime_dir(tmp_path):
     """A pid file alone is never trusted: the process must be VERIFIABLE as carrying this RUNTIME_DIR.
 
-    In a PID namespace without a mounted /proc (the `unshare --fork --pid --net` launch shape,
-    g-358-244 rerun-3) a child's /proc/<pid>/environ does not exist from the test's view, so the
-    harness's only safe move is to refuse (kill nothing it cannot verify) — that refusal IS the
-    contract, and this test pins it: kill the verified owner, kill no stranger, and when
-    unverifiable, kill neither."""
+    In a PID namespace without its own /proc (the "unshare --fork --pid --net" launch shape, g-358-244
+    rerun-3) the pids this test knows are not the numbers /proc lists, so the harness's only safe move is to
+    refuse (kill nothing it cannot verify): that refusal IS the contract, and this test pins it. Kill the
+    verified owner, kill no stranger (one with no RUNTIME_DIR, one carrying another leg's), and when it cannot
+    verify, kill none of them."""
     rt = tmp_path / "rt"
     rt.mkdir()
     sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
     mine = subprocess.Popen(sleeper, env={**os.environ, "RUNTIME_DIR": str(rt)})
     other = subprocess.Popen(sleeper, env={k: v for k, v in os.environ.items() if k != "RUNTIME_DIR"})
+    rival = subprocess.Popen(sleeper, env={**os.environ, "RUNTIME_DIR": str(tmp_path / "another-leg")})
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
     try:
-        (rt / "daemon.pid").write_text(str(other.pid), encoding="utf-8")
-        assert dsr.stop_daemons(rt) == [] and other.poll() is None, "a stale pid file must not kill a stranger"
+        for stranger in (other, rival):
+            (rt / "daemon.pid").write_text(str(stranger.pid), encoding="utf-8")
+            assert dsr.stop_daemons(rt) == [] and stranger.poll() is None, "a stale pid file must not kill a stranger"
+        for junk in ("not-a-pid", str(done.pid)):  # a stale pid file is refused quietly: this runs in a finally
+            (rt / "daemon.pid").write_text(junk, encoding="utf-8")
+            assert dsr.stop_daemons(rt) == []
         (rt / "daemon.pid").write_text(str(mine.pid), encoding="utf-8")
-        blind = not (Path("/proc") / str(mine.pid) / "environ").exists()
+        blind = not dsr.own_proc_view()
         assert dsr.stop_daemons(rt) == ([] if blind else [mine.pid]), (
             "blind /proc: unverifiable pid must be refused, not killed" if blind
             else "verifiable owner with this RUNTIME_DIR must be stopped")
@@ -180,9 +240,256 @@ def test_stop_daemons_stops_only_a_process_that_carries_this_runtime_dir(tmp_pat
         else:
             assert mine.wait(timeout=10) is not None
     finally:
-        for proc in (mine, other):
+        for proc in (mine, other, rival):
             proc.kill()
             proc.wait()
+
+
+@needs_psutil
+def test_stop_daemons_does_not_depend_on_proc(tmp_path, monkeypatch):
+    """Native Windows has no /proc: the old read raised OSError, so 40 of 40 shaped legs measured on a Windows
+    box reported an empty list and every daemon a test spawned outlived its leg (g-115-14797).
+
+    The harness's own reads of /proc are made to fail the way Windows fails them, while psutil keeps reading
+    the platform's real process table. Restoring a /proc-only read turns this red."""
+    def deny(path):
+        if str(path).replace("\\", "/").startswith("/proc"):
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+
+    class NoProcPath(type(Path())):
+        def read_bytes(self):
+            deny(self)
+            return super().read_bytes()
+
+        def read_text(self, *args, **kwargs):
+            deny(self)
+            return super().read_text(*args, **kwargs)
+
+    real_open = open
+
+    def no_proc_open(path, *args, **kwargs):
+        deny(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(dsr, "Path", NoProcPath)
+    monkeypatch.setattr(dsr, "open", no_proc_open, raising=False)
+    for read in (lambda: dsr.Path("/proc/%d/environ" % os.getpid()).read_bytes(),
+                 lambda: dsr.open("/proc/%d/environ" % os.getpid(), "rb")):
+        with pytest.raises(OSError):  # the control: this simulation does blind the harness
+            read()
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    mine = _spawn(SLEEPER, rt=rt)
+    try:
+        (rt / "daemon.pid").write_text(str(mine.pid), encoding="utf-8")
+        assert dsr.stop_daemons(rt) == [mine.pid]
+        assert mine.wait(timeout=10) is not None
+    finally:
+        _reap(mine)
+
+
+def _stop_a_tree(tmp_path, tag, launcher_argv):
+    """Start the TREE stand-in, point daemon.pid at its depth-1 process and stop; returns (pids, stopped, alive)."""
+    script = tmp_path / "tree.py"
+    script.write_text(TREE, encoding="utf-8")
+    rt, log = tmp_path / ("rt-" + tag), tmp_path / ("pids-" + tag + ".txt")
+    rt.mkdir()
+    launcher = _spawn([sys.executable, str(script), "3", str(log)] + launcher_argv, rt=rt)
+    pids = []
+    try:
+        _wait_for(lambda: log.exists() and len(log.read_text().split()) == 4)
+        pids = [int(p) for p in log.read_text().split()]  # two launchers, the daemon, the daemon's child
+        (rt / "daemon.pid").write_text(str(pids[2]), encoding="utf-8")
+        stopped = dsr.stop_daemons(rt)
+        return pids, stopped, [_alive(p) for p in pids]
+    finally:
+        for pid in pids:
+            try:
+                psutil.Process(pid).kill()
+            except psutil.Error:
+                pass
+        _reap(launcher)
+
+
+@needs_psutil
+def test_stop_daemons_takes_the_launchers_and_the_children_down_with_the_daemon(tmp_path):
+    """daemon.pid names the python.exe child of a py.exe launcher (two launchers deep when python runs from a venv),
+    and nothing cascades from a killed child to them (rb-953): stopping the pid alone left the launchers, and the
+    daemon's own children, running. The climb stops at the first parent that is not an "-m mind_api.src" launcher
+    (the pytest runner, in a real leg), which is left alone."""
+    pids, stopped, alive = _stop_a_tree(tmp_path, "launcher", ["-m", "mind_api.src"])
+    assert stopped == sorted(pids) and alive == [False] * 4
+    pids, stopped, alive = _stop_a_tree(tmp_path, "plain", [])
+    assert stopped == sorted(pids[1:]) and alive == [True, False, False, False], "only launchers go down with a daemon"
+
+
+@needs_psutil
+def test_stop_daemons_refuses_a_pid_that_another_host_published(tmp_path):
+    """guard-7625: daemon.host names the host that published daemon.pid. A pid that is another host's is never
+    signalled from here, whether its heartbeat is fresh or has lapsed; this host's own marker changes nothing."""
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    mine = _spawn(SLEEPER, rt=rt)
+    try:
+        (rt / "daemon.pid").write_text(str(mine.pid), encoding="utf-8")
+        marker = rt / "daemon.host"
+        marker.write_text("some-other-host\n", encoding="utf-8")
+        assert dsr.stop_daemons(rt) == [] and mine.poll() is None, "a fresh foreign marker holds the pid"
+        long_ago = time.time() - 3600
+        os.utime(marker, (long_ago, long_ago))
+        assert dsr.stop_daemons(rt) == [] and mine.poll() is None, "a lapsed heartbeat does not make the pid ours"
+        marker.write_text(socket.gethostname().upper() + "\n", encoding="utf-8")
+        assert dsr.stop_daemons(rt) == [mine.pid], "the control: this host's own marker stops it"
+        assert mine.wait(timeout=10) is not None
+    finally:
+        _reap(mine)
+
+
+@needs_psutil
+def test_stop_daemons_sweeps_a_daemon_by_the_leg_worktree(tmp_path):
+    """A test can start its daemon with a RUNTIME_DIR of its own, so daemon.pid never names it: three such daemons
+    outlived one leg of the v2.12.115 cut. Given the worktree, an "-m mind_api.src" process whose cwd is under it
+    is stopped. The controls survive: the same process in a directory that shares the worktree's name as a
+    prefix, and a process under the worktree that is no daemon."""
+    rt, wt, sibling = tmp_path / "rt", tmp_path / "wt", tmp_path / "wt-sibling"
+    for d in (rt, wt / "sub", sibling):
+        d.mkdir(parents=True)
+    inside = _spawn(DAEMON_LIKE, cwd=wt / "sub")
+    outside = _spawn(DAEMON_LIKE, cwd=sibling)
+    bystander = _spawn(SLEEPER, cwd=wt / "sub")
+    try:
+        assert dsr.stop_daemons(rt) == [] and inside.poll() is None, "no worktree given, no sweep"
+        assert dsr.stop_daemons(rt, wt) == [inside.pid]
+        assert inside.wait(timeout=10) is not None
+        assert outside.poll() is None and bystander.poll() is None
+    finally:
+        _reap(inside, outside, bystander)
+
+
+@needs_psutil
+def test_stop_daemons_kills_what_ignores_the_request_to_stop(tmp_path, monkeypatch):
+    """A daemon that does not exit on terminate() must not be left holding the leg's worktree: it is killed once
+    DAEMON_STOP_GRACE has run out, and stop_daemons returns only after it is gone."""
+    monkeypatch.setattr(dsr, "DAEMON_STOP_GRACE", 0.5)
+    rt, wt, ready = tmp_path / "rt", tmp_path / "wt", tmp_path / "ready"
+    rt.mkdir()
+    wt.mkdir()
+    code = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(60)")
+    stubborn = _spawn([sys.executable, "-c", code, str(ready), "-m", "mind_api.src"], cwd=wt)
+    try:
+        _wait_for(ready.exists)  # the request to stop is ignored only once the handler is installed
+        assert dsr.stop_daemons(rt, wt) == [stubborn.pid]
+        assert not _alive(stubborn.pid)
+    finally:
+        _reap(stubborn)
+
+
+@needs_psutil
+@pytest.mark.skipif(os.name == "nt", reason="terminate() is TerminateProcess on Windows: no shutdown handler runs")
+def test_stop_daemons_lets_a_daemon_exit_on_its_own_before_it_kills_it(tmp_path):
+    """A daemon's own shutdown (it clears its runtime files when asked to stop) gets DAEMON_STOP_GRACE before kill()."""
+    wt, ready, goodbye = tmp_path / "wt", tmp_path / "ready", tmp_path / "said-goodbye"
+    wt.mkdir()
+    code = ("import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, lambda *a: "
+            "(time.sleep(0.5), pathlib.Path(sys.argv[2]).write_text('bye'), sys.exit(0))); "
+            "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(60)")
+    polite = _spawn([sys.executable, "-c", code, str(ready), str(goodbye), "-m", "mind_api.src"], cwd=wt)
+    try:
+        _wait_for(ready.exists)
+        assert dsr.stop_daemons(tmp_path / "rt", wt) == [polite.pid]
+        assert goodbye.exists(), "killed before its own shutdown could finish"
+    finally:
+        _reap(polite)
+
+
+@needs_psutil
+def test_stop_daemons_survives_an_unreadable_process_table(tmp_path, monkeypatch, capsys):
+    """stop_daemons runs in a finally: it must report a process table it cannot read, never raise out of the cleanup."""
+    def unreadable(*args):
+        raise FileNotFoundError(2, "No such file or directory", "/proc")
+
+    monkeypatch.setattr(dsr, "own_proc_view", lambda: True)
+    monkeypatch.setattr(dsr, "find_daemons", unreadable)
+    assert dsr.stop_daemons(tmp_path, tmp_path) == []
+    assert "unreadable" in capsys.readouterr().err
+
+
+def test_is_daemon_cmdline_reads_a_module_launch_of_the_daemon():
+    """The launcher and the daemon both read "-m mind_api.src" in their argv; nothing else is one."""
+    for argv in (["py", "-3", "-m", "mind_api.src"], ["python", "-m", "mind_api.src.__main__"]):
+        assert dsr.is_daemon_cmdline(argv), argv
+    for argv in ([], ["python", "mind_api.src"], ["python", "-m", "pytest", "mind_api/tests"],
+                 ["python", "-m", "mind_api.srcx"], ["python", "-m"]):
+        assert not dsr.is_daemon_cmdline(argv), argv
+
+
+@needs_psutil
+def test_stop_daemons_signals_nothing_when_proc_is_another_pid_namespaces(tmp_path, monkeypatch, capsys):
+    """"unshare --fork --pid" without --mount-proc leaves the parent's /proc mounted: the pids it lists are not the
+    numbers those processes carry here, so signalling one could hit an unrelated process, this harness's own
+    included. The one tell is /proc/self naming this process by a number other than its pid."""
+    rt, wt = tmp_path / "rt", tmp_path / "wt"
+    rt.mkdir()
+    wt.mkdir()
+    mine = _spawn(SLEEPER, rt=rt)
+    inside = _spawn(DAEMON_LIKE, cwd=wt)
+    try:
+        (rt / "daemon.pid").write_text(str(mine.pid), encoding="utf-8")
+        real_readlink = os.readlink
+        with monkeypatch.context() as m:
+            m.setattr(os, "readlink", lambda p, *a, **k: "4242424" if str(p) == "/proc/self" else real_readlink(p, *a, **k))
+            assert dsr.own_proc_view() is False
+            assert dsr.stop_daemons(rt, wt) == []
+        assert mine.poll() is None and inside.poll() is None, "nothing may be signalled by a foreign /proc's pid"
+        assert "PID namespace" in capsys.readouterr().err
+
+        def no_proc_self(path, *args, **kwargs):
+            raise FileNotFoundError(2, "No such file or directory", str(path))
+
+        with monkeypatch.context() as m:
+            m.setattr(os, "readlink", no_proc_self)
+            assert dsr.own_proc_view() is True, "no /proc/self (Windows, macOS) is not a foreign PID namespace"
+        if dsr.own_proc_view():  # the control: the same call over this process's own /proc stops both
+            assert dsr.stop_daemons(rt, wt) == sorted([mine.pid, inside.pid])
+    finally:
+        _reap(mine, inside)
+
+
+def test_stop_daemons_says_so_when_psutil_is_missing(tmp_path, monkeypatch, capsys):
+    """Without psutil nothing can be identified, and an empty list that reads as "no daemon" is the defect that hid
+    40 of 40 legs: the harness must say that it identified nothing."""
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    mine = _spawn(SLEEPER, rt=rt)
+    try:
+        (rt / "daemon.pid").write_text(str(mine.pid), encoding="utf-8")
+        monkeypatch.setattr(dsr, "psutil", None)
+        assert dsr.stop_daemons(rt, tmp_path) == [] and mine.poll() is None
+        assert "psutil is not installed" in capsys.readouterr().err
+    finally:
+        _reap(mine)
+
+
+def test_foreign_host_agrees_with_the_runtime_lifecycle(tmp_path, monkeypatch):
+    """foreign_host is the harness's copy of the daemon's owner-host test, which a Layer-1 script cannot import. A
+    fresh marker is judged the same by both; a lapsed one is the one place the harness is stricter, as
+    lifecycle.foreign_host_hold says it may be: that daemon is gone, but its pid is still not ours to signal."""
+    from mind_api.src import lifecycle
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("RUNTIME_DIR", str(rt))
+    marker, here = rt / "daemon.host", lifecycle.local_host_id()
+    for text, foreign in ((None, False), ("", False), (here, False), ("  %s\n" % here.upper(), False),
+                          ("another-host-" + here, True)):
+        if text is None:
+            marker.unlink(missing_ok=True)
+        else:
+            marker.write_text(text, encoding="utf-8")
+        assert (dsr.foreign_host(rt) is not None) == foreign == (lifecycle.foreign_host_hold(tmp_path) is not None)
+    long_ago = time.time() - 3600
+    os.utime(marker, (long_ago, long_ago))
+    assert lifecycle.foreign_host_hold(tmp_path) is None and dsr.foreign_host(rt) == "another-host-" + here
 
 
 def test_parse_invisible_reads_the_runner_verdicts():

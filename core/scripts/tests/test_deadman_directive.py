@@ -185,6 +185,32 @@ def test_worker_prompt_resumes_its_own_claim_instead_of_reselecting():
     assert "do NOT call Skill(worker-loop)" in branch
 
 
+def test_worker_prompt_asks_whether_a_lost_unit_is_still_in_flight_before_reselecting():
+    """: the claim query answers [] both for a Body that finished its unit and for one whose
+    claim was swept, released or overwritten while it still holds finished, uncommitted work (g-374-763,
+    g-374-2558, g-374-1415, g-353-13578). Both read "you hold nothing, resume by calling Skill(worker-loop)",
+    and Phase 1 SELECT walks away from the work. The empty answer now asks goal-store-resolve.py
+    --stranded-unit, and exit 0 sends the Body to the rare-branches section instead of the loop.
+    """
+    p = worker_prompt()
+    branch = p[p.index("IF body_state is active"):]
+    ask = branch.index("--stranded-unit")
+    final = branch.rindex("resume by calling Skill(worker-loop)")
+    assert branch.index("claimed_by_sid") < ask < final, "the question must sit between the claim query and the re-entry"
+    clause = branch[ask:final]
+    assert "exits 0" in clause and "do NOT call Skill(worker-loop)" in clause
+    assert "worker-loop-rare-branches.md" in clause and "Claim lost mid-unit" in clause
+    assert "exits 1 or 2" in clause, "no unit in flight (or unknown) must still end in the plain re-entry"
+
+
+def test_the_flag_and_the_section_the_prompt_names_exist():
+    """Two ends agreeing on a name: a rename of either must fail here, not at the wake that needs it."""
+    root = SCRIPTS.parent.parent
+    assert '"--stranded-unit"' in (SCRIPTS / "goal-store-resolve.py").read_text(encoding="utf-8")
+    conv = (root / "core" / "config" / "conventions" / "worker-loop-rare-branches.md").read_text(encoding="utf-8")
+    assert "## Claim lost mid-unit" in conv
+
+
 def test_worker_prompt_treats_parked_as_resumable_not_closed():
     """: `parked` is a WIND-DOWN, not a close. Pin both halves.
 

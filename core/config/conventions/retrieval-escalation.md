@@ -108,7 +108,7 @@ keeps the world `partial` even when the channel returns hits.
 world's stores, and every record keeps its `origin_env`. Rationale against
 `world-contract.md` G1-G5 lives in `peer_retrieve.py`'s module docstring. The
 reader never imports `_fileops`, so a peer read cannot inherit this world's
-storage backend (guard-955 / rb-2983 class) — `assert_no_fileops()` proves it
+storage backend (guard-955@ayoai-mind / rb-2983@ayoai-mind class) — `assert_no_fileops()` proves it
 at runtime rather than asserting it in prose.
 
 ### Tier 3: Web Search (External Knowledge)

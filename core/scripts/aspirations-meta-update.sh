@@ -30,12 +30,30 @@ _ACCEPTED_FLAGS="--source <world|agent>"
 declare -a PASSTHROUGH=()
 declare -a PASSTHROUGH_SOURCE=()
 
+# Positional: first is field, second is value.
+_take_positional() {
+    if [ -z "$FIELD" ]; then
+        FIELD="$1"
+    elif [ -z "$VALUE" ]; then
+        VALUE="$1"
+    fi
+    PASSTHROUGH+=("$1")
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source)
             SOURCE_VAL="${2-}"
             PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
+        --)
+            # END OF OPTIONS (). Everything after it is positional, so
+            # a signed value (-0.014) can land: the `-*)` arm below refused any
+            # leading hyphen and left no way to write a negative. It sits BEFORE
+            # `-*)` because a bare `--` also matches that glob. Unknown flags
+            # BEFORE the separator are still refused ().
+            shift
+            while [[ $# -gt 0 ]]; do _take_positional "$1"; shift; done;;
         -h|--help)
             argv_strict_help "aspirations-meta-update.sh" "[--source world|agent] <field> <value>" "$_ACCEPTED_FLAGS";;
         -*)
@@ -46,13 +64,7 @@ while [[ $# -gt 0 ]]; do
             # counter store the loop reads every iteration — and exited 0.
             argv_strict_refuse_unknown "aspirations-meta-update.sh" "$1" "$_ACCEPTED_FLAGS";;
         *)
-            # Positional: first is field, second is value
-            if [ -z "$FIELD" ]; then
-                FIELD="$1"
-            elif [ -z "$VALUE" ]; then
-                VALUE="$1"
-            fi
-            PASSTHROUGH+=("$1"); shift;;
+            _take_positional "$1"; shift;;
     esac
 done
 

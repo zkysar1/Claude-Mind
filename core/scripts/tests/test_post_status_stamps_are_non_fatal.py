@@ -254,23 +254,26 @@ def test_verify_recovery_probes_live_state():
     )
 
 
-def test_verify_recovery_revert_line_is_CONDITIONAL():
+def test_verify_recovery_offers_no_revert_and_only_a_conditional_promote():
     """Reverting a goal whose status already landed re-opens a closed goal.
 
     guard-2760: a destructive remedy needs evidence a reversible one is
-    insufficient. Offering it unconditionally is the opposite. Since g-375-118 the
-    branch has one more pending write, a candidate's promote, and it must be
-    conditional too, offered only while the live status reads candidate.
+    insufficient. g-115-7663 made the revert conditional on the live status
+    differing from the target, and that is exactly where the probe's own lines
+    say "No revert needed": this call wrote no status, so the revert undid
+    nothing and re-armed a held goal (guard-3826; measured 2026-11-24, 84 of 102
+    refused closes printed both). So no branch offers it now. The one pending
+    write left is a candidate's promote (g-375-118), conditional, offered only
+    while the live status reads candidate.
     """
     branch = _recovery_verify_branch()
     pending = [ln for ln in branch.splitlines() if "status pending" in ln and "echo" in ln]
     revert = [ln for ln in pending if "Revert" in ln]
     promote = [ln for ln in pending if "Promote first" in ln]
-    assert revert, "the verify recovery branch no longer offers a revert at all"
-    assert len(revert) == 1, f"expected exactly one revert line, found {len(revert)}"
-    assert len(promote) <= 1 and len(pending) == len(revert) + len(promote), (
-        "a pending write in the verify recovery branch is neither the revert nor "
-        f"the candidate's promote: {[ln.strip() for ln in pending]}"
+    assert not revert, f"the verify recovery branch offers a revert again: {[ln.strip() for ln in revert]}"
+    assert len(promote) == 1 and len(pending) == len(promote), (
+        "a pending write in the verify recovery branch is not the candidate's "
+        f"promote: {[ln.strip() for ln in pending]}"
     )
     for line in pending:
         indent = len(line) - len(line.lstrip())

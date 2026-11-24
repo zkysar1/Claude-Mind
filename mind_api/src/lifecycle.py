@@ -478,6 +478,135 @@ def pid_cwd(pid: int) -> Optional[str]:
         return None
 
 
+# --- Orphan adoption () ------------------------------------------
+# find_unreferenced_daemon_pids names a same-root daemon that still serves but that no
+# daemon.pid points at. Refusing to start beside it stops the leak, but nothing repairs
+# it: every wrapper call on the box then fails until someone runs the orphan sweep by
+# hand. Measured 2026-11-23: one such orphan refused 282 starts over 1h44m, the box's
+# reducer could not renew its runner claim, its lease stood it down, and its worker
+# fleet idled 4h17m. Adoption republishes the pointer files for the daemon that is
+# already serving: nothing is killed (guard-7162, guard-1144), and adoptable_orphan
+# admits only the case where the orphan is unambiguously this root's shared daemon.
+ORPHAN_ADOPT_MIN_AGE_SECONDS = 60
+# The launch-environment keys that decide which store and runtime dir a daemon serves.
+# A test daemon sets them (RUNTIME_DIR, STORAGE_BACKEND=local, ...); adopting one as the
+# shared daemon would route the box's agents onto it (the split-brain guard-1144 names).
+ORPHAN_ADOPT_ENV_KEYS = ("RUNTIME_DIR", "STORAGE_BACKEND", "MIND_WORLD",
+                         "MIND_ALLOW_TMP_OWNCLOUD_PUT", "PYTEST_CURRENT_TEST")
+
+
+def pid_environ(pid) -> Optional[dict]:
+    """The environment `pid` was exec'd with (`pid` may be "self"), or None when /proc
+    cannot be read. putenv calls made later inside the process do not show here, so two
+    launches are compared on what their launchers handed them."""
+    try:
+        raw = Path(f"/proc/{pid}/environ").read_bytes()
+    except OSError:
+        return None
+    env = {}
+    for item in raw.split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            env[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    return env
+
+
+def pid_age_seconds(pid: int) -> Optional[float]:
+    """Seconds since `pid` started, or None when /proc cannot be read.
+
+    starttime (/proc/<pid>/stat field 22) counts ticks from the HOST's boot, and so
+    does /proc/stat's btime. /proc/uptime does NOT in a container whose /proc is
+    virtualized (lxcfs reports the container's uptime): measured on one, uptime minus
+    starttime gave -8079 s for a child started 0.3 s earlier, while btime gave 0.75 s."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        start_ticks = int(stat[stat.rindex(")") + 2:].split()[19])  # field 22, starttime
+        btime = next(int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines()
+                     if line.startswith("btime "))
+        return time.time() - (btime + start_ticks / os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
+def pid_listen_ports(pid: int) -> Optional[list]:
+    """The TCP ports `pid` is LISTENING on, sorted: its socket inodes matched against
+    /proc/net/tcp and tcp6. None when its fds cannot be read."""
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return None
+    inodes = set()
+    for fd in fds:
+        with contextlib.suppress(OSError):
+            link = os.readlink(f"/proc/{pid}/fd/{fd}")
+            if link.startswith("socket:["):
+                inodes.add(link[len("socket:["):-1])
+    ports = set()
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        with contextlib.suppress(OSError):
+            for row in Path(table).read_text().splitlines()[1:]:
+                f = row.split()
+                if len(f) > 9 and f[3] == "0A" and f[9] in inodes:  # 0A = LISTEN
+                    ports.add(int(f[1].rsplit(":", 1)[1], 16))
+    return sorted(ports)
+
+
+def port_answers_http(port: int, timeout: float = 3.0) -> bool:
+    """True when something answers HTTP on 127.0.0.1:`port`. Any status counts, as in
+    mind-api-start.sh's _health_probe: a 401 from a token-guarded daemon IS an answer.
+    Proxies are bypassed so a proxy env var cannot answer for the port."""
+    import http.client
+    import urllib.error
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        opener.open(f"http://127.0.0.1:{port}/v1/admin/health", timeout=timeout).close()
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
+def adoptable_orphan(pids, *, environ_of=pid_environ, age_of=pid_age_seconds,
+                     ports_of=pid_listen_ports, answers=port_answers_http,
+                     min_age=None):
+    """((pid, port), "adoptable") when this start may ADOPT the orphan instead of
+    refusing beside it, else (None, <why not>).
+
+    `pids` is what find_unreferenced_daemon_pids returned: live daemons serving this
+    root that no published pair names. Every guard fails toward the refusal:
+      * exactly ONE candidate: several orphans are the sweep's job, not a guess;
+      * the same launch environment on ORPHAN_ADOPT_ENV_KEYS, read from both
+        processes' exec environments;
+      * older than ORPHAN_ADOPT_MIN_AGE_SECONDS: a daemon in its startup window has
+        not published yet and is no orphan;
+      * exactly one LISTEN port, and something answers HTTP on it.
+    The seams are keyword arguments so the tests can drive every branch.
+    """
+    if min_age is None:
+        min_age = ORPHAN_ADOPT_MIN_AGE_SECONDS
+    if len(pids) != 1:
+        return None, f"{len(pids)} unreferenced daemons; only a single one is adopted"
+    pid = pids[0]
+    mine, theirs = environ_of("self"), environ_of(pid)
+    if mine is None or theirs is None:
+        return None, "launch environment unreadable"
+    for key in ORPHAN_ADOPT_ENV_KEYS:
+        if mine.get(key) != theirs.get(key):
+            return None, f"launch environment differs on {key}"
+    age = age_of(pid)
+    if age is None or age < min_age:
+        shown = None if age is None else int(age)
+        return None, f"too young to be an orphan (age {shown}s, minimum {min_age}s)"
+    ports = ports_of(pid)
+    if not ports or len(ports) != 1:
+        return None, f"listening ports {ports}; exactly one is required"
+    if not answers(ports[0]):
+        return None, f"nothing answers HTTP on port {ports[0]}"
+    return (pid, ports[0]), "adoptable"
+
+
 def parse_ps_for_daemon_pids(ps_output: str, keep) -> list:
     """Pure parse half of `find_unreferenced_daemon_pids` -- the matching rule.
 

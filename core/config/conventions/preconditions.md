@@ -172,7 +172,7 @@ holding the goal at selection time; it is answered from the memo.
 - A negative, boolean, non-numeric or non-finite (`inf`) value makes the
   predicate unevaluable (fail closed, fix the field); `0` means no cache.
 
-#### Paid-probe registry (guard-7798)
+#### Paid-probe registry (guard-7798@ayoai-mind)
 
 `cache_ttl_minutes` is opt-in, and nothing used to check that a gate reaching a
 paid or rate-limited service had opted in. The world now declares which commands
@@ -338,9 +338,9 @@ completion, the start of a soak.
 > the command can actually FAIL before trusting it.** Measured on the same
 > goal: the natural candidate script had no schedule-only mode and returned 0
 > whether or not the event was due, so the predicate would have ALWAYS PASSED.
-> An inert gate is worse than an absent one (`guard-6571`), and "always passes"
+> An inert gate is worse than an absent one (`guard-6571@ayoai-mind`), and "always passes"
 > renders identically to "correctly passes" — run the two-directional control
-> (`guard-1636`). Where no command can discriminate, use a
+> (`guard-1636@ayoai-mind`). Where no command can discriminate, use a
 > `precondition_unmet:` `defer_reason`, which re-probes on the precheck cadence
 > instead of pretending to be structural.
 
@@ -390,13 +390,13 @@ committer dates of the content commits that touched `paths`. The same change can
 reach the target branch as a DIFFERENT commit than the one whose time you copied
 into the cutoff, with its own committer date, and a cutoff later than that date
 never clears: the goal stays gated with nothing in the selector to say why
-(`guard-4426`). Measured 2026-10-13 (g-353-161): the cutoff `iso:2026-10-12T17:21:03`
+(`guard-4426@ayoai-mind`). Measured 2026-10-13 (g-353-161): the cutoff `iso:2026-10-12T17:21:03`
 was the worker commit's time; the change had landed on main as another commit
 committed 17:20:25, 38 s earlier, and the later reducer merge was pruned from the
 count, so the gate stayed closed for 16 h until the cutoff moved to 17:20:00. Set
 the cutoff before the work began, not at a commit's own time, and before storing
 the gate run `git -C <repo> log --format=%cI -- <paths>` and confirm the
-landing's date falls after it (`guard-5121`).
+landing's date falls after it (`guard-5121@ayoai-mind`).
 
 **Safety:** no field is interpolated into a shell — `git log` runs with an argv
 list (`shell=False`), so `repo`/`paths`/`author`/`grep` cannot inject. Non-git
@@ -406,7 +406,7 @@ closed (predicate fails, never crashes).
 ### `pr_merged`
 
 Passes when a GitHub PR is **MERGED**. The branch-per-goal estate gate
-(g-115-2593 / rb-3995): in estates where each Apply goal ships on its own
+(g-115-2593 / rb-3995@ayoai-mind): in estates where each Apply goal ships on its own
 branch, a foundation goal is marked `completed` when its code lands on its OWN
 branch — but its PR can stay open, so the substrate is off-main and plain
 `blocked_by`-on-completion falsely reads the dependency as satisfied. Stacked
@@ -548,7 +548,7 @@ goal on the result.
 
 `aspirations-update-goal.sh` refuses a dotted path and replaces the whole `verification`
 object, so a hand-written write drops every outcome, check and precondition it did not
-rebuild (guard-2444). Use `bash core/scripts/goal-precondition-set.sh [--source
+rebuild (guard-2444@ayoai-mind). Use `bash core/scripts/goal-precondition-set.sh [--source
 world|agent] <goal-id> (--entry-file <path> | --entry-stdin) [--dry-run]` (g-115-12846):
 it evaluates the entry first (refusing one the evaluator cannot evaluate, and reporting
 `holds_now: false` when the entry already passes and so does not withhold the goal),
@@ -558,14 +558,14 @@ unchanged`).
 
 **Writing the defer without freezing the goal.** `aspirations-update-goal.sh <goal>
 defer_reason "precondition_unmet: ..."` also reads any date in that text and stores it as
-`deferred_until` (guard-4474). `precondition-defer-recheck` skips a goal whose
+`deferred_until` (guard-4474@ayoai-mind). `precondition-defer-recheck` skips a goal whose
 `deferred_until` is still in the future, so the stored precondition could pass and never
 clear the defer. The write prints nothing about it, and the due-by guard of the date
 reader misses the field-name form `resolves_by <date>` (measured 2026-11-21 on g-382-323:
 the write set `deferred_until` to the hypothesis deadline; fix tracked by g-115-15507).
 After the defer write, read `deferred_until` back and null it unless you meant that gate:
 `aspirations-update-goal.sh --source <src> <goal> deferred_until null`. On a
-hypothesis-resolution goal the date is never `resolves_by` (guard-3208).
+hypothesis-resolution goal the date is never `resolves_by` (guard-3208@ayoai-mind).
 
 ## Contrast with Other Mechanisms
 

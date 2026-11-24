@@ -23,7 +23,7 @@ runs, two forced verdicts, 126 flagged files triaged to zero unexplained).
    The clone you are about to plant into is dirtied continuously by the agents
    living in it, so neither "just `git pull`" nor a blanket dirty-tree refusal
    is right: what makes a fast-forward safe is that the DIRTY set and the
-   INCOMING set do not intersect. One command (guard-399):
+   INCOMING set do not intersect. One command (guard-399@ayoai-mind):
 
    ```bash
    bash core/scripts/promotion-git-state.sh freshness --target <target-clone> [--apply]
@@ -35,7 +35,7 @@ runs, two forced verdicts, 126 flagged files triaged to zero unexplained).
    a Phase 1 reconcile-UP question, not a freshness one. `UNREADABLE` (rc 3) —
    no verdict is available; a wrong `--target` must never read as clean.
 
-## Phase 1 — Reconcile UP before anything ships (guard-119)
+## Phase 1 — Reconcile UP before anything ships (guard-119@ayoai-mind)
 
 Promotion is a RECONCILE, not a mirror. Run
 `promotion-preflight.sh --source <frontier> --target <dest-clone>` and treat
@@ -65,7 +65,7 @@ exit 2 as a work list, not a blocker override prompt:
   frontier and in the dest; present in the live frontier checkout and the persistent dest
   checkout), so a worktree of `origin/main` never has it and the preflight counts it as
   target-only (exit 2). Confirm with `git check-ignore -v`, then copy it from the live
-  checkout into the tag worktree before the hop (measured v2.12.100, 2026-10-14; guard-5253:
+  checkout into the tag worktree before the hop (measured v2.12.100, 2026-10-14; guard-5253@ayoai-mind:
   a detached worktree inherits only tracked content).
 - **Triage the whole flagged population mechanically.** `promotion-plan-triage.sh`
   parses lines of the form `<path>  (N dest-only line(s))`, so for a preflight DRIFT
@@ -84,11 +84,11 @@ exit 2 as a work list, not a blocker override prompt:
 `release.sh {patch|minor|major} --summary "..."` (the summary becomes the annotated
 tag message, which is not edited once pushed: write only measured totals and
 dispositions already executed, never a promise such as "filed after the cut";
-rb-100571) then
+rb-100571@ayoai-mind) then
 `git push --atomic origin main vX.Y.Z` — push main and the ONE tag by name, in one
 atomic update (without `--atomic` git updates each ref on its own: a non-fast-forward
 main is rejected while the tag lands, leaving a tag whose release commit main never
-received — the v2.12.98 shape, recorded in g-115-12415 and guard-7670), then read back
+received — the v2.12.98 shape, recorded in g-115-12415 and guard-7670@ayoai-mind), then read back
 `git merge-base --is-ancestor vX.Y.Z origin/main` (rc 0). `--tags` uploads every
 local tag, and a fleet box carries many that are not releases: measured 2026-09-02,
 `0.0.1`–`0.0.6` and `archive/alpha-stash-*` stash-archive tags went to origin under
@@ -97,7 +97,7 @@ sole tag creator and never pushes; an untracked file (an agent health ledger, a
 scratch note) counts as DIRTY to its dry-run — commit it as a `chore:` first.
 
 **Three cut-time facts (v2.12.106 hop, g-115-13781).** (1) Cut from a plain full clone of
-the dev origin, hookless and clean (rb-11802): `git clone --reference <primary>` dies rc 128
+the dev origin, hookless and clean (rb-11802@ayoai-mind): `git clone --reference <primary>` dies rc 128
 with `reference repository ... is shallow` when the primary checkout is shallow. (2) The
 frontier-invariant check fetches the staging repo's `RELEASES.json` anonymously and fails
 closed (`cannot fetch seed RELEASES.json ... (fail-closed)`) while that repo is private. Read
@@ -156,7 +156,7 @@ files ran in the same short shape at the candidate ref (61 red of 934, the same 
 So also run the red files at `--ref <candidate>` (about 1 minute, same invocation as the tag A/B)
 and diff candidate-solo against tag-solo: red in candidate-solo AND green at the tag is a real new
 red (owner goal before the cut); red only in the full run is order-dependent (name it under its
-class owner; a solo green does not exonerate it, rb-7361: it shows only that the cut did not change
+class owner; a solo green does not exonerate it, rb-7361@ayoai-mind: it shows only that the cut did not change
 those tests, and whether the long process was already red at the previous tag is a separate
 full-run measurement that the 55 above still lack). Do the same for the invisible leg (`run-invisible-suites.sh
 --files`: v2.12.101 read 5 red of 83 at the candidate and the same 5 at the tag). Each shaped leg
@@ -177,15 +177,15 @@ is the step that decides whether a restart is owed.)
 **When the gap is framework code and the fleet keeps landing, cut at the tested ref (v2.12.115, 2026-11-11).**
 origin/main went 489 commits (38 framework files) past the tested ref in 1.5 h; the gap's scoped selection
 was 181 files, 3 to 4 hours on that box, by which time more had landed, so the merge-then-rerun loop does
-not converge (guard-5631). Cut `release.sh` at the tested ref, merge origin/main AFTER the release commit
+not converge (guard-5631@ayoai-mind). Cut `release.sh` at the tested ref, merge origin/main AFTER the release commit
 (`--no-ff`, the fleet's ordinary shape), and push both with `git push --atomic origin main vX.Y.Z`; read
 back `merge-base --is-ancestor vX.Y.Z origin/main` rc 0 and the peeled remote tag equal to the release
 commit. The hop's HEAD==tag and clean-tree checks read the worktree pinned at the tag (Phase 3), so main
 past the release commit leaves them satisfied (measured at the v2.12.115 hop). The gap rides the next
 release, and the release summary says so with its size. Fold a gap commit into the cut only when it
-protects the release's own hop or recipe output (rb-1466: a `.gitignore` rule the hop's clean-tree check
+protects the release's own hop or recipe output (rb-1466@ayoai-mind: a `.gitignore` rule the hop's clean-tree check
 needs). Run seed-preflight at the tested tree first: its one external-store check (forged-skill tagging,
-guard-5583) reports a registry entry the tree lacks as a WARN since 08e45d34a7, not a refusal, so read the
+guard-5583@ayoai-mind) reports a registry entry the tree lacks as a WARN since 08e45d34a7, not a refusal, so read the
 WARN for the skill it names.
 
 **The scoped selection cannot see a repo-census test, so run the rest of the population before the cut (v2.12.114, 2026-11-07).**
@@ -193,13 +193,13 @@ WARN for the skill it names.
 test files from the changed set (a gap of two SKILL.md files, two tests and one script printed `changed_count 1`).
 A census test, whose subject is the live tree (a glob, AST or `ls-files` audit over `core/scripts`, `mind_api/src`
 or a convention table), names none, so a NEW file in a scanned directory reddens it and no scoped leg runs it
-(guard-7862). The v2.12.114 candidate carried two, both red in the plain dev shape: `stale-jobs-scan.py` (new) globs
+(guard-7862@ayoai-mind). The v2.12.114 candidate carried two, both red in the plain dev shape: `stale-jobs-scan.py` (new) globs
 `agents_root()` and was missing from the derived block of `agent-dir-resolution.md`
 (`test_cross_agent_glob_audit::test_live_repo_is_clean`), and `provision-py-launcher.sh` (new) had a bare `shift 2`
 that hangs when `--target` is last (`test_shift2_argv_hang`; rc=124 before the fix). Four fixes earlier the scoped
 legs had already been made candidate-clean, and both were still there. So after the scoped legs run every test file
 not yet run, in the deployment shape at the tested ref, as parallel detached legs with separate `--out` dirs: the
-1040 files left at v2.12.114 took about 12 minutes of wall clock in three concurrent legs. guard-7862 carries the
+1040 files left at v2.12.114 took about 12 minutes of wall clock in three concurrent legs. guard-7862@ayoai-mind carries the
 enumeration of the census subset (307 files, 13 minutes), which selects both tests above. Then A/B every red at the
 previous tag as above (v2.12.114: candidate-solo and tag-solo read the same ids, core 31, mind_api 112, gates 5, and
 three pytest-invisible files red at both). Two traps: a `deployment-shaped-run.py` call whose named files are all
@@ -215,12 +215,14 @@ of ten legs lost their whole junit to the 600 s default (a real plant inside `te
 writes no junit, so the leg reads rc 2, no verdict, not reds. (2) Three runner defects, shared by both arms of
 an A/B, so the differential holds while the absolute red counts carry harness reds: the husk conf holds
 backslash paths and the husk has no `temp/` (g-115-14786); an interrupted collection reads as vacuous PASSes
-from the invisible runner and a module-level skip as a vacuous RED (g-115-12476); `stop_daemons()` reads
-`/proc` and stops nothing, so before removing a leg worktree match leftover `mind_api.src` processes by CWD as
-well as by command line (g-115-14797, rb-7489). (3) Take the pytest-invisible population from
+from the invisible runner and a module-level skip as a vacuous RED (g-115-12476); `stop_daemons()` read `/proc` and
+stopped nothing on Windows, and never saw a daemon a test pointed at a RUNTIME_DIR of its own (fixed in g-115-14797: it
+reads the process table through psutil, takes a daemon's launcher and children down with it and sweeps `mind_api.src`
+processes by CWD under the leg worktree; no Windows leg has confirmed it yet, so there match leftovers by CWD as well
+as by command line before removing a leg worktree, rb-7489@ayoai-mind). (3) Take the pytest-invisible population from
 `run-invisible-suites.sh --list`, never a `*.sh` glob: the two runners in the glob made `--files` refuse a
 whole leg, 8 NO-VERDICTs beside a green CONTROL. Count no file as pytest-invisible that the `--list` omits: a
-file pytest collects but skips at module level contributes no test item (guard-6825), and handed to `--files` by
+file pytest collects but skips at module level contributes no test item (guard-6825@ayoai-mind), and handed to `--files` by
 hand it reads FAIL (g-115-12476); the v2.12.117 record wrote 2 such commons files up as red invisible files (86
 files, 6 RED, against the 84 and 4 the list gives), and the counts close only as pytest files with items + the
 list + those files (1997 + 84 + 2 = 2083). (4) When a rehearsal init needs a daemon, give `RUNTIME_DIR`
@@ -262,7 +264,7 @@ hop with new-file reds that nothing had run, and v2.12.111 was cut only after th
 0 red (2886 passed, 12 skipped). Run the release's MODIFIED test files there too: the shaped run reads dev
 text and the added-file run reads only new files, so a test whose string anchors on a goal id that the seed
 strips from its subject's comments (G13) is red only at the plant. The v2.12.115 rehearsal found it in 12
-tests of one new file and in 6 of two older ones, all fixed before the cut (guard-7889).
+tests of one new file and in 6 of two older ones, all fixed before the cut (guard-7889@ayoai-mind).
 
 ### Who cuts, and WHEN (g-373-82, decided 2026-09-15 — this was previously unowned)
 
@@ -326,7 +328,7 @@ one box): median **0.81h**, p75 3.31h, p90 13.78h, p95 55.54h, max 97.01h. The
 distribution is strongly **bimodal** — a dense burst cluster of sub-hour cuts
 (v2.12.70 → v2.12.71 is 0.07h) and a thin multi-day tail. So the median is a
 property of the bursts and **a median-keyed threshold would fire almost always**
-(`guard-5202`: a cadence nothing meets trains its reader to skip the alarm).
+(`guard-5202@ayoai-mind`: a cadence nothing meets trains its reader to skip the alarm).
 24h sits at ~1.7x p90: 64 of 71 gaps (90.1%) fall under it, and every one of the
 7 genuine stalls (13.78 / 31.81 / 38.06 / 46.20 / 64.89 / 69.60 / 97.01h) is
 above it. Note 18h and 24h select the **same 7 gaps** — nothing in the series
@@ -336,7 +338,7 @@ It bounds worst-case merge→vessel at ~24 + 13.4 ≈ **37.4h** (with the 13.4h
 sample above; a vessel provisioned after the publish skips the provision wait
 inside it).
 
-**24h is a JUDGMENT, not a measurement** (`guard-5202` clause c — do not set
+**24h is a JUDGMENT, not a measurement** (`guard-5202@ayoai-mind` clause c — do not set
 declared = measured, that is a rubber stamp). What would refine it: a
 measurement of what a merged dev commit actually COSTS while it cannot be
 observed downstream. That cost is unmeasured today; only the 13.4h pipeline
@@ -345,7 +347,7 @@ stall.
 
 State it as the cutoff `>= 24h`, never as an interval — a sampled point below a
 quoted `lo` is not a lower bound, and writing one manufactures a phantom that
-ratchets upward once per reader (`guard-5724`).
+ratchets upward once per reader (`guard-5724@ayoai-mind`).
 
 **Correcting the basis on record.** `g-373-82` was filed citing "median 3.08h,
 8 of 11 gaps under 10h". That is the last **11** gaps only; over the full 71 the
@@ -398,7 +400,7 @@ start a process sampler (`while :; do date +%T; ps -eo pid,ppid,etime,args --for
 sleep 1; done > <scratch>/ps-during-plant.log 2>&1 &`, killed after the run).
 After the plant, read the pid again and the new `daemon.log` lines (`stopped` /
 `started` events). Put the readings in the Phase 6 handoff post. If the pid
-changed, keep the sampler window around that moment and encode it in guard-6394's
+changed, keep the sampler window around that moment and encode it in guard-6394@ayoai-mind's
 lineage, still without naming a cause.
 
 **`Permission to <owner>/<dest>.git denied to deploy key` at the PR push.** The plant is already
@@ -407,9 +409,9 @@ committed on `promote/vX.Y.Z` in the dest clone; only the push failed, and the s
 when the dest clone's origin is the scp-style `git@github.com:<owner>/<dest>.git`: `ssh -T
 git@github.com` answers `Hi <owner>/<dev-repo>!`, the box's SSH key is a deploy key of the DEV repo,
 and it has no write access to the dest. The working credential is the `gh` https login
-(`gh repo view <owner>/<dest> --json viewerPermission` reads ADMIN). rb-3588 makes this self-service,
+(`gh repo view <owner>/<dest> --json viewerPermission` reads ADMIN). rb-3588@ayoai-mind makes this self-service,
 not a user-gated blocker (capability-before-user). Without touching git config or the remote:
-(1) guard-814: `git -C <dest-clone> log --oneline origin/main..promote/vX.Y.Z` lists only the plant
+(1) guard-814@ayoai-mind: `git -C <dest-clone> log --oneline origin/main..promote/vX.Y.Z` lists only the plant
 commit; (2) `git -C <dest-clone> -c credential.helper= -c 'credential.helper=!gh auth
 git-credential' push https://github.com/<owner>/<dest>.git promote/vX.Y.Z` (branch only, never
 `main`, no `--force`); (3) `gh pr create --repo <owner>/<dest> --base main --head promote/vX.Y.Z`
@@ -420,7 +422,7 @@ auto-generated body (the confidentiality block): keep that block and replace the
 leaves the body unchanged (v2.12.111, 2026-11-03). Do not run `gh auth setup-git` or
 `git remote set-url` for this: both are persistent changes to a shared box.
 
-Merge the PR yourself once mergeable (guard-680 grant); sync the dest clone.
+Merge the PR yourself once mergeable (guard-680@ayoai-mind grant); sync the dest clone.
 
 **Then TAG the dest merge commit and push the tag** — this is the step nothing
 else performs, and without it the pull side is blind:
@@ -453,7 +455,7 @@ branch. If a run dies before teardown, the leftover worktree is removed with
 the owning repo is derived FROM that directory.
 
 Note the two worktrees are different and both are load-bearing: the SOURCE-side
-one above pins the tag so the payload cannot drift mid-run (guard-678), and this
+one above pins the tag so the payload cannot drift mid-run (guard-678@ayoai-mind), and this
 DEST-side one keeps the promotion out of a live deployment's checkout. The
 source-side worktree still needs its gitignored files copied in (`local-paths.conf`,
 `.env.local`); the dest-side one deliberately does not, and must not be given
@@ -656,7 +658,7 @@ Run every item; each is a one-liner and each has caught a real defect:
    - a plant that flips prior baseline reds GREEN is evidence in its favor —
      name them.
    - **Staging hops: run the bounded residue-subset check, not nothing and not the
-     full suite** (rb-12461; the scoped tier selected 678 of 1765 test files on
+     full suite** (rb-12461@ayoai-mind; the scoped tier selected 678 of 1765 test files on
      v2.12.93, the tier saying run the full one). Find the test files whose
      functional content differs between the tag and the planted tree (AST equality
      for `.py`, comment-stripped lines for the rest; a test file the plant ADDS has
@@ -679,7 +681,7 @@ Run every item; each is a one-liner and each has caught a real defect:
      in text, so the compare skips them while the code they exercise differs: grep its
      importers and run the unlisted ones at both sides (v2.12.112: 249 differing, 248 run;
      the helper `_wm_cooldown.py` had 3 of its 4 importers outside the subset; 12 tests,
-     0 red; rb-100766). A red that appears only in the loaded full-tree leg is classified
+     0 red; rb-100766@ayoai-mind). A red that appears only in the loaded full-tree leg is classified
      by repeating that id alone at the tag, the plant and the previous plant, and inside
      its own file, not by argument (v2.12.112: a census id exited 2 INCONCLUSIVE once at
      load 20 to 27 and passed 11 of 11 afterwards; state the mechanism as inferred).
@@ -696,7 +698,7 @@ Run every item; each is a one-liner and each has caught a real defect:
      and the run is void in 12 minutes (the first v2.12.94 attempt). A known error that
      stands is run past with `PYTEST_ADDOPTS=--continue-on-collection-errors` (the runner
      copies `os.environ` into each chunk) and named in the PR. Gitignored runtime state is
-     the whole class: enumerate what the run reads (guard-5253). A clone with no
+     the whole class: enumerate what the run reads (guard-5253@ayoai-mind). A clone with no
      `agents/<agent>/local-paths.conf` aborts the whole collection at the first import of
      `goal-note-tail.py` (INTERNALERROR, SystemExit 3), identically in both trees, which
      reads as an equal pair: copy the conf in, and read the log TAIL (v2.12.104).
@@ -719,12 +721,12 @@ Run every item; each is a one-liner and each has caught a real defect:
      skill the seed does not ship, an agent name only the dev fleet has). List the added files
      with `git diff --diff-filter=A --name-only <previous plant> <plant>`, keep `test_*.py`
      under the three testpaths, and print the population beside its expectation: how many of
-     the added files the run contained (guard-6422, guard-2582). Run them in a PRISTINE clone
+     the added files the run contained (guard-6422@ayoai-mind, guard-2582@ayoai-mind). Run them in a PRISTINE clone
      of the plant (`git clone --no-hardlinks`, then `git clean -fdxq`: gitignored runtime state
      an earlier run left behind hid a roster-dependent red once), ONE pytest process PER TEST
      TREE (an explicit file list spanning `core/scripts/tests`, `core/tests/gates` and
      `mind_api/tests` can load the wrong conftest, so neither a red nor a green means anything,
-     guard-6044), after a FAIL-LOUD init (stop when `init-meta`, `init-world` or `init-agent`
+     guard-6044@ayoai-mind), after a FAIL-LOUD init (stop when `init-meta`, `init-world` or `init-agent`
      exits non-zero: a half-initialized clone still runs pytest and reports its environment as
      reds). Re-run each red solo within its own tree. Read the verdict from the exit code and
      the progress characters, not a summary line: `pytest.ini` already carries `addopts = -q`,
@@ -747,13 +749,13 @@ Run every item; each is a one-liner and each has caught a real defect:
    Read the exit code, not the count. `0` clean, `2` sites found, **`3` means
    the scan could not address anything and NO verdict is available** — a wrong
    `--target` root otherwise produces a clean zero indistinguishable from a
-   healthy hop (guard-1587), so the tool refuses rather than reassuring. Every
+   healthy hop (guard-1587@ayoai-mind), so the tool refuses rather than reassuring. Every
    verdict prints its denominator; a zero without one is not evidence.
 
    A reported site is not automatically a defect: the transform working as
    designed lands here too — both survivors of the measured 4,829 -> 2
-   reduction were exactly that (rb-6267). Read each site.
-10. Executable bits by GIT INDEX MODE, not by the plant's own stats (guard-5806):
+   reduction were exactly that (rb-6267@ayoai-mind). Read each site.
+10. Executable bits by GIT INDEX MODE, not by the plant's own stats (guard-5806@ayoai-mind):
     diff the 100755 path sets of `git ls-tree -r vX.Y.Z` (source) and
     `git ls-tree -r <merge-sha>` (dest); every planted source-executable path
     must be 100755 at the dest. From a Windows box the plant's chmod carry
@@ -825,7 +827,7 @@ Run every item; each is a one-liner and each has caught a real defect:
    the promotion changes `settings.json` hook DEFINITIONS and a resident's
    harness build does not re-read them mid-session (Claude Code does, at the
    next tool call: measured on 2.1.283, 2.1.285 and 2.1.287; Zak-Code builds
-   before dc7dbbc6 do not, rb-9625; a build not listed needs the probe below;
+   before dc7dbbc6 do not, rb-9625@ayoai-mind; a build not listed needs the probe below;
    hook-definition changes were ~2 of 30 promotions)
    or a box-level runtime/CLI upgrade rides the same window (check:
    `git diff -U0 vPREV vNEW -- .claude/settings.json`; an added `"command"` entry under
@@ -839,7 +841,7 @@ Run every item; each is a one-liner and each has caught a real defect:
    compaction between. The two Reads right after the merge produced
    dispatcher hook attachments in the session transcript, and the next Bash
    call found the dispatcher's hook-fires sentinel touched 0.18 s before it
-   started. This supersedes the July same-session silence (rb-5450, an older
+   started. This supersedes the July same-session silence (rb-5450@ayoai-mind, an older
    build) and the 2026-10-27 reading, which a compaction confounded. To probe
    a build not listed above: run a harmless command of the shape the new
    hook flags and look for its advisory text, or count the new hook's
@@ -860,7 +862,7 @@ landed, or resolves a pre-promotion stash — so those survive the run, silently
 and two promotion stashes were measured stranded on dev and prod before this
 phase existed.
 
-One command, not a checklist (guard-399 — a hook whose invocation is prose does
+One command, not a checklist (guard-399@ayoai-mind — a hook whose invocation is prose does
 not fire):
 
 ```bash
@@ -881,13 +883,13 @@ inverts each one:
 
 - **The merge verdict is the PR's `state`, never ancestry.** A squash merge
   lands the content under a NEW sha, so the branch tip can never become an
-  ancestor of main — not "not yet", permanently (guard-4463). The script also
+  ancestor of main — not "not yet", permanently (guard-4463@ayoai-mind). The script also
   never trusts a local `remotes/origin/*` ref: `git fetch` does not prune
   deleted branches, so a stale ref keeps an orphaned tip alive and an
   "unlanded commit" scan reports commits that shipped weeks ago. Every fetch
   here is `--prune`.
 - **The main workflow run is matched by `headSha`, never by recency**
-  (guard-5017). `gh pr checks` green proves the PR gate only; the merge commit
+  (guard-5017@ayoai-mind). `gh pr checks` green proves the PR gate only; the merge commit
   is a new commit with its own run, and main-only jobs (publish, deploy legs)
   exist ONLY there. Right after a merge that run is queued and unlisted, so
   `--limit 1` grabs the PREVIOUS push's run — already complete, reading as an
@@ -897,10 +899,10 @@ inverts each one:
   forward also pass `--delete-branch` at `gh pr merge` time — prevention beats
   sweeping — but then fetch and ff explicitly afterwards: gh switches and
   fast-forwards the LOCAL checkout, and a diverged local leaves STALE
-  working-tree content behind (rb-240).
-- **Read the cargo, not only the run** (guard-1642). `gh run view <id> --log` prints
+  working-tree content behind (rb-240@ayoai-mind).
+- **Read the cargo, not only the run** (guard-1642@ayoai-mind). `gh run view <id> --log` prints
   `published: sha256=<hash> source=<sha>` (where that command prints 0 bytes at exit 0,
-  guard-3808, read the same job log with
+  guard-3808@ayoai-mind, read the same job log with
   `gh api repos/<owner>/<repo>/actions/jobs/<job-id>/logs`, the job id from
   `gh run view <id> --json jobs`; met again at v2.12.120); rebuild at the merge commit
   with the workflow's
@@ -909,7 +911,7 @@ inverts each one:
   can read the bucket (the staging repo variable `SEED_BUCKET`; never copy its value into
   a seed-bound doc), also stream the stored versioned object through `sha256sum` and
   compare the byte count and the hash with the log line, which closes the chain
-  (rb-11664; equal at v2.12.104, 20,221,794 bytes). `gh variable get SEED_BUCKET` can
+  (rb-11664@ayoai-mind; equal at v2.12.104, 20,221,794 bytes). `gh variable get SEED_BUCKET` can
   print nothing with the box's gh token while the bucket is readable: the run log's
   upload lines name it, so take the name from there into a shell variable and keep it
   out of every doc (v2.12.112: the versioned and the latest object both streamed
@@ -925,7 +927,7 @@ inverts each one:
   not started because an Actions budget is preventing further use." is the owner account's
   budget block. It refuses every job on the account, not this release, and no agent can
   lift it. Then: (1) take a second signal: rerun the run ONLY while its commit is still
-  the staging tip (guard-7016), expect the same refusal within seconds, and read the
+  the staging tip (guard-7016@ayoai-mind), expect the same refusal within seconds, and read the
   platform status page; (2) head the stored seed objects, no download: the versioned key
   for the merge sha returns 404 and the `latest` key still carries the previous release
   (size, modified time, ETag); (3) file ONE stored-wait goal that reruns the run, or
@@ -940,13 +942,13 @@ inverts each one:
 
 **(b) What the script only DETECTS — you still have to do these.** They are
 printed under their own `LLM OBLIGATIONS` heading precisely so they cannot be
-read as done (guard-365):
+read as done (guard-365@ayoai-mind):
 
 - **A pre-promotion stash: apply or archive, NEVER silent-drop.**
   `git stash show -p stash@{N}` then pop, or record the patch somewhere
   durable first — `archive-before-delete.md` governs a drop.
 - **A plant clone: sweep, then delete.** Run
-  `core/scripts/daemon-orphan-sweep.sh` FIRST (rb-7489) and confirm the ledger
+  `core/scripts/daemon-orphan-sweep.sh` FIRST (rb-7489@ayoai-mind) and confirm the ledger
   is archived. The script never deletes a clone.
 
 **(c) What it deliberately does NOT re-implement.** `git worktree remove` +

@@ -327,6 +327,27 @@ def test_board_read_json(running_daemon):
     assert {m["author"] for m in parsed} == {"alpha", "bravo"}
 
 
+def test_board_read_json_is_jsonl_not_one_document(running_daemon):
+    """The shape the completion report consumes (): a whole-stream json.loads
+    raises on two or more messages and reads one message cleanly, so only the per-line
+    parse the report's SKILL.md prescribes is right for every count. A consumer that
+    swallowed the raise reported 690 messages in 23 hours as zero on 2026-08-12."""
+    _, port = running_daemon
+    _, body = _get(port, "/v1/board/read", {"channel": "general", "json": "1"})
+    per_line = [json.loads(ln) for ln in body.splitlines() if ln.strip().startswith("{")]
+    assert len(per_line) == 2
+    try:
+        json.loads(body)
+    except json.JSONDecodeError as e:
+        assert "Extra data" in e.msg
+    else:
+        raise AssertionError("two messages parsed as ONE document: the output is no longer JSONL")
+    _, one = _get(port, "/v1/board/read",
+                  {"channel": "general", "type": "claim", "json": "1"})
+    assert len([ln for ln in one.splitlines() if ln.strip().startswith("{")]) == 1
+    assert json.loads(one)["id"] == "msg-2"  # one record parses whole: the size-dependent trap
+
+
 def test_board_read_type_filter(running_daemon):
     _, port = running_daemon
     _, body = _get(port, "/v1/board/read",

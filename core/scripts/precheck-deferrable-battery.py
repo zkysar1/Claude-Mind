@@ -65,7 +65,10 @@ THIS box measured, read from the same last `_ROTATION_ROWS` end rows the rotatio
 90th percentile of the wall time the lane took in the runs where it finished, and the window
 it held in any run where a deadline killed it (it needs MORE than that, so the window is
 rounded up past it). Only rows of the same mode and the same `host` count; a row with no
-`host` predates the field and is kept. `est_s` was measured once, on one box, and the same
+`host` predates the field and is kept. A row from a run given MORE time than this one (its
+`budget_s` above the larger of this run's budget and `_BUDGET_S`) is not read either
+(g-115-15361): a widened run's slowest figures could hold a lane out of every standard run for
+the 24 rows they stayed in the window. `est_s` was measured once, on one box, and the same
 lane reads about twice as slow on another (dropped-field-audit: 141 s on one, 67 s on
 another), so it is the FLOOR for a box with no history, not the box's own figure. Every
 over-budget drop carries `consecutive` (runs in a row), `need_s` and `need_src`, and prints
@@ -1201,7 +1204,7 @@ def _drop_streaks(rows):
     return dict(streak)
 
 
-def _lane_needs(rows, mode, host):
+def _lane_needs(rows, mode, host, budget=None):
     """Per lane, the (seconds, source) it needs left to be STARTED, read off this box's own
     recent runs (g-115-13877); `rows` as `_recent_battery_ends` returns them.
 
@@ -1214,10 +1217,25 @@ def _lane_needs(rows, mode, host):
 
     Only rows of the same `mode` count (a dry form can run a cheaper command), and a row that
     names ANOTHER `host` is skipped: its figures say how long the lane takes there. A row with
-    no `host` predates the field and is kept -- it came from one agent's log on its reducer."""
+    no `host` predates the field and is kept -- it came from one agent's log on its reducer.
+
+    A row from a run given MORE time than this one is skipped too (g-115-15361) when `budget`
+    (this run's) is known: its `budget_s` is above the larger of `budget` and `_BUDGET_S`. A
+    widened run's slowest figures (a window held for 120 s, a finish at 150 s) are not what a
+    standard run meets, yet each could hold the lane out of every standard run for the 24 rows
+    it stayed in the window. Measured over five reducer logs, 2026-10-14 to 2026-11-22: a lane's
+    widened-run finishes read a median 1.1x and a p90 2.2x the standard finishes around them
+    (1,521 pairs), and of 15 kills past 100 s in widened runs, 13 were followed by a standard-run
+    outcome for the lane and 9 of those finished (median 24 s). The `_BUDGET_S` floor keeps a
+    narrower hand run reading the standard rows; a row with no `budget_s` predates the field and
+    is kept."""
+    reach = None if budget is None else max(budget, _BUDGET_S)
     finished, killed = collections.defaultdict(list), collections.defaultdict(list)
     for row in rows:
         if row.get("mode") != mode or row.get("host", host) != host:
+            continue
+        row_budget = row.get("budget_s")
+        if reach is not None and isinstance(row_budget, (int, float)) and row_budget > reach:
             continue
         lane_ms = row.get("lane_ms")
         if not isinstance(lane_ms, dict):
@@ -1410,7 +1428,7 @@ def run(as_json=False, apply=False, runner=None, only=None, skip=None, budget_s=
     # charged to the lane budget: they are the signature diff's base AND the rotation's input.
     recent = _recent_battery_ends(_drop_log_path(env), _ROTATION_ROWS)
     streaks = _drop_streaks(recent)
-    needs = _lane_needs(recent, report["mode"], report["host"])
+    needs = _lane_needs(recent, report["mode"], report["host"], budget)
     t_start = clock()
     deadline = t_start + budget
     chosen = [l for l in LANES

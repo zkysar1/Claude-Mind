@@ -138,8 +138,8 @@ more than once — see "Multi-store encodings" below for how to split.
       `core/scripts/tests/`, and be committed like any framework change.
       A world script reaches `core/` only through the inherited
       `PROJECT_ROOT`: `world/` is an external path, so a path relative to
-      the script's own location never lands in the repo (guard-5419,
-      guard-3695).
+      the script's own location never lands in the repo (guard-5419@ayoai-mind,
+      guard-3695@ayoai-mind).
     - A "tool" that is not code — a recipe, checklist or how-to — is
       knowledge: the knowledge tree (item 6), or a forged skill when it is a
       multi-step procedure invoked by name (`/forge-skill`).
@@ -159,7 +159,7 @@ decay faster than structured refs.
 
 | Pair | Linking field (canonical) | When |
 |------|---------------------------|------|
-| Reasoning bank + guardrail | `rb.preventive_guardrail: guard-NNN` | Diagnostic has a prescriptive counterpart (e.g., rb-334 + guard-308) |
+| Reasoning bank + guardrail | `rb.preventive_guardrail: guard-NNN` | Diagnostic has a prescriptive counterpart (e.g., rb-334@ayoai-mind + guard-308@ayoai-mind) |
 | Reasoning bank + experience | `rb.experience_ref: exp-...` | Lesson came from a specific execution trace |
 | Guardrail + experience | `guardrail.experience_ref: exp-...` | Rule was derived from a specific execution trace |
 | Pipeline + experience | `pipeline.experience_ref: exp-...` | Hypothesis has supporting evidence trace |
@@ -195,7 +195,7 @@ traceability; journal entries compress across a whole session and have only
 free-text `key_events`. The structured `experience_ref` field on guardrails
 and RB records closes this evidence loop.
 
-## Worked example: rb-334
+## Worked example: rb-334@ayoai-mind
 
 **Observation**: `probe-bridge.sh` had a stale default port 3001, but
 `roblox-bridge.py` listens on PORT=28080. Every probe failed silently. A
@@ -213,10 +213,10 @@ stalled for 14 hours before the port mismatch was noticed and fixed.
 4. Reusable diagnostic or prescriptive rule? **Both.**
    - Diagnostic ("when canonical probe keeps failing, check for port or
      constant drift between probe script default and the service it
-     probes") → reasoning bank → **`rb-334`**
+     probes") → reasoning bank → **`rb-334@ayoai-mind`**
    - Prescriptive ("before trusting a probe failure, verify the probe's
      hardcoded defaults match the current service constants") → guardrail
-     → **`guard-308`**
+     → **`guard-308@ayoai-mind`**
 5. Named recurring pattern? Potentially — "stale default drift" could
    become `sig-NNN` after N more occurrences. Leave as RB + guardrail
    for now; promote to pattern signature if it recurs.
@@ -225,8 +225,8 @@ stalled for 14 hours before the port mismatch was noticed and fixed.
    experience record already, via Phase 4 archival. Link the new RB
    entry's `source_goal` to that goal id — no new experience needed.
 
-**Routing outcome**: `rb-334` (RB) + `guard-308` (guardrail), linked via
-`rb-334.preventive_guardrail: guard-308`. No new tree node. No new
+**Routing outcome**: `rb-334@ayoai-mind` (RB) + `guard-308@ayoai-mind` (guardrail), linked via
+`rb-334.preventive_guardrail: guard-308@ayoai-mind`. No new tree node. No new
 experience (the failing goal's experience record already carries the
 evidence).
 
@@ -311,7 +311,7 @@ fix that doesn't need user).
 
 > "Before declaring a service unavailable based on one failed probe, run
 > the canonical companion script TWICE with 30s backoff. One probe is
-> insufficient evidence (rb-389)."
+> insufficient evidence (rb-389@ayoai-mind)."
 
 → `guardrails`. Rule with concrete trigger ("about to declare unavailable
 from one probe") and actionable correction; catches recurring drift.
@@ -349,7 +349,7 @@ findings array, cross-agent routing chain — calibration evidence for
 > stderr trace, hung silently. Remote-shell probe rc=0 (200 ok).
 > Service-monitor service-count=14 healthy. Conclusion: probe-script bug,
 > not service outage. Filed g-115-197 Unblock for alpha after
-> canonical-probe re-run (per rb-389 two-probe rule)."
+> canonical-probe re-run (per rb-389@ayoai-mind two-probe rule)."
 
 → `experience`. Production probe trace combining multiple data points,
 explicit elimination of competing hypotheses, structured outcome.
@@ -399,9 +399,9 @@ asymmetry favors dropping.
 - `.claude/skills/felt-sense-checkin/SKILL.md` Phase 1b — the consumer
 - `core/scripts/insights-read.sh` — the queue interface
 - `core/scripts/capture-insights.py` — the writer
-- `world/reasoning-bank.jsonl` rb-389, rb-350 — sources of the
+- `world/reasoning-bank.jsonl` rb-389@ayoai-mind, rb-350@ayoai-mind — sources of the
   reasoning-bank examples
-- `world/guardrails.jsonl` guard-308, guard-359, guard-389 — sources of
+- `world/guardrails.jsonl` guard-308@ayoai-mind, guard-359@ayoai-mind, guard-389@ayoai-mind — sources of
   the guardrails examples
 
 ## Cross-reference graph

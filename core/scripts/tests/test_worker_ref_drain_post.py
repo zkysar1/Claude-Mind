@@ -169,7 +169,9 @@ class Rig:
                      'n=$((n+1)); echo "$n" > "$d/health.count"\ntotal=$(wc -l < "$d/health.seq")\n'
                      '[ "$n" -gt "$total" ] && n=$total\nline=$(sed -n "${n}p" "$d/health.seq")\n'
                      'if [ "$line" = "FAIL" ]; then echo boom >&2; exit 7; fi\nprintf \'%s\' "$line"\n')
-        self.mp.setenv("WORKER_REF_POST_HEALTH_CMD", "%s %s" % (BASH, p.as_posix()))
+        # The module runs this string through `bash -c`: quote BASH and hand it forward slashes, or a Windows BASH
+        # (C:\Program Files\Git\bin\bash.exe) splits at the space and loses its backslashes (guard-581).
+        self.mp.setenv("WORKER_REF_POST_HEALTH_CMD", "'%s' %s" % (Path(BASH).as_posix(), p.as_posix()))
 
     def argv(self, name):
         p = self.tools / name
@@ -429,6 +431,7 @@ def test_the_suite_and_the_touched_tests_run_in_a_hermetic_environment(make, mon
     assert status(res, "touched tests") == "CLEAN"      # the pinned test passed under the same env
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the process-group kill is the posix path")
 def test_a_suite_that_times_out_is_unmeasured_and_its_children_are_killed(rig, monkeypatch):
     # The grandchild must NOT inherit the pipes: if it did, a kill of only the direct child would block
     # communicate() until the orphan exits on its own, which reads as a hang and not as a failed assertion.

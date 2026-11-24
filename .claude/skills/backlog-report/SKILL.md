@@ -90,7 +90,9 @@ Run these in parallel where possible:
      # title, priority, score (from score_map), category, status
 
 4. RECURRING HEALTH — Scan all goals across aspirations[]:
-     IF goal.recurring == true:
+     IF goal.recurring == true AND goal.status NOT IN (completed, skipped, expired, superseded, decomposed):
+       # Status predicate lives HERE (g-115-10415): the Phase 1 reader filters aspirations, not goals,
+       # so a terminal goal still carrying recurring=true would otherwise sort to the top at infinity.
        IF lastAchievedAt is null: overdue_by = infinity (never completed — always most overdue)
        ELSE: overdue_by = max(0, hours_since(lastAchievedAt) - interval_hours)
        Add to recurring_list[]: goal_id, title, interval_hours, lastAchievedAt, overdue_by, currentStreak

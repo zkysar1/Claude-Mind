@@ -228,6 +228,104 @@ def test_registered_handlers_are_unaffected_by_the_fallback():
     assert sorted(r["id"] for r in out) == ["exp-O", "exp-T", "exp-base"]
 
 
+# ── , merged into : an unregistered append-only log ───────
+#
+# Two boxes appending to one log leave no unchanged line between their changes,
+# so git's text merge conflicts and the integrate aborts for EVERY path. When %O
+# shows neither side removed or rewrote a line, the registry's append-only union
+# loses nothing, and both vantages write the same bytes.
+
+_LOG = "agents/x/no-such-activity-log.jsonl"
+
+
+def _row(n, **extra):
+    return {"ts": f"2026-11-0{n}T00:00:00", "e": f"row{n}", **extra}
+
+
+def test_the_log_fixture_has_no_registered_handler():
+    """The control the cases below lean on: a registered basename would reach its
+    handler, and they would prove the registry works rather than the fallback."""
+    assert drv.cm.merge_handler_for(_LOG) is None
+
+
+def test_an_unregistered_log_both_sides_appended_merges_in_both_orders(tmp_path):
+    """Both boxes appended: the merge succeeds and both vantages write the same bytes. The same
+    two boxes with one side REWRITING a base line instead: the merge still refuses, in both
+    orders, because a union would keep both versions of that row."""
+    base = _jsonl(_row(1), _row(2))
+    ours, theirs = base + _jsonl(_row(3)), base + _jsonl(_row(4))
+    assert _merge_file_rc(base, ours, theirs, tmp_path) != 0, (
+        "control failed: git merges this itself, so the union is not what is under test")
+    merged = drv.merge_bytes(_LOG, ours, theirs, base)
+    assert merged == drv.merge_bytes(_LOG, theirs, ours, base)    # guard-4641: bytes, not content
+    assert [r["e"] for r in _lines(merged)] == ["row1", "row2", "row3", "row4"]
+    rewrote = _jsonl(_row(1), _row(2, e="edited"))    # theirs still appends after the old row2
+    for a, b in ((rewrote, theirs), (theirs, rewrote)):
+        with pytest.raises(ValueError):
+            drv.merge_bytes(_LOG, a, b, base)
+
+
+def test_a_log_whose_side_already_merged_the_peers_earlier_row_still_merges():
+    """The ordinary second exchange of two appending boxes: ours holds the peer's
+    earlier row ahead of its own newer one, so it has every base line and no longer
+    starts with the base. A byte-prefix test refuses exactly this."""
+    base = _jsonl(_row(1), _row(4))
+    ours, theirs = _jsonl(_row(1), _row(3), _row(4)), base + _jsonl(_row(5))
+    assert not ours.startswith(base), "fixture is void: a prefix test would accept it too"
+    union = drv._append_only_line_union(_LOG, base, ours, theirs)
+    assert union is not None
+    assert union == drv._append_only_line_union(_LOG, base, theirs, ours)
+    assert [r["e"] for r in _lines(union)] == ["row1", "row3", "row4", "row5"]
+
+
+def test_a_log_whose_side_rewrote_a_line_still_refuses(tmp_path):
+    """ours edited the last base line while theirs appended after it. A union would
+    keep BOTH versions of that row, so the fallback declines and the merge refuses."""
+    base = _jsonl(_row(1), _row(2))
+    ours, theirs = _jsonl(_row(1), _row(2, e="edited")), base + _jsonl(_row(4))
+    assert _merge_file_rc(base, ours, theirs, tmp_path) != 0, (
+        "control failed: git merges this itself, so the refusal is not the union's to make")
+    assert drv._append_only_line_union(_LOG, base, ours, theirs) is None
+    with pytest.raises(ValueError):
+        drv.merge_bytes(_LOG, ours, theirs, base)
+    with pytest.raises(ValueError):
+        drv.merge_bytes(_LOG, theirs, ours, base)
+
+
+def test_a_log_whose_side_cut_its_front_is_not_resurrected():
+    """A rotation: ours cut row1 off the front while theirs appended. The union
+    declines (it would put row1 back) and the text merge applies the cut."""
+    base = _jsonl(_row(1), _row(2))
+    ours, theirs = _jsonl(_row(2)), base + _jsonl(_row(4))
+    assert drv._append_only_line_union(_LOG, base, ours, theirs) is None
+    assert [r["e"] for r in _lines(drv.merge_bytes(_LOG, ours, theirs, base))] == ["row2", "row4"]
+
+
+def test_an_add_add_with_an_empty_base_keeps_the_historical_conflict():
+    """git's %O is empty on an add/add and says nothing about either writer."""
+    ours, theirs = _jsonl(_row(3)), _jsonl(_row(4))
+    assert drv._append_only_line_union(_LOG, b"", ours, theirs) is None
+    with pytest.raises(ValueError):
+        drv.merge_bytes(_LOG, ours, theirs, b"")
+
+
+def test_the_union_never_collapses_a_repeated_row_or_drops_a_torn_one():
+    base = _jsonl(_row(1))
+    other = base + _jsonl(_row(4))
+    repeated = base + _jsonl(_row(3), _row(3))
+    torn = base + b'{"ts": "2026-11-05'
+    assert drv._append_only_line_union(_LOG, base, repeated, other) is None
+    assert drv._append_only_line_union(_LOG, base, torn, other) is None
+
+
+def test_only_a_jsonl_path_takes_the_line_union():
+    """Lines that are each valid YAML pass every other test of the union and would
+    then be EMPTIED by it: the registry handler reads JSON lines and drops the rest."""
+    base = b"a: 1\n"
+    assert drv._append_only_line_union("agents/x/no-such-thing.yaml", base,
+                                       base + b"b: 2\n", base + b"c: 3\n") is None
+
+
 def test_empty_side_ours_empty():
     ours = b""
     theirs = _jsonl({"id": "exp-C"})
@@ -442,6 +540,28 @@ def test_live_git_merge_brand_new_meta_index_does_not_wedge(tmp_path):
         f"both boxes' edits must survive the merge, got {scores}")
 
 
+@pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
+                    reason="git not available")
+def test_live_git_merge_of_an_unregistered_log_both_boxes_appended_converges(tmp_path):
+    """ as a REAL merge, from both vantages: git must call the driver,
+    leave nothing unmerged, and write the same bytes whichever side merges."""
+    base = _jsonl(_row(1), _row(2))
+    sides = {"ab": (base + _jsonl(_row(3)), base + _jsonl(_row(4))),
+             "ba": (base + _jsonl(_row(4)), base + _jsonl(_row(3)))}
+    got = {}
+    for name, (ours, theirs) in sides.items():
+        d = tmp_path / name; d.mkdir()
+        repo = _init_ledger_repo(d, ".mind-data/meta/**/*.jsonl merge=ayoai-ledger\n")
+        log = repo / ".mind-data" / "meta" / "no-such-activity-log.jsonl"
+        assert drv.cm.merge_handler_for(str(log)) is None, "fixture is void: the basename is registered"
+        res = _diverge(repo, log, base, ours, theirs)
+        assert res.returncode == 0, f"the integrate still stops on an appended log: {res.stdout}{res.stderr}"
+        assert _git(repo, "diff", "--name-only", "--diff-filter=U").stdout.strip() == ""
+        got[name] = log.read_bytes()
+    assert got["ab"] == got["ba"]
+    assert [r["e"] for r in _lines(got["ab"])] == ["row1", "row2", "row3", "row4"]
+
+
 # ── : agent-namespace counters that two loops rewrite ─────────────
 #
 # agents/*/aspirations-meta.json and agents/*/health/.last-check had no merge
@@ -578,6 +698,20 @@ def test_archive_mutation_survives_instead_of_reverting():
     assert out == [{"id": "exp-A", "status": "archived", "reviewed": True}]
 
 
+def test_a_one_sided_edit_by_theirs_is_not_reverted():
+    """The mirror of the test above: the edit is on THEIR side and ours still
+    equals the base. That arm had no test (g-115-11567).
+
+    The edit is the canonically SMALLER form, so a blind canonical pick -- the
+    larger form wins, which is what the union did before g-115-4357 -- keeps ours
+    (the base) and silently reverts the correction."""
+    old, new = {"id": "exp-A", "status": "archived"}, {"id": "exp-A", "status": "active"}
+    assert drv.cm._canon(new) < drv.cm._canon(old), "fixture is void: the edit is not the smaller form"
+    out = _lines(drv.merge_bytes("agents/x/experience-archive.jsonl",
+                                 _jsonl(old), _jsonl(new), _jsonl(old)))
+    assert out == [new]
+
+
 def test_one_sided_add_is_kept_not_mistaken_for_a_delete():
     """The load-bearing negative: a record absent from the base is an ADD.
 
@@ -594,13 +728,30 @@ def test_one_sided_add_is_kept_not_mistaken_for_a_delete():
 def test_three_way_is_byte_identical_commutative_with_base():
     """guard-907: both machines must compute the SAME bytes from either vantage.
 
-    Exercised with a base in play and a deletion on one side, so every branch of
-    the 3-way rule participates -- not just the trivially-symmetric union."""
-    base = _jsonl({"id": "exp-A"}, {"id": "exp-B"})
-    ours = _jsonl({"id": "exp-B"}, {"id": "exp-O"})
-    theirs = _jsonl({"id": "exp-A"}, {"id": "exp-B"}, {"id": "exp-T"})
+    Exercised with a base in play, a deletion on one side AND both one-sided-edit
+    arms, so every branch of the 3-way rule participates -- not just the
+    trivially-symmetric union. Each edit is the canonically SMALLER form of its
+    record: that is where a blind canonical pick (the larger form wins) keeps the
+    old copy and reverts the edit. A blind pick is itself commutative, so byte
+    identity alone cannot see it, and the edits are asserted to arrive as well
+    (g-115-11567)."""
+    base = _jsonl({"id": "exp-A"}, {"id": "exp-B"},
+                  {"id": "exp-E1", "status": "archived"},
+                  {"id": "exp-E2", "status": "archived"})
+    ours = _jsonl({"id": "exp-B"}, {"id": "exp-O"},
+                  {"id": "exp-E1", "status": "active"},
+                  {"id": "exp-E2", "status": "archived"})
+    theirs = _jsonl({"id": "exp-A"}, {"id": "exp-B"}, {"id": "exp-T"},
+                    {"id": "exp-E1", "status": "archived"},
+                    {"id": "exp-E2", "status": "active"})
+    old, new = {"id": "exp-E1", "status": "archived"}, {"id": "exp-E1", "status": "active"}
+    assert drv.cm._canon(new) < drv.cm._canon(old), "fixture is void: the edit is not the smaller form"
     p = "agents/x/experience.jsonl"
-    assert drv.merge_bytes(p, ours, theirs, base) == drv.merge_bytes(p, theirs, ours, base)
+    merged = drv.merge_bytes(p, ours, theirs, base)
+    assert merged == drv.merge_bytes(p, theirs, ours, base)
+    status = {r["id"]: r.get("status") for r in _lines(merged)}
+    assert status["exp-E1"] == "active", "the edit made on OUR side was reverted"
+    assert status["exp-E2"] == "active", "the edit made on THEIR side was reverted"
 
 
 def test_empty_base_degrades_exactly_to_the_old_union():

@@ -144,6 +144,19 @@ def test_footer_spells_the_interpreter_for_every_python_entry(fake_state_dir, tm
     assert _bare_python_entries("quiescence-cycle-cache.py check -> idle-tick.sh") == ["quiescence-cycle-cache.py"]
 
 
+def test_footer_carries_the_dry_spin_guard_in_protocol_order(fake_state_dir, tmp_path, capsys):
+    """: aspirations/SKILL.md Phase -0.5e.0c runs dry-spin-guard.py check
+    between the dry-idle cache (-0.5e.0b) and idle-tick (-0.5e), but the footer,
+    the one line that survives an autocompact, omitted it, so a compacted
+    re-entry skipped the guard forever."""
+    out = _run(capsys, agent="testagent", wm_path=_empty_wm(tmp_path), as_json=False)
+    footer = next(line for line in out.splitlines() if "always-run entry calls" in line)
+    guard = "py -3 core/scripts/dry-spin-guard.py check (-0.5e.0c)"
+    assert guard in footer, footer
+    assert (footer.index("dry-idle-cycle-cache.py check (-0.5e.0b)")
+            < footer.index(guard) < footer.index("idle-tick.sh (-0.5e)")), footer
+
+
 def test_payload_truncation_preserves_short_machine_keys(fake_state_dir, tmp_path, capsys):
     """: a long `summary` written BEFORE set_at/expires_at must not
     push them past the 400-char human-mode cap — Phase -0.5a0's contract is

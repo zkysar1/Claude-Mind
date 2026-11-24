@@ -520,6 +520,10 @@ never CREATES one from a chronic pattern. This step closes that gap: it encodes
 the wrong-prediction shape as a calibration GUARDRAIL, then marks the hypothesis
 so it stops cycling. (Refs: g-115-1093, g-115-1104,
 agents/echo/reports/chronic-re-replay-encoding-gap-2026-05-22.md.)
+GATE (g-001-05, 2026-11-23): a calibration guardrail is nucleated here only when a
+size-matched permutation measurement of the shape is in hand (guard-6029@ayoai-mind:
+resolved+archived corpus, exceedance reported). Without one, the branch below credits a
+covering guardrail or labels the lesson instead of nucleating.
 
 SCHEMA NOTE (verified 2026-05-27, g-115-1104; CORRECTED 2026-08-19, g-001-05,
 zeta): this note used to read "there is NO stored `reconsolidation_updates`
@@ -563,7 +567,20 @@ FOR EACH candidate hypothesis in the FULL Step 1 replay-candidate pool
        category are systematically wrong / apply skepticism" (semantic overlap):
         Bash: guardrails-increment.sh {guard.id} utilization.times_active
         Log: "CHRONIC-CORRECTED ENCODING: strengthened {guard.id} from {hypothesis.id} (replay_count {rc})"
+    ELSE IF no size-matched permutation measurement of this prediction shape is in
+            hand (guard-6029@ayoai-mind -- the usual case: one record is one prediction):
+        # ONE corrected record shows ONE prediction wrong, never that its SHAPE is, and
+        # guard-6029 names this step as the invitation to generalize anyway (every shape
+        # measured so far came back null). Do NOT nucleate. Take ONE of:
+        #   (a) credit the nearest covering calibration guardrail with the
+        #       guardrails-increment.sh call above (a record that projected a small
+        #       sample forward is covered by the forward-projection guardrail);
+        #   (b) with none, leave the lesson to Step 6 and label it NEIGHBOUR-ONLY or
+        #       NOT ENCODED (core/config/conventions/replay-reconsolidation-check.md).
+        # The marker step below runs after every branch, so the record stops cycling.
     ELSE:
+        # The shape measurement is in hand (resolved+archived corpus, size-matched
+        # permutation floor, exceedance reported).
         # Nucleate a new guardrail. The rule names the prediction shape (from
         # hypothesis.title/question/rationale) and the corrected reality (from
         # the replay OUTCOME lesson). Stdin JSON; id/created auto-set.

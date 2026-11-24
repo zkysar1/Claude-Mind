@@ -16,13 +16,15 @@ Detection tiers:
   Tier A — Registered jobs past their type-specific lifetime (via each agent's
            background-jobs.yaml).
   Tier B — Unregistered OS-level orphans matching known command-line signatures.
-           The framework ships three, all gated on a dead parent (_parent_is_live):
+           The framework ships four, all gated on a dead parent (_parent_is_live):
            hook-python, stuck hook processes, where a 30-min threshold alone is
            too short to tell a stuck orphan from a slow hook that still has its
            parent; inline-python, a py launcher running inline code that has no
-           child left; and console-helper, the helper a dead MSYS parent leaves
-           behind, listed only when no other live process shares its console.
-           The last two name no repo, so they are listed and never auto-killed
+           child left; console-helper, the helper a dead MSYS parent leaves
+           behind, listed only when no other live process shares its console;
+           and tail-devnull, a `tail -f /dev/null` wait (no --pid) whose wrapper
+           was killed: on Windows nothing ends it (rb-101849).
+           The last three name no repo, so they are listed and never auto-killed
            (REPORT_ONLY_LABELS).
 
 The engine is generic. A deployment adds its own process types through the world
@@ -90,6 +92,7 @@ DEFAULT_THRESHOLDS = {
     "hook-python": 0.5,    # transient hook/shim; 30min = unambiguously stuck
     "inline-python": 0.5,  # the same class with no script path on its command line
     "console-helper": 1,   # 60 min, the age the first by-hand reap of these held to
+    "tail-devnull": 1,     # a deliberate wait lasts minutes; an hour past a dead wrapper is an orphan
     "default": 12,
 }
 
@@ -97,20 +100,26 @@ DEFAULT_THRESHOLDS = {
 _HOOK_PYTHON_LABEL = "hook-python"
 _INLINE_PYTHON_LABEL = "inline-python"
 _CONSOLE_HELPER_LABEL = "console-helper"
-_PARENT_GATED_LABELS = {_HOOK_PYTHON_LABEL, _INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL}
+_TAIL_DEVNULL_LABEL = "tail-devnull"
+_PARENT_GATED_LABELS = {_HOOK_PYTHON_LABEL, _INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL,
+                        _TAIL_DEVNULL_LABEL}
 
 # Listed, never auto-killed: nothing on these command lines ties them to this
 # repo, and guard-725 limits an automatic reap to this repo's own orphans. They
 # also stay out of MAX_KILLS_PER_RUN, or a pile of them (11 helpers on one box,
 # ) would hold that gate shut for every other candidate, the floor
 #  removed for foreign orphans.
-REPORT_ONLY_LABELS = {_INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL}
+REPORT_ONLY_LABELS = {_INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL, _TAIL_DEVNULL_LABEL}
 
 _PYTHON_NAME = re.compile(r"^(python\.exe|py\.exe|python3?)$", re.I)
 _CORE_SCRIPTS = re.compile(r"core[\\/]+scripts", re.I)
 _INLINE_PY = re.compile(r"(?:^|\s)-c(?:\s|$)")
 _PY_LAUNCHER_NAME = re.compile(r"^py\.exe$", re.I)
 _CONSOLE_HELPER_NAME = re.compile(r"^cygwin-console-helper\.exe$", re.I)
+_TAIL_NAME = re.compile(r"^tail(\.exe)?$", re.I)
+# Follow mode, /dev/null, and no --pid (a --pid tail ends with that process). Measured
+# command line of an MSYS tail on Windows: "C:\Program Files\Git\usr\bin\tail.exe" -f /dev/null
+_TAIL_DEVNULL = re.compile(r"^(?!.*--pid)(?=.*\s(?:-[a-z]*f|--follow\b)).*/dev/null", re.I)
 
 # Signatures for Tier B (unregistered orphan) classification.
 # Each entry: (label, cmdline_regex, name_filter_regex_or_None).
@@ -143,6 +152,12 @@ FRAMEWORK_SIGNATURES = [
     (_CONSOLE_HELPER_LABEL,
      re.compile(r'cygwin-console-helper\.exe"?\s+0x[0-9a-f]+\s+0x[0-9a-f]+\s*$', re.I),
      _CONSOLE_HELPER_NAME),
+    # tail-devnull: `timeout N tail -f /dev/null` used as a wait. On Windows a hard kill
+    # of the wrapper leaves the tail with no parent and nothing ever ends it: 200 had piled
+    # up unseen on one desktop over 9 days (rb-101849). tail-devnull-wait-gate.sh now
+    # refuses the wait on Windows; this lists what still gets through (its override, a tail
+    # the gate cannot parse) for a person to stop.
+    (_TAIL_DEVNULL_LABEL, _TAIL_DEVNULL, _TAIL_NAME),
 ]
 
 # Signatures for processes that must NEVER be candidates, regardless of age.
@@ -796,7 +811,7 @@ def orphan_is_foreign(cmdline):
 
 
 def identify_candidates(all_procs, this_agent_registry, all_registries,
-                         do_not_kill, thresholds):
+                         do_not_kill, thresholds, never_reap=None, spared=None):
     """Return list of candidate dicts (tier, pid, type, elapsed, reason, cmdline, ...).
 
     Tier A: this agent's registered jobs past their type-specific lifetime
@@ -806,9 +821,18 @@ def identify_candidates(all_procs, this_agent_registry, all_registries,
       A stale registered job being past lifetime IS the Tier A signal, and
       its own pid will trivially appear in do_not_kill (we registered it);
       gating on that would make Tier A unreachable.
+      Tier A DOES skip never_reap: the pids the overlay's protect_hook names
+      and the PROTECTED_SIGNATURES matches, which are never candidates
+      whatever their age. Before g-115-15203 a registered long-running
+      service that the hook protects was listed once past its threshold,
+      and `scan --auto-kill` would kill it whenever the candidate count was
+      within MAX_KILLS_PER_RUN (kill_candidate does not re-check). When
+      spared is a list, each pid skipped this way is appended to it, so the
+      report says the protection fired instead of going silent.
     Tier B: OS-level orphans matching known signatures, excluding any pid
       registered by any agent and excluding do_not_kill.
     """
+    never_reap = never_reap or set()
     candidates = []
     by_pid = {p["ProcessId"]: p for p in all_procs if p.get("ProcessId")}
     # do_not_kill already contains every registered PID from every agent
@@ -837,6 +861,10 @@ def identify_candidates(all_procs, this_agent_registry, all_registries,
             except Exception:
                 elapsed_h = None
             if elapsed_h is None or elapsed_h < threshold_h:
+                continue
+            if pid in never_reap:
+                if spared is not None:
+                    spared.append(pid)
                 continue
             candidates.append({
                 "tier": "A-registered",
@@ -1077,7 +1105,7 @@ def ensure_log_dir():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def write_report(candidates, do_not_kill_size, total_procs, degraded=None):
+def write_report(candidates, do_not_kill_size, total_procs, degraded=None, spared=0):
     ensure_log_dir()
     entry = {
         "timestamp": now_iso(),
@@ -1088,6 +1116,8 @@ def write_report(candidates, do_not_kill_size, total_procs, degraded=None):
     }
     if degraded:
         entry["do_not_kill_degraded"] = degraded
+    if spared:
+        entry["registered_spared"] = spared
     with REPORT_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
     return entry
@@ -1122,6 +1152,9 @@ def print_report(entry):
           f"do-not-kill: {entry['do_not_kill_size']} PIDs")
     if entry.get("do_not_kill_degraded"):
         print(f"DO-NOT-KILL SET INCOMPLETE: {entry['do_not_kill_degraded']}")
+    if entry.get("registered_spared"):
+        print(f"Spared {entry['registered_spared']} registered job(s) past their threshold: "
+              f"a protect set names them, so they are never candidates.")
     c = entry["candidates"]
     if not c:
         print("No stale candidates.")
@@ -1150,8 +1183,13 @@ def assess():
     dnk = build_do_not_kill(all_procs, all_regs)
     hook_pids, degraded = protect_hook_pids(all_procs)
     dnk |= hook_pids
-    cands = identify_candidates(all_procs, this_reg, all_regs, dnk, cfg["thresholds"])
-    print_report(write_report(cands, len(dnk), len(all_procs), degraded))
+    # Tier A skips these (); see identify_candidates.
+    never_reap = hook_pids | {p["ProcessId"] for p in all_procs if p.get("ProcessId")
+                              and is_protected_signature(p.get("CommandLine") or "")}
+    spared = []
+    cands = identify_candidates(all_procs, this_reg, all_regs, dnk, cfg["thresholds"],
+                                never_reap=never_reap, spared=spared)
+    print_report(write_report(cands, len(dnk), len(all_procs), degraded, spared=len(spared)))
     return cands, dnk, degraded
 
 

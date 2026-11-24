@@ -38,6 +38,16 @@
 #                                            core/scripts/context_reads.py
 #                                            core/scripts/lock_lease.py
 #                                            core/scripts/tree_lock.py
+#                                            core/scripts/owner_pii_store_gate.py
+#
+#      owner_pii_store_gate.py added 2026-11-24 (, worker Body alpha; the module landed with
+#      ). The owner-PII refusal at the authored-store write chokepoint: core/scripts/_fileops.py
+#      (matched by 'core/scripts/_*.py') imports it inside the write path and mind_api/src/server.py imports
+#      its refusal type, so the daemon holds it in-process while its own path was not in the pathspec. A
+#      commit touching ONLY owner_pii_store_gate.py would have diffed clean, post-commit would have skipped
+#      the restart, and the daemon would have kept the OLD refusal rules. Caught by
+#      test_daemon_import_surface.py in the scoped run of , on a tree where the module was already
+#      in HEAD (added in e34ecf0c21). Another instance of guard-7548's shape.
 #
 #      owncloud_sweep_owner.py added 2026-11-11 (, worker Body alpha). The per-root
 #      sweep-owner gate: the daemon's own-cloud sync thread (mind_api/src/__main__.py,
@@ -313,6 +323,7 @@ DAEMON_PATHSPEC=(
     core/scripts/context_reads.py
     core/scripts/lock_lease.py
     core/scripts/tree_lock.py
+    core/scripts/owner_pii_store_gate.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

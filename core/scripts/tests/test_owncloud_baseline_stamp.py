@@ -15,7 +15,7 @@ Coverage:
   2. THE HEADLINE REGRESSION: after a _put, a fresh-process backend (empty
      in-process fences) whose peer moved S3 refreshes to "download" — the
      peer's bytes land locally (pre-fix: "no_clobber" kept stale local)
-  3. stamp failure is fail-open: _save_manifest raising never fails the PUT
+  3. stamp failure is fail-open: the journal append raising never fails the PUT
   4. merge-reconcile success path stamps the merged bytes
 
 Harness mirrors test_owncloud_backend.py (moto mock_aws + RUNTIME_DIR
@@ -94,10 +94,11 @@ def _backend(cloud, machine_id="m1", **kw):
 
 
 def _read_manifest(tmp_path):
-    p = tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json"
-    if not p.exists():
-        return {}
-    return json.loads(p.read_text(encoding="utf-8"))
+    """The manifest a reader sees: the base file plus its journal of appended
+    entries (a stamp appends to the journal)."""
+    import owncloud_sync
+    assert str(owncloud_sync._manifest_path()).startswith(str(tmp_path))
+    return owncloud_sync._load_manifest_strict()
 
 
 def test_put_stamps_manifest_baseline(cloud, tmp_path):
@@ -147,7 +148,7 @@ def test_stamp_failure_is_fail_open(cloud, tmp_path, monkeypatch):
     def _boom(_m):
         raise OSError("disk full (test)")
 
-    monkeypatch.setattr(owncloud_sync, "_save_manifest", _boom)
+    monkeypatch.setattr(owncloud_sync, "_append_manifest_changes", _boom)
     b = _backend(cloud)
     p = cloud["root"] / "world" / "x.jsonl"
     res = b.write_bytes(p, b"data\n")
@@ -331,11 +332,19 @@ def test_identical_refresh_with_current_baseline_skips_the_manifest_rewrite(
 
     saves, loads = [], []
     real_save, real_load = owncloud_sync._save_manifest, owncloud_sync._load_manifest_strict
+    real_append = owncloud_sync._append_manifest_changes
     monkeypatch.setattr(owncloud_sync, "_save_manifest",
                         lambda m: (saves.append(1), real_save(m))[1])
+    monkeypatch.setattr(owncloud_sync, "_append_manifest_changes",
+                        lambda c: (saves.append(1), real_append(c))[1])
     monkeypatch.setattr(owncloud_sync, "_load_manifest_strict",
                         lambda: (loads.append(1), real_load())[1])
-    before = (tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json").read_bytes()
+
+    def _idents():  # the base and its journal: either may be absent
+        return (owncloud_sync._file_ident(owncloud_sync._manifest_path()),
+                owncloud_sync._file_ident(owncloud_sync._journal_path()))
+
+    before = _idents()
 
     cold = _backend(cloud)  # a fresh process: empty fences and caches
     for p in paths:
@@ -347,8 +356,7 @@ def test_identical_refresh_with_current_baseline_skips_the_manifest_rewrite(
     assert len(loads) == 1, (
         f"{len(loads)} whole-manifest parses for 5 reads; the peek must parse "
         "once per manifest identity, not once per file")
-    assert (tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json"
-            ).read_bytes() == before
+    assert _idents() == before
 
 
 def test_identical_refresh_with_absent_baseline_still_stamps(cloud, tmp_path):

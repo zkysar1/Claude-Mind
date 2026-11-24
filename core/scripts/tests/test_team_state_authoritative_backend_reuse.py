@@ -122,6 +122,7 @@ def test_second_call_restamps_no_manifest(owncloud_world, monkeypatch, tmp_path)
         # the seed writes above stamped them, so the cold pass would measure zero. Start
         # it from a box with no manifest, where the stamp is needed and the counter sees it.
         (tmp_path / "_rt" / "owncloud-sync-manifest.json").unlink(missing_ok=True)
+        (tmp_path / "_rt" / "owncloud-sync-manifest.journal").unlink(missing_ok=True)
 
         stamps = []
         real_stamp = owncloud_world._stamp_manifest_baseline

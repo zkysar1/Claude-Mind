@@ -145,6 +145,22 @@ os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
 # (guard-4269).
 os.environ["MIND_LOCK_LEASE_RENEW"] = "0"
 
+# The designated-minter gate () is a PER-BOX deployment setting too:
+# `store.append()` answers 403 `designated_minter_only` for a reasoning-bank /
+# guardrails append when MIND_API_DESIGNATED_MINTER names another box, and it reads
+# the variable per request. Measured with it engaged in the pytest process, 13 tests
+# in 2 files here (test_knowledge_forget_guardrail_apply, test_knowledge_erase_sweep)
+# went red on appends unrelated to the gate (52 more in 6 files under mind_api/tests).
+# Blank is the gate's own "no designated minter" reading, and it is a PIN, not a pop:
+# a daemon a test spawns runs `_load_env_local`, which only fills a variable that is
+# ABSENT, so a pop would let the real `.env.local` arm the gate inside that daemon.
+# The gate's own tests opt in with monkeypatch.setenv / env=. Same shape as the pins
+# above: the box's live setting must not decide what a hermetic test observes.
+# REACH: pytest-collected files only; run-invisible-suites.sh carries the mirror export
+# (guard-4269). mind_api/tests/conftest.py pins it too; test_designated_minter_suite_hermetic
+# pins all three.
+os.environ["MIND_API_DESIGNATED_MINTER"] = ""
+
 # Hermetic embedding index (). Sibling of the STORAGE_BACKEND pin
 # above and for the same reason: a test can redirect the STORE to a tmp path,
 # but retrieve.py's `_embedding_blend` calls `cosine_scores(query)` with no
@@ -242,6 +258,15 @@ import _paths  # noqa: E402, F401  — side-effect import to lock cache
 # file to add SCRIPT_DIR to sys.path themselves (the refactored tests
 # do this for symmetry with their existing CORE_SCRIPTS insert).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# : a checkout with no agent config (a fresh clone, a promotion-verification
+# worktree, a CI runner) leaves META_DIR / WORLD_DIR None, and one module that joins them
+# at import aborts collection of the WHOLE run. Provision a throwaway tier ONLY then: a
+# configured box is untouched. The tier lives on _paths.META_DIR / WORLD_DIR alone and sets
+# NO env var, so the two pops above and the per-test restore below stay exactly as they
+# were. Mirrored in mind_api/tests/conftest.py.
+import _bare_checkout_tier  # noqa: E402
+_bare_checkout_tier.install_if_unconfigured()
 
 
 # Snapshot the bootstrap env BEFORE any test module imports — used by the

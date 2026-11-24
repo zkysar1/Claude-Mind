@@ -7,7 +7,7 @@ Measured 2026-10-17 (zc box 21305e03e6b030ba), alpha. Scope: every
 The guard (core/scripts/subagent-write-guard.{py,sh}) is wired into the TEN
 canonical writer ENTRIES below. Every other writer is either a DELEGATOR
 (execs into a guarded entry — the guard fires once, at the entry) or an
-EXCEPTION with a stated reason. The no-transcription contract (guard-2676) is
+EXCEPTION with a stated reason. The no-transcription contract (guard-2676@ayoai-mind) is
 preserved: the ten entries call the shared module; no script contains a copy
 of the logic.
 
@@ -221,7 +221,7 @@ in a marker-free env, and the collisions only exist where the marker is present.
 
 Direct `curl`/HTTP calls to the daemon endpoints bypass the wrapper guard by
 construction — the same standing limit every wrapper-level gate in this repo
-has (guard-742/guard-554: "a wrapper-side gate is bypassable by any direct
+has (guard-742@ayoai-mind/guard-554@ayoai-mind: "a wrapper-side gate is bypassable by any direct
 endpoint POST"). The daemon endpoint is the enforcement layer for that class;
 this guard closes the MEASURED threat (a subagent's own Bash process drifting
 into the wrappers), not that one.

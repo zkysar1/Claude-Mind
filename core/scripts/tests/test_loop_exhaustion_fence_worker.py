@@ -194,7 +194,7 @@ def test_evaluate_worker_parks_a_claimless_stall(tmp_path):
     out = lef.evaluate_worker(BODY_SID, str(log), query=query,
                               now=T0 + datetime.timedelta(hours=1))
     assert out["verdict"] == "park" and out["streak"] == 10, out
-    assert calls == ["claimed_by_sid", "executed_by_sid"]
+    assert calls == ["claimed_by_sid", "executed_by_sid", "completed_by_sid"]
 
 
 def test_evaluate_worker_holding_a_claim_skips_the_second_query(tmp_path):
@@ -221,6 +221,91 @@ def test_recent_goal_activity_resets_the_streak(tmp_path):
     out = lef.evaluate_worker(BODY_SID, str(log), query=query,
                               now=T0 + datetime.timedelta(hours=1))
     assert out["verdict"] == "hold" and out["streak"] == 0, out
+
+
+def _fake_query_by_field(answers):
+    """A store that answers each field from `answers`; a field it was not given answers []."""
+    calls = []
+
+    def query(field, value):
+        calls.append(field)
+        return answers.get(field, [])
+    return query, calls
+
+
+def _blocks(tmp_path, minutes):
+    log = tmp_path / "stop-hook.log"
+    log.write_text("".join(_line(T0 + datetime.timedelta(minutes=m)) + "\n" for m in minutes),
+                   encoding="utf-8")
+    return str(log)
+
+
+def test_a_close_seen_only_by_completed_by_sid_restarts_the_streak(tmp_path):
+    """, the measured mechanism: another session's later claim moved
+    executed_by_sid off the goal this Body then closed, and the recurring close wrote
+    only completed_by_sid and lastAchievedAt, so the Body's newest executed_by_sid row is
+    an older unit (17 h old here; the measured Body had none left at all).
+    Eleven BLOCKs before the close and one after it. Without the close row the fence
+    parks; with it, one BLOCK counts and the stall runs from the close, not from the other
+    session's later last_modified."""
+    log = _blocks(tmp_path, list(range(0, 44, 4)) + [58])
+    executed = [{"executed_by_sid": BODY_SID,
+                 "last_modified": (T0 - datetime.timedelta(hours=17)).isoformat()}]
+    closed = [{"completed_by_sid": BODY_SID, "completed_at": None,
+               "lastAchievedAt": (T0 + datetime.timedelta(minutes=50)).isoformat(),
+               "last_modified": (T0 + datetime.timedelta(minutes=55)).isoformat()}]
+    now = T0 + datetime.timedelta(minutes=59)
+    before, _ = _fake_query_by_field({"executed_by_sid": executed})
+    assert lef.evaluate_worker(BODY_SID, log, query=before, now=now)["verdict"] == "park"
+    query, calls = _fake_query_by_field({"executed_by_sid": executed, "completed_by_sid": closed})
+    out = lef.evaluate_worker(BODY_SID, log, query=query, now=now)
+    assert out["verdict"] == "hold" and out["streak"] == 1, out
+    assert out["stalled_seconds"] == 9 * 60, out
+    assert calls == ["claimed_by_sid", "executed_by_sid", "completed_by_sid"]
+
+
+@pytest.mark.parametrize("answer", [
+    None,
+    [{"completed_by_sid": OTHER_SID, "lastAchievedAt": "2026-09-25T09:50:00"}],
+    [{"executed_by_sid": BODY_SID, "lastAchievedAt": "2026-09-25T09:50:00"}],
+], ids=["unanswered", "another-sids-close", "answered-another-question"])
+def test_an_unusable_close_answer_keeps_the_executed_anchor(tmp_path, answer):
+    """The close ask can only move the anchor later. An unanswered ask, or rows the store
+    returned for another question, leave the executed_by_sid anchor as it was: the park
+    stands, and nothing holds on the close ask alone."""
+    query, _ = _fake_query_by_field({"executed_by_sid": [], "completed_by_sid": answer})
+    out = lef.evaluate_worker(BODY_SID, _blocks(tmp_path, range(10)), query=query,
+                              now=T0 + datetime.timedelta(hours=1))
+    assert out["verdict"] == "park" and out["streak"] == 10, out
+
+
+def test_an_older_close_never_moves_the_anchor_back(tmp_path):
+    executed = [{"executed_by_sid": BODY_SID,
+                 "last_modified": (T0 + datetime.timedelta(minutes=30)).isoformat()}]
+    closed = [{"completed_by_sid": BODY_SID,
+               "completed_at": (T0 - datetime.timedelta(hours=3)).isoformat()}]
+    query, _ = _fake_query_by_field({"executed_by_sid": executed, "completed_by_sid": closed})
+    out = lef.evaluate_worker(BODY_SID, _blocks(tmp_path, range(20)), query=query,
+                              now=T0 + datetime.timedelta(hours=1))
+    assert out["verdict"] == "hold" and out["streak"] == 0, out
+
+
+def test_production_gives_the_close_ask_its_short_bound(tmp_path, monkeypatch):
+    """The close ask runs after two answered asks, inside the stop hook's cancel, so the
+    production path asks it with CLOSE_ASK_TIMEOUT, shorter than _query_goals's own bound."""
+    import inspect
+    default = inspect.signature(lef._query_goals).parameters["timeout"].default
+    assert 0 < lef.CLOSE_ASK_TIMEOUT < default
+    seen = []
+
+    def store(field, value, timeout=default):
+        seen.append((field, timeout))
+        return []
+    monkeypatch.setattr(lef, "_query_goals", store)
+    lef.evaluate_worker(BODY_SID, _blocks(tmp_path, range(3)), query=lef._query_goals,
+                        now=T0 + datetime.timedelta(hours=1))
+    assert seen == [("claimed_by_sid", default), ("executed_by_sid", default),
+                    ("completed_by_sid", lef.CLOSE_ASK_TIMEOUT)]
 
 
 # ------------------------------------------------------------ structure

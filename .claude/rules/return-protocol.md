@@ -36,7 +36,7 @@ By default (Stage 5 onward), the orchestrator's terminal response is the
 **pair** `[ScheduleWakeup(sentinel), Skill(aspirations) args='loop']`.
 `Skill(aspirations)` remains the LAST call and the primary re-entry; the
 `ScheduleWakeup` is a self-resurrection NET that fires only if a text-death
-breaks the Skill chain. Not a violation of Anti-pattern C (guard-511).
+breaks the Skill chain. Not a violation of Anti-pattern C (guard-511@ayoai-mind).
 Opt-out: `agents/<agent>/session/deadman-disabled`.
 
 **Re-arm FIRST on resurrection and on autocompact resume** — the imperative and
@@ -116,5 +116,5 @@ list in `.claude/skills/verify-learning/SKILL.md` if a genuinely new user-only
 skill is added). At runtime
 `iteration-close.sh` / `recurring-close.sh` print the `═══ ITERATION COMPLETE
 ═══` imperative, and the Stop hook restates the next action at BLOCK time.
-Layered defense against the Explanatory-style collision (rb-629, guard-454):
+Layered defense against the Explanatory-style collision (rb-629@ayoai-mind, guard-454@ayoai-mind):
 table and wiring in `core/config/conventions/loop-terminal-protocol.md`.

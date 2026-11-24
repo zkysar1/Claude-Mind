@@ -297,7 +297,8 @@ def test_pressure_holds_promotes_only(daemon, monkeypatch):
     _pressure(monkeypatch, PRESSURED)
     d = daemon(_five(priority="MEDIUM"))
     assert verdict("--goal", "g-200-01", "--verdict", "keep", "--evidence", "still wanted") == 0
-    assert d.asps[0]["goals"][0]["groom_touched_at"] == STAMP
+    assert "groom_touched_at" not in d.asps[0]["goals"][0]  # a keep writes no goal field ()
+    assert groom.read_ledger()[0][-1]["evidence"]["groom_touched_at"] == STAMP
 
 
 def test_the_bite_reports_the_pressure_budget(daemon, monkeypatch, capsys):
@@ -692,7 +693,7 @@ def test_ledger_rows_carry_the_section5_schema_and_sample_reproducibly(daemon, c
     keep = next(r for r in rows if r["verdict"] == "keep")
     assert keep["goal_id"] == "g-200-01" and keep["evidence"]["groom_touched_at"] == STAMP
     g1, g2, _g3 = d.asps[0]["goals"]
-    assert g1["status"] == "candidate" and g1["groom_touched_at"] == STAMP  # keep never transitions
+    assert g1["status"] == "candidate" and "groom_touched_at" not in g1  # keep never transitions or writes
     # the verdict note APPENDS (guard-5228)
     assert g2["outcome_note"] == f"earlier finding\n\nGROOM close-moot ({STAMP}, {AGENT}): done elsewhere"
     capsys.readouterr()
@@ -915,6 +916,40 @@ def test_a_fresh_touch_keeps_a_candidate_out_of_the_bite(daemon, capsys):
     # the 26 h stamp is out of the fence but still marks a kept goal: the unread one leads ()
     assert [r["goal_id"] for r in out["bite"]] == ["g-200-03", "g-200-02"]
     assert out["skipped_fresh_touch"] == 1
+
+
+def _ledger_rows(*rows):
+    with open(groom.ledger_path(), "a", encoding="utf-8") as f:
+        for gid, verdict_, stamp in rows:
+            f.write(json.dumps({"ts": "2026-11-23T00:00:00", "agent": AGENT, "goal_id": gid,
+                                "verdict": verdict_, "evidence": {"groom_touched_at": stamp}}) + "\n")
+
+
+def test_a_ledger_touch_fences_and_marks_a_candidate_like_the_goal_field(daemon, capsys):
+    """A keep or demote stamps only its ledger row (): the bite reads the newest
+    keep/demote row per goal, and the later of that and a legacy goal-field stamp wins."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", work_class="framework"),                                          # keep 1h
+        _goal("g-200-02", work_class="framework"),                                          # demote 26h
+        _goal("g-200-03", work_class="framework"),                                          # unread
+        _goal("g-200-04", work_class="framework", groom_touched_at="2026-09-30T10:00:00"),  # +keep 1h
+        _goal("g-200-05", work_class="framework")]}])                                       # promote row
+    _ledger_rows(("g-200-01", "keep", "2026-10-01T11:00:00"),
+                 ("g-200-02", "demote", "2026-09-30T10:00:00"),
+                 ("g-200-01", "demote", "2026-09-30T06:00:00"),  # an older row later never wins
+                 ("g-200-04", "keep", "2026-10-01T11:30:00"),
+                 ("g-200-05", "promote", "2026-10-01T11:00:00"))  # not a touch
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-03", "g-200-05", "g-200-02"]
+    assert out["skipped_fresh_touch"] == 2
+
+
+def test_a_keep_whose_ledger_row_failed_is_an_error(daemon, monkeypatch):
+    """The ledger row is a keep's only effect now, so losing it must not read as success."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    monkeypatch.setattr(groom.ct, "append_ledger", lambda *a, **kw: False)
+    assert verdict("--goal", "g-200-01", "--verdict", "keep") == groom.RC_ERROR
 
 
 def test_bite_orders_by_affinity_then_age_and_partitions_the_rest(daemon, capsys, monkeypatch):
@@ -1638,11 +1673,12 @@ def test_a_demote_parks_a_pending_goal_and_ledgers_it(daemon, tier_on, capsys):
     d = daemon(_pending_world())
     assert demote("--goal", "g-200-01", "--evidence", "optional polish, no user waits on it") == 0
     g = d.find("g-200-01")[1]
-    assert g["status"] == "candidate" and g["groom_touched_at"] == STAMP
+    assert g["status"] == "candidate" and "groom_touched_at" not in g  # one store write ()
     assert "GROOM demote" in g["progress_note"] and "optional polish" in g["progress_note"]
     assert "outcome_note" not in g  # an open goal never carries one ()
     rows, _ = groom.read_ledger()
     assert len(rows) == 1 and rows[0]["verdict"] == "demote" and rows[0]["agent"] == AGENT
+    assert rows[0]["evidence"]["groom_touched_at"] == STAMP  # the touch the bite reads
     assert rows[0]["evidence"]["from"] == "pending" and rows[0]["evidence"]["to"] == "candidate"
     assert json.loads(capsys.readouterr().out)["aspiration_id"] == "asp-200"
     # the bite then holds it as a just-judged goal, and the ledger reader can filter on it
@@ -1728,7 +1764,7 @@ def test_a_demote_whose_write_timed_out_after_it_landed_still_gets_its_row(daemo
     monkeypatch.setattr(groom._rt, "aspirations_update_goal", _timeout_after(d, True))
     assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_PARTIAL
     g = d.find("g-200-01")[1]
-    assert g["status"] == "candidate" and g["groom_touched_at"] == STAMP
+    assert g["status"] == "candidate" and "groom_touched_at" not in g
     rows, _ = groom.read_ledger()
     assert [(r["goal_id"], r["verdict"]) for r in rows] == [("g-200-01", "demote")]
 

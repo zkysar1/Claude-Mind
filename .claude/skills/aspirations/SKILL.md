@@ -291,7 +291,7 @@ IF output says "entry checks clean — no dispatches":
     The presence-gated phases below (-0.5a, -0.5c, -0.5c.2, -0.5e Branch B)
     have nothing to do — SKIP their preamble checks. STILL run the always-run
     calls the footer lists, each ONCE, at its own phase (-0.5c.1 stranded
-    sweep, -0.5e.0/-0.5e.0b cache checks, -0.5e idle-tick, -0.5e' verify-wake,
+    sweep, -0.5e.0/.0b/.0c checks, -0.5e idle-tick, -0.5e' verify-wake,
     -0.5d identity restore).
 FOR EACH "▸ ENTRY: <name> (phase <phase>) payload=<json> → dispatch: <section>" line:
     Handle it via the NAMED phase section below. The payload is on the line —

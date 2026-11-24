@@ -50,6 +50,9 @@ figure here.
 import os
 import re
 
+# A sibling in core/scripts; both importers put that directory on sys.path first.
+from _path_helpers import normalize_msys_path
+
 # ---------------------------------------------------------------- xtrace side
 
 # Shell invocations that can carry a trace flag. Anchored on word boundaries so
@@ -185,8 +188,79 @@ def override_invoked(command) -> bool:
 # docstring: matching the name rather than parsing the path is load-bearing.
 _SOURCE_LINE = re.compile(r"^[^\n#]*?(?:^|[\s;&|(])(?:source|\.)\s+[^\n]*", re.M)
 
-# Script tokens in a command: anything ending in .sh, quoted or not.
+# Script tokens: anything ending in .sh. _script_tokens reads each one three ways
+# and keeps every reading ():
+#   1. _SCRIPT_TOKEN, the reading this module has always made, unchanged. It stops
+#      at a colon and at a backslash, so `C:/kit/x.sh` reads as /kit/x.sh and
+#      `C:\kit\x.sh` as x.sh.
+#   2. The whole shell word up to its last .sh, read the way bash reads it
+#      (_shell_unquote). Unquoted, `\\` is one backslash, `\ ` is a space and a
+#      lone backslash is dropped, so `C:\kit\x.sh` names a file that is not there
+#      (guard-581), while `C:\\kit\\x.sh` and `C:/kit/x.sh` name the kit script
+#      whatever drive the hook runs on.
+#   3. A whole quoted span, which can hold the spaces a word cannot.
+# Keeping every reading means nothing the first one caught is lost, and a quoted
+# COMMAND (sh -c "bash -x x.sh") still yields x.sh. Readings 2 and 3 cost time in
+# proportion to the command's length: each character has one way to match and
+# nothing follows the run to backtrack into.
 _SCRIPT_TOKEN = re.compile(r"[\w./$~{}\"'-]*?[\w.-]+\.sh")
+_WORD_RUN = re.compile(r"(?:[\w./$~{}\"':-]|\\.)+")
+_QUOTED_SCRIPT = re.compile(r"\"[^\"\n]*\.sh\"|'[^'\n]*\.sh'")
+# Reading 4 (): a shell word is every character up to whitespace or a
+# shell metacharacter, so a path may hold + @ , = % or any other character, and a
+# quote may split the extension (x.s"h"). The word is unquoted WHOLE before it is
+# cut at its last .sh; cutting the raw word first never finds a split extension.
+_CMD_WORD = re.compile(r"[^\s;&|<>()`]+")
+
+
+def _shell_unquote(word):
+    """`word` as bash passes it on: quotes removed, backslash escapes resolved.
+
+    Unquoted, a backslash is dropped and the character after it kept. Inside
+    double quotes it is dropped only before a dollar sign, a backtick, a double
+    quote, a backslash or a newline. Inside single quotes it is literal. A quote
+    still open at the end closes there: a scanned span can stop short of it.
+    """
+    out, quote, i = [], None, 0
+    while i < len(word):
+        c = word[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            else:
+                out.append(c)
+        elif c == "\\" and i + 1 < len(word):
+            if quote == '"' and word[i + 1] not in '$`"\\\n':
+                out.append(c)
+            else:
+                i += 1
+                out.append(word[i])
+        elif c == '"' or (c == "'" and quote is None):
+            quote = None if quote else c
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _script_tokens(text):
+    """(offset, path) for every reading of a script in `text`, in offset order.
+
+    The offset is where the reading starts, so a caller can ask which `cd`s came
+    before it.
+    """
+    found = {(m.start(), m.group(0).strip("\"'")) for m in _SCRIPT_TOKEN.finditer(text)}
+    for m in _WORD_RUN.finditer(text):
+        end = m.group(0).rfind(".sh")
+        if end > 0:
+            found.add((m.start(), _shell_unquote(m.group(0)[:end + 3])))
+    found.update((m.start(), _shell_unquote(m.group(0))) for m in _QUOTED_SCRIPT.finditer(text))
+    for m in _CMD_WORD.finditer(text):
+        word = _shell_unquote(m.group(0))
+        end = word.rfind(".sh")
+        if end > 0:
+            found.add((m.start(), word[:end + 3]))
+    return sorted(found)
 
 # Depth cap for the source walk. Measured depth on this deployment is 1; the cap
 # exists so a cycle or a pathological chain cannot stall a PreToolUse hook.
@@ -230,12 +304,12 @@ def _sourced_paths(text, base_dir):
     """
     out = []
     for line in _SOURCE_LINE.findall(text):
-        for tok in _SCRIPT_TOKEN.findall(line):
-            cand = tok.strip("\"'")
+        for _, cand in _script_tokens(line):
             if "$" in cand or "{" in cand:
                 cand = os.path.basename(cand)
             if not cand:
                 continue
+            cand = normalize_msys_path(cand)
             for probe in (
                 os.path.join(base_dir, cand),
                 os.path.join(base_dir, os.path.basename(cand)),
@@ -295,6 +369,12 @@ def script_reaches_loader(path, _depth=0, _seen=None):
 # unresolved variable or `$(...)`. Also not covered, stated rather than implied:
 # `env -C`, a directory changed in an EARLIER Bash call, and a variable the
 # command itself assigns.
+#
+# ON WINDOWS a path can also arrive as /c/..., Git Bash's MSYS spelling, which
+# Windows python reads as C:\c\.... Every cd target, every expanded token and
+# every source target therefore goes through _path_helpers.normalize_msys_path,
+# which converts only when the C:/ form exists and returns the value unchanged
+# off Windows (, guard-2251).
 _VAR_REF = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 # A `cd`/`pushd` at a shell-word boundary, and its first argument.
@@ -337,6 +417,7 @@ def _cd_dirs(prefix, env=None):
         arg = _expand_vars(m.group(1).strip("\"'"), env)
         if not arg or arg == "-":
             continue
+        arg = normalize_msys_path(arg)
         here = arg if here is None or os.path.isabs(arg) else os.path.join(here, arg)
         steps.append((here, arg))
     out = []
@@ -347,14 +428,14 @@ def _cd_dirs(prefix, env=None):
     return out
 
 
-def _candidate_paths(token, project_root, search_dirs, env=None, cds=()):
-    cand = token.strip("\"'")
+def _candidate_paths(cand, project_root, search_dirs, env=None, cds=()):
     probes = []
     # What the shell will actually open comes first: the spelling with the hook's
     # variables filled in, joined to each directory a `cd` may have left it in.
     # The basename search below is the old behaviour and still runs after it.
     full = _expand_vars(cand, env)
     if full:
+        full = normalize_msys_path(full)
         if os.path.isabs(full):
             probes.append(full)
         else:
@@ -382,9 +463,9 @@ def credential_scripts_in(command, project_root=".", search_dirs=(), env=None):
     if not command or not isinstance(command, str):
         return []
     hits, seen = [], set()
-    for m in _SCRIPT_TOKEN.finditer(command):
-        cds = _cd_dirs(command[:m.start()], env)
-        for probe in _candidate_paths(m.group(0), project_root, search_dirs, env, cds):
+    for start, path in _script_tokens(command):
+        cds = _cd_dirs(command[:start], env)
+        for probe in _candidate_paths(path, project_root, search_dirs, env, cds):
             if not os.path.isfile(probe):
                 continue
             real = os.path.realpath(probe)

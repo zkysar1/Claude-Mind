@@ -75,7 +75,7 @@ gets a safe no-op.
 
 ## Cross-references
 
-- `world/reasoning-bank.jsonl` → `rb-1462` — the discovery that produced this convention.
+- `world/reasoning-bank.jsonl` → `rb-1462@ayoai-mind` — the discovery that produced this convention.
 - `.claude/rules/domain-free-examples.md` § "Marker Restriction" — the marker's sanctioned use; conventions describe mechanisms generically and do not lean on the marker.
 - `core/scripts/_release_lib.py::validate_recipe_structure` — H3b snapshot/restore enforcement.
 - `core/config/seed-manifest.yaml` — `include: core/` (the recipe transport into the seed).

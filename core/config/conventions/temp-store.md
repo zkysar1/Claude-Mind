@@ -98,7 +98,7 @@ kinds of content:
 | Scope | Agent-wide | One session (`$MIND_SID`) |
 | Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it, on a box armed for the agent: untouched for 7 days and held by no running process. Elsewhere (the fleet default) lane S is a dry run and the scratch stays (below) |
 | Drain target | Knowledge tree / reasoning bank / guardrails / experience; scripts to `world/scripts/` or `core/scripts/`; a receipted archive | Nowhere — ephemeral by definition |
-| Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206) |
+| Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206@ayoai-mind) |
 | Git | Gitignored (`agents/*/temp/*`, g-115-1765) | Gitignored (the same rule) |
 
 In a Bash call the path is `agents/$MIND_AGENT/temp/scratch/$MIND_SID/`; both
@@ -168,7 +168,7 @@ box-local `core/logs/housekeeping-armed.json` arms lane S for that agent. Only t
 invoking agent's own scratch is touched. The fleet config ships `shadow: true` and
 the arming file never syncs, so on a box nobody armed lane S removes nothing and
 scratch left for it stays on disk (a laptop worker box: 287 entries, 16.2 GB,
-none removed; rb-101777). Before leaving scratch for lane S, read the box's
+none removed; rb-101777@ayoai-mind). Before leaving scratch for lane S, read the box's
 arming file and the last lane S record in `core/logs/housekeeping-<agent>.jsonl`
 (`dry_run`, `armed_by`).
 
@@ -212,7 +212,7 @@ pipeline/guardrails/pattern-signatures + all 5 agent aspiration queues):
 25 of those 26 at-risk citations are *evidence citations* — a record naming a
 session file as the PROVENANCE of a measurement it already transcribes
 (`Source: agents/<agent>/session/precheck-drops.jsonl, 92 precheck-end
-records`). That is the exact discipline `guard-1476` mandates, so the obvious
+records`). That is the exact discipline `guard-1476@ayoai-mind` mandates, so the obvious
 gate would fire ~25 false positives on compliance with another guardrail and
 train agents to drop their provenance stamps. The single scratch-shaped hit was
 `g-335-941`'s own narrative quoting an already-remediated incident from another
@@ -260,7 +260,7 @@ temp/drained/
 When the review (`/drain-temp`) encodes or promotes an item — its value now in
 the knowledge tree, reasoning bank, guardrails or experience archive, or its
 code in a scripts folder — the temp copy moves to `temp/drained/` with its
-original name (no-clobber: `mv -n`, guard-1032). drained/ is a 30-day audit
+original name (no-clobber: `mv -n`, guard-1032@ayoai-mind). drained/ is a 30-day audit
 copy; the decision log is the permanent record of what went where and why.
 `temp/drained/` contents older than 30 days carry zero retrieval value (their
 knowledge is in its store). As of g-115-2948 this GC is **automated** —
@@ -398,7 +398,7 @@ Scripts sat in the purged set the whole time and nothing recorded what went: by
 them (tree node `temp-store-reference-integrity`). The watermark's own failure —
 a license by TIME that condemned files no pass had looked at, measured
 `would_purge` 0 -> 31 on recovery layers — is recorded in
-`core/config/rationale/third-class-watermark-gate.md` (guard-4864). The lesson
+`core/config/rationale/third-class-watermark-gate.md` (guard-4864@ayoai-mind). The lesson
 the decision log is built on: a deletion license must NAME the items it
 covers. The purge removes a leftover `.drain-watermark` once and logs it as a
 `migration` deletion. The invariant the watermark was reaching for still holds,
@@ -419,7 +419,7 @@ stable bulk-junk marker; a bare-named `.json` dump is reviewed one by one.
 scratch is machine-local.** The sync layer can REPLACE a synced file at a new inode
 while the writer still holds an fd on the old one, so the writer trickles into an
 orphaned inode and the caller sees **rc=0 with zero or partial bytes and no error
-text anywhere** — indistinguishable from a genuinely empty result (guard-5206).
+text anywhere** — indistinguishable from a genuinely empty result (guard-5206@ayoai-mind).
 Duration is the discriminator, not size alone — a fast large write usually
 survives. Worked example: `goal-selector.sh` is a ~23-second writer emitting
 2.9–4.8 MB, and the committed A/B (g-115-6409) is the same command with the
@@ -462,7 +462,7 @@ the review records `discard` with the store-wide evidence that the goal was
 refused rather than lost.
 
 Pure ephemera lands in temp/ legitimately — one-shot tool dumps
-(`leak-check.txt`) and the like. LONG-RUNNING output does not: guard-6416
+(`leak-check.txt`) and the like. LONG-RUNNING output does not: guard-6416@ayoai-mind
 moved the suite-log guidance off the synced tree, because the sync layer
 replaces a file under a live fd. These files have nothing to encode, so the review
 decides them `discard` (bulk junk does most by name) rather than moving them to
@@ -482,7 +482,7 @@ dotfiles, git-tracked files, receipted folders, kept items, discards awaiting
 the purge, or in-flight items, all of which its summary reports separately.
 `pressure_count` drives the warn / drain thresholds, so the trigger falls when
 the review runs; a count that includes what no review can clear re-files the
-review forever (guard-5329). History: before g-115-1727 the metric saw only
+review forever (guard-5329@ayoai-mind). History: before g-115-1727 the metric saw only
 `.md`/`.json`; from then until 2026-10-05 it added ephemera suffixes with no age
 guard, counting files the purge would delete unreviewed.
 
@@ -556,7 +556,7 @@ artifacts to buy a distinction the data does not support. Above 1 there is
 almost no distribution left to threshold on, which is why the citation test is
 a **boolean** (cited at all?) rather than a tunable count.
 
-**Age is explicitly rejected as the gate** (guard-2071: an age-gated evictor
+**Age is explicitly rejected as the gate** (guard-2071@ayoai-mind: an age-gated evictor
 cannot bound a rate-driven store). Measured accrual here is **6.1 files/day**
 (43 of the 70 arrived within 7 days; 0 exceeded 30 days). Any age-only gate with
 window *W* leaves ~`6.1 × W` files resident — **~184 at a 30-day window**. The
@@ -582,7 +582,7 @@ The home is a **receipted directory**: `agents/<agent>/temp/<slug>/` containing
 the artifact plus a top-level `RECEIPT.*`. This is not a new mechanism — Lane 3
 (`cleanup_stray_dirs`) **already** preserves exactly this shape, skipping any
 stray dir carrying a top-level `RECEIPT.*` or `.archive-marker`
-(g-115-2962/guard-1377).
+(g-115-2962/guard-1377@ayoai-mind).
 Promotion is therefore "wrap the file in a receipted dir," not "build a home."
 
 The receipt's EXTENSION and CASE do not matter, and that was not always true:
@@ -634,7 +634,7 @@ decision supplies the half it deliberately left open — what to DO with the fil
 once seen.
 
 Note the asymmetry that makes the one measured artifact interesting: it is an
-archive-before-delete archive — precisely what guard-1377's preservation exists
+archive-before-delete archive — precisely what guard-1377@ayoai-mind's preservation exists
 to protect — and the preservation could not see it, because `cleanup_stray_dirs`
 matches `-type d` only. A durable artifact is protected if it is a DIRECTORY and
 unmanaged if it is a FILE.
@@ -700,7 +700,7 @@ at write time by the Phase-4 hard gate
 | Completion-report dashboard (latest pointer) | `COMPLETION-REPORT.md` at the agent root (git history is its archive) |
 | **Analyses, briefings, audits, design docs, snapshots** (working docs that DRAIN to the tree) | **`temp/`** — the home for the working docs that used to scatter into `reports/` |
 | Agent identity, config, aspiration queue | The registered top-level agent files only (`self.md`, `*.jsonl`, `*.yaml`, …) |
-| A script or tool you will run again | Not the agent dir: `world/scripts/` (domain) or `core/scripts/` (framework, git-tracked); what it knows goes to the tree. A shell `mkdir` here is not exempt, because this gate sees only Write/Edit (guard-7598) |
+| A script or tool you will run again | Not the agent dir: `world/scripts/` (domain) or `core/scripts/` (framework, git-tracked); what it knows goes to the tree. A shell `mkdir` here is not exempt, because this gate sees only Write/Edit (guard-7598@ayoai-mind) |
 
 **Permitted top-level directories** under `agents/<agent>/`:
 `session`, `sessions`, `journal`, `experience`, `.history`, `temp`.
@@ -754,7 +754,7 @@ carries the same names in `_SCRIPT_OWNED_SESSION_FILES` /
 `_SCRIPT_OWNED_SESSION_PREFIXES`, and
 `core/scripts/tests/test_path_resolution_hook_script_owned_session.py` fails if
 a name here and a name there disagree. That test exists because the list is a
-PRODUCER/CONSUMER sync point (guard-3408): a producer that renames one of these
+PRODUCER/CONSUMER sync point (guard-3408@ayoai-mind): a producer that renames one of these
 files escapes the fence silently, and nothing else would notice.
 
 | File (direct child of `session/` or `sessions/<sid>/`) | Only sanctioned writer |

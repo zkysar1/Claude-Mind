@@ -35,6 +35,7 @@ def _make_world(tmp: Path, *, interval_hours: float = 4.0,
                 original_interval_hours: float | None = None,
                 calibration_exempt: bool | None = None,
                 interval_pinned_by: str | None = None,
+                interval_min_hours: float | None = None,
                 extra_goals: list | None = None) -> Path:
     world = tmp / "world"
     world.mkdir()
@@ -60,6 +61,8 @@ def _make_world(tmp: Path, *, interval_hours: float = 4.0,
         goal["calibration_exempt"] = calibration_exempt
     if interval_pinned_by is not None:
         goal["interval_pinned_by"] = interval_pinned_by
+    if interval_min_hours is not None:
+        goal["interval_min_hours"] = interval_min_hours
     goals = [goal]
     if extra_goals:
         goals.extend(extra_goals)
@@ -317,6 +320,36 @@ def test_pinned_goal_declines_contraction():
         g, _ = _read_goal(world, "g-100-01")
         assert g["interval_hours"] == 4.0, g["interval_hours"]
         assert g["consecutive_deep"] == 3, g["consecutive_deep"]
+
+
+def test_interval_min_hours_declines_contraction_below_floor():
+    """: a contraction that would cross interval_min_hours declines
+    before any side effect (interval unchanged, streak NOT reset)."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), interval_hours=4.0, consecutive_deep=3,
+                            interval_min_hours=3.0)
+        rc, out, err = _run_contract(world, "g-100-01")
+        assert rc == 0, err
+        assert "DECLINED (floor)" in out, out
+        assert "auto-contracted" not in out, out
+        g, _ = _read_goal(world, "g-100-01")
+        assert g["interval_hours"] == 4.0, g["interval_hours"]
+        assert g["consecutive_deep"] == 3, g["consecutive_deep"]
+
+
+def test_interval_min_hours_below_proposal_still_contracts():
+    """Positive control for the floor decline: identical world, floor at 2.0h,
+    below the 2.67h proposal -> contraction fires. Proves the floor is what
+    declines above, not an unrelated reason (guard-4166)."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), interval_hours=4.0, consecutive_deep=3,
+                            interval_min_hours=2.0)
+        rc, out, err = _run_contract(world, "g-100-01")
+        assert rc == 0, err
+        assert "auto-contracted g-100-01:" in out, out
+        assert "DECLINED (floor)" not in out, out
+        g, _ = _read_goal(world, "g-100-01")
+        assert g["interval_hours"] == 2.67, g["interval_hours"]
 
 
 def test_pinned_goal_declines_extension():

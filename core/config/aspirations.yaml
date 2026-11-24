@@ -1919,7 +1919,7 @@ starvation_boost:
   enabled: true             # bug fix; the no-regression property comes from the age threshold, NOT from this flag
   min_age_hours: 12.0       # a goal must sit unclaimed this long before ANY boost (mirrors proactive_escalation.inbox_alert_age_hours.medium)
   full_boost_age_hours: 36.0 # age at which the linear ramp reaches max_boost
-  max_boost: 4.0            # additive cap; deliberately BELOW directive_boost's 4.5 raw max so a fresh user directive still outranks a starved goal
+  max_boost: 4.0            # additive cap; deliberately BELOW the 4.5 one 3.0-raw directive adds at the seed weight (a reference point, not a ceiling: directive_boost is an unclamped sum, g-115-11004) so a single fresh user directive still outranks a starved goal
   priority_multipliers:     # per-priority scale; HIGH-only by default (MEDIUM/LOW deprioritisation is prioritisation working as intended, not starvation pathology)
     HIGH: 1.0
     MEDIUM: 0.0
@@ -1934,7 +1934,7 @@ starvation_boost:
 # that event into rank.
 pull_boost:
   enabled: true             # no-regression comes from the pull_signal REQUIREMENT (~no goal carries one), not from this flag
-  boost: 4.0                # MEASURED, not picked: exploration_noise is ~U(0, 1.210) over 99.6% of candidates (1163 candidates, 2026-08-17), and the acceptance bar is beating a top substantive 2 points up — so the boost must clear 2 + 1.210 = 3.21 (guard-1895 (2): sizing against the deterministic deficit instead of the NOISE WIDTH is what makes a scorer fix look real and do nothing). Kept BELOW directive_boost's 4.5 raw max so a fresh USER directive still outranks a machine-set pull.
+  boost: 4.0                # MEASURED, not picked: exploration_noise is ~U(0, 1.210) over 99.6% of candidates (1163 candidates, 2026-08-17), and the acceptance bar is beating a top substantive 2 points up — so the boost must clear 2 + 1.210 = 3.21 (guard-1895 (2): sizing against the deterministic deficit instead of the NOISE WIDTH is what makes a scorer fix look real and do nothing). Kept BELOW the 4.5 one 3.0-raw directive adds at the seed weight (a reference point, not a ceiling: directive_boost is an unclamped sum, g-115-11004) so a single fresh USER directive still outranks a machine-set pull.
   max_age_hours: 24.0       # SAFETY VALVE, load-bearing: measured against coordination_merge._merge_goal, a one-sided SET survives cross-box merge (good) but CLEAR-BY-KEY-REMOVAL is RESURRECTED and CLEAR-BY-NULL loses on a same-or-older last_modified (seconds resolution — a same-second tie is reachable). Without an age bound a lost clear pins the goal at rank 1 forever, which is worse than the starvation being fixed.
   carrier_consumer_goal: g-306-284   # the FIRST consumer, and the one both shipped producers stamp
                             # (worker-loop Phase 3.8 via `pull-signal-set.sh --if-carrier-content`, and
@@ -1947,11 +1947,30 @@ pull_boost:
 fan_in_boost:
   enabled: true             # no-regression comes from the EDGE REQUIREMENT, a blocked_by id or a goal_completed_after precondition (g-115-11884): a goal nothing waits on gets no map entry and is scored byte-identically, whatever this flag says
   per_dependent: 1.2        # MEASURED, not picked: weighted exploration_noise is ~U(0, 1.220) over 100% of candidates (1368 candidates, 2026-08-28). The acceptance bar is a goal with 3 HIGH dependents outranking a SAME-PRIORITY lane goal, whose deterministic deficit is ~0, so the boost need only clear the NOISE WIDTH: 3 x 1.2 = 3.6 clears 1.220 about threefold (guard-1895 (2)).
-  cap: 4.0                  # holds the total BELOW directive_boost's 4.5 raw max so a fresh USER directive still outranks a machine-derived fan-in — the same ordering argument pull_boost and starvation_boost make for their own 4.0. NOTE the guard-1895 (3) tradeoff accepted here: at >=4 HIGH dependents the lift saturates, so intra-cohort order above the cap is decided by the terms below it rather than by degree of fan-in. That is deliberate — an uncapped graph term would outrank a user directive, which is worse.
+  cap: 4.0                  # holds the total BELOW the 4.5 one 3.0-raw directive adds at the seed weight (a reference point, not a ceiling: directive_boost is an unclamped sum, g-115-11004) so a single fresh USER directive still outranks a machine-derived fan-in — the same ordering argument pull_boost and starvation_boost make for their own 4.0. NOTE the guard-1895 (3) tradeoff accepted here: at >=4 HIGH dependents the lift saturates, so intra-cohort order above the cap is decided by the terms below it rather than by degree of fan-in. That is deliberate — an uncapped graph term would outrank a user directive, which is worse.
   priority_weights:         # what one LIVE dependent is worth, by ITS priority. Only non-terminal dependents count, so the lift decays structurally as they close — no signal to clear, hence no lost-clear failure mode and no max_age valve needed (contrast pull_boost).
     HIGH: 1.0
     MEDIUM: 0.5
     LOW: 0.25
+
+# --- HARD-DEADLINE FLOOR () ---
+# Post-scoring pass (apply_deadline_floor in goal-selector.py): a goal whose OWN
+# resolves_by/deadline is within window_days ranks above the whole pool. deadline_urgency
+# tops out at raw 3 while directive_boost is an unclamped sum of directive weights, so a
+# HIGH goal due tomorrow ranked 10th behind a +6.0-boosted goal and needed a --deviation
+# to claim, and a MEDIUM resolver goal at the end of its window sat at 445 of 2,901
+# behind completion_pressure. Held rows are lifted to the pool's top score plus margin by
+# one common shift (the gaps between them are preserved), and the post-sort policy hoists
+# (strategic-focus, owned-redetection, reducer-only) yield to a held row.
+# NO-REGRESSION BY CONSTRUCTION: a goal with no OWN deadline in the window is untouched;
+# an inherited aspiration deadline and a PAST deadline never hold.
+deadline_floor:
+  enabled: true             # no-regression comes from the own-deadline-in-window REQUIREMENT, not from this flag
+  window_days: 1            # the deadline_urgency ladder's top rung (<= 1 day); day granularity, a date-only value means the end of that day
+  margin: 0.5               # how far above the pool's top score a held row lands (the margin the substantive-demotion cap uses)
+  priorities:               # which priorities are held. The filer's scope said HIGH; the MEDIUM instance (a resolver goal at 445 of 2,901) is why MEDIUM is in. Narrow it here, not in code
+    - HIGH
+    - MEDIUM
 
 # --- PRODUCTIVITY SELF-STOP GATE (Item 2) ---
 # Composite productivity score computed at end of each iteration (via
@@ -3155,6 +3174,21 @@ history_vacuum:
   # A vacuum lock dir older than this is presumed dead (backgrounded run
   # crashed before rmdir) and reclaimed, so GC is never wedged forever.
   stale_lock_reclaim_hours: 2
+  # Per-run drain caps (). One run archives and deletes at most this
+  # much orphan payload, in graveyard-key order, and leaves the rest in the local
+  # store untouched for the next run; 0 = no cap. Sized on a box whose vacuum
+  # had failed for a month (measured 2026-11-23: 54.1 GiB of blobs, 52.7 GiB of
+  # them older than the 7-day window, new blobs about 0.2-0.3 GiB a day): 4 GiB a
+  # run drains that in about 13 runs. A run must also end well inside
+  # stale_lock_reclaim_hours, or the next tick reclaims a lock that is still
+  # held; 4 GiB is about an hour of upload at 10 Mbit/s. The graveyard is the
+  # regional object store (the offsite tier), so the drain rides this box's
+  # uplink, not the self-hosted live store's disk.
+  max_archive_bytes_per_run: 4294967296
+  max_archive_objects_per_run: 2000
+  # A failed run leaves the stamp alone (the tick records it in
+  # .history/.vacuum-last-failure); that base is retried after this many hours.
+  failure_retry_hours: 6
 
 # Aspirations hot-store eviction cadence (2026-08-14, operator-directed S3
 # cost-down; threshold approved verbatim "go 3"). The evictor
@@ -3237,7 +3271,7 @@ candidate_tier:
                    user_directive, user_directed, decomposition]
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
-  promote_cap_per_firing: 5  # owner 2026-11-13 in chat, "make it harder to move things from candidates into goals": lowered from 10 (raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote also names a necessity class (groom.py)
+  promote_cap_per_firing: 10  # owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
   coverage_target_days: 14  # metric (d)

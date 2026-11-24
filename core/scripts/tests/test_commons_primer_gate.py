@@ -76,12 +76,13 @@ def calls(world):
 def test_birth_draws_at_first_entry_and_passes_the_producer_line_through(cp, monkeypatch, world, agent_dir):
     _rows(cp, monkeypatch, [])
     lines = cp.birth("newbie", agent_dir, world, "env-a")
-    primer = agent_dir / "commons-primer" / "env-a.md"
+    # birth() hands the producer forward-slash paths (guard-581); as_posix() is str() off Windows.
+    primer = (agent_dir / "commons-primer" / "env-a.md").as_posix()
     assert lines == [f"[commons-primer] listed=3 validated=2 matched=2 drawn=2 primer=written:{primer}"], lines
     args = calls(world)[0].split()
     assert args[0] == "--primer", args
-    assert str(primer) in args and str(agent_dir / "self.md") in args, args
-    assert str(world / "program.md") in args, "not ranked with this environment's program"
+    assert primer in args and (agent_dir / "self.md").as_posix() in args, args
+    assert (world / "program.md").as_posix() in args, "not ranked with this environment's program"
 
 
 @pytest.mark.parametrize("n_world", [10, 249])
@@ -112,8 +113,8 @@ def test_a_trained_agent_entering_a_second_environment_is_primed_there_once_and_
     cp.birth("alpha", agent_dir, world_b, "env-b")
     primer_b = agent_dir / "commons-primer" / "env-b.md"
     assert primer_b.is_file() and len(calls(world_b)) == 1, calls(world_b)
-    assert f"--primer-out {primer_b}" in calls(world_b)[0], calls(world_b)
-    assert str(world_b / "program.md") in calls(world_b)[0], "not ranked for environment B"
+    assert f"--primer-out {primer_b.as_posix()}" in calls(world_b)[0], calls(world_b)
+    assert (world_b / "program.md").as_posix() in calls(world_b)[0], "not ranked for environment B"
     # A second boot in B draws nothing and measures nothing.
     monkeypatch.setattr(cp, "_read_list", _unexpected)
     lines = cp.birth("alpha", agent_dir, world_b, "env-b")

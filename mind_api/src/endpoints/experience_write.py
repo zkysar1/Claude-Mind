@@ -520,11 +520,19 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
 # ---------------------------------------------------------------------------
 
 def update_field(ctx) -> "Response":  # type: ignore[name-defined]
-    """POST /v1/experience/update-field?id=&field=&value=
+    """POST /v1/experience/update-field?id=&field=&value=   (one field)
+       POST /v1/experience/update-field?id=&fields=<JSON object>  (several)
 
     Mirrors experience.py cmd_update_field: reject created, probe live then
     archive for target, locked full-rewrite (normalize -> reject dotted ->
     set -> validate -> recompute utility_ratio), _update_meta.
+
+    `fields` (g-115-11646 outcome 2) sets SEVERAL flat keys in ONE cycle and
+    validates the whole record ONCE, after all of them. A record that lacks
+    two required fields (category AND content_path) can never be repaired one
+    field at a time: each single write validates the whole record and is
+    refused for the field still missing (guard-2400). Every key faces the same
+    created / dotted rejections as the single-field form.
     """
     from ..server import Response
 
@@ -535,23 +543,35 @@ def update_field(ctx) -> "Response":  # type: ignore[name-defined]
     rec_id = (ctx.query.get("id") or "").strip()
     if not rec_id:
         return Response.error(400, "missing_param", "query parameter 'id' required")
-    field = (ctx.query.get("field") or "").strip()
-    if not field:
-        return Response.error(400, "missing_param", "query parameter 'field' required")
-    value_str = ctx.query.get("value")
-    if value_str is None:
-        return Response.error(400, "missing_param", "query parameter 'value' required")
-    value = _parse_value(value_str)
+    fields_str = ctx.query.get("fields")
+    if fields_str is not None:
+        try:
+            updates = json.loads(fields_str)
+        except ValueError as e:
+            return Response.error(400, "bad_fields", f"'fields' is not JSON: {e}")
+        if not isinstance(updates, dict) or not updates:
+            return Response.error(
+                400, "bad_fields", "'fields' must be a non-empty JSON object")
+    else:
+        field = (ctx.query.get("field") or "").strip()
+        if not field:
+            return Response.error(400, "missing_param", "query parameter 'field' required")
+        value_str = ctx.query.get("value")
+        if value_str is None:
+            return Response.error(400, "missing_param", "query parameter 'value' required")
+        updates = {field: _parse_value(value_str)}
 
-    if field == "created" or field.startswith("created."):
-        return Response.error(
-            400, "immutable_field",
-            "`created` is script-stamped at add time and cannot be updated.")
-    if "." in field:
-        return Response.error(
-            400, "dotted_field_rejected",
-            f"dotted field name '{field}' is not supported; write flat "
-            f"top-level keys only.")
+    for field in updates:
+        if field == "created" or field.startswith("created."):
+            return Response.error(
+                400, "immutable_field",
+                "`created` is script-stamped at add time and cannot be updated.")
+        if "." in field:
+            return Response.error(
+                400, "dotted_field_rejected",
+                f"dotted field name '{field}' is not supported; write flat "
+                f"top-level keys only.")
+    field_names = ",".join(updates)
 
     # Probe live then archive to pick the target file.
     if _find_by_id(_read_jsonl(_live_path(ctx)), rec_id) is not None:
@@ -576,11 +596,11 @@ def update_field(ctx) -> "Response":  # type: ignore[name-defined]
             return Response.error(404, "not_found", f"Record {rec_id} not found"), {}
         idx, rec = found
         rec = _normalize_record(rec)
-        rec[field] = value
+        rec.update(updates)
         # A whole-object write REPLACES the dict _normalize_record already
         # deep-backfilled above, so re-normalize to restore the sub-key
         # guarantee the strict lookups below depend on ().
-        if field == "retrieval_stats":
+        if "retrieval_stats" in updates:
             rec = _normalize_record(rec)
         # Validate BEFORE the recompute below so the recompute cannot mask a
         # record the validator would have rejected. Note what this does NOT do
@@ -608,8 +628,9 @@ def update_field(ctx) -> "Response":  # type: ignore[name-defined]
         # test_experience_utility_ratio_recompute.py.
         stats = rec.get("retrieval_stats")
         if (stats and isinstance(stats, dict)
-                and (field == "retrieval_stats"
-                     or field.startswith("retrieval_stats."))):
+                and any(field == "retrieval_stats"
+                        or field.startswith("retrieval_stats.")
+                        for field in updates)):
             rc = stats["retrieval_count"]
             tu = stats["times_useful"]
             stats["utility_ratio"] = round(tu / max(rc, 1), 4)
@@ -617,10 +638,10 @@ def update_field(ctx) -> "Response":  # type: ignore[name-defined]
         for item in items:
             _validate_no_surrogates(item, target)
         history.snapshot(target, base, agent,
-                         summary=f"experience-update-field {rec_id} {field}")
+                         summary=f"experience-update-field {rec_id} {field_names}")
         _atomic_write_jsonl(target, items)
         changelog.append(base, agent, target, "edit",
-                         summary=f"experience-update-field {rec_id} {field}",
+                         summary=f"experience-update-field {rec_id} {field_names}",
                          lines_changed=len(items))
         _jsonl_cache().invalidate(target)
         return None, rec

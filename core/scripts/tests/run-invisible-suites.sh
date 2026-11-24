@@ -53,13 +53,23 @@
 #
 # Exit: 0 when every file passes (or the full run SKIPs unbound), 1 when any
 # fails, 0 on --list / --resolve-only, 2 on a --files setup error (no files,
-# unknown path, unbound).
+# unknown path, unbound) or an unknown argument.
 #
 # NOTE: files run SEQUENTIALLY — several main()-style suites are
 # standalone-required (rb-2078) or spawn tmp-world subprocesses that would
 # interfere under parallelism. Per-file timeout bounds a hung suite.
 
 set -uo pipefail
+
+# Refuse an unknown first argument before anything runs (). The modes
+# below each match $1 on its own, so an argument none of them knew fell through
+# to the FULL run: `--help` started every invisible suite.
+case "${1:-}" in
+  ''|--list|--resolve-only|--files) ;;
+  *) echo "ERROR: unknown argument: $1" >&2
+     echo "Usage: run-invisible-suites.sh [--list | --resolve-only | --files FILE [FILE ...]]" >&2
+     exit 2;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/../_paths.sh"
@@ -88,6 +98,15 @@ unset GATE_FIRINGS_SEGMENTED
 # (measured against all 83 listed files); the export keeps one that does from leaking
 # a renewer. A suite that exercises the lease sets it explicitly for itself.
 export MIND_LOCK_LEASE_RENEW=0
+# Same class, fourth flag (): the designated-minter gate. store.append()
+# answers 403 designated_minter_only for a reasoning-bank / guardrails append when
+# MIND_API_DESIGNATED_MINTER names another box, and the daemon reads it per request, so
+# a box (or an operator) that has it in the environment turned test_jsonl_id_race.py and
+# test_jsonl_id_race.sh red here (84/86 measured, the pytest half has its own pin).
+# Blank is the gate's own "no designated minter" reading, and it is exported rather than
+# unset because a daemon this half spawns runs _load_env_local, which only fills a
+# variable that is ABSENT. A suite that exercises the gate sets it for itself.
+export MIND_API_DESIGNATED_MINTER=""
 
 PER_FILE_TIMEOUT="${PER_FILE_TIMEOUT:-300}"
 
@@ -261,15 +280,20 @@ declare -A QUARANTINE=(
 # ERE == PCRE for this pattern (no backrefs; [[:blank:]] == \s here), so the
 # port is exact: verified 2026-09-27 against the Python predicate over all
 # 1587 test files in the three pytest.ini testpaths — 0 divergences.
-# nullglob: with no test_*.py matches the loop body never runs (default bash
+# nullglob: with no test_*.py matches the array stays empty (default bash
 # would pass the LITERAL pattern through — the pre-fix SCRIPT_DIR clobber
-# produced exactly that "FAIL test_*.py" phantom; guard-1136).
+# produced exactly that "FAIL test_*.py" phantom; guard-1136), and the count
+# test keeps grep from reading stdin when it has no file to read.
+# ONE grep for the directory (): -L prints each file with no
+# matching line, in argument order, so the list is byte-identical to the old
+# one-grep-per-file loop. That loop started 1,912 processes: 104 s per
+# enumeration on a Windows box, 1.4 s as one grep -L. Like the Python
+# predicate, grep -L leaves out a file it cannot read (and says why on stderr).
 _INVIS_RE='^(async[[:blank:]]+)?def test_|^class Test|^class [A-Za-z0-9_]+\([^)]*TestCase'
 shopt -s nullglob
+_PY_TESTS=( "$TESTS_DIR"/test_*.py )
 mapfile -t INVISIBLE < <(
-  for f in "$TESTS_DIR"/test_*.py; do
-    grep -qE "$_INVIS_RE" "$f" || echo "$f"
-  done
+  [ ${#_PY_TESTS[@]} -eq 0 ] || grep -L -E "$_INVIS_RE" "${_PY_TESTS[@]}"
 )
 # Shell half: BOTH separators. This directory uses test_*.sh (14) and
 # test-*.sh (5) interchangeably, and globbing only the underscore form would

@@ -67,6 +67,22 @@ RETRACTION_MARKERS = re.compile(
 # merge handlers have no tombstone, so a pop silently resurrects on next merge).
 MARK_NEVER_REMOVE = {"reasoning_bank", "guardrails", "goals", "goals_agent_queue"}
 
+# The goal fields the sweep reads, on the world surface and on every agent queue ().
+# MEASURED, not assumed (rb-245), 2026-11-23, python3 over world/aspirations.jsonl plus every
+# agents/*/aspirations.jsonl (6 files, 43,803,443 bytes, 5,376 goals): progress_note=2758
+# (16,887,775 chars), outcome_note=686, verify_summary=1, verification_summary=0. progress_note is
+# where an executor records interim conclusions, so leaving it out left most of the narrative
+# surface unread.
+_GOAL_FIELDS = ["title", "description", "motivation", "progress_note",
+                "outcome_note", "verify_summary", "verification_summary"]
+# An APPEND-ORDERED field is classified block by block, and the LAST block that speaks to the claim
+# decides (guard-5556: a later section stands over an earlier one). One retraction marker anywhere
+# in a 15,000-char note must not mask a block that still asserts the claim, and a later block that
+# corrects an earlier one has landed the retraction. Blocks end at an `[appended:<marker>]` line;
+# a block without its own marker merges into the next (guard-6707), so the split is approximate.
+_APPEND_ORDERED_FIELDS = {"progress_note"}
+_APPEND_MARKER_LINE = re.compile(r"^\[appended:[^\]]*\][ \t]*$", re.M)
+
 
 # Vendored/build trees carry no authored claims and will exhaust the per-surface
 # cap before a single first-party file is reached (measured: a product repo hit
@@ -244,14 +260,25 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
             records = flat
         rec = {"scanned": len(records), "unit": "records", "hits": [], "error": err}
         for r in records:
-            blob = "\n".join(str(r.get(f, "")) for f in fields if r.get(f))
-            if not blob:
+            blob = "\n".join(str(r.get(f, "")) for f in fields
+                             if r.get(f) and f not in _APPEND_ORDERED_FIELDS)
+            units = [blob] if blob else []
+            for f in fields:
+                if f in _APPEND_ORDERED_FIELDS and r.get(f):
+                    units.extend(b.strip() for b in _APPEND_MARKER_LINE.split(str(r[f])) if b.strip())
+            if not units:
                 continue
-            low = blob.lower()
-            matched = sorted({t for t in tokens if t.lower() in low})
-            if not matched:
+            judged = []
+            for unit in units:
+                low = unit.lower()
+                matched = sorted({t for t in tokens if t.lower() in low})
+                if matched:
+                    judged.append((classify(unit, matched, tokens, min_tokens), matched))
+            if not judged:
                 continue
-            verdict, why = classify(blob, matched, tokens, min_tokens)
+            # The latest unit that speaks to the claim decides; UNRELATED speaks to nothing.
+            speaking = [j for j in judged if j[0][0] != "UNRELATED"]
+            (verdict, why), matched = (speaking or judged)[-1]
             rec["hits"].append({
                 "surface": name,
                 "path": f"{path.name}#{r.get('id') or r.get('goal_id') or '?'}",
@@ -284,13 +311,7 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
     # Goal descriptions live NESTED inside aspiration records — flatten, or this
     # surface scans 28 wrappers instead of ~4700 goals (measured 2026-08-01).
     add_jsonl_surface("goals", WORLD_DIR / "aspirations.jsonl",
-                      # Field-name set MEASURED, not assumed (rb-245): across 4693 live
-                      # goals, outcome_note=687, verify_summary=18,
-                      # verification_summary=9. Picking only the last would miss the
-                      # closure-rationale surface almost entirely.
-                      ["title", "description", "motivation",
-                       "outcome_note", "verify_summary", "verification_summary"],
-                      nested_key="goals")
+                      _GOAL_FIELDS, nested_key="goals")  # population measured at _GOAL_FIELDS
     # EVERY agent's private queue, not just the bound one. A claim asserted in a
     # peer's goal description is exactly as stale-making as one in mine, and
     # scoping to MIND_AGENT hid 4 of 5 live queues (measured 2026-08-01).
@@ -303,13 +324,7 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
         _agent_queues = []
     for _q in _agent_queues:
         add_jsonl_surface(f"goals_agent_{_q.parent.name}", _q,
-                          # Field-name set MEASURED, not assumed (rb-245): across 4693 live
-                      # goals, outcome_note=687, verify_summary=18,
-                      # verification_summary=9. Picking only the last would miss the
-                      # closure-rationale surface almost entirely.
-                      ["title", "description", "motivation",
-                       "outcome_note", "verify_summary", "verification_summary"],
-                          nested_key="goals")
+                          _GOAL_FIELDS, nested_key="goals")
 
     if product_repo:
         pr = Path(product_repo)
@@ -325,6 +340,8 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
     unreadable = [n for n, s in surfaces.items() if s["scanned"] == 0 and s["error"]]
     empty = [n for n, s in surfaces.items() if s["scanned"] == 0 and not s["error"]]
 
+    truncated = [n for n, s in surfaces.items() if s.get("truncated")]
+
     return {
         "tokens": tokens,
         "min_tokens_to_assert": min_tokens,
@@ -332,7 +349,7 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
         "coverage": {n: {"scanned": s["scanned"], "unit": s["unit"], "error": s["error"],
                          "truncated": s.get("truncated", False)}
                      for n, s in surfaces.items()},
-        "truncated_surfaces": [n for n, s in surfaces.items() if s.get("truncated")],
+        "truncated_surfaces": truncated,
         "unreadable_surfaces": unreadable,
         "empty_surfaces": empty,
         "counts": {
@@ -343,6 +360,7 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
         },
         "verdict": (
             "UNREADABLE_SURFACES" if unreadable else
+            "TRUNCATED_SURFACES" if truncated else
             "CORRECTIONS_REQUIRED" if asserts else
             "CLEAN"
         ),
@@ -407,7 +425,7 @@ def main():
                 print(f"       fix: {h['correction_shape']}")
             if len(res["asserts"]) > args.show:
                 print(f"    ... and {len(res['asserts']) - args.show} more (use --output json)")
-    return 0 if res["verdict"] != "UNREADABLE_SURFACES" else 3
+    return {"UNREADABLE_SURFACES": 3, "TRUNCATED_SURFACES": 4}.get(res["verdict"], 0)
 
 
 if __name__ == "__main__":

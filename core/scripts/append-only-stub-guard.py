@@ -163,4 +163,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="\n")  # CRLF would ride every inner line of a multi-line $(...) capture (, guard-5779)
     sys.exit(main())

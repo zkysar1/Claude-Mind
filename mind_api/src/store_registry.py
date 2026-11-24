@@ -17,6 +17,7 @@ increment_counters; journal needs none of them so they default to no-ops.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -142,6 +143,31 @@ def apply_defaults(rec: dict, defaults: Dict[str, Any]) -> dict:
                 if sub_key not in rec[f]:
                     rec[f][sub_key] = sub_default
     return rec
+
+
+def content_key(spec: StoreSpec, rec: Dict[str, Any]) -> Optional[str]:
+    """Stable, id-independent key of ONE logical record ().
+
+    An id names a record only until the next cross-box merge: when two boxes mint
+    the same id the merge re-ids one of the two (`displaced_from`), so a citation
+    or an update-by-id written before that merge reaches the OTHER record
+    afterwards and nothing says so. This key names the record itself: a digest of
+    its immutable identity fields, which are the fields the merge keys on
+    (created+title, created+rule, created+name, text) and which g-115-8396
+    write-protects (test_identity_key_immutability pins it). It therefore survives
+    a re-id, an edit of any other field, and a copy to another box.
+
+    None for a store that declares no immutable fields: it has no identity to key
+    on, and a caller who asks for one is refused instead of handed a key that
+    names nothing. If a field is ever added to immutable_fields without being part
+    of the merge identity, keys already issued stop matching: an assertion then
+    FAILS CLOSED (a refusal), never silently."""
+    fields = sorted(spec.immutable_fields)
+    if not fields:
+        return None
+    ident = json.dumps({f: rec.get(f) for f in fields}, sort_keys=True,
+                       ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(ident.encode("utf-8")).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------------------

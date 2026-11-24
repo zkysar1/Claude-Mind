@@ -258,3 +258,39 @@ def test_dead_counter_without_the_fix_reads_fresh(tmp_path):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def _load_module():
+    import importlib.util
+    sys.path.insert(0, str(PROJECT_ROOT / "core" / "scripts"))
+    spec = importlib.util.spec_from_file_location("context_budget_status_mod", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # Importing the sensor arms an os._exit(0) timer (guard-2138). Left armed it would fire inside the
+    # pytest process and fail test_landing_decompose's no-live-timer check, so disarm it here.
+    import threading
+    for t in threading.enumerate():
+        if isinstance(t, threading.Timer):
+            t.cancel()
+    return mod
+
+
+def test_payload_key_types_records_names_and_types_never_values():
+    """: the key capture names a seven-day field if one is delivered, and keeps no value."""
+    mod = _load_module()
+    payload = {
+        "session_id": "secret-looking-session",
+        "context_window": {"used_percentage": 36, "current_usage": {"input_tokens": 2}},
+        "rate_limits": {"seven_day": {"used_percentage": 41.5, "resets_at": 1790000000}},
+        "model": {"id": "x"},
+        "empty": {},
+        "none": None,
+    }
+    keys = mod.payload_key_types(payload)
+    assert keys["rate_limits.seven_day.used_percentage"] == "number"
+    assert keys["rate_limits.seven_day.resets_at"] == "number"
+    assert keys["context_window.current_usage.input_tokens"] == "number"
+    assert keys["session_id"] == "string"
+    assert keys["empty"] == "object" and keys["none"] == "null"
+    assert "secret-looking-session" not in json.dumps(keys)
+    assert "41.5" not in json.dumps(keys)

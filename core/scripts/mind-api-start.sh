@@ -80,17 +80,22 @@ SPAWN_LOG="$RT_DIR/spawn.log"
 # Plain (no-arg) mind-api-start.sh stays health-only idempotent (a responsive
 # daemon exits 0 without restart) — guard-559 warns callers NOT to rely on it
 # to clear a stale-but-200 daemon, which is exactly why the post-commit hook
-# passes --restart after a daemon-code commit.
+# passes --restart-if-stale after a daemon-code commit.
+# --restart-if-stale () is --restart that SKIPS the recycle when the live daemon already
+# serves the on-disk HEAD. Only the two commit hooks pass it, so an operator's --restart still
+# recycles unconditionally. An unknown freshness (no git_head_sha, a packed ref) recycles.
 # --keep-env is an OPERATOR's explicit choice to hand the SHARED daemon the calling
 # shell's environment as it stands (the spawn's scrub is skipped, ).
 # Automated callers never pass it, and a pytest parent is scrubbed regardless.
 FORCE_RESTART=0
+RESTART_IF_STALE=0
 KEEP_ENV=0
 for arg in "$@"; do
     case "$arg" in
         --restart) FORCE_RESTART=1 ;;
+        --restart-if-stale) FORCE_RESTART=1; RESTART_IF_STALE=1 ;;
         --keep-env) KEEP_ENV=1 ;;
-        *) echo "[daemon-start] unknown arg: $arg (accepts: --restart, --keep-env)" >&2; exit 2 ;;
+        *) echo "[daemon-start] unknown arg: $arg (accepts: --restart, --restart-if-stale, --keep-env)" >&2; exit 2 ;;
     esac
 done
 
@@ -106,7 +111,19 @@ _log() {
 _is_pid_alive() {
     local pid="$1"
     [ "$pid" -gt 0 ] 2>/dev/null || return 1
-    kill -0 "$pid" 2>/dev/null
+    kill -0 "$pid" 2>/dev/null && return 0
+    # : from Git Bash `kill -0` cannot see a NATIVE Windows pid. The daemon is one (its
+    # pid is written by the python process itself), and `kill -0 <that pid>` read "No such process"
+    # for a daemon that was alive and answering /v1/admin/health (the builtin, /usr/bin/kill and
+    # kill -W alike). tasklist lists the Windows pid table, the namespace daemon.pid is written in.
+    # It exists only where that table is reachable, so everywhere else `kill -0` is the whole
+    # answer. MSYS_NO_PATHCONV=1 with single slashes is the ONE slash workaround (guard-5681:
+    # doubling the slash as well re-breaks it). A tasklist that errors prints no row, which reads
+    # as "not listed": the verdict this function gave before the fallback existed.
+    command -v tasklist >/dev/null 2>&1 || return 1
+    local rows
+    rows="$(MSYS_NO_PATHCONV=1 tasklist /FI "PID eq $pid" 2>/dev/null | grep -cE "[[:space:]]${pid}[[:space:]]")" || rows=0
+    [ "${rows:-0}" -gt 0 ]
 }
 
 _health_probe() {
@@ -597,17 +614,14 @@ if [ -n "${PYTEST_CURRENT_TEST:-}" ] \
     exit 1
 fi
 
-# Slow path: need to recycle and/or spawn. Acquire wrapper-side spawn
-# mutex so a concurrent /start in another terminal (or a wrapper
-# auto-spawn racing /start) doesn't also launch a daemon. The daemon's
-# own _spawn_lock catches the race at bind time but only after multiple
-# processes have already been launched (10s self-supersession convergence
-# window). This mutex prevents the multi-daemon-launched state.
-if ! _acquire_spawn_lock; then
-    _log "another spawn holds the wrapper-side mutex; waiting for daemon to publish"
+# _await_concurrent_spawn — another launcher owns this spawn: wait for its daemon to publish
+# healthy and exit 0, or exit 1. Two callers: the mutex below is held by another spawn, and
+# daemon.pid moved while this launcher decided (, before the kill and the clean).
+_await_concurrent_spawn() {
     # The holder may be draining the old daemon (): wait out that window
     # on top of the 10s a plain spawn needs, or this caller exits 1 mid-drain.
-    waited=0; max_wait=$(( 100 + $(daemon_drain_window_seconds) * 10 ))
+    local waited=0 max_wait new_pid new_port
+    max_wait=$(( 100 + $(daemon_drain_window_seconds) * 10 ))
     while [ "$waited" -lt "$max_wait" ]; do
         new_pid="$(_read_pid || echo "")"
         new_port="$(_read_port || echo "")"
@@ -621,6 +635,17 @@ if ! _acquire_spawn_lock; then
     done
     echo "[daemon-start] ERROR: concurrent spawn did not publish a healthy daemon within $((max_wait / 10))s" >&2
     exit 1
+}
+
+# Slow path: need to recycle and/or spawn. Acquire wrapper-side spawn
+# mutex so a concurrent /start in another terminal (or a wrapper
+# auto-spawn racing /start) doesn't also launch a daemon. The daemon's
+# own _spawn_lock catches the race at bind time but only after multiple
+# processes have already been launched (10s self-supersession convergence
+# window). This mutex prevents the multi-daemon-launched state.
+if ! _acquire_spawn_lock; then
+    _log "another spawn holds the wrapper-side mutex; waiting for daemon to publish"
+    _await_concurrent_spawn
 fi
 trap '_release_spawn_lock' EXIT
 
@@ -665,6 +690,17 @@ if [ -n "$existing_pid" ] && [ -n "$existing_port" ]; then
         # Another host's live heartbeat means that pid is not this host's to recycle.
         if [ "$_dhh_state" = "held" ]; then
             _daemon_host_refuse "$existing_pid"
+        fi
+        # : a commit-triggered restart (--restart-if-stale, the two commit hooks) recycles to
+        # load the new HEAD, so a daemon that already serves it is the outcome the recycle exists to
+        # produce: leave it. The case this was filed for is a wrapper's rt_spawn that started a daemon
+        # on the new HEAD before the hook's restart got here. The check sits AHEAD of the claim and rate
+        # gates on purpose: a skip reads no store and stamps no floor. _runtime.sh is sourced in a
+        # subshell and reads this launcher's RT_DIR; rt_daemon_is_fresh is false on any unknown, so an
+        # unreadable sha recycles as before. A plain --restart never takes this branch.
+        if [ "$RESTART_IF_STALE" = "1" ] && ( source "$SCRIPT_DIR/_runtime.sh" >/dev/null 2>&1 && rt_daemon_is_fresh ); then
+            _log "restart skipped (--restart-if-stale): the daemon (PID=$existing_pid, port=$existing_port) already serves the on-disk HEAD"
+            exit 0
         fi
         # --restart: healthy but a daemon-code commit landed, so the
         # in-memory code is stale. Recycle.
@@ -811,15 +847,24 @@ if [ -n "$existing_pid" ] && [ -n "$existing_port" ]; then
         # same-numbered local process is unrelated, so clean the files and never signal it.
         _log "stale PID file (PID=$existing_pid was published by host $_dhh_host, heartbeat ${_dhh_age}s old), cleaning up without signalling it"
     elif _is_pid_alive "$existing_pid"; then
-        # Health probe failed but kill -0 says the PID is alive —
-        # genuinely unresponsive daemon (not a Windows false-negative).
+        # The probe above declined: the port gave no answer, OR it answered and 
+        # refused the verdict because the write path is wedged. Either way the PID is alive,
+        # so this is a daemon to recycle (not a Windows false-negative, not a stale file).
         _log "daemon PID $existing_pid alive but not responding on port $existing_port"
         need_recycle=1
+    elif _health_probe "$existing_port"; then
+        # : the port ANSWERS HTTP although neither kill -0 nor the process table lists
+        # the PID. A daemon that answers is alive, whatever the pid check says (), and
+        # cleaning the files of a live daemon is what hid one from every wrapper for 12 minutes.
+        # Recycle it: _force_kill_tree reaps by the recorded pids, guarded by the command line.
+        _log "daemon PID $existing_pid not visible to the liveness check but port $existing_port answers HTTP: treating it as alive and recycling it, not cleaning its files"
+        need_recycle=1
     else
-        # Health probe failed AND kill -0 says dead — actually stale.
-        # (Windows false-negative would have been caught by the health
-        # probe above; if /health doesn't respond AND kill -0 says dead,
-        # the PID file is genuinely stale.)
+        # Health probe failed AND the PID is not on the process table AND the port is silent —
+        # actually stale. This branch once assumed the probe above had caught a Windows kill -0
+        # false negative. It had not:  makes that probe decline a RESPONSIVE daemon
+        # whose write path is wedged, so a live native daemon fell through to here and lost its
+        # pid and port files while still running (2026-11-22). Reaching here now needs both.
         _log "stale PID file (PID=$existing_pid is dead and unresponsive), cleaning up"
         # Stale: no process to kill, just clean files (below).
     fi
@@ -843,6 +888,17 @@ if [ "$_dhh_state" = "held" ]; then
     _daemon_host_refuse "${existing_pid:-none}"
 fi
 
+# : re-read daemon.pid before the first destructive step. The reading above was
+# taken under the mutex, but the --restart gates read the store and can outlast the mutex's
+# 45s stale window; a wrapper then breaks it and recycles the daemon itself. Acting on the
+# old reading signalled a pid already gone and deleted the NEW daemon's files: a live daemon
+# nothing could find (2026-11-23: six times on five boxes in an hour). A moved pid means
+# another launcher owns this recycle.
+if [ "$(_read_pid || echo "")" != "$existing_pid" ]; then
+    _log "daemon.pid moved while this launcher decided (read ${existing_pid:-none}, now $(_read_pid || echo none)): another launcher owns this recycle; not killing, cleaning or spawning"
+    _await_concurrent_spawn
+fi
+
 #  v3 BULLETPROOF KILL:
 #   1. _kill_escalate sends SIGTERM with a SHORT graceful window. The wait
 #      now uses health-probe (curl) when port is known — the  fix
@@ -862,6 +918,15 @@ if [ "$need_recycle" = "1" ] && [ "$_dhh_state" = "local" ]; then
     _force_kill_tree "$existing_pid" "$existing_parent_pid"
 elif [ "$need_recycle" = "1" ]; then
     _log "not signalling PID $existing_pid: published by host $_dhh_host, not this host (its files are cleaned below)"
+fi
+
+# : the kill can wait seconds for a drain. The daemon it stopped clears its own
+# files (absent is fine), but a pid that is neither absent nor ours was published by another
+# launcher meanwhile, and its files are not ours to delete (guard-5681).
+now_pid="$(_read_pid || echo "")"
+if [ -n "$now_pid" ] && [ "$now_pid" != "$existing_pid" ]; then
+    _log "daemon.pid moved to $now_pid during the recycle of ${existing_pid:-none}: another launcher published it; not cleaning or spawning"
+    _await_concurrent_spawn
 fi
 
 # Clean state files regardless of whether we killed. A stale PID file

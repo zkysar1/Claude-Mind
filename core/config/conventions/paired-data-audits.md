@@ -1,7 +1,7 @@
 ---
 created: "2026-05-07"
 last_updated: "2026-05-07"
-last_update_trigger: "g-275-03 — rb-707 verify-real cluster Candidate 2: codify the bidirectional set-difference rule for paired-data audits"
+last_update_trigger: "g-275-03 — rb-707@ayoai-mind verify-real cluster Candidate 2: codify the bidirectional set-difference rule for paired-data audits"
 source: "agent"
 ---
 
@@ -16,7 +16,7 @@ records ↔ `experience/<id>.md` files; `journal/index.jsonl` ↔ journal entrie
 **bidirectional set difference**: both `(A − B)` AND `(B − A)`.
 
 `len(A) - len(B) ≈ 0` can hide arbitrarily large bilateral leakage. The
-canonical rb-707 incident found 54 actual mismatches behind `net = -2` — a
+canonical rb-707@ayoai-mind incident found 54 actual mismatches behind `net = -2` — a
 27× mask factor.
 
 ## Rule
@@ -79,7 +79,7 @@ grep -rn "len(.*) - len(" core/scripts/audit-*.py
 ```
 
 Each match resolves one of three ways:
-1. The match is the rb-707 anti-pattern → refactor to use
+1. The match is the rb-707@ayoai-mind anti-pattern → refactor to use
    `audit_helpers._paired_diff.paired_diff()`.
 2. The match is a within-list count subtraction (NOT paired audit) →
    leave as-is; document the non-paired purpose in a nearby comment.
@@ -87,7 +87,7 @@ Each match resolves one of three ways:
    states the asymmetry per the override section above.
 
 Initial grep at convention-ship time (g-275-03 retrofit, 2026-05-07): the
-core/scripts/ codebase contains **zero rb-707 violations** in
+core/scripts/ codebase contains **zero rb-707@ayoai-mind violations** in
 `audit-*.py`. One unrelated match in `blocker-create-gate.py:294`
 (`silent_count = len(evidence) - len(valid_entries)` — within-list filter,
 not paired audit). One existing paired audit (`experience-reconcile.py`)
@@ -109,12 +109,12 @@ already uses correct set difference for the orphan_md / missing_md pair.
   fully satisfying this convention, over-reporting orphans 4.9x fleet-wide.
   When an audit's store is itself split into live and archived halves, ask
   which halves each direction should span.
-- `world/reasoning-bank.jsonl` rb-707 (the original incident — net delta
+- `world/reasoning-bank.jsonl` rb-707@ayoai-mind (the original incident — net delta
   hid 27× more breakage).
 - verify-real-cluster-catalog Candidate 2 (catalog entry for this
   structural-guard ship; git-archived).
-- Sibling structural guards: deploy-state-verification (rb-711),
-  loop-state-merge-gate (rb-715), pre-completion uncommitted-work-gate
+- Sibling structural guards: deploy-state-verification (rb-711@ayoai-mind),
+  loop-state-merge-gate (rb-715@ayoai-mind), pre-completion uncommitted-work-gate
   (commit `7ed1414`).
 
 ## Evolution

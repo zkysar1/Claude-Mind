@@ -190,13 +190,13 @@ of its own (fleet-manager decision, board msg-20261022-035623-bravo-077).
   overlay) and each says nothing was checked for deployment-local sentinels. The
   PR-body section says the same and carries no value.
 - A PRESENT overlay that cannot be read (empty, not a mapping, an empty sentinel) is
-  COULD NOT RUN (4; 13 through `--gate`), never a clean tree (rb-100152). An ABSENT one
+  COULD NOT RUN (4; 13 through `--gate`), never a clean tree (rb-100152@ayoai-mind). An ABSENT one
   is not an error: a destination whose source is already scrubbed needs none.
 - Built-in canaries: every run plants a synthetic term (upper-case, glued into a longer
   word, inside a path, in a path name, in a two-file tree) and the rule must report it,
   and a lost `LICENSE` exemption must show. Then EACH listed term is planted in three
   real shapes and must be reported, or the run is COULD NOT RUN naming the term's
-  ordinal and never the term (guard-6233: a term that matches nothing reads exactly like
+  ordinal and never the term (guard-6233@ayoai-mind: a term that matches nothing reads exactly like
   a clean tree).
 - There is no override. Fix the file at the SOURCE (a neutral placeholder; a hard-coded
   default becomes configuration) and re-plant. To retire the source, empty or delete the
@@ -274,5 +274,5 @@ them would block every plant.
 - `core/scripts/_world_config.py` (`_resolve_world_dir`): how the scan finds the world for the fleet manifest and the
   owner list; `core/scripts/fleet_config_parity.py` reads the same `<world>/config/fleet-manifest.yaml`.
 - `.claude/rules/verify-before-assuming.md`: why an unreadable verdict is not a pass.
-- guard-5430, rb-11699, guard-4349: the gate maps every non-verdict code to a refusal.
-- guard-1475: each guard in this chain is proven by mutation, not by a green run.
+- guard-5430@ayoai-mind, rb-11699@ayoai-mind, guard-4349@ayoai-mind: the gate maps every non-verdict code to a refusal.
+- guard-1475@ayoai-mind: each guard in this chain is proven by mutation, not by a green run.

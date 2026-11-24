@@ -34,7 +34,7 @@ below live in `core/config/conventions/negative-conclusions.md`
    disagree on output shape, so it converts a mismatch into a confident zero.
    Before writing the parser, print the SHAPE and the
    BYTE COUNT beside the record count in the same call: `bytes: 8044449`
-   next to `records: 0` is self-refuting. (guard-2298; do not expect retrieval
+   next to `records: 0` is self-refuting. (guard-2298@ayoai-mind; do not expect retrieval
    to surface this — it fires 932:4.)
 4a. **A background task's reported exit code is not the command's exit code**
    (g-115-3202): a `<task-notification>` "completed (exit code 0)" is a claim
@@ -43,7 +43,7 @@ below live in `core/config/conventions/negative-conclusions.md`
    failed run. **Read the log before accepting the verdict.** No hook can fire
    at that moment (a notification is not a tool call); the Read of the output
    file is the one chokepoint, and it fires by hand.
-5. **Statistical / audit negations require schema verification** (rb-245):
+5. **Statistical / audit negations require schema verification** (rb-245@ayoai-mind):
    Before concluding "field Y has value 0 across N records" or "N records are
    missing field Y," read ONE record and verify field Y exists in the schema.
    The schema probe IS signal 2. Enforced by `core/scripts/zero-count-gate.py`
@@ -89,9 +89,9 @@ An Edit/Write "succeeded" is not evidence the content is on disk NOW.
 **Rule**: causal language ("because", "due to", "caused by") must rest on
 directly observed cause-effect evidence. If inferred from correlation, use
 "observed: X. plausible mechanism: Y (inferred, not verified)". Place the
-hedge in the goal TITLE and guardrail rule's FIRST clause (guard-1421).
+hedge in the goal TITLE and guardrail rule's FIRST clause (guard-1421@ayoai-mind).
 Detail and neutral-form templates: `core/config/conventions/negative-conclusions.md`
-(rb-734).
+(rb-734@ayoai-mind).
 
 ## Capability-Absence Claims ("Y Needs To Be Built")
 
@@ -106,12 +106,12 @@ the surface list) — and only when 2+ independent surfaces come back empty is
 ## Anti-patterns
 
 - One failed curl = "it's down"; `curl -sf` empty = "not running" (silent
-  404 ≠ connection refused); ping "0% loss" = "up" (guard-4902 — require
+  404 ≠ connection refused); ping "0% loss" = "up" (guard-4902@ayoai-mind — require
   `Reply from <TARGET>: bytes=`)
-- "98% of records have X=0" without probing the field name (rb-245)
-- "X because Y" without checking Y actually caused X (rb-734)
+- "98% of records have X=0" without probing the field name (rb-245@ayoai-mind)
+- "X because Y" without checking Y actually caused X (rb-734@ayoai-mind)
 - One tree search = "not built" — run the Capability-Absence search above
-- Trusting exit 0 without reading the log (guard-1431, guard-1096)
+- Trusting exit 0 without reading the log (guard-1431@ayoai-mind, guard-1096@ayoai-mind)
 
 **Detail:** `core/config/conventions/negative-conclusions.md` — enforcement,
 verification tiers, silent-failure catalog, all moved sections.

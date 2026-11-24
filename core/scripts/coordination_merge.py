@@ -1116,6 +1116,13 @@ _GOAL_EXPLICIT_MERGE = (
     + ("created_at", "displaced_from", "claimed_by", "claimed_at",
        "claimed_by_sid")
 )
+# Goal fields whose field-only amendments carry a per-field recency stamp in the goal's
+# ``amended_fields`` map (). _merge_goal lets the copy with the strictly later
+# stamp decide each of these, absence included; every other goal field stays with the
+# whole-record base pick and its own rules. A field joins this tuple only together with
+# EVERY writer of it stamping in the same mutation (rb-5493): an unstamped later write
+# would lose to an earlier stamped one.
+_GOAL_STAMPED_FIELDS = ("blocked_by", "blocked_since")
 
 
 def _merge_goal(a: dict, b: dict) -> dict:
@@ -1177,6 +1184,26 @@ def _merge_goal(a: dict, b: dict) -> dict:
         (_commutative_key_order, g-115-2355 — the _order_by_ts full-content-tie
         otherwise picks the FIRST ARG between value-identical order-divergent
         copies, and dict(win) key order reaches the bytes).
+      - per-field amendment stamps (g-115-15406): ``blocked_by`` and ``blocked_since``
+        are rewritten by writers that do NOT move last_modified (the stale-blocker
+        cascades), so the base pick above cannot order an amended copy against its
+        stale ancestor: on a tie the content tiebreak decides, and it put a removed
+        blocker back in both argument orders (measured on g-384-27, 161.5 s after the
+        removal). A writer of a field in _GOAL_STAMPED_FIELDS stamps
+        ``amended_fields[<field>]`` in the SAME mutation; the copy with the strictly
+        later stamp decides that field, ABSENCE INCLUDED (a pop is a deletion the
+        one-sided-key loop would otherwise undo). Equal stamps, or none, leave the
+        base pick, so a record no writer has stamped merges exactly as before. The
+        maps are unioned per key (_merge_stamp_map, shared with the guardrail tier).
+        When the stamped copy EMPTIED blocked_by, a ``blocked`` status without a
+        blocker_ref is restored to ``pending`` as the writers do (g-115-6262), so the
+        merge cannot manufacture the reason-less-blocked state. last_modified is NOT
+        bumped to get this: the claim rule below reads a null side whose
+        last_modified postdates claimed_at as a release (g-115-2547), and a bump by a
+        cascade would present exactly that (inferred from that rule, not reproduced).
+        Fields left to the base pick: every goal field not in _GOAL_STAMPED_FIELDS,
+        shape 5 of the handler probe (an older copy carrying a later last_modified)
+        included, for those fields.
     Every rule is a symmetric function of (a, b) -> both machines converge."""
     win, lose = _order_by_ts(a, b, "last_modified")
     out = dict(win)
@@ -1387,6 +1414,44 @@ def _merge_goal(a: dict, b: dict) -> dict:
         out.pop("claimed_by", None)
         out.pop("claimed_at", None)
         out.pop("claimed_by_sid", None)             # sid is part of the unit
+    # Per-field amendment stamps (). The stale-blocker cascades and the
+    # decomposition re-pointer rewrite blocked_by / blocked_since without moving
+    # last_modified, so the whole-record base pick above cannot tell an amended copy
+    # from its stale ancestor: on a tie the content tiebreak decides and can put the
+    # removed blocker back in BOTH argument orders. A writer stamps
+    # amended_fields[<field>] in the same mutation as the field (guard-2872,
+    # guard-1153); the copy with the strictly later stamp decides the field, absence
+    # included. Equal stamps, or none: the base pick stands, so a record no writer has
+    # stamped merges exactly as before. Symmetric in (a, b): the stamps, never the
+    # argument order, choose the source.
+    ma, mb = a.get(_AMEND_STAMP_FIELD), b.get(_AMEND_STAMP_FIELD)
+    ma = ma if isinstance(ma, dict) else {}
+    mb = mb if isinstance(mb, dict) else {}
+    if ma or mb:
+        out[_AMEND_STAMP_FIELD] = _merge_stamp_map(ma, mb)
+        for f in _GOAL_STAMPED_FIELDS:
+            sa, sb = _ts_key(ma.get(f)), _ts_key(mb.get(f))
+            if sa == sb:
+                continue
+            src = a if sa > sb else b
+            if f in src:
+                out[f] = src[f]
+            else:
+                out.pop(f, None)
+        # The write-path restore, replayed (): a stamped copy that EMPTIED
+        # blocked_by also moved status blocked -> pending, and status is not a stamped
+        # field, so a stale base would otherwise hand back status=blocked with
+        # blocked_by=[] and no blocker_ref, the state the selector and every sweep
+        # keyed on blocked_by cannot see. Same guard triple as the writer, and it
+        # fires only when the stamped decision itself emptied a non-empty list.
+        sa, sb = _ts_key(ma.get("blocked_by")), _ts_key(mb.get("blocked_by"))
+        if sa != sb:
+            src, oth = (a, b) if sa > sb else (b, a)
+            if (not src.get("blocked_by") and oth.get("blocked_by")
+                    and src.get("status") == "pending"
+                    and out.get("status") == "blocked"
+                    and not out.get("blocker_ref")):
+                out["status"] = "pending"
     return _commutative_key_order(a, b, out)
 
 

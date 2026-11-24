@@ -2,7 +2,7 @@
 
 Read this when `.claude/skills/worker-loop/SKILL.md` sends you here with a `Read:` step. The skill
 keeps the steps a worker runs on most cycles; the branches below run on few (a preamble the script
-could not finish, a park, a merge escalation, a hypothesis-evidence capture), so they live here, one `Read:` away, instead of in the
+could not finish, a park, a merge escalation, a claim lost mid-unit, a hypothesis-evidence capture), so they live here, one `Read:` away, instead of in the
 text every Body loads on every cycle (g-375-264). Run the section the skill named, as written, then
 go on from where the skill sent you. Each section is the skill's own text, moved, not rewritten:
 its phase numbers are the skill's, and THE PARK PROMPT stayed in the skill's Phase 0.5, because a
@@ -24,7 +24,7 @@ IF `user-stop`: END THE TURN on a Bash echo naming the file read. Do NOT re-arm
   the net, do NOT poll, do NOT SELECT, do NOT run a work unit. stop-hook.sh:387
   ALLOWs it (gate=worker-net-stop-requested-session), so it is not trapped.
 IF `no-stop-or-unreadable`: continue below — but `sid=EMPTY` means the predicate
-  COULD NOT EVALUATE, not that no stop exists (guard-6178). Continuing is still
+  COULD NOT EVALUATE, not that no stop exists (guard-6178@ayoai-mind). Continuing is still
   right (CLOSED-SET: an unrecognised state resolves toward RUNNING).
 
 # Phase -0: confirm this Body is a worker, not the reducer — AND still OPEN.
@@ -81,7 +81,7 @@ Bash: py -3 core/scripts/agent-watchdog.py --tick
 
 # Phase -0.15 — GATE-FIRINGS SPOOL FLUSH (g-306-432). Self-throttling, so call it EVERY cycle and
 # never hand-roll a cadence. Fail-open; never branch on the rc. VERIFY IN THE SPOOL, never in the
-# shared firings store: an unmoved destination mtime is not evidence (guard-4040).
+# shared firings store: an unmoved destination mtime is not evidence (guard-4040@ayoai-mind).
 Bash: bash core/scripts/gate-firings-flush.sh
 Bash: bash core/scripts/trigger-firings-flush.sh
 
@@ -89,7 +89,7 @@ Bash: bash core/scripts/trigger-firings-flush.sh
 # claimed under a dead reducer is never merged and the goals are held from the fleet.
 Bash: py -3 core/scripts/worker_reducer_liveness.py
 # rc 0 = CONTINUE to SELECT — even when this Body is PARKED. The poll does NOT resume it; a CLAIM
-#   does (Phase 2; guard-4184). A restart seen while parked returns rc 0 on the spot.
+#   does (Phase 2; guard-4184@ayoai-mind). A restart seen while parked returns rc 0 on the spot.
 # rc 1 = PARK, which is a WIND-DOWN AND NOT A CLOSE (g-306-291).
 # Rationale (WHY park rather than close, the terminal shapes): core/config/rationale/worker-park.md
 IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md   # run its THE PARK SEQUENCE
@@ -111,7 +111,7 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here.
         IF own-merge not fully resolved:
             Bash: bash core/scripts/worker-own-merge.sh abort
     IF not resolved by own-merge above, or headline "g-115-6934":
-        board-post.sh … escalation merge-wedge,<g-id> body=paths,behind=N,host (guard-997)
+        board-post.sh … escalation merge-wedge,<g-id> body=paths,behind=N,host (guard-997@ayoai-mind)
         sq-013 → spark_capture WM; reducer Unblock.
     Never git-merge or clear files by hand outside own-merge.
     Do NOT stop the loop or re-escalate; once per streak.
@@ -147,7 +147,7 @@ poll.
 #     / rc=2 (none): park quietly.
 #   Phase 0.5's FIRST park only (`parked`; never Phase 1's): Bash, run_in_background,
 #     timeout 7200000 (the 30-min default kills it), nothing appended
-#     (guard-1150), so the reducer's return wakes this Body (g-375-103):
+#     (guard-1150@ayoai-mind), so the reducer's return wakes this Body (g-375-103):
 #     py -3 core/scripts/body-manifest.py rejoin-wait --sid "$MIND_SID" --agent "$MIND_AGENT"
 #   Tool (not Bash): ScheduleWakeup(prompt=<THE PARK PROMPT, in the skill's Phase 0.5>,
 #     delaySeconds=3600, noop=false, reason="park re-poll")
@@ -179,6 +179,51 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   Reason "SELECT returned no eligible goal; parked awaiting supply" plus the
   census line park prints, board tags `supply-gap,body-parked` (first park
   only), and the same 3600s wakeup as the LAST call.
+```
+
+## Claim lost mid-unit (Phase 3.4 rc 0)
+
+`goal-store-resolve.py --still-mine` exited 0: this goal is not your session's any more. The deadman wake
+text sends a Body here too, from `--stranded-unit`, which prints the same line; there "carry on" means
+resume the unit directly and "Phase 1 SELECT" means call Skill(worker-loop). At entry: that one JSON line,
+`{verdict, branch, status, claimed_by, claimed_by_sid, executed_by_sid, claimed_at}`, plus `confirmed` on a
+`cleared`, `overwritten` or `taken` verdict: a reverse lookup on your claim stamp agreed, so the loss was
+read twice (an answer it contradicts prints `unknown` and exits 2, which is not this section). The line's
+`branch` picks the block below. WHY these verdicts, and the five measured cases behind them:
+core/config/rationale/worker-claim-lost-mid-unit.md.
+
+```
+# ON EVERY BRANCH: never close the goal, never release it, and write nothing on it (status, outcome_note
+# and progress_note writes REPLACE the field, guard-5228@ayoai-mind) but the one append salvage names: a close or a
+# release would land on another session's record.
+# branch=stop (verdict completed-elsewhere: another session COMPLETED it): STOP. Skip 3.5-4a. Write nothing
+#   on that record: status, outcome_note and progress_note writes REPLACE the field (guard-5228@ayoai-mind). Diary one
+#   line (execution-diary.sh append, entry_type decision), put what is worth keeping on its own goal,
+#   release a Phase 2.95 unit claim, then Phase 1 SELECT.
+# branch=re-assert (verdict cleared: no claim stamp, nobody has started the goal since and you are still
+#   its executor, so a sweep or a release took the claim): take it back with Phase 2's own call:
+Bash: aspirations-claim.sh <goal-id> <agent> --source <source> --start
+#   Success: diary one line (entry_type decision: re-asserted, with the lost claim's claimed_at from the
+#   line), run Phase 3.4 again (it must read held) and carry on from where you paused. Refused: someone
+#   claimed it between the two calls, so take branch=salvage.
+# branch=contest (verdict overwritten: another session's claim stamp sits over a goal you still execute, a
+#   claim write that landed late over a live executor): the work stays yours. Post ONCE for the stamp's
+#   holder, then carry on with a diary line at each milestone:
+#     echo "<goal-id>: executed here since <started>; claim stamp <claimed_by_sid from the line> landed over it; please release it" | bash core/scripts/board-post.sh --channel coordination --type handoff --tags affects:<goal-id>,claim-conflict,requires_action_by:<claimed_by from the line>
+#   Run Phase 3.4 at each pause: cleared -> take branch=re-assert; held -> carry on; taken -> take
+#   branch=salvage. At 4a a stamp that is still not yours is branch=salvage too.
+# branch=salvage (verdict taken: another session holds the claim or has started the goal since; verdict
+#   closed: skipped, expired, superseded or decomposed): hand the work over, never to the close.
+#   1. Run 3.5-3.8 for what the unit produced: the learning and the push are yours, and a product repo's
+#      work goes out on its own branch and PR.
+#   2. Append ONE handoff block to the goal's progress_note, which the next holder reads at Phase 2.9 (an
+#      append never replaces): what is done, where it lives (sha, branch, PR, worker ref), what remains,
+#      the evidence paths.
+#        goal-field-append.sh --source <source> <goal-id> progress_note <marker> --value-file <file>
+#   3. ONE board post, as in contest, with tags affects:<goal-id>,claim-lost,requires_action_by:<claimed_by
+#      from the line> (a closed goal has no holder: tag the goal that absorbed it instead).
+#   4. Diary one line (entry_type decision), release a Phase 2.95 unit claim, skip 3.9-4b (no closure
+#      narrative, no close, no hand-off row), then Phase 1 SELECT.
 ```
 
 ## Hypothesis-evidence capture (Phase 3.65)

@@ -22,11 +22,14 @@ which is the defect the placement comment in conftest exists to prevent.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from _bare_checkout_tier import ROOT_PREFIX
 
 TESTS_DIR = Path(__file__).resolve().parent
 
@@ -139,6 +142,12 @@ def test_clear_runs_above_the_paths_pre_import(polluted):
     )
 
 
+def _tier_shape(path):
+    """A bare checkout has no configured tier, so each child provisions its OWN throwaway
+    root (g-115-8528): the same shape under a different random suffix. Compare the shape."""
+    return re.sub(re.escape(ROOT_PREFIX) + r"[^/\\]+", ROOT_PREFIX + "*", path)
+
+
 def test_resolution_is_identical_with_and_without_a_polluted_launcher(polluted):
     """The determinism property, stated as an equality rather than asserted.
 
@@ -147,5 +156,5 @@ def test_resolution_is_identical_with_and_without_a_polluted_launcher(polluted):
     launched with both vars explicitly absent.
     """
     clean = _probe({}, drop=("MIND_WORLD", "MIND_META"))
-    assert polluted["paths_world_dir"] == clean["paths_world_dir"]
-    assert polluted["paths_meta_dir"] == clean["paths_meta_dir"]
+    assert _tier_shape(polluted["paths_world_dir"]) == _tier_shape(clean["paths_world_dir"])
+    assert _tier_shape(polluted["paths_meta_dir"]) == _tier_shape(clean["paths_meta_dir"])

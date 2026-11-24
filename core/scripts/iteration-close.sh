@@ -733,16 +733,20 @@ _print_recovery_instructions() {
                 # PROMOTE that has to come first, not a revert.
                 echo "  Promote first: bash core/scripts/aspirations-update-goal.sh --source ${SOURCE:-world} ${GOAL_ID:-<id>} status pending" >&2
                 echo "  Then retry: $cmd" >&2
+            elif [[ -n "${_GATE_REFUSED:-}" ]]; then
+                # A do_verify gate refused before the status write, and its own text above
+                # names the fix; the same call passes only after that fix, so the last line
+                # says so and names the gate (set at each refusal site in do_verify).
+                echo "  ${_GATE_REFUSED} refused this close before its status write. Fix what the refusal text above names, then re-run the same close: $cmd" >&2
             else
                 echo "  Retry: $cmd" >&2
-                # The revert line is now CONDITIONAL. Offering it when the record is
-                # already closed is a destructive remedy for a state that does not
-                # need one (guard-2760: a destructive remedy needs evidence a
-                # reversible one is insufficient).
-                if [[ -n "$_vlive" && "$_vlive" != "$GOAL_STATUS" ]]; then
-                    echo "  Revert (mark pending): bash core/scripts/aspirations-update-goal.sh --source ${SOURCE:-world} ${GOAL_ID:-<id>} status pending" >&2
-                fi
             fi
+            # No "Revert (mark pending)" line on any branch. After 's probe it was
+            # printed only where the lines above had just said "No revert needed": this call
+            # wrote no status, so a pending write reverts nothing and re-arms a held goal
+            # without releasing it (guard-3826, guard-2760). Measured 2026-11-24 over 7 days
+            # on the worker Bodies: 84 of 102 refused closes ended the trap on that line, and
+            # two Bodies then ran it.
             ;;
         state-update)
             # : branch on the READ status — rc!=0 here is commonly the
@@ -945,6 +949,16 @@ if [[ -n "$OUTCOME" ]]; then
     esac
 fi
 
+# Remedy lines for a stale-narrative-source refusal (), printed LAST so
+# a caller that reads only the tail of the output still sees what to do. Two call
+# sites: the --summary-file and --narrative-file resolutions below.
+_stale_source_remedy() {
+    local flag="$1" path="$2"
+    echo "  Remedy, then re-run this same close:" >&2
+    echo "    - if '$path' still describes this whole goal (written before a release and re-claim): add --override-stale-source \"<why it is current>\"" >&2
+    echo "    - otherwise: write THIS unit's narrative to a NEW file and pass $flag <the new path>" >&2
+}
+
 # : resolve --summary-file into SUMMARY. Mutually exclusive with
 # --summary — passing both is a caller bug with no safe silent resolution
 # (picking either one discards prose the caller believed it had supplied), so
@@ -993,10 +1007,36 @@ if [[ -n "$SUMMARY_FILE" ]]; then
         ${OVERRIDE_STALE_SOURCE:+--override-stale-source "$OVERRIDE_STALE_SOURCE"} \
         >/dev/null || _sss_rc=$?
     if [[ "$_sss_rc" -eq 3 ]]; then
-        echo "  Pass --override-stale-source \"<why this file is genuinely current>\" to proceed." >&2
+        _stale_source_remedy "--summary-file" "$SUMMARY_FILE"
         exit 2
     elif [[ "$_sss_rc" -ne 0 ]]; then
         echo "iteration-close: WARN stale-summary-source gate did not run (rc=$_sss_rc) — proceeding UNGATED." >&2
+    fi
+fi
+
+# === the same gate on --narrative-file, for a completed or skipped close ===
+# do_verify hands --narrative-file to closure-evidence-write.sh, which DECLINES a
+# stale file with a warning and rc 0 (a provenance fault must not break a close).
+# On a completed or skipped close that decline is not harmless: no note is staged,
+# the closure-evidence gate then refuses for a MISSING table, and the RECOVERY
+# block repeats the same --narrative-file, so the refusal the closer sees names
+# the wrong cause (2026-11-23, a worker Body: 43 min and 10 close-source reads to
+# recover). Refuse HERE instead, during arg resolution, before any phase runs.
+# A released close keeps the decline: its note is optional to the release.
+if [[ -n "$NARRATIVE_FILE" && -f "$NARRATIVE_FILE" && "$PHASE" == "verify" \
+      && ( "$GOAL_STATUS" == "completed" || "$GOAL_STATUS" == "skipped" ) ]]; then
+    _sss_rc=0
+    $PYLAUNCH "$(_winpath "$SCRIPT_DIR/stale-summary-source-gate.py")" \
+        --path "$NARRATIVE_FILE" --goal "${GOAL_ID:-}" --source "${SOURCE:-}" \
+        --caller "iteration-close.sh:narrative-file-resolve" \
+        ${OVERRIDE_STALE_SOURCE:+--override-stale-source "$OVERRIDE_STALE_SOURCE"} \
+        >/dev/null || _sss_rc=$?
+    if [[ "$_sss_rc" -eq 3 ]]; then
+        echo "  This --narrative-file would stage no note, and the close would then be refused for a missing closure-evidence table." >&2
+        _stale_source_remedy "--narrative-file" "$NARRATIVE_FILE"
+        exit 2
+    elif [[ "$_sss_rc" -ne 0 ]]; then
+        echo "iteration-close: WARN stale-summary-source gate did not run on --narrative-file (rc=$_sss_rc) — proceeding UNGATED." >&2
     fi
 fi
 
@@ -1561,20 +1601,20 @@ _prepass_cheap_gates() {
         rc=0
         printf '%s' "$SUMMARY" | python3 "$(_winpath "$SCRIPT_DIR/closure-evidence-gate.py")" "${args[@]}" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
-        if [[ $rc -eq 3 ]]; then refused=1; fi
+        if [[ $rc -eq 3 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }closure-evidence-gate"; fi
     fi
     if [[ -z "$NARRATIVE_FILE" && -z "$OVERRIDE_NOTE_MARKER" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
         rc=0
         python3 "$(_winpath "$SCRIPT_DIR/close-review-gate.py")" --goal "$GOAL_ID" --source "$SOURCE" --pre-pass \
             </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
-        if [[ $rc -eq 1 ]]; then refused=1; fi
+        if [[ $rc -eq 1 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }close-review-gate"; fi
     fi
     if [[ -z "$OVERRIDE_UNCOMMITTED" && -z "${AUTO_OVERRIDE_UNCOMMITTED:-}" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
             && "$(_probe_is_recurring)" != "true" ]]; then
         rc=0
         python3 "$(_winpath "$SCRIPT_DIR/uncommitted-work-gate.py")" --goal-id "$GOAL_ID" --pre-pass \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
-        if [[ $rc -eq 3 ]]; then refused=1; fi
+        if [[ $rc -eq 3 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }uncommitted-work-gate"; fi
     fi
     if (( refused )); then
         echo "[iteration-close] ✖ REFUSED before the domain suite (g-115-13103): goal $GOAL_ID stays open, and the suite did not run. Fix what is named above, then re-run this close." >&2
@@ -1804,6 +1844,7 @@ do_verify() {
         fi
         if [[ $_dsg_rc -eq 1 ]]; then
             echo "[iteration-close] ✖ REFUSED — DOMAIN SUITE RED (g-353-75): goal $GOAL_ID stays open. Fix the world test suite (see above), then re-run this close." >&2
+            _GATE_REFUSED="domain-suite-gate"
             return 1
         elif [[ $_dsg_rc -ne 0 ]]; then
             echo "[iteration-close] WARN domain-suite-gate rc=$_dsg_rc (gate fault, fail-open) — the domain suite was NOT checked for $GOAL_ID" >&2
@@ -1828,6 +1869,8 @@ do_verify() {
             return 1
         fi
         _nf_args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:")
+        # The override this script accepted must reach the site that judges the file.
+        [[ -n "${OVERRIDE_STALE_SOURCE:-}" ]] && _nf_args+=(--override-stale-source "$OVERRIDE_STALE_SOURCE")
         _nf_stage=""
         if [[ -n "$AGENT" && -n "${MIND_SID:-}" ]]; then
             # The one session-scratch home (temp-store.md): machine-local, swept by
@@ -1868,6 +1911,7 @@ do_verify() {
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _ceg_rc=$?
         if [[ $_ceg_rc -eq 3 ]]; then
             echo "[iteration-close] ✖ REFUSED — CLOSURE EVIDENCE (g-375-05): goal $GOAL_ID was not changed. Fix what is named above, then re-run this close." >&2
+            _GATE_REFUSED="closure-evidence-gate"
             if (( NOTE_STAGED )); then
                 # The gate saw --outcome-note-file, so it names the throwaway staged copy and
                 # tells the closer to replace the record's note. Neither applies ().
@@ -1916,6 +1960,7 @@ do_verify() {
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _crg_rc=$?
         if [[ $_crg_rc -eq 1 ]]; then
             echo "[iteration-close] ✖ REFUSED — CLOSE REVIEW (g-357-40): goal $GOAL_ID stays open. See the reason above, then re-run this close." >&2
+            _GATE_REFUSED="close-review-gate"
             return 1
         elif [[ $_crg_rc -ne 0 ]]; then
             echo "[iteration-close] WARN close-review-gate rc=$_crg_rc (gate fault, fail-open) — close review was NOT checked for $GOAL_ID" >&2
@@ -2817,6 +2862,20 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
             echo "[iteration-close] NEXT (worker Body): spark for $GOAL_ID was captured in worker-loop Phase 3.5 (spark_capture; the reducer replays it) — do NOT invoke Skill(aspirations-spark). Continue to worker-loop Phase 4b (hand-off row) then Phase 5 (re-enter for the next unit)."
         else
             echo "[iteration-close] NEXT: Phase 6 spark REQUIRED for $GOAL_ID (outcome=deep, non-recurring) — invoke Skill(aspirations-spark) BEFORE the state-update phase. In-turn spark is recorded by spark-fire-dedup; the sentinel self-clears either way."
+        fi
+    elif [[ -z "$DRAIN" && "${BODY_ROLE:-}" == "worker" && -z "${RECURRING_TALLY_OWNER:-}" ]]; then
+        # Every OTHER close a worker writes printed no next step, and a recurring one
+        # prints its record back as status=pending. Measured 11-21..11-23: 3 of the 5
+        # landed recurring worker closes were followed by 14 to 56 calls of re-closing
+        # and reading the close gates' source; the 3 landed deep closes, which print the
+        # line above, had none (). Not inside recurring-close.sh
+        # (RECURRING_TALLY_OWNER), which prints its own worker terminal.
+        if [[ "$IS_RECURRING" == "true" ]]; then
+            echo "[iteration-close] CLOSE LANDED (worker Body): this occurrence of $GOAL_ID is counted (lastAchievedAt advanced). A recurring goal's status reads pending again by design until its next occurrence is due: that is not a failed close, so do not re-run it. Continue to worker-loop Phase 4b (hand-off row) then Phase 5."
+        elif [[ "$GOAL_STATUS" == "completed" ]]; then
+            echo "[iteration-close] CLOSE LANDED (worker Body): $GOAL_ID status=completed. Continue to worker-loop Phase 4b (hand-off row) then Phase 5."
+        else
+            echo "[iteration-close] CLOSE LANDED (worker Body): $GOAL_ID status=$GOAL_STATUS. No hand-off row (worker-loop Phase 4b is for completed units only). Continue to worker-loop Phase 5."
         fi
     fi
     # ── End Phase-6 spark imperative ──────────────────────────────────────────

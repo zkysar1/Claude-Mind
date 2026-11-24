@@ -1231,6 +1231,18 @@ locked_append_jsonl(os.environ['TTD_LOG'], rec)
 " 2>/dev/null || true
 fi
 _T_AFTER_TTD=$(date +%s%3N)
+# The detector's verdict, on its own log line (), for stop-hook-analyze.sh: it may suppress a main-path
+# BLOCK streak as a sleep-cycle ONLY on verdict=tool. tool = the turn ended on a tool call AND the detector did not
+# admit it to the ledger above (severity high); text = it ended on text or was admitted; unknown = no detector, a
+# timeout or an error (TTD_ENDS_WITH_TOOL empty), which the analyzer reads as "not vouched for", never as a
+# sleep-cycle. Its own token, never BLOCK or ALLOW: the streak counters match those two words, and the BLOCK line
+# above keeps its shape for every reader of this log.
+case "$TTD_ENDS_WITH_TOOL" in
+    true)  [ "$TTD_SEVERITY" = "high" ] && _TTD_VERDICT=text || _TTD_VERDICT=tool ;;
+    false) _TTD_VERDICT=text ;;
+    *)     _TTD_VERDICT=unknown ;;
+esac
+echo "$(date +%Y-%m-%dT%H:%M:%S) TTD sid=$HOOK_SID agent=$HOOK_AGENT verdict=$_TTD_VERDICT" >> "$LOG" 2>/dev/null || true
 
 # Context-aware BLOCK payload (session 58 alpha-stopping follow-up). Stop
 # fires for two distinct reasons: (1) autocompact end-of-turn, (2) a text

@@ -558,9 +558,19 @@ def goal_origin(msg_id):
     return "board_post:{}".format(msg_id)
 
 
+def _note_action(noted_text, landed, goal_id, msg_id, agent):
+    """The action line for one goal note. ``noted ...`` only when the note was
+    written: ``landed is False`` (the helper answered changed false) says so
+    instead, naming the marker (g-115-14800). None means the seam does not say."""
+    if landed is False:
+        return ("note already present on {} (marker {}), nothing written"
+                .format(goal_id, _note_marker(msg_id, agent)))
+    return noted_text
+
+
 def dispose(post, disposition, io, channel="coordination", reply_text="",
             goal_body=None, covers=None, note_goal=None, note_text="",
-            reason=""):
+            reason="", agent=None):
     """Execute one disposition for *post*; the HANDLED receipt is written LAST.
 
     *io* is the only side-effect seam (tests stub it), a dict of callables::
@@ -597,17 +607,19 @@ def dispose(post, disposition, io, channel="coordination", reply_text="",
                 "DO_NOW needs a reply (--reply-file) or a goal note "
                 "(--note-goal and --note-file); with neither it is an FYI")
         if has_note:
-            io["note_goal"](note_goal, msg_id, note_text)
-            actions.append("noted {}".format(note_goal))
+            landed = io["note_goal"](note_goal, msg_id, note_text)
+            actions.append(_note_action("noted {}".format(note_goal), landed,
+                                        note_goal, msg_id, agent))
         if reply_text:
             io["post_reply"](channel, msg_id, reply_text)
             actions.append("posted reply")
     elif disp == "GOAL":
         if covers:
             goal_id = covers
-            io["note_goal"](covers, msg_id, note_text or
-                            "Board post {} is covered by this goal.".format(msg_id))
-            actions.append("noted covering goal {}".format(covers))
+            landed = io["note_goal"](covers, msg_id, note_text or
+                                     "Board post {} is covered by this goal.".format(msg_id))
+            actions.append(_note_action("noted covering goal {}".format(covers),
+                                        landed, covers, msg_id, agent))
             if reply_text:
                 io["post_reply"](channel, msg_id,
                                  reply_text.replace("{goal}", covers))
@@ -668,6 +680,71 @@ def _real_mark_handled(channel, msg_id):
     if agent:
         cmd.extend(["--reader", agent])
     subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+
+def _spool_path(agent):
+    """Per-agent spool of HANDLED receipts waiting for the pass-end flush."""
+    from _paths import agent_state_dir
+    return Path(agent_state_dir(agent)) / "board-triage-handled-spool.jsonl"
+
+
+def _spool_mark_handled(agent):
+    """A mark_handled that QUEUES the receipt instead of writing it ().
+
+    On own-cloud one receipt row is one whole-object PUT of the 0.6 to 0.9 MB
+    reads ledger, and ``dispose`` runs once per post as its own process, so a
+    pass of N posts paid N PUTs. The queue is a file, so it survives a crash;
+    ``flush_handled`` writes the whole pass's receipts in one call, and scan
+    flushes first, so a post whose receipt was queued but not yet flushed is
+    never re-presented (receipt-after-action keeps its meaning: the action is
+    done before the row is queued, and a crash leaves the row queued, not lost).
+    """
+    def mark(channel, msg_id):
+        from _fileops import locked_append_jsonl
+        path = _spool_path(agent)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        locked_append_jsonl(path, {
+            "channel": channel, "msg_id": msg_id,
+            "queued": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")})
+    return mark
+
+
+def flush_handled(agent, mark=None):
+    """Write every queued HANDLED receipt, one mark-read call per channel.
+
+    Returns ``{channel: ids flushed}``. A channel whose call failed keeps its
+    rows queued and is reported in the ``"failed"`` list; mark-read dedupes by
+    id, so a retry after a partial failure cannot stack receipts.
+    """
+    from _fileops import locked_modify_jsonl
+    path = _spool_path(agent)
+    if not path.exists():
+        return {"flushed": {}, "failed": []}
+    queued = []
+
+    def _read(items):
+        queued.extend(items)
+        return items
+    locked_modify_jsonl(path, _read)
+    by_channel = {}
+    for row in queued:
+        ids = by_channel.setdefault(row.get("channel") or "coordination", [])
+        if row.get("msg_id") and row["msg_id"] not in ids:
+            ids.append(row["msg_id"])
+    mark = mark or (lambda channel, ids: _real_mark_handled(channel, ",".join(ids)))
+    flushed, failed = {}, []
+    for channel, ids in by_channel.items():
+        try:
+            mark(channel, ids)
+            flushed[channel] = ids
+        except Exception as exc:  # reported, never raised: the rows stay queued
+            failed.append("{}: {}".format(channel, exc))
+    if flushed:
+        done = {(c, i) for c, ids in flushed.items() for i in ids}
+        locked_modify_jsonl(path, lambda items: [
+            r for r in items
+            if ((r.get("channel") or "coordination"), r.get("msg_id")) not in done])
+    return {"flushed": flushed, "failed": failed}
 
 
 def _real_post_reply(channel, reply_to_id, text, doer=None, takeover=False):
@@ -736,15 +813,37 @@ def _real_file_goal(body):
     return gid
 
 
-def _real_note_goal(goal_id, msg_id, text):
-    """Append *text* to the goal's progress_note once per post (the marker is
-    derived from the message id, so a retry cannot double-append)."""
+def _note_marker(msg_id, agent=None):
+    """The goal-field-append marker for one agent's note on one post ().
+
+    Message id plus the doer: a post addressed to several agents gets one note per
+    agent, and the same agent's retry stays idempotent."""
     import re
-    import subprocess
     marker = "board-" + re.sub(r"[^A-Za-z0-9._-]", "-", msg_id)
+    if agent:
+        marker += "-" + re.sub(r"[^A-Za-z0-9._-]", "-", agent)
+    return marker
+
+
+def _real_note_goal(goal_id, msg_id, text, agent=None):
+    """Append *text* to the goal's progress_note once per post and agent (the
+    marker comes from _note_marker, so a retry cannot double-append).
+
+    Returns False when goal-field-append answered ``changed: false`` (the marker
+    was already present, nothing written), else True. rc 0 alone never means the
+    note landed (guard-3381)."""
+    import subprocess
     cmd = bash_cmd(str(_SCRIPT_DIR / "goal-field-append.sh"), "--source",
-                   "world", goal_id, "progress_note", marker, "--value-stdin")
-    subprocess.run(cmd, input=text, check=True, capture_output=True, text=True)
+                   "world", goal_id, "progress_note",
+                   _note_marker(msg_id, agent), "--value-stdin")
+    proc = subprocess.run(cmd, input=text, check=True, capture_output=True,
+                          text=True)
+    try:
+        out = proc.stdout or ""
+        answer, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+    except ValueError:
+        return True
+    return answer.get("changed") is not False
 
 
 def _real_io(agent=None):
@@ -753,12 +852,15 @@ def _real_io(agent=None):
     def post_reply(channel, reply_to_id, text):
         _real_post_reply(channel, reply_to_id, text, doer=agent)
 
+    def note_goal(goal_id, msg_id, text):
+        return _real_note_goal(goal_id, msg_id, text, agent=agent)
+
     return {
-        "mark_handled": _real_mark_handled,
+        "mark_handled": _spool_mark_handled(agent or os.environ.get("MIND_AGENT", "")),
         "post_reply": post_reply,
         "file_goal": _real_file_goal,
         "find_goal": _real_find_goal,
-        "note_goal": _real_note_goal,
+        "note_goal": note_goal,
     }
 
 
@@ -955,6 +1057,11 @@ def _build_parser():
     tk.add_argument("--agent", default=None)
     tk.add_argument("--msg-id", required=True)
 
+    fl = sub.add_parser(
+        "flush", help="Write the HANDLED receipts the pass's dispose calls queued, "
+                      "in one call per channel (g-374-1318)")
+    fl.add_argument("--agent", default=None)
+
     cr = sub.add_parser(
         "claim-replies", help="List unhandled replies to the asks a just-claimed "
                               "goal's record names (read-only, never fails a claim)")
@@ -987,12 +1094,38 @@ def main():
         _cmd_dispose(args, agent)
     elif args.command == "take":
         _cmd_take(args, agent)
+    elif args.command == "flush":
+        _cmd_flush(agent)
     elif args.command == "claim-replies":
         _cmd_claim_replies(args, agent)
 
 
+def _cmd_flush(agent):
+    """Write the queued HANDLED receipts. Exit 1 when a channel's write failed
+    (its rows stay queued; the next flush or scan retries them)."""
+    out = flush_handled(agent)
+    n = sum(len(ids) for ids in out["flushed"].values())
+    print("[board-triage] flushed {} HANDLED receipt(s) in {} call(s){}".format(
+        n, len(out["flushed"]),
+        "; FAILED: " + "; ".join(out["failed"]) if out["failed"] else ""),
+        file=sys.stderr)
+    if out["failed"]:
+        sys.exit(1)
+
+
 def _cmd_scan(args, agent):
     """Execute the scan subcommand (read-only unless --begin-iteration)."""
+    # A receipt queued by an earlier pass that never reached its flush (a crash,
+    # a compaction) is written BEFORE the read, or its post is listed again and
+    # disposed twice. A failed flush is said, and the scan goes on.
+    try:
+        out = flush_handled(agent)
+        if out["failed"]:
+            print("[board-triage] queued HANDLED receipts not written: {}".format(
+                "; ".join(out["failed"])), file=sys.stderr)
+    except Exception as exc:
+        print("[board-triage] queued HANDLED receipts not flushed: {}".format(exc),
+              file=sys.stderr)
     if args.begin_iteration:
         reset_budget(agent, datetime.now().strftime("%Y-%m-%dT%H:%M:%S"))
 
@@ -1219,7 +1352,7 @@ def _cmd_dispose(args, agent):
 
     try:
         result = dispose(post, {"disposition": name}, _real_io(agent),
-                         channel=args.channel, **kwargs)
+                         channel=args.channel, agent=agent, **kwargs)
     except (DisposeError, subprocess.CalledProcessError, OSError) as exc:
         if claimed is not None:
             release_budget(agent)
@@ -1240,6 +1373,9 @@ def _cmd_dispose(args, agent):
         _append_diary(args.msg_id, "NOTED_NOT_FILING", args.reason,
                       args.about_goal)
     print(json.dumps(result, indent=2))
+    print("[board-triage] the HANDLED receipt is queued, not yet written: run "
+          "`board-triage.sh flush` after the last dispose of this pass",
+          file=sys.stderr)
 
 
 def _release_takeover(msg_id, why):

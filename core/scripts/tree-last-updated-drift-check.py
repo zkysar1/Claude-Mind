@@ -37,6 +37,25 @@ Modes:
     overwrite a correct index (bravo, 2026-09-30, progress_note marker
     bravo-cc05-drift-apply-mirror-20260930). Each such node is skipped with a
     loud per-node line naming the merge class and the evidence trail.
+
+Re-homed rows (g-115-15306): a node whose index entry was re-homed and then given
+an explicit `last_updated` of that day reads index-AHEAD for good -- its front
+matter did not move, and the backward repair cannot land (above). The re-home
+leaves two records the framework itself writes: a REPARENT row in
+`tree_growth_log` (tree.py cmd_reparent and the daemon reparent op) and, for a
+`set <key> file <path>` repoint, an `amended_fields.file` stamp. An index_ahead
+row whose index date IS the date of one of those records is classed
+`index_ahead_rehomed` and carries `rehome_evidence`. It is still reported (count,
+capped sample, and with --full the whole list) but is NOT counted in `index_ahead`
+or `desynced` and does not trip --exit-on-ahead, so a settled re-home stops
+re-firing the recurring lane while NEW drift (an ahead row nothing recorded) still
+does. This is a classification, not a repair: the index date keeps over-reporting
+the node body's age to retrieval's recency bonus and the staleness scan
+(guard-6455) until the body is next edited. The evidence is a same-node, same-day
+coincidence and not proof of cause; it is re-derived from the tree on every run, so
+a row falls back to `index_ahead` the day its record is gone. NO lane or sweep reads
+`index_ahead_rehomed`: a re-homed row is visible only in this output. --apply
+reports every ahead row, re-homed or not.
 """
 import argparse
 import json
@@ -69,13 +88,20 @@ def _md_path_for(node_file):
     return WORLD_DIR / rel
 
 
-def _classify(nodes):
+def _classify(nodes, reparent_dates=None):
     """Pure classification over an in-memory nodes dict.
 
     ISO YYYY-MM-DD strings compare lexicographically == chronologically, so
     `idx > fm` is a valid date comparison after the [:10] normalization.
+
+    An ahead row dated by a recorded re-home goes to `index_ahead_rehomed` (with
+    its `rehome_evidence`), not `index_ahead`. `reparent_dates` is {node key:
+    {YYYY-MM-DD}} of the tree's REPARENT growth-log rows; None means no re-home is
+    on record, so every ahead row stays in `index_ahead`.
     """
-    index_ahead, index_stale, synced, nullfile = [], [], 0, 0
+    reparent_dates = reparent_dates or {}
+    index_ahead, index_ahead_rehomed = [], []
+    index_stale, synced, nullfile = [], 0, 0
     errs = {}
     for key, node in nodes.items():
         if not isinstance(node, dict):
@@ -96,7 +122,20 @@ def _classify(nodes):
         if idx == fm:
             synced += 1
         elif idx > fm:
-            index_ahead.append({"key": key, "idx": idx, "fm": fm})
+            row = {"key": key, "idx": idx, "fm": fm}
+            # A re-home is evidenced by a record DATED idx: a REPARENT growth-log
+            # row for this node, or an amended_fields.file stamp (a `set file`
+            # repoint). A record on any other day explains nothing.
+            stamps = node.get("amended_fields")
+            stamp = stamps.get("file") if isinstance(stamps, dict) else None
+            if idx in reparent_dates.get(key, ()):
+                row["rehome_evidence"] = "REPARENT row dated " + idx
+            elif stamp and str(stamp)[:10] == idx:
+                row["rehome_evidence"] = "amended_fields.file stamped " + str(stamp)
+            if "rehome_evidence" in row:
+                index_ahead_rehomed.append(row)
+            else:
+                index_ahead.append(row)
         else:
             index_stale.append({"key": key, "idx": idx, "fm": fm})
     return {
@@ -104,6 +143,7 @@ def _classify(nodes):
         "null_file": nullfile,
         "synced": synced,
         "index_ahead": index_ahead,
+        "index_ahead_rehomed": index_ahead_rehomed,
         "index_stale": index_stale,
         "errors": errs,
     }
@@ -112,8 +152,17 @@ def _classify(nodes):
 def cmd_audit(exit_on_ahead, full=False):
     data = yaml.safe_load(Path(TREE_PATH).read_text(encoding="utf-8")) or {}
     nodes = data.get("nodes") or {}
-    r = _classify(nodes)
+    # {node key: {date}} of the REPARENT rows tree.py cmd_reparent and the daemon
+    # reparent op append to `tree_growth_log` (): the framework's own
+    # record that a node's index entry was re-homed that day ().
+    reparent_dates = {}
+    for row in data.get("tree_growth_log") or []:
+        if (isinstance(row, dict) and row.get("op") == "REPARENT"
+                and row.get("node") and row.get("date")):
+            reparent_dates.setdefault(str(row["node"]), set()).add(str(row["date"])[:10])
+    r = _classify(nodes, reparent_dates)
     ahead_n, stale_n = len(r["index_ahead"]), len(r["index_stale"])
+    rehomed_n = len(r["index_ahead_rehomed"])
     summary = {
         "mode": "audit",
         "tree_path": TREE_PATH,
@@ -122,9 +171,11 @@ def cmd_audit(exit_on_ahead, full=False):
         "synced": r["synced"],
         "desynced": ahead_n + stale_n,
         "index_ahead": ahead_n,
+        "index_ahead_rehomed": rehomed_n,
         "index_stale": stale_n,
         "errors": r["errors"],
         "sample_index_ahead": sorted(r["index_ahead"], key=lambda x: x["fm"])[:8],
+        "sample_index_ahead_rehomed": sorted(r["index_ahead_rehomed"], key=lambda x: x["fm"])[:8],
         "sample_index_stale": sorted(r["index_stale"], key=lambda x: x["idx"])[:8],
     }
     if full:
@@ -133,10 +184,12 @@ def cmd_audit(exit_on_ahead, full=False):
         # full set. The full sets are already computed by _classify; this only
         # changes what is serialized at output.
         summary["index_ahead_full"] = sorted(r["index_ahead"], key=lambda x: x["fm"])
+        summary["index_ahead_rehomed_full"] = sorted(r["index_ahead_rehomed"], key=lambda x: x["fm"])
         summary["index_stale_full"] = sorted(r["index_stale"], key=lambda x: x["idx"])
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     # index_ahead is the dangerous direction (over-reports freshness); a
-    # recurring Layer-D goal greps this exit code to file an Investigate.
+    # recurring Layer-D goal greps this exit code to file an Investigate. Re-homed
+    # rows (index_ahead_rehomed) are explained and do not trip it ().
     if exit_on_ahead and ahead_n > 0:
         return 2
     return 0
@@ -232,13 +285,15 @@ def main():
                     help="Backfill index last_updated from node .md fm "
                          "(atomic, locked). Default is read-only audit.")
     ap.add_argument("--exit-on-ahead", action="store_true",
-                    help="(audit mode) exit 2 when index_ahead > 0, for "
+                    help="(audit mode) exit 2 when index_ahead > 0 (rows no recorded "
+                         "re-home explains; index_ahead_rehomed does not count), for "
                          "recurring-goal drift detection.")
     ap.add_argument("--full", action="store_true",
                     help="(audit mode) emit the COMPLETE index_ahead[]/"
-                         "index_stale[] lists (every {key, idx, fm}), not just "
-                         "the capped samples -- to evaluate a hypothesis against "
-                         "the full set (g-115-1820).")
+                         "index_stale[] lists (every {key, idx, fm}), plus "
+                         "index_ahead_rehomed_full[], not just the capped samples "
+                         "-- to evaluate a hypothesis against the full set "
+                         "(g-115-1820).")
     args = ap.parse_args()
     if args.apply:
         sys.exit(cmd_apply())

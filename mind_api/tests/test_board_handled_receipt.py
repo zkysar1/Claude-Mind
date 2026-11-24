@@ -140,3 +140,31 @@ def test_unknown_kind_is_refused(running_daemon):
     with pytest.raises(urllib.error.HTTPError) as exc:
         _mark(port, "alpha", "msg-1", kind="bogus")
     assert exc.value.code == 400
+
+
+def test_a_multi_id_mark_is_one_backend_append(running_daemon, monkeypatch):
+    """: on a whole-object-PUT backend each singular append re-PUTs the ledger, so N ids
+    marked in one call must reach the backend as ONE append_jsonl_records call, in id order."""
+    import storage_backend
+
+    project_root, port = running_daemon
+    real = storage_backend.get_backend()
+    calls = {"many": [], "one": 0}
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def append_jsonl_records(self, path, records):
+            calls["many"].append(len(records))
+            return real.append_jsonl_records(path, records)
+
+        def append_jsonl_record(self, path, record):
+            calls["one"] += 1
+            return real.append_jsonl_record(path, record)
+
+    from mind_api.src.endpoints import board_write
+    monkeypatch.setattr(board_write, "get_backend", lambda: Spy())
+    assert _mark(port, "alpha", "msg-1,msg-2", kind="handled")["marked"] == 2
+    assert calls == {"many": [2], "one": 0}
+    assert [r["msg_id"] for r in _rows(project_root)] == ["msg-1", "msg-2"]

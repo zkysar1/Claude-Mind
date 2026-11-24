@@ -1689,6 +1689,26 @@ def cmd_append(args):
                     for _i in reversed(_matches[1:]):
                         arr.pop(_i)
                     _upserted = True
+        # spark_capture EXACT-DUPLICATE SKIP (, foxtrot datum
+        # 2026-11-15): one relay sat in the slot five times under five _item_ts
+        # stamps, which defeats a whole-record comparison. Keyed on (goal_id,
+        # observation, sq_trigger), spark_capture only (sensory_buffer repeats
+        # carry signal). A byte-identical copy is not re-added; a load_bearing
+        # flag on the new one is kept on the held one.
+        # TWIN of mind_api/src/endpoints/wm_write.py append_slot, the LIVE path.
+        if (not _upserted and root_slot_for_validation == "spark_capture"
+                and isinstance(item, dict)):
+            _obs = item.get("observation")
+            if isinstance(_obs, str) and _obs.strip() and item.get("goal_id"):
+                for _e in arr:
+                    if (isinstance(_e, dict)
+                            and _e.get("goal_id") == item.get("goal_id")
+                            and _e.get("observation") == _obs
+                            and _e.get("sq_trigger") == item.get("sq_trigger")):
+                        if item.get("load_bearing") and not _e.get("load_bearing"):
+                            _e["load_bearing"] = True
+                        _upserted = True
+                        break
         if not _upserted:
             arr.append(item)
 

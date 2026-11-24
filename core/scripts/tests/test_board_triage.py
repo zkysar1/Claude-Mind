@@ -1235,6 +1235,54 @@ class TestRealWrappers:
                             "board-msg-2026-10", "--value-stdin"]
         assert kw["input"] == "a note"
 
+    def test_note_marker_names_the_agent_so_two_agents_both_land(self, monkeypatch):
+        """: one post addressed to several agents gets one note per
+        agent; the same agent's retry keeps the same marker (idempotent)."""
+        calls = self._fake_run(monkeypatch, stdout='{"ok": true, "changed": true}')
+        board_triage._real_note_goal("g-1-1", "msg-7", "a", agent="alpha")
+        board_triage._real_note_goal("g-1-1", "msg-7", "b", agent="bravo")
+        board_triage._real_note_goal("g-1-1", "msg-7", "a again", agent="alpha")
+        markers = [c[0][-2] for c in calls]
+        assert markers == ["board-msg-7-alpha", "board-msg-7-bravo",
+                           "board-msg-7-alpha"]
+
+    def test_note_goal_reports_changed_false_as_not_landed(self, monkeypatch):
+        """: goal-field-append answers rc 0 with changed false when the
+        marker is already present; the caller must be told nothing was written."""
+        self._fake_run(monkeypatch, stdout='{"ok": true, "changed": false, '
+                       '"reason": "idempotent: marker already present"}')
+        assert board_triage._real_note_goal("g-1-1", "msg-7", "t", agent="a") is False
+        self._fake_run(monkeypatch, stdout='{"ok": true, "changed": true}')
+        assert board_triage._real_note_goal("g-1-1", "msg-7", "t", agent="a") is True
+        self._fake_run(monkeypatch, stdout="not json")
+        assert board_triage._real_note_goal("g-1-1", "msg-7", "t", agent="a") is True
+
+    def test_dispose_says_nothing_written_when_the_note_did_not_land(self):
+        """: no 'noted <goal>' line behind a changed-false answer; the
+        line names the marker. A landed note (or a seam that says nothing) still
+        reads 'noted'."""
+        post = _make_post("msg-21", "bravo", ptype="request")
+        io = IORecorder()
+        io.note_goal = lambda goal_id, msg_id, text: False
+        res = board_triage.dispose(post, {"disposition": "DO_NOW"}, io.as_dict(),
+                                   note_goal="g-1", note_text="x", agent="alpha")
+        assert not any(a.startswith("noted") for a in res["actions"])
+        assert ("note already present on g-1 (marker board-msg-21-alpha), "
+                "nothing written") in res["actions"]
+        io2 = IORecorder()
+        res2 = board_triage.dispose(post, {"disposition": "DO_NOW"}, io2.as_dict(),
+                                    note_goal="g-1", note_text="x", agent="alpha")
+        assert "noted g-1" in res2["actions"]
+
+    def test_covers_branch_also_reports_a_dropped_note(self):
+        post = _make_post("msg-22", "bravo", ptype="request")
+        io = IORecorder()
+        io.note_goal = lambda goal_id, msg_id, text: False
+        res = board_triage.dispose(post, {"disposition": "GOAL"}, io.as_dict(),
+                                   covers="g-2", agent="alpha")
+        assert not any(a.startswith("noted") for a in res["actions"])
+        assert any("nothing written" in a for a in res["actions"])
+
     def test_find_goal_matches_on_origin_signal(self, monkeypatch):
         self._fake_run(monkeypatch, stdout=json.dumps([
             {"id": "g-3-3", "origin_signal": "board_post:msg-9"}]))
@@ -1846,3 +1894,88 @@ class TestBoardRead:
         # Mutation: zero posts beside non-empty output returns [] (a silent zero).
         with pytest.raises(board_triage.DisposeError, match="shape"):
             self._read(monkeypatch, stdout)
+
+
+# ---------------------------------------------------------------------------
+#  -- HANDLED receipts are queued by dispose and written once by flush
+# ---------------------------------------------------------------------------
+
+class TestHandledReceiptQueue:
+
+    @pytest.fixture
+    def spool(self, tmp_path, monkeypatch):
+        path = tmp_path / "state" / "board-triage-handled-spool.jsonl"
+        monkeypatch.setattr(board_triage, "_spool_path", lambda agent: path)
+        return path
+
+    @staticmethod
+    def _queue(ids, channel="coordination"):
+        mark = board_triage._spool_mark_handled("zeta")
+        for i in ids:
+            mark(channel, i)
+
+    def test_dispose_queues_and_does_not_write(self, spool, monkeypatch):
+        writes = []
+        monkeypatch.setattr(board_triage, "_real_mark_handled",
+                            lambda *a: writes.append(a))
+        io_ = board_triage._real_io("zeta")
+        io_["mark_handled"]("coordination", "msg-1")
+        assert writes == []
+        assert [json.loads(l)["msg_id"] for l in spool.read_text().splitlines()] == ["msg-1"]
+
+    def test_flush_is_one_call_per_channel_and_empties_the_queue(self, spool):
+        self._queue(["msg-1", "msg-2", "msg-1"])
+        self._queue(["msg-9"], channel="findings")
+        calls = []
+        out = board_triage.flush_handled("zeta", mark=lambda ch, ids: calls.append((ch, ids)))
+        assert calls == [("coordination", ["msg-1", "msg-2"]), ("findings", ["msg-9"])]
+        assert out["failed"] == [] and sum(len(v) for v in out["flushed"].values()) == 3
+        assert spool.read_text().strip() == ""
+
+    def test_a_failed_channel_stays_queued_and_a_retry_writes_it(self, spool):
+        self._queue(["msg-1"])
+        self._queue(["msg-9"], channel="findings")
+
+        def boom(ch, ids):
+            if ch == "findings":
+                raise OSError("store unreachable")
+        out = board_triage.flush_handled("zeta", mark=boom)
+        assert list(out["flushed"]) == ["coordination"] and len(out["failed"]) == 1
+        assert [json.loads(l)["msg_id"] for l in spool.read_text().splitlines()] == ["msg-9"]
+        calls = []
+        board_triage.flush_handled("zeta", mark=lambda ch, ids: calls.append((ch, ids)))
+        assert calls == [("findings", ["msg-9"])] and spool.read_text().strip() == ""
+
+    def test_flush_with_no_queue_is_a_noop(self, spool):
+        assert board_triage.flush_handled("zeta", mark=lambda *a: 1 / 0) == {
+            "flushed": {}, "failed": []}
+
+    def test_scan_flushes_before_it_reads(self, monkeypatch):
+        order = []
+        monkeypatch.setattr(board_triage, "flush_handled",
+                            lambda agent: order.append("flush") or {"flushed": {}, "failed": []})
+        monkeypatch.setattr(board_triage, "_board_read",
+                            lambda *a, **k: order.append("read") or [])
+        args = board_triage._build_parser().parse_args(["scan", "--json"])
+        monkeypatch.setattr(board_triage, "_get_local_roster", lambda: set())
+        monkeypatch.setattr(board_triage, "_get_environment_id", lambda: "local-env")
+        board_triage._cmd_scan(args, "zeta")
+        assert order[:2] == ["flush", "read"]
+
+    def test_mark_read_cli_writes_a_batch_as_one_append(self, tmp_path, monkeypatch):
+        import board
+        import _fileops
+        monkeypatch.setattr(board, "reads_sidecar_path",
+                            lambda ch: tmp_path / (ch + "-reads.jsonl"))
+        real = _fileops.locked_append_jsonl_many
+        seen = []
+        monkeypatch.setattr(_fileops, "locked_append_jsonl_many",
+                            lambda path, items: seen.append(len(list(items))) or real(path, items))
+        monkeypatch.setattr(_fileops, "locked_append_jsonl",
+                            lambda *a: pytest.fail("a per-row append was used"))
+        assert board._append_receipts("coordination", "zeta", "sid-1",
+                                      ["msg-1", "msg-2", "msg-3"], "handled") == 3
+        assert seen == [3]
+        rows = [json.loads(l) for l in (tmp_path / "coordination-reads.jsonl").read_text().splitlines()]
+        assert [r["msg_id"] for r in rows] == ["msg-1", "msg-2", "msg-3"]
+        assert all(r["kind"] == "handled" for r in rows)

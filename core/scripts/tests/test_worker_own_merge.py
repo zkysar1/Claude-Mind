@@ -149,10 +149,10 @@ def _gitdir(repo: Path) -> Path:
 def _advance_main_on_origin(origin: Path, tmp_path: Path, file_rel: str,
                             content: str, msg: str) -> None:
     """Make a commit on origin/main by cloning, committing, and pushing."""
-    scratch = tmp_path / "scratch-clone"
-    if scratch.exists():
-        import shutil
-        shutil.rmtree(scratch)
+    import tempfile
+    # A fresh (empty) clone dir per call: removing the previous clone fails on Windows, where git's
+    # object files are read-only (PermissionError, WinError 5).
+    scratch = Path(tempfile.mkdtemp(prefix="scratch-clone-", dir=tmp_path))
     subprocess.run(
         ["git", "clone", "-q", str(origin), str(scratch)],
         capture_output=True, text=True, check=True,

@@ -41,9 +41,8 @@ A worker runs ONLY the phases `py -3 core/scripts/worker_execute.py phases` list
 <p>` exits 0 for those and 1 for the reducer-only ones. `lifecycle` prints the table.
 
 **The no-transcription rule (guard-2676).** A worker capability is a scoped **CALL** into the shared
-component, never a transcription of its steps into this file: a copy drifts silently and nothing
-fails when it does. When this skill needs a reducer capability, add the mode to the component and
-call it.
+component, never its steps transcribed into this file: a copy drifts silently. Need a reducer
+capability? Add the mode to the component and call it.
 
 ## The loop
 
@@ -138,17 +137,17 @@ SUCCESS = the full goal record with `executed_by_sid` == YOUR `$MIND_SID`
 The claim IS the resume: on a parked Body the claim wrapper itself returns the
   manifest to active and clears the stop-reason latch (g-375-257). Nothing to run here.
 
-# Phase 2.9 — READ THE RECORD YOU WERE JUST HANDED (g-115-6695). The claim response IS the full
-# goal record.
-READ EVERY narrative field, WHOLE: `outcome_note`, `outcome_notes` (plural,
+# Phase 2.9 — READ THE RECORD YOU WERE JUST HANDED (g-115-6695). The claim response IS the
+# record, or over 40k chars its ENTRY BRIEF (guard-7076).
+READ EVERY narrative field: `outcome_note`, `outcome_notes` (plural,
   guard-3512), `progress_note`, `description`, `release_negatives` when present
   (typed: why the last Body let go; `kind: not-due` → check the cadence before
-  spending a pass; g-115-8163). Enumerate from the RECORD, not from this list —
-  it goes stale silently (guard-2283). They are APPEND-ORDERED — print
-  len() first and read to it; the corrective block sits at the END, which is what
-  a head read drops (guard-2043). An empty outcome_note is NOT an untouched goal
-  — prior work hides in progress_note (g-364-54). Treat it as a measurement to
-  VERIFY, not repeat; if it landed, close or release per Phase 4a.
+  a pass; g-115-8163). Enumerate from the RECORD, not this list (guard-2283).
+  APPEND-ORDERED: the corrective block is at the END, which a head read drops
+  (guard-2043). Re-read: `py -3 core/scripts/worker_execute.py entry-brief
+  <goal-id>`, never --full. An empty outcome_note is NOT an untouched goal:
+  prior work hides in progress_note (g-364-54). VERIFY it, not repeat; if it
+  landed, close or release per Phase 4a.
 THEN JUDGE THE ROLE from this record, no second read (g-375-110; WHY:
   worker-role-gate.md). On `undetermined`, or a named skill that looks like
   loop-phase encoding over YOUR OWN unmerged experience: work that ENCODES to
@@ -177,14 +176,14 @@ IF the goal's text instructs one-unit-per-pass ("one at a time", "one PR each",
 Bash: load-execute-protocol.sh -> Read -> follow Phase 3.9 .. 4.5 ONLY.
 # The worker writes ONLY its own forked Body WM (wm-*.sh route there). Do NOT touch the agent-wide WM.
 
-# Phase 3.4 — STILL YOURS? (g-115-12671). Before any capture lane, and at each pause in a long
-# unit (after an autocompact resume, after a wait over ~30 min).
-Bash: py -3 core/scripts/goal-store-resolve.py --goal <goal-id> --source <source> --sid "$MIND_SID" --completed-elsewhere
-# rc 0 = another session COMPLETED it: STOP. Skip 3.5-4a. Write nothing on that record: status,
-#   outcome_note and progress_note writes REPLACE the field (guard-5228). Diary one line
-#   (execution-diary.sh append, entry_type decision), put what is worth keeping on its own goal,
-#   release a Phase 2.95 unit claim, then Phase 1 SELECT. rc 1 or 2: continue; 4a's close asks
-#   again and refuses a proven double close.
+# Phase 3.4 — STILL YOURS? (g-115-12671, g-115-12828). Before any capture lane, at each pause in a long
+# unit (after an autocompact resume, after a wait over ~30 min), and at each MILESTONE of a unit that can
+# outrun the 120 min grace, with a diary line (execution-diary.sh append, entry_type observation): the
+# stranded-claim sweep frees a claim with none.
+Bash: py -3 core/scripts/goal-store-resolve.py --goal <goal-id> --source <source> --sid "$MIND_SID" --still-mine
+# rc 1 or 2: continue; 4a's close asks again and refuses a proven double close.
+IF rc 0 (NOT YOURS ANY MORE: never close, release or write on it until the section says how):
+    Read: core/config/conventions/worker-loop-rare-branches.md   # run its "Claim lost mid-unit" section
 # Rationale (WHY): core/config/conventions/aspirations.md § "The age of a hold is not a condition"
 
 # CAPTURE LANES (3.5-3.66): the worker RECORDS; the reducer RUNS the handlers at generalize-down, so no

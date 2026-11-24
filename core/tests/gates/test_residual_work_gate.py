@@ -515,13 +515,46 @@ class TestBuildSuccessor:
         assert g["participants"] == ["agent"]
         assert g["tags"] == ["residual", "residual-gate-routed"]
         assert g["alloc_nonce"]
-        assert g["verification"] == {"outcomes": [], "checks": [],
+        # : the clause that tripped the gate is the carrier's one outcome.
+        assert g["verification"] == {"outcomes": ["No code was written."], "checks": [],
                                      "preconditions": []}
         # The built goal must itself be dedup-visible: filing then re-running
         # find_existing_successor on the same items is an idempotent skip.
         items = _world(g)
         assert find_existing_successor(
             items, "g-001-99")["_match_strategy"] == "origin_signal"
+
+    def test_the_carrier_declares_the_clause_as_its_outcome(self):
+        """.  was filed with no outcome, so its close read 'no outcomes to
+        evidence' and passed on unrelated work. The clause that tripped the gate, the one thing
+        the carrier is for, is its outcome; the closure-evidence gate then has a row to ask for."""
+        from gates.closure_evidence import evaluate as closure_evaluate
+        clause = "Deferred to a follow-up after the merge and a dev run."
+        gr = _eval(clause)
+        assert gr["residual_clause"] == clause  # the production result, not a hand-built one
+        g = build_successor_goal("g-382-59", gr, "g-382-111")
+        assert g["verification"]["outcomes"] == [clause]
+        unrelated = closure_evaluate(g, "Cleaned two stale comments, 3 lines.")
+        assert (unrelated["decision"], unrelated["required"]) == ("block", 1)
+        met = closure_evaluate(g, "OUTCOME 1: MET - the dev run published frames, run 20261101T000000Z, "
+                                  "143 frames.")
+        assert met["decision"] == "pass"
+
+    def test_a_wrapped_clause_is_one_line(self):
+        """A hard-wrapped note yields a clause with its line breaks in it (the fallback window)."""
+        g = build_successor_goal("g-001-99", {"residual_clause": "No code was\n  written, spec only."},
+                                 "g-001-42")
+        assert g["verification"]["outcomes"] == ["No code was written, spec only."]
+
+    def test_a_long_clause_is_capped(self):
+        g = build_successor_goal("g-001-99", {"residual_clause": "word " * 200}, "g-001-42")
+        (outcome,) = g["verification"]["outcomes"]
+        assert len(outcome) <= 400 and outcome.endswith("...") and outcome.startswith("word word")
+
+    def test_a_result_with_no_clause_still_gives_the_carrier_an_outcome(self):
+        g = build_successor_goal("g-001-99", {}, "g-001-42")
+        assert g["verification"]["outcomes"] == [
+            "The work g-001-99 left open is done, and the closing note evidences it."]
 
     def test_active_statuses_constant(self):
         assert ACTIVE_STATUSES == ("pending", "in-progress")

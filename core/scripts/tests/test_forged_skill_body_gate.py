@@ -150,25 +150,44 @@ def test_override_is_audited_and_permits(tmp_path):
     assert "OVERRIDE applied" in r.stderr
 
 
-def test_gate_is_wired_not_merely_present():
-    """guard-399's audit recipe: grep the script name across core/ + .claude/.
-    A gate that appears only in its own test has never been wired and has never
-    run. This test IS that recipe, run continuously."""
+def _gate_call_sites(project_root):
+    """Every file under core/ and .claude/ of `project_root` that names the gate."""
     hits = []
-    for root in (PROJECT_ROOT / "core", PROJECT_ROOT / ".claude"):
+    for root in (project_root / "core", project_root / ".claude"):
         if not root.is_dir():
             continue
         for p in root.rglob("*"):
             if not p.is_file() or p.suffix in {".pyc"} or "__pycache__" in p.parts:
                 continue
+            # A linked worktree under .claude/worktrees is another checkout, not this
+            # tree: a stale copy of a call site there must not count as wired ().
+            if p.relative_to(project_root).parts[:2] == (".claude", "worktrees"):
+                continue
             if p.name == Path(__file__).name or p.name == GATE.name:
                 continue
             try:
                 if "forged-skill-body-gate" in p.read_text(encoding="utf-8", errors="ignore"):
-                    hits.append(p.relative_to(PROJECT_ROOT).as_posix())
+                    hits.append(p.relative_to(project_root).as_posix())
             except OSError:
                 continue
+    return hits
+
+
+def test_gate_is_wired_not_merely_present():
+    """guard-399's audit recipe: grep the script name across core/ + .claude/.
+    A gate that appears only in its own test has never been wired and has never
+    run. This test IS that recipe, run continuously."""
+    hits = _gate_call_sites(PROJECT_ROOT)
     assert hits, (
         "forged-skill-body-gate.sh has NO call site outside its own test — "
         "per guard-399 that means it has never fired. Wire it into "
         ".claude/skills/forge-skill/SKILL.md Step 4 and its Return Protocol.")
+
+
+def test_wired_scan_skips_a_linked_worktree_under_dot_claude(tmp_path):
+    """: a stale copy of a call site under .claude/worktrees is not a wiring."""
+    (tmp_path / ".claude" / "worktrees" / "w1").mkdir(parents=True)
+    (tmp_path / ".claude" / "worktrees" / "w1" / "a.md").write_text("forged-skill-body-gate.sh\n")
+    (tmp_path / ".claude" / "skills").mkdir(parents=True)
+    (tmp_path / ".claude" / "skills" / "b.md").write_text("forged-skill-body-gate.sh\n")
+    assert _gate_call_sites(tmp_path) == [".claude/skills/b.md"]

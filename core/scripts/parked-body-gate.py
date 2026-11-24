@@ -12,8 +12,9 @@ of a parked Body do work?
        `stamp` mode below writes) -- /start and /stop must always get through;
     3. the call is the park path itself: a Bash call that reads or writes the
        manifest through body-manifest.py or grep, tests stop-requested, posts the
-       park, records the stop reason, checks for a recovery yank, notifies, or
-       writes the body-closing sentinel -- or a lone echo, the turn's terminal,
+       park, records the stop reason, checks for a recovery yank, notifies,
+       writes the body-closing sentinel or runs the worker loop's preamble (its
+       Phase -0 is the park check) -- or a lone echo, the turn's terminal,
        but only until the park's next re-poll is due (park_next_poll_at). Once it
        is due, an echo is denied: two Bodies on 2026-11-17 echoed the park wake
        prompt instead of running it, 14 and 4 times, and the overdue park never
@@ -66,7 +67,8 @@ OPERATOR_STAMP_FILENAME = "operator-input-at"
 TS_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 # The park path, as the worker loop prints it: Phase -0-stop's stop-requested
-# test, Phase -0's body_state read and park-due, and the park sequence's post,
+# test, Phase -0's body_state read and park-due, the preamble that runs those two
+# phases first, and the park sequence's post,
 # stop-reason recorder, recovery-yank check, notify fallback and body-closing
 # sentinel. A substring match on the command is enough: the model runs these
 # lines as the skill writes them, and this gate guards against a turn that
@@ -80,6 +82,9 @@ PARK_PATH_MARKERS = (
     "notify-user.sh",
     "aspirations-add-goal.sh",
     "body-closing",
+    # : the preamble (2026-11-21) wraps Phase -0's park-due. Unlisted, it
+    # refused the worker loop's own first step: 13 calls on 8 Bodies in two days.
+    "worker-cycle-preamble.sh",
 )
 
 # A typed slash command. Claude Code hands UserPromptSubmit the raw text
@@ -179,9 +184,11 @@ def _deny_reason(data: dict, last_park: str) -> str:
         f"{data.get('parked_at')}, last park {last_park}), and no park check has "
         "run since. Do not continue plan or goal work in this turn, whatever "
         "opened it: a background-command exit, a plan prompt or a hook's words. "
-        "Invoke Skill(worker-loop) now. Its Phase -0 runs the park check "
-        "(body-manifest.py park-due). Not due: re-arm the park wakeup and end the "
-        "turn. Due: the re-poll runs, and a claim resumes this Body. (g-375-104)"
+        "Invoke Skill(worker-loop) now: its preamble's Phase -0 runs the park check "
+        "(body-manifest.py park-due), which also reads the reducer's claim, so "
+        "park_next_poll_at alone never decides. Follow the PREAMBLE_NEXT line it "
+        "prints: PARK_WAIT re-arms the wakeup and ends the turn; a due check "
+        "resumes this Body. (g-375-104, g-115-15665)"
     )
 
 

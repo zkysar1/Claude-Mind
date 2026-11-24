@@ -139,6 +139,23 @@ def _int_env(name, default=None):
         return default
 
 
+def payload_key_types(obj, prefix="", out=None):
+    """Flatten a JSON payload to {dotted.key.path: json type name}. Values are never kept."""
+    if out is None:
+        out = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            path = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict) and v:
+                payload_key_types(v, path, out)
+            else:
+                out[path] = ("null" if v is None else "bool" if isinstance(v, bool)
+                             else "number" if isinstance(v, (int, float))
+                             else "string" if isinstance(v, str)
+                             else "array" if isinstance(v, list) else "object")
+    return out
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -228,6 +245,17 @@ def main():
         "updated_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
     }
 
+    # : the payload carries rate_limits.seven_day (measured from a
+    # live delivery, see statusline-payload-keys.json). Keep it beside the
+    # context budget each turn so a weekly-limit stop is visible ahead of time.
+    # Only present when the harness sent it; nothing reads it yet.
+    seven_day = (payload.get("rate_limits") or {}).get("seven_day")
+    if isinstance(seven_day, dict):
+        if isinstance(seven_day.get("used_percentage"), (int, float)):
+            budget["seven_day_used_pct"] = round(seven_day["used_percentage"], 1)
+        if isinstance(seven_day.get("resets_at"), (int, float)):
+            budget["seven_day_resets_at"] = seven_day["resets_at"]
+
     # Only write if <agent>/session/ already exists — do NOT mkdir here.
     # The status line fires every prompt, even when session dir doesn't exist.
     # Using mkdir would silently recreate the session dir when it shouldn't exist.
@@ -242,6 +270,20 @@ def main():
         tmp = target.with_suffix(".tmp")
         tmp.write_text(json.dumps(budget), encoding="utf-8")
         os.replace(str(tmp), str(target))
+        # : record WHICH keys the harness delivers (names and JSON
+        # types, never values) so the question "does the payload carry a
+        # seven-day utilization field" is answered from a live delivery, not
+        # from the documentation. Rewritten each delivery: a field that only
+        # appears after the first model response shows up on the next one.
+        try:
+            keys_tmp = target.with_name("statusline-payload-keys.json")
+            keys_doc = {"updated_at": budget["updated_at"],
+                        "keys": payload_key_types(payload)}
+            keys_part = keys_tmp.with_suffix(".tmp")
+            keys_part.write_text(json.dumps(keys_doc), encoding="utf-8")
+            os.replace(str(keys_part), str(keys_tmp))
+        except Exception:
+            pass  # the capture must never cost the budget write above
 
     # Status line output — two numbers make the distinction visible:
     # left = raw % of the model window, right = % of autocompact trigger.

@@ -17,11 +17,14 @@
 #
 # Order: data-class gate (owner's personal address / credential -> refuse, )
 #        -> recipient gate (a RecipientEmail the owner has not approved -> refuse,
-#        , guard-3834) -> routing gate -> prior-outreach gate -> payload
-#        builder -> transport slot -> ledger record (+ peer mirror).
+#        , guard-3834) -> routing gate -> approval-request gate (the text
+#        asks the owner for something grant-036 retires -> refuse, )
+#        -> prior-outreach gate -> payload builder -> transport slot -> ledger
+#        record (+ peer mirror).
 # Exit: 0 sent | 2 usage/build | 3 suppressed by routing (re-routed to board)
 #       | 4 duplicate | 5 no transport configured | 6 transport failed
 #       | 7 refused by the data-class gate | 8 refused by the recipient gate
+#       | 9 refused by the approval-request gate
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null

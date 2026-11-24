@@ -185,9 +185,9 @@ def test_a_later_refusal_on_a_candidate_also_names_the_promote():
 
 def test_the_recovery_of_a_pending_goal_is_unchanged():
     """POSITIVE CONTROL for the two absence checks above: off the candidate tier the trap
-    still prints the plain retry and the conditional revert."""
+    still prints the plain retry. No branch prints a revert any more (2026-11-24)."""
     stderr = _recovery_only("pending")
-    assert _line(stderr, "Retry:") and "Revert (mark pending)" in stderr, stderr
+    assert _line(stderr, "Retry:") and "Revert (mark pending)" not in stderr, stderr
     assert not _line(stderr, "Promote first:"), stderr
 
 

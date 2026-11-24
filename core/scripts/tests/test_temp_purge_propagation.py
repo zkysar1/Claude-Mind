@@ -152,7 +152,7 @@ def test_error_isolated_per_key(tmp_path):
     # counter-vs-identity invariant (guard-1623), never a parallel list.
     assert len(stats["error_paths"]) == 1
     entry = stats["error_paths"][0]
-    assert entry["path"].endswith("alpha/temp/a.json")
+    assert Path(entry["path"]).as_posix().endswith("alpha/temp/a.json")   # the native path: backslashes on Windows
     assert entry["phase"] == "purge-delete"
     assert entry["exc"] == "RuntimeError"
 

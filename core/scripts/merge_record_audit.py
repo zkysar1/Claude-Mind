@@ -42,6 +42,21 @@ is NOT CLEAN. Each exculpatory class is COUNTED in the store's result, never sil
               stale half of a rule fork: the store's verdict is LOSS, not a clean gain
 The fork list is computed apart and decides the verdict alone, so no exculpation above can
 silence it.
+
+THE GIT DRIVER'S THREE LEDGERS (g-115-11566). The audit read exactly coordination_merge._HANDLERS, and
+the git driver dispatches experience.jsonl, experience-archive.jsonl and journal.jsonl ITSELF, ahead of
+that registry (git-merge-ayoai-ledger._JSONL_ID_UNION). Those stores were never audited: a merge that
+put an old copy of an edited experience record back reported loss 0. They are audited now, the set read
+from the driver (_load_driver_dispatch), by the driver's own three-way rule, which needs the merge's
+inputs (_merge_inputs). Without a two-parent merge every absent record is reported.
+    LOSS          a pre-state record the post-state lacks that nothing explains: it is not in the
+                  companion archive and the other side did not delete it
+    PEER-DELETED  that last case, counted and not LOSS: the driver applies a delete the other side made
+    REGRESSION    reverted_edit: a side changed a record and the post-state holds the base's copy, so
+                  the edit did not arrive. A retrieval_stats difference alone is no edit: the driver
+                  merges that counter per field
+carrier_merge_audit.py is the sibling for the PREVIEW of a carrier merge (three blobs and a merge-tree
+result, which a commit-pair audit cannot take). The two stay separate scripts on purpose.
 """
 from __future__ import annotations
 
@@ -204,6 +219,7 @@ ARCHIVE_COMPANION = {
     "guardrails.jsonl": "guardrails-archive.jsonl",
     "reasoning-bank.jsonl": "reasoning-bank-archive.jsonl",
     "pattern-signatures.jsonl": "pattern-signatures-archive.jsonl",
+    "experience.jsonl": "experience-archive.jsonl",
 }
 
 
@@ -536,6 +552,123 @@ def _split_released(regs: list, pre_idx: dict, base_idx, theirs_idx) -> "tuple[l
     return kept, released
 
 
+# The three ledgers the git merge driver dispatches ITSELF, ahead of the registry. The driver's
+# function name is what _main passes as the handler, so audit_store can tell them apart.
+DRIVER_HANDLER = "_three_way_id_merge"
+
+# A counter every reader bumps and the driver merges per field: a difference confined to it is
+# never an edit (carrier_merge_audit.COUNTER_KEYS).
+DRIVER_COUNTER_KEYS = frozenset({"retrieval_stats"})
+
+
+def _load_driver_dispatch() -> dict:
+    """{basename: handler} for the ledgers the git merge driver dispatches itself.
+
+    merge_bytes checks _JSONL_ID_UNION before it asks the registry, so these basenames are
+    absent from the dict _load_handlers reads. The set is read from the driver, not listed
+    here, for the reason _load_handlers gives: a basename added there must not be silently
+    skipped here (rb-5827)."""
+    spec = importlib.util.spec_from_file_location(
+        "_git_merge_ledger_for_audit", SCRIPTS / "git-merge-ayoai-ledger.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return {bn: mod._three_way_id_merge for bn in mod._JSONL_ID_UNION}
+
+
+def _canon_value(value) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _driver_index(records: list) -> dict:
+    """Records keyed by the driver's identity (key_fields=("id",)): the id when the record
+    carries one, else the whole record, so journal rows, which carry none, are keyed by content."""
+    out = {}
+    for rec in records:
+        if isinstance(rec, dict) and "id" in rec:
+            out[("id", _canon_value(rec["id"]))] = rec
+        else:
+            out[("_canon", _canon_value(rec))] = rec
+    return out
+
+
+def _edit_form(rec) -> str:
+    """A record's canonical form without its counters: what an EDIT of it changes."""
+    if isinstance(rec, dict):
+        rec = {k: v for k, v in rec.items() if k not in DRIVER_COUNTER_KEYS}
+    return _canon_value(rec)
+
+
+def _audit_driver_store(sha: str, path: str, handler_name: str, post_sha: "str | None",
+                        pre_text: str, post_text: str) -> dict:
+    """Audit one ledger the git driver merges three-way (experience, experience-archive, journal).
+
+    The driver's rule (_three_way_id_merge): a record on both sides is kept and a one-sided EDIT
+    beats the base's copy; a record on one side only is an ADD or, when the base holds it, a DELETE
+    the other side made, which the merge applies. So a pre-state record the post-state lacks is loss
+    only when the other side did not delete it, and a record a side changed has lost its change when
+    the post-state holds the base's copy. Both need the merge's own inputs; with no two-parent merge
+    to read them from, every absent record is reported and no revert can be seen. These records carry
+    no lifecycle field, so the registered stores' terminal-status filters do not apply. The merge
+    result is never short-circuited when it equals the pre-state: that is exactly the shape of a
+    merge that dropped the other side's edit."""
+    pre_recs, pre_bad = _jsonl_records(pre_text)
+    post_recs, post_bad = _jsonl_records(post_text)
+    pre_idx, post_idx = _driver_index(pre_recs), _driver_index(post_recs)
+    archived, _ = _companion_ids(path, _id_index, post_sha)
+    base_idx = theirs_idx = None
+    base_sha, theirs_sha = _merge_inputs(sha, post_sha)
+    if theirs_sha:
+        base_idx = _side_index(base_sha, path, _driver_index) or {}
+        theirs_idx = _side_index(theirs_sha, path, _driver_index) or {}
+
+    lost = [k for k, rec in pre_idx.items() if k not in post_idx
+            and not (k[0] == "id" and str(rec["id"]) in archived)]
+    peer_deleted = [k for k in lost
+                    if base_idx is not None and k in base_idx and k not in theirs_idx]
+    deleted = set(peer_deleted)
+    alarm = [k for k in lost if k not in deleted]
+
+    reverted = []
+    for k, ours in (pre_idx.items() if base_idx is not None else ()):
+        if k[0] != "id" or k not in base_idx or k not in theirs_idx:
+            continue
+        base, theirs = base_idx[k], theirs_idx[k]
+        cb, co, ct = _edit_form(base), _edit_form(ours), _edit_form(theirs)
+        if co == cb and ct == cb:    # nobody changed it: the base's copy is the right answer
+            continue
+        held = post_idx.get(k)
+        if held is not None and _edit_form(held) == cb:    # a side changed it and the base's copy is back
+            edited = ours if co != cb else theirs
+            reverted.append({"id": ours.get("id"), "kind": "reverted_edit",
+                             "edited_by": ("both" if co != cb and ct != cb
+                                           else "ours" if co != cb else "theirs"),
+                             "fields": sorted(f for f in set(base) | set(edited)
+                                              if f not in DRIVER_COUNTER_KEYS
+                                              and base.get(f) != edited.get(f))[:6]})
+
+    def _label(k):
+        return pre_idx[k]["id"] if k[0] == "id" else "row:" + k[1][:60]
+
+    def _title(k):
+        rec = pre_idx[k]
+        text = (rec.get("title") or rec.get("summary")) if isinstance(rec, dict) else None
+        return str(text or _canon_value(rec))[:90]
+
+    return {"path": path, "handler": handler_name,
+            "verdict": "LOSS" if (alarm or reverted) else "CLEAN",
+            "mode": ("three-way-by-record" if base_idx is not None
+                     else "pre-state only (no two-parent merge to read the inputs from)"),
+            "pre": len(pre_idx), "post": len(post_idx), "archived": len(archived),
+            "absent_total": len(lost),
+            "alarm_ids": [{"id": _label(k), "title": _title(k)} for k in alarm[:20]],
+            "alarm_count": len(alarm),
+            "peer_deleted": [{"id": _label(k)} for k in peer_deleted[:20]],
+            "peer_deleted_count": len(peer_deleted),
+            "gained_count": len(set(post_idx) - set(pre_idx)),
+            "regressions": reverted[:20], "regression_count": len(reverted),
+            "unparseable_lines": {"pre": pre_bad, "post": post_bad}}
+
+
 def audit_store(sha: str, path: str, handler_name: str,
                 post_sha: "str | None" = None) -> dict:
     pre_text, verdict = _read_rev(sha, path)
@@ -560,6 +693,9 @@ def audit_store(sha: str, path: str, handler_name: str,
         return {"path": path, "handler": handler_name, "verdict": "NOT-AUDITED",
                 "reason": "keyed-YAML stores are not diffed by id by this audit; "
                           "its absence from the verdict is ignorance, not a pass"}
+
+    if handler_name == DRIVER_HANDLER:
+        return _audit_driver_store(sha, path, handler_name, post_sha, pre_text, post_text)
 
     pre_recs, pre_bad = _jsonl_records(pre_text)
     post_recs, post_bad = _jsonl_records(post_text)
@@ -693,6 +829,9 @@ def _main(argv=None) -> int:
         post_sha = pp.stdout.strip()
 
     handlers = _load_handlers()
+    registered = len(handlers)
+    driver = _load_driver_dispatch()
+    handlers.update(driver)    # the driver dispatches these BEFORE the registry, so its rule decides
     by_base = _tracked_paths_for(set(handlers))
     results = []
     for base, paths in sorted(by_base.items()):
@@ -705,7 +844,8 @@ def _main(argv=None) -> int:
     # declined to look for, and a registry entry with no tracked file on this box
     # is exactly the kind of absence that reads as coverage (guard-1760).
     scope = {
-        "handlers_registered": len(handlers),
+        "handlers_registered": registered,
+        "driver_dispatched": sorted(driver),
         "basenames_tracked_here": len(by_base),
         "not_present_on_this_box": sorted(set(handlers) - set(by_base)),
         "audited": len(results),
@@ -723,12 +863,13 @@ def _main(argv=None) -> int:
         print(f"═══ MERGE RECORD AUDIT — {sha[:12]} -> "
               f"{(post_sha[:12] if post_sha else 'working tree')} ═══")
         print(f"scope: {scope['audited']} store file(s) from {scope['handlers_registered']} "
-              f"registered handlers ({scope['basenames_tracked_here']} basenames tracked here); "
+              f"registered handlers + {len(scope['driver_dispatched'])} driver ledgers "
+              f"({scope['basenames_tracked_here']} basenames tracked here); "
               f"{scope['clean']} clean, {scope['skipped_absent_at_pre']} skipped (absent at pre), "
               f"{scope['not_audited_non_jsonl']} not audited (non-JSONL), {scope['loss']} LOSS")
         for r in results:
             informational = (r.get("renumber_count") or r.get("absent_evicted")
-                             or r.get("release_count"))
+                             or r.get("release_count") or r.get("peer_deleted_count"))
             if r["verdict"] == "CLEAN" and not informational:
                 continue
             print(f"  [{r['verdict']}] {r['path']} ({r['handler']})")
@@ -753,6 +894,9 @@ def _main(argv=None) -> int:
             if r.get("release_count"):
                 print(f"      RELEASE {r['release_count']} field(s) cleared by the other side on "
                       f"purpose (informational, not loss): {r.get('released')[:5]}")
+            if r.get("peer_deleted_count"):
+                print(f"      PEER-DELETED {r['peer_deleted_count']} record(s) the other side removed "
+                      "and the merge applied (informational, not loss)")
             if r.get("absent_evicted"):
                 print(f"      EVICTED {r['absent_evicted']} goal(s) absent from live and archive but "
                       "tombstoned in archived_census.evicted_ids (informational, not loss)")

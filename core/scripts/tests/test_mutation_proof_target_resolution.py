@@ -103,6 +103,27 @@ def test_an_absolute_target_proceeds_and_leaves_the_callers_file_alone(bed):
     assert text(bed / "caller" / "target.txt") == BODY
 
 
+def test_a_target_that_is_the_prover_under_another_name_is_refused(bed):
+    """The self-mutation refusal compares FILES, not path text (). A hard link is a second name
+    for one file on every platform, so this pins it on Linux as well; on Git Bash the text compare also
+    missed C:/x against /c/x. A COPY of the prover runs, so a run that is not refused never touches the
+    live script (guard-6701)."""
+    copy = bed / "prover" / "mutation-proof-test.sh"
+    copy.parent.mkdir()
+    copy.write_bytes(PROVER.read_bytes())
+    alias = bed / "prover" / "alias.sh"
+    os.link(copy, alias)
+    before = copy.read_bytes()
+    proc = subprocess.run(
+        [BASH, copy.as_posix(), "--target", alias.as_posix(), "--workdir", str(bed / "work"),
+         "--test-cmd", "bash check.sh", *SUB],
+        cwd=str(bed / "caller"), capture_output=True, text=True, timeout=180, env=_env(bed))
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "is this script itself" in proc.stderr, proc.stderr
+    assert copy.read_bytes() == before
+    assert list((bed / "tmp").glob("mutation-proof-backup-*/*")) == [], "refused before any backup"
+
+
 def test_the_partition_prover_reports_the_refusal_instead_of_a_bare_survivor(bed):
     plan = bed / "plan.json"
     plan.write_text(json.dumps({

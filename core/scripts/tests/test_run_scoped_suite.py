@@ -523,6 +523,10 @@ def test_green_run_with_module_skip_is_qualified_not_bare_pass(mod, monkeypatch,
                             "SKIPPED [114] core/scripts/tests/test_owncloud_backend.py:29: "
                             "could not import 'boto3': No module named 'boto3'\n"
                             "20 passed, 114 skipped in 3.2s"))
+    # The selection holds main()-style files: stub their delegation, as the sibling test does, so this
+    # pin never runs the real invisible runner ().
+    monkeypatch.setattr(mod, "run_invisible_delegation",
+                        lambda zero_files, timeout: (0, "invisible-suites: 6/6 files passed"))
     monkeypatch.setattr(sys, "argv", _zero_selection_argv())
     rc = mod.main()
     out = json.loads(capsys.readouterr().out)

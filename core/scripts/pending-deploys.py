@@ -37,6 +37,12 @@ Subcommands:
                                                       failed(1)/unverified(2) keep it.
                                                       Prints the verdict JSON; SG-b's
                                                       gate reads rc/status and acts.
+                                                      Every deploy-verify verdict also appends one
+                                                      row to pending-deploy-resolutions.jsonl
+                                                      (g-115-13861).
+    outcomes [--since TS]                              count that ledger's resolve outcomes per
+                                                      registration kind (push / pr-merge), one
+                                                      count per entry by its latest row
 
 Agent resolution: --agent, else $MIND_AGENT, else --store (explicit path, for tests).
 """
@@ -190,6 +196,47 @@ def _clear(path, repo, sha):
     return len(entries) - len(kept), len(kept)
 
 
+# One row per `resolve` verdict, machine-local, beside the store (). The
+# gate prints "verified ... obligation cleared" for a landed waiver exactly as for an
+# ok CI run, and the store loses the entry either way, so without this row nothing
+# tells a deploy that passed from a failed one the waiver cleared.
+_RESOLUTIONS_LEDGER = "pending-deploy-resolutions.jsonl"
+
+
+def _ledger_path(store):
+    return Path(store).with_name(_RESOLUTIONS_LEDGER) if store is not None else None
+
+
+def _entry_context(path, repo, sha):
+    """How the entry being resolved was registered, and for which goal, read BEFORE
+    a clear removes it: "pr-merge" when any matching row carries via=pr-merge (a merge
+    commit, g-115-6625), "push" for any other match, "unknown" when none matches."""
+    rows = [e for e in _load(path) if e.get("repo") == repo and e.get("sha") == sha]
+    if not rows:
+        return {"registered_via": "unknown", "goal_id": ""}
+    kind = "pr-merge" if any(e.get("via") == "pr-merge" for e in rows) else "push"
+    return {"registered_via": kind, "goal_id": rows[0].get("goal_id", "")}
+
+
+def _log_resolution(args, ctx, repo, sha, status, rc, outcome, **extra):
+    """Append one row for a resolve verdict. NEVER raises: it runs between the decision
+    and the print, and main() turns an exception into rc 0, which the gate reads as
+    `verified`, so a ledger fault must not turn a failed deploy green."""
+    try:
+        led = _ledger_path(_store_path(args))
+        if led is None:
+            return
+        row = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "repo": repo, "sha": sha,
+               "goal_id": ctx["goal_id"], "registered_via": ctx["registered_via"],
+               "status": status, "rc": rc, "outcome": outcome}
+        row.update(extra)
+        led.parent.mkdir(parents=True, exist_ok=True)
+        with open(led, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except Exception:
+        pass
+
+
 # Exactly "owner/name" using the character set GitHub permits in a login and in
 # a repository name. Deliberately NOT a "contains a slash" test ():
 # "rack:/srv/bulk/widget-service" and "ssh://git@github.com/o/n" both contain one.
@@ -339,6 +386,25 @@ def _sha_absent_from_origin(repo, sha, timeout=30):
     # absence; a gh that now fails too means the not-found was transient -> return
     # False (KEEP, fail-safe). (fresh-eyes  Finding 1.)
     return _gh("repos/%s" % repo, ".default_branch") is not None
+
+
+def _unpushed_locally(git_dir, sha, timeout=10):
+    """True ONLY when the local clone proves `sha` is a commit no remote-tracking branch contains: a
+    successful push updates origin/<branch>, so a sha still outside every remote ref was rebased away or
+    its push was rejected (g-115-6088). Fail-SAFE: no dir, a sha git does not know, or any git error is
+    False, so the caller polls as before."""
+    if not git_dir or not sha:
+        return False
+    try:
+        known = subprocess.run(["git", "-C", git_dir, "cat-file", "-e", sha + "^{commit}"],
+                               capture_output=True, text=True, timeout=timeout)
+        if known.returncode != 0:
+            return False
+        contained = subprocess.run(["git", "-C", git_dir, "branch", "-r", "--contains", sha],
+                                   capture_output=True, text=True, timeout=timeout)
+        return contained.returncode == 0 and not (contained.stdout or "").strip()
+    except Exception:
+        return False
 
 
 def _push_branch_deploys(git_dir, timeout=10):
@@ -679,6 +745,20 @@ def cmd_resolve(args):
     here), 1 = failed AND not-landed (kept — gate files a HIGH Unblock + marks
     not-clean), 2 = unverified AND not-landed (kept — gate re-probes), 3 = usage
     error (kept).
+
+    EXCEPT a FAILED verdict on a merge-registered entry (via=pr-merge, g-115-6625,
+    decided in g-115-13861). That sha is GitHub's merge commit, landed by
+    construction, so the waiver would clear it on any verdict and a red deploy on the
+    merge would close green. The waiver is for PR-BRANCH shas (rb-4616 A and B), which
+    a merge commit is not: the entry is KEPT (rc 1) and the result carries
+    waiver_withheld. A rebased-away merge commit still retires, and an unverified one
+    still clears as before (`outcomes` measures that class). Once the default branch
+    deploys green, clear the kept entry by hand:
+    `pending-deploys.py clear --repo R --sha S`.
+
+    Every deploy-verify verdict appends one row to pending-deploy-resolutions.jsonl. A
+    malformed repo (rc 3) and a verifier that could not run (rc 2) are not verdicts
+    and write none.
     """
     repo, sha, d = (args.repo or ""), (args.sha or ""), (args.dir or "")
     # : an owner-less repo is a USAGE error, not an unverified deploy.
@@ -700,6 +780,17 @@ def cmd_resolve(args):
                       "it and re-add with the owner prefix." % repo,
         }))
         return 3
+    ctx = _entry_context(_store_path(args), repo, sha)   # before any clear removes the row
+    # : a sha that reached no remote ref locally AND that GitHub does not know is a rebase
+    # orphan or a rejected push; its replacement registers itself on its own push (deploy-detect-hook),
+    # so retire it NOW instead of polling deploy-verify to its timeout for a commit that cannot appear.
+    if d and _unpushed_locally(d, sha) and _sha_absent_from_origin(repo, sha):
+        cleared, _ = _clear(_store_path(args), repo, sha)
+        _log_resolution(args, ctx, repo, sha, "unverified", 0, "retired-rebased-away")
+        print(json.dumps({"status": "unverified", "cleared": True, "cleared_count": cleared,
+                          "retired_via": "rebased-away", "detail": "retired before the deploy-verify poll "
+                          "(local clone and origin both lack the sha)"}))
+        return 0
     dv = SCRIPT_DIR / "deploy-verify.sh"
     from _runtime_bash import bash_cmd  # guard-580 (bin-first, clean-PATH-safe) + guard-581
     cmd = bash_cmd(dv)
@@ -725,6 +816,7 @@ def cmd_resolve(args):
         status = "unverified"
     if rc == 0:  # ok or no_ci -> obligation satisfied
         cleared, _ = _clear(_store_path(args), repo, sha)
+        _log_resolution(args, ctx, repo, sha, status, 0, "verified")
         print(json.dumps({"status": status, "cleared": True, "cleared_count": cleared, "detail": out}))
         return 0
     # deploy-verify could not confirm THIS sha's CI (failed / unverified). Before
@@ -734,9 +826,14 @@ def cmd_resolve(args):
     # (, rb-4612 / rb-4616) that would otherwise strand the entry
     # forever and re-flag every future close. Fail-SAFE: not-landed / any
     # ambiguity KEEPS the entry (never loosen a deploy obligation on a guess).
-    landed, via = _landed_on_default(repo, sha)
+    # : a FAILED verdict on a merge-registered entry skips the waiver. A
+    # merge commit is landed by construction (ancestor of its base, member of the PR
+    # it closes), so the probe answers "landed" for it whatever the deploy did.
+    withheld = ctx["registered_via"] == "pr-merge" and status == "failed"
+    landed, via = (False, "") if withheld else _landed_on_default(repo, sha)
     if landed:
         cleared, _ = _clear(_store_path(args), repo, sha)
+        _log_resolution(args, ctx, repo, sha, status, 0, "waived-landed", landed_via=via)
         print(json.dumps({"status": status, "cleared": True, "cleared_count": cleared,
                           "landed_via": via, "detail": out}))
         return 0
@@ -748,11 +845,105 @@ def cmd_resolve(args):
     # keeps the entry, same discipline as the landed check).
     if _sha_absent_from_origin(repo, sha):
         cleared, _ = _clear(_store_path(args), repo, sha)
+        _log_resolution(args, ctx, repo, sha, status, 0, "retired-rebased-away")
         print(json.dumps({"status": status, "cleared": True, "cleared_count": cleared,
                           "retired_via": "rebased-away", "detail": out}))
         return 0
-    print(json.dumps({"status": status, "cleared": False, "rc": rc, "detail": out}))
+    held = {"waiver_withheld": "merge-commit-failed"} if withheld else {}
+    _log_resolution(args, ctx, repo, sha, status, rc, "kept", **held)
+    print(json.dumps({"status": status, "cleared": False, "rc": rc, "detail": out, **held}))
     return rc
+
+
+_CENSUS_QUERY = ("resolve-ledger entries (distinct repo+sha) whose LATEST row in the window has status == "
+                 "failed and outcome == waived-landed (cleared with a landed_via while deploy-verify's "
+                 "status was failed), grouped by registered_via; the denominator is every entry in the "
+                 "window; probes is the row count")
+
+
+def _census(rows, since=""):
+    """Count resolve outcomes per registration kind. Pure, so a test can feed it rows.
+    Returns (rows_in_window, {kind: counts}).
+
+    Every counter is over ENTRIES (distinct repo+sha), each judged by its LATEST row in
+    the window: a kept entry is re-probed at every close, so counting rows would read one
+    failed entry as many, and an entry kept twice and then waived is a waiver, not three
+    outcomes. `probes` is the row count."""
+    kinds = ("push", "pr-merge", "unknown")
+    by = {k: {"entries": 0, "probes": 0, "verified": 0, "failed": 0, "failed_cleared_landed": 0,
+              "failed_kept_withheld": 0, "failed_kept_not_landed": 0,
+              "nonfailed_cleared_landed": 0, "retired_rebased_away": 0}
+          for k in kinds}
+    latest = {}
+    in_window = 0
+    for r in rows:
+        if since and str(r.get("ts", "")) < since:
+            continue
+        in_window += 1
+        kind = r.get("registered_via") if r.get("registered_via") in kinds else "unknown"
+        by[kind]["probes"] += 1
+        latest[(r.get("repo"), r.get("sha"))] = (kind, r)   # appended in time order: the last row wins
+    for kind, r in latest.values():
+        b = by[kind]
+        failed = r.get("status") == "failed"
+        outcome = r.get("outcome")
+        b["entries"] += 1
+        b["failed"] += 1 if failed else 0
+        if outcome == "verified":
+            b["verified"] += 1
+        elif outcome == "retired-rebased-away":
+            b["retired_rebased_away"] += 1
+        elif outcome == "waived-landed":
+            b["failed_cleared_landed" if failed else "nonfailed_cleared_landed"] += 1
+        elif outcome == "kept" and failed:
+            b["failed_kept_withheld" if r.get("waiver_withheld") else "failed_kept_not_landed"] += 1
+    return in_window, by
+
+
+def cmd_outcomes(args):
+    """Print the census of the resolve ledger as one JSON line ( outcome 1).
+
+    `verdict` keeps a zero honest: "no-data" when the ledger holds no row (a writer that
+    never fired and a waiver that never applied read the same, and only the row count
+    tells them apart), "unreadable" when it exists but no row could be read, "measured"
+    otherwise. The scope is THIS box's ledger and its window starts at its first row.
+    Exits 0 always."""
+    led = _ledger_path(_store_path(args))
+    since = (getattr(args, "since", "") or "").strip()
+    rows, bad, nbytes, read_error = [], 0, 0, ""
+    exists = bool(led is not None and led.is_file())
+    if exists:
+        try:
+            raw = led.read_bytes()
+            nbytes = len(raw)
+            for line in raw.decode("utf-8", "replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    row = None
+                if isinstance(row, dict):
+                    rows.append(row)
+                else:
+                    bad += 1
+        except Exception as e:
+            read_error = type(e).__name__
+    in_window, by = _census(rows, since)
+    stamps = sorted(str(r["ts"]) for r in rows if r.get("ts"))
+    if read_error or (bad and not rows):
+        verdict = "unreadable"
+    else:
+        verdict = "measured" if rows else "no-data"
+    print(json.dumps({
+        "query": _CENSUS_QUERY,
+        "scope": "this box's ledger (machine-local); the window starts at its first row",
+        "ledger": str(led) if led is not None else "", "ledger_exists": exists,
+        "ledger_bytes": nbytes, "ledger_rows": len(rows), "unparsed_lines": bad,
+        "read_error": read_error, "since": since or (stamps[0] if stamps else ""),
+        "last_row_ts": stamps[-1] if stamps else "", "rows_in_window": in_window,
+        "by_registered_via": by, "verdict": verdict}))
+    return 0
 
 
 def _handoff_path(args):
@@ -946,6 +1137,11 @@ def _build_parser():
     r.add_argument("--timeout-mins", dest="timeout_mins", default=None)
     r.add_argument("--subprocess-timeout", dest="subprocess_timeout", type=float, default=None)
     r.set_defaults(func=cmd_resolve)
+
+    oc = sub.add_parser("outcomes")
+    oc.add_argument("--since", default="",
+                    help="Only rows stamped at or after this timestamp (ISO, prefix ok).")
+    oc.set_defaults(func=cmd_outcomes)
 
     rh = sub.add_parser("roll-handoff")
     rh.add_argument("--handoff",

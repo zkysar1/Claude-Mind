@@ -47,9 +47,9 @@ or has to be undone. In particular:
 10. **Editing or modifying an existing file** — you must have Read the file
    in this session before any Edit/MultiEdit. See `read-before-edit.md`.
 11. **Prescribing a fix to anyone else** — retrieve against the *remedy*,
-   not just the diagnosis (rb-5669, guard-1719, rb-9087).
+   not just the diagnosis (rb-5669@ayoai-mind, guard-1719@ayoai-mind, rb-9087@ayoai-mind).
 12. **Running a probe whose EMPTY result will authorize an action** — retrieve
-   against the PROBE ITSELF, not only the subject (guard-3362).
+   against the PROBE ITSELF, not only the subject (guard-3362@ayoai-mind).
 13. **Computing a census or aggregate over a store** — retrieve on the
    MECHANISM, not only the subject (count-hazard guardrails are indexed on
    the operation). Detail: `retrieval-triggers.md` § "Why TWO queries".

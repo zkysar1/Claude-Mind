@@ -34,7 +34,7 @@ new tests written for the change. Targeted tests are necessary but not
 sufficient: they confirm the new behavior is right, but they cannot detect
 regressions in adjacent code paths that the change broke as a side effect.
 
-## The second axis: ENVIRONMENT (guard-1515)
+## The second axis: ENVIRONMENT (guard-1515@ayoai-mind)
 
 Everything below this line is about breadth of TEST SELECTION. A regression can
 satisfy that axis completely and still ship, because a suite result is a claim
@@ -46,7 +46,7 @@ suite green on a box with a populated API key, red wherever it is unset).
 until you re-run the affected tests with that input ABSENT:**
 
 ```bash
-env -u OPENAI_API_KEY -u GROQ_API_KEY ./gradlew cleanTest test --no-daemon  # not a bare test: UP-TO-DATE (guard-2621)
+env -u OPENAI_API_KEY -u GROQ_API_KEY ./gradlew cleanTest test --no-daemon  # not a bare test: UP-TO-DATE (guard-2621@ayoai-mind)
 ```
 
 Generalise per input, not per name: `env -u <VAR>` for each var the diff reads.
@@ -115,7 +115,7 @@ collected all three since 2026-08-20 (g-115-6942). Prefer it over every bare
 `pytest <path>` command below: those are accurate for targeted runs and NOT
 sufficient for a deep-code closure claim.
 
-Lasting lesson (guard-1760): the runner reports what it RAN, never what it
+Lasting lesson (guard-1760@ayoai-mind): the runner reports what it RAN, never what it
 declined to look for. When a suite's scope is configurable, check the config
 against the runner before trusting a green. `DEFERRED_TESTPATHS`
 (announced-and-skipped, opt-in `RUN_DEFERRED=1`) stays for future trees; empty
@@ -156,7 +156,7 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
      direct `python3 test_*.py` too. Bash aggregators that exec `main()`-style
      world-writing tests MUST pin it themselves (`run-asp-257-suite.sh`
      `export`s it at the top). The conftest autouse pin (g-115-1875) protects
-     ONLY pytest-collected tests. See guard-955 and rb-2983.
+     ONLY pytest-collected tests. See guard-955@ayoai-mind and rb-2983@ayoai-mind.
    - **Pin the test runner's own process only, never a loop close or a script that
      reaches git or a wrapper**: a pin reaches every child; the launcher now scrubs
      its shared-daemon spawn (g-115-13498; rationale: "Why the pin stops at the
@@ -172,7 +172,7 @@ a transient `LocalBackend`, and leave local-only write residue (split-brain).
 `daemon.pid/port` live in a tmp dir. It does NOT make the system-wide
 process-counting orphan test safe, so that one keeps the marker. This is a scoped
 exception, not a repeal: the full unrestricted suite still runs whenever no live
-daemon is present. Enforced by `guard-672`.
+daemon is present. Enforced by `guard-672@ayoai-mind`.
 
 ### Progress-visible invocation (g-115-1496, 2026-06-17)
 
@@ -191,7 +191,7 @@ daemon is present. Enforced by `guard-672`.
 > not less.** The verdict is fail-safe for `INVALID` and NOT for `GENUINE`. The
 > positional profile buckets by pytest's `[NN%]`, but each chunk emits its own
 > 0→100%. So a cluster confined to the tail, or to one chunk, is smeared flat
-> and reported GENUINE with no reason at all (g-115-4336). Apply the guard-1448
+> and reported GENUINE with no reason at all (g-115-4336). Apply the guard-1448@ayoai-mind
 > discriminators yourself on ANY non-zero count: **bucket by CHUNK, not by
 > position, and re-run the worst-hit chunk's file list SOLO.** Green solo ⇒
 > environmental. Check two things before triaging anything: are the failures
@@ -240,7 +240,7 @@ daemon is present. Enforced by `guard-672`.
 > pass.
 >
 > **8. NEVER PIPE THE RUNNER — not even a finished run.** A trailing pipe
-> replaces the exit code with the pipe's (guard-1150), destroying the exit-2
+> replaces the exit code with the pipe's (guard-1150@ayoai-mind), destroying the exit-2
 > INVALID signal, and `| tail -40` discards the VERDICT line. Redirect to a file
 > and Read it.
 >
@@ -281,7 +281,7 @@ before you kill a run or file a false "suite hangs" blocker:
    STORAGE_BACKEND=local PYTHONUNBUFFERED=1 python -u -m pytest core/scripts/tests -m "not daemon_integration" \
      > "$S/suite.log" 2>&1
    ```
-   It never syncs (guard-6416). `-v` gives one line per test.
+   It never syncs (guard-6416@ayoai-mind). `-v` gives one line per test.
 3. **A backgrounded run persists — don't trust a waiter or empty task-stdout to
    say otherwise.** Set any waiter bound LONGER than the run's measured runtime.
    Never conclude "hung/killed" from a waiter timeout or empty task-stdout alone:
@@ -292,15 +292,15 @@ before you kill a run or file a false "suite hangs" blocker:
 **Sanctioned pacing for an in-turn wait: `EXTERNAL_WAIT=1` (g-115-2678).**
 NEVER launch the suite with `run_in_background`. The Bash `timeout` caps at
 600000ms and kills the whole tree mid-chunk, leaving a log with no VERDICT that
-is byte-identical to one still running (guard-6148). Detach instead:
+is byte-identical to one still running (guard-6148@ayoai-mind). Detach instead:
 `nohup env MIND_AGENT=.. MIND_SID=.. STORAGE_BACKEND=local bash
 core/scripts/run-full-suite.sh > LOG 2>&1 < /dev/null &`. That shape commits you
 to two things. First, the `< /dev/null`: an inherited never-EOF stdin degrades
-the run into zero-shaped output (guard-5140). Second, POLLING via ScheduleWakeup,
+the run into zero-shaped output (guard-5140@ayoai-mind). Second, POLLING via ScheduleWakeup,
 because detaching forfeits the completion notification. That polling is
 schedule-wakeup-correctness Anti-pattern D (an untracked external wait), NOT the
 Anti-pattern A prohibition, which covers only harness-TRACKED jobs. Never combine
-the two shapes (guard-3892). **A WORKER MUST NOT DETACH: it VOIDS the run. Use
+the two shapes (guard-3892@ayoai-mind). **A WORKER MUST NOT DETACH: it VOIDS the run. Use
 trap 3's in-turn route** (`rationale/suite-run-voided-by-loop-merge.md`).
 To pace an in-turn sleep, use `EXTERNAL_WAIT=1 bash
 core/scripts/interruptible-sleep.sh <seconds>`. A BARE interruptible-sleep
@@ -334,7 +334,7 @@ two discriminators first:**
 **Remedy: chunks in FRESH processes**, which `run-full-suite.sh` already does
 (a single process cannot recover the handles; the manual recipe is in the
 rationale). Or wait for a quiet window with the fleet stopped. Enforced by
-`guard-1448`.
+`guard-1448@ayoai-mind`.
 
 ## Required Full-Suite Commands (per code area)
 
@@ -343,14 +343,14 @@ rationale). Or wait for a quiet window with the fleet stopped. Enforced by
 | Path touched | Full-suite command | Pass criterion |
 |---|---|---|
 | `core/scripts/*.py` (non-test) | `bash core/scripts/run-full-suite.sh` (covers all three testpaths + the invisible and domain halves). The narrower `python -m pytest core/scripts/tests` is fine for a targeted re-run but is NOT sufficient for a closure claim — see § Scope: THREE testpaths. | exit code 0, all collected tests pass |
-| `core/scripts/gates/capability.py`, `capability-gate.py`, or the defer→Unblock path in `aspirations.py` | ALSO run `bash core/scripts/tests/run-asp-257-suite.sh` — 4 of its 6 suites are `main()`-style files pytest collects 0 tests from, so pytest-green says NOTHING about them (g-115-2343 / rb-3678) | aggregator prints `6/6 suites passed` |
+| `core/scripts/gates/capability.py`, `capability-gate.py`, or the defer→Unblock path in `aspirations.py` | ALSO run `bash core/scripts/tests/run-asp-257-suite.sh` — 4 of its 6 suites are `main()`-style files pytest collects 0 tests from, so pytest-green says NOTHING about them (g-115-2343 / rb-3678@ayoai-mind) | aggregator prints `6/6 suites passed` |
 | Any change whose test coverage lives in a pytest-INVISIBLE file — a `main()`-style `.py` (no top-level `def test_`) **or any `.sh`, which pytest cannot collect at all**. List them with `bash core/scripts/tests/run-invisible-suites.sh --list`. | `bash core/scripts/tests/run-invisible-suites.sh` — dynamic population runner; known-reds are quarantined inline with their tracking goal IDs. `run-full-suite.sh` invokes it automatically (g-115-3957); run it directly only when you want the invisible half alone. | runner exits 0 (`N/N files passed, M quarantined`) |
 | `mind_api/src/*.py` | `STORAGE_BACKEND=local python -m pytest mind_api/tests -m "not daemon_integration"` — the fast targeted arm. `run-full-suite.sh` also collects this tree (g-115-6942), so a green full-suite run IS evidence about `mind_api/src`. | exit 0 |
 | `core/scripts/*.sh` (production wrapper) | Whatever the wrapper's daemon endpoint suite covers — typically `python -m pytest core/scripts/tests -k <endpoint>` | exit 0 |
 | `.claude/skills/*/SKILL.md` | Re-read the edited pseudocode + `bash core/scripts/domain-leak-check.sh`; if the change alters skill BEHAVIOR (not just prose), also `/verify-learning` for cross-skill grep checks. For BULK prose edits (extraction/reflow passes) ALSO run `py -3 core/scripts/line-class-diff-check.py <paths>` — report-only, per-class set-diff vs HEAD (g-115-7706: a bulk pass relocated front matter, blockquotes and bold directives while targeted tests, domain-leak-check AND the re-read were all green). Do NOT use `skill-evaluate.sh` here: it rates RUNTIME skill-on-goal performance, not a static SKILL.md edit. | re-read confirms intent; domain-leak-check clean; verify-learning passes if behavior changed; line-class diff reports no class removals |
 | `.claude/rules/*.md` | No automated check — re-read the rule and confirm wording matches intent | manual review |
 | `core/config/*.yaml` / `core/config/*.md` | Re-parse via affected consumers — `bash core/scripts/<consumer>.sh --dry-run` if available, otherwise `python -c "import yaml; yaml.safe_load(open('<path>'))"` | parse succeeds, no schema break |
-| **External domain + meta paths** — `world/scripts/**`, `world/conventions/**`, `meta/**`. Neither git-tracked framework nor a sibling product repo. | `STORAGE_BACKEND=local python3 -m pytest "$WORLD_PATH/scripts/tests"` (pin mandatory — guard-955), or the world's `run-domain-tests.sh` hook. **ENFORCED at close (g-353-75)**: `domain-suite-gate.py` in `iteration-close.sh do_verify` refuses `status=completed` when this unit wrote a `$WORLD_PATH/scripts` file since the claim and that suite is NEWLY red (per-box ratchet) or uncollectable (`--override-domain-suite "<why>"`, logged). **`full-suite-recommender.sh` CANNOT SEE THESE PATHS** (external, gitignored; it detects changes via git): its `no code changes detected` there means "I cannot see", not "nothing changed" — say the recommender was *blind*, not quiet (guard-1947; read-side inverse of rb-1699). | domain pytest exits 0; shell units pass except pre-existing environment-gated quarantines, which must be named |
+| **External domain + meta paths** — `world/scripts/**`, `world/conventions/**`, `meta/**`. Neither git-tracked framework nor a sibling product repo. | `STORAGE_BACKEND=local python3 -m pytest "$WORLD_PATH/scripts/tests"` (pin mandatory — guard-955@ayoai-mind), or the world's `run-domain-tests.sh` hook. **ENFORCED at close (g-353-75)**: `domain-suite-gate.py` in `iteration-close.sh do_verify` refuses `status=completed` when this unit wrote a `$WORLD_PATH/scripts` file since the claim and that suite is NEWLY red (per-box ratchet) or uncollectable (`--override-domain-suite "<why>"`, logged). **`full-suite-recommender.sh` CANNOT SEE THESE PATHS** (external, gitignored; it detects changes via git): its `no code changes detected` there means "I cannot see", not "nothing changed" — say the recommender was *blind*, not quiet (guard-1947@ayoai-mind; read-side inverse of rb-1699@ayoai-mind). | domain pytest exits 0; shell units pass except pre-existing environment-gated quarantines, which must be named |
 
 ### Product workspace (sibling repos under `AGENT_WRITE_PATH`)
 

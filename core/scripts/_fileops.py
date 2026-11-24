@@ -12,6 +12,9 @@ Imported by all write scripts to provide:
     increments, id allocation, dup checks, field updates).
 """
 
+import atexit
+import collections
+import contextlib
 import fnmatch
 import gzip
 import hashlib
@@ -23,6 +26,7 @@ import os
 import random
 import shutil
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -118,6 +122,36 @@ def _lock_backend():
         raise
 
 
+# Locks that guard a MACHINE-LOCAL file take a box-local lock ().
+# append_changelog appends base_dir/changelog.jsonl with a plain local open and
+# the sync layer never ships it (owncloud_sync._EXCLUDE_NAMES), yet every locked
+# write on every box took changelog.lock in the fleet-wide lock table, nested
+# inside its own lock (the world goal-store lock included), so the fleet queued
+# on one row to append to per-box files. The local lock still orders this box's
+# processes, and _write_queue its threads. Routing asks the backend whether the
+# guarded file is machine-local, so the lock returns to the fleet table if that
+# file is ever synced again.
+_BOX_LOCAL_LOCKS = {"changelog.lock": "changelog.jsonl"}
+
+
+def _lock_backend_for(lock_path):
+    """The backend for ONE lock op: a LocalBackend when `lock_path` guards a
+    file the active backend reports machine-local (_BOX_LOCAL_LOCKS), else
+    _lock_backend(). A backend that cannot classify the path keeps the
+    fleet-wide lock, the behaviour before this routing existed."""
+    backend = _lock_backend()
+    guarded = _BOX_LOCAL_LOCKS.get(Path(lock_path).name)
+    machine_local = getattr(backend, "_machine_local", None)
+    if guarded is None or machine_local is None:
+        return backend
+    try:
+        if machine_local(Path(lock_path).with_name(guarded)):
+            return LocalBackend()
+    except Exception:  # noqa: BLE001 -- unclassifiable: keep the fleet lock
+        pass
+    return backend
+
+
 def acquire_lock(lock_path, timeout=10, stale_seconds=30):
     """Acquire a file lock using atomic create. Breaks stale locks > stale_seconds (default 30s).
 
@@ -151,8 +185,8 @@ def acquire_lock(lock_path, timeout=10, stale_seconds=30):
         # create (never exists()+write — TOCTOU), the FileExistsError/PermissionError
         # POSIX-vs-Windows handling, and the stale-break all live there now.
         # Signature + semantics are unchanged for the 100+ callers of this function.
-        _lock_backend().acquire_lock(lock_path, timeout=timeout,
-                                     stale_seconds=stale_seconds)
+        _lock_backend_for(lock_path).acquire_lock(lock_path, timeout=timeout,
+                                                  stale_seconds=stale_seconds)
     except BaseException:
         release_turn(lock_path)
         raise
@@ -168,7 +202,7 @@ def release_lock(lock_path):
     stale-break recovers it, same as cross-process contention."""
     from _write_queue import release_turn
     try:
-        _lock_backend().release_lock(lock_path)
+        _lock_backend_for(lock_path).release_lock(lock_path)
     finally:
         release_turn(lock_path)
 
@@ -577,6 +611,13 @@ def save_history(path, base_dir, agent_name, summary=""):
     AND without FILEOPS_HISTORY_KEEP_LEGACY_WRITES=1, no snapshot lands
     at all.
 
+    Deferred write (g-115-15190): with FILEOPS_HISTORY_DEFER=1, inside a
+    deferred_history() block this function reads the file's bytes at the call,
+    under the caller's lock, and the block writes the snapshot after it ends, so
+    a fleet-wide lock is not held across the snapshot work. The refusals above
+    (cruft, blacklist, JSONL canary) still run at the call. Unset or 0, every
+    snapshot is written here, before the write, as always.
+
     Files matching _SNAPSHOT_BLACKLIST return early — no snapshot is
     taken in EITHER store. changelog.jsonl entries (written by
     append_changelog) still fire so the audit trail is preserved.
@@ -649,7 +690,11 @@ def save_history(path, base_dir, agent_name, summary=""):
 
     # Stage 2 authoritative write: new CAS-delta store. Default on.
     if os.environ.get("FILEOPS_HISTORY_USE_NEW_STORE", "1") != "0":
-        _save_to_history_store(path, base_dir, agent_name, summary)
+        if not _defer_history_snapshot(path, base_dir, agent_name, summary):
+            # Written here and now: first let this file's earlier deferred
+            # snapshots land, so the store takes them in the order they were read.
+            _DEFERRED.drain(path, timeout=_DEFER_INLINE_DRAIN_S)
+            _save_to_history_store(path, base_dir, agent_name, summary)
 
 
 def _save_legacy_gz_snapshot(path, base_dir, rel, agent_name, summary):
@@ -679,7 +724,8 @@ def _save_legacy_gz_snapshot(path, base_dir, rel, agent_name, summary):
     _prune_to_cap(history_dir, _get_snapshot_cap(base_dir, rel))
 
 
-def _save_to_history_store(path, base_dir, agent_name, summary):
+def _save_to_history_store(path, base_dir, agent_name, summary, *,
+                           content=None, stamp=None, delay_s=None):
     """Save a snapshot via the CAS-delta store (Stage 2 authoritative).
 
     Renamed from _shadow_write_to_history_store (Stage 1) — no longer
@@ -719,6 +765,11 @@ def _save_to_history_store(path, base_dir, agent_name, summary):
     unpruned" is a wrong-mechanism inference -- absence of mechanism A is
     not absence of retention. Measured against that premise 2026-08-24
     (g-115-7358) and falsified at the store level.
+
+    content, stamp and delay_s are set by the deferred writer: the bytes read
+    under the lock, the moment they were read (the manifest's name) and the
+    seconds since then (recorded in the telemetry row). Left None, the file is
+    read now and stamped now: the inline write.
     """
     if os.environ.get("FILEOPS_HISTORY_USE_NEW_STORE", "1") == "0":
         return
@@ -730,9 +781,11 @@ def _save_to_history_store(path, base_dir, agent_name, summary):
     ok = False
     try:
         import _history_store
-        content = path.read_bytes()
+        if content is None:
+            content = path.read_bytes()
         manifest_path = _history_store.save(
             path, content, base_dir, agent=agent_name, summary=summary,
+            **({} if stamp is None else {"timestamp": stamp}),
         )
         manifest = _history_store._read_manifest(manifest_path)
         new_encoding = manifest.get("encoding")
@@ -746,7 +799,195 @@ def _save_to_history_store(path, base_dir, agent_name, summary):
         path, base_dir, agent_name,
         ok=ok, encoding=new_encoding, size_bytes=new_size_bytes,
         chain_length=new_chain_length, error=error,
+        delay_s=delay_s,
     )
+
+
+# ---------------------------------------------------------------------------
+# Deferred history snapshots ()
+# ---------------------------------------------------------------------------
+# A store written under a fleet-wide lock used to take its snapshot inside the
+# lock, so every peer queued for that store waited out the snapshot's chain
+# resolve, diff, gzip and writes. With FILEOPS_HISTORY_DEFER=1, inside a
+# deferred_history() block, save_history() reads the bytes under the lock (they
+# are what the write is about to replace) and the block writes them once the
+# lock is free, on one ordered thread. Every snapshot is still written: guard-7467 makes them the
+# recovery layer for a peer's content, so none is skipped or coalesced.
+# Rationale (WHY after the lock, one ordered thread, a switch and not a default):
+# core/config/rationale/history-snapshot-deferral.md
+
+_DEFER_MAX_JOBS = 32                  # snapshots queued or running before a block writes its own
+_DEFER_MAX_BYTES = 256 * 1024 * 1024  # bytes of snapshots queued or running, same bound
+_DEFER_INLINE_DRAIN_S = 60            # a snapshot written inline waits this long for its file's queued ones
+_DEFER_EXIT_DRAIN_S = 25              # process exit waits this long for the queue to empty
+
+# .jobs holds the snapshots read in the open block; the attribute is absent outside one.
+_DEFER_SCOPE = threading.local()
+
+_DeferredSnapshot = collections.namedtuple(
+    "_DeferredSnapshot", "path base_dir agent summary content stamp captured")
+
+
+def _history_defer_enabled():
+    """Whether a snapshot read under a lock may be written after it.
+
+    Only when FILEOPS_HISTORY_DEFER=1: a deferred snapshot gives up the write-ahead
+    guarantee, so it is a switch and not a default (rationale file above).
+    """
+    return os.environ.get("FILEOPS_HISTORY_DEFER") == "1"
+
+
+def _defer_history_snapshot(path, base_dir, agent_name, summary):
+    """Read path now, for a snapshot the open deferred_history() block will write.
+
+    True when the bytes are read and queued for the end of the block. False when
+    the caller writes its snapshot itself: no open block, deferral off, or the
+    file unreadable (the inline write then records that failure as it always did).
+    """
+    jobs = getattr(_DEFER_SCOPE, "jobs", None)
+    if jobs is None or not _history_defer_enabled():
+        return False
+    try:
+        import _history_store
+        jobs.append(_DeferredSnapshot(
+            path, base_dir, agent_name, summary, path.read_bytes(),
+            _history_store._now_iso(), time.monotonic()))
+    except Exception:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def deferred_history():
+    """Write the snapshots taken inside this block after the block ends.
+
+    Wrap the whole critical section, from the lock acquire to the lock release,
+    so the block ends once the lock is free. Re-entrant: only the outermost block
+    writes. Outside a block, or with FILEOPS_HISTORY_DEFER unset, save_history()
+    writes inline exactly as before.
+    """
+    outer = getattr(_DEFER_SCOPE, "jobs", None) is None
+    if outer:
+        _DEFER_SCOPE.jobs = []
+    try:
+        yield
+    finally:
+        if outer:
+            jobs, _DEFER_SCOPE.jobs = _DEFER_SCOPE.jobs, None
+            _dispatch_deferred(jobs)
+
+
+def _dispatch_deferred(jobs):
+    """Queue a block's snapshots in the order they were read. Never raises."""
+    for job in jobs:
+        try:
+            if not _DEFERRED.submit(job):
+                # Queue full: write it here, after the lock, behind its file's queued ones.
+                _DEFERRED.drain(job.path, timeout=_DEFER_INLINE_DRAIN_S)
+                _write_deferred_snapshot(job)
+        except Exception as e:
+            print(f"[_fileops] deferred history snapshot of {job.path} not written: "
+                  f"{type(e).__name__}: {e}", file=sys.stderr)
+
+
+def _write_deferred_snapshot(job):
+    _save_to_history_store(
+        job.path, job.base_dir, job.agent, job.summary,
+        content=job.content, stamp=job.stamp,
+        delay_s=time.monotonic() - job.captured)
+
+
+class _DeferredHistoryWriter:
+    """One daemon thread that writes queued snapshots in the order they arrive.
+
+    One thread, not one per file: a delta is taken against its file's newest
+    manifest, so two saves of one file must not overlap, and first-in first-out
+    gives that without a table of per-file locks. The thread exits when the queue
+    is empty and the next submit starts a new one, so an idle process holds none.
+    """
+
+    def __init__(self):
+        self._cv = threading.Condition()
+        self._queue = collections.deque()
+        self._active = None
+        self._pending_bytes = 0
+        self._thread = None
+        self._exit_hook = False
+
+    def submit(self, job):
+        """Queue job. False when the queue is full or no thread could be started."""
+        with self._cv:
+            busy = len(self._queue) + (self._active is not None)
+            if busy and (busy >= _DEFER_MAX_JOBS
+                         or self._pending_bytes + len(job.content) > _DEFER_MAX_BYTES):
+                return False
+            self._queue.append(job)
+            self._pending_bytes += len(job.content)
+            if self._thread is None or not self._thread.is_alive():
+                try:
+                    self._start()
+                except RuntimeError:  # the interpreter is shutting down: no new threads
+                    self._queue.pop()
+                    self._pending_bytes -= len(job.content)
+                    return False
+        return True
+
+    def _start(self):
+        if not self._exit_hook:
+            atexit.register(self._drain_at_exit)
+            self._exit_hook = True
+        self._thread = threading.Thread(
+            target=self._run, name="history-snapshot-writer", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while True:
+            with self._cv:
+                if not self._queue:
+                    self._thread = None
+                    self._cv.notify_all()
+                    return
+                job = self._queue.popleft()
+                self._active = job
+            try:
+                _write_deferred_snapshot(job)
+            finally:
+                with self._cv:
+                    self._active = None
+                    self._pending_bytes -= len(job.content)
+                    self._cv.notify_all()
+
+    def _holds(self, path):
+        held = list(self._queue)
+        if self._active is not None:
+            held.append(self._active)
+        return any(path is None or j.path == path for j in held)
+
+    def drain(self, path=None, timeout=None):
+        """Wait until nothing is queued or running (for path alone, when given).
+
+        True when it emptied, False when timeout ran out first."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        with self._cv:
+            while self._holds(path):
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    return False
+                self._cv.wait(left)
+        return True
+
+    def _drain_at_exit(self):
+        if not self.drain(timeout=_DEFER_EXIT_DRAIN_S):
+            print(f"[_fileops] exiting with history snapshots still unwritten "
+                  f"({len(self._queue)} queued)", file=sys.stderr)
+
+
+_DEFERRED = _DeferredHistoryWriter()
+
+
+def drain_deferred_history(timeout=None):
+    """Wait until every deferred snapshot this process queued is written. True when it is."""
+    return _DEFERRED.drain(timeout=timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -1136,6 +1377,44 @@ def _validate_no_surrogates(item, path_for_error):
 
 
 # ---------------------------------------------------------------------------
+# Owner-address store gate (, guard-4061)
+# ---------------------------------------------------------------------------
+# The JSONL store-write chokepoint for the owner's personal address: judged by
+# owner_pii_store_gate for the five authored stores (its GATED_STORES), a file-name
+# comparison for every other JSONL path. It FAILS OPEN on every failure of its own:
+# the module is imported at call time, and a missing or broken one is said once on
+# stderr (guard-3737) and then ignored, so it can never stop a store write.
+
+_OWNER_PII_GATE = None      # None: not tried in this process yet; False: unavailable
+
+
+def _owner_pii_gate():
+    global _OWNER_PII_GATE
+    if _OWNER_PII_GATE is None:
+        try:
+            import owner_pii_store_gate as _gate
+            _OWNER_PII_GATE = _gate
+        except Exception as exc:
+            _OWNER_PII_GATE = False
+            print("owner-pii-store-gate: UNAVAILABLE (" + type(exc).__name__ + "); store writes are NOT "
+                  "checked for the owner's address in this process", file=sys.stderr)
+    return _OWNER_PII_GATE or None
+
+
+def _owner_pii_check_append(path, records, op):
+    """Raise owner_pii_store_gate.OwnerPiiRefused when an append would ADD the owner's address to an authored store."""
+    gate = _owner_pii_gate()
+    if gate is not None:
+        gate.check_append(path, records, op=op)
+
+
+def _owner_pii_guard_rewrite(path, write_to_handle, op):
+    """write_to_handle itself, or the callback that judges the whole text before the backend publishes it."""
+    gate = _owner_pii_gate()
+    return write_to_handle if gate is None else gate.guard_rewrite(path, write_to_handle, op=op)
+
+
+# ---------------------------------------------------------------------------
 # Atomic Write with OneDrive-Lock Fallback (, hoisted)
 # ---------------------------------------------------------------------------
 # OneDrive Files-On-Demand reparse points block os.replace with WinError 5
@@ -1204,6 +1483,10 @@ def _atomic_write_with_fallback(target_path, write_to_handle, *,
     # returns the contention DATA; the three orchestration concerns below stay
     # here because they reference _fileops module state (META/WORLD telemetry
     # dirs, .history restore) that the domain-free backend must not import.
+    if _is_jsonl_path(target_path):
+        # : the owner-address store gate judges the whole text before the backend publishes it.
+        write_to_handle = _owner_pii_guard_rewrite(
+            target_path, write_to_handle, fallback_counter_key or "rewrite")
     result = get_backend().atomic_write(
         target_path, write_to_handle, max_retries=max_retries)
 
@@ -1280,7 +1563,7 @@ def _record_contention_telemetry(target_path, retry_count, wall_clock_ms,
 
 def _record_history_save_telemetry(path, base_dir, agent_name, *,
                                     ok, encoding, size_bytes, chain_length,
-                                    error):
+                                    error, delay_s=None):
     """Append a history-save outcome to meta/history-save-telemetry.jsonl.
 
     Stage 2 (renamed from _record_shadow_telemetry — the writes are no
@@ -1300,6 +1583,8 @@ def _record_history_save_telemetry(path, base_dir, agent_name, *,
       size_bytes    — uncompressed source bytes (None when ok=False)
       chain_length  — 0 for full anchors, N>0 for delta-chain depth
       error         — "{ExcClass}: {message}" string when ok=False, else None
+      deferred      — True, only on a snapshot written after its lock was released
+      delay_s       — seconds from reading the bytes to finishing the write; with deferred
 
     Read with: jq -c '.' <META_DIR>/history-save-telemetry.jsonl
     Delta hit rate: jq -s 'group_by(.encoding) | map({k:.[0].encoding, n:length})' ...
@@ -1320,6 +1605,9 @@ def _record_history_save_telemetry(path, base_dir, agent_name, *,
             "chain_length": chain_length,
             "error": error,
         }
+        if delay_s is not None:
+            record["deferred"] = True
+            record["delay_s"] = round(delay_s, 2)
         with open(telemetry_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=True) + "\n")
     except Exception:
@@ -2042,6 +2330,7 @@ def locked_append_jsonl(path, item):
     lock_path = path.with_suffix(".lock")
     # : validate BEFORE acquiring the lock.
     _validate_no_surrogates(item, path)
+    _owner_pii_check_append(path, (item,), "locked_append_jsonl")  # 
     acquire_lock(lock_path)
     try:
         agent = _agent_name()
@@ -2105,6 +2394,7 @@ def locked_append_jsonl_many(path, items):
     # first, or one bad row poisons the batch after the lock is held.
     for it in items:
         _validate_no_surrogates(it, path)
+    _owner_pii_check_append(path, items, "locked_append_jsonl_many")  # 
     acquire_lock(lock_path)
     try:
         agent = _agent_name()
@@ -2338,6 +2628,8 @@ def locked_append_jsonl_with_allocator(path, build_record_fn, *, initial=None):
 
             # Validate post-build, pre-append
             _validate_no_surrogates(new_record, path)
+            _owner_pii_check_append(
+                path, (new_record,), "locked_append_jsonl_with_allocator")  # 
 
             # Append via the backend. LocalBackend keeps the O(1) raw append (the
             # perf advantage over locked_modify_jsonl); OwnCloudBackend does a

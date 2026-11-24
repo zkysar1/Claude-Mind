@@ -1217,14 +1217,19 @@ _FIRING_EXTRA: dict = {}
 def _emit(decision: str, goal_id: str, override: str | None, **fields) -> dict:
     doc = {"gate": GATE_ID, "decision": decision, "goal_id": goal_id}
     doc.update(fields)
+    # "error" is this gate's own word for "could not complete, allowed"; the telemetry
+    # enum has no such value (the bare string was coerced to fail_open, reason dropped).
+    faulted = decision == "error"
     try:
-        _gate_log(GATE_ID, decision, caller="iteration-close.sh do_verify",
+        _gate_log(GATE_ID, "fail_open" if faulted else decision,
+                  caller="iteration-close.sh do_verify",
                   trigger_matched=bool(fields.get("touched")),
                   payload={"goal_id": goal_id, "runner": fields.get("runner"),
                            "rc": fields.get("rc"), "touched": len(fields.get("touched") or []),
                            "peer_touched": len(fields.get("peer_touched") or [])},
                   override_reason=override if decision == "override" else None,
-                  extra=dict(_FIRING_EXTRA) or None)
+                  extra=dict(_FIRING_EXTRA) or None,
+                  gate_error=fields.get("reason") if faulted else None)
     except Exception:  # noqa: BLE001 — telemetry must never break the gate
         pass
     print(json.dumps(doc, ensure_ascii=False))

@@ -102,9 +102,9 @@ verdict it recognises.
 **Capture is in the WRAPPER, after the mutation loop — not in `apply()`, which is where it
 looks like it belongs.** `apply()` computes a mutation PLAN and returns it; the wrapper
 executes it via `guardrails-update-field.sh` and the engine never writes the store
-(guard-832). A recorder inside `apply()` would log verdicts that were merely COMPUTED,
+(guard-832@ayoai-mind). A recorder inside `apply()` would log verdicts that were merely COMPUTED,
 including plans the wrapper then failed to execute — manufacturing exactly the fiction this
-ledger exists to measure. That is guard-4238's adjacent trap. The capture is therefore gated
+ledger exists to measure. That is guard-4238@ayoai-mind's adjacent trap. The capture is therefore gated
 on `exec_rc=0` after the loop, and is `apply`-only: `restore` un-does a prior verdict rather
 than rendering a new one.
 
@@ -113,7 +113,7 @@ than rendering a new one.
 The two surfaces above judge reasoning-bank entries and guardrails, and those stores barely
 declare confidence (the caveat above), so their rows are null on the x-axis. The tree index
 does declare it. This surface feeds the tree from the hypothesis lane, which is the truth
-surface that fires most often (g-306-553, from rb-12446). The link is the pipeline field
+surface that fires most often (g-306-553, from rb-12446@ayoai-mind). The link is the pipeline field
 `tests_node` = `{key, stance}`, written at formation; the resolver adds `node_verdict`. Schema:
 `pipeline.md` § Tested-Node Link.
 
@@ -133,16 +133,16 @@ separates the two causes of a null `declared_confidence`: a node that declares n
 key that names no node.
 
 **A bare CORRECTED is never mapped to `refuted`.** A prediction can miss its criterion while the
-mechanism it rested on held (guard-2728), so only the resolver's `node_verdict` scores it.
-CONFIRMED is matched exactly (guard-654). Mapping it without the stance would score a confirmed
+mechanism it rested on held (guard-2728@ayoai-mind), so only the resolver's `node_verdict` scores it.
+CONFIRMED is matched exactly (guard-654@ayoai-mind). Mapping it without the stance would score a confirmed
 challenge as a survival: that is the polarity inversion g-115-9063 found on the adjudication
 surface.
 
 **Capture is in the WRAPPERS, after the daemon's 200, not in the daemon.** `judge_model` and
-`harness` must describe the resolver, and the daemon process cannot know them (guard-742 was
+`harness` must describe the resolver, and the daemon process cannot know them (guard-742@ayoai-mind was
 weighed on this point). The daemon answers 200 only after its locked write of the pipeline
 store, so a row never outlives a resolution that failed. The wrapper parses `record` only
-(guard-4578), second-guesses nothing (guard-582), sends its own stdout to stderr and swallows
+(guard-4578@ayoai-mind), second-guesses nothing (guard-582@ayoai-mind), sends its own stdout to stderr and swallows
 every failure, so the record it prints and its exit code cannot change. The move is refused on
 an already-resolved record, so each resolution records at most once.
 
@@ -175,7 +175,7 @@ empty at any N. g-306-553 calibrates the TREE instead, since it is the store tha
 field. It does so through the hypothesis lane above, the one tree-facing truth surface that
 fires with volume. Before wiring any surface, cross two facts: does the judged store carry the
 field, and does the surface actually fire (count its invocations)? Either fact alone still
-leaves every row null (rb-12446).
+leaves every row null (rb-12446@ayoai-mind).
 
 ## Cross-references
 

@@ -59,6 +59,21 @@ os.environ.pop("TREE_RETRIEVAL_SPOOLED", None)
 # lane writes its trace row through `_retrieval_trace.store_name()`, which
 # branches on it. Pin OFF; core/scripts/tests/conftest.py does the same.
 os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
+# And the designated-minter gate (): `store.append()` answers 403
+# `designated_minter_only` for a reasoning-bank / guardrails append when
+# MIND_API_DESIGNATED_MINTER is present and names another box, and it reads the
+# variable per request. Measured with the variable engaged in the pytest process:
+# 65 tests in 8 files went red on appends that have nothing to do with the gate
+# (52 in 6 files under this tree, 13 in 2 under core/scripts/tests). Blank is the
+# gate's own "no designated minter" reading, and it is a PIN rather than a pop on
+# purpose: a daemon a test spawns runs `_load_env_local`, which only fills a
+# variable that is ABSENT, so a pop would let the real `.env.local` arm the gate
+# inside that daemon. The gate's own tests opt in with monkeypatch.setenv / env=
+# (test_runtime_store_designated_minter and its siblings). Same shape as the pins
+# above: the box's live setting must not decide what a hermetic test observes.
+# core/scripts/tests/conftest.py does the same; test_designated_minter_suite_hermetic
+# pins both, plus the invisible-suite runner's mirror.
+os.environ["MIND_API_DESIGNATED_MINTER"] = ""
 
 
 # Suppress the daemon stale-code check for the whole pytest session
@@ -147,6 +162,15 @@ os.environ["RT_STALENESS_WARNED"] = "1"
 for _leaky in ("MIND_WORLD", "MIND_META", "BODY_WM_PATH", "MIND_SID",
                "BODY_ROLE", "MIND_CHECKPOINT_PATH"):
     os.environ.pop(_leaky, None)
+
+#  (mirror of core/scripts/tests/conftest.py): in a checkout with no agent
+# config, provision a throwaway META/WORLD tier so one module that joins them at import
+# cannot abort collection of the whole run. A no-op on a configured box. The tier lives on
+# _paths.META_DIR / WORLD_DIR alone and sets NO env var: an MIND_WORLD value would outrank
+# the per-test tmp local-paths.conf every fixture below isolates through.
+# The helper lives beside _bash_helpers in core/scripts/tests (on sys.path since line 35).
+import _bare_checkout_tier  # noqa: E402
+_bare_checkout_tier.install_if_unconfigured()
 
 
 # --- Per-test env restore () ------------------------------------

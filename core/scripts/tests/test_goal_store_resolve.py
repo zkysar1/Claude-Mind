@@ -420,3 +420,296 @@ def test_verify_source_help_text_names_the_blocked_remedy():
     assert 'defer_reason \\"human_blocked:' in src
     assert "aspirations-release.sh $GOAL_ID --source $SOURCE" in src
     assert "create-blocker.sh --help" in src
+
+
+# ------------------------------------------------------------------ still-mine ()
+#
+# Five measured cases on four goals where a Body's claim was gone while it still held the unit
+# (core/config/rationale/worker-claim-lost-mid-unit.md). A cleared claim (, )
+# reads status pending with no claim stamp and the first Body's executed_by_sid; a late write over
+# a live executor () reads another session's claim stamp over the executor's own
+# execution stamp. The wake text's reverse lookup is `--goal-field claimed_by_sid <sid>`.
+
+G1 = "g-374-2558"
+ME = "7739bb1e-ba0e-48e6-811d-765d2a97d3b1"
+ME_BARE = ME.replace("-", "")
+OTHER = "d73dc1eb-1111-4222-8333-444455556666"
+UNIT_START = "2026-11-23T14:16:10"  # the checkpoint's selected_at, a few seconds after the claim
+
+
+def _unit(**over):
+    """A goal this session claimed with --start and has not closed."""
+    row = {"id": G1, "goal_id": G1, "source": "world", "status": "in-progress", "claimed_by": "alpha",
+           "claimed_by_sid": ME, "claimed_at": "2026-11-23T14:16:06", "executed_by": "alpha",
+           "executed_by_sid": ME, "started": "2026-11-23T14:16:06", "outcome_note": "x" * 5000}
+    row.update(over)
+    return row
+
+
+# ---------------------------------------------- recurring goals ()
+
+def _recurring(**over):
+    """A recurring goal as it reads after another session closed the occurrence: pending again."""
+    row = _g369(status="pending", recurring=True, lastAchievedAt="2026-11-23T15:31:25",
+                completed_by_sid=COMPLETER)
+    row.pop("completed_at", None)
+    row.update(over)
+    return row
+
+
+def _no_claim(**over):
+    """The same goal after a sweep or a release popped the claim triple ( at 18:48)."""
+    row = _unit(**{"status": "pending", **over})
+    for k in ("claimed_by", "claimed_by_sid", "claimed_at"):
+        row.pop(k, None)
+    return row
+
+
+@pytest.mark.parametrize("spelling", [ME, ME_BARE, ME.upper()], ids=["dashed", "bare", "upper"])
+def test_a_claim_stamped_with_this_session_is_held(spelling):
+    assert _gsr.claim_state(_unit(), spelling)[0] == "held"
+
+
+def test_a_popped_claim_with_this_session_still_the_executor_is_cleared():
+    verdict, evidence = _gsr.claim_state(_no_claim(), ME)
+    assert verdict == "cleared"
+    # Scalars only: the record carries a 5 KB outcome_note and this prints into the Body's context.
+    assert set(evidence) == {"status", "claimed_by", "claimed_by_sid", "executed_by_sid", "claimed_at"}
+    assert evidence["status"] == "pending" and evidence["claimed_by_sid"] is None
+
+
+def test_another_sessions_claim_over_a_goal_it_started_is_taken():
+    verdict, evidence = _gsr.claim_state(_unit(claimed_by_sid=OTHER, executed_by_sid=OTHER), ME)
+    assert verdict == "taken"
+    assert evidence["claimed_by_sid"] == "d73dc1eb", "another session's id is cut to the 8 a board post needs"
+
+
+def test_another_sessions_claim_over_a_goal_this_session_still_executes_is_overwritten():
+    """: claimed_by named the stale writer while executed_by and started were the live
+    executor's. The executor must not be told to hand its work off."""
+    assert _gsr.claim_state(_unit(claimed_by_sid=OTHER), ME)[0] == "overwritten"
+
+
+def test_a_popped_claim_after_another_session_started_it_is_taken():
+    assert _gsr.claim_state(_no_claim(executed_by_sid=OTHER), ME)[0] == "taken"
+
+
+@pytest.mark.parametrize("status", ["skipped", "expired", "superseded", "decomposed", "Skipped"])
+@pytest.mark.parametrize("make", [_unit, _no_claim], ids=["with-stamps", "popped"])
+def test_a_goal_that_left_the_queue_is_closed_whatever_the_stamps(make, status):
+    assert _gsr.claim_state(make(status=status), ME)[0] == "closed"
+
+
+@pytest.mark.parametrize("record", [
+    _unit(claimed_by_sid=None),                  # a name with no sid: an absent sid fails closed (guard-2889)
+    _no_claim(executed_by_sid=None),             # nothing says who started it
+    _unit(status="pending"),                     # this session's stamp on a goal that is not in progress
+    _no_claim(status="blocked"),                 # someone blocked it: not a shape the cases measured
+    _no_claim(status="completed"),               # completed_elsewhere() owns completed goals
+    {**_no_claim(), "claimed_by": "alpha"},      # a name beside no sid key at all
+], ids=["name-no-sid", "no-executor", "stamp-on-pending", "blocked", "completed", "name-only"])
+def test_a_shape_nothing_measured_is_unknown(record):
+    assert _gsr.claim_state(record, ME)[0] == "unknown"
+
+
+@pytest.mark.parametrize("record,sid", [(None, ME), ([], ME), ("x", ME), (_unit(), ""), (_unit(), None)])
+def test_no_record_or_no_session_is_unknown_here_too(record, sid):
+    assert _gsr.claim_state(record, sid) == ("unknown", {})
+
+
+def test_a_recurring_goal_needs_the_unit_start_before_it_reads_cleared():
+    """A recurring goal's CLOSE also pops the claim and sets it pending again, so a popped claim is
+    ambiguous without the start of the unit to date the last close against."""
+    rec = _no_claim(recurring=True, lastAchievedAt="2026-11-23T02:00:00", completed_by_sid=OTHER.replace("-", ""))
+    assert _gsr.claim_state(rec, ME)[0] == "unknown"
+    assert _gsr.claim_state(rec, ME, UNIT_START)[0] == "cleared"
+
+
+def test_a_recurring_goal_closed_by_this_session_since_the_unit_started_is_not_lost():
+    rec = _no_claim(recurring=True, lastAchievedAt="2026-11-23T14:30:00", completed_by_sid=ME_BARE)
+    assert _gsr.claim_state(rec, ME, UNIT_START)[0] == "completed-by-self"
+    assert _gsr.claim_state({**rec, "completed_by_sid": OTHER.replace("-", "")}, ME, UNIT_START)[0] == "unknown"
+
+
+def test_the_start_of_the_unit_is_compared_with_a_minute_of_slack():
+    """selected_at lands after the claim, so a close stamped in the minute before it is this unit's."""
+    near = _no_claim(recurring=True, lastAchievedAt="2026-11-23T14:15:30", completed_by_sid=ME_BARE)
+    far = _no_claim(recurring=True, lastAchievedAt="2026-11-23T14:14:00", completed_by_sid=ME_BARE)
+    assert _gsr.claim_state(near, ME, UNIT_START)[0] == "completed-by-self"
+    assert _gsr.claim_state(far, ME, UNIT_START)[0] == "cleared"
+
+
+@pytest.mark.parametrize("since", ["", "not a time", None])
+def test_an_unreadable_unit_start_is_no_start(since):
+    assert _gsr.claim_state(_no_claim(recurring=True), ME, since)[0] == "unknown"
+
+
+def test_a_goal_another_session_completed_is_completed_elsewhere_before_any_claim_reading():
+    assert _gsr.still_mine(_g369(), TAKER_ENV)[0] == "completed-elsewhere"
+    assert _gsr.still_mine(_g369(), COMPLETER_ENV)[0] == "completed-by-self"
+    assert _gsr.still_mine(_unit(), ME)[0] == "held"
+    assert _gsr.still_mine(_no_claim(), ME)[0] == "cleared"
+
+
+def test_every_verdict_names_a_branch_and_the_branches_are_the_ones_the_convention_has():
+    seen = {"held", "completed-by-self", "unknown", "no-unit", "completed-elsewhere", "cleared",
+            "overwritten", "taken", "closed"}
+    assert set(_gsr.BRANCHES) == seen
+    assert set(_gsr.BRANCHES.values()) == {"continue", "stop", "re-assert", "contest", "salvage"}
+    conv = (CORE_SCRIPTS.parents[1] / "core" / "config" / "conventions" / "worker-loop-rare-branches.md").read_text(encoding="utf-8")
+    for branch in set(_gsr.BRANCHES.values()) - {"continue"}:
+        assert f"branch={branch}" in conv, f"the Claim lost mid-unit section lost its {branch} branch"
+
+
+def _still(monkeypatch, capsys, rows, *, held=frozenset(), ckpt=None, args=("--goal", G1, "--still-mine")):
+    """Run the helper against a fake per-goal query, reverse lookup and checkpoint."""
+    calls = {"holds": 0}
+
+    def holds(sid):
+        calls["holds"] += 1
+        return held
+
+    monkeypatch.setattr(_gsr, "_query_holders", lambda goal_id: {r["source"]: r for r in rows if r["id"] == goal_id})
+    monkeypatch.setattr(_gsr, "_holds_by_sid", holds)
+    monkeypatch.setattr(_gsr, "_read_checkpoint", lambda: ckpt)
+    rc = _gsr.main(["goal-store-resolve.py", *args, "--source", "world", "--sid", ME])
+    out = capsys.readouterr().out
+    return rc, json.loads(out), out, calls
+
+
+def test_main_a_held_claim_continues_and_asks_no_second_question(monkeypatch, capsys):
+    rc, line, out, calls = _still(monkeypatch, capsys, [_unit()])
+    assert (rc, line["verdict"], line["branch"]) == (1, "held", "continue")
+    assert "confirmed" not in line and calls["holds"] == 0
+    assert len(out) < 1000, "the outcome_note must not ride the verdict into the caller's context"
+
+
+@pytest.mark.parametrize("rows,verdict,branch", [
+    ([_no_claim()], "cleared", "re-assert"),
+    ([_unit(claimed_by_sid=OTHER)], "overwritten", "contest"),
+    ([_unit(claimed_by_sid=OTHER, executed_by_sid=OTHER)], "taken", "salvage"),
+], ids=["cleared", "overwritten", "taken"])
+def test_main_a_loss_needs_the_reverse_lookup_to_agree(monkeypatch, capsys, rows, verdict, branch):
+    rc, line, _, calls = _still(monkeypatch, capsys, rows)
+    assert (rc, line["verdict"], line["branch"], line["confirmed"]) == (0, verdict, branch, True)
+    assert calls["holds"] == 1
+
+
+def test_main_a_reverse_lookup_that_finds_the_goal_overrules_the_loss(monkeypatch, capsys):
+    """A loss is a negative conclusion about the Body's own state: two independent readings, or no
+    conclusion. The lookup filters on the claim stamp, the first read on the goal id."""
+    rc, line, _, _ = _still(monkeypatch, capsys, [_no_claim()], held={G1})
+    assert (rc, line["verdict"], line["branch"], line["confirmed"]) == (2, "unknown", "continue", False)
+
+
+def test_main_a_reverse_lookup_that_cannot_answer_leaves_the_loss_standing(monkeypatch, capsys):
+    rc, line, _, _ = _still(monkeypatch, capsys, [_no_claim()], held=None)
+    assert (rc, line["verdict"], line["confirmed"]) == (0, "cleared", None)
+
+
+def test_main_a_closed_goal_needs_no_second_reading(monkeypatch, capsys):
+    """A goal that left the queue is read off its own status: no claim stamp is in question."""
+    rc, line, _, calls = _still(monkeypatch, capsys, [_no_claim(status="skipped")])
+    assert (rc, line["verdict"], line["branch"]) == (0, "closed", "salvage")
+    assert "confirmed" not in line and calls["holds"] == 0
+
+
+def test_main_a_goal_another_session_completed_stops(monkeypatch, capsys):
+    monkeypatch.setattr(_gsr, "_query_holders", lambda goal_id: {"world": _g369()})
+    monkeypatch.setattr(_gsr, "_holds_by_sid", lambda sid: pytest.fail("a completed goal needs no reverse lookup"))
+    monkeypatch.setattr(_gsr, "_read_checkpoint", lambda: None)
+    rc = _gsr.main(["goal-store-resolve.py", "--goal", G369, "--source", "world", "--sid", TAKER_ENV, "--still-mine"])
+    line = json.loads(capsys.readouterr().out)
+    assert (rc, line["verdict"], line["branch"]) == (0, "completed-elsewhere", "stop")
+
+
+@pytest.mark.parametrize("rows", [[], [_unit(read_from="peer-mirror-unverified")], [_unit(id="g-374-1415")]],
+                         ids=["no-rows", "peer-mirror-row", "other-goal"])
+def test_main_no_clean_read_of_this_goal_is_unknown_and_carries_on(monkeypatch, capsys, rows):
+    rc, line, _, _ = _still(monkeypatch, capsys, rows)
+    assert (rc, line["verdict"], line["branch"]) == (2, "unknown", "continue")
+
+
+def test_main_the_checkpoint_dates_the_unit_for_a_recurring_goal(monkeypatch, capsys):
+    rec = _no_claim(recurring=True, lastAchievedAt="2026-11-23T02:00:00", completed_by_sid=OTHER.replace("-", ""))
+    rc, line, _, _ = _still(monkeypatch, capsys, [rec], ckpt={"goal_id": G1, "selected_at": UNIT_START})
+    assert (rc, line["verdict"]) == (0, "cleared")
+    # a checkpoint naming ANOTHER goal dates nothing: a close the Body cannot rule out reads unknown
+    rc, line, _, _ = _still(monkeypatch, capsys, [rec], ckpt={"goal_id": "g-374-1415", "selected_at": UNIT_START})
+    assert (rc, line["verdict"]) == (2, "unknown")
+    rc, line, _, _ = _still(monkeypatch, capsys, [rec], ckpt=None)
+    assert (rc, line["verdict"]) == (2, "unknown")
+
+
+def test_stranded_unit_without_a_checkpoint_or_after_the_close_is_no_unit(monkeypatch, capsys):
+    for ckpt in (None, {}, {"goal_id": ""}, {"goal_id": G1, "phase_completed": "verify"}):
+        monkeypatch.setattr(_gsr, "_query_holders", lambda goal_id: pytest.fail("no unit, no store read"))
+        monkeypatch.setattr(_gsr, "_read_checkpoint", lambda ckpt=ckpt: ckpt)
+        rc = _gsr.main(["goal-store-resolve.py", "--sid", ME, "--stranded-unit"])
+        line = json.loads(capsys.readouterr().out)
+        assert (rc, line["verdict"], line["branch"]) == (1, "no-unit", "continue"), ckpt
+
+
+def test_stranded_unit_reads_the_unit_the_checkpoint_names_and_needs_no_goal_flag(monkeypatch, capsys):
+    ckpt = {"goal_id": G1, "source": "world", "phase": "selected", "selected_at": UNIT_START}
+    rc, line, _, _ = _still(monkeypatch, capsys, [_no_claim()], ckpt=ckpt, args=("--stranded-unit",))
+    assert (rc, line["goal"], line["verdict"], line["branch"]) == (0, G1, "cleared", "re-assert")
+    rc, line, _, _ = _still(monkeypatch, capsys, [_unit()], ckpt=ckpt, args=("--stranded-unit",))
+    assert (rc, line["verdict"]) == (1, "held")
+    # a unit mid-close (a phase other than verify) is still a unit
+    rc, line, _, _ = _still(monkeypatch, capsys, [_unit(claimed_by_sid=OTHER, executed_by_sid=OTHER)],
+                            ckpt={**ckpt, "phase_completed": "tree-update"}, args=("--stranded-unit",))
+    assert (rc, line["verdict"]) == (0, "taken")
+
+
+def test_the_checkpoint_reader_parses_the_wrapper_output_and_fails_open(monkeypatch):
+    def fake(stdout, rc=0):
+        monkeypatch.setattr(_gsr, "subprocess", types.SimpleNamespace(
+            run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, rc, stdout, "")))
+    fake('{"goal_id": "g-1-1", "selected_at": "2026-11-23T14:16:10"}')
+    assert _gsr._read_checkpoint() == {"goal_id": "g-1-1", "selected_at": "2026-11-23T14:16:10"}
+    for out, rc in (("null", 0), ("garbage", 0), ("[]", 0), ("{}", 1)):
+        fake(out, rc)
+        assert _gsr._read_checkpoint() is None, (out, rc)
+
+
+def test_the_reverse_lookup_filters_on_the_claim_stamp_and_fails_open(monkeypatch):
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(tuple(cmd[2:]))
+        return subprocess.CompletedProcess(cmd, 0, json.dumps([_unit(), _unit(id="g-9-9", claimed_by_sid=OTHER)]), "")
+    monkeypatch.setattr(_gsr, "subprocess", types.SimpleNamespace(run=run))
+    assert _gsr._holds_by_sid(ME) == {G1}, "a row under another session's stamp is not this session's"
+    assert seen == [("--goal-field", "claimed_by_sid", ME, "--full")]
+    for out, rc in (("", 0), ("garbage", 0), ('{"error": "x"}', 0), ("[]", 1)):
+        monkeypatch.setattr(_gsr, "subprocess", types.SimpleNamespace(
+            run=lambda cmd, out=out, rc=rc, **kw: subprocess.CompletedProcess(cmd, rc, out, "")))
+        assert _gsr._holds_by_sid(ME) is None, (out, rc)
+    monkeypatch.setattr(_gsr, "subprocess", types.SimpleNamespace(
+        run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "[]", "")))
+    assert _gsr._holds_by_sid(ME) == set(), "an empty list is an answer: this session holds nothing"
+
+
+def test_recurring_goal_closed_by_another_session_after_the_claim_is_completed_elsewhere():
+    verdict, ev = _gsr.completed_elsewhere(_recurring(), TAKER_ENV, "2026-11-23T15:30:20")
+    assert verdict == "completed-elsewhere"
+    assert ev["last_achieved_at"] == "2026-11-23T15:31:25"
+
+
+def test_recurring_goal_closed_by_this_session_after_the_claim_is_completed_by_self():
+    row = _recurring(completed_by_sid=TAKER_ENV)
+    assert _gsr.completed_elsewhere(row, TAKER_ENV, "2026-11-23T15:30:20")[0] == "completed-by-self"
+
+
+def test_recurring_goal_last_achieved_before_the_claim_is_not_completed():
+    assert _gsr.completed_elsewhere(_recurring(), TAKER_ENV, "2026-11-23T16:00:00")[0] == "not-completed"
+
+
+def test_recurring_goal_without_a_claim_time_keeps_the_status_only_verdict():
+    assert _gsr.completed_elsewhere(_recurring(), TAKER_ENV)[0] == "not-completed"
+
+
+def test_non_recurring_pending_goal_is_never_completed_elsewhere_by_timestamp():
+    row = _recurring(recurring=False)
+    assert _gsr.completed_elsewhere(row, TAKER_ENV, "2026-11-23T15:30:20")[0] == "not-completed"

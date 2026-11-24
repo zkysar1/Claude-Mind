@@ -72,6 +72,16 @@ def test_a_table_with_a_met_row_that_cites_no_value_is_defective_not_missing():
     assert r["n_problems"] >= 1
 
 
+def test_a_not_met_row_past_the_declared_outcomes_is_judged_on_its_carrier_phrase():
+    """:  declared one outcome and closed with a second, NOT MET row naming no
+    'deferred to'. The observer runs the same structural half, so it counts that close."""
+    table = TABLE + "\nOUTCOME 2: NOT MET - acceptance not banked. Residual carried by g-115-9999.\n"
+    r = obs(goal(note=table))
+    assert (r["would_block"], r["decision_path"]) == (True, "would-block:defective-table")
+    # Control: the same row with its deferral passes, and the carrier is still not looked up.
+    assert obs(goal(note=table.replace("Residual carried by", "Deferred to")))["would_block"] is False
+
+
 def test_every_outcome_needs_its_own_row():
     one_of_two = goal(outcomes=TWO_OUTCOMES, note=TABLE)
     both = goal(outcomes=TWO_OUTCOMES,

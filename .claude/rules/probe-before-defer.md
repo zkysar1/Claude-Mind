@@ -76,7 +76,7 @@ Phase 0.5b closes it.
    match, `--force-defer "<justification>"` is the sanctioned response — never
    delete the probe citation. Then expect `blocker_ref_required` (only a
    `STRUCTURED_DEFER_PREFIXES` member bypasses it). Detail:
-   `core/config/conventions/defer-routing.md` (guard-3882 gradient).
+   `core/config/conventions/defer-routing.md` (guard-3882@ayoai-mind gradient).
 
 ## Enforcement
 
@@ -103,7 +103,7 @@ Four moments: defer-time write (`capability-gate.py` Layer D), re-entry sweep
 
 - `core/config/conventions/defer-routing.md` — enforcement table (incl. why
   the chat lane cannot be gated), Layer D auto-conversion invariants and
-  override, the guard-3882 gradient, `human_blocked:` caveats, traceability
+  override, the guard-3882@ayoai-mind gradient, `human_blocked:` caveats, traceability
   (g-257-02..05), the `capability-routing-enforcement` tree node
 - `.claude/rules/capability-before-user.md` — sister rule for
   `participants: [user]`; `.claude/rules/probe-with-canonical-code-path.md`
@@ -112,4 +112,4 @@ Four moments: defer-time write (`capability-gate.py` Layer D), re-entry sweep
   `world/conventions/capability-routing.md` — agent-provisionable vs
   human-only catalog; `world/conventions/post-execution.md` — commit/push
   autonomy
-- rb-246, guard-147 — synthetic-probe false-positive blockers
+- rb-246@ayoai-mind, guard-147@ayoai-mind — synthetic-probe false-positive blockers

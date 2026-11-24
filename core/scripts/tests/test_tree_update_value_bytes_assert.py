@@ -55,12 +55,14 @@ def _run(sent, got):
     resp = {"ok": True, "op": "set", "key": "k"}
     if got is not None:
         resp["value_bytes"] = got
+    # The child's stdio is pinned to UTF-8: a Windows child otherwise writes the message's em-dash in cp1252,
+    # and a UTF-8 parent's pipe reader fails to decode it and leaves stderr None.
     proc = subprocess.run(
         [sys.executable, "-c", snippet],
         input=json.dumps(resp),
-        env={"TU_BODY": json.dumps(body), "PATH": "/usr/bin:/bin"},
+        env={"TU_BODY": json.dumps(body), "PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8"},
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
     return proc
 

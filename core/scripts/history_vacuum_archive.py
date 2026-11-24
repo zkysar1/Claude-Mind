@@ -27,9 +27,18 @@ report only, NO archive and NO delete. g-115-2792-c runs the Decision-5
 positive control against real S3 (reachable-survives + orphan
 archived+deleted+restorable) and only then flips apply=true. This module never
 deletes from the live store until that verification passes.
+
+BUDGET + LOUD FAILURE (g-115-14374): a box whose vacuum was down for a month
+holds a month of orphans, so run() archives and deletes at most
+history_vacuum.max_archive_bytes_per_run / max_archive_objects_per_run per run
+(graveyard-key order, resumed by the next run); the rest stays in the local
+store untouched. main() exits non-zero on any abort, so the tick leaves its
+stamp alone and records the failure instead of reporting a silent success.
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import shutil
@@ -172,13 +181,18 @@ class LocalDirArchiver:
 
 class S3Archiver:
     """Production archiver — copies orphan payloads to the lifecycle-exempt
-    REMOTE graveyard (Decision 3). Reuses boto3 exactly the way
-    owncloud_backend.py constructs its client (default credential chain: env
-    AWS_*, shared config, instance role). Keys embed the content-hash, so the
-    key IS the checksum verify() confirms (plus a byte-size head check).
+    REMOTE graveyard (Decision 3). Builds a plain boto3 client (default
+    credential chain: env AWS_*, shared config, instance role) with no endpoint
+    override, so it writes to the regional store even where the live own-cloud
+    store is self-hosted: the graveyard stays the offsite archive tier (owner
+    decision 2026-09-09, guard-7339). Each PUT asks the store to compute a
+    SHA-256 of what it received, and verify() compares that checksum and the
+    byte size with the local payload (archive-before-delete step 4: count,
+    bytes AND checksum, read at the destination).
 
-    Not exercised in hermetic tests (no real S3); g-115-2792-c runs the live
-    positive control against it and only then flips history_vacuum.apply=true.
+    Hermetic tests drive it through a stubbed client; the live end-to-end
+    positive control preceded the apply flip (aspirations.yaml history_vacuum,
+    g-115-2802).
     """
 
     def __init__(self, bucket, prefix, *, s3_client=None, region=None):
@@ -201,10 +215,15 @@ class S3Archiver:
                 with open(it["path"], "rb") as f:
                     self.s3.put_object(Bucket=self.bucket,
                                        Key=self._key(it, run_ctx),
-                                       Body=f.read())
+                                       Body=f.read(),
+                                       ChecksumAlgorithm="SHA256")
                 archived.append(it["hash_id"])
             except Exception as e:  # boto3 ClientError et al.
                 failed.append((it["hash_id"], repr(e)))
+                # Stop at the first failure: run() aborts on any failure, so every
+                # later PUT is wasted, and with the store unreachable each one
+                # spends the client's whole retry budget.
+                break
         return {"archived": archived, "failed": failed}
 
     def verify(self, items, run_ctx):
@@ -212,11 +231,19 @@ class S3Archiver:
         for it in items:
             try:
                 head = self.s3.head_object(Bucket=self.bucket,
-                                           Key=self._key(it, run_ctx))
+                                           Key=self._key(it, run_ctx),
+                                           ChecksumMode="ENABLED")
                 if head.get("ContentLength") != it["size_bytes"]:
                     missing.append(
                         (it["hash_id"],
                          f"size {head.get('ContentLength')}!={it['size_bytes']}"))
+                    continue
+                with open(it["path"], "rb") as f:
+                    local = base64.b64encode(
+                        hashlib.sha256(f.read()).digest()).decode("ascii")
+                stored = head.get("ChecksumSHA256")
+                if stored != local:
+                    missing.append((it["hash_id"], f"sha256 {stored}!={local}"))
                 else:
                     verified.append(it["hash_id"])
             except Exception as e:
@@ -243,6 +270,10 @@ def build_receipt(base_dir, targets, items, run_ctx):
         "run_id": run_ctx["run_id"],
         "base_dir": str(base_dir),
         "reason": "history-store vacuum GC (g-115-2792-b)",
+        # Set when the per-run budget deferred payloads: they stay in the local
+        # store untouched, and the run that archives them lists them in its own
+        # receipt.
+        "budget": targets.get("budget"),
         "enumeration": {
             "orphan_blobs": [
                 {"hash": ob["hash"], "size_bytes": ob["size_bytes"],
@@ -311,9 +342,17 @@ def build_legacy_receipt(base_dir, targets, items, run_ctx):
 # ---------------------------------------------------------------------------
 
 def run(base_dir, *, archiver, apply, metadata_only_after_days=None,
-        run_ctx=None):
+        run_ctx=None, max_bytes=None, max_objects=None):
     """Archive-before-delete vacuum. Returns a status dict; never raises on the
-    normal paths. Any archive/verify failure -> status "aborted", NO delete."""
+    normal paths. Any archive/verify failure -> status "aborted", NO delete.
+
+    max_bytes / max_objects cap the payload ONE run archives and deletes (None
+    or 0 = no cap). Payloads are taken in graveyard-key order, so the next run
+    resumes where this one stopped, and the first payload is always taken, so a
+    single payload larger than max_bytes cannot stall the drain. A deferred
+    payload is not touched: it stays in the local store and the next run
+    enumerates it again. Retention drop-manifests are all rewritten by the run
+    that finds them; their payloads stay local until a run archives them."""
     base_dir = Path(base_dir)
     if run_ctx is None:
         run_ctx = make_run_ctx()
@@ -341,6 +380,34 @@ def run(base_dir, *, archiver, apply, metadata_only_after_days=None,
 
     if not items and not targets.get("drop_manifests"):
         return {"status": "clean", **summary}
+
+    # BUDGET: a prefix of the payloads in graveyard-key order, up to the caps.
+    items.sort(key=lambda it: it["gkey"])
+    take = used = 0
+    for it in items:
+        if take and max_objects and take >= max_objects:
+            break
+        if take and max_bytes and used + it["size_bytes"] > max_bytes:
+            break
+        take += 1
+        used += it["size_bytes"]
+    deferred = items[take:]
+    deferred_bytes = sum(it["size_bytes"] for it in deferred)
+    items = items[:take]
+    chosen = {it["hash_id"] for it in items}
+    targets = dict(
+        targets,
+        orphan_blobs=[ob for ob in targets.get("orphan_blobs", [])
+                      if ob["hash"] in chosen],
+        orphan_patches=[op for op in targets.get("orphan_patches", [])
+                        if f"{op['target_hash']}.from.{op['base_hash']}" in chosen],
+        bytes_freed=used)
+    if deferred:
+        targets["budget"] = {"max_bytes": max_bytes, "max_objects": max_objects,
+                             "deferred_objects": len(deferred),
+                             "deferred_bytes": deferred_bytes}
+    summary.update(selected_objects=len(items), selected_bytes=used,
+                   deferred_objects=len(deferred), deferred_bytes=deferred_bytes)
 
     # ARCHIVE + VERIFY (only when there is payload to archive).
     if items:
@@ -451,16 +518,23 @@ def load_config():
                                  or os.environ.get("STORAGE_S3_BUCKET", "")),
             "graveyard_prefix": hv.get("graveyard_prefix", ""),
             "stale_lock_reclaim_hours": int(hv.get("stale_lock_reclaim_hours", 2)),
+            # Per-run drain caps and the retry back-off after a failed run
+            # (g-115-14374); a cap of 0 means no cap.
+            "max_archive_bytes_per_run": int(hv.get("max_archive_bytes_per_run") or 0),
+            "max_archive_objects_per_run": int(hv.get("max_archive_objects_per_run") or 0),
+            "failure_retry_hours": int(hv.get("failure_retry_hours", 6)),
         }
     except Exception:
         return {"enabled": False, "interval_hours": 24,
                 "metadata_only_after_days": 30, "apply": False,
                 "drain_legacy_dirs": False,
                 "archiver": "s3", "graveyard_bucket": "",
-                "graveyard_prefix": "", "stale_lock_reclaim_hours": 2}
+                "graveyard_prefix": "", "stale_lock_reclaim_hours": 2,
+                "max_archive_bytes_per_run": 0, "max_archive_objects_per_run": 0,
+                "failure_retry_hours": 6}
 
 
-def _make_archiver(cfg, args):
+def _make_archiver(cfg, args, env_root=None):
     kind = args.archiver or cfg["archiver"]
     if kind == "local":
         root = args.local_graveyard_dir or os.environ.get(
@@ -472,11 +546,31 @@ def _make_archiver(cfg, args):
                 "only — production MUST use archiver=s3)")
         return LocalDirArchiver(root)
     bucket = args.graveyard_bucket or cfg["graveyard_bucket"]
+    if not bucket:
+        # This env's own data bucket, resolved exactly as the storage backend
+        # resolves it: launch env, then .env.local, then the environment
+        # registry (storage_backend._bootstrap_env_defaults). The tick's shell
+        # carries none of them, which is how this box's vacuum failed every run
+        # from 2026-10-22 (g-115-14374). Every key the bootstrap added or
+        # changed is put back, so it changes nothing else in this process,
+        # above all not the credential chain the graveyard client uses.
+        import storage_backend
+        saved = dict(os.environ)
+        try:
+            storage_backend._bootstrap_env_defaults(env_root)
+            bucket = os.environ.get("STORAGE_S3_BUCKET", "").strip()
+        finally:
+            for key in set(os.environ) - set(saved):
+                del os.environ[key]
+            for key, value in saved.items():
+                if os.environ.get(key) != value:
+                    os.environ[key] = value
     prefix = args.graveyard_prefix or cfg["graveyard_prefix"]
     if not bucket or not prefix:
         raise SystemExit("archiver=s3 requires graveyard_bucket + "
                          "graveyard_prefix (config or flags; the bucket also derives "
-                         "from STORAGE_S3_BUCKET)")
+                         "from STORAGE_S3_BUCKET as the storage backend resolves it: "
+                         "launch env, .env.local, environment registry)")
     return S3Archiver(bucket, prefix)
 
 
@@ -508,10 +602,11 @@ def main():
     cfg = load_config()
 
     if args.config_probe:
-        # Shell-parseable: "<enabled> <interval_hours> <reclaim_hours>" for the
-        # tick's `read`. enabled is lowercased bool ("true"/"false").
+        # Shell-parseable: "<enabled> <interval_hours> <reclaim_hours>
+        # <failure_retry_hours>" for the tick's `read`. enabled is lowercased
+        # bool ("true"/"false").
         print(f"{str(cfg['enabled']).lower()} {cfg['interval_hours']} "
-              f"{cfg['stale_lock_reclaim_hours']}")
+              f"{cfg['stale_lock_reclaim_hours']} {cfg['failure_retry_hours']}")
         return
 
     if not args.base_dir:
@@ -528,8 +623,12 @@ def main():
         archiver = _make_archiver(cfg, args)
 
     result = run(args.base_dir, archiver=archiver, apply=apply,
-                 metadata_only_after_days=meta_days)
-    print(json.dumps(result, default=str))
+                 metadata_only_after_days=meta_days,
+                 max_bytes=cfg["max_archive_bytes_per_run"],
+                 max_objects=cfg["max_archive_objects_per_run"])
+    print(json.dumps({"ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                      **result}, default=str))
+    failed = result.get("status") == "aborted"
 
     # Legacy per-file-dir drain (g-115-2989) — a SEPARATE, independently-gated
     # pass. OFF by default (drain_legacy_dirs=false), so the tick never touches
@@ -543,6 +642,13 @@ def main():
         legacy_result = run_legacy_drain(args.base_dir, archiver=archiver,
                                          apply=apply, run_ctx=legacy_ctx)
         print(json.dumps(legacy_result, default=str))
+        failed = failed or legacy_result.get("status") == "aborted"
+
+    # An abort deletes nothing, which is safe, but it is a FAILED run: exit
+    # non-zero so the tick leaves its stamp alone and records the failure
+    # (g-115-14374: a month of failures read as success behind `|| true`).
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -551,6 +551,7 @@ py -3 core/scripts/tree-split-verify.py --original {backup} \
 #    Decoration-tolerant, prints denominators ("lines=N missing=M").
 #    exit 1 = content lost: STOP, restore from backup, re-split.
 #    exit 2 (VACUOUS, denominator 0) is NOT a pass — fix the inputs.
+#    exit 3 = unparseable front matter.
 
 # 6. REGISTER children in _tree.yaml with ABSOLUTE paths — a relative path
 #    raises 'not under any configured root' from the own-cloud lock backend
@@ -1123,6 +1124,7 @@ echo "$result" | bash core/scripts/world-move.sh --reason "reparent <node> -> <n
 # answers; 7 = landed, old paths kept: its OLD PATHS KEPT line says why (a fleet
 # gate refusal is expected). Re-run the same command later; it resumes.
 # Never blank an old path into a stub meanwhile.
+# Re-home: no date step (tree-retrieval.md)
 ```
 
 ## Sub-Command: /tree stats

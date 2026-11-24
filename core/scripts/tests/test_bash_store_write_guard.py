@@ -406,7 +406,9 @@ def test_hand_parsers_over_a_store_are_refused(command):
 def test_the_parse_deny_names_the_single_goal_reader():
     _, reason = run(PARSE_SHAPES[1])
     assert "aspirations-query.sh --goal-field id <goal-id> --full" in reason
-    assert "grep -c <id> aspirations.jsonl" in reason, "the presence-check carve-out must be stated"
+    assert "grep -c '\"id\": *\"<id>\"' aspirations.jsonl" in reason, "the presence-check carve-out must name the id-form pattern"
+    assert "grep -c <id> aspirations.jsonl" not in reason, "the bare-substring fallback contradicts guard-4495"
+    assert "guard-1587" in reason, "the same-shape positive control must be named"
 
 
 def test_the_parse_deny_names_the_reader_per_store():

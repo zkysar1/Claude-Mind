@@ -621,7 +621,7 @@ def test_residual_blocks_files_successor_then_citation_passes(
     outcome_note blocks the close AND files a successor atomically; a retry
     without citing dedups (no second successor); citing the filed id then
     passes accept path 1."""
-    _, port = running_daemon
+    project_root, port = running_daemon
     _seed_goal(port)
     _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
 
@@ -641,6 +641,10 @@ def test_residual_blocks_files_successor_then_citation_passes(
     filed_id = err["filed_successor_id"]
     assert filed_id, f"expected a filed successor, got: {err}"
     assert err["successor_filing_status"] == "filed"
+    # The persisted carrier declares the clause that tripped the gate as its one
+    # outcome, so its own close has a row to answer ().
+    outcomes = _read_goal_field(project_root, filed_id, "verification")["outcomes"]
+    assert len(outcomes) == 1 and "No product code was written" in outcomes[0], outcomes
 
     # Second attempt without citing: still 400, dedup skips a second filing.
     code, body = _update_goal(port, "g-001-50", "status", "completed")

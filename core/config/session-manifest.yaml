@@ -410,6 +410,14 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: statusline-payload-keys.json
+    purpose: key names and JSON types of the harness statusLine payload, rewritten on every delivery (g-374-1086); each machine runs its own harness build, so each keeps its own copy
+    writer: context-budget-status.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
   - file: scorer-verdict.json
     purpose: scorer top pick + top-5 sidecar (Scorer Sovereignty Layer B, g-115-2812) — the claim gate (scorer-verdict-gate.py) reads it to refuse unsanctioned divergence from the scorer's top pick
     writer: goal-selector.py write_scorer_verdict (cmd_select, every iteration)
@@ -1176,6 +1184,14 @@ files:
     writer: iteration-close.sh / deploy-detect-hook.sh / deploy-verify.sh
     recovery_action: preserve
     sync_tier: continuity
+    required_when_idle: false
+    required_when_running: false
+
+  - file: pending-deploy-resolutions.jsonl
+    purpose: one row per pending-deploys resolve verdict (registration kind, deploy-verify status, outcome). It is the only record that tells a deploy that passed from a failed one a landed waiver cleared, because the gate prints "verified" for both and the store loses the entry either way. This box's resolves only, so machine_local (an append-only file written from several boxes would freeze on a both-diverged sync); read with pending-deploys.py outcomes.
+    writer: pending-deploys.py (resolve)
+    recovery_action: preserve
+    sync_tier: machine_local
     required_when_idle: false
     required_when_running: false
 

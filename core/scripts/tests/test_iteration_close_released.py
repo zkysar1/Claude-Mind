@@ -286,10 +286,11 @@ def test_trap_prints_the_released_recovery_and_no_revert(tmp_path):
     assert not probed, "a released close has nothing to probe or revert"
 
 
-def test_trap_still_offers_retry_and_revert_for_another_status(tmp_path):
+def test_trap_still_offers_the_retry_for_another_status(tmp_path):
     # The control: with the same harness, a blocked close keeps the generic recovery, so the
-    # branch above is not just a trap that prints one fixed text for every status.
+    # branch above is not just a trap that prints one fixed text for every status. No branch
+    # prints a revert any more (2026-11-24).
     err, probed = _trap(tmp_path, "blocked")
     assert "Retry: bash core/scripts/iteration-close.sh --phase verify" in err
-    assert "Revert (mark pending)" in err
+    assert "Revert (mark pending)" not in err
     assert probed

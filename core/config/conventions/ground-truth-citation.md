@@ -64,7 +64,7 @@ YAML front matter are skipped for the same reason.
 
 When the manifest cannot be read — or is empty — `_retrieved_predicate` returns
 `None` and `analyze` skips the decorative check entirely. It does NOT treat every
-citation as fetched. guard-1760: a checker must not report what it declined to
+citation as fetched. guard-1760@ayoai-mind: a checker must not report what it declined to
 look at as a pass; the permissive default would turn an unreadable manifest into a
 clean bill of health. The `missing-citation` half still fires, so an unknown
 manifest degrades ONE check rather than disabling the gate.
@@ -100,7 +100,7 @@ gate wired to one of them is silent on the other two.
 ## Channel policy (do not "tidy" the wrapper)
 
 The gate writes on TWO channels and needs both. **stdout** carries the structured
-`hookSpecificOutput` — the only channel that reaches the model (guard-1680).
+`hookSpecificOutput` — the only channel that reaches the model (guard-1680@ayoai-mind).
 **stderr** carries the same text for the human terminal, which the structured
 payload never reaches.
 
@@ -108,7 +108,7 @@ So `ground-truth-citation-gate.sh` deliberately does NOT redirect the python
 call's stderr to `/dev/null`, unlike its sibling wrappers. Those suppress stderr
 because they emit a deny on stdout and say nothing else; copying that policy
 verbatim would mute half of this gate's output while leaving the source line
-looking live (guard-2410 — a thin-wrapper template carries an output-channel
+looking live (guard-2410@ayoai-mind — a thin-wrapper template carries an output-channel
 policy, and copying inherits it silently). The hazard suppression normally guards
 — a traceback on stderr — is closed at its SOURCE instead: `main()` is wrapped so
 any exception exits 0.
@@ -144,14 +144,14 @@ artifacts".
 
 Registration is itself pinned by `test_the_gate_is_REGISTERED_in_settings_json`
 — every other assertion in that file passes against a gate no hook ever invokes
-(rb-9476: a scoped fix can be correct-looking and INERT).
+(rb-9476@ayoai-mind: a scoped fix can be correct-looking and INERT).
 
 ## Cross-references
 
 - `.claude/rules/verify-before-assuming.md` § "Ground-Truth Writes" — the imperative
 - `core/config/conventions/negative-conclusions.md` — the sibling for NEGATIVE
   claims; this gate governs POSITIVE entity-facts, the mirror surface
-- guard-1680 (which hook channel reaches the model), guard-1760 (a declined check
-  is not a pass), guard-2410 (wrapper output-channel policy), rb-9476 (inert
-  scoped fix), guard-4166 (a fix whose effect is silence needs a positive control)
+- guard-1680@ayoai-mind (which hook channel reaches the model), guard-1760@ayoai-mind (a declined check
+  is not a pass), guard-2410@ayoai-mind (wrapper output-channel policy), rb-9476@ayoai-mind (inert
+  scoped fix), guard-4166@ayoai-mind (a fix whose effect is silence needs a positive control)
 - g-357-42 (close-path half), g-357-43 (provenance ledger), coach g-012-02

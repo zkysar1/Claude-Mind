@@ -31,6 +31,22 @@ no normalisation. Four trajectory formats exist (ADP, ATIF v1.2, UATD, Letta
 trajectory-v1) serving three different JOBS; capture is format-agnostic because
 raw is already on disk, and format binds at EXPORT time, never at capture.
 
+APPEND-ONLY SEGMENTS (g-374-824). The first layout re-PUT a changed transcript
+WHOLE every run: one live 3.0 GB session took 5.97 GB of PUTs a day for 0.15 GB
+of growth (39x), and its replaced versions held 40.6 GB. Now a changed file whose
+first ``size`` bytes still hash to the indexed sha256 (the PREFIX test,
+guard-3033: growth alone does not prove an append) uploads ONLY its new bytes, as
+a new immutable object beside the base, ``<archive_key>.seg-<offset>-<run>``,
+which is never written again. The entry lists the pieces (``base_size`` /
+``base_sha256`` plus ``segments``) and ``sha256`` stays the digest of the WHOLE
+file, so verify and restore join the pieces and check each one and the whole. A
+failed prefix test (a rewrite, a shrink) uploads the file whole to the base key
+and starts a new segment list; the superseded segments are kept and listed, never
+deleted. The size is read once at open and exactly those bytes are hashed and
+stored in ONE read, so a transcript that grows during a run can no longer be
+stored longer than its entry says (the first layout hashed, then re-read to
+upload). The recency cost is zero: every run still archives the newest tail.
+
 DESTINATION IS SELECTED BY THE STORAGE BACKEND — one code path, two
 destinations, never two forks:
   * ``own-cloud`` -> ``s3://<bucket>/<env-id>/transcripts/<machine>/...``
@@ -78,9 +94,11 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2  # 2 (): an entry may list append-only segments after its base
 ARCHIVE_PREFIX = "transcripts"
 DEFAULT_LOCAL_DIRNAME = ".mind-transcript-archive"
+SEGMENT_TAG = ".seg-"
+CHUNK = 1 << 20
 
 
 # ---------------------------------------------------------------------------
@@ -147,13 +165,56 @@ def harnesses() -> List[Harness]:
 # Destinations — the one selection point
 # ---------------------------------------------------------------------------
 
+class _Span:
+    """Exactly ``length`` bytes of an open file from its current offset, each byte
+    fed to every hasher as it is read.
+
+    NOT seekable, on purpose: the S3 managed transfer then reads it front to back,
+    once, so the bytes uploaded ARE the bytes hashed. ``read(n)`` fills ``n`` before
+    returning, because the transfer cuts a multipart part from every read and a
+    short one would become an undersized part.
+    """
+
+    def __init__(self, fh, length: int, hashers=()):
+        self.fh, self.left, self.hashers, self.count = fh, max(int(length), 0), tuple(hashers), 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def read(self, n: int = -1) -> bytes:
+        want = self.left if n is None or n < 0 else min(n, self.left)
+        buf = bytearray()
+        while len(buf) < want:
+            b = self.fh.read(want - len(buf))
+            if not b:
+                break
+            buf += b
+        out = bytes(buf)
+        self.left -= len(out)
+        self.count += len(out)
+        for h in self.hashers:
+            h.update(out)
+        return out
+
+
 class Destination:
     name = "abstract"
 
     def put(self, local: Path, key: str) -> int:  # returns bytes written
         raise NotImplementedError
 
+    def put_stream(self, fh, length: int, key: str, hashers=()) -> int:
+        """Store the next ``length`` bytes of ``fh`` (fewer at EOF), hashing them as read."""
+        raise NotImplementedError
+
     def get_bytes(self, key: str) -> bytes:
+        raise NotImplementedError
+
+    def iter_range(self, key: str, start: int = 0, length: Optional[int] = None) -> Iterator[bytes]:
+        """Chunks of ``length`` bytes of an object from ``start`` (None: to its end)."""
         raise NotImplementedError
 
     def exists(self, key: str) -> bool:
@@ -193,8 +254,33 @@ class LocalDestination(Destination):
         os.replace(tmp, dest)
         return dest.stat().st_size
 
+    def put_stream(self, fh, length: int, key: str, hashers=()) -> int:
+        dest = self._p(key)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp-%d" % os.getpid())
+        span = _Span(fh, length, hashers)
+        with io.open(tmp, "wb") as out:
+            for chunk in iter(lambda: span.read(CHUNK), b""):
+                out.write(chunk)
+        os.replace(tmp, dest)
+        return span.count
+
     def get_bytes(self, key: str) -> bytes:
         return self._p(key).read_bytes()
+
+    def iter_range(self, key: str, start: int = 0, length: Optional[int] = None) -> Iterator[bytes]:
+        if length is not None and length <= 0:
+            return
+        with io.open(self._p(key), "rb") as fh:
+            fh.seek(start)
+            left = length
+            while left is None or left > 0:
+                b = fh.read(CHUNK if left is None else min(CHUNK, left))
+                if not b:
+                    return
+                if left is not None:
+                    left -= len(b)
+                yield b
 
     def exists(self, key: str) -> bool:
         return self._p(key).is_file()
@@ -220,8 +306,25 @@ class S3Destination(Destination):
         self.s3.upload_file(str(local), self.bucket, self._k(key))
         return local.stat().st_size
 
+    def put_stream(self, fh, length: int, key: str, hashers=()) -> int:
+        span = _Span(fh, length, hashers)
+        self.s3.upload_fileobj(span, self.bucket, self._k(key))
+        return span.count
+
     def get_bytes(self, key: str) -> bytes:
         return self.s3.get_object(Bucket=self.bucket, Key=self._k(key))["Body"].read()
+
+    def iter_range(self, key: str, start: int = 0, length: Optional[int] = None) -> Iterator[bytes]:
+        kw = {}
+        if length is not None:
+            if length <= 0:
+                return
+            kw["Range"] = "bytes=%d-%d" % (start, start + length - 1)
+        elif start:
+            kw["Range"] = "bytes=%d-" % start
+        body = self.s3.get_object(Bucket=self.bucket, Key=self._k(key), **kw)["Body"]
+        for chunk in body.iter_chunks(CHUNK):
+            yield chunk
 
     def exists(self, key: str) -> bool:
         try:
@@ -302,12 +405,66 @@ def save_index(dest: Destination, machine: str, idx: dict, tmpdir: Path) -> None
         pass
 
 
-def sha256_of(p: Path) -> str:
-    h = hashlib.sha256()
-    with io.open(p, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def pieces(entry: dict) -> List[dict]:
+    """The archived objects that make up one transcript, in file order.
+
+    Each is {key, offset, size, sha256, whole}. A v1 entry (no ``base_size``) is one
+    object read WHOLE and compared with the entry's sha256, exactly as v1's own
+    verify did: its writer hashed the file and then uploaded it again, so the object
+    can hold more than ``size`` bytes. A v2 base is read only up to ``base_size``: a
+    v1 object carried over as a base may be that longer one, and its first
+    ``base_size`` bytes are what the prefix test certified.
+    """
+    key = entry["archive_key"]
+    if entry.get("base_size") is None:
+        return [{"key": key, "offset": 0, "size": int(entry.get("size") or 0),
+                 "sha256": entry.get("sha256"), "whole": True}]
+    out = [{"key": key, "offset": 0, "size": int(entry["base_size"]),
+            "sha256": entry.get("base_sha256"), "whole": False}]
+    for s in entry.get("segments") or []:
+        out.append({"key": s["key"], "offset": int(s["offset"]), "size": int(s["size"]),
+                    "sha256": s.get("sha256"), "whole": False})
+    return out
+
+
+def read_tail(dest: Destination, entry: dict, n: int) -> bytes:
+    """The last ``n`` bytes of one archived transcript (all of it if shorter).
+
+    The newest bytes live in the LAST piece: a base object's own tail is the
+    session as it stood when that base was written.
+    """
+    parts, need = [], n
+    for p in reversed(pieces(entry)):
+        take = min(need, p["size"])
+        if take <= 0:
+            break
+        parts.append(b"".join(dest.iter_range(p["key"], p["size"] - take, take)))
+        need -= take
+    return b"".join(reversed(parts))
+
+
+def _stream(dest: Destination, entry: dict, sink=None) -> dict:
+    """Read one archived transcript piece by piece, in order, checking each piece's
+    offset, length and sha256 and then the whole file's sha256; ``sink`` receives
+    the bytes. Holds one chunk in memory, never an object."""
+    whole, total = hashlib.sha256(), 0
+    ps = pieces(entry)
+    for i, p in enumerate(ps):
+        hp, n = hashlib.sha256(), 0
+        for chunk in dest.iter_range(p["key"], 0, None if p["whole"] else p["size"]):
+            hp.update(chunk)
+            whole.update(chunk)
+            n += len(chunk)
+            if sink is not None:
+                sink.write(chunk)
+        if (p["offset"] != total or hp.hexdigest() != p["sha256"]
+                or (not p["whole"] and n != p["size"])):
+            return {"ok": False, "piece": i, "piece_key": p["key"], "bytes": total + n,
+                    "expected": p["sha256"], "actual": hp.hexdigest()}
+        total += n
+    got = whole.hexdigest()
+    return {"ok": got == entry.get("sha256"), "pieces": len(ps), "bytes": total,
+            "expected": entry.get("sha256"), "actual": got}
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +495,58 @@ def _unchanged(entry: dict, cur: dict) -> bool:
             and abs(float(entry.get("mtime") or -1) - cur["mtime"]) < 1e-6)
 
 
+def _transfer_estimate(entry: Optional[dict], cur: dict) -> int:
+    """Bytes the next run should upload for one new or changed file: its growth when
+    it only grew (the run's prefix test decides), else all of it."""
+    if not entry or not entry.get("archived_at"):
+        return cur["size"]
+    grow = cur["size"] - int(entry.get("size") or 0)
+    return grow if grow >= 0 else cur["size"]
+
+
+def _archive_one(dest: Destination, src: Path, key: str, prev: dict, stamp: str) -> dict:
+    """Archive one new or changed transcript; return its new index fields plus
+    ``mode`` (new / append / touch / rewrite) and ``sent`` (bytes uploaded).
+
+    ONE read of the file does it all. The size is taken once, at open. The first
+    ``prev['size']`` bytes are hashed and compared with the indexed sha256 (the
+    prefix test); on a match only the bytes after them are uploaded, as a new
+    segment, while the same read finishes the whole-file digest. A new file, a
+    shrink, or a prefix that no longer matches is uploaded whole to the base key.
+    """
+    with io.open(src, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        size, old = st.st_size, int(prev.get("size") or 0)
+        h = hashlib.sha256()
+        if prev.get("archived_at") and prev.get("sha256") and 0 < old <= size:
+            span = _Span(fh, old, (h,))
+            while span.read(CHUNK):
+                pass
+            if span.count == old and h.hexdigest() == prev["sha256"]:
+                v1 = prev.get("base_size") is None
+                segs = [dict(s) for s in prev.get("segments") or []]
+                sent, mode = 0, "touch"
+                if size > old:
+                    hs = hashlib.sha256()
+                    seg_key = "%s%s%013d-%s" % (key, SEGMENT_TAG, old, stamp)
+                    sent = dest.put_stream(fh, size - old, seg_key, (h, hs))
+                    segs.append({"offset": old, "size": sent, "key": seg_key,
+                                 "sha256": hs.hexdigest()})
+                    mode = "append"
+                return {"mode": mode, "sent": sent, "size": old + sent,
+                        "mtime": st.st_mtime, "sha256": h.hexdigest(),
+                        "base_size": old if v1 else int(prev["base_size"]),
+                        "base_sha256": prev["sha256"] if v1 else prev.get("base_sha256"),
+                        "segments": segs, "superseded": []}
+            fh.seek(0)
+            h = hashlib.sha256()
+        sent = dest.put_stream(fh, size, key, (h,))
+        return {"mode": "rewrite" if prev.get("archived_at") else "new", "sent": sent,
+                "size": sent, "mtime": st.st_mtime, "sha256": h.hexdigest(),
+                "base_size": sent, "base_sha256": h.hexdigest(), "segments": [],
+                "superseded": [dict(s) for s in prev.get("segments") or []]}
+
+
 def do_scan(dest: Destination, machine: str, as_json: bool) -> int:
     live = scan()
     idx = load_index(dest, machine)
@@ -353,7 +562,7 @@ def do_scan(dest: Destination, machine: str, as_json: bool) -> int:
             changed.append(k)
     vanished = [k for k, e in entries.items()
                 if k not in live and not e.get("deleted_at")]
-    total_new_bytes = sum(live[k]["size"] for k in new + changed)
+    total_new_bytes = sum(_transfer_estimate(entries.get(k), live[k]) for k in new + changed)
     out = {
         "destination": dest.describe(), "machine": machine,
         "live_files": len(live),
@@ -411,31 +620,38 @@ def do_archive(dest: Destination, machine: str, tmpdir: Path,
     todo.sort(key=lambda kv: kv[1]["size"])  # small files first: partial runs still help
 
     archived, failed, sent_bytes = [], [], 0
+    by_mode = {"new": 0, "append": 0, "touch": 0, "rewrite": 0}
+    stamp = started.replace(":", "").replace("-", "")
     for k, cur in todo:
         if limit_bytes is not None and sent_bytes >= limit_bytes:
             break
         src = Path(cur["path"])
         key = "%s/%s/%s" % (ARCHIVE_PREFIX, machine, k)
+        prev = entries.get(k) or {}
         if dry_run:
             archived.append(k)
-            sent_bytes += cur["size"]
+            sent_bytes += _transfer_estimate(prev, cur)
             continue
         try:
-            digest = sha256_of(src)
-            n = dest.put(src, key)
+            r = _archive_one(dest, src, key, prev, stamp)
         except Exception as exc:
             failed.append({"key": k, "error": "%s: %s" % (type(exc).__name__, exc)})
             continue
-        prev = entries.get(k) or {}
         entries[k] = {
-            "size": cur["size"], "mtime": cur["mtime"], "sha256": digest,
-            "archive_key": key, "archived_at": _now(),
+            "size": r["size"], "mtime": r["mtime"], "sha256": r["sha256"],
+            "archive_key": key, "base_size": r["base_size"],
+            "base_sha256": r["base_sha256"], "segments": r["segments"],
+            "archived_at": _now(),
             "first_seen": prev.get("first_seen") or started,
             "last_seen": started, "deleted_at": None,
             "harness": k.split("/", 1)[0],
         }
+        superseded = list(prev.get("superseded_segments") or []) + r["superseded"]
+        if superseded:
+            entries[k]["superseded_segments"] = superseded
+        by_mode[r["mode"]] += 1
         archived.append(k)
-        sent_bytes += n
+        sent_bytes += r["sent"]
 
     # --- deletion detection (the DazzleML design) --------------------------
     newly_deleted = []
@@ -452,6 +668,7 @@ def do_archive(dest: Destination, machine: str, tmpdir: Path,
         "dry_run": dry_run,
         "live_files": len(live), "live_bytes": sum(v["size"] for v in live.values()),
         "archived_count": len(archived), "archived_bytes": sent_bytes,
+        "by_mode": by_mode,
         "unchanged_skipped": unchanged,
         "failed_count": len(failed), "failures": failed[:20],
         "newly_deleted_detected": len(newly_deleted),
@@ -487,6 +704,7 @@ def _fmt_receipt(r: dict) -> str:
         "%s transcript-archive %s" % ("[DRY-RUN]" if r["dry_run"] else "[ARCHIVED]", r["machine"]),
         "  destination : %s" % r["destination"],
         "  archived    : %d files, %.1f MB" % (r["archived_count"], r["archived_bytes"] / 1048576.0),
+        "  modes       : %s" % ", ".join("%s %d" % kv for kv in r["by_mode"].items()),
         "  skipped     : %d unchanged" % r["unchanged_skipped"],
         "  deleted     : %d newly detected as gone from disk" % r["newly_deleted_detected"],
         "  failed      : %d" % r["failed_count"],
@@ -501,20 +719,22 @@ def do_verify(dest: Destination, machine: str, sample: int, as_json: bool) -> in
     live_entries.sort(key=lambda kv: kv[1].get("size", 0))
     if sample > 0:
         live_entries = live_entries[:sample]
-    ok, bad, missing = 0, [], []
+    ok, bad, missing, n_pieces = 0, [], [], 0
     for k, e in live_entries:
         try:
-            blob = dest.get_bytes(e["archive_key"])
+            r = _stream(dest, e)
         except Exception as exc:
             missing.append({"key": k, "error": str(exc)[:120]})
             continue
-        if hashlib.sha256(blob).hexdigest() == e.get("sha256"):
+        if r["ok"]:
             ok += 1
+            n_pieces += r["pieces"]
         else:
-            bad.append({"key": k, "expected": e.get("sha256"),
-                        "actual": hashlib.sha256(blob).hexdigest()})
+            bad.append({"key": k, "expected": r["expected"], "actual": r["actual"],
+                        "piece_key": r.get("piece_key")})
     out = {"checked": len(live_entries), "ok": ok, "mismatched": len(bad),
-           "unreadable": len(missing), "mismatches": bad[:10], "missing": missing[:10]}
+           "unreadable": len(missing), "pieces_verified": n_pieces,
+           "mismatches": bad[:10], "missing": missing[:10]}
     print(json.dumps(out, indent=1) if as_json else
           "verified %d/%d  mismatched=%d unreadable=%d"
           % (ok, len(live_entries), len(bad), len(missing)))
@@ -526,17 +746,28 @@ def do_restore(dest: Destination, machine: str, key: str, out: Path) -> int:
     e = idx["entries"].get(key)
     if e is None:
         raise SystemExit("no index entry for %r (use `index` to list)" % key)
-    blob = dest.get_bytes(e["archive_key"])
-    got = hashlib.sha256(blob).hexdigest()
-    if got != e.get("sha256"):
-        raise SystemExit("REFUSING to write: sha256 mismatch (index %s, archive %s)"
-                         % (e.get("sha256"), got))
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise SystemExit("REFUSING to clobber existing %s — choose another --out" % out)
-    out.write_bytes(blob)
-    print(json.dumps({"restored": str(out), "bytes": len(blob), "sha256": got,
-                      "source_key": e["archive_key"],
+    # Stream the pieces into a sibling and move it into place only once every
+    # digest matched: a refused restore leaves nothing at --out.
+    part = out.with_name(out.name + ".partial-%d" % os.getpid())
+    try:
+        with io.open(part, "xb") as fh:
+            r = _stream(dest, e, fh)
+        if not r["ok"]:
+            raise SystemExit("REFUSING to write: sha256 mismatch (index %s, archive %s)"
+                             % (r["expected"], r["actual"]))
+        if out.exists():
+            raise SystemExit("REFUSING to clobber existing %s — choose another --out" % out)
+        os.replace(part, out)
+    finally:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+    print(json.dumps({"restored": str(out), "bytes": r["bytes"], "sha256": r["actual"],
+                      "source_key": e["archive_key"], "pieces": r["pieces"],
                       "original_path_hint": key,
                       "warning": "Do NOT copy this into the live harness tree; "
                                  "the harness owns that directory and may re-delete it."},

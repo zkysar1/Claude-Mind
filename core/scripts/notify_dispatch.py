@@ -26,6 +26,13 @@ Pipeline (in order; each step is skippable only by an explicit, recorded flag):
                           telling him something it can handle itself?"
                           SUPPRESS -> re-route to the findings board, never
                           drop (g-335-1097). exit 3.
+  1b. approval gate    -- notification_approval_gate.check(): the text asks the
+                          owner for something grant-036 retires (merge a PR,
+                          allow a command, permit sudo, edit a machine's
+                          permission settings) AND the capability register
+                          lists it as fleet work -> refuse, after the routing
+                          gate so a suppressed copy is still re-routed
+                          (g-115-15701). exit 9. No override flag.
   2. prior-outreach    -- notification_outreach.find_prior(): "has ANY agent in
                           ANY world already told him this?" (rb-7986 ledger).
                           duplicate -> record the suppression, exit 4, unless
@@ -46,7 +53,8 @@ Pipeline (in order; each step is skippable only by an explicit, recorded flag):
 
 Exit codes: 0 sent | 2 usage/build error | 3 suppressed by routing (re-routed)
 | 4 duplicate | 5 no transport configured | 6 transport failed
-| 7 refused by the data-class gate | 8 refused by the recipient gate.
+| 7 refused by the data-class gate | 8 refused by the recipient gate
+| 9 refused by the approval gate.
 """
 from __future__ import annotations
 
@@ -70,6 +78,7 @@ TRANSPORT_SLOT = "scripts/notify-transport.sh"
 RC_SENT, RC_USAGE, RC_ROUTED, RC_DUP, RC_NO_TRANSPORT, RC_TRANSPORT_FAIL = 0, 2, 3, 4, 5, 6
 RC_DATA_CLASS = 7   # : the text carries the owner's personal address or a credential
 RC_RECIPIENT = 8    # : the payload names a recipient the owner has not approved (guard-3834)
+RC_APPROVAL = 9     # : the text asks the owner for something grant-036 retires and the register lists as fleet work
 
 # . `reply` is an ALWAYS_SEND category, so it is the one shape that
 # can walk past the 2026-08-10 suppression directive. The citation is what keeps
@@ -211,6 +220,23 @@ def route_check(category: str, subject: str, body: str):
         return False, f"routing gate unavailable ({exc}); fail-open SEND", None
 
 
+def single_agent_deployment(world: Path | None = None) -> bool:
+    """True only when the team-state roster lists exactly ONE non-retired agent.
+
+    On such a deployment a findings-board re-route reaches no other agent (g-115-11658),
+    so it is the one place the suppression's premise -- "the fleet handles this" --
+    cannot hold. Any unreadable roster, an empty one or a larger one answers False: the
+    status quo (re-route) stays the default, and the only thing a wrong False costs is
+    the old behaviour (guard-4349: a wrong True would email the owner, a wrong False
+    does not)."""
+    try:
+        import _team_state as team_state  # noqa: WPS433
+        rows = team_state.load_rows(Path(world or WORLD_DIR))
+        return sum(1 for r in rows.values() if not team_state._is_retired(r)) == 1
+    except Exception:
+        return False
+
+
 def gate_log(gate: str, outcome: str, category: str, subject: str) -> None:
     """Best-effort telemetry (meta/gate-firings.jsonl) -- parity with the calls
     notify-user SKILL.md Step 1.5b used to make by hand."""
@@ -298,7 +324,7 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
              message_file: str | None = None, payload: dict | None = None, goal_id: str = "",
              allow_duplicate: str = "", builder_args: list | None = None, world: Path | None = None,
              mirror_peers: bool = True, dry_run: bool = False, in_reply_to: str = "",
-             override_data_class: str = "") -> int:
+             override_data_class: str = "", principal_bound: bool = False) -> int:
     builder_args = builder_args or []
     to_shape_src = os.environ.get("USER_EMAIL", "")
 
@@ -382,10 +408,42 @@ def dispatch(*, agent: str, category: str, subject: str = "", message: str | Non
     if not dry_run:
         gate_log("notify-user-routing-gate", "block" if suppress else "pass", category, subject)
     if suppress:
+        # The verdict is stated BEFORE anything is posted or sent (), and --dry-run
+        # reaches it too, so a caller can read the answer without dispatching.
+        _log(f"ROUTING VERDICT: SUPPRESS ({reason}) -> destination: {destination or 'findings board'}")
+        if principal_bound and single_agent_deployment(world):
+            # The caller declared this message principal-bound, and the roster lists one agent, so
+            # the findings board has no other reader: the suppression's premise does not hold.
+            _log("single-agent deployment and --principal-bound: a findings-board re-route reaches "
+                 "no other agent -> sending instead")
+            if not dry_run:
+                gate_log("notify-user-routing-gate-principal-bound", "pass", category, subject)
+            suppress = False
+        else:
+            _log("To reach the owner anyway: category decision-needed (an open decision) or reply "
+                 "(answering what he asked); on a single-agent deployment, --principal-bound.")
+    if suppress:
         ok = reroute_to_board(subject, body, category, reason) if not dry_run else True
         _log(f"SUPPRESSED by routing gate ({reason}) -> re-routed to {destination or 'findings board'}"
              + ("" if ok else " [board post FAILED -- file a goal so this is not lost]"))
         return RC_ROUTED
+
+    # 1b. approval-request gate (, grant-036). AFTER the routing gate on purpose: whatever
+    # the routing gate suppressed never reaches the owner and is already re-routed to the board, so
+    # refusing it here would only discard that copy. It runs under --dry-run too -- the verdict is the
+    # point of a dry run -- and a dry run records nothing. Lazy import, and a crash fails OPEN and LOUD
+    # (guard-142): a broken module must not take notification down, and must never read as a refusal.
+    try:
+        import notification_approval_gate as approval_gate  # noqa: WPS433
+        averdict = approval_gate.check(category, subject, body, agent=agent, record=not dry_run)
+    except Exception as exc:
+        _log(f"WARN: approval-request gate could not run ({type(exc).__name__}: {exc}) -- sending UNCHECKED.")
+    else:
+        for note in averdict.notes:
+            print(note, file=sys.stderr)
+        if averdict.decision == "refuse":
+            print(averdict.message, file=sys.stderr)
+            return RC_APPROVAL
 
     # 2. prior outreach
     hits = outreach.find_prior(subject, body, category, world=world, match_key=match_key,
@@ -508,6 +566,10 @@ def main(argv=None) -> int:
     ap.add_argument("--override-data-class", default="",
                     help="send despite a data-class match: the justification that it is a FALSE POSITIVE "
                          "(not the owner's address / a credential); recorded in the override ledger")
+    ap.add_argument("--principal-bound", action="store_true",
+                    help="this message is for the owner and cannot wait for a fleet agent; on a "
+                         "single-agent deployment a routing-gate SUPPRESS is sent instead of "
+                         "re-routed to a findings board nobody else reads (no effect elsewhere)")
     ap.add_argument("--no-mirror-peers", action="store_true")
     ap.add_argument("--world", default="", help="override world dir (tests)")
     ap.add_argument("--dry-run", action="store_true")
@@ -532,7 +594,8 @@ def main(argv=None) -> int:
                     allow_duplicate=args.allow_duplicate, builder_args=args.builder_arg,
                     world=Path(args.world) if args.world else None,
                     mirror_peers=not args.no_mirror_peers, dry_run=args.dry_run,
-                    in_reply_to=args.in_reply_to, override_data_class=args.override_data_class)
+                    in_reply_to=args.in_reply_to, override_data_class=args.override_data_class,
+                    principal_bound=args.principal_bound)
 
 
 if __name__ == "__main__":

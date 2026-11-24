@@ -413,7 +413,19 @@ class _Handler(BaseHTTPRequestHandler):
                 _is_no_claim = bool(_nce) and isinstance(e, _nce)
             except Exception:
                 _is_no_claim = False
-            if _is_no_claim:
+            # : the owner-address store gate refused the write. The caller fixes it
+            # (write the shape form the message names), so it is a 400 that carries the fix,
+            # not a 500 that reads as a daemon fault and sends the agent to file an
+            # infrastructure blocker. Lazy import, the same shape as the checks above.
+            _is_owner_pii = False
+            try:
+                from owner_pii_store_gate import OwnerPiiRefused
+                _is_owner_pii = isinstance(e, OwnerPiiRefused)
+            except Exception:
+                _is_owner_pii = False
+            if _is_owner_pii:
+                resp = Response.error(400, "owner_address_refused", str(e)[:900])
+            elif _is_no_claim:
                 resp = Response.error(409, "no_claim", str(e)[:600])
             elif _is_backpressure:
                 resp = Response.error(

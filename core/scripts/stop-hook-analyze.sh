@@ -107,7 +107,16 @@ pat_allow = re.compile(r"^(?P<ts>\S+) ALLOW .*?sid=(?P<sid>\S+).*? agent=(?P<age
 # ledger can vouch for. Pinned by test_stop_hook_analyze_gated_streaks.py ().
 pat_gate = re.compile(r"\sgate=(?P<gate>\S+)")
 
-streaks = {}  # agent -> {sid, count, first_ts, last_ts, gates}. Keyed by agent, scoped by sid.
+# The main path's detector verdict (): stop-hook.sh writes ONE `TTD` line after the trailing-text
+# detector returns, `<ts> TTD sid=S agent=A verdict=tool|text|unknown`. `tool` is the only POSITIVE evidence that
+# the turn ended on a tool call (a sleep-cycle); `text` is a text-end; `unknown` is a detector that was absent,
+# timed out or failed. Its own token, never BLOCK/ALLOW: the stop-hook's streak counters match those two words.
+pat_ttd = re.compile(r"^(?P<ts>\S+) TTD sid=(?P<sid>\S+) agent=(?P<agent>\S+) verdict=(?P<verdict>\S+)")
+
+streaks = {}  # agent -> the OPEN streak {sid, count, first_ts, last_ts, gates, main, tool}. Scoped by sid.
+# EVERY streak that reached the threshold, keyed (agent, sid, first_ts) so two incidents inside one freshness
+# window are both reported (they used to overwrite each other, one report per agent per run). The value is the
+# same dict the open streak mutates, so a TTD line that arrives after its BLOCK still reaches it.
 warnings = {}
 
 with open(log_path, "r", errors="replace") as f:
@@ -126,12 +135,21 @@ with open(log_path, "r", errors="replace") as f:
                 s["last_ts"] = ts
                 if gate:
                     s["gates"].add(gate.group("gate"))
+                else:
+                    s["main"] += 1
             else:
                 s = {"sid": sid, "count": 1, "first_ts": ts, "last_ts": ts,
-                     "gates": {gate.group("gate")} if gate else set()}
+                     "gates": {gate.group("gate")} if gate else set(),
+                     "main": 0 if gate else 1, "tool": 0}
             streaks[agent] = s
             if s["count"] >= thr_s:
-                warnings[agent] = dict(s)
+                warnings[(agent, sid, s["first_ts"])] = s
+            continue
+        m = pat_ttd.match(line)
+        if m:
+            s = streaks.get(m.group("agent"))
+            if s and s["sid"] == m.group("sid") and m.group("verdict") == "tool":
+                s["tool"] += 1
             continue
         m = pat_allow.match(line)
         if m:
@@ -156,56 +174,32 @@ with open(log_path, "r", errors="replace") as f:
 freshness_sec = int(os.environ.get("FRESHNESS_SEC", "43200"))
 if freshness_sec > 0:
     now_dt = datetime.now()
-    for agent in list(warnings.keys()):
-        age_sec = (now_dt - warnings[agent]["last_ts"]).total_seconds()
+    for key in list(warnings.keys()):
+        age_sec = (now_dt - warnings[key]["last_ts"]).total_seconds()
         if age_sec > freshness_sec:
-            del warnings[agent]
+            del warnings[key]
 
-# False-positive suppression (): cross-reference each BLOCK streak
-# against world/loop-death-detections.jsonl. The trailing-text-detector
-# (invoked by stop-hook.sh) appends a row there for a text-end turn: severity=high,
-# or marker=trailing_prose with ends_with_tool=false (). Sleep-cycle
-# BLOCKs during B7 backoff produce identical streak signatures BUT no detector
-# entry (the transcript ends with a Bash tool call to interruptible-sleep.sh,
-# not text), so the ledger's silence is evidence of a sleep-cycle -- but ONLY for
-# a BLOCK whose writer runs the detector. A gate-tagged BLOCK (worker-net,
-# stop-unfinished) never does: its row is absent whatever the agent did, so the
-# silence says nothing and its streak is reported (). Measured on one
-# worker box: 374 of 374 BLOCKs gate=worker-net, 7 of 7 streaks suppressed, 0 of
-# their sids in the ledger, one of them 118 BLOCKs over 26 minutes. The suppressor
-# must fail toward visibility: it discards only what the ledger could have refuted.
+# False-positive suppression (, evidence source replaced by ): a main-path BLOCK streak is
+# a sleep-cycle (the turn ended on an interruptible-sleep.sh tool call, NOT text) or a text-end stall, and the two
+# look identical in BLOCK lines alone. stop-hook.sh runs the trailing-text detector AFTER writing the BLOCK and then
+# writes a `TTD verdict=...` line (pat_ttd); only `verdict=tool` is positive evidence of a sleep-cycle. The old
+# source, a missing row in world/loop-death-detections.jsonl, was silence, and silence is also what an absent,
+# timed-out or failed detector leaves. A gate-tagged BLOCK (worker-net, stop-unfinished) exits before the detector
+# and can carry no verdict, so its streak is always reported (: 374 of 374 BLOCKs gate=worker-net, 7 of 7
+# streaks suppressed). The suppressor must fail toward visibility: it discards only what the hook vouched for.
 #
 # Bravo session 67 canonical incident: 17 BLOCKs in 35min during sleep-cycle
 # (execution-diary had 0 phase entries 18:17:29-18:52:47), filed  as
 # spurious Unblock goal. Without this gate, every B7 backoff session reaches
 # the streak threshold (3 BLOCKs/300s matches normal idle-tick cadence) and
 # accumulates false-positive Unblock goals.
-detections_path = os.path.join(world_dir, "loop-death-detections.jsonl")
-detections_by_agent = {}  # agent -> [datetime, ...] of detection timestamps
-if os.path.exists(detections_path):
-    try:
-        with open(detections_path, "r", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except (ValueError, json.JSONDecodeError):
-                    continue
-                a = rec.get("agent")
-                ts_s = rec.get("timestamp")
-                if not a or not ts_s:
-                    continue
-                try:
-                    ts = datetime.fromisoformat(ts_s)
-                except ValueError:
-                    continue
-                detections_by_agent.setdefault(a, []).append(ts)
-    except OSError:
-        pass
+# The ledger (world/loop-death-detections.jsonl) is no longer read here (). A MISSING row was read as
+# "sleep-cycle", but it is also what a detector that was absent, timed out (2 s), failed open, or saw a text-end
+# below its admission bar (severity medium, marker none) leaves, so silence proved nothing. The evidence is the
+# main path's own `TTD verdict=tool` line, written after the detector returned (see pat_ttd).
 
-for agent, latest in warnings.items():
+for key, latest in sorted(warnings.items(), key=lambda kv: kv[1]["first_ts"]):
+    agent = key[0]
     # Phase 2.5.D: agent dirs live under agents/ parent — was previously
     # os.path.join(proj_root, agent, "session") which resolved to a
     # non-existent path → every warning skipped with "no session dir".
@@ -216,20 +210,17 @@ for agent, latest in warnings.items():
         print(f"stop-hook-analyze: no session dir for {agent}, skipping", file=sys.stderr)
         continue
 
-    # Suppression check: an UNGATED streak (main-path BLOCKs only) with zero
-    # trailing-text detections in its window was almost certainly a sleep-cycle
-    # (interruptible-sleep.sh tool calls, NOT text-end). Skip with a noop log line
-    # so the human-readable output makes the suppression explicit. A streak that
-    # holds any gate-tagged BLOCK is never suppressed here (see above).
-    agent_detections = detections_by_agent.get(agent, [])
-    window_start = latest["first_ts"] - timedelta(seconds=5)  # small slack for clock skew
-    window_end = latest["last_ts"] + timedelta(seconds=5)
-    matching = [t for t in agent_detections if window_start <= t <= window_end]
-    if not matching and not latest["gates"]:
+    # Suppression check (, inverted by ): a streak is a sleep-cycle, and is skipped with a
+    # noop line, ONLY on positive evidence: it holds no gate-tagged BLOCK (those writers exit before the
+    # detector and can carry no verdict) AND every one of its main-path BLOCKs is followed by a
+    # `TTD verdict=tool` line from the detector. A missing line (an old log, an absent, timed-out or failed
+    # detector) or a verdict of text or unknown leaves the streak REPORTED: the suppressor discards only what the
+    # hook itself vouched for.
+    if not latest["gates"] and latest["main"] > 0 and latest["tool"] >= latest["main"]:
         print(
             f"stop-hook-analyze: SUPPRESSED false-positive for {agent} "
             f"(count={latest['count']}, window {latest['first_ts'].isoformat()}..{latest['last_ts'].isoformat()}): "
-            f"no loop-death-detections in window — likely sleep-cycle BLOCKs, not text-end stalls (g-001-18)"
+            f"all {latest['main']} BLOCKs carry a TTD verdict=tool line: tool-ending turns, sleep-cycle BLOCKs, not text-end stalls (g-001-18)"
         )
         continue
 
@@ -248,17 +239,22 @@ for agent, latest in warnings.items():
     if latest["gates"]:
         # Which stop-hook gate wrote the streak's BLOCKs; absent on a main-path warning.
         warning["gates"] = sorted(latest["gates"])
-    # Dedupe: skip if the last entry has the same sid+first_block_ts.
+    # Dedupe on (sid, first_block_ts) against EVERY recorded row, not the last one: a run now writes several
+    # streaks, so the last row no longer stands for the rest.
     if os.path.exists(out_path):
         try:
             with open(out_path, "r", errors="replace") as f:
-                lines = f.readlines()
-            if lines:
-                last = json.loads(lines[-1])
-                if last.get("sid") == warning["sid"] and last.get("first_block_ts") == warning["first_block_ts"]:
-                    print(f"stop-hook-analyze: warning for {agent} already recorded, skipping")
-                    continue
-        except (OSError, ValueError):
+                for row in f:
+                    try:
+                        seen = json.loads(row)
+                    except ValueError:
+                        continue
+                    if seen.get("sid") == warning["sid"] and seen.get("first_block_ts") == warning["first_block_ts"]:
+                        print(f"stop-hook-analyze: warning for {agent} already recorded, skipping")
+                        raise StopIteration
+        except StopIteration:
+            continue
+        except OSError:
             pass
     with open(out_path, "a") as f:
         f.write(json.dumps(warning) + "\n")

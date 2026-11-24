@@ -48,12 +48,12 @@ Scripts: `aspirations-claim.sh`, `aspirations-release.sh`, `aspirations-complete
   reads is `sync_tier: continuity` (per-agent, S3-authoritative) with no session
   id on entries, so it cannot separate "I was displaced" from "a peer instance
   legitimately holds it". Treat it as a prompt to check, never a conclusion
-  (g-306-143). The pre-emptive signal is still `guard-1460`'s board read.
+  (g-306-143). The pre-emptive signal is still `guard-1460@ayoai-mind`'s board read.
 - **If you are the LOSER of a claim conflict, ABORT — do NOT release.** After the
   merge the claim belongs to the winner, who is alive and mid-execution;
   releasing clears a live holder's claim and re-opens the goal to a third
   instance. Abort is local, release is a write to state that is now someone
-  else's. (`rb-6503`.)
+  else's. (`rb-6503@ayoai-mind`.)
 - On infrastructure failure: release claim so other agent can attempt
 - Recurring goals: `complete-by` auto-clears claim for next cycle
 - Session end: release all held claims in handoff
@@ -195,7 +195,7 @@ artifact under the same agent that then closed. Two changes fix it together:
   `world/close-reviews/` — the L1 cruft hook refuses a new top-level entry under
   `WORLD_PATH` with no agent-side override, and its own printed remedy is "place under
   an EXISTING top-level dir"; `audit-reports/` already holds per-goal verdicts. This
-  also satisfies guard-599, which names `agents/<agent>/session/` as a wrong home for
+  also satisfies guard-599@ayoai-mind, which names `agents/<agent>/session/` as a wrong home for
   exactly this artifact class ("fresh-eyes reports").
 - `close-review-gate.py::independence_defect` demotes an APPROVE to a refusal when
   `reviewer` IS the closing agent (`self-review`) or is absent (`unattributed` — an
@@ -211,7 +211,7 @@ stays OPEN.
 
 **Fail directions.** Everything degrades to tier 1 (no review) on a classifier or
 config fault — a gate that blocks work because of its own bugs is worse than the
-problem it catches (guard-142). The single exception, and the reason the gate exists:
+problem it catches (guard-142@ayoai-mind). The single exception, and the reason the gate exists:
 the **absence** of an APPROVE verdict on a tier-2 goal is a REFUSAL, never an error.
 One carve-out is by design, not by fault: a closer whose `BODY_ROLE` is listed in
 `review_closer_roles` or `review_sampled_roles` passes check A, because the post-hoc
@@ -248,7 +248,7 @@ OFF. Its first precondition, the verdict producer g-357-41, landed 2026-09-02; w
 still blocks it is measured and recorded in that config block, the one place it lives.
 Enabling A before those land would force tier-2 closes onto the override path and
 manufacture false records in the ledger that measures whether to enable at all
-(rb-4452: ship a dep-blocked gate's invariant BEFORE the dependency so it constrains
+(rb-4452@ayoai-mind: ship a dep-blocked gate's invariant BEFORE the dependency so it constrains
 that dependency's design).
 
 ### Independence Is At The MIND Level, Not The Session Level
@@ -270,7 +270,7 @@ Concretely:
 - When no other mind is available, LEAVE the request open. A review gate that
   auto-satisfies under scarcity reports coverage it does not have — the same
   failure shape as a completeness tool counting what it declined to look at
-  (`guard-1760`). An unclaimed review request is honest; a same-mind review is
+  (`guard-1760@ayoai-mind`). An unclaimed review request is honest; a same-mind review is
   not.
 - This is a property of the GATE, so it binds every entry point: the async
   review-request flow above, the Deep Review Protocol below, and any future
@@ -536,7 +536,7 @@ Measured 2026-08-17 (zeta, `uname -r` 6.8.0-137-generic) on a
 live 1,228-candidate selector run: **21 candidates carried `directive_boost=1.5`**
 — exactly the goals targeted by the standing directive in force at the time. The
 key is present-and-`0.0` on the untargeted candidates including rank 1, so the
-zeros are real absences rather than a missing field (the rb-245 check).
+zeros are real absences rather than a missing field (the rb-245@ayoai-mind check).
 
 So the contract has three parts, and only the first is what a naive reading
 expects:
@@ -552,15 +552,15 @@ expects:
    has no mechanism to *suppress* an out-of-lane candidate. A lane pin ("take only
    X and Y, skip everything else") therefore has no representation in the selector
    whatsoever and can only be honored by the agent at claim time. On the reducer
-   that honoring exists (Phase 2.07's guard-1310 MUST-SELECT banner); a worker has
+   that honoring exists (Phase 2.07's guard-1310@ayoai-mind MUST-SELECT banner); a worker has
    no equivalent. Steer exclusively at your peril — prefer expressing the same
-   intent additively, or encode it in the goal records. (guard-2912.)
+   intent additively, or encode it in the goal records. (guard-2912@ayoai-mind.)
 3. **`target:` must name a GOAL id.** `target_goals` is compared against goal ids,
    so `target:asp-NNN` contributes exactly zero boost while looking like a
    correctly-formed directive. Enumerate the goals and tag them individually.
 
 The LLM-side work that is genuinely reducer-only is Phase 2.07's judgment half:
-acknowledgment replies (step 4), insight-trigger processing, and the guard-1310
+acknowledgment replies (step 4), insight-trigger processing, and the guard-1310@ayoai-mind
 honor banner. A directive is therefore *scored* fleet-wide but *answered* by one
 Body — which is the correct division, since N Bodies acking one directive would be
 N times the board noise for no added signal.
@@ -573,7 +573,7 @@ directives. Documenting it as "board-directives-are-reducer-only", the resolutio
 that goal proposed, would have shipped a contract that is false in the common case
 and silent on the real gap (2). Note also that steering which must produce *work*
 still has to reach a queue: a board post alone is advisory context and the selector
-only sees queues (guard-732).
+only sees queues (guard-732@ayoai-mind).
 
 ### Generation-scope directives — what reaches an IDLE agent
 
@@ -589,7 +589,7 @@ active (unexpired, non-veto) directives, B1 carries them as
 from-self` as SCOPE. A candidate filed under one cites
 `origin_signal user_directive:<msg-id>` (`peer_directive:<msg-id>` for an agent
 sender). Scope is not supply evidence — the aspiration-supply gate's bar is
-unchanged — and a directive still creates no work by itself (guard-732).
+unchanged — and a directive still creates no work by itself (guard-732@ayoai-mind).
 
 ### Rules
 
@@ -597,7 +597,7 @@ unchanged — and a directive still creates no work by itself (guard-732).
 - `veto` directives carry a strong negative weight (-5.0) — effectively deprioritizes a goal
 - Multiple active directives stack (additive scoring)
 - Directive influence is metered by `directive_boost` (+3.0); the agent MUST NOT override a
-  directive-boosted pick citing metacognitive assessment (Phase 2.5) alone — the guard-1310
+  directive-boosted pick citing metacognitive assessment (Phase 2.5) alone — the guard-1310@ayoai-mind
   DIRECTIVE-HONOR hard rule governs. A directive-targeted pick is deferred only via a
   justified-deferral ack naming a hard blocker (infra-blocked / genuine capability gap),
   never a silent lane/focus skip
@@ -677,7 +677,7 @@ Wiring (implementation follow-up): `goal-selector.py`'s `directive_boost`
 criterion currently reads only `type=directive` posts. To make `promotes:<id>` +
 `weight:<N>` elevate the named goal, extend the directive reader's type filter to
 ALSO match `type=priority-promotion`. This reuses the existing scoring path (no
-new selector criterion -- avoids the rb-335 writer-without-reader trap). The
+new selector criterion -- avoids the rb-335@ayoai-mind writer-without-reader trap). The
 Phase 2.07 consumer handling (acknowledge + file-from-evidence) is a SKILL.md
 edit to `aspirations-select`. Both are filed as wiring follow-ups; until wired, a
 priority-promotion is honored by the owner manually reading the post in Phase
@@ -706,17 +706,17 @@ hold:
    normal authoring path and git is the safety net.
 
 Commit + notify discipline (MANDATORY):
-- Commit with an EXPLICIT pathspec naming ONLY the fixed file (guard-741 -- never
-  a bare `git commit`; guard-1120 -- never `git add -A`). This keeps the
+- Commit with an EXPLICIT pathspec naming ONLY the fixed file (guard-741@ayoai-mind -- never
+  a bare `git commit`; guard-1120@ayoai-mind -- never `git add -A`). This keeps the
   discoverer's one-line change from sweeping up the owner's uncommitted in-flight
-  work (guard-739/797/834).
+  work (guard-739@ayoai-mind/797/834).
 - Small, descriptive, goal-tagged commit message; co-author trailers as usual.
 - Notify the owner: post `--type handoff` to coordination naming the file, the
   one-line change, the confirming evidence, and the commit hash, tagged
   `affects:<path>,<owner>`. The owner reviews async (Review Gate) and reverts if
   they disagree -- reversibility via git is what makes the direct apply safe.
 
-Boundary (respect guard-732 -- still file a goal for non-trivial work): if the
+Boundary (respect guard-732@ayoai-mind -- still file a goal for non-trivial work): if the
 fix needs design judgment, spans multiple lines, or changes behavior beyond the
 obvious correction, the discoverer does NOT apply it. They file a normal goal, or
 post a Priority-Promotion-With-Evidence (above) if it is evidence-clear and
@@ -811,7 +811,7 @@ same object; contention disappears by construction.
 
 Mechanics (single source of truth: `core/scripts/_team_state.py`, imported
 by BOTH the CLI `team-state.py` and the daemon `team_state{,_write}.py` —
-guard-742 parity by construction):
+guard-742@ayoai-mind parity by construction):
 
 - **Write routing**: `update --field agent_status.<name>[...]`,
   `in-flight`, and `clear-in-flight` land in that agent's row file (row
@@ -1077,7 +1077,7 @@ bash core/scripts/team-state-in-flight.sh --agent alpha --goal-id g-001-99 --tit
 # goal_id matches, re-checked inside the row lock. Prefer it whenever you are
 # clearing a row YOU set — in_flight is keyed by agent name with no sid, so the
 # unscoped form blanks whatever is present and can destroy a concurrent
-# sibling's live claim (guard-2474). Omit it only when you genuinely mean
+# sibling's live claim (guard-2474@ayoai-mind). Omit it only when you genuinely mean
 # "normalize whatever row is there" (retire, release, graceful stop).
 bash core/scripts/team-state-clear-in-flight.sh --agent alpha --if-goal g-001-99
 bash core/scripts/team-state-clear-in-flight.sh --agent alpha              # unconditional
@@ -1115,7 +1115,7 @@ worker-executed goal it sees **nothing**. Measured 2026-08-16 (zeta,
 `uname -r` 6.8.0-137-generic, own-cloud, live 5-agent fleet, two reads 22
 min apart): `in_flight` **null for all five agents** while `in_flight_bodies`
 carried **7 live claims** (alpha 5, bravo 2). Same shape measured 2026-08-10 on
-four agents (guard-997's corrected mechanism clause). Workers now execute most
+four agents (guard-997@ayoai-mind's corrected mechanism clause). Workers now execute most
 units, so this is the ordinary state, not an edge case.
 
 **Do not read the older framing that says two Bodies "overwrite each other" so the
@@ -1123,7 +1123,7 @@ snapshot shows the last claimer.** That described the pre-shard store. The failu
 mode inverted rather than shrinking: a blind reader used to undercount N live
 claims as 1, and now undercounts them as **0** — which is worse, because zero is
 indistinguishable from "partner genuinely idle" and therefore fails silently
-(guard-997).
+(guard-997@ayoai-mind).
 
 **Read obligation — read BOTH, and union them.** Canonical form:
 
@@ -1170,7 +1170,7 @@ which question yours asks before adding a reader.
 `team-state-update.sh --field in_flight --value null` does NOT clear the row — a bare
 leaf name is a valid 1-segment path, so `_set_nested` creates a NEW TOP-LEVEL
 `in_flight` key and the wrapper prints a success line for a write that never touched
-the row you meant (guard-3780, measured). Pass the full dotted path
+the row you meant (guard-3780@ayoai-mind, measured). Pass the full dotted path
 `agent_status.<agent>.<field>`, prefer `team-state-clear-in-flight.sh --agent <a>
 --if-goal <goal-id>` for the reducer row, and note a single-field clear leaves the
 SID-keyed body row STRANDED (g-306-160, measured 30h stale). `aspirations-release.sh
@@ -1186,7 +1186,7 @@ end-of-review (Phase 5b), read by every agent's
 peer just covered the same files. Without this field the gate would only
 see the running agent's own `fresh_eyes_last_fire` (per-agent WM) and
 re-dispatch peer-reviewed files within the cooldown window — the failure
-mode g-115-288 / rb-593 surfaced (alpha's review covered 6 of bravo's
+mode g-115-288 / rb-593@ayoai-mind surfaced (alpha's review covered 6 of bravo's
 33 files; the other 27 were genuinely novel only because the gate had
 no visibility into alpha's coverage).
 
@@ -1242,7 +1242,7 @@ the whole time.
 This is the FALLBACK, not the first answer. Where a gate can check the evidence
 itself, build that instead (g-115-6578 A, attest-by-proof) — this section covers
 the window while A is unbuilt and the gates A does not reach. Motivating trace:
-`rb-8202`, a ~5-second one-command chore that starved 3 days at HIGH because the
+`rb-8202@ayoai-mind`, a ~5-second one-command chore that starved 3 days at HIGH because the
 selector has no dependency-pull term, so a fleet-blocking chore competes on the
 same axis as the holder's own product work.
 
@@ -1265,7 +1265,7 @@ rather than by this text:
   the payload anyway, because that is the half a human reads.
 - It does **not** bump `last_active`. That is the load-bearing difference from
   the cross-agent `in_flight` clear, which DOES bump it and makes a dormant peer
-  read `alive` for up to the full 6h window (`guard-3604`). A proxy attestation
+  read `alive` for up to the full 6h window (`guard-3604@ayoai-mind`). A proxy attestation
   leaves every liveness signal honest.
 - The write is durable across the owner's next write because the owner refreshes
   from the store of record before its read-modify-write.
@@ -1287,12 +1287,12 @@ evidence makes them proxyable. A hand-stamp the holdout later writes SUPERSEDES
 the proxy — it is the owner's own record and outranks a peer's reading of it.
 
 **Enforcement: none. This section is honor-system**, in the same way
-`guard-349`'s standing-grants section is — nothing in the tree reads it, and no
+`guard-349@ayoai-mind`'s standing-grants section is — nothing in the tree reads it, and no
 gate refuses a write that ignores it. Stated plainly because a documented control
-with no reader looks exactly like a live one (`guard-3130`, `guard-3485`), and a
+with no reader looks exactly like a live one (`guard-3130@ayoai-mind`, `guard-3485@ayoai-mind`), and a
 convention that implies enforcement it does not have is worse than one that
-admits it. Cross-references: `guard-4215` (cost burn is revenue-class — the
-class of gate most worth unblocking), `rb-8202`, g-115-6578 A.
+admits it. Cross-references: `guard-4215@ayoai-mind` (cost burn is revenue-class — the
+class of gate most worth unblocking), `rb-8202@ayoai-mind`, g-115-6578 A.
 
 ### Integration Points
 
@@ -1308,7 +1308,7 @@ class of gate most worth unblocking), `rb-8202`, g-115-6578 A.
   Prime and Precheck merely display it, and a display that omits body rows
   under-reports live work without mis-routing it. Until both surfaces are read
   everywhere, **the board `claim` post is the PRIMARY cross-Body claim signal,
-  not a supplement to `in_flight`** (guard-997).
+  not a supplement to `in_flight`** (guard-997@ayoai-mind).
 - **State Update** (Step 3.5): After meta update, append to recent_completions and update agent_status
 - **iteration-close.sh**: After completion, call `team-state-clear-in-flight.sh` to release the live snapshot
 - **All-Blocked** (B0): Before concluding partner is silent, read `agent_status.<partner>.last_active` and apply the 6h pre-silence threshold per `.claude/rules/check-team-state-before-silent.md`

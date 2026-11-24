@@ -31,7 +31,8 @@ Section glossary (human output):
   Bulk-override audit    correlate world/override-bypass-ledger.jsonl tokens to
                          gate-firings decision=override entries (uses override_reason
                          field whose hash IS the token, capturing blast radius reality)
-  Recent fail_open       gate_error strings from any decision=fail_open firings
+  Recent fail_open       gate_error, extra.reason or extra.decision_path from any
+                         decision=fail_open firing (the cause, wherever the gate put it)
 
 Contract: never raises. Malformed records skipped silently with a stderr WARN.
 """
@@ -124,11 +125,17 @@ def _build_stats(firings, ledger_records, gate_filter=None):
             triggers_per_gate[gid][trigger] += 1
             triggers_global[trigger] += 1
         if decision == "fail_open":
+            # gate_error is the exception text; a gate that failed open on a named,
+            # designed path carries it as extra.decision_path / extra.reason instead.
+            # Surface all three so a null gate_error is not read as "no cause" ().
+            extra = rec.get("extra") if isinstance(rec.get("extra"), dict) else {}
             fail_open_records.append({
                 "ts": rec.get("ts"),
                 "gate_id": gid,
                 "caller": rec.get("caller"),
                 "gate_error": rec.get("gate_error"),
+                "decision_path": extra.get("decision_path"),
+                "reason": extra.get("reason"),
             })
         ag = rec.get("agent")
         if ag:
@@ -294,14 +301,16 @@ def _human_dashboard(stats, top_k):
     out.append("")
 
     # Recent fail_open
-    out.append("─── Recent fail_open events (gate had a bug) ───")
+    out.append("─── Recent fail_open events (a gate allowed without completing its check) ───")
     if not stats["fail_open_records"]:
-        out.append("  (none — no gate raised an exception in window)")
+        out.append("  (none — no gate failed open in window)")
     else:
         for f in stats["fail_open_records"][-10:]:
             out.append(f"  {f['ts']}  {f['gate_id']}")
             out.append(f"      caller: {f['caller']}")
-            out.append(f"      error:  {(f['gate_error'] or '')[:120]}")
+            cause = (f["gate_error"] or f["reason"] or f["decision_path"]
+                     or "(none recorded: the emitter dropped it)")
+            out.append(f"      cause:  {str(cause)[:120]}")
     out.append("")
     out.append("=" * 72)
     return "\n".join(out)

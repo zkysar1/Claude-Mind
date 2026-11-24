@@ -57,17 +57,17 @@ Before treating a hand-run script's output as evidence:
    `function` in your shell and `file` inside a script; confirm with
    `bash -c 'type -t <cmd>'` before trusting any hand-run predicate.
 
-   Measured cases (guard-1742, g-115-3794): `core/config/rationale/probe-with-canonical-code-path.md`.
+   Measured cases (guard-1742@ayoai-mind, g-115-3794): `core/config/rationale/probe-with-canonical-code-path.md`.
 
-Canonical incident (g-115-3260, rb-5235; structurally identical to guard-920):
+Canonical incident (g-115-3260, rb-5235@ayoai-mind; structurally identical to guard-920@ayoai-mind):
 `core/config/rationale/probe-with-canonical-code-path.md`.
 
 ## Why Synthetic Probes Mislead
 
 Wrappers include ceremony (credential loading, transport shims, auth headers)
 that raw commands lack. A synthetic probe produces failures the real code path
-would never see. Wrapper comparison table, Session-47 incident (guard-147,
-rb-246), and detailed examples: `core/config/rationale/probe-with-canonical-code-path.md`.
+would never see. Wrapper comparison table, Session-47 incident (guard-147@ayoai-mind,
+rb-246@ayoai-mind), and detailed examples: `core/config/rationale/probe-with-canonical-code-path.md`.
 
 ## Scope
 
@@ -84,9 +84,9 @@ canonical path before declaring resolution.
 
 ## Enforcement
 
-- `guard-147` (action hint: before filing a blocker, confirm the probe used
+- `guard-147@ayoai-mind` (action hint: before filing a blocker, confirm the probe used
   is the skill's canonical companion script).
-- `rb-246` (reasoning bank entry cross-linking to `rb-225` — both are
+- `rb-246@ayoai-mind` (reasoning bank entry cross-linking to `rb-225@ayoai-mind` — both are
   instances of "wrong code path ≠ right failure mode").
 - `core/scripts/blocker-create-gate.py` (canonical_probe check) — runs as
   Step 2.55 of CREATE_BLOCKER. Reads each affected skill's SKILL.md

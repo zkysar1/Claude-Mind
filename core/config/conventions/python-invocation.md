@@ -39,7 +39,7 @@ On Linux/macOS the block is inert: no shim is generated and an existing
 `.python-shim` dir is NOT prepended to PATH. Both halves exist because the
 pre-2026-09-01 shim exec'd the bare name `py`, and on a Linux box whose
 `/usr/local/bin/py` is itself `exec python3 "$@"` the pair formed an exec-loop
-that burned a full core for three days (rb-9904, guard-5772; pinned by
+that burned a full core for three days (rb-9904@ayoai-mind, guard-5772@ayoai-mind; pinned by
 `core/scripts/tests/test_paths_python_shim.py`). Any `.sh` script that sources
 `_paths.sh` at the top gets the shim prepended to PATH for its subshell — this
 is why every wrapper script (`reasoning-bank-read.sh`, `pipeline-read.sh`, etc.)
@@ -130,7 +130,7 @@ commit-refusal record (g-115-11431).
 #!/usr/bin/env bash
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
-# py -3 on Windows, python3 elsewhere: never a bare `py -3` (g-115-11431, guard-1098).
+# py -3 on Windows, python3 elsewhere: never a bare `py -3` (g-115-11431, guard-1098@ayoai-mind).
 source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 
@@ -158,6 +158,18 @@ $PYLAUNCH "$CORE_ROOT/scripts/my-new-script.py" "$@"
   `python3` on a Windows box without `py`, and the resolver then reports a
   launcher that does not exist. A script with its own top-of-file resolver
   (`stop-hook.sh`'s `$PY`) uses that at every site instead of adding a second.
+- **A path you hand to `$PYLAUNCH` (or to git) must reach it in `C:/` form.** A
+  path the script built itself (`pwd`, `$(cd ... && pwd)`, a `_paths.sh` root,
+  `mktemp`) is `/c/...` on Git Bash, and native Windows Python reads it only
+  while MSYS converts it. Every script that sources `_platform.sh` exports
+  `MSYS_NO_PATHCONV=1` and every child inherits it, so on the loop's paths that
+  conversion is off, and the failure is usually silent behind `2>/dev/null` or
+  `|| true`. Convert once where the variable is assigned, `if command -v cygpath
+  >/dev/null 2>&1; then X="$(cygpath -m "$X")"; fi` (unchanged off Windows), and
+  run the script's tests a second time with `MSYS_NO_PATHCONV=1` (rb-12359@ayoai-mind). The
+  class, its census and its loop-shape test file are g-115-10806 and g-115-11665
+  (`test_msys_no_pathconv_inherited.py`); `quiesce-ripeness-check.sh` exited 2
+  on every such run until 47b11b8a30.
 
 `core/scripts/tests/test_no_bare_py3_in_scripts.py` enforces this rule: a new
 `py -3` in command position in `core/scripts/*.sh` fails the suite unless the
@@ -198,14 +210,14 @@ subshell it never parses.
    goal = { ... }   # construct programmatically — escape inner quotes
    print(json.dumps(goal))
    ")
-   echo "$PAYLOAD" | grep -q "<sentinel>" && echo "SENTINEL OK"   # guard-428 readback
+   echo "$PAYLOAD" | grep -q "<sentinel>" && echo "SENTINEL OK"   # guard-428@ayoai-mind readback
    echo "$PAYLOAD" | bash core/scripts/aspirations-add-goal.sh ...
    '
    ```
    This avoids the Write tool entirely and works for payloads up to
    the bash arg-length limit (~32KB on Windows shells, usually plenty
-   for one goal/finding payload). Apply guard-545 (avoid em-dashes /
-   non-ASCII inside heredocs) and guard-428 (readback content sentinels
+   for one goal/finding payload). Apply guard-545@ayoai-mind (avoid em-dashes /
+   non-ASCII inside heredocs) and guard-428@ayoai-mind (readback content sentinels
    before piping) to the in-memory payload the same way you would to a
    staged file.
 
@@ -245,12 +257,12 @@ module: `bash` ran its docstring span (marker file created, rc 127);
 (`core/scripts/tests/test_shell_runs_python.py`, the positive control).
 
 Three incidents of one shape: 2026-10-11 (bash on a module; the
-docstring was read as a command, `rb-13113`), 2026-11-06 (bash on a gate
+docstring was read as a command, `rb-13113@ayoai-mind`), 2026-11-06 (bash on a gate
 script with `--help`; a docstring span started an unpinned test run that
 lasted 134 s, g-115-14382) and 2026-11-12 (bash on a gate script with
 `--help`; a docstring span held a `find` with `-delete` and no path,
 which deleted that box's whole Mind checkout, restored from a sibling
-box, g-115-14909). `guard-156` and `guard-350` already said never to run
+box, g-115-14909). `guard-156@ayoai-mind` and `guard-350@ayoai-mind` already said never to run
 bash on a `.py` file, but they describe the harm as a silent failure
 (syntax errors, no stdout) and omit that bash first executes the
 docstring spans. Both are retrieved by what a Body is working on, not by
@@ -399,18 +411,18 @@ rule and recovery story.
 - `core/scripts/tests/test_no_bare_py3_in_scripts.py` — the rule 3 lint
 - `core/scripts/shell_runs_python.py` + `core/scripts/tests/test_shell_runs_python.py`
   — the rule 6 gate and its tests (the hazard's positive control lives there)
-- `world/guardrails.jsonl` → `guard-335` — fires when the error is seen
-- `world/guardrails.jsonl` → `guard-368` — fires when the agent is about
+- `world/guardrails.jsonl` → `guard-335@ayoai-mind` — fires when the error is seen
+- `world/guardrails.jsonl` → `guard-368@ayoai-mind` — fires when the agent is about
   to emit a multi-line heredoc in a direct Bash tool call
-- `world/guardrails.jsonl` → `guard-307` — sibling MIND_AGENT prefix
+- `world/guardrails.jsonl` → `guard-307@ayoai-mind` — sibling MIND_AGENT prefix
   discipline (explicit prefix before session-binding writes); the
   pipe-LHS-scope gotcha section above is the same variable, different
   mechanism (env scoping across a pipe vs. resolution-order before binding)
-- `world/reasoning-bank.jsonl` → `rb-370` — the diagnosis entry (MS Store
+- `world/reasoning-bank.jsonl` → `rb-370@ayoai-mind` — the diagnosis entry (MS Store
   stub / hook fail-open)
-- `world/reasoning-bank.jsonl` → `rb-433` — the diagnosis entry
+- `world/reasoning-bank.jsonl` → `rb-433@ayoai-mind` — the diagnosis entry
   (heredoc ghosting into run_in_background)
-- `world/reasoning-bank.jsonl` → `rb-471` — audit-scope discipline when
+- `world/reasoning-bank.jsonl` → `rb-471@ayoai-mind` — audit-scope discipline when
   migrating existing code to this convention (enumerate every legacy
   invocation variant before claiming the sweep is complete; narrow greps
   mask `py -c`, bare `py <file>`, and `py -` heredoc forms)

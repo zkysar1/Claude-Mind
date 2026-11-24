@@ -176,19 +176,42 @@ would have caught it. It is still a valid 0-fixture for zeta; it was
 never the single-tag counterexample, and row two replaces it in that
 role.
 
-## Why the `--since 30d` window in Phase 2.3b is a no-op
+## The `--since 30d` window in Phase 2.3b filters (a 2026-09-10 "no-op" reading, refuted 2026-11-23)
 
-⚠ **THE `--since 30d` ABOVE IS A NO-OP — this step has never had the 30-day
-window every rule below assumes.** Measured 2026-09-10 (alpha,
-`uname -r` 6.8.0-139-generic) on the live findings channel: `30d`
-returns all 6,057 posts, i.e. the ENTIRE channel, with exit 0 and no warning,
-while a full naive timestamp filters correctly (287 / 2,800 / 4,985 for
-2026-09-09 / 09-01 / 08-20). A DATE-ONLY value returns **0** rows, equally
-silently. Direction: the unbounded read INFLATES the count exactly as the four
-prior near-misses did, and is harmless today only because the channel holds
-~27 days. Owned by **g-115-9651**, which fixes the parser rather than teaching
-each caller to compute a timestamp. Until it lands, treat the row set as
-"whole channel", not "last 30d".
+**THE `--since 30d` IN PHASE 2.3b FILTERS: the row set is the last 30 days.**
+SUPERSEDED 2026-11-23 (zeta; history in **g-115-9651**): this section said the
+relative window is a no-op. Measured since, on one fleet box: the daemon's
+`_parse_since` (`mind_api/src/endpoints/board.py`) accepts `<int><m|h|d>` and a
+naive timestamp, and its docstring records `--since 1h` returning 13 of the
+channel's 5,069 lines on 2026-07-29, six weeks before the 09-10 reading;
+`--since 6h` on the reasoning channel returned 3 of 1,927 posts on 2026-11-23;
+at N=310 the findings read with `--since 30d` returned 2,229 records against
+2,813 unfiltered, 584 of them older than the cutoff, none older in the filtered
+set (N=309: 2,225 against 2,843); a DATE-ONLY value now fails loudly
+(`board-read.sh --channel reasoning --since 2026-11-23` exited 1 with
+`invalid_param`, "must be a duration (<int><m|h|d>) or a timestamp
+(YYYY-MM-DDTHH:MM:SS)"), it does not return 0. The 09-10 reading put a 30-day
+window over the posts the read could reach, and a working filter returns all of
+those too: that fits the archive-reach defect recorded in
+`board-read-window-economics` (g-358-107), where the read opened only the live
+file; this section does not claim it as the proven cause. One report stays
+unexplained and untested here: alpha's 2026-09-12 reading on a fleet box of zero posts at
+24h, 72h and 168h on the coordination channel, which bravo could not reproduce
+on a second fleet box the same day (both are in the g-115-9651 notes).
+
+Trail, as written 2026-09-10 (alpha):
+
+> ⚠ **THE `--since 30d` ABOVE IS A NO-OP — this step has never had the 30-day
+> window every rule below assumes.** Measured 2026-09-10 (alpha,
+> `uname -r` 6.8.0-139-generic) on the live findings channel: `30d`
+> returns all 6,057 posts, i.e. the ENTIRE channel, with exit 0 and no warning,
+> while a full naive timestamp filters correctly (287 / 2,800 / 4,985 for
+> 2026-09-09 / 09-01 / 08-20). A DATE-ONLY value returns **0** rows, equally
+> silently. Direction: the unbounded read INFLATES the count exactly as the four
+> prior near-misses did, and is harmless today only because the channel holds
+> ~27 days. Owned by **g-115-9651**, which fixes the parser rather than teaching
+> each caller to compute a timestamp. Until it lands, treat the row set as
+> "whole channel", not "last 30d".
 
 ## What the board-signal baseline decides, and what it refuses to
 

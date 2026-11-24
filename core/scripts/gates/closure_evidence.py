@@ -49,6 +49,16 @@ by the residual-work gate's own live set, when the caller passes
 carrier_status. The goal itself never counts as its own carrier. A carrier
 that cannot be looked up is a warning, never a refusal.
 
+A NOT MET row asserts that something is unmet whichever outcome it names, so a
+row numbered past the goal's declared outcomes gets the same two checks
+(g-115-13725). Measured 2026-10-30: g-382-59 declared one outcome and closed with
+"OUTCOME 2: NOT MET ... Residual carried by g-382-111." The loop ran over the
+declared outcomes only, so the close passed with one warning, and once g-382-111
+closed on unrelated work nothing owned the label edit for 14 h 46 min. A MET row
+past the table stays a warning, because nothing says which outcome it evidences.
+So does any row past a collaborative goal's agent leg: the user leg waits on a
+person, which no goal id can carry.
+
 A STORED NOTE IS FIXED BY APPENDING A ROW. The closure-note writer never
 overwrites a note, so a bad row stays on the record (2026-10-08: one
 refusal, then 3.5 h without the hand-rebuilt note it asked for). A row headed
@@ -505,6 +515,20 @@ def _check_carriers(body: str, own_id: str,
             f"in-progress), so nothing owns this gap. Name a live goal that does"), []
 
 
+def _check_not_met(body: str, own_id: str,
+                   carrier_status: Optional[Callable[[str], Optional[str]]]
+                   ) -> Tuple[Optional[str], List[str]]:
+    """-> (problem or None, warnings) for one NOT MET row. It must say "deferred to
+    <goal-id>", and when the caller can look carriers up, one of them must be live.
+    A row inside the declared outcomes and one past them are read the same way."""
+    if not DEFERRED_RE.search(body):
+        return ("a NOT MET row on a completed close must say \"deferred to <goal-id>\" "
+                "so the residual-work gate can require that goal to be live"), []
+    if carrier_status is None:
+        return None, []
+    return _check_carriers(body, own_id, carrier_status)
+
+
 def evaluate(goal: dict, note: str, *,
              roots: Optional[Dict[str, Optional[Path]]] = None,
              probe: Optional[Callable[[Path, str], dict]] = None,
@@ -515,7 +539,9 @@ def evaluate(goal: dict, note: str, *,
     per-row strings the refusal prints verbatim; warnings never refuse.
     carrier_status(goal_id) returns that goal's status, or None when no goal has
     the id, and may raise when it cannot look. Without it no carrier is looked
-    up. `fix` lists each outcome the closer has to change, for remedy_lines()."""
+    up. `fix` lists each outcome the closer has to change, for remedy_lines().
+    A NOT MET row numbered past the declared outcomes is checked like the rest
+    (g-115-13725), except past a collaborative goal's agent leg."""
     if goal.get("recurring"):
         return {"decision": "noop", "reason": "recurring goal (closes through complete-by, "
                 "never status=completed)", "problems": [], "warnings": [], "rows": []}
@@ -531,6 +557,8 @@ def evaluate(goal: dict, note: str, *,
     rows_out: List[dict] = []
     cache: dict = {}
     fix: Dict[int, dict] = {}
+    # Lowered like the ids deferred_carriers returns, so the goal never passes as its own carrier.
+    own_id = str(goal.get("id") or "").lower()
 
     def needs_fix(n: int, status: Optional[str] = None, carrier: bool = False) -> None:
         f = fix.setdefault(n, {"n": n, "status": None, "needs_carrier": False})
@@ -567,20 +595,11 @@ def evaluate(goal: dict, note: str, *,
         needs_carrier = False
         body = row["text"]
         if row["status"] == "NOT MET":
-            if not DEFERRED_RE.search(body):
-                row_problems.append("a NOT MET row on a completed close must say "
-                                    "\"deferred to <goal-id>\" so the residual-work gate "
-                                    "can require that goal to be live")
+            c_problem, c_warns = _check_not_met(body, own_id, carrier_status)
+            if c_problem:
+                row_problems.append(c_problem)
                 needs_carrier = True
-            elif carrier_status is not None:
-                # Lowered like the ids deferred_carriers returns, so the goal never
-                # passes as its own carrier.
-                c_problem, c_warns = _check_carriers(body, str(goal.get("id") or "").lower(),
-                                                     carrier_status)
-                if c_problem:
-                    row_problems.append(c_problem)
-                    needs_carrier = True
-                warnings += [f"OUTCOME {i}: {w}" for w in c_warns]
+            warnings += [f"OUTCOME {i}: {w}" for w in c_warns]
         else:
             if not EVIDENCE_RE.search(body):
                 row_problems.append("MET with no measured value. Cite the value and its "
@@ -607,6 +626,20 @@ def evaluate(goal: dict, note: str, *,
     extra = sorted(n for n in by_n if n > len(outcomes) or n < 1)
     if extra:
         warnings.append(f"row(s) {extra} match no outcome ({len(outcomes)} in {field})")
+        # A NOT MET row names a gap whichever outcome it numbers, and a completed close must give
+        # that gap an owner (). Past an agent leg the rows describe the user leg, which
+        # waits on a person rather than a goal.
+        if field == "outcomes":
+            for n in extra:
+                for row in by_n[n]:
+                    if row["status"] != "NOT MET":
+                        continue
+                    c_problem, c_warns = _check_not_met(row["text"], own_id, carrier_status)
+                    if c_problem:
+                        problems.append(f"OUTCOME {n} (NOT MET, matches none of the "
+                                        f"{len(outcomes)} declared outcome(s)): {c_problem}")
+                        needs_fix(n, "NOT MET", True)
+                    warnings += [f"OUTCOME {n}: {w}" for w in c_warns]
 
     return {"decision": "block" if problems else "pass", "field": field,
             "required": len(outcomes), "rows": rows_out,

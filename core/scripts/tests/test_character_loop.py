@@ -1665,7 +1665,7 @@ CANCEL = '{"wakeup": {"cancel": true}}\n'
 def _run_stop_hook(tmp_path, gate, profile, jobs=None):
     """The real stop hook for the runner session of a Mind that reaches the named ALLOW exit:
     (process, hook log). no-runner has no running-session-id, not-running has agent-state IDLE, stop-loop
-    has the signal; anything else is a RUNNING Mind. `profile` is the loop_profile value, None for no file."""
+    has the signal; anything else is a RUNNING Mind. `profile` is the loop_profile value, None for no file (g-374-2391)."""
     from test_stop_hook_gate_integration import _agent_dir, _build_runner_root, _run_hook_as_runner
     from test_stop_hook_in_flight_integration import _hook_log
     (tmp_path / "world").mkdir()

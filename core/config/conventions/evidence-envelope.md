@@ -22,7 +22,7 @@ All three fields are REQUIRED. Arrays with zero entries fail validation.
 - **`type`** — the store the evidence lives in. One of the allow-listed values
   in `capability-gate.py::_VALID_EVIDENCE_TYPES`. Adding a new type is a
   schema change: update that set, update this file, update all gate consumers.
-- **`id`** — the store-local identifier (e.g., `rb-302`, `g-115-99`,
+- **`id`** — the store-local identifier (e.g., `rb-302@ayoai-mind`, `g-115-99`,
   `2026-04-19_decompose-threshold`). Gates validate shape, not existence —
   fabrication is mitigated by backpressure + dead-ends + user ledger review,
   not by schema.
@@ -85,7 +85,7 @@ of this envelope (g-115-3094):
 | what it is for | justifying an agent self-approval override | proving 2+ INDEPENDENT signals (`verify-before-assuming.md`) |
 
 They are not a naming inconsistency to be reconciled — they are distinct
-concepts that happen to share the word "evidence", so `guard-1565`'s
+concepts that happen to share the word "evidence", so `guard-1565@ayoai-mind`'s
 "change the minority" does NOT apply here. A caller that builds ONE array and
 passes it to both gets a confusing asymmetry: step 2.55 accepts it, step 2.6
 refuses with `evidence[0].type=''` (empty because the payload said
@@ -106,5 +106,5 @@ the same goal; it is now mirrored to stderr).
 - Passing empty `claim` as a placeholder (gate accepts but the ledger
   record becomes useless for human audit)
 - Fabricating `id` values to get past the gate (backpressure + dead-ends
-  catch the regression that results; rb-302 and g-115-99 are the test
+  catch the regression that results; rb-302@ayoai-mind and g-115-99 are the test
   cases that motivated this whole pattern)

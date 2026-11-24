@@ -165,6 +165,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import yaml  # noqa: E402
 
 import knowledge_retention  # noqa: E402
+from _tree_growth_bound import check as growth_bound  # noqa: E402
 from knowledge_edits import EDIT_FIELDS, plan_knowledge_edit  # noqa: E402
 from knowledge_projection import (  # noqa: E402
     FORGOTTEN_FIELD,
@@ -363,7 +364,19 @@ def _write_node(export, world: Path, item_id: str, record: dict, text: str) -> d
         sys.stderr.write(f"knowledge-edit-apply: write failed for node {item_id}: {exc}\n")
         return None
 
-    out = f"---\n{fm}\n---\n\n{text}\n".replace("\n", lineend).encode("utf-8")
+    new_lf = f"---\n{fm}\n---\n\n{text}\n"
+    # No hook sees a script's write, so the tree-growth gate's bound is asked here
+    # (guard-7749@ayoai-mind, ): a member edit that grows a node past the
+    # Read cap is refused and the node is left as it was.
+    try:
+        refused = growth_bound(path, new_lf)
+    except Exception as exc:  # noqa: BLE001 - the bound cannot decide: fail closed
+        sys.stderr.write(f"knowledge-edit-apply: growth bound could not decide for node {item_id}: {exc}\n")
+        return None
+    if refused is not None:
+        sys.stderr.write(f"knowledge-edit-apply: node {item_id} edit refused ({refused[0]}): {refused[1]}\n")
+        return None
+    out = new_lf.replace("\n", lineend).encode("utf-8")
     tmp = path.with_name(path.name + ".tmp-member-edit")
     try:
         tmp.write_bytes(out)

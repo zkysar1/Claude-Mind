@@ -319,9 +319,17 @@ def compute_streak(log_path, sid, diary_path, now=None):
 #
 # THE STREAK is worker-net BLOCKs for this sid since the Body last touched a
 # goal record (claim, release, close): the latest ACTIVITY_FIELDS value over
-# the goals whose executed_by_sid is this sid. A Body that keeps claiming work
-# moves the anchor every unit, however often it text-dies between units; a
-# Body that holds nothing and claims nothing does not.
+# the goals whose executed_by_sid is this sid, or the latest CLOSE_FIELDS value
+# over the goals whose completed_by_sid is this sid, whichever is later. A Body
+# that keeps claiming work moves the anchor every unit, however often it
+# text-dies between units; a Body that holds nothing and claims nothing does not.
+# The completed_by_sid ask exists because a close can be visible ONLY there
+# (): a recurring close writes lastAchievedAt and no completed_at, and a
+# later claim by another session moves executed_by_sid and last_modified to that
+# session, so the executed_by_sid ask no longer returns the goal and the anchor
+# falls back to the Body's previous unit, or to none. Measured: a Body parked 13
+# minutes after a recurring close, its streak counted from its first BLOCK 17 hours
+# earlier, because the one goal it had worked no longer named it.
 #
 # ONLY BLOCKs COUNT, deliberately and not as the  lesson forgotten:
 # every remedy this ladder asks for LEAVES the stall -- a claim moves the
@@ -341,6 +349,19 @@ TERMINAL_GOAL_STATUSES = frozenset(
 #: on purpose: it is date-only, reads as midnight, and would move the anchor
 #: EARLIER -- the direction that fires the fence sooner.
 ACTIVITY_FIELDS = ("last_modified", "completed_at", "claimed_at")
+
+#: The record timestamps that mark THIS Body's close, read only off the goals whose
+#: completed_by_sid is this sid. Never last_modified: another session's later write
+#: moves it, and would credit this Body with that session's activity. On a recurring
+#: goal completed_by_sid and lastAchievedAt name the most recent closer and are
+#: written together; a one-off close stamps completed_at with it (guard-6228).
+CLOSE_FIELDS = ("completed_at", "lastAchievedAt")
+
+#: The close ask's bound. It runs only after the claim ask and the executed_by_sid ask
+#: have both answered, and it can only move the anchor LATER, so an unanswered or
+#: unusable close ask keeps the executed_by_sid anchor (today's behaviour) instead of
+#: holding. Short, so a store that answers slowly cannot carry the hook past its cancel.
+CLOSE_ASK_TIMEOUT = 8
 
 
 def claim_held(rows, sid):
@@ -368,10 +389,10 @@ def _naive(when):
     return when
 
 
-def last_activity(rows, sid):
-    """(anchor, readable) from an executed_by_sid query result.
+def last_activity(rows, sid, sid_field="executed_by_sid", fields=ACTIVITY_FIELDS):
+    """(anchor, readable) from a `sid_field == sid` query result.
 
-    `anchor` is the latest ACTIVITY_FIELDS timestamp over the rows, or None when
+    `anchor` is the latest `fields` timestamp over the rows, or None when
     this Body never touched a goal -- then every worker-net BLOCK counts, as
     with the reducer's no-diary rule. `readable` is False when the answer is
     unusable, so the caller holds.
@@ -380,9 +401,9 @@ def last_activity(rows, sid):
         return (None, False)
     anchor = None
     for row in rows:
-        if not isinstance(row, dict) or row.get("executed_by_sid") != sid:
+        if not isinstance(row, dict) or row.get(sid_field) != sid:
             return (None, False)
-        for field in ACTIVITY_FIELDS:
+        for field in fields:
             raw = row.get(field)
             if not raw:
                 continue
@@ -569,14 +590,26 @@ def query_claim_rows(sid):
     return None
 
 
-def evaluate_worker(sid, log_path, *, query=_query_goals, now=None, **thresholds):
+def _query_closes(field, value):
+    return _query_goals(field, value, timeout=CLOSE_ASK_TIMEOUT)
+
+
+def evaluate_worker(sid, log_path, *, query=_query_goals, close_query=None, now=None,
+                    **thresholds):
     """Read both stores and decide. The claim is checked first, so a Body that
-    holds one never pays for the second query or the log read."""
+    holds one never pays for the second query or the log read. `close_query`
+    defaults to `query` when a caller injects one, and to the short-bounded
+    _query_closes otherwise."""
     held = claim_held(query("claimed_by_sid", sid), sid) if sid else None
     if held is not False:
         return decide_worker(held, None, None, **thresholds)
     anchor, readable = last_activity(query("executed_by_sid", sid), sid)
     if readable:
+        ask = close_query or (_query_closes if query is _query_goals else query)
+        closed, usable = last_activity(ask("completed_by_sid", sid), sid,
+                                       sid_field="completed_by_sid", fields=CLOSE_FIELDS)
+        if usable and closed is not None and (anchor is None or closed > anchor):
+            anchor = closed
         streak, stalled = compute_worker_streak(log_path, sid, anchor, now=now)
     else:
         streak, stalled = None, None

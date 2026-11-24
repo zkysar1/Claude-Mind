@@ -802,6 +802,37 @@ def classify_direction(
     return "ambiguous"
 
 
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+")
+# A target line is "reshaped in the source" when at least this share of its
+# tokens sits inside ONE window of source lines, and it has enough tokens for
+# that share to mean something (a two-token line matches almost anywhere).
+_RESHAPE_WINDOW = 4
+_RESHAPE_MIN_TOKENS = 3
+_RESHAPE_COVERAGE = 0.75
+
+
+def _source_token_windows(src_lines: list[str]) -> list[frozenset]:
+    """Token set of every run of _RESHAPE_WINDOW consecutive source lines."""
+    toks = [_TOKEN_RE.findall(ln) for ln in src_lines]
+    out = []
+    for i in range(max(1, len(toks) - _RESHAPE_WINDOW + 1)):
+        out.append(frozenset(t for row in toks[i:i + _RESHAPE_WINDOW] for t in row))
+    return out
+
+
+def _reshaped_in_source(line: str, windows: list[frozenset]) -> bool:
+    """True when the source holds this line's tokens in one window: the shapes
+    difflib reports as an insert but the source still has (an extracted block, a
+    one-liner grown into a block). Verbatim relocation is the caller's cheaper
+    set test; this covers the rewrites. It only ever EXCUSES a line (under-flags);
+    the history check on the target's own commits still names real additions."""
+    toks = set(_TOKEN_RE.findall(line))
+    if len(toks) < _RESHAPE_MIN_TOKENS:
+        return False
+    need = _RESHAPE_COVERAGE * len(toks)
+    return any(len(toks & w) >= need for w in windows)
+
+
 def target_only_functional_lines(src_abs: Path, tgt_abs: Path,
                                  rel: str, cap: int = 5) -> list[str] | None:
     """Lines the TARGET ADDS that have no counterpart in the source.
@@ -859,11 +890,22 @@ def target_only_functional_lines(src_abs: Path, tgt_abs: Path,
     src_lines = [ln.strip() for ln in s_fn.splitlines() if ln.strip()]
     tgt_lines = [ln.strip() for ln in t_fn.splitlines() if ln.strip()]
     extra: list[str] = []
+    src_set = set(src_lines)
+    src_windows = None  # built lazily: most files have no insert opcode at all
     for tag, _i1, _i2, j1, j2 in difflib.SequenceMatcher(
             a=src_lines, b=tgt_lines, autojunk=False).get_opcodes():
         if tag != "insert":
             continue
         for ln in tgt_lines[j1:j2]:
+            # : difflib cannot align a block the SOURCE moved or
+            # reshaped, so it reports the target's old copy as an insert. A line
+            # the source still carries is not one a mirror would delete.
+            if ln in src_set:
+                continue
+            if src_windows is None:
+                src_windows = _source_token_windows(src_lines)
+            if _reshaped_in_source(ln, src_windows):
+                continue
             extra.append(ln)
             if len(extra) >= cap:
                 return extra
@@ -1628,9 +1670,11 @@ def main() -> int:
                     print(f"               target-only: {_ln[:110]}")
             if len(line_level_prod_ahead) > 10:
                 print(f"           ... and {len(line_level_prod_ahead) - 10} more")
-            print("         REMEDY: back-port those lines UP into the source, or discard them")
-            print("         explicitly with sign-off, then re-run this gate. Do not --force past")
-            print("         them: these are the lines a mirror overwrite would DELETE.")
+            print("         REMEDY: back-port a line whose behavior the source LACKS, or discard it")
+            print("         explicitly with sign-off, then re-run this gate. First look for a moved or")
+            print("         reshaped copy in the source: a line the source superseded is not lost, and")
+            print("         back-porting it would undo that refactor. Do not --force past a line the")
+            print("         source lacks: a mirror overwrite would DELETE it.")
         print("         Promotion would lose target-ahead content. Reconcile before overwriting. (exit 2)")
         if not args.strict and am_core_blocking:
             print(f"         (also {len(am_core_blocking)} ambiguous framework files -- run --strict to block on them too.)")

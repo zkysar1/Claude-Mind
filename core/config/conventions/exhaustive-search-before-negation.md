@@ -122,7 +122,7 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    same store and via the same catch: the goal-duplication gate refusing a follow-up
    filing, not the search. A write-time gate catching a read-time search failure means
    an investigation that never tried to WRITE anything would have shipped the wrong
-   answer with nothing to stop it. (guard-2844.)
+   answer with nothing to stop it. (guard-2844@ayoai-mind.)
 
    Canonical incident (2026-07-14, zeta fresh-eyes): grepped skills/config/scripts for
    `fixture-leak-scan.py`, found nothing, and wrote "a working detector with ZERO
@@ -162,7 +162,7 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    Canonical incident (2026-09-22, alpha, g-115-9876). Outcome 2 asked for "a
    two-sided control (the failing condition reproduced, then shown to no longer
    produce a tombstone)". `core/scripts/tests/test_body_staged_consumed_tombstone.py`
-   already held all three arms — the failure injection, the guard-4166 positive
+   already held all three arms — the failure injection, the guard-4166@ayoai-mind positive
    control, and an ordering witness — passing 11/11, with its failure literally
    labelled `"simulated non-persisting reducer"` (plus a box-shape suffix) after the exact
    incident the goal was filed about, and one assertion reading `"THAT IS THE
@@ -171,9 +171,43 @@ When forming a negative conclusion about capabilities, features, or possibilitie
    its cheapest outcome already satisfied. One grep for `tombstone` in the test tree
    found it in seconds.
 
-   Same series as the read-set additions rb-8966 (sixth surface: the convention
-   store) and guard-4551 (`world/conventions/` must be in the search set). This is
+   Same series as the read-set additions rb-8966@ayoai-mind (sixth surface: the convention
+   store) and guard-4551@ayoai-mind (`world/conventions/` must be in the search set). This is
    the seventh, and it is the one that fires on *outcomes*, not on features.
+
+8. **Search the PER-GOAL EVIDENCE DIRECTORIES — a reusable INSTRUMENT lives where it
+   was first needed, not where features live** (added 2026-11-24, alpha). Steps 1-7
+   search what the system *is*: tree, adjacent stores, code, the goal queue, the test
+   tree. A reader, parser, census or probe script written to answer ONE goal's
+   question is deposited with that goal's evidence under
+   `world/audit-reports/<goal-id>/`, and none of steps 1-7 reaches there: it is not in
+   `core/scripts/`, not in any skill's `companion_scripts:`, and its goal is terminal
+   or unrelated, so a title search never surfaces it. "No reader for this exists; I
+   will write one" is then a structurally guaranteed false negative, and for a
+   RECURRING goal it is re-committed at every occurrence.
+
+   Before authoring any reader, parser, census or probe script:
+   ```bash
+   # Key on what the instrument READS and PRINTS (nouns from the question), never on
+   # a goal id: the id is the thing that will be wrong.
+   source core/scripts/_paths.sh
+   grep -rIl "<store-or-file-noun>\|<field-noun>" "$WORLD_PATH/audit-reports" \
+     --include='*.py' --include='*.sh'
+   ```
+   READ each hit and RUN it on today's input before reusing it: an evidence-dir script
+   is unreviewed and was shaped to one occurrence's input. If it fits, reuse it and say
+   where it lives; if it almost fits, generalize it into a maintained script directory
+   rather than copying it a second time.
+
+   Canonical incident (2026-11-24, alpha, spark replay of g-115-15504): a recurring
+   monitor-ledger goal built its window read by hand at the occurrences its relay
+   recorded, while `world/audit-reports/g-370-58/ledger_tail.py` (reducer-read: 90
+   lines, one monitor name and one byte window as constants) already read that window.
+   The reducer filed the generalization as **g-115-15773**.
+
+   Same series as rb-8966@ayoai-mind (sixth surface) and rb-11544@ayoai-mind (seventh).
+   This is the eighth (rb-101920@ayoai-mind), and it is the one that fires on
+   *instruments*, not on features or outcomes.
 
 ## Trigger Phrases
 
@@ -200,6 +234,12 @@ Apply this protocol whenever the agent is about to output or act on:
   so neither set of phrases above fires on it — and the artifact that falsifies it
   is routinely filed under a sibling goal's id, which is precisely what makes every
   id-keyed read miss it.)
+- "No reader/parser/census for this exists" / "I need to write a script to read X" /
+  "this recurring goal rebuilds the read by hand"
+  (→ rule 8 above: grep `world/audit-reports/` for the instrument's own vocabulary.
+  This is a negation about an INSTRUMENT rather than a capability, a decision or
+  evidence, and a script deposited with a terminal goal's evidence is invisible to
+  every surface rules 1-7 read.)
 
 ## Scope the search to the REPOS you actually searched, and name them
 
@@ -226,8 +266,8 @@ sweep" concluded no live path wrote a required registration row and spawned two
 forward-fix goals, one of which another agent executed. The writer had been
 extracted into the sibling app months earlier and had 22 live production rows,
 one serving a running customer world. The removed call site the sweep relied on
-was pinned by a same-repo test naming exactly that relocation. See rb-8634,
-guard-4588, rb-8518 (corrected).
+was pinned by a same-repo test naming exactly that relocation. See rb-8634@ayoai-mind,
+guard-4588@ayoai-mind, rb-8518@ayoai-mind (corrected).
 
 ## Anti-Patterns
 

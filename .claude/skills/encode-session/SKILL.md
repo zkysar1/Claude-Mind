@@ -913,6 +913,19 @@ Same handler as `/aspirations-spark` sq-012, but on chat-session input.
 
 ## Phase Final: Summary
 
+**Read-back (runs before any ENCODED claim is summarised; g-115-8029).** Lane 1 can
+print `ENCODED tree:<key>` for an edit that an own-cloud merge refusal froze on this box
+(guard-4778, rb-9443). Gate the claim on the script, not on this prose:
+
+```
+Bash: bash core/scripts/encode-readback.sh
+```
+
+rc 0 = every node this session encoded reads in sync (or none was encoded). rc 3 = a node
+is DRIFTED after a re-probe: do NOT report it as ENCODED; list it under Proposals with the
+repair (diff store vs local first, then guard-4778 / rb-9443). rc 4 = a node could not be
+verified: report it as unverified, never as encoded. Tree-only, as Lane 5's `--list` is.
+
 **Root-cruft check (runs first — feeds the Proposals block).** The L1 hook
 governs only Write/Edit; Bash mkdir/heredoc/redirects create repo-root files
 invisibly. Field incident 2026-08-26 (a client deployment): a session left

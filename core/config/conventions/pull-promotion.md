@@ -165,7 +165,7 @@ enough. Measured 2026-09-02 on coach's box: the adopt commit landed at
 was still executing. The verdict was going to come back tree-moved, and
 `rollback()` — a `git reset --hard <pre_sha>` — would have taken every
 uncommitted store write the loop made during the run with it. The orchestrator
-had to be killed by hand to prevent that (guard-5846). Pinning makes the verdict
+had to be killed by hand to prevent that (guard-5846@ayoai-mind). Pinning makes the verdict
 a property of the adopted commit instead of a race against the loop.
 
 **The five gitignored files the worktree does not inherit** —
@@ -188,13 +188,13 @@ purpose: `git worktree remove --force` deletes what a directory junction inside
 the worktree points at (measured 2026-11-06, g-115-14313), which here would be the
 live store, and a copied port goes stale.
 
-Read `guard-5253`'s own generalization before extending that table: do not
+Read `guard-5253@ayoai-mind`'s own generalization before extending that table: do not
 memorize the list, ask what NON-GIT state the run reads. Each entry above cost a
 voided run, and every one failed as a plausible catastrophic regression rather
 than as a config error.
 
 **Teardown is not hygiene, it is correctness.** A leftover worktree makes
-`.git/worktrees` exist, and that reds other tests (guard-5842). Keep every log
+`.git/worktrees` exist, and that reds other tests (guard-5842@ayoai-mind). Keep every log
 OUTSIDE the worktree — a log written inside it wedges the teardown with
 `handle still busy`.
 
@@ -202,7 +202,7 @@ OUTSIDE the worktree — a log written inside it wedges the teardown with
 
 The pinned verify is a linked worktree, and `run-full-suite.py` refuses a linked
 worktree while a daemon is listening for the main checkout (rc 3, `LINKED
-WORKTREE ... a LIVE mind_api daemon`; guard-6394). Every deployment has a live
+WORKTREE ... a LIVE mind_api daemon`; guard-6394@ayoai-mind). Every deployment has a live
 daemon, so the first real `--adopt` on one rolled back on that refusal.
 
 **The decision:** the executor makes the refusal's precondition true instead of
@@ -237,8 +237,8 @@ is suspect. Under `--c4-baseline`, two legs that differ in `quiesced` or
 
 **Rejected: forwarding `--override-worktree-daemon`.** It overrides the safety
 gate on every adoption (a gate that refuses correctly and is overridden every
-time reads as noise to the telemetry that decides its retirement, guard-4817) and
-runs the configuration guard-6394 measured as worse than the contention it
+time reads as noise to the telemetry that decides its retirement, guard-4817@ayoai-mind) and
+runs the configuration guard-6394@ayoai-mind measured as worse than the contention it
 avoids. The runner's refusal stays as the independent check.
 
 ### The domain half does not gate adoption (normative, decided g-360-19)
@@ -352,7 +352,7 @@ v2.12.99 adopt (103 red after, 162 before, 47 new) the downstream operator re-ra
 some reds a property of the run, not of the code.
 
 **The decision:** after the baseline run, `verify_with_baseline` re-runs the FILE of
-each new red alone, one pytest process per file (guard-4602), on a third worktree
+each new red alone, one pytest process per file (guard-4602@ayoai-mind), on a third worktree
 pinned at the adopt commit, with the same env as the legs (`suite_env()`) and the one
 marker term the legs always carry (`-m "not daemon_integration"`, which also keeps the
 solo from running the tests that spawn real daemons against the runtime state the
@@ -372,11 +372,11 @@ why:
 | the id passes alone | cleared | `contention`, `contention_reds` |
 
 The two `unresolved` rows are the exceptions the goal named. A solo that did not
-re-execute the node did not measure the population the leg did (guard-2920): the env is
+re-execute the node did not measure the population the leg did (guard-2920@ayoai-mind): the env is
 the leg's by construction, and the leg's per-file test counts are not recoverable
 (`addopts = -q` prints no per-file rows), so the node-level accounting is the
 population check available. A pass alone does not bound a stochastic assertion margin
-(guard-3432): the scan reads the TEST FILE for a use-shaped randomness source
+(guard-3432@ayoai-mind): the scan reads the TEST FILE for a use-shaped randomness source
 (`import random`, `random.choice`, `epsilon`, `jitter` and the like) and does not see
 one that lives only in the code under test. Both stay refused, never accepted.
 
@@ -423,7 +423,7 @@ Measured 2026-09-02 on coach's box while adopting v2.12.48: the plan's disjointn
 step REPORTED 3 dirty tracked store files and proceeded — correctly, since
 disjoint work cannot be clobbered by the *copy*. But "not clobbered by the copy"
 is not "safe": a red or voided verdict routes the tree through rollback, and
-there the disjointness is irrelevant. `guard-5846` carries the incident and the
+there the disjointness is irrelevant. `guard-5846@ayoai-mind` carries the incident and the
 interim hand procedure.
 
 Two changes close it, and the goal asked for both because they fail
@@ -442,7 +442,7 @@ independently:
    existed (read tree to tree from the commits, `source_sha..HEAD-before-reset`,
    never from the index, and batched so 900 paths do not overflow a Windows
    command line). `git checkout <sha> -- <root>` restores what the sha had and
-   never deletes what it did not (guard-1340): the first real downstream
+   never deletes what it did not (guard-1340@ayoai-mind): the first real downstream
    rollback left 904 staged adds that way. The path set is read from `promotion-preflight.py` via
    `framework_paths()`, never re-declared. When that set cannot be resolved,
    rollback REFUSES rather than widening back to the tree.
@@ -454,9 +454,9 @@ because a hard reset to the pre-adopt sha discards the checkpoint commit too.
 
 Restoring the framework paths that EXISTED at the sha is deliberately split
 from removing the ones that did not: one pathspec absent at that sha makes
-`git checkout` fail for the whole batch and restore NOTHING — the `guard-5011`
+`git checkout` fail for the whole batch and restore NOTHING — the `guard-5011@ayoai-mind`
 shape, one command over. Tests assert the COMMIT (`git show <ckpt>:<path>`),
-never the working tree, for the reason `guard-5011` states: a working-tree
+never the working tree, for the reason `guard-5011@ayoai-mind` states: a working-tree
 assertion passes whether or not anything was committed, and it did — the first
 draft of the checkpoint parser sliced `git status --porcelain` at a fixed
 offset, ate a character off every path, and git refused the pathspec rc=128.
@@ -535,7 +535,7 @@ decisions:
     class: back-port-filed      # cite the dev goal that will retire this row
     dev_goal: g-115-XXXX
   - path: core/kernel/example
-    class: KERNEL-escalate      # NEVER auto-back-port (guard-097 / guard-098)
+    class: KERNEL-escalate      # NEVER auto-back-port (guard-097@ayoai-mind / guard-098@ayoai-mind)
 ```
 
 KERNEL is **down-only**. A `KERNEL-escalate` row stops the adoption and goes to
@@ -726,8 +726,8 @@ for. Use the transport as-is.
 
 ### ⚠ The G1–G5 guardrail citations are DANGLING (measured, 2026-08-28)
 
-`cross-world-inject-goal.sh`'s header cites `guard-64` (G1), `guard-65` (G2),
-`guard-66` (G3), `guard-67` (G4), `guard-68` (G5). **All five return
+`cross-world-inject-goal.sh`'s header cites `guard-64@ayoai-mind` (G1), `guard-65@ayoai-mind` (G2),
+`guard-66@ayoai-mind` (G3), `guard-67@ayoai-mind` (G4), `guard-68@ayoai-mind` (G5). **All five return
 `{"error": "not_found"}`** from `guardrails-read.sh --id`. The enforcement is
 real and lives in the script's own code (`M2_RATE_LIMIT` at :121, the forced
 `participants:[agent,user]` at :43/:153) — but the guardrail IDs point at
@@ -737,7 +737,7 @@ Two consequences worth stating plainly, because each one bit during this goal:
 
 1. **Do not plan a change to G1–G5 as "amend guard-NN."** There is no record to
    amend. A change to any of the five is a change to the script, with its tests.
-   This goal's own first-pass framing was "relaxing G3 means amending guard-66,
+   This goal's own first-pass framing was "relaxing G3 means amending guard-66@ayoai-mind,
    which is a guardrail change" — that framing was FALSE and was retired only by
    probing all five ids.
 2. **`world-contract.md` describes G1–G5 as "design artifacts, not built
@@ -839,4 +839,4 @@ force-pushes, or hard-resets a tree that holds uncommitted store writes.
 - `core/config/conventions/cross-deployment-channel.md` — peer registry (C7)
 - `.claude/rules/run-full-suite-after-deep-code.md` — the verify half of C4
 - `.claude/rules/check-team-state-before-silent.md` — liveness semantics (C5)
-- guard-097 / guard-098 — KERNEL is down-only (§a)
+- guard-097@ayoai-mind / guard-098@ayoai-mind — KERNEL is down-only (§a)

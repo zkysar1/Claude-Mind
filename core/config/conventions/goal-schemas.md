@@ -136,8 +136,13 @@ asserts absence (removed, deleted, `exists: false`) from the path check. A NOT M
 line must be live (`pending` or `in-progress`, the residual-work gate's set) and
 not the goal itself. Each row is checked on its own (g-375-162), because
 `gates/residual_work.py` asks only that some carrier in the whole note be live. A
-carrier the gate cannot look up is a warning. Recurring goals, and goals with no
-outcomes, are not checked.
+carrier the gate cannot look up is a warning. A NOT MET row numbered past the goal's
+declared outcomes is checked the same way (g-115-13725): it names a gap whichever
+outcome it numbers. A MET row past them only warns, and so does any row past a
+collaborative goal's agent leg, where the user leg waits on a person that no goal id
+can carry. A carrier that `gates/residual_work.py` files for a refused close declares
+the clause that tripped it as its one `verification.outcomes` entry, so its own close
+has a row to answer. Recurring goals, and goals with no outcomes, are not checked.
 
 **Which note it reads** is the one that lands: `--outcome-note-file` if given (it
 replaces the record's note), else the record's `outcome_note` (a close never
@@ -173,7 +178,7 @@ the throwaway staged copy and `--outcome-note-file`.
 check, override, or a gate error it caught). do_verify refuses the close only on
 3. Any other non-zero rc means the gate did not run: 1 is a Python crash or an
 unimportable module, 2 an argument error. do_verify prints a WARN and closes past
-it, so a broken gate cannot refuse every close (guard-5430).
+it, so a broken gate cannot refuse every close (guard-5430@ayoai-mind).
 
 **Why.** Measured on g-373-125 (a worker Body, 2026-09-23). The note said
 "landed within ~5s" against a 30-second bound, but the first check ran about 115 s
@@ -185,6 +190,55 @@ after one refusal it read framework source 14 times, took four tries over 85
 minutes to file a carrier, and 3.5 h later had still not rebuilt its
 3,021-character note by hand. Its outcome 3 also deferred to a completed goal,
 which passed once another row named a live one.
+
+---
+
+# Deferred Outcomes (g-115-11058)
+
+A goal that closes with an outcome it could not measure pushes that outcome into a later
+goal, the CARRIER. The closing side is gated (the Closure Evidence Table above, g-375-05: a `NOT MET`
+row must say `deferred to <live goal-id>`). `deferred_outcomes` is the carrier's side: a
+registered goal field, a list, that counts what other goals pushed into it, and a completion
+gate that makes the carrier answer for each entry before it closes. It adds to the carrier's
+`verification.outcomes`; it never replaces them.
+
+An entry is an object. Unknown keys are refused.
+
+| key | required | meaning |
+|---|---|---|
+| `from_goal` | yes | the goal that pushed the outcome here (a goal id) |
+| `outcome_index` | no | 1-based index into `from_goal`'s `verification.outcomes`; null when the deferral was not an outcome row |
+| `text` | yes | the deferred verification, stated so a reader who was not there can act on it |
+| `deferred_at`, `deferred_by` | yes | ISO timestamp, and the agent that wrote the entry |
+| `disposition` | no | `met`, `not-met` or `re-deferred`. Absent means UNADDRESSED |
+| `evidence` | with `met` / `not-met` | met: the measured value and where it came from. not-met: what is missing, and why this goal closes anyway |
+| `re_deferred_to` | with `re-deferred` | the goal id that now carries it. Not this goal. Checked for form, not liveness |
+| `addressed_at`, `addressed_by` | no | when, and by whom, the disposition was set |
+
+**Writing an entry.** The writer is the existing `aspirations-update-goal.sh <carrier>
+deferred_outcomes '<json array>'`, which REPLACES the whole list. Read the carrier with
+`aspirations-query.sh --goal-field goal_id <carrier> --full`, add the entry, write the full
+list back, then read the carrier again to see the entry landed. The write is checked by
+`gates/deferred_outcomes.py validate_value`: a malformed entry, or a list that omits an entry
+the record already holds, is refused with `deferred_outcomes_invalid`. So two goals deferring
+to one carrier at the same moment cannot overwrite each other: the second write holds a stale
+list, is refused with the omitted entry named, and is retried after a re-read. Entries are
+never removed; an entry is answered by a disposition. The closing goal's own `deferred to`
+row stays the record of its side.
+
+**The gate.** `status` -> `completed` on a goal holding an entry with no disposition, or a
+disposition missing what it needs (the table above), is refused with
+`deferred_outcomes_unaddressed`. `update_goal` calls it in both write paths: the daemon
+(`mind_api/src/endpoints/aspirations_write.py`, the live one) and the CLI mirror
+(`core/scripts/aspirations.py`). Both import `gates/deferred_outcomes.py`, so they cannot
+disagree. Recurring goals are not checked. A goal with no `deferred_outcomes` is untouched.
+There is no override flag, on purpose: the remedy is data. Set the dispositions
+(`not-met` with its evidence is always available) and retry the close. A flag would be a
+second remedy to plumb through `iteration-close.sh`.
+
+**Why.** Measured 2026-09-26: a pilot-run carrier (g-377-16) took 7 residual outcomes from
+three closed goals as prose markers in its progress_note. Its own `verification.outcomes`
+never grew, so no check at its close could see them, and no check counted them.
 
 ---
 
@@ -411,7 +465,7 @@ writers and the merge use different terminal sets; each is listed below.
 Both per-field status writers, in the same write as the status change:
 `core/scripts/aspirations.py` `cmd_update_goal` and its daemon twin
 `mind_api/src/endpoints/aspirations_write.py` `update_goal` (byte-parallel,
-guard-742). The stamp is set when the stored status is in the writer's terminal
+guard-742@ayoai-mind). The stamp is set when the stored status is in the writer's terminal
 set (`completed`, `skipped`, `expired`, `decomposed`, `superseded`), the new
 status is not, and the goal is not recurring. Its value is that write's
 `last_modified`, or one second past the stored stamp when the stored stamp is
@@ -462,7 +516,7 @@ change.
 
 ## Not covered
 
-Keep the 25-minute re-read after a reopen (guard-5765) for these cases; the
+Keep the 25-minute re-read after a reopen (guard-5765@ayoai-mind) for these cases; the
 stamp does not decide them (g-115-15270):
 
 - **Old code:** a merge on a box that has not taken the change copies a newer
@@ -499,7 +553,7 @@ Goals that re-fire on a schedule use these fields:
 
 - `recurring`: `true`/`false` — whether the goal repeats. Set to `false` to permanently stop.
 - `interval_hours`: positive number — hours between executions (e.g., 0.25, 4, 8, 24). Default: 24.
-- `offload_decision`: string — **REQUIRED at add time when `recurring: true` or `interval_hours` is present** (operator-offload gate, gh-005 in `meta/aspiration-generation-strategy.yaml`). One line stating why this work stays on the LLM loop instead of becoming an Ayoai-Operator scheduled job: `"stays-mind: judgement/retrieval-heavy (<what>)"`, `"stays-mind: mind-box-local state (<what>)"`, `"stays-mind: web research"`, or `"operator-pull: reads <JobName> audit rows"`. Enforced at both daemon add sites in `mind_api/src/endpoints/aspirations_write.py`; bypass with `--override-offload "<reason>"`. Rationale: a recurring goal burns a full LLM iteration every cycle — deterministic + clocked + checkable work belongs on the operator (`/build-operator-job`, `world/conventions/operator-ramp.md`, rb-3281). Goals predating 2026-07-13 have no field (gate fires only on ADD, never retroactively).
+- `offload_decision`: string — **REQUIRED at add time when `recurring: true` or `interval_hours` is present** (operator-offload gate, gh-005 in `meta/aspiration-generation-strategy.yaml`). One line stating why this work stays on the LLM loop instead of becoming an Ayoai-Operator scheduled job: `"stays-mind: judgement/retrieval-heavy (<what>)"`, `"stays-mind: mind-box-local state (<what>)"`, `"stays-mind: web research"`, or `"operator-pull: reads <JobName> audit rows"`. Enforced at both daemon add sites in `mind_api/src/endpoints/aspirations_write.py`; bypass with `--override-offload "<reason>"`. Rationale: a recurring goal burns a full LLM iteration every cycle — deterministic + clocked + checkable work belongs on the operator (`/build-operator-job`, `world/conventions/operator-ramp.md`, rb-3281@ayoai-mind). Goals predating 2026-07-13 have no field (gate fires only on ADD, never retroactively).
 - `remind_days`: DEPRECATED — converted to `interval_hours * 24` for backward compatibility. Use `interval_hours` for new goals.
 - `lastAchievedAt`: `YYYY-MM-DDTHH:MM:SS` — full ISO 8601 timestamp of last completion. Legacy `YYYY-MM-DD` format is accepted (assumes start of day).
 - `achievedCount`: integer — total times completed
@@ -538,7 +592,7 @@ Weight: `meta/goal-selection-strategy.yaml → cross_aspiration_support`
     type: command_succeeds
     command: "bash world/scripts/probe-<deployment-resource>.sh"
   ```
-- `deliverable_file`: optional string (schema-additive, g-115-2036) — path to the file a recurring goal is expected to REGENERATE on every cycle (e.g. a completion report, a metrics snapshot). When set, `recurring-close.sh` runs `deliverable-verify.py` BEFORE the verify phase bumps `lastAchievedAt`, comparing the file's mtime against the CURRENT (prior-close) `lastAchievedAt`. If the file was NOT modified since the prior close, the close emits a non-blocking `⚠ DELIVERABLE NOT REGENERATED` warning to stderr — catching the rb-428 LLM-abbreviation drift where a close advances `lastAchievedAt` without the skill's deliverable-writing step having run (canonical g-001-04: 2026-07-11 close bumped `lastAchievedAt`, no write touched the report). FLAG-ONLY + fail-open: it never blocks a close (a false-stale mtime, e.g. an own-cloud stale pull, must not gate real work) and goals WITHOUT the field close exactly as before. The literal `{agent}` placeholder expands to the running agent, so a SHARED recurring goal (run by several agents under an `MIND_AGENT` override) can name a per-agent deliverable — e.g. `"agents/{agent}/COMPLETION-REPORT.md"` for the `/agent-completion-report` goal (rb-1556). Relative paths anchor to `PROJECT_ROOT`.
+- `deliverable_file`: optional string (schema-additive, g-115-2036) — path to the file a recurring goal is expected to REGENERATE on every cycle (e.g. a completion report, a metrics snapshot). When set, `recurring-close.sh` runs `deliverable-verify.py` BEFORE the verify phase bumps `lastAchievedAt`, comparing the file's mtime against the CURRENT (prior-close) `lastAchievedAt`. If the file was NOT modified since the prior close, the close emits a non-blocking `⚠ DELIVERABLE NOT REGENERATED` warning to stderr — catching the rb-428@ayoai-mind LLM-abbreviation drift where a close advances `lastAchievedAt` without the skill's deliverable-writing step having run (canonical g-001-04: 2026-07-11 close bumped `lastAchievedAt`, no write touched the report). FLAG-ONLY + fail-open: it never blocks a close (a false-stale mtime, e.g. an own-cloud stale pull, must not gate real work) and goals WITHOUT the field close exactly as before. The literal `{agent}` placeholder expands to the running agent, so a SHARED recurring goal (run by several agents under an `MIND_AGENT` override) can name a per-agent deliverable — e.g. `"agents/{agent}/COMPLETION-REPORT.md"` for the `/agent-completion-report` goal (rb-1556@ayoai-mind). Relative paths anchor to `PROJECT_ROOT`.
 
 To permanently stop a recurring goal: set `recurring: false` via `aspirations-update-goal.sh <goal-id> recurring false`. The data layer (`cmd_update_goal` in `aspirations.py`) cascading-clears `interval_hours` and `lastAchievedAt` in the same write — preserving `achievedCount` / `currentStreak` / `longestStreak` as historical record. Without the cascade, the orphan timing fields would mislead the goal-selector's "not yet due" filter and require the archive sweep to silently repair.
 
@@ -678,7 +732,7 @@ If a goal's participants contain specific names but NOT `"agent"`, only named ag
 
 When `participants` contains `user`, a goal SHOULD declare `user_leg_scope` — a
 single string naming what the user would otherwise have to approve. The selector
-and `guard-349` match this string against standing grants in
+and `guard-349@ayoai-mind` match this string against standing grants in
 `world/conventions/capability-routing.md` to decide whether a grant already
 authorizes the goal (in which case it routes as pure-agent).
 
@@ -757,7 +811,7 @@ by this gate, and `main`/`master` can never be released at all because that bran
 IS the deploy surface the hold protects. It is a map keyed by BRANCH rather than a
 list of PRs deliberately — a branch is a PREDICATE ("anything targeting dev"), so an
 artifact created after the release still inherits it, which is the enumeration trap
-guard-3491 exists to prevent.
+guard-3491@ayoai-mind exists to prevent.
 
 > **`owner` was absent from the field-shape block above until 2026-09-12**, having
 > been promoted on 2026-08-26 without the doc half landing. That mattered more than
@@ -784,7 +838,7 @@ guard-3491 exists to prevent.
 >
 > **Both** write paths now normalize: `aspirations.py cmd_update_goal` and
 > `mind_api/src/endpoints/aspirations_write.py` route a direct dict write
-> through the same `validate()` (guard-330 — every write path calls its
+> through the same `validate()` (guard-330@ayoai-mind — every write path calls its
 > full-record validator). Regression-pinned by
 > `core/scripts/tests/test_blocker_ref_write_path_normalization.py`.
 >
@@ -798,7 +852,7 @@ guard-3491 exists to prevent.
 > + backfill of the untimed refs is tracked in **g-115-3543**.
 >
 > `quiescence-gate.py` C3 treats an ABSENT `expires_at` as disqualifying
-> (absent is not "not yet expired" — guard-487: a suppression gate fails
+> (absent is not "not yet expired" — guard-487@ayoai-mind: a suppression gate fails
 > CLOSED), so quiescence stays denied until the backfill lands.
 
 **`type` enum** (single source of truth: `BLOCKER_REF_TYPES` in
@@ -931,7 +985,7 @@ depends_on:
   of `depends_on` in that file), so a prerequisite named nowhere else suppresses
   nothing and the goal is offered as if unblocked. `depends_on` carries the
   output-passing payload for the injection protocol below. A goal written with
-  `depends_on` alone LOOKS sequenced and is not (guard-4554).
+  `depends_on` alone LOOKS sequenced and is not (guard-4554@ayoai-mind).
 - Do NOT resolve that by teaching the selector to read `depends_on`. Its predicate
   tests membership against `done_ids`, a **set** (`goal-selector.py:2127`), and a
   `{goal_id, expects}` dict is unhashable — a union raises `TypeError` on the first
@@ -1007,7 +1061,7 @@ instead of re-deriving it from scratch.
 - The close-time gate (`close-review-gate.py`) never reads it: a closer must not be able to
   quiet its own gate.
 - Why a field and not a line in a note: the notes are the surface the detector scans, so a
-  verdict written there quotes the marker it dismisses and adds hits (guard-4649).
+  verdict written there quotes the marker it dismisses and adds hits (guard-4649@ayoai-mind).
 
 ---
 
@@ -1159,7 +1213,7 @@ This validation is **CLI-only by design** - it follows the same optional-field
 pattern as `reallocatable`, `abstained_by`, and `intended_agent`, all of which
 validate in the CLI `validate_goal` only. The daemon `_validate_goal`
 (`mind_api/src/endpoints/aspirations_write.py`) deliberately validates a
-minimal subset (id/status/recurring/interval) per guard-547; optional-field
+minimal subset (id/status/recurring/interval) per guard-547@ayoai-mind; optional-field
 validation is not duplicated there. Because the termination guarantee lives in
 the execution-side clamp (not in validation), it holds regardless of which
 write path created the goal.
@@ -1177,7 +1231,7 @@ execution path checks for the block and no-ops when it is absent or null.
 - `core/scripts/aspirations.py` - `INNER_REFINEMENT_MAX_ITERS_CAP` + `validate_goal` block
 - `.claude/skills/aspirations-execute/SKILL.md` Phase 4 - the execution loop (clamped to CAP)
 - `core/scripts/tests/test_inner_refinement_validation.py` - bounded validation + termination test
-- guard-547 - the CLI/daemon validation split this field's CLI-only validation respects
+- guard-547@ayoai-mind - the CLI/daemon validation split this field's CLI-only validation respects
 
 ---
 
@@ -1185,7 +1239,7 @@ execution path checks for the block and no-ops when it is absent or null.
 
 All optional. Absent fields have zero effect on scoring; the scorer skips the
 corresponding dimension. Introduced to close three feedback-loop gaps
-(Tranche A scaffolding — see `world/reasoning-bank.jsonl` rb-390):
+(Tranche A scaffolding — see `world/reasoning-bank.jsonl` rb-390@ayoai-mind):
 
 1. **Work-mix skew** — no field telling the selector what kind of work a goal
    represents, so framework maintenance accumulates gravity unopposed.
@@ -1310,13 +1364,14 @@ of the reader. A live signal adds `pull_boost.boost` (default 4.0) to the goal's
 score in a post-scoring pass, recorded as `breakdown.pull_boost` and
 `raw.pull_signal_age_hours`.
 
-**Boost sizing is measured, not chosen** (guard-1895 (2)). `exploration_noise` is
+**Boost sizing is measured, not chosen** (guard-1895@ayoai-mind (2)). `exploration_noise` is
 ~U(0, 1.210) applied to 99.6% of candidates (measured, 1163 candidates,
 2026-08-17), with 44 candidates inside one noise width of the deterministic top.
 Any lift smaller than the noise width changes almost nothing WHILE LOOKING LIKE A
 FIX. The default clears the noise plus the 2-point acceptance gap, and stays
-below `directive_boost`'s 4.5 raw ceiling so a fresh USER directive still
-outranks a machine-set pull.
+below the 4.5 one 3.0-raw directive adds at the seed weight (a reference point,
+not a ceiling: `directive_boost` is an unclamped sum, g-115-11004) so a single
+fresh USER directive still outranks a machine-set pull.
 
 ## THE CLEAR IS FRAGILE — the age bound is not optional
 
@@ -1368,7 +1423,7 @@ tree — same shape and same reason as `reducer_self_fence.py::decide`):
 
 | Lane | Call site | Fires when |
 |---|---|---|
-| WORKER | `iteration-push.sh`, inside the `--push-worker-ref` SUCCESS branch | the carrier push just landed AND `origin/main..HEAD` carries non-merge framework files. Wired at the push rather than in worker-loop's Phase 3.8 prose so it fires on the real event instead of on an LLM remembering a step (guard-403), and costs no hot-path bytes |
+| WORKER | `iteration-push.sh`, inside the `--push-worker-ref` SUCCESS branch | the carrier push just landed AND `origin/main..HEAD` carries non-merge framework files. Wired at the push rather than in worker-loop's Phase 3.8 prose so it fires on the real event instead of on an LLM remembering a step (guard-403@ayoai-mind), and costs no hot-path bytes |
 | REDUCER | `worker-ref-consume.sh --check` | an outstanding TIP carries framework content. Belt-and-braces: covers a body that pushed while running old code, or died before its own producer ran. `--check` ONLY — a bare `--json` read stays side-effect-free, or diagnosing this instrument would perturb the ranking being diagnosed |
 
 The consumer goal id lives in `aspirations.yaml` `pull_boost.carrier_consumer_goal`
@@ -1443,9 +1498,9 @@ safely.
 - `core/config/aspirations.yaml` — the `pull_boost` block
 - `core/scripts/tests/test_goal_selector_pull_boost.py` — 20 pins incl. the
   acceptance bar with the old scorer as positive control
-- `guard-1895` — size a scorer fix against the NOISE WIDTH, not the deterministic
+- `guard-1895@ayoai-mind` — size a scorer fix against the NOISE WIDTH, not the deterministic
   deficit
-- `guard-3221` — a conditional feature must read the artifact the CONSUMER
+- `guard-3221@ayoai-mind` — a conditional feature must read the artifact the CONSUMER
   receives, not the store the PRODUCER wrote to
 
 # Supersession Pointer Field (g-115-7893, 2026-08-27)
@@ -1471,7 +1526,7 @@ premise ("cutover not live") that was already false. Zero vinheim goals were
 selectable across 1,400 ranked until a human asked why.
 
 A status-equality check cannot see that the work IS done under a different id.
-The behavioural layer (`guard-5185`: rewrite dependents in the same pass) asks
+The behavioural layer (`guard-5185@ayoai-mind`: rewrite dependents in the same pass) asks
 the closer to remember; this field lets the probe find out for itself.
 
 ## The probe rule
@@ -1493,7 +1548,7 @@ load-bearing:
 |---|---|---|
 | `satisfied` | the target, or the goal that superseded it, is `completed` | the gate is met |
 | `open` | live, or closed in a way that does not satisfy | still blocked |
-| `unknown` | absent from the index entirely | **not** "open" — guard-1890: an archived completion is absent too, so absence is ignorance, never evidence |
+| `unknown` | absent from the index entirely | **not** "open" — guard-1890@ayoai-mind: an archived completion is absent too, so absence is ignorance, never evidence |
 | `cycle` | the `superseded_by` chain loops | a data defect; repoint it. Undecidable, not unsatisfied |
 
 **`completed` is the ONLY status that satisfies.** Supersession MOVES the
@@ -1551,7 +1606,7 @@ at is strictly better than one the resolver has to infer.
 ## Consumers
 
 - `core/scripts/_dependency_graph.py` — `resolve_dependency` / `supersession_target`
-  / `supersession_satisfied_ids` (SSOT, guard-547)
+  / `supersession_satisfied_ids` (SSOT, guard-547@ayoai-mind)
 - `core/scripts/blocked-signal-resolution-check.py` — precheck 0.5b.12 re-probe path
 - `core/scripts/goal-selector.py` — `expand_done_ids_via_supersession`, called at
   all three `global_done_ids` build sites so SELECTION and the `blocked`
@@ -1587,7 +1642,7 @@ current session has already closed a goal, and routes it to `blocked[]` with
 **What it is for.** A goal whose terminal step is a MANDATORY destructive
 cleanup — terminating a live cloud instance, a bulk archive-then-delete — is
 unsafe to *begin* at the tail of a spent context, because losing context
-mid-unit orphans the resource. `guard-5683` states that as behaviour, and
+mid-unit orphans the resource. `guard-5683@ayoai-mind` states that as behaviour, and
 behaviour alone changed nothing structurally: four agents claimed and declined
 `g-368-28` for the same stewardship reason in one day (2026-08-31), and
 RELEASING refreshes the scorer's recency terms, so the goal returned at TOP

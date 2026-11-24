@@ -76,6 +76,12 @@ ELIF --since <timestamp> [--author <agent>]:
 # core/ and kept 0 code files (g-115-11171).
 target_files = printf '%s\n' "$raw_list" | sed '/^$/d' | head -20
 skipped_count = (count of raw_list) - (count of target_files)
+
+# g-115-11266: take the review-time hashes NOW, before any pass reads a file and before any
+# fix can land. Phase 5b records THESE; hashing at 5b would sign text no reviewer saw.
+# The snapshot is a file, so it also survives a context compaction mid-review.
+IF count(target_files) > 0:
+    Bash: mkdir -p agents/<agent>/temp/scratch/<SID> && py -3 core/scripts/_fresh_eyes_signatures.py --snapshot-to agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json --files-json "<target_files as JSON>"
 ```
 
 If target_files is empty, do NOT short-circuit. Fall through — Phase 4 emits a
@@ -211,6 +217,7 @@ severity: invalidates | constrains | enables | informs
   - informs: observation only, no action needed
 summary: <1-line what is wrong>
 evidence: <file:line or line range, plus exact symbol/pattern matched>
+evidence_snippet: <1-5 lines copied VERBATIM from the cited file; never paraphrased>
 probe_dimension: platform | concurrency | error-paths | schema | n-agent | silent | drift
 suggested_fix: <concrete action or null if "investigate first">
 ```
@@ -223,10 +230,50 @@ empty case. No evidence. Zero-finding and zero-target are BOTH positive signal
 — a review that ran is not the same as a review that was skipped. Always emit
 at least one finding so Phase 5's board-post has something to publish.
 
+Continue to Phase 4.5.
+
+## Phase 4.5: Finding Filter (asymmetric fact-check, g-115-11574)
+
+`invalidates` and `constrains` findings become insight triggers and then goals, so
+a false positive costs real fleet churn, and nothing between Phase 4 and Phase 5
+challenges one. Dropping a TRUE finding is silent and unrecoverable; keeping a
+false one costs a reader seconds. So the filter defaults to KEEP.
+
+```
+FIRST, mechanically (g-115-11573): pipe `findings` as JSON through
+`py -3 core/scripts/finding-snippet-check.py`. It does a `grep -F`-style match of every
+`evidence_snippet` line against the cited file; a miss (or no snippet) downgrades the
+finding to `informs` with " (citation unverified)". Use its output as `findings`.
+FOR EACH finding in findings WHERE severity in ["invalidates", "constrains"]:
+    Read the cited file and evidence line(s) again (in this turn, not from memory).
+    The checker is not the finding's author: when Phase 3 ran through delegated
+    reviewers, the posting agent is the checker; when this agent reviewed inline,
+    spawn one fresh-context subagent for the check (as /fresh-eyes-close does).
+    REMOVE the finding on exactly two grounds, and no other:
+      A. ABSENT: the construct the finding describes does not exist in its file
+         (the named symbol, call or line is not there).
+      B. CONTRADICTED: one specific line literally contradicts the finding's
+         central claim, with no inference chain needed to see it.
+    PROTECTED-SUBJECT VETO: NEVER REMOVE, even when the checker is confident, a
+    finding whose subject is:
+      memory or bounds, concurrency or locking, declaration consistency (a name
+      defined one way and used another), a behaviour or compatibility change, or
+      an accepted-but-unused parameter. Keep it and let the reader judge.
+    A removal is LOGGED, never silent: append to `removed_findings` the finding_id,
+    the ground (A or B) and the disproving file:line with the line quoted.
+IF every finding was removed: emit the Phase 4 zero-finding `informs` record, so
+Phase 5 still has one finding to publish.
+```
+
+Phase 5 publishes `findings` as filtered, and adds each `removed_findings` entry to
+the board post body under "Removed by Phase 4.5", so a wrongly removed finding can be
+restored by its reader. Adapted from the idea in open-code-review's review filter
+(a fact-checker that defaults to approve); no prompt text is copied.
+
 ## Phase 5: Publish Findings
 
 ```
-FOR EACH finding in findings:
+FOR EACH finding in findings (after Phase 4.5):
     IF finding.severity in ["invalidates", "constrains"]:
         # Route via insight-trigger infrastructure (consumes via insight-trigger-gate.py).
         #
@@ -333,7 +380,11 @@ IF count(target_files) > 0:
     # Path-match alone false-suppresses when a later commit covers the
     # same paths with different content. Pre-573 records (no
     # content_signatures) fall through to path-only check in the reader.
-    Bash: sigs_json=$(py -3 core/scripts/_fresh_eyes_signatures.py --files-json "${files}")
+    # g-115-11266: read the Phase 1 snapshot, never hash the files now (a fix made after the
+    # review would be signed as reviewed). A missing snapshot (or a file it lacks) yields the "no-snapshot" sentinel + a warning: the reader counts that file NOT covered, so a later edit still gets a partner review (g-115-15441).
+    # The SID-mismatch case is the same case: the snapshot path carries <SID>, so a Phase 1 call skipped or run under a
+    # different SID leaves this path absent, and every file takes the sentinel. Use the SAME <SID> in both calls.
+    Bash: sigs_json=$(py -3 core/scripts/_fresh_eyes_signatures.py --from-snapshot agents/<agent>/temp/scratch/<SID>/fresh-eyes-code-sigs.json --files-json "${files}")
 
     Bash: bash core/scripts/team-state-update.sh \
             --field "agent_status.${agent}.last_fresh_eyes_run" \

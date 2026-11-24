@@ -8,8 +8,15 @@ Three consumers read this slot every iteration:
 
 Before this script, the slot was read but never written — consolidation
 gates silently no-op'd (verify-learning signal-lifecycle-gate finding
-2026-04-22). This script is the single writer, invoked from
-aspirations-precheck Phase 0.5 every iteration.
+2026-04-22). This script is the single writer, reached from TWO dispatch sites
+(g-115-9270): iteration-open's `consolidation-health` stage (`--stage`, every
+entry, no model step) and aspirations-precheck Phase 0.5 (`--write`, only when
+the skill loads). The slot carries two facts with two fields, and only one site
+writes each: `computed_at` is the DATA's age (either site refreshes it) while
+`skill_stamp_at` is when the precheck SKILL last reached Phase 0.5 (only
+`--write` sets it; `--stage` carries the prior value forward). iteration-open's
+skill-load verdict reads `skill_stamp_at`, so the stage refreshing the data can
+never make the skill look as if it had just run.
 
 Emitted schema:
   {
@@ -17,7 +24,8 @@ Emitted schema:
     "avg_completion": float, # mean completion_ratio across active (0.0 if none)
     "near_complete":  int,   # count where completion_ratio >= 0.75
     "stalled":        int,   # count where completion_ratio < 0.25
-    "computed_at":    "ISO-local timestamp"
+    "computed_at":    "ISO-local timestamp",
+    "skill_stamp_at": "ISO-local timestamp"  # absent until the skill has run
   }
 
 Completion ratio per aspiration:
@@ -29,9 +37,17 @@ Input sources: both world and agent aspiration queues via aspirations.py.
 Output: JSON to stdout (inspectable) AND piped into wm-set.sh
         consolidation_health when --write is passed.
 
+Modes:
+  (none)   print the snapshot only.
+  --write  the skill's call: write the slot AND set skill_stamp_at.
+  --stage  iteration-open's stage call: print one JSON object for the stage
+           runner. With --apply it writes the slot, carrying skill_stamp_at
+           forward unchanged; without --apply it only reports. A worker Body
+           refuses (the slot is the reducer's agent-wide working memory).
+
 Exit codes:
   0 — snapshot computed (and written if --write). Empty queues are valid.
-  1 — infrastructure error (wm-set failure when --write is set).
+  1 — infrastructure error (wm-set failure when --write or --stage --apply).
 
 Fail-open boundary: MIND_AGENT being unset is NOT handled here — the only
 caller is aspirations-precheck Phase 0.5, which runs under a bound agent.
@@ -197,13 +213,69 @@ def _write_slot(payload: dict) -> int:
     return proc.returncode
 
 
+STAMP_FIELD = "skill_stamp_at"
+
+
+def _carried_stamp():
+    """The slot's current skill_stamp_at, or None when it cannot be read as one.
+
+    None is the safe answer for every doubt: iteration-open treats a missing stamp as
+    "the skill is due", so a read that failed costs one skill load and never a skip."""
+    try:
+        slot = json.loads(_rt.wm_read("consolidation_health", as_json=True))
+    except Exception:
+        return None
+    stamp = slot.get(STAMP_FIELD) if isinstance(slot, dict) else None
+    return stamp if isinstance(stamp, str) and stamp else None
+
+
+def _stage(apply: bool) -> int:
+    """iteration-open's dispatch: one JSON object on stdout, whatever happens.
+
+    Failure is reported as a `blind` entry (the stage runner folds it into
+    completeness=partial, which makes the skill load) and never as silence."""
+    if (os.environ.get("BODY_ROLE") or "").strip().lower() == "worker":
+        print(json.dumps({"skipped": "worker Body: consolidation_health is the reducer's agent-wide slot"}))
+        return 0
+    try:
+        snap = compute_snapshot()
+    except SystemExit:
+        print(json.dumps({"blind": [{"name": "consolidation-health",
+                                     "reason": "snapshot not computed (stderr has the cause)"}]}))
+        return 1
+    if not apply:
+        print(json.dumps({"written": False, "snapshot": snap}, ensure_ascii=False))
+        return 0
+    stamp = _carried_stamp()
+    if stamp:
+        snap[STAMP_FIELD] = stamp
+    if _write_slot(snap) != 0:
+        print(json.dumps({"blind": [{"name": "consolidation-health",
+                                     "reason": "wm.py set consolidation_health failed (stderr has the cause)"}]}))
+        return 1
+    print(json.dumps({"written": True, "snapshot": snap, "stamp_carried": bool(stamp)},
+                     ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--write", action="store_true",
-                    help="Write payload to WM slot consolidation_health via wm-set.sh (default: print only)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true",
+                      help="Write payload to WM slot consolidation_health and set skill_stamp_at (default: print only)")
+    mode.add_argument("--stage", action="store_true",
+                      help="iteration-open stage call: JSON report; writes only with --apply, never sets skill_stamp_at")
+    ap.add_argument("--apply", action="store_true", help="With --stage: write the slot")
     args = ap.parse_args()
+    if args.apply and not args.stage:
+        ap.error("--apply only means something with --stage")
+
+    if args.stage:
+        return _stage(args.apply)
 
     snap = compute_snapshot()
+    if args.write:
+        snap[STAMP_FIELD] = snap["computed_at"]
     print(json.dumps(snap, ensure_ascii=False))
 
     if args.write:

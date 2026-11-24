@@ -977,7 +977,7 @@ if active_count < 2:
 # Step E (gap-analysis refusal when portfolio fragmented). Before this
 # write, all three readers fail-open on missing slot — gates were silently
 # no-op. Fix: 2026-04-22 signal-lifecycle-gate finding.
-# Single-writer rule: this is the ONLY writer for consolidation_health.
+# Stamp: only this --write sets skill_stamp_at; the stage never does.
 # Fail-open: wrapper is pure computation + wm-set; errors log to stderr
 # and do not block the loop.
 Bash: bash core/scripts/consolidation-health.sh --write >/dev/null || echo "[precheck] WARN: consolidation-health snapshot failed (non-fatal; gates will fail-open this iteration)"

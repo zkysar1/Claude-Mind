@@ -293,9 +293,9 @@ def test_legacy_claim_without_sid_is_noop():
             assert code == 200, f"legacy sid-less claim must not refuse: {code} {body}"
 
 
-def _release(port: int, agent: str, sid: str | None = None) -> tuple[int, str]:
+def _release(port: int, agent: str, sid: str | None = None, force: bool = False) -> tuple[int, str]:
     url = (f"http://127.0.0.1:{port}/v1/aspirations/release"
-           f"?id=g-300-01&source=world")
+           f"?id=g-300-01&source=world" + ("&force_release=test-fixture" if force else ""))
     if sid:
         url += f"&sid={sid}"
     req = urllib.request.Request(url, data=b"", method="POST")
@@ -309,8 +309,19 @@ def _release(port: int, agent: str, sid: str | None = None) -> tuple[int, str]:
 
 
 # --- 6. release by a NON-HOLDER live session -> WARNS but still releases ----
+def test_release_by_live_nonholder_is_refused_without_force():
+    """: the live same-agent holder's claim survives an unforced release."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), claimed_by="alpha", claimed_by_sid=LIVE_SID)
+        with DaemonFixture(world, agent="alpha") as df:
+            _seed_session(df.project_root, "alpha", running_sid=LIVE_SID)
+            code, body = _release(df.port, "alpha", OTHER_SID)
+            assert code == 409 and "release_refused_live_holder" in body, (code, body)
+            assert _goal(world).get("claimed_by") == "alpha", "claim must be untouched"
+
+
 def test_release_by_nonholder_warns_but_succeeds():
-    """Outcome 5. WARN, never refuse.
+    """Outcome 5 (now with --force-release, ). The warning still rides a forced release.
 
     stranded-claim-sweep.py --apply releases claims left by DEAD sessions and
     therefore always runs from a non-holding session. Refusing here would break
@@ -322,7 +333,7 @@ def test_release_by_nonholder_warns_but_succeeds():
                             claimed_by_sid=LIVE_SID)
         with DaemonFixture(world, agent="alpha") as df:
             _seed_session(df.project_root, "alpha", running_sid=LIVE_SID)
-            code, body = _release(df.port, "alpha", OTHER_SID)
+            code, body = _release(df.port, "alpha", OTHER_SID, force=True)
             assert code == 200, (
                 f"release must NOT be refused for a non-holder: {code} {body}")
             assert "same_agent_other_session" not in body

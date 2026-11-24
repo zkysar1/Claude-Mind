@@ -304,10 +304,15 @@ def _run_gate(command, tool_name="Bash", raw=None, env_world=None):
                           capture_output=True, text=True, timeout=30, env=env)
 
 
+# A command names a path the way bash takes it: as_posix(). Bash strips the backslashes of a
+# Windows str(Path), so that spelling is a command no shell can run, and the gate rightly lets
+# it through (guard-581).
+
+
 def test_gate_denies_the_real_leak_shape():
     with tempfile.TemporaryDirectory() as t:
         d = _tree(Path(t))
-        proc = _run_gate(f"bash -x {d}/wrapper.sh s3 ls")
+        proc = _run_gate(f"bash -x {d.as_posix()}/wrapper.sh s3 ls")
         assert proc.returncode == 0, "a hook must never exit non-zero"
         hs = json.loads(proc.stdout)["hookSpecificOutput"]
         assert hs["permissionDecision"] == "deny"
@@ -322,7 +327,7 @@ def test_gate_allows_with_override_token():
     with tempfile.TemporaryDirectory() as t:
         d = _tree(Path(t))
         proc = _run_gate(
-            f'{pred.OVERRIDE_TOKEN}="tracing the gate itself" bash -x {d}/wrapper.sh s3 ls')
+            f'{pred.OVERRIDE_TOKEN}="tracing the gate itself" bash -x {d.as_posix()}/wrapper.sh s3 ls')
         assert proc.returncode == 0
         assert proc.stdout.strip() == "", "override must approve with no mutation"
 
@@ -335,7 +340,7 @@ def test_gate_denies_when_the_override_is_only_mentioned():
     with tempfile.TemporaryDirectory() as t:
         d = _tree(Path(t))
         proc = _run_gate(
-            f"bash -x {d}/wrapper.sh s3 ls  # do not reach for {pred.OVERRIDE_TOKEN} here")
+            f"bash -x {d.as_posix()}/wrapper.sh s3 ls  # do not reach for {pred.OVERRIDE_TOKEN} here")
         assert proc.returncode == 0
         assert proc.stdout.strip(), "a mention must NOT approve"
         assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -414,7 +419,7 @@ def test_reproduction_rows(tmp_path, monkeypatch, cmd, refused):
     d = _tree(tmp_path)
     kit = _kit(tmp_path)
     monkeypatch.setenv("WORLD_PATH", str(tmp_path))
-    command = cmd.format(kit=kit, scripts=d)
+    command = cmd.format(kit=kit.as_posix(), scripts=d.as_posix())   # as bash takes a path (guard-581)
     got = _off(command, d)
     assert bool(got) is refused, f"{command!r}: expected refused={refused}, got {got}"
 
@@ -507,6 +512,257 @@ def test_gate_denies_both_gap_rows_through_the_real_entry_point(tmp_path, cmd):
     hs = json.loads(proc.stdout)["hookSpecificOutput"]
     assert hs["permissionDecision"] == "deny"
     assert "wait-window.sh" in hs["permissionDecisionReason"]
+
+
+# ---- how bash SPELLS a path on Windows () ----------------------
+#
+# Git Bash opens spellings of a path besides C:/..., and none of them reached a
+# script outside the search dirs (a kit script): an MSYS drive path, which Windows
+# python reads as C:\c\...; a `cd` into one; a quoted backslash path and an
+# unquoted doubled-backslash one, whose drive and backslashes the token regex
+# dropped; and a drive letter, which it dropped too, so the path was looked up on
+# whatever drive the hook stood on. An unquoted SINGLE-backslash path stays
+# allowed: bash drops a lone backslash, so it cannot open the file (guard-581).
+# Windows only, because on Linux /c/... is an ordinary absolute path and no
+# shell spells a path with backslashes.
+
+_ON_WINDOWS = os.name == "nt"
+
+
+def _msys(p: Path) -> str:
+    """`C:/x/y` as Git Bash also spells it: `/c/x/y`."""
+    s = p.as_posix()
+    return "/" + s[0].lower() + s[2:]
+
+
+def _spell(cmd, kit):
+    """A _WIN_ROWS command with the kit spelled three ways: /c/..., C:\\..., C:\\\\...."""
+    return cmd.format(msys=_msys(kit), win=str(kit), win2=str(kit).replace("\\", "\\\\"))
+
+
+_WIN_ROWS = [
+    ("msys-path",                  "bash -x {msys}/tools/wait-window.sh",        True),
+    ("cd-into-msys",               "cd {msys} && bash -x tools/wait-window.sh",  True),
+    ("double-quoted-backslash",    'bash -x "{win}\\tools\\wait-window.sh"',     True),
+    ("single-quoted-backslash",    "bash -x '{win}\\tools\\wait-window.sh'",     True),
+    ("unquoted-doubled-backslash", "bash -x {win2}\\\\tools\\\\wait-window.sh",  True),
+    ("msys-no-loader",             "bash -x {msys}/tools/plain-wait.sh",         False),
+    ("cd-into-msys-no-loader",     "cd {msys} && bash -x tools/plain-wait.sh",   False),
+    ("quoted-backslash-no-loader", 'bash -x "{win}\\tools\\plain-wait.sh"',      False),
+    ("unquoted-doubled-no-loader", "bash -x {win2}\\\\tools\\\\plain-wait.sh",   False),
+    ("unquoted-backslash",         "bash -x {win}\\tools\\wait-window.sh",       False),
+]
+
+
+@pytest.mark.skipif(not _ON_WINDOWS, reason="Git Bash path spellings (g-115-15597)")
+@pytest.mark.parametrize("cmd,refused", [r[1:] for r in _WIN_ROWS], ids=[r[0] for r in _WIN_ROWS])
+def test_windows_spellings_of_a_kit_script(tmp_path, monkeypatch, cmd, refused):
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    command = _spell(cmd, kit)
+    got = _off(command, d)
+    assert bool(got) is refused, f"{command!r}: expected refused={refused}, got {got}"
+
+
+@pytest.mark.skipif(not _ON_WINDOWS, reason="Git Bash path spellings (g-115-15597)")
+@pytest.mark.parametrize("cmd", [r[1] for r in _WIN_ROWS if r[2]], ids=[r[0] for r in _WIN_ROWS if r[2]])
+def test_gate_denies_the_windows_spellings_through_the_real_entry_point(tmp_path, cmd):
+    _tree(tmp_path)
+    kit = _kit(tmp_path)
+    proc = _run_gate(_spell(cmd, kit), env_world=str(tmp_path))
+    assert proc.returncode == 0, "a hook must never exit non-zero"
+    assert proc.stdout.strip(), f"approved: {cmd!r}"
+    hs = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert hs["permissionDecision"] == "deny"
+    assert "wait-window.sh" in hs["permissionDecisionReason"]
+
+
+def _other_fixed_drive(path):
+    """The root of a fixed local drive other than the one `path` is on, or None."""
+    import ctypes
+    own = os.path.splitdrive(str(path))[0].upper()
+    for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        if letter + ":" != own and ctypes.windll.kernel32.GetDriveTypeW(letter + ":\\") == 3:
+            return letter + ":\\"
+    return None
+
+
+@pytest.mark.skipif(not _ON_WINDOWS, reason="Windows drive letters (g-115-15597)")
+def test_a_drive_letter_is_read_whatever_drive_the_hook_stands_on(tmp_path, monkeypatch):
+    """The token regex stopped at the colon, so `C:/kit/x.sh` was looked up as
+    /kit/x.sh on the hook's CURRENT drive: refused only while the hook happened to
+    stand on the kit's drive."""
+    other = _other_fixed_drive(tmp_path)
+    if other is None:
+        pytest.skip("needs a second fixed drive")
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    monkeypatch.chdir(other)
+    assert _off(f"bash -x {kit.as_posix()}/tools/wait-window.sh", d)
+    assert not _off(f"bash -x {kit.as_posix()}/tools/plain-wait.sh", d), "over-refused"
+
+
+@pytest.mark.skipif(not _ON_WINDOWS, reason="Git Bash path spellings (g-115-15597)")
+def test_the_source_walk_reads_an_msys_source_line(tmp_path):
+    """A script that reaches the loader only through a helper it sources by its
+    /c/... spelling. The walk joined that spelling to the script's directory and
+    found nothing."""
+    d = _tree(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "helper.sh").write_text(
+        '#!/usr/bin/env bash\nsource "$(dirname "${BASH_SOURCE[0]}")/../scripts/_env.sh"\n',
+        encoding="utf-8")
+    (other / "plain-helper.sh").write_text("#!/usr/bin/env bash\necho hi\n", encoding="utf-8")
+    chain = tmp_path / "chain"
+    chain.mkdir()
+    for name, target in (("drive.sh", (other / "helper.sh").as_posix()),
+                         ("msys.sh", _msys(other / "helper.sh")),
+                         ("msys-plain.sh", _msys(other / "plain-helper.sh"))):
+        (chain / name).write_text(f"#!/usr/bin/env bash\nsource {target}\n", encoding="utf-8")
+    assert _off(f"bash -x {chain.as_posix()}/drive.sh", d), "control: the C:/ spelling is walked"
+    assert _off(f"bash -x {chain.as_posix()}/msys.sh", d), "the /c/ spelling went unwalked"
+    assert not _off(f"bash -x {chain.as_posix()}/msys-plain.sh", d), "over-refused"
+
+
+# ---- a path may hold spaces () -----------------------------------
+#
+# Bash opens a quoted path, or one whose spaces are escaped, as one word. The
+# token regex stopped at the space and read only what came after it. These rows
+# run on every platform.
+
+
+def _space_kit(tmp: Path):
+    """_kit's two scripts, under a directory whose name holds a space."""
+    kit = tmp / "kits" / "with space"
+    (kit / "tools").mkdir(parents=True)
+    (kit / "tools" / "wait-window.sh").write_text(
+        '#!/usr/bin/env bash\nsource "$WORLD_PATH/scripts/_env.sh"\nsleep 1\n', encoding="utf-8")
+    (kit / "tools" / "plain-wait.sh").write_text(
+        "#!/usr/bin/env bash\nsleep 1\n", encoding="utf-8")
+    return kit
+
+
+def _spell_spaced(cmd, kit):
+    return cmd.format(kit=kit.as_posix(), esc=kit.as_posix().replace(" ", "\\ "))
+
+
+_SPACE_ROWS = [
+    ("double-quoted",           'bash -x "{kit}/tools/wait-window.sh"',                         True),
+    ("single-quoted",           "bash -x '{kit}/tools/wait-window.sh'",                         True),
+    ("escaped-space",           "bash -x {esc}/tools/wait-window.sh",                           True),
+    ("world-path-var",          'bash -x "$WORLD_PATH/kits/with space/tools/wait-window.sh"',   True),
+    ("double-quoted-no-loader", 'bash -x "{kit}/tools/plain-wait.sh"',                          False),
+    ("escaped-space-no-loader", "bash -x {esc}/tools/plain-wait.sh",                            False),
+]
+
+
+@pytest.mark.parametrize("cmd,refused", [r[1:] for r in _SPACE_ROWS], ids=[r[0] for r in _SPACE_ROWS])
+def test_a_path_with_spaces(tmp_path, monkeypatch, cmd, refused):
+    d = _tree(tmp_path)
+    kit = _space_kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    command = _spell_spaced(cmd, kit)
+    got = _off(command, d)
+    assert bool(got) is refused, f"{command!r}: expected refused={refused}, got {got}"
+
+
+@pytest.mark.parametrize("cmd", [r[1] for r in _SPACE_ROWS if r[2]], ids=[r[0] for r in _SPACE_ROWS if r[2]])
+def test_gate_denies_a_path_with_spaces_through_the_real_entry_point(tmp_path, cmd):
+    _tree(tmp_path)
+    kit = _space_kit(tmp_path)
+    proc = _run_gate(_spell_spaced(cmd, kit), env_world=str(tmp_path))
+    assert proc.returncode == 0, "a hook must never exit non-zero"
+    assert proc.stdout.strip(), f"approved: {cmd!r}"
+    hs = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert hs["permissionDecision"] == "deny"
+    assert "wait-window.sh" in hs["permissionDecisionReason"]
+
+
+def test_the_source_walk_reads_a_quoted_source_line_with_spaces(tmp_path):
+    d = _tree(tmp_path)
+    other = tmp_path / "other dir"
+    other.mkdir()
+    (other / "helper.sh").write_text(
+        '#!/usr/bin/env bash\nsource "$(dirname "${BASH_SOURCE[0]}")/../scripts/_env.sh"\n',
+        encoding="utf-8")
+    (other / "plain-helper.sh").write_text("#!/usr/bin/env bash\necho hi\n", encoding="utf-8")
+    chain = tmp_path / "chain"
+    chain.mkdir()
+    for name, target in (("spaced.sh", other / "helper.sh"),
+                         ("spaced-plain.sh", other / "plain-helper.sh")):
+        (chain / name).write_text(f'#!/usr/bin/env bash\nsource "{target.as_posix()}"\n',
+                                  encoding="utf-8")
+    assert _off(f"bash -x {chain.as_posix()}/spaced.sh", d), "a quoted source line went unwalked"
+    assert not _off(f"bash -x {chain.as_posix()}/spaced-plain.sh", d), "over-refused"
+
+
+def test_a_quoted_command_string_is_still_scanned_word_by_word(tmp_path):
+    """A quoted span is read whole (), because a quoted path may hold
+    spaces; the word scan must still run inside it, so a quoted COMMAND that ends
+    in a script name still has that script found. Reading `"bash -x wrapper.sh"`
+    only as one path would hide the script inside it."""
+    d = _tree(tmp_path)
+    for cmd in ('sh -c "bash -x wrapper.sh"', "sh -c 'bash -x wrapper.sh'",
+                'bash -xc "true;wrapper.sh"'):
+        assert _off(cmd, d), f"a quoted command hid its script: {cmd!r}"
+
+
+def test_the_new_readings_cost_time_in_proportion_to_the_command():
+    """A rejected redesign of 's reader backtracked: 1,000 characters
+    of backslash pairs took 3.3 s against 0.2 ms before, and every Bash call that
+    could carry a trace runs this gate. A 100,000-character command of each shape
+    the new readings take must finish well inside the hook's 15 s budget. The
+    slow shape is a long word that holds NO .sh, because a backtracking scan then
+    fails from every start; a word that ends in .sh matches at once even there.
+    Not covered: a long run of word characters, where the token regex this module
+    has always used is the cost (g-115-15599)."""
+    import time
+    for text in ("\\a" * 50000, "a:" * 50000, "\\a" * 50000 + ".sh", '"a b.sh" ' * 10000):
+        t0 = time.perf_counter()
+        pred._script_tokens(text)
+        took = time.perf_counter() - t0
+        assert took < 2.0, f"{took:.1f} s on {text[:12]!r}..."
+
+
+# ---- : punctuation in an unquoted path, and a quote-split extension --
+
+_PUNCT = {"plus": "+", "at": "@", "comma": ",", "equals": "=", "percent": "%"}
+
+
+def _punct_kit(tmp: Path, ch: str):
+    kit = tmp / "kits" / f"k{ch}1"
+    (kit / "tools").mkdir(parents=True)
+    (kit / "tools" / "wait-window.sh").write_text(
+        '#!/usr/bin/env bash\nsource core/scripts/_paths.sh\n'
+        'source "$WORLD_PATH/scripts/_env.sh"; export WORLD_PATH\nsleep 1\n', encoding="utf-8")
+    (kit / "tools" / "plain-wait.sh").write_text(
+        '#!/usr/bin/env bash\nsleep "${1:-1}"\n', encoding="utf-8")
+    return kit
+
+
+@pytest.mark.parametrize("name", list(_PUNCT), ids=list(_PUNCT))
+def test_an_unquoted_path_holding_punctuation_is_read(tmp_path, monkeypatch, name):
+    d = _tree(tmp_path)
+    kit = _punct_kit(tmp_path, _PUNCT[name])
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    assert _off(f"bash -x {kit.as_posix()}/tools/wait-window.sh", d), name
+    assert not _off(f"bash -x {kit.as_posix()}/tools/plain-wait.sh", d), name
+
+
+_SPLIT = ['wait-window.s"h"', "wait-window.'sh'", 'wait-window."sh"', 'wait-window.s\\h']
+
+
+@pytest.mark.parametrize("tail", _SPLIT, ids=["dq-tail", "sq-whole", "dq-whole", "backslash"])
+def test_a_script_whose_extension_is_split_by_quotes_is_read(tmp_path, monkeypatch, tail):
+    d = _tree(tmp_path)
+    kit = _kit(tmp_path)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    assert _off(f"bash -x {kit.as_posix()}/tools/{tail}", d), tail
+    assert not _off(f"bash -x {kit.as_posix()}/tools/" + tail.replace("wait-window", "plain-wait"), d), tail
+
 
 
 # ---- the detective -------------------------------------------------------

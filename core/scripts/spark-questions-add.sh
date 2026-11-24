@@ -59,6 +59,12 @@ _print_record() {
 import json, sys
 resp = json.load(sys.stdin)
 rec = resp.get('record') or resp
+# : the content key names THIS record across a re-id. It is appended to the record, so
+# it sits right beside the id (the daemon allocates the id as the record's last field); the author
+# cites it later as --expect-key to the update-field wrappers.
+key = resp.get('content_key') if rec is not resp else None
+if key:
+    rec = dict(rec, content_key=key)
 print(json.dumps(rec, indent=2, ensure_ascii=False))
 "
 }

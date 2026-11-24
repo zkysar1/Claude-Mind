@@ -13,6 +13,8 @@ control_cmd, and it surfaced only when an adversarial plan omitted one.
 """
 
 import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -364,3 +366,95 @@ def test_a_killed_mutation_is_neither_refused_nor_a_survivor(bed):
         {"name": "m1", "case": "c1", "test_cmd": "bash check.sh", **SINGLE_SITE}]))
     assert _row(r, "m1")["status"] == "KILLED"
     assert r["refused"] == [] and r["survivors"] == [] and r["verdict"] == "PASS" and rc == 0
+
+
+# --- : the usage line and the parser agree; a row reaches the prover byte-exact ---
+
+def _usage_flags():
+    """(flag, shown value) pairs from the Usage line that --help prints."""
+    proc = subprocess.run([BASH, str(SCRIPT), "--help"],
+                          capture_output=True, text=True, timeout=60)
+    line = next((ln for ln in proc.stderr.splitlines() if ln.startswith("Usage:")), "")
+    assert line, f"--help printed no Usage line: {proc.stderr[:300]!r}"
+    return re.findall(r"(--[a-z][a-z-]*)((?: (?![\[-])[^\s\]]+)?)", line)
+
+
+def test_the_usage_line_and_the_parser_name_the_same_flags(tmp_path):
+    """The usage line printed [--jobs 1] while the parser knew only --plan and --quiet,
+    so a run copied from --help died 'unknown arg: --jobs' and wrote no report.
+
+    Both directions. Every flag the usage line shows, passed with the value it shows,
+    must get past the parser to the plan check; and every flag the parser accepts,
+    --help aside, must be on the usage line.
+    """
+    flags = _usage_flags()
+    shown = {f for f, _ in flags}
+    assert "--plan" in shown, flags                  # the parse found the line
+    missing = str(tmp_path / "no-such-plan.json")
+    for flag, value in flags:
+        args = ["--plan", missing]
+        if flag != "--plan":
+            args = [flag] + ([value.strip()] if value.strip() else []) + args
+        proc = subprocess.run([BASH, str(SCRIPT), *args],
+                              capture_output=True, text=True, timeout=60)
+        assert "unknown arg" not in proc.stderr, (
+            f"{flag} is on the usage line but the parser refuses it: {proc.stderr[:300]}")
+        assert "is required and must exist" in proc.stderr, proc.stderr[:300]
+    src = SCRIPT.read_text(encoding="utf-8")
+    start = src.index("while [[ $# -gt 0 ]]")
+    loop = src[start:src.index("done", start)]
+    parsed = set(re.findall(r"^\s*(?:-h\|)?(--[a-z][a-z-]*)(?:\|[^)]*)?\)", loop, re.M))
+    assert parsed - {"--help"} == shown, (sorted(parsed), sorted(shown))
+
+
+# Makes the plan flatten write CRLF, as a Windows text-mode stdout does, on any
+# platform. The flatten is the one step that runs with PLAN in its environment.
+_CRLF_SITE = (
+    "import os, sys\n"
+    "if os.environ.get('PLAN') and os.environ.get('CRLF_SIM_MARK'):\n"
+    "    sys.stdout.reconfigure(newline='\\r\\n')\n"
+    "    open(os.environ['CRLF_SIM_MARK'], 'a').close()\n"
+)
+
+
+def test_a_rows_sabotage_new_reaches_the_prover_byte_exact_when_stdout_writes_crlf(bed, tmp_path):
+    """THE WINDOWS CR REGRESSION ().
+
+    The plan flatten printed its rows through Python's text-mode stdout, which writes
+    CRLF on Windows, and the bash read loop kept each CR on the last field of its row,
+    sabotage_new. A replacement that ends mid-line inside a string literal then left
+    the mutant unparseable, so the row did not count. Measured six times on Windows.
+
+    The sitecustomize above makes the flatten write CRLF on every platform, so this
+    test bites on Linux too, and the marker file proves the simulation ran. Two rows,
+    because on Git Bash the command substitution drops the CRLF that ends the last one.
+    """
+    site = tmp_path / "crlf-site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(_CRLF_SITE, encoding="utf-8")
+    mark = tmp_path / "crlf-sim-ran"
+    (bed / "target.py").write_text(
+        'GREETING = "widget ready"\nFAREWELL = "widget gone"\n', encoding="utf-8")
+    (bed / "check_py.sh").write_text(
+        "grep -q 'GREETING = \"widget ready\"' target.py && "
+        "grep -q 'FAREWELL = \"widget gone\"' target.py\n", encoding="utf-8")
+    muts = [
+        dict(name="m1", case="c1", sabotage_old="widget ready", sabotage_new="widget idle"),
+        dict(name="m2", case="c2", sabotage_old="widget gone", sabotage_new="widget left"),
+    ]
+    plan_path = bed / "plan.json"
+    plan_path.write_text(json.dumps(base(
+        bed, target="target.py", test_cmd="bash check_py.sh", mutations=muts)),
+        encoding="utf-8")
+    env = dict(os.environ, CRLF_SIM_MARK=str(mark), PYTHONPATH=os.pathsep.join(
+        p for p in (str(site), os.environ.get("PYTHONPATH")) if p))
+    proc = subprocess.run([BASH, str(SCRIPT), "--plan", str(plan_path), "--quiet"],
+                          capture_output=True, text=True, timeout=300, env=env)
+    assert mark.exists(), "the CRLF simulation never ran, so this test proved nothing"
+    out = proc.stdout[proc.stdout.find("{"):].strip()
+    assert out, f"no JSON report; rc={proc.returncode} stderr={proc.stderr[-400:]}"
+    r = json.loads(out)
+    assert [row["changed"] for row in r["rows"]] == [
+        f"{m['sabotage_old']} -> {m['sabotage_new']}" for m in muts], r["rows"]
+    assert [row["status"] for row in r["rows"]] == ["KILLED", "KILLED"], r["rows"]
+    assert r["refused"] == [] and r["survivors"] == [] and proc.returncode == 0

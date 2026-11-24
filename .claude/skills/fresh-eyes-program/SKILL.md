@@ -165,11 +165,22 @@ re-reading.
 # hook-rewritten (path-resolution.md), so $WORLD_PATH must be resolved INSIDE
 # EACH INVOCATION — shell state does not persist between Bash calls, and a
 # `source _paths.sh` on its own line leaves it EMPTY in the next one.
-  # (a) THE LAST THREE PASSES — the front matter's `detail` / `detail_prior` /
-  #     `detail_prior_2` keys, which are the three most recent assessments in
-  #     date order BY CONSTRUCTION. Verified 2026-08-11: 4,428 bytes, all three
-  #     keys present.
-  Bash: source core/scripts/_paths.sh && sed -n '1,60p' "$WORLD_PATH/knowledge/tree/system/program-alignment-health.md"
+  # (a) THE LAST THREE PASSES — picked by the DATE in each `### ` heading, from the
+  #     NEWEST assessment-history part. They are NOT in the parent's front matter:
+  #     this step read the `detail` / `detail_prior` / `detail_prior_2` keys until
+  #     2026-11-22, and those keys no longer exist (measured that day: the parent's
+  #     trigger holds only an August prior_source chain, which the old
+  #     `sed -n '1,60p'` printed with rc=0). The dated pass sections moved VERBATIM
+  #     to the children `program-alignment-health-assessment-history-<letter>`
+  #     (2026-10-24, g-115-398). New passes go at the TOP of the newest part, which
+  #     is newest-first, and a pass can also sit in a CHILD NOTE of that part (the
+  #     85th pass did, 2026-11-21). So: list the parts, print the newest part's
+  #     first three `### ` sections, then list that part's children and read any
+  #     pass filed there. Each call recomputes the newest part (shell state does
+  #     not persist between calls).
+  Bash: source core/scripts/_paths.sh && ls -l "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-assessment-history-*.md
+  Bash: source core/scripts/_paths.sh && N=$(ls "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-assessment-history-*.md | sort | tail -1) && echo "newest part: $N" && awk '/^### /{n++} n>=1 && n<=3' "$N"
+  Bash: source core/scripts/_paths.sh && N=$(ls "$WORLD_PATH/knowledge/tree/system/program-alignment-health/"program-alignment-health-assessment-history-*.md | sort | tail -1) && bash core/scripts/tree-read.sh --children "$(basename "$N" .md)" | grep '"file"'
   # (b) EVERY DECISION RULE THE BLOCK CONTAINS — DR1 through the highest-numbered
   #     one you find, whatever that number is TODAY. Header-anchored, never
   #     line-numbered: the block moves as the file grows AND the rules ACCRETE.
@@ -191,12 +202,13 @@ re-reading.
   Bash: source core/scripts/_paths.sh && cat "$WORLD_PATH/knowledge/tree/system/program-alignment-health/program-alignment-health-decision-rules-18-30.md"
   # (c) OPTIONAL index only: tree-read.sh --node program-alignment-health. Useful
   #     for retrieval_count / poignancy. NEVER a substitute for (a) or (b).
-  → ⚠ DO NOT take "the last 2-3 assessments" BY FILE POSITION. Measured
-    2026-08-11: the dated `### ` sections are NOT date-sorted — file order runs
-    08-11, 08-10, 08-08, 08-09, so neither "first 3" nor "last 3" returns the
-    three most recent. The sibling series files are each internally consistent
-    (review newest-FIRST, tree oldest-first) and this one is neither, which is
-    precisely why (a) reads the front matter instead.
+  → ⚠ DO NOT take "the last 2-3 assessments" BY FILE POSITION alone. Measured
+    2026-08-11: the dated `### ` sections of the old single file were NOT
+    date-sorted — file order ran 08-11, 08-10, 08-08, 08-09, so neither "first 3"
+    nor "last 3" returned the three most recent — and part B still ends with a
+    09-17 pass after its 09-04 one. Parts C onward are newest-first, but a pass
+    filed as a child note sits outside the part's own text, which is why (a)
+    picks the three by the date in each heading.
   → capture from (a)+(b): the last 3 passes, EVERY Decision Rule the block
     contains (see the count warning above), and every paragraph containing
     "Corrected" / "caveat" / "RETRACTED" / "already filed"
@@ -535,9 +547,14 @@ doubt, drop — the asymmetry favors dropping:
   coverage metric, cross-agent work dynamic). **The standing target is
   `program-alignment-health`** under the `system` L1 — this ritual's series
   node, sibling in shape to `/fresh-eyes-tree`'s `l1-taxonomy-health`
-  (g-115-3527). Default to `/tree edit` on it: append this pass to its
-  `## Assessment history` table, refresh `## Verified Values`, and update
-  `last_updated` + `last_update_trigger: fresh-eyes-program`. **Novelty gate
+  (g-115-3527). Default to `/tree edit`: add this pass as a new `### ` section at
+  the TOP of the newest assessment-history part (the parent's `## Assessment
+  history` navigation note names that part and says when to open the next one;
+  the parent itself no longer takes pass sections), refresh the parent's
+  `## Verified Values` only where a value changed, and set
+  `last_update_trigger.source` to ONE line naming this pass (fresh-eyes-program,
+  the date, the verdict): a multi-paragraph source is what grows front matter
+  past the Read cap. **Novelty gate
   (mandatory — preserves a time series instead of flooding):** a genuinely
   novel finding that does NOT belong in the series (a distinct durable fact
   with its own retrieval identity) may take `/tree add {parent} {key}

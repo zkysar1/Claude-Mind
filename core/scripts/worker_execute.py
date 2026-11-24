@@ -57,6 +57,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1792,6 +1793,11 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     socket.gethostname() when not given. A row whose `locus_release_boxes` names
     it is dropped before the cut: this box released that goal with kind locus
     inside the window. An empty or 'unknown' box drops nothing (fails open).
+
+    A row carrying `not_due_release_at` is dropped before the cut on EVERY box: a
+    Body released that goal not-due inside the window and left no later time gate of
+    its own (the selector emits the key only then), so this walk would offer it
+    straight back to find the same gate.
     """
     if box is None:
         try:
@@ -1802,7 +1808,7 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     if here.lower() == "unknown":
         here = ""
     kept, skipped, walked, takeable = [], 0, 0, 0
-    role_released, locus_released = [], []
+    role_released, locus_released, not_due_released = [], [], []
     top_dropped = top_yielded = False
     forecasts = []
     for row, word in eligibility_walk(rows, agent=agent):
@@ -1832,6 +1838,15 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
             if walked == 1:
                 top_dropped = True
             continue
+        # A Body released this row not-due inside the window and wrote no defer: over 7
+        # days, 72 of 411 such releases were claimed again within 2 h and 53 of those
+        # came back not-due (2026-11-24). Every box, as due-ness is not the box's; a
+        # worker stamp does not keep it, as the stamp says who may run it, not when.
+        if row.get("not_due_release_at"):
+            not_due_released.append(row.get("goal_id"))
+            if walked == 1:
+                top_dropped = True
+            continue
         # k counts every row a worker may take, yielded ones too: a faster worker
         # walking the same ranking takes each of them before it reaches this row.
         takeable += 1
@@ -1854,6 +1869,7 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
               "reducer_only_skipped": skipped,
               "role_released_skipped": role_released,
               "locus_released_skipped": locus_released,
+              "not_due_released_skipped": not_due_released,
               "scorer_top": rows[0].get("goal_id") if rows else None,
               "scorer_top_dropped": top_dropped,
               "scorer_top_yielded": top_yielded,
@@ -2049,6 +2065,124 @@ def _fresh_goal_record(gid, source):
              if isinstance(r, dict) and r.get("id") == gid
              and (r.get("source") or "world") == source]
     return fresh[0] if len(fresh) == 1 else {}
+
+
+# ── Entry brief: guard-7076's cheap entry path for an oversized record () ──
+# A record over ENTRY_BRIEF_WHOLE_MAX chars costs a 131k-window Body a large share of its
+# window to read whole, and Zak-Code shows a command output past 30,000 chars only as its
+# first 2,000 plus a saved file, so the Body pays again with every Read of that file. On
+# 2026-11-23 one Body held a 109,812-char record, read it 2-3 times a segment, and its segments
+# compacted after 7, 16 and 31 calls. guard-7076: the fix is a cheap entry path, not a
+# rewrite. A narrative field is append-ordered, so its END is the current ledger (guard-2043),
+# and a long note usually records work already banked, not work left (rb-10441). The brief
+# prints every long field's start and END whole, names each skipped span with the command
+# that prints it, and never rewrites the record. At or under the bound: the record whole.
+ENTRY_BRIEF_WHOLE_MAX = 40_000
+# A brief must land whole: under the harness's 30,000-char cut, with room for claim-top's
+# lines. Each step is (start, END) of a long text field, tried in order until one fits.
+# Object fields print whole, so `verification` (an object or null in all 1,681 open records,
+# 2026-11-23) does: the close is checked against every outcome in it.
+ENTRY_BRIEF_TARGET = 28_000
+ENTRY_BRIEF_STEPS = ((2_500, 5_000), (1_500, 3_500), (1_000, 2_500), (600, 1_500))
+ENTRY_BRIEF_LIST_END = 2       # the newest entries of a long list field (release_negatives)
+_APPENDED_HEADER = re.compile(r"(?m)^\[appended:[^\]\n]{1,160}\]")
+_ENTRY_BRIEF_CMD = "py -3 core/scripts/worker_execute.py entry-brief"
+
+
+def _brief_field(gid, source, name, value, head, tail):
+    """The entry-brief lines of one long text or list field; None when it prints whole.
+    A field at or under head + tail chars prints whole."""
+    if isinstance(value, str) and len(value) > head + tail:
+        n = len(value)
+        end = n - tail
+        skipped = [m.group(0) for m in _APPENDED_HEADER.finditer(value) if head <= m.start() < end]
+        return [f"{name} ({n} chars, {len(_APPENDED_HEADER.findall(value))} appended block(s)): "
+                f"its start, then its END",
+                value[:head],
+                f"... SKIPPED {name}[{head}:{end}] ({end - head} chars"
+                + (f"; {len(skipped)} block header(s), {skipped[0]} .. {skipped[-1]}" if skipped else "")
+                + f"). Print it: {_ENTRY_BRIEF_CMD} {gid} --source {source} --field {name} "
+                  f"--range {head}:{end}",
+                value[end:]]
+    if isinstance(value, list) and len(value) > ENTRY_BRIEF_LIST_END:
+        text = json.dumps(value, ensure_ascii=False)
+        if len(text) <= head + tail:
+            return None
+        k = len(value) - ENTRY_BRIEF_LIST_END
+        return [f"{name} ({len(value)} entries, {len(text)} chars): the newest "
+                f"{ENTRY_BRIEF_LIST_END}, whole",
+                f"... SKIPPED {name}[0:{k}] ({k} older entries). Print them: "
+                f"{_ENTRY_BRIEF_CMD} {gid} --source {source} --field {name} --range 0:{k}",
+                json.dumps(value[k:], ensure_ascii=False, indent=1)]
+    return None
+
+
+def entry_brief(record, source="world"):
+    """How a worker reads `record` (guard-7076): the record whole when its JSON is at or
+    under ENTRY_BRIEF_WHOLE_MAX chars, else its entry brief."""
+    gid, size = str(record.get("id") or "?"), len(json.dumps(record, ensure_ascii=False))
+    if size <= ENTRY_BRIEF_WHOLE_MAX:
+        return json.dumps(record, ensure_ascii=False, indent=2)
+    for head, tail in ENTRY_BRIEF_STEPS:
+        brief = _entry_brief_at(record, gid, size, source, head, tail)
+        if len(brief) <= ENTRY_BRIEF_TARGET:
+            break
+    return brief
+
+
+def _entry_brief_at(record, gid, size, source, head, tail):
+    short, longs = {}, []
+    for name, value in record.items():
+        lines = _brief_field(gid, source, name, value, head, tail)
+        if lines is None:
+            short[name] = value
+        else:
+            longs += ["", *lines]
+    body = "\n".join([
+        f"ENTRY BRIEF {gid}: this record is {size} chars, over {ENTRY_BRIEF_WHOLE_MAX}, so this "
+        f"is guard-7076's entry path, NOT the whole record. Each long field shows its start and "
+        f"its END: fields are append-ordered, so the END is the current ledger (guard-2043), and "
+        f"a long note usually records work already banked, not work left (rb-10441). Every "
+        f"skipped span is named with the command that prints it: print one when an END sends "
+        f"you there, or before you act on what it holds.",
+        "", "FIELDS PRINTED WHOLE:", json.dumps(short, ensure_ascii=False, indent=1), *longs])
+    return body + f"\n\nENTRY BRIEF END: {len(body)} of the record's {size} chars printed here."
+
+
+def _claim_output(text, source):
+    """What claim-top prints of a successful claim response: the response as it came, or,
+    over ENTRY_BRIEF_WHOLE_MAX chars, the claimed record's entry brief (guard-7076). Fails
+    open: a response of any other shape prints whole."""
+    if len(text) <= ENTRY_BRIEF_WHOLE_MAX:
+        return text
+    try:
+        doc, end = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return text
+    if text[end:].strip() or not isinstance(doc, dict):
+        return text
+    goal = doc.get("goal") if isinstance(doc.get("goal"), dict) else doc
+    if not goal.get("id"):
+        return text
+    rest = {k: v for k, v in doc.items() if k != "goal"} if goal is not doc else {}
+    return ((f"CLAIM RESPONSE without the record: {json.dumps(rest, ensure_ascii=False)}\n"
+             if rest else "") + entry_brief(goal, source))
+
+
+def _print_field_span(record, field, span):
+    """entry-brief --field/--range: one span of one field, exactly as the record holds it."""
+    if field not in record:
+        print(f"entry-brief: {record.get('id')} has no field {field!r}", file=sys.stderr)
+        return 2
+    m = re.fullmatch(r"(\d*):(\d*)", span or ":")
+    if not m:
+        print("entry-brief: --range takes a:b (either side may be empty)", file=sys.stderr)
+        return 2
+    value = record[field]
+    if isinstance(value, (str, list)):
+        value = value[int(m.group(1) or 0):int(m.group(2)) if m.group(2) else None]
+    print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=1))
+    return 0
 
 
 def hand_back_unmoved(held, sid, agent):
@@ -2295,6 +2429,14 @@ _CLAIM = Path(__file__).resolve().parent / "aspirations-claim.sh"
 _CLAIM_HOLDER_CODES = ("already_claimed", "same_agent_other_session")  # another session has it
 _CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found")  # it closed since the walk
 _CLAIM_ROLE_CODES = ("role_reducer_only",)  # the wrapper's role pre-check: stamped since the walk
+# A claim refused with write_failed because the world store's write lock was not acquired in time
+# wrote nothing (the claim endpoint takes that lock before it reads or writes, and a same agent+sid
+# re-claim is idempotent): it is load, not a verdict, so the same row is tried again. Measured
+# 2026-11-22 23:26-23:34Z: three such refusals in a row sent a Body off reading the lock code for
+# 25+ min (; rb-1246 and rb-2631 prescribe the re-run).
+_CLAIM_LOCK_RETRIES = 2
+_CLAIM_LOCK_RETRY_WAIT_S = 15
+_LOCK_TIMEOUT_MARK = "Could not acquire lock"
 
 
 def _walk_once(top, agent):
@@ -2322,6 +2464,12 @@ def _refusal_code(text):
     a scorer-gate refusal carries no JSON, only its own text."""
     m = re.search(r'"error"\s*:\s*"([a-z_]+)"', text or "")
     return m.group(1) if m else None
+
+
+def _lock_timeout(cout, cerr):
+    """True when a refused claim is the world store lock's acquire timeout: nothing was written."""
+    return ((_refusal_code(cerr) or _refusal_code(cout)) == "write_failed"
+            and _LOCK_TIMEOUT_MARK in (cerr or "") + (cout or ""))
 
 
 def _read_json_doc(path):
@@ -2428,11 +2576,19 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
             print(f"WOULD-CLAIM {goal_id} --source {source}" + (f" --deviation {code}" if code else ""))
             return 0
         crc, cout, cerr = _claim_once(goal_id, agent, source, code)
+        for _ in range(_CLAIM_LOCK_RETRIES):
+            if crc == 0 or not _lock_timeout(cout, cerr):
+                break
+            print(f"[worker_execute] claim of {goal_id}: the world store's write lock was busy "
+                  f"(write_failed, nothing claimed); retrying in {_CLAIM_LOCK_RETRY_WAIT_S}s",
+                  file=sys.stderr)
+            time.sleep(_CLAIM_LOCK_RETRY_WAIT_S)
+            crc, cout, cerr = _claim_once(goal_id, agent, source, code)
         if cerr:
             print(cerr.rstrip("\n"), file=sys.stderr)
         if crc == 0:
             if cout.strip():
-                print(cout.strip())
+                print(_claim_output(cout.strip(), source))
             _resume_if_parked(agent, sid)
             print(f"CLAIMED {goal_id}")
             return 0
@@ -2450,6 +2606,11 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
             if goal_id == scorer_top:
                 divergence = "self-abstention"  # the walk would have dropped it, as above
             continue
+        if _lock_timeout(cout, cerr):
+            print(f"NO-CLAIM {goal_id} was refused (write_failed: the world store's write lock stayed "
+                  f"busy through {1 + _CLAIM_LOCK_RETRIES} tries, so nothing was claimed). That is fleet "
+                  f"load, not a fault to investigate: run claim-top again in a minute")
+            return 1
         print(f"NO-CLAIM {goal_id} was refused ({why or f'aspirations-claim.sh exited {crc}'}); "
               f"its reason is above")
         return 1
@@ -2620,6 +2781,17 @@ def _main(argv=None) -> int:
                                "order with the --deviation code the scorer gate needs. Last "
                                "line: CLAIMED <id> | HELD <ids> | WOULD-CLAIM <id> | NO-CLAIM "
                                "<reason>")
+    p_eb = sub.add_parser("entry-brief",
+                          help="print a goal record the way a worker reads it (guard-7076): "
+                               f"whole at or under {ENTRY_BRIEF_WHOLE_MAX} chars, else its entry "
+                               "brief -- every long field's start and END, each skipped span "
+                               "named with the command that prints it. With --field (and "
+                               "--range a:b), print that one span exactly as stored")
+    p_eb.add_argument("goal_id")
+    p_eb.add_argument("--source", default="world", help="world|agent (default world)")
+    p_eb.add_argument("--field", default=None, help="print this field alone")
+    p_eb.add_argument("--range", default=None,
+                      help="a:b -- chars of a text field, entries of a list field")
     p_ct.add_argument("--top", type=int, default=10)
     p_ct.add_argument("--agent", default=None,
                       help="whose queue; defaults to this session's agent")
@@ -2902,8 +3074,8 @@ def _main(argv=None) -> int:
             names = ", ".join(f"{r['goal_id']} (claimed {r['claimed_at']})" for r in held)
             print(f"[select-walk] HELD: this session already holds {names}. Work what you "
                   f"hold: do NOT claim another goal and do NOT re-claim a held one. Go to "
-                  f"Phase 2.9 with it (re-read it: bash core/scripts/aspirations-query.sh "
-                  f"--goal-field id <goal-id> --full), then execute it. Release any held goal "
+                  f"Phase 2.9 with it (re-read it: {_ENTRY_BRIEF_CMD} <goal-id> --source "
+                  f"<source>), then execute it. Release any held goal "
                   f"that is not yours to run (aspirations-release.sh <goal-id> --source "
                   f"<source> --reason \"<why>\" --reason-kind <kind>), then run select-walk "
                   f"again (g-115-13227)", file=sys.stderr)
@@ -2984,6 +3156,12 @@ def _main(argv=None) -> int:
             print(f"[select-walk] dropped too, released by THIS box with kind locus in the "
                   f"last 24 h (g-115-11081): "
                   f"{' '.join(map(str, census['locus_released_skipped']))}", file=sys.stderr)
+        if census["not_due_released_skipped"]:
+            import reducer_selection_policy
+            print(f"[select-walk] dropped too, released not-due in the last "
+                  f"{reducer_selection_policy.NOT_DUE_RELEASE_WINDOW_HOURS:g} h with no later "
+                  f"time of its own: {' '.join(map(str, census['not_due_released_skipped']))}",
+                  file=sys.stderr)
         if cooled:
             print(f"[select-walk] dropped too, handed back by THIS box's held-progress check in "
                   f"the last {held_progress.COOLDOWN_HOURS:g} h: {' '.join(map(str, cooled))}",
@@ -3008,6 +3186,17 @@ def _main(argv=None) -> int:
             print("claim-top: no agent (--agent, or MIND_AGENT in env)", file=sys.stderr)
             return 2
         return claim_top(args.top, agent, os.environ.get("MIND_SID") or "", args.dry_run)
+    if args.cmd == "entry-brief":
+        record = _fresh_goal_record(args.goal_id, args.source)
+        if not record:
+            print(f"entry-brief: the store gave no single record of {args.goal_id} in "
+                  f"{args.source} (aspirations-query.sh --goal-field id {args.goal_id} --full)",
+                  file=sys.stderr)
+            return 3
+        if args.field is None:
+            print(entry_brief(record, args.source))
+            return 0
+        return _print_field_span(record, args.field, args.range)
     return 2
 
 

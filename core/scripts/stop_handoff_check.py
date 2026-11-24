@@ -224,12 +224,14 @@ def _refusal(verdict: str, detail: str, agent: str, digest: Path,
 
 
 def _log(decision: str, verdict: str, payload: Dict[str, Any],
-         override: Optional[str], step: str = "D7") -> None:
+         override: Optional[str], step: str = "D7",
+         gate_error: Optional[str] = None) -> None:
     try:
         import _gate_log  # type: ignore
         _gate_log.log(GATE_ID, decision, caller=f"aspirations-graceful-stop {step}",
                       trigger_matched=verdict, payload=payload,
-                      override_reason=override if decision == "override" else None)
+                      override_reason=override if decision == "override" else None,
+                      gate_error=gate_error)
     except Exception:
         pass  # telemetry must never change the verdict
 
@@ -243,7 +245,8 @@ def main(argv=None) -> int:
     except Exception as e:  # noqa: BLE001 — every internal fault fails open
         print(f"Handoff NOT VERIFIED — stop-handoff-check crashed "
               f"({type(e).__name__}: {e}); failing open.")
-        _log("fail_open", "crash", {"error": f"{type(e).__name__}: {e}"}, None)
+        _log("fail_open", "crash", {"error": f"{type(e).__name__}: {e}"}, None,
+             gate_error=f"{type(e).__name__}: {e}")
         return 0
 
 
@@ -271,7 +274,9 @@ def _main(argv=None) -> int:
     else:
         print("Handoff NOT VERIFIED — stop-handoff-check could not resolve the agent "
               "(no --agent, MIND_AGENT or MIND_AGENT); failing open.")
-        _log("fail_open", "no-agent", {}, None, args.step)
+        _log("fail_open", "no-agent", {}, None, args.step,
+             gate_error="no agent resolved (no --agent, MIND_AGENT or MIND_AGENT): "
+                        "handoff check skipped")
         return 0
 
     handoff = inspect_handoff(session_dir)

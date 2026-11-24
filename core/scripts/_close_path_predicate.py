@@ -1,0 +1,150 @@
+"""Predicate for the close-path advisory: is this tool call READING the close machinery's source?
+
+THE CLASS. A worker Body that cannot tell how to close its own goal (a remaining outcome waits on someone else,
+or a close was refused) reads the close gates' source to work it out, and can stay there for hours. Measured on
+eleven worker Bodies over the 48 h to 2026-11-23T16:55Z: 277 such reads, and 21 Body-hours with five or more an
+hour. One Body held its goal 15 h, the last ~4.7 h (about 220 calls) spent working out how to close while the
+goal's remaining outcome waited on a partner's reading; another spent ~4 h on the gates after its close was refused.
+The exits it was looking for are already written down (worker-loop Phase 4a, and the refusal's own remedy line);
+what was missing is the pointer at the moment of the first read. close-path-advisory-gate.py gives it then.
+
+WHAT COUNTS. A Bash call with a command segment whose verb is a text reader (sed, grep, cat, head, tail, awk, ...)
+and which names one of CLOSE_FILES, or a Read or Grep call whose path names one. RUNNING a gate never counts
+(bash iteration-close.sh --phase verify, py -3 closure-evidence-gate.py ...): only reading its text does.
+
+Stdlib only: the hook imports this on its per-call path.
+"""
+
+import os
+import re
+import shlex
+import time
+
+# The close machinery a worker meets on its way to a close. A path that names one of these is a read of it.
+CLOSE_FILES = re.compile(
+    r"gates/closure_evidence\.py|closure-evidence-gate\.py|closure-evidence-write\.sh"
+    r"|gates/residual_work\.py|verify-preflight\.(?:py|sh)|iteration-close\.sh"
+    r"|aspirations-verify/SKILL\.md")
+
+# Commands that print a file's text. A segment led by one of these and naming a close file reads its source.
+READERS = frozenset(("sed", "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "awk",
+                     "less", "more", "nl", "wc", "cut", "bat"))
+
+# Tokens that end one command and start the next (shlex with punctuation_chars yields them whole).
+SEPARATORS = frozenset((";", ";;", "&&", "||", "|", "&", "(", ")", "|&"))
+
+# A redirection that writes, or a here-document: nothing after it in the segment is a file being read.
+WRITE_REDIRECTS = frozenset((">", ">>", ">|", "&>", "&>>", ">&", "<<", "<<<", "<<-"))
+
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_LINE_VERB = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*([A-Za-z0-9_.-]+)")
+
+BASH_NAMES = frozenset((None, "Bash", "bash"))
+PATH_TOOLS = frozenset(("Read", "read_file", "Grep", "grep"))
+
+# One emission per box per QUIET_S: the pointer is for the first read of a spell, not every read in it.
+QUIET_S = 1200
+STAMP_ENV = "CLOSE_PATH_ADVISORY_STAMP"
+
+ADVISORY = (
+    "[close-path advisory] Closing your own goal never needs the close gates' source. "
+    "A refused close prints its remedy in its last lines: run that, then re-run the same close. "
+    "An outcome that waits on someone or something else (a review, a deploy, a partner's reading, a date) "
+    "is a release, not a close. The recipe is one paragraph of the worker-loop skill, not of the close gates "
+    "or aspirations-verify; print it from the repo root with: "
+    "grep -n -A14 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md "
+    "(aspirations-release.sh with --reason-kind not-due, and the precondition_unmet defer in the same step). "
+    "Close completed only when every outcome is MET, or its NOT MET row says 'deferred to <goal-id>' "
+    "naming a live goal that carries it."
+)
+
+
+def _segments(command):
+    """The command's simple commands as token lists, quotes respected. Raises ValueError on unbalanced quotes."""
+    lexer = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    segment = []
+    for token in lexer:
+        if token in SEPARATORS:
+            if segment:
+                yield segment
+            segment = []
+        else:
+            segment.append(token)
+    if segment:
+        yield segment
+
+
+def _segment_reads_close_file(tokens):
+    words = list(tokens)
+    while words and _ASSIGNMENT.match(words[0]):
+        words.pop(0)
+    if not words or os.path.basename(words[0]) not in READERS:
+        return None
+    for word in words[1:]:
+        if word in WRITE_REDIRECTS:
+            return None
+        hit = CLOSE_FILES.search(word)
+        if hit:
+            return hit.group(0)
+    return None
+
+
+def _command_reads_close_file(command):
+    try:
+        for tokens in _segments(command):
+            hit = _segment_reads_close_file(tokens)
+            if hit:
+                return hit
+        return None
+    except ValueError:
+        pass
+    # Unbalanced quotes (a here-document body with an apostrophe, say): judge each line on its own.
+    for line in command.splitlines():
+        verb = _LINE_VERB.match(line)
+        if verb and os.path.basename(verb.group(1)) in READERS:
+            hit = CLOSE_FILES.search(line)
+            if hit:
+                return hit.group(0)
+    return None
+
+
+def detect(tool_name, tool_input):
+    """The close file this call reads, or None."""
+    if not isinstance(tool_input, dict):
+        return None
+    if tool_name in BASH_NAMES:
+        command = tool_input.get("command")
+        if not isinstance(command, str) or not command:
+            return None
+        return _command_reads_close_file(command)
+    if tool_name in PATH_TOOLS:
+        for key in ("file_path", "path"):
+            value = tool_input.get(key)
+            if isinstance(value, str):
+                hit = CLOSE_FILES.search(value.replace("\\", "/"))
+                if hit:
+                    return hit.group(0)
+    return None
+
+
+def stamp_path(project_root):
+    return os.environ.get(STAMP_ENV) or os.path.join(
+        project_root, "core", "logs", "hook-fires", "close-path-advisory.emitted")
+
+
+def due(stamp, now=None):
+    """True when no emission is recorded within QUIET_S (a stamp from the future counts as none)."""
+    try:
+        age = (time.time() if now is None else now) - os.path.getmtime(stamp)
+    except OSError:
+        return True
+    return age >= QUIET_S or age < 0
+
+
+def record(stamp, file_hit, now=None):
+    """Append one line per emission: the stamp's mtime is the rate limit, its line count the fire count."""
+    os.makedirs(os.path.dirname(stamp), exist_ok=True)
+    moment = time.gmtime(time.time() if now is None else now)
+    with open(stamp, "a", encoding="utf-8") as handle:
+        handle.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S", moment), file_hit))

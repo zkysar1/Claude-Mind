@@ -212,6 +212,41 @@ def test_a_text_that_starts_with_a_dash_is_text_not_a_flag(world):
     assert _node_path(world).read_text(encoding="utf-8").endswith("\n\n- widgets\n- gears\n")
 
 
+def test_an_edit_the_growth_bound_refuses_leaves_the_node_byte_identical(world, monkeypatch, capsys):
+    """: a script's write is invisible to the tree-growth hook, so the
+    writer asks _tree_growth_bound itself. A refusal exits 1 and writes nothing."""
+    before = _node_path(world).read_bytes()
+    seen = {}
+
+    def refuse(path, new_text):
+        seen["text"] = new_text
+        return ("crit3", "node is near its Read cap")
+
+    monkeypatch.setattr(apply_mod, "growth_bound", refuse)
+    rc = apply_mod.main(["--handle", _handle("node", "acme-widgets"), "--op", "edit",
+                         "--text", "Widgets are green.",
+                         f"--base={_base(world, 'node', 'acme-widgets')}", "--apply"])
+    assert rc == 1
+    assert "refused (crit3)" in capsys.readouterr().err
+    assert seen["text"].endswith("\n\nWidgets are green.\n"), "the bound saw the text that would land"
+    assert _node_path(world).read_bytes() == before
+    assert not list(_node_path(world).parent.glob("*.tmp-member-edit"))
+
+
+def test_a_growth_bound_that_cannot_decide_fails_closed(world, monkeypatch):
+    before = _node_path(world).read_bytes()
+
+    def broken(path, new_text):
+        raise RuntimeError("gate did not load")
+
+    monkeypatch.setattr(apply_mod, "growth_bound", broken)
+    rc = apply_mod.main(["--handle", _handle("node", "acme-widgets"), "--op", "edit",
+                         "--text", "Widgets are green.",
+                         f"--base={_base(world, 'node', 'acme-widgets')}", "--apply"])
+    assert rc == 1
+    assert _node_path(world).read_bytes() == before
+
+
 def test_a_crlf_node_keeps_its_line_ending(world):
     _node_path(world).write_bytes(NODE_TEXT.replace("\n", "\r\n").encode("utf-8"))
     rc = apply_mod.main(["--handle", _handle("node", "acme-widgets"), "--op", "edit",

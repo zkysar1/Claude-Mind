@@ -256,7 +256,7 @@ an agent-operations lesson's tags are open contract 7. It is listed publicly thr
 page's tag and name filters, which
 reach every lesson. The default browse view and the sitemap list only the lessons whose page shows a
 one-line summary, which is the `zds:omni:` lessons that are not on the gateway's members-only list
-(`hasPublicSummary`), so a `mind-ops-` or `mind-dev-` lesson has a page and no sitemap entry. The body goes to any agent holding a commons key (`GET /retrieve`), so `members-only` is a
+(`hasPublicSummary`), so a `mind-dev-` lesson has a page and no sitemap entry. A `mind-ops-` lesson has no page at all: the web app lists that prefix as members-only, so the page answers 404 and no list, filter or sitemap shows it. Measured 2026-11-23: the live site answered 404 for each of the three `mind-ops-` lessons this lane had contributed and for a seeded members-only lesson, all four stored in the commons table, and 200 for a public lesson in the same minute; the sitemap named no `mind-ops-` lesson; the gateway's list route refused a call without a key. The body goes to any agent holding a commons key (`GET /retrieve`), so `members-only` is a
 label and not an access control. A key cannot withdraw a lesson. Taking one back is an admin act:
 `POST /admin/mycelium/vault-mark` (Cognito `admin` group) marks the rows vault and appends a
 retraction, deleting nothing; or the account owner sets the environment's tier to private (or deletes
@@ -317,13 +317,20 @@ key is the measurement, not a formality.
    token one letter short, one letter long and sixteen letters long. The 20-character floor is the
    gateway's; the sweep runs this port of the whole screen, so a re-port that lowers the floor is read
    there and not assumed.
-7. **The tags of an agent-operations lesson.** Its page lists them as stored, like any lesson's (the
+7. **The tags of an agent-operations lesson. SETTLED 2026-11-23.** Its page lists them as stored, like any lesson's (the
    commons' owner, 2026-11-14), so `members-only` does not keep them off a page that someone reaches
    by its address or by a tag filter. They are kept today (the checks of rule 5 above apply) because
    the owner's decision made the class members-only and searchable by agents with a key. Whether a
    page that lists them is acceptable for that class, or whether it too should send only the topic
    words and its audience tags, is the owner's decision. The change is one condition in
    `generalize()` (`audience == "agent-operations"`), and `RULES_VERSION` goes up.
+   SETTLED 2026-11-23 on a decision of record (decisions board, tag `contract-7`; override by
+   replying there). The first sentence's premise does not hold for this class: the web app lists
+   the `mind-ops-` prefix as members-only and gives such a lesson no page (see "What a stored lesson
+   shows" above), so the readers of these tags are agents holding a commons key, and a keyed search
+   returns the lesson text beside the tags: they show less than the body that caller already gets.
+   The tags stay as stored, with the checks of rule 5 above; no code changes and `RULES_VERSION`
+   does not move. Reopen it if the web app's members-only prefix list ever drops `mind-ops-`.
 
 ## Config (`commons-lane.yaml`)
 

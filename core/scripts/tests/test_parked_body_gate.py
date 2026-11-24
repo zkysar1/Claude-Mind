@@ -170,6 +170,38 @@ def test_park_path_bash_calls_pass_while_parked():
             assert _approved(_bash(env, command)), command
 
 
+# ── The worker loop's own first step is the park check () ─────────
+
+# worker-cycle-preamble.sh (2026-11-21) wraps Phase -0's park-due and stops on
+# PARK_WAIT when the park is not due. Unlisted, the gate refused it (13 calls on 8
+# Bodies in two days) while its refusal named Skill(worker-loop), whose first step
+# it is. Both shapes are measured calls.
+PREAMBLE_COMMANDS = (
+    "bash core/scripts/worker-cycle-preamble.sh",
+    'bash core/scripts/worker-cycle-preamble.sh 2>&1 | tail -15; echo "PREAMBLE_RC=$?"',
+)
+# The measured wrong turn: the Phase 0.5 poll run by hand is not the park check, so
+# it stays refused, and the refusal must route to the check's answer, not the clock.
+HAND_POLL_CMD = 'py -3 core/scripts/worker_reducer_liveness.py 2>&1 | tail -20; echo "LIVENESS_RC=$?"'
+
+
+def test_the_preamble_passes_while_parked():
+    with _body() as (sdir, env):
+        _park(env)                      # the default orbit: next full poll an hour out
+        assert "repoll_opened_at" not in (sdir / "body-manifest.yaml").read_text(encoding="utf-8")
+        for command in PREAMBLE_COMMANDS:
+            assert _approved(_bash(env, command)), command
+
+
+def test_a_hand_poll_stays_refused_and_the_refusal_routes_to_the_check():
+    with _body() as (_sdir, env):
+        _park(env)
+        r = _bash(env, HAND_POLL_CMD)
+        assert _denied(r), f"a hand-run Phase 0.5 poll is not the park check: {r.stdout!r}"
+        assert "Skill(worker-loop)" in r.stdout and "PREAMBLE_NEXT" in r.stdout, r.stdout
+        assert "Not due:" not in r.stdout, "the clock alone must not read as the check's answer"
+
+
 def test_an_echo_that_does_more_than_echo_is_gated():
     with _body() as (_sdir, env):
         _park(env)

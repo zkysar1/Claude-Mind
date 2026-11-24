@@ -97,7 +97,7 @@ that data and looks for signals that demand new work.
 #
 # OPEN OWNERS (re-verify before acting): **g-115-3215** — the cross-agent
 # blindness, now the LIVE one; g-115-5318 (8 of 10 recurring goals have <2
-# experience records). g-115-3246 CLOSED 2026-08-21: its S1 premise expired with
+# experience records; COMPLETED 2026-11-23). g-115-3246 CLOSED 2026-08-21: its S1 premise expired with
 # the FALSIFIED line above, and it shipped the zero-guard below.
 #
 # This marker exists because the ritual honestly recomputes S1 every scan, so with
@@ -562,9 +562,9 @@ IF understated:
 # recurring is that S2a did not: the ritual honestly recomputes the count every
 # scan, and with nothing here saying it is known, each pass re-derives it as new
 # (rb-7613; guard-1984 — a guardrail cannot outvote the instrument it guards, so
-# the note belongs in the INSTRUMENT). Note S4a's marker cites g-115-4840, open
-# specifically to COLLAPSE 5 duplicate S4a/S4b goals — filing here makes this
-# block the second detector needing that same consolidation.
+# the note belongs in the INSTRUMENT). S4a's marker cited g-115-4840, now CLOSED SKIPPED
+# (read 2026-11-23): filing here still makes this block the second detector needing
+# that consolidation.
 #
 # WHAT TO DO INSTEAD: report the split below as an observation, and if your
 # measurement differs materially from the pending owners' stated counts, ATTACH
@@ -623,12 +623,9 @@ IF len(stale_nodes) > 3:
 # That is precisely the shape g-115-1410 removed from S2a (`not in ("MASTER",)`
 # excluding zero) — left in place here by the same calibration that removed it
 # there.
-# ROUTE NOTHING. This is the detector-calibration family **g-115-4840** is open to
-# COLLAPSE (5 duplicate S4a/S4b goals); a fresh goal here makes it 6+. Report the
-# share as an observation and, if your measurement moves materially, attach it to
-# that goal. Recorded in the INSTRUMENT because the ritual honestly recomputes
-# this every scan and would otherwise re-derive a 92% LOW signal as new
-# (rb-7613; guard-1984 — a guardrail cannot outvote the instrument it guards).
+# ROUTE NOTHING. The detector-calibration family g-115-4840 CLOSED SKIPPED (read
+# 2026-11-23): file no 6th goal; report the share as an observation and attach a
+# material change to g-115-14798 (WHY recorded here: S2a note; rb-7613, guard-1984).
 thin_nodes = [node for node in node_list
               if not node.children
               and node.capability_level == "EXPLORE"
@@ -723,9 +720,8 @@ FOR EACH asp in active_asps:
 # THIRD BOX, 2026-08-10 (echo, uname -r 6.8.0-136-generic; 1731
 # pending/in-progress across the SAME 29 active aspirations): 40.4% / 67.1% /
 # 82.8%, 22 `framework-*` labels. Every verdict identical and every ratio within
-# 0.5pp on a population 76 goals larger. So the axis-2 fire is a STANDING
-# property of this portfolio, not a moment: treat a fresh fire as CONFIRMATION,
-# and do not route it to S5 as a new finding — see the dedup warning in S5.
+# 0.5pp on a population 76 goals larger. So the axis-2 fire was a STANDING
+# property of this portfolio then, not a moment (SUPERSEDED: method rule (2) below).
 #
 #   BOX ROWS 2026-08-13 .. 2026-08-18T22:2x (10 rows: FOURTH..THIRTEENTH BOX, plus
 #   the 08-19/08-20 foxtrot FOLDS pointer, 15,575 B) moved VERBATIM to
@@ -743,9 +739,11 @@ FOR EACH asp in active_asps:
 #       it manufactured a "concentration accelerating on both terms" reading that was
 #       purely zeta's smaller private queue. Derive nothing from a cross-box `n`,
 #       deltas included; compare `n` only against a reading YOU took on YOUR OWN box.
-#   (2) AXIS 2 HAS BEEN THE ONLY FIRE IN EVERY ROW EVER TAKEN (~39-40% / 62-63% /
-#       80-84%, 22-30 `framework-*` labels). Treat a fresh fire as CONFIRMATION of a
-#       standing property — do NOT route it to S5 as a new finding.
+#   (2) AXIS 2 FIRED IN EVERY ROW UNTIL 2026-10-29 14:07 (70.9%) AND NOT SINCE. A fire
+#       continuing a run of fires is CONFIRMATION, not an S5 finding; a RE-CROSSING after
+#       this run is read against the series first. A NON-FIRE IS A POPULATION READING,
+#       NOT THE CONCENTRATION RESOLVING: quote absolute, share and candidate count.
+#       Rationale (WHY axis 2 stopped firing): core/config/rationale/strategic-scan-concentration-series.md
 #   (3) QUOTE THE ABSOLUTE AND THE RATIO, BOTH DIRECTIONS. A falling share is usually
 #       DILUTION, not remediation (asp-115 grew while its share fell, repeatedly); a
 #       rising share can be the same arithmetic in REVERSE on a shrinking denominator.
@@ -801,7 +799,7 @@ FOR EACH asp in active_asps:
 # than a fragment of it, not because it closes the gap. Adopting it alone would
 # be guard-2499 exactly: converting a VISIBLY blind detector into an APPARENTLY
 # fixed one with the blindness intact, retiring the symptom that would have
-# prompted the next investigation. Axis 2 is the one that fires.
+# prompted the next investigation. Axis 2 fired until 2026-10-29 (method rule (2)).
 #
 # DO NOT LOWER concentration_threshold TO MAKE AXIS 1b FIRE. 67.6% against 0.70
 # is 2.4pp short, and moving the bar to reach it is guard-2950 (do not broaden a
@@ -841,7 +839,7 @@ IF categories:
 
         # --- axis 2: aspiration concentration (NEW — this axis had no check at all)
         # A portfolio can be perfectly spread across categories and still be one
-        # aspiration wearing many hats. This is the axis that fires today.
+        # aspiration wearing many hats. This axis fired until 2026-10-29 (rule (2)).
         # Same population S3 built `categories` from, so `total` is a valid
         # denominator for this axis too — do not re-derive a second total here,
         # or the two axes stop being comparable.
@@ -931,7 +929,7 @@ drive to explore and discover, not just maintain and fix.
 # categories to keys — measured, that flags almost NOTHING (guard-2499).
 # Rationale (WHY subtree staleness; why token-matching was rejected; the
 # traversal trap): core/config/rationale/s4a-unexplored-territory-recalibration.md
-# g-115-4840 still owns collapsing the duplicate S4a/S4b goal pile; this
+# g-115-4840 (the duplicate S4a/S4b pile; CLOSED SKIPPED, read 2026-11-23): this
 # retires the DEFECT those goals describe, not the goals.
 #
 # S4b WAS the same family — RECALIBRATED 2026-08-30 (g-115-3853). Both the old

@@ -46,13 +46,18 @@ def scene(running_daemon, monkeypatch):
     """
     import _rt
     import _session_telemetry
+    from mind_api.src import lifecycle
 
     root, _ = running_daemon
     apply_mod = _load("knowledge_edit_apply_for_minter_tests", "knowledge-edit-apply.py")
     export_mod = _load("knowledge_export_for_minter_tests", "knowledge-export.py")
 
-    monkeypatch.setenv("RT_DIR", str(root / "mind_api" / "state"))
-    monkeypatch.delenv("RT_PORT_FILE", raising=False)
+    # The fixture daemon publishes its port under lifecycle.runtime_dir, which honors an ambient RUNTIME_DIR (a
+    # deployment-shaped run sets one); a client pointed at <root>/mind_api/state alone finds no port file there.
+    rt_dir = lifecycle.runtime_dir(root)
+    assert (rt_dir / "daemon.port").is_file(), f"fixture port file missing: {rt_dir}"
+    monkeypatch.setenv("RT_DIR", str(rt_dir))
+    monkeypatch.setenv("RT_PORT_FILE", str(rt_dir / "daemon.port"))
     monkeypatch.delenv("MIND_API_TOKEN", raising=False)
     monkeypatch.setattr(_rt, "_ENV_LOCAL_TOKEN", "")  # never read the real .env.local
     monkeypatch.setenv("MIND_AGENT", "alpha")

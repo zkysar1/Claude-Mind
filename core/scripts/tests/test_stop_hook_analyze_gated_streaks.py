@@ -16,6 +16,11 @@ THE SECOND CAUSE. The freshness gate dropped any streak whose last BLOCK was ove
 1h old, while the only caller (g-115-105) runs every 2.67h, so a run observed 37.5%
 of the timeline.
 
+g-115-13555 REPLACED THE EVIDENCE. The ledger's silence was never positive evidence (an absent, timed-out or failed
+detector, or a text-end below its admission bar, leaves no row either), so a main-path streak is now suppressed only
+when every BLOCK in it is followed by the hook's own `TTD verdict=tool` line; and every streak that reaches the
+threshold is reported, where one per agent per run used to survive.
+
 WHAT RUNS HERE. The LIVE script, copied into a throwaway project root next to the
 live _paths.sh, so the real heredoc runs end to end and its warning file lands in
 the tmp tree and never in a real agent dir. Nothing below carries a copy of the
@@ -133,22 +138,97 @@ def test_one_gated_block_inside_a_main_path_streak_is_enough(tmp_path):
 
 
 # --- the controls (false-positive side): what the suppressor is FOR must still work ---
+# : the evidence is the main path's own `TTD verdict=...` line, never a missing ledger row.
 
-def test_main_path_streak_without_a_ledger_row_is_still_suppressed(tmp_path):
-    proc, warnings = _run(tmp_path, _streak("main"), ledger_rows=[])
+def _ttd(offset_sec: int, verdict: str, sid: str = SID, base: datetime = BASE) -> str:
+    """The line stop-hook.sh writes after the trailing-text detector returns."""
+    return f"{_ts(offset_sec, base)} TTD sid={sid} agent={AGENT} verdict={verdict}"
+
+
+def _main_streak(verdicts, base: datetime = BASE, sid: str = SID) -> list:
+    """One main-path BLOCK per verdict, each followed by its TTD line (None = the line is missing)."""
+    out = []
+    for i, v in enumerate(verdicts):
+        out.append(_block(i * 20, "main", sid=sid, base=base))
+        if v is not None:
+            out.append(_ttd(i * 20 + 1, v, sid=sid, base=base))
+    return out
+
+
+def test_main_path_streak_with_a_tool_verdict_on_every_block_is_suppressed(tmp_path):
+    proc, warnings = _run(tmp_path, _main_streak(["tool"] * 3), ledger_rows=[])
     assert "SUPPRESSED false-positive for alpha" in proc.stdout, proc.stdout
     assert warnings == []
 
 
-def test_main_path_streak_with_an_in_window_ledger_row_is_reported(tmp_path):
-    proc, warnings = _run(tmp_path, _streak("main"), ledger_rows=[_row(30)])
-    assert "SUPPRESSED" not in proc.stdout and len(warnings) == 1, (proc.stdout, warnings)
+@pytest.mark.parametrize("verdicts", [
+    [None, None, None],               # an old log, or no detector: no line at all
+    ["unknown"] * 3,                  # the detector was absent, timed out or failed
+    ["text"] * 3,                     # a real text-end
+    ["tool", "tool", None],           # one BLOCK the hook never vouched for
+    ["tool", "tool", "unknown"],
+    ["tool", "text", "tool"],
+])
+def test_main_path_streak_is_reported_unless_every_block_carries_a_tool_verdict(tmp_path, verdicts):
+    proc, warnings = _run(tmp_path, _main_streak(verdicts), ledger_rows=[])
+    assert "SUPPRESSED" not in proc.stdout and len(warnings) == 1, (verdicts, proc.stdout, warnings)
     assert "gates" not in warnings[0], "an ungated warning must keep its pre-fix shape"
 
 
-def test_main_path_streak_with_an_out_of_window_ledger_row_is_still_suppressed(tmp_path):
-    proc, warnings = _run(tmp_path, _streak("main"), ledger_rows=[_row(3600)])
-    assert "SUPPRESSED false-positive for alpha" in proc.stdout and warnings == []
+def test_a_missing_ledger_row_is_no_longer_evidence_and_an_existing_one_is_not_consulted(tmp_path):
+    """The two ledger cases the old suppressor split on. Neither moves the verdict now."""
+    _, w_empty = _run(tmp_path / "a", _streak("main"), ledger_rows=[])
+    assert len(w_empty) == 1, "no TTD line and no ledger row: reported, no longer suppressed"
+    proc, w_tool = _run(tmp_path / "b", _main_streak(["tool"] * 3), ledger_rows=[_row(30)])
+    assert "SUPPRESSED false-positive for alpha" in proc.stdout and w_tool == [], (
+        "a ledger row is not consulted: the hook already folds severity=high into verdict=text")
+
+
+def test_a_gate_tagged_block_in_the_streak_defeats_the_tool_verdicts(tmp_path):
+    log = _main_streak(["tool", "tool"]) + [_block(40, "worker-net")]
+    proc, warnings = _run(tmp_path, log, ledger_rows=[])
+    assert "SUPPRESSED" not in proc.stdout and len(warnings) == 1, (proc.stdout, warnings)
+    assert warnings[0]["gates"] == ["worker-net"]
+
+
+def test_a_tool_verdict_for_another_sid_does_not_vouch_for_this_streak(tmp_path):
+    log = _streak("main") + [_ttd(1, "tool", sid="OTHER"), _ttd(21, "tool", sid="OTHER"), _ttd(41, "tool", sid="OTHER")]
+    proc, warnings = _run(tmp_path, log, ledger_rows=[])
+    assert "SUPPRESSED" not in proc.stdout and len(warnings) == 1, (proc.stdout, warnings)
+
+
+# --- every streak in the window is reported, once ( point 2) ---
+
+def test_two_distinct_incidents_in_one_run_are_both_reported(tmp_path):
+    later = BASE + timedelta(hours=1)
+    log = _streak("worker-net") + _streak("worker-net", base=later, sid="S2")
+    proc, warnings = _run(tmp_path, log, ledger_rows=[])
+    assert [(w["sid"], w["first_block_ts"]) for w in warnings] == [
+        (SID, BASE.isoformat(timespec="seconds")), ("S2", later.isoformat(timespec="seconds"))], (proc.stdout, warnings)
+    assert proc.stdout.count("WROTE_AGENT: alpha") == 2, proc.stdout
+
+
+def test_two_incidents_of_one_sid_split_by_the_window_are_both_reported(tmp_path):
+    later = BASE + timedelta(hours=1)
+    log = _streak("worker-net") + _streak("worker-net", base=later)
+    proc, warnings = _run(tmp_path, log, ledger_rows=[])
+    assert len(warnings) == 2, (proc.stdout, warnings)
+
+
+def test_a_rerun_dedupes_every_recorded_streak_not_only_the_last(tmp_path):
+    later = BASE + timedelta(hours=1)
+    log = _streak("worker-net") + _streak("worker-net", base=later, sid="S2")
+    _run(tmp_path, log, ledger_rows=[])
+    root = tmp_path / "repo"
+    again = subprocess.run(
+        [BASH, (root / "core" / "scripts" / "stop-hook-analyze.sh").as_posix()],
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path), "LOG_PATH": str(tmp_path / "stop-hook.log"),
+             "STORAGE_BACKEND": "local", "MIND_WORLD": str(tmp_path / "world"), "FRESHNESS_SEC": "0"},
+        capture_output=True, text=True, timeout=120,
+    )
+    rows = (root / "agents" / AGENT / "session" / "loop-stall-warnings.jsonl").read_text(encoding="utf-8").splitlines()
+    assert again.stdout.count("already recorded, skipping") == 2 and "WROTE_AGENT" not in again.stdout, again.stdout
+    assert len(rows) == 2, rows
 
 
 # --- the threshold and the ALLOW clear are unchanged ---
@@ -237,6 +317,19 @@ def test_every_gated_block_writer_exits_before_the_detector_runs():
         assert "TTD_DETECTOR" not in tail[:exit_at], (
             f"gated writer {payload.split()[1]!r} reaches the detector before it exits -- "
             "the analyzer's gate-tag rule is now over-cautious and should be revisited")
+
+
+def test_the_ttd_line_follows_the_detector_and_cannot_be_counted_as_a_turn_end():
+    """: the analyzer's evidence is a line written AFTER the detector returns, and it must never
+    carry the BLOCK or ALLOW word: both streak counters (stop-hook.sh inline, loop_exhaustion_fence.py
+    TURN_END_VERDICTS) count lines holding those tokens, so a TTD line must stay invisible to them."""
+    src = STOP_HOOK_SH.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r'echo "\$\(date \+%Y-%m-%dT%H:%M:%S\) (TTD [^"]*)" >> "\$LOG"', src)
+    assert m, "no TTD writer found in stop-hook.sh -- extractor drifted"
+    assert m.start() > src.index('"$TTD_DETECTOR" --stop-hook'), "the verdict is written before the detector ran"
+    payload = " " + m.group(1) + " "
+    assert " BLOCK " not in payload and " ALLOW " not in payload, payload
+    assert "verdict=$_TTD_VERDICT" in payload
 
 
 if __name__ == "__main__":

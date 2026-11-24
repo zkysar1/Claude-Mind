@@ -15,8 +15,16 @@ SCRIPT="$DIR/promotion-preflight.py"
 # Windows: `py -3 <file>` avoids the Microsoft Store python3 stub (see
 # core/config/conventions/python-invocation.md). Fall back to python3 (shimmed
 # by the PreToolUse hook) only if the py launcher is absent.
-if command -v py >/dev/null 2>&1; then
-  exec py -3 "$SCRIPT" "$@"
-else
-  exec python3 "$SCRIPT" "$@"
+if command -v py >/dev/null 2>&1; then PY=(py -3); else PY=(python3); fi
+# A bare guard-NNN / rb-NNN in promoted rule or convention prose names an unrelated
+# record on every downstream Mind (). Refuse BEFORE the drift audit (exit 2,
+# same as DRIFT); the findings go to stderr so --json stdout stays parseable.
+SRC=""; prev=""
+for a in "$@"; do [ "$prev" = "--source" ] && SRC="$a"; prev="$a"; done
+if [ -n "$SRC" ] && [ ! -f "$DIR/check-bare-store-ids.py" ]; then
+  echo "promotion-preflight: NOTE bare-store-id check not run — check-bare-store-ids.py is absent beside this wrapper" >&2
+elif [ -n "$SRC" ]; then
+  "${PY[@]}" "$DIR/check-bare-store-ids.py" --root "$SRC" >&2 || {
+    echo "promotion-preflight: REFUSED — bare store id citation(s) in the source (see above)" >&2; exit 2; }
 fi
+exec "${PY[@]}" "$SCRIPT" "$@"

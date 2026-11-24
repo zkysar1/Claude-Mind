@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.123",
+    "previous_version": "2.12.122",
+    "date": "2026-11-24",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "177 framework commits past v2.12.122 (commits touching core/scripts 139, core/config 42, skills 37, mind_api/tests 18, mind_api/src 11, rules 5). Deployment-shaped run at da5a62ed91, four legs: CONTROL 4/4 seeded probes red on each, 214 red of 48135 tests (324 skipped) in 2144 files; invisible half 81 pass, 4 red, 1 skip, the same 4 red at v2.12.122; the 62 present-at-tag red files read 197 red units at v2.12.122 vs 198 at the candidate, the one extra (test_rules_frontmatter_index, a rule without description front matter) fixed in this cut; of the 4 red files absent at v2.12.122, test_check_bare_store_ids is fixed in this cut, test_crlf_capture_producers_g13661 is made hermetic in this cut (its capture came from a deployment-local overlay no plant carries) and 2 mind_api files read red only on the daemon-less shaped env and green in the initialised plant. This cut = tested ref + 4 fix commits (3 bare store ids qualified, description on one rule, test_scoped_triage fixture-literal rename, the hermetic crlf test); shaped check at the cut: CONTROL 4/4, 0 red of 39 tests. Rehearsed plant: confidentiality scan CLEAN (4412 files); plant-added/modified tests (64+101 files) read 5536 testcases with 5 red before the last two fix commits (4 test_scoped_triage + the crlf test, both fixed in this cut) and the 5 touched or sibling files re-read at the final plant read 160 passed, 0 red. daemon_integration subset deferred (live daemon); the 15 origin/main commits past the tested ref ride the next release.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.122",
     "previous_version": "2.12.121",
     "date": "2026-11-21",

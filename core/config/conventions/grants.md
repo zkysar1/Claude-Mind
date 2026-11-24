@@ -90,14 +90,14 @@ bash core/scripts/grants.sh reach --base-env X [--status any] [--registered-env 
 `--store PATH` overrides the resolved store (tests, auditing a peer's export).
 
 **`add` reads the record as JSON on STDIN — never as a flag or a positional**
-(guard-979 / guard-2037). A `$(cat)`-style reader handed its payload any other
+(guard-979@ayoai-mind / guard-2037@ayoai-mind). A `$(cat)`-style reader handed its payload any other
 way blocks forever on a stdin that never closes; `grants.py` refuses a TTY
 stdin fast and names the correct shape, but redirect from a file at the call
 site and the question never arises.
 
 Everything that depends on existing state — id allocation, the G3
 first-grant-from-this-source test, the G4 cycle check, the duplicate-id test —
-runs INSIDE the write lock (guard-480). Validating before the lock would decide
+runs INSIDE the write lock (guard-480@ayoai-mind). Validating before the lock would decide
 against a snapshot a concurrent writer can invalidate, letting two callers each
 believe they are the first grant from a source so that neither needs the human
 approval G3 exists to require.
@@ -113,7 +113,7 @@ approval G3 exists to require.
 | 1 | an IO/plumbing error |
 
 **3 and 4 are different on purpose.** DENY must fail closed (G1); UNAVAILABLE
-must fail open (guard-142). Collapsing them breaks the gate in whichever
+must fail open (guard-142@ayoai-mind). Collapsing them breaks the gate in whichever
 direction the author happened to pick: a caller that cannot tell them apart must
 either ignore a real refusal or block real work on its own plumbing fault.
 

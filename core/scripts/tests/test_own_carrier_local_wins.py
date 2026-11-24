@@ -152,8 +152,8 @@ def test_sweep_heals_a_wedged_own_carrier_and_saves_the_new_baseline(
     assert stats.get("local_wins_resolved") == 1
     assert stats.get("own_carrier_pushed") == 1
     assert env["be"].s3[str(p)] == local
-    saved = json.loads((env["runtime"] / "owncloud-sync-manifest.json")
-                       .read_text(encoding="utf-8"))
+    from _manifest_read import read_manifest
+    saved = read_manifest(env["runtime"] / "owncloud-sync-manifest.json")
     rel = f"agents/{p.relative_to(env['agents']).as_posix()}"
     assert saved[rel]["md5"] == _md5(local)        # the next publish is a plain push
 

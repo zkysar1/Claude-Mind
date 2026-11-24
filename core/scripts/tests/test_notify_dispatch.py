@@ -654,3 +654,69 @@ def test_a_malformed_declaration_never_stops_a_send(world, identity, warning):
     assert warning in p.stderr
     [row] = _ledger(world)
     assert row.get("match_key") == (no.key_digest("widget|item-a") if isinstance(identity, dict) else None)
+
+
+# ---- : the routing verdict is stated first; a principal-bound message on a one-agent
+# ---- deployment is sent instead of re-routed to a findings board nobody else reads.
+
+_STATUS = ("--category", "completion", "--subject", "Completion Report (2h, 3 goals)",
+           "--message", "A fleet agent completed 3 goals: g-1-1, g-1-2, g-1-3. All committed and pushed. Nothing further.")
+
+
+def _roster(world, *names, retired=()):
+    d = world / "team-state" / "agents"
+    d.mkdir(parents=True, exist_ok=True)
+    for n in names:
+        row = "last_active: '2026-11-21T00:00:00'\n"
+        if n in retired:
+            row += "retired: true\nretired_at: '2026-11-22T00:00:00'\n"
+        (d / f"{n}.yaml").write_text(row)
+
+
+def test_the_suppress_verdict_is_printed_before_the_reroute_line(world):
+    p = _run(world, *_STATUS, "--dry-run")
+    assert p.returncode == nd.RC_ROUTED, p.stderr
+    assert "ROUTING VERDICT: SUPPRESS" in p.stderr and "destination: world/board/findings" in p.stderr
+    assert p.stderr.index("ROUTING VERDICT: SUPPRESS") < p.stderr.index("SUPPRESSED by routing gate")
+    assert "--principal-bound" in p.stderr   # the way out is named, not just the refusal
+    assert _sent(world) == []
+
+
+def test_principal_bound_on_a_single_agent_roster_is_sent_not_rerouted(world):
+    _roster(world, AGENT_A)
+    p = _run(world, *_STATUS, "--principal-bound")
+    assert p.returncode == nd.RC_SENT, p.stderr
+    assert "sending instead" in p.stderr and "SUPPRESSED by routing gate" not in p.stderr
+    assert len(_sent(world)) == 1
+
+
+def test_a_single_agent_roster_without_the_flag_still_reroutes(world):
+    _roster(world, AGENT_A)
+    p = _run(world, *_STATUS, "--dry-run")
+    assert p.returncode == nd.RC_ROUTED, p.stderr
+
+
+def test_a_two_agent_roster_reroutes_even_with_the_flag(world):
+    _roster(world, AGENT_A, AGENT_B)
+    p = _run(world, *_STATUS, "--principal-bound", "--dry-run")
+    assert p.returncode == nd.RC_ROUTED, p.stderr
+    assert "sending instead" not in p.stderr
+
+
+def test_an_empty_roster_never_counts_as_single_agent(world):
+    p = _run(world, *_STATUS, "--principal-bound", "--dry-run")
+    assert p.returncode == nd.RC_ROUTED, p.stderr
+
+
+def test_a_retired_row_does_not_make_a_two_row_roster_multi_agent(world):
+    _roster(world, AGENT_A, AGENT_B, retired=(AGENT_B,))
+    assert nd.single_agent_deployment(world) is True
+    _roster(world, AGENT_B)   # B rewritten as a live row: two live agents now
+    assert nd.single_agent_deployment(world) is False
+
+
+def test_an_always_send_category_still_sends_on_a_multi_agent_roster(world):
+    _roster(world, AGENT_A, AGENT_B)
+    p = _run(world, "--category", "decision-needed", "--subject", "Retire the legacy PK? (g-115-6222)", "--message", BODY)
+    assert p.returncode == nd.RC_SENT, p.stderr
+    assert "ROUTING VERDICT" not in p.stderr

@@ -32,7 +32,7 @@ Ayoai-Mind (dev)  →  Claude-Mind (staging)  →  ZDS-Mind (prod)
    - **Framework file promotions** (skills, scripts, rules, gates, conventions, CLAUDE.md, settings.json): **agent-doable** — run promotion-preflight.sh, reconcile drift, copy files. No user approval required. Git is the safety net.
    - **Infrastructure changes** (S3 backends, schema migrations, new daemon endpoints, .env credential changes, jar-keys vault edits, IAM policies, networking/VPC within already-authorized accounts): **agent-autonomous** — NO sign-off (the owner 2026-07-01: "ungate me from signing off on things"; reversible technical infra is not protected by gating). The ONLY retained gate is **net-new recurring spend / new paid cloud accounts / billing-impact**, and even that is a *heads-up*, not a block.
 
-5. **Promotions are live-compatible.** No stop/start bracket; residents consume at their next iteration boundary. Fallback (user restarts residents) only for `settings.json` hook-DEFINITION changes or box runtime upgrades. Detail: `promotion-runbook.md` Phase 6, guard-5497, rb-9674.
+5. **Promotions are live-compatible.** No stop/start bracket; residents consume at their next iteration boundary. Fallback (user restarts residents) only for `settings.json` hook-DEFINITION changes or box runtime upgrades. Detail: `promotion-runbook.md` Phase 6, guard-5497@ayoai-mind, rb-9674@ayoai-mind.
 
 6. **No one-off "promote X" goals.** The versioned `promote/vX.Y.Z` train delivers; verify the payload at target HEAD and close. The recurring g-360-12 sweep reconciles delivered-but-open promotion goals.
 
@@ -63,5 +63,5 @@ ZDS-Mind, emergency-skipped, re-filed as Ayoai-Mind asp-328.
 
 ## Cross-References
 
-- guardrails: guard-97, guard-98 (ZDS-Mind world), guard-813 (Ayoai-Mind world)
+- guardrails: guard-97@ayoai-mind, guard-98@ayoai-mind (ZDS-Mind world), guard-813@ayoai-mind (Ayoai-Mind world)
 - world/conventions/own-cloud-storage-refactor.md (example of a feature requiring full cycle)

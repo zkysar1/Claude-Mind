@@ -42,9 +42,12 @@ if str(_SCRIPTS_DIR) not in sys.path:
 # is daemon-safe despite _fileops' top-level `from _paths import WORLD_DIR`.
 # _rmw_with_conflict_retry is the own-cloud optimistic-concurrency retry wrapper
 # (#38) — it calls get_backend().conflict_error internally, so it stays a
-# transparent single pass on LocalBackend.
+# transparent single pass on LocalBackend. deferred_history() makes the history
+# snapshots a locked write takes get written after the lock is released
+# (; only with FILEOPS_HISTORY_DEFER=1, see _fileops).
 from _fileops import (  # noqa: E402
     acquire_lock,
+    deferred_history,
     release_lock,
     _rmw_with_conflict_retry,
 )
@@ -536,8 +539,10 @@ def locked(path: Path, *, timeout: int = LOCK_ACQUIRE_TIMEOUT_S, stale_seconds: 
     # defect  fixed. This function adds Layer 2 (the file lock) on
     # top. Ordering is unchanged from the inline version: thread acquire →
     # record hold → file lock → yield → release file lock → clear hold →
-    # thread release.
-    with thread_locked(path, key=key):
+    # thread release. deferred_history() encloses both locks, so with
+    # FILEOPS_HISTORY_DEFER=1 the snapshots taken under them are written once the
+    # file lock and the thread lock are free.
+    with deferred_history(), thread_locked(path, key=key):
         # The wait for the cross-process lock runs INSIDE the hold, so it is timed
         # on its own: the hold-end row's file_lock_wait_s splits 'waited on a
         # peer's lock' from 'did the work'. Recorded when the acquire times out too.

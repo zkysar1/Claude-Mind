@@ -115,10 +115,9 @@ def _backend(cloud, machine_id="m1", **kw):
 
 
 def _read_manifest(tmp_path):
+    from _manifest_read import read_manifest
     p = tmp_path / "_owncloud_rt" / "owncloud-sync-manifest.json"
-    if not p.exists():
-        return {}
-    return json.loads(p.read_text(encoding="utf-8"))
+    return read_manifest(p, {})
 
 
 def _codec_meta(head):

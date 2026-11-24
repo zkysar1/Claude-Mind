@@ -74,20 +74,18 @@ The mode is still `autonomous` at invocation time (D4). If Phase -1.4 step order
    # append+content-hash-dedup; active_context/session-identity reducer-wins;
    # numeric counters SUM; ISO-timestamp cadence-trackers latest-wins; loop_state
    # recurses), copies back to the reducer WM, re-scans once for late arrivals,
-   # and marks each manifest body_state=merged (the engine's session-termination
-   # memory-persistence merge). Running it FIRST means merged Body data (micro_hypotheses,
-   # encoding_queue, conclusions, ...) lands in the triage counts below and gets
-   # consolidated THIS pass.
+   # and marks each manifest body_state=merged. Running it FIRST means merged Body data
+   # (micro_hypotheses, encoding_queue, conclusions, ...) lands in the triage counts
+   # below and gets consolidated THIS pass.
    #
-   # DORMANT in single-runner: no closed-pending-merge manifest exists, so this
-   # is a no-op (empty summary, reducer WM untouched) until a 2nd worker Body
-   # forks (Phase 2, g-306-65). Direct py -3 (NOT the .sh wrapper) per
-   # rb-225/rb-247 (Windows bash-subprocess hang). FAIL-OPEN: a merge error must
-   # never block consolidation — log and proceed to triage.
-   Bash: py -3 core/scripts/body-merge.py generalize-down --agent "$MIND_AGENT" --output json
+   # DORMANT in single-runner (no closed-pending-merge manifest): a no-op. Direct
+   # py -3 (NOT the .sh wrapper) per rb-225/rb-247 (Windows bash-subprocess hang).
+   # FAIL-OPEN: a merge error must never block consolidation — log and proceed.
+   # BUDGETED (g-115-15707): foreground, timeout 600000; 300 s for new staged units, then the batch in hand is finalized.
+   Bash: py -3 core/scripts/body-merge.py generalize-down --agent "$MIND_AGENT" --output json --budget-seconds 300
    # Parse the JSON summary. IF merged or noop non-empty:
    #   Log "▸ GENERALIZE-DOWN: merged {len(merged)} Body(ies), {len(noop)} no-op,
-   #        {len(skipped)} skipped (scanned {scanned})".
+   #        {len(skipped)} skipped (scanned {scanned})" (+ "; {staged_remaining} left" if > 0).
    # On a non-zero exit: Log the stderr line and CONTINUE to triage (fail-open).
    # KEEP `merged_goal_ids` from this summary — Step -0.9 consumes it, and this
    # is the ONLY moment it can be read. See that step for why.

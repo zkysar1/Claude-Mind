@@ -41,10 +41,19 @@ def _read_jsonl(path: Path):
 
 def _run_wrapper(project_root: Path, script_name: str, args: list,
                  *, stdin_data: str = ""):
+    from mind_api.src import lifecycle
+
     script = REPO_ROOT / "core" / "scripts" / script_name
+    # The fixture daemon publishes its port under lifecycle.runtime_dir, which honors an ambient RUNTIME_DIR (a
+    # deployment-shaped run sets one). Pin the wrapper to that dir, and fail when the port file is not there
+    # rather than reach this box's live daemon.
+    rt_dir = lifecycle.runtime_dir(project_root)
+    port_file = rt_dir / "daemon.port"
+    assert port_file.is_file(), f"fixture port file missing: {port_file}"
     env = os.environ.copy()
     env["MSYS_NO_PATHCONV"] = "1"
-    env["RT_DIR"] = str(project_root / "mind_api" / "state")
+    env["RT_DIR"] = str(rt_dir)
+    env["RT_PORT_FILE"] = str(port_file)
     env["MIND_AGENT"] = "alpha"
     env["MIND_RUNTIME_DISABLE_SPAWN"] = "1"
     return subprocess.run(

@@ -28,13 +28,13 @@ Three obligations on any goal a worker files:
    type your host or sid in a note or filing; scripts add them (g-375-111). A
    worker-filed goal is recoverable by skipping it, but only if the reducer can
    SEE that a worker filed it.
-2. **Dedup first** (guard-1204): run a search that does NOT key only on your own
+2. **Dedup first** (guard-1204@ayoai-mind): run a search that does NOT key only on your own
    phrasing. Three of this ruling's four instances were rediscoveries.
 3. **Never file case B by relabelling it C.** The test is not "could I have found
    this only because I was here" — it is "could a reducer on another box observe
    this same thing at all?" If yes, it is B.
 
-Note this ruling ACTS ON A ROLE, so per guard-2783 state the complement
+Note this ruling ACTS ON A ROLE, so per guard-2783@ayoai-mind state the complement
 explicitly: **the reducer is unconstrained by all of the above.** It files freely
 in every case; nothing here narrows it. The rule exists only because a worker's
 divergent state is merged later and its agenda would arrive unreviewed.

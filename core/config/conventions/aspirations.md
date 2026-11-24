@@ -127,14 +127,14 @@ Two script families — world (default) and agent — operate on separate queues
 
 | Script | Purpose | Stdin |
 |--------|---------|-------|
-| `load-aspirations-compact.sh` | Prints the path of the cached BOUNDED summary (`aspirations-compact-summary.json`): every aspiration shell plus a tiered, goal-capped slice that omits most pending-MEDIUM/LOW goals (2026-10-31: 3041 of 3523 eligible goals omitted), and prints nothing when the file is already in context ("dedup-aware" means that, not goal dedup). **Orientation only.** It is never a goal-dedup or existence corpus: ask `aspirations-query.sh --title-contains` and `--description-contains` with no `--goal-status` (candidate and completed owners count, guard-4938). For a count or ratio read the FULL `aspirations-compact.json` (guard-3694). g-115-6720 | — |
+| `load-aspirations-compact.sh` | Prints the path of the cached BOUNDED summary (`aspirations-compact-summary.json`): every aspiration shell plus a tiered, goal-capped slice that omits most pending-MEDIUM/LOW goals (2026-10-31: 3041 of 3523 eligible goals omitted), and prints nothing when the file is already in context ("dedup-aware" means that, not goal dedup). **Orientation only.** It is never a goal-dedup or existence corpus: ask `aspirations-query.sh --title-contains` and `--description-contains` with no `--goal-status` (candidate and completed owners count, guard-4938@ayoai-mind). For a count or ratio read the FULL `aspirations-compact.json` (guard-3694@ayoai-mind). g-115-6720 | — |
 | `open-user-goals.sh [--json]` | Count and list of OPEN (pending/in-progress/blocked/candidate) goals whose `participants` contain `user`, read from the LIVE store — the user-goal recap's source; the compact summary above is BOUNDED and hides most of them (g-115-13848) | — |
 | `aspirations-query.sh --goal-status <status>` | Query goals by status across both queues (lightweight) — **LIVE only, see note below** | — |
 | `aspirations-query.sh --goal-field <field> <value>` | Query goals by field value across both queues — **LIVE only**, EXCEPT an `id` lookup (g-115-7310): when the live stores hold no record it falls through to the ARCHIVE (a record found there comes back stamped `disposition=archived`) and then to the owning aspiration's `archived_census.evicted_ids` (an evicted id comes back as an `evicted` tombstone row — `terminal_status`, no record, no timestamp). Only a recordless id with no tombstone still answers `[]`, and that empty is the honest `unknown`, not "never existed" (`goal-resolve.py` resolves across every store). Other field values stay LIVE only | — |
-| `aspirations-query.sh --title-contains <substr>` | Query goals by title substring across both queues — **LIVE only**. With `--description-contains <substr>` this is the goal-dedup probe: no `--goal-status`, two token sets, the second not your own phrasing (guard-1204, guard-4938) | — |
+| `aspirations-query.sh --title-contains <substr>` | Query goals by title substring across both queues — **LIVE only**. With `--description-contains <substr>` this is the goal-dedup probe: no `--goal-status`, two token sets, the second not your own phrasing (guard-1204@ayoai-mind, guard-4938@ayoai-mind) | — |
 | `aspirations-read.sh --active` | Return active world aspirations as full JSON | — |
 | `aspirations-read.sh --active-compact` | Compact active aspirations (no descriptions/verification) | — |
-| `aspirations-read.sh --id <id>` | Return one world aspiration by ID: live store first, then silently the ARCHIVE, so a hit shows existence, not location (guard-7484) | — |
+| `aspirations-read.sh --id <id>` | Return one world aspiration by ID: live store first, then silently the ARCHIVE, so a hit shows existence, not location (guard-7484@ayoai-mind) | — |
 | `aspirations-read.sh --summary` | Compact one-liner per world aspiration | — |
 | `aspirations-read.sh --archive` | Return archived world aspirations | — |
 | `aspirations-read.sh --meta` | Return world aspirations metadata | — |
@@ -174,7 +174,7 @@ Two script families — world (default) and agent — operate on separate queues
 > is unowned. Drop the flag; the output is already JSON. Prefer keeping the two results
 > DISTINCT rather than merging them: a goal completed inside an archived
 > aspiration is more finished than a merely-completed live one.
-> **LIVE + ARCHIVE is still not every store (g-306-522, guard-5278).** A terminal
+> **LIVE + ARCHIVE is still not every store (g-306-522, guard-5278@ayoai-mind).** A terminal
 > non-recurring goal is EVICTED from its aspiration's `goals` list after
 > `aspirations_eviction.age_days` (3) and survives only as a bare id in
 > `archived_census.evicted_ids`, so BOTH reads return NOT-FOUND for a goal that
@@ -187,7 +187,7 @@ Two script families — world (default) and agent — operate on separate queues
 > Measured cost of assuming otherwise (g-115-3332): a fleet PR probe built on
 > the live query alone silently dropped 6 of the 11 findings it was written to
 > surface — all owned by one archived aspiration — while reporting its own
-> status as `ok`. See `guard-1555`, `rb-5272`.
+> status as `ok`. See `guard-1555@ayoai-mind`, `rb-5272@ayoai-mind`.
 | `aspirations-meta-update.sh <field> <value>` | Update world aspirations metadata | — |
 | `evolution-log-append.sh` | Append evolution event | JSON |
 
@@ -195,7 +195,7 @@ Two script families — world (default) and agent — operate on separate queues
 
 | Script | Purpose |
 |--------|---------|
-| `aspirations-claim.sh <goal-id> [agent-name] [--start]` | Atomically claim a goal for an agent. `--start` (g-374-495) also flips a `pending` goal to `in-progress` in the SAME write, with the aspiration `selection_count`/`last_selected` bump `update-goal status in-progress` fires: a unit start is one store rewrite, not two. Opt-in. Never starts a cross-agent claim (rb-3673), a non-`pending` goal, or one that fails `_validate_goal`: the claim stands and the reply's `start` key says why (`applied` \| `already-in-progress` \| `not-applied: ...`); the wrapper prints an ADVISORY for anything else, including a daemon that predates the flag, and makes no second write. A refused claim starts nothing |
+| `aspirations-claim.sh <goal-id> [agent-name] [--start]` | Atomically claim a goal for an agent. `--start` (g-374-495) also flips a `pending` goal to `in-progress` in the SAME write, with the aspiration `selection_count`/`last_selected` bump `update-goal status in-progress` fires: a unit start is one store rewrite, not two. Opt-in. Never starts a cross-agent claim (rb-3673@ayoai-mind), a non-`pending` goal, or one that fails `_validate_goal`: the claim stands and the reply's `start` key says why (`applied` \| `already-in-progress` \| `not-applied: ...`); the wrapper prints an ADVISORY for anything else, including a daemon that predates the flag, and makes no second write. A refused claim starts nothing |
 | `aspirations-release.sh <goal-id> [--source world\|agent] [--reason <text>] [--reason-kind <token>]` | Release a claimed goal; `--reason` records WHY, `--reason-kind` types it (see *Typed release negatives*) |
 | `aspirations-complete-by.sh [--source world\|agent] <goal-id> [agent-name]` | Mark goal completed with agent attribution |
 
@@ -407,7 +407,7 @@ where an agent starts work before its cross-aspiration dependencies are met.
 |--------|---------|-------|
 | `agent-aspirations-read.sh --active` | Return active agent aspirations | — |
 | `agent-aspirations-read.sh --active-compact` | Compact active agent aspirations (no descriptions/verification) | — |
-| `agent-aspirations-read.sh --id <id>` | Return one agent aspiration by ID: live store first, then silently the ARCHIVE, so a hit shows existence, not location (guard-7484) | — |
+| `agent-aspirations-read.sh --id <id>` | Return one agent aspiration by ID: live store first, then silently the ARCHIVE, so a hit shows existence, not location (guard-7484@ayoai-mind) | — |
 | `agent-aspirations-read.sh --summary` | Compact one-liner per agent aspiration | — |
 | `agent-aspirations-read.sh --archive` | Return archived agent aspirations | — |
 | `agent-aspirations-read.sh --meta` | Return agent aspirations metadata | — |
@@ -458,13 +458,13 @@ When `goal-selector.sh` selects a goal, its output includes `"source": "world"` 
   - `recompute_progress` excludes recurring goals from completion counts. Summary shows `+ N recurring` suffix.
   - `recompute_progress` also emits `progress.fan_out_ratio` = `total_goals / initial_goal_count` (2 dp), recomputed on every goal add/update. `initial_goal_count` is the non-recurring goal count stamped once at aspiration creation (daemon `add` endpoint in `mind_api/src/endpoints/aspirations_write.py`; idempotent — never overwritten). `fan_out_ratio` is `null` when `initial_goal_count` is absent (aspiration predates the metric — added 2026-05-15; no inferred backfill of legacy aspirations) or `0` (growth ratio from an empty seed is undefined). Interpretation: ≈1.0 = specced upfront; >1.5 = discovery-heavy / fanned-out (Charlie/Zeta-shaped work). **Dual-mirror invariant:** the `progress` dict shape in `recompute_progress` (`core/scripts/aspirations.py`, whose body is `_goal_census.derive_progress`) and `_recompute_progress` (`mind_api/src/endpoints/aspirations_write.py`) MUST stay identical — changing one without the other desyncs the CLI and daemon write paths. The merge path calls the same `derive_progress` (`coordination_merge._merge_aspiration_record` re-derives `progress` on the merged record, never taking a side's — g-306-532), so there is no third copy.
   - These guards prevent LLM drift from killing recurring goals by archiving their parent aspiration.
-  - **Retiring a recurring GOAL on purpose (g-115-11537):** the recovery net reopens any goal shaped `status=completed`, `recurring=false`, `interval_hours` set, `lastAchievedAt` set (the rb-295 corruption shape), and a goal merge can resurrect cleared keys onto a retired goal, so clearing keys alone is not durable. The durable recipe sets the marker the recovery predicates honour: `aspirations-update-goal.sh --source <world|agent> <goal-id> retired_at "<ISO timestamp>"`, together with `recurring=false` and `status=completed` (or `expired` with an `outcome_note`, guard-1031). A non-empty `retired_at` takes the goal out of `find_shape_recurring_corrupted` (`core/scripts/aspirations.py`) and `_find_shape_recurring_corrupted` (`mind_api/src/endpoints/aspirations_write.py`), both pinned by `core/scripts/tests/test_shape_recurring_retired_marker.py`; an empty or absent marker is still recovered. The merge that resurrects the keys is `g-115-11591`'s, not this note's.
+  - **Retiring a recurring GOAL on purpose (g-115-11537):** the recovery net reopens any goal shaped `status=completed`, `recurring=false`, `interval_hours` set, `lastAchievedAt` set (the rb-295@ayoai-mind corruption shape), and a goal merge can resurrect cleared keys onto a retired goal, so clearing keys alone is not durable. The durable recipe sets the marker the recovery predicates honour: `aspirations-update-goal.sh --source <world|agent> <goal-id> retired_at "<ISO timestamp>"`, together with `recurring=false` and `status=completed` (or `expired` with an `outcome_note`, guard-1031@ayoai-mind). A non-empty `retired_at` takes the goal out of `find_shape_recurring_corrupted` (`core/scripts/aspirations.py`) and `_find_shape_recurring_corrupted` (`mind_api/src/endpoints/aspirations_write.py`), both pinned by `core/scripts/tests/test_shape_recurring_retired_marker.py`; an empty or absent marker is still recovered. The merge that resurrects the keys is `g-115-11591`'s, not this note's.
 - **Premature-archival protection (data layer enforced):**
   - `aspirations-complete.sh` **refuses** aspirations where any non-recurring goal is not in a terminal status (`completed`, `skipped`, `expired`, `decomposed`, `superseded`). Exit 1 with BLOCKED message listing unfinished goals. Use `--force` to override, or `aspirations-complete-intent.sh` for the intent-satisfaction pathway.
   - `aspirations-retire.sh` **warns** (stderr) when retiring aspirations with unfinished goals, but does not block — retirement is intentional abandonment.
   - `aspirations-archive.sh` (sweep) auto-recovers completed aspirations with unfinished non-recurring goals to `active` status (same pattern as recurring-goal recovery).
   - These guards prevent post-autocompact narrative fabrication from archiving aspirations before their goals are actually done.
-- **Resurrection reconcile (data layer enforced, 2026-08-16 — rb-8064 / guard-4066):**
+- **Resurrection reconcile (data layer enforced, 2026-08-16 — rb-8064@ayoai-mind / guard-4066@ayoai-mind):**
   - The live store's own-cloud merge (`coordination_merge.merge_aspirations`) is a UNION by aspiration id, so a record removed from the live file by complete/retire/sweep comes back PRISTINE from any box still holding it (goals `pending`, no `outcome_note`, no `last_modified`). Measured 9 of 29 live aspirations also present in the archive; 8 were resurrected retirements (7 cross-world `asp-xw-*` stubs).
   - `aspirations-archive.sh` (sweep) runs the reconcile FIRST: a live goal the archive already holds terminal, while the live copy is non-terminal, unclaimed and not modified after the archive's `retired_at`/`completed_at`, gets the archive's disposition back (status + outcome fields, stamped `resurrection_reconciled_at`); when nothing post-dates the archive the aspiration is re-archived by the same sweep. A recurring stale copy is judged by the same test but applied differently: it is not pristine (its streak and schedule fields went stale on their own), so it adopts the archived twin whole with `recurring` forced false, because a copy left recurring would trip the sweep's recurring-goal recovery (above) and un-archive the lane (g-115-13424). A live goal that is already terminal is settled history and never counts as post-archive work, even when eviction removed it from the archive row. A live non-terminal goal the archive never saw, a claim, or a newer `last_modified` is post-archive work and keeps the aspiration live untouched. Predicate SSOT: `core/scripts/_aspirations_resurrection.py`; read-only detector: `core/scripts/aspirations-resurrection-scan.py` (verify-learning `no-resurrected-aspiration-live`).
   - **Guards (g-306-627, 2026-11-06):** the pair test cannot tell a stale copy from an archive row that is itself the mistake. A force-complete of the ACTIVE asp-115 wrote a completed row beside the live aspiration, and 2,488 of its goals (68 of them recurring monitors) paired with `skipped`/`superseded` twins that were the retirement's own auto-disposition, not a decision about any goal. So `assess()` in the predicate refuses (a) a WHOLESALE re-application, more than `WHOLESALE_PAIR_LIMIT` (100) pairs on one aspiration (the largest other archived row holds 89 goals): `wholesale-alive` when the live copy shows work after the row at full resolution (`last_selected` later than the row's, or a claimed/in-progress goal; the scan reads PASS and names it), `wholesale-pristine` when it does not (the scan reads FAIL and a person decides); and (b) overwriting a recurring copy that has work since the row when no OTHER live aspiration holds that goal id open, which would leave the lane with no monitor. The scan also FAILs a goal id open in two live aspirations (`DUPLICATE HOMES`; settle with the `rehome-goal` endpoint, never by deleting a copy). A completed archive row beside an ACTIVE live aspiration is therefore a state the sweep leaves alone: revert or retire explicitly. `count_completed_goals` counts an aspiration id once per queue, at the larger tally.
@@ -548,6 +548,16 @@ without overriding near-term urgency (3/2/1) or `priority` weight. Omitting `dea
 leaves scoring byte-identical to the pre-g-318-04 behavior (the inherited value is
 `None`, so `remaining` is `None` and `deadline_urgency` is 0).
 
+**Deadline floor (g-115-11004):** the ramp above is a scoring TERM, and a term can be
+outweighed: `directive_boost` is an unclamped sum of directive weights, so a goal due
+tomorrow could rank behind a directive-boosted goal with no date. A goal's OWN
+`resolves_by`/`deadline` (never the inherited aspiration one) that is 0 to
+`deadline_floor.window_days` days out (default 1; a past date never counts) therefore
+also lifts the goal above the whole pool, for HIGH and MEDIUM, non-recurring,
+agent-executable goals this Body can claim (`apply_deadline_floor`; config block
+`deadline_floor` in `aspirations.yaml`). The post-sort policy hoists yield to a held
+row. A goal with no own deadline in the window is scored byte-identically.
+
 ## Aspiration-Level `follow_on_aspiration` Field (g-353-161)
 
 An aspiration that carries a non-empty `closing_set` MAY additionally carry an
@@ -565,7 +575,7 @@ follow_on_aspiration: "asp-NNN"       # optional; the lane the routing gate move
 **Consumption (daemon `add_goal`, g-353-161):** when a goal is filed into an
 aspiration that has BOTH a non-empty `closing_set` AND a `follow_on_aspiration`,
 the filing is closing work only if it IS a closing-set member or it carries the
-guard-7084 rule-2 escape line
+guard-7084@ayoai-mind rule-2 escape line
 (`WHICH CLOSING-SET OUTCOME THIS UNBLOCKS: <goal-id> outcome <n>` in its title
 or description). Any other filing is REROUTED — the goal is created in the
 follow-on lane, the response is 200 with a loud `CLOSING-LANE REROUTE` warning
@@ -673,7 +683,7 @@ its own terms (>= close_min_statement_chars)>", "artifacts": ["<file path / tree
 board post id that EXISTS and that the operator uses — never a goal id>"]}` — stamped on
 the archived record as `needle_satisfaction` with `claimed_at`;
 (c) the needle is moot → `aspirations-retire.sh` with the reason.
-Checks are on CONTENT, not presence (rb-10045): `needle_unaddressed` (no block),
+Checks are on CONTENT, not presence (rb-10045@ayoai-mind): `needle_unaddressed` (no block),
 `needle_statement_short`, `needle_statement_disjoint` (< `close_min_shared_tokens`
 distinctive tokens shared with the needle), `needle_artifact_unverified` (nothing named
 resolves via `verify_referent`, or only goal ids were named). On the intent path the

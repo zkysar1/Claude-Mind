@@ -45,5 +45,14 @@ es = d["env_seen"]
 w = es["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]
 p = es["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]
 env_tag = "env defaults" if (w is None and p is None) else f"env {w or 'unset'}/{p or 'unset'}"
-print(f"CTX: raw {used_pct:.0f}% | of-autocompact {pct_ac:.0f}% | zone {zone} | to-compact {to_compact:,} tokens | {env_tag} | updated {updated}")
+line = f"CTX: raw {used_pct:.0f}% | of-autocompact {pct_ac:.0f}% | zone {zone} | to-compact {to_compact:,} tokens | {env_tag} | updated {updated}"
+# : weekly-limit use, appended AFTER the audited prefix so both banner regexes still match.
+# Optional (absent when the harness sent no rate_limits), hence .get, unlike the keys above.
+sd = d.get("seven_day_used_pct")
+if sd is not None:
+    import datetime
+    rs = d.get("seven_day_resets_at")
+    when = datetime.datetime.fromtimestamp(rs, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ") if isinstance(rs, (int, float)) else "unknown"
+    line += f" | 7d {sd:.0f}% resets {when}"
+print(line)
 PY

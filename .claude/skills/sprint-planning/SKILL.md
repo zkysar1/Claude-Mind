@@ -238,7 +238,10 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
 ```
 1. PLAN-VS-STORE CONSISTENCY CHECK (do this BEFORE publishing): every goal
    the plan names as a top item must have store state matching the plan
-   (priority, intended_agent, status). A plan that says "X is agent A's #1"
+   (priority, intended_agent, status, and no live defer_reason: the selector
+   also offers a goal whose free-form hold passed 120 h, so a named pick is
+   read from its store row, never from the selector order; 2 of 15 named picks
+   failed this on 2026-11-24). A plan that says "X is agent A's #1"
    while X sits at MEDIUM/either is a contradiction shipped to the fleet.
    This is the second read of every Phase 4 write, and the one that counts: a
    read-back right after a write shows it landed, not that it survives (a stale

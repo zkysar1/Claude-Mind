@@ -51,5 +51,10 @@ if [ "${MSYSTEM:-}" != "" ] && command -v cygpath &>/dev/null; then
     if [ -n "$AGENT_DIR" ]; then
         AGENT_DIR="$(cygpath -m "$AGENT_DIR")"
     fi
+    # CONVERSION IS DECIDED PER WRAPPER, NOT ONLY HERE (). A wrapper that
+    # hands local MSYS-form file paths on to a native program needs conversion, so it
+    # must not take this switch: it exempts just its identifier-shaped `/...`
+    # arguments instead (MSYS2_ARG_CONV_EXCL). The world layer's cloud-CLI wrapper
+    # does this; grep this goal id for its block and its test.
     export MSYS_NO_PATHCONV=1
 fi

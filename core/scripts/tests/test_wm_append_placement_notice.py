@@ -145,6 +145,18 @@ def test_the_two_notices_are_distinguishable(tmp_path):
     assert top != slots
 
 
+@pytest.mark.parametrize("placement,slot", [("top-level", "goals_completed_this_session"),
+                                            ("slots", "spark_capture")])
+def test_the_notice_reads_as_success(tmp_path, placement, slot):
+    """The notice prints on EVERY successful append, so it must read as success
+    (rb-7658). Worded as a warning, 18 of 27 worker-Body hand-off appends were
+    followed by re-appends and code reads (measured 2026-11-23)."""
+    proc = _run(_sandbox(tmp_path, '{"ok": true, "evicted": 0, "placement": "%s"}' % placement), slot)
+    line = [ln for ln in proc.stderr.splitlines() if "lives " in ln]
+    assert line and line[0].startswith(f"[wm-append] OK: appended to '{slot}'. Nothing to fix."), proc.stderr
+    assert "wrong" not in line[0] and "NOT " not in line[0], line[0]
+
+
 # --- (b) the three non-placement shapes stay silent --------------------------
 
 @pytest.mark.parametrize("resp", [

@@ -196,7 +196,7 @@ sys.exit(1)
         [ -n "$SOURCE" ] || SOURCE="${_et##* }"
     fi
     title="Unblock: fix failed deploy ${repo}@${sha7} for ${gid:-unknown-goal}"
-    desc="deploy-verify.sh reported a FAILED GitHub Actions run for ${repo} at ${sha} (pushed during ${gid:-a goal}). The pending-deploys ENFORCE gate (SG-b, g-115-2688-b) downgraded that goal's closure to not-clean. Investigate the failing run, fix it, re-push, and re-verify via deploy-verify.sh. Verdict JSON: ${verdict}"
+    desc="deploy-verify.sh reported a FAILED GitHub Actions run for ${repo} at ${sha} (pushed during ${gid:-a goal}). The pending-deploys ENFORCE gate (SG-b, g-115-2688-b) downgraded that goal's closure to not-clean. Investigate the failing run, fix it, re-push, and re-verify via deploy-verify.sh. A failed MERGE commit is never waived as landed, so once the fix is on the default branch and deploy-verify.sh reports ok for its HEAD, clear this obligation by hand on the box that filed this goal, because the store is machine-local: python3 core/scripts/pending-deploys.py --agent ${AGENT} clear --repo ${repo} --sha ${sha} Verdict JSON: ${verdict}"
     if TITLE="$title" DESC="$desc" OSIG="$osig" GID="${gid:-pending-deploys-gate}" python3 -c '
 import json, os
 print(json.dumps({

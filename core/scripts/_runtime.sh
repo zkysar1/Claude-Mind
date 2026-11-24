@@ -822,7 +822,16 @@ rt_daemon_kill() {
     # Unconditional force-reap by KNOWN PIDs.
     rt_force_kill_tree "$pid" "$parent_pid"
 
-    rm -f "$RT_PID_FILE" "$RT_PARENT_PID_FILE" 2>/dev/null || true
+    # : only while the file still names the pid just reaped. The drain wait above
+    # can last seconds, and a daemon another launcher published meanwhile is not ours to
+    # unpublish (guard-5681; twin of lifecycle.clear_runtime_files' ownership guard).
+    local now_pid
+    now_pid="$(cat "$RT_PID_FILE" 2>/dev/null | tr -d '[:space:]')"
+    if [ -z "$now_pid" ] || [ "$now_pid" = "$pid" ]; then
+        rm -f "$RT_PID_FILE" "$RT_PARENT_PID_FILE" 2>/dev/null || true
+    else
+        rt_log_spawn "daemon.pid moved to $now_pid while PID $pid was reaped; leaving the new daemon's files"
+    fi
 }
 
 # rt_ensure_running — start the daemon if down. Returns 0 if (re)ready, 1 otherwise.

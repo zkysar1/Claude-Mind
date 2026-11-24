@@ -228,6 +228,7 @@ PROTOCOL_FOOTER = (
     "stranded-claim-sweep.sh --apply (-0.5c.1) -> "
     "py -3 core/scripts/quiescence-cycle-cache.py check (-0.5e.0) -> "
     "py -3 core/scripts/dry-idle-cycle-cache.py check (-0.5e.0b) -> "
+    "py -3 core/scripts/dry-spin-guard.py check (-0.5e.0c) -> "
     "idle-tick.sh (-0.5e) -> "
     "py -3 core/scripts/quiescence-gate.py verify-wake (-0.5e') -> "
     "identity restore (-0.5d)"

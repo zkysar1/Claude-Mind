@@ -45,8 +45,17 @@ One JSON line per call:
 context (section 5), or the `idle` line when the state gate below holds; a failure in it ends in
 the same `error` row.
 
+**The row is certain.** `character-loop.py` prints it, errors included. When that process cannot
+print one (an import error, no `python3`, a path the shell mangled), `character-next.sh` is not an
+`exec`: it pauses 60 s, writes the diary line itself and prints the `error` row, and exits 1. A
+fault never reaches the Mind as a traceback with no `next`, which the Mind would answer by running
+the command again at once. The pause is `ERROR_WAIT_S` in the script and in the wrapper (a test
+pins the two together).
+
 **The state gate.** Every call decides in this order: a raised stop signal (`stop`), then
-`agent-state` not `RUNNING` (`idle`), then the goals. The state is read as `session-state-get.sh`
+`agent-state` not `RUNNING` (`idle`), then the goals, which is where the storage-backend and
+daemon checks of the `error` row run: a stopped Mind goes `idle` and never repeats an `error`
+about a backend or a daemon it has no use for. The state is read as `session-state-get.sh`
 reads it: every whitespace character stripped, and an absent file is `UNINITIALIZED`, which is not
 `RUNNING`. It is read again after a wait, which runs up to 500 s. This is the character twin of
 the fleet loop's Phase -1.5 state gate (`.claude/skills/aspirations/SKILL.md`), and it reads
@@ -65,13 +74,6 @@ live Mind is the end of its loop. The reasoning is in `core/config/rationale/cha
 on disk tells that Mind from a live run, and the loop runs on. The gate closes the stopped Mind, not a
 stop that never reached its first write. Closing it takes a record `/stop` writes before it can fail,
 which is a change to `/stop` and not part of this gate.
-
-**The row is certain.** `character-loop.py` prints it, errors included. When that process cannot
-print one (an import error, no `python3`, a path the shell mangled), `character-next.sh` is not an
-`exec`: it pauses 60 s, writes the diary line itself and prints the `error` row, and exits 1. A
-fault never reaches the Mind as a traceback with no `next`, which the Mind would answer by running
-the command again at once. The pause is `ERROR_WAIT_S` in the script and in the wrapper (a test
-pins the two together).
 
 **A goal is offered only while the daemon answers.** Before a `goal` row the call runs
 `mind-api-start.sh` (at most 15 s), the script every wrapper runs on its first refusal: it exits 0
@@ -153,7 +155,7 @@ default is 120 s), and 500 s leaves it room for its reads and an error pause. Wh
 "Why a wake counts from the call's start".
 
 **The call's environment.** `character-next.sh` and `character-record.sh` take nothing from the
-harness. Each sources `_paths.sh` and then `_platform.sh` (guard-161: UTF-8 stdio, and no MSYS
+harness. Each sources `_paths.sh` and then `_platform.sh` (guard-161@ayoai-mind: UTF-8 stdio, and no MSYS
 rewriting of an argument that starts with `/`) and exports `TZ=UTC`, the framework's clock
 posture. A Claude Code session pins the same values in `.claude/settings.json`; a loop run by
 another harness does not, and without them a goal title holding an emoji, a zone other than UTC
@@ -247,7 +249,7 @@ and fires after the stop. The other ALLOW exits (a pending background agent, a r
 mean the Mind is still running, so none of them cancels. A harness that does not honour the key
 (Claude Code) ignores it. The `idle` row (section 3) is the second layer: it refuses the entry when a
 wake-up fires anyway. The fleet loop's own cancel is graceful-stop D7.05, which this change leaves as
-it is.
+it is (g-374-2391).
 
 `context-reads-skill-gate.sh` exempts `character-loop` from its "already in context" refusal,
 as it exempts `aspirations` and `worker-loop`, so that re-delivery is never refused.
@@ -279,7 +281,7 @@ not guess whether the silence is a gap or a decision. Why each was decided as it
 
 | Premise | Checked | When it does not hold |
 |---|---|---|
-| The storage backend is local: the picker reads the queue files directly, and under a remote backend they are a read-through cache that can lag the store. | Every call, after the stop check (a Mind on the wrong backend can still be stopped): the backend `storage_backend.get_backend()` resolves must be the local one. `--first` says it in place of its goal list. | `error`, naming the backend and this section, every 60 s until the Mind runs on the local backend. A backend that cannot be resolved is the `error` row of its exception. |
+| The storage backend is local: the picker reads the queue files directly, and under a remote backend they are a read-through cache that can lag the store. | Every call, after the stop and idle checks (a Mind on the wrong backend can still be stopped, and a stopped one goes `idle`, not `error`): the backend `storage_backend.get_backend()` resolves must be the local one. `--first` says it in place of its goal list. | `error`, naming the backend and this section, every 60 s until the Mind runs on the local backend. A backend that cannot be resolved is the `error` row of its exception. |
 | One process runs this loop for the character. | No. `/start` is the one entry (section 2) and holds the fleet's one-runner rule: a second `/start` of a running Mind joins as a worker Body, not as a second loop (`start/SKILL.md`, "RUNNING + requested mode is `autonomous`"). The loop has no runner identity, lock or heartbeat of its own to check, and a lease would be a state machine that stops a character when it goes stale. | Each loop runs every due goal and records it, so a recurring goal's counts advance twice and the diary holds two lines for it, and the loop that wakes first consumes the signal the other waited for. |
 | The directory is this character's: no other loop reads its queues. | No. | A partner's board post or claim release never wakes the loop (section 3, "The wait"). A goal that names no one is picked by every loop that reads the queue, and this loop claims nothing, so two characters on one queue both run it: route a goal to one character in `participants`. |
 

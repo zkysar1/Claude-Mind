@@ -383,7 +383,7 @@ Bash: echo "reflect-on-self phase documented"
 ## Step 4: Update Calibration Data
 
 Write calibration report to journal and update:
-- Aspirations meta confidence_calibration_bias via Bash: `aspirations-meta-update.sh --source agent confidence_calibration_bias <value>` (read via `aspirations-read.sh --source agent --meta`)
+- Aspirations meta confidence_calibration_bias via Bash: `aspirations-meta-update.sh --source agent -- confidence_calibration_bias <value>` (the `--` lets a negative value land, g-115-10411; read via `aspirations-read.sh --source agent --meta`)
 - `meta/meta-knowledge/_index.yaml` category-level calibration data
 
 ---

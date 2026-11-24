@@ -148,6 +148,17 @@ exit "${T_UPDATE_RC:-0}"
 '''
 _COMPLETE_BY = '#!/usr/bin/env bash\nprintf "COMPLETE-BY\\n" >> "$T_LOG"\n'
 
+# Stands in for stale-summary-source-gate.py: judges every narrative stale (rc 3, the real
+# gate's refusal) unless --override-stale-source reaches it, and logs which case it saw.
+_SSS_STUB = r'''import os, sys
+seen = "--override-stale-source" in sys.argv[1:]
+with open(os.environ["T_LOG"], "a", encoding="utf-8") as fh:
+    fh.write("SSS " + ("override" if seen else "no-override") + "\n")
+if not seen:
+    sys.stderr.write("BLOCKED: stub stale narrative\n")
+sys.exit(0 if seen else 3)
+'''
+
 
 def _frag(start: str, end: str, *, include_end: bool = False) -> str:
     """A section of do_verify, from the line that starts with `start` to `end`."""
@@ -308,7 +319,7 @@ def _sandbox(tmp_path: Path):
 def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamps"),
            sid=WORKER["MIND_SID"], agent="agent-x", status="completed", existing_note="",
            record_recurring=False, is_recurring="false", onf="", update_rc="0", gate_rc="0",
-           producer_stub=False, pre_staged=None):
+           producer_stub=False, pre_staged=None, stale_gate_stub=False, override_stale=None):
     """Run do_verify's sections in the order do_verify runs them.
 
     fold=False is the OLD worker close: worker-loop Phase 3.9 called the producer
@@ -317,6 +328,8 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
     root, _sha = repo
     tmp_path.mkdir(parents=True, exist_ok=True)
     scripts, core = _sandbox(tmp_path)
+    if stale_gate_stub:
+        (scripts / "stale-summary-source-gate.py").write_text(_SSS_STUB, encoding="utf-8")
     narrative = tmp_path / "narrative.md"
     narrative.write_text(NARRATIVE, encoding="utf-8")
     agents = tmp_path / "agents"
@@ -357,6 +370,7 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
         f"PROJECT_ROOT={shlex.quote(root.as_posix())}",
         'agent_session_dir() { printf "%s/%s/sessions/%s" "$T_AGENTS" "$1" "$2"; }',
         'agent_dir() { printf "%s/%s" "$T_AGENTS" "$1"; }',
+        f"OVERRIDE_STALE_SOURCE={shlex.quote(override_stale)}" if override_stale is not None else ":",
     ])
     harness = "\n".join([
         "set -euo pipefail",
@@ -432,6 +446,24 @@ def test_the_note_on_the_status_write_is_the_note_the_old_path_wrote(tmp_path, r
     direct = old["direct"].read_text(encoding="utf-8")
     assert riding == direct, "the folded note is not the note the old path wrote"
     assert riding.startswith(NARRATIVE) and riding.rsplit("\n", 1)[-1].startswith("Auto-signed:")
+
+
+def test_the_stale_source_override_reaches_the_producer(tmp_path, repo):
+    """iteration-close.sh accepts --override-stale-source; the staging block must hand it to
+    the producer, the site that judges the narrative file, or the override does nothing."""
+    p, records, _ = _close(tmp_path, repo, blocks=("stage",), stale_gate_stub=True,
+                           override_stale="pytest: written before a release and re-claim")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "SSS override" in records, records
+    assert "STAGED=1" in p.stdout, p.stdout + p.stderr
+
+
+def test_without_the_override_a_stale_narrative_stages_nothing(tmp_path, repo):
+    """Positive control for the case above: the same stub declines when no override is passed."""
+    p, records, _ = _close(tmp_path, repo, blocks=("stage",), stale_gate_stub=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "SSS no-override" in records, records
+    assert "STAGED=0" in p.stdout and "refusing stale narrative source" in p.stderr, p.stdout + p.stderr
 
 
 def test_the_status_write_tells_the_wrapper_the_staged_note_is_already_signed(tmp_path, repo):

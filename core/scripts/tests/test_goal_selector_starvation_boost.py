@@ -243,6 +243,7 @@ def test_shipped_config_loads_default_on():
 
 
 def test_max_boost_below_directive_ceiling():
-    """max_boost must stay below directive_boost's raw ceiling so a fresh user
-    directive still outranks a maximally-starved goal (design invariant)."""
+    """max_boost must stay below the 4.5 one 3.0-raw directive adds at the seed
+    weight (a reference point, not a ceiling) so a single fresh user directive
+    still outranks a maximally-starved goal (design invariant)."""
     assert gs.STARVATION_CONFIG["max_boost"] < 4.5

@@ -121,7 +121,7 @@ source gate is categorically different:
 - It does not touch the liveness signal (heartbeat mtime) — the gate's
   canonical signal remains untouched.
 
-### Residual case (rb-432)
+### Residual case (rb-432@ayoai-mind)
 
 A conceptual signal-level ambiguity remains: a `startup`-sourced session
 (user pastes a prior session's summary into a fresh `claude`) whose
@@ -131,7 +131,7 @@ this — by design, because a fresh `claude` genuinely IS a new terminal
 and the gate's crash-detection is appropriate. The 60s `interruptible-sleep`
 tick makes this window very hard to hit during active operation. If it
 ever does bite, `/start <agent> --recover` remains the canonical resume
-path. See `world/reasoning-bank.jsonl` rb-432 for the full trace.
+path. See `world/reasoning-bank.jsonl` rb-432@ayoai-mind for the full trace.
 
 ---
 
@@ -229,7 +229,7 @@ prints **STALE ANCHOR** (ignore it, select fresh work), except on the reducer wh
 the execution diary shows `iteration-close --phase verify` ran for it and the
 productivity-check's `phase_end` did not follow. Then it prints **CLOSE OWED**,
 naming the close phases with no `phase_end` after that verify and sending the
-reader to finish the close before selecting (g-115-5048; guard-7366, guard-4245).
+reader to finish the close before selecting (g-115-5048; guard-7366@ayoai-mind, guard-4245@ayoai-mind).
 Verify marks the goal terminal before state-update, learning-gate and the
 productivity-check run, and the checkpoint's `phase` is the selection stamp, so
 the diary is the record of how far the close got (`_close_tail_owed`; a test pins
@@ -237,7 +237,7 @@ its phase names to `iteration-close.sh`). The diary cannot say whether a phase i
 still running, so the banner sends the reader to `proc-match.sh iteration-close` and
 `recurring-close` first: each phase is its own, often backgrounded, process, and
 re-running one that already finished sweeps a partner's uncommitted edit into the
-commit (rb-1906, guard-2638). The probe reads the bound agent's own diary only: a goal
+commit (rb-1906@ayoai-mind, guard-2638@ayoai-mind). The probe reads the bound agent's own diary only: a goal
 pulled from a sibling closes under the owner's `MIND_AGENT`, so its phase rows go to
 the owner's diary and the anchor keeps STALE ANCHOR.
 
@@ -259,7 +259,7 @@ traced, and nothing cites it before:
    it reads as you meant it.
 
 Measured on the session transcript (g-115-12539; rows between `compact_boundary` and the write,
-guard-6730), two cases. An evidence file: a correction pass made 14 edits in 57 seconds and
+guard-6730@ayoai-mind), two cases. An evidence file: a correction pass made 14 edits in 57 seconds and
 changed or removed no figure; the defects sat in the words around the figures: a paraphrase
 presented as a quotation, a list headed "all fields" that left one out, read order and timing,
 negatives no source backed. A knowledge node: "a third X" with no record behind the ordinal. The
@@ -267,7 +267,7 @@ first write came 32 minutes after one boundary and 2 minutes before the next, th
 minutes after one. Not established: that a summary was the source of any of them, so this is not
 a post-compaction ritual; run it on any record that narrates earlier steps. The probe that
 settles the mechanism is replaying one case with the pass applied and counting the defects. The
-same shape without a compaction: rb-12990.
+same shape without a compaction: rb-12990@ayoai-mind.
 
 ---
 

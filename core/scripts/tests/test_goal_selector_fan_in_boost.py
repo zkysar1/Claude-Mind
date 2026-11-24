@@ -32,8 +32,9 @@ Contracts pinned:
     naming one blocker through both fields is ONE edge.
   * SIZING (guard-1895 (2)): the 3-HIGH lift exceeds the measured noise width,
     because an intervention smaller than the noise looks like a fix and is not.
-  * THE CAP holds the lift BELOW directive_boost's 4.5 raw ceiling, so a fresh
-    USER directive still outranks a machine-derived fan-in.
+  * THE CAP holds the lift BELOW the 4.5 one 3.0-raw directive adds at the seed
+    weight (a reference point, not a ceiling: directive_boost is an unclamped
+    sum), so a single fresh USER directive still outranks a machine-derived fan-in.
   * enabled=false -> byte-identical no-op; boost-only (no score is lowered).
   * the shipped aspirations.yaml fan_in_boost block loads (default ON).
 
@@ -87,7 +88,9 @@ CFG = {
 # exploration_noise ~ U(0, 1.220) over 100% of candidates. The pass must clear it.
 MEASURED_NOISE_WIDTH = 1.220
 
-# directive_boost's raw ceiling. A machine-derived graph term must stay under it.
+# The 4.5 one 3.0-raw directive adds at the seed weight (a reference point, not a
+# ceiling: directive_boost is an unclamped sum). A machine-derived graph term must
+# stay under it.
 DIRECTIVE_BOOST_RAW_MAX = 4.5
 
 

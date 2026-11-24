@@ -34,6 +34,11 @@ from _stdio import reconfigure_stdio  # noqa: E402
 reconfigure_stdio()
 
 
+# Recorded for a file the review has no Phase 1 hash for. sha1[:12] is 12 hex characters,
+# so this value can never equal a computed signature.
+NO_SNAPSHOT = "no-snapshot"
+
+
 def file_sig(rel_path, root):
     """sha1[:12] of a file's content with CRLF read as LF; None if unreadable.
 
@@ -71,6 +76,14 @@ def compute_signatures(files, root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--files-json", help="JSON array of paths; default: read stdin")
+    ap.add_argument("--snapshot-to", metavar="PATH",
+                    help="also write the computed dict to PATH (Phase 1: the hashes of the files as they are "
+                         "about to be reviewed, g-115-11266)")
+    ap.add_argument("--from-snapshot", metavar="PATH",
+                    help="print the dict stored at PATH, limited to the given files, instead of hashing the "
+                         "current files (Phase 5b: the review-time hashes). A missing or unreadable snapshot, "
+                         "or a file the snapshot lacks, prints the no-snapshot sentinel for it and a warning, "
+                         "so the reader counts it not covered rather than covered whatever it holds")
     args = ap.parse_args()
     raw = args.files_json if args.files_json is not None else sys.stdin.read()
     try:
@@ -81,8 +94,31 @@ def main():
     if not isinstance(files, list):
         print("{}")
         return 0
+    if args.from_snapshot:
+        try:
+            with open(args.from_snapshot, encoding="utf-8") as fh:
+                stored = json.load(fh)
+            if not isinstance(stored, dict):
+                raise ValueError("not a JSON object")
+        except (OSError, ValueError) as exc:
+            # A record with no signatures counts its files as covered whatever they hold (the
+            # reader's path-only branch), so a missing snapshot would suppress a partner review of any
+            # later edit. A sentinel no hash equals makes the reader take the sig_conflict branch
+            # instead: not covered, fails toward review ().
+            print(f"_fresh_eyes_signatures: no usable snapshot at {args.from_snapshot} ({exc}); "
+                  f"recording {NO_SNAPSHOT!r} for each file, so a later edit is not read as covered", file=sys.stderr)
+            print(json.dumps({p: NO_SNAPSHOT for p in files if isinstance(p, str) and p.strip()}))
+            return 0
+        print(json.dumps({p: stored.get(p, NO_SNAPSHOT) for p in files if isinstance(p, str) and p.strip()}))
+        return 0
     root = os.environ.get("PROJECT_ROOT") or os.getcwd()
-    print(json.dumps(compute_signatures(files, root)))
+    sigs = compute_signatures(files, root)
+    if args.snapshot_to:
+        staging = args.snapshot_to + ".tmp"
+        with open(staging, "w", encoding="utf-8") as fh:
+            json.dump(sigs, fh)
+        os.replace(staging, args.snapshot_to)
+    print(json.dumps(sigs))
     return 0
 
 

@@ -178,12 +178,13 @@ def _write_receipts(ctx, channel: str, reader: str, reader_sid: str,
             written += 1
         if new_rows:
             history.snapshot(sidecar, base, agent, summary=label)
-            # s5c (own-cloud): append each read-row through the backend so
-            # the sidecar reaches S3. LocalBackend = identical raw open('a')
-            # appends (one per row, same bytes/order). N is the unread count
-            # (small); on own-cloud each is a fenced read+append+PUT.
-            for row in new_rows:
-                get_backend().append_jsonl_record(sidecar, row)
+            # s5c (own-cloud): append the read-rows through the backend so
+            # the sidecar reaches S3, as ONE call (). On own-cloud a
+            # per-row append is a fenced read+append+whole-object PUT of a 0.6
+            # to 0.9 MB ledger, so N rows cost N PUTs; append_jsonl_records is
+            # one read-modify-write whatever N is. LocalBackend writes the same
+            # bytes in the same order as N singular appends.
+            get_backend().append_jsonl_records(sidecar, new_rows)
             changelog.append(base, agent, sidecar, "edit",
                              summary=label, lines_changed=len(new_rows))
             _jsonl_cache().invalidate(sidecar)

@@ -114,3 +114,82 @@ def test_mutation_root_joined_world_path_misses_the_amend(tmp_path, monkeypatch)
         except OSError:
             return None
     assert _amended_world_file_verdict(tmp_path, monkeypatch, root_joined) == "yes:self"
+
+
+# ── : the hashes are those of REVIEW time, not of Phase 5b time ──
+
+def _cli(tmp_path, *args, files):
+    import json
+    import subprocess
+    r = subprocess.run([sys.executable, str(CORE_SCRIPTS / "_fresh_eyes_signatures.py"), *args,
+                        "--files-json", json.dumps(files)],
+                       capture_output=True, text=True, cwd=str(tmp_path),
+                       env={**os.environ, "PROJECT_ROOT": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout), r.stderr
+
+
+def test_an_edit_between_review_and_phase_5b_records_the_reviewed_hash(tmp_path):
+    (tmp_path / "t.py").write_bytes(b"v = 1\n")
+    snap = tmp_path / "snap.json"
+    reviewed, _ = _cli(tmp_path, "--snapshot-to", str(snap), files=["t.py"])
+    (tmp_path / "t.py").write_bytes(b"v = 2  # a fix landed after the review\n")
+    recorded, _ = _cli(tmp_path, "--from-snapshot", str(snap), files=["t.py"])
+    today, _ = _cli(tmp_path, files=["t.py"])  # what Phase 5b did before: hash the current file
+    assert recorded == reviewed
+    assert recorded["t.py"] != today["t.py"]
+
+
+def test_with_no_intervening_edit_the_record_is_unchanged(tmp_path):
+    (tmp_path / "t.py").write_bytes(b"v = 1\n")
+    snap = tmp_path / "snap.json"
+    _cli(tmp_path, "--snapshot-to", str(snap), files=["t.py"])
+    recorded, _ = _cli(tmp_path, "--from-snapshot", str(snap), files=["t.py"])
+    today, _ = _cli(tmp_path, files=["t.py"])
+    assert recorded == today
+
+
+def test_a_missing_snapshot_records_a_sentinel_not_a_hash_of_unreviewed_text(tmp_path):
+    (tmp_path / "t.py").write_bytes(b"v = 1\n")
+    recorded, err = _cli(tmp_path, "--from-snapshot", str(tmp_path / "absent.json"), files=["t.py"])
+    assert recorded == {"t.py": _fresh_eyes_signatures.NO_SNAPSHOT} and "no usable snapshot" in err
+
+
+def test_a_record_written_with_no_snapshot_does_not_cover_a_later_edit(tmp_path):
+    """: the writer's output with no snapshot, read by the consumer. An empty sigs dict
+    took the path-only branch and counted every file covered whatever it held, suppressing a
+    partner review of any later edit."""
+    (tmp_path / "t.py").write_bytes(b"v = 2  # edited after the review\n")
+    recorded, _ = _cli(tmp_path, "--from-snapshot", str(tmp_path / "absent.json"), files=["t.py"])
+    today = _fresh_eyes_signatures.file_sig("t.py", str(tmp_path))
+    record = {"files_set": {"t.py"}, "sigs": recorded, "source": "self"}
+    assert _fresh_eyes_coverage_check.evaluate_coverage(["t.py"], {"t.py": today}, [record])[3] == "no"
+
+
+def test_a_snapshot_missing_one_requested_file_records_the_sentinel_for_it(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"a\n")
+    snap = tmp_path / "snap.json"
+    _cli(tmp_path, "--snapshot-to", str(snap), files=["a.py"])
+    recorded, _ = _cli(tmp_path, "--from-snapshot", str(snap), files=["a.py", "b.py"])
+    assert recorded["b.py"] == _fresh_eyes_signatures.NO_SNAPSHOT and recorded["a.py"] != recorded["b.py"]
+
+
+def test_the_snapshot_is_limited_to_the_files_asked_for(tmp_path):
+    (tmp_path / "a.py").write_bytes(b"a\n")
+    (tmp_path / "b.py").write_bytes(b"b\n")
+    snap = tmp_path / "snap.json"
+    _cli(tmp_path, "--snapshot-to", str(snap), files=["a.py", "b.py"])
+    recorded, _ = _cli(tmp_path, "--from-snapshot", str(snap), files=["a.py"])
+    assert list(recorded) == ["a.py"]
+
+
+def test_consumer_treats_a_record_holding_post_edit_hashes_as_covering_the_edited_file(tmp_path):
+    """The measured half of  outcome 1: a record whose hash equals the file's CURRENT
+    (post-edit) content makes evaluate_coverage return a covering verdict, so a partner's review
+    of that code is suppressed. This is why the hash must be the reviewed one."""
+    (tmp_path / "t.py").write_bytes(b"v = 2  # post-edit\n")
+    sig = _fresh_eyes_signatures.file_sig("t.py", str(tmp_path))
+    record = {"files_set": {"t.py"}, "sigs": {"t.py": sig}, "source": "peer:omni"}
+    assert _fresh_eyes_coverage_check.evaluate_coverage(["t.py"], {"t.py": sig}, [record])[3] == "yes:peer"
+    reviewed = {"files_set": {"t.py"}, "sigs": {"t.py": "0" * 12}, "source": "peer:omni"}
+    assert _fresh_eyes_coverage_check.evaluate_coverage(["t.py"], {"t.py": sig}, [reviewed])[3] == "no"

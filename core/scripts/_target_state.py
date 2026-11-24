@@ -1065,6 +1065,25 @@ _SEARCH_SKIP_DIRS = {
 }
 _SEARCH_MAX_MATCHES = 6  # cap basename-search output to keep probe cheap.
 
+
+def _prune_search_dirs(search_root, cur, dirs):
+    """Directories a basename or class search may descend into ().
+
+    Beyond the static skip set, an agent's `temp/` store is never source: it is
+    scratch that grows without bound (one agent's held 139,620 directories, so a
+    single bare-basename resolution walked 143,352 directories and took 10 s).
+    Only `<search_root>/agents/<name>/temp` is pruned, so a repository that has
+    its own `temp` directory is still searched.
+    """
+    keep = [d for d in dirs if d not in _SEARCH_SKIP_DIRS and not d.startswith(".")]
+    try:
+        rel = Path(cur).relative_to(search_root).parts
+    except ValueError:
+        return keep
+    if len(rel) == 2 and rel[0] == "agents":
+        keep = [d for d in keep if d != "temp"]
+    return keep
+
 #  inference fallback: when the goal text mentions class-shaped
 # identifiers but no explicit file path (the  failure mode), walk
 # search_roots looking for files where >=_INFER_MIN_IDENTIFIERS distinct
@@ -1143,8 +1162,7 @@ def _scan_root_for_co_occurrence(root_resolved, id_patterns, max_files,
     file_hits = []
     scanned = 0
     for cur, dirs, files in os.walk(root_resolved):
-        dirs[:] = [d for d in dirs
-                   if d not in _SEARCH_SKIP_DIRS and not d.startswith(".")]
+        dirs[:] = _prune_search_dirs(root_resolved, cur, dirs)
         for f in files:
             _, ext = os.path.splitext(f)
             if ext.lower() not in _INFER_FILE_EXTS:
@@ -1374,7 +1392,7 @@ def _resolve_target_paths(project_root, rel_path, allowed_roots=None):
         return []
     matches = []
     for root, dirs, files in os.walk(project_root_resolved):
-        dirs[:] = [d for d in dirs if d not in _SEARCH_SKIP_DIRS and not d.startswith(".")]
+        dirs[:] = _prune_search_dirs(project_root_resolved, root, dirs)
         if basename in files:
             matches.append(Path(root) / basename)
             if len(matches) >= _SEARCH_MAX_MATCHES:

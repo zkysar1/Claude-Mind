@@ -93,7 +93,7 @@ diary-archival claims only:
 - `execution-diary.py` declares exactly `append, read, summary, trim` (plus
   `phase_start`/`phase_end`); `archive|rotate` match ZERO times across all 21,813
   bytes. `execution-diary.sh` is `exec python3 execution-diary.py` — direct, NOT
-  daemon-routed — so the `.py` is the live implementation (guard-742 does not apply).
+  daemon-routed — so the `.py` is the live implementation (guard-742@ayoai-mind does not apply).
 - No `execution-diary-session-*.jsonl` exists on this box, against a positive
   control of 7 live `execution-diary.jsonl` files. No code anywhere produces that
   filename; the only two references were prose here and in `compact-recovery.md`

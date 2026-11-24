@@ -283,15 +283,11 @@ def _append_receipts(channel, reader, reader_sid, msg_ids, kind=""):
     # same agent is a no-op (idempotent). Cross-agent re-marks still write.
     seen = _load_read_msg_ids(channel, reader, kind or None)
 
-    from _fileops import locked_append_jsonl
-    written = 0
+    from _fileops import locked_append_jsonl_many
+    rows = []
     for mid in msg_ids:
         if mid in seen:
             continue
-        # locked_append_jsonl takes ONE item per call; loop here. For prime's
-        # typical batch (a few coordination posts), this is sub-ms per row.
-        # If batch sizes ever grow large, swap to locked_write_jsonl(read-
-        # modify-write append) to acquire the lock once.
         row = {
             "msg_id": mid,
             "reader_agent": reader,
@@ -302,9 +298,12 @@ def _append_receipts(channel, reader, reader_sid, msg_ids, kind=""):
             # Appended LAST and only on a HANDLED row, so a SHOWN row stays
             # byte-identical to every row written before .
             row["kind"] = kind
-        locked_append_jsonl(sidecar, row)
+        rows.append(row)
         seen.add(mid)
-        written += 1
+    # ONE lock, ONE backend write for the batch (): on own-cloud a
+    # per-row append re-PUTs the whole 0.6 to 0.9 MB ledger once per row.
+    locked_append_jsonl_many(sidecar, rows)
+    written = len(rows)
     return written
 
 def cmd_mark_read(args):

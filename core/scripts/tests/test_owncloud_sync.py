@@ -166,6 +166,7 @@ def _sml(name, *mid):
     "runner-heartbeat", "loop-active", "stop-requested",
     "background-jobs.yaml", "pending-agents.yaml",   # registered machine_local (have ext)
     "retrieval-session.json", "context-budget.json", "aspirations-compact.json",
+    "statusline-payload-keys.json",   # : every box rewrites it, so each keeps its own copy
     "recovery-notice",
 ])
 def test_session_machine_local_excluded(name):
@@ -2347,6 +2348,121 @@ def test_pull_sweep_in_sync_prefilter_skips_head(tmp_path, monkeypatch):
     assert stats["pulled"] == 0
     assert calls["stat"] == 0, "in-sync pre-filter must avoid per-file HEADs"
     assert stats["in_sync"] == stats["scanned"] > 0
+
+
+class _IsolatedFakeBackend(FakeBackend):
+    """FakeBackend plus the isolated lister the real backend has ().
+
+    The S3-side dict is split into the root's own keys and its top-level children the way
+    OwnCloudBackend.list_objects_isolated does it. A child named in failing raises after
+    rows_before of its rows, so a test can see what the sweep keeps of it, and a root named in
+    split_fails raises from the lister itself (the split listing failed). The flat walk is a
+    tripwire: a sweep that still calls it on a backend that isolates is not isolating."""
+
+    def __init__(self, roots, failing=(), rows_before=0, split_fails=()):
+        super().__init__(roots)
+        self.failing = set(failing)
+        self.rows_before = rows_before
+        self.split_fails = set(split_fails)
+        self.skip_dir_seen = None
+
+    def list_objects(self, path):
+        raise AssertionError("pull_sweep walked the root flat on a backend that isolates")
+
+    def list_objects_isolated(self, path, skip_dir=None):
+        self.skip_dir_seen = skip_dir
+        if Path(path).name in self.split_fails:
+            raise TimeoutError("split page timed out")
+        prefix = str(path).replace("\\", "/").rstrip("/") + "/"
+        rows, failures, seen = [], [], {}
+        for k, b in sorted(self.s3.items()):
+            kk = str(k).replace("\\", "/")
+            if not kk.startswith(prefix):
+                continue
+            rel = kk[len(prefix):]
+            child = rel.split("/")[0] if "/" in rel else None
+            if child is not None and skip_dir is not None and skip_dir(child):
+                continue
+            if child in self.failing:
+                seen[child] = seen.get(child, 0) + 1
+                if seen[child] > self.rows_before:
+                    if seen[child] == self.rows_before + 1:
+                        failures.append((child, TimeoutError("page never answered")))
+                    continue
+            rows.append((rel, '"' + _md5(b) + '"', len(b)))
+        return rows, failures
+
+
+def test_pull_sweep_failed_child_listing_costs_only_that_child(tmp_path, monkeypatch, capsys):
+    """: one page that never answers used to raise out of the flat walk and drop the
+    WHOLE root, including children that sort after it. With the isolated lister the failed child
+    is named in the error list and every other child still pulls."""
+    roots = _build_tree(tmp_path)
+    be = _IsolatedFakeBackend(roots, failing=("audit-reports",))
+    _prime_baselines(be, monkeypatch, tmp_path)
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    w = tmp_path / "world"
+    be.s3[str(w / "audit-reports" / "g-1" / "slow.md")] = b"behind the slow page"
+    be.s3[str(w / "knowledge" / "peer-node.md")] = b"peer wrote this"
+    be.s3[str(w / "board" / "peer.jsonl")] = b'{"m":2}\n'
+    stats = _mod.pull_sweep(be)
+    assert (w / "knowledge" / "peer-node.md").read_bytes() == b"peer wrote this"
+    assert (w / "board" / "peer.jsonl").read_bytes() == b'{"m":2}\n'
+    assert not (w / "audit-reports").exists()
+    assert stats["pulled"] == 2
+    assert stats["errors"] == 1
+    err = stats["error_paths"][0]
+    assert err["path"] == str(w / "audit-reports")
+    assert err["phase"] == "pull-sweep-list" and err["exc"] == "TimeoutError"
+    assert "world" not in stats["pulled_roots"]     # the root was listed INCOMPLETE
+    assert "meta" in stats["pulled_roots"]
+    assert "audit-reports" in capsys.readouterr().err   # the operator-visible line names the child
+
+
+def test_pull_sweep_keeps_rows_listed_before_a_child_failed(tmp_path, monkeypatch):
+    """The rows a failing child listed before its failing page are real objects: they pull."""
+    roots = _build_tree(tmp_path)
+    be = _IsolatedFakeBackend(roots, failing=("audit-reports",), rows_before=1)
+    _prime_baselines(be, monkeypatch, tmp_path)
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    w = tmp_path / "world"
+    be.s3[str(w / "audit-reports" / "a.md")] = b"first page"
+    be.s3[str(w / "audit-reports" / "b.md")] = b"second page never answers"
+    stats = _mod.pull_sweep(be)
+    assert (w / "audit-reports" / "a.md").read_bytes() == b"first page"
+    assert not (w / "audit-reports" / "b.md").exists()
+    assert stats["errors"] == 1 and stats["pulled"] == 1
+
+
+def test_pull_sweep_hands_the_lister_its_walk_exclusion(tmp_path, monkeypatch):
+    """.composite/ (backend-private segment objects) is about a quarter of the world listing and
+    the sweep discarded every row of it after listing it: the exclusion predicate must reach the
+    lister so those pages are never requested."""
+    roots = _build_tree(tmp_path)
+    be = _IsolatedFakeBackend(roots)
+    _prime_baselines(be, monkeypatch, tmp_path)
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    w = tmp_path / "world"
+    be.s3[str(w / ".composite" / "aspirations.jsonl" / "asp-1" / "0.abc.jsonl")] = b"segment"
+    stats = _mod.pull_sweep(be)
+    assert be.skip_dir_seen is _mod._is_excluded_dir
+    assert not (w / ".composite").exists()
+    assert stats["errors"] == 0
+
+
+def test_pull_sweep_split_failure_still_costs_only_that_root(tmp_path, monkeypatch):
+    """The split listing failing raises out of the lister: that root is recorded, as before
+    g-115-15635, and the next root still pulls."""
+    roots = _build_tree(tmp_path)
+    be = _IsolatedFakeBackend(roots, split_fails=("world",))
+    _prime_baselines(be, monkeypatch, tmp_path)
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    be.s3[str(tmp_path / "meta" / "peer.yaml")] = b"meta peer"
+    stats = _mod.pull_sweep(be)
+    assert (tmp_path / "meta" / "peer.yaml").read_bytes() == b"meta peer"
+    assert stats["errors"] == 1
+    assert stats["error_paths"][0]["path"] == str(tmp_path / "world")
+    assert stats["pulled_roots"] == ["meta"]
 
 
 def test_pull_sweep_noop_on_local_backend(tmp_path, monkeypatch):

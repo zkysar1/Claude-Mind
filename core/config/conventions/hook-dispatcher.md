@@ -110,7 +110,7 @@ Same shape as `settings.json`'s `hooks` object plus a schema marker, read from
 - A hook definition moves between the registry and settings.json unchanged.
   Block order and hook order are kept, because the sequential harness runs them
   in that order.
-- Matching is the harnesses' own contract (rb-12503). `""` and `"*"` fire on
+- Matching is the harnesses' own contract (rb-12503@ayoai-mind). `""` and `"*"` fire on
   every tool. A matcher made only of name characters, spaces, `|` and `,` is a
   list of exact names. Anything else is an unanchored regular expression
   searched in each spelling of the tool name; an invalid one fires on nothing.
@@ -620,14 +620,14 @@ deterministic one (differences 1 to 3 above).
 - Windows is mostly untested: process-group start, `taskkill` and argv splitting
   differ. One measured result (2026-11-03, a served session on a Windows box
   with WSL installed): every child's bare `bash` resolved to the System32 WSL
-  launcher (guard-580) and the first tool call hung. `command_argv` now hands
+  launcher (guard-580@ayoai-mind) and the first tool call hung. `command_argv` now hands
   `Popen` the resolved bash. With that fixed the session ran its hooks through
   the dispatcher, but children with 5 s and 10 s timeouts timed out on several
   calls there.
 - Same-box A/B isolation for the pilot is unresolved. `--settings` MERGES with
   the project's settings and cannot remove project hooks, so two Bodies on one
   checkout cannot differ by settings. Claude Code re-reads settings mid-session
-  (rb-9625), so installing the pair reaches live sessions at their next tool
+  (rb-9625@ayoai-mind), so installing the pair reaches live sessions at their next tool
   call. Options: a separate checkout for the pilot Body, or a second box of the
   same class.
 - There is no checker for an INSTALLED pair beyond the shape rules, and where the
@@ -674,8 +674,8 @@ call is already known (Overhead) and only a slope gain can repay it.
 
 ## Cross-references
 
-- rb-12503 — the matcher contract; rb-12604 — the Zak-Code list-order semantics
-  (first deny stops the chain, rewrites threaded); rb-9625 — Claude Code re-reads
+- rb-12503@ayoai-mind — the matcher contract; rb-12604@ayoai-mind — the Zak-Code list-order semantics
+  (first deny stops the chain, rewrites threaded); rb-9625@ayoai-mind — Claude Code re-reads
   settings mid-session
 - `core/scripts/hook_helpers.py` — the deny and advisory vocabulary the children
   speak, and the bounded stdin read

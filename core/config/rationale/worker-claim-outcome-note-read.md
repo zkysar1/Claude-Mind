@@ -192,6 +192,20 @@ progress_note 23.7 KB, outcome_note 4.0 KB`; after, it adds `PUT BACK 14 TIME(S)
 ...` and the diagnosis line. Not measured: whether claimers act differently on the
 line, the same limit the notes banner has.
 
+## The entry brief: a record over 40k chars (g-115-15676)
+
+"Read every field WHOLE" assumed a record fits a Body's window. On 2026-11-23, 98 open
+records were over 40k chars, and one Body held a 109,812-char record on a 131k window.
+Its harness shows a command output past 30,000 chars as the first 2,000 plus a saved file,
+so every pass paid the record again: 2-3 reads of 84-98k per segment, and segments that
+compacted after 7, 16 and 31 calls. The largest repeat read was select-walk's own HELD line,
+which prescribed `--goal-field id <goal-id> --full` after every compaction.
+`guard-7076` names the fix: a cheap entry path, not a rewrite. Over 40k chars, claim-top
+and `worker_execute.py entry-brief` print each long field's start and END (append-ordered,
+so the END is the current ledger, `guard-2043`), `verification` whole, the newest
+`release_negatives`, and every skipped span with the command that prints exactly that span.
+At or under 40k nothing changes: the record prints whole.
+
 ## Cross-references
 
 - `g-115-6695` — this goal; relayed from `g-115-6468` by a worker Body

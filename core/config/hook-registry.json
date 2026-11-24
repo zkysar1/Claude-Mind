@@ -14,6 +14,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/task-output-read-advisory.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
+            "timeout": 10
           }
         ]
       },
@@ -69,6 +74,14 @@
             "timeout": 15,
             "needles": [
               "--tests"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/store-write-cat-gate.sh",
+            "timeout": 15,
+            "needles": [
+              "cat |[$][(]<"
             ]
           },
           {
@@ -187,6 +200,22 @@
             "timeout": 15,
             "needles": [
               "pgrep|pkill|(while|until).*sleep"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tail-devnull-wait-gate.sh",
+            "timeout": 15,
+            "needles": [
+              "tail.*/dev/null"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|aspirations-verify"
             ]
           }
         ]
@@ -437,6 +466,16 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
+            "timeout": 10
           }
         ]
       }

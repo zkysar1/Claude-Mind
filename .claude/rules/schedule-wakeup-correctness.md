@@ -98,7 +98,7 @@ wakeup fires only when the Skill chain breaks. Opt-out:
 resume that re-enters the loop body mid-iteration**, that turn's FIRST tool call
 MUST be the sentinel re-arm — restoring the net BEFORE any loop-entry work that
 could fail — THEN proceed to Phase -1.5. The gate approves it only while
-RUNNING. Incident traces (rb-4345 / g-115-2771 / g-115-5834):
+RUNNING. Incident traces (rb-4345@ayoai-mind / g-115-2771 / g-115-5834):
 `core/config/rationale/deadman-switch.md`.
 
 ### D. Using ScheduleWakeup for EXTERNAL polling the harness already tracks
