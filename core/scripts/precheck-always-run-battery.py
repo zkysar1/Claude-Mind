@@ -140,6 +140,105 @@ def _user_blocker_fp_view(payload):
     return view
 
 
+# --- HOLDING predicates () ----------------------------------------
+# A lane's optional `holding` key is a function payload -> str | None. It returns a
+# one-line reason when EVERY finding the lane raised is a mechanism working as designed,
+# with nothing left for a reader to decide now, and None otherwise. The finding is still
+# reported (iteration-open lists it under HOLDING every entry, so a change shows); it is
+# only counted out of the findings that need a disposition. Each predicate reads fields
+# the lane computed to say exactly this (a cooldown flag, a schedule verdict, a route)
+# and never re-derives the lane's own rule (guard-2676). A doubt counts the finding: a
+# missing key, a short list, a non-bool flag, a raise, or a lane that recorded a failure
+# is None (`_holding_for`). Narrowing what alerts is the silent direction, so every
+# predicate has a test that hands it one genuine action and expects the finding to count
+# (guard-3351). Why this class exists: core/config/rationale/iteration-open-ledger.md.
+
+
+def _every_candidate_on_cooldown(payload):
+    """How many candidates the lane listed, when every one of them is in its escalation
+    backoff, else None. The list must be the whole population (`candidate_count`) and a
+    row without `on_cooldown` is not a yes."""
+    cands = payload.get("candidates")
+    if not isinstance(cands, list) or not cands:
+        return None
+    count = payload.get("candidate_count")
+    if isinstance(count, int) and count != len(cands):
+        return None
+    if not all(isinstance(c, dict) and c.get("on_cooldown") is True for c in cands):
+        return None
+    return len(cands)
+
+
+def _handoff_aging_holding(payload):
+    n = _every_candidate_on_cooldown(payload)
+    if n is None or payload.get("fired") or payload.get("rerouted"):
+        return None
+    split = payload.get("lane_split")
+    if isinstance(split, dict) and split.get("mis_routed_count"):
+        return None
+    if any(c.get("mis_routed") for c in payload["candidates"]):
+        return None
+    return "%d aged handoff(s), every one already escalated and in its cooldown" % n
+
+
+def _inbox_alert_age_holding(payload):
+    n = _every_candidate_on_cooldown(payload)
+    if n is None or payload.get("fired"):
+        return None
+    return "%d aged alert(s), every one already escalated and in its cooldown" % n
+
+
+def _user_blocker_holding(payload):
+    """`all_clear` is `due and not batch`, so it reads False for the whole of every window
+    in which no digest is owed (guard-4620). Holding when the schedule was read, says no
+    digest is due, and no row would escalate or has failed."""
+    sched = payload.get("schedule")
+    if (not isinstance(sched, dict) or sched.get("read_ok") is not True
+            or sched.get("due") is not False):
+        return None
+    results = payload.get("results")
+    if not isinstance(results, list) or any(
+            not isinstance(r, dict) or r.get("action") in ("would_escalate", "escalated", "failed")
+            for r in results):
+        return None
+    until = sched.get("hours_until_next")
+    return "no digest is due (%s%s)" % (
+        sched.get("reason"), "" if until is None else "; next in %s h" % until)
+
+
+def _dependency_timeout_holding(payload):
+    """Every candidate sits under a declared owner-decided park: the lane records it and,
+    by design, posts and routes nothing for it (route == skip_owner_decided)."""
+    cands = payload.get("candidates")
+    if not isinstance(cands, list) or not cands:
+        return None
+    if (payload.get("blocked_view_measured") is not True or payload.get("escalated")
+            or payload.get("needs_user_notification")):
+        return None
+    if not all(isinstance(c, dict) and c.get("route") == "skip_owner_decided" for c in cands):
+        return None
+    return "%d dependency candidate(s), every one under a declared owner-decided park" % len(cands)
+
+
+def _holding_for(lane, payload):
+    """The reason this lane's finding is a mechanism holding as designed, or None. None is
+    the default and the safe answer: no `holding` key, a lane that recorded a failure, a
+    predicate that raises, or one that returns anything but a non-empty string."""
+    fn = lane.get("holding")
+    if fn is None:
+        return None
+    failed = payload.get("failed")
+    if isinstance(failed, list) and failed:
+        return None
+    try:
+        reason = fn(payload)
+    except Exception as exc:
+        sys.stderr.write("[always-run-battery] holding predicate of %s raised %s: %s -- the "
+                         "finding counts\n" % (lane["name"], type(exc).__name__, str(exc)[:120]))
+        return None
+    return reason if isinstance(reason, str) and reason else None
+
+
 # --- the registry -----------------------------------------------------------
 # INLINE ON PURPOSE. `_cadence_registry` is a module because six scripts import
 # it; this set has exactly one consumer, and a single-use registry module would
@@ -153,6 +252,9 @@ def _user_blocker_fp_view(payload):
 #   false   -- bool key, FALSE is a finding (an all_clear-style flag)
 # Every lane additionally treats a non-empty `failed` list as BOTH a finding and
 # an error, so a lane that half-worked is never reported as clean.
+# `holding` (optional, ) is the one per-lane FUNCTION: see the HOLDING
+# predicates above. It never changes what is a finding, only whether anything is left
+# for the reader to decide about it.
 #
 # COUNTS IN THE PROSE ABOVE ARE PROSE. `len(LANES)` is the only authority for
 # how many lanes this battery owns, and the report prints it at runtime. Seven
@@ -169,6 +271,7 @@ LANES = (
         "script": "inbox-alert-age-check.sh",
         "apply_flag": True,
         "finds": {"counts": ("candidate_count",), "lists": (), "false": ()},
+        "holding": _inbox_alert_age_holding,
         # `scanned` counts alerts looked at, a population the payload does not list
         # (: a fingerprint key must define the finding, not the scan).
         "fp_ignore": ("scanned",),
@@ -183,6 +286,7 @@ LANES = (
         # finding is all_clear == False. Reading `eligible` instead would fire on
         # every iteration: eligible counts rows in scope, not rows needing action.
         "finds": {"counts": (), "lists": (), "false": ("all_clear",)},
+        "holding": _user_blocker_holding,
         # . The verdict stands for a whole digest window, so what the next
         # entry must tell apart is the schedule and the sweep's actions: `fp_view` keeps
         # `results` as the set of per-goal actions. The population counters, `scanned` /
@@ -210,6 +314,7 @@ LANES = (
             # turns the silent zero into a finding.
             "false": ("blocked_view_measured",),
         },
+        "holding": _dependency_timeout_holding,
         # . `scanned` and `prose_only_dependencies` count populations the
         # payload does not list; the two `skipped_*` lists name goals that were
         # considered and are NOT findings (a goal that crosses the threshold moves
@@ -247,6 +352,7 @@ LANES = (
         "script": "handoff-aging-check.sh",
         "apply_flag": True,
         "finds": {"counts": ("candidate_count",), "lists": (), "false": ()},
+        "holding": _handoff_aging_holding,
         # Payload keys that move without the lane's state moving (; why
         # each is safe to leave out of the fingerprint:
         # core/config/rationale/iteration-open-ledger.md). Scan-volume counters
@@ -484,30 +590,43 @@ def _emit(report, as_json):
         return
 
     for e in report.get("findings", []):
+        if e.get("holding"):
+            print(f"▸ HOLDING: {e['name']} (phase {e['phase']}) "
+                  f"{', '.join(e['detail'])} -- {e['holding']}")
+            continue
         print(
             f"▸ FINDING: {e['name']} (phase {e['phase']}) {', '.join(e['detail'])}"
         )
     for b in report.get("blind", []):
         print(f"▸ BLIND: {b['name']} (phase {b['phase']}) — {b['reason']}")
 
-    n_find = len(report.get("findings", []))
+    # A HOLDING finding () is reported and needs no disposition: n_find counts the rest.
+    n_hold = sum(1 for e in report.get("findings", []) if e.get("holding"))
+    n_find = len(report.get("findings", [])) - n_hold
     n_reg = report.get("lanes_registered", 0)
     mode = report.get("mode")
     comp = report.get("completeness")
 
-    if n_find == 0 and comp == "complete":
+    if n_find == 0 and n_hold == 0 and comp == "complete":
         print(f"[always-run-battery] all {n_reg} lanes clean (mode={mode})")
-    elif n_find == 0:
+    elif n_find == 0 and n_hold == 0:
         # guard-4093: this is the sentence that must NOT read like "all clear".
         print(
             f"[always-run-battery] NO FINDINGS REACHED — {len(report.get('blind', []))} "
             f"of {n_reg} lanes blind, so this is UNREACHABLE, not clean "
             f"(mode={mode})"
         )
+    elif n_find == 0:
+        print(
+            f"[always-run-battery] no finding needs disposition; {n_hold} holding "
+            f"(no action available now) / {n_reg} lanes "
+            f"(mode={mode}, completeness={comp})"
+        )
     else:
         print(
             f"[always-run-battery] {n_find} finding / {n_reg} lanes "
             f"(mode={mode}, completeness={comp})"
+            + (f"; {n_hold} holding (no action available now)" if n_hold else "")
         )
 
 
@@ -567,6 +686,9 @@ def run(as_json=False, apply=False, lane_runner=None) -> int:
             fp = _lane_fp(lane, payload)
             if fp:
                 item["fp"] = fp
+            holding = _holding_for(lane, payload)
+            if holding:
+                item["holding"] = holding
             report["findings"].append(item)
 
     # guard-4093: two ORTHOGONAL fields. ANY blind lane -> partial; never "if all

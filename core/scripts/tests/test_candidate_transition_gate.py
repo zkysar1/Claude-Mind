@@ -43,7 +43,9 @@ WHAT THIS SUITE PINS:
 
 Test-hygiene seams (why this file looks the way it does; guard-955, g-115-5753):
 
-  * GATE_LOG_ALLOW_PYTEST=1 is exported at module import: without it the
+  * GATE_LOG_ALLOW_PYTEST=1 is set per test by an autouse fixture (it was set
+    at module import until g-115-13537, which left it on for every later test
+    in the process, guard-1167): without it the
     gate's own pytest suppression (g-115-5753, the guard-1041 pattern)
     correctly WAIVES ledger writes for this very test process — and the
     waiver would read as "no ledger row" on a transition that did commit.
@@ -87,17 +89,20 @@ DAEMON_PATH = (PROJECT_ROOT / "mind_api" / "src" / "endpoints"
 UPDATE_WRAPPER = CORE_SCRIPTS / "aspirations-update-goal.sh"
 LEDGER_NAME = "candidate-grooming-ledger.jsonl"
 
-# This suite ASSERTS on ledger rows, so it opts in to the gate's writer
-# under pytest (see module docstring). Tests that need the suppression
-# ACTIVE remove the flag via monkeypatch.
-os.environ["GATE_LOG_ALLOW_PYTEST"] = "1"
-
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(CORE_SCRIPTS))
 
 from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash")
 from _daemon_fixture import DaemonFixture  # noqa: E402
 from gates import candidate_transition as ct  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _allow_ledger_writes(monkeypatch):
+    """This suite ASSERTS on ledger rows, so it opts in to the gate's writer
+    under pytest (see module docstring), per test. Tests that need the
+    suppression ACTIVE remove the flag via monkeypatch."""
+    monkeypatch.setenv("GATE_LOG_ALLOW_PYTEST", "1")
+
 
 AGENT = "alpha"
 MY_SID = "99999999-0000-4000-8000-999999999999"

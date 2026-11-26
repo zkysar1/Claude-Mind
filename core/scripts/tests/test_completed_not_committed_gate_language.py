@@ -38,6 +38,9 @@ _spec.loader.exec_module(cnc)  # type: ignore[union-attr]
     "Holding until #204 merges.",
     "This has a precondition: the schema migration must run first.",
     "DO NOT MERGE",                       # case-insensitivity
+    # A heading that ends the line: "until" is followed by a newline, not a space.
+    "## Draft until\n\nThis PR is opened as a draft. It merges only in its turn.",
+    "Draft until\r\n\r\nreview and CI are green",
 ])
 def test_gate_language_is_detected(body):
     assert cnc.pr_declares_merge_gate(body) is True

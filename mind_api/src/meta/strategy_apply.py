@@ -105,6 +105,26 @@ def _persist(ctx, path: Path, data: Any) -> None:
         changelog.append(base_dir, agent, path, "edit")
 
 
+def _normalize_heuristics(raw):
+    """Coerce a heuristics field to a list of dicts ().
+
+    MIRRORS core/scripts/strategy-apply.py::_normalize_heuristics (g-001-65), which
+    this daemon twin never carried. A heuristics list can hold a non-dict element: an
+    empty list serialised as the string "[]" iterates as bare characters, and a
+    backpressure rollback of a list APPEND used to write a placeholder scalar into the
+    slot. Every consumer below calls `.get` / `in` on each element, so one such
+    element raised AttributeError / TypeError out of match AND migrate, and the
+    strategy -> execution feedback loop (times_applied) stopped for good.
+
+    Coerce a non-list to [] and drop the non-dict entries, exactly as the CLI does. A
+    write that follows persists the normalised list, so a placeholder is dropped by
+    the next write that happens anyway; a read-only call leaves the file untouched.
+    """
+    if not isinstance(raw, list):
+        return []
+    return [h for h in raw if isinstance(h, dict)]
+
+
 def _load(ctx, file_tuple, force_fresh: bool = False):
     path = ctx.paths.meta / file_tuple[0]
     from storage_backend import get_backend
@@ -121,7 +141,7 @@ def _load(ctx, file_tuple, force_fresh: bool = False):
         return path, None, []
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    heuristics = data.get(file_tuple[1], []) or []
+    heuristics = _normalize_heuristics(data.get(file_tuple[1], []))
     return path, data, heuristics
 
 

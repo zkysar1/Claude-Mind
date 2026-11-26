@@ -423,7 +423,7 @@ IF displacement_seen:
 # Consumes the `pending_phase_6_spark` WM slot written by TWO producers:
 # (1) recurring-close.sh EARLY (line 372/1359, right after OUTCOME
 # classification, BEFORE the four phases) — deliberate: an aborted close costs
-# one TTL-bounded redundant spark, a lost one is silent. PRESENCE IS NOT
+# one redundant spark, a lost one is silent. PRESENCE IS NOT
 # COMPLETION: test a close with achievedCount, never this slot (occ127).
 # (2) iteration-close.sh do_state_update for NON-recurring deep
 # completions (g-115-2416 origin — script-enforced parity; the sentinel WRITE
@@ -433,42 +433,21 @@ IF displacement_seen:
 # Phase 6 for non-recurring deep closes rode on LLM memory alone and drifted,
 # observed miss g-115-2404). Both producers emit a stdout imperative AND the sentinel;
 # spark-fire-dedup makes in-turn firing + sentinel consumption idempotent.
-# When recurring-close.sh's wall-clock
-# exceeds the Bash 2-minute timeout the call backgrounds, the harness fires
-# the stop hook before bg completes, and the LLM re-enters /aspirations loop
-# never seeing the stdout outcome-aware imperative — Phase 6 spark was
-# silently bypassed on deep recurring closes (observed 2/2: g-115-760
-# bfzr7dvyk + g-115-754 bo42a8rld). This consumer decouples Phase 6
-# dispatch from bg-completion: the sentinel persists on disk, visible to
-# next-iteration entry regardless of when recurring-close.sh's stdout
-# arrives.
-#
 # Sentinel-lifecycle pattern (rb-428): wm-read → if non-null → action →
-# clear via `echo null | verified-wm-set.sh`. One-shot. Lifecycle below.
-#
-# The clear routes through verified-wm-set.sh, not a bare wm-set.sh
-# (g-115-3698). THIS slot is the specimen the defect was measured on: a clear
-# that did not land left the sentinel SET, and because the write was
-# fire-and-forget nothing noticed — the next iteration re-entered this consumer
-# against already-handled state. It was distinguishable from a producer re-arm
-# only because `set_at` was UNCHANGED, which is a forensic accident, not a
-# signal anyone can rely on. verified-wm-set.sh writes, reads the slot back,
-# asserts equality, retries once, and fails loud. rc alone is not sufficient;
-# the read-back is the assertion. All four clears below share this rationale —
-# it is stated once, here.
+# clear via `echo null | verified-wm-set.sh`, which reads the slot back (g-115-3698). One-shot; all four clears below.
+# Rationale (WHY the sentinel outlives a backgrounded close, why each clear is read back, why a deep sentinel is never cleared on its TTL): core/config/rationale/pending-phase-6-spark-consumer.md
 signal = Phase -0.5a0 battery payload for pending_phase_6_spark
          (fallback only if battery errored: Bash: wm-read.sh pending_phase_6_spark --json)
 IF signal is not null:
     expires_at = signal.get("expires_at")
     now_iso    = current ISO timestamp
-    IF expires_at AND now_iso > expires_at:
-        # Sentinel aged past its 60-min TTL — log + clear silently. Possible
-        # cause: ran during a long pause or pre-existing stale entry. Do NOT
-        # fire Phase 6 spark on stale signals — they may not reflect current
-        # work.
-        Output: "▸ PENDING-PHASE-6-SPARK: expired (set {expires_at}, age > 60min) — clearing without action"
-        Bash: `echo 'null' | verified-wm-set.sh pending_phase_6_spark`
-    ELIF signal.outcome == "deep":
+    expired    = (expires_at is set AND now_iso > expires_at)
+    # A deep sentinel is never cleared on its TTL alone (g-115-13639, guard-2620): expiry
+    # is a clock event, not a measurement. set_at is written when the close STARTS, so a
+    # close longer than 60 min outruns the TTL and is consumed expired (observed once: a
+    # 62 min close, consumed 2 min late, spark still owed). The dedup check reads the
+    # firing record, so it tells that slow close from a stale sentinel; it runs first.
+    IF signal.outcome == "deep":
         # Dedup against the fast-stdout-path double-fire (g-115-1203).
         # recurring-close.sh writes THIS sentinel AND emits a stdout outcome-
         # aware imperative. On the fast path the LLM already fired
@@ -508,9 +487,13 @@ IF signal is not null:
         # belongs to; neither helps when there is NO RECORD, and a fire that was
         # never recorded returns "fire" forever. Rationale + incident: that
         # script's `check --help`.
-        Bash: dedup=$(bash core/scripts/wm-read.sh spark_fired_session --json | py -3 core/scripts/spark-fire-dedup.py check {signal.goal_id} --sentinel-set-at "{signal.set_at}" --producer "{signal.producer}" --occurrence-start "{signal.occurrence_started_at}" --diary-file "agents/$MIND_AGENT/session/execution-diary.jsonl")
+        # --consumed-at (g-115-13639): the window's upper bound is set_at plus the 60-min TTL,
+        # and a close longer than that fires its spark when the close ENDS, past the bound.
+        # The flag lifts the bound to the moment of consumption (never lowers it), so that
+        # spark still counts and a late consumer does not fire it twice.
+        Bash: dedup=$(bash core/scripts/wm-read.sh spark_fired_session --json | py -3 core/scripts/spark-fire-dedup.py check {signal.goal_id} --sentinel-set-at "{signal.set_at}" --producer "{signal.producer}" --occurrence-start "{signal.occurrence_started_at}" --diary-file "agents/$MIND_AGENT/session/execution-diary.jsonl" --consumed-at "$(date +%Y-%m-%dT%H:%M:%S)")
         IF dedup == "skip":
-            Output: "▸ PENDING-PHASE-6-SPARK: dedup-skip for {signal.goal_id} — spark already fired in-turn (fast-stdout path) at/after this sentinel's set_at; clearing sentinel without re-firing (g-115-1203 / g-115-1404)"
+            Output: "▸ PENDING-PHASE-6-SPARK: dedup-skip for {signal.goal_id} — spark already fired in-turn (fast-stdout path) at/after this sentinel's set_at; clearing sentinel without re-firing (g-115-1203 / g-115-1404; expired={expired})"
             Bash: `echo 'null' | verified-wm-set.sh pending_phase_6_spark`
         ELSE:
             # "fire" — bg-timeout path: no in-turn fire, so the set_at
@@ -519,13 +502,17 @@ IF signal is not null:
             # Fire Phase 6 spark for the named recurring goal. The sentinel
             # carries goal_id + source + summary so the spark handler has the
             # context that the in-bg stdout would have provided.
-            Output: "▸ PENDING-PHASE-6-SPARK: outcome=deep for {signal.goal_id} — firing Skill(aspirations-spark) before precheck"
+            Output: "▸ PENDING-PHASE-6-SPARK: outcome=deep for {signal.goal_id} — firing Skill(aspirations-spark) before precheck (expired={expired})"
             invoke /aspirations-spark with: goal_id={signal.goal_id},
                                             source={signal.source},
                                             outcome_class=deep,
                                             summary={signal.summary}
             # Clear AFTER spark dispatch (one-shot).
             Bash: `echo 'null' | verified-wm-set.sh pending_phase_6_spark`
+    ELIF expired:
+        # A non-deep sentinel owes no spark, so its age only picks the log line.
+        Output: "▸ PENDING-PHASE-6-SPARK: expired (set {expires_at}, age > 60min) — clearing without action"
+        Bash: `echo 'null' | verified-wm-set.sh pending_phase_6_spark`
     ELSE:
         # outcome=routine — Phase 6 is skipped by the standard skip-rule.
         # Clear silently; the sentinel just records the close attempt.

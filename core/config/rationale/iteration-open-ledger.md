@@ -292,6 +292,68 @@ any of these should refine its list from a measurement.
   iteration: a worker has no ledger and its banner is not the reducer's. The 50,000-token
   reading stands unmeasured against the new behaviour until one does. Carried by g-378-14173.
 
+## The HOLDING class (g-115-7285)
+
+The ledger above collapses a finding a READER already decided about. It cannot help the finding
+that needs no decision at all: a mechanism working as designed re-fires with the same content
+at every entry, so a count of "N finding(s) need disposition" that is nearly always benign
+trains the reader to skip the list, and the one finding that is real inherits the weight of
+the standing ones. Measured: every finding of an entry was benign on one box (2026-08-22, 3 of
+3) and on a second (2026-08-25, 3 of 3 in the entry read), 7 of 9 on a third (2026-09-24), and
+3 of 3 again on 2026-11-24 (below). One
+of the benign-looking lines was not benign (a flag that mandated an action, rendered as a
+bare count), which is why the class is narrow and each member is a positive test, not a name.
+
+**What it is.** A lane in the always-run battery may carry `holding`, a function from the
+lane's own payload to a one-line reason or None. The battery attaches the reason to the finding
+(`holding: <reason>`); iteration-open prints that finding under a HOLDING heading, keeps it out
+of the ledger, counts it out of "N finding(s) need disposition" and out of the PRECHECK-SKILL
+verdict's findings to dispose, and names the holding count on the verdict line. A report with
+only HOLDING rows reads "no finding needs disposition; N holding", never "all clean": a holding
+lane is not a clean lane.
+
+**Why a predicate on the payload and not a recorded no-op.** A `--dispose` is a claim made once
+and re-applied from memory (guard-6142), so it is bounded to 3 entries and 24 h. A holding
+predicate is evaluated on the FRESH payload at every entry: the moment one candidate leaves its
+cooldown, or the digest falls due, the same lane prints as an ordinary finding in the same
+entry. The two are orthogonal, and a holding row never enters the ledger (it has nothing to
+disposition and no fingerprint for a `--dispose` to attach to).
+
+**Which lanes, and what each reads** (measured on one box, 2026-11-24, dry run):
+
+| Lane | Finding | Holding when | 2026-11-24 reading |
+|---|---|---|---|
+| user-blocker-escalation-check | `all_clear=False` | `schedule.read_ok` is true, `schedule.due` is false, and no result row is `would_escalate`, `escalated` or `failed`. `all_clear` is `due and not batch`, so it is false for the whole of every window with no digest owed (guard-4620) | due false, within_cadence, 68.2 h since the last digest, 16 rows would_wait |
+| handoff-aging-check | `candidate_count=N` | the candidate list is the whole population, every row has `on_cooldown` true, and nothing was fired, re-routed or mis-routed | 7 of 7 on cooldown |
+| inbox-alert-age-check | `candidate_count=N` | same, with nothing fired | 0 candidates, no finding |
+| dependency-timeout-check | `candidates=N` | every candidate's `route` is `skip_owner_decided`, the view was measured, and nothing was escalated or queued for notification. Any other route (`notify_user`, `boost_root`, `log_only`) is an action or a post, never holding | 1 of 1 under an owner-decided park |
+
+**The direction of doubt, per guard-3351.** Narrowing what alerts is the silent direction, so
+(1) every predicate has committed tests that hand it one genuine action (a candidate off its
+cooldown, a digest due with an escalating row, a route that notifies) and expect a counting
+finding, and the tests were mutation-proved; (2) an empty candidate list is not holding, it
+raises no finding at all; (3) the excluded population stays in the output, under the heading,
+every entry; (4) this section states what the class excludes. A missing key, a short list, a
+non-bool flag, a predicate that raises (it says so on stderr) and a lane that recorded a
+failure are all "counts".
+
+**What it excludes, and when to re-measure.** Only findings whose payload positively shows the
+mechanism holding. Re-measure the table when a lane changes what `on_cooldown`, `route` or
+`schedule.due` mean, when dependency-timeout-check gains a route, and on any box where a HOLDING
+row persists past the lane's cooldown or park window: the first instance of a standing row
+that never moves is a defect to read, not a pass (guard-6142 still applies to a row that
+never changes).
+
+**What it deliberately does not do.** The sentinel, cadence and deferrable batteries and the
+other lanes of this one (recurring-starvation-check, board-ask-age-check, directive-mix-check,
+the defer-citation and defer-scope lanes) are not classified: each needs its own measured
+predicate, and the first adopter outside the always-run battery should move `_holding_for` into
+`finding_ledger.py` rather than copy it. precheck-eval prints its flag NAMES now (the `ids`
+kind) instead of a count, so a flag that mandates an action is no longer byte-identical to a
+report-only one; classifying its flags into holding and mandated is still open, which is why that
+lane stays `fp_off`. Whether a second box reads the same HOLDING rows is measured on the first
+box that runs this code after it lands.
+
 ## Cross-references
 
 - guard-6142 - a no-op disposed every iteration decays into "never read"; the source of the
@@ -305,7 +367,13 @@ any of these should refine its list from a measurement.
   blind stage is "no new findings; N stage(s) blind", never an all-clear
 - rb-11188 - a quiet lane has three encodings; a fingerprint is filed only for a lane that
   produced a finding, so a lane that did no work never carries one
-- g-115-7285 - the flag classification that would let precheck-eval collapse
+- g-115-7285 - the HOLDING class above, the flag names on precheck-eval, and the flag
+  classification that would let precheck-eval collapse
+- guard-4620 - user-blocker-escalation-check's `all_clear` is a delivery-due flag, not a health
+  verdict; the reason its predicate reads `schedule`
+- guard-3351 - narrowing a detector's alerting population is the silent direction and owes a
+  positive control; the four requirements the class meets
+- rb-1325 - measure broadly, escalate narrowly: split a composite metric by actionability
 - `core/scripts/finding_ledger.py` - fingerprint, file format, classification
 - `core/scripts/precheck-deferrable-battery.py` (`_FP`, `_text_view`, `_fp_basis`) - the
   deferrable battery's per-lane rules and what its fingerprint is taken from

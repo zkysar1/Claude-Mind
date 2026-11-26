@@ -301,3 +301,28 @@ def test_healthy_path_still_reports_its_reasoning():
     assert "exceeds declared" in detail["reason"], (
         f"reason should name the gap that drove the widening, got {detail['reason']!r}"
     )
+
+
+def test_a_shelve_stamp_is_not_an_achievement_and_widens_instead_of_narrowing():
+    """: the precondition sweep writes lastAchievedAt AND last_shelved_at with one value.
+
+    Read as an achievement it says 'ran 1h ago, on cadence', so the window stays at the default
+    while the real gap since the last genuine run is unbounded. It must take the never-run
+    widening and say why.
+    """
+    shelved_at = _stamp(1)
+    goal = starved_goal(declared=24, achieved=1)
+    goal["lastAchievedAt"] = shelved_at
+    goal["last_shelved_at"] = shelved_at
+    window, detail = M.derive(goal, 24)
+    assert window >= 24 * M.NEVER_RUN_RATIO, (window, detail)
+    assert "shelve stamp" in detail["reason"], detail["reason"]
+    assert detail["elapsed_h"] is None, detail
+
+
+def test_a_goal_whose_achievement_postdates_its_shelve_keeps_the_elapsed_reading():
+    """The disambiguator is equality: a genuine close after a shelve moves lastAchievedAt off it."""
+    goal = starved_goal(declared=24, achieved=1)
+    goal["last_shelved_at"] = _stamp(30)
+    window, detail = M.derive(goal, 24)
+    assert detail["elapsed_h"] is not None and "shelve stamp" not in detail["reason"], detail

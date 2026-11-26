@@ -696,7 +696,7 @@ Goals that should not execute until a specific future time use these fields:
 - `deferred_until`: `YYYY-MM-DDTHH:MM:SS` or `null` — ISO 8601 timestamp. Goal is filtered out of COLLECT if `now < deferred_until`. One-shot: not reset after execution. **Precedence once the time passes (g-115-3150, `goal-selector.py` defer arm):** a PAST `deferred_until` releases the goal ONLY when no `defer_reason` is set. If a `defer_reason` is also set, the goal stays suppressed while that reason is inside `defer_reason_timeout_hours` (default 120h) of `defer_reason_set_at`, and a `human_blocked:` or handoff-gated reason never expires; only a FUTURE `deferred_until` is handed to the time gate. So a goal carrying both fields is released at the later of the two, not at `deferred_until`.
 - `defer_reason`: string or `null` — why this goal is deferred. **Functional filter**: a non-null `defer_reason` prevents the goal from appearing as a candidate in `goal-selector.sh`, regardless of `deferred_until`. Must be explicitly cleared (set to `null`) to re-enable the goal. Cleared automatically by aspiration grooming (check 1e) when the reason is no longer backed by an active decision.
 
-**Auto-pairing**: when `defer_reason` is set with prose containing a date phrase ("Not before 2026-07-14", "after July 14, 2026", "in 7 days", "tomorrow", etc.) AND `deferred_until` is null, `cmd_update_goal` runs `defer-date-extractor.py` and auto-sets the structured time gate from the earliest future date in the prose. Caller-supplied `deferred_until` always wins (extractor is skipped if the field is already set). Audit trail at `world/defer-date-extractions.jsonl`. Origin: LifingPolls plan item 5 (2026-05-08).
+**Auto-pairing**: when `defer_reason` is set with prose containing a date phrase ("Not before 2026-07-14", "after July 14, 2026", "in 7 days", "tomorrow", etc.) AND `deferred_until` is null, `cmd_update_goal` runs `defer-date-extractor.py` and auto-sets the structured time gate from the earliest future date in the prose. A caller-supplied `deferred_until` that is still in the future wins (extractor skipped). A `deferred_until` that has already LAPSED does not: the write re-derives it from the new prose (a future date there replaces it) or clears it when the prose carries none, so a carefully re-derived `defer_reason` no longer reads as drift (g-115-5131, `gates/defer_date.py` `regate`, shared by `cmd_update_goal` and the daemon's update-goal). Audit trail at `world/defer-date-extractions.jsonl`. Origin: LifingPolls plan item 5 (2026-05-08).
 
 To defer a goal with a time gate that releases when the time passes: set `deferred_until` ALONE: `aspirations-update-goal.sh <goal-id> deferred_until "2026-03-13T20:00:00"`. Adding a `defer_reason` records why but delays the release to the later of the time and the reason's `defer_reason_timeout_hours` expiry (see Precedence above); clear it (`defer_reason null`) at the time if the goal must release exactly then. `defer-date-extractor.py` reads `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS][Z]` and keeps the time of day.
 To defer indefinitely (until condition resolves): `aspirations-update-goal.sh <goal-id> defer_reason "Dependency not available"` (no `deferred_until` needed).
@@ -782,6 +782,10 @@ blocker_ref:
   released_branches:
                 <map, deploy-hold reservations ONLY — the owner's explicit per-branch
                  release: {"<branch>": {"released_by": "<owner>", "released_at": "<iso>"}}>
+  first_created_at:
+                <ISO 8601 — the FIRST declaration, carried through renewals and re-stamps
+                 (deploy-hold renewals, g-115-15343; credentials-required re-probe
+                 re-stamps, g-115-3172). Absent means created_at is the first one>
 ```
 
 **Key vocabulary is closed (g-115-3532).** `validate()` accepts exactly the keys
@@ -865,7 +869,7 @@ including its `BLOCKER_REF_TTL_HOURS` entry, which is keyed BY type):
 | `infrastructure` | Named infra component down (cloud provider, remote storage, service endpoint) | component name + date, e.g. `remote-storage:2026-04-21` |
 | `resource` | Shared resource contention (lock, quota, rate-limit) | resource identifier |
 | `user_action` | Genuinely human-only action (see `.claude/rules/capability-before-user.md`) | pending-question ID, e.g. `pq-abc-123` |
-| `credentials-required` | Missing credential the agent cannot provision | credential name |
+| `credentials-required` | Missing credential the agent cannot provision | credential name; name the env key (e.g. `credential SERVICE_API_KEY`) so an expired ref can be re-probed |
 | `security-trust` | Security review the agent cannot self-grant | review ticket / decision ID |
 | `physical-hardware` | Hardware action (reboot, cable, hardware token) | hardware asset ID |
 | `partner-response` | Waiting on another agent's reply on the board | board msg ID, e.g. `msg-20260421-...` |
@@ -881,13 +885,29 @@ via `aspirations-precheck` Phase 0.5b re-probe, disqualifying quiescence:
 | `external-service` | 24 | External probe should be re-scheduled within a day |
 | `user_action`, others | 120 | Matches existing `defer_reason_timeout_hours` |
 
+**`credentials-required` expiry is a re-probe trigger, not a verdict** (g-115-3172).
+`credential-defer-recheck.py` (precheck Phase 0.5b.9) re-probes every `credentials-required`
+ref that is past `expires_at` on a blocked, pending or in-progress goal, using the env key
+the ref names in `why` or `external_id` (or the goal's `defer_reason`); `credential
+SERVICE_API_KEY` is the shape its extractor reads. Present: the goal returns to pending, the
+ref is cleared, and a board correction carries the probe evidence. Absent: the ref is
+re-stamped, with a fresh `created_at` and `expires_at`, the first assertion kept in
+`first_created_at` and the evidence in `why`, so a ref's age means last-verified, not
+first-asserted. A ref naming no probeable key, a probe fault or a refused write changes
+nothing: today's clock behaviour stands. The other types keep their expiry semantics
+unchanged. The structured `credential_source_enumeration` is not stored on the ref
+(`validate()` drops it by design); the re-probe's one-source enumeration is recorded in
+`world/credential-defer-recheck-metrics.jsonl`.
+
 **Callers that write `blocker_ref`**:
 - `aspirations.py cmd_update_goal` — when `field == defer_reason` and value is non-null and non-structured-prefix. Pass `--blocker-ref '<json>'`. Minimum shape: `{"type":"<enum>","external_id":"<id>"}`; `state_hash`, `created_at`, `expires_at` auto-populate.
 - `create-blocker.py` — emits `blocker_ref` on the `known_blockers[i]` WM entry AND on its JSON stdout. `--external-id` required for `partner-response` and `external-service` types; synthesized as `<failure_skill>:<goal_id>` for other types if not provided.
+- `credential-defer-recheck.py` — re-stamps (a payload without `created_at`/`expires_at`, which `validate()` stamps) or clears (`null`) an expired `credentials-required` ref after a live env-key re-probe, restoring a blocked goal to pending first (g-115-3172).
 
 **Callers that read `blocker_ref`**:
 - `goal-selector.py collect_blocked()` — surfaces `blocker_ref` (None if absent) on every blocked-entry dict. Infrastructure blocks prefer the `known_blockers[i].blocker_ref` over the goal's own.
 - `quiescence-gate.py check` — iterates blocked entries and rejects eligibility when ANY entry has `blocker_ref == None` or `blocker_ref.expires_at` in the past. Invoked from `aspirations-all-blocked` Step B6.5 before the B7 backoff ladder; `verify-wake` counterpart runs from `aspirations` Phase -0.5e' after sleep to detect state drift.
+- `credential-defer-recheck.py` — picks up `credentials-required` refs past `expires_at` on blocked, pending and in-progress goals and re-probes them (g-115-3172).
 
 **Structured-prefix bypass**: defer_reason values starting with
 `STRUCTURED_DEFER_PREFIXES` (`precondition_unmet:`, `blocked_on_dependency`,
@@ -1294,6 +1314,17 @@ corresponding dimension. Introduced to close three feedback-loop gaps
   priority in Tranche C unless flagged `internal_infrastructure: true`
   on the aspiration.
 
+- `product_outcome`: optional string (g-353-57) — one sentence naming the product
+  outcome the work serves. Never required and never a refusal (invariant I2 of
+  `world/conventions/goal-intake-management.md`): a goal filed without it files exactly
+  as before. Read by `groom.py`: each bite row carries `product_outcome: true|false` and
+  `promote_order` lists the product_outcome-bearing candidates ahead of the rest, so
+  naming the outcome only ever moves a candidate up. Routing never reads it
+  (`gates/intake_route.py`), so a goal in an exempt-origin lane files exactly as it did.
+  Registered in `_goal_fields.GOAL_KNOWN_FIELDS`; until it was, a filing that carried it
+  was refused `unknown_goal_field`. Distinct from `outcome_signal_source`, which locates
+  the number a goal moves.
+
 ## Aspiration-level fields
 
 - `internal_infrastructure`: boolean — opt-out from the outcome-pointer
@@ -1311,6 +1342,7 @@ corresponding dimension. Introduced to close three feedback-loop gaps
 | `user_signal_kind` | `user-signal-scan.sh` | _retired 2026-04-24 (g-252-03)_ — historical only |
 | `outcome_signal_source` | goal authors | `outcome-metrics-collect.sh`, `agent-completion-report` |
 | `internal_infrastructure` | aspiration authors | `aspirations-precheck` outcome-pointer gate (Tranche C) |
+| `product_outcome` | goal authors (optional) | `groom.py` bite rows and `promote_order` (promotion criterion) |
 
 ## Set via
 

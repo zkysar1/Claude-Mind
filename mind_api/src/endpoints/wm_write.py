@@ -49,6 +49,7 @@ from ..agent_paths import assert_not_cruft
 # file_locks put core/scripts on sys.path above, so this bare import resolves.
 from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402
 from storage_backend import replace_with_retry  # noqa: E402
+import wm_temp_hygiene as _tmp_hygiene  # noqa: E402
 
 #: The loader wm.py read_yaml uses (): libyaml's C loader when this
 #: PyYAML ships it, else the pure-Python one. Same SafeConstructor, so the same
@@ -666,7 +667,12 @@ def _write_wm(path: Path, data: dict) -> None:
     when the retries run out, because the in-place fallback other writers use is
     the truncate window this function exists to avoid. If WM ever becomes shared
     multi-writer, that is a tier change to reconsider — not a one-line write-path
-    swap."""
+    swap.
+
+    A killed writer (SIGTERM, SIGKILL) never reaches the except block below, so its
+    temp stays. wm_temp_hygiene records a create row here and a done row at the rename
+    or the unlink, and its sweep clears what is left (g-115-15985). Change this and
+    wm.write_yaml together."""
     assert_not_cruft(path.parent, "mkdir (wm_write)")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -678,6 +684,7 @@ def _write_wm(path: Path, data: dict) -> None:
     fd, tmp_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     tmp = Path(tmp_name)
+    _tmp_hygiene.record_create(tmp, "wm_write._write_wm")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
@@ -694,7 +701,10 @@ def _write_wm(path: Path, data: dict) -> None:
         # Never leak a per-writer temp: unlike the old shared name, a leaked one
         # is not reused and would accumulate one orphan per failed write.
         tmp.unlink(missing_ok=True)
+        _tmp_hygiene.record_done(tmp, "unlinked")
         raise
+    else:
+        _tmp_hygiene.record_done(tmp, "renamed")
 
 
 def _read_config(ctx) -> dict:
@@ -1569,6 +1579,30 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
                             return False
                         _g = entry.get("goal_id")
                         return isinstance(_g, str) and _g in _worked
+                elif root_slot == "knowledge_debt":
+                    # , the cap-eviction half: a debt row popped at the
+                    # cap (guard-7701) left no trace anywhere. It gets the archive
+                    # the capture lanes have: same file name, same row schema, same
+                    # keep-on-failure bound. On a Body WM the file sits beside it, as
+                    # for captures. On the AGENT-WIDE WM it sits in sessions/, NOT
+                    # beside the WM: sessions/ is _EXCLUDE_DIRS-pruned and
+                    # machine-local, so the own-cloud sync can never rewrite it
+                    # mid-append, which is the reason the capture archive stays off
+                    # that WM (see the block above EVICTION_ARCHIVE_CEILING). No
+                    # relay, floor protection or carrier: those are capture
+                    # concepts, so _protect and _relay_carrier stay None. TWIN of
+                    # core/scripts/wm.py cmd_append; this daemon copy is the LIVE
+                    # path (guard-742/547).
+                    _archive_file = (
+                        _wm_path(ctx).parent
+                        if _sid and _wm_path(ctx) == ctx.paths.body_wm_path(_sid)
+                        else ctx.paths.sessions_root) / CAPTURE_EVICTION_ARCHIVE
+                    _evicted_archived = 0
+                    try:
+                        assert_not_cruft(_archive_file.parent, "mkdir (wm_write knowledge_debt archive)")
+                        _archive_file.parent.mkdir(parents=True, exist_ok=True)
+                    except OSError:
+                        pass  # the append then fails, and the victim is KEPT
                 arr.sort(key=_eviction_sort_key)
                 _floor = _unflagged_floor(limit)
                 # Sorted (flag, ts) => unflagged are the PREFIX, so this count is

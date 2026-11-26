@@ -717,14 +717,138 @@ def test_the_new_readings_cost_time_in_proportion_to_the_command():
     the new readings take must finish well inside the hook's 15 s budget. The
     slow shape is a long word that holds NO .sh, because a backtracking scan then
     fails from every start; a word that ends in .sh matches at once even there.
-    Not covered: a long run of word characters, where the token regex this module
-    has always used is the cost (g-115-15599)."""
+    A long run of word characters, where the token regex this module has always
+    used was the cost, is pinned by the g-115-15599 tests below."""
     import time
     for text in ("\\a" * 50000, "a:" * 50000, "\\a" * 50000 + ".sh", '"a b.sh" ' * 10000):
         t0 = time.perf_counter()
         pred._script_tokens(text)
         took = time.perf_counter() - t0
         assert took < 2.0, f"{took:.1f} s on {text[:12]!r}..."
+
+
+# ---- : the token regex runs on words, never on the whole command -----
+
+# Reading 1 of _script_tokens is _SCRIPT_TOKEN, whose cost grows with the cube of a run
+# of word characters that holds no .sh. A hook that outlives its 15 s budget only warns,
+# so a traced command carrying such a run went through unchecked. The scan now runs on
+# each word cut at its last .sh. A wrong windowing fails one of two ways and one test
+# pins each: it loses or invents a token (the differential), or it is slow again (the
+# timing test, which runs in a child process so a regression fails in 15 s, not never).
+
+_N_RANDOM = 100_000
+_PIECES = [
+    "a", "b", "x", "kit", ".sh", ".sh", "x.sh", ".", "/", "$", "~", "{", "}", '"', "'", "-",
+    ":", "\\", " ", ";", "\n", "_", "sh", ".s", "h", "é", "日", "٣", " ",
+    "&", "|", "(", ")", "<", ">", "=", "+", "@", ",", "%", "$(", "$\x7b", "bash -x ",
+    "source ", "../", "C:", "\\\\", '\\"', "\\ ",
+]
+
+
+def _real_bash_lines():
+    """Every distinct line of shell source in core/scripts, and every Bash: line the
+    skills tell the agent to run: real Bash, as this repo writes it."""
+    root = CORE_SCRIPTS.parent.parent
+    lines = set()
+    for path in CORE_SCRIPTS.glob("*.sh"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        lines.update(line for line in text.splitlines() if line.strip())
+    for path in (root / ".claude" / "skills").glob("*/SKILL.md"):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if "Bash:" in line:
+                lines.add(line.split("Bash:", 1)[1].strip())
+    return sorted(lines)
+
+
+def test_the_windowed_token_scan_returns_the_pairs_the_whole_command_scan_returns(monkeypatch):
+    """THE DIFFERENTIAL (). Reading 1 must return exactly the (offset, token)
+    pairs _SCRIPT_TOKEN.finditer(text) returns on the whole text, which is what it did
+    before the scan was windowed. Every match ends in .sh and sits inside one word run,
+    but an argument is how a boundary case slips by, so 100,000 random strings over the
+    characters a path can hold and every distinct line of real Bash in this repo are
+    scanned both ways. Readings 2 to 4 call _shell_unquote and reading 5 (_shell_words,
+    the quote-aware single pass) builds its tokens without it, so a stand-in for each that
+    tags its output leaves reading 1's pairs as the untagged ones."""
+    import random
+    monkeypatch.setattr(pred, "_shell_unquote", lambda word: "\x00" + word)
+    real_words = pred._shell_words
+    monkeypatch.setattr(pred, "_shell_words",
+                        lambda text: [(start, "\x00" + word) for start, word in real_words(text)])
+    tagged = pred._script_tokens("bash -x kit/x.sh")
+    assert any(tok.startswith("\x00") for _, tok in tagged), tagged  # control: the others ARE tagged
+    assert any(not tok.startswith("\x00") for _, tok in tagged), tagged  # control: reading 1 is not
+    spaced = pred._script_tokens('bash -x "a b/x".sh')  # only reading 5 holds the space
+    assert any(tok.startswith("\x00") and "a b/x" in tok for _, tok in spaced), spaced  # control: reading 5 IS tagged
+
+    rng = random.Random(15599)
+    random_texts = ["".join(rng.choice(_PIECES) for _ in range(rng.randint(0, 16)))
+                    for _ in range(_N_RANDOM)]
+    real_lines = _real_bash_lines()
+    assert len(real_lines) >= 1000, f"only {len(real_lines)} real Bash lines were found"
+    matched = 0
+    for text in random_texts + real_lines:
+        want = {(m.start(), m.group(0).strip("\"'")) for m in pred._SCRIPT_TOKEN.finditer(text)}
+        got = {pair for pair in pred._script_tokens(text) if not pair[1].startswith("\x00")}
+        assert got == want, f"the windowed scan differs on {text[:200]!r}: {sorted(got)} vs {sorted(want)}"
+        matched += bool(want)
+    assert matched >= 5000, f"only {matched} inputs held a match, so the differential barely ran"
+    print(f"g-115-15599 differential: {len(random_texts)} random strings + {len(real_lines)} "
+          f"real Bash lines, {matched} holding a match, 0 differences")
+
+
+_TIMING_CHILD = r'''
+import importlib.util, json, os, sys, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+spec = importlib.util.spec_from_file_location("pred", sys.argv[1])
+pred = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pred)
+job = json.loads(sys.stdin.read())
+rows = []
+for name, run in job["shapes"].items():
+    t0 = time.perf_counter()
+    alone = pred.offending("bash -x " + run, job["root"], job["dirs"])
+    t1 = time.perf_counter()
+    beside = pred.offending("echo " + run + " ; bash -x " + job["wrapper"], job["root"], job["dirs"])
+    rows.append([name, t1 - t0, bool(alone), time.perf_counter() - t1, bool(beside)])
+print(json.dumps(rows))
+'''
+
+
+def test_a_traced_command_holding_a_long_run_of_word_characters_is_still_checked(tmp_path):
+    """. A 100,000-character run of word characters with no .sh made the token
+    regex cost time in the cube of its length (1,000 characters took 0.6 s on Linux and
+    2.6 s on a desktop), so the hook outlived its 15 s budget, and a timed-out hook only
+    warns: the command went through whatever script it traced. Each shape must be checked
+    in under a second, AND a credential wrapper traced beside the run must still be
+    refused. The check runs in a child process with the hook's own budget as its timeout,
+    so a regression fails here in 15 s instead of hanging the suite. Not covered: a long
+    run, then a slash, then .sh in ONE word, which still costs time in the square of the
+    run (the comment above _SCRIPT_TOKEN has the measurement)."""
+    d = _tree(tmp_path)
+    n = 100_000
+    shapes = {
+        "letters": "a" * n,
+        "hex digits": ("0123456789abcdef" * (n // 16 + 1))[:n],
+        "dots": "a." * (n // 2),
+        "every path character": ("a/$~{}\"'-." * (n // 10 + 1))[:n],
+        "tail after a script name": "x.sh" + "a" * n,
+        "empty quotes after a script name": "kit.sh" + '""' * (n // 2),
+    }
+    job = {"shapes": shapes, "root": str(d.parent), "dirs": [str(d)], "wrapper": f"{d}/wrapper.sh"}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _TIMING_CHILD, str(CORE_SCRIPTS / "_xtrace_credential_predicate.py")],
+            input=json.dumps(job), capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the predicate outlived the hook's 15 s budget on a long run of word characters")
+    assert proc.returncode == 0, proc.stderr[-800:]
+    rows = json.loads(proc.stdout)
+    assert len(rows) == len(shapes), rows
+    for name, took_alone, alone, took_beside, beside in rows:
+        assert took_alone < 1.0, f"{name}: {took_alone:.2f} s to check the run alone"
+        assert took_beside < 1.0, f"{name}: {took_beside:.2f} s to check the run beside a traced wrapper"
+        assert not alone, f"{name}: refused a run that names no credential script"
+        assert beside, f"{name}: a traced credential wrapper beside the run went unrefused"
 
 
 # ---- : punctuation in an unquoted path, and a quote-split extension --
@@ -763,6 +887,65 @@ def test_a_script_whose_extension_is_split_by_quotes_is_read(tmp_path, monkeypat
     assert _off(f"bash -x {kit.as_posix()}/tools/{tail}", d), tail
     assert not _off(f"bash -x {kit.as_posix()}/tools/" + tail.replace("wait-window", "plain-wait"), d), tail
 
+
+
+# ---- : six spellings of a kit path the reading above still missed ----
+
+def _named_kit(tmp: Path, dirname: str):
+    kit = tmp / "kits" / dirname
+    (kit / "tools").mkdir(parents=True)
+    (kit / "tools" / "x.sh").write_text(
+        '#!/usr/bin/env bash\nsource core/scripts/_paths.sh\n'
+        'source "$WORLD_PATH/scripts/_env.sh"; export WORLD_PATH\nsleep 1\n', encoding="utf-8")
+    (kit / "tools" / "y.sh").write_text('#!/usr/bin/env bash\nsleep 1\n', encoding="utf-8")
+    return kit
+
+
+# (id, kit dir name, command template, {k}=kit dir as posix, {e}=kit dir with the
+# characters a shell must escape backslashed). {s} is the script name: x (loader) or y.
+_RESIDUE_ROWS = [
+    ("brace-empty-relative", "k{}1",     "bash -x kits/k{{}}1/tools/{s}.sh"),
+    ("brace-word-relative",  "k{x}1",    "bash -x kits/k{{x}}1/tools/{s}.sh"),
+    ("brace-empty-absolute", "k{}1",     "bash -x {k}/tools/{s}.sh"),
+    ("escaped-space-plus",   "k a+1",    "bash -x {e}/tools/{s}.sh"),
+    ("escaped-meta-plus",    "k;a+1",    "bash -x {e}/tools/{s}.sh"),
+    ("quoted-space-split-sh", "k a1",    'bash -x "{k}/tools/{s}".sh'),
+    ("ansi-c-extension",     "k1",       "bash -x {k}/tools/{s}$'.sh'"),
+    ("ansi-c-hex-extension", "k1",       "bash -x {k}/tools/{s}$'\\x2esh'"),
+]
+
+
+def _residue_cmd(tmpl, kit, s):
+    esc = kit.as_posix()
+    for ch in (" ", ";"):
+        esc = esc.replace(ch, "\\" + ch)
+    return tmpl.format(k=kit.as_posix(), e=esc, s=s)
+
+
+@pytest.mark.parametrize("dirname,tmpl", [r[1:] for r in _RESIDUE_ROWS], ids=[r[0] for r in _RESIDUE_ROWS])
+def test_the_six_missed_kit_path_spellings_are_refused_and_their_twins_are_not(tmp_path, monkeypatch, dirname, tmpl):
+    d = _tree(tmp_path)
+    kit = _named_kit(tmp_path, dirname)
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    loader = _residue_cmd(tmpl, kit, "x")
+    twin = _residue_cmd(tmpl, kit, "y")
+    assert _off(loader, d), f"missed: {loader!r}"
+    assert not _off(twin, d), f"over-refused: {twin!r}"
+
+
+def test_a_quote_aware_word_scanner_reads_one_word_per_shell_word():
+    assert pred._shell_words('bash -x "a b/x".sh ; k\\ 1/y.sh') == [
+        (0, "bash"), (5, "-x"), (8, "a b/x.sh"), (21, "k 1/y.sh")]
+    assert pred._shell_words("x$'.s\\x68'") == [(0, "x.sh")]
+    assert pred._shell_words("'open quote ; stays") == [(0, "open quote ; stays")]
+
+
+def test_the_word_scanner_costs_time_in_proportion_to_the_command():
+    import time
+    short, long_ = "bash -x 'a b' " * 200, "bash -x 'a b' " * 4000
+    t0 = time.perf_counter(); pred._shell_words(short); a = time.perf_counter() - t0
+    t0 = time.perf_counter(); pred._shell_words(long_); b = time.perf_counter() - t0
+    assert b < max(a, 0.002) * 60, (a, b)
 
 
 # ---- the detective -------------------------------------------------------

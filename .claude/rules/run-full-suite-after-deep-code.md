@@ -203,8 +203,8 @@ daemon is present. Enforced by `guard-672@ayoai-mind`.
 > other is log corruption: the sync layer replaces a log file while the writer
 > still holds the old one, so a long write trickles into an orphaned copy.
 > RESOLVED (g-115-6409): the default log dir moved off the fleet-synced tree to
-> `<tmpdir>/ayoai-suite-run-<agent>`, so you pass nothing. `--print-out-dir` is
-> a **`.py`** flag; on the `.sh` it rides into a REAL run that looks hung. Older
+> `<tmpdir>/ayoai-suite-run-<agent>`, so you pass nothing. `--print-out-dir` and
+> `--help` answer and exit on the `.sh` (they used to start a REAL run). Older
 > builds: `--out` a scratch-home dir.
 >
 > ⚠ **The NUL-byte check is ONE-DIRECTIONAL. Any NULs ⇒ corruption; ZERO NULs is

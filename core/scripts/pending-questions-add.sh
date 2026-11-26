@@ -18,7 +18,8 @@
 #       [--priority HIGH|MEDIUM|LOW]   (default MEDIUM) \
 #       [--type <category-tag>]        (goal category; default coordination) \
 #       [--context <text>] \
-#       [--aspiration asp-NNN]
+#       [--aspiration asp-NNN] \
+#       [--allow-dead-link <reason>]   (file despite a dead link; reason is recorded)
 #
 # What is filed (one goal, world queue):
 #   participants    [agent, user]        — the owner is a participant
@@ -47,6 +48,12 @@
 #     owner can take (.claude/rules/self.md; owner, 2026-11-17: "a user should
 #     not be in the loop unless absolutely necessary"). The legacy-YAML
 #     migration sets PENDING_QUESTIONS_ADD_MIGRATION=1 and is exempt.
+#   - Refuses a question whose text names a link that answers 404 or 410, or
+#     whose host does not resolve (pending_question_link_probe.py; exit 5,
+#     naming the link and status). 200, any redirect (a sign-in page) and any
+#     other answer pass; a timeout only warns. --allow-dead-link <reason> files
+#     anyway and records the reason and the links in the goal description. The
+#     owner opened a dead link from a question once ().
 #   - Prints  pending-questions-add: filed <goal-id> (<asp-id>) for <id>
 #
 # Exit codes:
@@ -54,6 +61,7 @@
 #   2  — input error / no agent binding / no aspiration / duplicate id
 #   3  — the goal could not be filed (daemon or gate refusal; reason on stderr)
 #   4  — refused: a decision already acted on (post it to the decisions board)
+#   5  — refused: a link in the question or context is dead
 #
 # Used by:
 #   - .claude/skills/aspirations-evolve/SKILL.md (l1-taxonomy proposals)
@@ -68,6 +76,7 @@ PRIORITY=""
 TYPE=""
 CONTEXT=""
 ASPIRATION=""
+ALLOW_DEAD_LINK=""
 
 _require_value() {
     [[ $# -ge 2 ]] || { echo "pending-questions-add: $1 requires a value" >&2; exit 2; }
@@ -82,6 +91,7 @@ while [[ $# -gt 0 ]]; do
         --type)            _require_value "$@"; TYPE="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --context)         _require_value "$@"; CONTEXT="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --aspiration)      _require_value "$@"; ASPIRATION="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
+        --allow-dead-link) _require_value "$@"; ALLOW_DEAD_LINK="$2"; shift $(( $# >= 2 ? 2 : 1 )) ;;
         --help|-h)         sed -n '2,60p' "$0"; exit 0 ;;
         *)                 echo "pending-questions-add: unknown arg: $1" >&2; exit 2 ;;
     esac
@@ -151,6 +161,23 @@ if [[ -z "$ASPIRATION" ]]; then
     exit 2
 fi
 
+# --- A dead link costs the owner a turn ---------------------------------------
+DEAD_LINKS=""
+if [[ -z "${PENDING_QUESTIONS_ADD_MIGRATION:-}" ]]; then
+    _lrc=0
+    DEAD_LINKS="$(printf '%s\n%s\n%s' "$QUESTION" "$DEFAULT_ACTION" "$CONTEXT" | "$PY" "$SCRIPT_DIR/pending_question_link_probe.py")" || _lrc=$?
+    if [[ $_lrc -ne 1 ]]; then
+        # rc 0 = no dead link; any other rc = the probe itself could not run (fail-open, said out loud)
+        [[ $_lrc -eq 0 ]] || echo "pending-questions-add: link probe could not run (rc $_lrc); filing without a link check" >&2
+        _lrc=0
+    fi
+    if [[ $_lrc -ne 0 && -z "$ALLOW_DEAD_LINK" ]]; then
+        echo "pending-questions-add: refused — a link in this question is dead (the owner would open it and lose a turn): $(printf '%s' "$DEAD_LINKS" | tr '\n' ';'). Fix the link, or pass --allow-dead-link <reason> to file anyway." >&2
+        exit 5
+    fi
+    [[ $_lrc -ne 0 ]] || DEAD_LINKS=""
+fi
+
 # --- Duplicate check (any status) -------------------------------------------
 # Matches the legacy writer's "refuse duplicate id" for the whole store, not
 # just pending goals. Fail-open on a read error: the add-goal duplicate gate
@@ -179,7 +206,7 @@ fi
 
 # --- Compose the goal body ---------------------------------------------------
 # Values go through the environment, never interpolated into the heredoc.
-export ID QUESTION DEFAULT_ACTION PRIORITY TYPE CONTEXT ORIGIN
+export ID QUESTION DEFAULT_ACTION PRIORITY TYPE CONTEXT ORIGIN DEAD_LINKS ALLOW_DEAD_LINK
 BODY="$("$PY" - <<'PYEOF'
 import json
 import os
@@ -205,6 +232,9 @@ if context:
     parts.append("CONTEXT: " + context)
 if in_flight:
     parts.append("RAISED WHILE EXECUTING: " + in_flight)
+if os.environ.get("DEAD_LINKS", "").strip():
+    parts.append("LINK CHECK OVERRIDE (--allow-dead-link): " + os.environ["ALLOW_DEAD_LINK"].strip()
+                 + " | dead at filing: " + "; ".join(os.environ["DEAD_LINKS"].split("\n")))
 parts.append(
     "TO ANSWER: reply on the board, in chat or by directive. The answer is "
     "recorded by closing this goal with it in the outcome_note; any follow-up "

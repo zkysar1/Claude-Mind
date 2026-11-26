@@ -86,6 +86,41 @@ def test_ordinary_commands_stay_silent(cmd):
     assert detect(cmd) is None
 
 
+# --- paging grep's own output is not a file slice (2026-11-24) ----------------
+PAGED_GREP_INCIDENT = (  # : fired, then the Body called the helper 376 times
+    "grep -n \"archive\\|both moved\" /opt/ayoai-mind/core/scripts/world_move.py"
+    " | sed -n '1,40p'"
+)
+
+
+@pytest.mark.parametrize("cmd", [
+    PAGED_GREP_INCIDENT,                                    # an escaped pipe in the pattern
+    "grep -nE 'archive|both moved' w.py | sed -n '1,40p'",  # a QUOTED bare pipe
+    'grep -n "a;b" f.py | sed -n \'1,9p\'',                  # a QUOTED separator
+    "grep -rn foo core/scripts | sed -n '1,20p'",
+    "n=$(grep -n X f.sh | sed -n '1,3p')",
+    "grep -n X f.py 2>&1 | sed -n '1,40p'",        # a redirection, not a separator
+])
+def test_paging_grep_output_is_not_a_file_slice(cmd):
+    """`grep -n PAT f | sed -n '1,40p'` keeps the first 40 MATCH lines, like
+    `| head -40`: no byte range of any file is cut. 94 of ~575 advisories in 72 h
+    on 11 worker Bodies were this shape, and after one of them a Body sent 376
+    helper calls at a Python file (375 "not found") and lost hours on its goal."""
+    assert detect(cmd) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep -n M h.sh | sed -n '1,5p'; sed -n '12,40p' h.sh",  # a slice beside a page
+    "grep -n M h.sh | sed -n '12,40p' h.sh",                 # sed names a file
+    "grep -n M h.sh; cat h.sh | sed -n '12,40p'",            # the pipe carries a FILE
+])
+def test_a_real_slice_still_fires_beside_a_paged_grep(cmd):
+    """Positive controls for the exemption above: only a sed that reads a
+    `grep -n`'s own output, straight from the stage before it, is exempt."""
+    f = detect(cmd)
+    assert f is not None and f["form"] == "derive+slice"
+
+
 @pytest.mark.parametrize("cmd", [
     'bash core/scripts/extract-embedded-block.sh --file f.sh --open-marker X',
     'bash core/scripts/extract-embedded-block.sh --file f.sh | sed -n "1,5p"',
@@ -106,6 +141,14 @@ def test_advisory_names_the_helper_and_the_guardrail():
     assert "extract-embedded-block.sh" in text
     assert "guard-2222" in text
     assert "ADVISORY ONLY" in text
+
+
+def test_advisory_sends_a_reader_to_the_read_tool():
+    """The helper extracts embedded EXECUTABLE blocks only. A reader told only to
+    use it gets "not found" on an ordinary function (g-378-15632: 375 in a row)."""
+    text = advisory_text(detect(ECHO))
+    assert "Read tool" in text and "offset" in text
+    assert '"not found"' in text
 
 
 # --- the gate, end to end through the real wrapper ----------------------------

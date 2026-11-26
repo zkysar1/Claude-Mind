@@ -113,6 +113,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import ctypes
 import hashlib
 import json
 import os
@@ -732,6 +733,98 @@ def reap_runtime_holders(rt_dir: str, *, stale_only: bool = False) -> int:
     return _terminate(victims) if victims else 0
 
 
+# ─── Windows: one kill-on-close Job Object holds the runner's whole tree () ─────────────
+# reap_runtime_holders reads /proc, which Windows lacks, so there a timed-out or dying close left the
+# real runner (usr/bin/bash.exe under the bin/ launcher stub) and everything it started running: one
+# orphaned suite per close, still starting units hours after the gate gave up (measured 2026-10-29,
+# 10-30 and 11-05 on the owner's desktop). taskkill /T is no remedy: MSYS2 descendants are not linked
+# to their parent by PID, so its tree walk misses them (rb-12264, rb-101179). A Job Object holds every
+# process made inside it whatever its parent links say, and with kill-on-close the OS ends them all
+# when the last handle closes, which includes the gate process itself dying. No pid-liveness probe is
+# involved, so guard-668 (os.kill(pid, 0) is not a probe on Windows) does not arise. The shape is the
+# one measured on that desktop in world/scripts/billing_accuracy_guard.py (_kill_on_close_job, 2026-11-07:
+# a 60 s sleep.exe descendant dead and the pipe released at the limit); core cannot import world code.
+# Fixed-width field types, not wintypes: the layout then reads the same on every platform, which is
+# what lets a test on Linux pin it (DWORD is wintypes' c_ulong, 8 bytes, there).
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JOB_EXTENDED_LIMIT_CLASS = 9  # JobObjectExtendedLimitInformation
+_PROCESS_SET_QUOTA_AND_TERMINATE = 0x0101  # what AssignProcessToJobObject needs on the process handle
+
+
+class _JobBasic(ctypes.Structure):
+    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t), ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32)]
+
+
+class _JobIo(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint64) for n in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+        "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+
+class _JobExtended(ctypes.Structure):
+    _fields_ = [("Basic", _JobBasic), ("Io", _JobIo), ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+
+def _is_windows() -> bool:
+    """One seam for the platform branch, so a test on Linux can take the Windows path (rb-12761)."""
+    return os.name == "nt"
+
+
+def _kernel32():
+    """kernel32 with the job-object prototypes set. Windows only: ctypes.WinDLL does not exist elsewhere."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = ctypes.c_void_p
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    k32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    k32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    return k32
+
+
+def _kill_on_close_job(proc):
+    """Windows only. Put `proc` in a Job Object with kill-on-close and return an idempotent close() that ends
+    everything in the job, or None when the job could not be made: the run then behaves as it did before this
+    goal (the runner is reaped, its descendants are not) and says why on stderr. Never raises: a gate must not
+    wedge a close over its own safety net."""
+    try:
+        k32 = _kernel32()
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError("CreateJobObjectW returned no handle (winerror %s)" % getattr(ctypes, "get_last_error", lambda: 0)())
+        info = _JobExtended()
+        info.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        handle = k32.OpenProcess(_PROCESS_SET_QUOTA_AND_TERMINATE, False, proc.pid)
+        ok = (bool(handle)
+              and bool(k32.SetInformationJobObject(job, _JOB_EXTENDED_LIMIT_CLASS, ctypes.byref(info), ctypes.sizeof(info)))
+              and bool(k32.AssignProcessToJobObject(job, handle)))
+        winerror = getattr(ctypes, "get_last_error", lambda: 0)()
+        if handle:
+            k32.CloseHandle(handle)
+        if not ok:
+            k32.CloseHandle(job)
+            raise OSError("the runner could not be put in the job (winerror %s)" % winerror)
+    except Exception as exc:  # noqa: BLE001 - fail open, and say why: the next reader needs the reason
+        print("domain-suite-gate: no kill-on-close job (%s: %s); a timed-out suite's descendants will outlive it"
+              % (type(exc).__name__, exc), file=sys.stderr)
+        return None
+    closed: list[bool] = []
+
+    def close() -> None:
+        if not closed:  # a handle value can be reused once closed, so never close it twice
+            closed.append(True)
+            k32.CloseHandle(job)
+
+    return close
+
+
 def run_suite(scripts_dir: Path, timeout: int,
               goal_id: str) -> tuple[int | None, list[str], set[str], str | None, list[str]]:
     """(rc, last lines, failing ids, retained log path, every non-blank line).
@@ -820,6 +913,7 @@ def run_suite(scripts_dir: Path, timeout: int,
     rc: int | None = None
     timed_out = False
     retained: str | None = None
+    close_job = None  # Windows: ends the runner's whole tree ()
     try:
         with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
             # stdin is /dev/null (). The suite has no use for the close's own stdin, and a Body's
@@ -829,6 +923,7 @@ def run_suite(scripts_dir: Path, timeout: int,
             # (a hang at zero CPU) was withdrawn on the goal.
             with subprocess.Popen(cmd, cwd=str(scripts_dir), env=env, stdin=subprocess.DEVNULL,
                                   stdout=fh, stderr=subprocess.STDOUT) as proc:
+                close_job = _kill_on_close_job(proc) if _is_windows() else None  # 
                 try:
                     rc = proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
@@ -841,8 +936,9 @@ def run_suite(scripts_dir: Path, timeout: int,
                     # retained logs on one box carried it. Measured on a bash
                     # runner blocked in a command substitution: it exits 1ms after
                     # SIGTERM with the line written. On Windows terminate() is
-                    # kill(), so nothing changes there. This reaps the runner only;
-                    # its descendants are orphaned exactly as before ().
+                    # kill(), so nothing changes there. This reaps the runner only; its descendants
+                    # go with the Job Object closed in the finally block on Windows, and with
+                    # reap_runtime_holders elsewhere ().
                     proc.terminate()
                     try:
                         proc.wait(timeout=TERM_GRACE_SECONDS)
@@ -853,6 +949,10 @@ def run_suite(scripts_dir: Path, timeout: int,
                     raise
         text = Path(log_path).read_text(encoding="utf-8", errors="replace")
     finally:
+        #  (Windows): end the runner's whole tree FIRST, so the log is final before it is retained
+        # and no descendant still holds it open for the unlink below.
+        if close_job:
+            close_job()
         # PRESERVE BEFORE DELETING, and only when the run was not clean
         # (). The ordering is the whole point: the old code read the
         # text into memory and unlinked, so the file every later reader wanted

@@ -96,8 +96,10 @@ is a constructor argument so the tests inject the host rather than skip where th
 run: a suite is evidence about the branch its tests take (guard-1999), and a
 platform-gated test is skipped on every other box, so nobody notices when it breaks.
 What injection cannot pin is that `os.name`, `os.path.isdir` on a `c:/...` string and the
-hook's own `PROJECT_ROOT` and cwd spellings match this model on a real Windows box; that
-needs a run there.
+hook's own `PROJECT_ROOT` and cwd spellings match this model on a real Windows box. A run
+there (g-115-14699, 2026-11-25) found that they do: the wrapper hands Python `PROJECT_ROOT`
+as `C:/...`, and a backslash, `C:/` or `/c/` payload cwd each gives the same refusal. Re-run
+it there after changing how the wrapper sets either.
 
 ## Cross-references
 

@@ -111,6 +111,45 @@ def test_update_malformed_field_400(running_daemon):
         raise AssertionError("expected 400 for malformed field path")
 
 
+def test_update_refuses_body_row_for_unknown_agent(running_daemon):
+    """: a body-row write for an agent with no row is refused over HTTP (409
+    body_row_write_refused) and creates no row; it used to mint a roster member."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    sid = "a1b2c3d4" + "e" * 24
+    try:
+        _post(port, "/v1/team-state/update",
+              {"field": f"agent_status.zz-ghost.in_flight_bodies.{sid}",
+               "value": json.dumps({"goal_id": "g-1-01", "title": "t",
+                                    "claimed_at": "2026-11-24T13:00:00", "phase": None})})
+    except urllib.error.HTTPError as e:
+        assert e.code == 409
+        err = json.loads(e.read())
+        assert err["error"] == "body_row_write_refused"
+        assert "agent_status.zz-ghost has no row" in err["detail"]
+    else:
+        raise AssertionError("expected 409 for a body row of an agent with no row")
+    assert "zz-ghost" not in _read_ts(world).get("agent_status", {})
+    assert not (world / "team-state" / "agents" / "zz-ghost.yaml").exists()
+
+
+def test_update_accepts_body_row_once_the_agent_has_a_row(running_daemon):
+    """The control for the refusal above (): the same body-row write is accepted
+    after the agent registered by a last_active heartbeat, so the gate is selective."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    sid = "a1b2c3d4" + "e" * 24
+    status, body = _post(port, "/v1/team-state/update",
+                         {"field": "agent_status.zz-live.last_active",
+                          "value": json.dumps("2026-11-24T13:00:00")})
+    assert status == 200, body
+    status, body = _post(port, "/v1/team-state/update",
+                         {"field": f"agent_status.zz-live.in_flight_bodies.{sid}",
+                          "value": json.dumps({"goal_id": "g-1-01", "title": "t",
+                                               "claimed_at": "2026-11-24T13:00:00", "phase": None})})
+    assert status == 200, body
+    assert sid in _read_ts(world)["agent_status"]["zz-live"]["in_flight_bodies"]
+
 def test_in_flight_roundtrip(running_daemon):
     project_root, port = running_daemon
     world = project_root / "world"

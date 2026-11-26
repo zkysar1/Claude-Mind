@@ -234,6 +234,15 @@ GOAL_KNOWN_FIELDS = frozenset({
     'participants',                      # 2774
     'preconditions',                     # 3
     'priority',                          # 2791
+    # 0 live (). READ by groom.py: every bite row carries `product_outcome: true|false`
+    # and `promote_order` lists the product_outcome-bearing candidates ahead of the rest
+    # (goal-intake-management.md section 3 and 5, the generation-brake promotion criterion).
+    # It was absent here, so a filing that carried it was refused `unknown_goal_field` (gate
+    # goal-field-allowlist; measured 2026-11-25 on an isolated daemon, in the candidate lane and
+    # in both exempt lanes) and NO goal could carry it: a reader with no writable field is an
+    # inert mechanism (guard-3625). Optional, never required (I2); one sentence naming the
+    # product outcome the work serves. Routing never reads it (gates/intake_route.py).
+    'product_outcome',                   # 0 (new)
     'progress_note',                     # 262
     'pull_signal',                       # 0 — NEW 2026-08-23 ().
     #   Zero observations is CORRECT, and is exactly why it was missing: this

@@ -153,6 +153,12 @@ def rt_call(method, path, query=None, body=None, headers=None):
     _tok = _api_token()
     if _tok:
         h["Authorization"] = "Bearer " + _tok
+    # Forward the calling session's SID, as _runtime.sh rt_curl does: the daemon routes a worker
+    # Body's WM to its fork by this header, so without it Python reads missed the fork (guard-5909).
+    # Safe as an env read: the daemon never imports this module (guard-2480, measured 2026-11-24).
+    sid = os.environ.get("MIND_SID")
+    if sid:
+        h["X-Mind-Sid"] = sid
     if headers:
         h.update(headers)
 

@@ -1064,6 +1064,10 @@ _SEARCH_SKIP_DIRS = {
     ".history", ".cache", ".pytest_cache", ".mypy_cache",
 }
 _SEARCH_MAX_MATCHES = 6  # cap basename-search output to keep probe cheap.
+# Machine-local runtime trees under a search root, keyed by the parent's parts
+# relative to that root (). Git ignores all of them and none holds source.
+_RUNTIME_STATE_DIRS = {("core",): {"logs"}, ("mind_api",): {"state"}}
+_AGENT_RUNTIME_DIRS = {"temp", "sessions"}
 
 
 def _prune_search_dirs(search_root, cur, dirs):
@@ -1074,14 +1078,32 @@ def _prune_search_dirs(search_root, cur, dirs):
     single bare-basename resolution walked 143,352 directories and took 10 s).
     Only `<search_root>/agents/<name>/temp` is pruned, so a repository that has
     its own `temp` directory is still searched.
+
+    The same holds for `agents/<name>/sessions`, `core/logs` and `mind_api/state`
+    (g-115-14493), each pruned only at that exact place. Measured 2026-11-25 on
+    the Windows desktop: those three held 56,393 of the 57,293 directories one
+    bare-basename search visited, and a filing that named four files living in
+    another repository walked the whole tree four times, 179 s of a 183 s gate.
+    Session scratch also holds venvs whose files a basename search would match
+    (rb-12826).
+
+    `cur` comes from os.walk over this same `search_root`, so a string prefix
+    gives the relative parts: Path.relative_to cost 0.55 ms a call on Python 3.12
+    (1.95 of 6.7 profiled seconds on the pruned tree).
     """
     keep = [d for d in dirs if d not in _SEARCH_SKIP_DIRS and not d.startswith(".")]
-    try:
-        rel = Path(cur).relative_to(search_root).parts
-    except ValueError:
+    cur_s, root_s = os.fspath(cur), os.fspath(search_root).rstrip("\\/")
+    if cur_s.rstrip("\\/") == root_s:
+        rel = ()
+    elif cur_s.startswith(root_s) and cur_s[len(root_s):len(root_s) + 1] in ("\\", "/"):
+        rel = tuple(p for p in re.split(r"[\\/]", cur_s[len(root_s) + 1:]) if p)
+    else:
         return keep
     if len(rel) == 2 and rel[0] == "agents":
-        keep = [d for d in keep if d != "temp"]
+        keep = [d for d in keep if d not in _AGENT_RUNTIME_DIRS]
+    drop = _RUNTIME_STATE_DIRS.get(rel)
+    if drop:
+        keep = [d for d in keep if d not in drop]
     return keep
 
 #  inference fallback: when the goal text mentions class-shaped

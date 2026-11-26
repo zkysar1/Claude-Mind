@@ -23,7 +23,7 @@ where locked_write_jsonl, locked_modify_jsonl AND every endpoint-local _atomic_w
 covered without a second copy of the check. A text with no '@' cannot carry an address and costs one substring
 test. A store outside GATED_STORES costs a file-name comparison and nothing else.
 
-SCOPE, DECIDED WITH EVIDENCE (g-115-15557; counts only, no text read; 2026-11-24, hostname cc-08). GATED_STORES is the
+SCOPE, DECIDED WITH EVIDENCE (g-115-15557; counts only, no text read; 2026-11-24, on a fleet box). GATED_STORES is the
 five stores that take AUTHORED free text. On the authoritative copy all five read 0 lines carrying the address
 (aspirations 42,613,279 B, pipeline 979,022, guardrails 22,442,290, reasoning-bank 45,229,637,
 pattern-signatures 603,502; control: 23, 147, 7,442, 14,560 and 123 lines holding an id), so a refusal there can

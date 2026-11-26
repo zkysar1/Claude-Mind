@@ -453,8 +453,11 @@ def test_claim_endpoint_success_when_claim_persisted(tmp_path, monkeypatch):
     gid = "g-115-7702"
     ctx = _fake_ctx(tmp_path, gid, CLAIM_AGENT)
     _quiet_side_writers(monkeypatch)
+    # _fake_ctx sends CLAIM_SID, and the read-back requires the store to carry it too
+    # (): a row with claimed_by alone is a claim that did not survive.
     raw = _jsonl({"id": ASP_ID, "goals": [
-        {"id": gid, "status": "pending", "claimed_by": CLAIM_AGENT}]})
+        {"id": gid, "status": "pending", "claimed_by": CLAIM_AGENT,
+         "claimed_by_sid": CLAIM_SID}]})
     _patch_backend(monkeypatch, _FakeOwnCloudBackend(raw=raw))
     resp = aw.claim(ctx)
     assert resp.status == 200, resp.body

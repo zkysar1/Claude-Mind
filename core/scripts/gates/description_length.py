@@ -82,19 +82,21 @@ def evaluate(goal: dict, *, source: str,
     telemetry_written = False
     if meta_dir is not None:
         try:
-            from _fileops import locked_append_jsonl
-            record = {
-                "filing_time": datetime.now().isoformat(timespec="seconds"),
-                "goal_id": goal.get("id") or "<auto-assigned>",
-                "len": desc_len,
-                "recurring": False,
-                "defer_set": bool(goal.get("defer_reason")),
-                "source": source,
-                "decision": "warn",
-            }
-            locked_append_jsonl(meta_dir / "description-length-telemetry.jsonl",
-                                record)
-            telemetry_written = True
+            from _fileops import locked_append_jsonl, live_sink_under_pytest
+            # : a test run never reports into the live meta.
+            if not live_sink_under_pytest(meta_dir):
+                record = {
+                    "filing_time": datetime.now().isoformat(timespec="seconds"),
+                    "goal_id": goal.get("id") or "<auto-assigned>",
+                    "len": desc_len,
+                    "recurring": False,
+                    "defer_set": bool(goal.get("defer_reason")),
+                    "source": source,
+                    "decision": "warn",
+                }
+                locked_append_jsonl(meta_dir / "description-length-telemetry.jsonl",
+                                    record)
+                telemetry_written = True
         except Exception:
             # Best-effort — never block on telemetry. The caller's stderr
             # message is the primary signal.

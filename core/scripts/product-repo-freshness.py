@@ -1656,7 +1656,7 @@ def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
            "repo": str(repo) if repo else None, "safe": True,
            "verdict": "not-a-product-repo", "fetched": None,
            "branch": None, "default_branch": None, "behind": None,
-           "remedy": None}
+           "ref_age_h": None, "remedy": None}
     if repo is None:
         return rec
 
@@ -1685,6 +1685,9 @@ def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     # actionable fact is that the tree is not the default branch at all.
     cur_rc, cur_b, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     default_b = _default_branch(repo)
+    # The age of the ref every count below is read against (): a zero
+    # from an old ref is not a zero about origin, so the report carries it.
+    rec["ref_age_h"] = _ref_age_hours(repo, default_b)
     # On a split repo the ref a reader needs is the integration branch, not
     # main: a split repo on main is a hazard here, and one on dev is the safe
     # case (). This mode reports a split repo on main and never
@@ -1742,6 +1745,113 @@ def check_read(path, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
     return rec
 
 
+def _ref_age_hours(repo, target):
+    """Hours since this checkout last REFRESHED its remote-tracking refs, or None.
+
+    A behind-count is arithmetic against a ref, and the ref is only as current
+    as the last fetch: a never-fetched ref reads 0 behind while origin is many
+    commits ahead (g-115-4782, measured on two boxes). So every count this file
+    reads without fetching must travel with the age of the ref it was taken
+    against. FETCH_HEAD's mtime is the last fetch of any ref; the tracking ref's
+    own file is the fallback, and None means neither exists (never fetched).
+    """
+    gitdir = Path(repo) / ".git"
+    if not gitdir.is_dir():
+        return None
+    stamps = []
+    # FETCH_HEAD moves on every fetch; the tracking ref's reflog moves when the
+    # ref changes and is written by the clone itself, so a fresh clone that has
+    # never fetched still reads as refreshed at clone time, not as "never".
+    for cand in (gitdir / "FETCH_HEAD",
+                 gitdir / "logs" / "refs" / "remotes" / "origin" / str(target or ""),
+                 gitdir / "logs" / "refs" / "remotes" / "origin" / "HEAD",
+                 gitdir / "refs" / "remotes" / "origin" / str(target or "")):
+        try:
+            if cand.is_file():
+                stamps.append(cand.stat().st_mtime)
+        except OSError:
+            continue
+    if not stamps:
+        return None
+    return round(max(0.0, (time.time() - max(stamps)) / 3600.0), 1)
+
+
+# A zero behind-count read from a ref older than this proves nothing about origin.
+READ_STATE_REF_STALE_HOURS = 24
+
+
+def read_state(path, enumerated=None, split_names=None):
+    """READ-ONLY staleness of the product repo containing `path` ().
+
+    The hot-path sibling of `check_read`: it NEVER fetches and NEVER pulls, so a
+    PreToolUse hook can call it on every search at a cost of a few local git
+    reads. `check_read` is the explicit, actuating check; this one only says what
+    the on-disk refs say AND how old those refs are, which is the half option (a)
+    of the goal lacked. Verdicts:
+
+      not-a-product-repo  path is outside every enumerated repo: no claim.
+      hazard              the tree is off the integration/default branch, or is
+                          behind origin/<target> by the stated count.
+      unverified          the tree matches its ref but the ref is older than
+                          READ_STATE_REF_STALE_HOURS or was never fetched, so the
+                          zero is not evidence.
+      current             on the target branch, 0 behind, ref refreshed recently.
+      unknown             a git read failed: cannot tell, never rendered as safe.
+    """
+    enumerated = enumerate_repos() if enumerated is None else enumerated
+    repo = _repo_for_path(path, enumerated)
+    rec = {"path": str(path), "repo": str(repo) if repo else None,
+           "verdict": "not-a-product-repo", "branch": None, "target": None,
+           "behind": None, "ahead": None, "ref_age_h": None, "has_upstream": None,
+           "reasons": []}
+    if repo is None:
+        return rec
+    rc, cur_b, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    if rc != 0 or not cur_b:
+        rec["verdict"] = "unknown"
+        rec["reasons"].append("cannot read HEAD")
+        return rec
+    rec["branch"] = cur_b
+    default_b = _default_branch(repo)
+    integ_b = _integration_branch(
+        repo, _split_names() if split_names is None else split_names)
+    target = integ_b or default_b
+    rec["target"] = target or None
+    rec["ref_age_h"] = _ref_age_hours(repo, target)
+    urc, _, _ = _git(repo, "rev-parse", "--abbrev-ref", "@{upstream}")
+    rec["has_upstream"] = (urc == 0)
+    if not target:
+        rec["verdict"] = "unknown"
+        rec["reasons"].append("no discoverable default branch")
+        return rec
+    brc, behind, _ = _git(repo, "rev-list", "--count", "HEAD..origin/%s" % target)
+    arc, ahead, _ = _git(repo, "rev-list", "--count", "origin/%s..HEAD" % target)
+    if brc != 0 or not behind.isdigit():
+        rec["verdict"] = "unknown"
+        rec["reasons"].append("origin/%s is not a readable ref" % target)
+        return rec
+    rec["behind"] = int(behind)
+    rec["ahead"] = int(ahead) if arc == 0 and ahead.isdigit() else None
+    if cur_b != target:
+        rec["reasons"].append("on %s, not %s%s" % (
+            cur_b, target, "" if rec["has_upstream"] else " (no upstream)"))
+    if rec["behind"] > 0:
+        rec["reasons"].append("%d behind origin/%s" % (rec["behind"], target))
+    if rec["reasons"]:
+        rec["verdict"] = "hazard"
+    elif (rec["ref_age_h"] is None
+          or rec["ref_age_h"] > READ_STATE_REF_STALE_HOURS):
+        rec["verdict"] = "unverified"
+        rec["reasons"].append(
+            "origin/%s was never fetched on this checkout" % target
+            if rec["ref_age_h"] is None else
+            "origin/%s was last refreshed %.1f h ago, so 0 behind is not evidence"
+            % (target, rec["ref_age_h"]))
+    else:
+        rec["verdict"] = "current"
+    return rec
+
+
 def render_check_read(rec):
     """ALWAYS speaks — a gate that is silent on the safe path teaches a reader
     that no output means it ran, which is the vacuity this file exists to
@@ -1751,10 +1861,12 @@ def render_check_read(rec):
                 "freshness claim is made about it. This is NOT an all-clear "
                 "about product code." % rec["path"])
     if rec["safe"]:
-        return ("[check-read] SAFE: %s is on %s and matches origin/%s — a read "
-                "of this tree is a read of origin."
+        return ("[check-read] SAFE: %s is on %s and matches origin/%s (ref "
+                "refreshed %s) — a read of this tree is a read of origin."
                 % (rec["repo"], rec["branch"],
-                   rec.get("integration_branch") or rec["default_branch"]))
+                   rec.get("integration_branch") or rec["default_branch"],
+                   "never" if rec.get("ref_age_h") is None
+                   else "%.1f h ago" % rec["ref_age_h"]))
     return ("[check-read] READ HAZARD (%s): %s\n"
             "  A grep or `git show` here can return a FALSE 'this code does not "
             "exist'.\n"

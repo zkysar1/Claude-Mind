@@ -197,7 +197,9 @@ def extract_action_hint(rule_text):
 
     Guardrail text should use full paths: 'scripts/infra-health.sh' for
     framework scripts, 'world/scripts/my-check.sh' for domain scripts.
-    No auto-prefix magic — the path in the text is the path that runs.
+    No auto-prefix magic. The hint is for reading, never for running: it is
+    prose-picked and may name a mutator or a script the rule forbids (see
+    core/config/rationale/guardrail-hint-loop.md).
     """
     match = ACTION_HINT_RE.search(rule_text)
     if match:
@@ -309,18 +311,19 @@ def _check_store(path, record_type, context, outcome, phase, dry_run):
     return matched
 
 
-def check_guardrails(context, outcome, phase, dry_run, types=("guardrail",)):
+def check_guardrails(context, outcome, phase, dry_run, types=("guardrail",), limit=0):
     """Match against one or more stores. Returns guardrail matches in output.
 
     Side effect (times_active) fires for EVERY store in `types`. Pre-2026-05-09
     also touched times_skipped on non-matches; that increment was removed in
     P0 #4 (audit-driven — see module docstring).
     The returned `matched` list, however, only includes guardrail entries —
-    callers iterate this list to execute `action_hint` commands, and rb entries
-    have no action_hint (they are lessons, not commands). Surfacing rb in the
-    output would force every caller to null-check action_hint; cleaner to keep
-    rb purely as a counter side-effect here. To enumerate rb matches, call
-    with types=("reasoning_bank",) exclusively.
+    callers iterate this list to read the rules (`action_hint` is a display
+    token, never run), and rb entries have no action_hint (they are lessons,
+    not commands). Surfacing rb in the output would force every caller to
+    null-check action_hint; cleaner to keep rb purely as a counter
+    side-effect here. To enumerate rb matches, call with
+    types=("reasoning_bank",) exclusively.
     """
     matched = []
     if "guardrail" in types:
@@ -333,10 +336,21 @@ def check_guardrails(context, outcome, phase, dry_run, types=("guardrail",)):
         if "guardrail" not in types:
             matched.extend(rb_matches)
 
-    return {
+    total = len(matched)
+    result = {
         "matched": matched,
-        "matched_count": len(matched),
+        "matched_count": total,
     }
+    if limit and limit > 0 and total > limit:
+        # : the testing and infrastructure consults match thousands of entries on a grown store
+        # (3165 entries / 6 MB measured 2026-11-24), which no caller can read or act on. matched_count stays
+        # the TOTAL; only the printed list is cut, entries that carry an action_hint first (the only ones a
+        # caller executes), stable within each group. Counters above were already bumped for every match.
+        ordered = sorted(matched, key=lambda e: 0 if e.get("action_hint") else 1)
+        result["matched"] = ordered[:limit]
+        result["returned_count"] = limit
+        result["truncated"] = True
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -379,14 +393,24 @@ def main():
              "closes the symmetric feedback loop that rb entries previously lacked.",
     )
 
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Print at most N matched entries (action_hint entries first); matched_count still reports "
+             "the total and the output gains returned_count + truncated. 0 (default) prints every match.",
+    )
+
     args = parser.parse_args()
+    if args.limit < 0:
+        parser.error("--limit must be >= 0")
     if args.type == "both":
         types = ("guardrail", "reasoning_bank")
     elif args.type == "reasoning-bank":
         types = ("reasoning_bank",)
     else:
         types = ("guardrail",)
-    result = check_guardrails(args.context, args.outcome, args.phase, args.dry_run, types)
+    result = check_guardrails(args.context, args.outcome, args.phase, args.dry_run, types, args.limit)
     print(json.dumps(result, indent=2, ensure_ascii=True))
 
 

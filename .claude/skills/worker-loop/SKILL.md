@@ -115,10 +115,10 @@ IF no goal: PARK AWAITING SUPPLY — the same resumable park as Phase 0.5 rc=1,
   will not fit". Autocompact makes a long session survivable and this loop runs
   indefinitely. A persuasive board post explaining why this Body closed itself is
   the SIGNATURE of the defect.
-  IF A SPECIFIC GOAL WILL NOT FIT, RELEASE THE CLAIM UNSTARTED and keep looping —
-  `aspirations-release.sh <goal-id> --source <world|agent> --reason "<why>" --reason-kind other`,
-  then VERIFY the record reads status=pending / claimed_by=None (the release
-  echo is not proof). Never close or park the Body for it.
+  RELEASE UNSTARTED only a goal too big for a FRESH window (a claim survives
+  autocompact, so tight is not too big); no not-due, no defer, your box skips it:
+  `aspirations-release.sh <goal-id> --source <world|agent> --reason "<why>" --reason-kind other`
+  VERIFY pending/unclaimed. Never close or park for it.
   A WRONG CLOSE IS NOT RECOVERABLE: only a user `/start` of a NEW session reopens
   work. A wrong park costs one re-poll.
   (The reducer generates work, not the worker. Do NOT file here: see "May a

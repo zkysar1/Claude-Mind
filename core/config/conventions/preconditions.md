@@ -300,6 +300,13 @@ what this type is *for*.
 Clock-skew grace is applied, so a peer box a few seconds behind does not read
 the window as still open.
 
+On a RECURRING goal, `recurring-precondition-sweep.py` never shelves on a closed
+`after_time` gate (g-115-7126): it leaves the record untouched and counts the goal
+`waiting`. A shelve would restart the clock at now, so the goal would then wait a
+full interval past the moment the gate opens (measured: a 1080 h goal gated a week
+out would have slept six weeks, past its own deadline). An anchor the evaluator
+cannot read still shelves.
+
 **Use it for a WINDOW — an interval that must simply elapse.** Every legitimate
 live use anchors on an event whose timestamp is immutable once it happened: a
 deploy's `LastModified`, a DNS change's `SubmittedAt`, a provisioning

@@ -80,6 +80,23 @@ def test_the_warning_names_the_goal_the_count_and_the_way_out():
     assert f"At {hp.HANDBACK_AFTER} compactions" in text
 
 
+def test_the_warning_note_marker_is_this_warnings_own():
+    """goal-field-append stores nothing for a marker already on the field and still exits 0.
+    The fixed marker `progress` therefore dropped every note after the first on a goal (6 of
+    18 appends by worker Bodies in the 24 h to 2026-11-25T13:45 reused it), and a dropped
+    note here also fails to restart the hand-back count. Each warning names its own marker:
+    the same on a retry, new for a later warning or another base."""
+    def marker(text):
+        return text.split("g-900-07 progress_note ", 1)[1].split(" ", 1)[0]
+    four = marker(hp.warning("g-900-07", "world", 4, 4.0, _at(4)))
+    assert four == marker(hp.warning("g-900-07", "world", 4, 4.4, _at(4))), "a retry reuses it"
+    five = marker(hp.warning("g-900-07", "world", 5, 5.0, _at(4)))
+    moved = marker(hp.warning("g-900-07", "world", 4, 4.0, _at(2)))
+    assert len({four, five, moved}) == 3, "a later warning or a new base gets its own"
+    assert "progress" not in {four, five, moved}
+    assert "\n" not in four and not four.startswith("[appended:")
+
+
 def test_the_ledger_answers_for_this_box_inside_the_cooldown(tmp_path):
     hp.record_handback(tmp_path, "g-900-01", "box-a", _at(1))
     hp.record_handback(tmp_path, "g-900-02", "box-b", _at(1))
@@ -103,3 +120,23 @@ def test_a_write_drops_entries_past_the_cooldown(tmp_path):
 def test_an_unreadable_ledger_is_empty(tmp_path, body):
     (tmp_path / hp.HANDBACKS_FILENAME).write_text(body, encoding="utf-8")
     assert hp.handed_back_here(tmp_path, "box-a", NOW) == set()
+    assert hp.handed_back_times(tmp_path, "box-a", NOW) == {}
+
+
+def test_the_ledger_gives_each_goal_its_hand_back_time(tmp_path):
+    hp.record_handback(tmp_path, "g-900-01", "box-a", _at(3))
+    hp.record_handback(tmp_path, "g-900-02", "box-a", _at(1))
+    hp.record_handback(tmp_path, "g-900-03", "box-b", _at(1))
+    assert hp.handed_back_times(tmp_path, "box-a", NOW) == {"g-900-01": _at(3), "g-900-02": _at(1)}
+    assert hp.handed_back_here(tmp_path, "box-a", NOW) == {"g-900-01", "g-900-02"}
+
+
+def test_not_yours_names_each_goal_and_takes_its_steps_off_the_plan():
+    """2026-11-24, one worker Body: 60 of 129 calls after a hand-back worked the old goal,
+    whose 61 plan steps outlived the release."""
+    one = hp.not_yours({"g-900-01": "2026-11-21T17:05:09"})
+    assert one.startswith("NOT YOURS ANY MORE: this box handed back g-900-01 (at 17:05Z).")
+    assert "Remove its steps from your plan, do not work it" in one and "next holder" in one
+    two = hp.not_yours({"g-900-02": "2026-11-21T09:00:00", "g-900-01": "2026-11-21T17:05:09"})
+    assert "g-900-01 (at 17:05Z), g-900-02 (at 09:00Z)" in two
+    assert "Remove their steps from your plan, do not work them" in two

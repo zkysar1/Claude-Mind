@@ -33,9 +33,10 @@ except ImportError:
     print("PyYAML required: pip install pyyaml", file=sys.stderr)
     sys.exit(1)
 
-from _paths import AGENT_DIR, CONFIG_DIR, WORLD_DIR, assert_agent_dir
+from _paths import AGENT_DIR, CONFIG_DIR, WORLD_DIR, SESSIONS_DIRNAME, assert_agent_dir
 from _fileops import acquire_lock, release_lock
 from storage_backend import replace_with_retry
+import wm_temp_hygiene as _tmp_hygiene
 from _yaml_load import safe_load as _yaml_safe_load
 
 # : fail loud at import time if MIND_AGENT unset; replaces the
@@ -421,6 +422,8 @@ def archive_evicted_captures(agent_dir, slot_name, removed_list, reason):
 # The agent-wide WM is deliberately out of scope: a local file there is swept by
 # the own-cloud sync, whose post-PUT rewrite of the local copy can erase a row
 # appended mid-push. Its victims are reported, never silently described as kept.
+# The one exception is knowledge_debt (): its agent-wide victims go to the
+# same file name under sessions/, which the sync never reads or rewrites.
 
 # Keep-on-failure needs a bound or a broken sink grows the lane forever. Past
 # limit * this ratio a victim that still cannot be archived is popped anyway, and
@@ -1012,6 +1015,11 @@ def write_yaml(path, data):
     thread reading in a loop failed 40 of 60 publishes (g-115-12138). It raises
     when the retries run out, because the in-place fallback other writers use is
     the truncate window this function exists to avoid.
+
+    A killed writer (SIGTERM, SIGKILL) never reaches the except block below, so its
+    temp stays. wm_temp_hygiene records a create row here and a done row at the rename
+    or the unlink, and its sweep clears what is left (g-115-15985). Change this and
+    wm_write._write_wm together.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -1023,6 +1031,7 @@ def write_yaml(path, data):
     fd, tmp_name = tempfile.mkstemp(
         dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     tmp = Path(tmp_name)
+    _tmp_hygiene.record_create(tmp, "wm.write_yaml")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             yaml.dump(data, f, default_flow_style=False, allow_unicode=True,
@@ -1037,7 +1046,10 @@ def write_yaml(path, data):
         # Never leak a per-writer temp: unlike the old shared name, a leaked
         # one is not reused and would accumulate one orphan per failed write.
         tmp.unlink(missing_ok=True)
+        _tmp_hygiene.record_done(tmp, "unlinked")
         raise
+    else:
+        _tmp_hygiene.record_done(tmp, "renamed")
 
 def read_wm():
     """Read working memory file."""
@@ -1812,6 +1824,41 @@ def cmd_append(args):
                         return True
                     _archive_kept = True
                     return False
+        elif limit and len(arr) > limit and root_slot == "knowledge_debt":
+            # , the cap-eviction half: TWIN of the knowledge_debt branch
+            # in wm_write.py::append_slot, the LIVE path (wrappers are daemon-only,
+            # so an edit here alone is inert at runtime: guard-742). A debt row
+            # popped at the cap (guard-7701) left no trace; it now gets the archive
+            # the capture lanes have. Beside the WM on a Body WM; on the agent-wide
+            # WM in sessions/, never beside the WM (see the block above
+            # EVICTION_ARCHIVE_CEILING). No relay, protection or carry: those are
+            # capture concepts.
+            try:
+                import body_capture_carrier as _bcc
+                _is_body_wm = _bcc.split_body_wm_path(wm_path())[0] is not None
+            except Exception:  # noqa: BLE001 — classification never fails an append
+                _is_body_wm = False
+            _archive_file = ((wm_path().parent if _is_body_wm
+                              else wm_path().parent.parent / SESSIONS_DIRNAME)
+                             / CAPTURE_EVICTION_ARCHIVE)
+            _archived = 0
+            try:
+                _archive_file.parent.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass  # the append then fails, and the victim is KEPT
+
+            def _may_evict(victim):
+                nonlocal _archived, _archive_kept
+                if archive_evicted_capture_local(_archive_file, root_slot,
+                                                 victim, "append_array_limit"):
+                    _archived += 1
+                    return True
+                # Keep an unarchivable victim, until the ceiling says the lane
+                # has grown far enough that the bound must win.
+                if len(arr) > limit * EVICTION_ARCHIVE_CEILING:
+                    return True
+                _archive_kept = True
+                return False
         _evicted = enforce_slot_limit(arr, limit, item=item, may_evict=_may_evict,
                                       protect=_protect)
         _deferred = len(arr) - limit if limit and len(arr) > limit else 0

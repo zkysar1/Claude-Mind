@@ -358,6 +358,69 @@ def test_fail_open_when_no_agent_resolvable():
 
 # ── Constitutional anchor must never receive an `allow` ────────────────────
 
+# ──  (b): a FROZEN file (both-diverged own-cloud streak) gets the advisory ──────────────────────────
+
+FROZEN_NODE = PROJECT_ROOT / ".mind-data" / "world" / "knowledge" / "tree" / "_gate_test" / "frozen-node.md"
+
+
+def _frozen_env(env, tmp_path, streaks_text):
+    """Point the gate at a stub streaks file through RUNTIME_DIR (the same override mirror_health honours)."""
+    (tmp_path / "owncloud-conflict-streaks.json").write_text(streaks_text, encoding="utf-8", newline="")
+    env = dict(env)
+    env["RUNTIME_DIR"] = str(tmp_path)
+    return env
+
+
+def _advisory_text(stdout):
+    return json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_frozen_tree_node_is_named_in_the_advisory_production_shape(tmp_path):
+    """The key is the sweep's own absolute path; the edit may arrive under another prefix, so the tail after
+    knowledge/tree/ matches. PRODUCTION shape (MIND_AGENT scrubbed, agent from the session binding), guard-1742."""
+    streaks = json.dumps({"/some/other/root/knowledge/tree/_gate_test/frozen-node.md": 5})
+    with _throwaway_agent(manifest_paths=[FROZEN_NODE], inject_agent_env=False, bind_session=True) as env:
+        env = _frozen_env(env, tmp_path, streaks)
+        rc, stdout, stderr = _run_gate(_make_hook_json(str(FROZEN_NODE)), env=env)
+    assert rc == 0
+    text = _advisory_text(stdout)
+    assert "FROZEN" in text and "5 consecutive sweeps" in text and "frozen-node.md" in text
+    assert "FROZEN" in stderr
+
+
+def test_streak_below_the_threshold_is_not_frozen(tmp_path):
+    streaks = json.dumps({str(FROZEN_NODE): 2})
+    with _throwaway_agent(manifest_paths=[FROZEN_NODE]) as env:
+        env = _frozen_env(env, tmp_path, streaks)
+        rc, stdout, stderr = _run_gate(_make_hook_json(str(FROZEN_NODE)), env=env)
+    assert rc == 0 and stdout.strip() == "" and "FROZEN" not in stderr
+
+
+def test_empty_streaks_file_is_silent_and_costs_no_python(tmp_path):
+    with _throwaway_agent(manifest_paths=[FROZEN_NODE]) as env:
+        env = _frozen_env(env, tmp_path, "{}")
+        rc, stdout, stderr = _run_gate(_make_hook_json(str(FROZEN_NODE)), env=env)
+    assert rc == 0 and stdout.strip() == "" and "FROZEN" not in stderr
+
+
+def test_malformed_streaks_file_fails_open(tmp_path):
+    with _throwaway_agent(manifest_paths=[FROZEN_NODE]) as env:
+        env = _frozen_env(env, tmp_path, "not json {{{ not json")
+        rc, stdout, stderr = _run_gate(_make_hook_json(str(FROZEN_NODE)), env=env)
+    assert rc == 0 and stdout.strip() == "" and "FROZEN" not in stderr
+
+
+def test_frozen_and_unread_ride_one_payload(tmp_path):
+    """One advisory carries both messages (one JSON object on stdout), and the exit stays 0."""
+    streaks = json.dumps({str(IN_SCOPE_FILE): 4})
+    with _throwaway_agent(manifest_paths=[]) as env:
+        env = _frozen_env(env, tmp_path, streaks)
+        rc, stdout, stderr = _run_gate(_make_hook_json(str(IN_SCOPE_FILE)), env=env)
+    assert rc == 0
+    text = _advisory_text(stdout)
+    assert "has not been Read" in text and "FROZEN" in text and "4 consecutive sweeps" in text
+
+
 def test_constitutional_anchor_never_gets_an_allow_payload():
     """The anchor files stay silent — no advisory, and crucially no `allow`.
 

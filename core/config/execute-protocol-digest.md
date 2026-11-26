@@ -269,10 +269,11 @@ If skill returns INFRASTRUCTURE_UNAVAILABLE or RESOURCE_BLOCKED:
 
 ```
 IF involved_infrastructure (skill or category in infra-health.yaml mappings):
-    Bash: guardrail-check.sh --context infrastructure --outcome <succeeded|failed|any> --phase post-execution
+    Bash: guardrail-check.sh --context infrastructure --limit 25 --outcome <succeeded|failed|any> --phase post-execution
     #   succeeded = the goal's primary action worked; failed = it did not; any = match both
-    FOR EACH matched guardrail: run action_hint command
-    IF issues found: guardrail_found_issues = true
+    Read the returned rules (matched_count = total); NEVER run an action_hint
+    # Rationale (WHY no action_hint is run): core/config/rationale/guardrail-hint-loop.md
+    IF issues found (a rule violated, an error_check alert): guardrail_found_issues = true
 
 IF guardrail_found_issues OR (goal failed AND infrastructure):
     4.1a: Check error alerts (sleep 45 if not from guardrails, read via error_check config)

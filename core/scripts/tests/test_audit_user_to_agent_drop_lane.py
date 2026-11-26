@@ -777,3 +777,122 @@ def test_audit_gate_call_carries_its_own_caller_context(monkeypatch):
     MOD._run_gate("some failure text", "alpha")
     argv = seen[0]
     assert argv[argv.index("--caller-context") + 1] == "audit"
+
+
+# --------------------------------------------------------------------------
+#  -- standing grants recorded as GUARDRAILS, not only as table rows.
+#
+# Measured 2026-08-18 on a merge-authorization goal whose human leg two
+# guardrail-grants had retired: the table-only join returned keep, and a human
+# running the sweep caught it. The guardrail join keys a scope ONLY through the
+# explicit "Retires ... user_leg_scope tokens" clause, never through prose.
+# --------------------------------------------------------------------------
+
+GR_DECL = ("Standing merge-now grant. Retires, as valid routing reasons, the "
+           "`user_leg_scope` tokens `deployment-approval`. Still routes: credentials.")
+
+
+def _guardrails(tmp_path, rows):
+    p = tmp_path / "guardrails.jsonl"
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return tmp_path
+
+
+def _gr(gid, rule, category="capability-routing", status="active", **kw):
+    r = {"id": gid, "rule": rule, "category": category, "status": status, "valid_to": None}
+    r.update(kw)
+    return r
+
+
+def test_guardrail_grant_keys_only_through_the_declared_clause(tmp_path):
+    _guardrails(tmp_path, [
+        _gr("guard-1", GR_DECL),
+        # prose that merely names scope words: nearly every active guardrail does this
+        _gr("guard-2", "Before a commit or push, verify CI. Anything needing a NEW "
+                       "`credential-grant` still routes to user."),
+    ])
+    out = MOD._parse_guardrail_grants(tmp_path)
+    assert out["by_scope"] == {"deployment-approval": ["guard-1"]}
+    assert out["error"] is None
+
+
+def test_guardrail_grant_reads_only_active_unexpired_rows_in_the_grant_categories(tmp_path):
+    _guardrails(tmp_path, [
+        _gr("guard-1", GR_DECL, status="retired"),
+        _gr("guard-2", GR_DECL, valid_to="2026-09-01"),
+        _gr("guard-3", GR_DECL, category="code"),
+        _gr("guard-4", GR_DECL, category="coordination"),
+    ])
+    assert MOD._parse_guardrail_grants(tmp_path)["by_scope"] == {
+        "deployment-approval": ["guard-4"]}
+
+
+def test_guardrail_grant_parse_fails_open_and_says_so(tmp_path):
+    assert MOD._parse_guardrail_grants(tmp_path)["error"].startswith("not found")
+    assert MOD._parse_guardrail_grants(None)["error"] == "no WORLD_PATH"
+    assert MOD._parse_guardrail_grants(tmp_path)["by_scope"] == {}
+
+
+def test_goal_retired_only_by_a_guardrail_grant_surfaces_naming_the_guardrail():
+    goal = _cand(_goal("g-1", ["agent", "user"], scope="deployment-approval"))
+    table_only = {"by_scope": {}, "unkeyed": [], "error": None}
+    with_guardrail = dict(table_only, guardrail_by_scope={"deployment-approval": ["guard-1"]})
+    # the control: the table-only path (what the auditor did before) reads keep
+    assert MOD._assess_user_leg(goal, table_only)["verdict"] == "keep"
+    v = MOD._assess_user_leg(goal, with_guardrail)
+    assert v["verdict"] == "guardrail-grant"
+    assert v["guardrails"] == ["guard-1"]
+    assert "guard-1" in v["reason"]
+    assert "NOT a recommendation to drop" in v["reason"]
+
+
+def test_a_table_grant_outranks_a_guardrail_grant():
+    grants = {"by_scope": {"push": ["grant-001"]}, "unkeyed": [], "error": None,
+              "guardrail_by_scope": {"push": ["guard-1"]}}
+    v = MOD._assess_user_leg(_cand(_goal("g-1", ["agent", "user"], scope="push")), grants)
+    assert v["verdict"] == "grant-covered"
+
+
+@pytest.mark.parametrize("kind", ["deliberate", "question"])
+def test_deliberate_and_question_outrank_a_guardrail_grant(kind):
+    grants = {"by_scope": {}, "unkeyed": [], "error": None,
+              "guardrail_by_scope": {"architecture-decision": ["guard-1"]}}
+    g = (_goal("g-1", ["agent", "user"], scope="architecture-decision")
+         if kind == "deliberate" else _question_goal("g-1"))
+    cand = _cand(g, deliberate=(kind == "deliberate"))
+    cand["question"] = (kind == "question")
+    assert MOD._assess_user_leg(cand, grants)["verdict"] == kind
+
+
+def test_guardrail_grant_is_not_actionable_but_a_refusal_suppresses_it(tmp_path):
+    assert "guardrail-grant" not in MOD._ACTIONABLE_VERDICTS
+    _ledger(tmp_path, [{"goal_id": "g-9", "run_date": "d", "verdict": "keep", "reason": "r"}])
+    verdicts = [{"goal_id": "g-9", "verdict": "guardrail-grant", "reason": "orig"}]
+    assert MOD._apply_refusals(verdicts, MOD._load_refusal_ledger(tmp_path)) == 1
+    assert verdicts[0]["verdict"] == "previously-refused"
+
+
+def test_assess_does_not_mutate_a_goal_on_the_guardrail_path():
+    grants = {"by_scope": {}, "unkeyed": [], "error": None,
+              "guardrail_by_scope": {"push": ["guard-1"]}}
+    g = _goal("g-1", ["agent", "user"], scope="push")
+    before = json.dumps(g, sort_keys=True)
+    MOD._assess_user_leg(_cand(g), grants)
+    assert json.dumps(g, sort_keys=True) == before
+
+
+def test_main_reads_the_guardrail_store_and_reports_it_end_to_end(monkeypatch, tmp_path):
+    _guardrails(tmp_path, [_gr("guard-1", GR_DECL)])
+    goals = [_cand(_goal("g-1", ["agent", "user"], scope="deployment-approval"))]
+    grants = {"by_scope": {}, "unkeyed": [], "error": None}
+    rc, out = _run_main(monkeypatch, tmp_path, goals, grants, ["--output", "json"])
+    assert rc == 0
+    doc = json.loads(out)
+    assert doc["drop_lane"]["counts"] == {"guardrail-grant": 1}
+    assert doc["drop_lane"]["actionable"] == 0
+    assert doc["drop_lane"]["verdicts"][0]["guardrails"] == ["guard-1"]
+    assert doc["grants"]["guardrail_by_scope"] == {"deployment-approval": ["guard-1"]}
+    rc, text = _run_main(monkeypatch, tmp_path, goals, grants, [])
+    assert "guardrail-grant" not in text  # the label, not the verdict token, is printed
+    assert "a GUARDRAIL declares this scope retired" in text
+    assert "guard-1" in text

@@ -2,7 +2,7 @@
 
 THE DEFECT. gate-retirement-eval recommends `investigate` on any recent fail_open
 and tells the reader to "inspect the gate_error field on those firings and fix".
-Measured 2026-11-24 over 30 days with gate-stats: 3,695 of 4,432 fail_open rows had
+Measured 2026-11-24 over 30 days with gate-stats (g-115-9677): 3,695 of 4,432 fail_open rows had
 gate_error null, from two different causes:
 
   * domain-suite-gate (231), closure-evidence-gate (110), close-review-gate (3):

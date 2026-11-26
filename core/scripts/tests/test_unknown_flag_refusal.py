@@ -849,7 +849,8 @@ HEADER_BOUND = [
         "--override-signal", "--override-duplication", "--override-supply",
         "--override-all")
 ] + [
-    ("aspirations-complete.sh", f) for f in ("--override-supply-close", "--override-all")
+    ("aspirations-complete.sh", f)
+    for f in ("--override-supply-close", "--confirm-active", "--override-all")
 ] + [
     ("aspirations-update-goal.sh", f) for f in (
         "--force-defer", "--override-uncommitted", "--cross-lane",

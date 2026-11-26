@@ -30,11 +30,13 @@ of 8 human_blocked defers on 2026-07-31, THREE named the same external resource
 Sibling detective sweeps 0.5b.12 (blocked-signal-resolution) and 0.5b.13
 (reclaim-defer-audit) take the same posture for the same reason.
 
-SIX SIGNALS of THREE different strengths -- read `confidence`, never mere presence.
+SEVEN SIGNALS of THREE different strengths -- read `confidence`, never mere presence.
 Two are deterministic and they demand OPPOSITE actions, which is the whole reason the
 strength is a field rather than an implicit ordering:
 
-  pq_answered      DETERMINISTIC. The defer cites a `pq-<slug>` and that pending
+  pq_answered      DETERMINISTIC. The defer STRUCTURALLY cites a `pq-<slug>` (the goal's
+                   `blocker_ref`, or a `pq:` token in the defer text; a pq id merely
+                   QUOTED in prose is not a citation, g-115-11645) and that pending
                    question now reads `answered` or `resolved`. The blocking condition
                    named by the defer has a RECORDED answer. Strongest signal, because
                    the join key was written by the defer's own author. A question filed
@@ -42,6 +44,16 @@ strength is a field rather than an implicit ordering:
                    is read from the goal store and translated by
                    _pending_question_goal.question_status; the per-agent
                    pending-questions.yaml files hold only the questions filed before.
+
+  pq_closed_by_agent
+                   NO CONFIDENCE (`none`). The cited question reads `answered` or
+                   `resolved`, but its `answered_by` names an AGENT (its first word is
+                   a directory under agents_root). An agent closing a question is not a
+                   human granting the condition, so it must never reach the deterministic
+                   rung; the signal stays visible so the closure can be audited. An
+                   empty or unreadable answerer is NOT read as an agent: the status is
+                   what a question filed before `answered_by` existed has (back-ported
+                   from the ZDS fix 6afb1d256, g-115-11645).
 
   pq_retired       DETERMINISTIC, and the INVERSE verdict. The cited question was
                    WITHDRAWN, so the answer this defer waits on is never coming: the
@@ -146,6 +158,61 @@ _PQ_TRAILING = ".-_,;:)]}"
 # Positive control for any future edit here: `human_blocked: dev_pool_session ...`
 # must match with group(1) == "dev_pool_session".
 PREMISE_RE = re.compile(r"^human_blocked:\s*([a-z0-9]+(?:[_-][a-z0-9]+){1,})")
+# A `pq:` token in the defer text is a STRUCTURED citation of a pending question; a bare
+# `pq-<slug>` inside a sentence is only a MENTION. The slug may be written with or
+# without its `pq-` stem; _structured_pq_ids normalizes it. The lookbehind keeps a
+# slug that merely ends in "pq" (`foo-pq:x`) from matching.
+PQ_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])pq:\s*([A-Za-z0-9][A-Za-z0-9_.-]*)")
+
+
+class _Status(str):
+    """A pending-question status that remembers WHO closed it.
+
+    A str subclass so every comparison against a status word keeps working (the
+    answered/retired sets, dict equality in the tests); `answered_by` rides along for
+    the one consumer that needs it, the agent-closure check in main().
+    """
+
+    answered_by = ""
+
+    def __new__(cls, status, answered_by=""):
+        obj = super().__new__(cls, status)
+        obj.answered_by = " ".join(str(answered_by or "").split())
+        return obj
+
+
+def _agent_roster() -> set[str]:
+    """Lower-cased agent directory names: who counts as an AGENT answerer.
+
+    A failed read returns an empty set, which makes every answerer read as non-agent,
+    i.e. the pre-fix behaviour, rather than raising inside an always-exit-0 lane.
+    """
+    try:
+        return {d.name.lower() for d in agents_root().iterdir() if d.is_dir()}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def _answered_by_agent(who: str, roster: set[str]) -> bool:
+    """True when the answerer's FIRST word names an agent ("alpha worker Body" yes,
+    "owner via alpha relay" no: the leading word is who spoke, the rest is routing)."""
+    words = [w for w in re.split(r"[^a-z0-9_-]+", str(who or "").lower()) if w]
+    return bool(words) and words[0] in roster
+
+
+def _structured_pq_ids(goal: dict, reason: str) -> list[str]:
+    """pq ids the defer cites through a STRUCTURED field, in first-seen order.
+
+    Two forms count: the goal's `blocker_ref` (any pq id inside it), and a `pq:` token
+    in the defer text. PQ_RE over the whole prose does NOT count: ZDS g-009-228 bound
+    pq-pcat-seattle-onsite as its premise only because its defer text quoted that id
+    while explaining this join (g-115-11645).
+    """
+    found = [m for m in PQ_RE.findall(str(goal.get("blocker_ref") or ""))]
+    for m in PQ_TOKEN_RE.findall(reason):
+        found.append(m if m.startswith("pq-") else "pq-" + m)
+    ids = [p.rstrip(_PQ_TRAILING) for p in found]
+    return list(dict.fromkeys(p for p in ids if len(p) > 3))
 
 
 def is_live_human_blocked(goal: dict) -> bool:
@@ -208,7 +275,7 @@ def _pq_rows(doc) -> dict[str, str] | None:
                 entries.append(item)
     else:
         return None
-    return {str(e["id"]): str(e.get("status") or "")
+    return {str(e["id"]): _Status(str(e.get("status") or ""), e.get("answered_by"))
             for e in entries if isinstance(e, dict) and e.get("id")}
 
 
@@ -320,7 +387,15 @@ def _read_question_goals() -> tuple[dict[str, str], str | None]:
     than missing.
     """
     rows, err = pqg.fetch_question_goals()
-    return ({}, err) if err else (pqg.status_map(rows), None)
+    if err:
+        return {}, err
+    closers = {}
+    for g in rows:
+        e = pqg.entry_from_goal(g)
+        if e and e["status"] == "resolved":
+            closers[e["id"]] = e.get("answered_by", "")
+    return {qid: _Status(st, closers.get(qid, ""))
+            for qid, st in pqg.status_map(rows).items()}, None
 
 
 def _now() -> datetime:
@@ -409,6 +484,7 @@ def main() -> int:
         errors.append(goal_pq_err)
     pq_status = {**pq_status, **goal_pq}
     pq_complete = pq_err is None and goal_pq_err is None  # only a COMPLETE map licenses `pq_missing`
+    roster = _agent_roster()  # who counts as an agent answerer ()
     msgs, board_err = _read_board([c.strip() for c in args.channels.split(",") if c.strip()],
                                   args.since)
     if board_err:
@@ -427,8 +503,7 @@ def main() -> int:
         gid = str(g.get("id"))
         signals = []
 
-        cited = [m.rstrip(_PQ_TRAILING) for m in PQ_RE.findall(reason)]
-        for pq in dict.fromkeys(p for p in cited if len(p) > 3):
+        for pq in _structured_pq_ids(g, reason):
             st = pq_status.get(pq)
             if st is None and not pq_complete:
                 signals.append({"signal": "pq_unverifiable", "confidence": "none", "pq": pq,
@@ -452,9 +527,18 @@ def main() -> int:
                                 "detail": "cited pending-question not found in any "
                                           "agent's file (guard-1197: verify it is "
                                           "actually filed before trusting the block)"})
+            elif st in ANSWERED_STATUSES and _answered_by_agent(
+                    getattr(st, "answered_by", ""), roster):
+                signals.append({"signal": "pq_closed_by_agent", "confidence": "none",
+                                "pq": pq, "pq_status": str(st),
+                                "answered_by": st.answered_by,
+                                "detail": f"cited pending-question reads {st} but an AGENT "
+                                          "closed it: that is not a human granting the "
+                                          "defer's condition. Open the question and the "
+                                          "board before treating the block as cleared"})
             elif st in ANSWERED_STATUSES:
                 signals.append({"signal": "pq_answered", "confidence": "deterministic",
-                                "pq": pq, "pq_status": st,
+                                "pq": pq, "pq_status": str(st),
                                 "detail": f"cited pending-question is now {st}"})
             elif st in RETIRED_STATUSES:
                 # A DEAD CLEARING PATH, not a satisfied condition -- the opposite

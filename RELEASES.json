@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.124",
+    "previous_version": "2.12.123",
+    "date": "2026-11-26",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "130 framework commits past v2.12.123 (non-merge commits touching the copy set: core/scripts 101, core/config 42, skills 17, mind_api/src 14, mind_api/tests 12, rules 4). Deployment-shaped run at 8fa7fab483, five legs: CONTROL 4/4 seeded probes red on each; legs 1-4 read 219 red of 49698 tests (330 skipped) in 2196 files (217 junit reds, 2 invisible-file reds that read red at v2.12.123 too); invisible half 81 pass, 4 red, 1 skip, the same 4 red at v2.12.123. Of the 217 junit reds: 194 read red at v2.12.123 and at the candidate when their files run solo (195 at the tag; the extra one, in the mind_api rss census, reads green at the candidate); 3 read red only at the candidate and are fixed in this cut (the xtrace gate registry needles lagging its wrapper arguments, a claim read-back fixture lacking the session stamp the verifier now requires, a wm-append call-site census meeting a new slot literal in a test); 5 are in one new mind_api file (credential blocker reprobe writes) and read red only on the daemon-less shaped env, green in the initialised plant; 15 read red only inside the full legs and green when their files run solo (12 in files present at the tag, 3 in new files), one with a measured mechanism (a parametrized timestamp read at collection, red whenever more than 30 s separate collection from the test body) fixed in this cut. This cut = tested ref + 5 fix commits (one fixture literal split for the confidentiality scan, the registry needles, the claim fixture, the wm-append slot literal, the collection-time clock); shaped check at the cut: CONTROL 4/4, 0 red of 1270 tests (21 skipped) in 17 files. Rehearsed plant at the cut: seed preflight PUBLISHABLE 7/7, confidentiality scan CLEAN (4495 files); plant-added/modified tests (51+70 files, 110 in the scripts tree, 11 in mind_api): scripts tree 5154 testcases in 107 files read 5133 passed, 19 skipped, 2 red before the last fix commits (the registry needles test and the collection-clock test, both fixed in this cut), the other 3 files being one fully deselected as daemon-integration, one pytest-invisible and green in the shaped invisible half, and one that hung once in the daemon fixture server shutdown and read 22 of 22 passed in each of 3 solo runs; mind_api 168 passed, 0 red; at the cut the 9 touched or sibling test files read 756 passed, 20 skipped, 0 red in the plant. Origin moved 9 commits past the tested ref before the cut (16 files, 4 of them framework files under core and mind_api); they are merged past the release commit and are not in this tag.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.123",
     "previous_version": "2.12.122",
     "date": "2026-11-24",

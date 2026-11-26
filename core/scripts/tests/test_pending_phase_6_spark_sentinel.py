@@ -1442,5 +1442,168 @@ def test_phase_0_5c_2_passes_the_occurrence_floor_to_the_check():
         "Phase -0.5c.2 must forward the sentinel's occurrence_started_at (g-115-9998)"
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  — an expired DEEP sentinel is decided by the firing record, not the clock.
+#
+# set_at is written when a recurring close STARTS and expires_at is set_at + 60 min,
+# so a close longer than that is consumed expired. The consumer used to clear every
+# expired sentinel BEFORE it asked the dedup record, which dropped Phase 6 on a deep
+# outcome whose spark was still owed (, foxtrot, 2026-09-22: a close of about
+# 62 min, consumed 2 min after expiry; incident data from the goal's own notes, not
+# re-measured). The fix moves the dedup check ahead of the TTL for a deep sentinel and
+# gives the check `--consumed-at`: a spark fired when a slow close ENDS lands past the
+# window's upper bound (set_at + 60 min) and would otherwise fire twice.
+# ══════════════════════════════════════════════════════════════════════════
+
+_SLOW_SET_AT = datetime(2026, 9, 22, 3, 17, 58)
+_SLOW_FLOOR = _SLOW_SET_AT - timedelta(minutes=5)                    # the claim precedes the sentinel
+_SLOW_CONSUMED = _SLOW_SET_AT + timedelta(minutes=62, seconds=17)    # 2 min past expires_at
+
+
+def _iso(dt):
+    return dt.isoformat(timespec="seconds")
+
+
+def _slow_check(stamp=None, consumed=True, gid="g-001-08"):
+    """`check` as the consumer runs it for a sentinel read after its TTL."""
+    args = ["check", gid, "--sentinel-set-at", _iso(_SLOW_SET_AT),
+            "--occurrence-start", _iso(_SLOW_FLOOR)]
+    if consumed:
+        args += ["--consumed-at", _iso(_SLOW_CONSUMED)]
+    stdin = json.dumps({gid: _iso(stamp)}) if stamp is not None else "{}"
+    rc, out = _run_dedup_cli(args, stdin)
+    return out, rc
+
+
+def test_the_slow_close_fixture_is_expired_by_minutes():
+    assert _SLOW_CONSUMED - _SLOW_SET_AT > timedelta(minutes=spark_fire_dedup.DEFAULT_WINDOW_MIN)
+    assert _SLOW_CONSUMED - _SLOW_SET_AT < timedelta(minutes=spark_fire_dedup.DEFAULT_WINDOW_MIN + 5)
+
+
+def test_an_expired_deep_sentinel_with_no_record_still_fires():
+    """The owed spark. The check answers from the record, so the clock cannot hide it."""
+    assert _slow_check(None) == ("fire", 0)
+
+
+def test_an_expired_sentinel_with_a_record_inside_its_occurrence_skips():
+    stamp = _SLOW_SET_AT + timedelta(minutes=30)
+    assert _slow_check(stamp) == ("skip", 1)
+    assert _slow_check(stamp, consumed=False) == ("skip", 1), "no clock input is needed inside the TTL"
+
+
+def test_a_spark_stamped_when_a_slow_close_ends_is_not_fired_twice():
+    """recurring-close.sh's terminal imperative sends the spark AFTER the close, so on a
+    close over 60 min the stamp lands past set_at + 60 min. The control without the flag
+    must reproduce the double fire: the flag, not the fixture, is what changes the verdict."""
+    stamp = _SLOW_SET_AT + timedelta(minutes=61, seconds=30)
+    assert _slow_check(stamp, consumed=False) == ("fire", 0), "control: the legacy bound reads it as unrecorded"
+    assert _slow_check(stamp) == ("skip", 1)
+
+
+def test_consumed_at_never_widens_the_window_past_the_consumption_or_before_the_occurrence():
+    after = _SLOW_CONSUMED + timedelta(minutes=10)
+    previous_occurrence = _SLOW_FLOOR - timedelta(minutes=90)
+    assert _slow_check(after) == ("fire", 0), "a stamp after the consumption is not this sentinel's"
+    assert _slow_check(previous_occurrence) == ("fire", 0), "the occurrence floor still holds"
+
+
+def test_an_unusable_consumed_at_keeps_the_legacy_bound():
+    """Absent, empty, garbled or tz-aware (not comparable with the naive stamps) must
+    neither raise nor suppress: each behaves exactly as if the flag were not passed."""
+    past_ttl = _SLOW_SET_AT + timedelta(minutes=61, seconds=30)
+    inside_ttl = _SLOW_SET_AT + timedelta(minutes=30)
+    for bad in ("", "nonsense", "2026-09-22T04:20:15+00:00"):
+        for stamp, want in ((past_ttl, "fire"), (inside_ttl, "skip")):
+            # inside the TTL a crash would surface as a fail-open "fire", so "skip" proves no crash
+            _, out = _run_dedup_cli(
+                ["check", "g-001-08", "--sentinel-set-at", _iso(_SLOW_SET_AT),
+                 "--occurrence-start", _iso(_SLOW_FLOOR), "--consumed-at", bad],
+                json.dumps({"g-001-08": _iso(stamp)}))
+            assert out == want, (bad, _iso(stamp))
+
+
+def _consumer_block(text):
+    start = text.index("# Phase -0.5c.2:")
+    return text[start:text.index("# Phase -0.5e.0:", start)]
+
+
+def _consumer_order_violation(text):
+    """None when the consumer asks the dedup record before any clock test can clear a
+    deep sentinel, else the reason. It reads the pseudocode's own shape: the deep branch
+    (which runs the check) must come before the expired clear, and that clear must be a
+    sibling ELIF, so a deep signal never reaches it."""
+    lines = _consumer_block(text).splitlines()
+
+    def first(pred):
+        return next((i for i, ln in enumerate(lines) if pred(ln)), -1)
+
+    def indent(ln):
+        return len(ln) - len(ln.lstrip())
+
+    i_deep = first(lambda ln: re.match(r'\s*(EL)?IF signal\.outcome == "deep":', ln))
+    i_check = first(lambda ln: "spark-fire-dedup.py check" in ln)
+    i_clear = first(lambda ln: "clearing without action" in ln)
+    if min(i_deep, i_check, i_clear) < 0:
+        return "the consumer lost its deep branch, its dedup check or its expired clear"
+    if not i_deep < i_check < i_clear:
+        return "the expired clear runs before the dedup check: a deep sentinel is cleared on its clock"
+    gov = max(i for i in range(i_clear) if re.match(r"\s*(IF|ELIF|ELSE)\b", lines[i]))
+    if lines[gov].strip() != "ELIF expired:" or indent(lines[gov]) != indent(lines[i_deep]):
+        return "the expired clear is not a sibling ELIF after the deep branch"
+    return None
+
+
+_OLD_ORDER = """# Phase -0.5c.2: Pending Phase-6 Spark Sentinel
+IF signal is not null:
+    IF expires_at AND now_iso > expires_at:
+        Output: "expired - clearing without action"
+    ELIF signal.outcome == "deep":
+        Bash: dedup=$(py -3 core/scripts/spark-fire-dedup.py check {signal.goal_id})
+# Phase -0.5e.0: next
+"""
+
+_NEW_ORDER = """# Phase -0.5c.2: Pending Phase-6 Spark Sentinel
+IF signal is not null:
+    IF signal.outcome == "deep":
+        Bash: dedup=$(py -3 core/scripts/spark-fire-dedup.py check {signal.goal_id})
+    ELIF expired:
+        Output: "expired - clearing without action"
+# Phase -0.5e.0: next
+"""
+
+
+def test_the_order_pin_has_teeth():
+    """Two-way proof (guard-1220): the checker refuses the pre-fix shape and accepts the
+    fixed one, so a green on the real file means the order, not an inert pattern."""
+    assert _consumer_order_violation(_OLD_ORDER) is not None
+    assert _consumer_order_violation(_NEW_ORDER) is None
+
+
+def test_phase_0_5c_2_asks_the_dedup_record_before_the_ttl_can_clear_a_deep_sentinel():
+    body = (Path(__file__).resolve().parents[3]
+            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
+    assert _consumer_order_violation(body) is None, _consumer_order_violation(body)
+
+
+def test_phase_0_5c_2_forwards_the_moment_of_consumption_from_the_shell_clock():
+    """WIRING (guard-3448): the flag is inert unless the one live consumer passes it, and
+    the time must come from the shell, not from a value the model types."""
+    body = (Path(__file__).resolve().parents[3]
+            / ".claude" / "skills" / "aspirations" / "SKILL.md").read_text(encoding="utf-8")
+    idx = body.find("spark-fire-dedup.py check")
+    assert idx != -1, "Phase -0.5c.2 must call spark-fire-dedup.py check"
+    invocation = body[idx:idx + 600]
+    assert '--consumed-at "$(date +' in invocation, \
+        "Phase -0.5c.2 must pass --consumed-at from the shell clock (g-115-13639)"
+
+
+def test_the_battery_label_does_not_teach_the_old_order():
+    """The battery names the phase's order to the model at every entry; a label that still
+    says TTL first would re-teach what the pseudocode no longer does (guard-387)."""
+    src = (CORE_SCRIPTS / "orchestrator-entry-battery.py").read_text(encoding="utf-8")
+    assert "TTL check -> spark-fire-dedup check" not in src
+    assert "spark-fire-dedup check -> fire-or-clear" in src
+
+
 if __name__ == "__main__":
     sys.exit(0 if not subprocess.call([sys.executable, "-m", "pytest", __file__, "-v"]) else 1)

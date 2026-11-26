@@ -214,7 +214,12 @@ _emit_notice() {
         | sed -n 's/.*"evicted_relays_carried"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
     # `if`, never an `&&` chain — the set -e lesson recorded above.
     if [ -n "${_n:-}" ] && [ "$_n" != "0" ] && [ -n "${_ea:-}" ]; then
-        if [ "$_ea" != "0" ]; then
+        if [ "$_ea" != "0" ] && [ "$SLOT" = "knowledge_debt" ]; then
+            # : a debt row is archived on EITHER WM, so the capture line below
+            # (beside this Body's WM, deliver it with load_bearing) would misplace the file
+            # and give advice that does not apply to a debt row.
+            echo "[wm-append] archived: $_ea of the $_n evicted knowledge_debt rows copied to capture-evictions-archive.jsonl before removal (beside this Body's working-memory.yaml on a Body WM, under the agent's sessions/ directory on the agent-wide WM). Each row holds the whole entry: if that debt is still owed, re-append it or re-home it as a goal from there. The copy is a RECORD and nothing replays it (g-115-5034)." >&2
+        elif [ "$_ea" != "0" ]; then
             echo "[wm-append] archived: $_ea of the $_n evicted copied to capture-evictions-archive.jsonl beside this Body's working-memory.yaml before removal. That copy is a RECORD, not a delivery: the file is staged with the Body WM at close and at reap, but no process reads it, so nothing replays those entries to the reducer. Treat an archived entry as NOT delivered (an sq-013 relay that a carried: line below reports is the exception: it was also mirrored to the carrier). To deliver one the reducer needs, append it with load_bearing set to true (the carrier), or write the experience with experience-add.sh on the box that holds the claim (g-115-12905)." >&2
         fi
         _un=$(( _n - _ea ))

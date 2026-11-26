@@ -723,12 +723,27 @@ class Server:
         # CommandLine sanity check before Stop-Process, so a non-py.exe parent
         # never gets killed by accident.
         parent_pid = os.getppid()
-        lifecycle.write_pid_and_port_atomic(
-            self.project_root, os.getpid(), self.actual_port,
-            parent_pid=parent_pid,
-        )
-        self._log_lifecycle("started", port=self.actual_port, pid=os.getpid(),
-                            parent_pid=parent_pid)
+        try:
+            lifecycle.write_pid_and_port_atomic(
+                self.project_root, os.getpid(), self.actual_port,
+                parent_pid=parent_pid,
+            )
+            self._log_lifecycle("started", port=self.actual_port, pid=os.getpid(),
+                                parent_pid=parent_pid)
+        except BaseException:
+            # : the publish or the started log raised, so serve_forever()
+            # never runs on this path: the finally below never closes the socket
+            # bound above, and stop() would wait for ever on the event only
+            # serve_forever() sets (BaseServer.shutdown()). Release the socket and
+            # drop the server, so stop() has nothing to wait for. The runtime files
+            # are left alone: the next start clears them before it builds its
+            # server (main(), under the spawn lock).
+            try:
+                self._http.server_close()
+            except Exception as e:  # noqa: BLE001 — must never mask the original error
+                self._log_lifecycle("socket_close_failed", error=repr(e))
+            self._http = None
+            raise
 
         # A local, not self._http: stop() nulls the attribute while this thread's
         # finally is still running, and the drain below needs the server object.

@@ -362,14 +362,28 @@ def _recovery_layer_absent(path: Path):
     return False, ""
 
 
+def _accepted_drop_reason(value) -> str:
+    """The registry's stated reason that a store's dropped records have no restore
+    value, or "" when none is stated (g-115-13537).
+
+    It is the ONE exception to the recovery-layer refusal above, and it is honoured
+    only as a written reason: a bare `true`, a number or blank text is no reason,
+    so it refuses exactly as before. The refusal stays the default for every store;
+    an entry opts out by saying why, where a reviewer reads the store's evidence.
+    """
+    return value.strip() if isinstance(value, str) else ""
+
+
 # The one-store operation. Returns a report dict.
 # ---------------------------------------------------------------------------
 def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
                 retention_days=None, ts_field=None, archive_path=None,
                 status_field="status", retired_values=("retired", "superseded"),
-                grace_days=None, apply: bool = False) -> dict:
+                grace_days=None, apply: bool = False,
+                accept_unrecoverable_drop=None) -> dict:
     rep = {"path": str(path), "mode": mode, "by": by, "applied": False,
            "dropped": 0, "kept": None, "archive": None, "action": "none"}
+    _accepted = _accepted_drop_reason(accept_unrecoverable_drop)
     if mode not in ("cap", "rotate", "compact"):
         rep["error"] = f"unknown mode {mode!r} (expected cap|rotate|compact)"
         return rep
@@ -456,12 +470,16 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
         # out of the over-cap report -- hiding the very store this surfaces.
         if mode == "cap":
             _no_recovery, _why = _recovery_layer_absent(path)
-            if _no_recovery:
+            if _no_recovery and _accepted:
+                rep["unrecoverable_drop_accepted"] = _accepted
+            elif _no_recovery:
                 rep["action"] = "refused-no-recovery-layer"
                 rep["refused_reason"] = (
                     f"{_why}; a cap here would drop {n_drop} record(s) with no "
                     f"archive and no snapshot, so apply WILL refuse. Use "
-                    f"mode=rotate (archive-FIRST) to bound this store instead."
+                    f"mode=rotate (archive-FIRST) to bound this store instead, or, "
+                    f"when its records have no restore value, say so with "
+                    f"accept_unrecoverable_drop: <reason> in its registry entry."
                 )
                 return rep
         rep["action"] = ("would-cap" if mode == "cap" else "would-rotate")
@@ -477,7 +495,11 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
         # check would report the loss it was meant to prevent.
         # archive-before-delete.md step 5: only then delete.
         _no_recovery, _why = _recovery_layer_absent(path)
-        if _no_recovery:
+        if _no_recovery and _accepted:
+            # The registry says, with a reason, that these records have no restore
+            # value (_accepted_drop_reason); the drop proceeds and the report says so.
+            rep["unrecoverable_drop_accepted"] = _accepted
+        elif _no_recovery:
             rep["action"] = "refused-no-recovery-layer"
             rep["applied"] = False
             rep["dropped"] = 0
@@ -485,7 +507,8 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
             rep["refused_reason"] = (
                 f"{_why}; cap would drop {n_drop} record(s) with no archive "
                 f"and no snapshot. Use mode=rotate (archive-FIRST) to bound "
-                f"this store instead."
+                f"this store instead, or, when its records have no restore value, "
+                f"say so with accept_unrecoverable_drop: <reason> in its registry entry."
             )
             return rep
         # Atomic: keep the newest (total - n_drop). Using a fresh in-lock read,
@@ -495,14 +518,19 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
         # under rapid concurrent appends. Without retry the cap silently fails
         # (action=error) and the store stays unbounded until the next sweep.
         keep = total - n_drop
-        _cap_keep = keep  # capture for lambda closure
+        # `dropped` stays the snapshot's count; `live_dropped` is what the in-lock
+        # write actually removed, which is LARGER when a writer appended between the
+        # snapshot and the lock (, measured 227,352 vs 227,353) -- the
+        # rotate branch's guard-2603 split. Last write wins on a re-run of the body.
+        live_cut = [0]
+
+        def _keep_newest(fresh):
+            live_cut[0] = max(len(fresh) - keep, 0)
+            return fresh[-keep:] if len(fresh) > keep else fresh
         _cap_last_timeout = None
         for _cap_attempt in range(_ROTATE_LIVE_LOCK_RETRIES):
             try:
-                locked_modify_jsonl(
-                    path,
-                    lambda fresh: fresh[-_cap_keep:] if len(fresh) > _cap_keep else fresh,
-                )
+                locked_modify_jsonl(path, _keep_newest)
                 _cap_last_timeout = None
                 break
             except TimeoutError as e:
@@ -514,6 +542,7 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
             raise _cap_last_timeout
         rep["action"] = "capped"
         rep["applied"] = True
+        rep["live_dropped"] = live_cut[0]
         rep["live_lock_attempts"] = _cap_attempt + 1
         return rep
 
@@ -719,6 +748,7 @@ def sweep(apply: bool = False, machine_local: bool = False) -> dict:
                         cfg.get("retired_values", ("retired", "superseded"))),
                     grace_days=cfg.get("grace_days"),
                     apply=apply,
+                    accept_unrecoverable_drop=cfg.get("accept_unrecoverable_drop"),
                 )
                 rep["owner_goal"] = cfg.get("owner_goal")
                 reports.append(rep)

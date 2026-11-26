@@ -123,7 +123,10 @@ IF len(recurring_goals) == 0:
     Output: ">> WARN strategic-scan S1: 0 sensors from {recurring_total} recurring goals -- projection likely lacks `achievedCount` (g-115-3246). Check WHICH file load-aspirations-compact.sh returned before trusting 'no recurring-sensor signals': the full compact carries the field, the summary does not."
 
 signals = []
-FOR EACH rg in recurring_goals (cap at 10 most-recently-achieved):
+# "Most-recently-achieved" ranks by lastAchievedAt, EXCEPT a goal whose lastAchievedAt equals
+# its last_shelved_at: that stamp is a SHELVE, not an achievement (g-115-7126), so rank it by
+# its previous achievement or last, never as freshly achieved.
+FOR EACH rg in recurring_goals (cap at 10 most-recently-achieved, shelve stamps not counted):
     # Read last 3 experience entries for this recurring goal
     Bash: experience-read.sh --goal {rg.id}
     entries = parse result

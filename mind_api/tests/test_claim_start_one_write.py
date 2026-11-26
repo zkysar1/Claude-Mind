@@ -441,6 +441,37 @@ def test_a_confirming_read_back_is_a_200(running_daemon, monkeypatch):
     assert body["start"] == "applied"
 
 
+def test_a_peer_sid_over_my_claim_fails_a_start_claim_and_names_it(running_daemon, monkeypatch):
+    """: claimed_by is the agent name every Body of one agent shares, so a
+    peer Body's claim landing over mine read back as persisted. The read-back now
+    also carries MY sid; another sid there fails the call and is named."""
+    from mind_api.src.endpoints import aspirations_write as aw
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _seed(world)
+    monkeypatch.setattr(aw, "_authoritative_goal_lookup",
+                        _lookup_returning(world, claimed_by_sid=OTHER_SID))
+
+    status, body = _claim(port, GID_B, start="true")
+
+    assert (status, body["error"]) == (500, "claim_not_persisted"), body
+    assert "claimed_by_sid" in body["detail"] and OTHER_SID in body["detail"], body
+    assert "status:" not in body["detail"], "the status landed; naming it would mislead"
+
+
+def test_a_peer_sid_over_my_claim_fails_a_plain_claim(running_daemon, monkeypatch):
+    from mind_api.src.endpoints import aspirations_write as aw
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _seed(world)
+    monkeypatch.setattr(aw, "_authoritative_goal_lookup",
+                        _lookup_returning(world, claimed_by_sid=OTHER_SID))
+
+    status, body = _claim(port, GID_B)
+
+    assert (status, body["error"]) == (500, "claim_not_persisted"), body
+
+
 def test_a_plain_claim_keeps_its_claimed_by_check(running_daemon, monkeypatch):
     """The elif restructure must leave the plain claim's loss detection as it was."""
     from mind_api.src.endpoints import aspirations_write as aw

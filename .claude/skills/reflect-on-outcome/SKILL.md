@@ -449,13 +449,10 @@ ELSE:
 After differentiated extraction, check if a contrastive pair exists — a CONFIRMED and CORRECTED in the same category that can be compared to extract what distinguished success from failure.
 
 ```
-# BOTH stages are REQUIRED. `--stage resolved` alone is a SURVIVORSHIP FILTER —
-# resolved is the small live holding area (~10% of the store) and records migrate
-# to archived as they age, so most scoreable records sit in archived. For THIS
-# step the cost is a false negative: a category whose only CONFIRMED/CORRECTED
-# pair has aged into archived reads as "no pair exists" and the contrastive
-# extraction silently never fires. (g-115-4866 fixed the calibration sites;
-# g-115-4715 enumerated this one.)
+# BOTH stages REQUIRED: `--stage resolved` alone is a SURVIVORSHIP FILTER — scoreable records
+# age into archived, so a pair there reads as "no pair exists" (g-115-4866, g-115-4715).
+# SIZE: archived is far past 1 MB; a REPL `(await $`...`).stdout` keeps ~1 MB (`truncated: true`,
+# whole copy in `.file`) and parses as a SMALLER store: chain `.text()` or read `.file` (rb-102022).
 Bash: pipeline-read.sh --stage resolved
 Bash: pipeline-read.sh --stage archived
 Find the most recent CONFIRMED in the same category as this hypothesis, over the UNION of both stages

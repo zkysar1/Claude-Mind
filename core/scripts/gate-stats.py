@@ -34,6 +34,10 @@ Section glossary (human output):
   Recent fail_open       gate_error, extra.reason or extra.decision_path from any
                          decision=fail_open firing (the cause, wherever the gate put it)
 
+JSON only: repeats_per_gate gives, per gate and decision, the records beside their
+distinct payloads and sessions (8-char ids). Many records over few payloads is the same
+text judged again and again (a sweep); about one record per payload is a new write each time.
+
 Contract: never raises. Malformed records skipped silently with a stderr WARN.
 """
 
@@ -106,6 +110,8 @@ def _build_stats(firings, ledger_records, gate_filter=None):
     decisions_per_gate = defaultdict(Counter)
     triggers_per_gate = defaultdict(Counter)
     triggers_global = Counter()
+    payloads = defaultdict(Counter)  # (gate, decision) -> payload_hash counts
+    sessions = defaultdict(Counter)  # (gate, decision) -> 8-char session id counts
     fail_open_records = []
     agents = set()
     earliest = None
@@ -120,6 +126,8 @@ def _build_stats(firings, ledger_records, gate_filter=None):
             continue
         decision = rec.get("decision", "noop")
         decisions_per_gate[gid][decision] += 1
+        payloads[(gid, decision)][rec.get("payload_hash") or None] += 1
+        sessions[(gid, decision)][(rec.get("session_id") or "")[:8] or None] += 1
         trigger = rec.get("trigger_matched")
         if trigger:
             triggers_per_gate[gid][trigger] += 1
@@ -159,6 +167,21 @@ def _build_stats(firings, ledger_records, gate_filter=None):
                 "total_block_or_override": bo,
                 "rate": round(counts.get("override", 0) / bo, 3),
             }
+
+    # Repeats: a record with no payload or no session is counted as such, never
+    # dropped, so the distinct counts always sit beside the whole (rb-5980).
+    repeats_per_gate = defaultdict(dict)
+    for (gid, decision), pc in payloads.items():
+        sc = sessions[(gid, decision)]
+        repeats_per_gate[gid][decision] = {
+            "records": sum(pc.values()),
+            "distinct_payloads": sum(1 for h in pc if h),
+            "no_payload": pc.get(None, 0),
+            "top_payload_repeats": [n for h, n in pc.most_common() if h][:5],
+            "distinct_sessions": sum(1 for s in sc if s),
+            "no_session": sc.get(None, 0),
+            "top_sessions": dict([(s, n) for s, n in sc.most_common() if s][:5]),
+        }
 
     # Bulk-override correlation: for each ledger record's token, count how
     # many decision=override firings within the window carry the SAME hash
@@ -219,6 +242,7 @@ def _build_stats(firings, ledger_records, gate_filter=None):
         "triggers_per_gate": {gid: dict(c.most_common(5)) for gid, c
                               in triggers_per_gate.items()},
         "triggers_global_top": dict(triggers_global.most_common(10)),
+        "repeats_per_gate": dict(repeats_per_gate),
         "bulk_override_correlation": correlation,
         "fail_open_records": fail_open_records,
     }

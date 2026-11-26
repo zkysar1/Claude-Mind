@@ -87,6 +87,27 @@ def framework_repo(tmp_path):
     return repo
 
 
+def test_override_row_records_which_half_it_waived(tmp_path, framework_repo):
+    """ / guard-5593: a stranded-commit-only waiver must say so on the
+    ledger row (dirty_files alone is [] there), with the blocking commit named."""
+    import json
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    _git(clone, "checkout", "-q", "-b", "feature")
+    (clone / "app.py").write_text("v2 stranded\n")
+    _git(clone, "add", "-A"); _git(clone, "commit", "-m", "fix(g-test-halves): stranded")
+    sha = _git(clone, "rev-parse", "HEAD")
+    _git(clone, "push", "-q", "-u", "origin", "feature")
+    _git(clone, "checkout", "-q", "master")
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    res = evaluate(goal_id="g-test-halves", override="auto: test waiver",
+                   repo_path=framework_repo, world_dir=world)
+    assert res["would_block"] is False
+    row = json.loads((world / "uncommitted-work-overrides.jsonl").read_text().splitlines()[-1])
+    assert row["would_block_halves"] == {"dirty": False, "delivery": False, "stranded": True}, row
+    assert row["dirty_files"] == []
+    assert any(b.endswith(sha) for b in row["blocking_commits"]), row
+
+
 def test_fresh_commit_on_an_unmerged_branch_blocks_the_close(tmp_path, framework_repo):
     """THE INCIDENT SHAPE: committed, pushed to a side branch, PR never merged.
     Reachable from origin/side, absent from origin/master -> the close refuses.

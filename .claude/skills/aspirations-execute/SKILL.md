@@ -883,12 +883,12 @@ on-demand; the summary below captures the control flow.
 goal_succeeded = (result achieved verification.outcomes AND no errors/timeouts)
 involved_infrastructure = (goal.skill in agents/<agent>/infra-health.yaml skill_mapping
                            OR goal.category in category_mapping)
-involved_testing = (goal.category contains "test" OR goal.title contains "test"/"verify")
+involved_testing = (goal.category contains "test" OR goal.title has word "test"/"testing")
 
-# Consultation: run guardrail-check.sh for each applicable context (infrastructure
-# and/or testing). Execute every matched guardrail's action_hint. If output
-# reveals issues (non-empty error alerts, health-check failures, testing-rule
-# violations): guardrail_found_issues = true.
+# Consultation: guardrail-check.sh --limit 25 per context (infrastructure
+# and/or testing). READ the rules (matched_count = total); never run an
+# action_hint (prose-picked, often a mutator). Rule violated, error alert or
+# failed health check: guardrail_found_issues = true.
 
 # Error-response protocol fires when: guardrail_found_issues OR (failed AND infrastructure).
 IF guardrail_found_issues OR (NOT goal_succeeded AND involved_infrastructure):

@@ -183,6 +183,37 @@ def count_completed_goals_by(path: Path, agent_name: str | None) -> int:
     return n
 
 
+def _completed_ids_by(path: Path, agent_name: str) -> tuple[set, int]:
+    """(completed goal ids, count of id-less completed goals) for `completed_by == agent`.
+
+    A goal id can sit in BOTH aspirations.jsonl and aspirations-archive.jsonl (an
+    aspiration row survives in the live file after its archive copy is written), so a
+    per-file count sums that goal twice (g-306-639). Id-less goals cannot be matched
+    across files and stay counted one each, as before.
+    """
+    ids: set = set()
+    anonymous = 0
+    if not path.exists():
+        return ids, anonymous
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            asp = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        for g in asp.get("goals", []):
+            if g.get("status") != "completed" or g.get("completed_by") != agent_name:
+                continue
+            gid = g.get("id")
+            if gid:
+                ids.add(gid)
+            else:
+                anonymous += 1
+    return ids, anonymous
+
+
 def count_agent_completions(world_dir: Path, agent_dir: Path, agent_name: str) -> int:
     """Cumulative completions attributable to `agent_name`.
 
@@ -193,14 +224,25 @@ def count_agent_completions(world_dir: Path, agent_dir: Path, agent_name: str) -
     DOWNWARD every time archival runs, reporting a competence REGRESSION no
     behaviour caused. Measured on a fleet box 2026-08-26: 2,372 completed goals in the
     archive against 555 live -- a live-only count sees 19% of the history.
+
+    DEDUPED BY GOAL ID ACROSS THE TWO WORLD FILES (g-306-639): a goal present in both
+    is one completion. This lowers the figure ONCE, on the first assessment after this
+    change, by the size of the live/archive overlap; it is a correction of a
+    double count, not a competence regression. It cannot move a gate that already
+    fired: curriculum.py promotion only advances `current_stage` and nothing demotes
+    on a lower reading, and the metric is recomputed from the stores on every
+    refresh, so no stored baseline is compared against it. Only a gate not yet passed
+    sees the lower reading, and it needs that many fewer real completions less than
+    before to pass.
     """
     # The eager pull never re-pulls an archive, so refresh before counting
     # ().
     from _fresh_read import refresh_for_read
     refresh_for_read(world_dir / "aspirations-archive.jsonl", label="competence")
+    live_ids, live_anon = _completed_ids_by(world_dir / "aspirations.jsonl", agent_name)
+    arch_ids, arch_anon = _completed_ids_by(world_dir / "aspirations-archive.jsonl", agent_name)
     return (
-        count_completed_goals_by(world_dir / "aspirations.jsonl", agent_name)
-        + count_completed_goals_by(world_dir / "aspirations-archive.jsonl", agent_name)
+        len(live_ids | arch_ids) + live_anon + arch_anon
         # the agent's own queue is agent-scoped by construction; its records
         # predate the completed_by convention, so count them unfiltered.
         + count_completed_goals_by(agent_dir / "aspirations.jsonl", None)

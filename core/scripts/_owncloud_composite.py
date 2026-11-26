@@ -685,14 +685,21 @@ def pad_head(head: bytes, floor: Optional[int] = None) -> bytes:
     return head.rstrip(b"\n") + b" " * (floor - len(head)) + b"\n"
 
 
-def plan_refresh(local_raw: Optional[bytes], remote_head: bytes) -> Refresh:
+def plan_refresh(local_raw: Optional[bytes], remote_head: bytes, local_md5: Optional[str] = None) -> Refresh:
     """What a reader must GET to turn its local file into the file `remote_head` describes:
-    every segment whose md5 the local file does not already carry."""
+    every segment whose md5 the local file does not already carry.
+
+    `local_md5` (g-378-13964) is the md5 of `local_raw` when the caller has just taken it, so the file is not
+    hashed a second time. It only picks which carried split to look in: every segment taken from it is
+    still checked against the head's manifest below, so a hint that names other bytes costs a fetch and
+    can never put a wrong segment in the join."""
     doc = _parse_head(remote_head)
     have: Dict[str, bytes] = {}
     if local_raw:
         span = doc.get("span", SEGMENT_SPAN)
-        carried = _cache_get(_CARRIED, (_md5(local_raw), span)) if _cache_budget() > 0 else None
+        carried = None
+        if _cache_budget() > 0:
+            carried = _cache_get(_CARRIED, (local_md5 if isinstance(local_md5, str) else _md5(local_raw), span))
         if carried is not None:
             have = carried  # what `split` cut these exact bytes into, kept when it did
         else:
@@ -726,9 +733,20 @@ def reads_composite(rel: str, allowlist=ALLOWLIST) -> bool:
     return _codec.rel_allowlisted(rel, allowlist)
 
 
+def joined_md5(head: bytes) -> Optional[str]:
+    """The md5 `head` names for the file it joins to, None when the head cannot be read. `join` returns bytes
+    only after proving their md5 equals this, so for the bytes `read_whole` joined from `head` it IS their md5
+    (g-378-13964: the baseline stamp takes it instead of hashing the whole file again)."""
+    try:
+        md5 = _parse_head(head)["joined_md5"]
+    except Exception:  # noqa: BLE001 - an unreadable head names no md5
+        return None
+    return md5 if isinstance(md5, str) else None
+
+
 def read_whole(head: bytes, etag: Any, fetch_segment: Callable[[str], bytes],
                reread_head: Callable[[], Tuple[bytes, Any]], *, local_raw: Optional[bytes] = None,
-               attempts: int = READ_ATTEMPTS) -> Tuple[bytes, Any]:
+               local_md5: Optional[str] = None, attempts: int = READ_ATTEMPTS) -> Tuple[bytes, Any]:
     """Turn a composite `head` the caller already read (with its `etag`) into the whole legacy file.
 
     Returns (raw, etag); a body that is not a head is returned unchanged. `fetch_segment(name)`
@@ -755,7 +773,7 @@ def read_whole(head: bytes, etag: Any, fetch_segment: Callable[[str], bytes],
             if not is_head(head):
                 return head, etag
         try:
-            plan = plan_refresh(local_raw, head)
+            plan = plan_refresh(local_raw, head, local_md5)
             fetched = {key: fetch_segment(name) for key, name in plan.fetch.items()}
             return join(head, {**plan.reuse, **fetched}), etag
         except (SegmentMissing, IntegrityError) as exc:

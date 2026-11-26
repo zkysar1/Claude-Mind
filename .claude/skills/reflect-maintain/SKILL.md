@@ -195,9 +195,17 @@ have aged past `decision_rule_retire_days` (default 60) are candidates for
 retirement. The counter is maintained by aspirations-execute Phase 4.04
 (E8): if a rule has never been cited as informing execution after 60 days
 of being present, it's dead weight and should be removed so retrieval
-surfaces fewer noisy rules.
+surfaces fewer noisy rules. That holds only while the counter is live: its
+only writer is agent self-report, so an absent `applied:` suffix means
+UNMEASURED, not unused. The gate below measures whether it is live.
 
 ```
+Bash: bash core/scripts/decision-rules-coverage.sh
+    # LIVENESS GATE (g-115-10119), fail CLOSED: one read-only JSON line. Go on ONLY if it
+    # carries `"verdict": "GO"`. On "SKIP", an error or no line at all, retire NOTHING: log
+    # "DECISION RULE RETIREMENT SKIPPED: <reason>" and end this step. Never swap the verdict
+    # for a census of your own. Rationale (WHY these conditions and this floor):
+    # core/config/rationale/decision-rule-retirement-gate.md
 Bash: tree-read.sh --leaves
 For each leaf:
     Read node .md, parse `## Decision Rules` section
@@ -233,15 +241,6 @@ read the same rules but trigger opposite actions based on the `applied` counter.
 Fail-open: if the source-goal lookup fails for a rule, default to
 node.last_updated as the age proxy. Never retire a rule whose age cannot
 be determined at all (treat unknown age as fresh).
-
-# REACHABILITY GATE — runs BEFORE the retire loop above; fail CLOSED (rb-6174,
-# guard-841). An absent suffix reads as applied == 0, so the predicate is only
-# meaningful where the counter is actually written. Measure the share of rule
-# lines that carry an `applied:` suffix. Below 5%, the counter is not wired:
-# report the census, retire NOTHING, and leave the lane as a detector.
-# Measured 2026-10-02 (g-001-01): 6 of 2,960 rule lines (0.20%) carried the
-# suffix, in 1 node, all stamped on one date, so `applied == 0` matched 1,199
-# lines (309 nodes) by default rather than by disuse.
 ```
 
 ### Step 2.6: Tree Node Utility Curation

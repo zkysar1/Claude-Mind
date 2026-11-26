@@ -4,9 +4,10 @@ A worker reads its goal record whole (worker-loop Phase 2.9). An oversized recor
 131k-window Body most of its window, and its harness shows an output past 30,000 chars only
 as its first 2,000 plus a saved file. Measured 2026-11-23: a Body held a 109,812-char record,
 read it 2-3 times a segment, and compacted after 7, 16 and 31 calls. The brief prints the
-record whole at or under ENTRY_BRIEF_WHOLE_MAX chars; over it, each long field's start and
-END (append-ordered: the END is the current ledger, guard-2043), `verification` whole, the
-newest release_negatives, and every skipped span named with the command that prints it.
+record whole when its text as printed fits ENTRY_BRIEF_TARGET; past it, each long field's
+start and END (append-ordered: the END is the current ledger, guard-2043), `verification`
+whole, the newest release_negatives, and every skipped span named with the command that
+prints it. The bound was 40,000 chars of compact JSON, above the cut (2026-11-24).
 """
 from __future__ import annotations
 
@@ -68,13 +69,34 @@ def test_a_record_at_or_under_the_bound_prints_whole():
 
 def test_an_oversized_record_prints_each_end_and_skips_the_middle():
     rec = _big_record()
-    assert len(json.dumps(rec, ensure_ascii=False)) > we.ENTRY_BRIEF_WHOLE_MAX
+    assert len(json.dumps(rec, ensure_ascii=False)) > we.ENTRY_BRIEF_TARGET
     out = we.entry_brief(rec, "world")
     assert out.startswith(f"ENTRY BRIEF {GID}:") and "NOT the whole record" in out
     assert "CURRENT-LEDGER-MARKER" in out, "the END of an append-ordered note is printed"
     assert "MIDDLE-BLOCK-MARKER" not in out, "the middle is skipped, not printed"
     assert "SPEC-START" in out and "SPEC-TAIL" in out, "a long field shows its start and its END"
     assert len(out) <= we.ENTRY_BRIEF_TARGET
+
+
+def test_a_record_the_old_bound_printed_whole_past_the_cut_gets_the_brief():
+    """2026-11-24: a 30,161-char record printed whole at 30,527 chars, past the 30,000-char cut,
+    and its holder read the saved output file again and again instead."""
+    rec = {"id": GID, "title": "a goal near the cut", "status": "in-progress",
+           "description": "SPEC-START " + "spec words " * 1_500 + " SPEC-TAIL",
+           "progress_note": _blocks("MIDDLE-BLOCK-MARKER", "CURRENT-LEDGER-MARKER", n_blocks=6)}
+    assert 30_000 < len(json.dumps(rec, ensure_ascii=False, indent=2)) <= 40_000
+    out = we.entry_brief(rec, "world")
+    assert out.startswith(f"ENTRY BRIEF {GID}:") and "CURRENT-LEDGER-MARKER" in out
+    assert "MIDDLE-BLOCK-MARKER" not in out and len(out) <= we.ENTRY_BRIEF_TARGET
+
+
+def test_the_bound_is_measured_on_the_record_as_printed():
+    rows = [{"at": f"2026-11-24T00:{i % 60:02d}:00", "kind": "other", "n": i} for i in range(420)]
+    rec = {"id": GID, "status": "in-progress", "release_negatives": rows}
+    assert len(json.dumps(rec)) <= we.ENTRY_BRIEF_TARGET < len(json.dumps(rec, indent=2))
+    out = we.entry_brief(rec, "world")
+    assert out.startswith(f"ENTRY BRIEF {GID}:") and len(out) <= we.ENTRY_BRIEF_TARGET
+    assert '"n": 419' in out, "the newest entries print whole"
 
 
 def test_verification_prints_whole_and_release_negatives_keep_the_newest():

@@ -272,6 +272,16 @@ _do_start() {
 
   if [ -z "$unmerged" ]; then
     # merge_rc != 0 but no unmerged files — some other merge error.
+    # A dirty-tree overlap (uncommitted local edits to a file origin/main also changed) is the common one and
+    # is not a content conflict: git names the files, so name them here with the remedy ().
+    local blocking
+    blocking="$(printf '%s\n' "$merge_out" | awk '/would be overwritten by merge/{f=1;next} f&&/^[ \t]/{sub(/^[ \t]+/,"");print;next} f{f=0}')"
+    if [ -n "$blocking" ]; then
+      log "REFUSED — uncommitted local changes overlap files origin/main changed (a dirty-tree overlap, not a content conflict):"
+      printf '%s\n' "$blocking" | while IFS= read -r line; do log "  $line"; done
+      log "  Remedy: commit exactly those paths, then run start again:"
+      log "    git add -- <the paths above> && git commit -m '<message>' -- <the paths above>"
+    fi
     log "merge failed (rc=$merge_rc) but no unmerged paths reported:"
     printf '%s\n' "$merge_out" | head -20 | while IFS= read -r line; do log "  $line"; done
     git -C "$REPO" merge --abort 2>/dev/null || true

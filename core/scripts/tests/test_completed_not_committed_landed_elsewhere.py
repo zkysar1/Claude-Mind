@@ -345,3 +345,46 @@ def test_unsaturated_empty_window_is_still_a_finding(monkeypatch):
     assert _probe(monkeypatch, PRODUCT_REPO,
                   {PRODUCT_REPO: _log(*[AUDIT_TRAIL] * 5)},
                   goal_id="g-335-1212") == []
+
+
+# ── a stranded PR that names ANOTHER goal is not an abandoned redo () ─
+
+def _with_pr_text(**pr_over):
+    e = _entry(landed_elsewhere=LANDED)
+    e["pull_request"].update(pr_over)
+    return e
+
+
+def test_pr_body_naming_another_goal_does_not_advise_closing(monkeypatch):
+    """PR 1036 was the  follow-up fix to a landed deliverable; the
+    filing told a Body to close it as superseded and it was merged instead."""
+    d = _describe(monkeypatch, _with_pr_text(
+        body="Closes Known limits 14 and 15 of PR 1009. Goal: g-374-2469"))
+    assert "CLOSE the pull request as superseded" not in d
+    assert "DO NOT CLOSE" in d
+    assert "g-374-2469" in d
+    assert "0f39d04" in d  # the landed-elsewhere finding is still stated
+
+
+def test_pr_title_naming_another_goal_also_forks(monkeypatch):
+    d = _describe(monkeypatch, _with_pr_text(
+        title="fix(g-374-2469): follow-up", body=""))
+    assert "DO NOT CLOSE" in d and "g-374-2469" in d
+
+
+def test_pr_naming_only_its_own_goal_still_advises_closing(monkeypatch):
+    d = _describe(monkeypatch, _with_pr_text(body="Goal: g-335-1212 first attempt"))
+    assert "CLOSE the pull request as superseded" in d
+    assert "DO NOT CLOSE" not in d
+
+
+def test_pr_with_no_goal_id_still_advises_closing(monkeypatch):
+    d = _describe(monkeypatch, _with_pr_text(body="an earlier attempt"))
+    assert "CLOSE the pull request as superseded" in d
+
+
+def test_other_goal_fork_leaves_the_priority_and_filing_unchanged(monkeypatch):
+    rt = _CapturingRT()
+    monkeypatch.setattr(cnc, "_rt", rt)
+    cnc._file_investigate(_with_pr_text(body="Goal: g-374-2469"))
+    assert len(rt.bodies) == 1 and rt.bodies[0].get("priority") == "HIGH"

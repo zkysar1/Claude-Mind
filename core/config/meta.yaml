@@ -116,6 +116,34 @@ strategy_schemas:
         - reflection_effectiveness_by_type
       "step-attribution.yaml":
         - step_attribution
+      # Heuristic USAGE COUNTERS (; ZDS measurement 2026-09-28, mc-254
+      # then mc-318). strategy-apply (execute-protocol-digest Step 4b) bumps
+      # times_applied / last_applied to record that a heuristic was CONSULTED. That
+      # is guard-4339's RECORD class: no selection or generation code reads the
+      # counter, so reverting it cannot move imp@k. The revert is not harmless
+      # either: reflect-on-self Step 5.3 treats times_applied == 0 past a staleness
+      # window as a retirement candidate, so a rolled-back counter MANUFACTURES a
+      # retirement proposal for a heuristic that was in fact used (ZDS
+      # gh-lane-by-who-commits: 0 -> 1 by mc-254, back to 0 by mc-318).
+      # `[*]` is an INDEX WILDCARD (digits only; see _is_audit_only_field), so one
+      # entry covers every heuristic and a reorder or an added heuristic needs no
+      # config change. LEAVES ONLY, DELIBERATELY: the definitions (.description,
+      # .source, the whole `selection_heuristics[N]` record) are real tunables and
+      # MUST stay rollback-eligible (guard-4339 "allowlist leaves, not base keys").
+      "goal-selection-strategy.yaml":
+        - selection_heuristics[*].times_applied
+        - selection_heuristics[*].last_applied
+      "aspiration-generation-strategy.yaml":
+        - generation_heuristics[*].times_applied
+        - generation_heuristics[*].last_applied
+      # encoding-strategy.yaml last_updated ( progress note, foxtrot,
+      # 2026-11-11): a bookkeeping STAMP, guard-4339's RECORD class. Backpressure
+      # back-dated it on 2026-08-17 (mc-830) and again on 2026-10-30 (mc-3208).
+      # Its sibling `correction_sweeps` is NOT listed: it is a rule block
+      # (applies_when / fresh_eyes_pass_before_close / ...) that changes behavior,
+      # so it stays a rollback-eligible tunable.
+      "encoding-strategy.yaml":
+        - last_updated
 
     # ENFORCED ON BOTH PATHS since 3d2639f77 (, echo, 2026-08-28).
     # This block read "DECLARED BUT NOT YET ENFORCED ... read by NOTHING today"
@@ -153,6 +181,18 @@ strategy_schemas:
     owner_mandated_fields:
       "goal-selection-strategy.yaml":
         - weights.directive_boost
+        # weights.recurring_urgency (; ZDS measurement 2026-09-28).
+        # PROVENANCE: the owner approved raising it 0.8 -> 2.0 (mc-250, the reason
+        # records the approval) and backpressure reverted it to 0.8 in the same
+        # sweep as the heuristic-counter revert (mc-317). Four recurring upkeep goals
+        # were flagged as starved that day; a causal link to the revert is NOT
+        # MEASURED, and that is the point: the sweep reverts every pending change on
+        # an imp@k dip and cannot attribute the dip (guard-5649). Admitted by
+        # provenance, like directive_boost above. It also shields a non-owner change
+        # to the same weight, which is the cost of the direct fix; matching on a
+        # change's recorded owner-approval would catch the next field too, and is
+        # not built here.
+        - weights.recurring_urgency
       # gh-002 (echo, , 2026-09-28). PROVENANCE: the user directive of
       # 2026-08-29 (Program edit #10, section "Production Is Live") falsified the
       # original "pre-launch products (zero users) ... Breaking changes are free"

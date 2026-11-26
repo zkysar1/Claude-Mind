@@ -678,6 +678,13 @@ def _transcripts_leg() -> dict:
             out = {}
         verdict = out.get("verdict") or ("error" if proc.returncode else "unknown")
         detail = (proc.stderr or "").strip()[-500:] or f"rc={proc.returncode}"
+        # : the copier's own stderr and errors ride in the JSON on
+        # STDOUT; the wrapper's stderr alone is just the [target] lines, so a
+        # verdict=error read as an empty cause. Keep both.
+        inner = ((out.get("detail") or "").strip()
+                 + " " + "; ".join(str(e) for e in (out.get("errors") or []))).strip()
+        if inner:
+            detail = (detail + " | copier: " + inner)[-900:]
     except Exception as exc:
         out, verdict = {}, "error"
         detail = str(exc)[:500]

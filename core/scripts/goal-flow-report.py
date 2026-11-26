@@ -4,9 +4,10 @@
 For the whole world queue and for the strategic-focus lanes, over each window (default 1h,
 24h and 7d) and against the window just before it:
 
-  added      non-recurring goals whose created_at lies in the window (live plus archive, one
-             record per id, the live non-superseded copy winning), split by the tier they were
-             FILED into (candidate or committed), by priority HIGH, by origin head and by agent
+  added      non-recurring goals whose created_at (created_date, for a record with no created_at)
+             lies in the window (live plus archive, one record per id, the live non-superseded
+             copy winning), split by the tier they were FILED into (candidate or committed), by
+             priority HIGH, by origin head and by agent
   promoted   §5 ledger rows candidate -> pending, by promoter (a groomer, the starvation
              fail-safe, the kill-switch drain, the priority door) and by necessity class
   demoted    §5 ledger rows pending -> candidate (groom.py demote)
@@ -26,6 +27,16 @@ plus a snapshot of the queue now (committed open, candidates, the shared intake-
 reading) and `reverted`: goals a promote row moved to pending that read candidate again with no
 later row (the rb-101414 class; the cause is g-115-12186's).
 
+The snapshot also holds the stocks the equilibrium metrics read at a window boundary (section 10 of
+goal-intake-management.md), as they stood when the row was taken, for the world and for the focus
+lanes, over active aspirations:
+  pending_incl_recurring  every goal of status pending, recurring ones included (the day-21
+                          instrument's pending side; committed_open leaves recurring goals out and
+                          adds in-progress and blocked ones, so it is not that stock)
+  untouched_candidates    candidates with no groom_touched_at (the day-21 definition of untouched)
+  oldest_untouched_days   the age of the oldest of them by created_at, which metric (d) holds to a
+                          14-day bar; None when there is none
+
 Why the filed tier is read from the ledger: a goal's status is where it is NOW. The earliest §5
 row for a goal says where it started: a row from candidate means it was filed (or parked) in the
 tier, a demote row from pending means it was filed committed. With no row, the status is still
@@ -42,6 +53,22 @@ windows as a series, and the series is the before/after baseline a long window c
 Stateless apart from --record: every number is recomputed from the store of record and the
 ledger, so a missed hour loses nothing. Exit 0 with a report, 2 when the store cannot be read
 (never a zero report in its place, guard-2298).
+
+--ledger prints the fixed first line of a sprint plan's decisions post (g-353-59). Its created and
+completed are the SUM OF THE RECORDED DAILY WINDOWS over the week (one --record row per day, tiled
+backward from now), because the live 7d window is censored past the eviction age and undercounts
+completions. Its net flow is the CHANGE IN THE OPEN STOCK (committed open plus candidates) between
+the recorded row nearest a week ago and now: created minus closed over the week, read off the stock
+because the stock is never censored. A committed-only net would leave out the goals parked in the
+same week. It says how many of the seven daily rows it found and never prints a number for a week it
+could not read.
+
+--at INSTANT reads the series back at a window boundary and nothing else (the goal stores are not read): the row
+nearest the instant, its lag in minutes, the rows either side of it, and which of the three stocks above
+that row did not record (a row written before they existed has none of them). A row's ts is when its
+stocks were read, so a boundary reading is the row nearest the boundary and never a count taken later.
+With no row within 90 minutes it answers found: false and exits 2: a gap in the series is an unread,
+not a zero.
 """
 
 import argparse
@@ -66,6 +93,8 @@ UNCAPPED = {"starvation-failsafe": "starvation", "kill-switch-drain": "drain",
             "priority-raise": "priority-raise"}
 DEFAULT_WINDOWS = ("1h", "24h", "7d")
 TOP = 8
+LEDGER_TARGET = 20   # the weekly net committed growth the owner wants ( dialectic addendum)
+LEDGER_ALARM = 100   # past this, sustained, intake outruns throughput
 
 
 def parse_window(text):
@@ -161,7 +190,7 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
     for gid, (asp, g) in goals.items():
         if g.get("recurring") or not scope(asp, g):
             continue
-        t = parse_naive_iso(g.get("created_at"))
+        t = parse_naive_iso(g.get("created_at") or g.get("created_date"))
         if t is None or not (start <= t < end):
             continue
         if g.get("status") == "superseded" and g.get("rehomed_to"):
@@ -262,21 +291,34 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
     return out
 
 
-def snapshot(goals, ledger, scope, active_ids):
-    open_c = cand = 0
+def snapshot(goals, ledger, scope, active_ids, now=None):
+    open_c = cand = pending = untouched = 0
+    oldest = None
     reverted = []
     for gid, (asp, g) in goals.items():
-        if g.get("recurring") or not scope(asp, g) or asp not in active_ids:
+        if not scope(asp, g) or asp not in active_ids:
             continue
         st = g.get("status")
+        if st == "pending":
+            pending += 1   # recurring goals included: the day-21 instrument's pending side
+        if g.get("recurring"):
+            continue
         if st in OPEN_COMMITTED:
             open_c += 1
         elif st == "candidate":
             cand += 1
+            if not g.get("groom_touched_at"):
+                untouched += 1
+                made = parse_naive_iso(g.get("created_at") or g.get("created_date"))
+                if made is not None and (oldest is None or made < oldest):
+                    oldest = made
             rows = ledger.get(gid) or []
             if rows and rows[-1][1].get("verdict") == "promote":
                 reverted.append(gid)
-    return {"committed_open": open_c, "candidates": cand,
+    return {"committed_open": open_c, "candidates": cand, "pending_incl_recurring": pending,
+            "untouched_candidates": untouched,
+            "oldest_untouched_days": (round((now - oldest).total_seconds() / 86400, 2)
+                                      if now is not None and oldest is not None else None),
             "reverted_without_a_row": len(reverted), "reverted_sample": sorted(reverted)[:10]}
 
 
@@ -329,7 +371,7 @@ def build(now, windows, live, archive, ledger_rows, cfg, lanes, terminal_dt, act
                                   for k in ("state", "depth_days", "executable",
                                             "completions_per_day", "computed_at")}}
     for name, scope in scopes.items():
-        report["now"][name] = snapshot(goals, ledger, scope, active_ids)
+        report["now"][name] = snapshot(goals, ledger, scope, active_ids, now)
     for label, span in windows:
         cur = {n: window_flow(goals, ledger, lanes if n != "world" else None, cfg,
                               now - span, now, terminal_dt, s) for n, s in scopes.items()}
@@ -374,15 +416,150 @@ def append_record(world_dir, row):
 
 def line(report, label="24h"):
     """One plain line for a ledger or a chat summary: the owner's four numbers first."""
-    w = report["windows"].get(label) or next(iter(report["windows"].values()))
+    shown = label if label in report["windows"] else next(iter(report["windows"]))
+    w = report["windows"][shown]
     c, p = w["current"]["world"], w["previous"]["world"]
     ci = c["committed_inflow"]
-    return (f"{label}: completed {c['completed']} (prior {p['completed']}), added "
+    return (f"{shown}: completed {c['completed']} (prior {p['completed']}), added "
             f"{c['added']['total']} (prior {p['added']['total']}): {c['added']['as_candidate']} "
             f"parked, {c['added']['as_committed']} committed, {c['added']['high']} HIGH; promoted "
             f"{c['promoted']} (prior {p['promoted']}), demoted {c['demoted']}; committed inflow "
             f"{ci['total']}, unvetted {ci['unvetted']} ({ci['unvetted_pct']}%), net committed "
             f"{c['net_committed']:+d}")
+
+
+def read_series(world_dir):
+    """The rows --record appended, oldest first; no file is an empty series."""
+    rows = []
+    try:
+        with open(Path(world_dir) / "readings" / "goal-flow.jsonl", encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    r = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    rows.append(r)
+    except FileNotFoundError:
+        pass
+    return rows
+
+
+SECTION10_COUNTS = ("candidates", "pending_incl_recurring", "untouched_candidates")
+SERIES_TOL = dt.timedelta(minutes=90)
+
+
+def _is_count(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def at_report(rows, instant, tol=SERIES_TOL):
+    """The recorded stocks at `instant`, read back off the series: the row nearest it, how far off it was,
+    and the rows either side. A row's ts is when its stocks were read, so a window-end reading is the row
+    nearest the end and never a count taken later. `stocks_missing` names the section-10 stocks that row did
+    not record (a row written before they existed has none), by value and not by key: a key holding None
+    recorded nothing. `found` is False when no row lies within `tol`: a gap in the series is an unread,
+    not a zero."""
+    stamped = []
+    for r in rows:
+        t = parse_naive_iso(r.get("ts"))
+        if t is not None:
+            stamped.append((t, r))
+    before = max((s for s in stamped if s[0] <= instant), key=lambda s: s[0], default=None)
+    after = min((s for s in stamped if s[0] > instant), key=lambda s: s[0], default=None)
+    fmt = "%Y-%m-%dT%H:%M:%S"
+    out = {"instant": instant.strftime(fmt), "rows_in_series": len(stamped),
+           "tolerance_minutes": int(tol.total_seconds() // 60), "found": False,
+           "before": before[0].strftime(fmt) if before else None,
+           "after": after[0].strftime(fmt) if after else None}
+    near = min((s for s in (before, after) if s is not None), key=lambda s: abs(s[0] - instant), default=None)
+    if near is None or abs(near[0] - instant) > tol:
+        return out
+    stock = (near[1].get("now") or {}).get("world") or {}
+    missing = [k for k in SECTION10_COUNTS if not _is_count(stock.get(k))]
+    if _is_count(stock.get("untouched_candidates")) and stock["untouched_candidates"] > 0 \
+            and stock.get("oldest_untouched_days") is None:
+        missing.append("oldest_untouched_days")
+    out.update({"found": True, "row_ts": near[0].strftime(fmt),
+                "lag_minutes": round((near[0] - instant).total_seconds() / 60, 1),
+                "now": near[1].get("now") or {}, "stocks_missing": missing})
+    return out
+
+
+WEEKLY_KEYS = ("added", "added_parked", "added_committed", "completed")
+STOCK_KEYS = ("committed_open", "candidates")
+
+
+def weekly_from_series(rows, now, days=7, tol=dt.timedelta(minutes=90)):
+    """The week's world totals: the recorded 24h windows nearest to now, now - 1 d, ... now - (days - 1) d,
+    summed. The live 7d window is censored past the eviction age (its completions are undercounted), so the
+    week is built from windows short enough to be whole. A day with no row within `tol` of its tile is not
+    counted, and `days_found` says how many were. `ago` is the open stock (committed_open and candidates) the
+    row nearest now - days d recorded, or None when no row lies within `tol` of that moment."""
+    stamped, stocked = [], []
+    for r in rows:
+        t = parse_naive_iso(r.get("ts"))
+        if t is None or t > now:
+            continue
+        w = ((r.get("windows") or {}).get("24h") or {}).get("world")
+        if w is not None:
+            stamped.append((t, w))
+        stock = (r.get("now") or {}).get("world") or {}
+        if all(isinstance(stock.get(key), int) for key in STOCK_KEYS):
+            stocked.append((t, {key: stock[key] for key in STOCK_KEYS}))
+    total = Counter()
+    found = 0
+    for k in range(days):
+        target = now - k * dt.timedelta(days=1)
+        near = min(stamped, key=lambda s: abs(s[0] - target), default=None)
+        if near is None or abs(near[0] - target) > tol:
+            continue
+        found += 1
+        for key in WEEKLY_KEYS:
+            total[key] += near[1].get(key) or 0
+    week_ago = now - dt.timedelta(days=days)
+    back = min(stocked, key=lambda s: abs(s[0] - week_ago), default=None)
+    ago = back[1] if back is not None and abs(back[0] - week_ago) <= tol else None
+    return {"days": days, "days_found": found, "ago": ago, **{key: total[key] for key in WEEKLY_KEYS}}
+
+
+def net_verdict(net):
+    if net <= LEDGER_TARGET:
+        return "AT OR UNDER TARGET"
+    if net <= LEDGER_ALARM:
+        return "ABOVE TARGET"
+    return "OVER THE ALARM LINE (ALARM IF SUSTAINED)"
+
+
+def ledger_line(report, weekly, selector_scan=None):
+    """The fixed first line of a sprint plan's decisions post (). Created and completed are the week's
+    sums (weekly_from_series). Net flow is the change in the open stock, committed plus candidates, since the
+    recorded row a week ago: created minus closed over the week, read off the stock because the stock is never
+    censored. The backlog is the live snapshot; the recurring figure is the live 7d window's, which eviction
+    never touches (it takes only aged non-recurring goals)."""
+    now = report["now"]["world"]
+    recurring = report["windows"]["7d"]["current"]["world"]["recurring_runs"]
+    cover = f"{weekly['days_found']} of {weekly['days']} daily rows" + (
+        ", PARTIAL" if 0 < weekly["days_found"] < weekly["days"] else "")
+    if weekly["days_found"] == 0:
+        flows = (f"created and completed NOT READ (no recorded daily window in the last "
+                 f"{weekly['days']} days; read the 24h line instead)")
+    else:
+        flows = (f"created {weekly['added']} ({weekly['added_parked']} parked, "
+                 f"{weekly['added_committed']} committed), completed {weekly['completed']} "
+                 f"(non-recurring; {recurring} recurring goals ran in the week)")
+    ago = weekly["ago"]
+    if ago is None:
+        net = "net flow NOT READ (no recorded row near a week ago to measure the open stock against)"
+    else:
+        queued = now["committed_open"] - ago["committed_open"]
+        parked = now["candidates"] - ago["candidates"]
+        net = (f"net flow {queued + parked:+d} against a target of about +{LEDGER_TARGET} a week, "
+               f"alarm over +{LEDGER_ALARM} sustained: {net_verdict(queued + parked)} "
+               f"(queued {queued:+d}, parked {parked:+d})")
+    scan = "selector scan not read" if selector_scan is None else f"selector scan {selector_scan}"
+    return (f"FLOW LEDGER 7d ({cover}): {flows}, {net}; open backlog {now['committed_open']} committed + "
+            f"{now['candidates']} candidates; {scan}")
 
 
 def main(argv=None):
@@ -393,14 +570,34 @@ def main(argv=None):
                     help="print one plain summary line (the 24h window, else the first)")
     ap.add_argument("--record", action="store_true",
                     help="also append one compact row to world/readings/goal-flow.jsonl")
+    ap.add_argument("--ledger", action="store_true",
+                    help="print the fixed flow-ledger line of a sprint plan: the week's created and completed "
+                         "from the recorded daily windows, the net flow as the change in open stock, the "
+                         "open backlog, the selector scan size")
+    ap.add_argument("--selector-scan", type=int,
+                    help="with --ledger: how many goals the goal-selector scored (its select output)")
+    ap.add_argument("--at", metavar="INSTANT",
+                    help="read the recorded stocks at an instant (naive UTC, like 2026-11-27T04:01:56) off the "
+                         "series: the nearest row, its lag, and which section-10 stocks it did not record; reads "
+                         "only that series, never the goal stores, and runs nothing else; exit 2 when no row "
+                         "lies within 90 minutes")
     args = ap.parse_args(argv)
-    windows = args.window or [parse_window(w) for w in DEFAULT_WINDOWS]
+    windows = ([parse_window("7d")] if args.ledger
+               else args.window or [parse_window(w) for w in DEFAULT_WINDOWS])
 
     import _paths
     import intake_pressure
     if _paths.WORLD_DIR is None:
         print(json.dumps({"error": "no world directory resolved"}))
         return 2
+    if args.at:
+        instant = parse_naive_iso(args.at)
+        if instant is None:
+            print(json.dumps({"error": f"--at {args.at!r} is not an ISO instant like 2026-11-27T04:01:56"}))
+            return 2
+        read = at_report(read_series(_paths.WORLD_DIR), instant)
+        print(json.dumps(read, indent=2))
+        return 0 if read["found"] else 2
     try:
         cfg = load_tier_config(_paths.PROJECT_ROOT)
         _live_compact, archive = intake_pressure.fetch_world()
@@ -417,6 +614,10 @@ def main(argv=None):
     report = build(dt.datetime.now(), windows, live, archive,
                    read_ledger_rows(_paths.WORLD_DIR), cfg, lanes, terminal_dt,
                    active, reading, lane_scope)
+    if args.ledger:
+        weekly = weekly_from_series(read_series(_paths.WORLD_DIR), dt.datetime.now())
+        print(ledger_line(report, weekly, args.selector_scan))
+        return 0
     if args.record:
         try:
             report["recorded_to"] = str(append_record(_paths.WORLD_DIR, record_row(report)))

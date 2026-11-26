@@ -496,6 +496,29 @@ def test_real_repo_union_scope_is_evidence_gated():
         assert value == paths[path.replace("\\", "/")], line
 
 
+def test_real_repo_queue_ledger_is_pinned_to_lf():
+    """The agent queue ledger is checked out with LF on every box ().
+
+    `* text=auto` plus core.autocrlf=true (the Git-for-Windows default) writes CRLF into
+    the working copy on every update git makes to the file. The own-cloud cache layer
+    compares that copy with the store byte for byte, so identical records read as
+    both-diverged and the refresh is declined. The pin fixes the checkout; the
+    comparator stays byte-faithful (guard-987).
+    """
+    r = subprocess.run(
+        ["git", "-C", str(PROJECT_ROOT), "check-attr", "text", "eol", "--",
+         "agents/alpha/aspirations.jsonl"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 0, r.stderr
+    got = {}
+    for line in r.stdout.strip().splitlines():
+        _path, attr, value = (s.strip() for s in line.split(":", 2))
+        got[attr] = value
+    assert got == {"text": "set", "eol": "lf"}, r.stdout
+
+
+
 # --------------------------------------------------------------------------- #
 # churn self-heal for the dirty-tree merge deadlock ( + )
 #

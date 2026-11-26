@@ -757,6 +757,21 @@ except Exception:
     printf '%s' "$response" \
         | MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/board-triage.sh" claim-replies --goal-file - \
             >&2 || true
+    # ── LANE-TRACE ADVISORY () ───────────────────────────────────
+    # The PM-first rule owes the board a trace BEFORE a claim that falls outside the
+    # lanes the standing strategic_focus boosts. The order was honor-system and slipped
+    # twice in a row, so this prints ONE advisory line and never refuses: a refusal at
+    # the claim stalls the loop, so it measures first. The helper is silent for an agent
+    # whose own self.md does not carry the rule, for a claim inside a boosted lane, and
+    # when a trace naming the goal already stands; it prints a WARN, not nothing, when a
+    # source it needs is unreadable. A worker Body follows the scorer's pool and the rule
+    # is the loop seat's, so it is skipped here too and spawns nothing. STDERR, like the
+    # banners above. FAIL-OPEN: the claim landed.
+    if [ -z "${BODY_WM_PATH:-}" ] && [ -f "$CORE_ROOT/scripts/lane-trace.sh" ]; then
+        printf '%s' "$response" \
+            | MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/lane-trace.sh" --advisory --goal-file - \
+                >&2 || true
+    fi
     # Skip when the response carried no claimed_by. READ THE NEXT SENTENCE BEFORE
     # RELYING ON THIS: the guard no longer separates agent-queue from world-queue
     # claims. It was written when claim() answered agent-queue goals 400 and only

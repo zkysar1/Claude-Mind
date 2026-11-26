@@ -27,6 +27,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import subprocess
 import sys
 import traceback
@@ -338,6 +339,34 @@ def _numeric_range(values):
     return [min(nums), max(nums)]
 
 
+# A field that names ONE element of a list: `generation_heuristics[3]`, not
+# `generation_heuristics[3].description`. meta-set appends when the final index equals
+# the list length, so a monitored change on such a field with a null prior is an APPEND.
+_LIST_ELEMENT_FIELD = re.compile(r"^(?P<list>.+)\[(?P<index>[0-9]+)\]$")
+
+
+def _appended_element(action):
+    """Match object for the list element a null-prior change APPENDED, else None."""
+    field = action.get("field")
+    prior = action.get("rollback_to")
+    if (isinstance(field, str) and (prior is None or prior in ("None", "null"))
+            and action.get("failed_value") is not None):
+        return _LIST_ELEMENT_FIELD.match(field)
+    return None
+
+
+def _append_undo_rank(action):
+    """Sort key: undo the LATER list appends first ().
+
+    Removing a tail makes the element before it the tail, so when two appends to one
+    list regress in the same sweep, taking the later one out first lets the earlier
+    one go too. Every other action keeps its relative order (sorted is stable) and
+    runs after them.
+    """
+    element = _appended_element(action) if isinstance(action, dict) else None
+    return (0, -int(element.group("index"))) if element else (1, 0)
+
+
 def cmd_backpressure(args):
     bp_out, bp_err, bp_rc = _run([
         "meta-backpressure.sh", "check",
@@ -363,7 +392,7 @@ def cmd_backpressure(args):
     rollbacks_skipped = []
     rollbacks_failed = []
     evolution_log_failed = []
-    for action in bp.get("rollback_actions", []):
+    for action in sorted(bp.get("rollback_actions", []), key=_append_undo_rank):
         reason = action.get("reason", "regression detected")
         strategy_file = action.get("strategy_file", "")
         field = action.get("field", "")
@@ -391,7 +420,21 @@ def cmd_backpressure(args):
         # ALSO map the literal strings "None"/"null": monitors created while
         # the bug was live (e.g. mc-082's, old_value "None") already carry the
         # corrupt string and would round-trip it forever.
-        if rollback_to is None or rollback_to in ("None", "null"):
+        null_prior = rollback_to is None or rollback_to in ("None", "null")
+        # : a null prior on a LIST ELEMENT is an APPEND. There is no prior
+        # value to restore, and writing one into the slot leaves a PLACEHOLDER in the
+        # list (the numeric floor below would write 0.0 there; a corrupt string would
+        # write that) which the strategy consumers then trip over. The faithful revert
+        # takes the element back out, guarded to the list tail and to the element that
+        # was appended (meta-set --remove --expect, compare-and-remove in the daemon).
+        element = _appended_element(action)
+        meta_set_argv = None
+        if element is not None:
+            rollback_arg = "<removed>"
+            meta_set_argv = ["meta-set.sh", strategy_file, field, "--remove",
+                             "--expect", json.dumps(failed_value),
+                             "--reason", f"BACKPRESSURE ROLLBACK: {reason}"]
+        elif null_prior:
             #  (A): the 0.0 floor is only an opt-out for a NUMERIC
             # field. Over a dict it ZEROED live encoding-strategy records
             # (the rollbacks of mc-546/829/1287). A null prior on a non-numeric field means the
@@ -428,10 +471,21 @@ def cmd_backpressure(args):
             rollback_arg = json.dumps(rollback_to)
         else:
             rollback_arg = str(rollback_to)
-        _out, err, rc = _run([
+        _out, err, rc = _run(meta_set_argv or [
             "meta-set.sh", strategy_file, field, rollback_arg,
             "--reason", f"BACKPRESSURE ROLLBACK: {reason}",
         ])
+        if rc != 0 and element is not None and any(
+                code in err for code in ("remove_not_tail", "remove_expect_mismatch")):
+            # Refused and nothing written: the appended element moved or changed since.
+            # Not a failure of the system, so say what was left alone and why.
+            rollbacks_skipped.append({
+                "field": field, "strategy_file": strategy_file,
+                "meta_change_id": action.get("meta_change_id", ""),
+                "reason": ("the appended element is no longer the list tail, or has "
+                           "changed since: left in place"),
+            })
+            continue
         if rc != 0:
             #  (B): a refused write used to vanish here while
             # rollback_history said the field was reverted.
@@ -441,6 +495,26 @@ def cmd_backpressure(args):
                 "error": f"meta-set rc={rc}: {err.strip()[:500]}",
             })
             continue
+        if element is not None:
+            # rc=0 proves only that the transport parsed (guard-3356): read the list
+            # back and check that the removal landed, i.e. N item(s) are left.
+            rb_out, rb_err, rb_rc = _run([
+                "meta-read.sh", strategy_file, "--field", element.group("list"), "--json",
+            ])
+            try:
+                landed_list = json.loads(rb_out) if rb_rc == 0 else None
+            except json.JSONDecodeError:
+                landed_list = None
+            if not isinstance(landed_list, list) or len(landed_list) != int(element.group("index")):
+                rollbacks_failed.append({
+                    "field": field, "strategy_file": strategy_file,
+                    "meta_change_id": action.get("meta_change_id", ""),
+                    "error": (f"readback after the removal: expected a list of "
+                              f"{element.group('index')} item(s) "
+                              f"(meta-read rc={rb_rc}: "
+                              f"{(rb_out.strip() or rb_err.strip())[:300]})"),
+                })
+                continue
         if isinstance(rollback_to, (dict, list)):
             # A structured value travels as a positional arg, and rc=0 proves
             # only that the transport parsed. On Windows argv a quoted value can

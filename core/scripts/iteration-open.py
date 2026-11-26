@@ -108,6 +108,17 @@ script only wires them, and a fault there prints every finding in full, as befor
 `--dispose` is a ledger write, not a report: the wrapper does not save its output as the
 entry report. Why each choice: core/config/rationale/iteration-open-ledger.md.
 
+STEP 6 (g-115-7285) IS THE HOLDING CLASS. A lane whose finding is a mechanism working as
+designed (a digest not yet due, every candidate in its escalation backoff, every dependency
+under a declared owner-decided park) says so: its battery attaches `holding: <reason>` to the
+finding when the lane's own payload shows it. This script prints that finding under a HOLDING
+heading, keeps it out of the ledger, counts it out of "N finding(s) need disposition" and out of
+the PRECHECK-SKILL verdict's findings to dispose, and names the holding count on the verdict
+line. Nothing is dropped: the row prints every entry, and a payload that no longer shows the
+mechanism holding (one candidate off cooldown, a digest now due) is an ordinary finding. What the
+class excludes, and when to re-measure it: core/config/rationale/iteration-open-ledger.md
+section "The HOLDING class".
+
 Output (guard-424 fail-loud-on-stderr; guard-614 structured on every exit path):
   default -- a per-STAGE rc table first (so a stage that did not run is visible),
              then FINDINGS ONLY, then selection candidates, then the verdict
@@ -542,6 +553,12 @@ def _findings_from(stage_key, payload):
                 # untouched: only the battery that owns the lane can say what its
                 # finding consists of. Absent == this finding always prints in full.
                 item["fp"] = str(f["fp"])
+            if f.get("holding"):
+                # The battery's verdict that this finding is a mechanism working as designed,
+                # with the reason it read (). Carried through untouched for the same
+                # reason as `fp`: only the battery that owns the lane can say so. Absent ==
+                # this finding needs a disposition.
+                item["holding"] = str(f["holding"])
             out.append(item)
         else:
             out.append({"stage": stage_key, "name": stage_key, "detail": str(f)})
@@ -711,7 +728,8 @@ def _precheck_skill_verdict(report, runner, now=None, env=None):
     # ledger collapses to an UNCHANGED row is already dispositioned, so it does not on its own
     # make the skill due. A finding with no ledger state (a cadence entry, an unfingerprinted
     # lane), a moved one and an expired one all print in full and keep the reason (guard-1387).
-    findings = report.get("findings") or []
+    # A HOLDING finding () needs no disposition, so it is not one to dispose either.
+    findings = [f for f in (report.get("findings") or []) if not f.get("holding")]
     in_full = [f for f in findings if (f.get("ledger") or {}).get("state") != "unchanged"]
     if in_full:
         due.append("%d finding(s) to dispose" % len(in_full)
@@ -771,8 +789,12 @@ def _apply_ledger(report, write):
             _crumb("%s -- every finding prints in full this run" % problem)
         bound = finding_ledger.max_age_hours()
         runs = finding_ledger.max_collapsed_runs()
-        states = finding_ledger.classify(report["findings"], doc, max_age_h=bound, max_runs=runs)
-        for f, st in zip(report["findings"], states):
+        # A HOLDING finding () has nothing to disposition, so it stays out of the
+        # ledger: no row to collapse, no fingerprint for a `--dispose` to attach to, and no
+        # share of the counts below.
+        rows = [f for f in report["findings"] if not f.get("holding")]
+        states = finding_ledger.classify(rows, doc, max_age_h=bound, max_runs=runs)
+        for f, st in zip(rows, states):
             if st["state"] in ("unchanged", "changed", "expired"):
                 f["ledger"] = st
         summary.update(enabled=True, max_age_h=bound, max_runs=runs,
@@ -788,8 +810,7 @@ def _apply_ledger(report, write):
         # A failed WRITE does not unsay the classification above: the rows it
         # produced are true. It only means --dispose has nothing fresh to attach to.
         try:
-            finding_ledger.record_run(doc, report["findings"], report["checked_at"],
-                                      states=states)
+            finding_ledger.record_run(doc, rows, report["checked_at"], states=states)
             finding_ledger.save(path, doc)
             summary["recorded"] = True
         except Exception as exc:
@@ -850,8 +871,10 @@ def _emit(report, as_json):
               "destroy the reducer's in-flight meter session cross-box. "
               "precheck-gap-check is a REDUCER-side measurement.")
 
-    # (2) FINDINGS ONLY — silent for clean lanes.
-    findings = report.get("findings", [])
+    # (2) FINDINGS ONLY — silent for clean lanes. A HOLDING finding () is a mechanism
+    # working as designed: it prints under its own heading below and never counts here.
+    findings = [f for f in report.get("findings", []) if not f.get("holding")]
+    holding = [f for f in report.get("findings", []) if f.get("holding")]
     blind = report.get("blind", [])
     if findings or blind:
         print("\nFINDINGS")
@@ -866,6 +889,14 @@ def _emit(report, as_json):
                                             led.get("unchanged", 0)))
         for b in blind:
             print("  ▸ BLIND %s/%s: %s" % (b["stage"], b["name"], b["reason"]))
+
+    if holding:
+        print("\nHOLDING (a mechanism working as designed: no action is available on these now; "
+              "printed every entry so a change shows, and counted out of the findings that "
+              "need disposition)")
+        for f in holding:
+            print("  ▸ %s/%s: %s -- holding: %s" % (f["stage"], f["name"], f["detail"],
+                                                    f["holding"]))
 
     # HELD lanes are registered, named and deliberately not run (a standing decision
     # with its reason); they stay out of `blind` so one held lane does not make every
@@ -1007,17 +1038,25 @@ def _emit(report, as_json):
                           % (type(e).__name__, str(e)[:120]))
 
     # (4) The imperative, mirroring iteration-close's ═══ ITERATION COMPLETE ═══.
-    n_find = len(findings)
+    n_find = len(findings)      # not HOLDING: the findings a disposition can still apply to
+    n_hold = len(holding)
     # A finding still matching its recorded disposition () is printed, but
     # it is not OPEN: the verdict counts what still needs a decision.
     n_open = sum(1 for f in findings if (f.get("ledger") or {}).get("state") != "unchanged")
     comp = report.get("completeness")
-    if n_find == 0 and comp == "complete":
+    if n_find == 0 and n_hold == 0 and comp == "complete":
         verdict = "no findings; all dispatched lanes clean"
-    elif n_find == 0:
+    elif n_find == 0 and n_hold == 0:
         # guard-4093: this sentence must NOT read like an all-clear.
         verdict = ("NO FINDINGS REACHED — %d stage(s)/lane(s) blind, so this is "
                    "UNREACHABLE, not clean" % len(blind))
+    elif n_find == 0:
+        # Only HOLDING rows (). "No findings" would be false and "clean" worse: say what
+        # is there, and keep guard-4093's blind clause.
+        verdict = "no finding needs disposition; %d holding (no action available now)" % n_hold
+        if comp != "complete":
+            verdict += ("; %d stage(s)/lane(s) blind, so the rest is UNREACHABLE, not clean"
+                        % len(blind))
     elif n_open == 0:
         verdict = "no new findings; %d unchanged since a recorded disposition" % n_find
         if comp != "complete":
@@ -1029,6 +1068,8 @@ def _emit(report, as_json):
                    "disposition" % (n_open, n_find - n_open))
     else:
         verdict = "%d finding(s) need disposition" % n_find
+    if n_hold and n_find:
+        verdict += "; %d holding (no action available now)" % n_hold
 
     print("\n[iteration-open] ═══ ITERATION OPEN ═══ (%s)" % verdict)
     # Name the residue, ABOVE the imperative. The imperative must remain the
@@ -1076,6 +1117,10 @@ def _emit(report, as_json):
                        "--dispose '<stage>/<name>=<reason>'`: the next entry then prints "
                        "that finding as one UNCHANGED line while its content holds, for "
                        "at most %d entries or %g h. " % (led["max_runs"], led["max_age_h"]))
+    # A HOLDING row asks for nothing (). Said once, and only when one printed, so the
+    # imperative stays byte-identical on an entry without any.
+    hold_leg = ("HOLDING rows above need no disposition: no action is available on them now. "
+                if holding else "")
     # The chain below MUST name Skill(aspirations-select) between the precheck
     # tail and Skill(aspirations-execute). Until 2026-09-03 it read "claim from
     # SELECTION and enter execution — Skill(aspirations-execute)", and a reducer
@@ -1087,7 +1132,7 @@ def _emit(report, as_json):
     # aspirations-select (Phase 2.07 / 2.55 / 2.94), so skipping the Skill
     # skips all four, silently. test_iteration_open pins the order.
     print("[iteration-open] NEXT ACTION REQUIRED: dispose the findings above "
-          "(each becomes a goal, a defer, or an explicit no-op). " + dispose_leg +
+          "(each becomes a goal, a defer, or an explicit no-op). " + dispose_leg + hold_leg +
           "This entry ran "
           "the always-run, medium AND deferrable tiers, so there is no table-lane "
           "tail to resume; a BLIND or DROPPED lane above falls back to its "

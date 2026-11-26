@@ -88,12 +88,11 @@ Bash: bash core/scripts/credential-defer-recheck.sh --apply
 #   3. Run: bash core/scripts/env-read.sh has <KEY> → exit 0 means present
 #   4. If key still absent → skipped_probe_fail (defer stays)
 #   5. If key now present → clears defer_reason via aspirations.py update-goal
-#      (calls Python directly, not via bash, for Windows reliability)
-# Age gate (2h default): prevents thrash on freshly-set defers.
+# Also re-probes expired credentials-required blocker_refs (g-115-3172; goal-schemas.md).
 # Metrics log: <WORLD_PATH>/credential-defer-recheck-metrics.jsonl
 # JSON output: {"scanned":N, "eligible":N, "skipped_no_key":N,
 #               "skipped_probe_fail":N, "cleared":N, "would_clear":[...],
-#               "details":[...]}
+#               "details":[...]}  (+ blockers_* keys: see script)
 ```
 
 
@@ -386,17 +385,18 @@ PREMISE, not to the resource it names ... never batch-clear several defers namin
 same external resource on a single probe." A keyword join proves a message MENTIONS a
 goal, never that it GRANTS the blocking condition (3 of 8 defers once named one host).
 
-Read `confidence`, never mere presence. The six signals demand DIFFERENT actions,
+Read `confidence`, never mere presence. The seven signals demand DIFFERENT actions,
 and the two deterministic ones demand OPPOSITE ones:
 
 | signal | confidence | what it means | action |
 |---|---|---|---|
-| `pq_answered` | deterministic | the cited pending-question now reads answered/resolved | re-derive — but the tier is per-CITATION, not per-LEG: a defer naming several legs is NOT discharged by one answered pq (g-326-191). Count the legs first |
-| `pq_retired` | deterministic | the cited question was WITHDRAWN | the OPPOSITE — the clearing path is dead, so the defer cannot be satisfied as written. Re-premise or re-file; never read as granted |
-| `board_directive` | heuristic | a board post newer than the defer names this goal | evidence a human SPOKE about it. Open the post; never act on this alone |
-| `pq_missing` | none | the cited `pq-` id is in no store (complete map) and the defer is younger than the eviction window | nothing arrived — the citation itself is broken. Confirm the block is really filed (guard-1197) |
-| `pq_evicted_or_missing` | none | as `pq_missing`, but the defer is older than the goal-eviction window (72h) | NOT a broken citation: a closed question goal is evicted after the window, so it may have been answered. Read the decisions channel (`board-read.sh --channel decisions --since 720h`) first (g-115-13149) |
-| `pq_unverifiable` | none | the cited `pq-` id is absent from what was read, and the pending-question map is INCOMPLETE (`errors` names the file, the listing or the goal-store query that failed) | NOT a finding about the defer: the sweep could not look. Re-run once the source is back (g-115-4265) |
+| `pq_answered` | deterministic | the pq cited by `blocker_ref` or `pq:` (not prose) reads answered/resolved, closed by a non-agent | re-derive; per-CITATION, not per-LEG: one answer does not discharge several legs (g-326-191) |
+| `pq_closed_by_agent` | none | as `pq_answered`, but an agent closed it | NOT a human grant (g-115-11645) |
+| `pq_retired` | deterministic | the cited question was WITHDRAWN | the OPPOSITE: the clearing path is dead, so the defer cannot be satisfied as written. Re-premise or re-file; never a grant |
+| `board_directive` | heuristic | a board post newer than the defer names this goal | a human SPOKE about it. Open the post; never act on this alone |
+| `pq_missing` | none | the cited `pq-` id is in no store (complete map) and the defer is younger than the eviction window | nothing arrived; the citation is broken. Confirm the block is filed (guard-1197) |
+| `pq_evicted_or_missing` | none | as `pq_missing`, but the defer is older than the goal-eviction window (72h) | NOT a broken citation: a closed question goal is evicted after the window. Read the decisions channel (`board-read.sh --channel decisions --since 720h`) first (g-115-13149) |
+| `pq_unverifiable` | none | the cited `pq-` id is absent from what was read, and the pending-question map is INCOMPLETE (`errors` names the failed read) | NOT a finding: the sweep could not look. Re-run when the source is back (g-115-4265) |
 
 ```
 # Budget meter — Magic Wand 2 (g-115-509). Skip when zone==tight.

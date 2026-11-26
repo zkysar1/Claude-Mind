@@ -1271,7 +1271,8 @@ class OwnCloudBackend:
             return None
 
     def _composite_whole(self, key: str, body: bytes, etag, local: Optional[Path] = None,
-                         heads: Optional[dict] = None):
+                         heads: Optional[dict] = None, verified: Optional[dict] = None,
+                         local_read: Optional[dict] = None):
         """g-358-202 (U2c): the READ half of the composite layout, one adapter for the three read
         paths below (and, through `join_composite`, for the raw-S3 readers). If `body` (the decoded
         object at `key`) is a composite HEAD of an allowlisted store, return (the whole legacy file
@@ -1285,13 +1286,23 @@ class OwnCloudBackend:
         against the head's manifest, instead of fetched. `heads` (also `_refresh` alone,
         g-115-12764) receives the head that was read in place of `self._composite_heads`:
         `_refresh` adopts it only once the joined bytes are on the mirror, so a download that
-        does not land leaves no older head behind for `_store_put` to plan against."""
+        does not land leaves no older head behind for `_store_put` to plan against.
+
+        g-378-13964 (both for `_refresh_pass` alone): `local_read` holds the mirror's bytes and md5 as
+        `_overwrite_decision` read them a moment ago, so the file is read and hashed once per pass, not
+        again here (the md5 only picks a cached split, and every segment taken from it is checked against
+        the head). `verified` receives `md5`, the md5 of the bytes returned, when they were joined from
+        the newest head read: the join proved it, so the baseline stamp need not hash the file again."""
         if not _composite.is_head(body) or not _composite.reads_composite(self._rel_of_key(key)):
             return body, etag
-        try:
-            local_raw = local.read_bytes() if local is not None else None
-        except OSError:
-            local_raw = None  # an unreadable mirror just means fetch every segment
+        local_raw, local_md5 = None, None
+        if local_read and local_read.get("raw") is not None:
+            local_raw, local_md5 = local_read["raw"], local_read.get("md5")
+        else:
+            try:
+                local_raw = local.read_bytes() if local is not None else None
+            except OSError:
+                local_raw = None  # an unreadable mirror just means fetch every segment
 
         def fetch_segment(name: str) -> bytes:
             seg_key = _composite.segment_s3_key(key, name)
@@ -1314,11 +1325,14 @@ class OwnCloudBackend:
             seen[0] = (_codec_decode_response(obj, key=key), obj["ETag"])
             return seen[0]
 
-        raw, joined_etag = _composite.read_whole(body, etag, fetch_segment, reread_head, local_raw=local_raw)
+        raw, joined_etag = _composite.read_whole(body, etag, fetch_segment, reread_head, local_raw=local_raw,
+                                                  local_md5=local_md5)
         head, head_etag = seen[0]
         if joined_etag == head_etag and _composite.is_head(head):
             # the old head _store_put plans a write against
             (self._composite_heads if heads is None else heads)[key] = (head_etag, head)
+            if verified is not None:
+                verified["md5"] = _composite.joined_md5(head)  # the join proved md5(raw) is this
         return raw, joined_etag
 
     def join_composite(self, key: str, body: bytes, etag) -> bytes:
@@ -2235,9 +2249,12 @@ class OwnCloudBackend:
         # overwrite on the PERSISTENT sync-manifest baseline, symmetric to
         # owncloud_sync._pull_one (L781-805), so the read path and the sweep
         # path share ONE clobber-safety semantics.
+        lread: dict = {}  # the mirror's bytes and md5 as _overwrite_decision read them (g-378-13964)
         if local.exists():
             decision = self._overwrite_decision(path, local, etag,
-                                                remote_plain_md5=remote_plain_md5)
+                                                remote_plain_md5=remote_plain_md5, read_out=lread)
+            if decision != "download" or not _composite.reads_composite(self._rel_of_key(key)):
+                lread.clear()  # only a composite join reuses these bytes; every other path reads the file itself
             if decision == "identical":
                 # local already byte-identical to S3; the empty post-restart
                 # cache only made it look stale. Adopt the ETag as the fence
@@ -2313,7 +2330,9 @@ class OwnCloudBackend:
         # head the bytes were joined from. Anything but an allowlisted store's head passes through.
         store_etag = etag
         heads: dict = {}
-        body, etag = self._composite_whole(key, body, etag, local, heads)
+        verified: dict = {}
+        body, etag = self._composite_whole(key, body, etag, local, heads, verified, lread)
+        lread.clear()  # the mirror's old bytes are not needed past the join
         if not _atomic_write_local(local, body, only_over=seen):
             return self._mirror_moved(path, key, store_etag, _moved)
         # Only a head whose joined bytes reached the mirror is one _store_put may plan against.
@@ -2323,7 +2342,7 @@ class OwnCloudBackend:
         # Reaching this line requires verdict=="download" or local-absent --
         # both mean S3 is authoritative and the mirror now byte-equals S3
         # (as plaintext), which is precisely the state the baseline records.
-        self._stamp_manifest_baseline(path, body, etag=etag)
+        self._stamp_manifest_baseline(path, body, etag=etag, md5=verified.get("md5"))
         return local
 
     def _mirror_moved(self, path: PathLike, key: str, store_etag: str, moved: int) -> Path:
@@ -2407,7 +2426,8 @@ class OwnCloudBackend:
 
     def _stamp_manifest_baseline(self, path: PathLike, body: bytes,
                                  etag: Optional[str] = None,
-                                 record_mtime: bool = True) -> None:
+                                 record_mtime: bool = True,
+                                 md5: Optional[str] = None) -> None:
         """Stamp the persistent sync-manifest baseline for a just-pushed key
         (g-115-1946 — root fix for the cross-box lost-update lanes).
 
@@ -2457,7 +2477,7 @@ class OwnCloudBackend:
             # the manifest journal: re-reading and re-saving the whole manifest
             # here cost a 30 MB parse, dump and fsync per write (2026-11-23).
             with _manifest_lock():
-                entry = self._baseline_entry(path, body, etag, record_mtime)
+                entry = self._baseline_entry(path, body, etag, record_mtime, md5)
                 # g-115-10044: the baseline IS `body`; keep the bytes it names,
                 # under the same lock, so the md5 and its bytes are written by
                 # one writer at a time. Never raises (it would void the stamp).
@@ -2475,13 +2495,17 @@ class OwnCloudBackend:
 
     def _baseline_entry(self, path: PathLike, body: bytes,
                         etag: Optional[str] = None,
-                        record_mtime: bool = True) -> dict:
+                        record_mtime: bool = True,
+                        md5: Optional[str] = None) -> dict:
         """The manifest entry _stamp_manifest_baseline writes for `body`, and
         the one _baseline_current compares against: one builder, so the stamp
         and the check cannot disagree. `md5` is the PLAINTEXT md5, `mtime` the
         mirror file's (omitted when `record_mtime` is False), `etag` the S3
-        ETag the baseline was reconciled against (g-358-11)."""
-        entry = {"md5": hashlib.md5(body).hexdigest()}
+        ETag the baseline was reconciled against (g-358-11). A caller that holds
+        a PROVEN md5 of `body` (the composite join's, g-378-13964) passes it, and
+        the file is not hashed again; anything that is not a 32-character string
+        is hashed here as before."""
+        entry = {"md5": md5 if isinstance(md5, str) and len(md5) == 32 else hashlib.md5(body).hexdigest()}
         if record_mtime:
             entry = {"mtime": self._local(path).stat().st_mtime_ns, **entry}
         if etag:
@@ -2558,7 +2582,8 @@ class OwnCloudBackend:
             return False
 
     def _overwrite_decision(self, path: PathLike, local: Path, etag: str,
-                            remote_plain_md5: Optional[str] = None) -> str:
+                            remote_plain_md5: Optional[str] = None,
+                            read_out: Optional[dict] = None) -> str:
         """Classify whether _refresh may overwrite an EXISTING local file with
         the S3 object at ``etag``, mirroring owncloud_sync._pull_one (L781-805)
         so the read path shares the sweep path's no-clobber semantics
@@ -2606,17 +2631,24 @@ class OwnCloudBackend:
         deliberate fail-OPEN: an UNREADABLE local (OSError) -> "download" (a local
         we cannot read cannot be preserved; S3 is the only recovery source).
         Multipart is not a fail-OPEN: it fails closed on an unreadable baseline
-        like any other ETag form (g-115-13154, rb-100255)."""
+        like any other ETag form (g-115-13154, rb-100255).
+
+        `read_out` (g-378-13964, `_refresh_pass` alone) receives `raw` and `md5`,
+        the mirror's bytes and their md5, so the composite join that follows
+        reads and hashes the file once, not again."""
         try:
-            local_md5 = hashlib.md5(local.read_bytes()).hexdigest()
+            local_raw = local.read_bytes()
+            local_md5 = hashlib.md5(local_raw).hexdigest()
         except OSError:
             return "download"  # cannot preserve an unreadable local; S3 recovers
+        if read_out is not None:
+            read_out["raw"], read_out["md5"] = local_raw, local_md5
         # Lazy import: keep owncloud_sync (heavy) off the backend's import path
         # and reuse its manifest-format helpers as the single source of
         # truth (sys.modules-cached after first use; no import cycle because
         # owncloud_sync does not import this module at top level).
         try:
-            from owncloud_sync import _load_manifest_strict, _manifest_entry
+            from owncloud_sync import _manifest_entry, _manifest_peek
         except Exception:
             # (g-115-2178) FAIL CLOSED: without the manifest helpers we
             # cannot verify local == baseline, so we cannot prove an S3 pull is
@@ -2644,10 +2676,16 @@ class OwnCloudBackend:
         # (g-115-13068): the lenient _load_manifest maps an unparseable or
         # unreadable manifest to {}, which this except never saw, so a corrupt
         # manifest read as ABSENT and returned "download" over unpushed edits.
+        # It is the strict parse memoized on the files' identities (_manifest_peek,
+        # g-378-13964): every writer moves an identity, so a changed manifest is
+        # parsed again, and an absent one is the strict loader's {}, an ABSENT baseline.
         baseline_read_failed = False
         try:
-            _mtime, baseline_md5 = _manifest_entry(
-                _load_manifest_strict().get(self._rel(path)))
+            try:
+                manifest_value = _manifest_peek(self._rel(path))
+            except FileNotFoundError:
+                manifest_value = None  # no manifest file at all
+            _mtime, baseline_md5 = _manifest_entry(manifest_value)
         except Exception:
             baseline_md5 = None
             baseline_read_failed = True  # route 2: the manifest read RAISED

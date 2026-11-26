@@ -288,6 +288,28 @@ def test_shared_store_conflict_refused(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# 3b. Dirty-tree overlap: refused, with the blocking files and the remedy named ()
+# --------------------------------------------------------------------------- #
+def test_dirty_tree_overlap_names_the_blocking_files_and_the_remedy(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/overlap.sh", "#!/bin/bash\necho one\n", "worker: add overlap.sh")
+    _must(worker, "push", "-q", "origin", "main")
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/overlap.sh", "#!/bin/bash\necho upstream\n", "main: change overlap.sh")
+
+    # An UNCOMMITTED local edit to the same file: git refuses the merge itself, with no unmerged paths.
+    (worker / "core/scripts/overlap.sh").write_text("#!/bin/bash\necho local\n", encoding="utf-8", newline="\n")
+
+    r = _run_own_merge(worker, "start")
+    assert r.returncode == 1, f"expected REFUSED (rc=1), got rc={r.returncode}\nstderr: {r.stderr}"
+    assert "dirty-tree overlap" in r.stderr, r.stderr
+    assert "core/scripts/overlap.sh" in r.stderr, r.stderr
+    assert "git commit -m" in r.stderr and "Remedy" in r.stderr, r.stderr
+    assert not (_gitdir(worker) / "MERGE_HEAD").exists()
+    # The local edit is untouched: the refusal commits and stashes nothing.
+    assert "echo local" in (worker / "core/scripts/overlap.sh").read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------- #
 # 4. Abort cancels an in-progress merge
 # --------------------------------------------------------------------------- #
 def test_abort_cancels_merge(tmp_path):

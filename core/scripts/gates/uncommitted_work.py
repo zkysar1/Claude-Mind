@@ -942,7 +942,9 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
 
 
 def _log_override(world_dir: Path, agent_name: str, goal_id: str,
-                  justification: str, dirty_files: List[str]) -> None:
+                  justification: str, dirty_files: List[str],
+                  halves: Optional[dict] = None,
+                  blockers: Optional[List[str]] = None) -> None:
     """Append to <world_dir>/uncommitted-work-overrides.jsonl.
 
     Fail-open: errors print to stderr; the gate never blocks on
@@ -956,6 +958,12 @@ def _log_override(world_dir: Path, agent_name: str, goal_id: str,
         "justification": justification,
         "dirty_files": dirty_files,
     }
+    #  / guard-5593: record WHICH half the override waived, so a
+    # census can count what each half alone would have refused. Absent on rows
+    # written before this field existed: absence means "not recorded", not False.
+    if halves is not None:
+        record["would_block_halves"] = halves
+        record["blocking_commits"] = blockers or []
     try:
         locked_append_jsonl(str(ledger), record)
     except Exception as exc:
@@ -1099,8 +1107,14 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
             print("[uncommitted-gate] WARN: no WORLD_DIR — skipping override log",
                   file=sys.stderr)
         else:
-            _log_override(world_dir, agent_name, goal_id, effective_override,
-                          sorted(set(dirty) | set(undelivered)))
+            _log_override(
+                world_dir, agent_name, goal_id, effective_override,
+                sorted(set(dirty) | set(undelivered)),
+                halves={"dirty": bool(dirty), "delivery": delivery_blocks,
+                        "stranded": stranded_blocks},
+                blockers=sorted(
+                    f"{f['repo']}:{c if isinstance(c, str) else c.get('sha', c)}"
+                    for f in stranded for c in f["stranded_commits"])[:40])
 
     # The three pre-existing keys keep their exact names and semantics — the
     # daemon endpoints and aspirations.py read them positionally by name, and

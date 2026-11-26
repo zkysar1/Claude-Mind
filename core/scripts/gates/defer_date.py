@@ -232,3 +232,39 @@ def extract(text: str, now: Optional[datetime] = None) -> dict:
         "pattern": pattern,
         "match_text": match_text,
     }
+
+
+def regate(existing: object, text: str, now: Optional[datetime] = None) -> dict:
+    """Decide what a defer_reason write does to deferred_until ().
+
+    One decision for both writers (aspirations.py cmd_update_goal and the daemon's
+    update-goal): rewriting defer_reason over a gate that has already LAPSED used to
+    leave it lapsed, so a carefully re-derived defer read as maximal drift.
+
+    Returns {"action": "set"|"replace"|"clear"|"keep"|"none",
+             "deferred_until": str | None, "extracted": dict | None}
+      none     no gate and no date in the text: nothing to write.
+      set      no gate, a future date in the text: auto-pair (unchanged behavior).
+      keep     a gate still in the future: caller-supplied wins (unchanged behavior).
+      replace  the gate lapsed and the new text carries a future date: that date.
+      clear    the gate lapsed and the new text carries none: drop it, so the
+               re-derived reason is the only suppressor (defer_reason_timeout_hours).
+    A gate that does not parse is left alone (keep).
+    """
+    if now is None:
+        now = datetime.now()
+    lapsed = False
+    if existing not in (None, ""):
+        try:
+            lapsed = datetime.fromisoformat(str(existing).replace("Z", "")) <= now
+        except ValueError:
+            return {"action": "keep", "deferred_until": str(existing), "extracted": None}
+        if not lapsed:
+            return {"action": "keep", "deferred_until": str(existing), "extracted": None}
+    extracted = extract(text, now)
+    if extracted.get("matched"):
+        return {"action": "replace" if lapsed else "set",
+                "deferred_until": extracted["deferred_until"], "extracted": extracted}
+    if lapsed:
+        return {"action": "clear", "deferred_until": None, "extracted": extracted}
+    return {"action": "none", "deferred_until": None, "extracted": extracted}

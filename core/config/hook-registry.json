@@ -19,12 +19,22 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
+            "timeout": 10
           }
         ]
       },
       {
         "matcher": "Skill",
         "hooks": [
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/subagent-loop-skill-gate.sh",
+            "timeout": 10
+          },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-skill-gate.sh",
@@ -91,7 +101,11 @@
             "needles": [
               "xtrace",
               "BASH_XTRACEFD",
-              "-[A-Za-z]*x"
+              "-[A-Za-z]*x",
+              "env",
+              "export",
+              "declare",
+              "typeset"
             ]
           },
           {
@@ -196,6 +210,14 @@
           },
           {
             "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
+            "timeout": 15,
+            "needles": [
+              "grep|rg |ag |find |ls |tree|cat |head|tail|less|sed |awk|wc |diff|stat |file |xargs|git|\"prompt\""
+            ]
+          },
+          {
+            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/pgrep-pkill-wait-gate.sh",
             "timeout": 15,
             "needles": [
@@ -217,6 +239,19 @@
             "needles": [
               "closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|aspirations-verify"
             ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/piped-wrapper-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "[.](sh|py).*[|].*(head|tail|grep|egrep|fgrep|rg|sed|awk|gawk|mawk|cut)"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
+            "timeout": 10
           }
         ]
       },
@@ -436,6 +471,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/agent-spawn-check.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
+            "timeout": 15
           }
         ]
       },
@@ -446,6 +486,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/agent-spawn-check.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
+            "timeout": 15
           }
         ]
       },
@@ -456,6 +501,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/agent-spawn-check.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
+            "timeout": 15
           }
         ]
       },
@@ -475,6 +525,21 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
             "timeout": 10
           }
         ]

@@ -240,6 +240,43 @@ def test_ambiguity_is_reported_on_the_live_branch_too(monkeypatch, tmp_path):
     assert "AMBIGUOUS ID" in out
 
 
+# --- axis 5b: a same-id rehome's pointer is not the goal (2026-11-24) --------
+#
+# A rehome leaves a `superseded` pointer under the id in the source aspiration,
+# first in the file, and the live copy in the target. First-match read the
+# pointer, so the held-progress check never saw a claim on a rehomed goal. The
+# store's rule (aspirations_write._find_goal): the first copy that is not
+# superseded wins, and a lone pointer is still returned.
+
+def _write_rehomed(path, goal_id, live_status=None):
+    rows = [{"id": "asp-115", "title": "t", "status": "active",
+             "goals": [{"id": goal_id, "title": "g", "status": "superseded",
+                        "last_modified": "2026-11-24T04:20:07"}]}]
+    if live_status:
+        rows.append({"id": "asp-378", "title": "t", "status": "active",
+                     "goals": [{"id": goal_id, "title": "g", "status": live_status,
+                                "claimed_by_sid": "sid-live", "claimed_at": "2026-11-24T05:31:13",
+                                "last_modified": "2026-11-24T07:48:53"}]})
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_the_live_copy_of_a_rehomed_goal_wins_over_its_pointer(monkeypatch, tmp_path):
+    mod, _agent, world = _load_module(monkeypatch, tmp_path)
+    _write_rehomed(world / "aspirations.jsonl", "g-001-01", "in-progress")
+    res = mod._goal_live_status("g-001-01", "world")
+    assert (res["status"], res["claimed_by_sid"], res["claimed_at"], res["last_modified"]) == (
+        "in-progress", "sid-live", "2026-11-24T05:31:13", "2026-11-24T07:48:53"), res
+    assert res["checked"] and not res["ambiguous"]
+
+
+def test_a_lone_pointer_is_still_read(monkeypatch, tmp_path):
+    mod, _agent, world = _load_module(monkeypatch, tmp_path)
+    _write_rehomed(world / "aspirations.jsonl", "g-001-01")
+    res = mod._goal_live_status("g-001-01", "world")
+    assert res["checked"] and res["status"] == "superseded", res
+    assert res["note"] == "", "the pointer is a record, not an absent id"
+
+
 # --- axis 6: the mirrored constant stays equal to its SSOT ------------------
 
 def test_terminal_statuses_match_coordination_merge_ssot(monkeypatch, tmp_path):
@@ -278,8 +315,11 @@ def test_status_probe_never_raises(monkeypatch, tmp_path, bad):
     # caller can rely on the shape, and a silently-growing dict is how a
     # consumer ends up reading a key that only sometimes exists. `last_modified` and
     # `claimed_by_sid` joined it for the held-progress check (2026-11-21), always present.
+    # `claimed_at` joined it for the held-progress freeze (2026-11-24), always present: it
+    # keys the freeze marker to this claim of the goal. `last_achieved_at` joined it for the
+    # recorded-occurrence check (2026-11-25), always present.
     assert set(res) == {"status", "checked", "ambiguous", "note", "defer_reason",
-                        "last_modified", "claimed_by_sid"}
+                        "last_modified", "claimed_by_sid", "claimed_at", "last_achieved_at"}
 
 
 # --- axis 8: a terminal goal whose close is still OWED is not a stale anchor () ---

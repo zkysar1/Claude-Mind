@@ -23,6 +23,7 @@ field they must not supply — corrected 2026-07-21, g-115-2847.)
 (`experience.py:212-214`) — write the `.md` before calling the script.
 
 Default: `goal_id` (null), `hypothesis_id` (null), `tree_nodes_related` ([]), `verbatim_anchors` ([]), `retrieval_stats` (zeros), `archived` (false), `archived_date` (null)
+Set only by `experience-retire.sh`: `retired_reason` (the caller's reason; see "Retiring a Record")
 
 ID format: `exp-{source-id-or-slug}` (regex: `^exp-[a-z0-9._-]+$`)
 Valid types: `goal_execution`, `hypothesis_formation`, `research`, `reflection`, `user_correction`, `user_interaction`, `execution_reflection`, `chat_session`
@@ -56,11 +57,22 @@ The LLM NEVER reads or edits experience JSONL files directly. All operations go 
 | `experience-read.sh --meta` | Metadata | — |
 | `experience-add.sh` | Validate + append record | JSON |
 | `experience-update-field.sh <id> <field> <value>` | Update one top-level field. A dotted name is refused (`dotted_field_rejected`); to change part of a list or object, pass the whole new value with `--value-file` | — |
+| `experience-update-fields.sh <id> '<json object>'` | Set SEVERAL flat fields in ONE write and validate the whole record once, after all of them. The repair for a record missing two required fields (`category` AND `content_path`), which one field at a time can never fix. Same `created` and dotted-name refusals; `--value-file` for a long object | — |
+| `experience-retire.sh <id> '<reason>'` | Take ONE live record out of retrieval service WITHOUT validating it (see "Retiring a Record"). `--value-file` for a long reason | — |
 | `experience-archive.sh` | Sweep old/low-utility to archive | — |
 | `experience-meta-update.sh <field> <value>` | Update metadata | — |
 
 Scripts validate JSON schema before writing. On validation failure: exit non-zero with error.
 All backed by `core/scripts/experience.py` (Python 3, stdlib only).
+
+## Retiring a Record (g-115-11646)
+
+`experience-update-field.sh` and `experience-update-fields.sh` validate the WHOLE record after the write, so a record that lacks a required field is refused for the field still missing, every time. The pre-fix session-end hook wrote such records: no `category`, no `content_path`, `created_at` in place of `created`. `experience-retire.sh` is the route that does not run through that validator.
+
+- **What it writes.** `archived: true`, `archived_date` (today) and `retired_reason` on the one record, and nothing else: no normalize, no backfill, no repair. The reason is required, because it is the only record of why.
+- **What stops.** `retrieve.sh` skips an `archived` record, so retrieval stops returning it at once. The next `experience-archive.sh` sweep moves it to `experience-archive.jsonl` whatever `created` it carries: the sweep's already-archived clause runs before the `created` parse that skips a record without one.
+- **What does not stop yet.** The list reads (`experience-read.sh --category / --goal / --type / --recent`) keep showing it from the live file until that sweep; `--id` finds it live or archived. A reader of the ARCHIVE added later (g-115-6084 widens retrieval to it) must skip a record that carries `retired_reason`, or the retire is undone there.
+- **Idempotent.** A record already flagged, or already in the archive, answers `already_archived` and is left as it was, so the first reason is kept. An unknown id exits 1.
 
 ## Registering a Relayed Record (post-merge, g-115-11292)
 

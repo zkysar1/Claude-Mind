@@ -1060,14 +1060,17 @@ def _append_manifest_changes(changes: dict) -> None:
         return
     j = _journal_path()
     j.parent.mkdir(parents=True, exist_ok=True)
-    b = _base_tag(_file_ident(_manifest_path()))
+    before = _peek_ident()  # the files as this append finds them ()
+    b = _base_tag(before[1])
     data = "".join(json.dumps({"k": k, "v": v, "b": b}) + "\n"
                    for k, v in changes.items()).encode("utf-8")
+    clean = True  # the lines appended are the only change this journal sees
     with open(j, "a+b") as f:
         size = f.seek(0, os.SEEK_END)
         if size:
             f.seek(size - 1)
             if f.read(1) != b"\n":  # an append cut short by a crash: drop that line
+                clean = False
                 start = max(0, size - 65536)
                 f.seek(start)
                 cut = f.read().rfind(b"\n")
@@ -1079,6 +1082,9 @@ def _append_manifest_changes(changes: dict) -> None:
         f.flush()
         os.fsync(f.fileno())
         size = f.tell()
+        landed = os.fstat(f.fileno())
+    if clean:
+        _peek_follow_append(before, b, data, landed)
     if size >= _JOURNAL_FOLD_BYTES:
         _fold_manifest_journal()
 
@@ -1195,6 +1201,40 @@ def _load_manifest_strict() -> dict:
 _MANIFEST_PEEK = None  # (identity, parsed manifest)
 
 
+def _peek_ident():
+    """What the peek memo is keyed on: (manifest path, base identity, journal identity)."""
+    return (str(_manifest_path()), _file_ident(_manifest_path()), _file_ident(_journal_path()))
+
+
+def _peek_follow_append(before, b, data, landed) -> None:
+    """Carry the peek memo across this process's own journal append ().
+
+    An append moves the journal's identity, so every stamp retired the memo and the next peek parsed
+    the whole manifest again: 0.15 to 0.2 s at 166,000 entries, inside a world goal write's lock hold
+    whenever its refresh follows a peer's write. The memo is kept exact instead, and only when the
+    append provably changed nothing else: the memo was built over `before` (the files as the append
+    found them), the journal is the same file and grew by exactly `data` (`landed` is its fstat after
+    the fsync), and the lines apply under the reader's own rule (_apply_journal, strict). Any other
+    case leaves the memo as it is, for the next peek to refuse by identity and re-read."""
+    global _MANIFEST_PEEK
+    cached = _MANIFEST_PEEK
+    if cached is None or cached[0] != before:
+        return
+    old = before[2]  # the journal's identity before the append, None when it did not exist
+    if landed.st_size != (old[2] if old else 0) + len(data):
+        return  # another writer appended too
+    if old is not None and landed.st_ino != old[1]:
+        return  # not the file the memo was built over
+    try:
+        m = dict(cached[1])  # a copy, so a concurrent peek never sees a half-applied journal
+        _apply_journal(m, data.decode("utf-8"), True, b)
+    except (ValueError, UnicodeDecodeError):
+        _MANIFEST_PEEK = None  # a line the strict reader refuses: the next peek says so
+        return
+    _MANIFEST_PEEK = ((before[0], before[1], (landed.st_dev, landed.st_ino, landed.st_size,
+                                              landed.st_mtime_ns)), m)
+
+
 def _manifest_peek(rel):
     """The manifest entry for `rel` (None when absent), read-only: a copy of a
     dict entry, so a caller cannot edit the cache. Raises what
@@ -1205,10 +1245,9 @@ def _manifest_peek(rel):
     under an older identity, which the next peek re-reads; the reverse order
     could keep an older parse under a newer identity and serve it as current."""
     global _MANIFEST_PEEK
-    p = _manifest_path()
-    ident = (str(p), _file_ident(p), _file_ident(_journal_path()))
+    ident = _peek_ident()
     if ident[1] is None and ident[2] is None:
-        raise FileNotFoundError(f"no sync manifest at {p}")
+        raise FileNotFoundError(f"no sync manifest at {ident[0]}")
     cached = _MANIFEST_PEEK
     if cached is None or cached[0] != ident:
         cached = (ident, _load_manifest_strict())
@@ -2029,6 +2068,16 @@ HONORS_DELETION_RECORD = True
 # to "S3 absent -> new local content -> push", e.g. to re-seed an emptied bucket.
 WITHHOLD_PEER_DELETES = True
 
+# : the push lane's rule for a consumed staged-WM unit. A reducer drain writes
+# <unit>-wm.consumed to the store BEFORE it deletes the unit's triple (body-merge._mark_consumed),
+# so a store-absent triple file with that tombstone beside it is a stale mirror copy of content
+# the drain already merged, and pushing it brings the unit back (: 113 units, 267 MB).
+# The names mirror body-manifest._WORLD_STAGED_DIRNAME and its _STAGED_*_SUFFIX constants (a test
+# pins them). The evictions archive is not a triple file: a drain leaves it in the store.
+_STAGED_WM_DIRNAME = "body-staged-wm"
+_STAGED_TRIPLE_SUFFIXES = ("-wm.yaml", "-wm-baseline.yaml", "-wm.hash")
+_STAGED_CONSUMED_SUFFIX = "-wm.consumed"
+
 
 # --- core: one file --------------------------------------------------------
 def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
@@ -2052,6 +2101,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
       S3 absent                          -> new local content       (push)
       S3 absent, recorded deleted        -> _deletion_record.withhold_push decides
       S3 absent, local == baseline       -> a peer deleted it            (withhold; multi-machine)
+      S3 absent, consumed staged-WM unit -> a tombstone sits beside it   (withhold; any box)
       local != baseline, S3 == baseline  -> local changed only      (push)
       local == baseline, S3 != baseline  -> peer moved S3 -> STALE  (skip, no clobber)
       local != baseline, S3 != baseline  -> concurrent divergence   (skip + warn)
@@ -2452,6 +2502,28 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
             and baseline_md5 is not None and local_md5 == baseline_md5):
         _deletion_record.note(stats, "deletion_peer_withheld", full)
         return None
+    # : a consumed staged-WM unit stays consumed (_STAGED_CONSUMED_SUFFIX above). The
+    # rule above needs a baseline and a multi-machine box; this one needs neither, so it also holds
+    # for a box with no manifest entry and for the single-file lane, which passes no baseline. A
+    # failed tombstone stat skips the file like a failed stat of the file itself: the next sweep
+    # asks again and nothing is pushed on a guess. Before dry_run so a dry run counts it.
+    if (st is None and full.parent.parent.name == _STAGED_WM_DIRNAME
+            and _deletion_record.world_rel(be, full)
+            == f"{_STAGED_WM_DIRNAME}/{full.parent.name}/{full.name}"):
+        for suffix in _STAGED_TRIPLE_SUFFIXES:
+            if full.name.endswith(suffix) and len(full.name) > len(suffix):
+                try:
+                    consumed = be.stat(full.with_name(
+                        full.name[:-len(suffix)] + _STAGED_CONSUMED_SUFFIX)) is not None
+                except Exception as e:  # noqa: BLE001 — handled like the stat of the file itself
+                    _sync_print(f"[sync] WARN: tombstone stat failed for {full}: {e}",
+                                file=sys.stderr)
+                    _record_error(stats, full, e, phase="push-stat")
+                    return None
+                if consumed:
+                    _deletion_record.note(stats, "deletion_staged_consumed_withheld", full)
+                    return None
+                break
     if dry_run:
         stats["would_push"] += 1
         stats["push_paths"].append(str(full))

@@ -369,6 +369,36 @@ if [ -n "${FILES_MODE:-}" ]; then
   echo "  delegated via --files: ${#INVISIBLE[@]} .py + ${#INVISIBLE_SH[@]} shell"
 fi
 
+# Same class, fifth pin (): the META dir. _paths.sh exported the LIVE meta as
+# MIND_META, META_PATH and META_DIR when it was sourced above. Most files here pin a tmp
+# world and none pins a tmp meta, so one full run appended 58 history-save-telemetry rows,
+# 88 changelog rows and 88 gate-firings rows to the live meta (measured 2026-11-24,
+# audit-reports/). The writer-side fence in _fileops reaches only a run under
+# pytest, and nothing in this half is one. Pin a per-run meta seeded with COPIES of the live
+# yaml config (never links: a write through a link lands in the live file; an empty meta
+# turned the three test_goal_selector_* files red for want of goal-selection-strategy.yaml)
+# and remove it on exit. It sits after every exit that dispatches nothing (--list,
+# --resolve-only, the unbound skip), so those create no directory. A suite that exercises a
+# live meta sets it for itself.
+_INVIS_LIVE_META="${META_DIR:-}"
+_INVIS_META="$(mktemp -d "${TMPDIR:-/tmp}/invisible-meta-XXXXXX")" || { echo "ERROR: cannot create the per-run meta dir" >&2; exit 2; }
+trap 'rm -rf "$_INVIS_META"' EXIT
+trap 'exit 143' TERM HUP
+trap 'exit 130' INT
+_INVIS_SEEDED=0
+if [ -d "$_INVIS_LIVE_META" ]; then
+  for _cfg in "$_INVIS_LIVE_META"/*.yaml; do
+    [ -f "$_cfg" ] && cp -p "$_cfg" "$_INVIS_META/" && _INVIS_SEEDED=$((_INVIS_SEEDED + 1))
+  done
+fi
+# _platform.sh sets MSYS_NO_PATHCONV=1 on a Windows box, so a native python reads a bare /tmp/... as C:/tmp/...:
+# hand it the C:/ form, as _platform.sh does for META_DIR itself (rb-2620). Without cygpath the path is native as is.
+_INVIS_META_NATIVE="$_INVIS_META"
+if command -v cygpath >/dev/null 2>&1; then _INVIS_META_NATIVE="$(cygpath -m "$_INVIS_META")"; fi
+[ -n "$_INVIS_META_NATIVE" ] || { echo "ERROR: no native path for the per-run meta dir" >&2; exit 2; }
+export META_DIR="$_INVIS_META_NATIVE" META_PATH="$_INVIS_META_NATIVE" MIND_META="$_INVIS_META_NATIVE"
+echo "invisible-suites: meta pinned to a per-run dir, $_INVIS_SEEDED yaml config file(s) copied in; suite rows stay out of the live meta"
+
 PASSES=0
 FAILS=0
 SKIPPED=0

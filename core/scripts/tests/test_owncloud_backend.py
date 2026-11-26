@@ -2088,17 +2088,22 @@ def test_g115_2178_no_baseline_absent_still_downloads(cloud):
     assert b._overwrite_decision(p, p, etag) == "download"
 
 
-def test_g115_2178_manifest_read_error_fails_closed(cloud, monkeypatch):
+def test_g115_2178_manifest_read_error_fails_closed(cloud, tmp_path, monkeypatch):
     """Route 2: the manifest read raises -> baseline_md5=None via the except ->
     FAIL CLOSED ('no_clobber'). Monkeypatch owncloud_sync._load_manifest_strict
-    to raise; the lazy `from owncloud_sync import _load_manifest_strict` re-binds
-    the patched name at call time. The decision reads the strict loader since
-    g-115-13068; the _load_manifest patch stays as a tripwire (guard-6894)."""
+    to raise; the decision reaches it through _manifest_peek (g-378-13964), which
+    resolves the patched name at call time. The decision reads the strict loader
+    since g-115-13068; the _load_manifest patch stays as a tripwire (guard-6894).
+    The manifest FILE must exist, as it does whenever a real read can raise: an
+    absent manifest is the strict loader's {}, the ABSENT baseline of the test
+    above, and the peek answers it without calling the loader."""
     import owncloud_sync
 
     def _boom():
         raise RuntimeError("simulated manifest corruption")
 
+    _write_sync_manifest(tmp_path, {})
+    monkeypatch.setattr(owncloud_sync, "_MANIFEST_PEEK", None)
     monkeypatch.setattr(owncloud_sync, "_load_manifest_strict", _boom)
     monkeypatch.setattr(owncloud_sync, "_load_manifest", _boom)
     b = _backend(cloud)

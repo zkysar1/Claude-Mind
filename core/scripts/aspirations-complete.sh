@@ -30,7 +30,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # multi-line '--body-string' fragments alongside the real flags. That direction
 # is OVER-acceptance, which can MASK a genuine unknown flag, so the scan was NOT
 # trusted here; the three flags below come from reading the arg loop.
-_ACCEPTED_FLAGS="--source <world|agent> | --force | --intent-satisfied | --needle-satisfied | --override-supply-close <why> | --override-all <why>"
+_ACCEPTED_FLAGS="--source <world|agent> | --force | --intent-satisfied | --needle-satisfied | --override-supply-close <why> | --confirm-active <why> | --override-all <why>"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
@@ -65,6 +65,12 @@ while [[ $# -gt 0 ]]; do
             # world/aspiration-supply-overrides.jsonl (kind: close).
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             HEADERS+=(--header "X-Mind-Override-Supply-Close: ${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --confirm-active)
+            # : audited confirmation that a force-complete of a LIVE
+            # aspiration (claimed/in-progress goal, or selected < 2 h ago) is intended.
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            HEADERS+=(--header "X-Mind-Confirm-Active: ${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-all)
             # Bulk header; the daemon fans it into the closure slot when unset

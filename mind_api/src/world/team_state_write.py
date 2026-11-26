@@ -39,7 +39,10 @@ from _fileops import locked_modify_yaml, locked_write_yaml  # noqa: E402
 # parity by construction.
 from _team_state import (  # noqa: E402
     body_row_shard_present,
+    body_row_write_refusal,
+    BodyRowWriteRefused,
     core_residual,
+    is_body_row_subpath,
     last_active_write_is_floored,
     make_clear_body_row_modifier,
     make_clear_in_flight_modifier,
@@ -201,6 +204,12 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
         def _row_modifier(row):
             if not isinstance(row, dict):
                 row = {}
+            if is_body_row_subpath(subpath):
+                # : a Body row never CREATES the agent it belongs to.
+                # Checked on the in-lock read, so the check and the write see one row.
+                why = body_row_write_refusal(row)
+                if why:
+                    raise BodyRowWriteRefused(row_agent, why)
             if last_active_write_is_floored(row, subpath, operation, parsed):
                 # : a heartbeat inside the floor returns the row as
                 # read, so skip_if_unchanged writes no new store version.
@@ -231,6 +240,8 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
                                skip_if_unchanged=True)
         except RowWriteWouldDropData as e:
             return Response.error(409, "row_write_would_drop_fields", str(e))
+        except BodyRowWriteRefused as e:
+            return Response.error(409, "body_row_write_refused", str(e))
         except (OSError, ValueError) as e:
             return Response.error(500, "write_failed", str(e))
         return Response.json({"ok": True, "field": field, "operation": operation})

@@ -353,7 +353,9 @@ def test_identical_refresh_with_current_baseline_skips_the_manifest_rewrite(
     assert saves == [], (
         f"{len(saves)} manifest save(s) for 5 identical reads: the per-file "
         "re-stamp is back (g-115-15150)")
-    assert len(loads) == 1, (
+    # at most one: the setup's own stamps above carry the peek's memo forward
+    # (), so a process that peeked before may need no parse at all
+    assert len(loads) <= 1, (
         f"{len(loads)} whole-manifest parses for 5 reads; the peek must parse "
         "once per manifest identity, not once per file")
     assert _idents() == before

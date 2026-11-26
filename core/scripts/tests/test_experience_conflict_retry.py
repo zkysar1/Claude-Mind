@@ -353,6 +353,51 @@ def test_update_field_not_found_still_maps_to_404(agent_dir, backend):
 
 
 # ---------------------------------------------------------------------------
+# retire() — a whole-file rewrite like update_field(): a hoisted read would
+# rewrite the file from a pre-conflict snapshot and drop a peer's record ().
+# ---------------------------------------------------------------------------
+
+def test_retire_retries_and_preserves_a_peer_write(agent_dir, backend, monkeypatch):
+    """Same invariant-3 pin as update_field: a peer's record landing between the
+    rejected write and the retry survives, and the flag lands once."""
+    real_write = EW._atomic_write_with_fallback
+    calls = {"n": 0}
+    peer = {"id": "exp-peer", "type": "research", "category": "framework",
+            "summary": "a peer record written from another box entirely",
+            "content_path": "traces/new.md", "archived": False,
+            "created": "2026-02-02T00:00:00"}
+
+    def flaky_write(path, write_fn, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            # The peer's write lands while ours is rejected (a 412: the remote
+            # moved and NOTHING of ours was written).
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(peer, ensure_ascii=True) + "\n")
+            raise _Conflict("412 stale If-Match")
+        return real_write(path, write_fn, **kw)
+
+    monkeypatch.setattr(EW, "_atomic_write_with_fallback", flaky_write)
+
+    resp = EW.retire(_ctx(agent_dir, query={"id": "exp-seed", "reason": "superseded"}))
+
+    assert resp.status == 200, "conflict not absorbed: {}".format(resp.body)
+    assert calls["n"] == 2, "conflict was not retried"
+    assert backend.refresh_calls >= 2, "the retry did not re-fence"
+    ids = [r["id"] for r in _live(agent_dir)]
+    assert "exp-peer" in ids, (
+        "THE PEER'S WRITE WAS LOST ({}): the retry rewrote the file from a "
+        "pre-conflict snapshot, so the read is outside the cycle.".format(ids))
+    landed = [r for r in _live(agent_dir) if r["id"] == "exp-seed"][0]
+    assert landed["archived"] is True and landed["retired_reason"] == "superseded"
+
+
+def test_retire_not_found_still_maps_to_404(agent_dir, backend):
+    resp = EW.retire(_ctx(agent_dir, query={"id": "exp-does-not-exist", "reason": "x"}))
+    assert resp.status == 404, "got {}".format(resp.status)
+
+
+# ---------------------------------------------------------------------------
 # archive_sweep() — two stores, two cycles. Phase 2 REMOVES records, which is
 # also why a commutative merge handler is the wrong cure here (it would
 # resurrect what phase 2 archived).

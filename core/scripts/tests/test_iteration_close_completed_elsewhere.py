@@ -77,7 +77,7 @@ def _scripts(tmp_path: Path, reply, rc: int = 0, helper: "str | None" = "real") 
     )
     if helper == "real":
         shutil.copy(CORE_SCRIPTS / "goal-store-resolve.py", scripts / "goal-store-resolve.py")
-        for module in ("_runtime_bash.py", "_dependency_graph.py"):
+        for module in ("_runtime_bash.py", "_dependency_graph.py", "cadence_signals.py"):
             shutil.copy(CORE_SCRIPTS / module, scripts / module)
     elif helper == "old":
         (scripts / "goal-store-resolve.py").write_text("print('world')\n", encoding="utf-8")

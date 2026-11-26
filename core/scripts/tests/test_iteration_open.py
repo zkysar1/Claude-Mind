@@ -2278,3 +2278,116 @@ def test_the_wrapper_keeps_the_saved_report_and_the_rc_for_a_dispose_call(tmp_pa
         assert "wrapper_failed" not in run.stdout and "SILENT RUN" not in run.stdout
         assert report.read_text(encoding="utf-8") == saved, \
             "--dispose replaced the entry's saved report (%s)" % args
+
+
+# --- the HOLDING class () ------------------------------------------
+# A finding its battery marks `holding` is a mechanism working as designed. It prints under its
+# own heading, stays out of the ledger and out of every count of what needs a decision, and a
+# verdict that has nothing but such rows must not read as an all-clear (guard-4093).
+
+def _holding_battery(*items):
+    """The always-run battery's reply for (name, detail, holding-reason-or-None) rows."""
+    rows = []
+    for name, detail, why in items:
+        row = {"name": name, "phase": "0.5b", "detail": [detail], "fp": _FP_A}
+        if why:
+            row["holding"] = why
+        rows.append(row)
+    return {"precheck-always-run-battery.sh":
+            (0, json.dumps({"findings": rows, "blind": []}), None)}
+
+
+_WHY = "7 aged handoff(s), every one already escalated and in its cooldown"
+
+
+def test_a_batterys_holding_reason_is_carried_through_untouched_and_absence_stays_absent():
+    got = io_mod._findings_from("s", {"findings": [
+        {"name": "a", "detail": ["x=1"], "holding": "no digest is due"},
+        {"name": "b", "detail": ["y=2"]},
+        {"name": "c", "detail": ["z=3"], "holding": ""},
+    ]})
+    assert got[0]["holding"] == "no digest is due"
+    assert "holding" not in got[1] and "holding" not in got[2], "no reason, no holding"
+
+
+def test_a_holding_finding_prints_under_its_own_heading_and_the_verdict_says_so(table, capsys):
+    out = _run_entry(table, capsys,
+                     _holding_battery(("handoff-aging-check", "candidate_count=7", _WHY)))
+    assert "\nFINDINGS\n" not in out, "nothing needs disposition, so there is no FINDINGS block"
+    assert ("\nHOLDING (a mechanism working as designed: no action is available on these now;"
+            in out)
+    assert "  ▸ %s: candidate_count=7 -- holding: %s" % (_K_HANDOFF, _WHY) in out
+    assert "(no finding needs disposition; 1 holding (no action available now))" in out
+    assert "all dispatched lanes clean" not in out, "a holding row is not a clean lane"
+    last = [l for l in out.splitlines() if l.strip()][-1]
+    assert last.startswith("[iteration-open] NEXT ACTION REQUIRED:")
+    assert "HOLDING rows above need no disposition" in last
+
+
+def test_a_holding_row_beside_an_open_one_is_counted_out_of_what_needs_disposition(table, capsys):
+    out = _run_entry(table, capsys, _holding_battery(
+        ("handoff-aging-check", "candidate_count=7", _WHY),
+        ("board-ask-age-check", "own_aging_count=2", None)))
+    findings = out.split("\nFINDINGS\n")[1].split("\nHOLDING")[0]
+    assert "▸ %s: own_aging_count=2" % _K_BOARD in findings
+    assert "handoff-aging-check" not in findings, "a holding row never prints as a finding"
+    assert "(1 finding(s) need disposition; 1 holding (no action available now))" in out
+
+
+def test_an_entry_without_a_holding_row_prints_no_holding_heading_and_no_holding_clause(
+        table, capsys):
+    out = _entry(table, capsys, [_HANDOFF[:2] + (None,)])
+    assert "HOLDING" not in out and " holding " not in out
+    assert "(1 finding(s) need disposition)" in out
+
+
+def test_holding_rows_beside_a_blind_stage_are_not_read_as_an_all_clear(table, capsys):
+    responses = _holding_battery(("handoff-aging-check", "candidate_count=7", _WHY))
+    responses["precheck-sentinel-battery.sh"] = (0, "", "spawn failed")
+    out = _run_entry(table, capsys, responses)
+    assert ("no finding needs disposition; 1 holding (no action available now); 1 stage(s)/lane(s) "
+            "blind, so the rest is UNREACHABLE, not clean") in out
+
+
+def test_a_holding_finding_stays_out_of_the_ledger_and_the_ledger_line_counts_what_it_prints(
+        table, ledger, capsys):
+    responses = _holding_battery(("handoff-aging-check", "candidate_count=7", _WHY),
+                                 ("board-ask-age-check", "own_aging_count=2", None))
+    out = _run_entry(table, capsys, responses)
+    assert "ledger: 1 of 1 finding(s) carry a fingerprint; 0 unchanged" in out
+    assert _dispose(capsys, _K_HANDOFF + "=owned")[0] == 2, \
+        "a holding row has nothing to disposition and is not in the ledger"
+    assert _dispose(capsys, _K_BOARD + "=owned by g-374-720")[0] == 0
+
+
+def test_holding_findings_do_not_make_the_precheck_skill_due(monkeypatch):
+    monkeypatch.setenv("BODY_ROLE", "reducer")
+    only_holding = _verdict_of([{"name": "a", "holding": "no digest is due"},
+                                {"name": "b", "holding": _WHY}])
+    assert only_holding["verdict"] == "skip", only_holding
+    beside_one = _verdict_of([{"name": "a", "holding": "no digest is due"}, {"name": "b"}])
+    assert beside_one["verdict"] == "required", beside_one
+    assert any("1 finding(s) to dispose" in r and "UNCHANGED" not in r
+               for r in beside_one["reasons"]), beside_one
+
+
+def test_a_real_battery_holds_a_cooldown_backed_handoff_list_and_counts_the_first_one_that_is_not(
+        table, capsys):
+    """End to end through the real always-run battery, and the induced true positive the
+    narrowing owes (guard-3351): one handoff off its cooldown turns the same lane back into
+    a finding that needs a disposition."""
+    def payload(*cooldowns):
+        cands = [{"goal_id": "g-1-%d" % i, "age_hours": 90.0, "on_cooldown": c}
+                 for i, c in enumerate(cooldowns)]
+        return {"candidate_count": len(cands), "candidates": cands, "scanned": 4270,
+                "failed": [], "fired": [], "rerouted": []}
+
+    held = _run_entry(table, capsys, _real_battery_reply(capsys, payload(True, True, True)))
+    assert "-- holding: 3 aged handoff(s), every one already escalated and in its cooldown" in held
+    assert "\nFINDINGS\n" not in held
+    assert "no finding needs disposition; 1 holding (no action available now)" in held
+
+    live = _run_entry(table, capsys, _real_battery_reply(capsys, payload(True, False, True)))
+    assert "\nHOLDING" not in live, "one handoff off its cooldown is an action: the finding counts"
+    assert "▸ %s: candidate_count=3" % _K_HANDOFF in live
+    assert "(1 finding(s) need disposition)" in live

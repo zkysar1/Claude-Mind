@@ -29,6 +29,18 @@ verdict depends on WHICH box (or which agent, for a command that reads
 MIND_AGENT) evaluates it; when one fails here the goal is left untouched.
 Predicates without the marker keep the shelve behavior.
 
+Time gates (g-115-7126): an `after_time` gate that has not opened yet is a KNOWN
+unlock time, not a world condition that might stay false. Shelving on it pushes the
+clock to now, so the goal then waits a full interval from the shelve; on a long
+interval that lands far past the unlock (measured: a 1080 h roll goal shelved on
+2026-11-21 by a gate opening 2026-11-28 would not have been due again until
+2027-01-05, after its own 2026-12-14 deadline). Neither reason to shelve applies:
+the goal was not neglected (so no urgency runaway to reset), and an `after_time`
+check is a clock comparison (so there is no costly re-evaluation to space out).
+A goal held only by a closed time gate is left untouched and counted `waiting`;
+its other gates are evaluated once the time gate opens. An `after_time` gate the
+evaluator cannot read (bad anchor) is not a known unlock and keeps the shelve.
+
 Usage:
     py core/scripts/recurring-precondition-sweep.py [--dry-run]
 
@@ -187,6 +199,7 @@ def main() -> int:
     advanced = 0
     skipped = 0
     ineligible = 0
+    waiting = 0
     now_iso = datetime.now().replace(microsecond=0).isoformat()
 
     for source, path in _source_paths():
@@ -237,6 +250,27 @@ def main() -> int:
                     continue
                 if not pcs:
                     continue  # only box-local gates, all pass here; goal fires normally
+            # TIME GATES NEXT (; why: the module docstring). A closed
+            # after_time gate leaves the record untouched, whatever the other gates
+            # say: a shelve would push the next due time a full interval past now,
+            # and the gate already names when the goal can run. Evaluated apart from
+            # the rest because fail_fast stops at the first failure, so a command
+            # gate listed first would otherwise fail first and shelve the goal.
+            # `evaluable is not False` keeps an unreadable anchor on the shelve path.
+            time_pcs = [p for p in pcs if p.get("type") == "after_time"]
+            if time_pcs:
+                closed = [r for r in evaluate_all(time_pcs, mode="fail_fast",
+                                                  include_skippable=False)
+                          if not r.passed and r.evaluable is not False]
+                if closed:
+                    waiting += 1
+                    print(
+                        f"[precondition-sweep] {('DRY-RUN ' if args.dry_run else '')}"
+                        f"waiting {g.get('id', '<unknown>')} ({source}): time gate "
+                        f"{closed[0].predicate_id or closed[0].type} not open "
+                        f"({closed[0].reason}); not shelved, clock untouched"
+                    )
+                    continue
             results = evaluate_all(pcs, mode="fail_fast", include_skippable=False)
             failed = [r for r in results if not r.passed]
             if not failed:
@@ -308,10 +342,11 @@ def main() -> int:
             else:
                 skipped += 1
 
-    if advanced == 0 and skipped == 0 and ineligible == 0:
+    if advanced == 0 and skipped == 0 and ineligible == 0 and waiting == 0:
         print("[precondition-sweep] no recurring goals with failing preconditions past their time gate")
     else:
         extra = f" ineligible={ineligible}" if ineligible else ""
+        extra += f" waiting={waiting}" if waiting else ""
         print(f"[precondition-sweep] advanced={advanced} skipped_on_error={skipped}{extra}")
     return 0
 

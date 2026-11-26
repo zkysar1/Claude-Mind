@@ -893,3 +893,19 @@ def test_the_duplication_gate_extractor_would_see_a_path_in_an_outcome():
     paths, _keywords, source = goal_duplication._extract_signals(body)
     assert source == "verification"
     assert paths == {"core/scripts/cold-snapshot-tick.py"}
+
+
+def test_transcripts_leg_keeps_the_copiers_own_detail_when_the_wrapper_stderr_is_only_target_lines(monkeypatch):
+    """: a verdict=error leg read as an empty cause because only the
+    wrapper's stderr ([target] lines) was kept; the copier's own detail and
+    errors ride in the JSON on stdout."""
+    out = json.dumps({"verdict": "error", "detail": "copier exited 137 with no report",
+                      "errors": ["boom: key x"]})
+    fake = subprocess.CompletedProcess(args=[], returncode=1, stdout=out,
+                                       stderr="[target] mode=pinned cold_bucket=b\n")
+    monkeypatch.setattr(TICK.subprocess, "run", lambda *a, **k: fake)
+    leg = TICK._transcripts_leg()
+    assert leg["verdict"] == "error" and leg["ok"] is False
+    assert "[target]" in leg["detail"]
+    assert "copier exited 137 with no report" in leg["detail"]
+    assert "boom: key x" in leg["detail"]

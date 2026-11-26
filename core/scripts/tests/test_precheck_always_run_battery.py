@@ -478,3 +478,169 @@ def test_a_finding_prints_unfingerprinted_when_the_ledger_helper_cannot_load(cap
     r = _report(capsys, lane_runner=make_runner(p))
     assert [f["name"] for f in r["findings"]] == ["inbox-alert-age-check"]
     assert "fp" not in r["findings"][0]
+
+
+# --------------------------------------------------------------------------
+# the HOLDING class (): a finding that is a mechanism working as designed
+# --------------------------------------------------------------------------
+# Narrowing what alerts is the silent direction (guard-3351), so each predicate is pinned both
+# ways: the benign payload the lane really printed holds, and a payload carrying ONE genuine
+# action does not. The second half is the half that matters.
+
+def _cand(on_cooldown=True, **kw):
+    return {"goal_id": "g-1-1", "age_hours": 120.0, "on_cooldown": on_cooldown, **kw}
+
+
+def _only_finding(capsys, script, payload):
+    p = _clean_payloads()
+    p[script] = payload
+    r = _report(capsys, lane_runner=make_runner(p))
+    assert len(r["findings"]) == 1, r["findings"]
+    return r["findings"][0]
+
+
+def test_handoffs_that_are_all_in_cooldown_hold_and_the_finding_itself_is_unchanged(capsys):
+    cands = [_cand(mis_routed=False, lane={"verdict": "in-lane"}), _cand()]
+    f = _only_finding(capsys, "handoff-aging-check.sh", {
+        "candidate_count": 2, "candidates": cands, "failed": [], "fired": [], "rerouted": [],
+        "lane_split": {"registry_readable": True, "mis_routed_count": 0}})
+    assert f["detail"] == ["candidate_count=2"], "holding never rewrites what the lane found"
+    assert f["holding"] == "2 aged handoff(s), every one already escalated and in its cooldown"
+    assert f["fp"], "it keeps its fingerprint: the class is orthogonal to the ledger"
+
+
+@pytest.mark.parametrize("payload", [
+    {"candidate_count": 2, "candidates": [_cand(), _cand(False)]},
+    {"candidate_count": 1, "candidates": [{"goal_id": "g-1-1", "age_hours": 120.0}]},
+    {"candidate_count": 1, "candidates": [_cand("yes")]},
+    {"candidate_count": 3, "candidates": [_cand(), _cand()]},
+    {"candidate_count": 1, "candidates": [_cand(mis_routed=True)]},
+    {"candidate_count": 1, "candidates": [_cand()], "lane_split": {"mis_routed_count": 1}},
+    {"candidate_count": 1, "candidates": [_cand()], "fired": ["g-1-1"]},
+    {"candidate_count": 1, "candidates": [_cand()], "rerouted": ["g-1-1"]},
+    {"candidate_count": 1, "candidates": [_cand()], "failed": [{"goal_id": "g-1-1"}]},
+    {"candidate_count": 1},
+], ids=["one-off-cooldown", "no-cooldown-key", "truthy-not-true", "list-shorter-than-count",
+        "mis-routed-row", "mis-routed-split", "fired-this-run", "rerouted-this-run",
+        "lane-failed", "no-candidate-list"])
+def test_a_handoff_finding_with_any_genuine_action_still_counts(capsys, payload):
+    f = _only_finding(capsys, "handoff-aging-check.sh", {"failed": [], **payload})
+    assert "holding" not in f, f
+
+
+def test_alerts_that_are_all_in_cooldown_hold_and_one_that_is_not_counts(capsys):
+    held = _only_finding(capsys, "inbox-alert-age-check.sh", {
+        "candidate_count": 2, "candidates": [_cand(), _cand()], "fired": [], "failed": []})
+    assert held["holding"] == "2 aged alert(s), every one already escalated and in its cooldown"
+    for extra in ({"candidates": [_cand(), _cand(False)]}, {"fired": ["g-1-1"]}):
+        payload = {"candidate_count": 2, "candidates": [_cand(), _cand()], "failed": [], **extra}
+        assert "holding" not in _only_finding(capsys, "inbox-alert-age-check.sh", payload), extra
+
+
+def test_a_digest_that_is_not_due_holds_and_names_when_it_falls_due(capsys):
+    f = _only_finding(capsys, "user-blocker-escalation-check.sh", _user_blocker(hours_since=68.2))
+    assert f["detail"] == ["all_clear=False"]
+    assert f["holding"] == "no digest is due (within_cadence; next in 3.8 h)"
+
+
+@pytest.mark.parametrize("make", [
+    lambda: _user_blocker(due=True, actions={"g-1-1": "would_escalate"}),
+    lambda: _user_blocker(actions={"g-1-1": "escalated"}),
+    lambda: _user_blocker(actions={"g-1-1": "failed"}),
+    lambda: {**_user_blocker(), "schedule": {**_user_blocker()["schedule"], "read_ok": False}},
+    lambda: {**_user_blocker(), "schedule": {**_user_blocker()["schedule"], "due": None}},
+    lambda: {k: v for k, v in _user_blocker().items() if k != "schedule"},
+    lambda: {**_user_blocker(), "results": None},
+    lambda: {**_user_blocker(), "results": ["would_wait"]},
+    lambda: {**_user_blocker(), "failed": [{"goal_id": "g-1-1"}]},
+], ids=["digest-due-with-an-escalating-row", "row-escalated", "row-failed",
+        "schedule-unreadable", "due-unknown", "no-schedule", "no-results", "results-not-rows",
+        "lane-failed"])
+def test_a_user_blocker_finding_with_a_digest_due_or_a_failure_still_counts(capsys, make):
+    f = _only_finding(capsys, "user-blocker-escalation-check.sh", make())
+    assert "holding" not in f, f
+
+
+def _dependency_held(routes, **extra):
+    cands = [{"goal_id": "g-%d-1" % i, "age_hours": 175.0, "route": r,
+              "owner_decided_ref": "msg-1" if r == "skip_owner_decided" else None}
+             for i, r in enumerate(routes)]
+    return {**_dependency(cands), "blocked_view_measured": True, **extra}
+
+
+def test_dependencies_all_under_an_owner_decided_park_hold(capsys):
+    f = _only_finding(capsys, "dependency-timeout-check.sh",
+                      _dependency_held(["skip_owner_decided", "skip_owner_decided"]))
+    assert f["detail"] == ["candidates=2"]
+    assert f["holding"] == ("2 dependency candidate(s), every one under a declared "
+                            "owner-decided park")
+
+
+@pytest.mark.parametrize("payload", [
+    _dependency_held(["skip_owner_decided", "notify_user"]),
+    _dependency_held(["skip_owner_decided", "boost_root"]),
+    _dependency_held(["skip_owner_decided", "log_only"]),
+    _dependency_held(["skip_owner_decided"], escalated=[{"goal_id": "g-9-9"}]),
+    _dependency_held(["skip_owner_decided"], needs_user_notification=[{"goal_id": "g-9-9"}]),
+    _dependency_held(["skip_owner_decided"], blocked_view_measured=False),
+    _dependency_held(["skip_owner_decided"], failed=[{"goal_id": "g-9-9"}]),
+    {k: v for k, v in _dependency_held(["skip_owner_decided"]).items()
+     if k != "blocked_view_measured"},
+    _dependency([{"goal_id": "g-1-1", "age_hours": 40.0}]),
+], ids=["one-notifies", "one-boosts", "one-logs-only", "escalated", "needs-notification",
+        "view-unmeasured", "lane-failed", "no-measured-flag", "no-route"])
+def test_a_dependency_finding_that_routes_anywhere_or_is_unmeasured_still_counts(capsys, payload):
+    f = _only_finding(capsys, "dependency-timeout-check.sh", payload)
+    assert "holding" not in f, f
+
+
+def test_a_lane_with_no_holding_key_never_holds(capsys):
+    f = _only_finding(capsys, "board-ask-age-check.sh", {"own_aging_count": 2})
+    assert f["detail"] == ["own_aging_count=2"] and "holding" not in f
+
+
+@pytest.mark.parametrize("verdict", [lambda p: None, lambda p: "", lambda p: True, lambda p: 3],
+                         ids=["none", "empty", "bool", "int"])
+def test_only_a_non_empty_string_makes_a_finding_hold(capsys, monkeypatch, verdict):
+    lane = next(l for l in bat.LANES if l["name"] == "handoff-aging-check")
+    monkeypatch.setitem(lane, "holding", verdict)
+    f = _only_finding(capsys, "handoff-aging-check.sh",
+                      {"candidate_count": 1, "candidates": [_cand()], "failed": []})
+    assert "holding" not in f
+
+
+def test_a_holding_predicate_that_raises_leaves_the_finding_counting_and_says_so(
+        capsys, monkeypatch):
+    lane = next(l for l in bat.LANES if l["name"] == "handoff-aging-check")
+
+    def boom(payload):
+        raise ValueError("odd shape")
+
+    monkeypatch.setitem(lane, "holding", boom)
+    p = _clean_payloads()
+    p["handoff-aging-check.sh"] = {"candidate_count": 1, "candidates": [_cand()], "failed": []}
+    assert bat.run(as_json=True, lane_runner=make_runner(p)) == 0
+    cap = capsys.readouterr()
+    f = json.loads(cap.out.strip().splitlines()[-1])["findings"][0]
+    assert "holding" not in f
+    assert "holding predicate of handoff-aging-check raised ValueError: odd shape" in cap.err
+
+
+def test_the_text_summary_names_holding_rows_and_does_not_call_them_clean(capsys):
+    p = _clean_payloads()
+    p["handoff-aging-check.sh"] = {"candidate_count": 1, "candidates": [_cand()], "failed": []}
+    assert bat.run(as_json=False, lane_runner=make_runner(p)) == 0
+    out = capsys.readouterr().out
+    assert "▸ HOLDING: handoff-aging-check" in out and "▸ FINDING" not in out
+    assert "no finding needs disposition; 1 holding (no action available now)" in out
+    assert "lanes clean" not in out
+    p["inbox-alert-age-check.sh"] = {"candidate_count": 4, "failed": []}
+    assert bat.run(as_json=False, lane_runner=make_runner(p)) == 0
+    out = capsys.readouterr().out
+    assert "▸ FINDING: inbox-alert-age-check" in out and "▸ HOLDING: handoff-aging-check" in out
+    assert "1 finding / " in out and "; 1 holding (no action available now)" in out
+
+
+def test_a_lane_holding_is_callable_when_present():
+    for lane in bat.LANES:
+        assert lane.get("holding") is None or callable(lane["holding"]), lane["name"]

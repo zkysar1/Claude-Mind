@@ -151,6 +151,44 @@ def test_assess_counts_the_archive(tmp_path):
     assert result["components"]["completion_breadth"] == round(40 / _competence.N_COMPLETION_AGENT, 4)
 
 
+def _id_goal(gid, by="agent", status="completed"):
+    return {"id": gid, "status": status, "completed_by": by}
+
+
+def test_a_goal_id_in_both_world_files_counts_once(tmp_path):
+    """: one goal id held in the live file AND the archive is ONE completion.
+
+    The pre-fix sum read 2 here. Distinct ids, a peer's completion, a non-completed copy
+    and id-less goals are the controls that keep the dedup from over-collapsing.
+    """
+    world = tmp_path / "world"
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    _write_jsonl(world / "aspirations.jsonl", [{"goals": [
+        _id_goal("g-1"), _id_goal("g-2"), _id_goal("g-9", by="peer"),
+        _id_goal("g-5", status="pending"), {"status": "completed", "completed_by": "agent"}]}])
+    _write_jsonl(world / "aspirations-archive.jsonl", [{"goals": [
+        _id_goal("g-1"), _id_goal("g-3"), {"status": "completed", "completed_by": "agent"}]}])
+    got = _competence.count_agent_completions(world, agent, "agent")
+    # ids g-1 (both files), g-2, g-3 = 3; two id-less goals stay one each = 2.
+    assert got == 3 + 2
+    plain_sum = (_competence.count_completed_goals_by(world / "aspirations.jsonl", "agent")
+                 + _competence.count_completed_goals_by(world / "aspirations-archive.jsonl", "agent"))
+    assert plain_sum == got + 1   # the pre-fix sum double-counted exactly g-1
+
+
+def test_dedup_does_not_lose_archive_only_completions(tmp_path):
+    """Archival must still not sawtooth: moving a goal live -> archive keeps the count."""
+    world = tmp_path / "world"
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    _write_jsonl(world / "aspirations.jsonl", [{"goals": [_id_goal("g-1"), _id_goal("g-2")]}])
+    before = _competence.count_agent_completions(world, agent, "agent")
+    _write_jsonl(world / "aspirations.jsonl", [{"goals": [_id_goal("g-2")]}])
+    _write_jsonl(world / "aspirations-archive.jsonl", [{"goals": [_id_goal("g-1")]}])
+    assert _competence.count_agent_completions(world, agent, "agent") == before == 2
+
+
 def test_assess_caps_each_component_at_one(tmp_path):
     world = tmp_path / "world"
     agent = tmp_path / "agent"

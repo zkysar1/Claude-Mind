@@ -1002,7 +1002,10 @@ def pr_declares_merge_gate(body):
     """
     if not isinstance(body, str) or not body.strip():
         return None
-    low = body.lower()
+    # Whitespace-collapsed, so a marker that ends in a space ("until ") also matches
+    # at the end of a line: a "## Draft until" heading is followed by a newline, not a
+    # space, and read as no gate at all ().
+    low = " ".join(body.lower().split())
     return any(m in low for m in _MERGE_GATE_MARKERS)
 
 
@@ -2204,7 +2207,27 @@ def _file_investigate(entry, failure=None):
         # ( — 4 of 5 remedies in the originating cluster were
         # falsified this way, against a diagnosis correct every time.)
         _landed = entry.get("landed_elsewhere") or []
-        if _landed:
+        # A stranded PR whose own text names ANOTHER goal is that goal's work,
+        # often a follow-up fix to the landed deliverable, and "close it as
+        # superseded" would discard it (: PR 1036, the  fix,
+        # was told to be closed and was merged instead). Read the title and the
+        # body for a goal id other than this entry's before prescribing a close.
+        _own_gid = str(entry.get("goal_id") or "").lower()
+        _other_goals = [
+            g for g in pr_cited_goal_ids(
+                (pr.get("title") or "") + "\n" + (pr.get("body") or ""))
+            if g != _own_gid]
+        if _landed and _other_goals:
+            _remedy = (
+                "DO NOT MERGE and DO NOT CLOSE on the strength of this finding. "
+                "This goal's deliverable is already on the default branch "
+                "under a DIFFERENT commit — " + "; ".join(_landed[:3]) +
+                " — but the pull request below names " +
+                ", ".join(_other_goals[:3]) + ": it may be THAT goal's work, "
+                "not an abandoned attempt. Resolve " + _other_goals[0] +
+                " first; close the pull request only if it is a redone "
+                "attempt of this goal.")
+        elif _landed:
             _remedy = (
                 "DO NOT MERGE on the strength of this finding. This goal's "
                 "deliverable is ALREADY on the default branch under a "

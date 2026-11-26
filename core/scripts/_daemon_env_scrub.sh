@@ -86,13 +86,26 @@ daemon_env_key_is_credential() {
     # shape (mind_api/src has 0 references to any name it matches; every script
     # that reads one loads it from .env.local itself) is on that goal's
     # progress_note, marker u1-needlist-20261120. NOT widened to a bare
-    # *KEY*/*TOKEN* glob: that hits EFS_SSH_KEY_PATH, the harness flags and
-    # OWNCLOUD_OBJECT_CACHE_TOKEN (already in the storage scrub set), and the
-    # ambient AWS_* names stay out until a clean-environment run shows the
-    # cloud SDK needs none of them (guard-4571).
+    # *KEY*/*TOKEN* glob: that hits EFS_SSH_KEY_PATH and the harness flags, which
+    # are not credentials. OWNCLOUD_OBJECT_CACHE_TOKEN is one (a bearer token the
+    # daemon loads from .env.local itself): it is scrubbed by name in the storage
+    # list of daemon_env_key_is_scrubbed, beside MIND_API_TOKEN ( unit 3).
+    #  unit 3: *_SECRET joins the suffixes, and the cloud SDK's three
+    # ambient credential names join by name. The SDK reads those from the
+    # environment, so a source grep of 0 was no evidence (guard-4571); the
+    # clean-environment run is on that goal's progress_note, marker
+    # u3-cleanenv-20261124: with none of them in the environment the daemon's
+    # backend signed with the scoped MIND_AWS_* pair and read the store, and with
+    # only the root pair it refused (OwnCloudBackend.from_env fails closed), so a
+    # root pair from the spawning shell is never used by it. The one deployment
+    # shape this takes a credential from is the opt-in to the default chain
+    # (MIND_AWS_ALLOW_DEFAULT_CHAIN) on static keys exported only from the
+    # spawning shell; that opt-in is documented for an instance or task role,
+    # which has no static keys.
     case "$1" in
-        *_OPERATOR_KEY|*_API_KEY|*_ADMIN_KEY|*_CONTRIBUTE_KEY|*_PASSWORD) return 0 ;;
+        *_OPERATOR_KEY|*_API_KEY|*_ADMIN_KEY|*_CONTRIBUTE_KEY|*_PASSWORD|*_SECRET) return 0 ;;
         COLD_SNAPSHOT_AWS_*) return 0 ;;
+        AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN) return 0 ;;
     esac
     return 1
 }
@@ -105,7 +118,7 @@ daemon_env_key_is_scrubbed() {
     case "$1" in
         PYTEST_*|MOTO_*) return 0 ;;
         GIT_INDEX_FILE|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_PREFIX|GIT_NAMESPACE) return 0 ;;
-        MIND_ALLOW_TMP_OWNCLOUD_PUT|STORAGE_BACKEND|STORAGE_S3_BUCKET|STORAGE_S3_ENDPOINT_URL|STORAGE_DDB_SESSIONS_TABLE|STORAGE_DDB_LOCK_TABLE|ENVIRONMENT_ID|MACHINE_ID|MACHINE_MULTI|OWNCLOUD_SYNC_INTERVAL|OWNCLOUD_CACHE_TTL|MIND_API_TOKEN|MIND_API_BIND|MIND_API_PORT) return 0 ;;
+        MIND_ALLOW_TMP_OWNCLOUD_PUT|STORAGE_BACKEND|STORAGE_S3_BUCKET|STORAGE_S3_ENDPOINT_URL|STORAGE_DDB_SESSIONS_TABLE|STORAGE_DDB_LOCK_TABLE|ENVIRONMENT_ID|MACHINE_ID|MACHINE_MULTI|OWNCLOUD_SYNC_INTERVAL|OWNCLOUD_CACHE_TTL|OWNCLOUD_OBJECT_CACHE_TOKEN|MIND_API_TOKEN|MIND_API_BIND|MIND_API_PORT) return 0 ;;
     esac
     return 1
 }

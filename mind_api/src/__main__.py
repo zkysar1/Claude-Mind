@@ -1202,6 +1202,11 @@ def main(argv=None) -> int:
             print(f"[runtime] superseded by live pid {owner} (mine {os.getpid()}); "
                   f"shutting down", file=sys.stderr)
             break
+    # : the loop also ends with no signal (the server thread died, or a live
+    # daemon superseded this one), and only a signal sets this event. The sweep thread
+    # waits on it, so set it BEFORE anything below can block: a sweep that outlives its
+    # server is a second sweeper on one mirror (guard-7940).
+    shutdown.set()
     server.stop()
     # The server thread's finally drains requests still being served (up to
     # drain_seconds(), ) before it clears the files; the 5 s is the

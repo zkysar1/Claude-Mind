@@ -232,7 +232,8 @@ def _telemetry(kind: str, key: str, **fields) -> None:
     file-contention-telemetry.jsonl). Never raises."""
     try:
         from _paths import META_DIR  # lazy — avoids import cycle with _fileops
-        if META_DIR is None:
+        from _fileops import live_sink_under_pytest  # lazy, same reason ()
+        if META_DIR is None or live_sink_under_pytest(META_DIR):
             return
         record = {"timestamp": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
                   "agent": os.environ.get("MIND_AGENT", "unknown"),

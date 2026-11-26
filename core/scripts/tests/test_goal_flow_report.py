@@ -2,6 +2,7 @@
 
 import datetime as dt
 import importlib.util
+import json
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -115,3 +116,198 @@ def test_the_lane_scope_counts_only_its_aspirations():
     w = rep["windows"]["24h"]["current"]
     assert w["world"]["added"]["total"] == 3 and w["focus_lanes"]["added"]["total"] == 2
     assert "24h" in gfr.line(rep)
+
+
+def _daily_row(days_ago, offset_min=0, completed=10, added=20, parked=12, committed=8, queued=0, candidates=0):
+    t = NOW - dt.timedelta(days=days_ago) - dt.timedelta(minutes=offset_min)
+    return {"ts": t.strftime("%Y-%m-%dT%H:%M:%S"),
+            "now": {"world": {"committed_open": queued, "candidates": candidates}},
+            "windows": {"24h": {"world": {"completed": completed, "added": added,
+                                          "added_parked": parked, "added_committed": committed}}}}
+
+
+def test_the_line_names_the_window_its_numbers_come_from():
+    both = build([g("a")], [], windows=(("24h", dt.timedelta(hours=24)), ("7d", dt.timedelta(days=7))))
+    assert gfr.line(both).startswith("24h:")
+    assert gfr.line(both, "7d").startswith("7d:")
+    only_week = build([g("a")], [], windows=(("7d", dt.timedelta(days=7)),))
+    assert gfr.line(only_week).startswith("7d:")      # it used to say 24h over the 7d numbers
+
+
+def test_the_weekly_total_tiles_the_recorded_daily_windows():
+    rows = [_daily_row(k, offset_min=10 * k, queued=100 + k, candidates=500 + 10 * k) for k in range(8)]
+    wk = gfr.weekly_from_series(rows, NOW)
+    assert (wk["days_found"], wk["completed"], wk["added"], wk["added_parked"],
+            wk["added_committed"]) == (7, 70, 140, 84, 56)
+    assert wk["ago"] == {"committed_open": 107, "candidates": 570}   # the row nearest now - 7 d
+    gappy = [r for i, r in enumerate(rows) if i not in (2, 5)]
+    assert gfr.weekly_from_series(gappy, NOW)["days_found"] == 5
+    assert gfr.weekly_from_series(gappy, NOW)["completed"] == 50
+    assert gfr.weekly_from_series([_daily_row(0, offset_min=180)], NOW)["days_found"] == 0  # 3 h off a tile
+    assert gfr.weekly_from_series(rows[:7], NOW)["ago"] is None      # no row within 90 min of a week back
+
+
+def test_the_ledger_line_carries_every_headline_number_and_the_band():
+    goals = [g(f"p{i}") for i in range(60)] + [g(f"c{i}", status="candidate") for i in range(40)]
+    rep = build(goals, [], windows=(("7d", dt.timedelta(days=7)),))
+    rows = [_daily_row(k, offset_min=10 * k, queued=40 if k == 7 else 0, candidates=25 if k == 7 else 0)
+            for k in range(8)]
+    wk = gfr.weekly_from_series(rows, NOW)
+    text = gfr.ledger_line(rep, wk, 532)
+    for part in ("FLOW LEDGER 7d (7 of 7 daily rows)", "created 140 (84 parked, 56 committed)",
+                 "completed 70", "net flow +35 against a target of about +20 a week",
+                 "ABOVE TARGET (queued +20, parked +15)",
+                 "open backlog 60 committed + 40 candidates", "selector scan 532"):
+        assert part in text, part
+    assert "selector scan not read" in gfr.ledger_line(rep, wk)
+    assert gfr.net_verdict(20) == "AT OR UNDER TARGET"
+    assert gfr.net_verdict(21) == gfr.net_verdict(100) == "ABOVE TARGET"
+    assert gfr.net_verdict(101).startswith("OVER THE ALARM LINE")
+    gappy = gfr.weekly_from_series([_daily_row(k, offset_min=10 * k) for k in range(4)], NOW)
+    gtext = gfr.ledger_line(rep, gappy, 532)
+    assert "(4 of 7 daily rows, PARTIAL)" in gtext and "net flow NOT READ" in gtext
+    none = gfr.ledger_line(rep, gfr.weekly_from_series([], NOW), 532)
+    assert "created and completed NOT READ" in none and "net flow NOT READ" in none
+    assert "created 0" not in none and "net flow +" not in none
+
+
+def test_the_net_flow_is_the_stock_change_so_an_exit_with_no_completion_row_still_shows():
+    rep = build([g(f"p{i}") for i in range(50)], [], windows=(("7d", dt.timedelta(days=7)),))
+    rows = [_daily_row(k, offset_min=10 * k, completed=0, added=0, parked=0, committed=0,
+                       queued=100 if k == 7 else 0) for k in range(8)]
+    text = gfr.ledger_line(rep, gfr.weekly_from_series(rows, NOW), 5)
+    assert "created 0 (0 parked, 0 committed), completed 0" in text      # the flows saw none of it
+    assert "net flow -50" in text and "AT OR UNDER TARGET (queued -50, parked +0)" in text
+
+
+def test_a_goal_with_only_a_created_date_is_counted_by_it_and_created_at_wins_when_both_exist():
+    legacy = g("g-1")
+    del legacy["created_at"]
+    legacy["created_date"] = "2026-11-13"                              # midnight, inside the 24h window
+    old = g("g-2")
+    del old["created_at"]
+    old["created_date"] = "2026-11-10"                                 # three days back
+    both = g("g-3", hours_ago=30, created_date="2026-11-13")           # created_at says outside, and wins
+    w = build([legacy, old, both], [])["windows"]["24h"]["current"]["world"]
+    assert w["added"]["total"] == 1
+
+
+def test_the_series_reader_treats_a_missing_file_as_empty_and_skips_a_torn_line(tmp_path):
+    assert gfr.read_series(tmp_path) == []                           # no readings directory at all
+    (tmp_path / "readings").mkdir()
+    assert gfr.read_series(tmp_path) == []                           # a directory, no series file
+    first, second = _daily_row(1), _daily_row(0)
+    (tmp_path / "readings" / "goal-flow.jsonl").write_text(
+        "\n".join([json.dumps(first), "{not json", "[1, 2]", json.dumps(second)]) + "\n", encoding="utf-8")
+    assert [r["ts"] for r in gfr.read_series(tmp_path)] == [first["ts"], second["ts"]]  # torn and non-object lines skipped
+
+
+def test_the_snapshot_counts_the_section_10_stocks_by_the_day_21_definitions():
+    goals = [
+        g("g-p1", status="pending"),
+        g("g-p2", status="pending", recurring=True),        # recurring goals are IN the pending stock
+        g("g-ip", status="in-progress"),                    # open committed, not pending
+        g("g-c1", status="candidate", hours_ago=48),        # untouched, and the oldest of them
+        g("g-c2", status="candidate", hours_ago=10),        # untouched
+        g("g-c3", status="candidate", hours_ago=72, groom_touched_at=ts(5)),   # touched: neither untouched nor the oldest
+        g("g-c4", status="candidate", hours_ago=30, groom_touched_at=None),    # a null stamp reads untouched
+        g("g-done", status="completed"),
+    ]
+    now = build(goals, [])["now"]["world"]
+    assert now["pending_incl_recurring"] == 2
+    assert now["committed_open"] == 2                       # recurring stays out of it: the two stocks differ on purpose
+    assert now["candidates"] == 4
+    assert now["untouched_candidates"] == 3
+    assert now["oldest_untouched_days"] == 2.0              # g-c1 at 48 h, not the touched g-c3 at 72 h
+
+
+def test_the_section_10_stocks_follow_the_scope_and_skip_inactive_aspirations():
+    live = [{"id": "asp-1", "status": "active", "goals": [g("g-1", status="pending"), g("g-2", status="candidate")]},
+            {"id": "asp-2", "status": "active",
+             "goals": [g("g-3", status="pending", recurring=True), g("g-4", status="candidate")]},
+            {"id": "asp-3", "status": "paused", "goals": [g("g-5", status="pending"), g("g-6", status="candidate")]}]
+    rep = gfr.build(NOW, [("24h", dt.timedelta(hours=24))], live, [], [], CFG, ["asp-2"], terminal_dt, active, {})
+    world, lane = rep["now"]["world"], rep["now"]["focus_lanes"]
+    assert (world["pending_incl_recurring"], world["untouched_candidates"]) == (2, 2)   # the paused aspiration is not counted
+    assert (lane["pending_incl_recurring"], lane["untouched_candidates"]) == (1, 1)     # only asp-2
+    assert world["oldest_untouched_days"] == 0.08 == lane["oldest_untouched_days"]      # 2 h old, read for both scopes
+
+
+def test_no_untouched_candidate_means_no_oldest_age_and_no_clock_leaves_it_unread():
+    none = build([g("g-1", status="candidate", groom_touched_at=ts(3))], [])["now"]["world"]
+    assert none["untouched_candidates"] == 0 and none["oldest_untouched_days"] is None
+    snap = gfr.snapshot({"g-1": ("asp-1", g("g-1", status="candidate"))}, {}, lambda asp, goal: True, {"asp-1"})
+    assert snap["untouched_candidates"] == 1 and snap["oldest_untouched_days"] is None   # no clock passed: no age computed
+
+
+def test_a_created_date_dates_an_untouched_candidate_when_created_at_is_absent():
+    goal = g("g-1", status="candidate")
+    del goal["created_at"]
+    goal["created_date"] = (NOW - dt.timedelta(days=3)).strftime("%Y-%m-%d")      # midnight, 3 d 14 h before NOW
+    assert build([goal], [])["now"]["world"]["oldest_untouched_days"] == 3.58
+
+
+def test_the_recorded_row_carries_the_section_10_stocks_whole():
+    rep = build([g("g-1", status="candidate"), g("g-2", status="pending", recurring=True)], [])
+    rec = gfr.record_row(rep)
+    assert rec["now"]["world"]["pending_incl_recurring"] == 1 and rec["now"]["world"]["untouched_candidates"] == 1
+    assert json.loads(json.dumps(rec)) == rec               # the row stays plain JSON
+
+
+INSTANT = dt.datetime(2026, 11, 27, 4, 1, 56)
+FULL = {"candidates": 3400, "pending_incl_recurring": 1500, "untouched_candidates": 2800, "oldest_untouched_days": 125.5}
+
+
+def _stock_row(minutes_from_instant, **stocks):
+    t = INSTANT + dt.timedelta(minutes=minutes_from_instant)
+    return {"ts": t.strftime("%Y-%m-%dT%H:%M:%S"), "now": {"world": dict(stocks)}}
+
+
+def test_the_boundary_read_is_the_row_nearest_the_instant_with_its_lag_and_its_neighbours():
+    rows = [_stock_row(-70, **FULL), _stock_row(-12, **FULL), _stock_row(48, **FULL), _stock_row(108, **FULL)]
+    rep = gfr.at_report(rows, INSTANT)
+    assert rep["found"] is True and rep["row_ts"] == "2026-11-27T03:49:56" and rep["lag_minutes"] == -12.0
+    assert rep["before"] == "2026-11-27T03:49:56" and rep["after"] == "2026-11-27T04:49:56"
+    assert rep["now"]["world"]["candidates"] == 3400 and rep["stocks_missing"] == []
+    later = gfr.at_report([_stock_row(-40, **FULL), _stock_row(15, **FULL)], INSTANT)
+    assert later["row_ts"] == "2026-11-27T04:16:56" and later["lag_minutes"] == 15.0      # the nearer row can be the later one
+    exact = gfr.at_report([_stock_row(-5, **FULL), _stock_row(0, **FULL), _stock_row(5, **FULL)], INSTANT)
+    assert exact["lag_minutes"] == 0.0 and exact["before"] == exact["row_ts"] == "2026-11-27T04:01:56"   # a row AT the instant is before it
+    assert exact["after"] == "2026-11-27T04:06:56"                  # only a later row is after it
+
+
+def test_the_tolerance_edge_is_inclusive_and_a_gap_is_an_unread_not_a_nearest_guess():
+    assert gfr.at_report([_stock_row(-90, **FULL)], INSTANT)["found"] is True        # exactly 90 minutes off: read
+    gap = gfr.at_report([_stock_row(-91, **FULL), _stock_row(240, **FULL)], INSTANT)
+    assert gap["found"] is False and "row_ts" not in gap and "now" not in gap
+    assert gap["before"] == "2026-11-27T02:30:56" and gap["after"] == "2026-11-27T08:01:56"   # the bracket is still named
+    assert gfr.at_report([_stock_row(-91, **FULL)], INSTANT, tol=dt.timedelta(hours=2))["found"] is True
+    empty = gfr.at_report([], INSTANT)
+    assert empty["found"] is False and empty["rows_in_series"] == 0 and empty["before"] is None
+    assert empty["tolerance_minutes"] == 90 and gfr.at_report([], INSTANT, tol=dt.timedelta(hours=2))["tolerance_minutes"] == 120
+    unstamped = gfr.at_report([{"no": "ts"}, {"ts": "garbage"}, _stock_row(-5, **FULL)], INSTANT)
+    assert unstamped["rows_in_series"] == 1                # only a row with a readable ts is in the series
+
+
+def test_a_row_from_before_the_stocks_existed_names_what_it_did_not_record():
+    old = _stock_row(-5, candidates=3000, committed_open=1400)      # the shape every row had before the three stocks
+    assert gfr.at_report([old], INSTANT)["stocks_missing"] == ["pending_incl_recurring", "untouched_candidates"]
+    hollow = _stock_row(-5, candidates=3000, pending_incl_recurring=None, untouched_candidates=2, oldest_untouched_days=None)
+    assert gfr.at_report([hollow], INSTANT)["stocks_missing"] == ["pending_incl_recurring", "oldest_untouched_days"]
+    nothing = _stock_row(-5, candidates=3000, pending_incl_recurring=0, untouched_candidates=0, oldest_untouched_days=None)
+    assert gfr.at_report([nothing], INSTANT)["stocks_missing"] == []      # no untouched candidate: no age to record
+    boolish = _stock_row(-5, candidates=True, pending_incl_recurring=1, untouched_candidates=1, oldest_untouched_days=1.0)
+    assert gfr.at_report([boolish], INSTANT)["stocks_missing"] == ["candidates"]   # a bool is not a count
+
+
+def test_the_at_flag_reads_only_the_series_and_exits_2_when_it_cannot_answer(tmp_path, monkeypatch, capsys):
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", tmp_path)
+    (tmp_path / "readings").mkdir()
+    (tmp_path / "readings" / "goal-flow.jsonl").write_text(json.dumps(_stock_row(-12, **FULL)) + "\n", encoding="utf-8")
+    assert gfr.main(["--at", "2026-11-27T04:01:56"]) == 0
+    assert json.loads(capsys.readouterr().out)["row_ts"] == "2026-11-27T03:49:56"
+    assert gfr.main(["--at", "2026-12-30T04:01:56Z"]) == 2          # a trailing Z parses; no row within 90 minutes: an unread
+    assert json.loads(capsys.readouterr().out)["found"] is False
+    assert gfr.main(["--at", "yesterday"]) == 2
+    assert "not an ISO instant" in json.loads(capsys.readouterr().out)["error"]

@@ -8,6 +8,7 @@ detect presence passes forever (guard-2298 / guard-1866).
 import ast
 import json
 import pathlib
+import subprocess
 import sys
 
 import pytest
@@ -165,3 +166,38 @@ def test_substitution_sites_constant_covers_every_emitted_file_kind():
     sites, this fails rather than drifting silently."""
     kinds = {"gate.sh", "gate.py", "predicate.py", "audit.py", "rule.md"}
     assert kinds == set(F.SUBSTITUTION_SITES)
+
+
+def test_emitted_audit_counts_files_read_and_fails_on_an_unreadable_path(tmp_path):
+    """, guard-5126: the Layer-C detective every triad ships must not call a path
+    it could not open a clean file. A throwaway triad is scaffolded and its audit is run for
+    real. The scaffold's predicate is a stub that raises, so a trivial working one is written
+    beside it. The readable-paths run is the positive control: it proves the line the
+    unreadable run is compared against."""
+    files = F.render(SPEC)
+    scripts = tmp_path / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    audit = scripts / "widget-timeout-audit.py"
+    audit.write_text(files["core/scripts/widget-timeout-audit.py"], encoding="utf-8")
+    (scripts / "_widget_timeout_predicate.py").write_text(
+        "def decide(line):\n    return 'BAD' if 'BAD' in line else None\n", encoding="utf-8")
+    hit = tmp_path / "hit.txt"
+    hit.write_text("one BAD line\n", encoding="utf-8")
+    ok = tmp_path / "ok.txt"
+    ok.write_text("fine\n", encoding="utf-8")
+
+    def run(*paths):
+        return subprocess.run([sys.executable, str(audit), *map(str, paths)],
+                              capture_output=True, text=True, cwd=tmp_path)
+
+    r = run(hit, ok)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1] == "[widget-timeout-audit] 1 hit(s) across 2 file(s) scanned"
+
+    gone = [tmp_path / "gone-a.txt", tmp_path / "gone-b.txt"]
+    r = run(*gone)
+    assert r.returncode == 3, (r.stdout, r.stderr)
+    for p in gone:
+        assert f"{p}: UNREADABLE: " in r.stdout
+    assert r.stdout.splitlines()[-1] == (
+        "[widget-timeout-audit] 0 hit(s) across 0 file(s) scanned, 2 unreadable")

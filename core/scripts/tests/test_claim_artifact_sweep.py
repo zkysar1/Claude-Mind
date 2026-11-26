@@ -101,6 +101,7 @@ def tmp_world(tmp_path, monkeypatch):
     for sub in ("core/config/conventions", "core/scripts", ".claude/rules", ".claude/skills",
                 "mind_api/src/endpoints", "mind_api/tests"):
         (proj / sub).mkdir(parents=True)
+    (world / "scripts").mkdir(parents=True)
 
     (world / "knowledge" / "tree" / "sys" / "node.md").write_text(
         "# Node\nWidgetWatch counts the whole prefix with no delimiter, so processed keys count.\n",
@@ -306,3 +307,56 @@ def test_coverage_is_reported_for_every_surface(tmp_world):
     res = mod.sweep(TOKENS, min_tokens=2)
     for name, cov in res["coverage"].items():
         assert "scanned" in cov and "unit" in cov, name
+
+
+def test_world_scripts_surface_finds_a_stale_domain_script(tmp_world):
+    """: a stale claim in world/scripts (py or sh, nested) is listed under its own
+    surface on a DEFAULT run, and a missing world/scripts root reads UNREADABLE."""
+    world, _ = tmp_world
+    (world / "scripts" / "sub").mkdir()
+    (world / "scripts" / "w.py").write_text(
+        "# WidgetWatch counts processed keys because it lacks a delimiter\n", encoding="utf-8")
+    (world / "scripts" / "sub" / "w.sh").write_text(
+        "# WidgetWatch counts processed keys because it lacks a delimiter\n", encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2)
+    assert res["coverage"]["world_scripts"]["scanned"] == 2
+    paths = sorted(h["path"] for h in res["asserts"] if h["surface"] == "world_scripts")
+    assert paths == ["scripts/sub/w.sh", "scripts/w.py"]
+
+    import shutil
+    shutil.rmtree(world / "scripts")
+    gone = mod.sweep(TOKENS, min_tokens=2)
+    assert "world_scripts" in gone["unreadable_surfaces"]
+    assert gone["verdict"] == "UNREADABLE_SURFACES"
+
+
+def _tree_verdict(world, body):
+    (world / "knowledge" / "tree" / "sys" / "node.md").write_text(body, encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2)
+    hits = [h for h in res["all_hits"] if h["surface"] == "knowledge_tree"]
+    assert len(hits) == 1, hits
+    return hits[0]
+
+
+def test_a_marker_in_a_later_merged_hit_window_reads_already_corrected(tmp_world):
+    """ (the _merge_adjacent mechanism): token lines 1 and 7 merge into one region; the
+    marker on line 9 sits in the SECOND line's window and outside the first's. The marker is
+    searched over the span the tokens were counted over, and the hit reports that span."""
+    world, _ = tmp_world
+    body = ("WidgetWatch has no delimiter\n" + "filler\n" * 5
+            + "WidgetWatch processed keys\nfiller\nCORRECTED: it does use one\n")
+    hit = _tree_verdict(world, body)
+    assert hit["verdict"] == "ALREADY_CORRECTED"
+    assert hit["span_lines"] == "1-9"
+
+
+def test_a_marker_beyond_the_counted_span_still_reads_asserts(tmp_world):
+    """Two-way proof for the test above: the same region with the marker one window further
+    away (line 12, outside the counted span 1-9) must still read ASSERTS, so the widening is
+    to the counted span and not to the paragraph or the file."""
+    world, _ = tmp_world
+    body = ("WidgetWatch has no delimiter\n" + "filler\n" * 5
+            + "WidgetWatch processed keys\n" + "filler\n" * 4 + "CORRECTED: it does use one\n")
+    hit = _tree_verdict(world, body)
+    assert hit["verdict"] == "ASSERTS"
+    assert hit["span_lines"] == "1-9"

@@ -343,15 +343,18 @@ def _age_s(sel):
     return (now_s - (_days(y, mo, d) * 86400 + h * 3600 + mi * 60 + s)) + (t - int(t))
 
 
-def _goal_clause(ck_dir):
-    """The MIND_GOAL_ID clause the unchanged hook builds from the in-flight checkpoint: absent, unreadable or stale reads as no clause."""
+def _goal_clause(ck_dir, own_sid=None):
+    """The MIND_GOAL_ID clause the unchanged hook builds from the in-flight checkpoint: absent, unreadable or stale reads as no clause. own_sid is
+    passed for the AGENT-WIDE file only (a session with no forked working memory): that file is shared by every such session, so it is this
+    session's anchor only when it carries this session's id (g-115-13550); the per-session file is this Body's by its path."""
     try:
         ck = _loads(_read_bytes(ck_dir + "/iteration-checkpoint.json").decode("utf-8"))
         gid = _text_of(ck.get("goal_id"))
         sel = _text_of(ck.get("selected_at"))
+        own = own_sid is None or _text_of(ck.get("session_id")) == own_sid
     except (OSError, ValueError, TypeError, AttributeError):
         return ""
-    if gid and sel and 1 <= len(gid) <= 64 and _SAFE_ID.issuperset(gid):
+    if own and gid and sel and 1 <= len(gid) <= 64 and _SAFE_ID.issuperset(gid):
         if _age_s(sel) <= GOAL_ID_MAX_AGE_SEC:
             return "export MIND_GOAL_ID=%s; " % gid
     return ""
@@ -547,7 +550,7 @@ def _serve(data):
     landed = forked and _isreg(wm) and _landed_mode(text) is not None
     worker = forked and not landed
     body_clause = ('export BODY_WM_PATH="%s"; export BODY_ROLE=worker; ' % wm) if worker else ""
-    goal_clause = "" if landed else _goal_clause(sdir if worker else agent_dir + "/" + _SESSION_DIRNAME)
+    goal_clause = "" if landed else (_goal_clause(sdir) if worker else _goal_clause(agent_dir + "/" + _SESSION_DIRNAME, sid))
 
     if _tick_due(agent_dir, sid, landed, root) or _stop_pending(agent_dir, worker, mode):
         raise _Fall

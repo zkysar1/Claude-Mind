@@ -65,6 +65,21 @@ def no_sleep(monkeypatch):
     monkeypatch.setattr(_time, "sleep", lambda s: None)
 
 
+@pytest.fixture
+def holder_refuses_posix_rename(monkeypatch):
+    """The held target in these tests is one whose holder also blocks the POSIX
+    rename storage_backend tries after os.replace fails (an open() holder without
+    FILE_SHARE_DELETE), so only the retry schedule can help. Without this, on
+    Windows that rescue renames over the unheld test file and the faked
+    os.replace failures never reach the code under test (g-115-13641). Off
+    Windows the rescue never runs, so the patch changes nothing."""
+    import storage_backend
+
+    def refuse(src, dst):
+        raise PermissionError(13, "held by a handle without FILE_SHARE_DELETE")
+    monkeypatch.setattr(storage_backend, "_nt_posix_rename", refuse)
+
+
 def _replace_failing(n_failures, exc=None):
     """os.replace that raises `exc` (default PermissionError) n times, then works."""
     calls = {"n": 0}
@@ -79,6 +94,7 @@ def _replace_failing(n_failures, exc=None):
 
 # ── : the local publish retries a held target ────────────────────
 
+@pytest.mark.usefixtures("holder_refuses_posix_rename")
 def test_atomic_write_local_retries_a_held_target(tmp_path, monkeypatch, no_sleep):
     """PRE-FIX: raised on the first PermissionError."""
     import owncloud_backend as ob
@@ -94,6 +110,7 @@ def test_atomic_write_local_retries_a_held_target(tmp_path, monkeypatch, no_slee
         "a retried publish left its temp file behind"
 
 
+@pytest.mark.usefixtures("holder_refuses_posix_rename")
 def test_atomic_write_local_gives_up_cleanly(tmp_path, monkeypatch, no_sleep):
     """Retries run out: raise, keep the old bytes, leave no temp. No in-place
     fallback, because that is the truncate window the helper exists to close."""
@@ -109,6 +126,7 @@ def test_atomic_write_local_gives_up_cleanly(tmp_path, monkeypatch, no_sleep):
     assert [p.name for p in tmp_path.iterdir()] == ["store.jsonl"]
 
 
+@pytest.mark.usefixtures("holder_refuses_posix_rename")
 def test_runtime_file_write_retries_a_held_target(tmp_path, monkeypatch, no_sleep):
     """The manifest and the conflict streaks are read by other processes while
     the sweep replaces them. PRE-FIX: the manifest save warned and dropped the

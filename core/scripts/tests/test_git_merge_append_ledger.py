@@ -301,3 +301,13 @@ def test_live_git_merge_of_concurrent_readings_selfheals(tmp_path):
     assert res.returncode == 0, f"merge aborted (driver not invoked?): {res.stdout}{res.stderr}"
     assert ledger.read_text(encoding="utf-8") == BASE + OURS_BLOCK + THEIRS_BLOCK
     assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+@needs_git
+def test_verify_check_registry_is_routed_to_the_append_ledger_driver():
+    """: cmd_add inserts at one point per section, so two boxes adding to the same
+    section conflict under git's default merge. The routing must name this driver."""
+    root = Path(_SCRIPTS).parent.parent
+    res = _git(root, "check-attr", "merge", "--", "core/config/verify-learning-checks.jsonl")
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip().endswith("merge: ayoai-append-ledger"), res.stdout

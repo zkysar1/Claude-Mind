@@ -319,11 +319,13 @@ def _sandbox(tmp_path: Path):
 def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamps"),
            sid=WORKER["MIND_SID"], agent="agent-x", status="completed", existing_note="",
            record_recurring=False, is_recurring="false", onf="", update_rc="0", gate_rc="0",
-           producer_stub=False, pre_staged=None, stale_gate_stub=False, override_stale=None):
+           producer_stub=False, pre_staged=None, stale_gate_stub=False, override_stale=None,
+           narrative_text=NARRATIVE):
     """Run do_verify's sections in the order do_verify runs them.
 
     fold=False is the OLD worker close: worker-loop Phase 3.9 called the producer
     directly (a store write) and the close carried no narrative file.
+    narrative_text=None leaves the narrative file unwritten (a Body that skipped 3.9).
     """
     root, _sha = repo
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -331,7 +333,8 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
     if stale_gate_stub:
         (scripts / "stale-summary-source-gate.py").write_text(_SSS_STUB, encoding="utf-8")
     narrative = tmp_path / "narrative.md"
-    narrative.write_text(NARRATIVE, encoding="utf-8")
+    if narrative_text is not None:
+        narrative.write_text(narrative_text, encoding="utf-8")
     agents = tmp_path / "agents"
     if producer_stub:      # a producer that declines without touching anything
         (scripts / "closure-evidence-write.sh").write_text("#!/usr/bin/env bash\nexit 0\n",
@@ -581,6 +584,7 @@ def test_a_refusal_of_a_staged_note_names_the_narrative_file_to_fix(tmp_path, re
     narrative = (tmp_path / "narrative.md").as_posix()
     assert f"fix the rows in {narrative} and re-run this same close" in p.stderr, p.stderr
     assert "cannot be combined with --narrative-file" in p.stderr
+    assert "Your --narrative-file was not read" not in p.stderr
     assert not [r for r in records if r.startswith(("UPDATE", "BATCH"))], records
 
 
@@ -592,6 +596,23 @@ def test_a_refusal_with_nothing_staged_gives_no_staging_advice(tmp_path, repo):
     assert p.returncode != 0
     assert "REFUSED — CLOSURE EVIDENCE" in p.stderr
     assert "staged from your --narrative-file" not in p.stderr
+    assert "Your --narrative-file was not read" not in p.stderr
+
+
+@pytest.mark.parametrize("narrative_text", [None, ""], ids=["missing", "empty"])
+def test_a_refusal_after_an_unread_narrative_names_the_unread_file(tmp_path, repo, narrative_text):
+    """The producer declines a missing or empty file with one line that names --summary-file,
+    and the gate then judges the record's note or the summary and names a missing table. The
+    close names the file the closer passed. Measured 2026-11-25: 6 such refusals in 3 days on
+    11 worker Bodies, recovered in 4.5 min to over an hour."""
+    p, records, _ = _close(tmp_path, repo, blocks=("stage", "gate"), gate_rc="3",
+                           narrative_text=narrative_text)
+    assert p.returncode != 0 and "AFTER" not in p.stdout
+    assert "STAGED=0" in p.stdout and "REFUSED — CLOSURE EVIDENCE" in p.stderr, p.stdout + p.stderr
+    narrative = (tmp_path / "narrative.md").as_posix()
+    assert f"Your --narrative-file was not read: {narrative} is missing or empty" in p.stderr, p.stderr
+    assert "staged from your --narrative-file" not in p.stderr
+    assert not [r for r in records if r.startswith(("UPDATE", "BATCH"))], records
 
 
 # ─── 3c. the retry line the EXIT trap prints after a refused close ────────────

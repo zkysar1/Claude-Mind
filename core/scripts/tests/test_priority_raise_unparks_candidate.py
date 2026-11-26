@@ -32,8 +32,8 @@ WHAT THIS SUITE PINS:
      guard).
 
 Test-hygiene seams (as test_candidate_transition_gate.py, guard-955, g-115-5753):
-GATE_LOG_ALLOW_PYTEST=1 is exported at import so the ledger writer runs under
-pytest; STORAGE_BACKEND=local is mandatory (a tmp-world fixture write must never
+GATE_LOG_ALLOW_PYTEST=1 is set per test (an autouse fixture) so the ledger writer
+runs under pytest; STORAGE_BACKEND=local is mandatory (a tmp-world fixture write must never
 land on the production key); the fixture goals are unclaimed so the takeover guard
 abstains.
 
@@ -64,9 +64,6 @@ DAEMON_PATH = PROJECT_ROOT / "mind_api" / "src" / "endpoints" / "aspirations_wri
 UPDATE_WRAPPER = CORE_SCRIPTS / "aspirations-update-goal.sh"
 LEDGER_NAME = "candidate-grooming-ledger.jsonl"
 
-# This suite ASSERTS on ledger rows, so it opts in to the gate's writer under pytest.
-os.environ["GATE_LOG_ALLOW_PYTEST"] = "1"
-
 sys.path.insert(0, str(SCRIPT_DIR))
 sys.path.insert(0, str(CORE_SCRIPTS))
 
@@ -75,6 +72,15 @@ from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash")
 from _daemon_fixture import DaemonFixture  # noqa: E402
 from gates import candidate_transition as ct  # noqa: E402
 from gates import intake_route  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _allow_ledger_writes(monkeypatch):
+    """This suite ASSERTS on ledger rows, so it opts in to the gate's writer
+    under pytest, per test. Set at module import (as it was until g-115-13537)
+    the flag stayed on for the whole pytest process and reached every later
+    test (guard-1167)."""
+    monkeypatch.setenv("GATE_LOG_ALLOW_PYTEST", "1")
+
 
 AGENT = "alpha"
 MY_SID = "99999999-0000-4000-8000-999999999998"

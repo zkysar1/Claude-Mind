@@ -10,6 +10,8 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # core/scripts
 import jsonl_hygiene as jh  # noqa: E402
 
@@ -33,6 +35,25 @@ def test_cap_lines_over_threshold(tmp_path):
     assert rep["kept"] == 4
     assert [r["i"] for r in _read(p)] == [6, 7, 8, 9]      # newest 4 kept
     assert not (tmp_path / "log-archive.jsonl").exists()   # cap never archives
+
+
+def test_cap_reports_what_the_locked_write_removed(tmp_path, monkeypatch):
+    """: a writer appending between the snapshot and the lock makes the
+    write drop one more old record than the snapshot predicted. `dropped` keeps the
+    snapshot's count; `live_dropped` says what left the file (guard-2603)."""
+    p = tmp_path / "log.jsonl"
+    _write(p, [{"i": i} for i in range(10)])
+    real = jh._snapshot
+
+    def snapshot_then_append(path):
+        items = real(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"i": 10}) + "\n")
+        return items
+    monkeypatch.setattr(jh, "_snapshot", snapshot_then_append)
+    rep = jh.hygiene_one(p, mode="cap", by="lines", max_lines=4, apply=True)
+    assert [r["i"] for r in _read(p)] == [7, 8, 9, 10]     # newest 4 of the fresh read
+    assert (rep["dropped"], rep["live_dropped"]) == (6, 7)
 
 
 def test_cap_lines_under_threshold_noop(tmp_path):
@@ -716,6 +737,50 @@ def test_rotate_is_unaffected_by_the_gate(tmp_path, monkeypatch):
     assert rep["dropped"] == 6
     assert [r["i"] for r in _read(tmp_path / "gate-firings-archive.jsonl")] == \
         list(range(6))
+
+
+_REASON = "disposable recency ticks; no reader needs a dropped one"
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["dry-run", "apply"])
+def test_a_stated_reason_lets_a_blacklisted_cap_drop(tmp_path, monkeypatch, apply):
+    """: the one exception to the refusal is a WRITTEN reason in the
+    store's registry entry. Same fixture as the refusal test above, one variable
+    added; the dry run predicts what apply then does."""
+    p = tmp_path / "presence.jsonl"
+    _write(p, [{"i": i} for i in range(10)])
+    _force_blacklist(monkeypatch, tmp_path, True)
+    rep = jh.hygiene_one(p, mode="cap", by="lines", max_lines=4, apply=apply,
+                         accept_unrecoverable_drop=_REASON)
+    assert rep["action"] == ("capped" if apply else "would-cap"), rep
+    assert rep["unrecoverable_drop_accepted"] == _REASON
+    assert [r["i"] for r in _read(p)] == ([6, 7, 8, 9] if apply else list(range(10)))
+
+
+@pytest.mark.parametrize("value", [True, 1, "", "   ", None],
+                         ids=["bool", "int", "empty", "blank", "absent"])
+def test_anything_but_a_written_reason_still_refuses(tmp_path, monkeypatch, value):
+    p = tmp_path / "presence.jsonl"
+    _write(p, [{"i": i} for i in range(10)])
+    _force_blacklist(monkeypatch, tmp_path, True)
+    rep = jh.hygiene_one(p, mode="cap", by="lines", max_lines=4, apply=True,
+                         accept_unrecoverable_drop=value)
+    assert rep["action"] == "refused-no-recovery-layer"
+    assert "accept_unrecoverable_drop" in rep["refused_reason"]   # names the option
+    assert [r["i"] for r in _read(p)] == list(range(10))
+
+
+def test_sweep_passes_the_registry_reason_through(tmp_path, monkeypatch):
+    """The field is read where operators write it: the registry entry."""
+    p = tmp_path / "presence.jsonl"
+    _write(p, [{"i": i} for i in range(10)])
+    _force_blacklist(monkeypatch, tmp_path, True)
+    reg = {"version": 1, "defaults": {"enabled": False},
+           "stores": [{"path": str(p), "enabled": True, "mode": "cap", "by": "lines",
+                       "max_lines": 4, "accept_unrecoverable_drop": _REASON}]}
+    monkeypatch.setattr(jh, "_load_registry", lambda: reg)
+    (rep,) = jh.sweep(apply=False)["reports"]
+    assert rep["action"] == "would-cap" and rep["unrecoverable_drop_accepted"] == _REASON
 
 
 def test_the_real_blacklist_still_covers_the_measured_stores(tmp_path):

@@ -143,3 +143,76 @@ def test_the_audit_and_the_gate_decide_through_one_predicate(tmp_path, text):
         assert reason in r.stdout
     else:
         assert _hit_lines(r) == []
+
+
+def _unreadable_lines(r):
+    return [ln for ln in r.stdout.splitlines() if ": UNREADABLE: " in ln]
+
+
+def test_paths_that_cannot_be_read_are_named_counted_and_fail_the_run(tmp_path):
+    """, guard-5126: the summary counts files READ. Two paths that do not
+    exist used to print '0 hit(s) across 2 file(s) scanned' and exit 0, under
+    --exit-on-hits too, so a typo in a sweep's path list read as a clean corpus."""
+    gone = [tmp_path / "gone-a.sh", tmp_path / "gone-b.sh"]
+    for flags in ((), ("--exit-on-hits",)):
+        r = _audit(tmp_path, *flags, *gone)
+        assert r.returncode == 3, (flags, r.stdout, r.stderr)
+        assert len(_unreadable_lines(r)) == 2
+        for p in gone:
+            assert f"{p}: UNREADABLE: " in r.stdout
+        assert r.stdout.splitlines()[-1] == _summary(0, 0) + ", 2 unreadable"
+
+
+def test_one_unreadable_path_fails_a_batch_whose_other_files_read_clean(tmp_path):
+    """guard-5348: readability is judged per path, not in total. Files that read clean
+    must not lend their count to a path that was never opened."""
+    ok = _file(tmp_path, "ok.sh", ASSERTED)
+    r = _audit(tmp_path, ok, tmp_path / "gone.sh")
+    assert r.returncode == 3
+    assert r.stdout.splitlines()[-1] == _summary(0, 1) + ", 1 unreadable"
+
+
+def test_a_hit_and_an_unreadable_path_are_both_reported_and_the_unread_one_sets_the_code(tmp_path):
+    hit = _file(tmp_path, "hit.sh", HIT)
+    r = _audit(tmp_path, "--exit-on-hits", hit, tmp_path / "gone.sh")
+    assert r.returncode == 3
+    (line,) = [ln for ln in _hit_lines(r) if ": UNREADABLE: " not in ln]
+    assert line.startswith(str(hit) + ":")
+    assert len(_unreadable_lines(r)) == 1
+    assert r.stdout.splitlines()[-1] == _summary(1, 1) + ", 1 unreadable"
+
+
+def test_a_directory_and_a_dangling_symlink_are_unreadable_not_clean(tmp_path):
+    """The other two unreadable inputs guard-5126 measured a fail-open tool counting as read."""
+    d = tmp_path / "adir"
+    d.mkdir()
+    dangling = tmp_path / "dangling.sh"
+    try:
+        dangling.symlink_to(tmp_path / "nowhere")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this platform")
+    r = _audit(tmp_path, d, dangling)
+    assert r.returncode == 3
+    assert len(_unreadable_lines(r)) == 2
+    assert r.stdout.splitlines()[-1] == _summary(0, 0) + ", 2 unreadable"
+
+
+def test_the_framework_scripts_are_clean_and_every_one_was_read():
+    """The executing caller of this detective (). The gate reads only the text of
+    a Bash tool call, so a framework script that passes a cat-substituted file to a store
+    writer without asserting it is invisible to the gate; this run is what sees it. The
+    count is checked against the files handed over: a run that read fewer than it was
+    given must fail here, not read as a smaller clean corpus (guard-3252)."""
+    names = sorted(p.name for p in SCRIPT_DIR.glob("*.sh"))
+    assert names, "the glob matched no framework script, so this test would measure nothing"
+    read = 0
+    for i in range(0, len(names), 200):  # chunked: one long argv overruns a Windows command line
+        r = subprocess.run(
+            [sys.executable, str(AUDIT), "--exit-on-hits", *names[i:i + 200]],
+            capture_output=True, text=True, cwd=SCRIPT_DIR)
+        assert r.returncode == 0, r.stdout[-1500:] + r.stderr[-500:]
+        m = re.fullmatch(r"\[store-write-cat-audit\] 0 hit\(s\) across (\d+) file\(s\) scanned",
+                         r.stdout.splitlines()[-1])
+        assert m, r.stdout[-500:]
+        read += int(m.group(1))
+    assert read == len(names)

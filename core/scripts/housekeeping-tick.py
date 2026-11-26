@@ -85,6 +85,14 @@ LANES
      so it IS gated by `shadow` (a dry run until armed). A box can arm it for
      named agents only in core/logs/housekeeping-armed.json (box_armed), which
      never syncs, so the fleet default stays shadow.
+  W  working-memory temps for the BOUND agent (wm_temp_hygiene.py sweep --apply): the
+     per-writer temps (working-memory.yaml.<8 chars>.tmp) that a writer killed mid-dump
+     (SIGTERM, SIGKILL) leaves in its session dirs, at least wm_temp_sweep_age_minutes
+     (default 120) old, each archived behind a RECEIPT.json, verified, then removed. It
+     deletes and is NOT gated by `shadow`, for lane G's reason: shadow ships true on every
+     box, so a gated lane would leave the orphan where it is, and the sweep archives first
+     and removes a temp only while it still matches its archive (g-115-15985). Runs on every
+     executed tick; the age key set to 0 turns it off.
   L  report-only leak census: files written recently where session scratch may
      no longer land (any agent's sessions/<SID>/scratch/ and session/scratch/ on
      this box, and this project's harness scratchpads). A count files ONE
@@ -185,6 +193,7 @@ LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
 # Lane S reads the whole citation corpus and walks every scratch root; a first
 # armed pass also copies cited entries.
 LANE_S_TIMEOUT = int(os.environ.get("HK_LANE_S_TIMEOUT") or 1800)
+LANE_W_TIMEOUT = int(os.environ.get("HK_LANE_W_TIMEOUT") or 600)
 # The box-local arming file lane S reads (see box_armed).
 ARMING_NAME = "housekeeping-armed.json"
 # The MACHINE-scoped last-fire stamps of lanes D, F and G (); see
@@ -211,6 +220,9 @@ DEFAULTS = {
     # Lane G. This machine's machine-local stores, once per window per BOX.
     # 0 disables, the same off-switch shape lanes D, E and F use.
     "local_store_sweep_interval_hours": 24,
+    # Lane W. Working-memory temps this many minutes old or older, in the bound agent's dirs, are
+    # archived and removed on every executed tick. 0 disables, the same off-switch shape lanes D-G use.
+    "wm_temp_sweep_age_minutes": 120,
     # A lane whose skip reason is identical on this many consecutive records
     # is flagged (). 0 disables.
     "skip_streak_ticks": 20,
@@ -1235,6 +1247,57 @@ def run_lane_s(shadow: bool, sweep_cmd: list[str] | None = None) -> dict:
     return out
 
 
+# ── Lane W: working-memory temps () ──────────────────────────────
+
+def run_lane_w(cfg: dict, agent: str, sweep_cmd: list[str] | None = None) -> dict:
+    """wm_temp_hygiene.py sweep --apply for the BOUND agent: the per-writer temps
+    (working-memory.yaml.<8 chars>.tmp) that a writer killed mid-dump leaves in its
+    session dirs, at least wm_temp_sweep_age_minutes old, each archived behind a
+    RECEIPT.json, verified and removed. One measured 10,559,611 bytes and five days old
+    on the reducer box, because nothing swept it (g-115-13517).
+
+    THIS LANE WRITES, and like lane G it is NOT gated by shadow: shadow ships true on
+    every box, so a gated lane would leave the orphan where it is. The sweep archives
+    first and removes a temp only while it still matches its archive.
+
+    NO STAMP: the sweep is a directory scan, so it runs on every executed tick and a temp
+    is gone within one tick interval of passing the age gate. A run that cannot archive
+    (archive-failed) or leaves a temp behind (partial) records under 'skipped', so the
+    skip-streak detector files when it never clears (the lane G idiom). Never raises."""
+    age = float(cfg.get("wm_temp_sweep_age_minutes") or 0)
+    if age <= 0:
+        return {"verdict": "disabled"}
+    if sweep_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D-G and S (): a test that did not ASK for this
+        # lane must never sweep a real agent's session dirs.
+        return {"verdict": "skipped-under-pytest"}
+    try:
+        if sweep_cmd is None:
+            sweep_cmd = [sys.executable, str(SCRIPT_DIR / "wm_temp_hygiene.py"), "sweep",
+                         "--agent", agent, "--age-minutes", str(age), "--apply",
+                         "--caller", "housekeeping-tick lane W"]
+        proc = subprocess.run(sweep_cmd, capture_output=True, text=True,
+                              timeout=LANE_W_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return _lane_g_unmeasured("timeout", timeout_s=LANE_W_TIMEOUT)
+    except Exception as exc:
+        return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    try:
+        doc = json.loads((proc.stdout or "").strip() or "{}")
+        status = doc["status"]
+    except (ValueError, KeyError, TypeError):
+        return _lane_g_unmeasured("unparseable", rc=proc.returncode,
+                                  stderr=(proc.stderr or "").strip()[-400:])
+    out = {"status": status, "found": doc.get("found"), "eligible": doc.get("eligible"),
+           "younger_than_gate": doc.get("younger_than_gate"), "removed": doc.get("removed"),
+           "archive": doc.get("archive"), "receipt": doc.get("receipt")}
+    if status in ("nothing-to-sweep", "swept"):
+        out["verdict"] = "ok"
+    else:
+        out["verdict"] = out["skipped"] = status
+    return out
+
+
 # ── Lane L: scratch leak census (report-only) ───────────────────────────────
 
 def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
@@ -1767,6 +1830,12 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         armed_here = box_armed("S", agent)
         lane_s = run_lane_s(shadow and not armed_here, sweep_cmd=sweep_cmd)
         lane_s["armed_by"] = "box" if armed_here else ("config" if not shadow else None)
+    if not agent:
+        # Same reason as lanes A and S: the sweep covers ONE agent's dirs.
+        lane_w = {"verdict": "not-applicable-unbound",
+                  "note": "no bound agent, so no working-memory temps to sweep"}
+    else:
+        lane_w = run_lane_w(cfg, agent)
     lane_l = run_lane_l(cfg, lane_b.get("root"))
     lane_m = run_lane_m(cfg)
     verdict = lane_a.get("verdict") or "ok"
@@ -1784,6 +1853,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_f": lane_f,
         "lane_g": lane_g,
         "lane_s": lane_s,
+        "lane_w": lane_w,
         "lane_l": lane_l,
         "lane_m": lane_m,
         "duration_s": round(time.time() - started, 2),
@@ -1864,6 +1934,12 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
                                      "skipped-under-pytest"):
         print(f"[housekeeping-tick] WARN — lane S verdict={lane_s.get('verdict')}; "
               f"session scratch NOT swept this run", file=sys.stderr)
+    # Lane W, on its own channel too. Any verdict outside this tuple left a temp in place or
+    # went unmeasured; its `skipped` key is what skip_streaks reads.
+    if lane_w.get("verdict") not in ("ok", "disabled", "not-applicable-unbound",
+                                     "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane W verdict={lane_w.get('verdict')}; "
+              f"working-memory temps NOT all swept this run", file=sys.stderr)
     # Lane L files in shadow too: filing deletes nothing, and every box runs shadow.
     if lane_l.get("verdict") == "leak":
         fi = investigate_fn if investigate_fn is not None else file_scratch_leak_investigate

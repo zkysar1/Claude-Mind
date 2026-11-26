@@ -65,7 +65,11 @@ def _import():
 hbdj = _import()
 
 
-def _goal(gid: str, reason: str, **kw) -> dict:
+def _goal(gid: str, reason: str, cite: bool = True, **kw) -> dict:
+    """A live human_blocked goal. `cite` (default) writes every pq id found in the
+    defer text into `blocker_ref`, the structured citation g-115-11645 requires: a
+    defer's author cites its question there, and the prose merely repeats it. Pass
+    `cite=False` for a defer that only MENTIONS a pq id in a sentence."""
     g = {
         "id": gid,
         "status": "pending",
@@ -76,13 +80,16 @@ def _goal(gid: str, reason: str, **kw) -> dict:
         "title": "test goal",
         "intended_agent": "either",
     }
+    if cite:
+        g["blocker_ref"] = " ".join(hbdj.PQ_RE.findall(reason))
     g.update(kw)
     return g
 
 
 def _run(monkeypatch, capsys, goals, pq=None, msgs=None,
          goal_err=None, pq_err=None, board_err=None, argv=("--output", "json"),
-         real_pq=False, qgoals=None, qgoal_err=None, now="2026-07-29T13:00:00"):
+         real_pq=False, qgoals=None, qgoal_err=None, now="2026-07-29T13:00:00",
+         roster=("alpha", "bravo")):
     """Drive main() end-to-end with the three I/O boundaries stubbed.
 
     Only the boundaries are faked — the premise grouping, the pq classification
@@ -101,6 +108,7 @@ def _run(monkeypatch, capsys, goals, pq=None, msgs=None,
     monkeypatch.setattr(hbdj, "_read_board", lambda ch, since: (msgs or [], board_err))
     monkeypatch.setattr(hbdj, "_read_question_goals", lambda: (qgoals or {}, qgoal_err))
     monkeypatch.setattr(hbdj, "_now", lambda: hbdj.parse_naive_iso(now))
+    monkeypatch.setattr(hbdj, "_agent_roster", lambda: set(roster))
     monkeypatch.setattr(sys, "argv", ["human-blocked-defer-join.py", *argv])
     rc = hbdj.main()
     return rc, json.loads(capsys.readouterr().out)
@@ -843,3 +851,105 @@ def test_an_old_defer_on_an_incomplete_map_is_still_unverifiable(monkeypatch, ca
                   now="2026-10-24T12:00:00")
     assert set(_sig(res, "g-1")) == {"pq_unverifiable"}
 
+
+# ── : an AGENT-closed question is not a human answer ───────────────────────────
+# Back-port of the ZDS fix 6afb1d256 (answered_by check + roster), written from the goal text.
+
+def test_pq_rows_carry_answered_by():
+    rows = hbdj._pq_rows({"questions": [
+        {"id": "pq-a", "status": "answered", "answered_by": "  bravo   fleet seat "},
+        {"id": "pq-b", "status": "answered"}]})
+    assert rows == {"pq-a": "answered", "pq-b": "answered"}
+    assert rows["pq-a"].answered_by == "bravo fleet seat" and rows["pq-b"].answered_by == ""
+
+
+def test_goal_leg_carries_the_closer(monkeypatch):
+    rows = [_qgoal("pq-a", "completed", goal_id="g-1", completed_by="alpha"),
+            _qgoal("pq-b", "completed", goal_id="g-2", completed_by="alpha",
+                   outcome_note="CLOSED by owner via bravo relay at 2026-07-29T12:30:00: yes"),
+            _qgoal("pq-c", "pending", goal_id="g-3")]
+    _fake_query(monkeypatch, rows)
+    got, err = hbdj._read_question_goals()
+    assert err is None and got == {"pq-a": "resolved", "pq-b": "resolved", "pq-c": "pending"}
+    assert got["pq-a"].answered_by == "alpha"
+    assert got["pq-b"].answered_by == "owner via bravo relay"
+
+
+@pytest.mark.parametrize("who,expect", [
+    ("alpha", True), ("Alpha worker Body bd98eded", True), ("bravo", True),
+    ("owner", False), ("owner via alpha relay", False), ("user", False),
+    ("", False), (None, False), ("alphabet soup", False)])
+def test_the_answerer_is_an_agent_only_when_its_first_word_names_one(who, expect):
+    assert hbdj._answered_by_agent(who, {"alpha", "bravo"}) is expect
+
+
+def test_an_agent_closed_question_is_not_a_human_answer(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    pq = {"pq-real": hbdj._Status("answered", "alpha worker Body")}
+    _, res = _run(monkeypatch, capsys, goals, pq=pq)
+    sig = _sig(res, "g-1")
+    assert set(sig) == {"pq_closed_by_agent"}
+    assert sig["pq_closed_by_agent"]["confidence"] == "none"
+    assert sig["pq_closed_by_agent"]["answered_by"] == "alpha worker Body"
+    assert res["records"][0]["best_confidence"] == "none" and res["deterministic_count"] == 0
+
+
+def test_a_goal_carried_agent_closure_is_not_a_human_answer(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={},
+                  qgoals={"pq-real": hbdj._Status("resolved", "bravo")})
+    assert set(_sig(res, "g-1")) == {"pq_closed_by_agent"}
+
+
+@pytest.mark.parametrize("who", ["owner", "owner via alpha relay", ""])
+def test_a_principal_or_unnamed_closure_still_reports_a_human_answer(monkeypatch, capsys, who):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    pq = {"pq-real": hbdj._Status("answered", who)}
+    _, res = _run(monkeypatch, capsys, goals, pq=pq)
+    assert _sig(res, "g-1")["pq_answered"]["confidence"] == "deterministic"
+    assert res["deterministic_count"] == 1
+
+
+def test_an_empty_roster_keeps_the_old_behaviour(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    pq = {"pq-real": hbdj._Status("answered", "alpha")}
+    _, res = _run(monkeypatch, capsys, goals, pq=pq, roster=())
+    assert set(_sig(res, "g-1")) == {"pq_answered"}
+
+
+# ── : a pq id QUOTED in prose is not the defer's premise ───────────────────────
+
+def test_a_pq_quoted_in_prose_does_not_bind_as_the_premise(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down. This join would read pq-real as "
+                          "answered, but only a structured citation counts.", cite=False)]
+    _, res = _run(monkeypatch, capsys, goals, pq={"pq-real": "answered"})
+    assert res["records"] == [] and res["verdict"] == "clean"
+
+
+def test_a_prose_quote_of_a_missing_id_is_not_a_broken_citation_either(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down, see pq-nowhere.", cite=False)]
+    _, res = _run(monkeypatch, capsys, goals, pq={})
+    assert res["records"] == []
+
+
+@pytest.mark.parametrize("reason", [
+    "human_blocked: relay_down pq:pq-real",
+    "human_blocked: relay_down pq: pq-real.",
+    "human_blocked: relay_down pq:real"])
+def test_a_pq_token_in_the_defer_text_binds(monkeypatch, capsys, reason):
+    _, res = _run(monkeypatch, capsys, [_goal("g-1", reason, cite=False)],
+                  pq={"pq-real": "answered"})
+    assert set(_sig(res, "g-1")) == {"pq_answered"}
+
+
+def test_the_blocker_ref_field_binds(monkeypatch, capsys):
+    g = _goal("g-1", "human_blocked: relay_down awaiting the owner", cite=False,
+              blocker_ref="pq-real")
+    _, res = _run(monkeypatch, capsys, [g], pq={"pq-real": "answered"})
+    assert set(_sig(res, "g-1")) == {"pq_answered"}
+
+
+def test_a_slug_that_merely_ends_in_pq_is_not_a_token(monkeypatch, capsys):
+    g = _goal("g-1", "human_blocked: relay_down foo-pq:real", cite=False)
+    _, res = _run(monkeypatch, capsys, [g], pq={"pq-real": "answered"})
+    assert res["records"] == []

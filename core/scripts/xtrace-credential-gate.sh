@@ -19,8 +19,9 @@
 # PreToolUse hook contract.
 
 # : leave before _paths.sh when the raw payload carries none of the tokens an xtrace matcher needs (a short-flag cluster
-# holding x, "xtrace", BASH_XTRACEFD). A superset, so a deny is never skipped; see _hook_bash_cheap.sh.
-if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'xtrace' 'BASH_XTRACEFD' '-[A-Za-z]*x'; then exit 0; fi
+# holding x, "xtrace", BASH_XTRACEFD) or the second check needs ("env", "export", "declare", "typeset": prints_secret_values
+# returns None without one of them). A superset, so a deny is never skipped; see _hook_bash_cheap.sh.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'xtrace' 'BASH_XTRACEFD' '-[A-Za-z]*x' 'env' 'export' 'declare' 'typeset'; then exit 0; fi
 
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh" 2>/dev/null || exit 0
 source "$(cd "$(dirname "$0")" && pwd)/_platform.sh" 2>/dev/null || exit 0

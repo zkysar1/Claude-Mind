@@ -149,6 +149,78 @@ def _matches(patterns, text):
     return None
 
 
+# A slice that PAGES the line-number source's own output is not a file slice.
+# `grep -n PAT host.py | sed -n '1,40p'` keeps the first 40 MATCH LINES -- the
+# same as `| head -40` -- and no byte range of any file is cut, so it is not the
+# guard-2222 shape. Measured 2026-11-24 on 11 worker Bodies: 94 of ~575
+# advisories in 72 h fired on exactly this shape, and one Body ()
+# then called the helper 376 times on a Python file -- 375 "not found" -- and
+# lost the session's goal for hours. Only the measured form is exempt: a sed with
+# literal integer bounds that reads the pipe (no file operand) from a `grep -n`
+# that is the stage directly before it. A sed naming a file, a slice fed by
+# `cat`, or any other slice in the same command still fires.
+_PIPE_PAGE_SED = re.compile(
+    r"^\s*sed\s+-n\s*(['\"]?)\s*\d+\s*,\s*\d+\s*p\s*\1\s*\)*\s*$"
+)
+
+
+def _pipeline_stages(text):
+    """Yield each pipeline as a list of (start, end) stage spans, split on the
+    UNQUOTED `|` (pipe) and on unquoted `;`, `&`, `||`, newline (pipeline ends).
+
+    A real quote-state scan (single quotes literal, double quotes honour `\\`,
+    a bare `\\` escapes one character) -- never quote-count parity (guard-1989).
+    A `\\|` inside a grep pattern is therefore never read as a pipe."""
+    pipelines, stages = [], []
+    start = i = 0
+    quote = None
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif quote == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = None
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "|" and text[i + 1:i + 2] != "|":
+            stages.append((start, i))
+            start = i + 1
+        elif c == "&" and (text[i - 1:i] in ("<", ">") or text[i + 1:i + 2] == ">"):
+            pass  # a redirection (2>&1, &>f), not a command separator
+        elif c in ";&\n" or (c == "|" and text[i + 1:i + 2] == "|"):
+            stages.append((start, i))
+            pipelines.append(stages)
+            stages = []
+            i += 1 if c == "|" or text[i + 1:i + 2] == "&" else 0
+            start = i + 1
+        i += 1
+    stages.append((start, n))
+    pipelines.append(stages)
+    return pipelines
+
+
+def _mask_pipe_pages(text):
+    """`text` with every sed that pages a `grep -n`'s output blanked out, so the
+    slice half below never matches it. Anything short of that exact shape is
+    left as it was (guard-2655: an unsure parse changes nothing)."""
+    spans = []
+    for stages in _pipeline_stages(text):
+        for (s0, e0), (s1, e1) in zip(stages, stages[1:]):
+            if (_matches(_LINE_NUMBER_SOURCE, text[s0:e0])
+                    and _PIPE_PAGE_SED.match(text[s1:e1])):
+                spans.append((s1, e1))
+    for s, e in reversed(spans):
+        text = text[:s] + " paged-by-sed " + text[e:]
+    return text
+
+
 def detect(text):
     """Return a finding dict when `text` hand-rolls embedded-block extraction.
 
@@ -160,6 +232,7 @@ def detect(text):
     text = _strip_heredoc_bodies(text)
     if _USES_HELPER.search(text):
         return None
+    text = _mask_pipe_pages(text)
 
     derive = _matches(_LINE_NUMBER_SOURCE, text)
     slice_ = _matches(_LINE_RANGE_SLICE, text)
@@ -198,15 +271,21 @@ def advisory_text(finding):
     else:
         seen = (f"slicing a file by line range ({finding['line_range_slice']}) and "
                 f"handing the result to {finding['interpreter']}")
+    # Two readers, two tools. The helper extracts an embedded EXECUTABLE block
+    # (a quoted or heredoc body inside a host script, a verify-learning check);
+    # pointed at an ordinary function it answers "not found". Naming only the
+    # helper sent a Body that was merely reading a Python file into 375 straight
+    # "not found" answers (2026-11-24, ), so the reader is told too.
     return (
         f"[embedded-block-extraction] ADVISORY (guard-2222): this command is "
-        f"{seen} -- the hand-rolled embedded-block extraction shape. Use "
+        f"{seen} -- the hand-rolled embedded-block extraction shape. If you are "
+        f"pulling an embedded block (a heredoc or quoted script body, a "
+        f"verify-learning check) out of a host file to RUN or syntax-check it, use "
         f"`bash {HELPER} --grammar shell --file <host> --open-marker \"<opener>\" "
-        f"[--close-line <exact>]` instead (or the {SKILL} skill). It takes "
-        f"--open-marker as a SUBSTRING, so the `grep` regex trap cannot arise "
-        f"through it, and it uses a real quote-state scanner rather than the "
-        f"parity test guard-1989 forbids. This path has failed silently three "
-        f"times across three agents -- it does not error, it manufactures a "
-        f"wrong byte range whose output reads like a real defect in the file. "
-        f"ADVISORY ONLY: your command is running."
+        f"[--close-line <exact>]` (or the {SKILL} skill): a hand-rolled slice can "
+        f"take the wrong byte range and report a defect the file does not have. "
+        f"If you are only READING lines of a file, use the Read tool with an "
+        f"offset and limit instead -- the helper cannot show an ordinary function "
+        f"or code region and answers \"not found\". ADVISORY ONLY: your command "
+        f"is running."
     )

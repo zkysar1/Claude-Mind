@@ -164,6 +164,7 @@ def test_storage_config_scrubbed():
         'export MACHINE_MULTI="1"\n'
         'export OWNCLOUD_SYNC_INTERVAL="1"\n'
         'export OWNCLOUD_CACHE_TTL="1"\n'
+        'export OWNCLOUD_OBJECT_CACHE_TOKEN="fake-cache-token"\n'
         'export MIND_API_TOKEN="fake-token"\n'
         'export MIND_API_BIND="0.0.0.0"\n'
         'export MIND_API_PORT="59999"\n'
@@ -174,6 +175,7 @@ def test_storage_config_scrubbed():
         "STORAGE_DDB_SESSIONS_TABLE",
         "STORAGE_DDB_LOCK_TABLE", "ENVIRONMENT_ID", "MACHINE_ID",
         "MACHINE_MULTI", "OWNCLOUD_SYNC_INTERVAL", "OWNCLOUD_CACHE_TTL",
+        "OWNCLOUD_OBJECT_CACHE_TOKEN",
         "MIND_API_TOKEN", "MIND_API_BIND", "MIND_API_PORT",
     }
     leaked = keys & scrub_set
@@ -225,10 +227,16 @@ def test_git_repo_override_vars_scrubbed():
 
 
 # : the credential shapes the daemon never reads, and the sibling
-# names that must survive (positive controls in the SAME capture).
+# names that must survive (positive controls in the SAME capture). Unit 3 moved
+# the cloud SDK's ambient credential names from the kept list to the scrubbed
+# one, once the clean-environment run showed the daemon's backend signs with the
+# scoped MIND_AWS_* pair, which stays kept.
 _CRED_SCRUBBED = ("ACME_API_KEY", "ACME_ADMIN_KEY", "ACME_CONTRIBUTE_KEY", "ACME_PASSWORD",
-                  "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID", "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY")
-_CRED_KEPT = ("EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID", "WORLD_PATH")
+                  "ACME_SECRET",
+                  "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID", "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY",
+                  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+_CRED_KEPT = ("EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID", "MIND_AWS_SECRET_ACCESS_KEY",
+              "WORLD_PATH")
 
 
 def test_credential_shapes_scrubbed_and_siblings_kept():

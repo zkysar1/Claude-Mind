@@ -6,8 +6,10 @@ THE DEFECT. Since GATE_FIRINGS_SEGMENTED=1 the flush writes
 directory. `core/config/store-hygiene.yaml` G5 declares the retention policy
 for this store -- mode cap, by age, retention_days 40 -- but its `path:` names
 the LEGACY basename, so nothing bounds the segments and they accumulate
-forever. The legacy file drains under G5 over 40 days and then sits empty while
-the real store grows unbounded beside it.
+forever. The legacy file was meant to drain under G5 over 40 days; it never did,
+because a cap on this snapshot-blacklisted store is refused (g-115-8978). So this
+script also expires the LEGACY file, whole, once its newest row is past the
+window (g-115-13537, `legacy_newest`), and G5's sweep entry is disabled.
 
 WHY A SEPARATE SCRIPT AND NOT A jsonl_hygiene EXTENSION. Resolved by
 MEASUREMENT, not preference (echo, 2026-09-16, recorded on g-358-10):
@@ -156,6 +158,61 @@ def expired_segments(meta_dir: Path, cutoff: _dt.date):
     return [(d, p) for d, p in _all_segments(meta_dir) if d < cutoff]
 
 
+_TAIL_BYTES = 256 * 1024
+
+
+def _row_date(line: str):
+    """The date of one store row's `ts`, or None when the row has no readable one."""
+    try:
+        return _dt.date.fromisoformat(str(json.loads(line).get("ts"))[:10])
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def legacy_newest(path: Path, cutoff: _dt.date) -> dict:
+    """How the LEGACY file stands against `cutoff` ().
+
+    The legacy file is the store's first shape: every writer moved to the date
+    segments on 2026-08-17, so once its writes stop it is expired in whole, like a
+    segment, on the day its NEWEST row passes the window. Until then it is kept.
+
+    The newest row is the max `ts` over the WHOLE file. The tail is read first only
+    because it is cheap: the union merge keeps the file chronological and every
+    append is stamped now, so a tail row inside the window proves the file is not
+    expired. A tail that reads old is never trusted alone: the whole file is then
+    scanned, and any row whose date cannot be read keeps the file (fail-closed,
+    since this decision deletes).
+    """
+    out = {"present": path.is_file(), "newest": None, "scan": None,
+           "undated_rows": 0, "expired": False}
+    if not out["present"]:
+        return out
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        fh.seek(max(0, size - _TAIL_BYTES))
+        tail = fh.read().decode("utf-8", errors="replace").splitlines()
+    if size > _TAIL_BYTES:
+        tail = tail[1:]   # the first line is cut by the seek
+    dates = [d for d in (_row_date(ln) for ln in tail if ln.strip()) if d]
+    if dates and max(dates) >= cutoff:
+        out.update(newest=max(dates).isoformat(), scan="tail")
+        return out
+    newest, undated = None, 0
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        for ln in fh:
+            if not ln.strip():
+                continue
+            d = _row_date(ln)
+            if d is None:
+                undated += 1
+            elif newest is None or d > newest:
+                newest = d
+    out.update(newest=newest.isoformat() if newest else None, scan="full",
+               undated_rows=undated)
+    out["expired"] = newest is not None and newest < cutoff and undated == 0
+    return out
+
+
 def _md5(p: Path) -> str:
     h = hashlib.md5()
     with p.open("rb") as fh:
@@ -213,12 +270,15 @@ def _write_receipt(archive_dir: Path, records: list, cutoff: _dt.date,
     lines = [
         f"# RECEIPT - expired gate-firings date segments, {stamp}",
         "",
-        f"WHAT: {len(records)} whole date segment(s) removed from `{meta_dir}` by "
-        "`core/scripts/gate-firings-segments-expire.py --apply` (g-358-10).",
+        f"WHAT: {len(records)} whole file(s) of the gate-firings store removed from "
+        f"`{meta_dir}` by `core/scripts/gate-firings-segments-expire.py --apply` "
+        "(g-358-10): date segments, and the legacy `gate-firings.jsonl` when it is "
+        "listed (g-115-13537).",
         "",
         f"WHY: store-hygiene G5 declares retention_days={days} for the gate-firings "
-        f"store, so today's expiry cutoff is {cutoff.isoformat()}. Every file listed "
-        "below is dated strictly before that cutoff. Segments dated ON the cutoff are "
+        f"store, so today's expiry cutoff is {cutoff.isoformat()}. Every segment listed "
+        "below is dated strictly before that cutoff, and the legacy file, when listed, "
+        "has no row dated on or after it. Segments dated ON the cutoff are "
         "kept - the window's margin deliberately includes the boundary day.",
         "",
         "HOW: the store copy of each file, where one existed, was read back first and "
@@ -289,6 +349,12 @@ def main(argv=None) -> int:
 
     present = _all_segments(meta_dir)
     expired = expired_segments(meta_dir, cutoff)
+    # The legacy file joins the same archive -> verify -> delete path once its
+    # newest row is past the window (): see legacy_newest.
+    legacy_path = Path(meta_dir) / _gate_log.LEGACY_STORE_NAME
+    legacy = legacy_newest(legacy_path, cutoff)
+    if legacy["expired"]:
+        expired.append((_dt.date.fromisoformat(legacy["newest"]), legacy_path))
 
     rep = {
         "meta_dir": str(meta_dir), "retention_days": days,
@@ -301,6 +367,7 @@ def main(argv=None) -> int:
         "oldest_segment": present[0][1].name if present else None,
         "expired": [p.name for _, p in expired],
         "expired_count": len(expired),
+        "legacy": legacy,
         "applied": False, "archived": [], "deleted": [], "receipt": None,
         "errors": [],
     }

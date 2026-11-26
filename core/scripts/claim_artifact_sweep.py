@@ -161,7 +161,7 @@ def _windows(text, tokens, radius):
         window = "\n".join(lines[lo:hi])
         wl = window.lower()
         near = [t for t in tokens if t.lower() in wl]
-        hits.append((i + 1, window, sorted(set(near)), lines[i].strip()))
+        hits.append((i + 1, window, sorted(set(near)), lines[i].strip(), (lo + 1, hi)))
     return hits
 
 
@@ -174,7 +174,8 @@ def _merge_adjacent(hits, gap=6):
     for h in hits[1:]:
         if h[0] - out[-1][0] <= gap:
             prev = out[-1]
-            out[-1] = (prev[0], prev[1], sorted(set(prev[2]) | set(h[2])), prev[3])
+            out[-1] = (prev[0], prev[1], sorted(set(prev[2]) | set(h[2])), prev[3],
+                       (prev[4][0], max(prev[4][1], h[4][1])))
         else:
             out.append(h)
     return out
@@ -231,8 +232,11 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
             txt = _read(p)
             if txt is None:
                 continue
-            for ln, window, matched, line in _merge_adjacent(_windows(txt, tokens, radius)):
-                verdict, why = classify(window, matched, tokens, min_tokens)
+            lines = txt.splitlines()
+            for ln, window, matched, line, span in _merge_adjacent(_windows(txt, tokens, radius)):
+                # The retraction marker is searched over the SAME span the tokens were counted over
+                # (): a marker inside a later merged hit's window used to be invisible.
+                verdict, why = classify("\n".join(lines[span[0] - 1:span[1]]), matched, tokens, min_tokens)
                 rec["hits"].append({
                     "surface": name,
                     "path": str(p.relative_to(label_root or PROJECT_ROOT))
@@ -242,6 +246,7 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
                     "why": why,
                     "matched_tokens": matched,
                     "excerpt": line[:240],
+                    "span_lines": f"{span[0]}-{span[1]}",
                     "correction_shape": correction_shape(name),
                 })
         surfaces[name] = rec
@@ -303,6 +308,9 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
     # surface none of the above reads; a stale claim in a daemon comment was
     # found by hand scan only. Missing root reads UNREADABLE like every text surface.
     add_text_surface("mind_api", PROJECT_ROOT / "mind_api", ["src/**/*.py", "tests/**/*.py"])
+    # : the domain scripts (world/scripts) were read only when a caller passed
+    # --product-repo; a closure that swept the default surfaces left live copies standing in them.
+    add_text_surface("world_scripts", WORLD_DIR / "scripts", ["**/*.py", "**/*.sh"], WORLD_DIR)
 
     add_jsonl_surface("reasoning_bank", WORLD_DIR / "reasoning-bank.jsonl",
                       ["title", "content", "when_to_use", "failure_lesson"])
@@ -421,6 +429,8 @@ def main():
                 loc = f":{h['line']}" if h["line"] else ""
                 print(f"    [{h['surface']}] {h['path']}{loc}")
                 print(f"       {h['excerpt']}")
+                if h.get("span_lines"):
+                    print(f"       tokens counted and marker searched over lines {h['span_lines']}")
                 print(f"       why: {h['why']}")
                 print(f"       fix: {h['correction_shape']}")
             if len(res["asserts"]) > args.show:

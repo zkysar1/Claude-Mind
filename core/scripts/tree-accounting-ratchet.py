@@ -23,6 +23,15 @@ reads as unlinked), and it never trips the hard gate until it has matured
 verify-learning check matches that shape anywhere in the output, so this key's verdict
 would answer for the census's.
 
+Definition history of ``tree_unlinked_files`` (audit-baselines.md, "Correcting a baseline"):
+2026-11-24, g-115-15245. The reach now passes through an archive or receipt that a registered
+body reaches (a ledger links the rollup that holds its older lines, the rollup links each cut),
+and a retirement stub is never listed wherever it sits. Under the earlier definition the cuts
+read unlinked: 72 on the day it changed against 10 under this one, 61 files reached through a
+followed archive and 1 stub dropped, none added. The floor only moves down, so the first box to
+record under this definition lowers it, and a box still on the old code reads above that floor
+until it takes this change.
+
 Verdicts follow core/config/conventions/audit-baselines.md (seeded, stable, ratcheted,
 regressed), plus ``skipped`` when the reading cannot be trusted: the audit failed, its
 orphan block errored, or its registry baseline degraded to the lagging local mirror,

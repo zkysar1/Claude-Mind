@@ -987,14 +987,14 @@ def _log_unstructured_defer_override(goal_id, defer_reason_text, justification):
               file=sys.stderr)
     return result
 
-def _extract_defer_date(defer_reason_text: str) -> dict:
-    """Extract structured deferred_until from a defer_reason narrative.
+def _regate_defer_until(existing, defer_reason_text: str) -> dict:
+    """What a defer_reason write does to deferred_until: gates.defer_date.regate.
 
-    Delegates to gates.defer_date.extract — pure regex, never raises.
-    Origin: LifingPolls plan item 5 (2026-05-08).
+    Delegates to the pure gate (never raises). Origin: LifingPolls plan item 5
+    (2026-05-08, extraction); g-115-5131 (re-gate a lapsed deferred_until).
     """
-    from gates.defer_date import extract
-    return extract(defer_reason_text)
+    from gates.defer_date import regate
+    return regate(existing, defer_reason_text)
 
 def _emit_streak_break_signal(goal_id: str, expected_interval: float,
                                actual_elapsed: float,
@@ -3144,12 +3144,15 @@ def cmd_update_goal(args):
                 # into prose without setting the structured time gate, leaving
                 # the goal-selector and aspirations-precheck re-probe sweep
                 # unable to act on the implied date mechanically. Skips when
-                # deferred_until is already set (caller-supplied wins).
-                if not goal.get("deferred_until"):
-                    extracted = _extract_defer_date(str(value))
-                    if extracted.get("matched"):
-                        goal["deferred_until"] = extracted["deferred_until"]
-                        _log_defer_date_extraction(goal_id, value, extracted)
+                # deferred_until is already set and still in the future
+                # (caller-supplied wins); a LAPSED gate is re-derived from the
+                # new text or cleared (, gates.defer_date.regate).
+                _rg = _regate_defer_until(goal.get("deferred_until"), str(value))
+                if _rg["action"] in ("set", "replace"):
+                    goal["deferred_until"] = _rg["deferred_until"]
+                    _log_defer_date_extraction(goal_id, value, _rg["extracted"])
+                elif _rg["action"] == "clear":
+                    goal["deferred_until"] = None
             else:
                 goal["defer_reason_set_at"] = None
                 # Clearing defer_reason drops its structured companion.

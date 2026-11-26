@@ -47,7 +47,7 @@ HOOKS = (
     "owncloud-push-on-write.sh",
     "uncommitted-edits-record.sh",
     "zakcode-session-end-hook.sh",
-    "parked-body-gate.sh",   # its `stamp` mode only, which reads the prompt in bash before deciding whether to start Python
+    "parked-body-gate.sh",   # both modes, in bash before Python: `stamp` reads the prompt, the bare PreToolUse call reads the session id (early exit)
 )
 # The exit status each end-to-end hook is documented to return on an empty payload. zakcode's is the "skipped" exit 2 its header lists.
 E2E_RC = {
@@ -384,15 +384,16 @@ def _settings_grants():
 def _grant(script):
     """The grant, read from the place that owns it. Three hooks are not registered under their own name."""
     if script == "parked-body-gate.sh":
-        # Only its `stamp` mode reads stdin in bash, registered WITH the argument (UserPromptSubmit), which the end-of-command
-        # match in _settings_grants does not take; the bare registrations it does take are the PreToolUse mode, which never reads.
+        # Both modes read stdin in bash. `stamp` (UserPromptSubmit) is registered WITH the argument, which the end-of-command match in
+        # _settings_grants does not take; the bare registrations it does take are the PreToolUse mode, whose early exit reads the session id.
+        # The ceiling has to clear the smaller of the two grants.
         with open(SETTINGS, encoding="utf-8") as fh:
             settings = hook_registry.effective_settings(json.load(fh))
         stamps = [hook.get("timeout") for matchers in (settings.get("hooks") or {}).values() for matcher in matchers or []
                   for hook in matcher.get("hooks") or []
                   if str(hook.get("command") or "").strip().endswith("parked-body-gate.sh stamp")]
         assert len(stamps) == 1 and isinstance(stamps[0], (int, float)), stamps
-        return float(stamps[0])
+        return float(min(stamps[0], _settings_grants()["parked-body-gate.sh"]))
     if script == "uncommitted-edits-record.sh":
         # Run inline from tree-sync-check.sh (`echo "$input" | ... uncommitted-edits-record.sh`), so it spends that hook's grant.
         return _settings_grants()["tree-sync-check.sh"]

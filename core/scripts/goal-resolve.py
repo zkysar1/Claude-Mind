@@ -61,14 +61,15 @@ import argparse
 import gzip
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _goal_census import census_evicted_ids  # noqa: E402
-
-GOAL_ID_RE = re.compile(r"^g-\d+-\d+$")
+from _goal_census import census_evicted_ids, evicted_superseded_by_of  # noqa: E402
+# The id grammar has ONE owner. A hand-copied ^g-\d+-\d+$ here read every decomposition
+# child (g-NNN-NN-x) and every g-xw-* id as "invalid-id" while the record sat in the
+# store ().
+from goal_id_patterns import GOAL_ID_ANCHORED as GOAL_ID_RE  # noqa: E402
 
 
 def _world():
@@ -93,8 +94,21 @@ def _iter_aspirations(world, fname):
 
 
 def resolve(goal_id, world=None):
-    """-> dict with disposition/status/source. Never raises on a missing store."""
+    """-> dict with disposition/status/source. Never raises on a missing store.
+    Adds `superseded_by` when the record or the eviction census carries one: an
+    archive row can be a snapshot older than the pointer (g-115-15791)."""
     world = world or _world()
+    out = _resolve_record(goal_id, world)
+    if not out.get("superseded_by"):
+        for fname in ("aspirations.jsonl", "aspirations-archive.jsonl"):
+            t = evicted_superseded_by_of(_iter_aspirations(world, fname), goal_id)
+            if t:
+                out["superseded_by"] = t
+                break
+    return out
+
+
+def _resolve_record(goal_id, world):
     # The eager pull never re-pulls an archive, so a stale copy would turn an
     # archived goal into "unknown", a false negative ().
     from pathlib import Path
@@ -111,6 +125,7 @@ def resolve(goal_id, world=None):
                     out.update(disposition=disp, status=g.get("status"),
                                aspiration_id=asp.get("id"), source=fname,
                                title=g.get("title"),
+                               superseded_by=g.get("superseded_by") or None,
                                outcome_note=g.get("outcome_note") or "",
                                # Who closed it. A record joined to this goal after
                                # its aspiration was archived reads the closer here
@@ -233,7 +248,8 @@ def main(argv=None):
     for gid in a.goal_id:
         if not GOAL_ID_RE.match(gid):
             results.append({"goal_id": gid, "disposition": "invalid-id",
-                            "error": "expected g-NNN-NN"})
+                            "error": "expected g-NNN-NN or g-NNN-NN-a "
+                                     "(grammar: goal_id_patterns.py)"})
             continue
         r = resolve(gid, world)
         if a.recover and r["disposition"] in ("evicted", "unknown"):
@@ -249,6 +265,8 @@ def main(argv=None):
                                        r.get("aspiration_id") or ""))
         if r.get("title"):
             print("               title: %s" % r["title"][:100])
+        if r.get("superseded_by"):
+            print("               superseded_by: %s" % r["superseded_by"])
         rec = r.get("recovery")
         if rec:
             if rec.get("recovered"):

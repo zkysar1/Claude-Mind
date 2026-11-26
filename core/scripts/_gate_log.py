@@ -29,7 +29,9 @@ leaked ~16 read-intent-verbs records per suite run since 2026-05-17; the first
 run of test_target_state_removal_intent.py wrote 17 removal-intent-verbs
 records — g-248-101 discovery). Tests that POSITIVELY assert on firing records
 (test_layer_d_telemetry.py) opt out via GATE_LOG_ALLOW_PYTEST=1 with their
-destination redirected to a tmp meta dir. The env guard covers in-process
+destination redirected to a tmp meta dir; under pytest the opt-out writes ONLY
+below the temp root (g-115-13537), because a flag set at module import stays on
+for the whole process and reaches children whose META_DIR is the real store. The env guard covers in-process
 imports and subprocess children (both inherit pytest's environment); hermetic
 daemon fixtures are covered separately by their tmp project-root isolation.
 
@@ -231,6 +233,16 @@ def _spool_active():
     return _os.environ.get("STORAGE_BACKEND", "").strip().lower() == "own-cloud"
 
 
+def _under_temp_root(dest):
+    """True when `dest` sits below the system temp root, where pytest's tmp_path
+    and the tempfile module put a test's tmp meta dir. Compared after realpath and
+    normcase, so a Windows drive-letter or case difference cannot misplace it."""
+    import tempfile as _tempfile
+    root = _os.path.normcase(_os.path.realpath(_tempfile.gettempdir()))
+    path = _os.path.normcase(_os.path.realpath(str(dest)))
+    return path.startswith(root.rstrip(_os.sep) + _os.sep)
+
+
 def _hash_payload(payload):
     if payload is None:
         return None
@@ -398,6 +410,18 @@ def log(
                 dest = None
         if dest is None:
             dest = META_DIR
+        # The opt-in's OTHER half, enforced (): GATE_LOG_ALLOW_PYTEST
+        # re-enables writes for a test that asserts on its firings IN A TMP META
+        # DIR, and that second half was only a docstring promise. A test module
+        # that sets the flag at import leaves it on for the whole pytest process,
+        # every later test and every child it spawns, whose META_DIR is the real
+        # store. Measured on one box 2026-11-25: one such file added 10 rows to the
+        # shared legacy file in one run, and the rows with no session rose from
+        # 3,221 in September to 35,430 in October after the first such file landed
+        # (2026-09-25). So under pytest only a destination below the temp root
+        # (where tmp_path and tempfile both live) is written.
+        if _os.environ.get("PYTEST_CURRENT_TEST") and not _under_temp_root(dest):
+            return
         if _spool_active():
             # O(1) hot path: one lockless local append; the flush tick
             # batches records into the shared store (see _SPOOL_NAME note).

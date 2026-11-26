@@ -454,11 +454,12 @@ def test_a_long_uncovered_gate_list_is_capped_but_still_counted():
         "uncovered_gate_goals=12: " + ", ".join(ids[:8]) + " (+4 more)"]
 
 
-def test_the_ids_kind_is_registered_on_one_lane_only():
-    """`ids` is this battery's own finds kind; pin where it is used so a second
-    lane adopting it (or this one losing it) is a deliberate edit."""
+def test_the_ids_kind_is_registered_on_two_lanes_only():
+    """`ids` is this battery's own finds kind; pin where it is used so a lane adopting it
+    (or one losing it) is a deliberate edit. precheck-eval adopted it for g-115-7285: its
+    finding names the flags, because a bare count hid which one mandates an action."""
     users = [l["name"] for l in mb.LANES if l["finds"].get("ids")]
-    assert users == ["precondition-defer-recheck"]
+    assert users == ["precheck-eval", "precondition-defer-recheck"]
 
 
 # ── : the corpus-scaling lane carries a per-lane timeout override ──
@@ -621,13 +622,27 @@ def test_the_working_set_and_its_counters_do_not_move_the_precondition_fingerpri
     assert fp(dict(grown, would_clear=["g-353-44"])) != fp(base)
 
 
+def test_precheck_eval_names_its_flags_so_a_mandated_one_does_not_read_as_a_count():
+    """ / guard-7335: `flags=2` was byte-identical for a flag that mandates an action
+    (`temp-pressure:temp_drain_stalled` = invoke /drain-temp THIS iteration) and a report-only
+    one, and the mandated one was disposed as a standing no-op. The finding now names them."""
+    flags = ["consolidation:stalled_aspirations", "temp-pressure:temp_drain_stalled"]
+    got = _medium_findings({"precheck-eval.sh": {"flags": flags, "results": {}}})
+    assert got["precheck-eval"]["detail"] == [
+        "flags=2: consolidation:stalled_aspirations, temp-pressure:temp_drain_stalled"]
+    many = ["f-%d" % i for i in range(mb._IDS_SHOWN + 3)]
+    shown = _medium_findings({"precheck-eval.sh": {"flags": many, "results": {}}}
+                             )["precheck-eval"]["detail"][0]
+    assert shown.endswith("(+3 more)") and "f-%d" % (mb._IDS_SHOWN - 1) in shown
+    assert "f-%d" % mb._IDS_SHOWN not in shown, "the cap is named, never silent"
+
+
 def test_precheck_eval_is_never_fingerprinted_so_a_mandated_flag_cannot_read_as_settled():
-    """guard-7335: `temp-pressure:temp_drain_stalled` means invoke /drain-temp THIS iteration
-    and renders as the same `flags=N` a report-only flag does. A no-op recorded against it
-    would read as settled on the entries after, so the lane files no fingerprint at all and
-    its finding prints in full every entry -- the behaviour before the ledger. What would
-    change this is g-115-7285 classifying the flags into those that hold and those that
-    call for action."""
+    """guard-7335: `temp-pressure:temp_drain_stalled` means invoke /drain-temp THIS iteration.
+    A no-op recorded against it would read as settled on the entries after while the flag
+    stands, so the lane files no fingerprint at all and its finding prints in full every
+    entry -- the behaviour before the ledger. What would change this is g-115-7285
+    classifying the flags into those that hold and those that call for action."""
     got = _medium_findings({"precheck-eval.sh": {"flags": ["temp-pressure:temp_drain_stalled"],
                                                  "results": {}}})
     assert list(got) == ["precheck-eval"], "the finding itself still fires"

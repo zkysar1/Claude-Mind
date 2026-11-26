@@ -57,7 +57,12 @@ CLOSER_ROLE_KEY = "evicted_by_closer_role"
 # The census keys holding {bucket: [goal-ids]}: unioned by the cross-box merge,
 # and dropped from the compact summary's shell, where unbounded id sets would
 # starve the goal rows.
-CENSUS_ID_SET_KEYS = ("evicted_ids", CLOSER_ROLE_KEY)
+# : the forward pointer of an evicted superseded goal, {target: [ids]}.
+# The record dies at eviction and the archive row is a snapshot from the
+# aspiration's archive time, so superseded_by survives nowhere else.
+SUPERSEDED_BY_KEY = "evicted_superseded_by"
+
+CENSUS_ID_SET_KEYS = ("evicted_ids", CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY)
 
 
 def _census_id_sets(asp, key):
@@ -96,6 +101,23 @@ def census_closer_role_ids(asp):
     `completed_by_role` (g-375-38). It holds only goals evicted since that change:
     an earlier eviction kept no role, so it says nothing about older closures."""
     return _census_id_sets(asp, CLOSER_ROLE_KEY)
+
+
+def census_superseded_by(asp):
+    """Return {target-goal-id: [sorted evicted goal-ids]} for evicted goals that
+    carried a superseded_by pointer (g-115-15791). Only goals evicted since that
+    change (or restored by the evictor's --restore-superseded-by) are listed."""
+    return _census_id_sets(asp, SUPERSEDED_BY_KEY)
+
+
+def evicted_superseded_by_of(items, goal_id):
+    """The superseded_by target recorded for evicted `goal_id` in any aspiration of
+    the ALREADY-LOADED `items`, else None. Like evicted_status_in, it opens no store."""
+    for asp in items:
+        for target, ids in census_superseded_by(asp).items():
+            if goal_id in ids:
+                return target
+    return None
 
 
 def all_evicted_ids(asp):

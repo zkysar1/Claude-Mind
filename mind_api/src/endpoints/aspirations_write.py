@@ -192,7 +192,7 @@ from gates.credential_enum import (  # noqa: E402
     check as _check_credential_enum,
     refusal_message as _credential_enum_refusal,
 )
-from gates.defer_date import extract as _extract_defer_date  # noqa: E402
+from gates.defer_date import regate as _regate_defer_until  # noqa: E402
 from _work_class import resolve as _resolve_work_class  # noqa: E402
 from _goal_source import apply_default as _apply_goal_source_default  # noqa: E402
 
@@ -718,7 +718,8 @@ def _head_etag_fast_path(be, key: str, live_path: Path, asp_id: str, goal_id: st
 
 
 def _verify_claim_persisted(live_path: Path, asp_id: str, goal_id: str,
-                            agent_name: str) -> bool:
+                            agent_name: str,
+                            claim_sid: Optional[str] = None) -> bool:
     """never-success-without-persistence invariant for claim() ().
 
     The add_goal guard checks goal EXISTENCE; a lost CLAIM leaves the goal
@@ -733,13 +734,23 @@ def _verify_claim_persisted(live_path: Path, asp_id: str, goal_id: str,
     — goal present with ``claimed_by != agent_name``, or goal absent entirely
     (a clean read that lacks the goal also lacks the claim). Local backend
     and every read/parse failure assume persisted (True).
+
+    claim_sid (g-115-8090): claimed_by is the AGENT name, which every Body of
+    one agent shares, so a peer Body's claim that landed over this one in the
+    same instant reads as persisted on the name alone. When the caller sent a
+    session id, the read-back must also carry THAT sid in claimed_by_sid;
+    another sid there is a claim that did not survive, and the caller is told
+    at claim time instead of at its first commit.
     """
     status, g = _authoritative_goal_lookup(live_path, asp_id, goal_id)
     if status == "no-verify":
         return True
     if status == "goal-absent":
         return False
-    return (g or {}).get("claimed_by") == agent_name
+    g = g or {}
+    if g.get("claimed_by") != agent_name:
+        return False
+    return not claim_sid or g.get("claimed_by_sid") == claim_sid
 
 
 # Critical update-goal fields: a swallowed PUT on one of these time-travels
@@ -2660,6 +2671,26 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "error": "defer_self_artifact",
                 "gate": "defer-self-artifact",
                 "gate_output": _sa,
+            }, status=400), None, None
+
+    # Layer 0c: self-budget (follows ). A defer whose premise is the
+    # WRITER's own context budget hides the goal from every Body until
+    # defer_reason_set_at + 120 h once its time passes, and each not-due release
+    # renews that clock; the worker loop's tool for that release is
+    # --reason-kind other. Same trigger (the FIELD), the same single override
+    # and fail-open as Layers 0 and 0b. Refusal only: no advisory half below.
+    if field == "defer_reason" and value not in (None, ""):
+        try:
+            from gates.defer_self_budget import evaluate as _budget_eval
+            _sb = _budget_eval(goal_id, value)
+        except Exception:
+            _sb = None  # fail OPEN — a gate that cannot run must not block
+        if _sb and _sb.get("refuse") and not _header_override(
+                ctx, "X-Mind-Force-Defer"):
+            return Response.json({
+                "error": "defer_self_budget",
+                "gate": "defer-self-budget",
+                "gate_output": _sb,
             }, status=400), None, None
 
     # Capability gate fires ONLY on NARRATIVE defer_reason writes. Structured
@@ -4922,8 +4953,14 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     # Auto-pair narrative defer_reason with structured
                     # deferred_until. Skipped when caller-supplied
                     # deferred_until is already set (caller wins).
-                    if not goal.get("deferred_until"):
-                        extracted = _extract_defer_date(str(value))
+                    # : a gate that has already LAPSED is re-derived
+                    # from the new text, or cleared (gates.defer_date.regate).
+                    _rg = _regate_defer_until(
+                        goal.get("deferred_until"), str(value))
+                    if _rg["action"] == "clear":
+                        goal["deferred_until"] = None
+                    if _rg["action"] in ("set", "replace"):
+                        extracted = _rg["extracted"]
                         if extracted.get("matched"):
                             goal["deferred_until"] = extracted["deferred_until"]
                             # Audit trail (PR 7j housekeeping). Mirror of
@@ -6018,6 +6055,35 @@ def complete(ctx) -> "Response":  # type: ignore[name-defined]
             if rehome_err is not None:
                 return rehome_err
 
+            # : force skips the recurring and unfinished guards but must not
+            # archive an aspiration that is LIVE right now: one that holds a claimed or
+            # in-progress goal, or was selected in the last 2 hours. The 2026-11-06
+            # force-complete of asp-115 landed 6 min after its last selection while it
+            # held a worker's claim. The audited bypass is --confirm-active "<reason>".
+            if force:
+                confirm_active = _header_override(ctx, "X-Mind-Confirm-Active")
+                live_held = [
+                    g for g in asp.get("goals", [])
+                    if g.get("status") not in _TERMINAL_GOAL_STATUSES
+                    and (g.get("status") == "in-progress" or g.get("claimed_by"))
+                ]
+                recently_selected = False
+                try:
+                    _ls = asp.get("last_selected")
+                    if _ls:
+                        recently_selected = (datetime.now() - datetime.fromisoformat(str(_ls))).total_seconds() < 7200
+                except (ValueError, TypeError):
+                    recently_selected = False
+                if (live_held or recently_selected) and not confirm_active:
+                    held_ids = ", ".join(g.get("id", "?") for g in live_held) or "none"
+                    return Response.error(409, "force_on_active_aspiration",
+                        f"{asp_id} is live: claimed or in-progress goals [{held_ids}], "
+                        f"selected within the last 2 hours: {recently_selected}. "
+                        f"force=true would archive it under a running Body. "
+                        f"Pass --confirm-active \"<reason>\" (audited) if this is intended.")
+                if (live_held or recently_selected) and confirm_active:
+                    warnings.append(f"force-complete of live {asp_id} confirmed: {confirm_active}")
+
             # Intent-satisfied pathway
             if intent_block is not None:
                 config = _load_intent_satisfaction_config(ctx.paths.project_root)
@@ -6954,6 +7020,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
     agent = _agent_name(ctx)
     had_claim = False
     nonholder_warning = None
+    budget_retype_note = None
 
     try:
         with file_locks.locked(live_path):
@@ -7144,12 +7211,17 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 # (hidden per box only) when the claim gate's own question says the
                 # standing lane rule excludes this goal for the releasing agent.
                 entry_kind = _lane_decline_kind(entry_kind, agent, goal, ctx)
+                requested_kind = entry_kind
+                entry_kind, budget_retype_note = _self_budget_release_kind(
+                    entry_kind, release_reason)
                 released_at = datetime.now().isoformat(timespec="seconds")
 
                 negatives.append({
                     "box": box,
                     "agent": agent,
                     "kind": entry_kind,
+                    **({"kind_requested": requested_kind}
+                       if entry_kind != requested_kind else {}),
                     #  (echo, 2026-09-01): cap raised 500 -> 2000
                     # AND truncation made VISIBLE. The list is ALREADY bounded to
                     # 20 entries below, so this per-entry cap was redundant growth
@@ -7274,9 +7346,9 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
         except Exception:
             pass
 
+    _warnings = [w for w in (nonholder_warning, budget_retype_note) if w]
     return Response.json({"ok": True, "goal": goal, "had_claim": had_claim,
-                          "warnings": ([nonholder_warning]
-                                       if nonholder_warning else None)})
+                          "warnings": _warnings or None})
 
 
 def _audit_cross_lane_claim_inline(ctx, *, goal_id: str,
@@ -7472,6 +7544,36 @@ def _lane_decline_kind(entry_kind, agent, goal, ctx):
         print(f"[daemon release] WARN: lane-decline retype raised, keeping kind "
               f"{entry_kind}: {type(err).__name__}: {err}", file=sys.stderr)
         return entry_kind
+
+
+def _self_budget_release_kind(entry_kind, reason):
+    """: `not-due` -> `other` when the release reason names the releaser's
+    own context budget (the defer-self-budget phrases). Returns (kind, note|None).
+
+    A not-due release hides the goal from EVERY box for 2 h
+    (reducer_selection_policy.latest_not_due_release_at) and renews a structured
+    defer's clock. A Body's window is a fact about that Body, not the goal: `other`
+    skips only the releasing box for 1 h. Measured 2026-11-24: one box wrote 182 of
+    the 195 budget-phrased not-due reasons on record, 7 of them in 9 minutes after
+    the defer gate (gates/defer_self_budget.py) refused the defer half. Fails open
+    (guard-1977): any error keeps the kind as given."""
+    if entry_kind != "not-due":
+        return entry_kind, None
+    try:
+        from gates.defer_self_budget import budget_phrases
+        phrases = budget_phrases(reason)
+    except Exception as err:
+        print(f"[daemon release] WARN: self-budget retype raised, keeping kind "
+              f"{entry_kind}: {type(err).__name__}: {err}", file=sys.stderr)
+        return entry_kind, None
+    if not phrases:
+        return entry_kind, None
+    return "other", (
+        "release kind not-due was recorded as other: the reason names this Body's own "
+        "context (" + ", ".join("'" + p + "'" for p in phrases) + "), and the next Body "
+        "starts with a fresh window. This box skips the goal for 1 h; every other box may "
+        "take it now. Use --reason-kind other for a release like this; not-due is for a "
+        "gate in the world, named without the budget premise.")
 
 
 def _audit_lane_pin_override_inline(ctx, *, goal_id: str, agent_claiming: str,
@@ -9597,7 +9699,8 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
         # already-in-progress.
         _persisted, _mismatches = _verify_transition_persisted(
             live_path, claimed_asp_id, goal_id,
-            {"claimed_by": agent_name, "status": "in-progress"})
+            {"claimed_by": agent_name, "status": "in-progress",
+             **({"claimed_by_sid": claim_sid} if claim_sid else {})})
         if not _persisted:
             import sys
             _detail = _format_transition_mismatches(_mismatches)
@@ -9611,7 +9714,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                 f"to the authoritative store (own-cloud claim-loss, g-115-2306); "
                 f"retry the claim [{_detail}]")
     elif not _verify_claim_persisted(live_path, claimed_asp_id, goal_id,
-                                     agent_name):
+                                     agent_name, claim_sid):
         import sys
         print(f"[daemon claim] WRITE-LOSS DETECTED: claim of {goal_id} by "
               f"{agent_name} returned success-shaped but claimed_by is absent "

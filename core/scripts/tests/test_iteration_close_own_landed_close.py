@@ -8,6 +8,7 @@ test_iteration_close_completed_elsewhere.py: the real functions are extracted an
 real goal-store-resolve.py runs, only the store read is faked.
 """
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -119,3 +120,68 @@ def test_the_real_close_run_a_second_time_exits_3_and_posts_nothing(tmp_path):
     assert f"{G369} is already closed by this session" in p.stderr
     assert "Select the next goal" in p.stderr
     assert not (tmp_path / "board-posts").exists()
+
+
+
+# ---------------------------------------------- a RECURRING goal this session already closed ()
+#
+# A recurring goal reads pending again after its close, so the completed-by-self reading above never
+# saw it and a second "--phase verify" reached complete-by: achievedCount, currentStreak and
+# lastAchievedAt advanced again for one pass (offline at origin/main: 2 -> 3 on recurring-close.sh,
+# 3 -> 4 on the verify after it). With no claim time known the resolver answers from the record
+# (repeat_close); the guard turns that answer into the same refusal, in its own words.
+
+def _repeat(**over):
+    """A recurring goal as it reads a minute after THIS session's close landed: claim popped, status
+    pending, the closer and the outcome class stamped, lastAchievedAt inside the interval."""
+    row = _g369(status="pending", recurring=True, interval_hours=6, outcome_class="routine",
+                lastAchievedAt=(datetime.now() - timedelta(minutes=1)).isoformat(timespec="seconds"))
+    row.pop("completed_at", None)
+    row.update(over)
+    return row
+
+
+def test_a_recurring_goal_this_session_just_closed_is_refused_with_its_own_message(tmp_path):
+    p = _run(tmp_path, [_repeat()])
+    assert "REFUSE_RC=1" in p.stdout, p.stdout + p.stderr
+    assert f"{G369} is a RECURRING goal this session already closed" in p.stderr
+    assert "inside its 6.0 h interval) and nothing has claimed it since" in p.stderr
+    assert "achievedCount, currentStreak and lastAchievedAt did not move" in p.stderr
+    assert "Nothing to retry or revert" in p.stderr and "Revert (mark pending)" not in p.stderr
+
+
+@pytest.mark.parametrize("over", [
+    {"status": "in-progress", "claimed_by": "alpha", "claimed_by_sid": COMPLETER,
+     "claimed_at": lambda: (datetime.now() - timedelta(seconds=30)).isoformat(timespec="seconds")},
+    {"outcome_class": None},
+    {"completed_by_sid": TAKER_ENV},
+    {"lastAchievedAt": (datetime.now() - timedelta(hours=7)).isoformat(timespec="seconds")},
+    {"recurring": False},
+], ids=["claimed-first", "half-run-close", "another-sessions-close", "interval-elapsed", "not-recurring"])
+def test_a_recurring_goal_that_is_not_a_repeat_of_this_sessions_close_passes_the_guard(tmp_path, over):
+    """Each row removes one mark of a repeat. A new occurrence is claimed first; a half-run close has
+    no outcome_class and stays retryable; another session's close is that session's; after the
+    interval the selector would offer the goal again.
+
+    claimed_at is a callable so it is read when the test RUNS, beside the lastAchievedAt _repeat() stamps:
+    read at collection, a run that took over 30 s to reach this row put the claim BEFORE the close and
+    the guard refused it (g-115-15999)."""
+    over = {k: v() if callable(v) else v for k, v in over.items()}
+    p = _run(tmp_path, [_repeat(**over)])
+    assert "REFUSE_RC=0" in p.stdout, p.stdout + p.stderr
+
+
+def test_the_real_close_run_a_second_time_on_a_recurring_goal_exits_3_and_calls_no_writer(tmp_path):
+    """End to end: the real script, a recurring record this session already closed. rc 3, the
+    recurring wording, and neither counter writer was reached (recorders stand in for both)."""
+    scripts = _real_script_tree(tmp_path, [_repeat(executed_by_sid=COMPLETER)])
+    for name in ("aspirations-complete-by.sh", "aspirations-update-goal.sh"):
+        (scripts / name).unlink()
+        (scripts / name).write_text(
+            '#!/usr/bin/env bash\necho "$(basename "$0") $*" >> "$(dirname "$0")/../writer-calls"\n', encoding="utf-8")
+    p = _close(scripts, COMPLETER_ENV)
+    assert p.returncode == 3, p.stdout + p.stderr
+    assert f"{G369} is a RECURRING goal this session already closed" in p.stderr
+    assert "Select the next goal" in p.stderr
+    assert not (tmp_path / "board-posts").exists()
+    assert not (tmp_path / "writer-calls").exists(), (tmp_path / "writer-calls").read_text()

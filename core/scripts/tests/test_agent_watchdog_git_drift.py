@@ -1450,3 +1450,61 @@ def test_the_probe_remembers_the_fleet_sid_it_filed_against_and_forgets_it_on_cl
     monkeypatch.setattr(p, "_close_drift_goal", lambda: {"attempted": False, "detail": None})
     p.check()
     assert p.fleet_sid is None
+
+
+# ----------------------------------------------------------- host drive ()
+
+@pytest.fixture(autouse=True)
+def _pin_host_drive_absent(monkeypatch):
+    """The suite must not read the C: drive of the box that runs it (a Studio host
+    with a low drive would add a breach to every test above). Tests below that want
+    a reading override this pin."""
+    monkeypatch.setattr(WD, "_host_drive_free_gib", lambda *a, **k: None)
+
+
+def test_host_drive_below_floor_breaches_high(monkeypatch, tmp_path):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setattr(WD, "_host_drive_free_gib", lambda *a, **k: 9.0)
+    p = _probe(monkeypatch, _seed_repo(tmp_path))
+    events = p.check()
+    assert len(events) == 1
+    pl = events[0].payload
+    assert pl["host_drive_free_gib"] == 9.0
+    assert pl["priority"] == "HIGH"
+    assert any(b.startswith("host-drive /mnt/c=9.0GiB free (<15") for b in pl["breaches"])
+
+
+def test_host_drive_above_floor_is_silent(monkeypatch, tmp_path):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setattr(WD, "_host_drive_free_gib", lambda *a, **k: 40.0)
+    assert _probe(monkeypatch, _seed_repo(tmp_path)).check() == []
+
+
+def test_host_drive_absent_keeps_old_behaviour(monkeypatch, tmp_path):
+    """No /mnt/c (the autouse pin returns None): a root volume far under the floor
+    on the percentage half still behaves exactly as before, and nothing is added."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    assert _probe(monkeypatch, _seed_repo(tmp_path)).check() == []
+
+
+def test_host_drive_reader_is_gated_on_a_populated_mount(monkeypatch):
+    real = _real_host_drive_free_gib
+    st = type("S", (), {"f_blocks": 1000, "f_frsize": 1 << 30, "f_bavail": 25})()
+    monkeypatch.setattr(WD.os, "statvfs", lambda _m: st)
+    monkeypatch.setattr(WD.os, "listdir", lambda _m: ["Users"])
+    monkeypatch.setattr(WD.os.path, "ismount", lambda _m: True)
+    assert real() == 25.0
+    monkeypatch.setattr(WD.os.path, "ismount", lambda _m: False)
+    assert real() is None                      # an empty dir answers for the WSL root
+    monkeypatch.setattr(WD.os.path, "ismount", lambda _m: True)
+    monkeypatch.setattr(WD.os, "listdir", lambda _m: [])
+    assert real() is None
+    monkeypatch.setattr(WD.os, "listdir", lambda _m: ["Users"])
+    st.f_blocks = 0
+    assert real() is None                      # zero-size answer is not a reading
+
+
+_real_host_drive_free_gib = WD._host_drive_free_gib

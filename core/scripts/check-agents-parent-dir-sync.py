@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verify AGENTS_PARENT_DIR / SESSIONS_DIRNAME / SESSION_DIRNAME are in sync
-across all 14 declared sites per the sync-site tables in
+across all 15 declared sites per the sync-site tables in
 core/config/conventions/agent-dir-resolution.md (moved out of CLAUDE.md
 "Agent-dir Resolution" on 2026-08-17; the CLAUDE.md heading now points there).
 
@@ -27,7 +27,7 @@ from pathlib import Path
 # Canonical source — the shell helper that all bash callers source.
 CANON_PATH = "core/scripts/_paths.sh"
 
-# 14 sync sites with per-file regex extraction patterns.
+# 15 sync sites with per-file regex extraction patterns.
 # Source: core/config/conventions/agent-dir-resolution.md sync-site tables
 #         (framework-layer + inlined) — formerly CLAUDE.md "Agent-dir Resolution".
 # Format: (path, [(regex_pattern, canon_key), ...])
@@ -60,8 +60,12 @@ SITES = [
         (r'^_AGENTS_PARENT_DIR\s*=\s*"([^"]*)"', "AGENTS_PARENT_DIR"),
         (r'^_SESSIONS_DIRNAME\s*=\s*"([^"]*)"', "SESSIONS_DIRNAME"),
     ]),
-    # Inlined hot-path copies (8 sites, by-hand mirrors per IRREDUCIBLY LOCAL):
+    # Inlined hot-path copies (9 sites, by-hand mirrors per IRREDUCIBLY LOCAL):
     ("core/scripts/cleanup-stale-bindings.sh", [
+        (r'^_APD="([^"]*)"', "AGENTS_PARENT_DIR"),
+        (r'^_SDN="([^"]*)"', "SESSIONS_DIRNAME"),
+    ]),
+    ("core/scripts/parked-body-gate.sh", [
         (r'^_APD="([^"]*)"', "AGENTS_PARENT_DIR"),
         (r'^_SDN="([^"]*)"', "SESSIONS_DIRNAME"),
     ]),

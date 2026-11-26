@@ -85,6 +85,13 @@ SCHEMA = {
     # subprocess env injection. Keep `source` enum strict (world/agent only) —
     # this field is the cross-agent escape hatch.
     "cross_agent_owner": {"required": False, "type": str, "pattern": r"^[a-z][a-z0-9_-]*$"},
+    # : the session that wrote this anchor, stamped by cmd_init from
+    # MIND_SID. The AGENT-WIDE checkpoint is shared by every session of the agent
+    # that forked no working memory, and it carried no session field, so
+    # bash-agent-inject.py exported whichever sibling claimed last as MIND_GOAL_ID
+    # into every other session's Bash calls. The hook now exports from that file only
+    # when this field equals its own session id; the per-session file needs no stamp.
+    "session_id":       {"required": False, "type": str, "pattern": r"^[A-Za-z0-9._-]{1,64}$"},
 }
 
 REQUIRED_INIT_KEYS = [k for k, v in SCHEMA.items() if v["required"]]
@@ -358,6 +365,16 @@ def cmd_init(args) -> int:
                 file=sys.stderr,
             )
         payload = {k: v for k, v in payload.items() if k not in unknown}
+
+    # : stamp the writing session, so a reader of the AGENT-WIDE file can tell
+    # its own anchor from a sibling's. Skipped, never refused, when MIND_SID is unset or
+    # not the SCHEMA shape: an unstamped anchor only makes the hook abstain, while a
+    # refused init would lose the anchor for the rest of the session.
+    sid = os.environ.get("MIND_SID", "").strip()
+    if sid and "session_id" not in payload:
+        import re
+        if re.match(SCHEMA["session_id"]["pattern"], sid):
+            payload["session_id"] = sid
 
     warns = _validate_keys(payload, mode="init")
     if warns:

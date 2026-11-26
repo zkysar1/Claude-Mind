@@ -68,10 +68,14 @@ SCRUBBED_EXACT = {
     "STORAGE_DDB_LOCK_TABLE", "ENVIRONMENT_ID", "MACHINE_ID", "MACHINE_MULTI",
     "OWNCLOUD_SYNC_INTERVAL", "OWNCLOUD_CACHE_TTL", "MIND_API_TOKEN",
     "MIND_API_BIND", "MIND_API_PORT", "AYO_OPERATOR_KEY",
+    "OWNCLOUD_OBJECT_CACHE_TOKEN",
 }
 
 # : the credential suffix shapes (daemon_env_key_is_credential).
-CREDENTIAL_SUFFIXES = ("_OPERATOR_KEY", "_API_KEY", "_ADMIN_KEY", "_CONTRIBUTE_KEY", "_PASSWORD")
+CREDENTIAL_SUFFIXES = ("_OPERATOR_KEY", "_API_KEY", "_ADMIN_KEY", "_CONTRIBUTE_KEY", "_PASSWORD",
+                       "_SECRET")
+#  unit 3: the cloud SDK's ambient credential names, scrubbed by name.
+AWS_AMBIENT_CREDENTIALS = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
 
 
 def _to_bash_path(p) -> str:
@@ -89,7 +93,8 @@ def _helper_path() -> Path:
 
 def _is_scrubbed(key: str) -> bool:
     return (key.startswith(("PYTEST_", "MOTO_", "COLD_SNAPSHOT_AWS_"))
-            or key.endswith(CREDENTIAL_SUFFIXES) or key in SCRUBBED_EXACT)
+            or key.endswith(CREDENTIAL_SUFFIXES) or key in SCRUBBED_EXACT
+            or key in AWS_AMBIENT_CREDENTIALS)
 
 
 def _base_env(drop=()) -> dict:
@@ -281,9 +286,15 @@ def test_scrubbed_set_matches_helper():
                                       "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY",
                                       "API_KEY", "ACME_API_KEY_FILE", "ACME_PASSWORD_HINT",
                                       "EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID",
-                                      "MIND_AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID",
-                                      "AWS_SECRET_ACCESS_KEY", "OWNCLOUD_OBJECT_CACHE_TOKEN",
-                                      "CLAUDE_CODE_TOTAL_TOKENS_REMINDER"]
+                                      "MIND_AWS_SECRET_ACCESS_KEY",
+                                      "CLAUDE_CODE_TOTAL_TOKENS_REMINDER",
+                                      #  unit 3: the *_SECRET suffix and the SDK's
+                                      # ambient names are scrubbed; lookalikes and the region
+                                      # (a non-secret the daemon loads) are not
+                                      "ACME_SECRET", "ACME_SECRET_HINT", "SECRET",
+                                      "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                                      "AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION",
+                                      "AWS_ACCESS_KEY_ID_FILE"]
     script = (
         f'source "{_to_bash_path(_helper_path())}"\n'
         'for k in "$@"; do if daemon_env_key_is_scrubbed "$k"; then echo "$k"; fi; done\n'

@@ -243,6 +243,31 @@ def test_one_id_in_both_queues_needs_a_source_to_be_read(tmp_path, monkeypatch):
     assert we.goal_outcomes("g-900-01", "world") == (["a.md edited"], None)
 
 
+_POINTER = {"id": "g-900-01", "source": "world", "status": "superseded",
+            "verification": {"outcomes": ["old.md edited"]}}
+_LIVE = {"id": "g-900-01", "source": "world", "status": "in-progress",
+         "verification": {"outcomes": ["live.md edited"]}}
+
+
+@pytest.mark.parametrize("records", [[_POINTER, _LIVE], [_LIVE, _POINTER]],
+                         ids=["pointer-first", "live-first"])
+def test_a_rehomed_goal_is_read_from_its_live_copy(tmp_path, monkeypatch, records):
+    """A same-id rehome leaves a superseded pointer beside the live copy (the pointer comes
+    first in the store); the live copy decides, with or without --source."""
+    monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _records_script(tmp_path, records))
+    assert we.goal_outcomes("g-900-01") == (["live.md edited"], None)
+    assert we.goal_outcomes("g-900-01", "world") == (["live.md edited"], None)
+
+
+def test_a_rehomed_goal_without_one_live_copy_is_not_read_as_one(tmp_path, monkeypatch):
+    other = dict(_LIVE, verification={"outcomes": ["other.md edited"]})
+    monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _records_script(tmp_path, [_POINTER, _LIVE, other]))
+    outcomes, why = we.goal_outcomes("g-900-01")
+    assert outcomes is None and "2 records" in why
+    monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _records_script(tmp_path, [_POINTER]))
+    assert we.goal_outcomes("g-900-01") == (["old.md edited"], None)
+
+
 # --------------------------- the CLI ---------------------------
 
 def _run(capsys, monkeypatch, outcomes, why=None, *argv):

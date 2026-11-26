@@ -117,7 +117,8 @@ g-378-15164's progress note) group A's `lane_ms` had a median of 54 to 67 s of t
 median of 33 to 46 s, and 112 of the 113 rows dropped lanes (median 13). The lanes themselves are healthy: the
 30 lanes a hand-run started at parallelism 4 finished in about 70 s, every rc 0 (g-115-12792's progress note,
 echo 2026-10-20). The two groups write DISJOINT goal fields, one `update-goal` call per field. Group A's apply
-forms clear `defer_reason` (credential-defer-recheck) and ADD at most one goal each (defer-drift-check,
+forms clear `defer_reason`, and clear or re-stamp `blocker_ref` and restore a blocked goal's `status`
+(credential-defer-recheck, g-115-3172), and ADD at most one goal each (defer-drift-check,
 reason-less-blocked-check); group B's write `last_shelved_at`, `last_shelve_reason` and `lastAchievedAt`
 (recurring-precondition-sweep) and release claims (abandoned-claim-check), so a concurrent pair loses no
 update. A group B audit may read a goal from before a group A apply in the same run, and the next run's
@@ -502,8 +503,14 @@ _FINDS: dict = {
         "true": ("archive_degraded", "routing_cooldown_degraded"),
         "false": ("pq_corpus_complete",)},
     "check-stderr-json-merge": {"lists": ("flagged",)},
-    "credential-defer-recheck": {"counts": ("cleared", "skipped_probe_fail"),
-                                 "lists": ("would_clear",)},
+    # blockers_*: the expired credentials-required blocker_ref population ().
+    # blockers_unprobeable is left out on purpose: a ref naming no probeable key keeps today's
+    # clock behaviour, and counting it would put a standing, unactionable find in every sweep.
+    "credential-defer-recheck": {"counts": ("cleared", "skipped_probe_fail", "blockers_cleared",
+                                            "blockers_restamped", "blockers_probe_error",
+                                            "blockers_write_failed", "blockers_board_failed"),
+                                 "lists": ("would_clear", "would_clear_blockers",
+                                           "would_restamp_blockers")},
     "defer-drift-check": {"counts": ("drift_count",), "lists": ("drifted", "uncovered_ids")},
     "dependency-cycle-check": {"counts": ("cycles_found", "dangling_count"),
                                "lists": ("cycles", "dangling_edges"),

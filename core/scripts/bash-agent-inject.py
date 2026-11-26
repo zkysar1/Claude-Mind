@@ -902,7 +902,17 @@ def main():
                 (_ck_dir / "iteration-checkpoint.json").read_text(encoding="utf-8"))
             _gid = str(_ck.get("goal_id") or "").strip()
             _sel = str(_ck.get("selected_at") or "").strip()
-            if _gid and _sel and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", _gid):
+            # WHOSE ANCHOR (). The per-session file is this Body's by its path.
+            # The AGENT-WIDE file is shared by every session of this agent that forked no
+            # working memory, so it names the goal of whichever sibling claimed last, and
+            # exporting that into this session's Bash calls misattributes exactly as a
+            # stale file does (a product-pr-flow diary row tagged with a sibling's goal).
+            # It is this session's anchor only when loop-state-save stamped THIS session's
+            # id into it: an older unstamped file, or one stamped by a sibling or by
+            # another box's reducer, supplies nothing. _bash_inject_fast._goal_clause
+            # mirrors this predicate.
+            _own = _body_state_dir is not None or str(_ck.get("session_id") or "").strip() == sid
+            if _own and _gid and _sel and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", _gid):
                 _age = (datetime.now()
                         - datetime.strptime(_sel, "%Y-%m-%dT%H:%M:%S")).total_seconds()
                 if _age <= GOAL_ID_MAX_AGE_SEC:

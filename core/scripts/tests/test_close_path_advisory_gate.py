@@ -8,7 +8,8 @@ silence that holds for an unrelated reason (an early exit, a mis-parse) cannot p
 guard-1742: the wrapper runs in the invocation environment the harness provides (no MIND_*, no WORLD_*),
 by absolute path, as $CLAUDE_PROJECT_DIR does.
 guard-1943: the gate is asserted registered, once, on a matcher that covers Bash, Read and Grep.
-Every test points the rate-limit stamp at tmp_path, so none touches the box's own stamp.
+Every test points the rate-limit stamp at tmp_path, so none touches the box's own stamp (or the reads log
+beside it, which makes an emission say how many reads the box made within the hour).
 """
 
 import json
@@ -195,6 +196,58 @@ def test_gate_is_silent_on_a_run_and_on_bad_input(tmp_path):
                  run_gate(None, stamp, raw="[1, 2]")):
         assert proc.returncode == 0 and proc.stdout.strip() == ""
     assert not stamp.exists()
+    assert not (tmp_path / "s.reads").exists(), "a run of the close is not a read of its source"
+
+
+# ------------------------------------------------------------------ ESCALATION (2026-11-24)
+
+def test_note_read_counts_the_reads_within_the_hour_and_keeps_the_newest(tmp_path):
+    log = tmp_path / "logs" / "close-path-advisory.reads"
+    now = 1_800_000_000
+    for age in (P.ESCALATE_WINDOW_S + 60, P.ESCALATE_WINDOW_S + 1, 30, 10):
+        P.note_read(str(log), "iteration-close.sh", now=now - age)
+    assert P.note_read(str(log), "iteration-close.sh", now=now) == 3, "the two reads over an hour old fall out"
+    log.write_text(log.read_text(encoding="utf-8") + "not a time\n%d future\n" % (now + 600), encoding="utf-8")
+    assert P.note_read(str(log), "x", now=now) == 4, "an unreadable line and one from the future count as none"
+    for _ in range(P.READS_KEEP + 20):
+        P.note_read(str(log), "x", now=now)
+    assert len(log.read_text(encoding="utf-8").splitlines()) == P.READS_KEEP
+
+
+def test_the_text_escalates_at_the_threshold_with_the_count_and_the_same_recipe():
+    assert P.advisory_text(P.ESCALATE_READS - 1) == P.ADVISORY
+    at = P.advisory_text(P.ESCALATE_READS)
+    assert at == P.ESCALATED.format(n=P.ESCALATE_READS) != P.ADVISORY, "it escalates AT the threshold"
+    text = P.advisory_text(P.ESCALATE_READS + 2)
+    assert text != P.ADVISORY and f"{P.ESCALATE_READS + 2} times in the last hour" in text
+    assert "The close is its own check" in text and "writes no status" in text
+    recipe = re.search(r"grep -n -A\d+ '[^']+' \S+", P.ADVISORY).group(0)
+    assert recipe in text, "both texts send a Body to the same paragraph"
+
+
+def test_gate_escalates_once_the_box_has_read_the_close_scripts_often(tmp_path):
+    stamp = tmp_path / "close-path-advisory.emitted"
+    read = {"command": "sed -n 1720,1900p core/scripts/iteration-close.sh"}
+    first = run_gate(read, stamp)
+    assert json.loads(first.stdout)["hookSpecificOutput"]["additionalContext"] == P.ADVISORY
+    for _ in range(P.ESCALATE_READS - 2):
+        assert run_gate(read, stamp).stdout.strip() == "", "inside the quiet window: still silent"
+    old = time.time() - P.QUIET_S - 5
+    os.utime(stamp, (old, old))
+    out = json.loads(run_gate(read, stamp).stdout)["hookSpecificOutput"]["additionalContext"]
+    assert out == P.ESCALATED.format(n=P.ESCALATE_READS), out[:120]
+    assert len((tmp_path / "close-path-advisory.reads").read_text(encoding="utf-8").splitlines()) == P.ESCALATE_READS
+
+
+@pytest.mark.parametrize("age, escalated", [(P.ESCALATE_WINDOW_S + 60, False), (60, True)])
+def test_only_reads_within_the_hour_escalate(tmp_path, age, escalated):
+    stamp = tmp_path / "close-path-advisory.emitted"
+    then = int(time.time()) - age
+    (tmp_path / "close-path-advisory.reads").write_text(
+        "".join("%d iteration-close.sh\n" % then for _ in range(10)), encoding="utf-8")
+    out = json.loads(run_gate({"command": "cat core/scripts/iteration-close.sh"}, stamp).stdout)
+    text = out["hookSpecificOutput"]["additionalContext"]
+    assert text == (P.ESCALATED.format(n=11) if escalated else P.ADVISORY)
 
 
 # ------------------------------------------------------------------ WRAPPER, invocation environment

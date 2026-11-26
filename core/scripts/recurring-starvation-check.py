@@ -440,7 +440,7 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
     stats = {"examined": 0, "shelved": 0, "cadence_parked": 0,
              "deferred_parked": 0,
              "gates_unevaluatable": 0,
-             "no_interval": 0, "basis_suppressed": 0,
+             "no_interval": 0, "basis_suppressed": 0, "shelve_anchored": 0,
              "unreadable_anchor": 0, "sources_seen": 0, "sources_unreadable": 0,
              "sources_empty_or_absent": 0, "sources_backend_fallback": 0,
              "sources_enumerate_failed": 0}
@@ -479,6 +479,13 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
 
                 anchor_field = "lastAchievedAt"
                 anchor = goal.get("lastAchievedAt")
+                if anchor and str(anchor) == str(goal.get("last_shelved_at") or ""):
+                    # : recurring-precondition-sweep stamps lastAchievedAt
+                    # when it SHELVES a goal (shelved, not achieved). The age below is
+                    # then time since the shelve, never since an achievement: name the
+                    # clock truthfully on the row and count it, so a reader can tell.
+                    anchor_field = "last_shelved_at"
+                    stats["shelve_anchored"] += 1
                 if not anchor:
                     # Never fired. Anchor on creation so the threshold stays
                     # meaningful (mirrors the sibling's treat-as-overdue

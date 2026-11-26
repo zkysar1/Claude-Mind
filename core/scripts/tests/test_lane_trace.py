@@ -1,0 +1,538 @@
+"""lane_trace: the PM-first lane trace helper and its claim-step advisory ().
+
+The helper composes the mechanical half of a trace (pick, order, scorer rank, lane goals passed over
+with their partner hold) from machine sources, refuses a real post without the judgement half, and
+prints ONE advisory line at the claim step when a goal outside the boosted lanes has no trace. Every
+subprocess call goes through one seam (the "run" argument), so these tests script it and assert both
+what the helper prints and which calls it was NOT allowed to make (the cheap-first ordering is part of
+the contract: a worker, a non-holder and an in-lane claim must cost no board read).
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import _focus_scope  # noqa: E402
+import _paths  # noqa: E402
+import lane_trace as lt  # noqa: E402
+from _bash_helpers import BASH  # noqa: E402  (guard-580: never a bare "bash" argv[0])
+
+NOW = datetime(2026, 11, 24, 12, 0, 0)
+DIRECTIVE = "BOOSTED: asp-10 and asp-20[tag:core]. History: asp-20 was boosted whole until today."
+LANES, SCOPE = _focus_scope.parse(DIRECTIVE)
+AGENT = "agent-a"
+CLAIMED_BY_RETURN = '[ -z "$' + '{claimed_by:-}" ] && return 0'
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    """The suite may itself run inside a worker Body: BODY_WM_PATH must never leak into these cases."""
+    monkeypatch.delenv("BODY_WM_PATH", raising=False)
+    monkeypatch.delenv("MIND_AGENT", raising=False)
+
+
+def goal(gid, asp, tags=None, claimed_by="", status="pending", claimed_at=""):
+    row = {"id": gid, "goal_id": gid, "asp_id": asp, "source": "world", "title": "Title of %s" % gid,
+           "status": status, "category": "cat"}
+    if tags:
+        row["tags"] = tags
+    if claimed_by:
+        row["claimed_by"] = claimed_by
+        row["claimed_at"] = claimed_at or "2026-11-24T11:55:00"
+    return row
+
+
+def post(author=AGENT, type_="reasoning", tags=None, text="", minutes_ago=2, now=NOW):
+    ts = (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+    return {"id": "msg-%s-%s" % (author, minutes_ago), "author": author, "timestamp": ts, "channel": "coordination",
+            "type": type_, "text": text, "tags": tags or []}
+
+
+class Fake:
+    """A scripted stand-in for lane_trace._run: routes by script name and records every call."""
+
+    def __init__(self, focus=DIRECTIVE, goals=None, board=(), post_rc=0, focus_rc=0, board_rc=0, focus_out=None,
+                 board_out=None):
+        self.focus, self.goals, self.board = focus, dict(goals or {}), list(board)
+        self.post_rc, self.focus_rc, self.board_rc = post_rc, focus_rc, board_rc
+        self.focus_out, self.board_out = focus_out, board_out
+        self.calls = []
+
+    def __call__(self, cmd, input_text=None, timeout=None, env=None):
+        name = Path(cmd[1]).name
+        self.calls.append((name, list(cmd), input_text))
+        if name == "team-state-read.sh":
+            if self.focus_rc:
+                return self.focus_rc, "", "boom"
+            if self.focus_out is not None:
+                return 0, self.focus_out, ""
+            return 0, json.dumps({"primary": self.focus} if self.focus is not None else None), ""
+        if name == "aspirations-query.sh":
+            row = self.goals.get(cmd[cmd.index("id") + 1])
+            if row is None:
+                return 0, "[]", ""
+            if "--full" not in cmd:        # the compact projection: six keys, no tags, no claimed_by
+                row = {k: row[k] for k in ("goal_id", "asp_id", "source", "title", "status", "category")}
+            return 0, json.dumps([row]), ""
+        if name == "board-read.sh":
+            if self.board_rc:
+                return self.board_rc, "", "boom"
+            if self.board_out is not None:
+                return 0, self.board_out, ""
+            return 0, "\n".join(json.dumps(r) for r in self.board), ""
+        if name == "board-post.sh":
+            return (self.post_rc, "msg-new-1\n", "") if not self.post_rc else (self.post_rc, "", "denied")
+        raise AssertionError("unexpected call %r" % (cmd,))
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+def claim_file(tmp_path, gid, **extra):
+    p = tmp_path / ("claim-%s.json" % gid)
+    p.write_text(json.dumps(dict({"id": gid, "status": "in-progress", "claimed_by": AGENT}, **extra)), encoding="utf-8")
+    return p
+
+
+@pytest.fixture
+def holder(tmp_path, monkeypatch):
+    """AGENT's own self.md carries the rule; its scorer sidecar sits in a tmp state dir."""
+    (tmp_path / AGENT / "session").mkdir(parents=True)
+    (tmp_path / AGENT / "self.md").write_text("# Self\nThe PM-first rule: trace before a claim outside the lane.\n", encoding="utf-8")
+    monkeypatch.setattr(_paths, "agent_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(_paths, "agent_state_dir", lambda name: tmp_path / name / "session")
+    return tmp_path
+
+
+def write_verdict(root, top_ids, banners=None, ts="2026-11-24T11:50:00"):
+    d = {"top_goal_id": top_ids[0], "top_score": 9.5, "ts": ts,
+         "top_5": [{"goal_id": g, "score": 9.5 - i} for i, g in enumerate(top_ids)],
+         "banners": banners or {}}
+    (root / AGENT / "session" / "scorer-verdict.json").write_text(json.dumps(d), encoding="utf-8")
+    return d
+
+
+# ------------------------------------------------------------------ pure logic
+
+def test_is_outside_for_a_bare_lane_a_scoped_lane_and_no_lane():
+    assert not lt.is_outside(lt._norm_goal(goal("g-1", "asp-10")), LANES, SCOPE)
+    assert lt.is_outside(lt._norm_goal(goal("g-2", "asp-99")), LANES, SCOPE)
+    assert lt.is_outside(lt._norm_goal(goal("g-3", "asp-20")), LANES, SCOPE)                       # scoped lane, no tag
+    assert not lt.is_outside(lt._norm_goal(goal("g-4", "asp-20", tags=["core"])), LANES, SCOPE)    # scoped lane, tag
+    assert not lt.is_outside(lt._norm_goal(goal("g-5", "asp-99")), set(), {})                      # nothing to be outside of
+
+
+def test_now_is_naive_utc_whatever_timezone_the_process_runs_under(monkeypatch):
+    """The board and the sidecar write naive UTC: a local-clock read would skew every age and window."""
+    import time
+    monkeypatch.setenv("TZ", "XXX-13")                       # a POSIX zone 13 h ahead needs no tz database
+    time.tzset()
+    try:
+        want = datetime.now(timezone.utc).replace(tzinfo=None)
+        assert abs((datetime.now() - want).total_seconds()) > 12 * 3600, "positive control: the TZ switch took effect"
+        got = lt._now()
+        assert got.tzinfo is None and abs((got - want).total_seconds()) < 5
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_passed_over_keeps_scorer_rank_order_and_flags_unreadable_records():
+    verdict = {"top_5": [{"goal_id": "g-pick", "score": 9}, {"goal_id": "g-lane", "score": 8},
+                         {"goal_id": "g-out", "score": 7}, {"goal_id": "g-gone", "score": 6}]}
+    details = {"g-lane": lt._norm_goal(goal("g-lane", "asp-10")), "g-out": lt._norm_goal(goal("g-out", "asp-99")),
+               "g-gone": None}
+    named, unread, not_lane = lt.passed_over("g-pick", verdict, details, LANES, SCOPE)
+    assert [g["id"] for g in named] == ["g-lane"] and named[0]["rank"] == 2 and named[0]["score"] == 8
+    assert unread == ["g-gone"] and not_lane == []
+
+
+def test_passed_over_adds_caller_named_goals_once_and_flags_a_non_lane_one():
+    verdict = {"top_5": [{"goal_id": "g-lane", "score": 8}]}
+    details = {"g-lane": lt._norm_goal(goal("g-lane", "asp-10")), "g-more": lt._norm_goal(goal("g-more", "asp-10")),
+               "g-off": lt._norm_goal(goal("g-off", "asp-99"))}
+    named, unread, not_lane = lt.passed_over("g-pick", verdict, details, LANES, SCOPE, ["g-lane", "g-more", "g-off"])
+    assert [g["id"] for g in named] == ["g-lane", "g-more"]            # g-lane is not listed twice
+    assert named[1]["rank"] is None and not_lane == ["g-off"] and unread == []
+
+
+def _ctx(**over):
+    pick = lt._norm_goal(goal("g-pick", "asp-99"))
+    ctx = {"pick": pick, "agent": AGENT, "now": NOW, "verdict": None, "verdict_path": None, "lanes": LANES,
+           "outside": True, "named": [], "unread": [], "not_lane": [], "eligible": "", "verdict_text": "", "why": ""}
+    ctx.update(over)
+    return ctx
+
+
+def test_compose_names_every_part_and_carries_the_three_tags():
+    verdict = {"top_goal_id": "g-top", "top_score": 12.5, "ts": "2026-11-24T11:50:00",
+               "top_5": [{"goal_id": "g-top", "score": 12.5}, {"goal_id": "g-pick", "score": 9.0}], "banners": {}}
+    lane_goal = dict(lt._norm_goal(goal("g-lane", "asp-10", claimed_by="agent-b", status="in-progress")), rank=1, score=12.5)
+    body, tags = lt.compose(_ctx(verdict=verdict, named=[lane_goal], eligible="2 (stated)", verdict_text="NON-COMPLIANCE",
+                                 why="the lane goal is held"))
+    assert tags == ["pm-first-trace", "g-pick", AGENT]
+    assert body.startswith("PM-FIRST TRACE for g-pick (agent-a, 2026-11-24 12:00:00Z")
+    assert "outside the boosted lanes (asp-10, asp-20)" in body
+    assert "the pick is rank 2 of the verdict's top 2; the scorer's top is g-top (score 12.5)" in body
+    assert "(10 min old)" in body
+    assert '- g-lane "Title of g-lane" (asp-10, scorer rank 1, score 12.5, held by agent-b)' in body
+    assert "ELIGIBLE LANE GOALS: 2 (stated)." in body and "VERDICT: NON-COMPLIANCE." in body
+    assert "WHY: the lane goal is held" in body
+
+
+def test_compose_says_which_side_of_the_claim_it_is_on():
+    claimed = lt._norm_goal(goal("g-pick", "asp-99", claimed_by=AGENT, status="in-progress", claimed_at="2026-11-24T11:55:00"))
+    after, _ = lt.compose(_ctx(pick=claimed))
+    before, _ = lt.compose(_ctx())
+    assert "ALREADY CLAIMED (claimed_by agent-a at 2026-11-24T11:55:00), so this trace comes AFTER the claim" in after
+    assert "unclaimed (pending) at post time, so this trace comes BEFORE the claim" in before
+
+
+def test_compose_without_a_verdict_does_not_invent_a_rank_or_a_census():
+    body, _ = lt.compose(_ctx(verdict_path="/x/scorer-verdict.json"))
+    assert "no scorer verdict was readable on this box (/x/scorer-verdict.json)" in body
+    assert "LANE GOALS PASSED OVER: none named (no scorer verdict" in body
+    assert "<required to post: --verdict>" in body and "<required to post: --eligible>" in body
+
+
+def test_compose_says_the_top_five_is_not_a_census_when_no_lane_goal_shows():
+    verdict = {"top_goal_id": "g-x", "top_score": 1, "ts": "2026-11-24T11:59:00", "top_5": [{"goal_id": "g-x", "score": 1}],
+               "banners": {}}
+    body, _ = lt.compose(_ctx(verdict=verdict))
+    assert "none of the scorer's top 1 is in a boosted lane (the verdict carries five ranks only" in body
+
+
+@pytest.mark.parametrize("row,expected", [
+    (post(tags=["pm-first-trace", "g-1"]), True),
+    (post(tags=["other"], text="PM-first trace for g-1: reason"), True),        # filed without the tag
+    (post(type_="claim", tags=["claim", "g-1", AGENT], text="Claiming g-1: PM-first"), False),
+    (post(text="status update on g-1"), False),
+])
+def test_is_trace_accepts_the_tag_or_the_text_and_never_a_claim_announce(row, expected):
+    assert lt.is_trace(row) is expected
+
+
+def _adv(goal_row, rows, lanes=LANES, scope=SCOPE):
+    return lt.advisory_line(lt._norm_goal(goal_row), lanes, scope, AGENT, rows, NOW)
+
+
+def test_the_advisory_is_one_line_naming_the_goal_the_lanes_and_the_command():
+    line = _adv(goal("g-9", "asp-99"), [])
+    assert line.startswith("[aspirations-claim] ADVISORY (g-115-12043): g-9 is outside the boosted lanes (asp-10, asp-20)")
+    assert "agent-a has no PM-first trace naming it on the coordination board in the last 15 minutes" in line
+    assert "bash core/scripts/lane-trace.sh --goal g-9 --verdict <V> --eligible <N>" in line
+    assert "\n" not in line
+
+
+def test_the_advisory_is_silent_inside_a_lane_with_no_lane_and_when_a_trace_stands():
+    assert _adv(goal("g-1", "asp-10"), []) is None
+    assert _adv(goal("g-1", "asp-20", tags=["core"]), []) is None
+    assert _adv(goal("g-9", "asp-99"), [], lanes=set(), scope={}) is None
+    assert _adv(goal("g-9", "asp-99"), [post(tags=["pm-first-trace", "g-9", AGENT], text="PM-FIRST TRACE for g-9")]) is None
+    assert _adv(goal("g-9", "asp-99"), [post(tags=[], text="PM-first trace for g-9, posted late")]) is None
+
+
+@pytest.mark.parametrize("row", [
+    post(author="agent-b", tags=["pm-first-trace", "g-9"]),                                    # another agent's trace
+    post(type_="claim", tags=["claim", "g-9", AGENT], text="Claiming g-9: PM-first work"),     # the claim announce
+    post(tags=["pm-first-trace", "g-7"], text="PM-FIRST TRACE for g-7"),                       # a trace for another goal
+    post(tags=["pm-first-trace", "g-9"], minutes_ago=16),                                      # older than the window
+    post(text="progress on g-9 only"),                                                         # names the goal, not a trace
+])
+def test_the_advisory_is_not_silenced_by_what_is_not_a_trace_for_this_goal(row):
+    assert _adv(goal("g-9", "asp-99"), [row]) is not None
+
+
+def test_a_goal_id_that_is_a_prefix_of_another_is_not_named_by_it():
+    assert _adv(goal("g-9", "asp-99"), [post(tags=[], text="PM-first trace for g-95: x")]) is not None
+    assert _adv(goal("g-9", "asp-99"), [post(tags=[], text="PM-first trace for g-9: x")]) is None
+
+
+# --------------------------------------------------------------------- sources
+
+def test_read_focus_agrees_with_the_selectors_own_loader(monkeypatch):
+    """One lane set for the scorer and the trace: the same directive must give the same lanes and scope."""
+    saved = os.environ.get("MIND_AGENT")
+    os.environ.setdefault("MIND_AGENT", "alpha")
+    gs = importlib.import_module("goal-selector")
+    if saved is None:
+        os.environ.pop("MIND_AGENT", None)
+    try:
+        for primary, secondary in [(DIRECTIVE, "asp-7[tag:x]"), ("asp-5", ""), ("", ""), ("no lane named here", "asp-3")]:
+            sf = {"primary": primary, "secondary": secondary}
+            monkeypatch.setattr(gs, "_load_team_state_cached", lambda s=sf: {"strategic_focus": s})
+            gs._STRATEGIC_FOCUS = None
+            sel = gs.load_strategic_focus()
+            lanes, scope = lt.read_focus(Fake(focus_out=json.dumps(sf)))
+            assert (lanes, scope) == (sel["aspirations"], sel["scope"]), (primary, secondary)
+    finally:
+        gs._STRATEGIC_FOCUS = None
+        gs._TEAM_STATE_CACHE = None
+
+
+def test_read_focus_reads_secondary_and_treats_an_absent_directive_as_no_lanes():
+    lanes, _ = lt.read_focus(Fake(focus_out=json.dumps({"primary": "asp-1", "secondary": "asp-2"})))
+    assert lanes == {"asp-1", "asp-2"}
+    assert lt.read_focus(Fake(focus=None)) == (set(), {})            # team-state prints the word null
+
+
+def test_read_focus_raises_when_the_read_failed_instead_of_reading_no_lanes():
+    with pytest.raises(lt.LaneTraceError):
+        lt.read_focus(Fake(focus_rc=1))
+    with pytest.raises(lt.LaneTraceError):
+        lt.read_focus(Fake(focus_out=""))
+    with pytest.raises(lt.LaneTraceError):
+        lt.read_focus(Fake(focus_out="not json"))
+
+
+def test_read_board_tells_an_empty_read_from_an_unreadable_one():
+    since = NOW - timedelta(minutes=15)
+    assert lt.read_board(Fake(board=[]), since, AGENT) == []
+    assert lt.read_board(Fake(board_rc=1), since, AGENT) is None
+    assert lt.read_board(Fake(board_out="garbage, not rows"), since, AGENT) is None
+    rows = lt.read_board(Fake(board=[post(tags=["a"])]), since, AGENT)
+    assert len(rows) == 1 and rows[0]["author"] == AGENT
+
+
+def test_read_goal_asks_for_the_cheap_projection_unless_told_otherwise():
+    fake = Fake(goals={"g-1": goal("g-1", "asp-10", tags=["core"], claimed_by="agent-b", status="in-progress")})
+    compact = lt.read_goal("g-1", fake, full=False)
+    full = lt.read_goal("g-1", fake)
+    assert "--full" not in fake.calls[0][1] and "--full" in fake.calls[1][1]
+    assert compact["asp"] == "asp-10" and compact["tags"] == [] and compact["claimed_by"] == ""
+    assert full["tags"] == ["core"] and full["claimed_by"] == "agent-b"
+    assert lt.read_goal("g-none", fake) is None
+
+
+def test_holds_rule_reads_the_agents_own_self_md(holder, monkeypatch):
+    assert lt.holds_rule(AGENT) is True
+    (holder / "agent-c").mkdir()
+    (holder / "agent-c" / "self.md").write_text("# Self\nNo such rule here.\n", encoding="utf-8")
+    assert lt.holds_rule("agent-c") is False
+    assert lt.holds_rule("agent-missing") is False
+
+
+# -------------------------------------------------------------------- advisory
+
+def _args(path):
+    return argparse.Namespace(goal_file=str(path))
+
+
+def test_the_advisory_prints_for_a_holder_outside_the_lanes_with_no_trace(holder, tmp_path):
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    line = lt.run_advisory(_args(claim_file(tmp_path, "g-9")), AGENT, fake, NOW)
+    assert line and "g-9 is outside the boosted lanes" in line
+    assert fake.names().count("board-read.sh") == 1
+    assert all("--full" not in c[1] for c in fake.calls if c[0] == "aspirations-query.sh")     # the cheap projection
+
+
+def test_the_advisory_is_silent_and_spawns_nothing_for_a_worker_body(holder, tmp_path, monkeypatch):
+    monkeypatch.setenv("BODY_WM_PATH", "/x/working-memory.yaml")
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-9")), AGENT, fake, NOW) is None
+    assert fake.calls == []
+
+
+def test_the_advisory_is_silent_and_spawns_nothing_for_an_agent_without_the_rule(holder, tmp_path):
+    (holder / "agent-c").mkdir()
+    (holder / "agent-c" / "self.md").write_text("# Self\nNothing about traces.\n", encoding="utf-8")
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-9")), "agent-c", fake, NOW) is None
+    assert fake.calls == []
+
+
+def test_an_in_lane_claim_never_reads_the_board(holder, tmp_path):
+    fake = Fake(goals={"g-1": goal("g-1", "asp-10")})
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-1")), AGENT, fake, NOW) is None
+    assert "board-read.sh" not in fake.names()
+
+
+def test_with_no_directive_the_advisory_is_silent_and_never_reads_the_board(holder, tmp_path):
+    fake = Fake(focus=None, goals={"g-9": goal("g-9", "asp-99")})
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-9")), AGENT, fake, NOW) is None
+    assert "board-read.sh" not in fake.names()
+
+
+def test_a_scoped_lane_is_judged_by_the_claim_records_own_tags(holder, tmp_path):
+    fake = Fake(goals={"g-s": goal("g-s", "asp-20")})                       # the compact projection carries no tags
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-s", tags=["core"])), AGENT, fake, NOW) is None
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-s")), AGENT, fake, NOW) is not None
+
+
+def test_a_trace_already_on_the_board_silences_the_advisory(holder, tmp_path):
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")}, board=[post(tags=["pm-first-trace", "g-9", AGENT])])
+    assert lt.run_advisory(_args(claim_file(tmp_path, "g-9")), AGENT, fake, NOW) is None
+
+
+def test_the_advisory_tolerates_empty_input_trailing_residue_and_a_wrapped_record(holder, tmp_path):
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    empty = tmp_path / "empty.json"
+    empty.write_text("", encoding="utf-8")
+    assert lt.run_advisory(_args(empty), AGENT, fake, NOW) is None
+    trailing = tmp_path / "trailing.json"
+    trailing.write_text(json.dumps({"id": "g-9"}) + "\n[note] residue after the record\n", encoding="utf-8")
+    assert lt.run_advisory(_args(trailing), AGENT, fake, NOW) is not None
+    wrapped = tmp_path / "wrapped.json"
+    wrapped.write_text(json.dumps({"goal": {"id": "g-9"}, "ok": True}), encoding="utf-8")
+    assert lt.run_advisory(_args(wrapped), AGENT, fake, NOW) is not None
+
+
+def test_an_unreadable_source_surfaces_as_a_warn_and_never_as_a_failed_claim(holder, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    path = claim_file(tmp_path, "g-9")
+    rc = lt.main(["--advisory", "--goal-file", str(path)], run=Fake(focus_rc=1, goals={"g-9": goal("g-9", "asp-99")}))
+    out = capsys.readouterr().out
+    assert rc == 0 and out.startswith("[aspirations-claim] WARN: lane-trace advisory skipped (LaneTraceError")
+    rc = lt.main(["--advisory", "--goal-file", str(path)], run=Fake(board_rc=1, goals={"g-9": goal("g-9", "asp-99")}))
+    assert rc == 0 and "coordination board was unreadable" in capsys.readouterr().out
+
+
+def test_main_advisory_prints_the_line_for_the_loop_seat(holder, tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    assert lt.main(["--advisory", "--goal-file", str(claim_file(tmp_path, "g-9"))], run=fake) == 0
+    assert "ADVISORY (g-115-12043): g-9 is outside" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------- the trace
+
+def _trace_args(**over):
+    base = dict(goal="g-pick", verdict="", eligible="", why="", why_file=None, passed_over=None, dry_run=False,
+                allow_in_lane=False)
+    base.update(over)
+    return argparse.Namespace(**base)
+
+
+def _lines():
+    out, err = [], []
+    return out, err, out.append, err.append
+
+
+def test_a_dry_run_prints_the_trace_and_its_tags_and_posts_nothing(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99"), "g-lane": goal("g-lane", "asp-10")})
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(dry_run=True), AGENT, fake, NOW, out=o, err=e) == 0
+    text = "\n".join(out)
+    assert "DRY RUN: nothing posted" in text and "TAGS: pm-first-trace,g-pick,agent-a" in text
+    assert '- g-lane "Title of g-lane" (asp-10, scorer rank 1, score 9.5, unclaimed (pending))' in text
+    assert "a real post still needs: --verdict, --eligible, --why" in text
+    assert "board-post.sh" not in fake.names()
+
+
+def test_a_real_post_without_the_judgement_half_is_refused(holder):
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99")})
+    out, err, o, e = _lines()
+    rc = lt.run_trace(_trace_args(verdict="NON-COMPLIANCE"), AGENT, fake, NOW, out=o, err=e)
+    assert rc == 2 and "REFUSED" in err[0] and "--eligible, --why" in err[0]
+    assert "board-post.sh" not in fake.names()
+
+
+def test_a_real_post_sends_the_composed_body_on_stdin_with_the_three_tags(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99"), "g-lane": goal("g-lane", "asp-10", claimed_by="agent-b",
+                                                                        status="in-progress")})
+    out, err, o, e = _lines()
+    args = _trace_args(verdict="EXHAUSTION", eligible="1", why="the one lane goal is held by agent-b")
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 0
+    assert out == ["POSTED msg-new-1"]
+    name, cmd, stdin = [c for c in fake.calls if c[0] == "board-post.sh"][0]
+    assert cmd[2:] == ["--channel", "coordination", "--type", "reasoning", "--tags", "pm-first-trace,g-pick,agent-a"]
+    assert "held by agent-b" in stdin and "VERDICT: EXHAUSTION." in stdin
+    assert "ELIGIBLE LANE GOALS: 1 (stated by the caller; this call does not count lane goals)." in stdin
+    assert "WHY: the one lane goal is held by agent-b" in stdin
+
+
+def test_the_inert_banner_supplies_the_eligible_count_when_the_caller_gives_none(holder):
+    banner = ("[goal-selector] ⚠ STRATEGIC-FOCUS INERT: the standing directive names 2 lane(s) (asp-10, asp-20) and ZERO of "
+              "their goals reached the ranked pool, so directive_boost applies to nothing")
+    write_verdict(holder, ["g-x"], banners={"strategic_focus": [banner]})
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99"), "g-x": goal("g-x", "asp-99")})
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", why="w"), AGENT, fake, NOW, out=o, err=e) == 0
+    stdin = [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
+    assert "ELIGIBLE LANE GOALS: 0 in this box's ranked pool (the selector's own INERT banner" in stdin
+
+
+def test_a_pick_inside_a_lane_is_refused_unless_the_caller_allows_it(holder):
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-10")})
+    out, err, o, e = _lines()
+    args = _trace_args(verdict="V", eligible="1", why="w")
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 3
+    assert "g-pick is inside the boosted lanes, so no trace is owed" in err[0] and "board-post.sh" not in fake.names()
+    args = _trace_args(verdict="V", eligible="1", why="w", allow_in_lane=True)
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 0 and "board-post.sh" in fake.names()
+
+
+def test_caller_named_lane_goals_are_read_and_listed_beside_the_scorers(holder):
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99"), "g-named": goal("g-named", "asp-10", claimed_by="agent-b",
+                                                                         status="in-progress"),
+                       "g-off": goal("g-off", "asp-99")})
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(dry_run=True, passed_over="g-named, g-off"), AGENT, fake, NOW, out=o, err=e) == 0
+    text = "\n".join(out)
+    assert '- g-named "Title of g-named" (asp-10, named by the caller, held by agent-b)' in text
+    assert "NAMED BY THE CALLER BUT NOT IN A BOOSTED LANE: g-off." in text
+
+
+def test_why_can_come_from_a_file(holder, tmp_path):
+    why = tmp_path / "why.txt"
+    why.write_text("  reason read from a file\n", encoding="utf-8")
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99")})
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="0", why_file=str(why)), AGENT, fake, NOW, out=o, err=e) == 0
+    assert "WHY: reason read from a file" in [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
+
+
+def test_an_unreadable_pick_is_an_error_and_never_a_post(holder, capsys, monkeypatch):
+    monkeypatch.setenv("MIND_AGENT", AGENT)
+    fake = Fake(goals={})
+    rc = lt.main(["--goal", "g-nope", "--verdict", "V", "--eligible", "1", "--why", "w"], run=fake)
+    assert rc == 1 and "the pick g-nope has no readable record" in capsys.readouterr().err
+    assert "board-post.sh" not in fake.names()
+
+
+def test_a_failed_board_post_is_reported_not_swallowed(holder):
+    fake = Fake(goals={"g-pick": goal("g-pick", "asp-99")}, post_rc=1)
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, fake, NOW, out=o, err=e) == 1
+    assert "board-post failed (rc=1): denied" in err[0] and out == []
+
+
+def test_a_trace_needs_a_goal_and_an_agent(holder):
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(goal=None), AGENT, Fake(), NOW, out=o, err=e) == 2
+    assert lt.run_trace(_trace_args(), None, Fake(), NOW, out=o, err=e) == 2
+
+
+# --------------------------------------------------------------------- wiring
+
+def test_the_claim_wrapper_runs_the_advisory_after_the_banners_and_before_the_claimed_by_return():
+    text = (SCRIPTS / "aspirations-claim.sh").read_text(encoding="utf-8")
+    call = 'lane-trace.sh" --advisory --goal-file -'
+    assert text.count(call) == 1, "the claim wrapper must call the advisory exactly once"
+    pos = text.index(call)
+    assert text.index('board-triage.sh" claim-replies') < pos < text.index(CLAIMED_BY_RETURN)
+    guard = 'if [ -z "$' + '{BODY_WM_PATH:-}" ] && [ -f "$CORE_ROOT/scripts/lane-trace.sh" ]; then'
+    assert 0 < pos - text.index(guard) < 400, "the worker guard must sit directly on the advisory call"
+    assert ">&2 || true" in text[pos: text.index("fi\n", pos)]           # stderr, fail-open
+    done = subprocess.run([BASH, "-n", (SCRIPTS / "aspirations-claim.sh").as_posix()], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_the_shell_wrapper_launches_the_engine():
+    done = subprocess.run([BASH, (SCRIPTS / "lane-trace.sh").as_posix(), "--help"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "usage: lane-trace.sh" in done.stdout
+    assert os.access(SCRIPTS / "lane-trace.sh", os.X_OK)

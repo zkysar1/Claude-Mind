@@ -20,6 +20,74 @@ else
     SCRIPT_DIR_NATIVE="$SCRIPT_DIR"
 fi
 
+# ── Worker Body detached-run refusal () ──────────────────────────
+# A worker Body keeps working while a detached run executes, and a unit that commits moves
+# HEAD, which voids the run (VERDICT: INVALID (tree-moved)). The loop's merges are already
+# held off while the Body's own live lock stands (iteration-push, ), but the lock
+# consult lets the Body's own commits through by design, a launch that missed MIND_SID
+# holds no lock, and a lock past its TTL holds nothing. The in-turn foreground route costs
+# the same wait without those holes. See .claude/rules/run-full-suite-after-deep-code.md
+# ("A WORKER MUST NOT DETACH") and core/config/rationale/suite-run-voided-by-loop-merge.md.
+# Census by the alpha fleet manager, 2026-11-24: 10 of the 15 suite launches by worker
+# Bodies in the prior 7 days were detached. A launch is REFUSED (rc 3, nothing run)
+# when BOTH hold:
+#   * BODY_ROLE=worker, which the PreToolUse bash-inject hook sets on every Bash call;
+#   * the launch DETACHED this process: nohup (SIGHUP is ignored here and is NOT ignored
+#     by the launching shell, so a harness that itself ignores SIGHUP is not read as a
+#     choice) or setsid (this process leads its own session).
+# The in-turn foreground route is not flagged: measured 2026-11-24 through both the REPL
+# $ call and the Bash tool, pid != sid and neither process ignores SIGHUP.
+# NOT COVERED (guard-6091: read the predicate, not the message): a trailing & with
+# neither nohup nor setsid; a harness-managed background task (shape unmeasured); nohup
+# on an intermediate shell; a worker whose BODY_ROLE is unset (a hook miss); reducer and
+# observer Bodies. --triage runs no suite and stays open, as the lock section below
+# treats it; --print-out-dir and --help are NOT exempt here: they are answered further
+# down, and a refused launch runs nothing either way. Override, echoed
+# into the run's own output:
+# RUN_FULL_SUITE_ALLOW_WORKER_DETACH="<why>". The refusal prints to STDOUT: a signal
+# carried only by stderr or the exit code is destroyed by a pipe or 2>/dev/null
+# (guard-5596).
+_rfs_hup_ignored() {  # $1 = pid; 0 when that process ignores SIGHUP (bit 0 of SigIgn)
+    local _m
+    _m="$(awk '/^SigIgn:/ { print $2 }' "/proc/$1/status" 2>/dev/null)"
+    case "${_m: -1}" in 1|3|5|7|9|b|B|d|D|f|F) return 0 ;; esac
+    return 1
+}
+if [ "${BODY_ROLE:-}" = "worker" ]; then
+    _RFS_RO=0
+    for _rfs_a in "$@"; do
+        case "$_rfs_a" in --triage) _RFS_RO=1 ;; esac
+    done
+    _RFS_HOW=""
+    if [ "$_RFS_RO" -eq 0 ]; then
+        if _rfs_hup_ignored "$$" && ! _rfs_hup_ignored "$PPID"; then
+            _RFS_HOW="nohup"
+        elif [ "$(awk '{ sub(/^.*\) /, ""); print $4 }' "/proc/$$/stat" 2>/dev/null)" = "$$" ]; then
+            _RFS_HOW="setsid"
+        fi
+    fi
+    if [ -n "$_RFS_HOW" ]; then
+        if [ -n "${RUN_FULL_SUITE_ALLOW_WORKER_DETACH:-}" ]; then
+            echo "=== run-full-suite: worker Body, launched with $_RFS_HOW -- ALLOWED: ${RUN_FULL_SUITE_ALLOW_WORKER_DETACH} ==="
+        else
+            echo "=== run-full-suite: REFUSED -- a worker Body launched this run with $_RFS_HOW ==="
+            echo "    A worker Body keeps working while a detached run executes, and a unit that commits moves the"
+            echo "    tree, which voids the run (VERDICT: INVALID (tree-moved)). Census 2026-11-24: 10 of 15 suite"
+            echo "    launches by worker Bodies in 7 days were detached (g-115-15778;"
+            echo "    core/config/rationale/suite-run-voided-by-loop-merge.md)."
+            echo "    Instead:"
+            echo "      1. the scoped tier, self-serve and safe from a worker:  bash core/scripts/run-scoped-suite.sh"
+            echo "      2. the full run IN THE FOREGROUND of the unit that needs it (no nohup, no setsid), paced with"
+            echo "         EXTERNAL_WAIT=1 bash core/scripts/interruptible-sleep.sh <seconds>, and finished BEFORE the"
+            echo "         unit's carrier push or the next preamble"
+            echo "      3. a genuine exception: RUN_FULL_SUITE_ALLOW_WORKER_DETACH=\"<why>\" bash core/scripts/run-full-suite.sh ..."
+            echo "    Nothing ran."
+            echo "run-full-suite: REFUSED (worker Body, $_RFS_HOW launch); the reason is on stdout" >&2
+            exit 3
+        fi
+    fi
+fi
+
 #  python3 resolution. _paths.sh is what puts core/scripts/.python-shim
 # on PATH, and on Windows that shim IS `python3` (it is synthesized there from
 # `py`/`python` when `python3 -c pass` fails — _paths.sh lines 54-68). Before this
@@ -53,6 +121,19 @@ if [ -f "$SCRIPT_DIR/_paths.sh" ]; then
     # shellcheck disable=SC1091
     source "$SCRIPT_DIR/_paths.sh"
 fi
+
+# ── Question flags are answered, and nothing else runs ──────────────────────
+# -h/--help (usage) and --print-out-dir (the log dir) are questions run-full-suite.py
+# answers and then exits on. This wrapper used to carry on into the tree lock and every
+# half, so asking one STARTED A RUN (guard-4771, guard-5127, guard-5459). Census by the
+# alpha fleet manager, 2026-11-25: 28 such calls by worker Bodies in 7 days, 18 of them
+# holding the Body 60 s or more. Hand the whole argv to the .py and run nothing else.
+# AFTER the _paths.sh source (python3 resolves through it on Windows), BEFORE the lock.
+for _rfs_a in "$@"; do
+    case "$_rfs_a" in
+        -h|--help|--print-out-dir) exec python3 "$SCRIPT_DIR_NATIVE/run-full-suite.py" "$@" ;;
+    esac
+done
 
 # ── Working-tree lock () ──────────────────────────────────────────
 #
@@ -140,6 +221,8 @@ if [ "$_TL_SKIP" -eq 0 ] && [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
     #     nohup env MIND_AGENT=<agent> MIND_SID=<sid> STORAGE_BACKEND=local \
     #          bash core/scripts/run-full-suite.sh > <log> 2>&1 &
     # (STORAGE_BACKEND=local is guard-955 on an own-cloud box.)
+    # (A WORKER Body passes the same literal values IN THE FOREGROUND, with no nohup and no
+    # trailing &: the refusal at the top of this file rejects a detached worker run.)
     #
     # DO NOT READ ANY OF THIS AS "BACKGROUNDING STRIPS THE INJECTION" -- guard-4048
     # formed that hypothesis and REFUTED it by probe: a backgrounded call measured
@@ -206,6 +289,9 @@ if [ "$_TL_SKIP" -eq 0 ] && [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
                 echo "    REMEDY (g-115-9183): relaunch passing LITERAL values -- a bare export is a no-op here." >&2
                 echo "      nohup env MIND_AGENT=<agent> MIND_SID=<sid> STORAGE_BACKEND=local \\" >&2
                 echo "           bash core/scripts/run-full-suite.sh > <log> 2>&1 &" >&2
+                if [ "${BODY_ROLE:-}" = "worker" ]; then
+                    echo "    A WORKER Body drops the nohup and the trailing &: a detached worker run is refused (g-115-15778)." >&2
+                fi
                 echo "    \`export MIND_AGENT MIND_SID\` on UNSET names creates nothing, so it cannot fix this." >&2
                 echo "    Confirm the relaunch worked by the LOG DIR (<tmp>/ayoai-suite-run-<agent>, not -shared)," >&2
                 echo "    not by the warning going quiet." >&2
@@ -248,7 +334,8 @@ fi
 # child bash, the remote path as the batch user under systemd-run, inheriting
 # NONE of this box's environment -- so the command is self-contained:
 #   * cd -- the only host-differentiated piece. Try the L11 checkout first
-#     (remote: it exists and IS the tree), fall back to THIS tree (local: the
+#     (remote: it exists, but it is the POD's clone, not this tree -- shape
+#     note (5) below guards that), fall back to THIS tree (local: the
 #     remote path does not exist). The remote checkout is a full clone with
 #     the same relative layout, so everything after the cd is identical on
 #     both hosts.
@@ -277,8 +364,9 @@ fi
 # an rc_invalid reason line ("Its N passed below is NOT a result") rides the
 # contended verdict's reason list, printed after the TOTAL. There the count
 # would read one chunk's partial figure, but that run's rc is 2, which the
-# wrapper's verify_result refuses before any count is banked -- the gate
-# ordering makes the miscount unbankable, so no regex change is needed.
+# wrapper passes through as the job's own verdict (since 2026-11-24 its
+# verify_result no longer refuses a nonzero rc), so this script still reads
+# INVALID; the count the wrapper logs for that run is informational only.
 #
 # --triage NEVER offloads. It re-reads THIS host's chunk logs and solo
 # re-runs failing files against THIS tree; offloaded, it would triage the
@@ -319,15 +407,42 @@ if [ "$_FRAMEWORK_TRIAGE" -eq 0 ] && [ -n "${WORLD_PATH:-}" ] && [ -f "$WORLD_PA
     #     ran (the staged job.sh + job.out are the evidence). The local
     #     fallback must be the REPO ROOT — two levels up from core/scripts —
     #     so the same relative path is valid on both hosts.
-    _FRAMEWORK_JOB="cd /var/lib/batch-offload/checkout 2>/dev/null || cd \"$SCRIPT_DIR/../..\" ; \
+    # (5)  fix (a): the remote leg runs the POD's own checkout, which
+    # holds whatever commit was last placed there -- the payload ships no tree.
+    # So the job compares that checkout's code trees with THIS tree's at HEAD and,
+    # on any difference or any uncommitted code change here, prints an INVALID
+    # verdict and exits 2 in a second instead of testing another tree for ~2 h.
+    # An unreadable pod tree (empty _have) is INVALID too, never a match: two
+    # unreadable sides would otherwise compare equal. The local leg cds to THIS
+    # tree and never takes that branch.
+    _WANT_TREES="$(git -C "$SCRIPT_DIR/../.." rev-parse HEAD:core HEAD:.claude HEAD:mind_api HEAD:pytest.ini 2>/dev/null | tr '\n' ' ')"
+    _WANT_DIRTY="$(git -C "$SCRIPT_DIR/../.." status --porcelain -- core .claude mind_api pytest.ini 2>/dev/null | wc -l | tr -d ' ')"
+    _WANT_HEAD="$(git -C "$SCRIPT_DIR/../.." rev-parse --short=10 HEAD 2>/dev/null)"
+    _FRAMEWORK_JOB="if cd /var/lib/batch-offload/checkout 2>/dev/null; then \
+_have=\$(git rev-parse HEAD:core HEAD:.claude HEAD:mind_api HEAD:pytest.ini 2>/dev/null | tr '\\n' ' '); \
+if [ -z \"\$_have\" ] || [ \"\$_have\" != \"$_WANT_TREES\" ] || [ \"$_WANT_DIRTY\" != 0 ]; then \
+echo \"VERDICT: INVALID (tested-another-tree) -- the pod checkout is \$(git rev-parse --short=10 HEAD 2>/dev/null) (\$(git log -1 --format=%cI 2>/dev/null)); the requesting tree is ${_WANT_HEAD:-unreadable} with $_WANT_DIRTY uncommitted code path(s). The offload ships no tree (g-115-13123), so this run would not test the requesting tree. Nothing ran. To test this tree, re-run locally with BATCH_OFFLOAD_ENABLED=false (guard-7755).\"; \
+exit 2; \
+fi; \
+else cd \"$SCRIPT_DIR/../..\"; fi ; \
 export $_BATCH_ENV ; \
 if [ -x /var/lib/batch-offload/venv/bin/python ]; then \
   exec /var/lib/batch-offload/venv/bin/python -u core/scripts/run-full-suite.py$_BATCH_ARGS; \
 else \
   exec python3 -u core/scripts/run-full-suite.py$_BATCH_ARGS; \
 fi"
+    # (6) Until the payload ships a tree (), the remote leg can only
+    #     answer (5)'s INVALID; the invisible and domain halves below still run,
+    #     the run exits 2, and the caller must relaunch with
+    #     BATCH_OFFLOAD_ENABLED=false (2026-11-25: five such INVALIDs on three
+    #     worker Bodies, read 1 to 48 min after launch; one Body relaunched
+    #     without the flag and got the same INVALID). So this caller defaults
+    #     the flag to false, and the wrapper logs
+    #     'DECISION: local reason=offload-disabled-env-flag'. An explicit
+    #     BATCH_OFFLOAD_ENABLED=true still offers the remote leg. Drop this
+    #     default when the payload ships a tree.
     echo "=== framework half: via $WORLD_PATH/scripts/batch-job.sh (batch-offload chokepoint, g-115-12645) ==="
-    bash "$WORLD_PATH/scripts/batch-job.sh" suite "full-suite-$(date +%Y%m%d-%H%M%S)" "$_FRAMEWORK_JOB"
+    BATCH_OFFLOAD_ENABLED="${BATCH_OFFLOAD_ENABLED:-false}" bash "$WORLD_PATH/scripts/batch-job.sh" suite "full-suite-$(date +%Y%m%d-%H%M%S)" "$_FRAMEWORK_JOB"
     FRAMEWORK_RC=$?
 else
     # No domain tree, no wrapper: the supported pre-stage-1 configuration --

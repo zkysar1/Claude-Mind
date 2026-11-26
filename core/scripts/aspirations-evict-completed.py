@@ -120,7 +120,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
 from _goal_census import (  # noqa: E402
-    ABANDONED_STATUSES, TERMINAL_STATUSES, CENSUS_KEY, CLOSER_ROLE_KEY, effective_counts,
+    ABANDONED_STATUSES, TERMINAL_STATUSES, CENSUS_KEY, CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY,
+    effective_counts,
     census_completed, census_by_status, census_evicted_ids, all_evicted_ids,
 )
 
@@ -361,6 +362,18 @@ def _bump_closer_role(asp: dict, goal: dict) -> None:
         _census_add(asp, CLOSER_ROLE_KEY, role, goal.get("id"))
 
 
+def _bump_superseded_by(asp: dict, goal: dict) -> None:
+    """Keep the forward pointer of an evicted goal in
+    archived_census.evicted_superseded_by[target] (g-115-15791). Eviction removes the
+    record and the archive row is only a snapshot from the aspiration's archive
+    time, so a pointer written after that is lost without this. Set-add, so it
+    merges by union and re-evicting is a no-op."""
+    target = goal.get("superseded_by")
+    for t in (target if isinstance(target, list) else [target]):
+        if isinstance(t, str) and t.strip():
+            _census_add(asp, SUPERSEDED_BY_KEY, t.strip(), goal.get("id"))
+
+
 def _census_add(asp: dict, key: str, bucket_name: str, goal_id) -> None:
     """Set-add goal_id to archived_census[key][bucket_name], kept sorted."""
     census = asp.setdefault(CENSUS_KEY, {})
@@ -588,6 +601,7 @@ def _make_evictor(cutoff):
                 if _eligible(g, cutoff):
                     _bump_census(asp, g.get("status"), g.get("id"))
                     _bump_closer_role(asp, g)
+                    _bump_superseded_by(asp, g)
                 else:
                     kept.append(g)
             asp["goals"] = kept
@@ -625,6 +639,14 @@ def main():
                          "- in_list (proportional per-status scaling + census_note). "
                          "DRY-RUN unless --apply. Post-repair audit must be clean or "
                          "the write aborts. (g-115-1951)")
+    ap.add_argument("--restore-superseded-by", nargs="+",
+                    metavar="TARGET_THEN_IDS",
+                    help="TARGET ID [ID ...]: record that each ID (already in an "
+                         "archived_census.evicted_ids set) was superseded by TARGET, "
+                         "in archived_census.evicted_superseded_by. For pointers lost "
+                         "to eviction before that index existed; an ID not in any "
+                         "evicted set refuses (rc 1), never a guess. DRY-RUN unless "
+                         "--apply. (g-115-15791)")
     args = ap.parse_args()
 
     base = WORLD_DIR if args.source == "world" else AGENT_DIR
@@ -669,6 +691,39 @@ def main():
                   f"EXCESS={v['excess']:4} (true_evicted_max={v['true_evicted_max']})")
         print(f"[audit] total phantom excess: {total_excess}")
         return 1
+
+    # Pointer restore (): add forward pointers for ids already evicted.
+    if args.restore_superseded_by:
+        import re
+        target, *ids = args.restore_superseded_by
+        if not (re.match(r"^g-\d+-\d+$", target)
+                and ids and all(re.match(r"^g-\d+-\d+$", i) for i in ids)):
+            print("[restore] expected: TARGET ID [ID ...], each g-NNN-NN", file=sys.stderr)
+            return 2
+        holders = {i: [str(a.get("id")) for a in items if i in all_evicted_ids(a)]
+                   for i in ids}
+        missing = [i for i, h in holders.items() if not h]
+        for i, h in holders.items():
+            print(f"[restore] {i} -> superseded_by {target}; evicted under: {h or 'NONE'}")
+        if missing:
+            print(f"[restore] REFUSED: {missing} not in any evicted_ids set.",
+                  file=sys.stderr)
+            return 1
+        if not args.apply:
+            print("[restore] DRY-RUN — re-run with --apply to write.")
+            return 0
+
+        def _restore(rows):
+            for asp in rows:
+                have = set(all_evicted_ids(asp))
+                for i in ids:
+                    if i in have:
+                        _census_add(asp, SUPERSEDED_BY_KEY, target, i)
+            return rows
+        from _fileops import locked_modify_jsonl
+        locked_modify_jsonl(path, _restore)
+        print(f"[restore] APPLIED: {len(ids)} pointer(s) -> {target}")
+        return 0
 
     # Census repair (): shrink violating archived_census to
     # conservation-valid counts. DRY-RUN unless --apply.

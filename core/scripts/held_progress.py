@@ -18,6 +18,31 @@ The compaction log is one JSON line per compaction, {"at": <naive UTC ISO>}, in 
 session dir: a claim belongs to its session, so a new session starts at no count. The
 hand-back ledger (agent state dir) maps a goal id to {"at", "box"}, so the walk on the
 box that handed a goal back does not offer it again for COOLDOWN_HOURS.
+
+THE FREEZE (2026-11-24). The count's base was the record's last change, and the warning
+asked for a write, so a Body that could not move its goal still wrote one line and the
+count started over. Measured on the six hand-backs to 2026-11-24T12:36 (transcript
+metadata and goal records): a write followed the warning in three, and those three were
+handed back 7 compactions (8.9 h to 13.8 h) after their first warning instead of 2; over
+48 h on 11 worker Bodies, 10 of 34 warnings were followed by a write within 6 calls.
+check() therefore freezes the base at this claim's first warning: before any warning a
+write still restarts the count, after it a note no longer does. The marker lives in the
+session dir beside the compaction log, keyed by goal id and the claim's claimed_at, so
+another claim of the goal never inherits it. FREEZE TRIAL: only where
+FREEZE_TRIAL_FILENAME exists in the agent's state dir; elsewhere check() answers exactly
+as before.
+
+THE TIME ARM (2026-11-25). The count sees only the main session's compactions, and a Body
+whose work runs in sub-agents, or in long calls, compacts rarely. Measured 2026-11-25 on
+one worker Body (transcript metadata and the goal record): it held its goal 7.1 h, its 4
+sub-agents ran 317 tool calls, none wrote to the record, and 3 compactions came after the
+record's last change, so the count never warned. Over the 48 h to 2026-11-25T16:22 on 11
+worker Bodies, 83 holds ended (40 closes, 43 releases); in 6 the longest stretch with no
+write to the record lasted 6 h or more, and 5 of those 6 passed fewer than HANDBACK_AFTER
+compactions in it. With the time arm the hours since the base count on their own as well:
+a warning from WARN_AFTER_HOURS, a hand-back from HANDBACK_AFTER_HOURS, however few the
+compactions. TIME TRIAL: only where WALL_TRIAL_FILENAME exists in the agent's state dir;
+elsewhere every answer and every wording is the one before the arm.
 """
 from __future__ import annotations
 
@@ -29,9 +54,14 @@ from pathlib import Path
 COMPACTIONS_FILENAME = "held-progress-compactions.jsonl"
 TRIAL_FILENAME = "held-progress-trial"
 HANDBACKS_FILENAME = "held-progress-handbacks.json"
+FREEZE_FILENAME = "held-progress-freeze.json"
+FREEZE_TRIAL_FILENAME = "held-progress-freeze-trial"
+WALL_TRIAL_FILENAME = "held-progress-wall-trial"
 WARN_AFTER = 4
 HANDBACK_AFTER = 6
 HANDBACK_MIN_HOURS = 3.0
+WARN_AFTER_HOURS = 4.0
+HANDBACK_AFTER_HOURS = 6.0
 COOLDOWN_HOURS = 24.0
 
 
@@ -83,25 +113,109 @@ def compactions_since(session_dir, since):
     return n
 
 
-def verdict(n, hours) -> str:
-    """'handback', 'warn' or 'ok' for `n` compactions over `hours` with the record unchanged."""
+def verdict(n, hours, wall=False) -> str:
+    """'handback', 'warn' or 'ok' for `n` compactions over `hours` with the record unchanged.
+    `wall`: the time trial is on, so the hours count on their own as well."""
     if n is None or hours is None:
         return "ok"
-    if n >= HANDBACK_AFTER and hours >= HANDBACK_MIN_HOURS:
+    if (n >= HANDBACK_AFTER or (wall and hours >= HANDBACK_AFTER_HOURS)) \
+            and hours >= HANDBACK_MIN_HOURS:
         return "handback"
-    return "warn" if n >= WARN_AFTER else "ok"
+    return "warn" if n >= WARN_AFTER or (wall and hours >= WARN_AFTER_HOURS) else "ok"
 
 
-def warning(goal_id, source, n, hours, since) -> str:
-    """The one wording the banner and the walk both print."""
-    return (f"PROGRESS CHECK: {goal_id}, which this session holds, has a record unchanged through "
-            f"{n} compactions ({hours:.1f} h, since {since}). Write one line of what you did and "
-            f"what is next into it now: bash core/scripts/goal-field-append.sh --source {source} "
-            f"{goal_id} progress_note progress \"<what you did; what is next>\". If you cannot move "
-            f"it, hand it back yourself with aspirations-release.sh, a --reason-kind, and a reason "
-            f"that names what stops it as a command and its expected output (guard-6678). At "
-            f"{HANDBACK_AFTER} compactions with the record unchanged and {HANDBACK_MIN_HOURS:g} h "
-            f"since its last change, worker_execute.py claim-top hands it back itself.")
+def frozen_since(session_dir, goal_id, claimed_at):
+    """The base frozen at this claim's first warning about `goal_id`, or None: no marker, an
+    unreadable one, or one written for another claim of the goal (claimed_at differs)."""
+    try:
+        doc = json.loads((Path(session_dir) / FREEZE_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    entry = doc.get(goal_id) if isinstance(doc, dict) else None
+    if not isinstance(entry, dict) or entry.get("claimed_at") != claimed_at:
+        return None
+    return entry.get("since") if _parse(entry.get("since")) is not None else None
+
+
+def freeze(session_dir, goal_id, claimed_at, since, now) -> None:
+    """Record `since` as the base for this claim of `goal_id`. Never raises: a marker that
+    cannot be written leaves the count on the record's last change, as before the freeze."""
+    path = Path(session_dir) / FREEZE_FILENAME
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    doc = doc if isinstance(doc, dict) else {}
+    doc[goal_id] = {"since": since, "claimed_at": claimed_at, "at": now}
+    try:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def freeze_on(state_dir) -> bool:
+    """Whether the freeze trial is on: FREEZE_TRIAL_FILENAME in the agent's state dir."""
+    return bool(state_dir) and (Path(state_dir) / FREEZE_TRIAL_FILENAME).exists()
+
+
+def wall_on(state_dir) -> bool:
+    """Whether the time trial is on: WALL_TRIAL_FILENAME in the agent's state dir."""
+    return bool(state_dir) and (Path(state_dir) / WALL_TRIAL_FILENAME).exists()
+
+
+def check(session_dir, goal_id, claimed_at, last_modified, now, freezing=False, wall=False):
+    """(word, n, hours, since) for a goal this session holds. `since` is the base the count
+    runs from: with `freezing`, the one frozen at this claim's first warning when a marker
+    exists, else the record's last change. With `freezing`, the first 'warn' or 'handback'
+    on a base nothing has frozen yet freezes it; without it the answer is the one before the
+    freeze, byte for byte. `wall` adds the time arm (verdict). compactions_since may raise
+    OSError."""
+    frozen = frozen_since(session_dir, goal_id, claimed_at) if freezing else None
+    since = frozen or last_modified
+    n = compactions_since(session_dir, since)
+    hours = hours_since(since, now)
+    word = verdict(n, hours, wall)
+    if freezing and frozen is None and word != "ok":
+        freeze(session_dir, goal_id, claimed_at, since, now)
+    return word, n, hours, since
+
+
+def warning(goal_id, source, n, hours, since, frozen=False, wall=False) -> str:
+    """The one wording the banner and the walk both print. `frozen`: the freeze trial is on,
+    so a note no longer restarts the count, and the wording must not say it does. `wall`: the
+    time trial is on, so the wording names the hours that hand the goal back on their own.
+
+    Both wordings' note marker is this warning's own (its base and its count), the same on a
+    retry of it: goal-field-append keeps one note per marker, so the old fixed marker
+    `progress` turns every later note on the goal into a silent no-op (11 open goals already
+    held [appended:progress] on 2026-11-24; in the 24 h to 2026-11-25T13:45, 6 of 18 appends
+    by worker Bodies reused `progress` on a field, all on Bodies without the freeze, and one
+    of them is measured lost)."""
+    marker = "held-" + "".join(ch for ch in str(since) if ch.isalnum()) + f"-c{n}"
+    also = (f" (or {HANDBACK_AFTER_HOURS:g} h {'from' if frozen else 'since'} it, however few "
+            f"the compactions)") if wall else ""
+    if not frozen:
+        return (f"PROGRESS CHECK: {goal_id}, which this session holds, has a record unchanged "
+                f"through {n} compactions ({hours:.1f} h, since {since}). Write one line of what "
+                f"you did and what is next into it now: bash core/scripts/goal-field-append.sh "
+                f"--source {source} {goal_id} progress_note {marker} \"<what you did; what is "
+                f"next>\". If you cannot move it, hand it back yourself with aspirations-release.sh, "
+                f"a --reason-kind, and a reason that names what stops it as a command and its "
+                f"expected output (guard-6678). At {HANDBACK_AFTER} compactions with the record "
+                f"unchanged and {HANDBACK_MIN_HOURS:g} h since its last change{also}, "
+                f"worker_execute.py claim-top hands it back itself.")
+    return (f"PROGRESS CHECK: {goal_id}, which this session holds, has gone through {n} "
+            f"compactions ({hours:.1f} h) since {since} without a close or a release. At "
+            f"{HANDBACK_AFTER} compactions and {HANDBACK_MIN_HOURS:g} h from {since}{also}, "
+            f"worker_execute.py claim-top hands it back, and a note written to the record from "
+            f"now on does not restart that count. So finish the unit and close it, or hand it "
+            f"back yourself with aspirations-release.sh, a --reason-kind, and a reason that names "
+            f"what stops it as a command and its expected output (guard-6678). Either way, leave "
+            f"the next holder one line of what you did and what is next: bash "
+            f"core/scripts/goal-field-append.sh --source {source} {goal_id} progress_note {marker} "
+            f"\"<what you did; what is next>\".")
 
 
 def record_handback(state_dir, goal_id, box, now) -> None:
@@ -116,16 +230,41 @@ def record_handback(state_dir, goal_id, box, now) -> None:
     os.replace(tmp, path)
 
 
-def handed_back_here(state_dir, box, now) -> set:
-    """The goal ids this box handed back inside the cooldown. An unreadable ledger is empty."""
+def handed_back_times(state_dir, box, now) -> dict:
+    """{goal id: the hand-back's `at`} for the goals this box handed back inside the
+    cooldown. An unreadable ledger is empty."""
     t = _parse(now)
-    out = set()
+    out = {}
     for goal_id, entry in _read_ledger(Path(state_dir) / HANDBACKS_FILENAME).items():
         at = _parse(entry.get("at"))
         if box and entry.get("box") == box and at is not None and t is not None \
                 and timedelta(0) <= t - at < timedelta(hours=COOLDOWN_HOURS):
-            out.add(goal_id)
+            out[goal_id] = entry.get("at")
     return out
+
+
+def handed_back_here(state_dir, box, now) -> set:
+    """The goal ids this box handed back inside the cooldown. An unreadable ledger is empty."""
+    return set(handed_back_times(state_dir, box, now))
+
+
+def not_yours(handed) -> str:
+    """The one wording the walk (at a hand-back) and the post-compaction banner (after each
+    compaction inside the cooldown) give the goals this box handed back. `handed` maps a goal
+    id to its hand-back's `at`.
+
+    The release ends the claim, but the old goal's steps can outlive it. Measured 2026-11-24
+    on one worker Body (transcript metadata): the walk handed g-318-155 back at 18:32 and it
+    claimed g-374-1007 two minutes later, yet of its next 129 tool calls 60 worked the old
+    goal's scripts and 3 its own. Its plan still listed the old goal's 61 steps, after each
+    compaction they read as this session's work, and meanwhile another Body had claimed the
+    goal and landed a unit of it."""
+    ids = sorted(handed)
+    its, it = ("its", "it") if len(ids) == 1 else ("their", "them")
+    names = ", ".join(f"{g} (at {str(handed[g])[11:16]}Z)" for g in ids)
+    return (f"NOT YOURS ANY MORE: this box handed back {names}. Remove {its} steps from your "
+            f"plan, do not work {it}, and leave {its} files to the next holder. Your work is "
+            f"the goal you hold, or the unit the worker loop selects next.")
 
 
 def _read_ledger(path):

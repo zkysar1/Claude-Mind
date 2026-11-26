@@ -215,7 +215,13 @@ Configured in `core/config/memory-pipeline.yaml` under `working_memory_pruning`:
   `eviction_deferred_reason` (`archive_failed`, `readable_protected`, or null) and
   `evicted_relays_carried` (relays mirrored to the carrier at eviction, 0 when none); one call
   can both pop and keep, and wm-append.sh prints the two counts side by side.
-  The agent-wide WM's append path archives nothing.
+  The agent-wide WM's append path archives no capture entry. A `knowledge_debt` victim (an
+  append over its cap pops the oldest row, guard-7701@ayoai-mind) is archived on EITHER WM (g-115-5034):
+  beside the Body WM, or on the agent-wide WM to
+  `agents/<agent>/sessions/capture-evictions-archive.jsonl`, which the own-cloud sync never
+  reads (`sessions/` is machine-local). Same row schema as the capture archive (`slot` names
+  the lane), a failed copy keeps the victim under the same 2x bound, and it is a record, not a
+  delivery.
   wm-prune's capture evictions archive to `agents/<agent>/capture-evictions-archive.jsonl`
   (g-115-9662).
 - **Unflagged relay warning** (g-115-11077): appending an unflagged `sq_trigger: "sq-013"`

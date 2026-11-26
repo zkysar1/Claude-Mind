@@ -1463,20 +1463,35 @@ _refuse_completed_elsewhere() {
 # a close that got past the stamp flush is `outcome_class` on a record completed by this sid; a
 # half-run close has none and still re-runs. Only a clean positive refuses (same helper, same
 # fail-open reading as above); a DRAINED close is exempt. Returns 1 to refuse; do_verify exits 3.
+# : a RECURRING goal reads pending again after its close, so the same repeat reached
+# complete-by and advanced achievedCount, currentStreak and lastAchievedAt a second time (one pass
+# counted twice, minutes apart; four recurring goals measured). With no claim time known the resolver now
+# answers that case from the record (`repeat_close`): pending, unclaimed, closed by this sid,
+# outcome_class stamped, inside the interval. It is the same refusal, with its own message.
 _refuse_own_landed_close() {
     [[ -z "$DRAIN" && "$GOAL_STATUS" == "completed" && -n "${MIND_SID:-}" && -f "$SCRIPT_DIR/goal-store-resolve.py" ]] || return 0
-    local verdict
+    local verdict kind
     verdict="$(python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" \
         --source "$SOURCE" --sid "$MIND_SID" --completed-elsewhere 2>/dev/null)" || true
-    printf '%s' "$verdict" | python3 -c '
+    kind="$(printf '%s' "$verdict" | python3 -c '
 import json, sys
 try:
     d = json.loads(sys.stdin.read())
 except Exception:
     sys.exit(1)
-sys.exit(0 if d.get("verdict") == "completed-by-self" and d.get("outcome_class") else 1)
-' 2>/dev/null || return 0
+if d.get("verdict") != "completed-by-self" or not d.get("outcome_class"):
+    sys.exit(1)
+print("repeat %s %s" % (d.get("last_achieved_at"), d.get("interval_hours")) if d.get("repeat_close") else "landed")
+' 2>/dev/null)" || return 0
+    kind="${kind%$'\r'}"
     _ALREADY_CLOSED_BY_SELF=1
+    if [[ "$kind" == "repeat "* ]]; then
+        local _at="${kind#repeat }" _iv
+        _iv="${_at##* }"; _at="${_at% *}"
+        echo "verify: $GOAL_ID is a RECURRING goal this session already closed (lastAchievedAt $_at, inside its ${_iv} h interval) and nothing has claimed it since. Nothing was written: achievedCount, currentStreak and lastAchievedAt did not move, no gate ran and nothing was posted." >&2
+        echo "  Select the next goal. A genuinely new occurrence is claimed first (aspirations-claim.sh $GOAL_ID <agent> --source $SOURCE --start), then closed once." >&2
+        return 1
+    fi
     echo "verify: $GOAL_ID is already closed by this session (completed, outcome_class stamped). Nothing was written, no gate ran and nothing was posted." >&2
     echo "  Select the next goal: do not re-run this close and do not re-select $GOAL_ID." >&2
     return 1
@@ -1587,27 +1602,33 @@ print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
 # rc is the gate's fault and fails open. Every gate runs, so one retry can fix every
 # refusal at once (guard-7003). A gate is skipped here when the close would skip it or
 # its input can still change after the suite: closure evidence and the note-marker check
-# under their overrides, and both when --narrative-file is given (its note is staged
-# after the suite, and for a recurring goal it replaces the last occurrence's note on the
-# record, which a pre-pass would refuse on every retry); uncommitted work when the status
+# under their overrides, and both when --narrative-file names a readable, non-empty file
+# (its note is staged after the suite, and for a recurring goal it replaces the last
+# occurrence's note on the record, which a pre-pass would refuse on every retry). A
+# missing or empty one stages nothing, so both read here what they read after the suite,
+# and both run (2026-11-25: 26 of 70 narrative-file closes on 11 worker Bodies named a
+# file no earlier call had written); uncommitted work when the status
 # write will not enforce it (a recurring goal, a caller override, or the auto-override
 # do_verify decided). It is a function so the tests can source it.
 # Returns 1 to refuse; the EXIT trap then prints the retry line.
 _prepass_cheap_gates() {
-    local refused=0 rc args
-    if [[ -z "$NARRATIVE_FILE" && -z "$OVERRIDE_CLOSURE_EVIDENCE" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
+    local refused=0 rc args unread=0 noted=0
+    if [[ -n "$NARRATIVE_FILE" && ! ( -r "$NARRATIVE_FILE" && -s "$NARRATIVE_FILE" ) ]]; then
+        unread=1
+    fi
+    if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 ) && -z "$OVERRIDE_CLOSURE_EVIDENCE" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
         args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --pre-pass)
         [[ -n "$OUTCOME_NOTE_FILE" ]] && args+=(--outcome-note-file "$(_winpath "$OUTCOME_NOTE_FILE")")
         rc=0
         printf '%s' "$SUMMARY" | python3 "$(_winpath "$SCRIPT_DIR/closure-evidence-gate.py")" "${args[@]}" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
-        if [[ $rc -eq 3 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }closure-evidence-gate"; fi
+        if [[ $rc -eq 3 ]]; then refused=1; noted=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }closure-evidence-gate"; fi
     fi
-    if [[ -z "$NARRATIVE_FILE" && -z "$OVERRIDE_NOTE_MARKER" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
+    if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 ) && -z "$OVERRIDE_NOTE_MARKER" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
         rc=0
         python3 "$(_winpath "$SCRIPT_DIR/close-review-gate.py")" --goal "$GOAL_ID" --source "$SOURCE" --pre-pass \
             </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
-        if [[ $rc -eq 1 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }close-review-gate"; fi
+        if [[ $rc -eq 1 ]]; then refused=1; noted=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }close-review-gate"; fi
     fi
     if [[ -z "$OVERRIDE_UNCOMMITTED" && -z "${AUTO_OVERRIDE_UNCOMMITTED:-}" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
             && "$(_probe_is_recurring)" != "true" ]]; then
@@ -1618,6 +1639,9 @@ _prepass_cheap_gates() {
     fi
     if (( refused )); then
         echo "[iteration-close] ✖ REFUSED before the domain suite (g-115-13103): goal $GOAL_ID stays open, and the suite did not run. Fix what is named above, then re-run this close." >&2
+        if (( unread && noted )); then
+            echo "[iteration-close]   Your --narrative-file was not read: $NARRATIVE_FILE is missing or empty, so the checks above read the record's note or your --summary text instead. Write your Phase 3.9 narrative to that file, opening with one OUTCOME row per verification outcome, then re-run this same close." >&2
+        fi
         return 1
     fi
     return 0
@@ -1916,6 +1940,11 @@ do_verify() {
                 # The gate saw --outcome-note-file, so it names the throwaway staged copy and
                 # tells the closer to replace the record's note. Neither applies ().
                 echo "[iteration-close]   The note it read was staged from your --narrative-file and is not on the record yet: fix the rows in $NARRATIVE_FILE and re-run this same close. Ignore the gate's --outcome-note-file line; it cannot be combined with --narrative-file." >&2
+            elif [[ -n "$NARRATIVE_FILE" && ! ( -r "$NARRATIVE_FILE" && -s "$NARRATIVE_FILE" ) ]]; then
+                # Nothing was staged because the file was never written or is empty (the
+                # producer's own line names --summary-file), so the gate judged the record's
+                # note or the summary and named a missing table. Name the file (2026-11-25).
+                echo "[iteration-close]   Your --narrative-file was not read: $NARRATIVE_FILE is missing or empty, so the gate checked the note named above instead. Write your Phase 3.9 narrative to that file, opening with one OUTCOME row per verification outcome, then re-run this same close." >&2
             fi
             return 1
         elif [[ $_ceg_rc -ne 0 ]]; then

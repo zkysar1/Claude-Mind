@@ -23,6 +23,7 @@ re-implements the predicate.
 import json
 import os
 import shutil
+import socket
 from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
@@ -213,6 +214,85 @@ def test_a_stale_anchor_sends_the_worker_to_its_own_select(repo):
     assert "STALE ANCHOR" in out
     assert "re-run worker-loop's Phase 1 SELECT to pick fresh work" in out
     assert "/aspirations precheck" not in out
+
+
+def _recurring(root: Path, status: str, achieved_at) -> None:
+    """GOAL as a recurring goal: a close stamps lastAchievedAt and sets the status
+    back to pending until the next occurrence is due."""
+    goal = {"id": GOAL, "title": "g", "status": status, "recurring": True,
+            "achievedCount": 7}
+    if achieved_at is not None:
+        goal["lastAchievedAt"] = achieved_at
+    (root / "w" / "aspirations.jsonl").write_text(json.dumps({
+        "id": "asp-375", "title": "t", "status": "active", "goals": [goal]}) + "\n",
+        encoding="utf-8")
+
+
+def _recorded_trial(root: Path) -> None:
+    (root / _paths.AGENTS_PARENT_DIR / AGENT / "session" / "recorded-occurrence-trial").write_text(
+        "", encoding="utf-8")
+
+
+def test_without_the_trial_a_recorded_occurrence_is_resumed_as_before(repo):
+    """The check is on trial: with no trial file the banner says what it said before."""
+    _recurring(repo, "pending", "2026-09-23T12:10:00")
+    out = _worker_banner(repo)
+    assert f"CRITICAL: Your in-flight goal is {GOAL}" in out
+    assert "OCCURRENCE ALREADY RECORDED" not in out
+
+
+def test_a_recorded_occurrence_is_not_resumed(repo):
+    """After a recurring close the record reads pending, so the banner told the worker
+    to resume the occurrence it had just closed. Measured 2026-11-25: 17 such banners
+    on 11 worker Bodies in 3 days, the worst followed by 81 calls and 74 min before the
+    next claim. lastAchievedAt after the anchor's selected_at (11:35) is the occurrence
+    recorded; the goal block still prints in full."""
+    _recurring(repo, "pending", "2026-09-23T12:10:00")
+    _recorded_trial(repo)
+    out = _worker_banner(repo)
+    assert "OCCURRENCE ALREADY RECORDED" in out
+    assert f"do NOT run or close {GOAL} again" in out
+    assert "re-run worker-loop's Phase 1 SELECT to pick fresh work" in out
+    assert f"CRITICAL: Your in-flight goal is {GOAL}" not in out
+    assert f"goal_id:       {GOAL}" in out
+
+
+@pytest.mark.parametrize("status, achieved_at", [
+    ("pending", "2026-09-23T11:00:00"),      # recorded before this selection: still open
+    ("in-progress", "2026-09-23T12:10:00"),  # a claim holds it: never called recorded
+    ("pending", None),                       # never achieved
+    ("pending", "not a timestamp"),          # unreadable: no claim made about it
+], ids=["achieved-before-selection", "held", "never-achieved", "unparseable"])
+def test_an_open_occurrence_is_still_resumed(repo, status, achieved_at):
+    """Positive control for the test above: record shapes that do not prove the
+    occurrence recorded keep the resume imperative, trial on."""
+    _recurring(repo, status, achieved_at)
+    _recorded_trial(repo)
+    out = _worker_banner(repo)
+    assert f"CRITICAL: Your in-flight goal is {GOAL}" in out
+    assert "OCCURRENCE ALREADY RECORDED" not in out
+
+
+def test_the_runner_keeps_its_resume_on_a_recorded_occurrence(repo):
+    """The reducer closes a recurring goal in phases that still need the anchor
+    (guard-7366), so the check is worker only: the runner's banner, same record,
+    still resumes."""
+    agent_dir = repo / _paths.AGENTS_PARENT_DIR / AGENT
+    (agent_dir / "session" / "running-session-id").write_text(
+        RUNNER_SID + "\n", encoding="utf-8")
+    (agent_dir / "session" / "compact-checkpoint.yaml").write_text(
+        "session_id: %s\nactive_context: {}\n" % RUNNER_SID, encoding="utf-8")
+    (agent_dir / "session" / "iteration-checkpoint.json").write_text(json.dumps({
+        "goal_id": GOAL, "aspiration_id": "asp-375", "source": "world",
+        "phase": "selected", "selected_at": "2026-09-23T11:35:00"}),
+        encoding="utf-8")
+    _bind(repo, RUNNER_SID)
+    _recurring(repo, "pending", "2026-09-23T12:10:00")
+    _recorded_trial(repo)
+    r = _run(repo, RUNNER_SID)
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    assert f"CRITICAL: Your in-flight goal is {GOAL}" in r.stdout, (r.stdout, r.stderr)
+    assert "OCCURRENCE ALREADY RECORDED" not in r.stdout
 
 
 def test_the_runner_still_gets_the_full_banner(repo):
@@ -415,3 +495,151 @@ def test_a_goal_not_held_here_unchanged_gets_no_progress_check(repo, holder, cha
     _logged(repo, 4.5, 4, 3.5, 3, 2)
     out = _worker_banner(repo)
     assert "PROGRESS CHECK" not in out
+
+
+def test_a_claim_on_a_rehomed_goal_gets_its_progress_check(repo):
+    """A same-id rehome leaves a `superseded` pointer in asp-115, first in the file, and the
+    live copy elsewhere. The banner read the pointer and never saw the claim: on 2026-11-24
+    four Bodies held rehomed goals 1.7 h to 18.5 h with no warning possible."""
+    _trial(repo)
+    pointer = {"id": "asp-115", "title": "t", "status": "active",
+               "goals": [{"id": GOAL, "title": "g", "status": "superseded",
+                          "last_modified": _ago(7)}]}
+    root = repo / "w" / "aspirations.jsonl"
+    root.write_text(json.dumps(pointer) + "\n", encoding="utf-8")
+    _logged(repo, 4, 3, 2)
+    assert "PROGRESS CHECK" not in _worker_banner(repo), "a lone pointer is no claim"
+    _held_queue(repo, 5)
+    live = root.read_text(encoding="utf-8")
+    root.write_text(json.dumps(pointer) + "\n" + live, encoding="utf-8")
+    out = _worker_banner(repo)
+    assert f"PROGRESS CHECK: {GOAL}, which this session holds" in out, out
+    assert "through 5 compactions" in out, "the three logged, the lone-pointer one and this one"
+
+
+# --- the freeze (2026-11-24): a note after the first warning does not restart the count -----
+#
+# zc-08 held  17.6 h through 14 compactions. Fourteen minutes after its second
+# warning it wrote "resumed post-compaction, last actions: reads", the count started over,
+# and the hand-back came 8.9 h later. With the freeze trial on, the first warning freezes the
+# count's base for this claim; a later note still reaches the record for the next holder.
+
+def _freeze_trial(root: Path) -> None:
+    (root / _paths.AGENTS_PARENT_DIR / AGENT / "session" / "held-progress-freeze-trial").write_text(
+        "", encoding="utf-8")
+
+
+def _freeze_marker(root: Path) -> Path:
+    return _session_dir(root, BODY_SID) / "held-progress-freeze.json"
+
+
+def test_with_the_freeze_trial_the_first_warning_freezes_the_base(repo):
+    _trial(repo)
+    _freeze_trial(repo)
+    _held_queue(repo, 5)
+    _logged(repo, 4, 3, 2)
+    out = _worker_banner(repo)
+    assert "through 4 compactions" in out and "does not restart" in out, out
+    doc = json.loads(_freeze_marker(repo).read_text(encoding="utf-8"))
+    assert set(doc) == {GOAL} and doc[GOAL]["claimed_at"] is None
+
+
+def test_with_the_freeze_trial_a_note_after_the_warning_does_not_restart_the_count(repo):
+    _trial(repo)
+    _freeze_trial(repo)
+    _held_queue(repo, 0.5)  # the Body wrote a note half an hour ago
+    _logged(repo, 6.5, 5, 4, 3, 2)
+    _freeze_marker(repo).write_text(json.dumps(
+        {GOAL: {"since": _ago(7), "claimed_at": None, "at": _ago(3)}}), encoding="utf-8")
+    out = _worker_banner(repo)
+    assert "through 6 compactions" in out, "five logged after the frozen base and this one"
+    assert "Your next call, before resuming it: py -3 core/scripts/worker_execute.py claim-top" in out
+
+
+def test_without_the_freeze_trial_a_note_restarts_the_count_as_before(repo):
+    _trial(repo)
+    _held_queue(repo, 0.5)
+    _logged(repo, 6.5, 5, 4, 3, 2)
+    _freeze_marker(repo).write_text(json.dumps(
+        {GOAL: {"since": _ago(7), "claimed_at": None, "at": _ago(3)}}), encoding="utf-8")
+    out = _worker_banner(repo)
+    assert "PROGRESS CHECK" not in out
+
+
+# --- after a hand-back (2026-11-24): the goal is named as no longer this session's work -----
+#
+# One worker Body's walk handed  back at 18:32 and it claimed another goal two minutes
+# later; of its next 129 calls 60 worked the old goal, whose 61 plan steps read as its work
+# after each compaction. Every compaction inside the cooldown names what this box handed back.
+
+def _handed_back(root: Path, goal: str, hours: float, box: str = "") -> None:
+    import held_progress
+    held_progress.record_handback(root / _paths.AGENTS_PARENT_DIR / AGENT / "session", goal,
+                                  box or socket.gethostname(), _ago(hours))
+
+
+def test_after_a_compaction_a_goal_this_box_handed_back_is_named_not_yours(repo):
+    _trial(repo)
+    _held_queue(repo, 0.1)
+    _handed_back(repo, "g-900-01", 2)
+    out = _worker_banner(repo)
+    assert "NOT YOURS ANY MORE: this box handed back g-900-01" in out, out
+    assert "Remove its steps from your plan" in out
+    assert out.index("NOT YOURS") < out.index("ACTION: continue the worker loop")
+    assert "PROGRESS CHECK" not in out, "the goal it holds was written to just now"
+
+
+def test_with_no_goal_held_the_handed_back_goal_is_still_named(repo):
+    """The anchor can still name the goal the walk released: the walk had not claimed again."""
+    _trial(repo)
+    _queue(repo, "pending")
+    _handed_back(repo, GOAL, 1)
+    out = _worker_banner(repo)
+    assert f"NOT YOURS ANY MORE: this box handed back {GOAL}" in out, out
+
+
+def test_a_handed_back_goal_this_session_holds_again_is_not_named(repo):
+    _trial(repo)
+    _held_queue(repo, 0.1)
+    _handed_back(repo, GOAL, 2)
+    assert "NOT YOURS" not in _worker_banner(repo)
+
+
+@pytest.mark.parametrize("trial, hours, box", [(False, 2, ""), (True, 25, ""), (True, 2, "another-box")],
+                         ids=["trial-off", "past-the-cooldown", "another-box"])
+def test_no_goal_is_named_off_trial_past_the_cooldown_or_from_another_box(repo, trial, hours, box):
+    if trial:
+        _trial(repo)
+    _held_queue(repo, 0.1)
+    _handed_back(repo, "g-900-01", hours, box)
+    assert "NOT YOURS" not in _worker_banner(repo)
+
+
+# --- the time arm (held_progress.py, 2026-11-25) -----------------------------------------
+#
+# A Body whose work runs in sub-agents compacts rarely: on 2026-11-25 one held its goal 7.1 h
+# with 3 compactions after the record's last change, so the count never warned. With the time
+# trial on, the hours since the record's last change warn and hand back on their own.
+
+def _wall(root: Path) -> None:
+    (root / _paths.AGENTS_PARENT_DIR / AGENT / "session" / "held-progress-wall-trial").write_text(
+        "", encoding="utf-8")
+
+
+def test_with_the_time_trial_six_hours_unmoved_send_the_body_to_claim_top(repo):
+    _trial(repo)
+    _wall(repo)
+    _held_queue(repo, 6.5)
+    _logged(repo, 4)
+    out = _worker_banner(repo)
+    assert "through 2 compactions" in out, "the one logged and this one"
+    assert "however few the compactions" in out
+    assert "Your next call, before resuming it: py -3 core/scripts/worker_execute.py claim-top" in out
+
+
+def test_without_the_time_trial_the_same_record_gets_no_warning(repo):
+    _trial(repo)
+    _held_queue(repo, 6.5)
+    _logged(repo, 4)
+    out = _worker_banner(repo)
+    assert "PROGRESS CHECK" not in out and "worker_execute.py claim-top" not in out

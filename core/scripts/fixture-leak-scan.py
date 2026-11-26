@@ -66,6 +66,14 @@ OUT of scope, deliberately:
     instrumentation with no retrieval surface: a leaked row there is never read
     back INTO the agent's reasoning, so it cannot mislead. Scanning them would
     trade the whole point of a curated high-confidence signal for noise.
+    THE PREMISE IS FALSE FOR SOME OF THEM (g-115-11649): a store that a liveness or
+    recency census reads can mislead, and test rows made verify-check-eval-log read
+    as live in the 2026-09-25 census (signal-liveness-canary.py). The scan still
+    skips them. What keeps history-save-telemetry, write-queue-telemetry,
+    description-length-telemetry and the <script>-log audit logs written by
+    _fileops.log_script_decision clean is the WRITER-side fence,
+    _fileops.live_sink_under_pytest, pinned by test_live_sink_fence_g115_11649.py:
+    a telemetry store that is not behind that fence is covered by neither.
   * meta/spark-questions.jsonl -- DOES have a retrieval surface (candidate
     promotion), so it fails the out-of-scope test above on the merits. It is out
     only on cost/benefit: measured 29 rows, 1 fixture row (sq-310, text "What

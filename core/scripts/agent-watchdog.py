@@ -3545,6 +3545,28 @@ def _disk_free_gib(path: Path) -> Optional[float]:
     return round(usage.free / (1024.0 ** 3), 1)
 
 
+def _host_drive_free_gib(mount: str = "/mnt/c") -> Optional[float]:
+    """Free GiB of the Windows drive mounted at `mount` (), or None.
+
+    On a WSL host the drive that holds the WSL disk file bounds how far the WSL
+    disk can grow, and `_disk_free_gib(root)` measures the INSIDE of that file, so
+    it can read 22x more room than the drive has. None means "not measured": the
+    mount is absent, is not a mounted populated drive (statvfs on an empty
+    directory answers for the WSL root, a plausible number about the wrong disk),
+    or statvfs failed or reported a zero size. Same gate as the doctor's
+    probe_host_disk, which warns under the same 15 GiB (DOCTOR_C_FREE_FLOOR_GB).
+    """
+    try:
+        if not (os.path.ismount(mount) and os.listdir(mount)):
+            return None
+        st = os.statvfs(mount)
+    except Exception:  # noqa: BLE001
+        return None
+    if st.f_blocks * st.f_frsize <= 0:
+        return None
+    return round(st.f_bavail * st.f_frsize / (1024.0 ** 3), 1)
+
+
 def _live_body_sids(world_dir) -> Optional[set]:
     """SIDs of Bodies the fleet currently reports as live, or None if unreadable.
 
@@ -3787,6 +3809,7 @@ class GitDriftProbe(Probe):
         carrier = self._carrier_depths(root)
         disk_pct = _disk_used_pct(root)
         disk_free_gib = _disk_free_gib(root)
+        host_drive_free_gib = _host_drive_free_gib()
 
         breaches = []
         # : the filed goal's priority. HIGH for a behind or disk
@@ -3842,6 +3865,17 @@ class GitDriftProbe(Probe):
                 f"{root} -- on a shared-fs container this is the HOST volume "
                 f"and is not reclaimable from inside)")
             high = True
+        # : the Windows drive under a WSL host. Free space alone decides
+        # (no percentage half): the floor is the one the doctor warns on, and a drive
+        # under it stops the WSL disk file growing, which takes every Body on the host
+        # with it. None (no such mount) adds nothing, so other boxes are unchanged.
+        if (host_drive_free_gib is not None
+                and host_drive_free_gib < cfg["disk_free_floor_gib"]):
+            breaches.append(
+                f"host-drive /mnt/c={host_drive_free_gib}GiB free "
+                f"(<{cfg['disk_free_floor_gib']}GiB); the Windows drive that bounds "
+                f"this box's WSL disk file, not reclaimable from inside WSL")
+            high = True
 
         # Every field a reader needs to act is in the payload, including the
         # ones that explain a SILENCE (guard-1955: a probe whose schema has no
@@ -3859,6 +3893,7 @@ class GitDriftProbe(Probe):
             "carrier_skip_reason": carrier["reason"],
             "disk_used_pct": disk_pct,
             "disk_free_gib": disk_free_gib,
+            "host_drive_free_gib": host_drive_free_gib,
             "fetched_this_tick": fetched,
             "stale_basis": not fetched,
             "thresholds": cfg,

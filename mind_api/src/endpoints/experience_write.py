@@ -1,8 +1,9 @@
 """POST /v1/experience/{add,update-field,archive-goal,meta-update,
-archive-sweep,recompute-index} — experience writes.
+archive-sweep,recompute-index,retire} — experience writes.
 
 Daemonises core/scripts/experience.py cmd_add / cmd_update_field /
 cmd_archive_goal / cmd_meta_update / cmd_archive_sweep / cmd_recompute_index.
+`retire` (g-115-11646) has no CLI twin: it is daemon-only from day 1.
 Experience records are PER-AGENT (ctx.paths.agent / experience.jsonl), so every
 write attributes to the X-Mind-Agent header. (recompute-index READS the
 collective pipeline from ctx.paths.world but WRITES the per-agent
@@ -658,6 +659,102 @@ def update_field(ctx) -> "Response":  # type: ignore[name-defined]
 
 
 # ---------------------------------------------------------------------------
+# POST /v1/experience/retire
+# ---------------------------------------------------------------------------
+
+def retire(ctx) -> "Response":  # type: ignore[name-defined]
+    """POST /v1/experience/retire?id=<rec_id>&reason=<why>
+
+    Takes ONE live record out of retrieval service WITHOUT validating it
+    (g-115-11646 outcome 3). Daemon-only from day 1: there is no CLI twin.
+
+    WHY NOT update-field: every write through it validates the WHOLE record
+    (guard-2400), so a record that lacks a required field is refused for that
+    field and can never be set `archived`. That is the record that most needs
+    to leave service, and a retirement route that runs through the validator
+    refusing it is no route (rb-6718). This path asserts nothing about the
+    record's content: it sets `archived`, `archived_date` and
+    `retired_reason` and leaves every other key as it found it (no normalize,
+    no backfill, no repair).
+
+    WHY FLAG IN PLACE, NOT MOVE: `retrieve.load_experiences` skips an
+    `archived` record, so this one write stops retrieval at once, and
+    archive_sweep already moves every live record that carries the flag to
+    experience-archive.jsonl (its first clause, which runs before the `created`
+    parse that skips a record without one). One fenced write to one file, none
+    of the two-phase split g-115-5517 is about; mark and filter at read time
+    rather than pop (guard-1072). Until that sweep runs, the list reads
+    (experience-read --category / --goal / --recent) still show the record;
+    --id always finds it, live or archive.
+
+    Idempotent: a record already flagged, or already in the archive, answers
+    200 with `retired: false, already_archived: true` and writes nothing, so
+    the first reason is never overwritten. An id in neither file is 404.
+    `reason` is required: it is the only record of why.
+    """
+    from ..server import Response
+
+    err = _require_agent_header(ctx)
+    if err:
+        return err
+
+    rec_id = (ctx.query.get("id") or "").strip()
+    if not rec_id:
+        return Response.error(400, "missing_param", "query parameter 'id' required")
+    reason = (ctx.query.get("reason") or "").strip()
+    if not reason:
+        return Response.error(
+            400, "missing_param",
+            "query parameter 'reason' required: say why this record is retired")
+
+    live = _live_path(ctx)
+    base = ctx.paths.agent
+    agent = _agent_name(ctx)
+
+    def _cycle():
+        # The read is INSIDE the cycle (invariant 3), as in update_field: a
+        # conflict retry must re-apply the flag on the version the peer landed.
+        items = _read_jsonl(live)
+        found = _find_by_id(items, rec_id)
+        if found is None:
+            return "absent"
+        idx, rec = found
+        if rec.get("archived", False):
+            return "already_archived"
+        rec["archived"] = True
+        rec["archived_date"] = date.today().isoformat()
+        rec["retired_reason"] = reason
+        items[idx] = rec
+        for item in items:
+            _validate_no_surrogates(item, live)
+        history.snapshot(live, base, agent, summary=f"experience-retire {rec_id}")
+        _atomic_write_jsonl(live, items)
+        changelog.append(base, agent, live, "edit",
+                         summary=f"experience-retire {rec_id}",
+                         lines_changed=len(items))
+        _jsonl_cache().invalidate(live)
+        return "retired"
+
+    try:
+        state = file_locks.locked_rmw(live, _cycle)
+    except OSError as e:
+        return Response.error(500, "write_failed", str(e))
+
+    if state == "absent":
+        if _find_by_id(_read_jsonl(_archive_path(ctx)), rec_id) is None:
+            return Response.error(404, "not_found", f"Record {rec_id} not found")
+        return Response.json({"ok": True, "retired": False,
+                              "already_archived": True, "id": rec_id,
+                              "where": "archive"})
+    if state == "already_archived":
+        return Response.json({"ok": True, "retired": False,
+                              "already_archived": True, "id": rec_id,
+                              "where": "live"})
+    return Response.json({"ok": True, "retired": True, "id": rec_id,
+                          "where": "live"})
+
+
+# ---------------------------------------------------------------------------
 # POST /v1/experience/archive-goal
 # ---------------------------------------------------------------------------
 
@@ -887,7 +984,7 @@ def meta_update(ctx) -> "Response":  # type: ignore[name-defined]
     get_backend().ensure_local(p)  # own-cloud read-path fix: materialize S3-only file before RMW lock; no-op on LocalBackend and out-of-root paths
     data: dict = {}
     # DELIBERATELY a bare lock, NOT locked_rmw — and this is the one site in
-    # this module that stays that way (). The other five write
+    # this module that stays that way (). The other six write
     # experience.jsonl / experience-archive.jsonl through the backend
     # (append_jsonl_record / _atomic_write_with_fallback), so they take an
     # If-Match fence that can go stale and wedge. experience-meta.json is read
@@ -1149,6 +1246,7 @@ def recompute_index(ctx) -> "Response":  # type: ignore[name-defined]
 def register(routes) -> None:
     routes[("POST", "/v1/experience/add")] = add
     routes[("POST", "/v1/experience/update-field")] = update_field
+    routes[("POST", "/v1/experience/retire")] = retire
     routes[("POST", "/v1/experience/archive-goal")] = archive_goal
     routes[("POST", "/v1/experience/meta-update")] = meta_update
     routes[("POST", "/v1/experience/archive-sweep")] = archive_sweep

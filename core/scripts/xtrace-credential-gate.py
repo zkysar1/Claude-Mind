@@ -30,6 +30,18 @@ that construct does NOT suppress the gate (g-115-10247: the old `token anywhere`
 contract meant a runbook explaining the bypass silently disarmed it).
 Deliberate and auditable, following the gradle-tests precedent -- never a silent
 fail-open.
+
+SECOND CHECK: PRINTING A CREDENTIAL STORE (guard-6847, guard-1563). The same leak
+by a shorter door: a command that prints an env file, /proc/<pid>/environ or the
+environment, selected by a prefix, a substring or nothing, writes every secret it
+matches into the transcript. Measured over an 11-Body worker fleet, 3 days: 25
+such commands, 9 of which printed secret values, each written to read one config
+value. The predicate is _credential_print_predicate.py; its docstring lists what
+stays allowed (names only, presence, exact names, masked) and what it cannot see.
+It has NO override: every answer it refuses has a values-free form, and the deny
+names them. Operator rollback, one box at a time: a file at
+core/logs/credential-print-gate-off switches this check (not the xtrace one) off
+on that box. It is read only on the deny path.
 """
 
 import os
@@ -47,6 +59,7 @@ from _xtrace_credential_predicate import (  # noqa: E402
     OVERRIDE_TOKEN,
     offending,
 )
+from _credential_print_predicate import prints_secret_values  # noqa: E402
 
 GATE_ID = "xtrace-credential-gate"
 
@@ -101,6 +114,29 @@ def build_reason(scripts):
     ).format(names, OVERRIDE_TOKEN)
 
 
+def build_print_reason(what):
+    """The deny for the second check: what was refused, then the values-free forms of the same answer."""
+    return (
+        "REFUSED (guard-6847): this command prints {}. Every secret that selection "
+        "matches would be written into this transcript, which persists. Measured on an "
+        "11-Body worker fleet: 25 commands of this shape in 3 days, 9 of them printed "
+        "secret values -- each was written to read one config value.\n\n"
+        "GET THE SAME ANSWER WITHOUT THE VALUES (guard-6847, guard-1563):\n"
+        "  1. Names only:  env | cut -d= -f1 | grep -i <word>   (same for a file or "
+        "/proc/<pid>/environ in place of env)\n"
+        "  2. Exact names: env | grep -E '^(NAME_ONE|NAME_TWO)='   (still refused for a "
+        "name holding SECRET, TOKEN, PASSWORD, PRIVATE, CREDENTIAL, AUTH or API_KEY)\n"
+        "  3. Presence:    bash core/scripts/env-read.sh has NAME   (one value, inside the "
+        "command that consumes it: env-read.sh value NAME)\n"
+        "  4. Masked:      ... | sed 's/=.*/=<masked>/'"
+    ).format(what)
+
+
+def _print_check_off(project_root):
+    """Operator rollback for the second check on this box (module docstring)."""
+    return os.path.exists(os.path.join(project_root, "core", "logs", "credential-print-gate-off"))
+
+
 def main():
     payload = stdin_json_or_approve()
     if not isinstance(payload, dict):
@@ -123,6 +159,16 @@ def main():
             payload=command,
         )
         emit_deny(build_reason(scripts))
+
+    printed = prints_secret_values(command)
+    if printed and not _print_check_off(project_root):
+        _gate_log_write(
+            GATE_ID, "block",
+            caller="PreToolUse[Bash]",
+            trigger_matched="credential-print",
+            payload=command,
+        )
+        emit_deny(build_print_reason(printed))
 
     # THE OVERRIDE IS THE DECISION MOST WORTH RECORDING, and the deny message
     # above PROMISES it is ("The bypass is recorded"). An unlogged bypass makes

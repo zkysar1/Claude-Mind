@@ -41,7 +41,7 @@ The 6 framework-layer sync locations carry all three constants:
 | Import-cycle-proof | `core/scripts/_world_config.py` | `AGENTS_PARENT_DIR` (added 2026-05-20 after Phase 2.5.D regression where this helper still used the pre-relocation `root/agent/local-paths.conf` shape — all `world/config/*.yaml` overlay loads silently degraded to safe defaults for ~3 weeks until pytest collection collision surfaced 25 routing-table-empty failures) |
 | Import-cycle-proof | `core/scripts/_session_binding.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME` (Phase 2.6 resolver — re-exported to `migrate-to-phase-2-6.py`, `session-binding-write.py`, `_resolve_agent_from_sid.py`) |
 
-**Plus 8 inlined copies** that mirror the constants by hand because sourcing
+**Plus 9 inlined copies** that mirror the constants by hand because sourcing
 `_paths.sh` (or importing `_paths.py`) would violate the script's contract —
 either by exceeding the per-Bash-call latency budget (the `IRREDUCIBLY LOCAL`
 annotation at the top of each shell script) or by breaking the shell→python
@@ -50,6 +50,7 @@ bridge that calls the helper via `py -3 -c "from <module> import ..."`:
 | File | Constants inlined | Reason |
 |------|-------------------|--------|
 | `core/scripts/cleanup-stale-bindings.sh` | `AGENTS_PARENT_DIR` (`_APD`), `SESSIONS_DIRNAME` (`_SDN`) | IRREDUCIBLY LOCAL — per-Bash-call latency budget |
+| `core/scripts/parked-body-gate.sh` | `AGENTS_PARENT_DIR` (`_APD`), `SESSIONS_DIRNAME` (`_SDN`) | IRREDUCIBLY LOCAL — hook hot path: its bash early exit globs `<agents>/*/<sessions>/<sid>/binding.yaml` and `.../body-manifest.yaml` in place of the path-library source and the python launch that every Bash and file-write call paid to learn its session is not parked (g-115-14431) |
 | `core/scripts/session-binding-read.sh` | `AGENTS_PARENT_DIR` (`_APD`), `SESSIONS_DIRNAME` (`_SDN`) | IRREDUCIBLY LOCAL — hook hot path: its bash fast path globs `<agents>/*/<sessions>/<sid>/binding.yaml` in place of two python launches that twelve hooks paid on every tool call (g-115-12620) |
 | `core/scripts/session-mode-get.sh` | `AGENTS_PARENT_DIR` (`_APD`), `SESSIONS_DIRNAME` (`_SDN`) | IRREDUCIBLY LOCAL — session-state critical path |
 | `core/scripts/session-signal-exists.sh` | `AGENTS_PARENT_DIR` (`_APD`) | IRREDUCIBLY LOCAL — hook hot path |
@@ -69,7 +70,7 @@ constant-definition audit grep below does NOT see them. They work for
 | `core/scripts/seed-transplant.sh` | `"$DEST"/agents/*/session/agent-state` walk (~L99) | Walks a FOREIGN repo root (`$DEST`), not `PROJECT_ROOT` |
 
 When changing `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, or `SESSION_DIRNAME`,
-update ALL 15 constant-named sites AND the 2 literal-string hardcoders above.
+update ALL 16 constant-named sites AND the 2 literal-string hardcoders above.
 Audit with ALL SIX greps (the first finds constant-named sites; the second
 finds literal-`agents/` glob hardcoders — it also surfaces comments/tests/bench
 refs, so eyeball-filter to executable glob/prefix lines; the third finds

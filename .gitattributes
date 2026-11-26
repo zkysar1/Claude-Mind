@@ -85,6 +85,16 @@ agents/*/changelog.jsonl merge=ayoai-ledger
 agents/*/journal.jsonl merge=ayoai-ledger
 agents/*/aspirations.jsonl merge=ayoai-ledger
 
+# The agent queue is machine-written with LF and the own-cloud cache layer compares it with
+# the store byte for byte. `* text=auto` on a Windows checkout (native eol CRLF, with
+# core.autocrlf true, the Git-for-Windows default, or false) writes it with CRLF on every
+# update git makes to it, so a peer's cached queue reads as both-diverged with identical
+# records and its refresh is declined (g-378-13965; reproduced in a scratch repo: 2 CRs
+# after a clone and 3 after a fast-forward, 0 and 0 with this pin). Pin it to LF like the
+# shell scripts above and fix the checkout, never the comparator (guard-987, rb-8573).
+# The sibling ledgers share the mechanism and wait for a measured case.
+agents/*/aspirations.jsonl text eol=lf
+
 # Agent-namespace counters that two loops rewrite (g-115-10746). A reducer handover
 # (cc-04 to cc-07, 2026-09-23) found both paths unrouted: cc-07's integrate aborted
 # twice on them and stranded 3 commits until a hand merge (3c3c921bac).
@@ -202,3 +212,14 @@ agents/*/journal/**/*.md merge=ayoai-journal-md
 .mind-data/meta/**/*.jsonl merge=ayoai-ledger
 .mind-data/meta/**/*.yaml merge=ayoai-ledger
 .mind-data/meta/**/*.json merge=ayoai-ledger
+
+# The verify-learning check registry (g-115-11461). Its canonical writer, verify-check-registry.py
+# cmd_add, inserts every new check at ONE point per section (after the section's last block), so
+# two boxes adding to the same section inside one push window are an add/add at the same line:
+# git's default text merge CONFLICTS there and iteration-push's integrate wedges (measured with
+# two branches adding to section SC: unrouted = CONFLICT, unparseable registry; routed = clean
+# merge, all three blocks kept, 'verify-check-registry.sh verify' fixed point OK). Order within
+# a section is not semantic (seq and parent_seq are derived at load), so ours-then-theirs is
+# exact. The append-ledger driver keeps a shared line on both sides (g-115-10135's empty-base
+# prefix dedup is fixed in the driver), where merge=union would drop one copy of it.
+core/config/verify-learning-checks.jsonl merge=ayoai-append-ledger

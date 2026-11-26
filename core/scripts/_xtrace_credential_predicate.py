@@ -203,6 +203,18 @@ _SOURCE_LINE = re.compile(r"^[^\n#]*?(?:^|[\s;&|(])(?:source|\.)\s+[^\n]*", re.M
 # COMMAND (sh -c "bash -x x.sh") still yields x.sh. Readings 2 and 3 cost time in
 # proportion to the command's length: each character has one way to match and
 # nothing follows the run to backtrack into.
+# Reading 1 runs on each word cut at its last .sh and never on the whole command
+# (). Its lazy run, greedy run and .sh cost time in the CUBE of a run of
+# word characters that holds no .sh: 1,000 characters took 0.59 s on Linux
+# 6.8.0-142 and 2.6 s on a desktop, and 4,000 did not finish in 120 s. A hook that
+# outlives its 15 s budget only warns, so a traced command carrying such a run was
+# let through. Every match ends in .sh and lies inside one _WORD_RUN match, whose
+# character class holds _SCRIPT_TOKEN's, so the windowed scan returns the same
+# (offset, token) pairs; test_xtrace_credential_gate.py proves it over 100,000
+# random strings and the Bash lines of this repo. What remains is the regex's own
+# cost INSIDE a word that holds .sh: a run of word characters, then a slash, then
+# .sh in one word costs time in the SQUARE of the run (40,000 characters 2.0 s,
+# 100,000 characters 12.6 s, 120,000 characters 18.9 s on that box).
 _SCRIPT_TOKEN = re.compile(r"[\w./$~{}\"'-]*?[\w.-]+\.sh")
 _WORD_RUN = re.compile(r"(?:[\w./$~{}\"':-]|\\.)+")
 _QUOTED_SCRIPT = re.compile(r"\"[^\"\n]*\.sh\"|'[^'\n]*\.sh'")
@@ -211,6 +223,94 @@ _QUOTED_SCRIPT = re.compile(r"\"[^\"\n]*\.sh\"|'[^'\n]*\.sh'")
 # quote may split the extension (x.s"h"). The word is unquoted WHOLE before it is
 # cut at its last .sh; cutting the raw word first never finds a split extension.
 _CMD_WORD = re.compile(r"[^\s;&|<>()`]+")
+# Reading 5 (): a quote-aware single-pass word scanner, because reading 4
+# cuts a word at a space or metacharacter even when it is quoted or escaped, and
+# cannot decode an ANSI-C span (x$'.sh').
+_METACHARS = " \t\r\n;&|<>()`"
+_ANSI_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b",
+                "E": "\x1b", "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+_ANSI_ESC = re.compile(r"x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})")
+
+
+def _ansi_c(span):
+    """The text of an ANSI-C span's body ($'...') with its escapes decoded."""
+    out, i = [], 0
+    while i < len(span):
+        c = span[i]
+        if c != "\\" or i + 1 >= len(span):
+            out.append(c)
+            i += 1
+            continue
+        nxt = span[i + 1]
+        if nxt in _ANSI_SIMPLE:
+            out.append(_ANSI_SIMPLE[nxt])
+            i += 2
+            continue
+        m = _ANSI_ESC.match(span, i + 1)
+        if m:
+            try:
+                out.append(chr(int(next(g for g in m.groups() if g), 16 if m.group(4) is None else 8)))
+            except (ValueError, OverflowError):
+                pass
+            i = m.end()
+            continue
+        out.append(c + nxt)
+        i += 2
+    return "".join(out)
+
+
+def _shell_words(text):
+    """(offset, word) for every shell word in `text`, read the way bash reads it.
+
+    A word ends at an unquoted, unescaped space or metacharacter. A quoted or
+    escaped one stays inside the word, and quotes, escapes and ANSI-C spans are
+    removed from what is returned. One pass: each character is visited once.
+    """
+    words, buf, start, i, n = [], [], None, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in _METACHARS:
+            if start is not None:
+                words.append((start, "".join(buf)))
+                buf, start = [], None
+            i += 1
+            continue
+        if start is None:
+            start = i
+        if c == "\\":
+            if i + 1 < n:
+                buf.append(text[i + 1])
+            i += 2
+        elif c == "'":
+            j = text.find("'", i + 1)
+            j = n if j < 0 else j
+            buf.append(text[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            j, seg = i + 1, []
+            while j < n and text[j] != '"':
+                if text[j] == "\\" and j + 1 < n and text[j + 1] in '$`"\\\n':
+                    seg.append(text[j + 1])
+                    j += 2
+                else:
+                    seg.append(text[j])
+                    j += 1
+            buf.append("".join(seg))
+            i = j + 1
+        elif c == "$" and i + 1 < n and text[i + 1] == "'":
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            buf.append(_ansi_c(text[i + 2:min(j, n)]))
+            i = j + 1
+        elif c == "$" and i + 1 < n and text[i + 1] == '"':
+            i += 1
+        else:
+            buf.append(c)
+            i += 1
+    if start is not None:
+        words.append((start, "".join(buf)))
+    return words
 
 
 def _shell_unquote(word):
@@ -249,17 +349,25 @@ def _script_tokens(text):
     The offset is where the reading starts, so a caller can ask which `cd`s came
     before it.
     """
-    found = {(m.start(), m.group(0).strip("\"'")) for m in _SCRIPT_TOKEN.finditer(text)}
+    found = set()
     for m in _WORD_RUN.finditer(text):
-        end = m.group(0).rfind(".sh")
+        word = m.group(0)
+        end = word.rfind(".sh")
         if end > 0:
-            found.add((m.start(), _shell_unquote(m.group(0)[:end + 3])))
+            word = word[:end + 3]
+            found.add((m.start(), _shell_unquote(word)))
+            found.update((m.start() + t.start(), t.group(0).strip("\"'"))
+                         for t in _SCRIPT_TOKEN.finditer(word))
     found.update((m.start(), _shell_unquote(m.group(0))) for m in _QUOTED_SCRIPT.finditer(text))
     for m in _CMD_WORD.finditer(text):
         word = _shell_unquote(m.group(0))
         end = word.rfind(".sh")
         if end > 0:
             found.add((m.start(), word[:end + 3]))
+    for start, word in _shell_words(text):
+        end = word.rfind(".sh")
+        if end > 0:
+            found.add((start, word[:end + 3]))
     return sorted(found)
 
 # Depth cap for the source walk. Measured depth on this deployment is 1; the cap
@@ -442,6 +550,13 @@ def _candidate_paths(cand, project_root, search_dirs, env=None, cds=()):
             for d in cds:
                 for base in ([d] if os.path.isabs(d) else [os.path.join(project_root, d), d]):
                     probes.append(os.path.join(base, full))
+    if "{" in cand and "$" not in cand and cand:
+        # A brace that is not a ${...} expansion is a literal character of the path
+        # (or a brace expansion): probe the spelling as written before the basename.
+        probes.append(cand)
+        if not os.path.isabs(cand):
+            probes.append(os.path.join(project_root, cand))
+            probes.extend(os.path.join(d, cand) for d in cds)
     if "$" in cand or "{" in cand:
         cand = os.path.basename(cand)
     if not cand:

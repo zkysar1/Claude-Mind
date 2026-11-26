@@ -253,7 +253,22 @@ def test_duplicate_targets_yield_one_finding(tree):
     assert len(ev(tree, "rm -rf @A@/zeta @A@/zeta/").findings) == 1
 
 
+def _require_symlinks(tmp_path):
+    """Skip on a box that cannot make a symlink (Windows without Developer Mode, WinError 1314).
+    Probed here, not in a decorator: a skipif predicate runs at import (guard-7328). Only the
+    missing privilege skips, so a symlink that fails for any other reason stays red."""
+    probe = tmp_path / "symlink-probe"
+    try:
+        probe.symlink_to(tmp_path)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+            raise
+        pytest.skip(f"no symlink privilege on this box (no Developer Mode): {exc}")
+    probe.unlink()
+
+
 def test_symlink_without_trailing_slash_removes_only_the_link(tree):
+    _require_symlinks(tree.tmp)
     os.symlink(tree.agents / "zeta", tree.agents / "linkz")
     assert not ev(tree, "rm -rf @A@/linkz").refuse
     assert ev(tree, "rm -rf @A@/linkz/").refuse
@@ -541,6 +556,7 @@ def test_proof_same_size_different_bytes_refuses(tree):
 
 
 def test_proof_covers_hidden_files_and_symlinks(tree):
+    _require_symlinks(tree.tmp)
     target = tree.agents / "zeta"
     (target / ".hidden").write_text("hidden record " * 4)
     os.symlink("data/a.txt", target / "ln")

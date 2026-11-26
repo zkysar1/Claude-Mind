@@ -541,6 +541,31 @@ def test_fixture_daemon_routes_by_origin(local_backend, flag_on):
 
 
 @pytest.mark.parametrize("flag_on", [True, False])
+def test_fixture_daemon_files_the_optional_product_outcome_in_every_lane(local_backend, flag_on):
+    """ (a) and the lanes check. `product_outcome` is optional and never required: a goal that
+    carries it is filed, not refused, and files exactly where the same goal without it files, in the
+    candidate lane and in both exempt lanes. It was refused 400 unknown_goal_field until it was
+    registered in _goal_fields (gate goal-field-allowlist, which --override-all does not cover), so
+    routing, which never reads it, was never reached."""
+    outcome = "shortens the time from a change to a measured product effect"
+    lanes = [("investigate", "investigate:fixture-po", "candidate" if flag_on else "pending"),
+             ("alert", "alert-email:fixture-po", "pending"),
+             ("unblock", "unblock:fixture-po", "pending")]
+    with tempfile.TemporaryDirectory() as tmp:
+        world = _make_world(Path(tmp))
+        with DaemonFixture(world, agent=AGENT) as df:
+            _write_config(df, flag_on)
+            for lane, origin, _expected in lanes:
+                assert _add_goal(df.port, f"po {lane} without", origin) == 200
+                assert _add_goal(df.port, f"po {lane} with", origin, product_outcome=outcome) == 200
+        for lane, _origin, expected in lanes:
+            assert _status_of(world, f"po {lane} without") == expected
+            assert _status_of(world, f"po {lane} with") == expected
+        kept = {g["title"]: g.get("product_outcome") for g in _goals_of(world)}
+        assert kept["po investigate with"] == outcome and kept["po investigate without"] is None
+
+
+@pytest.mark.parametrize("flag_on", [True, False])
 def test_fixture_daemon_routes_a_whole_aspiration_by_origin(local_backend, flag_on):
     with tempfile.TemporaryDirectory() as tmp:
         world = _make_world(Path(tmp))

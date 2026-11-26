@@ -309,3 +309,65 @@ def test_start_after_wordings_still_match_beside_the_underscore_fix():
                     "resolves_no_earlier_than 2026-12-11"):
         r = run_extractor(f"precondition_unmet: x ({wording})")
         assert r["matched"] is True and r["deferred_until"] == "2026-12-11T00:00:00", (wording, r)
+
+# ---- : a defer_reason rewrite over a LAPSED deferred_until ----------
+
+def _seed_gate(world: Path, value):
+    p = world / "aspirations.jsonl"
+    asp = json.loads(p.read_text(encoding="utf-8").splitlines()[0])
+    asp["goals"][0]["deferred_until"] = value
+    p.write_text(json.dumps(asp, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+_REF = ["--blocker-ref", '{"type":"partner-response","external_id":"bravo"}']
+
+
+def test_regate_unit_decisions():
+    from datetime import datetime
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    from gates.defer_date import regate
+    now = datetime(2026, 11, 24, 12, 0, 0)
+    assert regate(None, "no date here", now)["action"] == "none"
+    assert regate(None, "Not before 2027-01-15", now)["action"] == "set"
+    # a gate still in the future wins over the new prose (caller-supplied wins)
+    r = regate("2027-03-01T00:00:00", "Not before 2027-01-15", now)
+    assert (r["action"], r["deferred_until"]) == ("keep", "2027-03-01T00:00:00")
+    # a lapsed gate is replaced by a future date in the new text, else cleared
+    r = regate("2026-11-01T00:00:00", "Not before 2027-01-15", now)
+    assert (r["action"], r["deferred_until"]) == ("replace", "2027-01-15T00:00:00")
+    r = regate("2026-11-01T00:00:00", "re-derived: partner still silent", now)
+    assert (r["action"], r["deferred_until"]) == ("clear", None)
+    # an unparseable gate is not touched
+    assert regate("soon", "Not before 2027-01-15", now)["action"] == "keep"
+
+
+def test_wiring_lapsed_gate_is_cleared_when_the_new_reason_has_no_date():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_test_aspirations(Path(tmpd))
+        _seed_gate(world, "2026-01-01T00:00:00")
+        rc, out, err = _run_update(world, "g-100-01", "defer_reason",
+                                   "re-derived today: partner still silent", _REF)
+        assert rc == 0, f"rc={rc}\nstdout={out}\nstderr={err}"
+        g = _read_goal(world, "g-100-01")
+        assert g["defer_reason"] == "re-derived today: partner still silent"
+        assert g["deferred_until"] is None
+
+
+def test_wiring_lapsed_gate_is_replaced_by_a_future_date_in_the_new_reason():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_test_aspirations(Path(tmpd))
+        _seed_gate(world, "2026-01-01T00:00:00")
+        rc, out, err = _run_update(world, "g-100-01", "defer_reason",
+                                   "Not before 2037-02-03", _REF)
+        assert rc == 0, f"rc={rc}\nstdout={out}\nstderr={err}"
+        assert _read_goal(world, "g-100-01")["deferred_until"] == "2037-02-03T00:00:00"
+
+
+def test_wiring_future_gate_is_kept_when_the_reason_is_rewritten():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_test_aspirations(Path(tmpd))
+        _seed_gate(world, "2037-06-01T00:00:00")
+        rc, out, err = _run_update(world, "g-100-01", "defer_reason",
+                                   "re-derived today: partner still silent", _REF)
+        assert rc == 0, f"rc={rc}\nstdout={out}\nstderr={err}"
+        assert _read_goal(world, "g-100-01")["deferred_until"] == "2037-06-01T00:00:00"

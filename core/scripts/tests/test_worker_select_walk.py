@@ -1000,6 +1000,17 @@ def test_a_goal_unmoved_through_six_compactions_is_handed_back(tmp_path, monkeyp
     assert set(_ledger(tmp_path)) == {"g-900-07"}, "the box records it, so its walk skips it"
 
 
+def test_the_hand_back_tells_the_body_the_goal_is_no_longer_its_work(tmp_path, monkeypatch, capsys):
+    """2026-11-24, one worker Body: after its walk handed  back, 60 of its next 129
+    calls worked it, from plan steps that outlived the release."""
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert "HANDED BACK g-900-07" in err
+    assert "NOT YOURS ANY MORE: this box handed back g-900-07" in err
+    assert "Remove its steps from your plan" in err
+
+
 def test_four_compactions_warn_and_keep_the_goal(tmp_path, monkeypatch, capsys):
     held = _unmoved(tmp_path, 5, (4.5, 4, 3.5, 3))
     args = _store(tmp_path, monkeypatch, [held])
@@ -1060,6 +1071,102 @@ def test_a_failed_unmoved_release_keeps_the_goal_held(tmp_path, monkeypatch, cap
     assert args.exists(), "the release was tried"
     assert [r["goal_id"] for r in rows] == ["g-900-07"]
     assert "the release failed (rc=1)" in err and _ledger(tmp_path) == {}
+
+
+# A same-id rehome leaves a `superseded` pointer under the id beside the live copy, and the
+# by-id re-read returns both. The release acts on the copy that is not superseded
+# (aspirations_write._find_goal), so that copy answers the fresh read. Before 2026-11-24 two
+# records gave no single answer, and a rehomed goal could never be handed back.
+
+def _pointer(held):
+    return {"id": held["id"], "source": held["source"], "title": held["title"],
+            "status": "superseded", "last_modified": _ago(9)}
+
+
+@pytest.mark.parametrize("pointer_first", [True, False], ids=["pointer-first", "live-first"])
+def test_an_unmoved_rehomed_goal_is_handed_back(tmp_path, monkeypatch, capsys, pointer_first):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    fresh = [_pointer(held), held] if pointer_first else [held, _pointer(held)]
+    args = _store(tmp_path, monkeypatch, [held], fresh=fresh)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert args.read_text(encoding="utf-8").splitlines()[:3] == ["g-900-07", "--source", "world"]
+    assert "HANDED BACK g-900-07" in err and set(_ledger(tmp_path)) == {"g-900-07"}
+
+
+@pytest.mark.parametrize("fresh", [
+    lambda held: [held, dict(held)],
+    lambda held: [_pointer(held), _pointer(held)],
+    lambda held: [_pointer(held)],
+], ids=["two-live", "two-pointers", "lone-pointer"])
+def test_a_rehomed_goal_without_one_live_copy_stays_held(tmp_path, monkeypatch, capsys, fresh):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held], fresh=fresh(held))
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "guard-5423: the release script does not check the holder"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "judge it yourself" in err and _ledger(tmp_path) == {}
+
+
+# --- 8c, the freeze (2026-11-24): a note after the first warning does not keep the goal ---
+
+FROZEN_BASE_H = 8  # the record's last change when this claim's first warning came
+AFTER_THE_NOTE = (7, 6, 5, 4, 3, 1.5)  # six after the frozen base, one after a note 2 h ago
+
+
+def _frozen(tmp_path, note_h, compactions_h, freeze_trial=True):
+    """A held record whose last write (a note) came `note_h` hours ago, after this claim's
+    first warning froze the count's base FROZEN_BASE_H hours ago. Returns the record."""
+    held = _unmoved(tmp_path, note_h, compactions_h)
+    (tmp_path / "sessions" / SID / hp.FREEZE_FILENAME).write_text(json.dumps({"g-900-07": {
+        "since": _ago(FROZEN_BASE_H), "claimed_at": held["claimed_at"], "at": _ago(4)}}),
+        encoding="utf-8")
+    if freeze_trial:
+        (tmp_path / "agents" / AGENT / "session" / hp.FREEZE_TRIAL_FILENAME).write_text(
+            "", encoding="utf-8")
+    return held
+
+
+def test_with_the_freeze_trial_a_note_after_the_first_warning_does_not_keep_the_goal(
+        tmp_path, monkeypatch, capsys):
+    """2026-11-24, zc-08 on : one line 14 minutes after its second warning, then
+    handed back 8.9 h later."""
+    held = _frozen(tmp_path, 2, AFTER_THE_NOTE)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    argv = args.read_text(encoding="utf-8").splitlines()
+    reason = argv[argv.index("--reason") + 1]
+    assert "compacted 6 times" in reason and "does not restart" in reason and len(reason) <= 500
+    assert "HANDED BACK g-900-07" in err
+    assert [r["goal_id"] for r in rows] == ["g-900-01"]
+
+
+def test_without_the_freeze_trial_the_note_keeps_the_goal_as_before(tmp_path, monkeypatch, capsys):
+    held = _frozen(tmp_path, 2, AFTER_THE_NOTE, freeze_trial=False)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "one compaction since the note: no warning, no release"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"] and "PROGRESS CHECK" not in err
+
+
+def test_with_the_freeze_trial_a_write_since_the_walk_read_still_stops_the_release(
+        tmp_path, monkeypatch, capsys):
+    held = _frozen(tmp_path, 2, AFTER_THE_NOTE)
+    args = _store(tmp_path, monkeypatch, [held], fresh=[dict(held, last_modified=_ago(0.01))])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "guard-5423: the fresh read still compares the walk's own read"
+    assert "judge it yourself" in err
+
+
+def test_with_the_freeze_trial_the_first_warning_freezes_the_base(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, (4.5, 4, 3.5, 3))
+    (tmp_path / "agents" / AGENT / "session" / hp.FREEZE_TRIAL_FILENAME).write_text(
+        "", encoding="utf-8")
+    _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert "PROGRESS CHECK: g-900-07" in err and "does not restart" in err
+    marker = json.loads((tmp_path / "sessions" / SID / hp.FREEZE_FILENAME).read_text(encoding="utf-8"))
+    assert marker["g-900-07"]["since"] == held["last_modified"]
+    assert marker["g-900-07"]["claimed_at"] == held["claimed_at"]
 
 
 @pytest.mark.parametrize("box, hours_ago, dropped", [
@@ -1145,13 +1252,13 @@ def test_claim_top_claims_the_scorer_top_with_no_code(tmp_path, monkeypatch, cap
 
 
 def test_claim_top_hands_an_oversized_record_over_as_its_entry_brief(tmp_path, monkeypatch, capsys):
-    """: a claim response over ENTRY_BRIEF_WHOLE_MAX reaches the Body as guard-7076's
+    """: a claim response over ENTRY_BRIEF_TARGET reaches the Body as guard-7076's
     entry brief, under the harness's 30,000-char cut, with the verdict line still last."""
     note = "\n\n".join(["original " * 600]
                        + [f"[appended:b{i}]\nMIDDLE-{i} " + "w " * 2_000 for i in range(10)]
                        + ["[appended:last]\nLEDGER-END"])
     big = json.dumps({"goal": {"id": "g-900-01", "status": "in-progress", "progress_note": note}})
-    assert len(big) > we.ENTRY_BRIEF_WHOLE_MAX
+    assert len(big) > we.ENTRY_BRIEF_TARGET
     rc, out, _, _ = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
                                answers={"g-900-01": (0, big, "")})
     text = "\n".join(out[:-1])
@@ -1159,6 +1266,36 @@ def test_claim_top_hands_an_oversized_record_over_as_its_entry_brief(tmp_path, m
     assert text.startswith("ENTRY BRIEF g-900-01:") and "LEDGER-END" in text
     assert "MIDDLE-4" not in text, "the skipped middle stays in the store, named, not printed"
     assert len(text) < 30_000, "the brief lands whole, under the harness's 30,000-char cut"
+
+
+def _response(chars):
+    """A claim response of about `chars` chars whose progress_note ends LEDGER-END."""
+    note = "\n\n".join(["original " * 300]
+                       + [f"[appended:b{i}]\nMIDDLE-{i} " + "w " * 1_000 for i in range(60)]
+                       + ["[appended:last]\nLEDGER-END"])
+    doc = {"goal": {"id": "g-900-01", "status": "in-progress", "progress_note": note}}
+    cut = len(json.dumps(doc)) - chars
+    doc["goal"]["progress_note"] = note[cut:]
+    return json.dumps(doc)
+
+
+@pytest.mark.parametrize("chars, walk_chars", [(33_000, 400), (27_500, 3_000)])
+def test_everything_claim_top_prints_stays_under_the_cut_with_the_verdict_last(
+        tmp_path, monkeypatch, capsys, chars, walk_chars):
+    """2026-11-24: the harness keeps the first 2,000 chars of an output past 30,000, and those
+    were the walk's lines, so 15 of 417 claims over 48 h on 11 worker Bodies never showed the
+    Body what it held. A response the old 40,000-char bound printed whole (33,000), and one that
+    fits the brief's bound until the walk's own lines are counted (27,500 beside 3,000)."""
+    big = _response(chars)
+    assert len(big) <= 40_000 and len(big) + walk_chars > 30_000, "the old bound printed it whole"
+    walk_err = ("[select-walk] a walk line. " * (walk_chars // 27))[:walk_chars - 1] + "\n"
+    rc, out, err, _ = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
+                                 answers={"g-900-01": (0, big, "")},
+                                 walk=(0, json.dumps(_kept(1, 2)), walk_err))
+    assert rc == 0 and out[-1] == "CLAIMED g-900-01"
+    assert len("\n".join(out)) + len(err) < 30_000, "the whole output lands under the cut"
+    text = "\n".join(out[:-1])
+    assert text.startswith("ENTRY BRIEF g-900-01:") and "LEDGER-END" in text
 
 
 @pytest.mark.parametrize("code", ["already_claimed", "same_agent_other_session"])
@@ -1345,6 +1482,64 @@ def test_the_walk_and_the_claim_run_as_phase_1_and_phase_2_run_them(monkeypatch)
     assert seen[1][-5:] == ["g-900-01", AGENT, "--source", "world", "--start"]
     assert seen[2][-7:] == ["g-900-02", AGENT, "--source", "agent", "--start",
                             "--deviation", "partner-claim"]
+
+
+# --- 8c, the time arm (2026-11-25): the hours since the base count on their own ------------
+#
+# One worker Body held its goal 7.1 h; its 4 sub-agents ran 317 tool calls, none wrote to the
+# record, and 3 compactions came after the record's last change, so the count never warned
+# (held_progress.py has the 48 h measurement). With the time trial on, the walk warns from
+# held_progress.WARN_AFTER_HOURS and hands back from HANDBACK_AFTER_HOURS.
+
+THREE_IN_SEVEN = (6, 4, 1.5)  # three compactions after a change 7 h ago
+
+
+def _wall(tmp_path):
+    (tmp_path / "agents" / AGENT / "session" / hp.WALL_TRIAL_FILENAME).write_text(
+        "", encoding="utf-8")
+
+
+def test_with_the_time_trial_a_goal_unmoved_seven_hours_is_handed_back(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 7, THREE_IN_SEVEN)
+    _wall(tmp_path)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    argv = args.read_text(encoding="utf-8").splitlines()
+    reason = argv[argv.index("--reason") + 1]
+    assert "compacted 3 times over 7.0 h" in reason and len(reason) <= 500
+    assert "HANDED BACK g-900-07" in err
+    assert [r["goal_id"] for r in rows] == ["g-900-01"], "with nothing left held, the walk runs"
+    assert set(_ledger(tmp_path)) == {"g-900-07"}
+
+
+def test_without_the_time_trial_the_same_goal_stays_held_unwarned(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 7, THREE_IN_SEVEN)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "three compactions are under the count's warning"
+    assert [r["goal_id"] for r in rows] == ["g-900-07"] and "PROGRESS CHECK" not in err
+
+
+def test_with_the_time_trial_four_hours_unmoved_warn_and_keep_the_goal(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 4.5, (3,))
+    _wall(tmp_path)
+    args = _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists()
+    assert [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "PROGRESS CHECK: g-900-07" in err and "through 1 compactions" in err
+    assert f"(or {hp.HANDBACK_AFTER_HOURS:g} h since it, however few the compactions)" in err
+    assert calls == ["resume"]
+
+
+def test_with_the_time_trial_a_write_since_the_walk_read_still_stops_the_release(
+        tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 7, THREE_IN_SEVEN)
+    _wall(tmp_path)
+    args = _store(tmp_path, monkeypatch, [held], fresh=[dict(held, last_modified=_ago(0.01))])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists(), "guard-5423: the fresh read still guards the release"
+    assert "judge it yourself" in err and _ledger(tmp_path) == {}
 
 
 if __name__ == "__main__":

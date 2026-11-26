@@ -175,7 +175,14 @@ def derive(goal, default, margin_pct=10.0, cap=None):
     detail["declared_interval_h"] = declared
 
     last = goal.get("lastAchievedAt")
-    elapsed = _hours_since(last)
+    # A SHELVE writes lastAchievedAt too (recurring-precondition-sweep.py) and stamps
+    # last_shelved_at with the same value. That instant is not an achievement, and an
+    # elapsed time read from it is short, which would NARROW the window over the real gap
+    # since the last genuine run (). Treat it as no usable stamp: the never-run
+    # branch below widens, the fail-safe direction.
+    shelved = goal.get("last_shelved_at")
+    shelve_stamp = bool(last) and bool(shelved) and str(last) == str(shelved)
+    elapsed = None if shelve_stamp else _hours_since(last)
     detail["elapsed_h"] = round(elapsed, 2) if elapsed is not None else None
 
     if declared is None or declared <= 0:
@@ -186,7 +193,11 @@ def derive(goal, default, margin_pct=10.0, cap=None):
         # Never run (or an unparseable stamp). No ratio exists; widen rather
         # than report clean over a window we cannot bound.
         ratio = NEVER_RUN_RATIO
-        detail["reason"] = "never run (or unparseable lastAchievedAt) — widening to NEVER_RUN_RATIO"
+        detail["reason"] = (
+            "lastAchievedAt is a shelve stamp (equals last_shelved_at), not an achievement — widening to NEVER_RUN_RATIO"
+            if shelve_stamp else
+            "never run (or unparseable lastAchievedAt) — widening to NEVER_RUN_RATIO"
+        )
     else:
         ratio = max(1.0, elapsed / declared)
         if ratio > 1.0:

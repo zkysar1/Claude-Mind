@@ -62,7 +62,11 @@ every archive, receipt and unaccounted file (stubs excluded; on a box with a sto
 the store's files) that no REGISTERED body reaches by a markdown link or a backticked
 ``.md`` path resolved from that body's directory, or by its path written out from
 ``knowledge/tree/``. A link from an unregistered file does not count: retrieval never
-serves that file.
+serves that file. One kind of unregistered file passes its links on, an archive or receipt that
+a registered body already reaches (g-115-15245): a ledger that links the rollup of its older
+lines leads a reader to every cut the rollup links, and the reader follows both. An unreached
+file and an unaccounted one never vouch for another, and a stub is never listed wherever it
+sits, because it holds no knowledge: it names the live node.
 
 Backend scope: performs remote HEADs ONLY on a remote-synced backend. On the
 local backend the four-bucket body-presence scan is a no-op (the local mirror IS
@@ -289,6 +293,8 @@ def _account(tree_root, backend, registered_abs, local_files, listing, retired_a
     count is MIN-merged across boxes, so it must read the same on each (rb-6062), and a
     machine-local file never reaches the store. A registered body that exists and could
     not be read is counted in `link_scan_unreadable`; one absent everywhere reaches nothing.
+    So is an archive or receipt body a registered body reaches that cannot be read: its links
+    go on to the files it names, and unseen they would read unlinked.
     """
     def rel_of(p):
         return p.relative_to(tree_root).as_posix()
@@ -338,8 +344,35 @@ def _account(tree_root, backend, registered_abs, local_files, listing, retired_a
             reached |= _reached(tree_root, rel, body)
         elif rel in (listing or {}) or long_path(tree_root / rel).exists():
             unreadable += 1  # its links are unknown, so the files it reaches read unlinked
+    # An archive or receipt a registered body already reaches passes ITS links on ():
+    # a ledger links the rollup that holds its older lines, the rollup links each cut, and a
+    # reader follows both. Only a reached file of the store passes links on, so an unreached or
+    # unaccounted file cannot vouch for another and a machine-local one cannot make the count
+    # differ between boxes (rb-6062). Each file is read once, so a link cycle ends.
+    passes_on = {rel for rel in kept if listing is None or rel in listing}
+    todo, followed = sorted(reached & passes_on), set()
+    while todo:
+        rel = todo.pop()
+        if rel in followed:
+            continue
+        followed.add(rel)
+        body = _verified_head(tree_root / rel, rel, listing, backend, limit=None)
+        if body is None:
+            unreadable += 1  # its links are unknown, so the files it reaches read unlinked
+            continue
+        for hop in _reached(tree_root, rel, body):
+            reached.add(hop)
+            if hop in passes_on:
+                todo.append(hop)
     unlinked = sorted(rel for rel in kept + unaccounted
                       if rel not in reached and (listing is None or rel in listing))
+    # A retirement stub holds no knowledge, it names the live node, so it is never unlinked,
+    # wherever it sits: one moved under .archive/ is still a stub. A body that cannot be read
+    # is not a stub, so it stays listed (None is never accounted, rb-9535).
+    kept_set = set(kept)
+    unlinked = [rel for rel in unlinked
+                if rel not in kept_set
+                or not _is_tombstone(_verified_head(tree_root / rel, rel, listing, backend))]
     return {**counts, "retired_key": len(stubs) - len(registered_tombstone),
             "unaccounted": unaccounted, "fresh_unaccounted": fresh,
             "fresh_hours": FRESH_HOURS, "registered_tombstone": registered_tombstone,

@@ -54,6 +54,11 @@
 #                   {machine} and {month} are filled at sweep time (this box's
 #                   token, YYYY-MM), for a sink one box writes alone.
 #   owner_goal:     the Tier-B goal responsible for verifying + enabling this.
+#   accept_unrecoverable_drop: a written REASON that this store's dropped records
+#                   have no restore value. A `cap` on a store with no recovery
+#                   layer (snapshot-blacklisted in _fileops) is REFUSED
+#                   () unless the entry states this; `true`, a number
+#                   or blank text is not a reason and still refuses ().
 #
 # NOT handled here: status-based PHYSICAL compaction of active knowledge stores
 # (reasoning-bank / guardrails / pattern-signatures). That is  (G10),
@@ -103,8 +108,21 @@ stores:
   # unbounded (~50MB and climbing ~1MB/day). age IS staleness here (guard-362
   # pass -- no reader needs full history). Verified  (delta): readers +
   # rate (~3.2k/day over the window) + keystone cap+age path.
+  # SWEEP DISABLED, POLICY KEPT (, 2026-11-26). This sweep can never
+  # bound the store: a cap here is refused (snapshot-blacklisted, ), and
+  # a rotate would be undone, because the store's merge handler is a plain line
+  # union and every box still holding a pre-rotation copy puts the slice back.
+  # The bound is core/scripts/gate-firings-segments-expire.py, run on every
+  # iteration-close tick: it expires each date segment past retention_days, and
+  # expires THIS legacy file whole once its newest row is past the window
+  # (archive-first, receipt, both lanes). The legacy file kept growing only
+  # because tests wrote into it (two test modules set GATE_LOG_ALLOW_PYTEST at
+  # import; _gate_log now writes under pytest only below the temp root), so it
+  # expires about 40 days after the last box takes that fix. Its expiry date is
+  # in the script's `legacy` report. retention_days below is that script's
+  # window, read by path: keep this entry, its path and that key.
   - path: meta/gate-firings.jsonl
-    enabled: true
+    enabled: false
     mode: cap
     by: age
     retention_days: 40
@@ -189,11 +207,20 @@ stores:
   # newest 500 ticks (a generous recency window). Verified  (delta):
   # reader-unwired + disposable + recency-semantics (no speculative cap bump --
   # implementation-discipline).
+  # ACCEPTED UNRECOVERABLE DROP (, 2026-11-26). presence/ is
+  # snapshot-blacklisted, so from  (2026-09-05) every apply of this cap
+  # was refused and the files grew without bound: on one box alpha.jsonl held
+  # 227,130 lines (37 MB) on 2026-11-25. The records have no restore value: one
+  # recency tick per tool call, machine-local, no wired reader, and the framework
+  # already drops them with no archive (aspirations-consolidate Step 5.5 keeps the
+  # last 1000). Rotating them instead would keep every disposable tick in an
+  # archive that nothing reads.
   - path: world/presence/*.jsonl
     enabled: true
     mode: cap
     by: lines
     max_lines: 500
+    accept_unrecoverable_drop: "per-tool-call recency ticks with no wired reader; only the newest ticks mean anything, and aspirations-consolidate Step 5.5 already drops them with no archive"
     owner_goal: g-333-09
 
   # ── G10 (): physical compaction of active knowledge stores ─────────

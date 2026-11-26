@@ -32,6 +32,8 @@ The agent reads these to guide improvement procedures and writes to them during 
 |--------|---------|--------|
 | `meta-read.sh <file> [--field <dotpath>] [--json]` | Read a meta-strategy file or field | YAML or JSON |
 | `meta-set.sh <file> <dotpath> <value>` | Set a field (bounds-validated, auto-logged) | Confirmation |
+| `meta-set.sh <file> <dotpath> <value> --repair --reason "<what it repairs>"` | Set a field to REPAIR a value that is already corrupt: logged with `repair: true`, registers no backpressure monitor | Confirmation |
+| `meta-set.sh <file> <dotpath> --remove --expect <json>` | Undo a list APPEND: remove the LAST element of the list, and only while it is still `<json>` | Confirmation |
 | `meta-log-append.sh` | Append JSON from stdin to meta-log.jsonl | `{"status":"logged","path":…,"offset":…,"bytes":…}` |
 | `meta-impk.sh compute --window <k> --metric <name>` | Compute improvement velocity | JSON |
 | `meta-impk.sh snapshot --goal-id <id> --learning-value <v>` | Record learning value for a goal | Confirmation |
@@ -179,6 +181,10 @@ Monitors every `meta-set.sh` change and auto-reverts if performance regresses.
 3. If `consecutive_below_baseline >= regression_window` (default 5): auto-rollback
 4. If `consecutive_above_baseline >= graduation_window` (default 15): graduate (stop monitoring)
 5. Repeated rollbacks on same field (2+) auto-register dead ends
+
+**No monitor at step 1** for a rollback write (reason contains `BACKPRESSURE ROLLBACK`), a `--remove` undo, or a declared `--repair`. Declare `--repair --reason "<what it repairs>"` when you rewrite a value that is already corrupt (a placeholder a bad rollback left, say): the monitor's rollback target is the prior state, which would be the corruption, and the next regression dip would re-apply it. The daemon refuses a repair without a reason, the meta-log record carries `repair: true`, and the write still opens a generation. A repair is declared, never inferred.
+
+**Rolling back a list append**: `meta-set.sh` appends when the final index equals the list length, so the monitor's old value is null and there is no prior value to restore. The applier (`state-update-audit.py backpressure`) undoes the append with `meta-set.sh <file> <list>[N] --remove --expect <json of the appended element>`. The daemon removes only the list tail, only while it is still that element (a dict record is matched by `id`, so its usage counters may have moved), and writes nothing otherwise; the applier reports such a refusal in `rollbacks_skipped` and reads the list back to confirm its length is N.
 
 **Config** (in `core/config/meta.yaml` strategy_schemas.backpressure):
 - `regression_window`: 5 (modifiable: 3-10)

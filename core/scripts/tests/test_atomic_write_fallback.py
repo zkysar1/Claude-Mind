@@ -110,7 +110,17 @@ def helper_fallback_path_writes_in_place(sandbox, _fileops):
         call_count["n"] += 1
         raise PermissionError(13, "Simulated OneDrive lock")
 
+    # The simulated lock also blocks the POSIX rename storage_backend tries after
+    # os.replace fails; without this, on Windows that rescue renames over the
+    # unheld file and the fallback under test never runs ().
+    import storage_backend
+    original_rename = storage_backend._nt_posix_rename
+
+    def refuse_rename(src, dst):
+        raise PermissionError(13, "Simulated OneDrive lock")
+
     os.replace = fail_replace
+    storage_backend._nt_posix_rename = refuse_rename
     try:
         def _write(h):
             for it in items:
@@ -121,6 +131,7 @@ def helper_fallback_path_writes_in_place(sandbox, _fileops):
             max_retries=3)
     finally:
         os.replace = original_replace
+        storage_backend._nt_posix_rename = original_rename
 
     assert_eq(call_count["n"], 3, "max_retries=3 should be tried")
     lines = target.read_text(encoding="utf-8").splitlines()

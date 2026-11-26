@@ -324,6 +324,15 @@ housekeeping_tick:
                                         # NOT gated by `shadow`, which ships true: this is the
                                         # registry's own policy, archive-first or behind the
                                         # recovery-layer gate. 0 turns it off.
+  wm_temp_sweep_age_minutes: 120        # lane W: working-memory temps (working-memory.yaml.<8
+                                        # chars>.tmp) that a writer killed mid-dump leaves in the
+                                        # bound agent's session dirs, this many minutes old or
+                                        # older, are archived behind a RECEIPT.json, verified and
+                                        # removed on every executed tick (wm_temp_hygiene.py). It
+                                        # WRITES, and it is NOT gated by `shadow`, which ships
+                                        # true: the sweep archives first and removes only a temp
+                                        # that still matches its archive. 120 is about 51x the
+                                        # longest write POST measured (139.97 s). 0 turns it off.
   future_clock_window_hours: 24         # lane M: diary rows and grooming-ledger notes written this
                                         # recently are scanned for a clock time typed shortly after
                                         # the row's own timestamp (future-clock-scan.py). A flag

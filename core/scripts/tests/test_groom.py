@@ -1011,6 +1011,51 @@ def test_created_is_the_fallback_age_and_an_undated_candidate_is_never_oldest(da
     assert [r["created"] for r in out["bite"]] == ["2026-09-05", "2026-09-20T08:00:00", None]
 
 
+def test_product_outcome_is_a_registered_goal_field():
+    """. groom.py reads `product_outcome` off every candidate. Until it was registered in
+    _goal_fields, the add-goal allowlist refused every filing that carried it (400
+    unknown_goal_field, measured 2026-11-25 in the candidate lane and in both exempt lanes), so no
+    goal could carry it and the promotion criterion below was inert (guard-3625)."""
+    from _goal_fields import is_known
+    assert is_known("product_outcome") is True
+    assert is_known("product_outcomes") is False  # negative control: the allowlist is not simply open
+
+
+def test_promote_order_leads_with_the_candidates_that_name_a_product_outcome(daemon, capsys):
+    """ (b), the generation-brake promotion criterion (goal-intake-management.md section 5).
+    A candidate that names the product outcome it serves is offered for promotion ahead of one that
+    does not, whatever its age; inside each group the bite's own order holds. The bite itself is
+    unchanged, so the criterion shows as the difference between `bite` and `promote_order`, and
+    nothing is refused: every candidate stays in the bite."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _production_goal("g-100-01", "2026-09-01T08:00:00", work_class="framework"),  # oldest, names none
+        _production_goal("g-200-01", "2026-09-10T08:00:00", work_class="framework",
+                         product_outcome="shortens the time from a change to a measured effect"),
+        _production_goal("g-300-01", "2026-09-20T08:00:00", work_class="framework"),
+        _production_goal("g-400-01", "2026-09-30T08:00:00", work_class="framework",
+                         product_outcome="removes a manual step from onboarding"),
+    ]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-100-01", "g-200-01", "g-300-01", "g-400-01"]
+    assert [r["product_outcome"] for r in out["bite"]] == [False, True, False, True]
+    assert out["promote_order"] == ["g-200-01", "g-400-01", "g-100-01", "g-300-01"]
+
+
+@pytest.mark.parametrize("named", [None, ""])
+def test_a_bite_naming_no_product_outcome_promotes_in_its_own_order(daemon, capsys, named):
+    """The criterion only ever moves a candidate up: with nobody naming an outcome `promote_order`
+    is the bite, and an empty value does not count as naming one."""
+    extra = {} if named is None else {"product_outcome": named}
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _production_goal("g-100-01", "2026-09-01T08:00:00", work_class="framework", **extra),
+        _production_goal("g-200-01", "2026-09-10T08:00:00", work_class="framework")]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["product_outcome"] for r in out["bite"]] == [False, False]
+    assert out["promote_order"] == [r["goal_id"] for r in out["bite"]]
+
+
 def _pinned_backlog():
     """Twenty-five candidates pinned to agent-a, all older than any focus-lane one below:
     enough to fill an oldest-first bite of twenty on their own."""

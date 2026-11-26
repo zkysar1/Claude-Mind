@@ -62,6 +62,13 @@ if [ -z "$file_path" ]; then
     exit 0
 fi
 
+# The payload's own spelling of the path, kept for the native interpreter that reads the mtime below
+# (). tree-sync-check.sh sources _platform.sh, which exports MSYS_NO_PATHCONV=1, and this
+# chained call inherits it. Git Bash then stops rewriting a /c/... value in a native program's
+# environment, so a Windows python handed the /c/... form made below cannot stat it, reads mtime 0, and
+# exits before the append: no Write, Edit or MultiEdit on a Windows box was recorded at all.
+native_path="$file_path"
+
 # Normalize backslashes (Windows Edit-tool payloads).
 file_path="${file_path//\\//}"
 
@@ -146,7 +153,7 @@ fi
 
 # Get mtime as epoch seconds. py -3 because POSIX `date -r` is not portable
 # on Windows Git-Bash and would silently fail.
-mtime=$(FILE_E="$file_path" $PYLAUNCH - 2>/dev/null <<'PYEOF'
+mtime=$(FILE_E="$native_path" $PYLAUNCH - 2>/dev/null <<'PYEOF'
 import os, sys
 try:
     print(int(os.path.getmtime(os.environ["FILE_E"])))

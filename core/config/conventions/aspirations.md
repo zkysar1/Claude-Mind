@@ -391,6 +391,19 @@ answer passes, so the check removes a double close and never blocks one it canno
 runs at those phase boundaries; a nudge that interrupts a Body in the middle of a long command
 is not built (g-115-12744).
 
+**A RECURRING goal this session already closed is not closed again (g-115-14548).** A recurring goal
+reads `pending` after every close, so the status test above never sees its close, and a second
+`iteration-close.sh --phase verify` reached complete-by and advanced `achievedCount`, `currentStreak`
+and `lastAchievedAt` again (one pass counted twice: measured offline at origin/main, and on four
+recurring goals in the field). With no claim time known, `--completed-elsewhere` now answers from the
+record alone: a pending recurring goal with no claim stamp, `completed_by_sid` this session,
+`outcome_class` stamped and `lastAchievedAt` inside its interval (`interval_hours`, else
+`remind_days` x 24, else 24: the selector's own reading) is `completed-by-self` with
+`repeat_close: true`, and `_refuse_own_landed_close` refuses the second close (rc 3) before any gate or
+write. A new occurrence is claimed first, so its claim stamps turn the arm off; a half-run close has no
+`outcome_class` and stays retryable. The arm is opt-in (`repeat_now`, passed by
+`--completed-elsewhere` only), so `--still-mine` never reads a prior close as the current unit's.
+
 ### Cross-Aspiration Dependency Enforcement
 
 The `blocked_by` field on goals resolves **globally** across all active aspirations (both
@@ -464,6 +477,7 @@ When `goal-selector.sh` selects a goal, its output includes `"source": "world"` 
   - `aspirations-retire.sh` **warns** (stderr) when retiring aspirations with unfinished goals, but does not block — retirement is intentional abandonment.
   - `aspirations-archive.sh` (sweep) auto-recovers completed aspirations with unfinished non-recurring goals to `active` status (same pattern as recurring-goal recovery).
   - These guards prevent post-autocompact narrative fabrication from archiving aspirations before their goals are actually done.
+  - **Live-aspiration force refusal (g-306-629):** `aspirations-complete.sh --force` also **refuses** (daemon error `force_on_active_aspiration`, HTTP 409, naming the goal ids) an aspiration that is live: a non-terminal goal that is `in-progress` or carries `claimed_by`, or `last_selected` within the last 2 hours. The audited bypass is `--confirm-active "<reason>"` (header `X-Mind-Confirm-Active`; the reason is echoed in the response warnings). Pinned by `core/scripts/tests/test_complete_force_active_aspiration.py`. Origin: a force-complete of a selected, claimed aspiration landed with no guard to stop it.
 - **Resurrection reconcile (data layer enforced, 2026-08-16 — rb-8064@ayoai-mind / guard-4066@ayoai-mind):**
   - The live store's own-cloud merge (`coordination_merge.merge_aspirations`) is a UNION by aspiration id, so a record removed from the live file by complete/retire/sweep comes back PRISTINE from any box still holding it (goals `pending`, no `outcome_note`, no `last_modified`). Measured 9 of 29 live aspirations also present in the archive; 8 were resurrected retirements (7 cross-world `asp-xw-*` stubs).
   - `aspirations-archive.sh` (sweep) runs the reconcile FIRST: a live goal the archive already holds terminal, while the live copy is non-terminal, unclaimed and not modified after the archive's `retired_at`/`completed_at`, gets the archive's disposition back (status + outcome fields, stamped `resurrection_reconciled_at`); when nothing post-dates the archive the aspiration is re-archived by the same sweep. A recurring stale copy is judged by the same test but applied differently: it is not pristine (its streak and schedule fields went stale on their own), so it adopts the archived twin whole with `recurring` forced false, because a copy left recurring would trip the sweep's recurring-goal recovery (above) and un-archive the lane (g-115-13424). A live goal that is already terminal is settled history and never counts as post-archive work, even when eviction removed it from the archive row. A live non-terminal goal the archive never saw, a claim, or a newer `last_modified` is post-archive work and keeps the aspiration live untouched. Predicate SSOT: `core/scripts/_aspirations_resurrection.py`; read-only detector: `core/scripts/aspirations-resurrection-scan.py` (verify-learning `no-resurrected-aspiration-live`).

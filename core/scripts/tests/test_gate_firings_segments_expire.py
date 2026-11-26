@@ -321,3 +321,87 @@ def test_second_run_into_the_same_archive_dir_appends_to_the_receipt(tmp_path, c
     capsys.readouterr()
     body = (arch / "RECEIPT.md").read_text(encoding="utf-8")
     assert first.name in body and second.name in body
+
+
+# --- the legacy file (): expired whole once its NEWEST row is old --
+# Today 2026-09-21 with retention_days 40 puts the cutoff at 2026-08-12. G5's cap
+# is refused for this snapshot-blacklisted store, so this script is its bound.
+
+def _legacy(meta: pathlib.Path, days: list) -> pathlib.Path:
+    p = meta / "gate-firings.jsonl"
+    p.write_text("".join(f'{{"ts": "{d}T10:00:00", "gate_id": "x"}}\n' for d in days),
+                 encoding="utf-8", newline="\n")
+    return p
+
+
+def _dry(meta, tmp_path, capsys):
+    import json
+    rc = mod.main(["--meta-dir", str(meta), "--hygiene", str(_hygiene(tmp_path)),
+                   "--today", "2026-09-21"])
+    assert rc == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_legacy_file_whose_newest_row_is_past_the_window_is_archived_and_deleted(
+        tmp_path, capsys):
+    import json
+    meta = tmp_path / "meta"; meta.mkdir()
+    arch = tmp_path / "gy"
+    legacy = _legacy(meta, ["2026-07-01", "2026-08-11"])
+    keep = _seg(meta, "2026-09-20")
+    body = legacy.read_text(encoding="utf-8")
+    rc = mod.main(["--meta-dir", str(meta), "--hygiene", str(_hygiene(tmp_path)),
+                   "--today", "2026-09-21", "--apply", "--archive-dir", str(arch)])
+    rep = json.loads(capsys.readouterr().out)
+    assert rc == 0 and rep["action"] == "deleted", rep
+    assert rep["deleted"] == ["gate-firings.jsonl"]
+    assert rep["legacy"]["newest"] == "2026-08-11" and rep["legacy"]["scan"] == "full"
+    assert not legacy.exists() and keep.exists()
+    assert (arch / "gate-firings.jsonl").read_text(encoding="utf-8") == body
+    assert "gate-firings.jsonl" in (arch / "RECEIPT.md").read_text(encoding="utf-8")
+
+
+def test_CONTROL_legacy_file_with_a_row_on_the_cutoff_is_kept(tmp_path, capsys):
+    """One variable flipped from the test above: the newest row sits ON the
+    cutoff day, inside the window, so nothing may be expired."""
+    meta = tmp_path / "meta"; meta.mkdir()
+    legacy = _legacy(meta, ["2026-07-01", "2026-08-12"])
+    rep = _dry(meta, tmp_path, capsys)
+    assert rep["legacy"] == {"present": True, "newest": "2026-08-12", "scan": "tail",
+                             "undated_rows": 0, "expired": False}
+    assert rep["expired"] == [] and legacy.exists()
+
+
+def test_an_old_tail_is_never_trusted_alone(tmp_path, capsys):
+    """The tail is a shortcut only for the KEEP answer. A newer row earlier in the
+    file (an unsorted copy) must still keep it: the whole file is scanned before
+    any delete. The filler pushes the newer row out of the tail read."""
+    meta = tmp_path / "meta"; meta.mkdir()
+    p = meta / "gate-firings.jsonl"
+    filler = "".join('{"ts": "2026-07-02T10:00:00", "gate_id": "pad"}\n'
+                     for _ in range(7000))
+    p.write_text('{"ts": "2026-09-01T10:00:00", "gate_id": "x"}\n' + filler,
+                 encoding="utf-8", newline="\n")
+    assert p.stat().st_size > mod._TAIL_BYTES
+    rep = _dry(meta, tmp_path, capsys)
+    assert rep["legacy"]["scan"] == "full"
+    assert rep["legacy"]["newest"] == "2026-09-01"
+    assert rep["legacy"]["expired"] is False and rep["expired"] == []
+
+
+def test_a_legacy_row_without_a_readable_date_keeps_the_file(tmp_path, capsys):
+    """Fail-closed: a row whose date cannot be read could be the newest one."""
+    meta = tmp_path / "meta"; meta.mkdir()
+    p = _legacy(meta, ["2026-07-01"])
+    with p.open("a", encoding="utf-8", newline="\n") as fh:
+        fh.write('{"gate_id": "no-ts"}\n')
+    rep = _dry(meta, tmp_path, capsys)
+    assert rep["legacy"]["undated_rows"] == 1 and rep["legacy"]["expired"] is False
+    assert rep["expired"] == [] and p.exists()
+
+
+def test_an_absent_legacy_file_is_reported_absent(tmp_path, capsys):
+    meta = tmp_path / "meta"; meta.mkdir()
+    _seg(meta, "2026-09-20")
+    rep = _dry(meta, tmp_path, capsys)
+    assert rep["legacy"]["present"] is False and rep["action"] == "noop"

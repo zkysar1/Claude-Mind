@@ -190,7 +190,7 @@ ENTRY_CHECKS = [
         "phase": "-0.5c.2",
         "skill_section": (
             "aspirations/SKILL.md Phase -0.5c.2 (Pending Phase-6 Spark Sentinel; "
-            "TTL check -> spark-fire-dedup check -> fire-or-clear)"
+            "deep: spark-fire-dedup check -> fire-or-clear, whatever the TTL; other: clear)"
         ),
     },
     {

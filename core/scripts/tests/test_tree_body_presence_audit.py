@@ -626,3 +626,96 @@ def test_unlinked_counts_the_store_s_files_never_a_machine_local_one(tmp_path):
     acct = _load_module().scan(str(tmp_path), str(tmp_path), backend=backend)["orphans"]["accounting"]
     assert acct["unaccounted"] == ["listed.md", "stamp.last-flush"]
     assert acct["unlinked"] == ["listed.md"]
+
+
+def _put_files(tree_dir, files):
+    for rel, text in files.items():
+        (tree_dir / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tree_dir / rel).write_text(text)
+
+
+def test_unlinked_follows_the_archives_a_registered_body_reaches(tmp_path):
+    """A ledger links the rollup that holds its older lines, and the rollup links each cut: a
+    reader follows both, so every cut is reached (g-115-15245). cut-1 reaches cut-3 two hops
+    down and links back to the rollup, so the closure is transitive and ends on a cycle. The
+    receipt reaches the file it describes. x.md is an archive nothing links, the control that
+    the closure adds reach and does not accept every archive."""
+    tree_dir = _write_tree(tmp_path, {"n1": "world/knowledge/tree/n1.md"})
+    _put_files(tree_dir, {
+        "n1.md": _LIVE + "Older lines: [the rollup](.archive/rollup.md); receipt `s/b.RECEIPT.md`.\n",
+        ".archive/rollup.md": _LIVE + "Cuts: [one](cut-1.md) and `cut-2.md`.\n",
+        ".archive/cut-1.md": _LIVE + "On: [deeper](deeper/cut-3.md); back: [rollup](rollup.md).\n",
+        ".archive/cut-2.md": _LIVE,
+        ".archive/deeper/cut-3.md": _LIVE,
+        "s/b.RECEIPT.md": "# receipt\nMoved: [the file](../.archive/old.md).\n",
+        ".archive/old.md": _LIVE,
+        ".archive/x.md": _LIVE,
+    })
+    acct = _load_module().scan(str(tmp_path), str(tmp_path),
+                               backend=_FakeLocalBackend())["orphans"]["accounting"]
+    assert (acct["archive"], acct["receipt"]) == (6, 1)
+    assert acct["unlinked"] == [".archive/x.md"]
+    assert acct["link_scan_unreadable"] == 0
+
+
+def test_only_a_reached_archive_or_receipt_passes_its_links_on(tmp_path):
+    """c.md is unaccounted and reached by n1, yet the file it links stays unlinked: an
+    unaccounted file is the alarm, so it cannot vouch for another. x.md is an archive no
+    registered body reaches, so the file it links stays unlinked as well."""
+    tree_dir = _write_tree(tmp_path, {"n1": "world/knowledge/tree/n1.md"})
+    _put_files(tree_dir, {
+        "n1.md": _LIVE + "See [c](deep/c.md).\n",
+        "deep/c.md": _LIVE + "See [e](e.md).\n",
+        "deep/e.md": _LIVE,
+        ".archive/x.md": _LIVE + "See [y](y.md).\n",
+        ".archive/y.md": _LIVE,
+    })
+    acct = _load_module().scan(str(tmp_path), str(tmp_path),
+                               backend=_FakeLocalBackend())["orphans"]["accounting"]
+    assert acct["unlinked"] == [".archive/x.md", ".archive/y.md", "deep/e.md"]
+
+
+def test_a_stub_under_an_archive_is_never_unlinked(tmp_path):
+    """A retirement stub holds no knowledge, so it is not listed wherever it sits. One moved
+    under .archive/ is still counted as an archive, and an archived live twin stays listed."""
+    tree_dir = _write_tree(tmp_path, {})
+    _put_files(tree_dir, {".archive/old.tombstone.md": _STUB, ".archive/twin.md": _LIVE})
+    acct = _load_module().scan(str(tmp_path), str(tmp_path),
+                               backend=_FakeLocalBackend())["orphans"]["accounting"]
+    assert acct["archive"] == 2
+    assert acct["unlinked"] == [".archive/twin.md"]
+
+
+def test_the_closure_follows_the_store_s_archives_never_a_machine_local_one(tmp_path):
+    """Only a file the store lists passes its links on, so the count reads the same on every
+    box (rb-6062). n1 reaches a (in the store) and local (on this disk only). a leads to c,
+    and local leads to b: b stays unlinked, because a box without that file would not reach it."""
+    tree_dir = _write_tree(tmp_path, {})
+    _put_files(tree_dir, {".archive/local.md": _LIVE + "See [b](b.md).\n"})
+    backend = _FakeS3Backend(
+        absent_paths=[], tree_dir=tree_dir,
+        s3_md_names=["n1.md", ".archive/a.md", ".archive/b.md", ".archive/c.md"],
+        remote_registry={"nodes": {"n1": {"file": "world/knowledge/tree/n1.md"}}},
+        store_bodies={"n1.md": (_LIVE + "[a](.archive/a.md) [local](.archive/local.md)\n").encode(),
+                      ".archive/a.md": (_LIVE + "[c](c.md)\n").encode(),
+                      ".archive/b.md": _LIVE.encode(), ".archive/c.md": _LIVE.encode()})
+    acct = _load_module().scan(str(tmp_path), str(tmp_path), backend=backend)["orphans"]["accounting"]
+    assert acct["unlinked"] == [".archive/b.md"]
+
+
+def test_an_unread_archive_in_the_closure_is_counted_and_an_unread_stub_candidate_is_kept(tmp_path):
+    """The rollup is listed and cannot be served, so the cut it links goes unseen: a false
+    alarm the ratchet refuses to record, never a false clean. lost.md is unreached and
+    unreadable, so it is not followed (not counted) and is not known to be a stub (kept)."""
+    tree_dir = _write_tree(tmp_path, {})
+    backend = _UnservedS3(
+        absent_paths=[], tree_dir=tree_dir,
+        s3_md_names=["n1.md", ".archive/rollup.md", ".archive/cut.md", ".archive/lost.md"],
+        remote_registry={"nodes": {"n1": {"file": "world/knowledge/tree/n1.md"}}},
+        store_bodies={"n1.md": (_LIVE + "[r](.archive/rollup.md)\n").encode(),
+                      ".archive/rollup.md": (_LIVE + "[c](cut.md)\n").encode(),
+                      ".archive/cut.md": _LIVE.encode(), ".archive/lost.md": _STUB.encode()},
+        unserved={".archive/rollup.md", ".archive/lost.md"})
+    acct = _load_module().scan(str(tmp_path), str(tmp_path), backend=backend)["orphans"]["accounting"]
+    assert acct["link_scan_unreadable"] == 1
+    assert acct["unlinked"] == [".archive/cut.md", ".archive/lost.md"]

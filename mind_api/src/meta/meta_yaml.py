@@ -266,6 +266,52 @@ def _assert_type_preserved(prev, value, string_flag, dotpath):
                 dotpath, shape, len(value), value[:40]))
 
 
+def _same_list_element(current, expected) -> bool:
+    """Is `current` the list element a caller says it appended?
+
+    A dict record that carries an `id` is matched BY that id: the usage counters on a
+    heuristic (times_applied, last_applied) move between an append and the rollback of
+    that append, so full equality would refuse exactly the removals this exists to make.
+    Everything else (scalars, lists, id-less dicts) must be equal.
+    """
+    if (isinstance(current, dict) and isinstance(expected, dict)
+            and expected.get("id") is not None):
+        return current.get("id") == expected.get("id")
+    return current == expected
+
+
+def _pop_list_tail(parent, key, dotpath, expect):
+    """Remove and return the LAST element of a list, if it is still the one expected.
+
+    The undo half of an append (g-115-11564). meta-set appends when the final index
+    equals the list length, and the backpressure monitor for that change records
+    old_value null, so the applier has no prior VALUE to restore; the only faithful
+    revert is to take the element back out. It is deliberately narrow:
+      - only the TAIL: removing an interior element shifts every later index, and
+        other monitors and owner-mandated keys address elements by index;
+      - only if it is still what the caller appended: compare-and-remove, decided
+        here inside the locked read-modify-write and not by the caller's earlier
+        read, so a peer's newer append or an edit is never deleted on a stale belief.
+    A refusal writes nothing: 409 for a moved or changed element, 400 when the path
+    is not a list element at all.
+    """
+    if not isinstance(parent, list) or not isinstance(key, int):
+        raise _MetaYamlError(
+            400, "remove_unsupported",
+            "'{}' is not a list element; remove only undoes an append".format(dotpath))
+    if key != len(parent) - 1:
+        raise _MetaYamlError(
+            409, "remove_not_tail",
+            "'{}' is not the last element (list len {}); nothing was removed".format(
+                dotpath, len(parent)))
+    if not _same_list_element(parent[key], expect):
+        raise _MetaYamlError(
+            409, "remove_expect_mismatch",
+            "the element at '{}' is no longer the one expected; nothing was "
+            "removed".format(dotpath))
+    return parent.pop(key)
+
+
 def _load_bounds(ctx) -> Dict[str, Any]:
     meta_config = ctx.paths.project_root / "core" / "config" / "meta.yaml"
     if not meta_config.exists():
@@ -330,13 +376,16 @@ def _next_meta_change_id(ctx) -> str:
     return "mc-{:03d}".format(max_num + 1)
 
 
-def _append_log(ctx, file_rel, dotpath, old_value, new_value, reason="") -> str:
+def _append_log(ctx, file_rel, dotpath, old_value, new_value, reason="",
+                extra=None) -> str:
     log_path = ctx.paths.meta / "meta-log.jsonl"
     mc_id = _next_meta_change_id(ctx)
     record = {
         "date": _now(), "meta_change_id": mc_id, "strategy_file": file_rel,
         "field": dotpath, "old_value": old_value, "new_value": new_value, "reason": reason,
     }
+    if extra:
+        record.update(extra)  # a typed marker on a non-default write ()
     assert_not_cruft(log_path.parent, "mkdir (meta_yaml append_log)")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with open(log_path, "a", encoding="utf-8") as f:
@@ -505,15 +554,31 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
     dotpath = body.get("dotpath")
     if not file_rel or dotpath is None:
         return Response.error(400, "missing_param", "file and dotpath are required")
-    if "value" not in body:
+    # remove: undo an APPEND (). It carries no value, and it must name the
+    # element it expects to take out (compare-and-remove, see _pop_list_tail).
+    remove = bool(body.get("remove"))
+    if remove:
+        if "expect" not in body:
+            return Response.error(400, "missing_param", "expect is required with remove")
+    elif "value" not in body:
         return Response.error(400, "missing_param", "value is required")
     string_flag = bool(body.get("string"))
     reason = body.get("reason") or ""
+    # repair: the caller declares this write a REPAIR of a corrupt value, so no backpressure
+    # monitor is registered for it (). That monitor's rollback target is the prior
+    # state, which here IS the corruption, and the next regression dip would re-apply it.
+    # Declared, never inferred, so it has to say what it repairs.
+    repair = bool(body.get("repair"))
+    if repair and not str(reason).strip():
+        return Response.error(400, "missing_param", "reason is required with repair")
 
     try:
         path = _resolve_path(ctx, file_rel)
-        value = _coerce_set_value(body["value"], string_flag)
-        value = _validate_weight_bounds(file_rel, dotpath, value, _load_bounds(ctx))
+        if remove:
+            value = None
+        else:
+            value = _coerce_set_value(body["value"], string_flag)
+            value = _validate_weight_bounds(file_rel, dotpath, value, _load_bounds(ctx))
         assert_not_cruft(path.parent, "mkdir (meta_yaml)")
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -528,6 +593,10 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
         def _cycle():
             data = _read_yaml(path, force_fresh=True)
             parent, key = _navigate(data, dotpath)
+            if remove:
+                prev = _pop_list_tail(parent, key, dotpath, body["expect"])
+                _persist_unlocked(ctx, path, data)
+                return prev
             try:
                 prev = parent[key]
             except (KeyError, IndexError, TypeError):
@@ -546,19 +615,27 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
     except _MetaYamlError as e:
         return Response.error(e.status, e.code, e.detail)
 
-    mc_id = _append_log(ctx, file_rel, dotpath, old_value, value, reason)
+    log_extra = {}
+    if remove:
+        log_extra["op"] = "remove"
+    if repair:
+        log_extra["repair"] = True
+    mc_id = _append_log(ctx, file_rel, dotpath, old_value, value, reason,
+                        extra=log_extra or None)
 
     is_strategy_file = any(s in file_rel for s in [
         "goal-selection-strategy", "reflection-strategy", "evolution-strategy",
         "aspiration-generation-strategy", "encoding-strategy", "skill-quality-strategy",
     ])
     is_rollback = "BACKPRESSURE ROLLBACK" in reason
-    if is_strategy_file and not is_rollback:
-        _create_backpressure_monitor(ctx, mc_id, file_rel, dotpath, old_value, value)
+    # A removal is only ever an undo, so it registers no monitor and opens no generation.
+    if is_strategy_file and not is_rollback and not remove:
+        if not repair:
+            _create_backpressure_monitor(ctx, mc_id, file_rel, dotpath, old_value, value)
         _trigger_generation_transition(ctx)
 
     return Response.text(
-        json.dumps({"status": "set", "meta_change_id": mc_id}) + "\n",
+        json.dumps({"status": "removed" if remove else "set", "meta_change_id": mc_id}) + "\n",
         content_type="application/json")
 
 

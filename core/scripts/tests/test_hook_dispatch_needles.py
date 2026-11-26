@@ -207,10 +207,36 @@ def test_registry_needles_are_the_arguments_the_wrapper_passes(script, needles):
     assert _wrapper_arguments(script) == needles
 
 
+# A wrapper whose needles are WORLD data cannot list them in the registry, which is core's: sealed-surface-gate.sh rebuilds a needle cache from the
+# world's own config and leaves early on that. The dispatcher starts it on every call (one bash start, what any gate without needles costs). Named
+# here with the cache file it reads, so another such gate is a decision made in this file and never a gap nobody declared. A third entry is the
+# signal to teach the dispatcher to read a needle file instead of growing this list.
+DYNAMIC_NEEDLE_GATES = {"sealed-surface-gate.sh": "sealed-surface-needles"}
+
+
+def _undeclared(hooks, text_of, dynamic=DYNAMIC_NEEDLE_GATES):
+    """The gates whose wrapper calls the helper while the registry declares no needles for them and no dynamic entry names them."""
+    return [_script(h) for h in hooks if "needles" not in h and _script(h) not in dynamic and "hook_bash_cannot_fire" in text_of(_script(h))]
+
+
 def test_every_bash_gate_that_calls_the_helper_declares_its_needles():
-    undeclared = [_script(h) for h in _hooks() if "needles" not in h and "hook_bash_cannot_fire" in (SCRIPTS / _script(h)).read_text(encoding="utf-8")]
+    undeclared = _undeclared(_hooks(), lambda script: (SCRIPTS / script).read_text(encoding="utf-8"))
     assert not undeclared, "these wrappers leave early on their own but the dispatcher still starts them: %s" % undeclared
     assert len(_declared()) >= 17
+
+
+def test_the_undeclared_check_flags_a_helper_caller_that_is_neither_declared_nor_named():
+    hooks = [{"command": "bash $D/new.sh"}, {"command": "bash $D/dyn.sh"}, {"command": "bash $D/plain.sh"}, {"command": "bash $D/decl.sh", "needles": ["a"]}]
+    text = {"new.sh": 'hook_bash_cannot_fire "$N"', "dyn.sh": 'hook_bash_cannot_fire "$N"', "plain.sh": "echo ok", "decl.sh": "hook_bash_cannot_fire a"}
+    assert _undeclared(hooks, text.__getitem__, {"dyn.sh": "n"}) == ["new.sh"]
+
+
+@pytest.mark.parametrize("script,cache", sorted(DYNAMIC_NEEDLE_GATES.items()))
+def test_a_dynamic_needle_gate_is_registered_reads_its_cache_and_declares_no_needles(script, cache):
+    text = (SCRIPTS / script).read_text(encoding="utf-8")
+    assert "hook_bash_cannot_fire" in text and cache in text, script
+    registered = [h for h in _hooks() if _script(h) == script]
+    assert registered, "%s is exempt here but the Bash block does not start it" % script
 
 
 def test_only_the_pre_tool_use_bash_block_declares_needles():

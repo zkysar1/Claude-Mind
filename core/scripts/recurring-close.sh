@@ -321,7 +321,7 @@ OUTCOME="$FINAL_OUTCOME"
 #
 # TRADE-OFF, taken deliberately: if the close later aborts BEFORE committing,
 # the sentinel is set for a close that never finished. That costs at most one
-# redundant spark, bounded by the 60-min expires_at TTL and de-duplicated by
+# redundant spark (the consumer is one-shot) and de-duplicated by
 # spark-fire-dedup. A LOST spark is unbounded and silent. Cheap-and-noisy beats
 # free-and-invisible.
 #
@@ -342,8 +342,11 @@ write_phase6_sentinel() {
     # REFUSE LOUDLY. Refusing is chosen because merging would require the slot to
     # hold a LIST, and five readers consume it as a SINGLE object (aspirations
     # Phase -0.5c.2, spark-fire-dedup.py, orchestrator-entry-battery,
-    # _sentinel_registry.py, stale-sentinel-canary.py). An EXPIRED payload is a
-    # dead obligation and is overwritten freely.
+    # _sentinel_registry.py, stale-sentinel-canary.py). An EXPIRED payload is
+    # overwritten freely. That reads expires_at alone, which is narrower than the
+    # consumer since : Phase -0.5c.2 asks the dedup record before it
+    # clears an expired DEEP payload, so one that aged out unconsumed (a held
+    # spark) is still owed there and is cancelled here.
     _existing="$(bash "$SCRIPT_DIR/wm-read.sh" pending_phase_6_spark --json 2>/dev/null || true)"
     _other="$(printf '%s' "$_existing" | GID="$GOAL_ID" $PYLAUNCH -c '
 import json, os, sys

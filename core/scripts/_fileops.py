@@ -26,6 +26,7 @@ import os
 import random
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -1516,6 +1517,34 @@ def _atomic_write_with_fallback(target_path, write_to_handle, *,
     _post_write_validate_jsonl(target_path)
 
 
+def live_sink_under_pytest(dest):
+    """True when a pytest test is about to write an observability row outside the temp dir.
+
+    Telemetry and audit-log appends describe the LIVE stores. A test that reaches one with
+    the live directory as its destination leaves a row that answers for a file no production
+    process saved (g-115-11649: 14,185 of 21,513 rows of one box's history-save-telemetry.jsonl on
+    2026-11-24, 11,077 of them written on 2026-11-23; 333 of 333 rows of its handoff-yaml-build-log.jsonl). Each
+    such writer asks this first and returns without writing.
+
+    Same family as the PYTEST_CURRENT_TEST no-op in _gate_log (g-248-102), narrowed by the
+    DESTINATION instead of switched off for the whole run: a test that points the destination at
+    a temp dir (tmp_path, mkdtemp, MIND_META on a racer) keeps its rows, so a test that asserts
+    on a row needs no opt-in and no later test can forget one. A script a test runs as a child
+    inherits PYTEST_CURRENT_TEST and is fenced the same way. Outside pytest this is always False.
+
+    Fails open: a destination that cannot be resolved reads False, so each writer's own
+    never-raise, best-effort contract is unchanged.
+    """
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    try:
+        root = Path(tempfile.gettempdir()).resolve()
+        target = Path(dest).resolve()
+        return target != root and root not in target.parents
+    except Exception:
+        return False
+
+
 def _record_contention_telemetry(target_path, retry_count, wall_clock_ms,
                                  fallback_used, error_class=None):
     """Append a lock-contention record to meta/file-contention-telemetry.jsonl.
@@ -1590,7 +1619,8 @@ def _record_history_save_telemetry(path, base_dir, agent_name, *,
     Delta hit rate: jq -s 'group_by(.encoding) | map({k:.[0].encoding, n:length})' ...
     Failure scan:  jq -c 'select(.ok==false)' <META_DIR>/history-save-telemetry.jsonl
     """
-    if META_DIR is None:
+    # : a test run never reports into the live meta.
+    if META_DIR is None or live_sink_under_pytest(META_DIR):
         return
     try:
         telemetry_path = Path(META_DIR) / "history-save-telemetry.jsonl"
@@ -2745,7 +2775,8 @@ def log_script_decision(script_name, record):
          Do NOT narrow this except — `locked_append_jsonl` fails loudly
          on purpose because it writes durable state; this helper does not.
     """
-    if WORLD_DIR is None:
+    # : a test run never appends to the live world's audit logs.
+    if WORLD_DIR is None or live_sink_under_pytest(WORLD_DIR):
         return
     try:
         path = Path(WORLD_DIR) / f"{script_name}-log.jsonl"

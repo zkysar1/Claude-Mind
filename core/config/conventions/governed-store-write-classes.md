@@ -222,7 +222,7 @@ table's own instruction. Corrected 2026-07-28 by the fresh-eyes pass on this fil
 | `world/pattern_signatures_write.py` | `pattern-signatures.jsonl` | (a) |
 | `world/skill_relations.py` | `skill-relations.yaml` | (a) |
 | `meta/spark_questions_write.py` | `spark-questions.jsonl` | (a) |
-| `endpoints/experience_write.py` | `experience.jsonl`, `experience-archive.jsonl` | **(b) — FIXED** (5 of 6 sites; the 6th writes `experience-meta.json`, unfenced — see below) |
+| `endpoints/experience_write.py` | `experience.jsonl`, `experience-archive.jsonl` | **(b) — FIXED** (6 of 7 sites; the 7th writes `experience-meta.json`, unfenced — see below) |
 | `endpoints/wm_write.py` | `working-memory.yaml` | (b) by basename, **NOT a hazard — unfenced write path** (see below) |
 | `meta/meta_yaml.py` | generic dotpath writer + 2 side effects | **(b) — FIXED** |
 | `meta/meta_backpressure.py` | `backpressure.yaml` (all 6 `_persist` callers) | **RECLASSIFIED (b) -> (a) on 2026-07-31** (`merge_backpressure`). Was **(b) — FIXED** (5 mutating handlers; `status`/`cooldown_check` are read-only); that cure is RETAINED as redundant belt-and-braces — see the reclassification note below |

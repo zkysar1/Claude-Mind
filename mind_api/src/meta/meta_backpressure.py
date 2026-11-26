@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections import Counter
 from datetime import datetime
@@ -92,12 +93,33 @@ _BACKPRESSURE_DEFAULTS = {
 }
 
 # MIRRORS core/scripts/meta-backpressure.py (_AUDIT_FIELD_BOUNDARY /
-# _is_audit_only_field). Layer 1 must not import from core/scripts
-# (core/BOUNDARY.md), so this is a deliberate mirror in the same shape as
-# lifecycle.py's pid_alive. KEEP THE TWO IN SYNC — the divergence between them
-# is what  fixed, and it is invisible to every test that exercises
-# only one side.
+# _AUDIT_FIELD_INDEX_WILDCARD / _audit_wildcard_regex / _is_audit_only_field).
+# Layer 1 must not import from core/scripts (core/BOUNDARY.md), so this is a
+# deliberate mirror in the same shape as lifecycle.py's pid_alive. KEEP THE TWO
+# IN SYNC — the divergence between them is what  fixed, and it is
+# invisible to every test that exercises only one side.
 _AUDIT_FIELD_BOUNDARY = ("[", ".", "_")
+
+# Index wildcard for an allowlist key (): `[*]` stands for ONE element
+# index, so `selection_heuristics[*].times_applied` covers every heuristic without
+# naming each index. A literal key is the common case and is matched first-class
+# below; only a key carrying this token takes the pattern path.
+_AUDIT_FIELD_INDEX_WILDCARD = "[*]"
+
+
+def _audit_wildcard_regex(key):
+    """Regex source for an allowlist key that carries `[*]` ().
+
+    DO NOT INLINE. Must match core/scripts/meta-backpressure.py
+    ::_audit_wildcard_regex exactly (guard-130).
+
+    Every literal stretch is escaped, so the only metacharacters in the result are
+    the ones added here: `[*]` becomes ONE non-negative integer index. That is the
+    only index shape meta-set can write (meta_yaml._navigate refuses `[-1]`,
+    `[]` and an unsubstituted placeholder), so a non-digit index never matches.
+    """
+    return r"\[[0-9]+\]".join(
+        re.escape(part) for part in key.split(_AUDIT_FIELD_INDEX_WILDCARD))
 
 
 def _is_audit_only_field(field, allowlist) -> bool:
@@ -147,6 +169,12 @@ def _is_audit_only_field(field, allowlist) -> bool:
         if not isinstance(key, str) or not key:
             # An empty key would over-match: field.startswith("") is True for
             # everything, so any field beginning with a boundary char would match.
+            continue
+        if _AUDIT_FIELD_INDEX_WILDCARD in key:
+            match = re.match(_audit_wildcard_regex(key), field)
+            if match and (match.end() == len(field)
+                          or field[match.end()] in _AUDIT_FIELD_BOUNDARY):
+                return True
             continue
         if field == key:
             return True

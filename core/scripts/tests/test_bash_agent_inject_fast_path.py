@@ -229,10 +229,13 @@ class Stage:
         p = self.asd() / "claim-renewal-last" if reducer else self.root / "core" / "logs" / "heartbeat-hook" / sid
         self.put(p, "", age)
 
-    def checkpoint(self, where: str, goal, age: float, tz_offset: int = 0, sid: str = SID_A) -> None:
+    def checkpoint(self, where: str, goal, age: float, tz_offset: int = 0, sid: str = SID_A, stamped=None) -> None:
         d = self.sdir(sid) if where == "session" else self.asd()
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(self.t0 - age + tz_offset))
-        self.put(d / "iteration-checkpoint.json", json.dumps({"goal_id": goal, "selected_at": stamp, "phase": "selected"}))
+        body = {"goal_id": goal, "selected_at": stamp, "phase": "selected"}
+        if stamped is not None:                       # the session that wrote it, as loop-state-save init stamps it ()
+            body["session_id"] = stamped
+        self.put(d / "iteration-checkpoint.json", json.dumps(body))
 
     def window(self, sid: str, name: str, start_age: float, expires_in: float) -> None:
         self.put(self.sdir(sid) / bif.DIRNAME / name, json.dumps({"start": self.t0 - start_age, "expires": self.t0 + expires_in}))
@@ -367,8 +370,17 @@ def _worker_ckpt(age: float, goal: str = "g-12-34", tz_offset: int = 0):
     return go
 
 
-def _reducer_ckpt(age: float, goal: str = "g-12-34"):
-    return lambda st: st.checkpoint("agent", goal, age)
+def _reducer_ckpt(age: float, goal: str = "g-12-34", stamped=SID_A):
+    """The agent-wide checkpoint, stamped with the writing session as init stamps it (); stamped=None writes it unstamped."""
+    return lambda st: st.checkpoint("agent", goal, age, stamped=stamped)
+
+
+def _agent_stamp(value):
+    """An agent-wide checkpoint whose session_id is exactly this value, whatever its type or padding ()."""
+    def go(st: Stage) -> None:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(st.t0 - 60))
+        st.put(st.asd() / "iteration-checkpoint.json", json.dumps({"goal_id": "g-12-34", "selected_at": stamp, "session_id": value}))
+    return go
 
 
 def _raw_ckpt(goal="g-12-34", selected=None, age: float = 60):
@@ -519,6 +531,14 @@ SCENARIOS = [
     Scn("a reducer, checkpoint 5 h 50 min old", prepare=_reducer_ckpt(5 * 3600 + 3000), expect=_expect_prefix(goal="g-12-34")),
     Scn("a reducer, checkpoint 6 h 10 min old", prepare=_reducer_ckpt(6 * 3600 + 600), expect=_expect_prefix()),
     Scn("a reducer, checkpoint dated 1 h ahead", prepare=_reducer_ckpt(-3600), expect=_expect_prefix(goal="g-12-34")),
+    # ---- served: whose anchor the agent-wide checkpoint is () ----
+    Scn("a reducer, checkpoint stamped by a sibling session", prepare=_reducer_ckpt(60, stamped=SID_B), expect=_expect_prefix()),
+    Scn("a reducer, checkpoint with no session stamp", prepare=_reducer_ckpt(60, stamped=None), expect=_expect_prefix()),
+    Scn("a reducer, checkpoint whose session stamp is empty", prepare=_agent_stamp(""), expect=_expect_prefix()),
+    Scn("a reducer, checkpoint whose session stamp is padded", prepare=_agent_stamp(f" {SID_A}\n"), expect=_expect_prefix(goal="g-12-34")),
+    Scn("a reducer, checkpoint whose session stamp is a number", prepare=_agent_stamp(12345), served=False, expect=_expect_prefix()),
+    Scn("a worker, its own checkpoint stamped by a sibling session",
+        prepare=_all(_worker, lambda st: st.checkpoint("session", "g-12-34", 60, stamped=SID_B)), expect=_expect_prefix(body=True, goal="g-12-34")),
     Scn("a worker, fresh checkpoint", prepare=_worker_ckpt(60), expect=_expect_prefix(body=True, goal="g-12-34")),
     Scn("a worker, checkpoint 5 h 50 min old", prepare=_worker_ckpt(5 * 3600 + 3000), expect=_expect_prefix(body=True, goal="g-12-34")),
     Scn("a worker, checkpoint 6 h 10 min old", prepare=_worker_ckpt(6 * 3600 + 600), expect=_expect_prefix(body=True)),
@@ -1111,6 +1131,14 @@ MUTANTS = [
     ("the window is keyed by the original command", {FAST: [("_open_window(sdir, new_command,", "_open_window(sdir, command,")]},
      ["a bound session, nothing else", "a command that names a session path"]),
     ("the checkpoint may be a day old", {FAST: [("GOAL_ID_MAX_AGE_SEC = 6 * 3600 ", "GOAL_ID_MAX_AGE_SEC = 30 * 3600 ")]}, ["a reducer, checkpoint 6 h 10 min old"]),
+    ("the whose-anchor gate is dropped", {FAST: [("own = own_sid is None or _text_of(ck.get(\"session_id\")) == own_sid", "own = True")]},
+     ["a reducer, checkpoint stamped by a sibling session"]),
+    ("an unstamped checkpoint is taken as this session's", {FAST: [("_text_of(ck.get(\"session_id\")) == own_sid", "_text_of(ck.get(\"session_id\")) in (\"\", own_sid)")]},
+     ["a reducer, checkpoint with no session stamp", "a reducer, checkpoint whose session stamp is empty"]),
+    ("the agent-wide read is not given the session", {FAST: [("_goal_clause(agent_dir + \"/\" + _SESSION_DIRNAME, sid)", "_goal_clause(agent_dir + \"/\" + _SESSION_DIRNAME)")]},
+     ["a reducer, checkpoint stamped by a sibling session"]),
+    ("a worker's own checkpoint is gated on a stamp", {FAST: [("_goal_clause(sdir) if worker", "_goal_clause(sdir, sid) if worker")]},
+     ["a worker, fresh checkpoint", "a worker, its own checkpoint stamped by a sibling session"]),
     ("the checkpoint age ignores the zone", {FAST: [("lt = time.localtime(t)", "lt = time.gmtime(t)")]},
      ["a worker, checkpoint stamp written in a zone 5 h 30 min ahead", "a worker, checkpoint stamp 7 h old in a zone 5 h 30 min ahead"]),
     ("a tick is never due", {FAST: [("        return True\n    except Exception:\n        return False\n\n\ndef _stop_pending", "        return False\n    except Exception:\n        return False\n\n\ndef _stop_pending")]},

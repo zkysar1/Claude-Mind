@@ -1,5 +1,5 @@
 {
- "_provenance": "key -> type read off the REAL output of each JSON lane by a dry survey run on 2026-10-06 (box cc-15, Linux 6.8.0-142-generic, g-115-8001). A spec key absent here, or typed differently, means the lane's output moved or the spec was guessed.",
+ "_provenance": "key -> type read off the REAL output of each JSON lane by a dry survey run on 2026-10-06 (box cc-15, Linux 6.8.0-142-generic, g-115-8001). A spec key absent here, or typed differently, means the lane's output moved or the spec was guessed. The credential-defer-recheck blockers_* and would_*_blockers keys were read off that lane's real dry output on 2026-11-24 (Linux 6.8.0-142-generic, g-115-3172).",
  "lanes": {
   "blocked-signal-resolution-check": {
    "all_resolved": "list",
@@ -18,9 +18,16 @@
    "flagged": "list"
   },
   "credential-defer-recheck": {
+   "blockers_board_failed": "int",
+   "blockers_cleared": "int",
+   "blockers_probe_error": "int",
+   "blockers_restamped": "int",
+   "blockers_write_failed": "int",
    "cleared": "int",
    "skipped_probe_fail": "int",
-   "would_clear": "list"
+   "would_clear": "list",
+   "would_clear_blockers": "list",
+   "would_restamp_blockers": "list"
   },
   "defer-drift-check": {
    "drift_count": "int",

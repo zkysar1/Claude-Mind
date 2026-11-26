@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import types
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -713,3 +714,166 @@ def test_recurring_goal_without_a_claim_time_keeps_the_status_only_verdict():
 def test_non_recurring_pending_goal_is_never_completed_elsewhere_by_timestamp():
     row = _recurring(recurring=False)
     assert _gsr.completed_elsewhere(row, TAKER_ENV, "2026-11-23T15:30:20")[0] == "not-completed"
+
+
+# ---------------------------------------------- repeat close of a recurring goal ()
+#
+# A close this session already landed leaves a recurring goal pending and unclaimed, so with no claim
+# time the status-only verdict read it as open: a second `iteration-close.sh --phase verify` reached
+# complete-by and advanced achievedCount, currentStreak and lastAchievedAt again. Measured offline at
+# origin/main (2 -> 3 on recurring-close.sh, 3 -> 4 on the verify after it) and in the field on four
+# recurring goals. `repeat_now` opts a caller into the record-only answer; still_mine() does not pass it.
+
+REPEAT_NOW = datetime(2026, 11, 24, 5, 35, 5)  # 43 s after the close below: the gap of the measured second verify
+
+
+def _landed(**over):
+    """A recurring goal as it reads right after THIS session's close landed (the shape the daemon wrote in
+    the offline reproduction): pending, claim triple popped, completed_by_sid and outcome_class stamped."""
+    row = {"id": G1, "goal_id": G1, "source": "world", "status": "pending", "recurring": True,
+           "interval_hours": 6, "lastAchievedAt": "2026-11-24T05:34:22", "achievedCount": 3, "currentStreak": 3,
+           "completed_by_sid": ME_BARE, "outcome_class": "routine", "executed_by": "alpha",
+           "executed_by_sid": ME, "started": "2026-11-24T05:32:27"}
+    row.update(over)
+    return row
+
+
+def _hours_before_now(hours):
+    return (REPEAT_NOW - timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+def test_a_repeat_close_is_completed_by_self_when_no_claim_time_is_known():
+    """guard-3072: the old arm has NO evidence here (no claim time), the record has decisive evidence."""
+    verdict, ev = _gsr.completed_elsewhere(_landed(), ME, repeat_now=REPEAT_NOW)
+    assert verdict == "completed-by-self"
+    assert ev["repeat_close"] is True and ev["outcome_class"] == "routine"
+    assert ev["last_achieved_at"] == "2026-11-24T05:34:22" and ev["interval_hours"] == 6.0
+    assert 0 < ev["hours_since_close"] < 0.02, ev
+
+
+@pytest.mark.parametrize("spelling", [ME, ME_BARE, ME.upper()], ids=["dashed", "bare", "upper"])
+def test_a_repeat_close_reads_the_session_in_either_spelling(spelling):
+    assert _gsr.completed_elsewhere(_landed(), spelling, repeat_now=REPEAT_NOW)[0] == "completed-by-self"
+
+
+def test_without_repeat_now_the_status_only_verdict_stands():
+    """Opt-in: every other caller of completed_elsewhere() keeps what it had."""
+    verdict, ev = _gsr.completed_elsewhere(_landed(), ME)
+    assert verdict == "not-completed" and "repeat_close" not in ev
+
+
+def test_still_mine_never_asks_the_repeat_question():
+    verdict, ev = _gsr.still_mine(_landed(), ME)
+    assert verdict == "unknown" and "repeat_close" not in ev
+
+
+@pytest.mark.parametrize("over", [
+    {"claimed_by": "alpha"}, {"claimed_by_sid": ME}, {"claimed_at": "2026-11-24T05:34:30"},
+    {"status": "in-progress"}, {"status": "completed"},
+    {"outcome_class": None}, {"outcome_class": ""},
+    {"completed_by_sid": OTHER}, {"completed_by_sid": None},
+    {"recurring": False}, {"recurring": None},
+    {"lastAchievedAt": _hours_before_now(6.5)}, {"lastAchievedAt": _hours_before_now(-1)},
+    {"lastAchievedAt": None}, {"lastAchievedAt": "not a time"},
+    {"interval_hours": "soon"}, {"interval_hours": 0}, {"interval_hours": -2},
+], ids=["claimed-by", "claimed-by-sid", "claimed-at", "started-again", "status-completed",
+        "no-outcome-class", "blank-outcome-class", "another-session", "no-closer-stamp",
+        "one-off", "recurring-unset", "interval-elapsed", "stamp-in-the-future",
+        "no-last-achieved", "unreadable-last-achieved", "unreadable-interval", "zero-interval",
+        "negative-interval"])
+def test_the_repeat_arm_stays_off_unless_every_mark_of_a_repeat_is_there(over):
+    """Each row removes ONE mark. A new occurrence is claimed first; a half-run close has no
+    outcome_class and stays retryable; another session's close is not this session's repeat;
+    an elapsed interval means a new occurrence was due; an unreadable stamp fails open."""
+    verdict, ev = _gsr.completed_elsewhere(_landed(**over), ME, repeat_now=REPEAT_NOW)
+    assert "repeat_close" not in ev, (over, verdict, ev)
+    assert verdict in ("not-completed", "completed-by-self") and (verdict == "not-completed" or over == {"status": "completed"}), (over, verdict)
+
+
+@pytest.mark.parametrize("over,hours,repeat", [
+    ({"interval_hours": None}, 23, True), ({"interval_hours": None}, 25, False),               # 24 h default
+    ({"interval_hours": None, "remind_days": 2}, 47, True), ({"interval_hours": None, "remind_days": 2}, 49, False),
+    ({"interval_hours": 0.5}, 0.4, True), ({"interval_hours": 0.5}, 0.6, False),
+], ids=["default-inside", "default-outside", "remind-days-inside", "remind-days-outside", "half-hour-inside", "half-hour-outside"])
+def test_the_window_is_the_interval_the_selector_reads(over, hours, repeat):
+    """interval_hours, else remind_days x 24, else 24: the selector's own reading, so a close the
+    selector would not have offered again is the repeat, and one it would is not."""
+    row = _landed(lastAchievedAt=_hours_before_now(hours), **over)
+    assert ("repeat_close" in _gsr.completed_elsewhere(row, ME, repeat_now=REPEAT_NOW)[1]) is repeat
+
+
+def test_a_claim_time_older_than_the_close_is_the_old_arms_answer_not_the_repeat_arms():
+    verdict, ev = _gsr.completed_elsewhere(_landed(), ME, "2026-11-24T05:32:20", repeat_now=REPEAT_NOW)
+    assert verdict == "completed-by-self" and "repeat_close" not in ev
+
+
+def test_a_claim_time_newer_than_the_close_is_a_new_occurrence_even_with_repeat_now():
+    """The checkpoint names a unit selected AFTER the last close: nothing to refuse."""
+    verdict, ev = _gsr.completed_elsewhere(_landed(), ME, "2026-11-24T05:34:40", repeat_now=REPEAT_NOW)
+    assert verdict == "not-completed" and "repeat_close" not in ev
+
+
+def _ask_repeat(monkeypatch, capsys, row, claim_time=None):
+    _install_fake(monkeypatch, {"world": None, "agent": None}, [row])
+    monkeypatch.setattr(_gsr, "_checkpoint_claim_time", lambda goal, sid: claim_time)
+    rc = _gsr.main(["goal-store-resolve.py", "--goal", G1, "--source", "world", "--sid", ME, "--completed-elsewhere"])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_main_answers_a_repeat_close_with_rc_1_and_the_evidence_the_close_guard_reads(monkeypatch, capsys):
+    row = _landed(lastAchievedAt=(datetime.now() - timedelta(minutes=10)).isoformat(timespec="seconds"))
+    rc, line = _ask_repeat(monkeypatch, capsys, row)
+    assert rc == 1, "rc 1 is not-refused for _refuse_completed_elsewhere: only the own-landed guard acts on this verdict"
+    assert line["verdict"] == "completed-by-self" and line["repeat_close"] is True
+    assert line["outcome_class"] == "routine" and line["interval_hours"] == 6.0
+
+
+def test_main_gives_a_repeat_close_after_the_interval_the_open_verdict(monkeypatch, capsys):
+    row = _landed(lastAchievedAt=(datetime.now() - timedelta(hours=7)).isoformat(timespec="seconds"))
+    rc, line = _ask_repeat(monkeypatch, capsys, row)
+    assert rc == 1 and line["verdict"] == "not-completed" and "repeat_close" not in line
+
+
+def test_main_the_checkpoint_claim_time_still_decides_before_the_record_does(monkeypatch, capsys):
+    """The unit the checkpoint names was selected after the close: a new occurrence, not a repeat."""
+    row = _landed(lastAchievedAt=(datetime.now() - timedelta(minutes=10)).isoformat(timespec="seconds"))
+    newer = (datetime.now() - timedelta(minutes=2)).isoformat(timespec="seconds")
+    rc, line = _ask_repeat(monkeypatch, capsys, row, claim_time=newer)
+    assert rc == 1 and line["verdict"] == "not-completed" and "repeat_close" not in line
+
+
+# ---------------------------------------------- a re-claim of the same recurring goal ()
+#
+# A worker's checkpoint outlives its close, and a re-claim of the SAME goal keeps the anchor, so
+# selected_at can predate this session's own last close. The record's claim stamp dates the claim held now.
+
+def _reclaimed(claimed_at, **over):
+    """The recurring goal re-claimed by THIS session after its own close at 05:34:22 landed."""
+    row = _landed(status="in-progress", claimed_by="alpha", claimed_by_sid=ME, claimed_at=claimed_at)
+    row.update(over)
+    return row
+
+
+def test_main_a_re_claim_after_this_sessions_close_is_a_new_occurrence_whatever_the_anchor_says(monkeypatch, capsys):
+    """The checkpoint still holds the FIRST claim (05:30, before the close); the record's claim (05:50) is after it."""
+    rc, line = _ask_repeat(monkeypatch, capsys, _reclaimed("2026-11-24T05:50:00"), claim_time="2026-11-24T05:30:00")
+    assert rc == 1 and line["verdict"] == "not-completed" and "repeat_close" not in line, line
+
+
+def test_main_a_close_after_the_claim_this_session_holds_is_still_completed_by_self(monkeypatch, capsys):
+    rc, line = _ask_repeat(monkeypatch, capsys, _reclaimed("2026-11-24T05:30:00"), claim_time="2026-11-24T05:30:00")
+    assert rc == 1 and line["verdict"] == "completed-by-self", line
+
+
+def test_main_a_claim_another_session_holds_leaves_the_checkpoint_to_date_this_sessions_claim(monkeypatch, capsys):
+    """Taken over: the record's claim is the taker's and says nothing of when THIS session claimed."""
+    row = _reclaimed("2026-11-24T05:50:00", claimed_by_sid=OTHER, completed_by_sid=OTHER.replace("-", ""))
+    rc, line = _ask_repeat(monkeypatch, capsys, row, claim_time="2026-11-24T05:30:00")
+    assert rc == 0 and line["verdict"] == "completed-elsewhere", line
+
+
+@pytest.mark.parametrize("holder,expected", [
+    (ME, "2026-11-24T05:50:00"), (ME_BARE, "2026-11-24T05:50:00"), (OTHER, None), (None, None),
+], ids=["dashed", "bare", "another-session", "no-claim"])
+def test_the_record_dates_only_a_claim_this_session_holds(holder, expected):
+    assert _gsr._store_claim_time(_reclaimed("2026-11-24T05:50:00", claimed_by_sid=holder), ME) == expected

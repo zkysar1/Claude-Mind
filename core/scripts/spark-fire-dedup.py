@@ -214,7 +214,8 @@ def recently_fired(fired_map, goal_id, now, window_minutes=DEFAULT_WINDOW_MIN):
 def fired_in_consumption_window(fired_map, goal_id, set_at,
                                 lookback_minutes=MAX_BG_CLOSE_DURATION_MIN,
                                 lookahead_minutes=DEFAULT_WINDOW_MIN,
-                                occurrence_start=None):
+                                occurrence_start=None,
+                                consumed_at=None):
     """Consumption-based dedup ( / rb-1674; window widened by
     g-306-80 / rb-2615). True iff goal_id was recorded within the consumption
     window [set_at - lookback_minutes, set_at + lookahead_minutes] bracketing
@@ -245,6 +246,12 @@ def fired_in_consumption_window(fired_map, goal_id, set_at,
     which a recorded fire belongs to an earlier occurrence and after which it
     is this close's however long the pre-close span ran.
 
+    A `consumed_at` datetime (g-115-13639) lifts the UPPER bound to the moment the
+    sentinel is consumed when that is later than set_at + lookahead_minutes, and
+    never lowers it. The bound models a sentinel consumed inside its TTL; a close
+    that outruns the TTL fires its spark when the close ENDS, past the bound, so
+    without this a spark that DID run reads as unrecorded and fires again.
+
     Fail-safe: a non-dict map, a None set_at, a missing entry, or an unparseable
     fired timestamp all return False (fire), never True — the dedup must never
     suppress a spark on bad data (a redundant fire is the safe failure
@@ -256,6 +263,8 @@ def fired_in_consumption_window(fired_map, goal_id, set_at,
     if ts is None:
         return False
     hi = set_at + timedelta(minutes=lookahead_minutes)
+    if consumed_at is not None and consumed_at > hi:
+        hi = consumed_at
     if occurrence_start is not None:
         return occurrence_start <= ts <= hi
     if lookback_minutes is None:
@@ -527,9 +536,16 @@ def cmd_check(args):
             floor = _parse_dt(raw_floor)
             if floor is not None and floor.tzinfo is not None:
                 floor = None
+        # : when the caller names the moment of consumption it lifts the
+        # window's upper bound (never lowers it). Tz-aware or unparseable: ignored,
+        # which keeps the legacy bound, as for the floor above.
+        consumed_at = _parse_dt(getattr(args, "consumed_at", None))
+        if consumed_at is not None and consumed_at.tzinfo is not None:
+            consumed_at = None
         deduped = fired_in_consumption_window(fired, args.goal_id, set_at,
                                               lookback_minutes=lookback,
-                                              occurrence_start=floor)
+                                              occurrence_start=floor,
+                                              consumed_at=consumed_at)
     else:
         # FALLBACK (no sentinel set_at supplied): time-window heuristic.
         deduped = recently_fired(fired, args.goal_id, _now(), args.window_min)
@@ -595,6 +611,12 @@ def main(argv=None):
                          "for this close is stamped after the claim, one from an earlier occurrence "
                          "before it, however long the LLM's pre-close span ran. Empty, date-only or "
                          "unparseable keeps the bounded window; ignored for the non-recurring producer.")
+    pc.add_argument("--consumed-at", default=None,
+                    help="ISO timestamp of the moment the sentinel is being consumed (g-115-13639). "
+                         "When later than set_at + the window's lookahead it replaces that upper "
+                         "bound: a close longer than the sentinel's TTL fires its spark when the "
+                         "close ENDS, past the bound, and that spark still belongs to this close. "
+                         "Never lowers the bound; absent, unparseable or tz-aware keeps it.")
     pc.add_argument("--diary-file", default=None,
                     help="path to the executing agent's execution-diary.jsonl. Consulted ONLY "
                          "when spark_fired_session has no entry for the goal (g-115-4201): the "

@@ -1266,6 +1266,43 @@ def _entry_token_corpus_uncached(entry):
     return {sys.intern(t) for t in _TEXT_FALLBACK_TOKEN_RE.findall(" ".join(parts).lower())}
 
 
+# Own-condition exact match (). A `when_to_use` condition is author-
+# curated and short by design, so a domain whose vocabulary is short (bid, RFI,
+# SLA) can never reach its own entry through the >=5-char token floor. A query
+# whose token LIST equals the token list of one of the entry's own conditions
+# is the highest-precision match there is, so it is admitted and reserved
+# without loosening the floor for anything else. Equality, never subset, and
+# at least _OWN_CONDITION_MIN_TOKENS tokens, so one common word cannot match.
+_OWN_CONDITION_MIN_TOKENS = 2
+_CONDITION_TOKENS_MEMO = {}
+
+
+def _entry_condition_token_lists(entry):
+    """Set of token tuples, one per authored when_to_use condition (the
+    {"conditions": [...]} shape or the legacy bare string). Memoized like
+    _TOKEN_CORPUS_MEMO: record id, validated by object identity."""
+    rid = entry.get("id") if isinstance(entry, dict) else None
+    memo_key = rid if isinstance(rid, str) and rid else None
+    if memo_key is not None:
+        hit = _CONDITION_TOKENS_MEMO.get(memo_key)
+        if hit is not None and hit[0] is entry:
+            return hit[1]
+    w = entry.get("when_to_use") if isinstance(entry, dict) else None
+    conds = w.get("conditions") if isinstance(w, dict) else w
+    if isinstance(conds, str):
+        conds = [conds]
+    out = set()
+    for c in conds if isinstance(conds, list) else ():
+        if isinstance(c, str):
+            toks = tuple(_TEXT_FALLBACK_TOKEN_RE.findall(c.lower()))
+            if len(toks) >= _OWN_CONDITION_MIN_TOKENS:
+                out.add(toks)
+    out = frozenset(out)
+    if memo_key is not None:
+        _CONDITION_TOKENS_MEMO[memo_key] = (entry, out)
+    return out
+
+
 def _query_overlap(entry, categories, corpus_tokens=None):
     """How many DISTINCT length->=5 query tokens the entry's text actually carries.
 
@@ -1284,13 +1321,19 @@ def _query_overlap(entry, categories, corpus_tokens=None):
     if not ct or not categories:
         return 0
     best = 0
+    own = _entry_condition_token_lists(entry)
     for q in categories:
         if not isinstance(q, str) or not q:
             continue
-        q_tokens = set(_TEXT_FALLBACK_TOKEN_RE.findall(q.lower()))
+        q_list = _TEXT_FALLBACK_TOKEN_RE.findall(q.lower())
+        q_tokens = set(q_list)
         if not q_tokens:
             continue
         n = sum(1 for t in q_tokens if len(t) >= 5 and t in ct)
+        if own and tuple(q_list) in own:
+            # Exact own-condition: clear the admission threshold AND sit above it
+            # so the relevance floor reserves it (see _TEXT_FALLBACK_MIN_OVERLAP).
+            n = max(n, _TEXT_FALLBACK_MIN_OVERLAP + 1)
         if n > best:
             best = n
     return best

@@ -37,8 +37,8 @@ broke during startup. The agent sees symptom #3 and must look for causes #1 and
 
 ### 1. Phase 4.1 (Per-Goal, in aspirations-execute)
 - Consults guardrails after EVERY infrastructure goal (success or failure)
-- Guardrails prescribe specific checks (via `action_hint` commands)
-- If checks reveal issues, the full error response protocol fires
+- Guardrails are READ and applied; `action_hint` is a display token, never run (`core/config/rationale/guardrail-hint-loop.md`)
+- If a rule was violated or `error_check` shows alerts, the full error response protocol fires
 
 ### 2. Phase 0.5a (Per-Iteration, in aspirations loop)
 - Consults guardrails before EVERY goal selection

@@ -338,6 +338,179 @@ def test_update_fields_rejections_write_nothing(running_daemon):
     assert after == before, (before, after)
 
 
+# ---------------------------------------------------------------------------
+# retire ( outcome 3): take ONE live record out of retrieval service
+# without validating it
+# ---------------------------------------------------------------------------
+
+def _retire(port, rec_id, reason="superseded", *, agent="alpha"):
+    query = {"id": rec_id}
+    if reason is not None:
+        query["reason"] = reason
+    return _post_json(port, "/v1/experience/retire", query, None, agent=agent)
+
+
+def _retire_error(port, query, *, agent="alpha"):
+    try:
+        _post_json(port, "/v1/experience/retire", query, None, agent=agent)
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+    raise AssertionError("expected an HTTP error")
+
+
+def _load_retrieve(tmp_path):
+    """retrieve.py loaded against an empty tmp world and no bound agent (the
+    guard test_retrieve_experiences_goal_union.py uses), so EXP_PATH is ours to
+    point at the store under test."""
+    import importlib.util
+    scripts = REPO_ROOT / "core" / "scripts"
+    if str(scripts) not in sys.path:
+        sys.path.insert(0, str(scripts))
+    world = tmp_path / "retrieve-world"
+    world.mkdir()
+    saved = {k: os.environ.get(k) for k in ("MIND_WORLD", "MIND_AGENT")}
+    os.environ["MIND_WORLD"] = str(world)
+    os.environ.pop("MIND_AGENT", None)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "retrieve_retire_test", scripts / "retrieve.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_retire_flags_a_record_every_validating_write_refuses(running_daemon):
+    """The unrepairable record can be retired in one call, and retiring it
+    changes nothing else: no normalize, no backfill, no repair."""
+    from datetime import date
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    _seed_unrepairable_record(agent_dir, "exp-legacy-retire")
+    before = next(r for r in _live_records(agent_dir) if r["id"] == "exp-legacy-retire")
+    others_before = [r for r in _live_records(agent_dir) if r["id"] != "exp-legacy-retire"]
+
+    # Control: the whole-record validation refuses to set `archived` on it.
+    code, err = _http_error(port, {"id": "exp-legacy-retire", "field": "archived",
+                                   "value": "true"})
+    assert code == 400 and err["error"] == "validation_failed", err
+
+    status, body = _retire(port, "exp-legacy-retire", "hook record with no category or body")
+    assert status == 200, body
+    out = json.loads(body)
+    assert out == {"ok": True, "retired": True, "id": "exp-legacy-retire",
+                   "where": "live"}, out
+
+    after = next(r for r in _live_records(agent_dir) if r["id"] == "exp-legacy-retire")
+    assert after["archived"] is True
+    date.fromisoformat(after["archived_date"])
+    assert after["retired_reason"] == "hook record with no category or body"
+    stripped = {k: v for k, v in after.items()
+                if k not in ("archived", "archived_date", "retired_reason")}
+    assert stripped == before, (before, after)
+    assert [r for r in _live_records(agent_dir)
+            if r["id"] != "exp-legacy-retire"] == others_before
+
+
+def test_retire_twice_is_idempotent_and_keeps_the_first_reason(running_daemon):
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    _seed_unrepairable_record(agent_dir, "exp-legacy-twice")
+    assert _retire(port, "exp-legacy-twice", "first reason")[0] == 200
+    snapshot = (agent_dir / "experience.jsonl").read_bytes()
+
+    status, body = _retire(port, "exp-legacy-twice", "second reason")
+    assert status == 200, body
+    assert json.loads(body) == {"ok": True, "retired": False, "already_archived": True,
+                                "id": "exp-legacy-twice", "where": "live"}
+    assert (agent_dir / "experience.jsonl").read_bytes() == snapshot
+    stored = next(r for r in _live_records(agent_dir) if r["id"] == "exp-legacy-twice")
+    assert stored["retired_reason"] == "first reason"
+
+
+def test_retire_of_a_record_only_in_the_archive_writes_nothing(running_daemon):
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    archive = agent_dir / "experience-archive.jsonl"
+    with archive.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"id": "exp-in-archive", "type": "research",
+                             "summary": "already swept", "archived": True}) + "\n")
+    live_before = (agent_dir / "experience.jsonl").read_bytes()
+    archive_before = archive.read_bytes()
+
+    status, body = _retire(port, "exp-in-archive", "already gone")
+    assert status == 200, body
+    assert json.loads(body) == {"ok": True, "retired": False, "already_archived": True,
+                                "id": "exp-in-archive", "where": "archive"}
+    assert (agent_dir / "experience.jsonl").read_bytes() == live_before
+    assert archive.read_bytes() == archive_before
+
+
+def test_retire_refusals_write_nothing(running_daemon):
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    _seed_unrepairable_record(agent_dir, "exp-legacy-refuse")
+    before = (agent_dir / "experience.jsonl").read_bytes()
+
+    cases = [
+        ({"reason": "no id"}, 400, "missing_param"),
+        ({"id": "exp-legacy-refuse"}, 400, "missing_param"),
+        ({"id": "exp-legacy-refuse", "reason": "   "}, 400, "missing_param"),
+        ({"id": "exp-does-not-exist", "reason": "typo"}, 404, "not_found"),
+    ]
+    for query, want_code, want_error in cases:
+        code, err = _retire_error(port, query)
+        assert (code, err["error"]) == (want_code, want_error), (query, err)
+    code, err = _retire_error(port, {"id": "exp-legacy-refuse", "reason": "r"}, agent=None)
+    assert code == 400 and err["error"] == "missing_agent_header", err
+    assert (agent_dir / "experience.jsonl").read_bytes() == before
+
+
+def test_retired_record_leaves_retrieval_and_the_sweep_moves_it(
+        running_daemon, tmp_path, monkeypatch):
+    """The producer/consumer seam. retire (this module) and load_experiences
+    (retrieve.py) must agree on the flag, and archive_sweep must honour it for
+    a record with no `created`, which it would otherwise skip for ever."""
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    cp = _make_trace(project_root, "agents/alpha/experience/retire-keep.md")
+    keep = {"id": "exp-retire-keep", "type": "research", "category": "retire-keep",
+            "summary": "legacy record kept in service", "content_path": cp}
+    assert _post_json(port, "/v1/experience/add", {}, keep)[0] == 200
+    _seed_unrepairable_record(agent_dir, "exp-legacy-served")
+
+    mod = _load_retrieve(tmp_path)
+    monkeypatch.setattr(mod, "EXP_PATH", agent_dir / "experience.jsonl")
+
+    def served():
+        return {r["id"] for r in mod.load_experiences(["legacy record"], "deep",
+                                                      read_only=True)}
+
+    # Control: before the retire both records are served, so the query is live.
+    assert {"exp-legacy-served", "exp-retire-keep"} <= served()
+
+    assert _retire(port, "exp-legacy-served", "no category, no body")[0] == 200
+    after = served()
+    assert "exp-legacy-served" not in after
+    assert "exp-retire-keep" in after
+
+    status, body = _post_json(port, "/v1/experience/archive-sweep", {}, None)
+    assert status == 200, body
+    archived = {r["id"] for r in (
+        json.loads(ln) for ln in
+        (agent_dir / "experience-archive.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip())}
+    live_ids = {r["id"] for r in _live_records(agent_dir)}
+    assert "exp-legacy-served" in archived and "exp-legacy-served" not in live_ids
+    assert "exp-retire-keep" in live_ids
+
+
 def test_archive_goal_roundtrip(running_daemon):
     project_root, port = running_daemon
     agent_dir = project_root / "agents" / "alpha"

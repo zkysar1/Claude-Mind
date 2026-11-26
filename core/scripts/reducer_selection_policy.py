@@ -334,6 +334,12 @@ def locus_release_boxes(release_negatives, now: datetime.datetime,
     never counted. Sorted and de-duplicated; [] when there is none. `now` is
     passed in: this module reads no clock.
     """
+    return _release_boxes(release_negatives, now, window_hours, "locus")
+
+
+def _release_boxes(release_negatives, now, window_hours, kind) -> "list[str]":
+    """The boxes behind in-window `release_negatives` entries of exactly `kind`; the entry
+    rules are the ones locus_release_boxes documents, shared with other_release_boxes."""
     if not isinstance(release_negatives, list):
         return []
     cutoff = now - datetime.timedelta(hours=float(window_hours))
@@ -341,7 +347,7 @@ def locus_release_boxes(release_negatives, now: datetime.datetime,
     for entry in release_negatives:
         if not isinstance(entry, dict):
             continue
-        if str(entry.get("kind") or "").strip().lower() != "locus":
+        if str(entry.get("kind") or "").strip().lower() != kind:
             continue
         box = str(entry.get("box") or "").strip()
         if not box or box.lower() == "unknown":
@@ -410,3 +416,25 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     if chosen is not None and chosen >= newest_ts:
         return None
     return newest_at
+
+
+#: How long a box's own `other` release keeps that goal out of the SAME box's walk, in
+#: hours. The case it exists for is a Body letting go of a goal it cannot fit before its
+#: compaction, and that Body is past the compaction well inside the hour.
+OTHER_RELEASE_WINDOW_HOURS = 1.0
+
+
+def other_release_boxes(release_negatives, now: datetime.datetime,
+                        window_hours: float = OTHER_RELEASE_WINDOW_HOURS
+                        ) -> "list[str]":
+    """The boxes that released this goal with `kind: other` inside the window.
+
+    The worker loop tells a Body whose goal will not fit to release it unstarted with
+    `--reason-kind other` and keep looping. Nothing read that kind, so the next walk on
+    the same box offered the same goal straight back. One Body worked around it by
+    releasing `not-due` with a defer instead, which hides the goal from EVERY box: on
+    2026-11-24 a single box released 204 goals that way, 151 for its own context budget,
+    and held 38 of the 40 budget defers then pending. Per box, like locus: the reason is
+    this Body's, and any other Body may take the goal at once. Entry rules as locus.
+    """
+    return _release_boxes(release_negatives, now, window_hours, "other")

@@ -227,16 +227,21 @@ LANES = (
         # ) -- run-all's only side effect, a no-op while
         # candidate_tier is OFF.
         "apply_flag": True,
-        "finds": {"counts": (), "lists": ("flags",), "false": ()},
+        # `ids`, not `lists` (): the finding NAMES its flags. A bare `flags=N` printed a
+        # mandated flag (`temp-pressure:temp_drain_stalled` = invoke /drain-temp THIS iteration)
+        # byte-identically to a report-only one, and the mandated one was disposed as a standing
+        # no-op in at least two recorded entries while its drain goal sat 55.8 h past a 48 h
+        # bound (guard-7335).
+        "finds": {"counts": (), "lists": (), "ids": ("flags",), "false": ()},
         # : NEVER fingerprinted, which is the pre-ledger behaviour (the finding
-        # prints in full every entry). Its `flags` carry per-flag mandated actions
-        # (`temp-pressure:temp_drain_stalled` = invoke /drain-temp THIS iteration) and a
-        # mandatory flag renders byte-identically to a report-only one, so a no-op
-        # disposition made once would read as settled on the entries after it -- the
-        # measured failure of guard-7335. What would change this is  classifying
-        # the flags into ones that hold and ones that call for action.
-        "fp_off": "flags can mandate an action that renders like a report-only one "
-                  "(guard-7335); collapse waits for g-115-7285's flag classification",
+        # prints in full every entry). Its `flags` carry per-flag mandated actions, and a
+        # no-op disposition made once would read as settled on every entry after it while the
+        # flag stands -- the measured failure of guard-7335, which naming the flags above does
+        # not remove. What would change this is  classifying the flags into ones
+        # that hold and ones that call for action.
+        "fp_off": "flags can mandate an action and a no-op recorded once would read as settled "
+                  "while the flag stands (guard-7335); collapse waits for g-115-7285's flag "
+                  "classification",
     },
     {
         "name": "blocker-recheck",

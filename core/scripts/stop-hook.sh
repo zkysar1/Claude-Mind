@@ -1302,9 +1302,10 @@ fi
 # fence's stop rung -> a half-finished graceful stop). The falsifier already
 # existed (context-budget-banner.sh; independent writer = the statusLine hook,
 # guard-6255) but ran INSIDE the iteration battery -- downstream of the "no work
-# this tick" decision it exists to falsify. This hook fires at EVERY turn-end,
-# including the wakeup ticks the battery never sees, so the true number rides
-# beside the false one in the same context window, every time.
+# this tick" decision it exists to falsify. This hook runs at EVERY turn-end,
+# including the wakeup ticks the battery never sees, but the line rides BLOCK
+# reasons ONLY: an ALLOW turn-end exits 0 with no payload, so it carries none
+# (, ).
 # A SCOPED CALL, NEVER A RE-FORMAT (guard-2676): the banner text is a contract
 # with BANNER_RE in abbreviated-obligation-audit.py. Fail-open: empty on any
 # error, and it only appends to the reason string -- never to the decision.

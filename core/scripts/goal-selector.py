@@ -6187,6 +6187,10 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         goal.get("release_negatives"), datetime.now(),
         recurring=bool(goal.get("recurring")),
         deferred_until=goal.get("deferred_until"))
+    # The boxes that released this goal with kind=other inside the hour, so the
+    # releasing box's next walk moves on while every other box may take it. Sparse too.
+    _other_release_boxes = reducer_selection_policy.other_release_boxes(
+        goal.get("release_negatives"), datetime.now())
 
     return {
         "goal_id": goal.get("id"),
@@ -6228,6 +6232,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         **({"role_release_at": _role_release_at} if _role_release_at else {}),
         **({"locus_release_boxes": _locus_release_boxes} if _locus_release_boxes else {}),
         **({"not_due_release_at": _not_due_release_at} if _not_due_release_at else {}),
+        **({"other_release_boxes": _other_release_boxes} if _other_release_boxes else {}),
         # : sparse. Present only while the goal's OWN deadline is inside the
         # floor window (0 <= days <= window_days) and the floor is enabled; the
         # post-scoring apply_deadline_floor is its sole reader.
@@ -8335,6 +8340,8 @@ def _brief_rows(scored, n):
             **({"locus_release_boxes": row["locus_release_boxes"]} if row.get("locus_release_boxes") else {}),
             # Every box's walk skips a row released not-due inside its window.
             **({"not_due_release_at": row["not_due_release_at"]} if row.get("not_due_release_at") else {}),
+            # A box named here released the row kind=other inside the hour and skips it.
+            **({"other_release_boxes": row["other_release_boxes"]} if row.get("other_release_boxes") else {}),
         })
     return brief
 

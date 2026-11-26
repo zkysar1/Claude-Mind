@@ -60,6 +60,9 @@ def seam(monkeypatch, tmp_path):
     monkeypatch.setenv("MIND_AWS_ALLOW_DEFAULT_CHAIN", "1")
     monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
     monkeypatch.setenv("STORAGE_S3_BUCKET", BUCKET)
+    # A box whose own-cloud store is self-hosted exports an endpoint override;
+    # left set, the client skips moto and sends moto's fake creds there (403).
+    monkeypatch.delenv("STORAGE_S3_ENDPOINT_URL", raising=False)
     monkeypatch.setenv("STORAGE_DDB_LOCK_TABLE", LOCKS)
     monkeypatch.setenv("STORAGE_DDB_SESSIONS_TABLE", SESSIONS)
     monkeypatch.setenv("ENVIRONMENT_ID", ENV_ID)

@@ -50,6 +50,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -413,6 +414,57 @@ def test_recurring_complete_by_arm_also_stamps():
             assert g.get("completed_by_sid") == ACTOR_SID, (
                 "the recurring arm stamps the completing body too; "
                 f"got {g.get('completed_by_sid')!r}")
+
+
+def _resolver():
+    """goal-store-resolve.py as a module (its file name has hyphens)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("goal_store_resolve", CORE_SCRIPTS / "goal-store-resolve.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_record_a_recurring_close_leaves_is_what_the_resolver_reads_as_a_repeat():
+    """Producer/consumer seam (). Every resolver test builds its record by hand, so a
+    rename on the daemon side (the claim triple, completed_by_sid, lastAchievedAt) would leave them
+    green while the repeat-close refusal went dark. Here the record is the daemon's: a claimed
+    recurring goal closed once through the real complete-by, outcome_class stamped as the verify
+    phase stamps it, then asked about by the real resolver."""
+    gsr = _resolver()
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world, agent="delta") as df:
+            def ask(sid):
+                return gsr.completed_elsewhere(_find_goal(world, "g-100-05"), sid, repeat_now=datetime.now())
+
+            # Open and held by another body: no close to refuse.
+            verdict, ev = ask(ACTOR_SID)
+            assert verdict == "not-completed" and "repeat_close" not in ev, (verdict, ev)
+
+            status, out = _post(df.port, "/v1/aspirations/complete-by",
+                                {"goal_id": "g-100-05", "source": "world", "agent_name": "delta", "sid": ACTOR_SID},
+                                "delta")
+            assert status == 200, f"complete-by status={status}; body={out!r}"
+            status, out = _update_goal(df.port, "g-100-05", "outcome_class", "routine", "delta", sid=ACTOR_SID)
+            assert status == 200, f"update-goal status={status}; body={out!r}"
+
+            closed = _find_goal(world, "g-100-05")
+            verdict, ev = ask(ACTOR_SID)
+            assert (verdict, ev.get("repeat_close")) == ("completed-by-self", True), (verdict, ev, closed)
+            assert ev["interval_hours"] == 24.0 and ev["last_achieved_at"] == closed["lastAchievedAt"], ev
+            # The close belongs to the session that made it: no other session's repeat.
+            verdict, ev = ask(HOLDER_SID)
+            assert verdict == "not-completed" and "repeat_close" not in ev, (verdict, ev)
+
+            # The next occurrence is claimed first, and that claim turns the arm off.
+            status, out = _post(df.port, "/v1/aspirations/claim",
+                                {"id": "g-100-05", "agent": "delta", "sid": ACTOR_SID, "source": "world", "start": "true"},
+                                "delta")
+            assert status == 200, f"claim status={status}; body={out!r}"
+            assert _find_goal(world, "g-100-05").get("claimed_by_sid") == ACTOR_SID, "the control must be a real claim"
+            verdict, ev = ask(ACTOR_SID)
+            assert verdict == "not-completed" and "repeat_close" not in ev, (verdict, ev, _find_goal(world, "g-100-05"))
 
 
 def _cli_world(root: Path) -> Path:
@@ -847,6 +899,7 @@ if __name__ == "__main__":
     test_cli_daemon_completed_by_sid_parity()
     test_update_goal_wrapper_sends_sid()
     test_recurring_complete_by_arm_also_stamps()
+    test_the_record_a_recurring_close_leaves_is_what_the_resolver_reads_as_a_repeat()
     test_cli_door_stamps_and_prefers_env_over_claim_sid("completed")
     test_cli_door_falls_back_to_claim_sid_when_env_unset()
     test_recompletion_keeps_the_first_completion_triple()

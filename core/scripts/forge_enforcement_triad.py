@@ -311,6 +311,13 @@ WHY THIS LAYER EXISTS AT ALL: the gate fails open by contract, and a hook can
 be skipped (timeout, an unwired settings.json, a shell that never fires it).
 This sweep is what makes that recoverable -- without it, a silently-inert gate
 and a genuinely clean corpus are the same observation.
+
+EXIT CODES (guard-5126): 0 = every named path was read (hits are reported, and
+fail the run only under --exit-on-hits, which exits 1); 3 = at least one named
+path could not be read. 3 outranks 1 and ignores --exit-on-hits: a path that was
+not read is the audit failing to look, so a clean-looking count over the rest is
+a floor, not a result. The file count in the summary line is files READ, not
+paths named.
 """
 
 import argparse
@@ -322,12 +329,17 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from _{slug}_predicate import decide  # noqa: E402
 
 
-def scan(paths):
-    """Yield (path, lineno, reason) for every line the predicate refuses."""
+def scan(paths, unreadable):
+    """Yield (path, lineno, reason) for every line the predicate refuses.
+
+    A path that cannot be read is appended to `unreadable` as (path, why), never
+    dropped: the file count the caller prints must be files READ.
+    """
     for p in paths:
         try:
             text = Path(p).read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as e:
+            unreadable.append((str(p), e.strerror or type(e).__name__))
             continue
         for n, line in enumerate(text.splitlines(), 1):
             try:
@@ -347,12 +359,20 @@ def main() -> int:
                     help="exit 1 when hits are found (for CI); default reports only")
     args = ap.parse_args()
 
-    hits = list(scan(args.paths))
+    unreadable = []
+    hits = list(scan(args.paths, unreadable))
     for path, n, reason in hits:
         print(f"{{path}}:{{n}}: {{reason}}")
+    for path, why in unreadable:
+        print(f"{{path}}: UNREADABLE: {{why}}")
     # POSITIVE CONTROL for the reader: a zero here means nothing unless the
-    # scan actually addressed files. Print the denominator beside the count.
-    print(f"[{name}-audit] {{len(hits)}} hit(s) across {{len(args.paths)}} file(s) scanned")
+    # scan actually addressed files. Print the denominator beside the count:
+    # files READ, because a path that was named and not read is not a clean file.
+    scanned = len(args.paths) - len(unreadable)
+    tail = f", {{len(unreadable)}} unreadable" if unreadable else ""
+    print(f"[{name}-audit] {{len(hits)}} hit(s) across {{scanned}} file(s) scanned{{tail}}")
+    if unreadable:
+        return 3
     return 1 if (hits and args.exit_on_hits) else 0
 
 

@@ -886,6 +886,19 @@ def _eval_goal_completed_after(p: dict) -> PredicateResult:
                                     "no eviction-census entry — the referent cannot "
                                     "be resolved here"))
 
+    # : a recurring goal's lastAchievedAt is ALSO stamped when the precondition sweep
+    # SHELVES it (its disambiguator: lastAchievedAt == last_shelved_at). A shelve is not a
+    # completion, so a prerequisite whose newest event is a shelve is refused (the safe
+    # direction: closing an outcome against work that never ran is the worse error).
+    _shelved = goal.get("last_shelved_at")
+    if _shelved and str(goal.get("lastAchievedAt") or "") == str(_shelved) and (
+            goal.get("recurring") or not goal.get("completed_date")):
+        return PredicateResult(False, "goal_completed_after", pid,
+                               observed_value={"status": goal.get("status"),
+                                               "last_shelved_at": str(_shelved)},
+                               reason=f"goal {goal_id} was shelved, not achieved "
+                                      "(lastAchievedAt equals last_shelved_at)")
+
     # Non-recurring: completed_date. Recurring: lastAchievedAt. Check both.
     completed_ts_str = goal.get("completed_date") or goal.get("lastAchievedAt")
     if not completed_ts_str:

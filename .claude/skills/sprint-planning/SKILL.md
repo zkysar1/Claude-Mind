@@ -62,6 +62,29 @@ autonomous mode — it writes queue state.
 3. Snapshot for the ledger: record counts (active aspirations, non-terminal
    goals, selectable goals, blocked, user-routed, overdue recurring) BEFORE
    any write — these are the plan's before/after evidence.
+
+4. Flow ledger: the plan's headline numbers as ONE fixed line, taken before
+   any write (g-353-59). N = the length of step 2's scored_goals array:
+   Bash: py -3 core/scripts/goal-flow-report.py --ledger --selector-scan <N>
+   It prints `FLOW LEDGER 7d (k of 7 daily rows): created .. (.. parked, ..
+   committed), completed .. (non-recurring; .. recurring goals ran in the
+   week), net flow .. against a target of about +20 a week, alarm over
+   +100 sustained: <verdict> (queued .., parked ..); open backlog ..
+   committed + .. candidates; selector scan <N>`. Keep it VERBATIM for
+   Phase 5 step 2: never retype, round or rebuild it. Created and completed
+   are the SUM OF THE RECORDED DAILY WINDOWS (the series
+   `goal-flow-report.py --record` appends to on the heartbeat), because the
+   live 7d window is censored by eviction and counts completions low. Net
+   flow is the change in the open stock, committed plus candidates, since
+   the recorded row nearest a week ago: created minus closed, read off the
+   stock because the stock is never censored (2026-11-24: queued -433 and
+   parked +409, so the queue as a whole moved -24; the committed queue
+   alone fell 433 in a week 409 goals were parked). A line that says
+   PARTIAL or NOT READ is published as printed, never filled from the live
+   window. Of the five equilibrium metrics the owner approved, the line
+   carries the first, net flow against target; detection latency, the
+   owner-directive rank test, grooming coverage and the starvation alarm
+   join it as their instruments ship.
 ```
 
 ## Phase 2: Fleet Vantage & Directive Check
@@ -250,8 +273,12 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
    names (past the cache TTL and one later daemon write) and report any write
    that no longer reads as written as FAIL.
 
-2. Decisions board (required outcome of the recurring goal):
-   Bash: printf '%s' "Sprint planning YYYY-MM-DD: <tallies + verdicts>
+2. Decisions board (required outcome of the recurring goal). The post OPENS
+   with the FLOW LEDGER line from Phase 1 step 4, verbatim, as its first line
+   (the board's subject), then the dated plan:
+   Bash: printf '%s' "<the FLOW LEDGER line, verbatim>
+
+   Sprint planning YYYY-MM-DD: <tallies + verdicts>
 
    <D-verdicts, apply tallies, per-agent top 2-3 for ~3 days>" | bash core/scripts/board-post.sh --channel decisions --tags sprint-planning
    # Message TEXT on stdin (first line = subject); no --subject/--text flag and
@@ -335,7 +362,8 @@ here.
   `liveness-check.sh`, `aspirations-query.sh`, `aspirations-update-goal.sh`,
   `aspirations-add-goal.sh`, `aspirations-update.sh`,
   `agent-aspirations-update.sh`,
-  `audit-user-to-agent.sh`, `audit-deferred-defers.sh`, `board-post.sh`
+  `audit-user-to-agent.sh`, `audit-deferred-defers.sh`,
+  `goal-flow-report.py`, `board-post.sh`
 - **Modifies**: world + agent aspiration queues (via scripts), pending
   questions, decisions/coordination boards, session-scratch ledger
 

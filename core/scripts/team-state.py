@@ -38,8 +38,11 @@ from _paths import WORLD_DIR
 from _fileops import locked_modify_yaml, locked_write_yaml
 from _team_state import (
     body_row_shard_present,
+    body_row_write_refusal,
+    BodyRowWriteRefused,
     compose_state,
     core_residual,
+    is_body_row_subpath,
     last_active_write_is_floored,
     make_clear_body_row_modifier,
     make_clear_in_flight_modifier,
@@ -134,6 +137,12 @@ def cmd_update(args):
         def _row_modifier(row):
             if not isinstance(row, dict):
                 row = {}
+            if is_body_row_subpath(subpath):
+                # : a Body row never CREATES the agent it belongs to.
+                # Checked on the in-lock read, so the check and the write see one row.
+                why = body_row_write_refusal(row)
+                if why:
+                    sys.exit(f"team-state: {BodyRowWriteRefused(row_agent, why)}")
             if last_active_write_is_floored(row, subpath, args.operation, parsed):
                 # : a heartbeat inside the floor returns the row as
                 # read, so skip_if_unchanged writes no new store version.

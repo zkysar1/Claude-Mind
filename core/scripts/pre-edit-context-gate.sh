@@ -214,7 +214,35 @@ fi
 # stderr from the py call is suppressed; any failure trips the ERR trap -> exit 0.
 result=$(MIND_AGENT="$AGENT_NAME" python3 "$CORE_ROOT/scripts/context-reads.py" check-file --partial-aware $sid_arg "$file_path" 2>/dev/null) || exit 0
 
-if [ -n "$result" ]; then
+#  (b): the file is FROZEN when the own-cloud sweep has held it both-diverged for at least mirror_health's
+# threshold: an edit here lands on the local mirror and never reaches the fleet (owner-session tree edits sat frozen 2 days).
+# Order: after the check-file result above; zero spawns while the streaks file is absent or "{}" (a bash read and a length
+# test), one python3 only when it names a path; the verdict is folded into the same msg below, and the exit stays 0.
+frozen=""
+_sf="${RUNTIME_DIR:-$CORE_ROOT/../mind_api/state}/owncloud-conflict-streaks.json"
+if [ -s "$_sf" ]; then
+    _sj=""
+    read -r -d '' _sj < "$_sf" || true
+    _sj="${_sj//[[:space:]]/}"
+    if [ "${#_sj}" -gt 2 ]; then
+        frozen=$(FP="$file_path" SF="$_sf" CS="$CORE_ROOT/scripts" python3 -c "
+import json, os, sys
+sys.path.insert(0, os.environ['CS'])
+from mirror_health import DEFAULT_THRESHOLD
+fp = os.environ['FP'].replace(chr(92), '/')
+tail = fp.split('knowledge/tree/', 1)[1] if 'knowledge/tree/' in fp else None
+for k, v in json.load(open(os.environ['SF'])).items():
+    if not (isinstance(v, int) and v >= DEFAULT_THRESHOLD):
+        continue
+    k = k.replace(chr(92), '/')
+    if k == fp or (tail is not None and k.endswith('knowledge/tree/' + tail)):
+        print(v)
+        break
+" 2>/dev/null) || frozen=""
+    fi
+fi
+
+if [ -n "$result" ] || [ -n "$frozen" ]; then
     # --partial-aware () splits the old single message in two. A ranged
     # read is real evidence the file was opened, so claiming it "has not been Read"
     # was simply false — and it fired on every large file, which is precisely where
@@ -223,10 +251,16 @@ if [ -n "$result" ]; then
     # only if it covers the region being edited, and this gate cannot know that
     # region (Edit carries old_string, never a line range). So hand the coverage
     # judgment to the only party that has it, rather than implying full context.
-    if [ "${result#PARTIAL}" != "$result" ]; then
+    msg=""
+    if [ -z "$result" ]; then
+        :
+    elif [ "${result#PARTIAL}" != "$result" ]; then
         msg="[pre-edit-context-gate] ADVISORY: $file_path was Read only in part this session (ranged read) — confirm your context covers the region you are editing."
     else
         msg="[pre-edit-context-gate] ADVISORY: $file_path has not been Read this session — Read it before editing to avoid acting on stale context."
+    fi
+    if [ -n "$frozen" ]; then
+        msg="${msg:+$msg }[pre-edit-context-gate] ADVISORY: $file_path is both-diverged FROZEN in the own-cloud mirror ($frozen consecutive sweeps) — an edit here will not reach the fleet; reconcile it first (/reconcile-owncloud-conflicts)."
     fi
     # stderr: what a human watching the terminal sees, and the fallback if the
     # structured channel is ever dropped. Belt and braces — the failure being

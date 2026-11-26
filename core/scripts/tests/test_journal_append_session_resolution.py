@@ -28,7 +28,11 @@ PROJECT_ROOT = CORE_SCRIPTS.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from _bash_helpers import BASH  # noqa: E402
 
-DAY = datetime.date.today().isoformat()
+def _day() -> str:
+    """Today at assertion time: journal-append.sh dates its record by the real clock, so a value
+    read at import goes stale across a UTC midnight (g-115-15513)."""
+    return datetime.date.today().isoformat()
+
 COPIED = ["journal-append.sh", "_paths.sh", "_platform.sh", "_value_framing.py"]
 
 STUBS = {
@@ -74,7 +78,7 @@ def _calls(tmp_path: Path) -> str:
 
 
 def test_merges_into_newest_record_dated_today(tmp_path):
-    scripts = _sandbox(tmp_path, [{"session": 3, "date": DAY}, {"session": 7, "date": DAY}])
+    scripts = _sandbox(tmp_path, [{"session": 3, "date": _day()}, {"session": 7, "date": _day()}])
     r = _run(scripts, tmp_path)
     assert "session=7" in r.stdout, r.stdout + r.stderr
     assert _calls(tmp_path).startswith("merge 7")
@@ -87,11 +91,11 @@ def test_no_record_today_adds_without_a_session_so_the_store_allocates(tmp_path)
     assert calls.startswith("add"), r.stdout + r.stderr
     payload = json.loads(calls.splitlines()[1])
     assert "session" not in payload
-    assert payload["date"] == DAY and payload["goals_completed"] == ["g-test-1"]
+    assert payload["date"] == _day() and payload["goals_completed"] == ["g-test-1"]
 
 
 def test_failed_merge_adds_with_the_resolved_session_and_keeps_the_goal(tmp_path):
-    scripts = _sandbox(tmp_path, [{"session": 5, "date": DAY}])
+    scripts = _sandbox(tmp_path, [{"session": 5, "date": _day()}])
     _run(scripts, tmp_path, merge_rc=1)
     calls = _calls(tmp_path)
     payload = json.loads(calls.split("add\n", 1)[1].splitlines()[0])
@@ -99,7 +103,7 @@ def test_failed_merge_adds_with_the_resolved_session_and_keeps_the_goal(tmp_path
 
 
 def test_explicit_session_is_honoured(tmp_path):
-    scripts = _sandbox(tmp_path, [{"session": 7, "date": DAY}])
+    scripts = _sandbox(tmp_path, [{"session": 7, "date": _day()}])
     _run(scripts, tmp_path, "--session", "42")
     assert _calls(tmp_path).startswith("merge 42")
 
@@ -109,7 +113,7 @@ def test_pre_fix_script_lands_in_session_1_positive_control(tmp_path):
                          capture_output=True, text=True)
     if old.returncode != 0 or "journal-read.sh" in old.stdout:
         pytest.skip("HEAD already carries the fix; the pre-fix control is gone")
-    scripts = _sandbox(tmp_path, [{"session": 7, "date": DAY}], script_text=old.stdout)
+    scripts = _sandbox(tmp_path, [{"session": 7, "date": _day()}], script_text=old.stdout)
     (scripts / "wm-read.sh").write_text('#!/usr/bin/env bash\necho "summary: null"\n', encoding="utf-8", newline="\n")
     r = _run(scripts, tmp_path)
     assert "session=1" in r.stdout, r.stdout + r.stderr

@@ -37,6 +37,12 @@ which is keyed on the id, when the prefix aspiration answered and does not hold 
         record) | 1 not completed, or completed by <session> itself | 2 unknown (no
         clean read of the record, no <session>, or completed with no completed_by_sid
         to compare). Read through the single-goal query, not the whole aspiration.
+        A RECURRING goal reads pending again after its close, so a repeat close from the session
+        that landed the first one reads not-completed by status alone (g-115-14548). With no claim
+        time known (the checkpoint does not name this goal) the record answers instead: pending,
+        no claim stamp, `completed_by_sid` this session, `outcome_class` stamped (the landed-close
+        fingerprint) and `lastAchievedAt` younger than the goal's interval is completed-by-self,
+        with `repeat_close: true` in the line. Only this entry point asks; still_mine() does not.
     goal-store-resolve.py --goal <id> --source <store> --sid <session> --still-mine
         Is this goal still <session>'s to work? (g-115-12828) The one question worker-loop
         Phase 3.4 asks: the completed-elsewhere verdict above, plus whether the record still
@@ -133,7 +139,46 @@ def _ts(value) -> "datetime | None":
         return None
 
 
-def completed_elsewhere(record: dict | None, sid: str, claimed_at: str | None = None) -> tuple[str, dict]:
+def _interval_hours(record: dict) -> float | None:
+    """The goal's recurring interval as the selector reads it (interval_hours, else remind_days x 24,
+    else 24). cadence_signals holds the one mirror of goal-selector.get_interval_hours that a light
+    module can import; None when it cannot be read, so the caller fails open."""
+    try:
+        from cadence_signals import _interval_hours as read
+        return float(read(record))
+    except Exception:  # noqa: BLE001 - no interval, no repeat verdict
+        return None
+
+
+def _repeat_close(record: dict, sid: str, closed: "datetime | None", now: datetime) -> dict | None:
+    """Evidence that `sid` already closed the occurrence this RECURRING record is at, or None.
+
+    g-115-14548, measured 2026-11-08 to 2026-11-23 on four recurring goals: a second `iteration-close.sh
+    --phase verify` on a recurring goal this session had just closed reached complete-by and advanced
+    achievedCount, currentStreak and lastAchievedAt again (one pass counted twice, minutes apart). Nothing
+    on the record told the close from a new occurrence except what a close leaves: the claim is
+    popped, status is pending, `completed_by_sid` names the closer and `outcome_class` is stamped
+    (a half-run close has none and stays retryable, as for any goal). A new occurrence is CLAIMED
+    first, so any claim stamp means nobody is repeating. `lastAchievedAt` inside the interval means
+    the selector would not have offered the goal again, so no new occurrence was due.
+    """
+    if not record.get("recurring") or str(record.get("status") or "").strip().lower() != "pending":
+        return None
+    by = str(record.get("completed_by_sid") or "").strip()
+    if not by or not _same_sid(by, sid) or not record.get("outcome_class") or closed is None:
+        return None
+    if record.get("claimed_by") or record.get("claimed_by_sid") or record.get("claimed_at"):
+        return None
+    interval = _interval_hours(record)
+    hours = (now - closed).total_seconds() / 3600.0
+    if interval is None or not 0 <= hours < interval:  # a negative age is a corrupt stamp: fail open
+        return None
+    return {"repeat_close": True, "last_achieved_at": record.get("lastAchievedAt"),
+            "hours_since_close": round(hours, 3), "interval_hours": interval}
+
+
+def completed_elsewhere(record: dict | None, sid: str, claimed_at: str | None = None,
+                        repeat_now: "datetime | None" = None) -> tuple[str, dict]:
     """(verdict, evidence): did a session other than `sid` already COMPLETE this goal?
 
     g-369-369, 2026-10-16: a Body took the goal over, the original holder completed it
@@ -154,7 +199,11 @@ def completed_elsewhere(record: dict | None, sid: str, claimed_at: str | None = 
     reads completed. For it, `claimed_at` (this session's claim time) is the other half of
     the test: a close with `lastAchievedAt` AFTER the claim, stamped by `completed_by_sid`
     (restamped each cycle, so it names the latest closer; guard-6228), is a completion of
-    the occurrence this session holds. Without `claimed_at` the old verdict stands.
+    the occurrence this session holds. Without `claimed_at` the old verdict stands, unless the caller
+    passes `repeat_now` (g-115-14548): then, with no claim time, the record alone can say this session
+    already closed the occurrence (see _repeat_close) and the verdict is completed-by-self with
+    `repeat_close` in the evidence. That arm sits exactly where the one above has no evidence (no
+    claim time), so it is reached on the population it exists for. still_mine() leaves it off.
     """
     sid = (sid or "").strip()
     if not isinstance(record, dict) or not sid:
@@ -169,6 +218,10 @@ def completed_elsewhere(record: dict | None, sid: str, claimed_at: str | None = 
         if record.get("recurring") and by and closed and claim and closed > claim:
             evidence["last_achieved_at"] = record.get("lastAchievedAt")
             return ("completed-by-self" if _same_sid(by, sid) else "completed-elsewhere"), evidence
+        if claim is None and repeat_now is not None:
+            repeat = _repeat_close(record, sid, closed, repeat_now)
+            if repeat:
+                return "completed-by-self", {**evidence, **repeat}
         return "not-completed", evidence
     if not by:
         return "unknown", evidence
@@ -188,6 +241,21 @@ def _checkpoint_claim_time(goal_id: str, sid: str) -> str | None:
     except Exception:  # noqa: BLE001 - fail-open: no checkpoint, no claim time
         return None
     return cp.get("selected_at") if isinstance(cp, dict) and cp.get("goal_id") == goal_id else None
+
+
+def _store_claim_time(record: dict | None, sid: str) -> str | None:
+    """This session's claim time as the goal record holds it: `claimed_at`, only while the record's
+    claim names `sid`. Every claim restamps it, so it dates the occurrence held NOW, which the checkpoint
+    cannot after a re-claim of the same goal: a worker's close never clears its checkpoint, and
+    aspirations-claim.sh keeps an anchor that already names the goal, so selected_at stays at the FIRST
+    claim. On g-115-15504 (2026-11-25) that read a Body's own landed close as one inside the current
+    claim: five later closes were refused "already closed by this session" over six hours and the hourly
+    goal never advanced. None when the record holds no claim of this session (released, or taken over):
+    the checkpoint then dates the claim this session started."""
+    if not isinstance(record, dict) or not sid:
+        return None
+    holder = str(record.get("claimed_by_sid") or "").strip()
+    return (record.get("claimed_at") or None) if holder and _same_sid(holder, sid) else None
 
 
 # --- still-mine () -----------------------------------------------------------------
@@ -463,8 +531,11 @@ def main(argv: list[str]) -> int:
         print("goal-store-resolve: --goal required", file=sys.stderr)
         return 2
     if elsewhere:
-        verdict, ev = completed_elsewhere(_clean_record(goal_id, given), sid,
-                                          claimed_at or _checkpoint_claim_time(goal_id, sid))
+        record = _clean_record(goal_id, given)
+        verdict, ev = completed_elsewhere(record, sid,
+                                          claimed_at or _store_claim_time(record, sid)
+                                          or _checkpoint_claim_time(goal_id, sid),
+                                          repeat_now=datetime.now())
         print(json.dumps({"goal": goal_id, "sid": sid, "verdict": verdict, **ev}))
         return {"completed-elsewhere": 0, "not-completed": 1, "completed-by-self": 1}.get(verdict, 2)
     if still:

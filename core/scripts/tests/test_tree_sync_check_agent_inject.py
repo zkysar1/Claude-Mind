@@ -106,7 +106,7 @@ class TestTreeSyncCheckAgentInject(unittest.TestCase):
             pass
         shutil.rmtree(self.agent_dir, ignore_errors=True)
 
-    def _run_hook(self, file_path: str) -> tuple[int, str, str]:
+    def _run_hook(self, file_path: str, **env_extra) -> tuple[int, str, str]:
         """Run tree-sync-check.sh with the given Edit payload, MIND_AGENT unset.
 
         Returns (returncode, stdout, stderr).
@@ -118,6 +118,7 @@ class TestTreeSyncCheckAgentInject(unittest.TestCase):
         })
         # Build env WITHOUT MIND_AGENT — this is the PostToolUse hook reality.
         env = {k: v for k, v in os.environ.items() if k != "MIND_AGENT"}
+        env.update(env_extra)
         script_posix = _to_bash_path(CORE_SCRIPTS / "tree-sync-check.sh")
         # Use the resolved GIT_BASH (mirrors test_iteration_commit_*) — passing
         # raw Windows paths to bash via subprocess strips backslashes.
@@ -149,6 +150,24 @@ class TestTreeSyncCheckAgentInject(unittest.TestCase):
         self.assertEqual(entry["file"], target)
         self.assertIn("mtime", entry)
         self.assertIn("edit_ts", entry)
+
+    def test_chain_writes_log_for_the_absolute_path_a_real_payload_carries(self):
+        """: the harness hands the hook an ABSOLUTE path in the platform's own form
+        (C:\\...\\x on Windows). tree-sync-check.sh sources _platform.sh, which exports
+        MSYS_NO_PATHCONV=1, so the chained recorder must give its native python that form,
+        not the /c/... form it builds for the PROJECT_ROOT match: a Windows python cannot
+        stat /c/..., read mtime 0 and recorded nothing. The relative path above never
+        reached that branch, which is how every Edit on a Windows box went unrecorded."""
+        rel = "core/scripts/tree-sync-check.sh"
+        rc, out, err = self._run_hook(str(PROJECT_ROOT / rel), HOOKS_DAEMON_ENABLED="0")
+        self.assertEqual(rc, 0, f"hook exit non-zero: stderr={err}")
+        self.assertTrue(self.log_path.exists(), f"log file not created: stderr={err}")
+        lines = self.log_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(lines), 1, f"expected 1 log line, got {len(lines)}: {lines}")
+        entry = json.loads(lines[0])
+        self.assertEqual(entry["file"], rel)
+        self.assertEqual(entry["sid"], self.test_sid)
+        self.assertGreater(entry["mtime"], 0)
 
     def test_chain_no_op_when_no_sid_in_payload(self):
         """Without session_id, agent cannot be resolved → record exits → no log."""

@@ -39,6 +39,16 @@
 #                                            core/scripts/lock_lease.py
 #                                            core/scripts/tree_lock.py
 #                                            core/scripts/owner_pii_store_gate.py
+#                                            core/scripts/wm_temp_hygiene.py
+#
+#      wm_temp_hygiene.py added 2026-11-25 (, worker Body alpha). The working-memory temp
+#      hygiene module: mind_api/src/endpoints/wm_write.py imports it at module top, for the creator and
+#      done rows at its mkstemp site, so the daemon holds it in-process while its own path was not in
+#      the pathspec. A commit touching ONLY wm_temp_hygiene.py would have diffed clean, post-commit would
+#      have skipped the restart, and the daemon would have kept writing creator rows under the OLD row
+#      shape. Caught by test_daemon_import_surface.py run directly: the scoped run did NOT select it
+#      (the selection keys on the changed files' names and the pin names none of them). Another instance
+#      of guard-7548's shape.
 #
 #      owner_pii_store_gate.py added 2026-11-24 (, worker Body alpha; the module landed with
 #      ). The owner-PII refusal at the authored-store write chokepoint: core/scripts/_fileops.py
@@ -324,6 +334,7 @@ DAEMON_PATHSPEC=(
     core/scripts/lock_lease.py
     core/scripts/tree_lock.py
     core/scripts/owner_pii_store_gate.py
+    core/scripts/wm_temp_hygiene.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

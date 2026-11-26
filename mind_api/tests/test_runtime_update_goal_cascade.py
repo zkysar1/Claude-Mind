@@ -261,6 +261,36 @@ def test_deferred_until_unmatched_text_leaves_field_unset(running_daemon, cap_ga
     assert persisted.get("deferred_until") in (None, "")
 
 
+def test_lapsed_deferred_until_is_cleared_when_the_new_reason_has_no_date(
+        running_daemon, cap_gate_passes):
+    """: rewriting defer_reason over a gate already in the past must not
+    leave it past (it read as maximal drift); the re-derived reason stands alone."""
+    project_root, port = running_daemon
+    g = _seed_goal(port, deferred_until="2020-01-01T00:00:00")
+    ref = json.dumps({"type": "user_action", "external_id": "lapsed-clear"})
+    code, _ = _update(
+        port, g["id"], "defer_reason",
+        "re-derived today: partner still silent",
+        headers={"X-Mind-Blocker-Ref": ref},
+    )
+    assert code == 200
+    assert _read_goal(project_root, g["id"]).get("deferred_until") in (None, "")
+
+
+def test_lapsed_deferred_until_is_replaced_by_a_future_date_in_the_new_reason(
+        running_daemon, cap_gate_passes):
+    project_root, port = running_daemon
+    g = _seed_goal(port, deferred_until="2020-01-01T00:00:00")
+    ref = json.dumps({"type": "external-service", "external_id": "lapsed-replace"})
+    code, _ = _update(
+        port, g["id"], "defer_reason",
+        "Not before 2099-07-14",
+        headers={"X-Mind-Blocker-Ref": ref},
+    )
+    assert code == 200
+    assert _read_goal(project_root, g["id"])["deferred_until"] == "2099-07-14T00:00:00"
+
+
 # ---------------------------------------------------------------------------
 # defer_reason CLEAR path — defer_reason_set_at clear + blocker_ref drop
 # ---------------------------------------------------------------------------

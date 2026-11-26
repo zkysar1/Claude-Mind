@@ -55,7 +55,9 @@ suite still executing when the next work unit begins is voided by the loop's own
 preamble — automatically, silently, and indistinguishably from a careless
 commit. A ~30-minute suite against a 15–92 minute unit cadence makes the
 collision LIKELY rather than exotic. Confirmed live on a second box 2026-08-20: a
-Phase -0.3 pull in an ordinary preamble integrated 7 origin commits.
+Phase -0.3 pull in an ordinary preamble integrated 7 origin commits. (Since g-115-9827 that
+pull skips while the Body's own live suite lock stands; what still voids a detached run is
+under "Enforcement" below.)
 
 Hence the constraint, which is a property of the loop and not of the runner:
 **a full-suite run must complete inside the unit that launched it.**
@@ -199,8 +201,60 @@ This closes the DETECTABLE void axis only. A commit moves HEAD, so
 imports is equally destructive and leaves HEAD untouched, so no lock consult and
 no hook can see it (guard-5987). Neither remedy above addresses that axis.
 
+## Enforcement: the detached worker launch is refused (g-115-15778, 2026-11-24)
+
+"Why documentation rather than a deferral sentinel" named its own trigger: measure the
+constraint violated despite being written down, and build the mechanism. The alpha fleet
+manager's transcript census (2026-11-24, counts only) measured it: in the prior 7 days 11
+worker Bodies invoked the suite 15 times and 10 were detached (nohup, setsid or a trailing
+&), while the suite rule already read "A WORKER MUST NOT DETACH".
+
+What landed is the cheaper half of that sentinel, with no staleness escape to design:
+`run-full-suite.sh` refuses at its top (rc 3, before the tree lock and before any suite
+call, so a refusal leaves no trace) when BODY_ROLE=worker AND the launch detached the
+process, by one of two signals read from /proc: SIGHUP ignored in the wrapper and NOT in its
+parent (nohup; the parent clause stops a harness that itself ignores SIGHUP being read as a
+choice), or the wrapper leading its own session (setsid). The refusal prints to stdout (a
+pipe or 2>/dev/null destroys a stderr-only signal), names the scoped tier and the in-turn
+route, and `RUN_FULL_SUITE_ALLOW_WORKER_DETACH="<why>"` is the override, echoed into the
+run's own output. Only `--triage` is exempt (it runs no suite). `--print-out-dir` and
+`--help` are NOT, and need not be: since 2026-11-25 the wrapper answers both (and `-h`)
+just after this check and runs nothing else, so a refused question costs nothing either way.
+
+Refusing every detached worker run, including one whose Body then polls in-turn, is a
+choice. The census shows detached is not always voided: one Body's detached run stayed valid
+because the Body never left the turn. What voids a detached worker run is the Body going on
+working. The loop's merges are already held off while the Body's own live lock stands (the
+self-held degrade in iteration-push.sh, g-115-9827: the preamble's pull skips and the carrier
+push publishes only), but the lock consult lets the Body's own commits through on purpose
+("a Body running its own suite is never told to defer to itself", above), a launch that
+missed MIND_SID holds no lock, and a lock past its TTL holds nothing. So a Body that
+detaches and then runs a unit that commits moves HEAD under its own suite. The foreground
+route (a long await, or the Bash tool's auto-background that stays bound to the turn) costs
+the same wait without those holes.
+
+Measured 2026-11-24 (g-115-15778, a fleet box, kernel 6.8.0-142-generic) on the harness
+this was built in: through both the REPL `$` call and
+the Bash tool a foreground command is a child of the harness shell (pid != sid, neither
+process ignoring SIGHUP), the documented nohup recipe reads as nohup, and `setsid ... &`
+reads as setsid. NOT COVERED, and named in the wrapper's own header: a plain trailing & with
+neither nohup nor setsid (indistinguishable from a foreground child by any /proc field read);
+a harness-managed background task (its shape was not measurable there); nohup on an
+intermediate shell; a worker whose BODY_ROLE is unset (a hook miss); a non-Linux host, where
+the /proc reads fail open. The number to move stays the census's: detached suite launches by
+worker Bodies per 7 days (10 then; target 0). It under-counts what the wrapper cannot see, so
+re-run the same census rather than counting refusals, and count the refusals beside it.
+
+Left open, not decided here: whether a Body's own commit should defer while its own suite
+lock is live. That is the commit half of g-115-9827's merge hold; with it a detached run
+would be safe from the Body's own units and this refusal could be narrowed. It trades a
+unit's commit latency (carry the work to the next cycle, as for a peer-held lock) for the
+run's validity.
+
 ## Cross-references
 
+- `g-115-15778` — the goal that landed the refusal; its description carries the census
+  and its progress_note the correction that detached is not always voided.
 - `rb-8554` — commit-before-launch; names the RUNNER's door into `tree-moved`.
   This file names the LOOP's door. Whoever updates one should cross-link the
   other, or the second door gets re-discovered from the first (g-306-335

@@ -222,7 +222,7 @@ def test_the_backend_stamp_appends_one_line_and_rewrites_nothing(monkeypatch):
         def _rel(self, path):
             return "world/notes/a.md"
 
-        def _baseline_entry(self, path, body, etag, record_mtime):
+        def _baseline_entry(self, path, body, etag, record_mtime, md5=None):
             return {"mtime": 7, "md5": hashlib.md5(body).hexdigest()}
 
         def _capture_merge_base(self, path, body):

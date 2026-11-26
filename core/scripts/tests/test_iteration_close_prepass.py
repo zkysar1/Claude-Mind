@@ -428,10 +428,41 @@ def test_only_a_gates_own_refusal_code_refuses(tmp_path, kw):
 ], ids=["narrative-file", "closure-override", "note-marker-override", "uncommitted-override",
         "auto-override", "recurring"])
 def test_a_gate_the_close_would_skip_is_skipped_before_the_suite(tmp_path, kw, skipped):
+    if "narrative" in kw:   # a file the close can read: its note is staged after the suite
+        written = tmp_path / kw["narrative"]
+        written.write_text(MET, encoding="utf-8")
+        kw = {**kw, "narrative": written.as_posix()}
     rc, rows, err = _wire(tmp_path, ceg=3, crg=1, uwg=3, **kw)
     ran = [r["gate"] for r in rows if "--pre-pass" in r["argv"]]
     assert ran == [g for g in CHEAP if g not in skipped]
     assert rc == (1 if ran else 0), err
+    assert "Your --narrative-file was not read" not in err
+
+
+@pytest.mark.parametrize("make", ["missing", "empty"])
+def test_a_narrative_file_that_stages_nothing_skips_no_note_check_before_the_suite(tmp_path, make):
+    """A missing or empty --narrative-file stages nothing after the suite, so both note checks
+    read here what they read there: they run before it, and the refusal names the unread file.
+    Measured 2026-11-25 on 11 worker Bodies over 3 days: 26 of 70 narrative-file closes named a
+    file no earlier call had written, and 6 were refused for a missing table, the wrong cause."""
+    narrative = tmp_path / "narrative.md"
+    if make == "empty":
+        narrative.write_text("", encoding="utf-8")
+    rc, rows, err = _wire(tmp_path, ceg=3, narrative=narrative.as_posix())
+    assert rc == 1, err
+    assert _names(rows) == ["domain-suite-gate.py pre", *CHEAP], "the suite call must not run"
+    assert "REFUSED before the domain suite (g-115-13103)" in err
+    assert f"Your --narrative-file was not read: {narrative.as_posix()} is missing or empty" in err
+
+
+def test_an_unread_narrative_is_named_only_when_a_note_check_refused(tmp_path):
+    """The uncommitted-work gate reads no note, so its refusal alone gets no narrative line."""
+    narrative = (tmp_path / "narrative.md").as_posix()
+    rc, rows, err = _wire(tmp_path, uwg=3, narrative=narrative)
+    assert rc == 1 and _names(rows) == ["domain-suite-gate.py pre", *CHEAP], err
+    assert "Your --narrative-file was not read" not in err
+    rc, rows, err = _wire(tmp_path, crg=1, narrative=narrative)
+    assert rc == 1 and f"Your --narrative-file was not read: {narrative}" in err, err
 
 
 def test_closure_evidence_gets_the_summary_and_the_note_that_will_land(tmp_path):

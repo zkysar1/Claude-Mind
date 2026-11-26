@@ -1798,6 +1798,9 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     Body released that goal not-due inside the window and left no later time gate of
     its own (the selector emits the key only then), so this walk would offer it
     straight back to find the same gate.
+
+    A row whose `other_release_boxes` names this box is dropped before the cut too:
+    this box released it with kind other inside the hour. Every other box keeps it.
     """
     if box is None:
         try:
@@ -1808,7 +1811,7 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     if here.lower() == "unknown":
         here = ""
     kept, skipped, walked, takeable = [], 0, 0, 0
-    role_released, locus_released, not_due_released = [], [], []
+    role_released, locus_released, not_due_released, other_released = [], [], [], []
     top_dropped = top_yielded = False
     forecasts = []
     for row, word in eligibility_walk(rows, agent=agent):
@@ -1826,6 +1829,15 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
         boxes = row.get("locus_release_boxes")
         if here and isinstance(boxes, list) and here in boxes:
             locus_released.append(row.get("goal_id"))
+            if walked == 1:
+                top_dropped = True
+            continue
+        # THIS box released the row kind=other inside the hour (the loop's "will not fit"
+        # release), so the walk moves on instead of handing it straight back. Per box:
+        # every other box may take it now, which a not-due release would forbid.
+        boxes = row.get("other_release_boxes")
+        if here and isinstance(boxes, list) and here in boxes:
+            other_released.append(row.get("goal_id"))
             if walked == 1:
                 top_dropped = True
             continue
@@ -1870,6 +1882,7 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
               "role_released_skipped": role_released,
               "locus_released_skipped": locus_released,
               "not_due_released_skipped": not_due_released,
+              "other_released_skipped": other_released,
               "scorer_top": rows[0].get("goal_id") if rows else None,
               "scorer_top_dropped": top_dropped,
               "scorer_top_yielded": top_yielded,
@@ -1989,6 +2002,8 @@ def held_claims(sid):
              "role": _verdict_word(goal_eligibility(r.get("skill"), r.get("executable_by_role"))),
              # the record's last write, read by hand_back_unmoved below
              "last_modified": r.get("last_modified"),
+             # claim-top names no landed commits for a recurring goal (landed_hint below)
+             "recurring": bool(r.get("recurring")),
              "next": "you already hold this goal: do NOT claim it or any other; "
                      "go to Phase 2.9 with it, then execute it"}
             for r in records if isinstance(r, dict) and r.get("status") == "in-progress"]
@@ -2052,7 +2067,11 @@ def hand_back_reducer_only(held, sid):
 
 def _fresh_goal_record(gid, source):
     """The one record of `gid` in `source`, read again just before a hand-back; {} when the
-    store gives no single answer (guard-5423: the release script does not check the holder)."""
+    store gives no single answer (guard-5423: the release script does not check the holder).
+    A same-id rehome leaves a `superseded` pointer beside the live copy, and the release acts
+    on the copy that is not superseded (aspirations_write._find_goal), so that copy is the
+    answer when it is the only one; a lone pointer is still returned. Before 2026-11-24 the
+    pointer left two records, and a rehomed goal could never be handed back."""
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     try:
         proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_QUERY), "--goal-field", "id", gid,
@@ -2064,20 +2083,27 @@ def _fresh_goal_record(gid, source):
     fresh = [r for r in (records if isinstance(records, list) else [])
              if isinstance(r, dict) and r.get("id") == gid
              and (r.get("source") or "world") == source]
-    return fresh[0] if len(fresh) == 1 else {}
+    live = [r for r in fresh if r.get("status") != "superseded"]
+    pick = live or fresh
+    return pick[0] if len(pick) == 1 else {}
 
 
 # ── Entry brief: guard-7076's cheap entry path for an oversized record () ──
-# A record over ENTRY_BRIEF_WHOLE_MAX chars costs a 131k-window Body a large share of its
-# window to read whole, and Zak-Code shows a command output past 30,000 chars only as its
-# first 2,000 plus a saved file, so the Body pays again with every Read of that file. On
-# 2026-11-23 one Body held a 109,812-char record, read it 2-3 times a segment, and its segments
-# compacted after 7, 16 and 31 calls. guard-7076: the fix is a cheap entry path, not a
-# rewrite. A narrative field is append-ordered, so its END is the current ledger (guard-2043),
-# and a long note usually records work already banked, not work left (rb-10441). The brief
-# prints every long field's start and END whole, names each skipped span with the command
-# that prints it, and never rewrites the record. At or under the bound: the record whole.
-ENTRY_BRIEF_WHOLE_MAX = 40_000
+# A long record costs a 131k-window Body a large share of its window to read whole, and
+# Zak-Code shows a command output past 30,000 chars only as its first 2,000 plus a saved
+# file, so the Body pays again with every Read of that file. On 2026-11-23 one Body held a
+# 109,812-char record, read it 2-3 times a segment, and its segments compacted after 7, 16 and
+# 31 calls. guard-7076: the fix is a cheap entry path, not a rewrite. A narrative field is
+# append-ordered, so its END is the current ledger (guard-2043), and a long note usually
+# records work already banked, not work left (rb-10441). The brief prints every long field's
+# start and END whole, names each skipped span with the command that prints it, and never
+# rewrites the record.
+# A record prints whole only when its text AS PRINTED fits ENTRY_BRIEF_TARGET. The bound was
+# 40,000 chars of compact JSON, above the cut, and the cut keeps an output's FIRST 2,000 chars:
+# for claim-top those are the walk's lines, so neither the record nor the CLAIMED line reached
+# the Body. Measured 2026-11-24 on 11 worker Bodies over 48 h: 15 of 417 claims came back that
+# way, and one Body went on working a goal it had been handed back for 63 min, never seeing the
+# one it now held.
 # A brief must land whole: under the harness's 30,000-char cut, with room for claim-top's
 # lines. Each step is (start, END) of a long text field, tried in order until one fits.
 # Object fields print whole, so `verification` (an object or null in all 1,681 open records,
@@ -2117,20 +2143,20 @@ def _brief_field(gid, source, name, value, head, tail):
     return None
 
 
-def entry_brief(record, source="world"):
-    """How a worker reads `record` (guard-7076): the record whole when its JSON is at or
-    under ENTRY_BRIEF_WHOLE_MAX chars, else its entry brief."""
-    gid, size = str(record.get("id") or "?"), len(json.dumps(record, ensure_ascii=False))
-    if size <= ENTRY_BRIEF_WHOLE_MAX:
-        return json.dumps(record, ensure_ascii=False, indent=2)
+def entry_brief(record, source="world", budget=ENTRY_BRIEF_TARGET):
+    """How a worker reads `record` (guard-7076): the record whole when it prints in `budget`
+    chars or fewer, else its entry brief, at the first step that fits `budget`."""
+    gid, whole = str(record.get("id") or "?"), json.dumps(record, ensure_ascii=False, indent=2)
+    if len(whole) <= budget:
+        return whole
     for head, tail in ENTRY_BRIEF_STEPS:
-        brief = _entry_brief_at(record, gid, size, source, head, tail)
-        if len(brief) <= ENTRY_BRIEF_TARGET:
+        brief = _entry_brief_at(record, gid, len(whole), source, head, tail, budget)
+        if len(brief) <= budget:
             break
     return brief
 
 
-def _entry_brief_at(record, gid, size, source, head, tail):
+def _entry_brief_at(record, gid, size, source, head, tail, budget=ENTRY_BRIEF_TARGET):
     short, longs = {}, []
     for name, value in record.items():
         lines = _brief_field(gid, source, name, value, head, tail)
@@ -2139,7 +2165,8 @@ def _entry_brief_at(record, gid, size, source, head, tail):
         else:
             longs += ["", *lines]
     body = "\n".join([
-        f"ENTRY BRIEF {gid}: this record is {size} chars, over {ENTRY_BRIEF_WHOLE_MAX}, so this "
+        f"ENTRY BRIEF {gid}: this record prints as {size} chars, over the {budget} this output "
+        f"shows whole, so this "
         f"is guard-7076's entry path, NOT the whole record. Each long field shows its start and "
         f"its END: fields are append-ordered, so the END is the current ledger (guard-2043), and "
         f"a long note usually records work already banked, not work left (rb-10441). Every "
@@ -2149,11 +2176,12 @@ def _entry_brief_at(record, gid, size, source, head, tail):
     return body + f"\n\nENTRY BRIEF END: {len(body)} of the record's {size} chars printed here."
 
 
-def _claim_output(text, source):
-    """What claim-top prints of a successful claim response: the response as it came, or,
-    over ENTRY_BRIEF_WHOLE_MAX chars, the claimed record's entry brief (guard-7076). Fails
-    open: a response of any other shape prints whole."""
-    if len(text) <= ENTRY_BRIEF_WHOLE_MAX:
+def _claim_output(text, source, budget=ENTRY_BRIEF_TARGET):
+    """What claim-top prints of a successful claim response: the response as it came when it
+    fits `budget` chars (what claim-top's other lines leave under the harness cut), else the
+    claimed record's entry brief (guard-7076). Fails open: a response of any other shape
+    prints whole."""
+    if len(text) <= budget:
         return text
     try:
         doc, end = json.JSONDecoder().raw_decode(text)
@@ -2165,8 +2193,58 @@ def _claim_output(text, source):
     if not goal.get("id"):
         return text
     rest = {k: v for k, v in doc.items() if k != "goal"} if goal is not doc else {}
-    return ((f"CLAIM RESPONSE without the record: {json.dumps(rest, ensure_ascii=False)}\n"
-             if rest else "") + entry_brief(goal, source))
+    rest = f"CLAIM RESPONSE without the record: {json.dumps(rest, ensure_ascii=False)}\n" if rest else ""
+    return rest + entry_brief(goal, source, budget - len(rest))
+
+
+# A goal's fix can land under its own id while its record stays open (rb-7026), and the next
+# Body to claim it re-derives work that is already in the tree. Measured 2026-11-24 on one
+# worker Body: 330 tool calls over 5.5 h, and no write to the record, on a goal whose own-id
+# fix commit had landed two months before. claim-top names such commits beside the claim,
+# except for a recurring goal: a fix naming it was a past fire's, and this fire is new work
+# (35 of 138 recurring goals had such commits, one of them 33, on 2026-11-24).
+_LANDED_KINDS = re.compile(r"(fix|feat|perf|refactor)\b")
+_LANDED_SHOWN = 3
+
+
+def landed_commits(goal_id, project_root=None):
+    """[(short sha, date, subject)], newest first: the commits in this checkout's history whose
+    subject names `goal_id` (not a longer id, not a lettered sub-goal) and opens with fix, feat,
+    perf or refactor. Empty when there are none, when `goal_id` is not a goal id, or when git
+    cannot answer: the claim never waits on this."""
+    if not re.fullmatch(r"g-\d+-\d+", str(goal_id or "")):
+        return []
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(project_root or PROJECT_ROOT), "log", "HEAD", "--no-merges", "-E",
+             f"--grep={goal_id}([^0-9]|$)", "--format=%h%x09%ad%x09%s", "--date=short"],
+            capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    names = re.compile(rf"(?<![\w-]){re.escape(goal_id)}(?![\w-])")
+    out = []
+    for line in proc.stdout.splitlines():
+        sha, _, rest = line.partition("\t")
+        date, _, subject = rest.partition("\t")
+        if _LANDED_KINDS.match(subject) and names.search(subject):
+            out.append((sha, date, subject))
+    return out
+
+
+def landed_hint(goal_id, project_root=None) -> str:
+    """The line claim-top prints before CLAIMED or HELD for a goal landed_commits finds
+    commits for, or "" when it finds none."""
+    commits = landed_commits(goal_id, project_root)
+    if not commits:
+        return ""
+    shown = "; ".join(f"{sha} {date} {subject[:100]}" for sha, date, subject in commits[:_LANDED_SHOWN])
+    more = f" ({len(commits)} in all)" if len(commits) > _LANDED_SHOWN else ""
+    return (f"[select-walk] LANDED ALREADY? this checkout has fix or feat commits that name "
+            f"{goal_id} in their subject: {shown}{more}. Read them before you work it (git show "
+            f"--stat <sha>): the goal may be done with only its close left, or only a part of it "
+            f"may be left, as its progress_note may say.")
 
 
 def _print_field_span(record, field, span):
@@ -2194,7 +2272,9 @@ def hand_back_unmoved(held, sid, agent):
     before a release the record is read again: the release runs only while this session
     still holds the goal with its record unchanged (guard-5423). A failed read or release
     keeps the row held. The box records the hand-back so its own walk does not offer the
-    goal again inside held_progress.COOLDOWN_HOURS.
+    goal again inside held_progress.COOLDOWN_HOURS. With the time trial on as well, the hours
+    since the base warn and hand back on their own (held_progress.WARN_AFTER_HOURS and
+    HANDBACK_AFTER_HOURS), however few the compactions.
     """
     import held_progress
     if not (os.environ.get("BODY_WM_PATH") and sid and agent):
@@ -2209,34 +2289,42 @@ def hand_back_unmoved(held, sid, agent):
     except OSError:
         box = ""
     keep, gone = [], []
+    freezing = held_progress.freeze_on(state_dir)
+    wall = held_progress.wall_on(state_dir)
     for row in held:
         gid, source = str(row.get("goal_id")), row.get("source") or "world"
-        since = row.get("last_modified")
+        changed = row.get("last_modified")
         try:
-            n = held_progress.compactions_since(session_dir, since)
+            word, n, hours, since = held_progress.check(session_dir, gid, row.get("claimed_at"),
+                                                        changed, now, freezing, wall)
         except OSError as exc:
             print(f"[select-walk] held-progress check of {gid} skipped: the compaction log is "
                   f"unreadable ({exc})", file=sys.stderr)
-            n = None
-        hours = held_progress.hours_since(since, now)
-        word = held_progress.verdict(n, hours)
+            word = "ok"
         if word != "handback":
             keep.append(row)
             if word == "warn":
-                print("[select-walk] " + held_progress.warning(gid, source, n, hours, since),
+                print("[select-walk] " + held_progress.warning(gid, source, n, hours, since,
+                                                               frozen=freezing, wall=wall),
                       file=sys.stderr)
             continue
+        # The fresh read guards the release (guard-5423): the same holder, and no write since
+        # the walk read the record. `changed` is that read; `since` is the count's base.
         rec = _fresh_goal_record(gid, source)
         if not (rec.get("status") == "in-progress" and rec.get("claimed_by_sid") == sid
-                and rec.get("last_modified") == since):
+                and rec.get("last_modified") == changed):
             keep.append(row)
             print(f"[select-walk] {gid} read as unmoved through {n} compactions, but a fresh read "
                   f"did not confirm that this session still holds it with its record unchanged, "
                   f"so it stays held: judge it yourself", file=sys.stderr)
             continue
+        what = (f"compacted {n} times over {hours:.1f} h since {since} without a close or a "
+                f"release (a note written after the first warning does not restart the count)"
+                if freezing else
+                f"compacted {n} times over {hours:.1f} h while this record stayed unchanged "
+                f"(last change {since}) and wrote no progress into it")
         reason = (f"handed back by the held-progress check: session {sid[:8]} on {box or 'unknown'} "
-                  f"compacted {n} times over {hours:.1f} h while this record stayed unchanged "
-                  f"(last change {since}) and wrote no progress into it. Next holder: read "
+                  f"{what}. Next holder: read "
                   f"progress_note first; if the goal waits on something outside it, release it "
                   f"with --reason-kind not-due and the command whose output shows it is ready.")[:500]
         try:
@@ -2258,10 +2346,11 @@ def hand_back_unmoved(held, sid, agent):
         except (OSError, TypeError, ValueError) as exc:
             print(f"[select-walk] the hand-back ledger write failed ({exc}): this box may be "
                   f"offered {gid} again; do not claim it", file=sys.stderr)
-        print(f"[select-walk] HANDED BACK {gid}: its record stood unchanged through {n} "
-              f"compactions of this session ({hours:.1f} h), so this worker released it "
+        print(f"[select-walk] HANDED BACK {gid}: it went {n} compactions of this session "
+              f"({hours:.1f} h) without a close or a release, so this worker released it "
               f"(--reason-kind other). Do not claim it again: this box's walk leaves it out "
-              f"for {held_progress.COOLDOWN_HOURS:g} h.", file=sys.stderr)
+              f"for {held_progress.COOLDOWN_HOURS:g} h. " + held_progress.not_yours({gid: now}),
+              file=sys.stderr)
     return keep, gone
 
 
@@ -2272,7 +2361,9 @@ def goal_outcomes(goal_id, source=None):
     A goal that carries no `verification.outcomes` is `([], None)`: it declares nothing,
     and that is an answer. No answer from the store, or more than one record for the id,
     is NOT one: the caller treats the write as reducer-only for now and says why
-    (g-115-5582).
+    (g-115-5582). A same-id rehome's `superseded` pointer is not a second record: the
+    copy that is not superseded decides, as in aspirations_write._find_goal, and a lone
+    pointer is still read (2026-11-24: a rehomed goal read as unreadable here).
     """
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     try:
@@ -2286,6 +2377,7 @@ def goal_outcomes(goal_id, source=None):
         return None, f"aspirations-query gave no answer for {goal_id}"
     records = [r for r in records
                if isinstance(r, dict) and (source is None or r.get("source") == source)]
+    records = [r for r in records if r.get("status") != "superseded"] or records
     if len(records) != 1:
         return None, (f"aspirations-query returned {len(records)} records for {goal_id}"
                       + ("" if source else " (pass --source to pick one)"))
@@ -2544,6 +2636,10 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
     held = [r for r in rows if r.get("verdict") == "held"]
     if held:
         print(out.strip())
+        for r in held:
+            hint = "" if r.get("recurring") else landed_hint(str(r.get("goal_id")))
+            if hint:
+                print(hint)
         if not dry_run:
             _resume_if_parked(agent, sid)
         print("HELD " + ",".join(str(r.get("goal_id")) for r in held))
@@ -2587,8 +2683,14 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
         if cerr:
             print(cerr.rstrip("\n"), file=sys.stderr)
         if crc == 0:
+            hint = "" if row.get("recurring") else landed_hint(goal_id)
             if cout.strip():
-                print(_claim_output(cout.strip(), source))
+                # The record gets the room the lines already known take off ENTRY_BRIEF_TARGET,
+                # so the cut never takes the CLAIMED line (see ENTRY_BRIEF_TARGET).
+                room = ENTRY_BRIEF_TARGET - sum(len(s) + 1 for s in (err, cerr, hint) if s)
+                print(_claim_output(cout.strip(), source, room))
+            if hint:
+                print(hint)
             _resume_if_parked(agent, sid)
             print(f"CLAIMED {goal_id}")
             return 0
@@ -2783,7 +2885,7 @@ def _main(argv=None) -> int:
                                "<reason>")
     p_eb = sub.add_parser("entry-brief",
                           help="print a goal record the way a worker reads it (guard-7076): "
-                               f"whole at or under {ENTRY_BRIEF_WHOLE_MAX} chars, else its entry "
+                               f"whole when it prints in {ENTRY_BRIEF_TARGET} chars, else its entry "
                                "brief -- every long field's start and END, each skipped span "
                                "named with the command that prints it. With --field (and "
                                "--range a:b), print that one span exactly as stored")
@@ -3162,6 +3264,11 @@ def _main(argv=None) -> int:
                   f"{reducer_selection_policy.NOT_DUE_RELEASE_WINDOW_HOURS:g} h with no later "
                   f"time of its own: {' '.join(map(str, census['not_due_released_skipped']))}",
                   file=sys.stderr)
+        if census["other_released_skipped"]:
+            import reducer_selection_policy
+            print(f"[select-walk] dropped too, released by THIS box with kind other in the "
+                  f"last {reducer_selection_policy.OTHER_RELEASE_WINDOW_HOURS:g} h: "
+                  f"{' '.join(map(str, census['other_released_skipped']))}", file=sys.stderr)
         if cooled:
             print(f"[select-walk] dropped too, handed back by THIS box's held-progress check in "
                   f"the last {held_progress.COOLDOWN_HOURS:g} h: {' '.join(map(str, cooled))}",

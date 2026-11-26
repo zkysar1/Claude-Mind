@@ -15,14 +15,12 @@ refused whole by a hook so its heredoc never ran, and a producer that raised mid
 
 ## Scope
 
-Applies to every Bash call in every mode (reader / assistant / autonomous).
-The failure mode is mode-agnostic, so the rule is.
+Every Bash call, in every mode: the failure mode is mode-agnostic.
 
 ## Rules
 
 1. Do not author the refused pattern. The gate refuses it at write time; this
-   rule is why, so a reader who hits the deny understands the reason rather
-   than reaching for the override.
+   rule says why, so a reader who hits the deny does not reach for the override.
 2. `STORE_WRITE_CAT_OVERRIDE` anywhere in the payload bypasses the gate. Use it only when you
    have established the specific call is a genuine exception, and say why in
    the same breath.
@@ -33,9 +31,8 @@ The failure mode is mode-agnostic, so the rule is.
 4. Name payload files per goal (`g-<id>-<purpose>.txt`), never `newdesc.txt` or `addendum.txt`, and
    never let one Bash block both probe under `set +e` and write a store. Prefer `--value-file` or stdin
    where the wrapper has them.
-5. A bypass is not a fix. If you find yourself overriding twice for the same
-   reason, the predicate is wrong -- correct the predicate, do not accumulate
-   overrides.
+5. A bypass is not a fix. Overriding twice for the same reason means the
+   predicate is wrong: correct it, do not accumulate overrides.
 
 ## Enforcement
 
@@ -43,7 +40,7 @@ The failure mode is mode-agnostic, so the rule is.
 |---|---|---|
 | A — gate | `core/scripts/store-write-cat-gate.sh` (PreToolUse[Bash]) | the pattern at write time; fail-open by contract |
 | B — rule | this file | documents the reason for human and LLM authors |
-| C — detective | `core/scripts/store-write-cat-audit.py` | drift when the gate is bypassed, times out, or is unwired; reads each file whole, so a multi-line command's assertion counts |
+| C — detective | `py -3 core/scripts/store-write-cat-audit.py --exit-on-hits FILE...` (rc 1 hit, 3 unreadable path) | drift when the gate is bypassed, times out or is unwired; reads each file whole, so a multi-line command's assertion counts. The full suite runs it over `core/scripts/*.sh` |
 
 The gate FAILS OPEN. That is deliberate -- a broken gate must never stall a
 loop -- and it is exactly why layer C is not optional: an inert gate and a

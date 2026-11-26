@@ -121,6 +121,8 @@ WORK_STATE_REASONS = (
                                             # it JUDGED rather than merely unmatched.
     "reached terminal status",              # evicted but NOT completed: a decided no
     "has no lastAchievedAt",
+    "was shelved, not achieved",            # : a recurring referent whose newest
+                                            # event is a shelve -- well formed, not achieved
     "since_goal_last_achieved goal",        # ...{id} not found -- a MISSING ANCHOR
                                             # GOAL, not a missing field
     "timeout after",

@@ -93,6 +93,10 @@ def _goal_wake_time(goal, now):
     # recurring goal (no lastAchievedAt) carries no computable timer -- skip it
     # (the cap backstops); if it were already executable the selector would not
     # have returned dry.
+    # A shelved goal (lastAchievedAt == last_shelved_at, recurring-precondition-sweep.py) is
+    # read here on purpose: shelve-stamp + interval is the next time the sweep re-evaluates its
+    # precondition, a real wake for it, and the FUTURE-ONLY guard below drops it once past
+    # (: the one reader that keeps the shelve clock, by decision, not by omission).
     if recurring:
         last = _parse_iso(goal.get("lastAchievedAt"))
         if last is not None:

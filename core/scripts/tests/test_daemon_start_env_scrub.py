@@ -166,6 +166,7 @@ STORAGE_KEYS = {
     "OWNCLOUD_SYNC_INTERVAL", "OWNCLOUD_CACHE_TTL", "MIND_API_TOKEN",
     "MIND_API_BIND",
     "MIND_API_PORT",
+    "OWNCLOUD_OBJECT_CACHE_TOKEN",
 }
 
 
@@ -179,6 +180,7 @@ def test_pytest_parent_scrubs_storage_config():
         "STORAGE_S3_ENDPOINT_URL": "http://pytest-fake-store:9000",
         "ENVIRONMENT_ID": "test-env",
         "MACHINE_ID": "pytest-machine",
+        "OWNCLOUD_OBJECT_CACHE_TOKEN": "pytest-fake-cache-token",
         "MIND_ALLOW_TMP_OWNCLOUD_PUT": "1",
         "MOTO_CALL_RESET_API": "false",
         "WORLD_PATH": "/tmp/some-world",
@@ -234,11 +236,15 @@ def test_operator_launch_scrubs_credentials_only():
 
 def test_operator_launch_scrubs_credential_shapes_and_keeps_siblings():
     """: the launcher's credentials call covers the widened shapes
-    (any *_API_KEY, *_ADMIN_KEY, *_CONTRIBUTE_KEY, *_PASSWORD, COLD_SNAPSHOT_AWS_*)
-    and still leaves the names a daemon needs, in the same capture."""
+    (any *_API_KEY, *_ADMIN_KEY, *_CONTRIBUTE_KEY, *_PASSWORD, *_SECRET,
+    COLD_SNAPSHOT_AWS_*) and the cloud SDK's three ambient credential names, and
+    still leaves the names a daemon needs, in the same capture."""
     scrubbed = ("ACME_API_KEY", "ACME_ADMIN_KEY", "ACME_CONTRIBUTE_KEY", "ACME_PASSWORD",
-                "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID", "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY")
-    kept = ("EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID", "STORAGE_BACKEND")
+                "ACME_SECRET",
+                "COLD_SNAPSHOT_AWS_ACCESS_KEY_ID", "COLD_SNAPSHOT_AWS_SECRET_ACCESS_KEY",
+                "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+    kept = ("EFS_SSH_KEY_PATH", "MIND_AWS_ACCESS_KEY_ID", "MIND_AWS_SECRET_ACCESS_KEY",
+            "STORAGE_BACKEND")
     env = {k: "pin-needle" for k in scrubbed + kept}
     env["STORAGE_BACKEND"] = "local"
     keys = _env_keys(_run_launcher(env))
@@ -285,6 +291,7 @@ def test_shared_daemon_spawn_is_scrubbed_without_a_pytest_parent():
             "STORAGE_S3_BUCKET": "fixture-bucket",
             "ENVIRONMENT_ID": "fixture-env",
             "MACHINE_ID": "fixture-machine",
+            "OWNCLOUD_OBJECT_CACHE_TOKEN": "fixture-cache-token",
             "WORLD_PATH": "/tmp/some-world",
             "META_PATH": "/tmp/some-meta",
         }, clone=True, args=args)

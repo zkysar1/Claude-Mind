@@ -58,6 +58,23 @@ ADVISORY = (
     "naming a live goal that carries it."
 )
 
+# A compaction erases what a Body's reads of the close scripts found, so it reads the same lines again, and the
+# first-read pointer above does not stop it (measured 2026-11-24 on one worker Body: about 60 reads over 8 h, 19
+# advisories seen, not one run of the close). From ESCALATE_READS reads within ESCALATE_WINDOW_S on this box, an
+# emission says how many and that a refused close loses nothing. The reads log keeps the newest READS_KEEP reads.
+ESCALATE_READS = 5
+ESCALATE_WINDOW_S = 3600
+READS_KEEP = 100
+
+ESCALATED = (
+    "[close-path advisory] This box has read the close scripts' source {n} times in the last hour. A compaction "
+    "erases what those reads found, so reading again repeats them. The close is its own check: run the Phase 4a "
+    "close now. A refused close writes no status, the goal stays open, and its last lines name the remedy: do "
+    "that, then run the same close again. An outcome that waits on someone or something else (a review, a deploy, "
+    "a partner's reading, a date) is a release, not a close: "
+    "grep -n -A14 'DID NOT FINISH' .claude/skills/worker-loop/SKILL.md"
+)
+
 
 def _segments(command):
     """The command's simple commands as token lists, quotes respected. Raises ValueError on unbalanced quotes."""
@@ -148,3 +165,35 @@ def record(stamp, file_hit, now=None):
     moment = time.gmtime(time.time() if now is None else now)
     with open(stamp, "a", encoding="utf-8") as handle:
         handle.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S", moment), file_hit))
+
+
+def reads_path(stamp):
+    """The reads log beside the stamp: one line per read, emitted or not."""
+    return os.path.splitext(stamp)[0] + ".reads"
+
+
+def note_read(path, file_hit, now=None):
+    """Log this read, keep the newest READS_KEEP, and return how many fall within ESCALATE_WINDOW_S, this one
+    included (a line from the future counts as none)."""
+    now = time.time() if now is None else now
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    lines = (lines + ["%d %s" % (now, file_hit)])[-READS_KEEP:]
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    recent = 0
+    for line in lines:
+        try:
+            recent += 0 <= now - float(line.split(" ", 1)[0]) < ESCALATE_WINDOW_S
+        except ValueError:
+            continue
+    return recent
+
+
+def advisory_text(recent):
+    """ADVISORY, or ESCALATED with the count once `recent` reaches ESCALATE_READS."""
+    return ESCALATED.format(n=recent) if recent >= ESCALATE_READS else ADVISORY

@@ -14,6 +14,7 @@ Subcommands:
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -124,6 +125,27 @@ def cmd_monitor(args):
 # semantics, which would make every prefix match and swallow the whole file.
 _AUDIT_FIELD_BOUNDARY = ("[", ".", "_")
 
+# Index wildcard for an allowlist key (): `[*]` stands for ONE element
+# index, so `selection_heuristics[*].times_applied` covers every heuristic without
+# naming each index. A literal key is the common case and is matched first-class
+# below; only a key carrying this token takes the pattern path.
+_AUDIT_FIELD_INDEX_WILDCARD = "[*]"
+
+
+def _audit_wildcard_regex(key):
+    """Regex source for an allowlist key that carries `[*]` ().
+
+    DO NOT INLINE. Must match mind_api/src/meta/meta_backpressure.py
+    ::_audit_wildcard_regex exactly (guard-130).
+
+    Every literal stretch is escaped, so the only metacharacters in the result are
+    the ones added here: `[*]` becomes ONE non-negative integer index. That is the
+    only index shape meta-set can write (meta_yaml._navigate refuses `[-1]`,
+    `[]` and an unsubstituted placeholder), so a non-digit index never matches.
+    """
+    return r"\[[0-9]+\]".join(
+        re.escape(part) for part in key.split(_AUDIT_FIELD_INDEX_WILDCARD))
+
 
 def _is_audit_only_field(field, allowlist):
     """True when `field` is an allowlisted append-only key, or a sub-part of one.
@@ -139,6 +161,11 @@ def _is_audit_only_field(field, allowlist):
 
     The prefix must end ON a boundary character, so an allowlisted
     `step_attribution` does not swallow a hypothetical `step_attributions`.
+
+    An allowlist key may carry the index wildcard `[*]` (g-115-11564): it matches
+    one `[<digits>]` element index, then follows the same exact-or-boundary-prefix
+    rule as a literal key. `selection_heuristics[*].times_applied` therefore covers
+    `selection_heuristics[3].times_applied` and not `selection_heuristics[3].description`.
 
     Erring toward matching is deliberate and asymmetric: an over-match declines
     a rollback and RECORDS the decision in `audit_only_skips` (visible, and the
@@ -160,6 +187,12 @@ def _is_audit_only_field(field, allowlist):
         if not isinstance(key, str) or not key:
             # An empty key would also over-match: field.startswith("") is True for
             # everything, so any field beginning with a boundary char would match.
+            continue
+        if _AUDIT_FIELD_INDEX_WILDCARD in key:
+            match = re.match(_audit_wildcard_regex(key), field)
+            if match and (match.end() == len(field)
+                          or field[match.end()] in _AUDIT_FIELD_BOUNDARY):
+                return True
             continue
         if field == key:
             return True

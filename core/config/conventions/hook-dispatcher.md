@@ -179,7 +179,8 @@ loaded; this Linux box starts one in 0.13 ms (g-115-13874).
   Sequential reading: before each child, on the bytes THAT child would read, so a
   rewrite by an earlier child counts.
 - Which hooks. The 17 PreToolUse Bash gates that call the helper. `parked-body-gate.sh`
-  and `bash-agent-inject.sh` declare none and always run. Over 188,004 real Bash
+  and `bash-agent-inject.sh` declare none and always run (the park gate decides on session state, which a needle cannot read, so it
+  answers a session that is not parked in bash itself: g-115-14431). Over 188,004 real Bash
   payloads from one box's transcripts a call starts 2 to 19 of the 19 Bash children,
   5.4 on average, median 5 (the 62 payloads holding a backslash-u start all 19).
 - What it will not decide. No needles; an empty or non-list value; a string outside the

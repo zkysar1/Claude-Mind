@@ -622,6 +622,61 @@ def whole_row_dropped_paths(stored, new, _prefix: str = "") -> list:
     return out
 
 
+# : the row a BODY-ROW write may land in. in_flight_bodies.<sid> is the
+# visibility record of a Body of an agent that ALREADY has a row, and the generic row
+# write CREATES a missing one (guard-2611). Measured 2026-11-24 (alpha, tmp world): a
+# set of agent_status.<name>.in_flight_bodies.<sid> for a name with no row took the
+# composed roster from ['alpha'] to ['alpha', '<name>'] and stored exactly
+# in_flight_bodies, row_updated and row_updated_by — the shape  recorded for
+# the 2026-10-01 write under the retired delta. A roster member is a routable intended_agent
+# (aspirations._valid_intended_agents) and its fresh body rows are counted by
+# reducer_selection_policy.live_worker_count. The gate in team-state-in-flight.sh (the
+# agent dir exists on THIS box) says where a Body runs, not whether the agent is on the
+# roster: agents/delta/ still exists on a fleet box after delta's retirement, and two
+# more body rows, stamped 2026-10-15 and 2026-10-18, sit in delta's tombstoned shard.
+BODY_ROWS_KEY = "in_flight_bodies"
+
+
+def is_body_row_subpath(subpath: str) -> bool:
+    """True when a row write targets the body-row map or an entry inside it."""
+    return subpath == BODY_ROWS_KEY or subpath.startswith(BODY_ROWS_KEY + ".")
+
+
+class BodyRowWriteRefused(ValueError):
+    """A body-row write refused because the agent has no live row to hold it
+    (see body_row_write_refusal)."""
+
+    def __init__(self, agent, reason):
+        self.agent = agent
+        self.reason = reason
+        if reason == "retired":
+            why = ("carries a retirement tombstone, and a retired agent has no Bodies; "
+                   "a heartbeat stamped after its retired_at brings it back")
+        else:
+            why = ("has no row, and this write would CREATE one: a Body row records a "
+                   "Body of an agent that already exists, so the name would join the "
+                   "roster (a routable intended_agent, a counted worker) with nothing "
+                   "behind it. A Body bound to the wrong agent is fixed at its binding "
+                   "(session-binding-read.sh); a real agent is registered by its own "
+                   "heartbeat")
+        super().__init__(f"refused: agent_status.{agent} {why}.")
+
+
+def body_row_write_refusal(row):
+    """Why a body-row write must not go ahead against the row the write lock read,
+    or None when it may. `row` is the stored shard, the core-residual seed when no
+    shard exists yet, or {} when the agent has neither; so "on the roster" is the
+    composed roster's own test (compose_agent_status): a stored row that is not a
+    retirement tombstone (_is_retired). Read inside the lock, the check and the
+    write see one row (guard-2474); locked_modify_yaml refreshes the shard from the
+    own-cloud store first, so a shard another box wrote counts."""
+    if not isinstance(row, dict) or not row:
+        return "no-row"
+    if _is_retired(row):
+        return "retired"
+    return None
+
+
 # : the write floor under a row's `last_active` heartbeat. Under
 # own-cloud every shard rewrite is a new store version, and a bump of a few
 # seconds is a whole version that no gate can use: the gates reading
@@ -890,7 +945,10 @@ def make_clear_body_row_modifier(agent_author: str, sid: str, now_fn=None,
     than cosmetic. `merge_team_state_shard` reconciles a both-diverged shard by
     whole-snapshot LWW on that field, so a stamped removal wins the merge and the
     key cannot be resurrected from a peer's stale copy. An unstamped pop would
-    lose to any newer peer snapshot still carrying the key.
+    lose to any newer peer snapshot still carrying the key. A tombstoned row is the
+    exception (g-115-15506): the bump would itself be a heartbeat newer than retired_at
+    (_is_retired), so clearing a body row would bring a retired agent back onto the
+    roster. The entry is still removed there; last_active stays where it was.
 
     IT ALSO DROPS NULL-VALUED SIBLINGS, which is why no separate drain mechanism
     is needed for residue that already exists: every close self-heals its own
@@ -944,7 +1002,8 @@ def make_clear_body_row_modifier(agent_author: str, sid: str, now_fn=None,
         now = _now()
         if not bodies:
             row.pop("in_flight_bodies")
-        row["last_active"] = now
+        if not _is_retired(row):
+            row["last_active"] = now
         return stamp_row_metadata(row, agent_author, now)
 
     return _row_modifier

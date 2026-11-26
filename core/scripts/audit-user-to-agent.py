@@ -18,6 +18,10 @@ world/aspirations.jsonl and in each agent's <agent>/aspirations.jsonl:
            is already standing-approved and "user" can come off. REPORTS
            ONLY -- removing the human is a one-way door inside the loop, and
            the field it depends on is populated on a minority of goals.
+           A scope no table row covers is also joined against ACTIVE guardrails in the
+           coordination and capability-routing categories, but only through the explicit
+           "Retires ... user_leg_scope tokens" clause (g-115-6654): verdict
+           `guardrail-grant`, a REVIEW that never recommends a drop.
 
   An owner question filed as a goal (pending-questions-add.sh) is tagged and given
   its own verdict, `question`, before any grant join: its user leg IS the owner's
@@ -339,6 +343,48 @@ def _parse_standing_grants(world_dir: Path) -> dict:
     return out
 
 
+# Categories whose guardrails can record a standing grant (): a merge-now grant, a
+# no-alert-email grant, a repo-specific merge grant all land as guardrails, never in the table.
+_GUARDRAIL_GRANT_CATEGORIES = ("coordination", "capability-routing")
+
+
+def _parse_guardrail_grants(world_dir) -> dict:
+    """{"by_scope": {scope_token: [guard-id, ...]}, "error": str|None} from guardrails.
+
+    The table join above never read a guardrail, so a human leg retired by a standing grant
+    recorded as a GUARDRAIL read keep/undeclared forever (measured 2026-08-18 on a merge
+    authorization goal whose two guardrail-grants had retired its leg). This is the same join
+    over the second grant store, with the same safety rule: a guardrail keys a scope ONLY
+    through the explicit declaration `_retired_scopes` reads ("Retires ... the `user_leg_scope`
+    tokens `x`"). Prose that merely mentions a scope word keys nothing: nearly every active
+    guardrail says "commit" or "push", so a token scan over rule text would recommend removing
+    the human on noise (the failure `_scope_head` exists to refuse). Active, unexpired rows in
+    the two grant categories only. Fail-open: an unreadable store is reported, never raised.
+    """
+    out = {"by_scope": {}, "error": None}
+    if world_dir is None:
+        out["error"] = "no WORLD_PATH"
+        return out
+    path = Path(world_dir) / "guardrails.jsonl"
+    if not path.is_file():
+        out["error"] = f"not found: {path}"
+        return out
+    try:
+        rows = _load_jsonl(path)
+    except Exception as e:
+        out["error"] = f"read failed: {e}"
+        return out
+    for r in rows:
+        if r.get("status") != "active" or r.get("valid_to"):
+            continue
+        if r.get("category") not in _GUARDRAIL_GRANT_CATEGORIES:
+            continue
+        text = " ".join(str(r.get(k) or "") for k in ("rule", "trigger_condition", "action_hint"))
+        for s in _retired_scopes(text):
+            out["by_scope"].setdefault(s, []).append(r.get("id"))
+    return out
+
+
 def _run_gate(failure_reason: str, agent_env: str) -> dict:
     """Invoke capability-gate.py with JSON output. Returns parsed dict or {}.
 
@@ -520,6 +566,9 @@ def _record_drop(goal_id: str, world_dir, agent: str) -> int:
 # needs no memory (it already says "leave it alone"), and suppressing an
 # `undeclared` would hide a backfill that is still owed.
 _ACTIONABLE_VERDICTS = ("grant-covered", "grant-qualified")
+# A guardrail-grant review is report-only and is NOT actionable (--record-drop receipts TABLE
+# grants), but a determination already made on it must not re-present cold either.
+_SUPPRESSIBLE_VERDICTS = _ACTIONABLE_VERDICTS + ("guardrail-grant",)
 
 
 def _apply_refusals(verdicts: list, refusals: dict) -> int:
@@ -531,7 +580,7 @@ def _apply_refusals(verdicts: list, refusals: dict) -> int:
     """
     n = 0
     for v in verdicts:
-        if v.get("verdict") not in _ACTIONABLE_VERDICTS:
+        if v.get("verdict") not in _SUPPRESSIBLE_VERDICTS:
             continue
         prior = refusals.get(v.get("goal_id"))
         if not prior:
@@ -641,6 +690,18 @@ def _assess_user_leg(cand: dict, grants: dict) -> dict:
                           f"{', '.join(unqualified)} -- the user has standing-approved this "
                           "scope, so the user leg is already discharged. Drop 'user' from "
                           "participants; if the agent leg is also done, close the goal."}
+    gr_covering = grants.get("guardrail_by_scope", {}).get(scope, [])
+    if gr_covering:
+        # : no TABLE grant covers this scope, but a GUARDRAIL declares it retired.
+        # Always a REVIEW, never a drop recommendation: a guardrail carries conditions in prose
+        # that a token join cannot evaluate, and removing the human is a one-way door.
+        return {**base, "verdict": "guardrail-grant", "guardrails": gr_covering,
+                "reason": f"user_leg_scope={scope!r} matches no standing-grants TABLE row, but "
+                          f"{', '.join(gr_covering)} declare(s) that scope retired (an explicit "
+                          "'Retires ... user_leg_scope tokens' clause). Read the guardrail(s) "
+                          "and decide; this is NOT a recommendation to drop 'user'. If it is a genuine "
+                          "standing grant, record it in the standing-grants table, which is "
+                          "the store the readers read (rb-5965)."}
     return {**base, "verdict": "keep",
             "reason": f"user_leg_scope={scope!r} matches no standing grant -- the user "
                       "leg is real and this routing is correct"}
@@ -750,6 +811,9 @@ def main(argv=None):
     # from promotion but still assessed and counted, so they appear in the
     # report as "left alone, and here is why" rather than vanishing.
     grants = _parse_standing_grants(world_dir)
+    gr_grants = _parse_guardrail_grants(world_dir)
+    grants["guardrail_by_scope"] = gr_grants["by_scope"]
+    grants["guardrail_error"] = gr_grants["error"]
     leg_verdicts = [_assess_user_leg(c, grants)
                     for c in all_user_goals if c["shape"] == "agent-user"]
     refusals = _load_refusal_ledger(world_dir)
@@ -886,6 +950,8 @@ def main(argv=None):
                 "unkeyed": [{"grant": gid, "head": head}
                             for gid, head in grants.get("unkeyed", [])],
                 "error": grants.get("error"),
+                "guardrail_by_scope": grants.get("guardrail_by_scope", {}),
+                "guardrail_error": grants.get("guardrail_error"),
             },
             "applied": bool(args.apply),
         }, sys.stdout, indent=1)
@@ -941,6 +1007,8 @@ def main(argv=None):
         ("grant-qualified", "REVIEW -- grant head matches but is QUALIFIED; read the "
                             "carve-out. NOT a recommendation to drop"),
         ("undeclared", "UNDECLARED user leg -- cannot be re-derived until backfilled"),
+        ("guardrail-grant", "REVIEW -- no table grant, but a GUARDRAIL declares this scope "
+                            "retired; read it. NOT a recommendation to drop"),
         ("keep", "keep -- user leg is real and ungranted"),
         ("deliberate", "deliberate -- user directed this routing"),
         ("question", "question -- an owner question filed as a goal; the user leg IS "
@@ -954,8 +1022,8 @@ def main(argv=None):
         for v in rows:
             print(f"  {v['goal_id']:<16} {v['status']:<9} "
                   f"scope={v['user_leg_scope'] or '-'}  {v['title'][:58]}")
-            if verdict in ("grant-covered", "grant-qualified", "undeclared",
-                           "previously-refused"):
+            if verdict in ("grant-covered", "grant-qualified", "guardrail-grant",
+                           "undeclared", "previously-refused"):
                 print(f"      -> {v['reason']}")
             for gid, qual in (v.get("grant_qualifiers") or {}).items():
                 print(f"      qualifier on {gid}: {qual}")
