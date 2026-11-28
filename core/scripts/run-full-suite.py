@@ -290,8 +290,15 @@ def _chunk(items, n):
 # Windows CreateProcess caps a whole command line here; the budget leaves room
 # for the interpreter path, the flags and the environment block, so the refusal
 # fires as a legible message rather than as WinError 206 (/guard-5635).
+# WINDOWS ONLY. A POSIX execve takes argv plus environment up to ARG_MAX (2 MB on
+# the fleet's Linux boxes), yet this budget was enforced there too: on a Linux
+# Body with pytest 7.4.4 (no @argfile) the default --chunks 4 put chunk 00 at
+# 30,181 chars, so every full run there ended INVALID before its first test
+# (measured 2026-11-26). A POSIX argv past ARG_MAX still refuses to certify:
+# E2BIG lands in the chunk loop's spawn-failure branch.
 _CMDLINE_CEILING = 32767
 _ARGV_BUDGET = 28000
+_ARGV_BUDGET_APPLIES = os.name == "nt"
 
 
 def _progress_tally(text):
@@ -2471,9 +2478,10 @@ def main(argv=None):
         # retry protocol and its per-chunk diagnostics are read by index (see
         # the CHUNK COUNT note above), so this refuses and tells the caller to
         # raise --chunks -- which is exactly what guard-5635 already prescribes.
-        # Unreachable on the argfile path, where argv is a constant ~6 items.
+        # Unreachable on the argfile path, where argv is a constant ~6 items,
+        # and skipped off Windows (_ARGV_BUDGET_APPLIES).
         argv_len = sum(len(a) + 1 for a in cmd)
-        if argv_len > _ARGV_BUDGET:
+        if _ARGV_BUDGET_APPLIES and argv_len > _ARGV_BUDGET:
             print(" ARGV TOO LONG")
             print("\n" + "=" * 66)
             print("VERDICT: INVALID (chunk %02d argv %d chars > budget %d) -- "

@@ -37,6 +37,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -112,18 +114,59 @@ def test_missing_world_path_fails_closed():
     assert cnc.split_repo_names("/nonexistent/world/xyz") == frozenset()
 
 
-def test_unreadable_registry_fails_closed(tmp_path):
-    """World path present but the convention absent -> EMPTY, not an error.
+def test_absent_registry_fails_closed(tmp_path):
+    """World path present but the convention ABSENT -> EMPTY, not an error.
 
-    A registry we cannot read must never widen what counts as landed."""
+    A registry we cannot read must never widen what counts as landed. ABSENT is
+    one way not to read it; the next test is the other (a file that is there)."""
     (tmp_path / "conventions").mkdir()
     assert cnc.split_repo_names(tmp_path) == frozenset()
+
+
+def test_undecodable_registry_fails_closed(tmp_path):
+    """The convention PRESENT but not UTF-8 -> EMPTY, not a UnicodeDecodeError.
+
+    g-115-9795. The sweep's published `split_repo_names` is a bare pass-through to
+    the shared parse with no `except` of its own, so that parse is all that stands
+    between a registry saved as cp1252 and a crash in the sweep. The byte goes
+    inside the registry table, where a lenient decode would still have parsed it
+    into the set the control returns."""
+    row = "| `Alpha-Web-App` | **YES** | 2026-08-28 | "
+    head, tail = REGISTRY.split(row, 1)
+    raw = (head + row).encode("utf-8") + b"\x93smart\x94 " + tail.encode("utf-8")
+    with pytest.raises(UnicodeDecodeError):
+        raw.decode("utf-8")  # the isolating precondition
+    # Control: the same registry, decodable, parses to its two YES rows.
+    assert cnc.split_repo_names(_write_registry(tmp_path / "clean")) == frozenset(
+        {"Alpha-Web-App", "Beta-Service"})
+    corrupt = tmp_path / "corrupt"
+    (corrupt / "conventions").mkdir(parents=True)
+    (corrupt / "conventions" / "sdlc-environments.md").write_bytes(raw)
+    assert cnc.split_repo_names(corrupt) == frozenset()
 
 
 def test_registry_without_the_section_fails_closed(tmp_path):
     """The file exists but carries no registry section -> EMPTY."""
     assert cnc.split_repo_names(
         _write_registry(tmp_path, "# nothing here\n\ntext\n")) == frozenset()
+
+
+def test_no_world_at_all_is_loud_and_still_fails_closed(monkeypatch, capsys):
+    """No world_path and no WORLD_PATH: EMPTY, and the reader is told it was
+    not read (g-115-12907)."""
+    import _split_repo
+    monkeypatch.delenv("WORLD_PATH", raising=False)
+    assert _split_repo.split_repo_names() == frozenset()
+    assert "registry was NOT read" in capsys.readouterr().err
+
+
+def test_a_world_that_reads_stays_quiet(tmp_path, monkeypatch, capsys):
+    """The warning is for the unresolved case only."""
+    import _split_repo
+    monkeypatch.delenv("WORLD_PATH", raising=False)
+    names = _split_repo.split_repo_names(str(_write_registry(tmp_path)))
+    assert names == frozenset({"Alpha-Web-App", "Beta-Service"})
+    assert capsys.readouterr().err == ""
 
 
 # ── resolve_landing_ref: widen for split repos, hold everywhere else ───────

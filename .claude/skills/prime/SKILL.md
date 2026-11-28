@@ -387,9 +387,9 @@ For each category from Phase 1 (in tier order, respecting budget):
    → Returns JSON with: tree_nodes, reasoning_bank, guardrails,
      pattern_signatures, experiences, beliefs, experiential_index
 
-   In reader mode: --read-only suppresses counter writes (side-effect-free).
-   In assistant/autonomous: counters increment normally — primed knowledge
-   IS retrieved knowledge, the spaced repetition signal is accurate.
+   Counters move only in autonomous mode, only for a retrieval with a goal
+   (--goal, or a reducer's live in-flight goal). These loads pass none: on a
+   worker Body, or with nothing in flight, nothing counts (read_only).
 
 2. From the result, extract and display:
    - Tree nodes loaded (count + capability levels)

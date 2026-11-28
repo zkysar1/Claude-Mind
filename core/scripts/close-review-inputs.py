@@ -27,6 +27,13 @@ USAGE
   its own. A world/ or meta/ path resolves on the reviewer's own box. Measured on g-375-69:
   its outcome_note plus its tree node gave exactly the reviewer's hand-built fidelity diff,
   and the note alone left two ids missing.
+  The artifact names each included file by where it lives, never by the path typed:
+  world/<rel> or meta/<rel> under those roots, the repo-relative path for a file in this
+  checkout, and the file name alone for anything else, which takes in every file under the
+  agent-state directory. A scratch file sits under a directory named for its session id,
+  check 2 reads the artifact for named entities, and a verdict is filed in the world
+  store: a label that carried the typed path put the id's hex groups into g-374-170's
+  (g-115-15810; guard-7841, a clean confidentiality scan does not cover the bound id).
 
 WHICH COMMITS ARE THE GOAL'S OWN
   The search is the delivery probe /fresh-eyes-close prescribes: every ref except
@@ -312,6 +319,32 @@ def include_path(path: str) -> Path:
     return p.absolute()
 
 
+def include_label(p: Path) -> str:
+    """How the artifact names one --include file: by where it lives, never by the path it was
+    typed as. world/<rel> and meta/<rel> under those roots, the repo-relative path for a file
+    in this checkout, and the file name alone for anything else, which takes in every file
+    under the agent-state directory. A scratch file sits under a directory named for its
+    session id, and close-review-verdict.py reads the artifact for named entities, so a label
+    that carried the path put the id's hex groups into a verdict filed in the world store
+    (g-115-15810, guard-7841). The path is judged resolved, so a world/ argument that climbs
+    out of its root is judged where it lands."""
+    import _paths  # type: ignore  # read at call time, so a test can patch the roots
+    real = p.resolve()
+
+    def inside(root) -> str:
+        try:
+            return real.relative_to(Path(root).resolve()).as_posix() if root else ""
+        except ValueError:
+            return ""
+
+    for prefix, root in (("world", _paths.WORLD_DIR), ("meta", _paths.META_DIR)):
+        rel = inside(root)
+        if rel:
+            return f"{prefix}/{rel}"
+    rel = "" if _paths.is_under_agent_dir(real) else inside(_paths.PROJECT_ROOT)
+    return rel or real.name
+
+
 def artifact_text(repo: str, goal_id: str, goal: dict, own: list[dict],
                   includes: list[tuple[str, str]] = (), no_deliverable: int = 0
                   ) -> tuple[str, list[str]]:
@@ -386,7 +419,9 @@ def main(argv=None) -> int:
     ap.add_argument("--include", action="append", default=[], metavar="PATH",
                     help="a deliverable no commit carries (a world tree node, say), added to "
                          "the artifact verbatim and to the q4 command; world/ and meta/ paths "
-                         "resolve on this box")
+                         "resolve on this box. The artifact names the file by where it lives "
+                         "(world/<rel>, a repo-relative path, else its file name), never by "
+                         "the path typed")
     args = ap.parse_args(argv)
 
     gid = args.goal.strip()
@@ -405,7 +440,8 @@ def main(argv=None) -> int:
     for path in args.include:
         try:
             p = include_path(path)
-            includes.append((path, p.read_text(encoding="utf-8", errors="replace")))
+            body = p.read_text(encoding="utf-8", errors="replace")
+            includes.append((include_label(p), body))
         except (OSError, RuntimeError) as exc:
             print(f"close-review-inputs: cannot read --include {path}: {exc}", file=sys.stderr)
             return EXIT_USAGE

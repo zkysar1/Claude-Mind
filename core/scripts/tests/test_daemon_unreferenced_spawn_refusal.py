@@ -141,6 +141,33 @@ def test_live_census_keeps_the_published_daemon():
     assert published not in lifecycle.find_unreferenced_daemon_pids(PROJECT_ROOT)
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="the census scopes its candidates by /proc/<pid>/cwd")
+def test_census_reads_a_module_token_past_column_80_under_columns_80(tmp_path, monkeypatch):
+    """: ps cuts each line at $COLUMNS unless it is passed -ww, and a Python
+    parent that imported readline (pytest 9 does at startup) hands every child
+    COLUMNS=80. The census matches the module token that ENDS the argv, so a long argv
+    hid a live same-root daemon from the spawn guard."""
+    import subprocess
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", "x" * 100, "-m", "mind_api.src"],
+        cwd=str(tmp_path),
+    )
+    real_run = subprocess.run
+
+    def run_with_columns_80(*args, **kwargs):
+        kwargs["env"] = dict(os.environ, COLUMNS="80")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_with_columns_80)
+    try:
+        assert lifecycle.find_unreferenced_daemon_pids(tmp_path) == [child.pid]
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
 # ───────────────────── the daemon.log decision record ───────────────────────
 
 

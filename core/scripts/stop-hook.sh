@@ -655,8 +655,9 @@ if [ ! -f "$RUNNER_FILE" ] || { [ -n "$RUNNER_SID" ] && [ "$HOOK_SID" != "$RUNNE
             # rail in plain words that names no skill call, and no body comes
             # with it. It falls back to the skill reason when the rail did not
             # take (this sid's last BLOCK was at most ONE model call ago: the reply
-            # to the rail was text again), when the stop reason is not a plain
-            # `completed`, or when the state file is unreadable. That bound is
+            # to the rail was text again), when the stop reason is neither a plain
+            # `completed` nor a repeat guard's (the repeat rail, below), or when the
+            # state file is unreadable. That bound is
             # what stops a model that cannot go on from being fed rails forever;
             # the skill reason is the old behaviour, with Zak-Code's own
             # veto_stall fence behind it.
@@ -675,25 +676,48 @@ print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/
             if [ -n "$_WN_ITER" ]; then
                 _WN_STATE="$HOOK_AGENT_DIR/sessions/$HOOK_SID/worker-net-last-block"
                 _WN_PREV=""
+                _WN_PREV_RAIL=""
                 if [ -e "$_WN_STATE" ]; then
                     _WN_PREV="$(sed -n 's/^iterations=\([0-9][0-9]*\)$/\1/p' "$_WN_STATE" 2>/dev/null | head -n 1)"
                     [ -n "$_WN_PREV" ] || _WN_PREV="unreadable"
+                    _WN_PREV_RAIL="$(sed -n 's/^rail=\([a-z][a-z]*\)$/\1/p' "$_WN_STATE" 2>/dev/null | head -n 1)"
                 fi
                 #  step 0: the model calls since the previous BLOCK, for the row below.
                 case "$_WN_PREV" in
                     ''|unreadable) ;;
                     *) _WN_DELTA=$((_WN_ITER - _WN_PREV)) ;;
                 esac
-                if [ "$_WN_STOP" = "completed" ]; then
+                # THE REPEAT RAIL: a turn Zak-Code's repeat guards ended (doom_loop, stuck) was a
+                # model making calls, not one with nothing left to do, so it gets a short rail
+                # worded for a repeat. Measured 2026-11-27 00:00-10:45Z on the 11 worker Bodies:
+                # 19 BLOCKs delivered the skill (537 KB), 13 of them right after a tool call rather
+                # than a text reply, and on one Body 7 of 11 came within 5 min of the one before.
+                # Its bound is not the one-call test: a guard needs 3 or more calls to fire, so that
+                # test never trips. A guard stop within 10 calls of a repeat rail (the `rail=repeat`
+                # mark below) means the rail did not take, and gets the skill, which Zak-Code's
+                # veto_stall fence bounds; a Body holding a claim is never fenced on this side.
+                case "$_WN_STOP" in
+                    completed) _WN_TAKE="continue" ;;
+                    doom_loop|stuck) _WN_TAKE="repeat" ;;
+                    *) _WN_TAKE="" ;;
+                esac
+                if [ -n "$_WN_TAKE" ]; then
                     case "$_WN_PREV" in
                         unreadable) ;;
-                        '') _WN_RAIL="continue" ;;
-                        *) if [ "$_WN_ITER" -lt "$_WN_PREV" ] || [ $((_WN_ITER - _WN_PREV)) -gt 1 ]; then
-                               _WN_RAIL="continue"
+                        '') _WN_RAIL="$_WN_TAKE" ;;
+                        *) if [ "$_WN_ITER" -lt "$_WN_PREV" ]; then
+                               _WN_RAIL="$_WN_TAKE"
+                           elif [ "$_WN_TAKE" = "repeat" ] && [ "$_WN_PREV_RAIL" = "repeat" ] \
+                                   && [ "$_WN_DELTA" -le 10 ]; then
+                               :   # the repeat rail did not take: the skill
+                           elif [ $((_WN_ITER - _WN_PREV)) -gt 1 ]; then
+                               _WN_RAIL="$_WN_TAKE"
                            fi ;;
                     esac
                 fi
+                unset _WN_TAKE _WN_PREV_RAIL
                 if ! { printf 'iterations=%s\n' "$_WN_ITER" > "$_WN_STATE.tmp.$$" \
+                        && { [ "$_WN_RAIL" != "repeat" ] || printf 'rail=repeat\n' >> "$_WN_STATE.tmp.$$"; } \
                         && mv -f "$_WN_STATE.tmp.$$" "$_WN_STATE"; } 2>/dev/null; then
                     # Unrecorded, the NEXT BLOCK could not tell a rail that did
                     # not take, so it could never escalate: give the skill now.
@@ -731,6 +755,8 @@ print(i if type(i) is int and i >= 0 else '-', d.get('stop_reason') or '-')" 2>/
             fi
             if [ "$_WN_RAIL" = "continue" ]; then
                 _WN_REASON="Worker Body turn ended on a text reply instead of a tool call. That is not a stop, and it is not a reason to start the pass over: carry on from the exact step you were on, and make your next action a tool call that does the work; an echo is not a step. Mid-unit (you hold a claimed goal): take that unit's next step, or if it has none you can take, release the claim and begin the next pass. Unit just closed or released: begin the next pass by loading the worker-loop skill, never the reducer's aspirations loop. Do NOT write a text summary first; this loop never gives a final answer."
+            elif [ "$_WN_RAIL" = "repeat" ]; then
+                _WN_REASON="Worker Body turn was ended by the harness because your calls repeated without progress (stop: $_WN_STOP). That is not a stop, and it is not a reason to start the pass over. Do not make the repeated call again (if it was a read, its answer is already above): carry on from the step you were on with a different call that moves it forward; an echo is not a step. Mid-unit (you hold a claimed goal): if that unit has no next step you can take, release the claim and begin the next pass. Unit just closed or released: begin the next pass by loading the worker-loop skill, never the reducer's aspirations loop. Do NOT write a text summary first; this loop never gives a final answer."
             else
                 _WN_REASON="Worker Body turn ended without a Skill(worker-loop) re-entry (a text summary or autocompact terminated the turn). Your FIRST action MUST be: Skill('worker-loop') — NOT Skill('aspirations'), which is the REDUCER-only re-entry (guard-517/guard-463). Do NOT emit a text summary first. No eligible goal is NOT a close: worker-loop Phase 1 PARKS this Body (resumable). The ONLY close is an EXPIRED park, which Phase 1 takes itself."
             fi

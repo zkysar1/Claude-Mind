@@ -48,8 +48,19 @@
 #     pushes, the shared refs/remotes/origin/<branch> ref advances and every
 #     other agent's next iteration-close sees 0-ahead and skips (no push storm,
 #     no timestamp-file contention).
-#   - Skip (do NOT remove — guard-853) when .git/index.lock is held; retry next
-#     iteration.
+#   - Skip when .git/index.lock is held; retry next iteration. Remove it only
+#     when _git_index_lock.py proves it stale (guard-853/883, ).
+#   - Age floor without a close (): the freshness floor above is judged when a loop
+#     CLOSES, so a loop inside one long iteration kept a lone commit as old as it got (origin/main
+#     sat still 2 h 13 min on 2026-10-14 while four loops each deferred). The out-of-loop --ff-only
+#     tick therefore hands THIS push path a branch that is 0 behind origin, has nothing staged and
+#     whose oldest unpushed commit has reached MAX_AGE_MIN, when tick_claim_probe.py --pusher
+#     licenses it (a loop whose close pushes the shared branch runs here, and no worker Body does).
+#     It never merges: a rejected push is logged and left to the loop, and so is a branch that the
+#     push path's own count finds behind ().
+#   - Assistant-seat publish (): --publish-assistant, run by the Stop hook
+#     assistant-carrier-hook.sh, publishes the commits of a box with no loop and no worker Body to
+#     the session's carrier ref. It never fetches, merges, moves HEAD or pushes the shared branch.
 #   - Fail-soft: ANY failure (auth, network, fetch, merge) logs to stderr and
 #     exits 0 — a sync failure MUST NEVER block or abort the loop. Next iteration
 #     retries. Never forced.
@@ -91,11 +102,17 @@ DRY_RUN=0
 STRICT=0
 MIN_COMMITS="${ITERATION_PUSH_MIN_COMMITS:-5}"
 MAX_AGE_MIN="${ITERATION_PUSH_MAX_AGE_MIN:-20}"
+# The depth at which a push stops being routine (): the push path logs its STRANDED-DEPTH
+# ALARM from here, and the out-of-loop tick never pushes from here (, guard-1145).
+BULK_ALARM="${ITERATION_PUSH_BULK_ALARM:-25}"
+case "$BULK_ALARM" in ''|*[!0-9]*) BULK_ALARM=25;; esac
 FETCH_INTERVAL_MIN="${ITERATION_PUSH_FETCH_INTERVAL_MIN:-10}"
 NO_FETCH=0
 NO_PUSH=0
 FF_ONLY=0
 PUSH_WORKER_REF=0
+ASSISTANT_PUBLISH=0
+WORKER_PUBLISH=0
 WORKER_REF_AGENT="${MIND_AGENT:-}"
 WORKER_REF_SID="${MIND_SID:-}"
 
@@ -179,8 +196,17 @@ Options:
                       only changes are modified agents/* files fast-forwards and
                       keeps those files' bytes; it commits and discards nothing.
                       Every other shape is LOGGED and left alone, as is a merge
-                      in progress. Never pushes a branch (overrides
-                      --push-worker-ref). A caller running this from cron must
+                      in progress. Pushes the branch in ONE case (g-115-12523):
+                      0 behind origin, nothing staged, the oldest unpushed
+                      commit at least --max-age-min old, fewer than
+                      ITERATION_PUSH_BULK_ALARM unpushed, and
+                      `tick_claim_probe.py --pusher` answering that a loop whose
+                      close pushes the shared branch runs here and no worker
+                      Body does. That is the loop's own push path; a rejected
+                      push is logged, never merged, and so is a branch that
+                      path finds behind. Never publishes a worker
+                      carrier ref (overrides --push-worker-ref). A caller
+                      running this from cron must
                       first check that this help text lists the flag: an older
                       copy of this script only WARNS on an unknown arg and would
                       run a full merge+push. On exit, whatever the outcome, it
@@ -200,6 +226,20 @@ Options:
                       Agent/SID come from MIND_AGENT/MIND_SID or the flags below.
   --worker-ref-agent <a>  Override the agent segment of the ref (default MIND_AGENT).
   --worker-ref-sid <s>    Override the sid segment of the ref (default MIND_SID).
+  --publish-assistant ASSISTANT SEAT (g-115-15868), run by the Stop hook assistant-carrier-hook.sh.
+                      Where tick_claim_probe.py --pusher answers `noloop`, push HEAD to
+                      refs/workers/<agent>/<sid> when main holds non-merge commits that no origin
+                      remote-tracking ref has and no earlier call here published. No fetch, no merge,
+                      HEAD not moved, the shared branch never pushed. A batch of
+                      ITERATION_PUSH_BULK_ALARM or more is not pushed (guard-1145). Stdout carries
+                      at most one line, once per HEAD: ASSISTANT-PUBLISH-HELD or
+                      ASSISTANT-PUBLISH-FAILED. Agent and sid come from the two flags above.
+  --publish-worker    WORKER CLOSE BASELINE (g-115-16427), run by iteration-close.sh at every worker
+                      close. The same publish as --publish-assistant with no probe and no bulk hold,
+                      counting only non-merge commits that change a path outside agents/: the commits
+                      worker-loop Phase 3.8 exists to carry, which that LLM step left behind on 3 of 3
+                      measured. No fetch, no merge, HEAD not moved, the shared branch never pushed.
+                      Stdout carries at most one line, once per HEAD: WORKER-PUBLISH-FAILED.
   --dry-run           Compute + log every decision; do NOT fetch-merge or push.
   --strict            Exit 1 on a genuine push/merge failure (tests). Default: always 0.
   -h, --help          Show this help.
@@ -217,6 +257,8 @@ while [ $# -gt 0 ]; do
     --no-push)     NO_PUSH=1; shift;;
     --ff-only)     FF_ONLY=1; shift;;
     --push-worker-ref) PUSH_WORKER_REF=1; shift;;
+    --publish-assistant) ASSISTANT_PUBLISH=1; shift;;
+    --publish-worker) WORKER_PUBLISH=1; shift;;
     --worker-ref-agent) WORKER_REF_AGENT="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --worker-ref-sid)  WORKER_REF_SID="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
     --dry-run)     DRY_RUN=1; shift;;
@@ -225,11 +267,13 @@ while [ $# -gt 0 ]; do
     # REFUSE, never warn-and-continue (): the default action is fetch + merge + PUSH to the shared
     # branch, so one mistyped flag (a worker's --no-push, say) would silently publish. A usage error exits 2
     # BEFORE any fetch, merge or push; the fail-soft contract (always rc 0) covers run failures, not a bad call.
-    *)             echo "[iteration-push] unknown option '$1' — refusing: no fetch, merge or push was run. Accepted: --repo --branch --min-commits --max-age-min --fetch-interval-min --no-fetch --no-push --ff-only --push-worker-ref --worker-ref-agent --worker-ref-sid --dry-run --strict -h/--help" >&2; exit 2;;
+    *)             echo "[iteration-push] unknown option '$1' — refusing: no fetch, merge or push was run. Accepted: --repo --branch --min-commits --max-age-min --fetch-interval-min --no-fetch --no-push --ff-only --push-worker-ref --worker-ref-agent --worker-ref-sid --publish-assistant --dry-run --strict -h/--help" >&2; exit 2;;
   esac
 done
-# --ff-only never pushes: the tree-lock gate below would otherwise publish a carrier
-# ref for --push-worker-ref, and NO_PUSH routes the self-held branch to its skip.
+# --ff-only starts out never pushing: the tree-lock gate below would otherwise publish a carrier
+# ref for --push-worker-ref, and NO_PUSH routes the self-held branch to its skip. The one push the
+# tick may later hand to the push path at the bottom is the age-floor push (_ip_tick_push_ok,
+# ), which clears NO_PUSH itself; a worker carrier ref is never published from here.
 if [ "$FF_ONLY" = 1 ]; then NO_PUSH=1; PUSH_WORKER_REF=0; fi
 
 # log(): stderr for the live transcript AND a fail-open persisted copy at
@@ -280,15 +324,23 @@ if ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
   log "not a git repo: $REPO — skip"; soft_exit 0
 fi
 
-# Skip if a git operation is mid-flight (index.lock). guard-853: SKIP, never rm.
+# Skip if a git operation is mid-flight (index.lock). guard-853: never remove a
+# lock that may be live. A lock that _git_index_lock.py proves stale (old, no git
+# process, unchanged across two reads) is cleared and the run goes on: left in
+# place it stops this box pulling and pushing until someone commits ().
 GITDIR="$(git -C "$REPO" rev-parse --git-dir 2>/dev/null || echo "")"
 case "$GITDIR" in
   /*|[A-Za-z]:*) ;;              # already absolute (POSIX or Windows drive)
   *) GITDIR="$REPO/$GITDIR";;    # relative -> anchor to repo
 esac
-if [ -n "$GITDIR" ] && [ -f "$GITDIR/index.lock" ]; then
-  log "index.lock held ($GITDIR/index.lock) — a git op is in progress; skip, retry next iteration"
-  soft_exit 0
+if [ "$ASSISTANT_PUBLISH" != 1 ] && [ "$WORKER_PUBLISH" != 1 ] && [ -n "$GITDIR" ] && [ -f "$GITDIR/index.lock" ]; then  # a carrier push needs no index
+  _il_verb=clear; [ "$DRY_RUN" = 1 ] && _il_verb=check
+  if _il_out="$(python3 "$SCRIPT_DIR/_git_index_lock.py" "$_il_verb" --repo "$REPO" --git-dir "$GITDIR" 2>&1)" && [ "$_il_verb" = clear ]; then
+    log "WARN: removed a verifiably stale index.lock ($GITDIR/index.lock) — $_il_out"
+  else
+    log "index.lock held ($GITDIR/index.lock) — not cleared; skip, retry next iteration [$_il_out]"
+    soft_exit 0
+  fi
 fi
 
 # : the store-regression scan's base (_ip_store_regression_check, below). Seeded on
@@ -326,6 +378,7 @@ _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 #
 # Returns 0 when pushed / dry-run / not requested; 1 on unresolved identity or push failure.
 _ip_push_worker_ref() {
+  local _ip_wref_head _ip_pull_own _ip_pull_this
   [ "$PUSH_WORKER_REF" = 1 ] || return 0
   # Idempotence guard: the deferral seam and the seam block below are mutually
   # exclusive today, but a future seam must not be able to double-push.
@@ -344,13 +397,18 @@ _ip_push_worker_ref() {
   # No --force. The ref only ever advances for a given body (HEAD moves forward
   # through commits and merges), so a non-fast-forward here means an assumption
   # broke — single-writer, or a reset — and it should be LOUD rather than
-  # silently overwritten.
-  if $IP_TMO git -C "$REPO" push origin "HEAD:$WREF" >/dev/null 2>&1; then
-    log "--push-worker-ref: pushed HEAD ($(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)) -> REMOTE $WREF"
+  # silently overwritten. The sha is resolved once, so the marker below names the commit pushed.
+  _ip_wref_head="$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)" || _ip_wref_head=""
+  if $IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" >/dev/null 2>&1; then
+    log "--push-worker-ref: pushed HEAD ($(git -C "$REPO" rev-parse --short "${_ip_wref_head:-HEAD}" 2>/dev/null)) -> REMOTE $WREF"
     log "  verify with 'git ls-remote origin $WREF', NOT 'git rev-parse $WREF'. This push writes the REMOTE ref only."
     log "  A local refs/workers/... ref exists only because some consumer fetched '+refs/workers/*:refs/workers/*'"
     log "  earlier; it does NOT advance on this push, so rev-parse returns a PLAUSIBLE STALE sha from a previous"
     log "  unit and the natural verification reports a false NO (g-306-313, guard-1250)."
+    # What --publish-worker reads (): the HEAD now on THIS session's carrier ref, whichever
+    # path pushed it, so a close neither pushes it twice nor re-creates a ref the reducer has drained.
+    [ -n "$_ip_wref_head" ] && [ -n "$GITDIR" ] && \
+      { printf '%s %s\n' "$_ip_wref_head" "$WORKER_REF_SID" >"$GITDIR/iteration-push-worker-published"; } 2>/dev/null
     # DEPENDENCY-PULL PRODUCER, worker lane (). The carrier has just
     # LANDED, which is precisely the event the drain goal exists to consume — so
     # the pull is stamped HERE, as an invariant of the push transition
@@ -364,7 +422,17 @@ _ip_push_worker_ref() {
     # STRICTLY ADVISORY: rc swallowed. A carrier push must never fail because a
     # rank hint could not be written.
     if [ -x "$SCRIPT_DIR/pull-signal-set.sh" ]; then
-      log "  pull: $(bash "$SCRIPT_DIR/pull-signal-set.sh" --if-carrier-content 2>&1 | head -1)"
+      # Repo-identity gate (), the worker lane of worker-ref-consume.sh's (,
+      # guard-5953): the producer measures ITS OWN repo, this script's ../.., never $REPO, so a push
+      # from another tree (a test fixture) must not reach the shared field it writes. Measured
+      # 2026-11-28: a full suite on a worker Body stamped the live consumer goal as its test agent.
+      _ip_pull_own="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd -P || echo '')"
+      _ip_pull_this="$(cd "$REPO" 2>/dev/null && pwd -P || echo '')"
+      if [ -z "$_ip_pull_this" ] || [ "$_ip_pull_this" != "$_ip_pull_own" ]; then
+        log "  pull: SKIP-foreign-repo (pushed from '${_ip_pull_this:-<unresolvable>}', not '$_ip_pull_own', the only repo the producer reads)"
+      else
+        log "  pull: $(bash "$SCRIPT_DIR/pull-signal-set.sh" --if-carrier-content 2>&1 | head -1)"
+      fi
     fi
     _IP_WREF_RC=0; return 0
   fi
@@ -429,6 +497,111 @@ _ip_publish_host_ref() {
   return 0
 }
 if [ "$FF_ONLY" = 1 ] && [ "$DRY_RUN" != 1 ]; then trap _ip_publish_host_ref EXIT; fi
+
+# --- Assistant-seat publish () ----------------------------------------
+# A box where no loop and no worker Body runs has nothing that publishes its commits: the close and
+# the out-of-loop tick push the shared branch only for a loop that runs here, and the carrier push is
+# a worker step. The Stop hook assistant-carrier-hook.sh runs this mode when an assistant session's
+# turn ends. It pushes HEAD to the session's carrier ref, which the reducer merges like any worker
+# carrier. It never fetches, merges, moves HEAD or pushes the shared branch, so it works while the
+# box is behind. Why this shape, and what it does not cover:
+# core/config/rationale/assistant-carrier-publish.md
+# Stdout carries at most one line, once per HEAD, for the hook to surface: ASSISTANT-PUBLISH-HELD
+# (a bulk batch, guard-1145) or ASSISTANT-PUBLISH-FAILED.
+#
+# --publish-worker () is the same publish for a worker Body, run by iteration-close.sh at
+# every worker close. The close used to RECORD that worker-loop Phase 3.8 had pushed HEAD, and that
+# step is one the model has to remember: measured 2026-11-28 on 11 worker Bodies over 7 days, 48
+# carrier pushes against 275 closes, and all 3 of their own commits that changed a path outside
+# agents/ on no remote ref, one of them the only copy of a closed goal's fix. So it publishes only
+# for those commits (a worker's agents/ bookkeeping reaches the reducer through the stores), with no
+# probe (the close itself says a worker runs here) and no bulk hold (Phase 3.8 pushes the same HEAD
+# with none, and the reducer drains a carrier by review). Stdout: WORKER-PUBLISH-FAILED, once per HEAD.
+_ip_say_once() {  # $1 = the state being reported, $2 = the stdout line, $3 = the seat
+  local _f="$GITDIR/iteration-push-${3:-assistant}-said" _prev=""
+  if [ -f "$_f" ]; then IFS= read -r _prev <"$_f" || true; fi
+  [ "$_prev" = "$1" ] && return 0
+  [ "$DRY_RUN" = 1 ] || { printf '%s\n' "$1" >"$_f"; } 2>/dev/null
+  printf '%s\n' "$2"
+}
+_ip_seat_publish() {  # $1 = assistant | worker
+  local _seat="$1" _br _op _head _last="" _mark="$GITDIR/iteration-push-$1-published" _new _all _out _py _up
+  local _key _lastc
+  local -a _skip
+  if [ "$_seat" = worker ]; then _up=WORKER; else _up=ASSISTANT; fi
+  _br="$(git -C "$REPO" symbolic-ref -q --short HEAD 2>/dev/null)" || _br=""
+  if [ "$_br" != main ]; then
+    log "${_seat}-publish: HEAD is not on main (${_br:-detached}) — nothing published"
+    return 0
+  fi
+  for _op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+    if [ -e "$GITDIR/$_op" ]; then
+      log "${_seat}-publish: a git operation is in progress (${_op}) — nothing published"
+      return 0
+    fi
+  done
+  _head="$(git -C "$REPO" rev-parse --verify -q HEAD)" || return 0
+  # The worker marker is "<sha> <sid>", written by _ip_push_worker_ref on ANY carrier push (Phase 3.8
+  # included): a carrier ref is per session, so a new session publishes on its own ref.
+  _key="$_head"; [ "$_seat" = worker ] && _key="$_head ${WORKER_REF_SID}"
+  if [ -f "$_mark" ]; then IFS= read -r _last <"$_mark" || true; fi
+  [ "$_last" = "$_key" ] && return 0   # this HEAD is already on this session's carrier ref
+  # Unpublished = on no origin remote-tracking ref, less what an earlier call here published: a
+  # carrier push moves no local ref, so without that second term every turn would count it again.
+  _skip=(--not --remotes=origin)
+  _lastc="${_last%% *}"
+  if [ "$_seat" = worker ] && [ "${_last#* }" != "${WORKER_REF_SID}" ]; then _lastc=""; fi
+  if [ -n "$_lastc" ] && git -C "$REPO" cat-file -e "${_lastc}^{commit}" 2>/dev/null; then _skip+=("$_lastc"); fi
+  if [ "$_seat" = worker ]; then
+    # --full-history: path limiting must not prune a side branch whose merge kept the first parent's tree.
+    _new="$(git -C "$REPO" rev-list --count --no-merges --full-history HEAD "${_skip[@]}" -- . ':(exclude)agents' 2>/dev/null)" || _new=""
+  else
+    _new="$(git -C "$REPO" rev-list --count --no-merges HEAD "${_skip[@]}" 2>/dev/null)" || _new=""
+  fi
+  _all="$(git -C "$REPO" rev-list --count HEAD "${_skip[@]}" 2>/dev/null)" || _all=""
+  case "$_new/$_all" in
+    *[!0-9/]*|/*|*/) log "${_seat}-publish: could not count the unpublished commits — nothing published"; return 0;;
+  esac
+  [ "$_new" -gt 0 ] || return 0   # at most merges of what origin already holds: nothing to deliver
+  if [ "$_seat" = assistant ]; then
+    if [ "$_all" -ge "$BULK_ALARM" ]; then
+      log "assistant-publish: HELD — ${_all} unpublished commit(s) >= ${BULK_ALARM}; a bulk publish is never silent (guard-1145)"
+      _ip_say_once "held $_head" "ASSISTANT-PUBLISH-HELD n=${_all} limit=${BULK_ALARM}"
+      return 0
+    fi
+    if [ -n "${ITERATION_PUSH_CLAIM_PROBE:-}" ]; then
+      _out="$(bash "$ITERATION_PUSH_CLAIM_PROBE" --repo "$REPO" --pusher)"
+    else
+      # shellcheck source=_python_launcher.sh
+      source "$SCRIPT_DIR/_python_launcher.sh"   # --repo skips _paths.sh, whose python3 shim a Windows box needs
+      rt_python_launcher_into _py || _py=python3
+      _out="$($_py "$SCRIPT_DIR/tick_claim_probe.py" --repo "$REPO" --pusher)"
+    fi
+    _out="${_out%%$'\n'*}"
+    if [ "${_out%% *}" != noloop ]; then
+      log "assistant-publish: ${_new} unpublished commit(s), but the probe does not read this as a box with no loop (${_out:-no answer}) — nothing published"
+      return 0
+    fi
+  fi
+  # A credential or passphrase prompt would hang the turn end until the hook's timeout: fail at once.
+  export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+  case "${GIT_SSH_COMMAND:-}" in "ssh -o ServerAliveInterval="*) export GIT_SSH_COMMAND="$GIT_SSH_COMMAND -o BatchMode=yes";; esac
+  if [ "$_seat" = worker ]; then
+    log "worker-publish: ${_new} unpublished commit(s) changing a path outside agents/ (${_all} unpublished in all) — publishing on the carrier ref"
+  else
+    log "assistant-publish: ${_new} unpublished commit(s) (${_all} with merges) on a box with no loop — publishing on the carrier ref"
+  fi
+  PUSH_WORKER_REF=1
+  if _ip_push_worker_ref; then
+    # The worker seat's marker was written by the push itself, with the session id.
+    [ "$_seat" = worker ] || [ "$DRY_RUN" = 1 ] || { printf '%s\n' "$_head" >"$_mark"; } 2>/dev/null
+    return 0
+  fi
+  _ip_say_once "failed $_head" "${_up}-PUBLISH-FAILED n=${_new}" "$_seat"
+  return 1
+}
+if [ "$ASSISTANT_PUBLISH" = 1 ]; then _ip_seat_publish assistant; soft_exit $?; fi
+if [ "$WORKER_PUBLISH" = 1 ]; then _ip_seat_publish worker; soft_exit $?; fi
 
 # Skip if a CO-RESIDENT BODY holds the working tree (). Sibling of the
 # index.lock skip above and deliberately placed beside it: same semantics ("some
@@ -963,6 +1136,74 @@ _ip_tick_churn_ff() {
   log "ff-only tick: merge --ff-only refused rc=${_ffrc}, and the ${#_touched[@]} agents/* file(s) set aside were put back byte for byte — log only: $(printf '%s' "$_out" | tail -n 1)"
   soft_exit 1
 }
+
+# --- The age floor holds without a close () -----------------------------
+# The push path at the bottom judges its freshness floor ("a lone commit does not sit unpushed for
+# hours", MAX_AGE_MIN) only when a loop CLOSES, because iteration-close.sh is its one caller. A loop
+# inside one long iteration, or one that reaches no close, therefore kept a commit as old as it
+# got: origin/main sat still 2 h 13 min on 2026-10-14 while four loops each deferred (0 staged
+# entries, no MERGE_HEAD, no index.lock, so not the dirty-tree class), and rb-11781 had recorded
+# the same mechanism three weeks earlier. This out-of-loop tick is the one process that runs
+# between closes, so it hands the SAME push path a branch that is safe to push:
+#   - 0 behind origin and 1+ ahead: it merges nothing, so it cannot move the tree under a running
+#     loop (a branch behind, or diverged, stays the loop's integrate);
+#   - nothing staged: no session is between `git add` and `git commit`. Unstaged edits do not matter
+#     to a push, and a loop box keeps a few all day, so the tree need not be clean;
+#   - the oldest unpushed commit has reached MAX_AGE_MIN, judged by the push path's own function;
+#   - fewer than BULK_ALARM unpushed: a bulk push is never silent (guard-1145), and the loop's close
+#     is where the STRANDED-DEPTH ALARM is read;
+#   - tick_claim_probe.py --pusher licenses it: a loop whose own close pushes the shared branch runs
+#     here and no worker Body does. A worker Body publishes a worker ref and the reducer merges it,
+#     so a tick that pushed the shared branch from a worker box would carry that Body's commits
+#     past the reducer.
+# An index.lock and a MERGE_HEAD are refused before this runs. A rejected push is logged and never
+# merged: a merge under a running loop is the loop's.
+_ip_oldest_unpushed_age_min() {
+  local _ct _now _age
+  _ct="$(git -C "$REPO" log "$UPSTREAM..$BRANCH" --format=%ct 2>/dev/null | tail -n 1 || echo "")"
+  case "$_ct" in
+    ''|*[!0-9]*) printf '0\n';;
+    *) _now="$(date +%s)"; _age=$(( (_now - _ct) / 60 )); [ "$_age" -lt 0 ] && _age=0; printf '%s\n' "$_age";;
+  esac
+}
+_IP_TICK_PUSHER_WHY=""
+_ip_tick_pusher() {  # 0 only when the probe answers `pusher`; any other answer, or none, is no licence
+  local _out _verdict
+  if [ -n "${ITERATION_PUSH_CLAIM_PROBE:-}" ]; then
+    _out="$(bash "$ITERATION_PUSH_CLAIM_PROBE" --repo "$REPO" --pusher)"
+  else
+    _out="$(python3 "$SCRIPT_DIR/tick_claim_probe.py" --repo "$REPO" --pusher)"
+  fi
+  _out="${_out%%$'\n'*}"
+  _IP_TICK_PUSHER_WHY="${_out:-no answer}"
+  _verdict="${_out%% *}"
+  [ "$_verdict" = pusher ]
+}
+_ip_tick_push_ok() {  # reads _FF_AHEAD; 0 when the tick may hand the push path this branch
+  local _age _rc
+  case "$MAX_AGE_MIN" in ''|*[!0-9]*) return 1;; esac
+  _age="$(_ip_oldest_unpushed_age_min)"
+  [ "$_age" -ge "$MAX_AGE_MIN" ] || return 1   # a young commit is the common case, and it is quiet
+  git -C "$REPO" --no-optional-locks diff --cached --quiet; _rc=$?   # staged: a session is between add and commit
+  if [ "$_rc" -ne 0 ]; then
+    if [ "$_rc" -eq 1 ]; then
+      log "ff-only tick: oldest unpushed commit is ${_age}m old (>= ${MAX_AGE_MIN}m), but something is staged, so a session is mid-commit — not pushing"
+    else
+      log "ff-only tick: oldest unpushed commit is ${_age}m old (>= ${MAX_AGE_MIN}m), but git diff --cached failed rc=${_rc} — not pushing"
+    fi
+    return 1
+  fi
+  if [ "$_FF_AHEAD" -ge "$BULK_ALARM" ]; then
+    log "ff-only tick: ${_FF_AHEAD} unpushed commit(s) >= ${BULK_ALARM}, oldest ${_age}m old — a bulk push is never silent (guard-1145), so the tick leaves it to the loop's close and its STRANDED-DEPTH ALARM"
+    return 1
+  fi
+  if ! _ip_tick_pusher; then
+    log "ff-only tick: oldest unpushed commit is ${_age}m old (>= ${MAX_AGE_MIN}m), but this box is not licensed to push the shared branch from a tick: ${_IP_TICK_PUSHER_WHY}"
+    return 1
+  fi
+  log "ff-only tick: ${_FF_AHEAD} ahead, 0 behind, oldest unpushed ${_age}m old (>= ${MAX_AGE_MIN}m), nothing staged; claim probe: ${_IP_TICK_PUSHER_WHY} — handing the push to the loop's own push path (g-115-12523)"
+  return 0
+}
 if [ "$FF_ONLY" = 1 ]; then
   if [ -e "$GITDIR/MERGE_HEAD" ]; then
     log "ff-only tick: a merge is in progress (MERGE_HEAD) — log only"; soft_exit 0
@@ -976,6 +1217,16 @@ if [ "$FF_ONLY" = 1 ]; then
   for _FF_N in "$_FF_BEHIND" "$_FF_AHEAD"; do
     case "$_FF_N" in ''|*[!0-9]*) log "ff-only tick: cannot count HEAD against $UPSTREAM — log only"; soft_exit 1;; esac
   done
+  # The age floor, without a close (): when the push path may take this branch, the chain
+  # below is skipped, NO_PUSH is cleared and the push path at the bottom of the script runs. The
+  # 0-behind count here holds only for this instant: a fetch that lands while the licence is asked
+  # moves $UPSTREAM, so the push path refuses to integrate for a tick at its own count ().
+  # The loop's bookkeeping about an integrate is left to the loop (see _IP_TICK_PUSH further down).
+  _IP_TICK_PUSH=0
+  if [ "$_FF_BEHIND" -eq 0 ] && [ "$_FF_AHEAD" -gt 0 ] && _ip_tick_push_ok; then
+    _IP_TICK_PUSH=1; NO_PUSH=0
+  fi
+  if [ "$_IP_TICK_PUSH" != 1 ]; then   # not re-indented: the chain below is unchanged
   # _FF_WHY names the two shapes a fast-forward cannot take.
   _FF_WHY=""
   if [ -n "$_FF_DIRTY" ]; then
@@ -1012,6 +1263,7 @@ if [ "$FF_ONLY" = 1 ]; then
     log "ff-only tick: merge --ff-only refused rc=${_FF_RC} — log only: $(printf '%s' "$_FF_OUT" | tail -n 1)"
     soft_exit 1
   fi
+  fi   # [ "$_IP_TICK_PUSH" != 1 ]
 fi
 
 # --- Integrate-defer streak escalation () ---------------------------
@@ -1319,7 +1571,7 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
       dpaths="${2:-}"
       [ -z "$dpaths" ] && dpaths="(not recorded — read the 'git blocked on:' line above)"
       log "═══ REPEATING INTEGRATE DEFER — ESCALATION REQUIRED (g-115-6934) ═══"
-      log "The last ${n} integrate attempts since ${since} ALL deferred on the SAME non-transient blocker (shape=${1:-unknown}, behind=${dbehind}). Blocking path(s): ${dpaths}. Retrying can NEVER clear this and every peer fix stays concealed behind the blocked merge — origin may ALREADY carry the fix this box is refusing to integrate. CALLER MUST ESCALATE NOW: (1) post a coordination-board escalation naming those path(s) + behind=${dbehind} + this box; (2) worker Body: append an sq-013 observation to spark_capture so the reducer files an Unblock — reducer: file the Unblock directly. Then continue the cycle on local code. For shape=dirty-defer the remedy is to CLEAR the named path(s); for shape=durable-crossagent-defer clearing DESTROYS a partner's unpushed work (g-115-6145) — follow the sanctioned superset-proof procedure in the streak hint below instead."
+      log "The last ${n} integrate attempts since ${since} ALL deferred on the SAME non-transient blocker (shape=${1:-unknown}, behind=${dbehind}). Blocking path(s): ${dpaths}. Retrying can NEVER clear this and every peer fix stays concealed behind the blocked merge — origin may ALREADY carry the fix this box is refusing to integrate. CALLER MUST ESCALATE NOW: (1) post a coordination-board escalation naming those path(s) + behind=${dbehind} + this box; (2) worker Body: append an sq-013 observation to spark_capture so the reducer files an Unblock — reducer: file the Unblock directly. Then continue the cycle on local code. For shape=dirty-defer the remedy is to CLEAR the named path(s), and on a worker Body only that Body can: an earlier unit's leftovers go through 'bash core/scripts/worker-own-merge.sh clear-leftovers <paths>' (worker-loop-rare-branches.md, Merge escalation; g-115-16338); for shape=durable-crossagent-defer clearing DESTROYS a partner's unpushed work (g-115-6145) — follow the sanctioned superset-proof procedure in the streak hint below instead."
       printf '%s\n' "$since" >"$dmk" 2>/dev/null || true
     fi
   fi
@@ -2673,6 +2925,13 @@ _ip_tree_index_gate() {
 # non-fast-forward forever (the 2026-07-03 divergence wedge).
 BEHIND="$(git -C "$REPO" rev-list --count "$BRANCH..$UPSTREAM" 2>/dev/null || echo 0)"
 case "$BEHIND" in ''|*[!0-9]*) BEHIND=0;; esac
+# The tick's push () never integrates (). It was licensed on a 0-behind count
+# taken before the claim probe ran, and a fetch that lands while the probe runs moves $UPSTREAM. A
+# merge under a running loop is the loop's, as for a rejected push below.
+if [ "${_IP_TICK_PUSH:-0}" = 1 ] && [ "$BEHIND" -gt 0 ]; then
+  log "ff-only tick: $UPSTREAM is now ${BEHIND} commit(s) ahead of $BRANCH, though this tick counted 0 behind before asking the licence — nothing merged, nothing pushed; the loop's own integrate, or the next tick, takes it from here (g-115-15939)"
+  soft_exit 1
+fi
 if [ "$BEHIND" -gt 0 ]; then
   if [ "$DRY_RUN" = 1 ]; then
     log "dry-run: origin/$BRANCH is ${BEHIND} ahead of local — WOULD merge before pushing"
@@ -2770,6 +3029,11 @@ if [ "$BEHIND" -gt 0 ]; then
   fi
 fi
 
+# The tick's age-floor push () integrated nothing, so the four steps from here to the push
+# decision are the loop's own bookkeeping about an integrate and are the loop's to see: the
+# store-regression scan prints its directive where the loop reads it and moves a watermark that is the
+# loop's, and the streak is the loop's. A tick consumes none of them, as a tick-driven integrate does not.
+if [ "${_IP_TICK_PUSH:-0}" != 1 ]; then
 # Integrate did not defer this iteration (merged clean, self-healed, or none
 # was needed) — clear the consecutive-failure streak (). Skipped in
 # dry-run: nothing was proven, so a real streak must survive it.
@@ -2786,6 +3050,7 @@ _ip_store_regression_check
 # : then register the orphan experience .md files that landed since the last pass.
 # After the merge on purpose: the files it just delivered are what this step exists to index.
 _ip_experience_reconcile
+fi   # [ "${_IP_TICK_PUSH:-0}" != 1 ]
 
 # --no-push: the fetch+integrate above IS the whole job. Exit before the push
 # decision (). This is the session-start continuity pull for
@@ -2858,12 +3123,7 @@ fi
 # AHEAD=54 (more than double the cap) for 6.2h with this alarm firing every
 # single iteration and nobody acting on it. The accumulation was NOT silent;
 # the count simply did not convey urgency the way an elapsed time does.
-OLDEST_CT="$(git -C "$REPO" log "$UPSTREAM..$BRANCH" --format=%ct 2>/dev/null | tail -n 1 || echo "")"
-AGE_MIN=0
-case "$OLDEST_CT" in
-  ''|*[!0-9]*) AGE_MIN=0;;
-  *) NOW_CT="$(date +%s)"; AGE_MIN=$(( (NOW_CT - OLDEST_CT) / 60 )); [ "$AGE_MIN" -lt 0 ] && AGE_MIN=0;;
-esac
+AGE_MIN="$(_ip_oldest_unpushed_age_min)"   # the tick's age floor reads the same function ()
 
 # Stranded-depth alarm ( user correction). A push-blocked window
 # (read-only deploy key rb-3236/guard-1021, disabled push, repeated fail-soft)
@@ -2874,8 +3134,7 @@ esac
 # lands in iteration-close stdout where the loop LLM must act on it (fix the
 # push pipe or notify the user — never let depth keep growing). Alarm only;
 # never blocks or defers the push itself.
-BULK_ALARM="${ITERATION_PUSH_BULK_ALARM:-25}"
-case "$BULK_ALARM" in ''|*[!0-9]*) BULK_ALARM=25;; esac
+# BULK_ALARM is set with the other thresholds at the top: the out-of-loop tick reads it too ().
 if [ "$AHEAD" -ge "$BULK_ALARM" ]; then
   log "⚠ STRANDED-DEPTH ALARM: ${AHEAD} unpushed commit(s) >= ${BULK_ALARM} on ${BRANCH}, oldest $(( AGE_MIN / 60 ))h$(( AGE_MIN % 60 ))m old — bulk-push side-effect risk (stale store bases, g-115-2362 class). ACT NOW: if pushes are failing, fix the credential/remote (rb-3236/guard-1021); if the INTEGRATE is wedged on a merge conflict that ALSO blocks the push (non-fast-forward), read the integrate log above and resolve it — that is the g-115-4253 shape; if push is deliberately disabled, notify the user of the growing backlog. Do NOT let depth grow to another 281-commit unwedge (g-115-2398)."
 fi
@@ -2908,6 +3167,14 @@ PUSH_RC=$?
 if [ "$PUSH_RC" -eq 0 ]; then
   log "push OK: origin/${BRANCH} now at $(git -C "$REPO" rev-parse --short "$UPSTREAM" 2>/dev/null || echo '?')"
   soft_exit 0
+fi
+
+# The tick's age-floor push () never recovers a rejected push: the recovery below MERGES,
+# and a merge under a running loop is the loop's. Rejected here means origin moved after this tick's
+# fetch, or the loop pushed first; the loop's own integrate, or the next tick, takes it from here.
+if [ "${_IP_TICK_PUSH:-0}" = 1 ]; then
+  log "ff-only tick: push FAILED (rc=${PUSH_RC}) — nothing was merged; the loop's own integrate, or the next tick, takes it from here: $(printf '%s' "$PUSH_OUT" | tail -n 1)"
+  soft_exit 1
 fi
 
 # --- Push-race recovery (, rb-3970 phantom window) -----------------

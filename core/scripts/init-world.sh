@@ -302,6 +302,14 @@ rules: []
 sentinels: []
 EOF
 fi
+if seed_needed "$WORLD/config/tick-jobs.yaml"; then cat > "$WORLD/config/tick-jobs.yaml" << 'EOF'
+# Scripts this world runs on a wall-clock cadence, per box (WORLD overlay). Read by
+# core/scripts/world-jobs-tick.py, which iteration-close.sh and worker-cycle-preamble.sh tick.
+# jobs: [{name, script (relative to world/scripts/), args, interval_minutes, timeout_s, agents, enabled}]
+# Empty = nothing runs. Schema and trust model: core/config/conventions/world-tick-jobs.md
+jobs: []
+EOF
+fi
 echo "  Seeded world/config/ stub overlay files (empty defaults)"
 
 # --- 2. Domain verification checklist ---

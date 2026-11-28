@@ -108,7 +108,7 @@ def _run(monkeypatch, capsys, goals, pq=None, msgs=None,
     monkeypatch.setattr(hbdj, "_read_board", lambda ch, since: (msgs or [], board_err))
     monkeypatch.setattr(hbdj, "_read_question_goals", lambda: (qgoals or {}, qgoal_err))
     monkeypatch.setattr(hbdj, "_now", lambda: hbdj.parse_naive_iso(now))
-    monkeypatch.setattr(hbdj, "_agent_roster", lambda: set(roster))
+    monkeypatch.setattr(hbdj, "_agent_roster", lambda: (set(roster), None))
     monkeypatch.setattr(sys, "argv", ["human-blocked-defer-join.py", *argv])
     rc = hbdj.main()
     return rc, json.loads(capsys.readouterr().out)
@@ -953,3 +953,49 @@ def test_a_slug_that_merely_ends_in_pq_is_not_a_token(monkeypatch, capsys):
     g = _goal("g-1", "human_blocked: relay_down foo-pq:real", cite=False)
     _, res = _run(monkeypatch, capsys, [g], pq={"pq-real": "answered"})
     assert res["records"] == []
+
+
+# ── Back-port of two ZDS behaviours the fleet copy lacked ( outcome 3) ──
+
+def test_unreadable_roster_keeps_the_deterministic_signal_and_says_so(monkeypatch, capsys):
+    """A plumbing fault must not decide a verdict (guard-1562): with the roster unreadable the
+    agent-vs-human check cannot run, so the signal stays deterministic but says it DID NOT RUN."""
+    goals = [_goal("g-1", "human_blocked: relay_down waiting on pq-real.")]
+    pq = {"pq-real": hbdj._Status("answered", "alpha")}
+    _run(monkeypatch, capsys, [], pq={})  # warm the harness; the next patch overrides the roster
+    monkeypatch.setattr(hbdj, "_agent_roster", lambda: (set(), "roster unreadable: boom"))
+    monkeypatch.setattr(hbdj, "_read_goals", lambda source: ([g for g in goals if g["_source"] == source], None))
+    monkeypatch.setattr(hbdj, "_read_pending_questions", lambda: (pq, None))
+    monkeypatch.setattr(hbdj, "_read_board", lambda ch, since: ([], None))
+    monkeypatch.setattr(hbdj, "_read_question_goals", lambda: ({}, None))
+    monkeypatch.setattr(sys, "argv", ["human-blocked-defer-join.py", "--output", "json"])
+    hbdj.main()
+    res = json.loads(capsys.readouterr().out)
+    sig = _sig(res, "g-1")["pq_answered"]
+    assert sig["confidence"] == "deterministic" and "DID NOT RUN" in sig["detail"]
+    assert res["roster_error"] == "roster unreadable: boom"
+
+
+def test_a_readable_roster_carries_no_roster_error_and_no_caveat(monkeypatch, capsys):
+    goals = [_goal("g-1", "human_blocked: relay_down waiting on pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={"pq-real": hbdj._Status("answered", "owner")})
+    assert res["roster_error"] is None
+    assert "DID NOT RUN" not in _sig(res, "g-1")["pq_answered"]["detail"]
+
+
+def test_close_artifact_count_is_reported_every_run(monkeypatch, capsys):
+    """guard-1349: pq_closed_by_agent is the population that used to count as deterministic;
+    unreported, the fix would look like the defects had simply vanished."""
+    goals = [_goal("g-1", "human_blocked: relay_down waiting on pq-real.")]
+    _, res = _run(monkeypatch, capsys, goals, pq={"pq-real": hbdj._Status("answered", "alpha")})
+    assert res["close_artifact_count"] == 1 and res["deterministic_count"] == 0
+    _, res0 = _run(monkeypatch, capsys, goals, pq={"pq-real": hbdj._Status("answered", "owner")})
+    assert res0["close_artifact_count"] == 0 and res0["deterministic_count"] == 1
+
+
+def test_a_roster_read_failure_is_returned_as_an_error_not_an_empty_clean_roster(monkeypatch):
+    def boom():
+        raise OSError("boom")
+    monkeypatch.setattr(hbdj, "agents_root", boom)
+    roster, err = hbdj._agent_roster()
+    assert roster == set() and err == "roster unreadable: boom"

@@ -241,6 +241,30 @@ def test_test_scan_finds_content_pins_and_separates_path_fixtures(m):
     assert "CONTENT-PIN" in kinds
 
 
+def test_test_scan_sees_a_rule_read_through_path_segments(m, tmp_path, monkeypatch):
+    """A test that reads a RULE through path segments off `<name>.parents[N]` is a
+    content pin. Until 2026-11-26 the scan reported no pin on any rule: its anchor
+    list lacked names like SCRIPT, it resolved every segment-form match as a skill,
+    and a rule's `<name>.md` segment never matched (test_proc_match_cross_platform.py
+    pins `proc-match.sh` in a rule and was invisible)."""
+    rule = tmp_path / ".claude" / "rules" / "some-rule.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_text("text\n", encoding="utf-8")
+    tests = tmp_path / "core" / "scripts" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "test_reads_rule.py").write_text(
+        "SCRIPT = Path(__file__)\n"
+        "def test_x():\n"
+        '    rule = SCRIPT.parents[2] / ".claude" / "rules" / "some-rule.md"\n'
+        '    text = rule.read_text(encoding="utf-8")\n'
+        '    assert "a-needle" in text\n', encoding="utf-8")
+    monkeypatch.setattr(m, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(m, "TEST_GLOBS", ("core/scripts/tests/*.py",))
+    rows = m.scan_tests()
+    assert [(r["target"], r["verdict"], r["needles"]) for r in rows] == [
+        (".claude/rules/some-rule.md", "CONTENT-PIN", ["a-needle"])]
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 def _run(*args):
@@ -266,12 +290,20 @@ def test_cli_json_is_parseable_and_carries_controls():
 
 
 def test_cli_file_scope_narrows_the_result():
-    """The sibling's actual call. A rule file with no pins must say so
-    plainly, because that verdict is what unblocks an 81 KB shrink."""
-    r = _run("--file", ".claude/rules/run-full-suite-after-deep-code.md")
+    """The sibling's actual call: the scope narrows to the file's own pins and
+    names each one. Until 2026-11-26 this asserted the rule had NO test pins,
+    which was the scanner's blind spot (see
+    test_test_scan_sees_a_rule_read_through_path_segments): a shrink made on that
+    verdict broke the one test that reads the rule. Names no test file, so a
+    later diet that removes the pin does not turn this red."""
+    target = ".claude/rules/run-full-suite-after-deep-code.md"
+    r = _run("--file", target)
     assert r.returncode == 0, r.stderr
     assert "no verify-learning pin reads this target" in r.stdout
-    assert "TEST FILES reading this target: none" in r.stdout
+    assert "TEST FILES reading this target" in r.stdout
+    pins = [ln.strip() for ln in r.stdout.splitlines()
+            if ln.strip().startswith(("[CONTENT-PIN]", "[PATH-FIXTURE]"))]
+    assert all(ln.endswith(f"-> {target}") for ln in pins), pins
 
 
 def test_cli_file_scope_does_not_attribute_global_unresolved_tokens():

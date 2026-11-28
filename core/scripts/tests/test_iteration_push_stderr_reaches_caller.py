@@ -212,12 +212,14 @@ def test_iteration_close_invokes_the_push_unredirected(tmp_path):
         "no bash invocation of iteration-push.sh found in iteration-close.sh — "
         "the extraction anchor has drifted; fix the anchor, do not delete the test"
     )
-    # Anti-vacuity: a second call site added later must fail loudly rather than
-    # ride along unchecked, since this test would otherwise only cover the first.
-    assert len(calls) == 1, (
-        f"expected exactly 1 invocation, found {len(calls)}: {calls!r}. "
+    # Anti-vacuity: a call site added later must fail loudly rather than ride
+    # along unchecked. Two are known: the loop close's push, and the worker
+    # close's carrier publish (), whose stderr reaches the loop too.
+    assert len(calls) == 2, (
+        f"expected exactly 2 invocations, found {len(calls)}: {calls!r}. "
         f"A new call site needs its own redirect assertion."
     )
+    assert sum("--publish-worker" in c for c in calls) == 1, calls
     for line in calls:
         assert not re.search(r"2\s*>", line), (
             f"iteration-close redirects iteration-push's stderr, silencing the "

@@ -316,6 +316,20 @@ be released with `--source agent` or it outlives the session.
    an observer session cannot take a goal from the live loop, but the loop can
    take one from a dormant observer.
 
+   **Fresh-claim window** (g-115-8090): a claim by another session of the same
+   agent that is younger than `_FRESH_CLAIM_GRACE_S` (300 s, `aspirations_write.py`)
+   is refused with the same 409 whatever the probes say. The claim record reaches
+   another box before the holder's heartbeat and in-flight row do, so the probes
+   read a Body as dormant exactly when it has just claimed (five measured
+   double-claims, 3 to 32 s apart). First writer wins inside the window; a
+   genuinely dormant holder is taken over once its claim is older. The take-over
+   ledger row (`claim-cross-session-takeover`) carries `context.displaced_claim_age_s`:
+   after a daemon restart, a row below 300 is the window failing. A claim that
+   fails on the lock (`write_failed`, "Could not acquire lock") now ends with a
+   lock-free read of the goal (`status`, `claimed_by`, `claimed_by_sid`,
+   `claimed_at`), so a caller can tell a goal a peer holds from one that was only
+   contended.
+
    The probe **fails open on every ambiguous path**, and that asymmetry is
    load-bearing (same reasoning as
    `.claude/rules/check-team-state-before-silent.md`): a FRESH heartbeat is
@@ -486,6 +500,9 @@ When `goal-selector.sh` selects a goal, its output includes `"source": "world"` 
 - **A reopen survives the goal merge (data layer enforced, 2026-11-19 — g-115-15270):**
   - The same merge settles each goal in `coordination_merge._merge_goal`, where a status in the merge's terminal set (`completed`, `skipped`, `expired`) dominates a non-terminal one, so a copy that never saw a close cannot revert it. On its own that rule also put the close back over deliberate reopens. So an update-goal writer that moves a goal that is not recurring out of any of the five terminal statuses stamps `reopened_at`, and when two copies carry different stamps, the copy with the newer stamp decides the merged status: a close made on a copy that never saw the reopen loses to the reopen. Equal stamps, or none on either copy, keep the terminal-set rule. Neither rule applies to a recurring goal: it is never stamped, and the merge keeps the status of its base copy (the newer `last_modified`).
   - Field rules, the two writers, malformed stamps and the rollout window: `goal-schemas.md` § Reopen Stamp Field.
+- **A blocker edge survives the goal merge (data layer enforced, 2026-11-24 — g-115-15406):**
+  - The stale-blocker cascades drop a finished goal from its dependents' `blocked_by` and leave their `last_modified` alone, so the base pick of `coordination_merge._merge_goal` could not order an amended copy against its stale ancestor, and a merge put a removed blocker back (measured: 161.5 s after the removal). Every writer of `blocked_by` or `blocked_since` now stamps `amended_fields[<field>]` in the same mutation, and when two copies carry different stamps for a field the copy with the later stamp decides it, absence included. Equal stamps, or none, keep the base pick.
+  - Field rules, the writers, what is left to the base pick and the rollout window: `goal-schemas.md` § Per-Field Amendment Stamps.
 
 ## Intent-Satisfied Closure
 

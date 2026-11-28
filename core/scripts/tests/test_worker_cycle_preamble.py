@@ -13,7 +13,8 @@ reaches the real world, the git tree or a daemon:
   3. parked: park-due rc 1 ends on PARK_WAIT with its seconds and waiter line; rc 0 and an
      error both continue (fail toward polling, as the skill says);
   4. the reducer poll's rc 1 ends on PARK; no other phase's rc is ever branched on;
-  5. iteration-push's escalation headline (it logs to STDERR) is caught and named first;
+  5. iteration-push's escalation headline (it logs to STDERR) is caught and named first, and a
+     live integrate streak (2+) is named on every cycle, with the paths git blocked on;
   6. an unrecognised body_state and a missing manifest resolve toward running;
   7. the light-prime sentinel decides which half the directive names;
   8. each phase's output is kept in the session's scratch home; with no session bound
@@ -58,6 +59,7 @@ PHASES = [
     "agent-watchdog.py --tick",
     "gate-firings-flush.sh",
     "trigger-firings-flush.sh",
+    "world-jobs-tick.py --tick --source worker-preamble",
     "worker_reducer_liveness.py",
 ]
 PARK_DUE = f"body-manifest.py park-due --sid {SID} --agent {AGENT}"
@@ -236,6 +238,46 @@ def test_the_escalation_headline_on_stderr_is_caught_and_named_first(tmp_path, l
     last = _last(cp)
     assert last.startswith(f"PREAMBLE_NEXT={kind} escalation=yes -- first Read "), last
     assert last.index('"Merge escalation"') < last.index(branch)
+
+
+STREAK_DEFER = "[iteration-push] merge DEFERRED (rc=1) — git blocked on: core/scripts/a.py core/scripts/b.py\n"
+
+
+def _streak(root: Path, content: str | None) -> None:
+    """A git dir for the staged root, holding iteration-push's streak file when content is given."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    if content is not None:
+        (root / ".git" / "iteration-push-defer-streak").write_text(content, encoding="utf-8")
+
+
+def test_a_live_integrate_streak_is_named_every_cycle_with_its_paths(tmp_path):
+    """: the headline prints once per streak; a streak it did not end is still
+    named on every later cycle, with the paths git blocked on, and raises the escalation."""
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    _streak(root, "12 2026-11-27T11:21:06 dirty-defer\n")
+    _set(stubs, "iteration-push.sh", err=STREAK_DEFER)
+    cp = _run(root, stubs)
+    assert [ln for ln in cp.stdout.splitlines() if ln.startswith("phase -0.3 integrate streak:")] == [
+        "phase -0.3 integrate streak: 12 failed in a row since 2026-11-27T11:21:06, shape=dirty-defer,"
+        " blocked on: core/scripts/a.py core/scripts/b.py"]
+    assert "ESCALATION REQUIRED" not in cp.stdout  # no headline this cycle: the streak alone raised it
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=SELECT escalation=yes -- first Read "), last
+    assert '"Merge escalation"' in last
+    assert "shape=dirty-defer" in RARE.read_text(encoding="utf-8"), "the section lost the branch the line names"
+
+
+@pytest.mark.parametrize("content", [None, "1 2026-11-27T11:21:06 dirty-defer\n", "garbage\n", ""])
+def test_no_streak_or_a_single_defer_raises_nothing(tmp_path, content):
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    _streak(root, content)
+    _set(stubs, "iteration-push.sh", err=STREAK_DEFER)
+    cp = _run(root, stubs)
+    assert "integrate streak" not in cp.stdout
+    assert "integer expression" not in cp.stderr  # an unreadable count is no streak, and no error either
+    assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
 
 
 def test_a_box_that_predates_the_pull_flag_says_so_and_continues(tmp_path):

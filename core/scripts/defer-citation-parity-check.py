@@ -38,6 +38,14 @@ extractor and the goal reader are imported from `defer-recheck.py` by path.
 That coupling is deliberate: if the patterns widen, this check must widen with
 them in the same commit, automatically.
 
+A DEFER THE PRECONDITION LANE OWNS IS NOT A FINDING (g-115-13342).
+`precondition-defer-recheck.py` clears a `precondition_unmet:` defer once every
+structured precondition passes, so when those predicates cover every goal id the
+text names, nothing is frozen and the row is counted under
+`covered_by_structured_predicates` instead of flagged. The cover test is that
+lane's own `_uncovered_gate_refs` (its tokenizer included), loaded by path like
+the extractor: an id no predicate carries still flags.
+
 REPORT-ONLY BY DESIGN, and no `--apply` may be added. Rewriting someone's
 defer_reason to insert a citation is a narrative edit to a field whose text is
 load-bearing evidence (guard-5228: update-goal REPLACES), and picking WHICH of
@@ -133,15 +141,34 @@ NEVER_AUTO_CLEARS = ("human_blocked:",)
 TERMINAL = {"completed", "skipped", "expired", "superseded", "decomposed"}
 
 
-def _load_defer_recheck():
-    """Import defer-recheck.py by path — its filename is not a module name."""
-    path = SCRIPT_DIR / "defer-recheck.py"
-    spec = importlib.util.spec_from_file_location("defer_recheck_ssot", str(path))
+def _load_sibling(filename: str, module_name: str):
+    """Import a sibling script by path — a hyphenated filename is not a module name."""
+    path = SCRIPT_DIR / filename
+    spec = importlib.util.spec_from_file_location(module_name, str(path))
     if spec is None or spec.loader is None:
         raise RuntimeError(f"cannot load {path}")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _covered_by_structured_predicates(lane, goal, reason, captured) -> bool:
+    """True when the precondition lane owns this defer and no named id is outside
+    it (g-115-13342).
+
+    The prefix test and the dict-with-"type" filter are the lane's own; its status,
+    age and time-gate filters only delay it. A partial capture is stricter: defer-recheck clears it on the captured ids
+    alone, after which only the selector holds the goal, and the selector drops
+    `selector_skip` predicates, so those cannot cover anything there.
+    """
+    verification = goal.get("verification")
+    if not reason.startswith("precondition_unmet:") or not isinstance(verification, dict):
+        return False
+    preds = [p for p in verification.get("preconditions") or []
+             if isinstance(p, dict) and "type" in p]
+    if captured:
+        preds = [p for p in preds if not p.get("selector_skip")]
+    return bool(preds) and not lane._uncovered_gate_refs(reason, preds, goal.get("id"))
 
 
 def main() -> int:
@@ -152,7 +179,8 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        ssot = _load_defer_recheck()
+        ssot = _load_sibling("defer-recheck.py", "defer_recheck_ssot")
+        lane = _load_sibling("precondition-defer-recheck.py", "precondition_lane_ssot")
     except Exception as e:  # noqa: BLE001 - a detector never fails the battery
         print(json.dumps({"error": f"ssot import failed: {e}",
                           "flagged": 0, "blind": True}))
@@ -176,6 +204,7 @@ def main() -> int:
     asserting = 0
     no_capture = []
     partial_capture = []
+    covered = []
 
     for g in goals:
         if (g.get("status") or "").lower() in TERMINAL:
@@ -228,6 +257,9 @@ def main() -> int:
             "captured": captured,
             "missed": missed,
         }
+        if _covered_by_structured_predicates(lane, g, reason, captured):
+            covered.append(row)
+            continue
         (partial_capture if captured else no_capture).append(row)
 
     flagged = len(no_capture) + len(partial_capture)
@@ -245,6 +277,8 @@ def main() -> int:
         "partial_capture_count": len(partial_capture),
         "no_capture": no_capture,
         "partial_capture": partial_capture,
+        "covered_by_structured_predicates_count": len(covered),
+        "covered_by_structured_predicates": covered,
         "remedy": ("rewrite the defer so the dependency reads `depends on: "
                    "<goal-id>` (or `blocked on <goal-id>` / `<goal-id> lands`) "
                    "— guard-7217. Report-only: no --apply exists by design."),
@@ -253,10 +287,14 @@ def main() -> int:
     if args.output == "human":
         print(f"[defer-citation-parity] scanned={scanned} defers={defers_total} "
               f"citing={defers_naming_an_id} FLAGGED={flagged} "
-              f"(no-capture {len(no_capture)}, partial {len(partial_capture)})")
+              f"(no-capture {len(no_capture)}, partial {len(partial_capture)}) "
+              f"covered-by-predicates={len(covered)}")
         for row in no_capture + partial_capture:
             print(f"  {row['goal_id']} ({row['source']}, {row['priority']}) "
                   f"mentions {row['mentioned']} captured {row['captured']}")
+        if covered:
+            print("  covered by structured predicates: "
+                  + ", ".join(str(row["goal_id"]) for row in covered))
     else:
         print(json.dumps(report, indent=2))
     return 0

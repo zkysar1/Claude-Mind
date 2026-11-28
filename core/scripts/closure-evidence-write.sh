@@ -715,6 +715,20 @@ if [[ -n "$STAGE_FILE" && "$_rec" -eq 0 ]]; then
     echo "$PREFIX ⚠ could not stage the note for $GOAL_ID at '$STAGE_FILE'; writing it directly." >&2
 fi
 
+# What a landed note write printed, without the goal record it echoes ().
+# The capture below merges the writer's stderr, so it holds its warnings and its
+# precondition line as well as the record, the whole goal as indent=2 JSON. Until
+# 2026-11-28 the record was re-emitted verbatim "for callers reading its record echo";
+# none did, and inside a close it was one of up to seven copies that pushed the
+# close's verdict past the tool-output cap. record_echo_digest.py keeps every line
+# that is not a goal record; the caller's next line says what landed. A failure of
+# the digest prints the capture whole, as before.
+_ce_show_write_output() {
+    [[ -n "$1" ]] || return 0
+    printf '%s\n' "$1" | $PYLAUNCH "$SCRIPT_DIR/record_echo_digest.py" --label "$PREFIX" \
+        || printf '%s\n' "$1"
+}
+
 # . THE RECURRING SUPERSEDE WAS REFUSED BY THE SHRINK FLOOR. The
 # supersede above composed a note under 25% of the prior one and field-shrink-guard
 # refused it. The old handler then told the closer THE NARRATIVE IS ON THE RECORD;
@@ -771,7 +785,7 @@ _ce_over_floor() {
                 --override-shrink "$_just" ${_sha:+--expect-sha256 "$_sha"} "$GOAL_ID" outcome_note "$SUMMARY" 2>&1)"
         _rc2=$?
         if [[ "$_rc2" -eq 0 ]]; then
-            printf '%s\n' "$_upd2"
+            _ce_show_write_output "$_upd2"
             echo "$PREFIX supersede of $GOAL_ID outcome_note was refused by field-shrink-guard (prior note ${_prior} chars, floor 25%) and LANDED under the provenance grant (${_ce_grant}) after the prior note was archived to ${_sink} and read back (sha256 ${_asha}). outcome_note written to $GOAL_ID (${#SUMMARY} chars)"
             [[ -n "$_sha" && "$_upd2" != *precondition_checked* ]] \
                 && echo "$PREFIX note: the daemon did not confirm the concurrent-append check on this write (a build predating g-115-10535 ignores it)."
@@ -798,9 +812,9 @@ _upd_out="$(MIND_NOTE_SIGNED=1 bash "$SCRIPT_DIR/aspirations-update-goal.sh" ${S
 _upd_rc=$?
 
 if [[ "$_upd_rc" -eq 0 ]]; then
-    # Re-emit verbatim: capturing must not silence the writer for callers that
-    # were reading its record echo before this change.
-    printf '%s\n' "$_upd_out"
+    # The writer's warnings are re-emitted; its goal-record echo is not (see
+    # _ce_show_write_output). The line below says what landed.
+    _ce_show_write_output "$_upd_out"
     # : the DEFERRED path must not report as a plain write. There,
     # SUMMARY is the PRESERVED note plus the stamp -- so "outcome_note written
     # to X (N chars)" is true of text the caller never passed, and the caller's

@@ -82,13 +82,12 @@ Before filing ANY owner question (`pending-questions-add.sh`):
     user to do something; a standing grant is the record that they already delegated
     it. This store is authoritative and cheap to read, and the four stores in step 1
     do NOT include it. `bash core/scripts/world-cat.sh conventions/capability-routing.md`
-1b. If step 1a finds nothing, check the **decisions board** for a grant made but not
-    yet materialized into the table:
-    `bash core/scripts/board-read.sh --channel decisions --since 720h`
-    (filter for grant / authorization / "go ahead" / "full permission" language).
-    A hit here means the grant is real but the table is stale — materialize it into
-    `capability-routing.md` as part of this same iteration, so the next agent finds
-    it at 1a instead of re-deriving it from a 30-day board scan.
+1b. If step 1a finds nothing, look for a grant not yet in the table:
+    `bash core/scripts/board-read.sh --channel decisions --since 720h`, the same read of
+    `--channel coordination` with `--tag` owner-directive, user-directive, owner-go, and a
+    grep of `.claude/rules/` for a dated user grant (filter for permission language).
+    A hit means the table is stale — materialize it into
+    `capability-routing.md` this same iteration, so the next agent finds it at 1a.
 2. If found: ATTEMPT it. If succeeds: skip pq-XXX
 3. If fails: file pq-XXX with the attempts and `autonomous_search_done: true` in `--context`
 

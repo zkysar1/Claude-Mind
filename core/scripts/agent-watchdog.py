@@ -5661,6 +5661,130 @@ class ColdSnapshotProbe(Probe):
         self.last_filed = lf if isinstance(lf, (int, float)) else None
 
 
+class GitIndexLockProbe(Probe):
+    """A `.git/index.lock` that outlived the stale bound with no git process
+    (g-115-16245). Every pull and carrier push skips while it exists, and before
+    this probe the only trace was one skip line per call: locks of 61 min and
+    74 h were found by hand. The judgement is _git_index_lock.assess, the same
+    one iteration-push and iteration-commit clear on, so this normally fires only
+    where no loop script removed the lock (removal failed, or none ran). It only
+    reads. A lock that some process may still hold (live-process, holder-alive,
+    unknown) is reported once it is HELD_FACTOR bounds old: a hung hook or a
+    reused pid wedges the box just as silently. One critical event and one
+    deduped box-scoped Investigate goal per lock; a failed filing is retried on
+    the next tick.
+
+    Worker-safe: the checkout and its lock are box-local.
+    """
+
+    name = "git-index-lock"
+    # A held lock is reported later than a stale one: nothing will clear it, but a
+    # long live operation deserves more room. 4 x 900 s is one hour.
+    HELD_FACTOR = 4
+    HELD_STATES = ("live-process", "holder-alive", "unknown")
+
+    def __init__(self, ctx: WatchdogContext) -> None:
+        super().__init__(ctx)
+        self.reported: Optional[list] = None  # identity of the lock already reported
+        self.file_pending = False
+
+    def check(self) -> list[Event]:
+        import _git_index_lock as gil
+        res = gil.assess(str(self.ctx.project_root_path))
+        if res["state"] == "absent":
+            self.reported, self.file_pending = None, False
+        held_long = (res["state"] in self.HELD_STATES and res["age_s"] is not None
+                     and res["age_s"] >= self.HELD_FACTOR * res["min_age_s"])
+        if res["state"] != "stale" and not held_long:
+            return []
+        key = list(res["identity"])
+        new = key != self.reported
+        if not (new or self.file_pending):
+            return []
+        payload = {k: res[k] for k in ("state", "lock", "age_s", "min_age_s", "detail")}
+        goal = self._file_goal(payload)
+        self.reported = key
+        self.file_pending = not (goal.get("filed") or goal.get("dedup"))
+        if not new:
+            return []
+        return [Event(
+            probe=self.name, event="git_index_lock_stale", severity="critical",
+            payload={**payload, "goal": goal},
+            summary=(f"STUCK git index.lock ({payload['state']}): {payload['lock']} - "
+                     f"{payload['detail']}; "
+                     f"this box cannot pull or push while it stays "
+                     f"({goal.get('goal_id') or goal.get('error')})"),
+        )]
+
+    def _file_goal(self, payload: dict) -> dict:
+        """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
+        box = _box_id()
+        origin_signal = (f"investigate:git-index-lock-stale-"
+                         f"{self.ctx.agent_name}-on-{box}")
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            if pf.open_goal_exists(origin_signal, WORLD_DIR, self.ctx.agent_dir):
+                return {"filed": False, "dedup": True, "goal_id": None,
+                        "error": "open goal exists (dedup)"}
+            body = {
+                "title": (f"Investigate: stuck git index.lock on {self.ctx.agent_name}'s "
+                          f"box [{box}] blocks every pull and push"),
+                "priority": "HIGH",
+                "participants": ["agent"],
+                "description": (
+                    f"The watchdog git-index-lock probe on box {box} found "
+                    f"{payload['lock']} (state {payload['state']}): "
+                    f"{payload['detail']}. iteration-push skips "
+                    f"while it exists. ON BOX {box}: (1) read "
+                    f".git/iteration-push.log and .git/index-lock-clear.log; (2) run "
+                    f"python3 core/scripts/_git_index_lock.py check --repo <checkout>; "
+                    f"if it reads stale, find why no loop script removed it (file "
+                    f"ownership, no iteration-push call, an older checkout); if it "
+                    f"reads held, identify that process and why it has not ended; "
+                    f"(3) if the lock is gone, close with what removed it. Auto-filed "
+                    f"by agent-watchdog GitIndexLockProbe (g-115-16245)."),
+                "category": "framework-infrastructure",
+                "origin_signal": origin_signal,
+                "intended_agent": self.ctx.agent_name,
+            }
+            surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
+            if surface:
+                body["work_surface"] = surface
+            from _runtime_bash import BASH as _bash
+            reason = ("GitIndexLockProbe owns exact box-scoped dedup via "
+                      "open_goal_exists(origin_signal); the keyword duplication check "
+                      "would match unrelated git/lock goals (g-115-16245).")
+            proc = subprocess.run(
+                [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
+                 "--source", ESCALATION_SOURCE, "--override-duplication", reason],
+                input=json.dumps(body, ensure_ascii=True),
+                capture_output=True, text=True,
+                cwd=str(self.ctx.project_root_path), timeout=60,
+            )
+            if proc.returncode != 0:
+                return {"filed": False, "goal_id": None,
+                        "error": (proc.stderr or proc.stdout or "non-zero exit").strip()[:200]}
+            try:
+                goal_id = json.loads(proc.stdout).get("id")
+            except (json.JSONDecodeError, AttributeError):
+                goal_id = None
+            return {"filed": True, "goal_id": goal_id, "error": None}
+        except Exception as e:  # noqa: BLE001 — filing failure must not kill the event
+            return {"filed": False, "goal_id": None, "error": f"{type(e).__name__}: {e}"}
+
+    def to_dict(self) -> dict:
+        return {"reported": self.reported, "file_pending": self.file_pending}
+
+    def from_dict(self, state: dict) -> None:
+        if not isinstance(state, dict):
+            return
+        rep = state.get("reported")
+        self.reported = list(rep) if isinstance(rep, list) else None
+        self.file_pending = bool(state.get("file_pending"))
+
+
 # Probes that read ONLY box-level state — daemon port, mirror, clock, memory,
 # store freshness. None of them reads agent-state, running-session-id or
 # runner-heartbeat, so they are correct on a worker Body exactly as written.
@@ -5694,6 +5818,9 @@ WORKER_SAFE_PROBES = frozenset({
     # gate that fails open when a hook child expires is skipped for whichever Body made the
     # call, reducer or not ().
     "hook-expiry",
+    # git-index-lock: the lock is in this box's checkout, and a worker box that
+    # does not commit is where it sat unnoticed ().
+    "git-index-lock",
 })
 
 
@@ -7769,6 +7896,7 @@ def build_probes(ctx: WatchdogContext) -> list[Probe]:
         FreshnessProbe(ctx),
         MirrorWedgeProbe(ctx),
         LockStaleBreakProbe(ctx),
+        GitIndexLockProbe(ctx),
         MemoryHeadroomProbe(ctx),
         GitDriftProbe(ctx),
         SleepChildProbe(ctx),

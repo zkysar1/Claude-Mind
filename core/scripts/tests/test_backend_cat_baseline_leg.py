@@ -21,7 +21,10 @@ Harness: the SHIPPED heredoc, extracted from backend-cat.sh at test time and run
 the way bash runs it (rb-1787, rb-4161), with a fake `storage_backend` module
 ahead of core/scripts on PYTHONPATH so the store side is whatever a test sets.
 Under STORAGE_BACKEND=local the file IS the store, so no real-backend run can
-reach these verdicts.
+reach these verdicts. The fake's `_rel` derives the manifest key from the path
+under the world root, and that root sits outside BC_ROOT, as an external
+WORLD_PATH does: keying by a path relative to BC_ROOT raises here
+(g-115-13070).
 """
 from __future__ import annotations
 
@@ -53,10 +56,11 @@ class _Fake:
 
     def stat(self, path):
         return SimpleNamespace(version=_CFG["etag"], size=_CFG["size"],
-                               mtime_ns=0, plain_md5=None)
+                               mtime_ns=0, plain_md5=_CFG["plain_md5"])
 
     def _rel(self, path):
-        return _CFG["rel"]
+        # keyed under the world root, as the real backend keys it; else it raises
+        return "world/" + Path(path).relative_to(_CFG["world"]).as_posix()
 
 
 def get_backend():
@@ -80,18 +84,21 @@ def box(tmp_path):
     fake = tmp_path / "fake"
     fake.mkdir()
     (fake / "storage_backend.py").write_text(FAKE_BACKEND, encoding="utf-8")
-    world = tmp_path / "world"
+    repo = tmp_path / "repo"  # BC_ROOT
+    repo.mkdir()
+    world = tmp_path / "external-world"  # WORLD_PATH, outside BC_ROOT
     local = world / "audit-reports" / "x.json"
     local.parent.mkdir(parents=True)
     rt = tmp_path / "rt"
     rt.mkdir()
 
     def run(*, store: bytes, local_bytes: bytes, baseline, exit_on_drift=True,
-            etag=None, manifest_text=None, ioencoding="utf-8"):
+            etag=None, plain_md5=None, manifest_text=None, ioencoding="utf-8"):
         local.write_bytes(local_bytes)
         cfg = tmp_path / "cfg.json"
         cfg.write_text(json.dumps({"etag": etag or f'"{_md5(store)}"',
-                                   "size": len(store), "rel": REL}), encoding="utf-8")
+                                   "size": len(store), "world": str(world),
+                                   "plain_md5": plain_md5}), encoding="utf-8")
         manifest = rt / "owncloud-sync-manifest.json"
         if manifest_text is not None:
             manifest.write_text(manifest_text, encoding="utf-8")
@@ -101,7 +108,7 @@ def box(tmp_path):
         env = {**os.environ,
                "BC_SUB": "head", "BC_PATH": str(local), "BC_FRESH": "1",
                "BC_EXIT_ON_DRIFT": "1" if exit_on_drift else "0",
-               "BC_ROOT": str(tmp_path), "BC_WORLD": str(world), "BC_META": "",
+               "BC_ROOT": str(repo), "BC_WORLD": str(world), "BC_META": "",
                "FAKE_BACKEND_CFG": str(cfg), "RUNTIME_DIR": str(rt),
                "PYTHONPATH": os.pathsep.join([str(fake), str(SCRIPTS)]),
                "PYTHONIOENCODING": ioencoding}
@@ -188,6 +195,26 @@ def test_an_unreadable_manifest_never_masks_the_store_compare(box):
     assert r.returncode == 0, r.stderr
     assert "[match]" in r.stdout
     assert "sync manifest unreadable" in _baseline_line(r)
+
+
+# A transport-encoded store: its ETag digests the stored (compressed) bytes, so
+# the compare reads the plaintext md5 the writer recorded in object metadata.
+ENCODED_ETAG = '"0123456789abcdef0123456789abcdef"'
+
+
+@pytest.mark.parametrize("store,local_bytes,rc,local_says,verdict", [
+    (A, A, 0, "[match (plaintext md5", "[AGREE"),
+    (B, A, 3, "(plaintext md5)]", "[STORE-AHEAD"),
+    (A, B, 3, "(plaintext md5)]", "[LOCAL-AHEAD"),
+], ids=["match", "store-ahead", "local-ahead"])
+def test_an_encoded_store_is_compared_by_its_plaintext_md5(
+        box, store, local_bytes, rc, local_says, verdict):
+    r = box(store=store, local_bytes=local_bytes, baseline=_md5(A),
+            etag=ENCODED_ETAG, plain_md5=_md5(store))
+    assert r.returncode == rc, r.stdout + r.stderr
+    local_line = next(l for l in r.stdout.splitlines() if l.startswith("local:"))
+    assert local_says in local_line, local_line
+    assert verdict in _baseline_line(r)
 
 
 def test_without_the_flag_the_line_prints_and_the_exit_is_zero(box):

@@ -7,6 +7,7 @@
 # Usage:
 #   infra-health.sh check <component>         # Probe one component
 #   infra-health.sh check-all                 # Probe all components
+#   infra-health.sh error-check               # Run agents/<agent>/infra-health.yaml's error_check
 #   infra-health.sh status                    # Read current health state
 #   infra-health.sh stale [--hours N]         # List stale components (default: 2h)
 #

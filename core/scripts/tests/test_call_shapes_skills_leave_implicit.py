@@ -479,14 +479,25 @@ def test_journal_append_leaves_a_valid_session_alone(df, agent_dir):
 
 
 def test_journal_append_reports_an_index_add_it_could_not_land(df, agent_dir, tmp_path):
-    """The add used to be `>/dev/null 2>&1 || true`: a refusal vanished and the wrapper printed ok."""
+    """The add used to be `>/dev/null 2>&1 || true`: a refusal vanished and the wrapper printed ok.
+
+    The `bash` shim refuses journal-add.sh and passes every other call to the real bash. On Windows BASH is Git's
+    bin/bash.exe, which puts /mingw64/bin and /usr/bin first on PATH, so the wrapper's nested `bash` never reached
+    the shim (guard-4445). Git's usr/bin/bash.exe keeps PATH as given, with Git's usr/bin after the shim for the
+    coreutils (rb-101630). The shim is LF and quotes BASH, whose Windows path has a space."""
     shim = tmp_path / "shim"
     shim.mkdir()
     (shim / "bash").write_text(
         "#!/bin/sh\ncase \"$1\" in *journal-add.sh) echo '{\"error\":\"validation_failed\",\"message\":\"probe refusal\"}' >&2; exit 1;; esac\n"
-        "exec %s \"$@\"\n" % BASH, encoding="utf-8")
+        "exec '%s' \"$@\"\n" % Path(BASH).as_posix(), encoding="utf-8", newline="\n")
     (shim / "bash").chmod(0o755)
-    res = _journal_run(df, agent_dir, ["--session", "3"], PATH=str(shim) + os.pathsep + os.environ["PATH"])
+    bash, after_shim = BASH, []
+    raw = Path(BASH).parent.parent / "usr" / "bin" / "bash.exe"
+    if sys.platform == "win32" and raw.exists():
+        bash, after_shim = str(raw), [str(raw.parent)]
+    res = _run(df, [bash, str(CORE_SCRIPTS / "journal-append.sh"), "--goal", "g-001-01", "--outcome-class", "routine",
+                    "--summary", "probe", "--session", "3"],
+               MIND_AGENT_DIR=str(agent_dir), PATH=os.pathsep.join([str(shim), *after_shim, os.environ["PATH"]]))
     assert res.returncode == 0, _both(res)            # fail-open stays: the iteration must continue
     assert "journal index add failed for session 3" in res.stderr and "probe refusal" in res.stderr, res.stderr
     assert _journal_rows(df) == []

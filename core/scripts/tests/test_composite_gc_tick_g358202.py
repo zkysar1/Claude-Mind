@@ -579,10 +579,12 @@ def test_the_call_sits_in_the_same_phase_after_the_eviction_tick():
 # below fails SILENTLY when it breaks: a missing post reads as a quiet pass, a repeated post as
 # a busy one, and a post remembered after it failed as one that was delivered.
 
-def runner_line(verdict, anomalies=(), deleted=(), apply=False):
+def runner_line(verdict, anomalies=(), deleted=(), apply=False, pruned=()):
     """The runner's own final line for a result of this shape, built with its functions and not typed by hand."""
     res = R._new_result(apply, 1_760_000_000.0)
     res.update(verdict=verdict, anomalies=list(anomalies), deleted=list(deleted), run_id="run-1" if deleted else None)
+    if pruned:
+        res["prune"] = {"verdict": "applied", "pruned": list(pruned)}
     res["post"] = R.build_post(res)
     return json.dumps(R.summary(res), sort_keys=True)
 
@@ -641,6 +643,32 @@ def test_a_delete_is_posted_as_a_finding(tmp_path):
     argv, body = posts[0]
     assert argv == ["--channel", "coordination", "--type", "finding", "--tags", "composite-gc,deleted"], argv
     assert "deleted 2 orphan segment object(s) in run run-1" in body
+
+
+def test_a_pruned_archive_run_is_posted_as_a_finding(tmp_path):
+    """The prune's line, built with the runner's own functions and read by the tick's router ()."""
+    box = Box(tmp_path)
+    _again(box, runner_line("applied", apply=True, pruned=["20260101T000000Z-0123abcd"]), 0)
+    posts = box.posts()
+    assert len(posts) == 1, posts
+    argv, body = posts[0]
+    assert argv == ["--channel", "coordination", "--type", "finding", "--tags", "composite-gc,deleted"], argv
+    assert "pruned 1 archive run(s)" in body and "20260101T000000Z-0123abcd" in body
+
+
+@pytest.mark.parametrize("anomalies,rc", [pytest.param((), 0, id="finding"), pytest.param(("prune kept 1 planned run(s): x",), 1, id="escalation")])
+def test_a_pass_that_pruned_runs_is_posted_even_when_its_condition_was_posted_today(tmp_path, anomalies, rc):
+    """Removing archive runs is an event, not a standing condition: a post made today under the same key must not hide it."""
+    box = Box(tmp_path)
+    same = runner_line("applied", anomalies, deleted=["a"], apply=True)
+    _again(box, same, rc)
+    _again(box, runner_line("applied", anomalies, deleted=["b"], apply=True, pruned=["20260101T000000Z-0123abcd"]), rc)
+    _again(box, runner_line("applied", anomalies, apply=True, pruned=["20260102T000000Z-89abcdef"]), rc)
+    bodies = [body for _, body in box.posts()]
+    assert len(bodies) == 3, box.log_text()
+    assert "20260101T000000Z-0123abcd" in bodies[1] and "20260102T000000Z-89abcdef" in bodies[2]
+    _again(box, same, rc)
+    assert len(box.posts()) == 3, "without a removal, the same condition is deduplicated again"
 
 
 def test_the_types_and_channel_it_posts_with_are_the_documented_ones():

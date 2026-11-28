@@ -148,6 +148,15 @@ VALUE_FRAMING="$(python3 "$CORE_ROOT/scripts/_value_framing.py" "$OUTCOME" "$WOR
     [[ -n "$VALUE_FRAMING" ]] && echo "Value: $VALUE_FRAMING"
 } >> "$journal_file"
 
+# : a host that shows the journal names a plain view file in
+# JOURNAL_VIEW_FILE (relative to the project root); rewrite it, newest entry
+# first. Unset (the default) writes nothing, and the helper never overwrites a
+# file it did not generate (conventions/journal.md). Fail-open.
+if [[ -n "${JOURNAL_VIEW_FILE:-}" ]]; then
+    python3 "$CORE_ROOT/scripts/_journal_view.py" --root "$PROJECT_ROOT" \
+        --journal-dir "$AGENT_DIR/journal" --target "$JOURNAL_VIEW_FILE" || true
+fi
+
 # Citation scan (/): grep SUMMARY for rb-NNN / guard-NNN
 # and increment utilization.times_cited on each unique hit. Tracks passive
 # citation during encoding distinct from explicit times_helpful attestation.

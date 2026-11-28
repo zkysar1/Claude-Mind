@@ -1582,6 +1582,15 @@ def cmd_append(args):
     if root_slot_for_validation == "knowledge_debt" and isinstance(item, dict):
         _validate_knowledge_debt_entry(item)
 
+    # : TWIN of mind_api/src/endpoints/wm_write.py (the live path); keep in sync.
+    if args.slot == "knowledge_debt":
+        if not isinstance(item, dict):
+            print("ERROR: knowledge_debt entries must be JSON objects (node_key, reason, priority); "
+                  f"got {type(item).__name__} (g-115-7026)", file=sys.stderr)
+            sys.exit(1)
+        if not item.get("created"):
+            item["created"] = item["_item_ts"]
+
     # : promote improvised content keys into `observation` BEFORE the
     # entry is persisted, so every downstream reader sees the canonical shape.
     if root_slot_for_validation == "spark_capture" and isinstance(item, dict):

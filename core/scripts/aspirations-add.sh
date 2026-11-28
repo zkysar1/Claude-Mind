@@ -133,7 +133,7 @@ for arg in "${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}"; do
     "description": "string",
     "tags": "string[]",
     "origin_signal": "string - upstream cause (see goal-schemas.md prefixes)",
-    "goals": "array - goal objects; usually added separately via aspirations-add-goal.sh"
+    "goals": "array - goal objects; defaults to [] when omitted; usually added separately via aspirations-add-goal.sh"
   },
   "auto_assigned": "id (format asp-NNN), progress, selection_count, archived - do NOT supply",
   "note": "Goals are normally filed under the aspiration afterward via aspirations-add-goal.sh.",

@@ -1104,7 +1104,15 @@ def _distill_owner_index(stems):
         variants = {}
         for stem in stems:
             low = stem.lower()
-            variants[stem] = {low, low.replace("-", " "), low.replace("_", " ")}
+            forms = {low, low.replace("-", " "), low.replace("_", " ")}
+            # WHOLE TOKEN ONLY (). A form flanked by a letter, digit,
+            # underscore or hyphen is part of a longer name: a parent stem must
+            # not claim its child's goal, and a short stem must not match inside
+            # a word. A space IS a boundary, so a child name written with spaces
+            # still matches the parent's spaced form.
+            variants[stem] = (forms, re.compile(
+                r"(?<![\w-])(?:%s)(?![\w-])"
+                % "|".join(re.escape(form) for form in sorted(forms))))
 
         best = {}
         for path in (_asp.LIVE_PATH, _asp.ARCHIVE_PATH):
@@ -1120,9 +1128,14 @@ def _distill_owner_index(stems):
                     title = (goal.get("title") or "").lower()
                     body = (goal.get("description") or "").lower()
                     is_open = (goal.get("status") or "") not in _OWNER_TERMINAL_STATUSES
-                    for stem, forms in variants.items():
-                        in_title = any(form in title for form in forms)
-                        in_body = in_title or any(form in body for form in forms)
+                    for stem, (forms, token) in variants.items():
+                        # Substring test first: it is cheap and false for almost
+                        # every pair, so the regex runs only where it can matter.
+                        in_title = (any(form in title for form in forms)
+                                    and token.search(title) is not None)
+                        in_body = in_title or (
+                            any(form in body for form in forms)
+                            and token.search(body) is not None)
                         if not in_body:
                             continue
                         # RANK, do not first-match. Measured 2026-09-07 on this

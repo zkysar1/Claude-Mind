@@ -52,6 +52,7 @@ from _daemon_fixture import DaemonFixture  # noqa: E402
 ASP_ID = "asp-900"
 PARENT = "g-900-01"
 EXPECTS = "the ported module and its parity report"
+NOW = "2026-11-24T00:00:00"   # apply() takes the write's own moment ()
 
 
 def _goal(gid, status="pending", **extra):
@@ -116,7 +117,7 @@ def test_plan_names_the_live_dependents_and_the_last_child():
 
 def test_apply_repoints_blocked_by_and_depends_on():
     items = _items(_incident_goals())
-    lines = DD.apply(items, DD.plan(items, PARENT), PARENT)
+    lines = DD.apply(items, DD.plan(items, PARENT), PARENT, NOW)
     g = _by_id(items)
     assert g["g-900-02"]["blocked_by"] == [f"{PARENT}-c"]
     assert g["g-900-05"]["blocked_by"] == ["g-900-03", f"{PARENT}-c"]
@@ -133,7 +134,7 @@ def test_parallel_children_are_all_waited_on():
     goals = [_goal(PARENT), _child("a"), _child("b"),
              _goal("g-900-02", blocked_by=[PARENT])]
     items = _items(goals)
-    DD.apply(items, DD.plan(items, PARENT), PARENT)
+    DD.apply(items, DD.plan(items, PARENT), PARENT, NOW)
     assert _by_id(items)["g-900-02"]["blocked_by"] == [f"{PARENT}-a", f"{PARENT}-b"]
 
 
@@ -152,7 +153,7 @@ def test_live_dependents_and_no_children_refuses_naming_them():
     p = DD.plan(items, PARENT)
     assert p["refuse"] is True
     assert "g-900-02" in p["message"] and "g-900-06" in p["message"]
-    assert DD.apply(items, p, PARENT) == []
+    assert DD.apply(items, p, PARENT, NOW) == []
     assert _by_id(items)["g-900-02"]["blocked_by"] == [PARENT], "a refusal changes nothing"
 
 
@@ -161,7 +162,7 @@ def test_no_dependents_is_a_noop_with_or_without_children():
         items = _items(goals)
         p = DD.plan(items, PARENT)
         assert p["refuse"] is False and p["dependents"] == []
-        assert DD.apply(items, p, PARENT) == []
+        assert DD.apply(items, p, PARENT, NOW) == []
 
 
 # --- end to end through both writers -----------------------------------------
@@ -253,7 +254,7 @@ def test_daemon_decomposed_write_repoints_live_dependents():
 def test_daemon_control_without_the_repoint_the_dependent_is_released():
     """Positive control: the same write with the re-point disabled strips the edge."""
     original = DD.apply
-    DD.apply = lambda items, result, parent_id: []
+    DD.apply = lambda items, result, parent_id, now: []
     try:
         with tempfile.TemporaryDirectory() as tmpd:
             world, _ = _make_world(Path(tmpd), _incident_goals())

@@ -1,0 +1,88 @@
+# World Tick Jobs (world/config/tick-jobs.yaml)
+
+**Audience:** a world's operator or agent who wants a script of the world's own to run on a wall-clock cadence
+on every box that runs a loop, and anyone changing `core/scripts/world-jobs-tick.py`.
+
+**Principle:** the framework decides WHEN, the world decides WHAT. The tick reads the world's registry, decides
+which jobs are due on THIS box, and starts each one detached. It never learns what a job does: anything a job
+must hold fleet-wide (a lease, a claim, a once-per-fleet guard) the job holds itself. Why it is a tick of its own:
+`core/config/rationale/world-jobs-tick.md`.
+
+## The registry
+
+`world/config/tick-jobs.yaml`, read through `_world_config` (the overlay pattern: `domain-overlay-pattern.md`).
+
+```yaml
+jobs:
+  - name: widget-sync          # kebab-case, unique, 1-63 characters
+    script: widget_sync.py     # relative to world/scripts/, forward slashes, ends in .py or .sh
+    args: [run, --quiet]       # the argv after the script: a list of strings, never a shell line
+    interval_minutes: 15       # minutes between STARTS on this box, 1 to 10080
+    timeout_s: 600             # the run is killed after this long, 10 to 3600 (default 600)
+    agents: [agent-a]          # optional: run only on a loop bound to a listed agent
+    enabled: true              # optional, default true
+```
+
+| Rule | Behaviour |
+|------|-----------|
+| Absent or empty file | Inert and quiet: no job, no problem. |
+| Content the loader cannot use (a YAML error, a top-level list), or a top-level key other than `jobs` | A named problem. It never reads as "no jobs": a typo must not stop a job silently. |
+| A wrong type, a range miss, an unknown key, a duplicate name | That entry is skipped and named; its neighbours still run. The first of two same-named entries wins. |
+| The script | Must resolve, symlinks followed, to a regular file INSIDE `world/scripts/`. A registry is a world file agents edit, so it cannot name an arbitrary file. |
+
+A problem is warned about once on stderr, and it appears in the `problems` field of every tick's summary line until it is fixed.
+
+## What one tick does
+
+Per job, cheapest gate first: `disabled` -> `not-applicable-unbound` / `other-agent` (the `agents` filter, case-insensitive)
+-> `already-running` (a claim younger than `timeout_s` + 300 s) -> `not-due` (the interval; `--force` skips only this one) -> due.
+
+A due job is CLAIMED first (`last_start` and `running_since` stamped), then its run is spawned detached. A stamp that did
+not save spawns nothing. A run that never reports leaves `running_since`, which stops blocking once the timeout
+plus 300 s has passed. The run releases the claim, stamps its verdict AFTER the effect, and appends one ledger line.
+
+Verdicts: `ok` (exit 0), `failed` (any other exit), `timeout` (killed, the whole process group), `spawn-error` (the
+program could not start), `not-found` (the job left the registry between the tick and the run). `consecutive_failures`
+counts non-ok verdicts in a row and resets on `ok`; from 3 the summary line names the job under `failing`.
+
+## Files (box-local, gitignored under `core/logs/`)
+
+- `world-jobs-tick/<job>.json` — `last_start`, `running_since`, `last_end`, `last_verdict`, `last_rc`, `last_duration_s`, `consecutive_failures`, `runs`, `last_source`.
+- `world-jobs-tick/_registry.json` — the problems already named, so each is warned about once.
+- `world-jobs-tick.jsonl` — one line per run, counts only; trimmed to the newest 500 lines past 256 KB.
+
+A job's output is never logged, because it can carry a credential. `--run --job NAME --show-output` prints it to the
+caller; a job that needs a log writes its own.
+
+## CLI
+
+| Call | Effect |
+|------|--------|
+| `world-jobs-tick.py --tick [--source TAG]` | Decide, claim, spawn each due run detached; print ONE JSON line only when it spawned, found a job failing, or found a problem. |
+| `--tick --dry-run` | Print the decisions and problems. Writes nothing: no stamp, no state, no warning consumed. |
+| `--tick --force` | Skip the interval gate only. |
+| `--run --job NAME [--show-output]` | Run one job now, synchronously, and record its verdict. |
+| `--status [--json]` | This box's state per job, and the registry's problems. |
+
+Every call exits 0 whatever goes wrong at run time: the tick is fail-open, so no job can stall a loop. (A malformed
+command line is argparse's exit 2; both callers use fixed arguments.)
+
+## Callers
+
+`iteration-close.sh` (the reducer's close) and `worker-cycle-preamble.sh` (Phase -0.1, every worker pass). Every box that runs a loop
+therefore ticks every job. A job meant for one agent says so with `agents:`; a job that must run once per FLEET
+holds its own lease, because the tick has no fleet-wide exclusion. Under pytest the tick is inert unless `WJT_ALLOW` is
+set, so a test cannot start a registered job of the real world.
+
+## Writing a job
+
+- Exit 0 means ok; anything else means failed. The tick reads nothing else from it.
+- It must be safe to run on several boxes at once, and to be killed at its timeout: the whole process group goes,
+  and a descendant that holds its output pipe open counts against that timeout.
+- Ship it report-only first: register it with an argv that reports, read its own log, then change the argv.
+
+## Limits
+
+No fleet-wide exclusion, no retry or backoff (a failed run waits its interval), no calendar schedule, no output
+capture. The cadence's resolution is the loop pass: a job starts no more often than a loop on this box reaches the
+preamble or the close, and a box with no running loop runs nothing.

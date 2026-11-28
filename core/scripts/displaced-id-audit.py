@@ -113,28 +113,35 @@ def _created(rec: dict):
 
 # ---- : the after-displacement split --------------------------------
 
-# The collision-reid merge stamps ONLY `displaced_from` + a new `id` on the
-# loser; it writes NO displacement timestamp (measured 2026-10-12, this goal),
-# and it preserves the moved record's `created` while NOT bumping `last_modified`.
-# So the moment of displacement D is not on the record.
+# The collision-reid merge stamps `displaced_from` + a new `id` on the loser
+# and, since , `displaced_at`, the moment of that first loss. It keeps
+# the moved record's `created` and does NOT bump `last_modified`. A record
+# displaced before that change carries no moment, and none is backfilled.
 #
-# What existing data CAN prove, per pair, is a LOWER bound:
+# For every pair, existing data proves a LOWER bound:
 #   L = max(created of the record now at the OLD id, the moved record's created)
 # because neither record could have collided before both existed, so D >= L.
-# A citation dated C then classifies:
-#   C <  L  -> proven PRE-displacement (legitimate when written)
-#   else    -> ambiguous (C is between L and D; D is unknown)
+# A citation then classifies, with C the citing line's creation stamp and T the
+# creation stamp of what holds the citing text (a nested goal's own, else C):
+#   T >= D  -> POST-displacement (only when the moved record carries D)
+#   C <  L  -> PRE-displacement (legitimate when written)
+#   else    -> ambiguous
 #   C missing -> undated
 #
-# What it CANNOT prove is "post". Proven post would need C > D. No field marks
-# D, and the tempting proxy -- the earliest dated record citing the NEW id --
-# is UNSOUND: record lines are mutable (progress notes, field appends; _merge_goal's
-# own docstring: completed/defer writes do not even bump last_modified), so a
+# Record lines are mutable (progress notes, field appends; _merge_goal's own
+# docstring: completed/defer writes do not even bump last_modified), so a
 # record's `created` bounds its CREATION, not when a given mention was appended.
-# Forcing such citations into `post` would manufacture false-broken rows in a
-# read-only work list. Therefore `post` is computed but is 0 by construction
-# until a follow-up stamps `displaced_at` at the re-id site (filed from this
-# goal); the bucket stays in the output so that fix fills it without a reshuffle.
+# That makes T >= D sound -- no mention is older than what holds it -- and keeps
+# a creation in [L, D) ambiguous even with D known: the mention may have been
+# appended after the move. An aspirations line holds many goals, and a goal move
+# copies a goal's old text into another aspiration, so only the goal bounds its
+# text (_dated_parts). `pre` still reads C, so a later-appended mention, or a
+# goal younger than its aspiration, can read pre: a limit older than D. A D
+# earlier than L is impossible, so it is ignored.
+# Older events have no D and split on L alone, so they never read post: the
+# tempting proxy, the earliest dated record citing the NEW id, is UNSOUND for
+# the same mutability reason, and forcing such citations into `post` would
+# manufacture false-broken rows in a read-only work list.
 #
 # Prose/code surfaces carry no per-citation date, so their citations are
 # `undated` (undatable), never forced into a bucket. The split is ADDITIVE: the
@@ -166,15 +173,57 @@ def _stamp_key(stamp: str):
     return s.replace("T", " ")
 
 
-def _classify(cite_stamp, lower):
-    """One dated citation against a pair's lower bound (see module header).
+def _strings(v):
+    """Every decoded string in a parsed JSON value, keys included: ids are
+    counted in decoded values, never in re-serialised text (guard-2180)."""
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield k
+            yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
 
-    `lower` is the displacement's LOWER bound (normalised, or None). A missing
-    citation stamp is `undated`; only C < lower is proven `pre` -- everything
-    at or after lower is `ambiguous` (the displacement moment is unknown), and
-    `post` is never claimed from existing data (it would need the moment D,
-    which is not stamped anywhere).
+
+def _dated_parts(rec, stamp, oc, big):
+    """[(text_stamp, counts)] for one record line, summing to `oc` ().
+
+    A goal's text is dated by the goal's own creation; text outside the goals
+    keeps the line's `stamp`. An id the goals hold more often than the raw line
+    shows (a JSON escape hid one from the raw count) gets no text stamp, so it
+    cannot read post.
     """
+    goals = rec.get("goals") if rec is not None else None
+    if not isinstance(goals, list):
+        return [(stamp, oc)]
+    held = []
+    for g in goals:
+        if isinstance(g, dict):
+            c = Counter(o for s in _strings(g) for o in big.findall(s) if o in oc)
+            if c:
+                held.append((_stamp_key(_created(g)), c))
+    total = sum((c for _, c in held), Counter())
+    over = {t for t in total if total[t] > oc[t]}
+    parts = [(s, Counter({t: n for t, n in c.items() if t not in over}))
+             for s, c in held]
+    parts.append((None, Counter({t: oc[t] for t in over})))
+    parts.append((stamp, oc - total))      # positive counts only
+    return [(s, c) for s, c in parts if c]
+
+
+def _classify(cite_stamp, lower, moment, text_stamp):
+    """One dated citation against a pair's hinge (see module header).
+
+    `lower` is the displacement's LOWER bound and `moment` its stamped time D
+    (each normalised, or None). `cite_stamp` is the citing line's creation and
+    `text_stamp` that of what holds the citing text (_dated_parts). text_stamp
+    >= D is `post`; otherwise a missing cite_stamp is `undated`, cite_stamp <
+    lower is `pre` and the rest is `ambiguous`. Without D nothing is `post`.
+    """
+    if moment is not None and text_stamp is not None and text_stamp >= moment:
+        return "post"
     if cite_stamp is None:
         return "undated"
     if lower is not None and cite_stamp < lower:
@@ -183,14 +232,14 @@ def _classify(cite_stamp, lower):
 
 
 def _hinge(r, occ_meta):
-    """(lower, source) for one displacement event.
+    """(lower, source, moment) for one displacement event.
 
     lower = max(created of the record now at the OLD id, the moved record's own
     created) -- both had to exist before the collision could resolve, so the
-    displacement is no earlier than this. It is a LOWER bound only: the moment
-    D itself is not stamped anywhere (the re-id writes no displaced_at), so
-    nothing here can prove a citation POST. When both creation stamps are
-    missing there is no usable bound and every dated citation reads ambiguous.
+    displacement is no earlier than this. moment = the moved record's own
+    displaced_at, or None: events from before g-374-665 carry none, and a stamp
+    earlier than lower is not believed. With neither creation stamp nor moment,
+    every dated citation reads ambiguous.
     """
     cand = []
     oldm = occ_meta.get(r["old"])
@@ -202,7 +251,10 @@ def _hinge(r, occ_meta):
     if nc:
         cand.append(nc)
     lower = max(cand) if cand else None
-    return (lower, "lower-bound" if lower else "none: no creation stamps")
+    moment = _stamp_key(r.get("new_displaced_at"))
+    if moment is not None and (lower is None or moment >= lower):
+        return (lower, "displaced_at", moment)
+    return (lower, "lower-bound" if lower else "none: no creation stamps", None)
 
 
 def _toks(s: str) -> set:
@@ -398,7 +450,9 @@ def collect(world, meta, agents=None, evicted=None):
                                   "store": p.name, "moved": _snippet(rec),
                                   # the moved record's own stamp (condition B
                                   # compares it against the old id's record)
-                                  "new_created": _created(rec)})
+                                  "new_created": _created(rec),
+                                  # the moment of the move, when stamped
+                                  "new_displaced_at": rec.get("displaced_at")})
     # : one displacement is one event. The same displaced record can sit
     # in a store AND its archive (a live aspiration row and the archive copy of the
     # same aspiration), which read as two events and doubled the citations they
@@ -558,10 +612,13 @@ def main() -> int:
     for r in real:
         r["split"] = {b: 0 for b in SPLIT_BUCKETS}
     for r in real:
-        lo, src = _hinge(r, _occ_meta)
+        lo, src, moment = _hinge(r, _occ_meta)
         r["split"]["hinge"] = {"lower": lo, "source": src}
-    lines = []                     # (stamp-or-None, old_counts)
+        if moment is not None:
+            r["split"]["hinge"]["moment"] = moment
+    lines = []                     # (stamp, text_stamp, old_counts)
     line_total = Counter()         # (rel, old_id) -> citations seen line-by-line
+    stamped = {r["old"] for r in real if r["split"]["hinge"].get("moment")}
     for rel, p in rec_files:
         try:
             t = p.read_text(encoding="utf-8", errors="replace")
@@ -584,11 +641,17 @@ def main() -> int:
                 continue           # only the control id hit
             for tok in oc:
                 line_total[(rel, tok)] += oc[tok]
-            lines.append((stamp, oc))
-    for stamp, oc in lines:
+            if stamped & oc.keys():   # only D can make a citation post
+                lines.extend((stamp, ts, part) for ts, part
+                             in _dated_parts(rec, stamp, oc, big))
+            else:
+                lines.append((stamp, stamp, oc))
+    for stamp, text_stamp, oc in lines:
         for tok, n in oc.items():
             for r in by_old.get(tok, ()):
-                r["split"][_classify(stamp, r["split"]["hinge"]["lower"])] += n
+                h = r["split"]["hinge"]
+                r["split"][_classify(stamp, h["lower"], h.get("moment"),
+                                     text_stamp)] += n
     # Undatable surfaces: every citation on a non-record surface file.
     for r in real:
         for w in r["where"]:
@@ -677,8 +740,9 @@ def main() -> int:
             agg[b] += r["split"][b]
     print("\n  SPLIT OF OLD-ID CITATIONS VS DISPLACEMENT TIME: "
           + " | ".join("{} {}".format(agg[b], b) for b in SPLIT_BUCKETS)
-          + "\n     (a bound is a bound, not the moment: the re-id stamps no "
-            "displaced_at; prose/code surfaces are undatable => undated)")
+          + "\n     (post needs the moment, the moved record's displaced_at; "
+            "events without one split on the lower bound alone; prose/code "
+            "surfaces are undatable => undated)")
     for r in real:
         s = r["split"]
         for k in ("line_total_mismatch", "bucket_sum_mismatch"):
@@ -693,9 +757,10 @@ def main() -> int:
             r["old"], r["new"], r["citations"]))
         print("     cited text expects : {!r}".format(r["moved"][:74]))
         print("     but now resolves to: {!r}".format(r["now_at_old_id"][:74]))
-        print("     split: {}   (hinge {} L={})".format(
+        print("     split: {}   (hinge {} L={}{})".format(
             " | ".join("{} {}".format(r["split"][b], b) for b in SPLIT_BUCKETS),
-            h["source"], h["lower"] or "-"))
+            h["source"], h["lower"] or "-",
+            " D=" + h["moment"] if h.get("moment") else ""))
         print("     in: " + ", ".join(r["where"][:6]))
     if a.all:
         for cls in ("NEAR-TWIN", "DANGLING", "EVICTED"):

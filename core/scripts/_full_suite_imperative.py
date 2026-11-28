@@ -9,7 +9,11 @@ predicate agrees on the day it is written and stops agreeing the first time
 either side is edited, with nothing going red to say so).
 """
 
+import os
 import re
+import shlex
+import subprocess
+import time
 
 OVERRIDE_TOKEN = "FULL_SUITE_IMPERATIVE_OVERRIDE"
 
@@ -291,3 +295,313 @@ def build_message(families):
     if "gradle" in families:
         parts.append(GRADLE_IMPERATIVE)
     return "\n\n".join(parts)
+
+
+# --------------------------------------------------------------------------
+# The one DENY: a worker Body launching the Mind full suite when its checkout
+# carries no framework change of its own.
+#
+# Measured 2026-11-27 on one worker Body: two launches in one day, about 6.5
+# Body-hours, for a goal whose code lived in a product repo (both PRs already
+# merged) while its Mind checkout differed from origin/main only in agent
+# state. The advisory above cannot prevent that: a PreToolUse allow's text
+# reaches the model with the tool result (rb-100396), after the run started.
+#
+# Narrower than matched_families on every axis, because this one REFUSES:
+#   * a worker Body only: the clause bash-agent-inject.py prepends on that path
+#     (WORKER_MARKER). On the sequential harness each hook sees the previous
+#     hook's rewrite, so the marker is in the command this gate reads;
+#   * a real launch only (launch_plan): quote-aware, heredoc bodies and
+#     comments dropped, the runner's no-run flags exempt, never a mention;
+#   * git saying no positively (framework_change_state is False). A git that
+#     cannot answer returns None and refuses nothing.
+# NO_CHANGE_OVERRIDE anywhere in the command lets the run through.
+
+NO_CHANGE_OVERRIDE = "FULL_SUITE_NO_CHANGE_OK"
+
+# What bash-agent-inject.py writes into a worker Body's command (its
+# body_clause). The test suite checks that file still carries this text.
+WORKER_MARKER = "export BODY_ROLE=worker;"
+
+# The paths whose change the Mind full suite exists to test: the code under
+# its three testpaths, the skills and rules, and the files that decide what it
+# collects and imports.
+FRAMEWORK_PATHSPECS = (
+    "core", "mind_api", ".claude", "CLAUDE.md", "pytest.ini", "conftest.py",
+    "requirements.txt",
+)
+
+# An untracked file is the checkout's own change only while it is new. Measured
+# 2026-11-28 on one worker Body: three untracked core/scripts files, 15 and 30
+# days old and left by units long closed, read as a change at every launch, so
+# a routine unit that had edited nothing waited 3.2 hours on the suite. A day
+# covers a unit that adds a file and then runs the suite; an older one is a
+# leftover.
+UNTRACKED_FRESH_S = 24 * 3600
+
+NO_CHANGE_REFUSAL = """\
+REFUSED: the Mind full suite (3 to 5 hours) has nothing of yours to test.
+
+This is a worker Body, and git shows no change of its own under core/,
+mind_api/, .claude/, CLAUDE.md, pytest.ini, conftest.py or requirements.txt in
+the checkout this runner would test: no commit that origin/main lacks, nothing
+uncommitted, and nothing untracked from the last day (an older untracked file
+is a leftover from a closed unit). The run would only re-test origin/main.
+
+- A product-repo change: run that repo's own suite, in that repo (package.json:
+  npm test; gradlew: ./gradlew test --no-daemon; pytest: python3 -m pytest).
+- A world/scripts change, which git cannot see: source core/scripts/_paths.sh &&
+  STORAGE_BACKEND=local python3 -m pytest "$WORLD_PATH/scripts/tests"
+- A Mind change: make it first; bash core/scripts/run-scoped-suite.sh is then
+  the fast tier.
+- If you still need this run (a baseline, or a change already on origin/main),
+  put FULL_SUITE_NO_CHANGE_OK="<why>" in front of the command."""
+
+_PUNCT = ";&|()<>\n"
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_RUNNER_SH_RE = re.compile(r"(?:^|/)run-full-suite\.sh$")
+_RUNNER_PY_RE = re.compile(r"(?:^|/)run-full-suite\.py$")
+_SHELLS = frozenset({"bash", "sh", "zsh"})
+_INTERPRETER_RE = re.compile(r"^(?:python3?(?:\.\d+)?|py)(?:\.exe)?$")
+_LAUNCH_WRAPPERS = frozenset(
+    {"sudo", "env", "nohup", "time", "nice", "stdbuf", "command", "exec", "setsid", "timeout"}
+)
+# Wrapper options that take a value (nice -n 10, env -u NAME, timeout -k 5 ...).
+_WRAPPER_VALUE_OPTS = frozenset({"-n", "-u", "-g", "-p", "-s", "-k", "--signal", "--kill-after"})
+_CHDIR_OPTS = frozenset({"-C", "--chdir"})
+_KEYWORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until"})
+_CD_HEADS = frozenset({"cd", "pushd", "popd"})
+# Runner arguments that start no suite: run-full-suite.sh answers -h/--help and
+# --print-out-dir without a run, and --triage only re-reads a prior run's logs.
+_NO_RUN_FLAGS = frozenset({"-h", "--help", "--print-out-dir", "--triage"})
+
+
+def is_worker_command(command):
+    return isinstance(command, str) and WORKER_MARKER in command
+
+
+def _strip_heredoc_bodies(command):
+    """Drop every heredoc body: its lines are data, not statements."""
+    out, pending = [], []
+    for line in command.split("\n"):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        out.append(line)
+        pending = [m.group(2) for m in _HEREDOC_RE.finditer(line)]
+    return "\n".join(out)
+
+
+def _strip_comments(text):
+    """Drop `#` comments (an unquoted `#` that starts a word), keeping the newline."""
+    out, i, n, quote = [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < n:
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c == "\\" and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _statements(command):
+    """Each simple command as a token list, redirection targets dropped.
+    Raises ValueError on text shlex cannot split (unbalanced quotes)."""
+    lex = shlex.shlex(_strip_comments(_strip_heredoc_bodies(command)), posix=True,
+                      punctuation_chars=_PUNCT)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
+    stmt, skip_next = [], False
+    for tok in lex:
+        if tok and set(tok) <= set(_PUNCT):
+            redirect = "<" in tok or ">" in tok
+            if not redirect or set(tok) & set(";\n|()"):
+                if stmt:
+                    yield stmt
+                stmt = []
+            skip_next = redirect
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        stmt.append(tok)
+    if stmt:
+        yield stmt
+
+
+def _program(stmt):
+    """(argv, moved) of one statement, with env assignments, keywords, wrappers and
+    their options stripped. moved is True when a wrapper changes directory."""
+    i, moved = 0, False
+    while i < len(stmt):
+        tok = stmt[i]
+        base = os.path.basename(tok)
+        if _ASSIGNMENT_RE.match(tok) or tok in _KEYWORDS:
+            i += 1
+            continue
+        if base not in _LAUNCH_WRAPPERS:
+            break
+        i += 1
+        while i < len(stmt) and stmt[i].startswith("-"):
+            opt = stmt[i]
+            if opt in _CHDIR_OPTS or opt.startswith("--chdir="):
+                moved = True
+            i += 2 if (opt in _WRAPPER_VALUE_OPTS or opt in _CHDIR_OPTS) else 1
+        if base == "timeout":
+            i += 1  # its DURATION
+    return stmt[i:], moved
+
+
+def _script_operand(head, args):
+    """The script file a shell or Python interpreter runs, or None (-c, -m, stdin)."""
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg == "-" or not arg.startswith("-"):
+            return None if arg == "-" else arg
+        if head in _SHELLS:
+            if not arg.startswith("--") and set(arg[1:]) & {"c", "n"}:
+                return None  # -c / -lc: a command string; -n: read, never run
+            if arg in ("-o", "-O"):
+                i += 1
+        else:
+            if arg.startswith("-c") or arg.startswith("-m"):
+                return None
+            if arg in ("-X", "-W"):
+                i += 1
+        i += 1
+    return None
+
+
+def _runner_of(argv):
+    """The runner path when argv STARTS the full suite, else None."""
+    head = os.path.basename(argv[0])
+    if head in _SHELLS or _INTERPRETER_RE.match(head):
+        target = _script_operand(head, argv[1:])
+        runner_re = _RUNNER_SH_RE if head in _SHELLS else _RUNNER_PY_RE
+        if target is None or not runner_re.search(target):
+            return None
+        rest = argv[argv.index(target, 1) + 1:]
+    elif _RUNNER_SH_RE.search(argv[0]) or _RUNNER_PY_RE.search(argv[0]):
+        target, rest = argv[0], argv[1:]
+    else:
+        return None
+    return None if _NO_RUN_FLAGS & set(rest) else target
+
+
+def launch_plan(command):
+    """(runner, cd targets before it, moved) for the first statement that LAUNCHES
+    the full suite, or None. None also for any text shlex cannot split."""
+    if not isinstance(command, str) or "run-full-suite" not in command:
+        return None
+    cds = []
+    try:
+        for stmt in _statements(command):
+            argv, moved = _program(stmt)
+            if not argv:
+                continue
+            if os.path.basename(argv[0]) in _CD_HEADS:
+                cds.append(argv[1] if len(argv) > 1 and argv[0] != "popd" else None)
+                continue
+            runner = _runner_of(argv)
+            if runner is not None:
+                return runner, cds, moved
+    except ValueError:
+        return None
+    return None
+
+
+def full_suite_launch(command):
+    return launch_plan(command) is not None
+
+
+def runner_dir(plan, cwd):
+    """The directory of the runner a launch_plan starts, resolved from cwd through
+    the plan's cd targets; None when the text cannot tell (~, $VAR, cd -, popd)."""
+    runner, cds, moved = plan
+    if moved:
+        return None
+    cur = cwd if isinstance(cwd, str) and cwd else None
+    for target in [*cds, runner]:
+        if not target or target == "-" or target.startswith("~") or "$" in target or "`" in target:
+            return None
+        if not os.path.isabs(target):
+            if cur is None:
+                return None
+            target = os.path.join(cur, target)
+        cur = os.path.normpath(target)
+    return os.path.dirname(cur)
+
+
+_GIT_LOCATION_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                      "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+
+
+def _git(cwd, args, timeout):
+    """stdout of one read-only git call in cwd's checkout (an inherited GIT_DIR and
+    its kin would answer for another repo), or None when git cannot answer."""
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
+    try:
+        proc = subprocess.run(["git", "--no-optional-locks", "-C", cwd, *args],
+                              capture_output=True, text=True, timeout=timeout, env=env)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def framework_change_state(tree_dir, timeout=3.0):
+    """True when the checkout holding tree_dir carries a framework change of its
+    own, False when git positively says it carries none, None when git cannot say
+    (not a checkout, no origin/main, a timeout). Refuse on False only.
+
+    Commit-based on purpose: `log origin/main..HEAD` lists only commits HEAD has
+    and origin/main lacks. A tree diff against origin/main counts everything the
+    fleet landed since this checkout last merged (measured 2026-11-27: a worker's
+    HEAD 9.5 h behind origin/main), and on worker checkouts, which merge both
+    ways, a three-dot diff warns of multiple merge bases and picks one.
+
+    An untracked file counts only while it is younger than UNTRACKED_FRESH_S;
+    one that cannot be dated (gone between the listing and the stat) is None.
+    """
+    top = _git(tree_dir, ["rev-parse", "--show-toplevel"], timeout)
+    if not top or not top.strip():
+        return None
+    top, specs = top.strip(), ["--", *FRAMEWORK_PATHSPECS]
+    for args in (["log", "--format=", "--name-only", "origin/main..HEAD", *specs],
+                 ["diff", "--name-only", "HEAD", *specs]):
+        out = _git(top, args, timeout)
+        if out is None:
+            return None
+        if out.strip():
+            return True
+    out = _git(top, ["ls-files", "--others", "--exclude-standard", "-z", *specs], timeout)
+    if out is None:
+        return None
+    now = time.time()
+    for name in filter(None, out.split("\0")):
+        try:
+            age = now - os.lstat(os.path.join(top, name)).st_mtime
+        except OSError:
+            return None
+        if age < UNTRACKED_FRESH_S:
+            return True
+    return False

@@ -32,6 +32,13 @@ machine and a role-based tiebreak would diverge. Every ordering that reaches
 the output (dict-key order, list order) is explicitly SORTED so the bytes do
 not depend on set-iteration / hash-seed nondeterminism.
 
+One output value is not a function of the inputs, by design (g-374-665): a
+record's FIRST collision re-id stamps ``displaced_at`` from the clock,
+because the moment of a displacement is in neither input. Two machines that
+compute that first re-id apart differ in this one value. Every later merge
+keeps one stamp, the earliest for the same lost id, so a settled copy stays a
+byte fixpoint and differing stamps converge.
+
 Byte-exact output
 -----------------
 Handlers serialize in the SAME on-disk format the store's normal writer uses,
@@ -55,6 +62,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 import yaml
@@ -86,6 +94,9 @@ from _readings_ledger_merge import merge_readings_ledger
 # here. Stdlib-only, so safe at module level.
 from _reopen_stamp import FIELD as _REOPEN_FIELD
 from _reopen_stamp import read as _reopen_stamp
+# The goal fields that carry a per-field amendment stamp have one definition, shared with
+# every writer that stamps them (). Stdlib-only, so safe at module level.
+from _goal_field_stamp import STAMPED_FIELDS as _GOAL_STAMPED_FIELDS
 
 # Ring-buffer ceiling for team-state.recent_completions. Kept in sync with
 # core/scripts/team-state.py MAX_RECENT_COMPLETIONS (not imported — that module
@@ -302,6 +313,24 @@ def _merge_rb_record(a: dict, b: dict) -> dict:
     return _commutative_key_order(a, b, out)
 
 
+def _displacement_stamp() -> str:
+    """The moment of a record's FIRST collision re-id (``displaced_at``): naive
+    UTC ``YYYY-MM-DDTHH:MM:SS``, the framework's stamp form. The one clock read
+    that reaches a merge's output; tests pin it here."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+
+
+def _displaced_at_for(home, a: dict, b: dict) -> Optional[str]:
+    """The ``displaced_at`` that goes with ``home``, the ``displaced_from`` the
+    field-merge kept: the earliest stamp among the copies that lost that same id
+    (first moment wins), else None. A copy that lost a different id stamped a
+    different event, so its moment is not borrowed. Symmetric in (a, b)."""
+    stamps = [r["displaced_at"] for r in (a, b)
+              if r.get("displaced_from") == home
+              and isinstance(r.get("displaced_at"), str)]
+    return min(stamps) if stamps else None
+
+
 def _merge_id_keyed_jsonl(local: bytes, remote: bytes, *, id_prefix: str,
                           identity_fn, record_merge_fn, id_format) -> bytes:
     """Union two JSONL blobs whose records carry a sequential ``<id_prefix>N`` id
@@ -364,6 +393,16 @@ def _merge_id_keyed_jsonl(local: bytes, remote: bytes, *, id_prefix: str,
                 merged = dict(merged)
                 merged["displaced_from"] = tomb
                 merged = {k: merged[k] for k in sorted(merged)}
+            # Its moment travels with it (), re-canonicalized the same
+            # way; a stamp the record merge took from the other history goes.
+            if isinstance(tomb, str):
+                at = _displaced_at_for(tomb, prev, rec)
+                if merged.get("displaced_at") != at:
+                    merged = dict(merged)
+                    merged.pop("displaced_at", None)
+                    if at is not None:
+                        merged["displaced_at"] = at
+                    merged = {k: merged[k] for k in sorted(merged)}
             g["rec"] = merged
             g["ids"].add(rec.get("id"))
 
@@ -416,9 +455,13 @@ def _merge_id_keyed_jsonl(local: bytes, remote: bytes, *, id_prefix: str,
         # key — so a later re-merge against a stale tombstone-less copy
         # canonicalizes to exactly these bytes (fixpoint) instead of leaving
         # stamped-append order the replay's sort can never reproduce.
+        # The same first loss records its moment, displaced_at (). A
+        # record already tombstoned keeps the moment it has, even none: no
+        # backfill of older displacements.
         if not rec.get("displaced_from") and isinstance(rec.get("id"), str) \
                 and rec.get("id"):
             rec["displaced_from"] = rec.get("id")
+            rec["displaced_at"] = _displacement_stamp()
             rec["id"] = id_format(next_free)
             rec = {k: rec[k] for k in sorted(rec)}
         else:
@@ -1113,16 +1156,52 @@ _TERMINAL_STATUSES = ("completed", "skipped", "expired")
 # leftover claimed_by_sid attached to no claim at all.
 _GOAL_EXPLICIT_MERGE = (
     _GOAL_NEWER_FIELDS + _GOAL_MAX_FIELDS
-    + ("created_at", "displaced_from", "claimed_by", "claimed_at",
-       "claimed_by_sid")
+    + ("created_at", "displaced_from", "displaced_at", "claimed_by",
+       "claimed_at", "claimed_by_sid")
 )
-# Goal fields whose field-only amendments carry a per-field recency stamp in the goal's
-# ``amended_fields`` map (). _merge_goal lets the copy with the strictly later
-# stamp decide each of these, absence included; every other goal field stays with the
-# whole-record base pick and its own rules. A field joins this tuple only together with
-# EVERY writer of it stamping in the same mutation (rb-5493): an unstamped later write
-# would lose to an earlier stamped one.
-_GOAL_STAMPED_FIELDS = ("blocked_by", "blocked_since")
+def _deferred_identity(entry):
+    """(from_goal, outcome_index), or (from_goal, text) for an entry with no index
+    (goal-schemas.md 'Deferred Outcomes', g-115-16174)."""
+    if not isinstance(entry, dict) or not entry.get("from_goal"):
+        return ("raw", _canon(entry))
+    index = entry.get("outcome_index")
+    part = ("text", entry.get("text")) if index is None else ("index", index)
+    return (str(entry["from_goal"]), _canon(part))
+
+
+def _deferred_bytes(value) -> str:
+    """The value as written, key order kept: _dump_jsonl does not sort keys, so two
+    value-equal copies can be different bytes, and the pick between them must not
+    depend on which side is local (guard-907)."""
+    return json.dumps(value, ensure_ascii=True, default=str)
+
+
+def _deferred_rank(entry):
+    """Which of two copies of one entry stands: answered, then later answer, then
+    content, then bytes."""
+    if not isinstance(entry, dict):
+        return (False, "", _canon(entry), _deferred_bytes(entry))
+    return (bool(entry.get("disposition")), str(entry.get("addressed_at") or ""),
+            _canon(entry), _deferred_bytes(entry))
+
+
+def _merge_deferred_outcomes(a: list, b: list) -> list:
+    """Union goal.deferred_outcomes by entry identity (): the write check
+    refuses a write that drops a held entry, so a union restores nothing deleted."""
+    if a == b:
+        return a if _deferred_bytes(a) >= _deferred_bytes(b) else b
+    seen: Dict[object, object] = {}
+    for entry in list(a) + list(b):
+        key = _deferred_identity(entry)
+        if key not in seen or _deferred_rank(entry) > _deferred_rank(seen[key]):
+            seen[key] = entry
+    return [seen[k] for k in sorted(seen)]
+
+
+# _GOAL_STAMPED_FIELDS (imported from _goal_field_stamp above, ): the goal fields
+# whose field-only amendments carry a per-field recency stamp in the goal's ``amended_fields``
+# map. _merge_goal lets the copy with the strictly later stamp decide each of these, absence
+# included; every other goal field stays with the whole-record base pick and its own rules.
 
 
 def _merge_goal(a: dict, b: dict) -> dict:
@@ -1189,7 +1268,7 @@ def _merge_goal(a: dict, b: dict) -> dict:
         cascades), so the base pick above cannot order an amended copy against its
         stale ancestor: on a tie the content tiebreak decides, and it put a removed
         blocker back in both argument orders (measured on g-384-27, 161.5 s after the
-        removal). A writer of a field in _GOAL_STAMPED_FIELDS stamps
+        removal). A writer of a field in _GOAL_STAMPED_FIELDS (_goal_field_stamp) stamps
         ``amended_fields[<field>]`` in the SAME mutation; the copy with the strictly
         later stamp decides that field, ABSENCE INCLUDED (a pop is a deletion the
         one-sided-key loop would otherwise undo). Equal stamps, or none, leave the
@@ -1201,7 +1280,10 @@ def _merge_goal(a: dict, b: dict) -> dict:
         bumped to get this: the claim rule below reads a null side whose
         last_modified postdates claimed_at as a release (g-115-2547), and a bump by a
         cascade would present exactly that (inferred from that rule, not reproduced).
-        Fields left to the base pick: every goal field not in _GOAL_STAMPED_FIELDS,
+      - deferred_outcomes (g-115-16174): the union of both lists by entry identity,
+        an answered copy winning (_merge_deferred_outcomes).
+        Fields left to the base pick: every goal field not in _GOAL_STAMPED_FIELDS
+        and without a rule above,
         shape 5 of the handler probe (an older copy carrying a later last_modified)
         included, for those fields.
     Every rule is a symmetric function of (a, b) -> both machines converge."""
@@ -1274,6 +1356,14 @@ def _merge_goal(a: dict, b: dict) -> dict:
         out["displaced_from"] = da
     elif isinstance(db, str):
         out["displaced_from"] = db
+    # Its moment () goes with the id the rule above kept. Assign in
+    # place so a settled record keeps its key order; drop a stamp that belongs
+    # to the other history.
+    at = _displaced_at_for(out.get("displaced_from"), a, b)
+    if at is not None:
+        out["displaced_at"] = at
+    else:
+        out.pop("displaced_at", None)
     # Reopen stamp (): the NEWER well-formed stamp, for every goal.
     # Only the two goal writers set it, when a non-recurring goal leaves a
     # terminal status, and nothing clears it. A malformed value reads as absent
@@ -1304,6 +1394,11 @@ def _merge_goal(a: dict, b: dict) -> dict:
             elif ta and tb and sa != sb:
                 out["status"] = sa if _canon(sa) >= _canon(sb) else sb
             # else: both terminal-equal OR both non-terminal -> base LWW status stands
+    # Deferred outcomes (): both sides appending to one base list is the
+    # case the base pick loses an entry in.
+    da_list, db_list = a.get("deferred_outcomes"), b.get("deferred_outcomes")
+    if isinstance(da_list, list) and isinstance(db_list, list):
+        out["deferred_outcomes"] = _merge_deferred_outcomes(da_list, db_list)
     # Claim pair: first-claim-wins for LIVE claims that CONFLICT
     # ( / rb-3043 second-claimer steal). Symmetric in (a, b):
     # comparisons are on field VALUES, never argument order.
@@ -1664,9 +1759,11 @@ def _merge_goals(goals_a, goals_b, asp_num: str, evicted_ids=frozenset()) -> lis
         # a different next-free id (collision re-id was commutative but
         # NON-ASSOCIATIVE without it). Also the audit trail for external
         # references (claims, discovered_by, origin_signal dedup) that still
-        # point at the lost id.
+        # point at the lost id. The same first loss records its moment,
+        # displaced_at (); an already-tombstoned goal gains none.
         if not rec.get("displaced_from"):
             rec["displaced_from"] = rec.get("id")
+            rec["displaced_at"] = _displacement_stamp()
         rec["id"] = _fmt(next_free)
         # Sorted-key emission at the moment the record gains a new key — the
         # same self-healing convention as _commutative_key_order, so a later
@@ -6023,6 +6120,31 @@ def _demote_prior_source(trigger: dict, loser_source) -> dict:
     return out
 
 
+def _take_one_sided_front_matter(ours_text: str, theirs_text: str,
+                                 base_text: str):
+    """Return (ours, theirs) sharing the front matter the ONE side that changed
+    it since the base wrote, or None (g-378-15409).
+
+    merge_sections applies that rule to a section, never to the preamble, so
+    the date tie-break in _reconcile_front_matter decided it and could hand the
+    unchanged side's provenance chain back to a node whose writer had just
+    archived it. Only the front matter is decided here: text between it and the
+    first heading still has to match. Without a base nothing can tell an
+    archived entry from one the peer never had.
+    """
+    texts = [ours_text, theirs_text, base_text]
+    try:
+        from _tree_fm_retired import strip_retired_fm_keys
+        texts = [strip_retired_fm_keys(x)[0] for x in texts]
+    except Exception:  # noqa: BLE001 -- compare the blocks as they were
+        pass
+    (o_fm, o_rest), (t_fm, t_rest), (b_fm, _) = map(_split_front_matter, texts)
+    if o_fm is None or t_fm is None or b_fm not in (o_fm, t_fm):
+        return None
+    kept = t_fm if b_fm == o_fm else o_fm
+    return "---" + kept + o_rest, "---" + kept + t_rest
+
+
 def _reconcile_front_matter(ours_text: str, theirs_text: str):
     """Return (ours_text, theirs_text) sharing ONE reconciled preamble, or None.
 
@@ -6177,7 +6299,9 @@ def merge_tree_node_md(ours: bytes, theirs: bytes, base: Optional[bytes] = None)
     # AFTER the canonical sort so the equal-last_updated tiebreak resolves to the
     # same side on every box. A None refusal falls through with the ORIGINAL
     # texts, which reproduces the pre-existing freeze exactly.
-    _rec = _reconcile_front_matter(ours_text, theirs_text)
+    # : a block only ONE side changed since the base is taken first.
+    _rec = (_take_one_sided_front_matter(ours_text, theirs_text, base_text)
+            or _reconcile_front_matter(ours_text, theirs_text))
     if _rec is not None:
         ours_text, theirs_text = _rec
     merged, conflicts = merge_sections(base_text, ours_text, theirs_text)

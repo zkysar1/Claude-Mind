@@ -145,10 +145,39 @@ def case_no_token_no_write() -> bool:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def case_deadline_slot_mapped() -> bool:
+    """: the deadline slot resolves to its gate instead of landing in
+    gate_ids_unmapped."""
+    tmpdir = Path(tempfile.mkdtemp(prefix="oh-deadline-"))
+    try:
+        mod = _setup_world(tmpdir)
+        mod.audit_bulk_override(
+            token="t4",
+            justification="deadline slot smoke",
+            slots_filled=["override_signal", "override_deadline"],
+            context={"caller": "test"},
+        )
+        records = _read_ledger(tmpdir)
+        if len(records) != 1:
+            print(f"FAIL case_deadline: expected 1 record, got {len(records)}")
+            return False
+        rec = records[0]
+        if rec.get("gate_ids") != ["origin-signal-gate", "deadline-date-gate"]:
+            print(f"FAIL case_deadline: gate_ids: {rec.get('gate_ids')}")
+            return False
+        if "gate_ids_unmapped" in rec:
+            print(f"FAIL case_deadline: gate_ids_unmapped should be absent: {rec.get('gate_ids_unmapped')}")
+            return False
+        return True
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run() -> int:
     cases = [
         ("case_all_slots_mapped", case_all_slots_mapped),
         ("case_mixed_mapped_unmapped", case_mixed_mapped_unmapped),
+        ("case_deadline_slot_mapped", case_deadline_slot_mapped),
         ("case_empty_slots_no_write", case_empty_slots_no_write),
         ("case_no_token_no_write", case_no_token_no_write),
     ]

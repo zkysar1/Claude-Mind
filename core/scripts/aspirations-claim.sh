@@ -470,7 +470,14 @@ except Exception:
         g-*)    asp_num="$(printf '%s' "$goal_id" | cut -d- -f2)";;
         *)      asp_num="";;
     esac
-    if [ -n "$asp_num" ] && [ "${cp_goal:-}" != "$goal_id" ]; then
+    # A session outside the autonomous loop (assistant or reader) anchors nothing:
+    # the checkpoint is the loop iteration's own record, one goal at a time, and that
+    # session runs none of the phases that clear it (guard-7812, rb-102155).
+    local cp_mode
+    cp_mode="$(MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/session-mode-get.sh" 2>/dev/null || true)"
+    # A live worker Body reads its box's agent-wide mode too; it anchors as before.
+    if [ "${BODY_ROLE:-}" = "worker" ]; then cp_mode="worker"; fi
+    if [ -n "$asp_num" ] && [ "${cp_goal:-}" != "$goal_id" ] && [ "$cp_mode" != "assistant" ] && [ "$cp_mode" != "reader" ]; then
         printf '{"goal_id":"%s","aspiration_id":"asp-%s","source":"%s","phase":"selected","selected_at":"%s"}' \
             "$goal_id" "$asp_num" "${SOURCE:-world}" "$(date +%Y-%m-%dT%H:%M:%S)" \
             | MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/loop-state-save.sh" init \

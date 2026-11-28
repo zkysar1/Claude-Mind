@@ -30,10 +30,6 @@ from pathlib import Path
 
 import pytest
 
-moto = pytest.importorskip("moto")
-import boto3  # noqa: E402
-from moto import mock_aws  # noqa: E402
-
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT_DIR = PROJECT_ROOT / "core" / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -65,6 +61,10 @@ def aws_env(monkeypatch):
 
 @pytest.fixture
 def cloud(aws_env, tmp_path):
+    # Imported here, not at module level: tests that use no cloud run without moto.
+    pytest.importorskip("moto")
+    import boto3
+    from moto import mock_aws
     with mock_aws():
         s3 = boto3.client("s3", region_name=REGION)
         ddb = boto3.client("dynamodb", region_name=REGION)
@@ -199,13 +199,17 @@ def test_concurrent_different_path_stamps_both_survive(cloud, tmp_path, monkeypa
     owncloud_sync._manifest_lock() serializes the RMW (g-115-10677; it replaced
     the thread-only _MANIFEST_STAMP_LOCK).
 
-    A start-barrier + a sleep injected into the stamp's manifest read force the interleave
-    window the lock must close: WITH the lock the 2nd thread blocks on the lock
-    before it can load, so it sees the 1st thread's save and unions its own key;
-    WITHOUT the lock both threads load the stale snapshot and one entry is lost.
+    A stamp appends one line to the manifest journal, so the read-modify-write
+    left under the lock is the fold: read base plus journal, write a new base,
+    empty the journal. The test folds on every append and holds the first
+    fold's read open until the second stamp finishes or 1 s passes. WITH the
+    lock the second stamp waits and appends after the fold; WITHOUT it the
+    second line lands between that read and the emptying, and is dropped. The
+    seam must run in both stamps, or the test proves nothing (g-115-13070: it
+    sat on a read the journal stamp no longer made, and passed without the
+    lock).
     """
     import threading
-    import time
     import owncloud_sync
 
     b = _backend(cloud)
@@ -218,33 +222,47 @@ def test_concurrent_different_path_stamps_both_survive(cloud, tmp_path, monkeypa
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.write_bytes(body)
 
+    monkeypatch.setattr(owncloud_sync, "_JOURNAL_FOLD_BYTES", 1)  # every append folds
+    monkeypatch.setattr(owncloud_sync, "_FOLD_FAILED_AT", 0.0)
     real_load = owncloud_sync._load_manifest_strict
+    first_read = threading.Event()
+    second_done = threading.Event()
+    reads = []
 
     def _slow_load():
         m = real_load()
-        time.sleep(0.2)  # hold the load->save window open to force the interleave
+        reads.append(threading.current_thread().name)
+        if len(reads) == 1:
+            first_read.set()
+            second_done.wait(timeout=1.0)  # hold this fold's read open
         return m
 
     monkeypatch.setattr(owncloud_sync, "_load_manifest_strict", _slow_load)
 
-    start = threading.Barrier(2)
     errors = []
 
-    def _stamp(path, body):
+    def _stamp(path, body, after=None, done=None):
         try:
-            start.wait(timeout=3.0)  # both threads enter the RMW together
+            if after is not None:
+                assert after.wait(timeout=5.0), "the first fold never read"
             b._stamp_manifest_baseline(path, body)
         except Exception as e:  # pragma: no cover  # noqa: BLE001
             errors.append(e)
+        finally:
+            if done is not None:
+                done.set()
 
     t1 = threading.Thread(target=_stamp, args=(p1, b"a\n"))
-    t2 = threading.Thread(target=_stamp, args=(p2, b"b\n"))
+    t2 = threading.Thread(target=_stamp, args=(p2, b"b\n", first_read, second_done))
     t1.start()
     t2.start()
     t1.join(timeout=6)
     t2.join(timeout=6)
 
     assert not errors, f"concurrent stamp raised: {errors}"
+    assert len(reads) >= 2, (
+        f"the fold seam did not run in both stamps (reads={reads}), so this "
+        "test proves nothing")
     m = _read_manifest(tmp_path)
     assert b._rel(p1) in m and b._rel(p2) in m, (
         "both concurrent different-path stamps must survive the RMW; "

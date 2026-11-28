@@ -19,6 +19,7 @@
 #   Phase -0.25    product pull     product-repo-freshness.py --pull (output echoed)
 #   Phase -0.2     watchdog tick    agent-watchdog.py --tick
 #   Phase -0.15    spool flushes    gate-firings-flush.sh, trigger-firings-flush.sh
+#   Phase -0.1     world jobs tick  world-jobs-tick.py --tick (the world's due jobs, spawned detached)
 #   Phase 0.5      reducer poll     worker_reducer_liveness.py (rc 1 = PARK)
 # NOT in it (guard-365 category b, the model's own steps): Phase -0.5, the light prime, whose
 # point is text the model must read (its sentinel state is printed so the model knows which
@@ -122,6 +123,19 @@ UNCHECKED=""
 [ "$OUT" = /dev/null ] && UNCHECKED=yes
 echo "phase -0.3 iteration-push --no-push: rc=$RC | $(last_line "$OUT")"
 [ -n "$ESC" ] && printf '%s\n' "$ESC"
+# That headline prints ONCE per streak, and a streak that outlives it still keeps every framework fix off
+# this checkout, so each cycle of a live streak (2+) names it, with the paths git blocked on (:
+# a Body ran 12 h and 434 commits behind after its one headline).
+STREAK_N=0; STREAK_SINCE=""; STREAK_SHAPE=""
+GD=$(git rev-parse --absolute-git-dir 2>/dev/null)
+if [ -n "$GD" ] && [ -f "$GD/iteration-push-defer-streak" ]; then
+    read -r STREAK_N STREAK_SINCE STREAK_SHAPE _ < "$GD/iteration-push-defer-streak"
+fi
+case "$STREAK_N" in ''|*[!0-9]*) STREAK_N=0 ;; esac
+if [ "$STREAK_N" -ge 2 ]; then
+    BLOCKED=$(grep -F -- "git blocked on: " "$OUT" 2>/dev/null | tail -n 1 | sed 's/.*git blocked on: //' | cut -c1-300)
+    echo "phase -0.3 integrate streak: $STREAK_N failed in a row since ${STREAK_SINCE:-?}, shape=${STREAK_SHAPE:-unknown}${BLOCKED:+, blocked on: $BLOCKED}"
+fi
 
 # Phase -0.25 — pull the latest product repos. Fail-open; its lines are echoed so the off-default ones are read.
 run product-pull python3 "$CORE_ROOT/scripts/product-repo-freshness.py" --pull
@@ -141,13 +155,18 @@ run gate-flush bash "$CORE_ROOT/scripts/gate-firings-flush.sh"; G=$RC
 run trigger-flush bash "$CORE_ROOT/scripts/trigger-firings-flush.sh"
 echo "phase -0.15 gate-firings-flush: rc=$G, trigger-firings-flush: rc=$RC"
 
+# Phase -0.1 — world jobs tick: the jobs this world registered (world/config/tick-jobs.yaml) that are due on
+# this box, each spawned detached. It decides and spawns only; fail-open, so never branch on its rc.
+run world-jobs-tick python3 "$CORE_ROOT/scripts/world-jobs-tick.py" --tick --source worker-preamble
+echo "phase -0.1 world-jobs-tick: rc=$RC | $(last_line "$OUT")"
+
 # Phase 0.5 — reducer-liveness poll: rc 0 continue, rc 1 park (a wind-down, never a close).
 run liveness python3 "$CORE_ROOT/scripts/worker_reducer_liveness.py"
 echo "phase 0.5 worker_reducer_liveness: rc=$RC | $(last_line "$OUT")"
 echo "full phase output: ${LOG:-not kept (no session bound, or its scratch home is unwritable)}"
 FIRST=""
 TAG=""
-if [ -n "$ESC" ]; then
+if [ -n "$ESC" ] || [ "$STREAK_N" -ge 2 ]; then
     TAG=" escalation=yes"
     FIRST="first Read core/config/conventions/worker-loop-rare-branches.md and run its \"Merge escalation\" section; then "
 elif [ -n "$UNCHECKED" ]; then

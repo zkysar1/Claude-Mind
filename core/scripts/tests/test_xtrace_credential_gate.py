@@ -889,6 +889,21 @@ def test_a_script_whose_extension_is_split_by_quotes_is_read(tmp_path, monkeypat
 
 
 
+# The cut at the last .sh (reading 4): a word that runs on past the extension is cut
+# before the lookup. The directory holds a plus, so the word-run reading cannot find
+# the script either; only the whole unquoted word cut at its last .sh can ().
+_TRAIL = {"colon": ":x", "equals": "=1", "comma": ",x", "plus": "+x", "percent": "%"}
+
+
+@pytest.mark.parametrize("name", list(_TRAIL), ids=list(_TRAIL))
+def test_punctuation_after_the_script_name_is_cut_before_the_lookup(tmp_path, monkeypatch, name):
+    d = _tree(tmp_path)
+    kit = _punct_kit(tmp_path, "+")
+    monkeypatch.setenv("WORLD_PATH", str(tmp_path))
+    assert _off(f"bash -x {kit.as_posix()}/tools/wait-window.sh{_TRAIL[name]}", d), name
+    assert not _off(f"bash -x {kit.as_posix()}/tools/plain-wait.sh{_TRAIL[name]}", d), name
+
+
 # ---- : six spellings of a kit path the reading above still missed ----
 
 def _named_kit(tmp: Path, dirname: str):

@@ -101,6 +101,7 @@ def _run_own_merge(
     sid: str = "sid-001",
     env_extra: dict | None = None,
     script: Path = OWN_MERGE_SH,
+    args: tuple[str, ...] = (),
 ) -> subprocess.CompletedProcess:
     """Run worker-own-merge.sh with the given subcommand."""
     env = {
@@ -116,7 +117,7 @@ def _run_own_merge(
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
-        [BASH, str(script), subcmd],
+        [BASH, str(script), subcmd, *args],
         capture_output=True, text=True, timeout=120,
         env=env,
     )
@@ -609,3 +610,139 @@ def test_continue_commits_when_scoped_tests_inconclusive(tmp_path):
         "--changed", "core/scripts/shared.sh"]
 
     assert _origin_main_sha(origin) == main_before
+
+
+# --------------------------------------------------------------------------- #
+# 13-18. clear-leftovers (): an EARLIER unit's uncommitted leftovers
+# block the integrate on a worker's own checkout, which only that Body can
+# clear. Each path is archived and verified, then restored to HEAD.
+# --------------------------------------------------------------------------- #
+def _clear(repo: Path, archive_root: Path, *paths: str, **kw) -> subprocess.CompletedProcess:
+    env_extra = {"WORKER_OWN_MERGE_ARCHIVE_ROOT": str(archive_root), **kw.pop("env_extra", {})}
+    return _run_own_merge(repo, "clear-leftovers", args=paths, env_extra=env_extra, **kw)
+
+
+def _archives(archive_root: Path) -> list[Path]:
+    return sorted(archive_root.glob("checkout-leftovers-*")) if archive_root.exists() else []
+
+
+def _sha_lines_ok(adir: Path) -> bool:
+    import hashlib
+    lines = (adir / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    assert lines, "SHA256SUMS is empty"
+    for ln in lines:
+        digest, name = ln.split(maxsplit=1)
+        if hashlib.sha256((adir / name.lstrip("*")).read_bytes()).hexdigest() != digest:
+            return False
+    return True
+
+
+def test_clear_leftovers_archives_restores_and_unblocks_the_merge(tmp_path):
+    """The incident shape: a fix another Body already landed, redone locally and never
+    committed, plus a staged test edit, block every integrate."""
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/tree.py", "v1\n", "tree v1")
+    _commit_file(worker, "core/scripts/tests/test_walk.py", "def test_a(): pass\ndef test_b(): pass\n", "walk tests")
+    _must(worker, "push", "-q", "origin", "main")
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/tree.py", "v2-landed\n", "the landed fix")
+    _must(worker, "fetch", "-q", "origin")
+    (worker / "core/scripts/tree.py").write_text("v1-local-duplicate\n", encoding="utf-8", newline="\n")
+    (worker / "core/scripts/tests/test_walk.py").write_text("def test_a(): pass\n", encoding="utf-8", newline="\n")
+    _must(worker, "add", "core/scripts/tests/test_walk.py")
+
+    blocked = _git(worker, "merge", "--no-edit", "origin/main")
+    assert blocked.returncode != 0 and "would be overwritten" in (blocked.stdout + blocked.stderr)
+
+    archive_root = tmp_path / "agent-temp"
+    r = _clear(worker, archive_root, "core/scripts/tree.py", "core/scripts/tests/test_walk.py")
+    assert r.returncode == 0, r.stderr
+    assert "OWN-MERGE CLEARED 2 leftover path(s)" in r.stderr
+
+    [adir] = _archives(archive_root)
+    for name in (".archive-marker", "RECEIPT.md", "SHA256SUMS", "PATHS.tsv"):
+        assert (adir / name).is_file(), name
+    assert (adir / "core__scripts__tree.py.worktree").read_text(encoding="utf-8") == "v1-local-duplicate\n"
+    assert (adir / "core__scripts__tests__test_walk.py.index").read_text(encoding="utf-8") == "def test_a(): pass\n"
+    assert "-def test_b(): pass" in (adir / "core__scripts__tests__test_walk.py.headdiff").read_text(encoding="utf-8")
+    assert _sha_lines_ok(adir)
+    receipt = (adir / "RECEIPT.md").read_text(encoding="utf-8")
+    assert "status: archived, verified, restored to HEAD" in receipt
+    assert "core/scripts/tree.py\t1\t1" in receipt
+
+    assert _must(worker, "status", "--porcelain") == ""
+    assert (worker / "core/scripts/tree.py").read_text(encoding="utf-8") == "v1\n"
+    assert _git(worker, "merge", "--no-edit", "origin/main").returncode == 0
+    assert (worker / "core/scripts/tree.py").read_text(encoding="utf-8") == "v2-landed\n"
+    assert (worker / "core/scripts/tests/test_walk.py").read_text(encoding="utf-8").count("def test_") == 2
+
+
+def test_clear_leftovers_removes_an_untracked_file_that_origin_now_adds(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _advance_main_on_origin(origin, tmp_path, "core/scripts/new_tool.py", "landed\n", "add new_tool")
+    _must(worker, "fetch", "-q", "origin")
+    (worker / "core/scripts").mkdir(parents=True, exist_ok=True)
+    (worker / "core/scripts/new_tool.py").write_text("local draft\n", encoding="utf-8", newline="\n")
+    assert _git(worker, "merge", "--no-edit", "origin/main").returncode != 0
+
+    archive_root = tmp_path / "agent-temp"
+    r = _clear(worker, archive_root, "core/scripts/new_tool.py")
+    assert r.returncode == 0, r.stderr
+    [adir] = _archives(archive_root)
+    assert (adir / "core__scripts__new_tool.py.worktree").read_text(encoding="utf-8") == "local draft\n"
+    assert not (adir / "core__scripts__new_tool.py.index").exists()
+    assert not (adir / "core__scripts__new_tool.py.headdiff").exists()
+    assert _sha_lines_ok(adir)
+    assert not (worker / "core/scripts/new_tool.py").exists()
+    assert _git(worker, "merge", "--no-edit", "origin/main").returncode == 0
+
+
+def test_clear_leftovers_refuses_a_shared_store_path_and_touches_nothing(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "agents/test-agent/state.jsonl", "{}\n", "state")
+    _commit_file(worker, "core/scripts/x.py", "x\n", "x")
+    (worker / "agents/test-agent/state.jsonl").write_text('{"a": 1}\n', encoding="utf-8", newline="\n")
+    (worker / "core/scripts/x.py").write_text("x-local\n", encoding="utf-8", newline="\n")
+
+    archive_root = tmp_path / "agent-temp"
+    r = _clear(worker, archive_root, "core/scripts/x.py", "agents/test-agent/state.jsonl")
+    assert r.returncode == 1
+    assert "REFUSED — nothing cleared" in r.stderr and "shared store" in r.stderr
+    assert (worker / "core/scripts/x.py").read_text(encoding="utf-8") == "x-local\n"
+    assert (worker / "agents/test-agent/state.jsonl").read_text(encoding="utf-8") == '{"a": 1}\n'
+    assert _archives(archive_root) == []
+
+
+@pytest.mark.parametrize("bad", ["../outside.txt", "/etc/hostname", "core/../../x", "core/scripts"])
+def test_clear_leftovers_refuses_a_path_outside_the_checkout_or_a_directory(tmp_path, bad):
+    origin, worker = _setup_repos(tmp_path)
+    _commit_file(worker, "core/scripts/x.py", "x\n", "x")
+    archive_root = tmp_path / "agent-temp"
+    r = _clear(worker, archive_root, bad)
+    assert r.returncode == 1 and "REFUSED — nothing cleared" in r.stderr
+    assert _archives(archive_root) == []
+
+
+def test_clear_leftovers_on_a_clean_path_is_a_no_op(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    archive_root = tmp_path / "agent-temp"
+    r = _clear(worker, archive_root, "base.txt")
+    assert r.returncode == 0 and "OWN-MERGE NOTHING-TO-CLEAR" in r.stderr
+    assert _archives(archive_root) == []
+
+
+def test_clear_leftovers_refuses_outside_a_worker_or_during_a_merge(tmp_path):
+    origin, worker = _setup_repos(tmp_path)
+    (worker / "base.txt").write_text("dirty\n", encoding="utf-8", newline="\n")
+    archive_root = tmp_path / "agent-temp"
+
+    r = _clear(worker, archive_root, "base.txt", sid="")
+    assert r.returncode == 1 and "not a worker Body context" in r.stderr
+    r = _clear(worker, archive_root, "base.txt")
+    assert r.returncode == 0 and "OWN-MERGE CLEARED 1 leftover path(s)" in r.stderr, r.stderr
+
+    (worker / "base.txt").write_text("dirty again\n", encoding="utf-8", newline="\n")
+    (_gitdir(worker) / "MERGE_HEAD").write_text(_tip(worker) + "\n", encoding="utf-8")
+    r = _clear(worker, tmp_path / "agent-temp-2", "base.txt")
+    assert r.returncode == 1 and "merge or rebase is in progress" in r.stderr
+    assert (worker / "base.txt").read_text(encoding="utf-8") == "dirty again\n"
+    assert _archives(tmp_path / "agent-temp-2") == []

@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from typing import FrozenSet, Optional
 
 REGISTRY_RELPATH = ("conventions", "sdlc-environments.md")
@@ -73,9 +74,15 @@ def split_repo_names(world_path: Optional[str] = None) -> FrozenSet[str]:
     this parses the one `## Split-Repo Registry` table and nothing else.
 
     Fails closed: every unreadable or unparseable input yields frozenset().
+    With no world at all (no world_path, WORLD_PATH unset) it also says so on
+    stderr, because the empty set then means "not read", not "nothing split".
     """
     world = world_path or os.environ.get("WORLD_PATH")
     if not world:
+        # : a bare call once read this empty set as "not a split repo".
+        print("split_repo_names: no world path (no world_path given, WORLD_PATH unset), "
+              "so the registry was NOT read and every repo reads as not split. Pass "
+              "world_path or source core/scripts/_paths.sh.", file=sys.stderr)
         return frozenset()
     path = os.path.join(str(world), *REGISTRY_RELPATH)
     try:

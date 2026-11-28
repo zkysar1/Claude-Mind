@@ -65,6 +65,16 @@ sys.path.insert(0, str(CORE_SCRIPTS))
 import worker_execute as we  # noqa: E402
 
 REAL_HELD_CLAIMS = we.held_claims
+REAL_SMALL_WINDOW = we._small_window_session
+
+
+@pytest.fixture(autouse=True)
+def _large_window(monkeypatch, tmp_path):
+    """Every walk here runs as a large-window session unless _store says otherwise, and the
+    field writer is a path that does not exist, so no hand-back reaches the real store
+    whatever window runs the suite."""
+    monkeypatch.setattr(we, "_small_window_session", lambda: False)
+    monkeypatch.setattr(we, "_ASPIRATIONS_UPDATE_GOAL", tmp_path / "no-update-goal.sh")
 
 
 @pytest.fixture(autouse=True)
@@ -850,20 +860,28 @@ def _rec(i, role=None, sid=SID, status="in-progress", skill=None):
             "executable_by_role": role, "skill": skill}
 
 
-def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0):
+def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0, small=False, update_rc=0):
     """A stand-in store: the claimed_by_sid query answers `held`, the by-id re-read answers
     `fresh` (the same records by default), and the release writes its argv to a file and
-    exits `release_rc`. Returns that file's path."""
+    exits `release_rc`. The session reads as below large-context when `small`, and the field
+    writer writes its argv to update-args and exits `update_rc`; both append their name to
+    `order`. Returns the release's argv file."""
     fresh = held if fresh is None else fresh
     monkeypatch.setattr(we, "_ASPIRATIONS_QUERY", _fake_query(tmp_path, (
         f"if [ \"$2\" = claimed_by_sid ]; then cat <<'EOF'\n{json.dumps(held)}\nEOF\n"
         f"else cat <<'EOF'\n{json.dumps(fresh)}\nEOF\nfi\n")))
-    args = tmp_path / "release-args"
+    args, order = tmp_path / "release-args", tmp_path / "order"
     release = tmp_path / "fake-aspirations-release.sh"
-    release.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{args}'\nexit {release_rc}\n",
-                       encoding="utf-8")
+    release.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{args}'\n"
+                       f"echo release >> '{order}'\nexit {release_rc}\n", encoding="utf-8")
     release.chmod(0o755)
     monkeypatch.setattr(we, "_ASPIRATIONS_RELEASE", release)
+    update = tmp_path / "fake-aspirations-update-goal.sh"
+    update.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{tmp_path / 'update-args'}'\n"
+                      f"echo update >> '{order}'\nexit {update_rc}\n", encoding="utf-8")
+    update.chmod(0o755)
+    monkeypatch.setattr(we, "_ASPIRATIONS_UPDATE_GOAL", update)
+    monkeypatch.setattr(we, "_small_window_session", lambda: small)
     return args
 
 
@@ -1011,6 +1029,19 @@ def test_the_hand_back_tells_the_body_the_goal_is_no_longer_its_work(tmp_path, m
     assert "Remove its steps from your plan" in err
 
 
+def test_the_hand_back_asks_for_one_line_for_the_next_holder_first(tmp_path, monkeypatch, capsys):
+    """2026-11-26: two worker Bodies handed back  (15.1 h) and  (7.8 h)
+    38 min apart, both with progress_note empty, and the next holder starts from nothing.
+    The hand-back is the one moment the Body still holds what it found."""
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    marker = "handback-" + "".join(ch for ch in held["last_modified"] if ch.isalnum()) + "-c6"
+    assert (f"bash core/scripts/goal-field-append.sh --source world g-900-07 progress_note "
+            f"{marker} ") in err
+    assert err.index(marker) < err.index("NOT YOURS ANY MORE"), "the one write comes first"
+
+
 def test_four_compactions_warn_and_keep_the_goal(tmp_path, monkeypatch, capsys):
     held = _unmoved(tmp_path, 5, (4.5, 4, 3.5, 3))
     args = _store(tmp_path, monkeypatch, [held])
@@ -1071,6 +1102,98 @@ def test_a_failed_unmoved_release_keeps_the_goal_held(tmp_path, monkeypatch, cap
     assert args.exists(), "the release was tried"
     assert [r["goal_id"] for r in rows] == ["g-900-07"]
     assert "the release failed (rc=1)" in err and _ledger(tmp_path) == {}
+
+
+# --- 8c, the routing (2026-11-27): a hand-back from a small window asks for large-context ---
+# Release rows and closes, 2026-11-20 to 11-27: of 11 goals that 131k sessions handed back and
+# that closed later, 200k+ sessions closed 10, and the 131k sessions that took one next mostly
+# handed it back again ( three times,  twice).
+
+def _update_argv(tmp_path):
+    path = tmp_path / "update-args"
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else None
+
+
+def _release_reason(args):
+    argv = args.read_text(encoding="utf-8").splitlines()
+    return argv[argv.index("--reason") + 1]
+
+
+def test_a_small_window_hand_back_requires_large_context_before_the_release(
+        tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held], small=True)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert _update_argv(tmp_path) == ["--source", "world", "g-900-07", "requires_capability",
+                                      '["large-context"]']
+    assert (tmp_path / "order").read_text(encoding="utf-8").split() == ["update", "release"], (
+        "written while this session still holds it, so no small window is offered it between")
+    reason = _release_reason(args)
+    assert "It now requires large-context" in reason and len(reason) <= 500
+    assert "HANDED BACK g-900-07" in err and set(_ledger(tmp_path)) == {"g-900-07"}
+
+
+def test_a_large_window_hand_back_asks_for_nothing(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held], small=False)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert _update_argv(tmp_path) is None
+    assert "large-context" not in _release_reason(args) and "HANDED BACK g-900-07" in err
+
+
+@pytest.mark.parametrize("extra", [
+    {"requires_capability": ["large-context"]},
+    {"requires_capability": "large-context"},
+    {"verification": {"preconditions": [{"id": "pc-1", "type": "command_succeeds",
+                                         "command": "true", "box_local": True}]}},
+], ids=["already-a-list", "already-a-string", "per-box-work"])
+def test_a_hand_back_that_needs_no_routing_writes_nothing(tmp_path, monkeypatch, capsys, extra):
+    held = dict(_unmoved(tmp_path, 5, SIX_AFTER), **extra)
+    args = _store(tmp_path, monkeypatch, [held], small=True)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert _update_argv(tmp_path) is None, "per-box work stays offered to every box"
+    assert args.exists() and "HANDED BACK g-900-07" in err
+
+
+def test_routing_keeps_the_goals_other_requirements(tmp_path, monkeypatch, capsys):
+    held = dict(_unmoved(tmp_path, 5, SIX_AFTER), requires_capability=["win32"])
+    _store(tmp_path, monkeypatch, [held], small=True)
+    _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert _update_argv(tmp_path)[-1] == '["large-context", "win32"]'
+
+
+def test_a_failed_routing_write_still_hands_back_and_claims_nothing(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    args = _store(tmp_path, monkeypatch, [held], small=True, update_rc=1)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert _update_argv(tmp_path) is not None, "the write was tried"
+    assert "large-context" not in _release_reason(args)
+    assert "HANDED BACK g-900-07" in err and set(_ledger(tmp_path)) == {"g-900-07"}
+
+
+def test_a_fresh_read_that_stops_the_release_writes_no_routing(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    _store(tmp_path, monkeypatch, [held], fresh=[dict(held, claimed_by_sid="another-sid")],
+           small=True)
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert _update_argv(tmp_path) is None and "judge it yourself" in err
+
+
+@pytest.mark.parametrize("caps, expected", [
+    ({"git-push"}, True),
+    ({"git-push", "large-context"}, False),
+    (set(), False),
+    (RuntimeError("probe failed"), False),
+], ids=["small", "large", "unreadable-empty", "raises"])
+def test_the_window_is_the_selectors_own_capability_view(monkeypatch, caps, expected):
+    import _runner_capabilities as rc
+
+    def fake():
+        if isinstance(caps, Exception):
+            raise caps
+        return caps
+    monkeypatch.setattr(rc, "load_runner_capabilities", fake)
+    assert REAL_SMALL_WINDOW() is expected
 
 
 # A same-id rehome leaves a `superseded` pointer under the id beside the live copy, and the
@@ -1484,35 +1607,17 @@ def test_the_walk_and_the_claim_run_as_phase_1_and_phase_2_run_them(monkeypatch)
                             "--deviation", "partner-claim"]
 
 
-# --- 8c, the time arm (2026-11-25): the hours since the base count on their own ------------
+# --- 8c, hours alone never hand a goal back ---------------------------------------------------
 #
-# One worker Body held its goal 7.1 h; its 4 sub-agents ran 317 tool calls, none wrote to the
-# record, and 3 compactions came after the record's last change, so the count never warned
-# (held_progress.py has the 48 h measurement). With the time trial on, the walk warns from
-# held_progress.WARN_AFTER_HOURS and hands back from HANDBACK_AFTER_HOURS.
+# A time arm (the hours since the base warning and handing back on their own) was trialled
+# 2026-11-25 and retired 2026-11-26; held_progress.py says why. This pins the count alone: a
+# goal unmoved 7 h through three compactions stays held, unwarned.
 
 THREE_IN_SEVEN = (6, 4, 1.5)  # three compactions after a change 7 h ago
 
 
-def _wall(tmp_path):
-    (tmp_path / "agents" / AGENT / "session" / hp.WALL_TRIAL_FILENAME).write_text(
-        "", encoding="utf-8")
-
-
-def test_with_the_time_trial_a_goal_unmoved_seven_hours_is_handed_back(tmp_path, monkeypatch, capsys):
-    held = _unmoved(tmp_path, 7, THREE_IN_SEVEN)
-    _wall(tmp_path)
-    args = _store(tmp_path, monkeypatch, [held])
-    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
-    argv = args.read_text(encoding="utf-8").splitlines()
-    reason = argv[argv.index("--reason") + 1]
-    assert "compacted 3 times over 7.0 h" in reason and len(reason) <= 500
-    assert "HANDED BACK g-900-07" in err
-    assert [r["goal_id"] for r in rows] == ["g-900-01"], "with nothing left held, the walk runs"
-    assert set(_ledger(tmp_path)) == {"g-900-07"}
-
-
-def test_without_the_time_trial_the_same_goal_stays_held_unwarned(tmp_path, monkeypatch, capsys):
+def test_a_goal_unmoved_seven_hours_through_three_compactions_stays_held_unwarned(
+        tmp_path, monkeypatch, capsys):
     held = _unmoved(tmp_path, 7, THREE_IN_SEVEN)
     args = _store(tmp_path, monkeypatch, [held])
     rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
@@ -1520,26 +1625,39 @@ def test_without_the_time_trial_the_same_goal_stays_held_unwarned(tmp_path, monk
     assert [r["goal_id"] for r in rows] == ["g-900-07"] and "PROGRESS CHECK" not in err
 
 
-def test_with_the_time_trial_four_hours_unmoved_warn_and_keep_the_goal(tmp_path, monkeypatch, capsys):
-    held = _unmoved(tmp_path, 4.5, (3,))
-    _wall(tmp_path)
+# --- 8c, the content base (2026-11-28): a write that changes nothing restarts no count ---------
+# 2026-11-27, one worker Body: it re-sent "status in-progress" on the goal it held 23 times in
+# 18 h. Each write moved last_modified, the count never passed 3 of the session's 8 compactions,
+# and a goal whose wait had ended a day earlier was never handed back.
+
+def _three_more_compactions(tmp_path):
+    for h in (3, 2.5, 2):
+        hp.record_compaction(tmp_path / "sessions" / SID, _ago(h))
+
+
+def test_a_held_goal_rewritten_unchanged_is_still_handed_back(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, (4.5, 4, 3.5))
     args = _store(tmp_path, monkeypatch, [held])
     rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
-    assert not args.exists()
-    assert [r["goal_id"] for r in rows] == ["g-900-07"]
-    assert "PROGRESS CHECK: g-900-07" in err and "through 1 compactions" in err
-    assert f"(or {hp.HANDBACK_AFTER_HOURS:g} h since it, however few the compactions)" in err
-    assert calls == ["resume"]
-
-
-def test_with_the_time_trial_a_write_since_the_walk_read_still_stops_the_release(
-        tmp_path, monkeypatch, capsys):
-    held = _unmoved(tmp_path, 7, THREE_IN_SEVEN)
-    _wall(tmp_path)
-    args = _store(tmp_path, monkeypatch, [held], fresh=[dict(held, last_modified=_ago(0.01))])
+    assert not args.exists() and [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "content_fp" not in rows[0], "the fingerprint is the walk's own, not printed to the Body"
+    _three_more_compactions(tmp_path)
+    args = _store(tmp_path, monkeypatch, [dict(held, last_modified=_ago(0.1))])
     rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
-    assert not args.exists(), "guard-5423: the fresh read still guards the release"
-    assert "judge it yourself" in err and _ledger(tmp_path) == {}
+    assert "HANDED BACK g-900-07" in err, err
+    assert "compacted 6 times" in args.read_text(encoding="utf-8")
+
+
+def test_a_held_goal_whose_content_moved_starts_its_count_again(tmp_path, monkeypatch, capsys):
+    held = _unmoved(tmp_path, 5, (4.5, 4, 3.5))
+    _store(tmp_path, monkeypatch, [held])
+    _walk_with_store(tmp_path, monkeypatch, capsys)
+    _three_more_compactions(tmp_path)
+    noted = dict(held, last_modified=_ago(0.1), progress_note="unit 2: the PR merged")
+    args = _store(tmp_path, monkeypatch, [noted])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert not args.exists() and [r["goal_id"] for r in rows] == ["g-900-07"]
+    assert "PROGRESS CHECK" not in err and "HANDED BACK" not in err
 
 
 if __name__ == "__main__":

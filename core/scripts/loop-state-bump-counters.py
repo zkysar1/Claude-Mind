@@ -67,6 +67,19 @@ increments loop_state.evolutions and stamps last_evolution_at = goals_completed
 (aspirations-evolve, every invocation). Call sites + the full ownership table
 live in core/config/aspirations-loop-digest.md.
 
+Invariant (g-115-3687, measured 2026-11-25 — documented rather than gated): this script takes
+no status argument by design, and the caller already holds the status gate. do_state_update runs
+_assert_verify_landed first (iteration-close.sh, g-115-5573, 2026-08-09), which REFUSES a
+non-recurring goal still pending/in-progress, so a goal that verify did not close never reaches
+the bump. What does reach it is a closed goal: completed, or a legitimate blocked/skipped close
+(aspirations-state-update runs for those and skips only the tree encoding). A census of the
+counted_goals_this_session lists on one box (zeta 308, foxtrot 215, alpha 2 ids) found 0 blocked
+or skipped among the ids it could resolve in world aspirations and the archive (the rest sit in
+stores not read here, so that count is a floor on what was checked, not a clean zero). A gate
+that never fires carries cost for nothing (learning-philosophy.md rule 5): if a measured count of
+blocked/skipped closes through state-update ever turns up, gate the bump in iteration-close.sh
+on GOAL_STATUS, not here.
+
 Fail-open: ANY error → exit 0 with stderr WARN. Never blocks iteration-close.
 
 Cross-references:

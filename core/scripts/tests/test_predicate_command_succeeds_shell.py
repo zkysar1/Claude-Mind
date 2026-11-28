@@ -16,8 +16,9 @@ found to reproduce identically on every box where /bin/sh is not bash.
 
 The test asserts the REAL failure mode (a `source`-prefixed command from the
 production allowlist actually succeeding), not a contract-ideal approximation --
-guard-920. Windows is deliberately excluded: guard-133 requires cmd.exe
-intermediation there or the python3 shim breaks.
+guard-920. Windows is pinned separately, in test_predicate_command_succeeds_windows_shell.py
+(g-115-11871): there the command runs under Git Bash, never cmd.exe, and bash still resolves
+guard-133's python3 shim.
 """
 
 import os
@@ -33,7 +34,8 @@ sys.path.insert(0, str(PROJECT_ROOT / "core" / "scripts"))
 import predicate  # noqa: E402
 
 posix_only = pytest.mark.skipif(
-    os.name != "posix", reason="POSIX-only: on Windows guard-133 requires cmd.exe intermediation"
+    os.name != "posix",
+    reason="POSIX-only: the Windows route (Git Bash, g-115-11871) is pinned in test_predicate_command_succeeds_windows_shell.py",
 )
 
 # A command whose prefix is genuinely in ALLOWED_COMMAND_PREFIXES, so this

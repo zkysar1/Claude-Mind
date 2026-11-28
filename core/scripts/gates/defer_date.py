@@ -24,6 +24,8 @@ import re
 from datetime import datetime, timedelta
 from typing import Optional
 
+from _dt import parse_naive_iso  # type: ignore  (shared tz-stripping naive-ISO parse, guard-1398)
+
 
 # ---- Constants -----------------------------------------------------------
 
@@ -255,10 +257,12 @@ def regate(existing: object, text: str, now: Optional[datetime] = None) -> dict:
         now = datetime.now()
     lapsed = False
     if existing not in (None, ""):
-        try:
-            lapsed = datetime.fromisoformat(str(existing).replace("Z", "")) <= now
-        except ValueError:
+        # Shared parse (guard-1398, ): fromisoformat on a Z-stripped string leaves a
+        # +00:00 or -05:00 gate AWARE, and aware <= naive now raises TypeError out of both writers.
+        gate = parse_naive_iso(existing)
+        if gate is None:
             return {"action": "keep", "deferred_until": str(existing), "extracted": None}
+        lapsed = gate <= now
         if not lapsed:
             return {"action": "keep", "deferred_until": str(existing), "extracted": None}
     extracted = extract(text, now)

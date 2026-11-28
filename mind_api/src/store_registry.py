@@ -465,6 +465,11 @@ GUARD_KNOWN_FIELDS = (
         # fingerprint of the fork (guard-1697 displaced_from guard-1475 is
         # exactly one of the reconciled pairs).
         "displaced_from",
+        # displaced_at (): the same writer stamps the moment beside
+        # displaced_from on a record's first collision re-id. Without this entry
+        # the gate below would refuse every update to a re-id'd record, the
+        # displaced_from failure above.
+        "displaced_at",
         # encoded_by (): SOURCE WRITER is endpoints/store.py::append,
         # via StoreSpec.author_field — the writing agent stamped at the append
         # chokepoint, never-overwrite. Allowlisted here rather than added to

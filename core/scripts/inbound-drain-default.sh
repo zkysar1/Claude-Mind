@@ -76,8 +76,16 @@ if [ ! -d "$_ROOT/$_ENVKEY" ]; then _emit_skip "no spool dir for environment '$_
 # aspiration. A caller's own --aspiration still wins (argparse keeps the last).
 _ROOTDIR="$(cd "$_SELF/../.." && pwd)"
 _ENVLOCAL="${INBOUND_ENV_LOCAL:-$_ROOTDIR/.env.local}"
-_ASP="$(python3 "$_SELF/inbound_directive_asp.py" --env-local "$_ENVLOCAL" || true)"
+# `py -3` on a Windows shell, where bare python3 can be the Store stub ().
+source "$_SELF/_python_launcher.sh"
+PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
+# A resolver that FAILED is not one that found no aspiration (): both leave the id
+# empty, so a failure is said on stderr, where inbound-drain-run.py makes it a finding.
+if ! _ASP="$($PYLAUNCH "$_SELF/inbound_directive_asp.py" --env-local "$_ENVLOCAL")"; then
+    _ASP=""
+    echo "[inbound-drain] resolver-failed: inbound_directive_asp.py exited non-zero" >&2
+fi
 if [ -n "$_ASP" ]; then set -- --aspiration "$_ASP" "$@"; fi
 
-python3 "$_ENGINE" --root "$_ROOT" --environment-key "$_ENVKEY" "$@" || true
+$PYLAUNCH "$_ENGINE" --root "$_ROOT" --environment-key "$_ENVKEY" "$@" || true
 exit 0

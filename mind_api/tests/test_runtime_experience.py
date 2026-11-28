@@ -215,7 +215,9 @@ def test_validate_current_era_missing_file_is_still_missing(running_daemon):
     result = _validate_result(port)
     assert result["valid"] is False
     assert [m["id"] for m in result["jsonl_without_md"]] == ["exp-gone"]
-    expected = result["jsonl_without_md"][0]["expected_path"]
+    # The endpoint reports a native path; on Windows its separators are backslashes,
+    # so compare the shape in forward slashes (both checks below are about the shape).
+    expected = result["jsonl_without_md"][0]["expected_path"].replace("\\", "/")
     assert expected.endswith("agents/alpha/experience/exp-gone.md")
     assert "/agents/agents/" not in expected
 
@@ -235,7 +237,7 @@ def test_validate_second_path_is_exact_never_a_basename_match(running_daemon):
     assert result["md_without_jsonl"] == []
     # A legacy-shaped row is reported where that shape resolves: under the agents
     # parent, as it always was (not PROJECT_ROOT/alpha/..., not agents/agents/...).
-    expected = result["jsonl_without_md"][0]["expected_path"]
+    expected = result["jsonl_without_md"][0]["expected_path"].replace("\\", "/")   # native path
     assert expected.endswith("agents/alpha/experience/exp-dangling.md")
     assert "/agents/agents/" not in expected
 

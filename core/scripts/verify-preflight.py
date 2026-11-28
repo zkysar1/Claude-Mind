@@ -13,6 +13,9 @@ keeps its own semantics and its own ledger rows:
 
   checks            verify-check-eval.sh --goal <id> --all
   closure-evidence  closure-evidence-gate.py --goal <id> --source <s> [--summary-file]
+  deferred-outcomes aspirations-query.sh --goal-field id <id> --full, then gates.deferred_outcomes.evaluate
+                    on the record: the check the daemon runs when the status is written, read here before
+                    the write and never making it (g-115-15631)
   artifact          each --artifact is a file on this box, last modified at or after this
                     unit's claim (a warning when not, never a refusal)
   positive-state    positive-state-gate.py --claim --evidence    (only with --claim)
@@ -73,6 +76,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -86,6 +90,9 @@ sys.path.insert(0, str(SCRIPT_DIR))
 # No fallbacks on these imports (guard-391): a failed import is a crash, rc 1.
 from _paths import PROJECT_ROOT, resolve_file_path  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580/581: never a bare "bash"
+from gates.deferred_outcomes import (  # noqa: E402  the carrier-side completion check has one home
+    evaluate as deferred_outcomes_evaluate, remedy_lines as deferred_outcomes_remedy,
+    unaddressed_lines as deferred_outcomes_lines)
 
 PASS, FAIL, SKIPPED, OPEN, ERROR = "PASS", "FAIL", "SKIPPED", "OPEN", "ERROR"
 RC_FAIL, RC_ERROR, RC_USAGE = 3, 4, 2
@@ -173,6 +180,47 @@ def check_structured(goal_id: str, run: Runner) -> dict:
     return unreadable("checks", rc, out, err, why=f", flags {flags}")
 
 
+# THE CLOSE'S NEXT STEP (2026-11-26). Measured over the 24 h to 2026-11-26T03:00Z on eleven worker Bodies: 533 reads
+# of the close scripts' source, about 360 of them by Bodies working out how to close an unrelated goal; 149 came within
+# an hour of a run of this pre-flight. 62 of its 83 runs passed no --summary-file, so the table check read an empty
+# record and its fix said to write the outcome note, which a worker never writes (worker-loop Phase 3.9 keeps the
+# narrative in a file); a PASS named no close command. So a run that checked no note names --summary-file, a run that
+# checked the file names the file, and a PASS prints the close command. It ran first as a trial behind a session-dir
+# marker on four of the eleven Bodies. Their reads of the close scripts' source went from 326 in the 24 h before it to
+# 126 in the 24 h to 2026-11-28T10:35Z (12.1 to 4.5 per close run), while the seven Bodies without it went from 258 to
+# 263, so the marker was retired (2026-11-28) and this is the behaviour for every agent.
+TABLE_ROWS = ("one `OUTCOME <n>: MET — <measured value>. Source: <...>` row per outcome, or "
+              "`NOT MET — <gap>; deferred to <live goal>` (goal-schemas.md § Closure Evidence Table)")
+
+
+# A WORKER PASSES ITS FILE. Measured over the 53 h to 2026-11-27T08:27Z on eleven worker Bodies: 93 of 133 runs of
+# this pre-flight passed no --summary-file, and 30 of those refused a table they never read ("Note checked: nothing");
+# 122 reads of the close scripts' source came in the 45 min after those 30. A worker keeps its table in its Phase 3.9
+# file and never on the record, so a worker run that would write and names no file stops before any check and says
+# which flag to pass. --no-write (a goal you are not closing) is unchanged.
+WORKER_NEEDS_FILE = ("verify-preflight: a worker passes its Phase 3.9 narrative file: re-run this with --summary-file "
+                     "<that file>. Without it the table check reads the goal record, where a worker's table never is, "
+                     "so its verdict would not be about your rows. Nothing was checked or written.")
+
+
+def worker_without_file(summary_file: Optional[str], write: bool) -> bool:
+    """True for a run that would write, on a worker Body (BODY_ROLE=worker), with no --summary-file."""
+    return write and not summary_file and os.environ.get("BODY_ROLE", "").strip().lower() == "worker"
+
+
+def table_fix(note: str, summary_file: Optional[str]) -> str:
+    """The first line of a refused table's fix, for the note the gate actually checked."""
+    if note.startswith("nothing"):
+        return ("no note was checked: the record has no outcome_note and this run passed no --summary-file. "
+                "Write the closure narrative to a file (worker-loop Phase 3.9) that opens with " + TABLE_ROWS
+                + ", then re-run this with --summary-file <that file>. The close takes the same file as "
+                "--narrative-file.")
+    if summary_file and note.startswith("the close's --summary"):
+        return (f"correct the rows in {summary_file}: " + TABLE_ROWS
+                + ". Then re-run this with the same --summary-file.")
+    return "write or correct the evidence table in the outcome note: " + TABLE_ROWS
+
+
 def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str], run: Runner) -> dict:
     argv = [sys.executable, str(SCRIPT_DIR / "closure-evidence-gate.py"), "--goal", goal_id,
             "--source", source]
@@ -220,10 +268,7 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
         fix = [x for x in fix if isinstance(x, str)] if isinstance(fix, list) else []
         return verdict("closure-evidence", FAIL, f"refused. Note checked: {note}",
                        list(d.get("problems") or []) + warns,
-                       "\n".join(["write or correct the evidence table in the outcome note: one "
-                                  "`OUTCOME <n>: MET — <measured value>. Source: <...>` row per "
-                                  "outcome, or `NOT MET — <gap>; deferred to <live goal>` "
-                                  "(goal-schemas.md § Closure Evidence Table)"] + fix))
+                       "\n".join([table_fix(note, summary_file)] + fix))
     if rc == 0 and d["decision"] == "pass":
         return verdict("closure-evidence", PASS, f"every outcome row is evidenced. Note checked: {note}",
                        warns)
@@ -232,6 +277,56 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
     if rc == 0 and d["decision"] == "error":
         return verdict("closure-evidence", ERROR, f"not checked: {d.get('reason')}")
     return unreadable("closure-evidence", rc, out, err, why=f", decision {d['decision']!r}")
+
+
+# A record carrying none of these is the default six-key projection, which says nothing about a field it omits.
+# The discriminator goal-field-append.read_goal applies (guard-1251); a test pins the two together.
+FULL_RECORD_CANARIES = ("priority", "created_at", "participants", "verification", "description")
+
+
+def check_deferred_outcomes(goal_id: str, source: str, run: Runner) -> dict:
+    """The verification other goals pushed INTO this goal, read before the close is asked to answer for it.
+
+    Built on gates.deferred_outcomes.evaluate, the very check the daemon runs when the status is written, so a
+    FAIL here is the refusal the close would print and the two cannot disagree. It READS the record and nothing
+    else: the status write is iteration-close.sh --phase verify's alone (guard-2523). SKIPPED means the goal
+    holds no entries, or is recurring and so is not checked at its close: not evidence either way (guard-5501).
+    """
+    name = "deferred-outcomes"
+    rc, out, err = run(bash_cmd(SCRIPT_DIR / "aspirations-query.sh", "--goal-field", "id", goal_id, "--full"), None)
+    rows = parse_json(out)
+    if rc != 0 or not isinstance(rows, list):
+        return unreadable(name, rc, out, err, why=", so the entries were not checked")
+    rows = [r for r in rows if isinstance(r, dict)]
+    if len(rows) > 1:
+        # A same-id rehome leaves a superseded pointer beside the live copy (); the write addresses the live one.
+        live = [r for r in rows if r.get("status") != "superseded"]
+        rows = live if len(live) == 1 else rows
+    read_it = f"bash core/scripts/aspirations-query.sh --goal-field id {goal_id} --full"
+    if len(rows) != 1:
+        return verdict(name, ERROR, f"the query returned {len(rows)} record(s) for {goal_id}, not one, so the "
+                       "entries were not checked", remedy=f"read it directly: {read_it}")
+    goal = rows[0]
+    if not any(key in goal for key in FULL_RECORD_CANARIES):
+        return verdict(name, ERROR, f"the query returned a projected record ({len(goal)} keys), and a projection "
+                       "says nothing about a field it omits, so the entries were not checked",
+                       remedy=f"read the stored record: {read_it}")
+    result = deferred_outcomes_evaluate(goal)
+    path, count = result["decision_path"], result["entry_count"]
+    if path == "no-entries":
+        return verdict(name, SKIPPED, "the goal holds no deferred_outcomes, so no goal pushed verification into it "
+                       "(not evidence)")
+    if path == "recurring-skip":
+        return verdict(name, SKIPPED, "a recurring goal: its close does not check deferred_outcomes (not evidence)")
+    fix = "\n".join(deferred_outcomes_remedy(goal_id, source))
+    if path == "malformed":
+        return verdict(name, FAIL, f"refused: {result['problem']}", [result["problem"]], fix)
+    plural = "entry" if count == 1 else "entries"
+    if result["would_block"]:
+        n = len(result["unaddressed"])
+        return verdict(name, FAIL, f"{n} of {count} {plural} unaddressed, so the close is refused",
+                       deferred_outcomes_lines(result), fix, entries=count, unaddressed=n)
+    return verdict(name, PASS, f"every one of {count} {plural} has its disposition", entries=count, unaddressed=0)
 
 
 def resolve(path: str) -> Path:
@@ -461,6 +556,7 @@ def preflight(goal_id: str, source: str, artifacts: List[str], *, source_file=No
     results: Dict[str, dict] = {}
     results["checks"] = check_structured(goal_id, run)
     results["closure-evidence"] = check_closure_evidence(goal_id, source, summary_file, run)
+    results["deferred-outcomes"] = check_deferred_outcomes(goal_id, source, run)
     # One read of the checkpoint serves the artifact's claim time and the Writer's anchor.
     rc, out, _err = run(bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "read"), None)
     cp = parse_json(out) if rc == 0 else None
@@ -478,7 +574,7 @@ def preflight(goal_id: str, source: str, artifacts: List[str], *, source_file=No
     states = [r["state"] for r in results.values()]
     overall = FAIL if FAIL in states else ERROR if ERROR in states else PASS
     return {"goal_id": goal_id, "source": source, "verdict": overall, "results": results,
-            "wrote": wrote, "write_failures": failures, "not_written": held,
+            "wrote": wrote, "write_failures": failures, "not_written": held, "summary_file": summary_file,
             "rc": RC_FAIL if overall == FAIL else RC_ERROR if overall == ERROR else 0}
 
 
@@ -500,6 +596,17 @@ def render(r: dict) -> str:
     lines.append("  still yours: Q1.5 checklist, Q2 negative check, Q3 scope"
                  + (", Q1" if r["results"]["q1"]["state"] == OPEN else "")
                  + ", then the status judgement")
+    if r["verdict"] == PASS:
+        # The table check's own line on a recurring goal says "never status=completed"; that is the RECORD's status.
+        # The close below still takes --status completed and routes it through complete-by (iteration-close do_verify).
+        recurring = str(r["results"]["closure-evidence"].get("summary") or "").startswith(
+            "did not apply: recurring goal")
+        lines.append(f"  next, after that judgement: bash core/scripts/iteration-close.sh --phase verify "
+                     f"--goal {r['goal_id']} --status <completed|blocked|skipped> --source {r['source']} "
+                     f"--outcome <deep|routine> --summary \"<one line: what this unit did>\" "
+                     f"--narrative-file {r.get('summary_file') or '<your Phase 3.9 narrative file>'}"
+                     + (" (recurring goal: this close routes --status completed through complete-by, and the "
+                        "record stays pending)" if recurring else ""))
     return "\n".join(lines)
 
 
@@ -529,6 +636,9 @@ def main(argv=None) -> int:
         return RC_USAGE if e.code else 0
     if args.evidence and not args.claim:
         print("verify-preflight: --evidence backs a --claim; pass both", file=sys.stderr)
+        return RC_USAGE
+    if worker_without_file(args.summary_file, not args.no_write):
+        print(WORKER_NEEDS_FILE, file=sys.stderr)
         return RC_USAGE
     r = preflight(args.goal, args.source, args.artifact, source_file=args.source_file,
                   claim=args.claim, evidence=args.evidence,

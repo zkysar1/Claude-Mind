@@ -189,6 +189,53 @@ class OwnedByAnnotationTest(unittest.TestCase):
         self.assertIsNone(
             tree_engine._distill_owner_index(["no-such-node"])["no-such-node"])
 
+    # ── precision: a stem must stand alone () ─────────────────
+
+    def test_a_parent_node_is_not_title_owned_by_its_childs_goal(self):
+        # "widget-notes" is a substring of "widget-notes-readings", so a plain
+        # substring scan reported the PARENT row as title-owned by the goal that
+        # folds only the child. The body names the parent on its own, so the
+        # parent still resolves, as the weaker description match.
+        self._store([_goal("g-8-CHILD",
+                           "fold widget-notes-readings below the read cap",
+                           "widget-notes is a separate file")])
+
+        def _node():
+            fd, path = tempfile.mkstemp(suffix=".md")
+            with os.fdopen(fd, "w", encoding="utf-8") as h:
+                h.write("## Architecture overview\n" + ("plain payload text line\n" * 4000))
+            self.addCleanup(lambda p=path: os.path.exists(p) and os.remove(p))
+            return {"file": path, "retrieval_count": 0, "utility_ratio": 0.0,
+                    "times_helpful": 0, "times_noise": 0, "children": []}
+
+        rows = {c["key"]: c for c in tree_engine.get_distill_candidates(
+            {"nodes": {"widget-notes": _node(), "widget-notes-readings": _node()}})}
+        self.assertEqual(
+            (rows["widget-notes-readings"]["owned_by"],
+             rows["widget-notes-readings"]["owner_match"]), ("g-8-CHILD", "title"))
+        self.assertEqual(
+            (rows["widget-notes"]["owned_by"],
+             rows["widget-notes"]["owner_match"]), ("g-8-CHILD", "description"),
+            "the title names the child only")
+
+    def test_a_stem_does_not_match_inside_a_longer_word(self):
+        # A short stem used to be owned by any goal whose text merely contained
+        # its letters.
+        self._store([_goal("g-9-1", "the codebase's log level",
+                           "debt ledger and debit rows")])
+        self.assertIsNone(tree_engine._distill_owner_index(["deb"])["deb"])
+
+    def test_a_whole_token_hit_survives_the_punctuation_around_it(self):
+        # The other side of the same rule: a stem named as a path, in brackets,
+        # before a colon or spelled with spaces is still named.
+        for title in ("fold (gadget-log, 30k tokens)",
+                      "split tree/gadget-log.md",
+                      "gadget-log: over the read cap",
+                      "the gadget log's read cap"):
+            self._store([_goal("g-10-1", title)])
+            got = tree_engine._distill_owner_index(["gadget-log"])
+            self.assertEqual(got.rank.get("gadget-log"), (True, True), title)
+
     # ── safety: the two invariants ───────────────────────────────────────
 
     def test_unreadable_store_fails_open_to_none_and_never_raises(self):

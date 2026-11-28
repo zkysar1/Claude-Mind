@@ -44,6 +44,21 @@
 #     unscrubbed on an operator launch) on that line's text, and
 #     test_spawn_log_rotation.py allows 20 lines between the log cap and the
 #     spawn redirect, which that statement must stay inside.
+#   - the spawning session's identity: MIND_AGENT, MIND_SID, MIND_GOAL_ID
+#     (). One daemon serves every agent on the box and each request
+#     names its caller in the X-Mind-Agent / X-Mind-Sid headers, so an inherited
+#     value only names whichever session happened to start the daemon, and is
+#     wrong for every other caller (guard-2480). Measured 2026-09-29: a test whose
+#     wrapper call found the daemon down started the shared one carrying its
+#     fixture agent, which then served the real session for about an hour, and a
+#     production write was attributed to that fixture. Absent, the readers a
+#     request reaches fall back to a neutral default ('system', 'unknown', empty;
+#     no reader subscripts the variable), and the retrieve endpoint's per-request
+#     swap restores "was unset" by popping the name. It rides the full scrub, so
+#     it applies where that does: rt_spawn always, the launcher for a pytest
+#     parent or a spawn into the shared runtime dir (not under --keep-env). A
+#     private daemon an operator launches into an isolated RUNTIME_DIR keeps
+#     what they set.
 #
 # WHAT IS DELIBERATELY KEPT:
 #   - RUNTIME_DIR — the sanctioned per-test daemon-isolation override
@@ -119,6 +134,7 @@ daemon_env_key_is_scrubbed() {
         PYTEST_*|MOTO_*) return 0 ;;
         GIT_INDEX_FILE|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_PREFIX|GIT_NAMESPACE) return 0 ;;
         MIND_ALLOW_TMP_OWNCLOUD_PUT|STORAGE_BACKEND|STORAGE_S3_BUCKET|STORAGE_S3_ENDPOINT_URL|STORAGE_DDB_SESSIONS_TABLE|STORAGE_DDB_LOCK_TABLE|ENVIRONMENT_ID|MACHINE_ID|MACHINE_MULTI|OWNCLOUD_SYNC_INTERVAL|OWNCLOUD_CACHE_TTL|OWNCLOUD_OBJECT_CACHE_TOKEN|MIND_API_TOKEN|MIND_API_BIND|MIND_API_PORT) return 0 ;;
+        MIND_AGENT|MIND_SID|MIND_GOAL_ID) return 0 ;;
     esac
     return 1
 }

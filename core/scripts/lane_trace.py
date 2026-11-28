@@ -7,7 +7,7 @@ that names the pick, where the scorer ranked it, the lane goal it passed over, t
 the verdict. The order was honor-system, and the board shows it slipping: traces posted after the
 claim, and traces filed without the tag a tag-keyed reader joins on.
 
-TWO ENTRY POINTS, both advisory-first (a refusal at the claim stalls the loop, so measure first):
+THREE ENTRY POINTS, all advisory-first (a refusal at the claim stalls the loop, so measure first):
 
   lane-trace.sh --goal <id> --verdict <V> --eligible <N> --why "<reason>" [--passed-over g-a,g-b] [--dry-run]
       Composes the MECHANICAL half of the trace from machine sources and posts it with the tags a
@@ -32,6 +32,10 @@ TWO ENTRY POINTS, both advisory-first (a refusal at the claim stalls the loop, s
       past trace would exempt exactly the agents that never trace. A source it needs and cannot read
       prints one WARN line, because a silently dead advisory is indistinguishable from a quiet one.
       Exit status is always 0.
+
+  pickup_hint(goal_id, agent)                      (goal-pickup-coordination-check.py, BEFORE the claim)
+      The same line for the same arming, from the probe the loop seat runs on the final pick in its own
+      call before the claim, so the trace can still precede it (g-353-13607).
 """
 from __future__ import annotations
 
@@ -349,19 +353,45 @@ def is_trace(row):
     return RULE_RE.search(str(row.get("text") or "")) is not None
 
 
-def advisory_line(goal, lanes, scope, agent, recent_rows, now):
-    """-> the one advisory line, or None. Pure."""
+def advisory_line(goal, lanes, scope, agent, recent_rows, now, step="claim"):
+    """-> the one advisory line, or None. Pure. step names where it prints: "claim" (after the claim) or
+    "pickup" (the probe that names the pick before the claim)."""
     if not is_outside(goal, lanes, scope):
         return None                       # inside a boosted lane, or no directive: no trace owed
     lo = now - timedelta(minutes=RECENT_MINUTES)
     for r in recent_rows:
         if r.get("author") == agent and is_trace(r) and names_goal(r, goal["id"]) and _in_window(r, lo, now):
             return None
-    return ("[aspirations-claim] ADVISORY (%s): %s is outside the boosted lanes (%s) and %s has no PM-first trace naming it "
+    head, order = (("[goal-pickup-coord]", "post it BEFORE the claim") if step == "pickup"
+                   else ("[aspirations-claim]", "post it now"))
+    return ("%s ADVISORY (%s): %s is outside the boosted lanes (%s) and %s has no PM-first trace naming it "
             "on the coordination board in the last %d minutes. The rule puts the trace BEFORE the claim (owed while below "
-            "the lane floor); post it now: bash core/scripts/lane-trace.sh --goal %s --verdict <V> --eligible <N> "
+            "the lane floor); %s: bash core/scripts/lane-trace.sh --goal %s --verdict <V> --eligible <N> "
             "--why \"<reason>\" (add --dry-run to read it first)."
-            % (GOAL_REF, goal["id"], ", ".join(sorted(lanes)), agent, RECENT_MINUTES, goal["id"]))
+            % (head, GOAL_REF, goal["id"], ", ".join(sorted(lanes)), agent, RECENT_MINUTES, order, goal["id"]))
+
+
+def owed_line(goal_id, agent, run, now, tags=None, step="claim"):
+    """-> the advisory line owed for goal_id, or None; raises LaneTraceError when a source it needs is unreadable.
+    tags: the record's own tags when the caller holds them (the compact projection omits them), None reads the full
+    record. Cheapest checks first: with no lane or an in-lane pick the board is never read."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_focus = pool.submit(read_focus, run)
+        f_goal = pool.submit(read_goal, goal_id, run, tags is None)
+        lanes, scope = f_focus.result()
+        goal = f_goal.result()
+    if not lanes:
+        return None
+    if goal is None:
+        raise LaneTraceError("the %s goal %s has no readable record" % ("claimed" if step == "claim" else "picked", goal_id))
+    if tags is not None:
+        goal["tags"] = _as_list(tags)
+    if not is_outside(goal, lanes, scope):
+        return None
+    recent = read_board(run, now - timedelta(minutes=RECENT_MINUTES), agent)
+    if recent is None:
+        raise LaneTraceError("the coordination board was unreadable")
+    return advisory_line(goal, lanes, scope, agent, recent, now, step)
 
 
 # ---- commands --------------------------------------------------------------------------------
@@ -382,22 +412,18 @@ def run_advisory(args, agent, run, now):
     gid = (row.get("id") or row.get("goal_id")) if isinstance(row, dict) else None
     if not gid:
         return None
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_focus = pool.submit(read_focus, run)
-        f_goal = pool.submit(read_goal, gid, run, False)
-        lanes, scope = f_focus.result()
-        goal = f_goal.result()
-    if not lanes:
+    # the claim response carries the stored record's own tags, so the cheap projection is enough
+    return owed_line(gid, agent, run, now, tags=_as_list(row.get("tags")))
+
+
+def pickup_hint(goal_id, agent, tags=None, run=None, now=None):
+    """-> the line for goal-pickup-coordination-check.py, or None; raises LaneTraceError like owed_line.
+    Armed like the claim advisory: the loop seat only (never a worker Body) and rule holders only."""
+    if os.environ.get("BODY_WM_PATH") or not agent or not holds_rule(agent):
         return None
-    if goal is None:
-        raise LaneTraceError("the claimed goal %s has no readable record" % gid)
-    goal["tags"] = _as_list(row.get("tags"))      # the stored record's own tags; the compact projection omits them
-    if not is_outside(goal, lanes, scope):
-        return None
-    recent = read_board(run, now - timedelta(minutes=RECENT_MINUTES), agent)
-    if recent is None:
-        raise LaneTraceError("the coordination board was unreadable")
-    return advisory_line(goal, lanes, scope, agent, recent, now)
+    if run is None:
+        run = functools.partial(_run, env=dict(os.environ, MIND_AGENT=agent))
+    return owed_line(goal_id, agent, run, now or _now(), tags=tags, step="pickup")
 
 
 def run_trace(args, agent, run, now, out=print, err=None):

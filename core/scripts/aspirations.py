@@ -28,6 +28,7 @@ from _goal_census import derive_progress as _derive_progress  # B9-deep census-a
 from _goal_census import all_evicted_ids as _all_evicted_ids  #  mint-site tombstone awareness
 import _decomposed_dependents  #  — shared with the daemon's update_goal
 import _reopen_stamp  #  - shared with the daemon's update_goal and coordination_merge
+import _goal_field_stamp  #  - shared with the daemon's update_goal, _decomposed_dependents and coordination_merge
 import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
 
 # Default paths point to world/ (collective task queue).
@@ -288,7 +289,9 @@ from gates.blocker_ref import BLOCKER_REF_TYPES, is_live_lease  # noqa: E402
 from gates.field_shrink import evaluate as _field_shrink_eval  # noqa: E402
 from gates.deferred_outcomes import (  # noqa: E402  ()
     evaluate as _deferred_outcomes_eval,
+    liveness_problems as _deferred_outcomes_liveness,  # 
     refusal_text as _deferred_outcomes_refusal,
+    resolve_append as _deferred_outcomes_resolve_append,  # 
     validate_value as _deferred_outcomes_validate,
 )
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402
@@ -812,6 +815,26 @@ def find_goal_in_aspirations(items, goal_id):
                 if pointer is None:
                     pointer = (ai, gi, asp)
     return pointer
+
+def _deferred_outcomes_status_of(items):
+    """The lookup the re_deferred_to liveness check () is handed: a goal id -> its
+    status, or None when no goal has the id. `items` is the queue being written (LIVE_PATH), as
+    the caller already holds it under its lock; the OTHER queue (world <-> this agent's) is read
+    on a miss. Twin of the daemon's _deferred_outcomes_status_of in aspirations_write.py
+    (guard-742/2323). It raises when it cannot read the other queue, which
+    gates.deferred_outcomes turns into its fail-open sentinel."""
+    def status_of(goal_id):
+        found = find_goal_in_aspirations(items, goal_id)
+        if found is None:
+            world_q, agent_q = WORLD_DIR / "aspirations.jsonl", AGENT_DIR / "aspirations.jsonl"
+            other = agent_q if LIVE_PATH == world_q else world_q
+            if other.exists():
+                found = find_goal_in_aspirations(read_jsonl(other), goal_id)
+        if found is None:
+            return None
+        _ai, gi, asp = found
+        return asp["goals"][gi].get("status")
+    return status_of
 
 def find_recurring_goals(asp):
     """Return list of goals with recurring: true in an aspiration."""
@@ -2925,7 +2948,19 @@ def cmd_update_goal(args):
         # disposition), so it sits here beside the field-shrink guard. No override: a
         # refusal names each wrong entry and the write is retried corrected.
         if field == "deferred_outcomes":
-            _do_problems = _deferred_outcomes_validate(value, goal.get(field))
+            # : {"append": <entry>} adds one entry to the stored list here, under the
+            # lock. Byte-parallel with the daemon half; any other value is judged as before.
+            value, _do_problems = _deferred_outcomes_resolve_append(value, goal.get(field))
+            if not _do_problems:
+                _do_problems = _deferred_outcomes_validate(value, goal.get(field))
+            if not _do_problems:
+                # : a re-deferral must name a goal that can still carry the outcome.
+                # Byte-parallel with the daemon half; a lookup that fails is a sentinel line and
+                # the write proceeds (guard-142).
+                _do_problems, _do_notes = _deferred_outcomes_liveness(
+                    value, goal.get(field), goal_id, _deferred_outcomes_status_of(items))
+                for _do_note in _do_notes:
+                    print(f"[deferred-outcomes-gate] {goal_id}: {_do_note}", file=sys.stderr)
             if _do_problems:
                 print(
                     f"BLOCKED: {field} write on {goal_id} refused, nothing landed. "
@@ -2943,6 +2978,10 @@ def cmd_update_goal(args):
         # anchor-persist cascade below records the ORIGINAL cadence, not the
         # incoming (possibly already-extended) value.
         _prev_interval_hours = goal.get("interval_hours")
+        # : the stamped goal fields (blocked_by, blocked_since) as they stand
+        # BEFORE the write; the stamp below covers the field write and the blocked_since
+        # cascades. Byte-parallel with the daemon's update_goal (guard-742).
+        _stamp_before = _goal_field_stamp.snapshot(goal)
         goal[field] = value
         if _pr is not None and _pr["promote"]:
             # The priority door (), the other half of the gate block
@@ -3208,7 +3247,8 @@ def cmd_update_goal(args):
         # Keyed off TERMINAL_GOAL_STATUSES so any future terminal status auto-enrolls.
         if field == "status" and value in TERMINAL_GOAL_STATUSES:
             if _decomp_plan is not None:
-                for _line in _decomposed_dependents.apply(items, _decomp_plan, goal_id):
+                for _line in _decomposed_dependents.apply(
+                        items, _decomp_plan, goal_id, goal["last_modified"]):
                     print(_line, file=sys.stderr)
             _clear_stale_blockers(items, {goal_id})
             goal.pop("claimed_by", None)
@@ -3281,6 +3321,11 @@ def cmd_update_goal(args):
                 print(_pn_err, file=sys.stderr)
                 sys.exit(1)
             goal["progress_note"] = _pn_value
+        # : stamp every stamped goal field this write changed, in the same
+        # mutation (guard-2872). The field write and the blocked_since cascades are all
+        # done by here; the dependents cascade stamps its own goals. The stamp is this
+        # write's own moment. Byte-parallel with the daemon's update_goal (guard-742).
+        _goal_field_stamp.stamp_changes(goal, _stamp_before, goal["last_modified"])
         recompute_progress(asp)
         items[asp_idx] = asp
         _write_live_under_lock(items, f"update-goal {goal_id} {field}")
@@ -3458,6 +3503,11 @@ def _clear_stale_blockers(items, resolved_goal_ids, delivery_gate=True):
     consumed; a stamped verdict would hold the dependent forever precisely
     because nothing would re-derive it. The hold must stay re-derivable from
     blocked_by alone, which is what lets the read-time sweep release it.
+
+    STAMPS (g-115-15406). The cascade does not move a dependent's last_modified, so each
+    dependent whose blocked_by or blocked_since it changes carries a per-field stamp in
+    amended_fields, written in the same mutation: the goal merge orders those two fields
+    by it (_goal_field_stamp), and the daemon twin does the same (guard-742).
     """
     dg = None
     if delivery_gate:
@@ -3474,6 +3524,8 @@ def _clear_stale_blockers(items, resolved_goal_ids, delivery_gate=True):
                 if gid:
                     lookup[gid] = g
 
+    # One moment for every stamp this call writes ().
+    now = datetime.now().isoformat(timespec="seconds")
     for asp in items:
         for goal in asp.get("goals", []):
             bb = goal.get("blocked_by", [])
@@ -3494,6 +3546,7 @@ def _clear_stale_blockers(items, resolved_goal_ids, delivery_gate=True):
                 cleaned = [b for b in bb
                            if b not in resolved_goal_ids or b in held]
                 if len(cleaned) != len(bb):
+                    _stamp_before = _goal_field_stamp.snapshot(goal)
                     goal["blocked_by"] = cleaned
                     if not cleaned:
                         goal["blocked_since"] = None
@@ -3509,6 +3562,7 @@ def _clear_stale_blockers(items, resolved_goal_ids, delivery_gate=True):
                         if (goal.get("status") == "blocked"
                                 and not goal.get("blocker_ref")):
                             goal["status"] = "pending"
+                    _goal_field_stamp.stamp_changes(goal, _stamp_before, now)
 
 def _load_intent_satisfaction_config():
     """Load intent_satisfaction config block from core/config/aspirations.yaml.

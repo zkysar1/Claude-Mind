@@ -17,6 +17,10 @@ change are pinned here:
   refused, and a claim time that cannot be read for this goal reads "currency not
   checked", never current. Only the mtime is compared, so file names play no part.
 
+- The carrier side of the close is read before the close asks (g-115-15631): the deferred-outcomes line is
+  gates.deferred_outcomes.evaluate on the stored record, FAIL naming each unaddressed entry and PASS once each
+  has its disposition, and it never runs the status write.
+
 The harness runs the real gates and records the writes instead of making them,
 so no test touches a live checkpoint, diary or working memory.
 """
@@ -52,6 +56,7 @@ CITED_UNRESOLVABLE = ("Acme Corporation reported revenue of 4.2 billion in 2024,
                       "per https://example.invalid/some-url.\n")
 # Per-session scratch paths, built from the dir name the advisory's predicate reads.
 from _paths import SESSIONS_DIRNAME  # noqa: E402
+from gates.deferred_outcomes import evaluate as gate_evaluate  # noqa: E402
 SCRATCH = f"agents/charlie/{SESSIONS_DIRNAME}/57c55134e5b5429cbfa2dbd142b9574d/scratch/run.log"
 PROBE_OUT = f"agents/charlie/{SESSIONS_DIRNAME}/57c55134e5b5429cbfa2dbd142b9574d/scratch/probe.out"
 CLAIMED = "2026-10-05T00:44:08"  # a checkpoint's selected_at: naive UTC
@@ -62,7 +67,7 @@ class Harness:
     (checkpoint, diary, working memory) are recorded, never made."""
 
     def __init__(self, tmp_path, note=GOOD_NOTE, checks=(), anchor="g-1-1", overrides=None,
-                 selected_at=None):
+                 selected_at=None, deferred=None):
         self.tmp = tmp_path
         self.checks = list(checks)
         self.anchor = anchor
@@ -74,6 +79,9 @@ class Harness:
         meta.mkdir(exist_ok=True)
         self.goal_json = tmp_path / "goal.json"
         self.goal_json.write_text(json.dumps({**GOAL, "outcome_note": note}), encoding="utf-8")
+        # The stored record the per-goal query returns: it carries a full-record canary (verification).
+        self.record = {**GOAL, "status": "in-progress", "outcome_note": note,
+                       **({"deferred_outcomes": deferred} if deferred is not None else {})}
         self.env = {**os.environ, "MIND_WORLD": str(world), "MIND_META": str(meta),
                     "MIND_AGENT": "testagent", "STORAGE_BACKEND": "local",
                     "CLOSURE_EVIDENCE_LEDGER_DIR": str(tmp_path), "MIND_SID": "no-such-session"}
@@ -95,6 +103,8 @@ class Harness:
                                "--checks", json.dumps(self.checks), "--all"])
         if name == "closure-evidence-gate.py":
             return self._real(list(argv) + ["--goal-json", str(self.goal_json)])
+        if name == "aspirations-query.sh":
+            return 0, json.dumps([self.record]), ""
         if name in ("positive-state-gate.py", "q4-provenance-sample.sh"):
             return self._real(list(argv))
         if name == "loop-state-save.sh" and argv[2] == "read":
@@ -336,6 +346,100 @@ def test_a_refused_close_prints_the_gate_fix_commands_as_given(tmp_path):
     assert "\n" not in ce["remedy"] and ce["remedy"].startswith("write or correct")
 
 
+# ─── the close's next step: the fix names the note the gate read; a PASS names the close ──
+# (Trialled 2026-11-26 behind a session-dir marker on four worker Bodies; the marker was retired 2026-11-28, so
+# there is no off state left to control for. Each test keeps the control that still has a meaning.)
+
+
+@pytest.fixture(autouse=True)
+def _no_worker_role_from_the_box(monkeypatch):
+    """A worker Body runs this suite with BODY_ROLE=worker set, and a worker run that names no --summary-file stops
+    before any check. Every test in this file starts with the role unset; the worker-stop test sets it itself."""
+    monkeypatch.delenv("BODY_ROLE", raising=False)
+
+
+def test_a_run_that_checked_no_note_says_pass_the_file_not_write_the_outcome_note(tmp_path):
+    """A worker keeps its narrative in a file (worker-loop Phase 3.9), so a run with no --summary-file over an
+    empty record checks nothing. The fix says so and names the flag; a refused note ON the record keeps the line that
+    says to correct the outcome note."""
+    ce = run(Harness(tmp_path, note=""))["results"]["closure-evidence"]
+    assert ce["state"] == "FAIL" and ce["summary"].startswith("refused. Note checked: nothing")
+    first = ce["remedy"].split("\n")[0]
+    assert first.startswith("no note was checked: the record has no outcome_note and this run passed no "
+                            "--summary-file."), first
+    assert "re-run this with --summary-file <that file>" in first and "as --narrative-file" in first
+    assert "outcome note:" not in first
+    ce = run(Harness(tmp_path, note=BAD_NOTE))["results"]["closure-evidence"]
+    assert ce["state"] == "FAIL" and ce["remedy"].split("\n")[0] == (
+        "write or correct the evidence table in the outcome note: " + vp.TABLE_ROWS)
+
+
+def test_a_run_that_checked_the_summary_file_names_that_file(tmp_path):
+    """The gate read the file this run passed, so the fix is in that file, not on the record."""
+    bad = art(tmp_path, "narrative.md", BAD_NOTE + "\n")
+    ce = run(Harness(tmp_path, note=""), summary_file=bad)["results"]["closure-evidence"]
+    assert ce["state"] == "FAIL" and "the close's --summary text" in ce["summary"], ce["summary"]
+    assert ce["remedy"].split("\n")[0] == (f"correct the rows in {bad}: " + vp.TABLE_ROWS
+                                           + ". Then re-run this with the same --summary-file.")
+
+
+def test_a_pass_prints_the_close_command_and_a_fail_does_not(tmp_path):
+    """After a PASS the closer still judges Q1.5-Q3, then closes, so a PASS prints that close filled in for this goal,
+    naming the file this run checked. A FAIL prints no close."""
+    good = art(tmp_path, "narrative.md", GOOD_NOTE + "\n")
+    r = run(Harness(tmp_path, note=""), summary_file=good)
+    assert (r["verdict"], r["results"]["closure-evidence"]["state"]) == ("PASS", "PASS")
+    assert vp.render(r).splitlines()[-1] == (
+        "  next, after that judgement: bash core/scripts/iteration-close.sh --phase verify --goal g-1-1 "
+        "--status <completed|blocked|skipped> --source world --outcome <deep|routine> "
+        f"--summary \"<one line: what this unit did>\" --narrative-file {good}")
+    assert "next, after that judgement" not in vp.render(run(Harness(tmp_path, note="")))
+
+
+def test_a_recurring_pass_says_the_close_routes_through_complete_by(tmp_path):
+    """The table check reads 'never status=completed' on a recurring goal, which is the record's status; the close
+    still takes --status completed (iteration-close routes it through complete-by). The printed close says so, and only
+    for a recurring goal: the one-shot control below prints no such clause."""
+    h = Harness(tmp_path, note="")
+    h.goal_json.write_text(json.dumps({**GOAL, "recurring": True, "outcome_note": ""}), encoding="utf-8")
+    r = run(h)
+    assert r["verdict"] == "PASS" and r["results"]["closure-evidence"]["summary"].startswith(
+        "did not apply: recurring goal"), r["results"]["closure-evidence"]["summary"]
+    assert vp.render(r).splitlines()[-1].endswith(
+        "--narrative-file <your Phase 3.9 narrative file> (recurring goal: this close routes --status completed "
+        "through complete-by, and the record stays pending)")
+    one_shot = run(Harness(tmp_path, note=GOOD_NOTE))
+    assert one_shot["verdict"] == "PASS" and "complete-by" not in vp.render(one_shot).splitlines()[-1]
+
+
+class _Reached(Exception):
+    """Raised by a stand-in pre-flight: the run got past the CLI's refusals to the checks."""
+
+
+def _reach(*_args, **_kwargs):
+    raise _Reached()
+
+
+def test_a_worker_run_that_names_no_file_stops_before_any_check(monkeypatch, capsys):
+    """30 of 133 runs in 53 h refused a table they never read: a worker's table is in its Phase 3.9 file. A worker
+    run that would write and names no --summary-file stops at once, rc 2, naming the flag. Each control lifts ONE
+    condition (a file named, --no-write, not a worker) and reaches the checks."""
+    monkeypatch.setattr(vp, "preflight", _reach)
+    monkeypatch.setenv("BODY_ROLE", "worker")
+    assert vp.main(["--goal", "g-1-1", "--source", "world"]) == 2
+    err = capsys.readouterr().err
+    assert err.strip() == vp.WORKER_NEEDS_FILE and "re-run this with --summary-file <that file>" in err
+    for argv, role in ((["--goal", "g-1-1", "--summary-file", "narrative.md"], "worker"),
+                       (["--goal", "g-1-1", "--no-write"], "worker"),
+                       (["--goal", "g-1-1"], None)):
+        if role is None:
+            monkeypatch.delenv("BODY_ROLE", raising=False)
+        else:
+            monkeypatch.setenv("BODY_ROLE", role)
+        with pytest.raises(_Reached):
+            vp.main(argv)
+
+
 # ─── an artifact from before the claim is warned about (artifact currency) ──
 
 PLAIN = "Plain prose with no entity facts.\n"
@@ -545,6 +649,148 @@ def test_no_write_makes_no_write_at_all(tmp_path):
     assert [h.writes(n) for n in ("loop-state-save.sh", "execution-diary.sh", "wm-append.sh")] == [[], [], []]
 
 
+# ─── the carrier side of the close: deferred outcomes () ─────────
+
+def _entry(n=1, **kw):
+    return {"from_goal": f"g-377-{n:02d}", "outcome_index": n, "text": f"outcome {n} of the pilot run",
+            "deferred_at": "2026-11-24T10:00:00", "deferred_by": "alpha", **kw}
+
+
+ANSWERED = {"disposition": "met", "evidence": "measured 14 of 14. Source: the run log",
+            "addressed_at": "2026-11-24T11:00:00", "addressed_by": "alpha"}
+
+
+def _line(h):
+    return vp.check_deferred_outcomes("g-1-1", "world", h)
+
+
+def test_an_unaddressed_entry_refuses_and_the_same_entry_answered_passes(tmp_path):
+    refused = run(Harness(tmp_path, deferred=[_entry()]))
+    d = refused["results"]["deferred-outcomes"]
+    assert (d["state"], refused["rc"]) == ("FAIL", 3), d
+    assert d["findings"] == ['entry 1: from g-377-01 outcome 1: no disposition yet. "outcome 1 of the pilot run"']
+    assert "aspirations-update-goal.sh --source world g-1-1 deferred_outcomes" in d["remedy"]
+    assert d["remedy"].count("\n") >= 5, "the remedy keeps one command per line"
+    # The control (guard-1082): the SAME fixture with that entry answered.
+    passed = run(Harness(tmp_path, deferred=[_entry(**ANSWERED)]))
+    d = passed["results"]["deferred-outcomes"]
+    assert (d["state"], passed["rc"]) == ("PASS", 0), d
+    assert d["data"] == {"entries": 1, "unaddressed": 0}
+
+
+@pytest.mark.parametrize("deferred", [None, []])
+def test_a_goal_that_holds_no_entries_reads_skipped_and_never_pass(tmp_path, deferred):
+    d = _line(Harness(tmp_path, deferred=deferred))
+    assert d["state"] == "SKIPPED" and "not evidence" in d["summary"]
+
+
+def test_a_recurring_goal_is_skipped_as_its_own_close_skips_it(tmp_path):
+    h = Harness(tmp_path, deferred=[_entry()])
+    h.record["recurring"] = True
+    assert _line(h)["state"] == "SKIPPED"
+
+
+def test_every_unaddressed_entry_is_named_and_an_answered_one_is_not(tmp_path):
+    d = _line(Harness(tmp_path, deferred=[_entry(1), _entry(2, **ANSWERED), _entry(3, disposition="met")]))
+    assert d["state"] == "FAIL" and "2 of 3 entries" in d["summary"]
+    assert [f.split(":")[0] for f in d["findings"]] == ["entry 1", "entry 3"]
+    assert "met needs evidence" in d["findings"][1]
+
+
+def test_a_field_that_is_not_a_list_refuses_with_the_gates_own_problem(tmp_path):
+    d = _line(Harness(tmp_path, deferred="see the progress note"))
+    assert d["state"] == "FAIL" and "not a list" in d["summary"] and d["findings"] == [d["summary"][len("refused: "):]]
+
+
+@pytest.mark.parametrize("entries", [
+    [_entry()],                                                          # no disposition
+    [_entry(**ANSWERED)],                                                # met with its evidence
+    [_entry(disposition="met")],                                         # met, no evidence
+    [_entry(disposition="not-met", evidence="never measured")],          # not-met with its evidence
+    [_entry(disposition="not-met")],                                     # not-met, no evidence
+    [_entry(disposition="re-deferred", re_deferred_to="g-9-9")],         # re-deferred to a goal
+    [_entry(disposition="re-deferred")],                                 # re-deferred to nothing
+    [_entry(disposition="re-deferred", re_deferred_to="g-1-1")],         # re-deferred to itself
+    [_entry(**ANSWERED), _entry(2)],                                     # one of two answered
+    "not a list",
+])
+def test_the_line_agrees_with_the_completion_gate_on_every_shape(tmp_path, entries):
+    h = Harness(tmp_path, deferred=entries)
+    d = _line(h)
+    assert (d["state"] == "FAIL") == gate_evaluate(h.record)["would_block"], d
+    assert d["state"] in ("FAIL", "PASS")
+
+
+def test_the_line_is_the_gates_own_verdict_and_not_a_copy_of_its_rules(tmp_path, monkeypatch):
+    """The record holds no entries at all, so only a line built on evaluate can say 2 of 2 here."""
+    fake = {"would_block": True, "decision_path": "unaddressed", "entry_count": 2,
+            "unaddressed": [{"entry": 2, "reason": "stub reason", "from_goal": "g-8-8", "outcome_index": 3,
+                             "text": "stub text"}]}
+    monkeypatch.setattr(vp, "deferred_outcomes_evaluate", lambda goal: fake)
+    d = _line(Harness(tmp_path))
+    assert d["state"] == "FAIL" and "1 of 2 entries" in d["summary"]
+    assert d["findings"] == ['entry 2: from g-8-8 outcome 3: stub reason. "stub text"']
+
+
+def test_the_line_reads_the_record_and_never_runs_the_status_write(tmp_path):
+    h = Harness(tmp_path, deferred=[_entry()])
+    run(h)
+    called = [(n, a[2:]) for n, a, _ in h.calls]
+    assert ("aspirations-query.sh", ["--goal-field", "id", "g-1-1", "--full"]) in called
+    assert {n for n, _ in called} <= {"verify-check-eval.sh", "closure-evidence-gate.py", "aspirations-query.sh",
+                                      "loop-state-save.sh", "execution-diary.sh", "wm-append.sh"}
+    assert not any("status" in a and "completed" in a for _, a in called)
+    # And a --no-write run, which is the reader's: the FAIL still reads and nothing at all is written.
+    h = Harness(tmp_path, deferred=[_entry()])
+    assert run(h, write=False)["results"]["deferred-outcomes"]["state"] == "FAIL"
+    assert [h.writes(n) for n in ("loop-state-save.sh", "execution-diary.sh", "wm-append.sh")] == [[], [], []]
+
+
+def test_a_projected_record_is_an_error_and_the_full_one_is_not(tmp_path):
+    projected = {"asp_id": "asp-1", "category": "c", "goal_id": "g-1-1", "source": "world",
+                 "status": "in-progress", "title": "t"}
+    h = Harness(tmp_path, overrides={"aspirations-query.sh": (0, json.dumps([projected]), "")})
+    d = _line(h)
+    assert d["state"] == "ERROR" and "projected" in d["summary"]
+    full = {**projected, "verification": {"outcomes": ["x"]}}  # the control: the same row with a canary
+    h = Harness(tmp_path, overrides={"aspirations-query.sh": (0, json.dumps([full]), "")})
+    assert _line(h)["state"] == "SKIPPED"
+
+
+def test_a_superseded_rehome_stub_beside_the_live_record_is_ignored(tmp_path):
+    h = Harness(tmp_path, deferred=[_entry()])
+    stub = {"id": "g-1-1", "status": "superseded", "rehomed_to": "asp-2", "verification": {"outcomes": ["x"]}}
+    h.overrides["aspirations-query.sh"] = (0, json.dumps([stub, h.record]), "")
+    assert _line(h)["state"] == "FAIL"
+    h.overrides["aspirations-query.sh"] = (0, json.dumps([h.record, dict(h.record)]), "")  # two live copies
+    assert _line(h)["state"] == "ERROR"
+
+
+@pytest.mark.parametrize("reply", [(1, "", "boom"), (0, "", ""), (0, "not json", ""), (0, "[]", ""), (0, "{}", "")])
+def test_a_query_that_gives_no_record_is_an_error_and_never_a_skip(tmp_path, reply):
+    d = _line(Harness(tmp_path, overrides={"aspirations-query.sh": reply}))
+    assert d["state"] == "ERROR", d
+
+
+def test_a_query_failure_makes_the_preflight_incomplete_and_not_passed(tmp_path):
+    r = run(Harness(tmp_path, overrides={"aspirations-query.sh": (1, "", "boom")}))
+    assert (r["results"]["deferred-outcomes"]["state"], r["verdict"], r["rc"]) == ("ERROR", "ERROR", 4)
+
+
+def test_the_rendered_line_names_each_entry_and_its_remedy(tmp_path):
+    out = vp.render(run(Harness(tmp_path, deferred=[_entry(1), _entry(2)])))
+    assert "deferred-outcomes FAIL" in out and "2 of 2 entries unaddressed" in out
+    assert out.count("no disposition yet") == 2
+    assert "fix: Address every entry on THIS goal's record" in out
+
+
+def test_the_projection_canaries_match_the_ones_the_append_script_trusts():
+    spec = importlib.util.spec_from_file_location("goal_field_append", CORE_SCRIPTS / "goal-field-append.py")
+    gfa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gfa)
+    assert vp.FULL_RECORD_CANARIES == gfa.UNPROJECTED_CANARIES
+
+
 # ─── the production call shapes, and the CLI ────────────────────────────────
 
 def test_each_gate_is_called_the_way_the_skill_called_it(tmp_path):
@@ -557,6 +803,7 @@ def test_each_gate_is_called_the_way_the_skill_called_it(tmp_path):
     assert argv["positive-state-gate.py"] == ["--claim", "notes.md contains the plan", "--evidence", "x"]
     assert argv["q4-provenance-sample.sh"] == ["--goal", "g-1-1", "--artifact", a, "--json",
                                               "--source-file", a]
+    assert argv["aspirations-query.sh"] == ["--goal-field", "id", "g-1-1", "--full"]
 
 
 def test_a_fold_is_graded_on_what_it_wrote_once_the_baseline_reaches_the_sampler(tmp_path):

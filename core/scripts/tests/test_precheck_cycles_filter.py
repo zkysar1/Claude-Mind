@@ -52,17 +52,26 @@ runs cmd_cycles on a projection-shaped compact, not hand-injected dicts.
    rule reads and the key the producer writes cannot drift apart unseen. They
    pin both directions and the window scope.
 
+7. Skipped goals that a probe or sweep filed as a CONDITION REPORT (the watchdog git-drift
+   and Body-hold probes, the stranded-commit sweep) are excluded by title (g-115-14131):
+   they are dispositions, not failed attempts, yet they carry `started` and their
+   `origin_signal` is stripped by the projection. The tests at the end pin both
+   directions on the live asp-115 window shapes of 2026-11-24..27, with the table
+   emptied as the positive control, and pin each row to its producer's source.
+
 Refs: g-115-1211 (audit + removal), g-115-615 (the dead synthetic exclusion),
 g-001-220 (the live Unblock: exclusion), g-002-23 (migration FP discovery),
 g-115-2175 (never-attempted exclusion + claim-time attempt marker),
 rb-1320 (repeated_failure is advisory noise), g-115-11657 (item 4),
-g-115-12709 (item 5), g-115-13356 (item 6; rb-2346 rail).
+g-115-12709 (item 5), g-115-13356 (item 6; rb-2346 rail), g-115-14131 (item 7;
+rb-685, rb-6741).
 """
 
 import ast
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -840,6 +849,122 @@ def test_credit_pending_goal_ids_name_goals_the_projection_keeps():
     print("PASS: the goal ids the trajectory lists as credit-pending survive the real aspiration projection")
 
 
+# --- : condition-report skips -------------------------------------
+# The titles are the producers' real ones (live asp-115 goals, 2026-11-24..27).
+_DRIFT_TITLE = "Investigate: git/capacity drift on alpha's box [cc-07] - behind=58 (>50); live-carrier-unconsumed=102 (>100)"
+_BODY_HELD_TITLE = "Investigate: Body 8913fdff has held g-115-13484 for 49 h with a live carrier (alert threshold 48 h)"
+_STRANDED_TITLE = "Investigate: g-115-16023 closed completed but its commit is stranded on an unmerged branch (PR #138)"
+
+
+def _condition_report_compact(closed_titles):
+    """asp-115 as it read on 2026-11-27: three older real closes (three categories, so the
+    velocity branch stays out of it), then the given goals skipped after them, each carrying
+    started (a Body claimed it to judge it). The goals go through the REAL keep-set, so
+    origin_signal is stripped exactly as in production."""
+    keep = _real_keep_set()
+    goals = [
+        {"id": f"g-test-{i}", "status": "completed", "title": f"Fix: real close {i}",
+         "started": "2026-11-27T08:00:00", "completed_at": f"2026-11-27T09:0{i}:00",
+         "category": f"cat-{i}"}
+        for i in range(3)
+    ] + [
+        {"id": f"g-test-s{i}", "status": "skipped", "title": t,
+         "started": "2026-11-27T10:00:00", "completed_at": f"2026-11-27T11:1{i}:00",
+         "category": "framework-infrastructure", "origin_signal": f"investigate:test-{i}"}
+        for i, t in enumerate(closed_titles)
+    ]
+    return _build_compact([_project(g, keep) for g in goals])
+
+
+def _failure_flagged(compact):
+    return any(c.get("reason") == "repeated_failure" for c in _run_cycles(compact).get("cycles", []))
+
+
+def test_condition_report_skips_no_cycle():
+    """: the live asp-115 windows of 2026-11-24..27 (a probe's or sweep's condition
+    report skipped after a Body claimed it) must NOT trip repeated_failure, and the same
+    fixtures DO trip it once the title table is emptied: the positive control, so the pass
+    cannot be a fixture that never flagged."""
+    keep = _real_keep_set()
+    assert "origin_signal" not in keep, (
+        "origin_signal is now in the LIVE projection keep-set, so the title is no longer the "
+        "only carrier of a condition report's producer (g-115-14131); re-evaluate the table")
+    assert "title" in keep and "started" in keep and "completed_at" in keep
+    cases = {
+        "git-drift pair": [_DRIFT_TITLE, _DRIFT_TITLE.replace("cc-07", "cc-15")],
+        "body-held pair": [_BODY_HELD_TITLE, _BODY_HELD_TITLE.replace("8913fdff", "65bae53a")],
+        "stranded-commit pair": [_STRANDED_TITLE, _STRANDED_TITLE.replace("16023", "16257")],
+        "one of each": [_DRIFT_TITLE, _STRANDED_TITLE],
+    }
+    saved = pe._CONDITION_REPORT_TITLES
+    for label, titles in cases.items():
+        compact = _condition_report_compact(titles)
+        assert not _failure_flagged(compact), f"{label}: condition-report skips tripped repeated_failure"
+        try:
+            pe._CONDITION_REPORT_TITLES = re.compile(r"(?!)")
+            assert _failure_flagged(compact), f"{label}: control: with the table emptied the window must flag"
+        finally:
+            pe._CONDITION_REPORT_TITLES = saved
+    print("PASS: condition-report skips (started, projected) -> no repeated_failure; emptied table flags (g-115-14131)")
+
+
+def test_condition_report_exclusion_is_narrow():
+    """: the table drops only SKIPPED goals whose title STARTS with a producer's
+    template. A near-miss title, a title that only CONTAINS a template, a COMPLETED condition
+    report, and genuine failures beside a condition report all still count."""
+    for title in (
+        "Investigate: git status drift on the box",
+        "Apply: clear the Investigate: git/capacity drift on backlog",
+        "Investigate: Body review of the hold policy",
+        "Investigate: g-115-1 closed completed and its commit landed",
+    ):
+        compact = _condition_report_compact([title, title + " again"])
+        assert _failure_flagged(compact), f"a near-miss title must not be excluded: {title!r}"
+
+    keep = _real_keep_set()
+    started = "2026-11-27T10:00:00"
+    completed_kept = [
+        {"id": "g-test-0", "status": "skipped", "title": "Apply: one", "started": started,
+         "completed_at": "2026-11-27T11:00:00", "category": "cat-a"},
+        {"id": "g-test-1", "status": "skipped", "title": "Apply: two", "started": started,
+         "completed_at": "2026-11-27T11:01:00", "category": "cat-b"},
+        {"id": "g-test-2", "status": "completed", "title": _STRANDED_TITLE, "started": started,
+         "completed_at": "2026-11-27T11:02:00", "category": "cat-c"},
+    ]
+    assert _failure_flagged(_build_compact([_project(g, keep) for g in completed_kept])), (
+        "a completed condition report must stay in the window and two attempted skips must still fire")
+
+    genuine_beside = [
+        {"id": "g-test-0", "status": "completed", "title": "Fix: real close", "started": started,
+         "completed_at": "2026-11-27T09:00:00", "category": "cat-a"},
+        {"id": "g-test-1", "status": "skipped", "title": "Apply: one", "started": started,
+         "completed_at": "2026-11-27T10:00:00", "category": "cat-b"},
+        {"id": "g-test-2", "status": "skipped", "title": "Apply: two", "started": started,
+         "completed_at": "2026-11-27T10:10:00", "category": "cat-c"},
+        {"id": "g-test-3", "status": "skipped", "title": _DRIFT_TITLE, "started": started,
+         "completed_at": "2026-11-27T11:00:00", "category": "cat-d"},
+    ]
+    assert _failure_flagged(_build_compact([_project(g, keep) for g in genuine_beside])), (
+        "two genuine attempted skips must still fire when a condition report was closed after them")
+    print("PASS: condition-report exclusion is skipped-only, prefix-only and leaves genuine failures (g-115-14131)")
+
+
+def test_condition_report_titles_name_their_producers():
+    """: each row of the table is a copy of a title its producer builds. Pin the copy
+    to the producer's source, so a reworded producer fails here instead of quietly re-opening the
+    false positive, and pin each real title shape to the table."""
+    watchdog = (SCRIPT_DIR / "agent-watchdog.py").read_text(encoding="utf-8")
+    sweep = (SCRIPT_DIR / "completed-not-committed-sweep.py").read_text(encoding="utf-8")
+    assert "Investigate: git/capacity drift on " in watchdog, "GitDriftProbe title template moved"
+    assert "Investigate: Body %s has held %s for %.0f h with a live carrier" in watchdog, (
+        "Body-hold probe title template moved")
+    assert "closed completed but its commit is " in sweep and "stranded on an unmerged branch (PR #" in sweep, (
+        "completed-not-committed-sweep tier 2 title template moved")
+    for title in (_DRIFT_TITLE, _BODY_HELD_TITLE, _STRANDED_TITLE):
+        assert pe._CONDITION_REPORT_TITLES.match(title), f"table row lost its real title: {title!r}"
+    print("PASS: every condition-report row is pinned to its producer's title template (g-115-14131)")
+
+
 if __name__ == "__main__":
     test_all_unblock_skips_no_cycle()
     test_genuine_repeated_failure_still_detected()
@@ -873,5 +998,8 @@ if __name__ == "__main__":
     test_credit_pending_goal_outside_the_window_does_not_exempt()
     test_credit_pending_window_is_the_close_order_window()
     test_credit_pending_goal_ids_name_goals_the_projection_keeps()
+    test_condition_report_skips_no_cycle()
+    test_condition_report_exclusion_is_narrow()
+    test_condition_report_titles_name_their_producers()
     print()
     print("ALL cmd_cycles FILTER TESTS PASS")

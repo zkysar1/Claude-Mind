@@ -156,10 +156,23 @@ def payload_key_types(obj, prefix="", out=None):
     return out
 
 
+def _no_payload_note():
+    # Run by hand there is no payload, and a silent rc-0 exit read as "try again": one worker
+    # ran this 22 times with --help, --zone and --raw in two hours (measured 2026-11-27).
+    # stderr, so the status line's stdout contract is untouched.
+    print("context-budget-status: no status-line JSON on stdin, so nothing was measured or "
+          "written. This is the status-line hook, not a query; read the context zone with: "
+          "bash core/scripts/context-budget-banner.sh", file=sys.stderr)
+
+
 def main():
+    if sys.stdin is None or sys.stdin.isatty():
+        _no_payload_note()
+        return
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, EOFError):
+        _no_payload_note()
         return
 
     cw = payload.get("context_window")

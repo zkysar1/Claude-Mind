@@ -44,21 +44,6 @@ PROJECT_ROOT = CORE_SCRIPTS.parent.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 
 
-def _seed_paths_conf(repo_root: Path, world_dir: Path, meta_dir: Path) -> Path:
-    """Temp agent dir with local-paths.conf so _paths.py routes WORLD/META to
-    our scratch dirs (mirrors test_board_source_tag_attribution.py)."""
-    agent_dir = repo_root / "test-board-durability-agent"
-    agent_dir.mkdir(parents=True, exist_ok=True)
-    (agent_dir / "local-paths.conf").write_text(
-        "# auto-generated test config — safe to delete\n"
-        f"WORLD_PATH={world_dir.as_posix()}\n"
-        f"META_PATH={meta_dir.as_posix()}\n",
-        encoding="utf-8",
-    )
-    (agent_dir / "session").mkdir(parents=True, exist_ok=True)
-    return agent_dir
-
-
 def _post_capture_id(env: dict, channel: str, text: str, tags: str = "") -> tuple[int, str]:
     """Invoke `board.py post`; return (rc, printed_id). cmd_post prints the id to
     stdout AFTER the locked append — durable-before-ACK."""
@@ -125,15 +110,17 @@ def main() -> int:
     (world_dir / "board").mkdir(parents=True, exist_ok=True)
     meta_dir.mkdir(parents=True, exist_ok=True)
 
-    agent_dir = None
     failed: list[str] = []
     try:
-        agent_dir = _seed_paths_conf(PROJECT_ROOT, world_dir, meta_dir)
         env = os.environ.copy()
         # .claude/settings.json sets BOARD_SEGMENTED_CHANNELS=coordination fleet-wide;
         # this test reads the unsegmented <channel>.jsonl, so pin that store explicitly.
         env.pop("BOARD_SEGMENTED_CHANNELS", None)
-        env["MIND_AGENT"] = agent_dir.name
+        # WORLD/META reach board.py through these two env vars alone. This test
+        # once also wrote a local-paths.conf into PROJECT_ROOT/test-board-durability-
+        # agent/; _paths.py reads a conf only at agents/<name>/, so it was never read
+        # and only left a dir in the repo tree (, folded into ).
+        env["MIND_AGENT"] = "test-board-durability-agent"
         env["MIND_WORLD"] = world_dir.as_posix()
         env["MIND_META"] = meta_dir.as_posix()
 
@@ -145,8 +132,6 @@ def main() -> int:
         failed += _run_case(env, world_dir, "coordination", "coordination")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-        if agent_dir and agent_dir.exists():
-            shutil.rmtree(agent_dir, ignore_errors=True)
 
     if failed:
         for f in failed:

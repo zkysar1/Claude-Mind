@@ -303,6 +303,30 @@ def test_shared_daemon_spawn_is_scrubbed_without_a_pytest_parent():
         assert "PATH" in keys, f"[{shape}] sanity: capture missing PATH — harness broken"
 
 
+def test_session_identity_never_reaches_the_shared_daemon():
+    """: a shell that starts or restarts the shared daemon must not hand it
+    that shell's session identity. The bash tool injects MIND_AGENT and MIND_SID into
+    every call, so a restart typed in an agent session carried them, and one daemon
+    serves every agent on the box (guard-2480). A spawn into the shared runtime dir
+    drops MIND_AGENT, MIND_SID and MIND_GOAL_ID on both call shapes, while
+    WORLD_PATH and META_PATH, the keeps, survive in the same capture. The needles are
+    literals, never a real identity."""
+    names = ("MIND_AGENT", "MIND_SID", "MIND_GOAL_ID")
+    for args in ((), ("--restart",)):
+        shape = " ".join(args) or "bare start"
+        captured = _run_launcher({
+            **{k: f"pin-needle-{k.lower()}" for k in names},
+            "WORLD_PATH": "/tmp/some-world",
+            "META_PATH": "/tmp/some-meta",
+        }, clone=True, args=args)
+        keys = _env_keys(captured)
+        leaked = [k for k in names if k in keys]
+        assert not leaked, f"[{shape}] the caller's session identity reached the shared daemon: {leaked}"
+        for keep in ("WORLD_PATH", "META_PATH"):
+            assert keep in keys, f"[{shape}] sanctioned var {keep} was wrongly scrubbed"
+        assert "PATH" in keys, f"[{shape}] sanity: capture missing PATH — harness broken"
+
+
 def test_keep_env_keeps_the_callers_environment_on_the_shared_runtime():
     """NEGATIVE CONTROL for the shared-runtime scrub (guard-1220). --keep-env is an
     operator's explicit choice to hand the shared daemon a hand-set identity, so the

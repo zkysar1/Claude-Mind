@@ -10,7 +10,9 @@ Two things are pinned, and the split matters:
     delivery fields, and exit 0 on every path. This gate is the safety half of
     path-scoping a 37 KB rule; if it ever starts denying, it stalls every test
     invocation in the fleet, and if it stops delivering, the scoping becomes a
-    silent regression.
+    silent regression. Its one narrow refusal (a worker Body's full-suite run
+    with no framework change of its own) is pinned in
+    test_full_suite_no_change_deny.py.
 """
 
 import json
@@ -190,7 +192,8 @@ def test_advisory_shape_on_a_matching_command():
     out = json.loads(proc.stdout)
     hso = out["hookSpecificOutput"]
     assert hso["hookEventName"] == "PreToolUse"
-    # NEVER a deny. This gate has no opinion on whether the suite should run.
+    # Not a deny: a targeted pytest, and no worker marker, so the one refusal
+    # (test_full_suite_no_change_deny.py) cannot apply.
     assert hso["permissionDecision"] == "allow"
     # All four measured delivery fields (). Dropping any one of these
     # was measured NOT to reach the model, so this is a delivery pin, not style.

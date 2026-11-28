@@ -181,16 +181,17 @@ class _Status(str):
         return obj
 
 
-def _agent_roster() -> set[str]:
-    """Lower-cased agent directory names: who counts as an AGENT answerer.
+def _agent_roster() -> tuple[set[str], str | None]:
+    """(lower-cased agent directory names, read error): who counts as an AGENT answerer.
 
-    A failed read returns an empty set, which makes every answerer read as non-agent,
-    i.e. the pre-fix behaviour, rather than raising inside an always-exit-0 lane.
+    A failed read returns an empty set AND the error, so the agent-vs-human check is
+    skipped rather than raising inside an always-exit-0 lane, and the skip is SAID
+    (main() puts it on every pq_answered signal and in `roster_error`).
     """
     try:
-        return {d.name.lower() for d in agents_root().iterdir() if d.is_dir()}
-    except Exception:  # noqa: BLE001
-        return set()
+        return {d.name.lower() for d in agents_root().iterdir() if d.is_dir()}, None
+    except Exception as exc:  # noqa: BLE001
+        return set(), f"roster unreadable: {exc}"
 
 
 def _answered_by_agent(who: str, roster: set[str]) -> bool:
@@ -484,7 +485,7 @@ def main() -> int:
         errors.append(goal_pq_err)
     pq_status = {**pq_status, **goal_pq}
     pq_complete = pq_err is None and goal_pq_err is None  # only a COMPLETE map licenses `pq_missing`
-    roster = _agent_roster()  # who counts as an agent answerer ()
+    roster, roster_err = _agent_roster()  # who counts as an agent answerer ()
     msgs, board_err = _read_board([c.strip() for c in args.channels.split(",") if c.strip()],
                                   args.since)
     if board_err:
@@ -539,7 +540,10 @@ def main() -> int:
             elif st in ANSWERED_STATUSES:
                 signals.append({"signal": "pq_answered", "confidence": "deterministic",
                                 "pq": pq, "pq_status": str(st),
-                                "detail": f"cited pending-question is now {st}"})
+                                "detail": f"cited pending-question is now {st}"
+                                          + (" -- the agent-vs-human answerer check DID NOT "
+                                             f"RUN ({roster_err}); a close by an agent would "
+                                             "read the same" if roster_err else "")})
             elif st in RETIRED_STATUSES:
                 # A DEAD CLEARING PATH, not a satisfied condition -- the opposite
                 # verdict from pq_answered, and it must never be read as one. The
@@ -611,6 +615,9 @@ def main() -> int:
         "records": records,
         "deterministic_count": sum(1 for r in records
                                    if r["best_confidence"] == "deterministic"),
+        "close_artifact_count": sum(1 for r in records for s in r["signals"]
+                                    if s["signal"] == "pq_closed_by_agent"),
+        "roster_error": roster_err,
         "shared_premise_clusters": {k: v for k, v in premise_counts.items() if v > 1},
         "mutates": False,
     }

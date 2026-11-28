@@ -8,8 +8,11 @@ merge from its own vantage and reaches the same result, so the fenced-PUT retry
 loop terminates instead of ping-ponging).
 """
 import ast
+import calendar
 import json
+import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import coordination_merge as cm  # noqa: E402
 yaml = pytest.importorskip("yaml")
+
+_REAL_DISPLACEMENT_STAMP = cm._displacement_stamp
+
+
+@pytest.fixture(autouse=True)
+def _one_clock_reading(monkeypatch):
+    """Byte-commutativity holds for ONE clock reading: a record's first
+    collision re-id stamps displaced_at from the clock (module docstring,
+    g-374-665), so two fresh merges compared byte-for-byte need it pinned."""
+    monkeypatch.setattr(cm, "_displacement_stamp",
+                        lambda: "2026-07-20T00:00:00")
 
 
 def _rb(recs):
@@ -848,6 +862,160 @@ def test_aspirations_divergent_displacement_converges():
     assert {"alpha work", "bravo work", "filler"} <= titles  # zero loss
     assert cm.merge_aspirations(ab, h1) == ab                # fixpoint after exchange
     assert cm.merge_aspirations(ab, h2) == ab
+
+
+# --- displaced_at: the moment of a first collision re-id () --------
+_T1, _T2 = "2026-07-20T12:00:00", "2026-07-20T13:00:00"
+
+
+def _pin_clock(monkeypatch, stamp):
+    monkeypatch.setattr(cm, "_displacement_stamp", lambda: stamp)
+
+
+def _rb_collision():
+    a = _rb([{"id": "rb-2", "created": "2026-07-02T10:00:00", "title": "machineA"}])
+    b = _rb([{"id": "rb-2", "created": "2026-07-02T11:00:00", "title": "machineB"}])
+    return cm.merge_reasoning_bank, a, b, "machineA", "machineB"
+
+
+def _goal_collision():
+    gA = _goal("g-115-02", title="alpha work", created_at="2026-07-14T10:00:00")
+    gB = _goal("g-115-02", title="bravo work", created_at="2026-07-14T10:00:05")
+    return (cm.merge_aspirations, _rb([_asp("asp-115", [gA])]),
+            _rb([_asp("asp-115", [gB])]), "alpha work", "bravo work")
+
+
+def _by_title(blob, title):
+    recs = _recs(blob)
+    if recs and "goals" in recs[0]:
+        recs = [g for r in recs for g in r["goals"]]
+    return next(r for r in recs if r["title"] == title)
+
+
+_COLLISIONS = pytest.mark.parametrize("build", [_rb_collision, _goal_collision],
+                                      ids=["id-keyed", "goals"])
+
+
+def test_displacement_stamp_is_naive_utc(monkeypatch):
+    # The stamp is UTC whatever the box's zone says: under a +9h zone a local
+    # time would read nine hours ahead of the epoch it is compared with.
+    monkeypatch.setenv("TZ", "Etc/GMT-9")
+    time.tzset()
+    try:
+        stamp = _REAL_DISPLACEMENT_STAMP()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", stamp), stamp
+    seen = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S"))
+    assert abs(seen - time.time()) < 60, stamp
+
+
+@_COLLISIONS
+def test_first_reid_stamps_the_moment_on_the_moved_record_only(monkeypatch, build):
+    merge, a, b, kept_title, moved_title = build()
+    _pin_clock(monkeypatch, _T1)
+    ab, ba = merge(a, b), merge(b, a)
+    assert ab == ba                                  # byte-identical on one clock
+    assert _by_title(ab, moved_title)["displaced_at"] == _T1
+    assert "displaced_at" not in _by_title(ab, kept_title)
+
+
+@_COLLISIONS
+def test_stale_replay_never_mints_a_second_moment(monkeypatch, build):
+    merge, a, b, _, moved_title = build()
+    _pin_clock(monkeypatch, _T1)
+    settled = merge(a, b)
+    _pin_clock(monkeypatch, _T2)                     # a later merge, later clock
+    for left, right in ((settled, a), (settled, b), (a, settled), (b, settled),
+                        (settled, settled)):
+        assert merge(left, right) == settled
+    assert _by_title(settled, moved_title)["displaced_at"] == _T1
+
+
+@_COLLISIONS
+def test_two_machines_stamping_apart_converge_on_the_earliest(monkeypatch, build):
+    # The one value that is not a function of the inputs: two first re-ids
+    # computed apart differ only there, and either exchange order settles on the
+    # earlier copy exactly.
+    merge, a, b, _, moved_title = build()
+    _pin_clock(monkeypatch, _T2)
+    late = merge(a, b)
+    _pin_clock(monkeypatch, _T1)
+    early = merge(a, b)
+    assert late != early and late.replace(_T2.encode(), _T1.encode()) == early
+    assert merge(late, early) == early
+    assert merge(early, late) == early
+
+
+def test_pre_stamp_displacements_are_never_backfilled(monkeypatch):
+    # A record displaced before the stamp existed carries no moment: neither a
+    # same-record merge nor a chained re-id may invent one.
+    _pin_clock(monkeypatch, _T1)
+    legacy = {"id": "rb-3", "created": "2026-07-02T10:00:00", "title": "Y",
+              "displaced_from": "rb-2"}
+    newer = {"id": "rb-3", "created": "2026-07-02T09:30:00", "title": "Z"}
+    same = cm.merge_reasoning_bank(_rb([legacy]), _rb([dict(legacy)]))
+    chained = cm.merge_reasoning_bank(_rb([legacy]), _rb([newer]))
+    assert "displaced_at" not in _by_title(same, "Y")
+    assert _by_title(chained, "Y")["id"] == "rb-4"
+    assert "displaced_at" not in _by_title(chained, "Y")
+    gy = _goal("g-115-67", title="Y", created_at="2026-07-14T10:00:00",
+               displaced_from="g-115-50")
+    gz = _goal("g-115-67", title="Z", created_at="2026-07-14T09:30:00")
+    out = cm.merge_aspirations(_rb([_asp("asp-115", [gy])]),
+                               _rb([_asp("asp-115", [gz])]))
+    assert _by_title(out, "Y")["id"] == "g-115-68"
+    assert "displaced_at" not in _by_title(out, "Y")
+
+
+@pytest.mark.parametrize("build", [_rb_collision, _goal_collision],
+                         ids=["id-keyed", "goals"])
+def test_a_newer_stale_copy_without_the_stamp_keeps_it(monkeypatch, build):
+    # The field-merge base is often the newer copy, which may predate the move
+    # and carry neither field; the moment must survive that base pick.
+    merge, a, b, _, moved_title = build()
+    _pin_clock(monkeypatch, _T1)
+    settled = merge(a, b)
+    doc = _recs(b)
+    if "goals" in doc[0]:
+        doc[0]["goals"][0].update(last_modified="2026-07-30T00:00:00",
+                                  status="in-progress")
+    else:
+        doc[0]["amended_fields"] = {"content": "2026-07-30T00:00:00"}
+        doc[0]["content"] = "amended on the stale side"
+    edited = _rb(doc)
+    for out in (merge(settled, edited), merge(edited, settled)):
+        assert _by_title(out, moved_title)["displaced_at"] == _T1
+    assert merge(settled, edited) == merge(edited, settled)
+
+
+@pytest.mark.parametrize("kind", ["id-keyed", "goals"])
+def test_the_moment_follows_the_home_it_was_stamped_for(kind):
+    # Two histories re-id'd one record from DIFFERENT homes: the field-merge
+    # keeps the smaller home, and only that home's moment may travel with it --
+    # the other's would date a loss that did not happen then.
+    def pair(first_stamp):
+        if kind == "id-keyed":
+            base = {"created": "2026-07-02T10:00:00", "title": "Y"}
+            one = dict(base, id="rb-8", displaced_from="rb-2")
+            two = dict(base, id="rb-9", displaced_from="rb-7", displaced_at=_T1)
+            merge, wrap = cm.merge_reasoning_bank, lambda r: _rb([r])
+        else:
+            one = _goal("g-115-08", title="Y", displaced_from="g-115-02")
+            two = _goal("g-115-09", title="Y", displaced_from="g-115-07",
+                        displaced_at=_T1)
+            merge = cm.merge_aspirations
+            wrap = lambda r: _rb([_asp("asp-115", [r])])   # noqa: E731
+        if first_stamp:
+            one["displaced_at"] = first_stamp
+        return merge, wrap(one), wrap(two)
+
+    for stamp, want in ((_T2, _T2), (None, None)):
+        merge, x, y = pair(stamp)
+        xy = merge(x, y)
+        assert xy == merge(y, x)
+        assert _by_title(xy, "Y").get("displaced_at") == want, (stamp, want)
 
 
 # --- guardrails (id-keyed like reasoning-bank; 3-pad ids + times_triggered) --

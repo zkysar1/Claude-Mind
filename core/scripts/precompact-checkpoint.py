@@ -82,6 +82,24 @@ def log(msg):
     print(f"[precompact] {msg}", file=sys.stderr)
 
 
+def _record_placement(trigger, box="unknown"):
+    """One placement row per compaction, for the boundary-primer measurement ().
+
+    Runs after the checkpoint is written and is fail-open: nothing here may cost a slot restore.
+    """
+    try:
+        from compaction_primer import record_compaction
+        record_compaction(
+            AGENT_DIR / "session",
+            body_state_path(AGENT_DIR.name, "iteration-checkpoint.json"),
+            sid=os.environ.get("MIND_SID", ""),
+            box=box,
+            trigger=trigger,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(f"placement record skipped: {exc}")
+
+
 def main():
     # Read hook input from stdin (JSON with session_id, transcript_path, trigger)
     hook_input = {}
@@ -92,6 +110,7 @@ def main():
 
     if not WM_PATH.exists():
         log("no working memory -- skip")
+        _record_placement(hook_input.get("trigger", "auto"))
         return
 
     wm = read_wm()
@@ -170,6 +189,7 @@ def main():
     non_null_slots = sum(1 for v in slots.values() if v is not None and v != [] and v != {})
     pa_msg = f", {pending_agents_count} agents" if pending_agents_count else ""
     log(f"saved checkpoint #{compact_count}: {eq_count} encoding, {non_null_slots}/{total_slots} slots, {prior_count} prior{pa_msg}")
+    _record_placement(checkpoint["trigger"], checkpoint["box_identity"].get("machine_id", "unknown"))
 
     # The context-reads clear MOVED OUT of this file 2026-08-22 ().
     # It lived here as an inline `unlink()` of AGENT_DIR/session/context-reads.txt

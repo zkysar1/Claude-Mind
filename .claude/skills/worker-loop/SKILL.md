@@ -48,7 +48,7 @@ capability? Add the mode to the component and call it.
 
 ```
 # Rationale (WHY each phase is shaped as it is): core/config/rationale/worker-loop-phase-notes.md
-# THE PREAMBLE: Phases -0-stop, -0, -0.4, -0.3, -0.25, -0.2, -0.15 and 0.5 in ONE call. Each runs as its
+# THE PREAMBLE: Phases -0-stop, -0, -0.4 to -0.1 and 0.5 in ONE call. Each runs as its
 # own script, in that order, under its own fail-open contract, and the script keeps each one's output.
 # Never run them one by one and never skip one: this script is their one list (rb-8106, guard-1867).
 # Phase -0's role half stays yours. No forked WM file (sessions/<unitKey>/working-memory.yaml) = the
@@ -311,7 +311,7 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     a bare release re-arms finished work at rank 1 (g-115-5177):
 #       Bash: bash core/scripts/aspirations-update-goal.sh --source <world|agent> <goal-id> defer_reason "precondition_unmet: <the gate, short>"
 #     THE PREFIX IS NOT THE STRUCTURE: ALSO store the gate as a predicate on ANY box
-#     (guard-4306); update-goal refuses dotted fields, so echo '<entry>' | bash
+#     (guard-4306), even when verification is null: echo '<entry>' | bash
 #     core/scripts/goal-precondition-set.sh <goal-id> --entry-stdin. Not machine-checkable:
 #     SAY SO in the defer text. Rationale: core/config/rationale/worker-defer-predicate.md
 #     A KIND OF BOX this Body is not (a live session, a GPU), not a time: kind locus, NO defer, and
@@ -328,8 +328,8 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     If do_verify's last stdout line says "Phase 6 spark REQUIRED", BODY_ROLE was not in
 #     your env; still do not run the spark phase (4c below).
 #
-# 4b. HAND-OFF ROW, status=completed only (goal-selector reads these keys, do not rename;
-#     omit work_class when the goal record has none):
+# 4b. HAND-OFF ROW: the 4a close writes it and says so. ONLY on "Hand-off row NOT
+#     written", run (keys fixed; omit work_class if none):
 Bash: echo '{"goal_id":"<goal-id>","aspiration_id":"<aspiration-id>","recurring":<true|false>[,"work_class":"<class>"]}' | bash core/scripts/wm-append.sh goals_completed_this_session
 #
 # 4c. Do NOT run spark / state-update / learning-gate / productivity-check. The worker's WM + the

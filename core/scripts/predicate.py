@@ -17,6 +17,8 @@ Predicate types:
   pr_merged            — GitHub PR is MERGED (branch-per-goal estates: gates a
                          stacked goal on its foundation PR reaching main, not
                          just the foundation GOAL completing — g-115-2593/rb-3995)
+  pr_ready             — GitHub PR is not a draft (open and marked ready, or merged):
+                         a wait that ends at the ready flip, not the merge (g-115-15735)
 
 Unknown types, malformed predicates, and evaluator errors all fail closed for
 the offending predicate but NEVER crash the caller. The selector/caller
@@ -700,6 +702,21 @@ def _launch_failure(ptype: str, pid: Optional[str], rc: int, stderr) -> Predicat
                            reason=f"command could not launch: exited rc={rc}" + (f": {detail}" if detail else ""))
 
 
+def _windows_git_bash() -> Optional[str]:
+    """The Git Bash a Windows host runs a stored command under, or None to keep cmd.exe.
+
+    `_runtime_bash.resolve_bash` prefers MIND_SHELL, then the Git `bin\\bash.exe`
+    launcher, and ends in a bare `bash`. On Windows that last resort can be the System32
+    WSL launcher, which runs the command in a different filesystem and hangs on a
+    Windows-side script (guard-528), so only an absolute path outside System32 counts.
+    The command reaches bash as one `-c` argument across the Windows argv layer; the
+    classes that layer alters are listed in `_runtime_bash` (_win_arg_corrupts).
+    """
+    from _runtime_bash import resolve_bash
+    exe = resolve_bash()
+    return exe if os.path.isabs(exe) and "system32" not in exe.lower() else None
+
+
 def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResult:
     pid = p.get("id")
     command = p.get("command", "")
@@ -763,11 +780,6 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
                         {"rc": rc, "reason": reason,
                          "checked_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S")})
 
-    # shell=True is required on Windows Git Bash: the python3 shim under
-    # core/scripts/.python-shim cannot resolve its `py` target via direct
-    # CreateProcess (shell=False). cmd.exe intermediation keeps the PATH
-    # chain intact. If you switch to shell=False, the shim breaks.
-    #
     # Rewrite "bash world/X Y Z" -> "bash <quoted absolute WORLD_DIR/X> Y Z"
     # so WORLD_DIR paths containing spaces don't split under shell tokenisation.
     run_command = _resolve_run_command(command)
@@ -783,20 +795,37 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
     # box where /bin/sh is not bash, i.e. the whole Linux fleet.
     # Name bash explicitly, preferring MIND_SHELL (world/conventions/
     # windows-shell-config.md, auto-set by _paths.sh).
-    # Windows is deliberately NOT given executable=: guard-133 requires cmd.exe
-    # intermediation there or the core/scripts/.python-shim python3 shim breaks.
+    #
+    # Windows (): the command goes to Git Bash as ONE `-c` argument, never
+    # to cmd.exe. shell=True on Windows IS cmd.exe, which has no `source` builtin, no
+    # `VAR=value cmd` prefix and no single quotes: it split a `|` inside '...' into a
+    # pipeline and read `source` as an unknown command (an rc outside LAUNCH_FAILURE_RCS,
+    # so no launch failure), so a Windows-hosted selector false-blocked commands written
+    # for bash.
+    # Measured 2026-11-25 over the stored corpus (422 command_succeeds incl. aliases + 3
+    # metric_threshold): 218 of 425 commands use a shape cmd.exe parses differently (173
+    # start with `source`, 40 hold a single-quoted | & < > ^), and none is a shape the
+    # Windows argv layer alters in transit (_runtime_bash._win_arg_corrupts: 0 of 425).
+    # guard-133 forbids shell=False for a script that runs the python3 shim FROM Python,
+    # because CreateProcess cannot launch that extensionless wrapper or resolve `py`.
+    # Here Python launches bash.exe, a real executable, and bash resolves the shim, the
+    # shell it was written for. The environment is inherited, so a shim dir the caller
+    # put on PATH is still there behind Git Bash's own dirs (guard-4445).
     # If bash is absent we fall back to the previous behaviour rather than
     # raising -- a missing interpreter must not be worse than the bug.
-    run_kwargs = {}
+    run_args, run_kwargs = run_command, {"shell": True}
     if os.name == "posix":
         _shell_exe = os.environ.get("MIND_SHELL") or "/bin/bash"
         if os.path.exists(_shell_exe):
             run_kwargs["executable"] = _shell_exe
+    elif os.name == "nt":
+        _git_bash = _windows_git_bash()
+        if _git_bash:
+            run_args, run_kwargs = [_git_bash, "-c", run_command], {}
 
     try:
         out = subprocess.run(
-            run_command,
-            shell=True,
+            run_args,
             cwd=str(PROJECT_ROOT),
             capture_output=True,
             timeout=timeout_s,
@@ -1383,6 +1412,101 @@ def _eval_pr_merged(p: dict) -> PredicateResult:
     return _verdict(state, "probe")
 
 
+def _eval_pr_ready(p: dict) -> PredicateResult:
+    """Pass when GitHub PR `pr` in `repo` (owner/name) is READY: not a draft.
+
+    The sibling of pr_merged for a wait that ends when a PR is marked ready for
+    review rather than when it merges (g-115-15735: g-363-292 waited on PR 539
+    leaving draft with a bare `gh pr view` command_succeeds, which the command
+    allowlist refuses, so the selector read NOT EVALUABLE (PERMANENT) on every
+    pass and the goal could not clear itself).
+
+    States: isDraft false with state OPEN -> pass. MERGED -> pass (cached
+    terminally: a merged PR is past ready and never returns to draft). OPEN and
+    still a draft -> fail, re-probed after `cache_ttl_minutes` (default 30).
+    CLOSED-unmerged -> fail with an abandoned warning (cached 24h).
+
+    Probe: `gh pr view <pr> --repo <repo> --json state,isDraft` (15s timeout),
+    cached per agent beside pr_merged's entries under the key
+    `owner/name#pr#ready`. A failed READ is a transient measurement failure, so
+    it stays evaluable=True like pr_merged's: a stale cache entry is trusted,
+    and with none the predicate fails closed until a gh-capable evaluation
+    reads the PR. Only a malformed predicate (static validation, no world
+    measurement) is evaluable=False.
+    """
+    pid = p.get("id")
+    repo = p.get("repo")
+    pr = p.get("pr")
+    if not isinstance(repo, str) or "/" not in repo:
+        return _unevaluable("pr_ready", pid,
+                               reason="missing/invalid repo (need owner/name)")
+    if not isinstance(pr, int) or isinstance(pr, bool) or pr <= 0:
+        return _unevaluable("pr_ready", pid,
+                               reason="missing/invalid pr (need positive int)")
+    ttl_open = float(p.get("cache_ttl_minutes", 30)) * 60
+    ttl_closed = 24 * 3600
+    key = f"{repo}#{pr}#ready"
+    now = datetime.now()
+
+    cache_path = _pr_cache_path()
+    cache = _pr_cache_load(cache_path)
+    entry = cache.get(key)
+
+    def _valid(e: Any) -> bool:
+        return (isinstance(e, dict) and e.get("state") in ("MERGED", "OPEN", "CLOSED")
+                and isinstance(e.get("is_draft"), bool))
+
+    def _verdict(state: str, is_draft: bool, source: str) -> PredicateResult:
+        observed = {"state": state, "is_draft": is_draft, "source": source}
+        if state == "MERGED" or (state == "OPEN" and not is_draft):
+            return PredicateResult(True, "pr_ready", pid, observed_value=observed,
+                                   reason="ok")
+        if state == "CLOSED":
+            return PredicateResult(False, "pr_ready", pid, observed_value=observed,
+                                   reason=f"PR {key} CLOSED without merge — it will not "
+                                          "be marked ready; re-plan the wait")
+        return PredicateResult(False, "pr_ready", pid, observed_value=observed,
+                               reason=f"PR {key} still a draft (not ready)")
+
+    if _valid(entry):
+        try:
+            age = (now - datetime.fromisoformat(str(entry.get("checked_at")))).total_seconds()
+        except (ValueError, TypeError):
+            age = None
+        fresh = (entry["state"] == "MERGED"
+                 or (age is not None and entry["state"] == "OPEN" and age <= ttl_open)
+                 or (age is not None and entry["state"] == "CLOSED" and age <= ttl_closed))
+        if fresh:
+            return _verdict(entry["state"], entry["is_draft"], "cache")
+
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "state,isDraft"],
+            capture_output=True, text=True, timeout=15,
+        )
+        if out.returncode != 0:
+            raise OSError(f"gh rc={out.returncode}: {out.stderr.strip()[:120]}")
+        data = json.loads(out.stdout)
+        state = str(data.get("state", "")).upper()
+        is_draft = data.get("isDraft")
+        if state not in ("MERGED", "OPEN", "CLOSED"):
+            raise ValueError(f"unexpected PR state {state!r}")
+        if not isinstance(is_draft, bool):
+            raise ValueError(f"unexpected isDraft {is_draft!r}")
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        if _valid(entry):
+            # Stale-cache grace, as pr_merged: a failed probe trusts the last
+            # observation rather than flapping.
+            return _verdict(entry["state"], entry["is_draft"], "stale-cache")
+        return PredicateResult(False, "pr_ready", pid,
+                               reason=f"gh probe failed, no cache: {type(e).__name__}: {e}")
+
+    _pr_cache_store(cache_path, key,
+                    {"state": state, "is_draft": is_draft,
+                     "checked_at": now.strftime("%Y-%m-%dT%H:%M:%S")})
+    return _verdict(state, is_draft, "probe")
+
+
 def _eval_not_machine_checkable(p: dict) -> PredicateResult:
     """An author's explicit 'this needs a human/LLM to judge' ().
 
@@ -1415,6 +1539,7 @@ PREDICATE_TYPES: Dict[str, Callable[[dict], PredicateResult]] = {
     "after_time":           _eval_after_time,
     "vcs_commits_since":    _eval_vcs_commits_since,
     "pr_merged":            _eval_pr_merged,
+    "pr_ready":             _eval_pr_ready,
     "host_is":              _eval_host_is,
     "not_machine_checkable": _eval_not_machine_checkable,
 }

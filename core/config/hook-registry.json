@@ -22,6 +22,11 @@
           },
           {
             "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
             "timeout": 10
           }
@@ -44,6 +49,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/utilization-gate.sh",
             "timeout": 20
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
           }
         ]
       },
@@ -54,6 +64,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
           },
           {
             "type": "command",
@@ -237,7 +252,7 @@
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
             "timeout": 10,
             "needles": [
-              "closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|aspirations-verify"
+              "closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|recurring-close|aspirations-verify"
             ]
           },
           {
@@ -252,6 +267,14 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/helper-wall-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "\"agent_id\""
+            ]
           }
         ]
       },
@@ -476,6 +499,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
           }
         ]
       },
@@ -491,6 +519,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
           }
         ]
       },
@@ -506,6 +539,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stale-read-advisory-gate.sh",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
           }
         ]
       },
@@ -525,6 +563,11 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/close-path-advisory-gate.sh",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
             "timeout": 10
           },
           {

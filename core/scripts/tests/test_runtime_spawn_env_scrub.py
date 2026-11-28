@@ -268,6 +268,32 @@ def test_operator_key_scrubbed():
     assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"
 
 
+def test_session_identity_scrubbed():
+    """: the spawning session's identity must not reach the daemon.
+
+    One daemon serves every agent on the box, and each request names its caller in
+    the X-Mind-Agent / X-Mind-Sid headers, so an inherited MIND_AGENT, MIND_SID
+    or MIND_GOAL_ID only names whichever session started it (guard-2480). Measured
+    2026-09-29: a test whose wrapper call found the daemon down started the shared
+    one carrying its fixture agent, and that daemon served the real session for
+    about an hour. The needles are literals, never a real identity. MIND_WORLD
+    (a sibling sharing the prefix) and WORLD_PATH (a sanctioned keep) are the
+    positive controls in the same capture: a scrub widened to the MIND_ prefix
+    fails here, as does one that drops any one of the three names."""
+    names = ("MIND_AGENT", "MIND_SID", "MIND_GOAL_ID")
+    captured = _run_spawn(
+        "".join(f'export {k}="pin-needle-{k.lower()}"\n' for k in names)
+        + 'export MIND_WORLD="/tmp/some-world"\n'
+        + 'export WORLD_PATH="/tmp/some-world"\n'
+    )
+    keys = _env_keys(captured)
+    leaked = [k for k in names if k in keys]
+    assert not leaked, f"the spawning session's identity reached the daemon env: {leaked}"
+    for keep in ("MIND_WORLD", "WORLD_PATH"):
+        assert keep in keys, f"positive control: sanctioned var {keep} was scrubbed"
+    assert "PATH" in keys, "sanity: capture missing PATH -- harness broken"
+
+
 def test_harness_env_carries_no_inherited_secret(monkeypatch):
     """: captured.env holds whatever the spawned child inherited, so
     the runner's own environment must never reach this harness."""

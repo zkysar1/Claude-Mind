@@ -85,6 +85,11 @@ Bash: py -3 core/scripts/agent-watchdog.py --tick
 Bash: bash core/scripts/gate-firings-flush.sh
 Bash: bash core/scripts/trigger-firings-flush.sh
 
+# Phase -0.1 — WORLD JOBS TICK (g-370-12088). Starts the jobs this world registered in
+# world/config/tick-jobs.yaml that are due on this box, each detached. Fail-open; never branch on the rc.
+# It prints one JSON line when it spawned a job, found one failing, or found a bad registry entry: read it.
+Bash: py -3 core/scripts/world-jobs-tick.py --tick --source worker-preamble
+
 # Phase 0.5 — REDUCER-LIVENESS POLL (g-306-125). Top of EVERY select cycle, before any claim: work
 # claimed under a dead reducer is never merged and the goals are held from the fleet.
 Bash: py -3 core/scripts/worker_reducer_liveness.py
@@ -98,23 +103,31 @@ IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md   # run its 
 
 ## Merge escalation (Phase -0.3)
 
-`iteration-push.sh --no-push` printed "— ESCALATION REQUIRED (g-": a repeating CONFLICT (g-306-315)
-or integrate DEFER on a dirty shared file (g-115-6934) never clears by retrying. It prints ONCE per
-streak.
-At entry: the output you branched on. Do not re-run `iteration-push.sh` here.
+`iteration-push.sh --no-push` printed "— ESCALATION REQUIRED (g-" (ONCE per streak), or the preamble
+printed "phase -0.3 integrate streak:" (EVERY cycle while one lasts): a repeating CONFLICT
+(g-306-315) or integrate DEFER (g-115-6934) never clears by retrying, and until it clears no
+framework fix reaches this checkout.
+At entry: the output you branched on. Do not re-run `iteration-push.sh` here, except as below.
 
 ```
-    IF headline "g-306-315" (content CONFLICT):
+    IF headline "g-306-315", or shape=conflict-abort (content CONFLICT):
         Bash: bash core/scripts/worker-own-merge.sh start
         # rc=0 CLEAN → continue. rc=1 REFUSED. rc=2 RESOLVE → follow its output, git add, then
         # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once; rc=1 resolve+retry).
         IF own-merge not fully resolved:
             Bash: bash core/scripts/worker-own-merge.sh abort
-    IF not resolved by own-merge above, or headline "g-115-6934":
+    IF shape=dirty-defer (uncommitted changes in THIS checkout; headline "g-115-6934"):
+        # Only this Body can clear its own checkout: the reducer cannot reach it (g-115-16338).
+        A blocked-on path the unit you hold changed: commit it with that unit.
+        Every other blocked-on path is an earlier unit's leftover:
+        Bash: bash core/scripts/worker-own-merge.sh clear-leftovers <those paths>
+        # archives each (RECEIPT.md, SHA256SUMS) under agents/<agent>/temp/, restores it to HEAD
+        Bash: bash core/scripts/iteration-push.sh --no-push    # the pull, now unblocked
+    IF not resolved above, or shape=durable-crossagent-defer — on the cycle the headline printed:
         board-post.sh … escalation merge-wedge,<g-id> body=paths,behind=N,host (guard-997@ayoai-mind)
         sq-013 → spark_capture WM; reducer Unblock.
     Never git-merge or clear files by hand outside own-merge.
-    Do NOT stop the loop or re-escalate; once per streak.
+    Do NOT stop the loop; post and sq-013 once per streak.
 ```
 
 ## THE PARK SEQUENCE (Phase 0.5 rc=1; Phase 1 re-enters it)

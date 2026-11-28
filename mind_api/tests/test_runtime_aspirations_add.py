@@ -107,6 +107,54 @@ def test_add_aspiration_no_goals(running_daemon):
     assert resp["aspiration"]["progress"]["total_goals"] == 0
 
 
+# --- Schema defaults (2026-11-27) -----------------------------------------
+# aspirations-add.sh --schema gives status as "active (default)" and says goals
+# are usually added later via aspirations-add-goal.sh, but the endpoint required
+# both keys and answered 400 validation_failed "Missing required fields".
+
+def test_add_minimal_body_defaults_status_and_goals(running_daemon):
+    """Title and priority only (auto id): files with status active and goals []."""
+    root, port = running_daemon
+    asp = {"title": "Test aspiration", "priority": "MEDIUM"}
+    status, body = _post(port, "/v1/aspirations/add", {"source": "world"},
+                         json.dumps(asp))
+    assert status == 200, f"Expected 200 got {status}: {body}"
+    resp = json.loads(body)
+    asp_id = resp["aspiration_id"]
+    assert resp["aspiration"]["status"] == "active"
+    assert resp["aspiration"]["goals"] == []
+    on_disk = [a for a in _read_jsonl(root / "world" / "aspirations.jsonl")
+               if a["id"] == asp_id]
+    assert len(on_disk) == 1
+    assert on_disk[0]["status"] == "active"
+    assert on_disk[0]["goals"] == []
+
+
+def test_add_keeps_an_explicit_status(running_daemon):
+    """The default never replaces a caller's value: a paused filing stays paused."""
+    _, port = running_daemon
+    asp = {"id": "asp-055", "title": "Test aspiration", "priority": "LOW",
+           "status": "paused"}
+    status, body = _post(port, "/v1/aspirations/add", {"source": "world"},
+                         json.dumps(asp))
+    assert status == 200, f"Expected 200 got {status}: {body}"
+    assert json.loads(body)["aspiration"]["status"] == "paused"
+
+
+@pytest.mark.parametrize("goals", [None, "g-056-01", ["not-an-object"]])
+def test_add_invalid_goals_rejected_not_crashed(running_daemon, goals):
+    """Only an ABSENT key is defaulted. A null, non-list or non-object goals is a
+    400 validation_failed; it used to raise TypeError before validation and
+    answer 500 internal_error (measured 2026-11-27 with "goals": null)."""
+    _, port = running_daemon
+    asp = {"id": "asp-056", "title": "Test aspiration", "priority": "LOW",
+           "goals": goals}
+    status, body = _post(port, "/v1/aspirations/add", {"source": "world"},
+                         json.dumps(asp))
+    assert status == 400, f"Expected 400 got {status}: {body}"
+    assert "validation_failed" in json.loads(body).get("error", "")
+
+
 # --- Validation errors ----------------------------------------------------
 
 def test_add_missing_required_fields(running_daemon):

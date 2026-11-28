@@ -333,6 +333,66 @@ def test_mid_stop_text_is_scoped_to_the_stopping_session(agent):
     assert reason == _load_gate_module().ARM_DENY_REASON
 
 
+# A worker Body's agent-state is the reducer's file and reads IDLE for months, so
+# "you are IDLE, the loop is stopped" is false there (sixth failure, 2026-11-26).
+
+WORKER_SID = "feedc0de12345678"
+
+
+def _fork_worker_wm(agent, sid=WORKER_SID):
+    wm = agent / "sessions" / sid / "working-memory.yaml"
+    wm.parent.mkdir(parents=True, exist_ok=True)
+    wm.write_text("slots: {}\n", encoding="utf-8")
+
+
+def _deny_text(out):
+    return json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_a_worker_body_arming_the_sentinel_is_told_nothing_is_stopped(agent):
+    """POSITIVE CONTROL: the exact arm two worker Bodies made after a restart."""
+    set_state(agent, "IDLE")
+    _fork_worker_wm(agent)
+    rc, decision, out = run_gate({"prompt": "<<autonomous-loop-dynamic>>"},
+                                 agent_dir=agent, session_id=WORKER_SID,
+                                 harness="zakcode")
+    assert (rc, decision) == (0, "deny"), "the sentinel is still the reducer's net"
+    reason = _deny_text(out)
+    assert reason == _load_gate_module().WORKER_SENTINEL_DENY_REASON
+    assert "Nothing is stopped" in reason
+    assert "deadman-directive.sh --role worker" in reason
+    assert "the loop is stopped" not in reason
+
+
+def test_a_session_without_a_forked_wm_keeps_the_generic_text(agent):
+    """Negative control: the reducer (no forked WM) still reads ARM_DENY_REASON."""
+    set_state(agent, "IDLE")
+    _fork_worker_wm(agent, sid="0000aaaa1111bbbb")   # another Body's WM, not this one's
+    _, decision, out = run_gate({"prompt": "<<autonomous-loop-dynamic>>"},
+                                agent_dir=agent, session_id=WORKER_SID)
+    assert decision == "deny"
+    assert _deny_text(out) == _load_gate_module().ARM_DENY_REASON
+
+
+def test_a_worker_body_check_without_a_session_id_keeps_the_generic_text(agent):
+    set_state(agent, "IDLE")
+    _fork_worker_wm(agent)
+    _, decision, out = run_gate({"prompt": "<<autonomous-loop-dynamic>>"},
+                                agent_dir=agent)
+    assert decision == "deny"
+    assert _deny_text(out) == _load_gate_module().ARM_DENY_REASON
+
+
+def test_a_worker_body_still_rearms_its_own_worker_net(agent):
+    """The worker net is not the sentinel, so the IDLE state never reaches it."""
+    set_state(agent, "IDLE")
+    _fork_worker_wm(agent)
+    rc, decision, _ = run_gate({"prompt": worker_net_prompt(), "delaySeconds": 3600},
+                               agent_dir=agent, session_id=WORKER_SID,
+                               harness="zakcode")
+    assert (rc, decision) == (0, None)
+
+
 # ---------------------------------------------------------------- class A ---
 # Pre-existing behavior, previously untested. Pins it against the new branch.
 

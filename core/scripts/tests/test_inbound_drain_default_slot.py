@@ -27,6 +27,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE))
@@ -282,6 +283,60 @@ class CoreDefaultSlotDeclines(unittest.TestCase):
             payload = json.loads(self._drain(td, "+char7", root).stdout)
             self.assertTrue(payload.get("not_a_vessel"), payload)
             self.assertIn("malformed", payload["reason"])
+
+    def test_a_root_with_a_backslash_and_a_quote_is_not_a_vessel_not_unparseable(self):
+        """: both characters are legal in a POSIX file name, so this pins the
+        escaping on every OS. Read through the dispatcher, whose verdict the battery sees."""
+        root = '/nonexistent/spool\\dir"quoted'
+        p = self._run({"INBOUND_ENVIRONMENT_KEY": "env-a", "INBOUND_SPOOL_ROOT": root})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload["not_a_vessel"])
+        self.assertIn(root, payload["reason"])
+        with mock.patch.dict(os.environ, {"INBOUND_ENVIRONMENT_KEY": "env-a",
+                                          "INBOUND_SPOOL_ROOT": root}):
+            res = runner.run(slot_override=runner.DEFAULT_SLOT)
+        self.assertEqual(res["status"], "not-a-vessel", res)
+
+    def test_the_slot_calls_python_only_through_the_resolved_launcher(self):
+        """: bare python3 is the Store stub on some Windows shells."""
+        text = (CORE / "inbound-drain-default.sh").read_text(encoding="utf-8")
+        code = [ln.strip() for ln in text.splitlines() if not ln.strip().startswith("#")]
+        calls = [ln for ln in code if '"$_ENGINE" --root' in ln or "inbound_directive_asp.py\" --env-local" in ln]
+        self.assertEqual(len(calls), 2, calls)
+        self.assertTrue(all("$PYLAUNCH " in ln and "python3" not in ln for ln in calls), calls)
+
+
+class ResolverFailureIsNotAnUnwiredVessel(unittest.TestCase):
+    """: both leave the aspiration id empty; only a failure is a finding."""
+
+    def _drain(self, td, env_local_bytes):
+        root = Path(td) / "spool"
+        (root / "env-a" / "inbound").mkdir(parents=True)
+        env_local = Path(td) / ".env.local"
+        env_local.write_bytes(env_local_bytes)
+        env = {"INBOUND_ENVIRONMENT_KEY": "env-a", "INBOUND_SPOOL_ROOT": root.as_posix(),
+               "INBOUND_ENV_LOCAL": env_local.as_posix(),
+               # Seams: no case may read or mint into a real queue.
+               "INBOUND_ASP_READ_CMD": "echo '[]'", "INBOUND_ASP_ADD_CMD": "false"}
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("INBOUND_DIRECTIVE_ASP_ID", None)
+            return runner.run(slot_override=runner.DEFAULT_SLOT)
+
+    def test_a_crashed_resolver_is_a_finding_and_the_drain_still_runs(self):
+        with tempfile.TemporaryDirectory() as td:
+            res = self._drain(td, b"\xff\xfe not utf-8\n")   # the resolver dies decoding it
+            self.assertEqual(res["status"], "ok", res)
+            self.assertEqual(res["environments_seen"], 1)
+            self.assertEqual(len(res["failed"]), 1, res["failed"])
+            self.assertIn("resolver failed", res["failed"][0]["reason"])
+
+    def test_a_resolver_that_finds_no_aspiration_is_no_finding(self):
+        """NEGATIVE CONTROL: unwired is a legal state."""
+        with tempfile.TemporaryDirectory() as td:
+            res = self._drain(td, b"")
+            self.assertEqual(res["status"], "ok", res)
+            self.assertEqual(res["failed"], [])
 
 
 if __name__ == "__main__":

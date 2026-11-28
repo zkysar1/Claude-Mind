@@ -165,6 +165,57 @@ def test_mid_sweep_daemon_death_defers_unledgered_remainder(env, monkeypatch):
             "utilization.times_inferred_helpful") in calls
 
 
+def _refusal(code="displaced_id_unasserted", status=409):
+    return _rt.RtError("daemon HTTP %s for POST /v1/store/increment" % status, status=status,
+                       body=json.dumps({"error": code, "detail": "refused"}))
+
+
+def test_a_refused_ambiguous_id_is_skipped_and_the_sweep_goes_on(env, monkeypatch):
+    """The daemon refuses an id that a merge re-id'd another record off (). That is a
+    verdict about ONE id, not an outage: the later cite on the same commit and every later commit
+    must still be credited and ledgered."""
+    repo, world, meta, calls = env
+    _git(repo, "commit", "--allow-empty", "-m", "first: guard-101 rb-201")
+    _git(repo, "commit", "--allow-empty", "-m", "second: rb-201")
+
+    def refuse_the_guard(store, rid, field):
+        if rid == "guard-101":
+            raise _refusal()
+        calls.append((store, rid, field))
+        return {"ok": True}
+
+    monkeypatch.setattr(_rt, "store_increment", refuse_the_guard)
+    _run(repo, world, meta)
+
+    assert [c[1] for c in calls] == ["rb-201", "rb-201"], calls
+    assert len(_ledger_rows(meta)) == 2, "the later sha must be ledgered, not deferred"
+
+
+@pytest.mark.parametrize("code,status", [
+    ("write_conflict", 409),
+    ("internal_error", 500),
+    ("displaced_id_unasserted", 500),   # the verdict is the code AND the 409, never the code alone
+])
+def test_any_other_daemon_refusal_still_aborts_the_sweep(env, monkeypatch, code, status):
+    """Control for the case above, on the same input: a 409 that is not the ambiguity verdict and
+    a 5xx still read as a daemon that cannot be trusted, so the remainder is deferred."""
+    repo, world, meta, calls = env
+    _git(repo, "commit", "--allow-empty", "-m", "first: guard-101 rb-201")
+    _git(repo, "commit", "--allow-empty", "-m", "second: rb-201")
+
+    def refuse_the_guard(store, rid, field):
+        if rid == "guard-101":
+            raise _refusal(code, status)
+        calls.append((store, rid, field))
+        return {"ok": True}
+
+    monkeypatch.setattr(_rt, "store_increment", refuse_the_guard)
+    _run(repo, world, meta)
+
+    assert calls == [], calls
+    assert len(_ledger_rows(meta)) == 1, "later sha must stay unledgered"
+
+
 def test_preflight_outage_ledgers_nothing(env, monkeypatch):
     """A daemon that is down BEFORE the sweep starts costs zero credits —
     no ledger rows, full retry next sweep (the retry-burn the preflight

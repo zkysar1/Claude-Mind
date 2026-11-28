@@ -151,7 +151,7 @@ def _process_table_says(token: str) -> str:
     """
     try:
         snap = subprocess.run(
-            ["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=30
+            ["ps", "-ww", "-eo", "pid=,args="], capture_output=True, text=True, timeout=30
         ).stdout
     except Exception as exc:  # no ps (Windows/MSYS), or it failed — say so
         return f"independent ps read unavailable ({exc!r})"

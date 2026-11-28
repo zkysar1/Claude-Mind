@@ -525,6 +525,23 @@ def test_the_need_is_the_larger_of_the_p90_finish_and_the_longest_kill_window():
                           "apply", host) == {"lane-k": (19.02, "kill window")}
 
 
+def test_a_kill_window_from_a_row_with_three_blind_lanes_does_not_raise_a_need():
+    """: three or more lanes blind in one row is a box-wide stall."""
+    host = "box-a"
+    ran = _end_row(executed=["lane-a"], lane_ms={"lane-a": 30_000})
+    ms = {"lane-a": 120_040, "lane-b": 98_107, "lane-c": 61_000}
+    stall = _end_row(killed=["lane-a", "lane-b", "lane-c"], lane_ms=ms)
+    assert db._lane_needs([stall, ran], "apply", host) == {"lane-a": (30.0, "p90 finish")}
+    # control: the same row with two blind lanes still raises both needs
+    pair = _end_row(killed=["lane-a", "lane-b"], lane_ms=ms)
+    assert db._lane_needs([pair, ran], "apply", host) == {
+        "lane-a": (120.04, "kill window"), "lane-b": (98.107, "kill window")}
+    # a lane blind for another reason counts toward the three
+    other = {"name": "lane-c", "phase": "x", "reason": "lock error"}
+    mixed = {**pair, "blind": pair["blind"] + [other]}
+    assert db._lane_needs([mixed, ran], "apply", host) == {"lane-a": (30.0, "p90 finish")}
+
+
 def test_rows_of_another_host_or_mode_and_blind_lanes_that_were_not_killed_say_nothing():
     host = "box-a"
     ok = _end_row(executed=["lane-a"], lane_ms={"lane-a": 30_000})
@@ -1635,10 +1652,11 @@ def _spec_finding_payload(spec):
 
 
 def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
-    """What displaced-id-audit.py ACTUALLY prints for a hermetic world (guard-1220: the producer's own
-    main() at test time, never a hand-typed sample): one displaced record whose old id is an EVICTED
-    winner (an aspiration's archived_census lists it), plus, when asked, one whose old id nothing
-    explains. The citation control line keeps the audit's own zero-check honest."""
+    """What the displaced-id lane ACTUALLY prints for a hermetic world (guard-1220: the producers' own
+    main() at test time, never a hand-typed sample). The audit reads a world with one displaced
+    record whose old id is an EVICTED winner (an aspiration's archived_census lists it) and, when
+    asked, one whose old id nothing explains; its --json reading is the ratchet's cache (g-378-15187),
+    and the baseline is seeded at 0, so only a displacement the baseline did not know can regress."""
     audit = _load("dia_for_battery", "displaced-id-audit.py")
     world, meta, repo, agents = (tmp_path / n for n in ("world", "meta", "repo", "agents"))
     for d in (world, meta, repo, agents):
@@ -1646,7 +1664,8 @@ def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
     (world / "aspirations.jsonl").write_text(json.dumps(
         {"id": "asp-9", "title": "an aspiration", "goals": [],
          "archived_census": {"evicted_ids": {"completed": ["g-e"]}}}) + "\n", encoding="utf-8")
-    rows = [{"id": "g-f", "rule": "the moved vortex ledger entry", "displaced_from": "g-e"}]
+    rows = [{"id": "g-f", "rule": "the moved vortex ledger entry, guard-321 is the control",
+             "displaced_from": "g-e"}]
     if unexplained:
         rows.append({"id": "g-h", "rule": "the moved lantern ledger entry", "displaced_from": "g-g"})
     (world / "guardrails.jsonl").write_text(
@@ -1654,28 +1673,41 @@ def _displaced_id_audit_stdout(tmp_path, monkeypatch, capsys, unexplained):
     (world / "node.md").write_text("guard-321 is the control; g-e and g-g are cited here\n",
                                    encoding="utf-8")
     monkeypatch.setattr(audit, "_roots", lambda: (world, meta, repo, agents))
-    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py"])
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
     audit.main()
+    reading = capsys.readouterr().out
+    assert json.loads(reading)["control_hits"], reading[:900]   # a zero control is no reading
+    monkeypatch.setenv("DISPLACED_ID_CACHE_DIR", str(tmp_path / "cache"))
+    ratchet = _load("dir_for_battery_%d" % id(tmp_path), "displaced-id-ratchet.py")
+    ratchet.CACHE.parent.mkdir(parents=True, exist_ok=True)
+    ratchet.CACHE.write_text(reading, encoding="utf-8")
+    base = tmp_path / "audit-baselines.yaml"
+    base.write_text("displaced_id_stale_citations:\n  baseline: 0\n", encoding="utf-8")
+    monkeypatch.setattr(ratchet, "BASELINES_PATH", base)
+    monkeypatch.setattr(ratchet, "start_refresh", lambda *a, **k: False)
+    monkeypatch.setattr(sys, "argv", ["displaced-id-ratchet.py"])
+    ratchet.main()
     return capsys.readouterr().out
 
 
 def test_displaced_id_lane_fires_on_an_unexplained_dangling_id_and_not_on_an_evicted_one(
         tmp_path, monkeypatch, capsys):
     """: an old id that is an evicted goal winner can only grow in number, so it must not
-    re-fire the lane; one nothing explains still must. Both verdicts are the lane's own _judge over
-    the audit's own output."""
+    re-fire the lane; one nothing explains still must. g-378-15187: the lane now judges the ratchet's
+    output over a cached audit reading, so a STANDING reading is quiet and only drift past the
+    baseline fires. Both verdicts are the lane's own _judge over the producers' own output."""
     lane = BY_NAME["displaced-id-audit"]
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     quiet = _displaced_id_audit_stdout(tmp_path / "a", monkeypatch, capsys, unexplained=False)
-    assert re.search(r"^\s*EVICTED\s+1$", quiet, re.M), quiet          # the class is printed ...
-    assert not re.search(r"^\s*DANGLING\s", quiet, re.M), quiet        # ... and DANGLING is not
+    assert "[displaced-id-ratchet] STABLE:" in quiet and "new dangling 0" in quiet, quiet
     v = db._judge(lane, {"rc": 0, "out": quiet, "err": None, "stderr": ""})
     assert v["kind"] == "ok" and not v["detail"], (v, quiet)
     loud = _displaced_id_audit_stdout(tmp_path / "b", monkeypatch, capsys, unexplained=True)
+    assert "[displaced-id-ratchet] REGRESSED:" in loud and "new dangling ids: g-g" in loud, loud
     v = db._judge(lane, {"rc": 0, "out": loud, "err": None, "stderr": ""})
     assert v["kind"] == "ok" and v["detail"], (v, loud)
-    assert any("DANGLING" in d for d in v["detail"]), v
+    assert any("REGRESSED" in d for d in v["detail"]), v
 
 
 # The lanes whose finding is a matching LINE and no rc, in the shape the lane prints it.
@@ -1684,7 +1716,7 @@ _TEXT_FIRES = {
     "closed-against-own-note-check":
         "[closed-against-own-note] completed: scanned=9 with_note=8 any_marker=4 flagged(>=high)=1\n",
     "completed-not-closed-cadence": "[cnc-triage] config read failed\n",
-    "displaced-id-audit": "  DANGLING   15\n",
+    "displaced-id-audit": "[displaced-id-ratchet] REGRESSED: drift 1200 against baseline 1197\n",
     "dropped-field-audit": ("files_offered=9 files_parsed=9 unparseable=0 unreadable=0 "
                             "rebuilds_found=3 projections_dropped=1 live=2\n"),
     "guardrail-pair-audit": "[guardrail-pair-audit] findings=1 novel=1 adjudicated=0\n",
@@ -1748,6 +1780,12 @@ def test_a_scan_counter_and_an_age_do_not_move_a_json_lane_fingerprint_a_new_mem
     base = _fp_of("defer-drift-check", _drift())
     assert _fp_of("defer-drift-check", _drift(hours=13.6, scanned=5155, now="2026-11-16T16:02:00")) == base
     assert _fp_of("defer-drift-check", _drift(goal="g-2-2")) != base
+    audits = json.loads(_drift())
+    audits.update(audits_moot=["g-9-9"], audits_kept={"held": 2},
+                  retire_skipped="the ledger does not cover it (3 run(s) inside it)")
+    assert _fp_of("defer-drift-check", json.dumps(audits)) == base
+    audits["audits_retired"] = [{"goal_id": "g-9-9"}]
+    assert _fp_of("defer-drift-check", json.dumps(audits)) != base
 
 
 def _reclaim(c_goal="g-c-1", a_goals=3, scanned_at="2026-11-16T16:03:03", unknown=0):
@@ -1948,6 +1986,8 @@ def _reasonless(goal, scanned, now):
 
 _CENSUS = ("scanned: %d python file(s) across 3 declared testpath(s)\n"
            "newly-scanned vs the former single-testpath scope: %d file(s)\n"
+           "transitive-scanned: %d writer script(s) derived at check time; %d file(s) launch one: "
+           "%d hop-isolated, 0 claim isolation they lack, %d unverified (counted, not gated)\n"
            "shell-scanned: %d file(s), 0 matching\n")
 
 # lane -> (rc, a run with a finding, the same run with ONLY what the lane's rule declares volatile
@@ -1963,23 +2003,20 @@ _MOVED = {
         _unblock("g-1-1", 56, 32, 6313, "completed"),
         _unblock("g-7-7", 55, 31, 6311, "active")),
     "check-tests-no-live-agent-wm": (
-        1, _CENSUS % (2077, 220, 38) + "FAIL: tests/test_a.py writes working memory\n",
-        _CENSUS % (2078, 221, 39) + "FAIL: tests/test_a.py writes working memory\n",
-        _CENSUS % (2077, 220, 38) + "FAIL: tests/test_b.py writes working memory\n"),
+        1, _CENSUS % (2077, 220, 18, 28, 12, 4, 38) + "FAIL: tests/test_a.py writes working memory\n",
+        _CENSUS % (2078, 221, 19, 29, 13, 5, 39) + "FAIL: tests/test_a.py writes working memory\n",
+        _CENSUS % (2077, 220, 18, 28, 12, 4, 38) + "FAIL: tests/test_b.py writes working memory\n"),
     "completed-not-closed-cadence": (
         0, "[cnc-triage] config read failed\n  scanned             : 4811 non-terminal goals\n",
         "[cnc-triage] config read failed\n  scanned             : 4809 non-terminal goals\n",
         "[cnc-triage] board post failed\n  scanned             : 4811 non-terminal goals\n"),
     "displaced-id-audit": (
-        0, "  scanned 3654696 records / 1630439265 bytes\n  swept   22488 files / 396420453 bytes\n"
-           "  evicted goal ids known: 20664 (aspiration archived_census)\n"
-           "  DANGLING   15\n",
-        "  scanned 3654901 records / 1630500001 bytes\n  swept   22490 files / 396420999 bytes\n"
-        "  evicted goal ids known: 20671 (aspiration archived_census)\n"
-        "  DANGLING   15\n",
-        "  scanned 3654696 records / 1630439265 bytes\n  swept   22488 files / 396420453 bytes\n"
-        "  evicted goal ids known: 20664 (aspiration archived_census)\n"
-        "  DANGLING   16\n"),
+        0, "[displaced-id-ratchet] REGRESSED: drift 1200 (unrelated citations 1200 + new dangling 0) "
+           "against baseline 1197; reading 1.0 h old\n",
+        "[displaced-id-ratchet] REGRESSED: drift 1200 (unrelated citations 1200 + new dangling 0) "
+        "against baseline 1197; reading 4.5 h old, refresh started\n",
+        "[displaced-id-ratchet] REGRESSED: drift 1201 (unrelated citations 1201 + new dangling 0) "
+        "against baseline 1197; reading 1.0 h old\n"),
     "guardrail-pair-audit": (
         0, "[guardrail-pair-audit] findings=2 novel=1 adjudicated=1\n"
            "  [near-duplicate] guard-1 guard-2 sim=0.732 tok=blocked\n",

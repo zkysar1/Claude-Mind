@@ -1213,7 +1213,7 @@ files:
 
   - file: pr-merge-state-cache.json
     purpose: per-agent cache of PR merge state, so the merged-PR predicate does not re-query GitHub on every evaluation. ephemeral because it is a pure CACHE — the facts it holds are global (GitHub) and re-queryable, so losing it costs one re-query and nothing else. Note both ephemeral and continuity are auto-resolve eligible, so the wedge fix does not turn on this choice; the tier only decides whether it joins the continuity pull-set, and a rebuildable cache should not. g-115-3406 read the same writer and reached the same conclusion independently.
-    writer: predicate.py (_eval_pr_merged, via _pr_cache_store)
+    writer: predicate.py (_eval_pr_merged and _eval_pr_ready, via _pr_cache_store)
     recovery_action: clear
     sync_tier: ephemeral
     required_when_idle: false

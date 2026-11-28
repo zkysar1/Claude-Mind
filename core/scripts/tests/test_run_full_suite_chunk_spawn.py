@@ -507,7 +507,10 @@ def test_fallback_refuses_before_spawning_when_argv_would_not_fit(
     Deliberately NOT a silent re-chunk: the ladder is a retry protocol whose
     per-chunk diagnostics are read by index (guard-1448), so the runner tells
     the caller to raise --chunks -- which is what guard-5635 already prescribes.
+    The budget is Windows-only, so the Windows branch is forced here to run on
+    every box.
     """
+    monkeypatch.setattr(RFS, "_ARGV_BUDGET_APPLIES", True)
     rc, cmds, _out = _run_main(monkeypatch, tmp_path, n_files=300, chunks=1,
                                argfile_supported=False, name_len=120)
 
@@ -516,6 +519,28 @@ def test_fallback_refuses_before_spawning_when_argv_would_not_fit(
     text = capsys.readouterr().out
     assert "VERDICT: INVALID" in text
     assert "--chunks" in text, "the verdict must name its own remedy: %s" % text
+
+
+def test_posix_fallback_spawns_a_chunk_past_the_windows_budget(
+        monkeypatch, tmp_path, capsys):
+    """The CreateProcess budget is not a POSIX limit (ARG_MAX is ~2 MB there).
+
+    Enforced on Linux it refused every default full run on a pytest-7.4.4 box:
+    chunk 00 measured 30,181 chars against the 28,000 budget (2026-11-26), so
+    the run ended INVALID before its first test, every time. Off Windows the
+    same over-budget chunk must SPAWN.
+    """
+    assert RFS._ARGV_BUDGET_APPLIES == (os.name == "nt"), \
+        "the argv budget must apply on Windows only"
+    monkeypatch.setattr(RFS, "_ARGV_BUDGET_APPLIES", False)
+    _rc, cmds, _out = _run_main(monkeypatch, tmp_path, n_files=300, chunks=1,
+                                argfile_supported=False, name_len=120)
+
+    assert cmds, "a POSIX chunk past the Windows budget must still spawn"
+    assert sum(len(t) + 1 for t in cmds[0]) > RFS._ARGV_BUDGET, \
+        "the fixture must exceed the budget, or this test proves nothing"
+    text = capsys.readouterr().out
+    assert "ARGV TOO LONG" not in text and "> budget" not in text, text[-600:]
 
 
 # ── : the chunk loop's exit-code check ─────────────────────────────

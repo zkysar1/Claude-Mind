@@ -317,9 +317,12 @@ def test_status_probe_never_raises(monkeypatch, tmp_path, bad):
     # `claimed_by_sid` joined it for the held-progress check (2026-11-21), always present.
     # `claimed_at` joined it for the held-progress freeze (2026-11-24), always present: it
     # keys the freeze marker to this claim of the goal. `last_achieved_at` joined it for the
-    # recorded-occurrence check (2026-11-25), always present.
+    # recorded-occurrence check (2026-11-25), always present. `content_fp` joined it for the
+    # held-progress content base (2026-11-28), always present: a write that changes nothing
+    # must not restart the count.
     assert set(res) == {"status", "checked", "ambiguous", "note", "defer_reason",
-                        "last_modified", "claimed_by_sid", "claimed_at", "last_achieved_at"}
+                        "last_modified", "claimed_by_sid", "claimed_at", "content_fp",
+                        "last_achieved_at"}
 
 
 # --- axis 8: a terminal goal whose close is still OWED is not a stale anchor () ---

@@ -46,7 +46,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from _daemon_fixture import DaemonFixture  # noqa: E402
+from _daemon_fixture import DaemonFixture, aged_claim_stamp  # noqa: E402
 
 GOAL_ID = "g-300-01"
 HOLDER_SID = "33333333-aaaa-bbbb-cccc-333333333333"
@@ -73,7 +73,7 @@ def _make_world(tmp: Path) -> Path:
         "status": "pending", "priority": "MEDIUM", "blocked_by": [],
         "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
         "origin_signal": "user_directive", "participants": ["agent"],
-        "claimed_by": "alpha", "claimed_at": _now(),
+        "claimed_by": "alpha", "claimed_at": aged_claim_stamp(),
         "claimed_by_sid": HOLDER_SID,
     }
     asp = {

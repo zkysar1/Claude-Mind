@@ -229,7 +229,13 @@ def _harness(tmp_path, state="idle", sentinel=True, live=OLD):
                WORKER_ROTATE_GRACE="0", WORKER_ROTATE_REINTERRUPT="1", WORKER_ROTATE_SETTLE="0",
                WORKER_ROTATE_PY=sys.executable, FAKE_STATUS_DIR=str(status), FAKE_OLD=OLD,
                FAKE_NEW=NEW, FAKE_ZC_LOG=str(tmp_path / "zc.log"), FAKE_BM_LOG=str(tmp_path / "bm.log"),
-               FAKE_SDIR=str(sdir))
+               FAKE_SDIR=str(sdir),
+               # Git Bash rewrites a "/"-leading argument it passes to a non-MSYS program, and
+               # the fake runs under python.exe, so "/clear" arrived as "C:/Program Files/Git/clear"
+               # and four tests were red on every Windows box. The real zakcode is Linux-only,
+               # where nothing rewrites. Exempt that one argument only: MSYS_NO_PATHCONV=1 would
+               # also stop the /c/... -> C:/... rewrite the helper's "$PY" <script path> relies on.
+               MSYS2_ARG_CONV_EXCL="/clear")
     return root, sdir, env
 
 

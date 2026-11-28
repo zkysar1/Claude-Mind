@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""world-jobs-tick.py: the wall-clock scheduler for the scripts a world registers (, unit U4).
+
+WHAT IT IS. One call per loop pass (iteration-close.sh for the reducer, worker-cycle-preamble.sh for every
+worker pass) that decides which of the world's registered jobs are due on THIS box and spawns each one
+detached. A job is a script under world/scripts/ named in world/config/tick-jobs.yaml, with its own interval.
+The framework never learns what a job does: this file decides WHEN, runs the script with the argv the world
+wrote, and records what came back. Whatever a job must hold fleet-wide (a lease, a claim) it holds itself. A
+tick on every box is what lets a job outlive the loss of any one box or session.
+
+WHY A TICK OF ITS OWN. Recurring work belongs in a framework tick, never an OS scheduler entry and never a
+fleet-shared recurring goal alone (guard-7851): a scheduler entry outlives the agents it serves, and a
+recurring goal runs only where a session claims it, behind the goal scorer. housekeeping-tick.py is the
+box-level home for hygiene, but its outer gate is hours and its record is compared tick to tick by lanes a job
+every few minutes would distort, so this is a sibling in the shape of commons-lane-tick.py.
+
+THE REGISTRY (world/config/tick-jobs.yaml, read through _world_config; absent or empty = inert):
+  jobs:
+    - name: widget-sync          # kebab-case, unique
+      script: widget_sync.py     # relative to world/scripts/; ends in .py or .sh
+      args: [run, --quiet]       # argv after the script: strings only, never a shell line
+      interval_minutes: 15       # wall-clock minutes between STARTS on this box (1..10080)
+      timeout_s: 600             # the run is killed after this long (10..3600; default 600)
+      agents: [agent-a]          # optional: run only when the bound agent is listed
+      enabled: true              # optional (default true)
+A bad entry is skipped and named on stderr once; its neighbours still run. A wrong type is an error, never a
+default, and an unknown key is an error (a misspelt key must not become a silent default). The file is held to
+the same rule: content the loader cannot use, or a top-level key other than "jobs", is a named problem and
+never reads as "no jobs".
+
+FILES. core/logs/ is gitignored and outside every governed root, so all of it is box-local:
+  core/logs/world-jobs-tick/<job>.json  one state file per job (last_start, running_since, last_end, ...)
+  core/logs/world-jobs-tick.jsonl       one record per run: verdict, rc, seconds, output byte COUNTS. A job's
+                                        output is never logged (it can carry a credential); --show-output prints it
+
+CLI
+  --tick [--source TAG]  decide, claim (stamp BEFORE the spawn), spawn each due job's run detached, exit 0
+  --run --job NAME       execute one job synchronously (spawned by --tick) and record its verdict;
+                         --show-output also prints the job's own stdout and stderr (never logged)
+  --force                with --tick: skip the interval gate (every other gate stays)
+  --dry-run              with --tick: print the decisions; stamp and spawn nothing
+  --status [--json]      this box's state per job
+
+FAIL-OPEN: any error is one stderr line and exit 0; the loop never waits on a job.
+The WHY and the trust model: core/config/conventions/world-tick-jobs.md.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+PROJECT_ROOT = SCRIPT_DIR.parent.parent
+
+try:
+    from _paths import WORLD_DIR
+except Exception:                                    # satellite / test boxes
+    WORLD_DIR = None
+
+from _dt import parse_naive_iso  # shared tolerant naive-ISO parse
+
+REGISTRY = "tick-jobs"                  # world/config/tick-jobs.yaml
+STATE_DIRNAME = "world-jobs-tick"
+_FALLBACK = "_registry_fell_back"       # the default handed to the loader, so its fallback is recognisable
+LEDGER_NAME = "world-jobs-tick.jsonl"
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+JOB_KEYS = frozenset({"name", "script", "args", "interval_minutes", "timeout_s", "agents", "enabled"})
+INTERVAL_MIN, INTERVAL_MAX = 1, 10080
+TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 600, 10, 3600
+# A run that began longer ago than its own timeout plus this margin is dead, whatever the state says.
+STALE_MARGIN_S = 300
+# A job whose last N runs all failed is named in every tick's one line, which the worker preamble prints.
+FAILING_AFTER = 3
+# The ledger is a box-local sink with no other bound: past this size keep the newest records only.
+LEDGER_MAX_BYTES, LEDGER_KEEP_LINES = 262144, 500
+
+
+class Job(NamedTuple):
+    name: str
+    script: Path
+    args: tuple
+    interval_minutes: float
+    timeout_s: int
+    agents: tuple | None
+    enabled: bool
+
+
+class Result(NamedTuple):
+    rc: int | None          # None: the process never ran, or was killed on the timeout
+    out: str
+    err: str
+    timed_out: bool
+
+
+# ------------------------------------------------------------------------------ paths and time ------
+def _now() -> _dt.datetime:
+    return _dt.datetime.now()
+
+
+def _iso(when: _dt.datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def state_dir() -> Path:
+    env = os.environ.get("WJT_STATE_DIR")
+    return Path(env) if env else SCRIPT_DIR.parent / "logs" / STATE_DIRNAME
+
+
+def ledger_path() -> Path:
+    env = os.environ.get("WJT_LEDGER_PATH")
+    return Path(env) if env else SCRIPT_DIR.parent / "logs" / LEDGER_NAME
+
+
+def scripts_dir() -> Path | None:
+    return Path(WORLD_DIR) / "scripts" if WORLD_DIR else None
+
+
+def _state_file(name: str) -> Path:
+    return state_dir() / f"{name}.json"
+
+
+# ------------------------------------------------------------------------------------ the registry ------
+def _resolve_script(rel, sdir: Path | None):
+    """(resolved path, None) or (None, why). The path must name a file INSIDE world/scripts: a registry is
+    world-writable, so it may only point at scripts the world already carries, never at an arbitrary file."""
+    if not isinstance(rel, str) or not rel:
+        return None, "script is missing"
+    if "\\" in rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
+        return None, "script must be a relative path with forward slashes"
+    if any(part in ("", ".", "..") for part in rel.split("/")):
+        return None, "script must not contain empty, '.' or '..' parts"
+    if Path(rel).suffix not in (".py", ".sh"):
+        return None, "script must end in .py or .sh"
+    if sdir is None:
+        return None, "the world's scripts directory is not resolvable"
+    try:
+        real = (sdir / rel).resolve(strict=True)
+        root = sdir.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None, f"script {rel} does not exist under world/scripts"
+    if root not in real.parents or not real.is_file():
+        return None, f"script {rel} is not a file inside world/scripts"
+    return real, None
+
+
+def _parse_job(ent, sdir: Path | None):
+    """(Job, None) or (None, why)."""
+    if not isinstance(ent, dict):
+        return None, "not a mapping"
+    extra = sorted(str(k) for k in ent if k not in JOB_KEYS)
+    if extra:
+        return None, "unknown key(s): " + ", ".join(extra)
+    name = ent.get("name")
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        return None, "name must be kebab-case (a-z, 0-9, hyphen), 1-63 characters"
+    script, why = _resolve_script(ent.get("script"), sdir)
+    if why:
+        return None, why
+    args = ent.get("args", [])
+    if not isinstance(args, list) or not all(isinstance(a, str) and "\0" not in a for a in args):
+        return None, "args must be a list of strings"
+    every = ent.get("interval_minutes")
+    if isinstance(every, bool) or not isinstance(every, (int, float)) or not INTERVAL_MIN <= every <= INTERVAL_MAX:
+        return None, f"interval_minutes must be a number from {INTERVAL_MIN} to {INTERVAL_MAX}"
+    timeout = ent.get("timeout_s", TIMEOUT_DEFAULT)
+    if not isinstance(timeout, int) or not TIMEOUT_MIN <= timeout <= TIMEOUT_MAX:
+        return None, f"timeout_s must be an integer from {TIMEOUT_MIN} to {TIMEOUT_MAX}"
+    agents = ent.get("agents")
+    if agents is not None:
+        if not isinstance(agents, list) or not agents or not all(isinstance(a, str) and a.strip() for a in agents):
+            return None, "agents must be a non-empty list of agent names"
+        agents = tuple(a.strip().lower() for a in agents)
+    enabled = ent.get("enabled", True)
+    if not isinstance(enabled, bool):
+        return None, "enabled must be true or false"
+    return Job(name, script, tuple(args), float(every), timeout, agents, enabled), None
+
+
+def parse_jobs(cfg, sdir: Path | None):
+    """(jobs, problems) from the registry's parsed YAML. One bad entry never takes its neighbours down."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    problems = []
+    extra = sorted(str(k) for k in cfg if k != "jobs")
+    if extra:                                # a misspelt "jobs:" must not read as "no jobs"
+        problems.append("unknown top-level key(s): " + ", ".join(extra))
+    raw = cfg.get("jobs")
+    if raw is None:
+        return [], problems
+    if not isinstance(raw, list):
+        return [], problems + ["jobs is not a list"]
+    jobs, seen = [], set()
+    for i, ent in enumerate(raw):
+        label = f"job {ent['name']!r}" if isinstance(ent, dict) and isinstance(ent.get("name"), str) else f"jobs[{i}]"
+        job, why = _parse_job(ent, sdir)
+        if why:
+            problems.append(f"{label}: {why}")
+        elif job.name in seen:
+            problems.append(f"{label}: duplicate name")
+        else:
+            seen.add(job.name)
+            jobs.append(job)
+    return jobs, problems
+
+
+def _unusable_registry() -> list:
+    """The loader answers an absent file and a file it could not use with the SAME default, so tell them
+    apart here: a registry that has content and still fell back is a typo that silently stops every job."""
+    if WORLD_DIR is None:
+        return []
+    path = Path(WORLD_DIR) / "config" / f"{REGISTRY}.yaml"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []                            # absent: inert by design
+    if any(ln.strip() and not ln.lstrip().startswith("#") for ln in lines):
+        return [f"{REGISTRY}.yaml has content but is not a readable mapping (a YAML error, or a top-level list)"]
+    return []
+
+
+def load_jobs():
+    """(jobs, problems). Never raises: a registry that cannot be read is no jobs and one problem."""
+    try:
+        from _world_config import load_world_config
+        cfg = load_world_config(REGISTRY, default={_FALLBACK: True})
+    except Exception as exc:
+        return [], [f"registry unreadable: {type(exc).__name__}: {exc}"]
+    if cfg.get(_FALLBACK):
+        return [], _unusable_registry()
+    return parse_jobs(cfg, scripts_dir())
+
+
+# ---------------------------------------------------------------------------------------- state ------
+def load_state(path: Path) -> dict:
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def save_state(path: Path, state: dict) -> bool:
+    """Atomic tmp+replace. True when the state reached the disk: a claim that was not saved holds nothing off."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+        return True
+    except Exception as exc:
+        print(f"[world-jobs-tick] state save failed: {exc}", file=sys.stderr)
+        return False
+
+
+def append_record(path: Path, record: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n")
+        if path.stat().st_size > LEDGER_MAX_BYTES:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text("\n".join(lines[-LEDGER_KEEP_LINES:]) + "\n", encoding="utf-8")
+            tmp.replace(path)
+    except Exception as exc:
+        print(f"[world-jobs-tick] log append failed: {exc}", file=sys.stderr)
+
+
+# ------------------------------------------------------------------------------------ the decision ------
+def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = False):
+    """(due, reason). Cheapest gate first; --force skips the interval and nothing else."""
+    if not job.enabled:
+        return False, "disabled"
+    if job.agents is not None:
+        if not agent:
+            return False, "not-applicable-unbound"
+        if agent.lower() not in job.agents:
+            return False, "other-agent"
+    since = parse_naive_iso(state.get("running_since"))
+    if since is not None and (now - since).total_seconds() < job.timeout_s + STALE_MARGIN_S:
+        return False, "already-running"
+    last = parse_naive_iso(state.get("last_start"))
+    if not force and last is not None and (now - last).total_seconds() < job.interval_minutes * 60:
+        return False, "not-due"
+    return True, "due"          # no stamp, or an unreadable one: run rather than wedge forever
+
+
+def failing(jobs, states: dict) -> list:
+    out = []
+    for j in jobs:
+        s = states.get(j.name) or {}
+        n = s.get("consecutive_failures")
+        if isinstance(n, int) and n >= FAILING_AFTER:
+            out.append({"job": j.name, "consecutive_failures": n, "last_verdict": s.get("last_verdict"),
+                        "last_rc": s.get("last_rc"), "last_end": s.get("last_end")})
+    return out
+
+
+def _spawn(job_name: str, source: str) -> bool:
+    kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL,
+                    "cwd": str(PROJECT_ROOT)}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000008 | 0x00000200      # DETACHED | NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([sys.executable, str(SCRIPT_DIR / "world-jobs-tick.py"), "--run", "--job", job_name,
+                          "--source", source], **kwargs)
+        return True
+    except Exception as exc:
+        print(f"[world-jobs-tick] could not spawn {job_name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
+
+
+def _under_pytest() -> bool:
+    """A test that did not ask for this tick must never start a registered job of the real world: the
+    preamble and close tests execute the scripts that call it. A test that wants the tick sets WJT_ALLOW."""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) and not os.environ.get("WJT_ALLOW")
+
+
+def do_tick(args) -> int:
+    if _under_pytest():
+        return 0
+    now = _now()
+    agent = os.environ.get("MIND_AGENT") or ""
+    jobs, problems = load_jobs()
+    states = {j.name: load_state(_state_file(j.name)) for j in jobs}
+    decisions = [(j, *decide(j, states[j.name], agent, now, args.force)) for j in jobs]
+    if args.dry_run:                         # writes NOTHING: not a stamp, not the once-only warning below
+        for p in problems:
+            print(f"[world-jobs-tick] WARN: {p}; that entry does not run", file=sys.stderr)
+        print(json.dumps({"op": "world-jobs-tick", "problems": problems,
+                          "decisions": [{"job": j.name, "due": d, "reason": w} for j, d, w in decisions]}))
+        return 0
+    reg = _state_file("_registry")
+    known = load_state(reg).get("problems") or []
+    if problems != known:                    # name each bad entry once, not on every pass
+        for p in problems:
+            if p not in known:
+                print(f"[world-jobs-tick] WARN: {p}; that entry does not run", file=sys.stderr)
+        save_state(reg, {"problems": problems, "at": _iso(now)})
+    spawned = []
+    for j, due, _why in decisions:
+        if not due:
+            continue
+        st = states[j.name]
+        # Claim FIRST, then spawn: a crash after the stamp waits one interval, and a run that never reports
+        # leaves running_since, which goes stale on its own (STALE_MARGIN_S).
+        st.update(last_start=_iso(now), running_since=_iso(now), last_source=args.source)
+        if not save_state(_state_file(j.name), st):
+            print(f"[world-jobs-tick] WARN: the claim for {j.name} could not be saved, so no run is started",
+                  file=sys.stderr)
+            continue
+        if _spawn(j.name, args.source):
+            spawned.append(j.name)
+            continue
+        st.pop("running_since", None)
+        st.update(last_end=_iso(now), last_verdict="spawn-error", last_rc=None)
+        st["consecutive_failures"] = int(st.get("consecutive_failures") or 0) + 1
+        save_state(_state_file(j.name), st)
+    note: dict = {}
+    if spawned:
+        note["spawned"] = spawned
+    bad = failing(jobs, states)
+    if bad:
+        note["failing"] = bad
+    if problems:
+        note["problems"] = [p[:160] for p in problems[:3]]
+    if note:
+        print(json.dumps({"op": "world-jobs-tick", **note}))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------- the run ------
+def command_for(job: Job) -> list:
+    if job.script.suffix == ".sh":
+        from _runtime_bash import bash_cmd          # guard-580: never a bare "bash" argv
+        return list(bash_cmd(str(job.script), *job.args))
+    return [sys.executable, str(job.script), *job.args]
+
+
+def _kill_group(proc) -> None:
+    try:
+        if os.name == "nt":
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)         # the child leads its own session, so this is its tree
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def execute(cmd: list, timeout_s: int) -> Result:
+    """One job process. Never raises: a call that could not run is a Result with rc None."""
+    kwargs: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
+                    "text": True, "encoding": "utf-8", "errors": "replace", "cwd": str(PROJECT_ROOT)}
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x00000200            # CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        proc = subprocess.Popen(cmd, **kwargs)
+    except Exception as exc:
+        return Result(None, "", f"{type(exc).__name__}: {exc}", False)
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+        return Result(proc.returncode, out or "", err or "", False)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except Exception:
+            out = err = ""
+        return Result(None, out or "", err or "", True)
+
+
+def verdict_of(res: Result) -> str:
+    if res.timed_out:
+        return "timeout"
+    if res.rc is None:
+        return "spawn-error"
+    return "ok" if res.rc == 0 else "failed"
+
+
+def do_run(job_name: str, source: str, show_output: bool = False) -> dict:
+    started = time.time()
+    agent = os.environ.get("MIND_AGENT") or ""
+    jobs, _problems = load_jobs()
+    job = next((j for j in jobs if j.name == job_name), None)
+    if job is None:
+        res = Result(None, "", "the job is not in the registry (removed or invalid since the tick)", False)
+        verdict = "not-found"
+    else:
+        res = execute(command_for(job), job.timeout_s)
+        verdict = verdict_of(res)
+    ended = _now()
+    record = {"ts": _iso(ended), "op": "run", "job": job_name, "source": source, "agent": agent or "unbound",
+              "verdict": verdict, "rc": res.rc, "duration_s": round(time.time() - started, 2),
+              "out_bytes": len(res.out.encode()), "err_bytes": len(res.err.encode())}
+    path = _state_file(job_name)
+    st = load_state(path)
+    st.pop("running_since", None)
+    st.update(last_end=record["ts"], last_verdict=verdict, last_rc=res.rc, last_duration_s=record["duration_s"])
+    st["runs"] = int(st.get("runs") or 0) + 1
+    st["consecutive_failures"] = 0 if verdict == "ok" else int(st.get("consecutive_failures") or 0) + 1
+    save_state(path, st)                    # the verdict lands AFTER the effect, from what the run returned
+    append_record(ledger_path(), record)
+    if verdict != "ok":
+        print(f"[world-jobs-tick] WARN: {job_name} verdict={verdict} rc={res.rc}", file=sys.stderr)
+    if show_output:                          # the one place a job's output is shown: to the caller, never to a log
+        sys.stdout.write(res.out)
+        sys.stderr.write(res.err)
+    return record
+
+
+def do_status(as_json: bool) -> int:
+    jobs, problems = load_jobs()
+    rows = []
+    for j in jobs:
+        s = load_state(_state_file(j.name))
+        rows.append({"job": j.name, "enabled": j.enabled, "interval_minutes": j.interval_minutes,
+                     "agents": list(j.agents) if j.agents else None, "last_start": s.get("last_start"),
+                     "last_end": s.get("last_end"), "last_verdict": s.get("last_verdict"),
+                     "last_rc": s.get("last_rc"), "consecutive_failures": s.get("consecutive_failures", 0),
+                     "running_since": s.get("running_since"), "runs": s.get("runs", 0)})
+    if as_json:
+        print(json.dumps({"jobs": rows, "problems": problems}, indent=2))
+        return 0
+    if not rows and not problems:
+        print("world-jobs-tick: no jobs registered (world/config/tick-jobs.yaml is absent or empty)")
+    for r in rows:
+        print(f"{r['job']}: {'on' if r['enabled'] else 'OFF'} every {r['interval_minutes']:g} min"
+              f"{' for ' + ','.join(r['agents']) if r['agents'] else ''}; last start {r['last_start']}, "
+              f"last end {r['last_end']}, verdict {r['last_verdict']} (rc {r['last_rc']}), "
+              f"{r['consecutive_failures']} consecutive failure(s), {r['runs']} run(s)"
+              f"{', RUNNING since ' + r['running_since'] if r['running_since'] else ''}")
+    for p in problems:
+        print(f"PROBLEM: {p}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--tick", action="store_true", help="decide, claim, spawn each due job's run detached")
+    ap.add_argument("--run", action="store_true", help="execute one job synchronously (spawned by --tick)")
+    ap.add_argument("--job", help="with --run: the registered job to execute")
+    ap.add_argument("--show-output", action="store_true", help="with --run: print the job's own stdout/stderr (never logged)")
+    ap.add_argument("--force", action="store_true", help="with --tick: skip the interval gate")
+    ap.add_argument("--dry-run", action="store_true", help="with --tick: print the decisions; stamp and spawn nothing")
+    ap.add_argument("--status", action="store_true", help="print this box's state per job")
+    ap.add_argument("--json", action="store_true", help="with --status: JSON")
+    ap.add_argument("--source", default="manual", help="caller tag recorded in the state and the log")
+    args = ap.parse_args()
+    try:
+        if args.status:
+            return do_status(args.json)
+        if args.run:
+            if not args.job:
+                print("[world-jobs-tick] --run needs --job NAME", file=sys.stderr)
+                return 0
+            do_run(args.job, args.source, args.show_output)
+            return 0
+        if args.tick:
+            return do_tick(args)
+        ap.print_usage(sys.stderr)
+        return 0
+    except Exception as exc:                 # fail-open: never abort a loop's close or a worker's preamble
+        print(f"[world-jobs-tick] {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

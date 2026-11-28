@@ -125,6 +125,8 @@ REQUIRED_FIELDS: dict = {
     "not_machine_checkable": (),
     # "missing/invalid repo (need owner/name)" / "missing/invalid pr"
     "pr_merged": ("repo", "pr"),
+    # same hard-required bail-out as pr_merged
+    "pr_ready": ("repo", "pr"),
     # "must specify since_goal_last_achieved or after_ref" (repo/min_count default)
     "vcs_commits_since": (frozenset({"since_goal_last_achieved", "after_ref"}),),
 }

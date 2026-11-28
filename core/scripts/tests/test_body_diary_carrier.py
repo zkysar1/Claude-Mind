@@ -100,6 +100,54 @@ def test_carrier_missing_root_fails_open(tmp_path):
     assert bdc.record_local("alpha", "sid-A", "", world_dir=tmp_path / "nowhere") is None
 
 
+class _Store:
+    """read_authoritative_bytes only: bytes, or the exception to raise."""
+
+    def __init__(self, answer):
+        self.answer, self.seen = answer, []
+
+    def read_authoritative_bytes(self, path):
+        self.seen.append(Path(path))
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+def test_read_body_lines_reads_one_bodys_rows_from_the_store(tmp_path):
+    """: one Body's carrier, authoritative first; a torn line is skipped."""
+    row = _row("alpha", "g-1", "g-t", "force-override", 1, "sid-A")
+    store = _Store((row + "\n" + '{"torn": ' + "\n").encode())
+    rows, prov = bdc.read_body_lines("alpha", "sid-A", world_dir=tmp_path,
+                                     backend=store)
+    assert (rows, prov) == ([row], "authoritative")
+    assert store.seen == [(tmp_path / "body-diaries" / "alpha" / "sid-A.jsonl").resolve()]
+
+
+def test_read_body_lines_trusts_a_store_no_over_a_local_copy(tmp_path):
+    bdc.record_local("alpha", "sid-A", _row("alpha", "g-1", "g-t", "x", 1, "sid-A"),
+                     world_dir=tmp_path)
+    assert bdc.read_body_lines("alpha", "sid-A", world_dir=tmp_path,
+                               backend=_Store(FileNotFoundError())) == ([], "absent")
+
+
+def test_read_body_lines_falls_back_to_the_local_copy_and_says_so(tmp_path):
+    row = _row("alpha", "g-1", "g-t", "x", 1, "sid-A")
+    bdc.record_local("alpha", "sid-A", row, world_dir=tmp_path)
+    assert bdc.read_body_lines("alpha", "sid-A", world_dir=tmp_path,
+                               backend=_Store(OSError("store down"))) == (
+        [row], "local-mirror")
+    assert bdc.read_body_lines("alpha", "sid-B", world_dir=tmp_path,
+                               backend=_Store(OSError("store down"))) == ([], "error")
+
+
+def test_read_body_lines_refuses_a_sid_that_is_not_a_file_name(tmp_path):
+    store = _Store(b"")
+    for sid in ("", "../escape", "a/b", "a\\b", ".hidden"):
+        assert bdc.read_body_lines("alpha", sid, world_dir=tmp_path,
+                                   backend=store) == ([], "error"), sid
+    assert store.seen == []
+
+
 # ---------------------------------------------------------------------------
 # 2. the worker append hook (subprocess, house pattern)
 # ---------------------------------------------------------------------------

@@ -333,6 +333,15 @@ housekeeping_tick:
                                         # true: the sweep archives first and removes only a temp
                                         # that still matches its archive. 120 is about 51x the
                                         # longest write POST measured (139.97 s). 0 turns it off.
+  throwaway_agent_dir_age_days: 3       # lane T: a dir under the agents root with no self.md and a
+                                        # test-throwaway name (a leading "_", or a legacy name),
+                                        # untouched this many days and holding no file git tracks,
+                                        # is copied to core/logs/graveyard/agents/ with a
+                                        # RECEIPT.json and removed only after the destructive-op
+                                        # gate's own verify_archive passes for it (). It
+                                        # WRITES, and it is NOT gated by `shadow`, for lane W's
+                                        # reason. Any other dir without a self.md is reported, never
+                                        # touched. 0 turns it off.
   future_clock_window_hours: 24         # lane M: diary rows and grooming-ledger notes written this
                                         # recently are scanned for a clock time typed shortly after
                                         # the row's own timestamp (future-clock-scan.py). A flag

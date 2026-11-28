@@ -65,6 +65,7 @@ the dependents that `plan` named.
 from __future__ import annotations
 
 from _goal_census import TERMINAL_STATUSES
+import _goal_field_stamp  #  - the stamp every blocked_by write carries
 
 
 def _as_list(value):
@@ -147,11 +148,13 @@ def _repoint_depends_on(depends_on, parent_id, sinks):
     return out
 
 
-def apply(items, result, parent_id):
+def apply(items, result, parent_id, now):
     """Re-point the dependents `plan` named at its sinks.
 
-    Returns one line per re-pointed goal, for the caller to surface on the
-    writer's stderr.
+    `now` is the write's own moment (the caller's last_modified): the stamp each
+    re-pointed blocked_by carries (_goal_field_stamp, g-115-15406), so this module
+    still reads no clock. Returns one line per re-pointed goal, for the caller to
+    surface on the writer's stderr.
     """
     if result["refuse"] or not result["dependents"]:
         return []
@@ -161,9 +164,11 @@ def apply(items, result, parent_id):
     for g in _goals(items):
         if g["id"] not in wanted:
             continue
+        before = _goal_field_stamp.snapshot(g)
         bb = [b for b in _as_list(g.get("blocked_by")) if b != parent_id]
         bb.extend(s for s in sinks if s not in bb)
         g["blocked_by"] = bb
+        _goal_field_stamp.stamp_changes(g, before, now)
         if "depends_on" in g:
             g["depends_on"] = _repoint_depends_on(g["depends_on"], parent_id, sinks)
         lines.append(

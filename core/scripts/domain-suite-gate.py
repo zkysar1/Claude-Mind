@@ -115,6 +115,7 @@ import argparse
 import bisect
 import ctypes
 import hashlib
+import importlib.util
 import json
 import os
 import posixpath
@@ -131,12 +132,27 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _paths import PROJECT_ROOT, WORLD_DIR, agent_dir  # noqa: E402
+from _paths import PROJECT_ROOT, WORLD_DIR, agent_dir, agent_state_dir  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580/581: never a bare "bash", never str(Path)
 
 GATE_ID = "domain-suite-gate"  # MUST match the id in core/config/gates.yaml
 RUNNER_HOOK = "run-domain-tests.sh"
+# A SCOPED close run (): only the world test files that name a file this unit changed. The whole suite took
+# 1,436 to 1,502 s and hit DEFAULT_TIMEOUT on 38 of 53 closes (2026-11-24..26), so most closes waited 25 min for no
+# verdict. Trial-gated: SCOPE_MARKER in agents/<agent>/session/ turns it on for that box; SCOPE_SWITCH (1 or 0) wins.
+SCOPE_MARKER = "domain-suite-scoped-trial"
+SCOPE_SWITCH = "DOMAIN_SUITE_SCOPED"
+SCOPE_ENV = "DOMAIN_TESTS_ONLY"  # the runner hook runs only the test files it names
+SCOPE_LINE = "domain-tests: SCOPED"  # the runner hook's word that it honoured SCOPE_ENV
+SCOPE_TEST_GLOBS = ("test_*.py", "test-*.py", "test_*.sh", "test-*.sh")  # the runner hook's own globs
+WHOLE_SUITE_FILES = {"conftest.py", "pytest.ini", RUNNER_HOOK}  # a change to one of these shapes every unit
+# A test that reads the live tree (a lint over every script) names no changed file, so the naming rule never picks it,
+# and a change to a file it reads reddens it unseen (guard-7862: the same blind spot in the core release tier). On
+# 2026-11-26 4 world tests swept the live scripts or tests, and an anchored-scan rule missed one, so every scoped run
+# also runs each python test that both scans a directory and anchors a path at its own file (43 of 402 that day).
+# Over-inclusive on purpose: a wrong pick costs seconds; a missed sweep leaves the red for another box's whole run.
+SWEEP_SCAN = re.compile(r"\.r?glob\(|\.iterdir\(|os\.listdir\(|os\.walk\(|glob\.glob\(|ls-files")
 CODE_SUFFIXES = {".py", ".sh", ".bash", ".yaml", ".yml", ".toml", ".cfg", ".ini"}
 SKIP_DIRS = {"__pycache__", ".pytest_cache", ".locks", ".git", "node_modules", ".venv", "venv"}
 FALLBACK_WINDOW = timedelta(hours=6)
@@ -383,6 +399,59 @@ def touched_since(scripts_dir: Path, since: datetime) -> list[tuple[str, str]]:
                         datetime.fromtimestamp(mt).strftime("%Y-%m-%dT%H:%M:%S")))
     out.sort(key=lambda t: t[1])
     return out
+
+
+def _select_rule():
+    """run-scoped-suite.py's select(): the one rule for which test files name a changed file ()."""
+    spec = importlib.util.spec_from_file_location("_run_scoped_suite", SCRIPT_DIR / "run-scoped-suite.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.select
+
+
+def scoped_selection(scripts_dir: Path, changed: list[str]) -> tuple[list[str], list[str], int]:
+    """(test file names to run, changed files no test names, test files on disk).
+
+    A changed test file selects itself. Any other changed file selects the test files that name it, by
+    run-scoped-suite.py's rule: its file name, a .py or .sh variant of its stem, or an import of its module.
+    Every test that sweeps the live tree (SWEEP_SCAN, anchored at its own file) runs too, whatever changed."""
+    tests = scripts_dir / "tests"
+    idx: dict[Path, str] = {}
+    for pat in SCOPE_TEST_GLOBS:
+        for t in sorted(tests.glob(pat)):
+            try:
+                idx[t] = t.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+    names = {t.name for t in idx}
+    own = [c for c in changed if Path(c).parent.as_posix() == "tests" and Path(c).name in names]
+    per_file, unmapped = _select_rule()([c for c in changed if c not in own], idx)
+    sweeps = {t.name for t, text in idx.items() if t.suffix == ".py" and "__file__" in text and SWEEP_SCAN.search(text)}
+    chosen = {Path(c).name for c in own} | {t.name for hits in per_file.values() for t in hits} | sweeps
+    return sorted(chosen), unmapped, len(idx)
+
+
+def scope_plan(scripts_dir: Path, world_dir: Path | None, touched: list[tuple[str, str]]):
+    """(scoped, test file names, unmapped changed files, test files on disk, why the whole suite runs instead).
+
+    Scoped only when switched on (SCOPE_SWITCH, else this box's SCOPE_MARKER), the world runner hook exists (it
+    reads SCOPE_ENV), this box has a baseline to judge new reds against, and no changed file shapes every unit."""
+    want = os.environ.get(SCOPE_SWITCH)
+    if want is None:
+        agent = os.environ.get("MIND_AGENT")
+        want = "1" if agent and (agent_state_dir(agent) / SCOPE_MARKER).is_file() else "0"
+    if want != "1":
+        return False, [], [], 0, ""
+    if not (scripts_dir / RUNNER_HOOK).is_file():
+        return False, [], [], 0, "no world runner hook to scope"
+    if load_baseline(world_dir) is None:
+        return False, [], [], 0, "no baseline on this box yet, and a whole run seeds it"
+    changed = [t[0] for t in touched]
+    whole = [c for c in changed if Path(c).name in WHOLE_SUITE_FILES]
+    if whole:
+        return False, [], [], 0, f"{whole[0]} changed, and it shapes every unit"
+    only, unmapped, total = scoped_selection(scripts_dir, changed)
+    return True, only, unmapped, total, ""
 
 
 # ─── claim time ───────────────────────────────────────────────────────────
@@ -825,8 +894,8 @@ def _kill_on_close_job(proc):
     return close
 
 
-def run_suite(scripts_dir: Path, timeout: int,
-              goal_id: str) -> tuple[int | None, list[str], set[str], str | None, list[str]]:
+def run_suite(scripts_dir: Path, timeout: int, goal_id: str,
+              only: list[str] | None = None) -> tuple[int | None, list[str], set[str], str | None, list[str]]:
     """(rc, last lines, failing ids, retained log path, every non-blank line).
     rc None = exceeded `timeout`.
 
@@ -839,6 +908,10 @@ def run_suite(scripts_dir: Path, timeout: int,
     env["STORAGE_BACKEND"] = "local"  # guard-955: any test runner, always
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.pop("PYTEST_ADDOPTS", None)
+    if only:
+        env[SCOPE_ENV] = " ".join(only)  # : the runner hook runs only these test files
+    else:
+        env.pop(SCOPE_ENV, None)  # a selection inherited from the caller never narrows a whole run
     # : isolate the suite's DAEMON RUNTIME. RUNTIME_DIR is the B16
     # override (`RT_DIR="${RUNTIME_DIR:-$PROJECT_ROOT/mind_api/state}"` in
     # mind-api-start.sh, and lifecycle.runtime_dir). Without it, a suite child
@@ -1423,12 +1496,28 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
                   "domain script that way, run the suite yourself.", file=sys.stderr, flush=True)
             return 0
 
+    # A SCOPED run (): only the test files that name what this unit changed.
+    scoped, only, unmapped, n_tests, whole_why = scope_plan(scripts_dir, world_dir, touched)
+    if scoped:
+        _FIRING_EXTRA.update(scoped_selected=len(only), scoped_of=n_tests, scoped_unmapped=len(unmapped))
+        if not only:
+            names = ", ".join(t[0] for t in touched[:3]) + (" ..." if len(touched) > 3 else "")
+            _emit("noop", goal_id, override, touched=touched, unmapped=unmapped,
+                  reason=f"scoped: no domain test names the {len(touched)} changed file(s) ({names}); nothing to run")
+            print(f"[domain-suite-gate] not running the domain suite for {goal_id}: no domain test names the "
+                  f"{len(touched)} domain script(s) changed since the claim ({names}){scope_note}{drained_note}. "
+                  "A test that names the file would make the next close check it.", file=sys.stderr, flush=True)
+            return 0
+    elif whole_why:
+        scope_note += f" [the whole suite: {whole_why}]"
+
     if pre_suite_exit:
         # : the caller asks before paying for the suite, so the close's cheap
         # refusing gates can refuse first. Nothing is logged here (guard-502 holds per
         # close, not per call): the call without the flag logs this close's verdict, and
         # a refusal in between is logged by the gate that refused.
-        print(f"[domain-suite-gate] the domain suite would run for {goal_id}: {len(touched)} domain "
+        scoped_note = f" (scoped to {len(only)} of {n_tests} test files)" if scoped else ""
+        print(f"[domain-suite-gate] the domain suite would run for {goal_id}{scoped_note}: {len(touched)} domain "
               f"script(s) changed since the claim{scope_note}{drained_note}. Returned before it "
               "started (--pre-suite-exit).", file=sys.stderr, flush=True)
         return PRE_SUITE_EXIT
@@ -1444,16 +1533,26 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     last = (load_baseline(world_dir) or {}).get("seconds")
     names = ", ".join(t[0] for t in touched[:3]) + (" ..." if len(touched) > 3 else "")
     expect = f"up to {timeout // 60} min"
-    if isinstance(last, int) and not isinstance(last, bool):
+    if isinstance(last, int) and not isinstance(last, bool) and not scoped:  # the baseline's time is a whole run's
         took = "under a minute" if last < 60 else f"{round(last / 60)} min"
         expect += f"; the last run on this box took {took}"
-    print(f"[domain-suite-gate] running the world's domain suite before this close, because "
+    what = (f"{len(only)} of the world's {n_tests} domain test files (those that name what changed)" if scoped
+            else "the world's domain suite")
+    print(f"[domain-suite-gate] running {what} before this close, because "
           f"{len(touched)} domain script(s) changed since the claim ({names}){scope_note}{drained_note}. "
           f"Expect {expect}. It is not hung: let it finish.", file=sys.stderr, flush=True)
     started = time.monotonic()
-    rc, tail, failing, log, lines = run_suite(scripts_dir, timeout, goal_id)
+    rc, tail, failing, log, lines = run_suite(scripts_dir, timeout, goal_id, only=only if scoped else None)
     seconds = round(time.monotonic() - started)
     _FIRING_EXTRA["seconds"] = seconds
+    if scoped and not any(ln.startswith(SCOPE_LINE) for ln in lines):
+        # The runner hook ran everything (one older than ): judge it as the whole run it was.
+        scoped = False
+        for k in ("scoped_selected", "scoped_of", "scoped_unmapped"):
+            _FIRING_EXTRA.pop(k, None)
+        print("[domain-suite-gate] the world runner did not honour the selection, so this was a whole run",
+              file=sys.stderr, flush=True)
+    tag = f"scoped to {len(only)} of {n_tests} test files: " if scoped else ""
     changes = classify_private_changes(before, private_files(roots))
     clobbered = changes["content_changed"]
     if clobbered:
@@ -1495,15 +1594,16 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
               "window, not a cause.", file=sys.stderr)
     if rc in (0, 5):
         note = "" if rc == 0 else " (pytest collected no tests)"
-        save_baseline(world_dir, set(), rc, runner_label, seconds)
-        _emit("pass", goal_id, override, reason="domain suite green" + note, runner=runner_label,
+        if not scoped:  # the baseline describes a whole run; a scoped run never rewrites it ()
+            save_baseline(world_dir, set(), rc, runner_label, seconds)
+        _emit("pass", goal_id, override, reason=tag + "domain suite green" + note, runner=runner_label,
               rc=rc, touched=touched)
         return 0
 
     # Gate faults fail OPEN: a suite that cannot finish in `timeout`, a pytest
     # internal error (3) or usage error (4) say nothing about THIS close.
     if rc is None or rc in (3, 4):
-        why = f"domain suite exceeded {timeout}s" if rc is None else f"pytest rc={rc} (internal/usage error)"
+        why = tag + (f"domain suite exceeded {timeout}s" if rc is None else f"pytest rc={rc} (internal/usage error)")
         # What the part that ran established (): the close reads this, not the retained log.
         try:
             partial, partial_lines = partial_report(lines, load_baseline(world_dir))
@@ -1554,8 +1654,9 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
             if len(vanished) > 8:
                 print(f"[domain-suite-gate] ... and {len(vanished) - 8} more VANISHED", file=sys.stderr)
             if not real:
-                save_baseline(world_dir, set(), rc, runner_label, seconds)
-                _emit("pass", goal_id, override, reason=f"domain suite green except {len(names)} planned unit(s) "
+                if not scoped:
+                    save_baseline(world_dir, set(), rc, runner_label, seconds)
+                _emit("pass", goal_id, override, reason=f"{tag}domain suite green except {len(names)} planned unit(s) "
                       "VANISHED (cleared by the deletion record after the runner planned them): "
                       + ", ".join(sorted(names)[:6]) + (" ..." if len(names) > 6 else ""),
                       runner=runner_label, rc=rc, touched=touched, **vx)
@@ -1587,7 +1688,8 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
         own = sorted(f for f in failing
                      if f.split("::")[0] in touched_files or Path(f.split("::")[0]).name in touched_names)
         if not own:
-            save_baseline(world_dir, failing, rc, runner_label, seconds)
+            if not scoped:  # scope_plan never scopes without a baseline; a subset must not seed one either way
+                save_baseline(world_dir, failing, rc, runner_label, seconds)
             _emit("pass", goal_id, override, reason=f"seeded baseline: {len(failing)} pre-existing red(s) recorded, "
                   "later closes block only on NEW reds", runner=runner_label, rc=rc, touched=touched,
                   failing=sorted(failing), **vx)
@@ -1599,15 +1701,18 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     else:
         new_reds = sorted(failing - set(baseline["failing"]))
         if not new_reds:
-            save_baseline(world_dir, failing, rc, runner_label, seconds)  # ratchet: only what still fails
-            _emit("pass", goal_id, override, reason=f"{len(failing)} pre-existing red(s), none new since "
-                  f"{baseline.get('recorded_at', '?')} (baseline ratcheted)", runner=runner_label, rc=rc,
-                  touched=touched, failing=sorted(failing), **vx)
+            if not scoped:  # a subset never ratchets the whole run's baseline
+                save_baseline(world_dir, failing, rc, runner_label, seconds)  # ratchet: only what still fails
+            _emit("pass", goal_id, override, reason=f"{tag}{len(failing)} pre-existing red(s), none new since "
+                  f"{baseline.get('recorded_at', '?')} "
+                  f"({'baseline unchanged: a scoped run' if scoped else 'baseline ratcheted'})",
+                  runner=runner_label, rc=rc, touched=touched, failing=sorted(failing), **vx)
             return 0
         blocking_units = new_reds
         why = (f"domain suite has {len(new_reds)} NEW red(s) not in the baseline of "
                f"{baseline.get('recorded_at', '?')}: " + ", ".join(new_reds[:6])
                + (" ..." if len(new_reds) > 6 else ""))
+    why = tag + why
     if override:
         _log_override(world_dir, {
             "timestamp": datetime.now().isoformat(timespec="seconds"),

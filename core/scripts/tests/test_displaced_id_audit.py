@@ -498,14 +498,14 @@ def test_a_twin_in_a_store_and_its_archive_is_one_event(tmp_path):
 
 
 # ---- : the after-displacement split --------------------------------
-# The re-id stamps no displacement timestamp and record lines are MUTABLE
-# (progress notes / field appends; completed/defer writes do not even bump
-# last_modified), so existing data proves only a LOWER bound per pair:
+# A displacement from before  carries no moment, and record lines are
+# MUTABLE (progress notes / field appends; completed/defer writes do not even
+# bump last_modified), so for it existing data proves only a LOWER bound:
 #   L = max(created of the record now at the old id, the moved record's created)
 # A dated citation C classifies pre iff C < L; otherwise ambiguous; undated if
-# the citing line has no creation stamp; and post is 0 BY CONSTRUCTION (it
-# would need the unstamped moment D -- the follow-up goal's job). Prose/code
-# surfaces are undatable, so their citations read undated from the where list.
+# the citing line has no creation stamp; and post is 0 for such an event (the
+# stamped moment's cases follow below). Prose/code surfaces are undatable, so
+# their citations read undated from the where list.
 
 def _split_world(tmp_path, monkeypatch):
     """Hermetic world pinning the split.
@@ -579,9 +579,9 @@ def test_split_buckets_hinge_and_sum_invariant(tmp_path, monkeypatch, capsys):
 
 def test_post_is_never_claimed_from_existing_data(tmp_path, monkeypatch,
                                                   capsys):
-    """A citing record created after the lower bound is ambiguous, NEVER
-    post: the displacement moment is unstamped and record lines are mutable,
-    so proven-post is unprovable from existing data (that is the follow-up)."""
+    """With no displaced_at on the moved record, a citing record created after
+    the lower bound is ambiguous, NEVER post: the moment is unknown and record
+    lines are mutable, so post is unprovable for that event."""
     mod = _split_world(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
     mod.main()
@@ -659,6 +659,147 @@ def test_split_text_summary_is_additive(tmp_path, monkeypatch, capsys):
     assert "UNRELATED" in out or "DANGLING" in out
     assert "STALE CITATIONS OF UNRELATED-CLASS IDS" in out
     assert "*** SPLIT INCONSISTENCY" not in out
+
+
+# ---- : the stamped moment fills post -------------------------------
+
+def _stamped_world(tmp_path, monkeypatch, displaced_at="2026-01-04T00:00:00"):
+    """`_split_world`'s event with a moment D on the moved record, plus a second
+    event from before the stamp. L = 2026-01-02, D = 2026-01-04. Citations of
+    g-1: g-1's own id (01-01 < L) and p-1 (2025-12-01) -> pre; g-2's self-site
+    (01-02) and asp-3 (01-03, in [L, D)) -> ambiguous; asp-4 (exactly D) and
+    asp-1 (01-05) -> post; asp-2 (no stamp), a torn line and node.md ->
+    undated. g-5 -> g-6 has no D, and p-2 cites g-5 after its bound.
+    """
+    mod = _load()
+    world, meta, repo, agents = (tmp_path / n for n in
+                                 ("world", "meta", "repo", "agents"))
+    world.mkdir()
+    meta.mkdir()
+    repo.mkdir()
+    moved = {"id": "g-2", "rule": "zebra migration rule", "displaced_from": "g-1",
+             "created": "2026-01-02T00:00:00"}
+    if displaced_at:
+        moved["displaced_at"] = displaced_at
+    _write(world / "guardrails.jsonl", "".join(json.dumps(r) + "\n" for r in (
+        moved,
+        {"id": "g-1", "rule": "quiet harbor rule",
+         "created": "2026-01-01T00:00:00"},
+        {"id": "g-6", "rule": "copper lantern rule", "displaced_from": "g-5",
+         "created": "2026-01-02T00:00:00"},
+        {"id": "g-5", "rule": "violet anchor rule",
+         "created": "2026-01-01T00:00:00"})))
+    _write(world / "pipeline.jsonl",
+           json.dumps({"id": "p-1", "title": "cites g-1 and guard-321",
+                       "created": "2025-12-01T00:00:00"}) + "\n"
+           + json.dumps({"id": "p-2", "title": "cites g-5",
+                         "created": "2026-03-01T00:00:00"}) + "\n")
+    _write(world / "aspirations.jsonl", "".join(json.dumps(r) + "\n" for r in (
+        {"id": "asp-1", "title": "goal citing g-1",
+         "created_at": "2026-01-05T00:00:00"},
+        {"id": "asp-2", "title": "undated cite of g-1"},
+        {"id": "asp-3", "title": "cites g-1 between bound and move",
+         "created_at": "2026-01-03T00:00:00"},
+        {"id": "asp-4", "title": "cites g-1 at the move",
+         "created_at": "2026-01-04T00:00:00"})) + "g-1 on a torn line\n")
+    _write(world / "knowledge" / "node.md",
+           "the node cites g-1 in prose\n")
+    monkeypatch.setattr(mod, "_roots",
+                        lambda: (world, meta, repo, agents))
+    return mod
+
+
+def _events_by_old(mod, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py", "--json"])
+    assert mod.main() == 0
+    doc = json.loads(capsys.readouterr().out)
+    return {e["old"]: e for e in doc["events"]}
+
+
+def test_post_fills_from_the_stamped_moment(tmp_path, monkeypatch, capsys):
+    """A citing record created at or after D is post (no mention is older than
+    the record holding it); one in [L, D) stays ambiguous (it could have been
+    appended after D); the event without D keeps the lower-bound split."""
+    ev = _events_by_old(_stamped_world(tmp_path, monkeypatch),
+                        monkeypatch, capsys)
+    s = ev["g-1"]["split"]
+    assert s["hinge"] == {"lower": "2026-01-02 00:00:00",
+                          "source": "displaced_at",
+                          "moment": "2026-01-04 00:00:00"}
+    assert _buckets(s) == (2, 2, 2, 3)
+    assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
+    old = ev["g-5"]["split"]
+    assert old["hinge"] == {"lower": "2026-01-02 00:00:00",
+                            "source": "lower-bound"}
+    assert old["post"] == 0 and old["ambiguous"] >= 1
+
+
+def test_a_moment_before_the_lower_bound_is_ignored(tmp_path, monkeypatch,
+                                                   capsys):
+    """D < L is impossible (both records existed before the move), so such a
+    stamp is not believed and the event splits as if it had none."""
+    mod = _stamped_world(tmp_path, monkeypatch,
+                         displaced_at="2025-12-31T00:00:00")
+    s = _events_by_old(mod, monkeypatch, capsys)["g-1"]["split"]
+    assert s["hinge"] == {"lower": "2026-01-02 00:00:00",
+                          "source": "lower-bound"}
+    assert s["post"] == 0
+
+
+def test_text_rows_name_the_stamped_moment(tmp_path, monkeypatch, capsys):
+    mod = _stamped_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["displaced-id-audit.py"])
+    assert mod.main() == 0
+    out = capsys.readouterr().out
+    assert "(hinge displaced_at L=2026-01-02 00:00:00 D=2026-01-04 00:00:00)" in out
+    assert "(hinge lower-bound L=2026-01-02 00:00:00)" in out
+
+
+def test_post_dates_goal_text_by_the_goal_not_the_line(tmp_path, monkeypatch,
+                                                       capsys):
+    """A goal filed after D in a lane older than L is post; a goal moved into a
+    lane newer than D keeps its old creation and is not. Text outside the goals
+    keeps the line's stamp, and an event without D splits by line as before."""
+    mod = _stamped_world(tmp_path, monkeypatch)
+    _write(tmp_path / "world" / "aspirations.jsonl", "".join(
+        json.dumps(r) + "\n" for r in (
+            {"id": "asp-1", "title": "old lane",
+             "created_at": "2025-12-15T00:00:00", "goals": [
+                 {"id": "g-100-01", "title": "after the move: g-1 and g-5",
+                  "created_at": "2026-01-06T00:00:00"},
+                 {"id": "g-100-02", "title": "old goal citing g-1",
+                  "created_at": "2025-12-20T00:00:00"}]},
+            {"id": "asp-2", "title": "new lane citing g-1",
+             "created_at": "2026-01-07T00:00:00", "goals": [
+                 {"id": "g-200-01", "title": "moved in, cites g-1",
+                  "created_at": "2025-12-20T00:00:00"},
+                 {"id": "g-200-02", "title": "undated goal citing g-1"}]})))
+    ev = _events_by_old(mod, monkeypatch, capsys)
+    s = ev["g-1"]["split"]
+    # pre: g-1's own id, p-1, . post: , asp-2's title.
+    # ambiguous: g-2's self-site, , . undated: node.md.
+    assert _buckets(s) == (3, 2, 3, 1)
+    assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
+    # g-5 has no D:  reads by its line (older than L), never post.
+    assert _buckets(ev["g-5"]["split"]) == (2, 0, 2, 0)
+
+
+def test_an_escape_hidden_goal_cite_cannot_make_post(tmp_path, monkeypatch,
+                                                     capsys):
+    """Raw `\\ng-1` has no word boundary, so the line count misses it while the
+    goal's decoded text holds it. The line's g-1 counts then get no text stamp:
+    they still sum to the file count and none reads post, even beside a goal
+    filed after D."""
+    mod = _stamped_world(tmp_path, monkeypatch)
+    _write(tmp_path / "world" / "aspirations.jsonl", json.dumps(
+        {"id": "asp-1", "title": "new lane",
+         "created_at": "2026-01-07T00:00:00", "goals": [
+             {"id": "g-100-01", "title": "see:\ng-1 here",
+              "created_at": "2026-01-06T00:00:00"},
+             {"id": "g-100-02", "title": "undated goal citing g-1"}]}) + "\n")
+    s = _events_by_old(mod, monkeypatch, capsys)["g-1"]["split"]
+    assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
+    assert _buckets(s) == (2, 0, 2, 1)
 
 
 # ---- : the trie alternation is the flat one, faster --------------

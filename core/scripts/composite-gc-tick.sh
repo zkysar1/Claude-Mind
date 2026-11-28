@@ -44,6 +44,8 @@
 #     lead phrase of each anomaly (digits blanked, cut at the first colon or parenthesis), never a
 #     timestamp, a count or an exception text: a key that changes on every pass re-posts a
 #     persistent condition on every pass (rb-2954);
+#   - posts a pass that pruned archive runs even when that key was posted today: a removal is an event,
+#     not a condition, and the runner's prune cadence bounds it. The stored key stays the condition's;
 #   - ends the episode only on a completed clean pass (verdict observed or applied, no anomaly,
 #     rc 0), so a recurrence posts again. A not-due, lease-held, inactive or busy pass says nothing
 #     about whether the condition went away, so it leaves the state alone;
@@ -225,6 +227,8 @@ try:
         action = "dedup"
 except OSError:
     pass
+if ((res or {}).get("prune") or {}).get("pruned"):
+    action = "post"  # removed archive runs are always announced (see the header)
 print("%s %s %s" % (action, sig, kind))
 print(key)
 if action == "post":

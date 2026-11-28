@@ -41,6 +41,14 @@ Sweep logic per g-115-1044:
       else:
           STRANDED
 
+Before a claim is released, two store reads can still keep it: the store's copy
+of the agent-wide diary (g-306-193), then the claim holder's own Body diary
+carrier (g-115-16300). From a box without the runner claim, a worker Body's diary
+rows reach the store only through that carrier (g-306-555), so the first read can
+miss them. A carrier row counts when it is newer than both claimed_at and the
+foreign-session grace. Each run also reports whether this box's copy of the
+agent-wide diary is split from the store's (`diary_divergence`).
+
 CORRECTION 2026-09-04 (g-306-439) — the ladder's transcript rung used to
 justify itself with "a worker mid-unit writes no carrier". That was written
 2026-08-30 04:52 (cee4d3c2a), 34 hours AFTER g-115-8200 (67b154406,
@@ -774,20 +782,28 @@ def _is_claim_breadcrumb(entry: Dict[str, Any]) -> bool:
 
 
 def _scan_diary_text(text: str, goal_id: str, since_iso: str) -> bool:
-    """True iff `text` (diary JSONL) has an EXECUTION entry for goal_id with ts >= since_iso.
+    """True iff `text` (diary JSONL) has an EXECUTION entry for goal_id with ts >= since_iso."""
+    return _latest_execution_ts(text, goal_id, since_iso) is not None
 
-    Shared by the box-local and store-of-record readers below so the two can
-    never drift apart on parsing — the whole point of the pair is that they
-    answer the SAME question over DIFFERENT bytes.
+
+def _latest_execution_ts(text: str, goal_id: str, since_iso: str) -> Optional[str]:
+    """The newest EXECUTION entry's timestamp for goal_id at or after
+    since_iso in `text` (diary JSONL), or None.
+
+    Shared by the box-local, store-of-record and holder-carrier readers below so
+    they can never drift apart on parsing: they answer the SAME question over
+    DIFFERENT bytes.
 
     The claim-time breadcrumb (see CLAIM_BREADCRUMB_MARKER) is skipped: it is
     written by the claim itself, so counting it would make this predicate true
     for every claim from the moment it exists and the sweep could never release
     anything.
     """
-    since_dt = _parse_iso(since_iso)
+    since_dt = _naive(_parse_iso(since_iso))
     if since_dt is None:
-        return False
+        return None
+    newest: Optional[dt.datetime] = None
+    newest_raw: Optional[str] = None
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -802,12 +818,12 @@ def _scan_diary_text(text: str, goal_id: str, since_iso: str) -> bool:
             continue
         if _is_claim_breadcrumb(entry):
             continue
-        ts = _parse_iso(entry.get("timestamp", ""))
+        ts = _naive(_parse_iso(entry.get("timestamp", "")))
         if ts is None:
             continue
-        if ts >= since_dt:
-            return True
-    return False
+        if ts >= since_dt and (newest is None or ts > newest):
+            newest, newest_raw = ts, entry.get("timestamp")
+    return newest_raw
 
 
 def _diary_has_entry_after(agent: str, goal_id: str, since_iso: str) -> bool:
@@ -942,6 +958,100 @@ def _authoritative_diary_probe(
             worst = prov
     return False, worst or "error", {"scope": "fleet", "probed": probed,
                                      "hit_agent": None}
+
+
+def _holder_carrier_diary_probe(
+    agent: str, sid: str, goal_id: str, since_iso: str
+) -> Dict[str, Any]:
+    """The claim holder's OWN diary rows, read from its Body carrier ().
+
+    A worker Body on a box without the runner claim cannot get its rows into the
+    store's agent-wide diary (the fence refuses that box's push), so every worker
+    Body also mirrors its rows to `world/body-diaries/<agent>/<sid>.jsonl`
+    (g-306-555, body_diary_carrier). The agent-wide probe above can therefore
+    miss the Body whose progress it is asked about. This reads only the carrier
+    of the sid named on the claim, so no other Body's rows can vouch.
+
+    `since_iso` is the BOUND, and it is load-bearing: carriers are never
+    trimmed, so "any row since the claim" would keep a dead Body's claim for
+    good. The caller passes the later of claimed_at and now minus the
+    foreign-session grace, so one milestone diary line buys one more grace window.
+    A hit keeps under any provenance: the row is there, so it was written.
+    """
+    try:
+        import body_diary_carrier as _bdc
+
+        rows, provenance = _bdc.read_body_lines(agent, sid)
+    except Exception:  # noqa: BLE001 — never let the probe abort the sweep
+        rows, provenance = [], "error"
+    row_ts = _latest_execution_ts("\n".join(rows), goal_id, since_iso)
+    return {"hit": row_ts is not None, "row_ts": row_ts, "provenance": provenance,
+            "since": since_iso, "sid": sid[:8]}
+
+
+#: A diary row younger than this may simply not have synced yet ().
+DIARY_DIVERGENCE_LAG_MINUTES = 20
+#: Older rows are left out: iteration-close trims the local copy at 8 hours, and
+#: a row trimmed here would otherwise read as one only the store holds.
+DIARY_DIVERGENCE_HORIZON_HOURS = 6
+
+
+def _diary_rows_between(text: str, start: dt.datetime, end: dt.datetime) -> Dict[str, str]:
+    """The diary lines of `text` dated within [start, end], as line -> timestamp."""
+    out: Dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        ts = _naive(_parse_iso(entry.get("timestamp", "")))
+        if ts is not None and start <= ts <= end:
+            out[line] = str(entry.get("timestamp"))
+    return out
+
+
+def _diary_divergence(agent: str, now: dt.datetime) -> Dict[str, Any]:
+    """Is this box's copy of the agent-wide diary split from the store's copy?
+
+    `both-diverged` means each copy holds rows the other lacks. On a box without
+    the runner claim such a split does not heal by itself (that box's push of
+    this file is refused) and records no conflict streak (only the push sweep
+    feeds that map). Only rows dated between the horizon and the lag are
+    compared, and only against an AUTHORITATIVE read of the store; anything else
+    reads `unmeasured`.
+    """
+    try:
+        local = (agent_dir(agent) / "session" / "execution-diary.jsonl").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return {"verdict": "unmeasured", "why": "no local diary"}
+    try:
+        from _fleet_diary import read_agent_diary
+
+        store, provenance = read_agent_diary(agent, base=agent_dir(agent).parent)
+    except Exception:  # noqa: BLE001 — never let the probe abort the sweep
+        return {"verdict": "unmeasured", "provenance": "error"}
+    if provenance != "authoritative" or store is None:
+        return {"verdict": "unmeasured", "provenance": provenance}
+    start = now - dt.timedelta(hours=DIARY_DIVERGENCE_HORIZON_HOURS)
+    end = now - dt.timedelta(minutes=DIARY_DIVERGENCE_LAG_MINUTES)
+    mine = _diary_rows_between(local, start, end)
+    theirs = _diary_rows_between(store, start, end)
+    local_only = [mine[k] for k in mine.keys() - theirs.keys()]
+    store_only = [theirs[k] for k in theirs.keys() - mine.keys()]
+    return {
+        "verdict": "both-diverged" if local_only and store_only else "not-split",
+        "provenance": provenance,
+        "local_only": len(local_only),
+        "store_only": len(store_only),
+        "newest_local_only": max(local_only, default=None),
+        "newest_store_only": max(store_only, default=None),
+    }
 
 
 def _record_auth_check(
@@ -2451,6 +2561,13 @@ def main() -> int:
         "authoritative_provenance": {
             "authoritative": 0, "absent": 0, "local-mirror": 0, "error": 0,
         },
+        # holder_carrier_diary_checks / kept_holder_diary_carrier : times the
+        #   claim holder's Body diary carrier was read, and times it kept a claim
+        #   the agent-wide diary would have released ().
+        "holder_carrier_diary_checks": 0,
+        "kept_holder_diary_carrier": 0,
+        # diary_divergence : this box's agent-wide diary against the store's copy.
+        "diary_divergence": _diary_divergence(agent, now),
         # completion_checks : times the completed-not-closed gate was REACHED
         #   (release candidates surviving every liveness guard, both branches).
         # kept_completed_not_closed : times it stopped a release because the
@@ -2477,6 +2594,26 @@ def main() -> int:
         "skipped_foreign_sid": 0,
         "possible_displacement": 0,
     }
+
+    # : a split on a box without the runner claim records no conflict
+    # streak, so say it here.
+    # stderr: the loop merges 2>&1 and stdout stays one JSON document.
+    split = summary["diary_divergence"]
+    if split["verdict"] == "both-diverged":
+        print(
+            f"[stranded-claim-sweep] DIARY BOTH-DIVERGED: this box's copy of "
+            f"agents/{agent}/session/execution-diary.jsonl and the store's copy "
+            f"each hold rows the other lacks (this box only: {split['local_only']}, "
+            f"newest {split['newest_local_only']}; store only: "
+            f"{split['store_only']}, newest {split['newest_store_only']}; rows "
+            f"{DIARY_DIVERGENCE_LAG_MINUTES}m to {DIARY_DIVERGENCE_HORIZON_HOURS}h "
+            f"old). A box without the runner claim cannot push this file, so its "
+            f"worker Bodies' rows reach the store only through their diary "
+            f"carriers, which this sweep reads before it releases a claim. If this "
+            f"box HOLDS the claim, its own rows are not reaching the store: "
+            f"/reconcile-owncloud-conflicts.",
+            file=sys.stderr,
+        )
 
     # : lazily computed on the first would-be release/flip so the
     # has-pending subprocess cost is paid only when a release is actually about
@@ -3004,6 +3141,34 @@ def main() -> int:
             summary["kept_authoritative_diary"] += 1
             summary["stranded"].append(record)
             continue
+
+        # --- holder's Body diary carrier () -----------------------
+        # The read above can miss a worker Body's rows: from a box without the
+        # runner claim they reach the store only through its carrier
+        # (). Read the carrier of the sid on THIS claim, bounded to
+        # the foreign-session grace.
+        if claimed_by_sid:
+            since = max(claimed_at, now - foreign_grace)
+            carried = _holder_carrier_diary_probe(
+                agent, claimed_by_sid, goal_id, since.isoformat())
+            record["holder_diary_carrier"] = carried
+            summary["holder_carrier_diary_checks"] += 1
+            if carried["hit"]:
+                record["verdict"] = "kept"
+                record["reason"] = (
+                    f"HOLDER DIARY CARRIER: world/body-diaries/{agent}/"
+                    f"{claimed_by_sid}.jsonl holds an execution-diary row for "
+                    f"{goal_id} at {carried['row_ts']} ({carried['provenance']} "
+                    f"read), newer than claimed_at and within the "
+                    f"{args.foreign_sid_grace_minutes}m foreign-session grace. "
+                    f"From a box without the runner claim, a worker Body's rows "
+                    f"reach the store only through this carrier (g-306-555, "
+                    f"g-115-16300)."
+                )
+                summary["kept"] += 1
+                summary["kept_holder_diary_carrier"] += 1
+                summary["stranded"].append(record)
+                continue
 
         # --- completed-not-closed guard () -------------------------
         # THE LAST GATE, deliberately after every liveness check above: those

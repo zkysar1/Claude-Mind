@@ -1231,7 +1231,7 @@ Verifies the hybrid skill pattern: user-invocable AND agent-callable. Currently 
 
 13. `/agent-completion-report` Phase 2 Step 9 calls `goal-selector.sh blocked` (single source of truth — no inline chain-walking)
 14. `/agent-completion-report` Phase 3 has "Blocked" section between "Active Work" and "Needs Attention" — omitted when 0 blocked
-15. `trace_root_bottleneck()` stop conditions cover ALL 7 goal statuses: pending→READY/INFRA/DEFERRED/NEEDS USER, in-progress→IN PROGRESS, blocked→BLOCKED (status), skipped/expired→DEAD END (completed/decomposed in done_ids, never reached)
+15. `trace_root_bottleneck()` stop conditions cover ALL 7 goal statuses: pending→READY/INFRA/DEFERRED/NEEDS USER, in-progress→IN PROGRESS, blocked→BLOCKED (status), skipped/expired→DEAD END (completed/decomposed in done_ids, never reached); a goal with a `collect_blocked` entry reports THAT entry's cause (`_blocked_cause`), so it never reads READY to its downstream (`test_goal_selector_root_bottleneck_agreement.py`)
 16. `cmd_blocked()` reads `known_blockers` from working-memory for INFRA classification — empty known_blockers → all roots show as READY (fail-open)
 
 ### AN5. Message Board Section

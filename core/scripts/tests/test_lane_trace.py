@@ -406,6 +406,59 @@ def test_main_advisory_prints_the_line_for_the_loop_seat(holder, tmp_path, capsy
     assert "ADVISORY (g-115-12043): g-9 is outside" in capsys.readouterr().out
 
 
+# ------------------------------------------------- the pre-claim pickup hint ()
+
+def test_the_pickup_hint_names_the_exact_call_and_says_before_the_claim(holder):
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    line = lt.pickup_hint("g-9", AGENT, run=fake, now=NOW)
+    assert line.startswith("[goal-pickup-coord] ADVISORY (g-115-12043): g-9 is outside the boosted lanes (asp-10, asp-20)")
+    assert "post it BEFORE the claim: bash core/scripts/lane-trace.sh --goal g-9 --verdict <V> --eligible <N>" in line
+    assert "\n" not in line
+    assert any("--full" in c[1] for c in fake.calls if c[0] == "aspirations-query.sh")     # no tags held: a full read
+
+
+def test_the_pickup_hint_judges_the_callers_tags_and_then_reads_cheaply(holder):
+    fake = Fake(goals={"g-core": goal("g-core", "asp-20")})
+    assert lt.pickup_hint("g-core", AGENT, tags=["core"], run=fake, now=NOW) is None       # in-lane by its tag
+    assert "board-read.sh" not in fake.names()
+    assert all("--full" not in c[1] for c in fake.calls if c[0] == "aspirations-query.sh")
+    other = Fake(goals={"g-core": goal("g-core", "asp-20")})
+    assert lt.pickup_hint("g-core", AGENT, tags=["docs"], run=other, now=NOW) is not None   # scoped lane, tag absent
+
+
+def test_the_pickup_hint_is_silent_for_an_in_lane_pick_or_a_standing_trace(holder):
+    assert lt.pickup_hint("g-1", AGENT, run=Fake(goals={"g-1": goal("g-1", "asp-10")}), now=NOW) is None
+    board = [post(tags=["pm-first-trace", "g-9", AGENT], text="PM-FIRST TRACE for g-9")]
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")}, board=board)
+    assert lt.pickup_hint("g-9", AGENT, run=fake, now=NOW) is None
+
+
+@pytest.mark.parametrize("body_wm,agent", [("/x/working-memory.yaml", AGENT), (None, "agent-missing"), (None, "")])
+def test_the_pickup_hint_spawns_nothing_for_a_worker_body_or_a_non_holder(holder, monkeypatch, body_wm, agent):
+    if body_wm:
+        monkeypatch.setenv("BODY_WM_PATH", body_wm)
+    fake = Fake(goals={"g-9": goal("g-9", "asp-99")})
+    assert lt.pickup_hint("g-9", agent, run=fake, now=NOW) is None
+    assert fake.calls == []
+
+
+def test_the_pickup_hint_raises_on_an_unreadable_source(holder):
+    with pytest.raises(lt.LaneTraceError):
+        lt.pickup_hint("g-9", AGENT, run=Fake(goals={"g-9": goal("g-9", "asp-99")}, board_rc=1), now=NOW)
+
+
+def test_the_pickup_hint_runs_every_script_as_the_picking_agent(holder, monkeypatch):
+    fake, seen = Fake(goals={"g-9": goal("g-9", "asp-99")}), []
+
+    def spy(cmd, input_text=None, timeout=None, env=None):
+        seen.append((env or {}).get("MIND_AGENT"))
+        return fake(cmd, input_text=input_text, env=env)
+
+    monkeypatch.setattr(lt, "_run", spy)
+    assert lt.pickup_hint("g-9", AGENT, now=NOW)
+    assert seen and set(seen) == {AGENT}
+
+
 # ------------------------------------------------------------------- the trace
 
 def _trace_args(**over):

@@ -454,9 +454,10 @@ def _landed_by_content(repo: Path, ref: str,
     2. `content-on-ref` -- every path the branch changed between
        merge-base(ref, X) and X has the SAME content on `ref` as on X, so
        applying the branch to `ref` would be a no-op. That catches an N>1
-       squash, and it releases X's whole off-ref ancestry at once. It is
-       scoped to the branch's own paths because `ref` keeps moving with
-       other work, so a whole-tree comparison would never match.
+       squash, and it releases X's off-ref ancestry at once, except the tip of
+       another live ref (g-115-10703, see FALSE POSITIVES). It is scoped to
+       the branch's own paths because `ref` keeps moving with other work, so a
+       whole-tree comparison would never match.
     3. `range-patch-equivalent` -- the patch-id of the branch's COMBINED diff
        (merge-base(ref, X)..X) equals the patch-id of ONE commit on `ref` since
        that merge-base: an N>1 squash, read the way test 1 reads a one-commit
@@ -473,20 +474,33 @@ def _landed_by_content(repo: Path, ref: str,
        verified on older gits, so a binary change is declined, not trusted.
        As exact as `git patch-id`: blind to whitespace.
 
-    FALSE POSITIVES. A released commit carries no content that `ref` lacks, so
-    no WORK can be lost by releasing it. Only history is lost -- the same
-    trade the tree-identity release above already makes. Released commits are
-    REPORTED, never dropped (guard-1760).
+    FALSE POSITIVES. The guarantee is about the probed TIP'S NET STATE: a tip is
+    released only when its own net change since the merge-base is on `ref`
+    (tests 2 and 3) or its own patch is (test 1), so no WORK its author kept
+    can be lost by releasing it. Tests 2 and 3 also release the tip's off-ref
+    ANCESTRY, and an ancestor may hold content the tip later undid (a branch
+    merged, then reverted): history is all that is lost there, the same trade
+    the tree-identity release above already makes. The one ancestor that trade
+    does not cover is the TIP OF ANOTHER LIVE REF in the off-default population
+    (`refs/heads/*` and `refs/remotes/origin/*`, the refs _check_one_repo draws
+    its commits from): its author undid nothing, so the delivered tip's net
+    state says nothing about it (g-115-10703). Such a tip is EXCLUDED from the
+    ancestry release and is released only by its own probe. Released commits
+    are REPORTED, never dropped (guard-1760).
 
     FALSE NEGATIVES, in the safe direction. A squash that folded review fixups
     into the branch's own files still blocks, since its patch is no longer the
     branch's. So does a squash whose hunks sit within diff-context of other work
     that reached `ref` while the branch was open (the patch-id covers the
-    context lines), and anything past _LANDED_PROBE_CAP or a cap above.
+    context lines), and anything past _LANDED_PROBE_CAP or a cap above. So does
+    a stale branch pointer left inside a released branch's own history (the tip
+    of another ref) until its own probe passes.
 
     TRI-STATE, fail-closed (guard-4009 rule 2): any git error, timeout, missing
     merge-base, empty branch diff or failed patch-id leaves the commit OUT of
-    the result, so it keeps blocking. An error never proves a commit landed.
+    the result, so it keeps blocking. An error never proves a commit landed:
+    with the ref tips unreadable, an ancestry release shrinks to the probed
+    commit itself.
 
     Returns {sha: label}, label one of "patch-equivalent", "content-on-ref" or
     "range-patch-equivalent".
@@ -542,6 +556,16 @@ def _landed_by_content(repo: Path, ref: str,
             if mark == "=" and c in wanted:
                 landed[c] = "patch-equivalent"
 
+    # The tips of the refs the off-default population is drawn from (`--branches
+    # --remotes=origin`, in _check_one_repo). Tests 2 and 3 release a tip's whole
+    # off-ref ancestry, and that ancestry can hold the tip of a DIFFERENT live
+    # branch the delivered one merged and then undid (). Such a tip is
+    # released only by its own probe. None (an unreadable listing) releases the
+    # probed commit alone and no ancestor: an error never proves a commit landed.
+    tips_out = _git("for-each-ref", "--format=%(objectname)",
+                    "refs/heads", "refs/remotes/origin")
+    ref_tips = None if tips_out is None else set(tips_out.split())
+
     # Test 3's git output must not depend on this box's config: pinned context,
     # no rename detection, no external or textconv drivers, no colour.
     diff_flags = ("-U3", "--no-renames", "--no-ext-diff", "--no-textconv",
@@ -590,7 +614,8 @@ def _landed_by_content(repo: Path, ref: str,
         if covered is None:
             continue
         for c in covered.split():
-            if c in wanted and c not in landed:
+            if c in wanted and c not in landed and (
+                    c == sha or (ref_tips is not None and c not in ref_tips)):
                 landed[c] = label
     return landed
 

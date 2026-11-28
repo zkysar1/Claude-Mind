@@ -188,6 +188,32 @@ also included for backward compatibility with older Phase -0.5c implementations.
 
 ---
 
+## Boundary Primer and Placement Log (g-353-144)
+
+A compaction that lands inside a goal loses that goal's working context; one at the iteration boundary
+loses nothing, because `do_productivity_check` has deleted the iteration checkpoint and every write is
+already in a store. The agent cannot trigger a compaction, so the only lever is where it lands. Three
+pieces serve that, all fail-open and none a gate (`core/scripts/compaction_primer.py`):
+
+| Piece | Where it runs | What it does |
+|-------|---------------|--------------|
+| Primer | `compaction-primer.sh arm`, from `iteration-close.sh` `do_productivity_check`, above the ITERATION COMPLETE imperative | When `session/context-budget.json` is fresh (10 minutes) and reads zone `tight`, writes `session/compaction-primer.json` (`armed_at`, `expires_at` 45 minutes on, `zone`, `pct_to_autocompact`, `headroom_tokens`), prints one line and appends one diary entry. A fresh non-tight reading, an expired flag and the next compaction remove it. A stale or unreadable budget changes nothing. |
+| Placement row | `record_compaction`, called by `precompact-checkpoint.py` after its checkpoint write | Appends one row per compaction to `session/compaction-placement.jsonl`: `mid_goal` (true when the iteration checkpoint names a goal, false when none exists, null when it is unreadable), `role` (reducer, or worker when the checkpoint lives under `sessions/<sid>/`), `primer_armed`, the budget reading. Only the reducer's compaction removes the flag. |
+| Report | `compaction-primer.sh report [--since T] [--until T] [--role reducer, worker or all]` | The share of compactions that landed mid-goal over `[since, until)`; unknown rows stay out of the denominator. This is the before/after measurement of g-353-144 outcome 2. |
+
+The flag has no consumer yet. The ranking term that reads it belongs in `goal-selector.py`: an LLM-side
+deviation from the scorer's ranking is an audited override, so nothing the primer prints tells the model to
+pick another goal.
+
+**Never write `compact-checkpoint.yaml` at the boundary.** Phase -0.5c, the entry battery and the stop hook
+read that file's EXISTENCE as "a compaction just happened", so a boundary write is consumed at the next
+entry like a real one: slot restoration, an encoding-queue pass of up to five items, then deletion. PreCompact
+already snapshots all slots at the moment of compaction. **Never write a stop signal** (guard-3479@ayoai-mind), and keep the flag expiring: a
+throttle and a relief valve driven by the same variable settle at a fixed point where neither moves
+(rb-10281@ayoai-mind).
+
+---
+
 ## What Gets Injected into Context
 
 The postcompact restore (`postcompact-restore.py`) prints to stdout:

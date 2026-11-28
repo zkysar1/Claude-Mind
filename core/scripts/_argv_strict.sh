@@ -45,6 +45,39 @@ argv_strict_usage() {
     } >&2
 }
 
+# argv_strict_take_expect_key <script> <maxpos> <usage-hint> <flag> [<next-arg>]   ()
+#
+# Consumes ONE --expect-key occurrence for a parse loop. <flag> is `--expect-key` (the key is
+# the NEXT argument) or `--expect-key=<key>`. Sets ARGV_EXPECT_KEY and ARGV_SHIFT, the number of
+# arguments it used (1 or 2), so the caller runs: shift "$ARGV_SHIFT". A key that is missing,
+# empty or flag-like is refused HERE (exit 2), before any daemon call: an empty key would send
+# no assertion at all while the caller believes it made one. argv_strict_parse passes an empty
+# <usage-hint> (its generic usage is right for the wrappers it serves); a wrapper with its own
+# parse loop and no --value-file passes the usage line to print instead. Opt-in stays with the
+# caller: only a wrapper whose daemon route reads expect_key may reach this.
+argv_strict_take_expect_key() {
+    local script="$1" maxpos="$2" hint="$3" err=""
+    shift 3
+    if [ "$1" = "--expect-key" ]; then
+        if [ $# -lt 2 ]; then
+            err="--expect-key requires a content key"
+        else
+            ARGV_EXPECT_KEY="$2"; ARGV_SHIFT=2
+        fi
+    else
+        ARGV_EXPECT_KEY="${1#--expect-key=}"; ARGV_SHIFT=1
+    fi
+    if [ -z "$err" ] && [ -z "$ARGV_EXPECT_KEY" ]; then
+        err="--expect-key needs the content key, got an empty value — refusing."
+    fi
+    if [ -n "$err" ]; then
+        printf '%s: %s\n' "$script" "$err" >&2
+        if [ -n "$hint" ]; then printf '  %s\n' "$hint" >&2; else argv_strict_usage "$script" "$maxpos"; fi
+        exit 2
+    fi
+    argv_strict_refuse_flaglike_value "$script" --expect-key "$ARGV_EXPECT_KEY"
+}
+
 argv_strict_parse() {
     local script="$1" maxpos="$2"
     shift 2
@@ -62,22 +95,8 @@ argv_strict_parse() {
         if [ "${ARGV_ALLOW_EXPECT_KEY:-0}" = "1" ]; then
             case "$1" in
                 --expect-key|--expect-key=*)
-                    if [ "$1" = "--expect-key" ]; then
-                        if [ $# -lt 2 ]; then
-                            printf '%s: --expect-key requires a content key\n' "$script" >&2
-                            argv_strict_usage "$script" "$maxpos"; exit 2
-                        fi
-                        ARGV_EXPECT_KEY="$2"; shift 2
-                    else
-                        ARGV_EXPECT_KEY="${1#--expect-key=}"; shift
-                    fi
-                    # An EMPTY key is refused here, not skipped: it would send no assertion
-                    # at all while the caller believes it made one.
-                    if [ -z "$ARGV_EXPECT_KEY" ]; then
-                        printf '%s: --expect-key needs the content key, got an empty value — refusing.\n' "$script" >&2
-                        argv_strict_usage "$script" "$maxpos"; exit 2
-                    fi
-                    argv_strict_refuse_flaglike_value "$script" --expect-key "$ARGV_EXPECT_KEY"
+                    argv_strict_take_expect_key "$script" "$maxpos" "" "$@"
+                    shift "$ARGV_SHIFT"
                     continue;;
             esac
         fi
@@ -238,9 +257,10 @@ argv_strict_refuse_extra_positional() {
 # merely non-zero: the daemon transport path also exits non-zero.
 argv_strict_refuse_flaglike_value() {
     local script="$1" flag="$2" value="$3" accepted="${4-}"
-    # An EMPTY value is a different defect (value missing at end of argv) and is
-    # already caught loudly downstream by each wrapper's "filter required" check —
-    # do not claim it here, or that clearer error is replaced by a vaguer one.
+    # An EMPTY value is a different defect (value missing at end of argv, or an
+    # unset variable) — do not claim it here. A wrapper's "filter required" check
+    # catches it only when no other filter is left, so a wrapper that would drop
+    # it silently must refuse it itself (aspirations-query.sh does, ).
     case "$value" in
         -?*) ;;
         *) return 0;;
@@ -400,8 +420,9 @@ argv_strict_resolve_value() {
 
 # argv_strict_expect_echo_check <script-name> <response-json>   ()
 #
-# WHAT --expect-key PROMISES AND WHAT CAN BREAK THE PROMISE. The daemon refuses a set-field
-# write whose id no longer names the record the caller means (the record's content key is not
+# WHAT --expect-key PROMISES AND WHAT CAN BREAK THE PROMISE. The daemon refuses a write by id
+# (set-field, and since  replace, merge and increment) whose id no longer names the
+# record the caller means (the record's content key is not
 # the one asserted, or the id has a re-id'd successor and no key was given). The refusal is
 # the daemon's, and a daemon that PREDATES the parameter ignores it and still answers 200
 # (guard-5505): the write lands unasserted while the caller believes it was checked. So a

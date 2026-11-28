@@ -657,6 +657,51 @@ def test_declaration_keyed_grant_is_qualified_so_it_never_auto_drops(tmp_path):
     assert verdict["grants"] == ["grant-099"]
 
 
+def test_retired_scopes_reads_the_singular_token_form():
+    # : a one-scope grant is written "the `user_leg_scope` token `x`".
+    # The plural-only anchor left that row `unkeyed` although it names its scope.
+    cell = ("**Testing spend is pre-approved.** **Retires, as valid routing "
+            "reasons, the `user_leg_scope` token** `deployment-approval` on the "
+            "weekly ritual.")
+    assert MOD._retired_scopes(cell) == ["deployment-approval"]
+    # Negative control: a sentence that keeps a scope routed keys nothing.
+    assert MOD._retired_scopes(
+        "A later peer is a new decision: route it to the user "
+        "(`user_leg_scope: credential-grant` stays valid there).") == []
+
+
+def test_a_singular_declaration_keys_its_grant_for_review(tmp_path):
+    grants = MOD._parse_standing_grants(_write_grants(tmp_path, [
+        "| grant-098 | **Testing spend is pre-approved.** Retires, as valid routing "
+        "reasons, the `user_leg_scope` token `deployment-approval`. Still routes: "
+        "credentials. | 2026-09-18 | src | q | never |"]))
+    assert grants["by_scope"] == {"deployment-approval": ["grant-098"]}
+    assert grants["unkeyed"] == []
+    verdict = MOD._assess_user_leg(
+        _cand(_goal("g-1", ["agent", "user"], scope="deployment-approval")), grants)
+    assert (verdict["verdict"], verdict["grants"]) == ("grant-qualified", ["grant-098"])
+
+
+@pytest.mark.parametrize("compound", ["commit,new-resource", "commit+new-resource",
+                                      "commit new-resource"])
+def test_one_user_leg_never_matches_a_union_of_two_grants(tmp_path, compound):
+    # Composition refusal (): one declared leg joins one grant. A leg
+    # that is covered only by two grants TOGETHER is covered by neither, so it
+    # must not read as granted however the two scopes are strung together.
+    grants = MOD._parse_standing_grants(_write_grants(tmp_path, [
+        "| grant-101 | commit | 2026-01-01 | src | q | never |",
+        "| grant-102 | new-resource | 2026-01-01 | src | q | never |"]))
+    # Positive control: each half alone IS covered, by its own grant only.
+    for scope, gid in (("commit", "grant-101"), ("new-resource", "grant-102")):
+        half = MOD._assess_user_leg(
+            _cand(_goal("g-1", ["agent", "user"], scope=scope)), grants)
+        assert (half["verdict"], half["grants"]) == ("grant-covered", [gid])
+    whole = MOD._assess_user_leg(
+        _cand(_goal("g-2", ["agent", "user"], scope=compound)), grants)
+    assert whole["verdict"] == "undeclared"
+    assert "grants" not in whole
+
+
 # --------------------------------------------------------------------------
 #  u3d -- an owner question filed as a goal is not a drop candidate.
 #

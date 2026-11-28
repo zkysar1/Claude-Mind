@@ -36,8 +36,21 @@ last visit falls after the window closes. A run directory with no receipt delete
 before the first delete) and is skipped without complaint. A receipt whose archive copy has gone is not that case: the backend
 raises CompositeError for it, and it is reported.
 
-WHAT THE RESULT CARRIES. One dict; `post` is None unless a delete or an anomaly needs a human-visible line. The runner
-never posts: a caller that posts owns the channel and the de-duplication.
+THE ARCHIVE PRUNE. After a delete pass that ended `observed` or `applied`, and under the same lease, the pass looks at
+the archive, at most once per PRUNE_INTERVAL_S for each of its two modes. By default it OBSERVES: the read-only
+`composite_gc_prune_enumerate` says which runs may go, and nothing is removed. It removes only when it is given
+`prune_apply=True` (`--prune-apply`) AND the backend's own prune flag (OWNCLOUD_COMPOSITE_GC_PRUNE) names the
+environment (`composite_gc_prune_apply`, which runs its own control first). A refused apply is reported, with no observe
+fall-back and no stamp. An apply also needs this box's clock to be at most PRUNE_CLOCK_AHEAD_MAX_S past the head's last
+write, the store's own time: a fast clock ages runs early (U31). A head that moves mid-read is retried, each retry capped
+at what is left of GC_PRUNE_MAX_RUNS; a prune that stays busy moves no stamp, so the next delete pass tries again. Its
+record is the `prune` block of the state document, one entry per mode: what the last try saw, and `at`, the stamp the
+cadence reads, which a refused clock or apply and a busy head leave as it was. So a box that only observes never holds
+up one that applies, nor writes over its record. The block is written after the delete pass's own state, so a pass
+stopped during a prune keeps that.
+
+WHAT THE RESULT CARRIES. One dict; `post` is None unless a delete, a pruned run or an anomaly needs a human-visible
+line. The runner never posts: a caller that posts owns the channel and the de-duplication.
 
 NOT ESTABLISHED. Pass duration at the delete cap (the 30-minute lease is an estimate with a wide margin, not a
 measurement at 500 objects); the head-moved retry count (3 is a choice; the rate of a writer commit during a listing
@@ -69,9 +82,14 @@ LEASE_TTL_S = 1800  # my value, not a measurement: a lock older than this may be
 HEAD_MOVED_ATTEMPTS = 3  # my choice: a writer commit during the listing abandons that attempt, and one more commit is unlikely within seconds
 HEAD_MOVED_BACKOFF_S = 2.0
 STATE_FORMAT = 1
+PRUNE_INTERVAL_S = 24 * 3600  # U28: a prune pass removes at most GC_PRUNE_MAX_RUNS (12) runs and delete passes add at most 6 a day, so one a day keeps pace
+PRUNE_CLOCK_AHEAD_MAX_S = 24 * 3600  # my choice: this far past the head's last write, the 14 d retention floor would be 13 d; a live fleet writes the goal-queue head far more often
 
 _BACKEND_METHODS = ("composite_gc_enumerate", "composite_gc_apply", "composite_gc_restore", "composite_gc_runs",
                     "composite_gc_state_get", "composite_gc_state_put", "acquire_lock", "release_lock")
+_PRUNE_BACKEND_METHODS = ("composite_gc_prune_enumerate", "composite_gc_prune_apply", "head_last_modified")
+_PRUNE_AFTER_VERDICTS = ("observed", "applied")  # the delete-pass endings a prune may follow
+_PRUNE_BUSY = "needed-unknown: head-moved-during-read"  # composite_gc_prune_apply's stop for a head that moved mid-read; _enum_stop writes the enumeration's the same way
 _NOT_LICENSED = {"gc-not-enabled": "OWNCLOUD_COMPOSITE_GC does not name this environment on this box",
                  "grace-below-floor": "the grace window is below the floor a delete pass may use"}
 _ROUTINE_REFUSALS = {"head-moved-during-enumeration": "busy", "not-a-head": "not-yet-composite"}
@@ -104,7 +122,7 @@ def _new_result(apply: bool, now: float) -> dict:
     return {"store": STORE_REL, "mode": "apply" if apply else "observe", "at": _iso(now), "verdict": None,
             "attempts": 0, "counts": {}, "unknown": 0, "would_delete": 0, "run_id": None, "deleted": [],
             "skipped": {}, "restored": [], "late_restored": {}, "ledger_repaired": 0, "anomalies": [],
-            "elapsed_s": None, "post": None}
+            "prune": None, "elapsed_s": None, "post": None}
 
 
 class LedgerUnreadable(Exception):
@@ -139,6 +157,10 @@ def build_post(res: dict) -> Optional[dict]:
     if res["deleted"]:
         lines.append("deleted %d orphan segment object(s) in run %s; each is archived and the run has a receipt" % (
             len(res["deleted"]), res["run_id"]))
+    pruned = (res.get("prune") or {}).get("pruned") or []
+    if pruned:
+        lines.append("pruned %d archive run(s) more than %d d old: %s; each has a tombstone under _pruned/ naming the "
+                     "object versions the bucket still holds" % (len(pruned), comp.GC_PRUNE_AFTER_S // 86400, ", ".join(pruned)))
     lines.extend(res["anomalies"])
     if not lines:
         return None
@@ -159,6 +181,7 @@ def summary(res: dict) -> dict:
 
 def run_pass(be, path, *, apply: bool = False, now: Optional[float] = None, interval_s: float = INTERVAL_S,
              force: bool = False, grace_s: float = comp.GC_GRACE_S, max_delete: int = comp.GC_MAX_DELETE,
+             prune_apply: bool = False, prune_interval_s: float = PRUNE_INTERVAL_S,
              sleep: Callable[[float], None] = time.sleep) -> dict:
     """One scheduled pass over the composite store at `path` on backend `be`. See the module docstring."""
     now = time.time() if now is None else now
@@ -184,7 +207,7 @@ def run_pass(be, path, *, apply: bool = False, now: Optional[float] = None, inte
         return res
     try:
         _locked_pass(be, path, res, apply=apply, now=now, interval_s=interval_s, force=force, grace_s=grace_s,
-                     max_delete=max_delete, sleep=sleep)
+                     max_delete=max_delete, prune_apply=prune_apply, prune_interval_s=prune_interval_s, sleep=sleep)
     finally:
         try:
             be.release_lock(lock)
@@ -195,7 +218,8 @@ def run_pass(be, path, *, apply: bool = False, now: Optional[float] = None, inte
     return res
 
 
-def _locked_pass(be, path, res: dict, *, apply, now, interval_s, force, grace_s, max_delete, sleep) -> None:
+def _locked_pass(be, path, res: dict, *, apply, now, interval_s, force, grace_s, max_delete, prune_apply,
+                 prune_interval_s, sleep) -> None:
     try:
         state = be.composite_gc_state_get(path, "state")
         if state is not None and not isinstance(state, dict):
@@ -227,13 +251,119 @@ def _locked_pass(be, path, res: dict, *, apply, now, interval_s, force, grace_s,
         _collect(be, path, res, ledger, stored, apply=apply, now=now, grace_s=grace_s, max_delete=max_delete,
                  sleep=sleep)
     _late_restore(be, path, res, now, interval_s)
+    prior = (state or {}).get("prune")
+    prior = prior if isinstance(prior, dict) else None
+    if not _write_state(be, path, res, now, prior):
+        return  # a prune whose stamp could not be kept would run again at every pass
+    if not all(callable(getattr(be, n, None)) for n in _PRUNE_BACKEND_METHODS):
+        return
+    if res["verdict"] not in _PRUNE_AFTER_VERDICTS:
+        res["prune"] = {"verdict": "not-run", "why": "the delete pass ended %s" % res["verdict"]}
+        return
+    block = _prune(be, path, res, prior or {}, apply=prune_apply, now=now, interval_s=prune_interval_s, force=force,
+                   sleep=sleep)
+    if block is not None:
+        _write_state(be, path, res, now, block)
+
+
+def _write_state(be, path, res: dict, now: float, prune_block: Optional[dict]) -> bool:
+    """Store the state document: this delete pass's stamp and summary, plus the prune block when there is one."""
+    doc = {"format": STATE_FORMAT, "store": STORE_REL, "last_pass_at": now, "last_pass": _iso(now),
+           "last_verdict": res["verdict"], "last_counts": res["counts"], "last_mode": res["mode"],
+           "last_apply_refused": res.get("apply_refused")}
+    if prune_block:
+        doc["prune"] = prune_block
     try:
-        be.composite_gc_state_put(path, "state", {"format": STATE_FORMAT, "store": STORE_REL, "last_pass_at": now,
-                                                  "last_pass": _iso(now), "last_verdict": res["verdict"],
-                                                  "last_counts": res["counts"], "last_mode": res["mode"],
-                                                  "last_apply_refused": res.get("apply_refused")})
+        be.composite_gc_state_put(path, "state", doc)
     except Exception as exc:
         res["anomalies"].append("state-write-failed: %s" % _why(exc))
+        return False
+    return True
+
+
+def _prune(be, path, res: dict, prior: dict, *, apply: bool, now: float, interval_s: float, force: bool,
+           sleep) -> Optional[dict]:
+    """The archive prune of one scheduled pass (module docstring, THE ARCHIVE PRUNE): fills res["prune"] and its
+    anomalies, and returns the block to store under `prune`, or None when there is nothing new to store."""
+    mode = "apply" if apply else "observe"
+    out = res["prune"] = {"mode": mode, "verdict": None, "attempts": 0, "counts": {}, "kept": {}, "would_prune": [],
+                          "pruned": [], "skipped": {}, "head_age_s": None}
+    entry = prior.get(mode) if isinstance(prior.get(mode), dict) else {}
+    last = entry.get("at")
+    if not force and _finite(last) and 0 <= now - last < interval_s:
+        out["verdict"] = "not-due"
+        return None
+    try:
+        stamp = _prune_attempts(be, path, res, out, apply=apply, now=now, sleep=sleep)
+    except Exception as exc:
+        out["verdict"] = "error: %s" % type(exc).__name__
+        res["anomalies"].append("prune pass failed: %s; each run it removed has a tombstone under _pruned/, and the next "
+                                "apply pass finishes a half-removed one" % _why(exc))
+        stamp = True  # like the delete pass: a failure consumes the interval, so it cannot loop
+    for why, n in sorted(Counter(out["skipped"].values()).items()):
+        res["anomalies"].append("prune kept %d planned run(s): %s" % (n, why))
+    if out["kept"].get("head-needs-archived-object"):
+        res["anomalies"].append("prune found %d run(s) holding an object the head names and the store lacks: a read of the "
+                                "head fails until composite_gc_restore puts it back" % out["kept"]["head-needs-archived-object"])
+    tried = {k: out[k] for k in ("verdict", "attempts", "counts", "kept", "would_prune", "pruned", "skipped", "head_age_s")}
+    tried["tried"] = _iso(now)
+    if stamp or _finite(last):
+        tried["at"] = now if stamp else last
+    return dict(prior, **{mode: tried})
+
+
+def _prune_attempts(be, path, res: dict, out: dict, *, apply: bool, now: float, sleep) -> bool:
+    """Run the prune into `out`, retrying a busy head. True when the pass moves its cadence stamp: it ran to an end, or it
+    was refused for a reason a retry would only repeat. False for a refused clock or apply and a head that stayed busy."""
+    seen = be.head_last_modified(path)
+    out["head_age_s"] = int(now - seen) if _finite(seen) else None
+    if apply and (out["head_age_s"] is None or out["head_age_s"] > PRUNE_CLOCK_AHEAD_MAX_S):
+        out["verdict"] = "refused: clock-check"
+        gap = "no time read from the head" if out["head_age_s"] is None else "%d s past the head's last write" % out["head_age_s"]
+        res["anomalies"].append("prune clock check refused the apply: this box's clock is unchecked against the store (%s; "
+                                "limit %d s), and a fast clock ages archive runs early; nothing was removed" % (gap, PRUNE_CLOCK_AHEAD_MAX_S))
+        return False
+    stopped = None
+    for attempt in range(1, HEAD_MOVED_ATTEMPTS + 1):
+        out["attempts"] = attempt
+        if apply:
+            got = be.composite_gc_prune_apply(path, now, max_runs=comp.GC_PRUNE_MAX_RUNS - len(out["pruned"]))
+            plan, stopped = got.plan, got.stopped
+            out["pruned"].extend(got.pruned)
+            out["skipped"].update(got.skipped)
+        else:
+            enum = be.composite_gc_prune_enumerate(path, now)
+            plan, stopped = enum.plan, _enum_stop(enum)
+            if stopped is None:
+                out["skipped"] = {r: enum.runs[r].keep for r in plan.prune if enum.runs[r].keep is not None}
+                out["would_prune"] = [r for r in plan.prune if r not in out["skipped"]]
+        if plan is not None and not plan.refused:
+            out["counts"], out["kept"] = dict(plan.counts), dict(Counter(plan.kept.values()))
+        if stopped != _PRUNE_BUSY or attempt == HEAD_MOVED_ATTEMPTS:
+            break
+        sleep(HEAD_MOVED_BACKOFF_S)
+    if stopped is None:
+        out["verdict"] = "applied" if apply else "observed"
+    elif stopped == _PRUNE_BUSY:
+        out["verdict"] = "busy"
+        return False
+    elif apply and stopped == "prune-not-enabled":
+        out["verdict"] = "refused: %s" % stopped
+        res["anomalies"].append("prune apply refused: %s (OWNCLOUD_COMPOSITE_GC_PRUNE does not name this environment on this "
+                                "box; host %s); nothing was removed and the apply cadence did not move" % (stopped, socket.gethostname()))
+        return False
+    else:
+        out["verdict"] = "refused: %s" % stopped
+        res["anomalies"].append("prune refused: %s" % stopped)
+    return True
+
+
+def _enum_stop(enum) -> Optional[str]:
+    """The enumeration's refusal as composite_gc_prune_apply words it, or None when its plan may proceed."""
+    if not enum.plan.refused:
+        return None
+    why = enum.plan.refused[0]
+    return "%s: %s" % (why, enum.needed_why) if why == "needed-unknown" and enum.needed_why else why
 
 
 def _collect(be, path, res: dict, ledger: dict, stored: bool, *, apply, now, grace_s, max_delete, sleep) -> None:
@@ -331,6 +461,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="One scheduled orphan-collection pass over the composite goal-queue store. "
                                              "Observes by default; --apply is still inert unless the backend's delete flag names this environment.")
     ap.add_argument("--apply", action="store_true", help="run the delete pass (needs OWNCLOUD_COMPOSITE_GC too)")
+    ap.add_argument("--prune-apply", action="store_true",
+                    help="let the archive prune remove runs (needs OWNCLOUD_COMPOSITE_GC_PRUNE too); without it the prune only enumerates")
     ap.add_argument("--force", action="store_true", help="skip the interval check (the lease and the flags still apply)")
     ap.add_argument("--interval-s", type=float, default=INTERVAL_S, help="minimum seconds between passes (default %(default)s)")
     args = ap.parse_args(argv)
@@ -342,7 +474,7 @@ def main(argv=None) -> int:
     except Exception as exc:
         print(json.dumps({"verdict": "setup-failed", "error": _why(exc)}))
         return 2
-    res = run_pass(be, path, apply=args.apply, force=args.force, interval_s=args.interval_s)
+    res = run_pass(be, path, apply=args.apply, force=args.force, interval_s=args.interval_s, prune_apply=args.prune_apply)
     print(json.dumps(summary(res), sort_keys=True))
     failed = str(res["verdict"]).startswith(_FAILED_VERDICTS)
     return 1 if (failed or res["anomalies"]) else 0

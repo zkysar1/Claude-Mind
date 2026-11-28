@@ -62,13 +62,13 @@ while [[ $# -gt 0 ]]; do
             # 0 blocking callers, 0 unresolved, 0 hazards across 5 roots.
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *)
-            # KNOWN RESIDUAL, deliberately not fixed here ( ->
-            # ). This wrapper takes ZERO positionals and a stray one is
-            # still swallowed; the filter-required check below catches a
-            # positional ALONE (rc=1, loud), so it cannot produce a wrong answer
-            # by itself. The blast radius of refusing extra positionals fleet-wide
-            # is unmeasured, and guard-1562 requires enumerating what would NEWLY
-            # fire before shipping a refusal.
+            # KNOWN RESIDUAL, deliberately not fixed here (; 
+            # closed it for aspirations-query.sh only). This wrapper takes ZERO
+            # positionals and a stray one is still swallowed; the filter-required
+            # check below catches a positional ALONE (rc=1, loud), so it cannot
+            # produce a wrong answer by itself. The blast radius of refusing extra
+            # positionals fleet-wide is unmeasured, and guard-1562 requires
+            # enumerating what would NEWLY fire before shipping a refusal.
             shift;;
     esac
 done

@@ -165,7 +165,8 @@ def _goal_live_status(goal_id, source):
 
     Keys: `status` (str|None), `checked` (bool), `ambiguous` (bool), `note`,
     `defer_reason` (str|None), and the record's own `last_modified`,
-    `claimed_by_sid` and `claimed_at` (str|None), which the held-progress check reads,
+    `claimed_by_sid` and `claimed_at` (str|None) and its `content_fp` (str|None,
+    held_progress.fingerprint), which the held-progress check reads,
     and `last_achieved_at` (str|None), which the recorded-occurrence check reads.
 
     `checked` is the load-bearing field, and it is why this returns a dict
@@ -195,7 +196,7 @@ def _goal_live_status(goal_id, source):
     """
     result = {"status": None, "checked": False, "ambiguous": False, "note": "",
               "defer_reason": None, "last_modified": None, "claimed_by_sid": None,
-              "claimed_at": None, "last_achieved_at": None}
+              "claimed_at": None, "content_fp": None, "last_achieved_at": None}
     if not goal_id or goal_id == "?":
         result["note"] = "no goal_id on the checkpoint"
         return result
@@ -269,6 +270,11 @@ def _goal_live_status(goal_id, source):
         result["last_modified"] = primary_goal.get("last_modified")
         result["claimed_by_sid"] = primary_goal.get("claimed_by_sid")
         result["claimed_at"] = primary_goal.get("claimed_at")
+        try:
+            import held_progress
+            result["content_fp"] = held_progress.fingerprint(primary_goal)
+        except Exception:
+            result["content_fp"] = None
         result["last_achieved_at"] = primary_goal.get("lastAchievedAt")
     if world_status and agent_status:
         result["ambiguous"] = True
@@ -593,13 +599,14 @@ def _held_progress_lines(iter_ckpt, sid):
         if not holds:
             return out
         freezing = held_progress.freeze_on(state_dir)
-        wall = held_progress.wall_on(state_dir)
+        # A write that left the record saying what it said does not restart the count.
+        base = held_progress.content_base(BODY_DIR, "banner", goal_id, live["claimed_at"],
+                                          live.get("content_fp"), live["last_modified"], now)
         word, n, hours, since = held_progress.check(
-            BODY_DIR, goal_id, live["claimed_at"], live["last_modified"], now, freezing, wall)
+            BODY_DIR, goal_id, live["claimed_at"], base, now, freezing)
         if word == "ok":
             return out
-        out.append(held_progress.warning(goal_id, source, n, hours, since, frozen=freezing,
-                                         wall=wall))
+        out.append(held_progress.warning(goal_id, source, n, hours, since, frozen=freezing))
         if word == "handback":
             out.append("Your next call, before resuming it: py -3 core/scripts/worker_execute.py "
                        "claim-top --top 10 (foreground, timeout 600000). It hands this goal back "

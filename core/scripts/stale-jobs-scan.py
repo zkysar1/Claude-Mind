@@ -436,8 +436,11 @@ def get_all_processes():
     uptime_s = _system_uptime_seconds()
     btime = _system_btime()
     try:
+        # -ww lifts the width cap: without it ps cuts each line at $COLUMNS, and a
+        # Python parent that imported readline (pytest 9 does at startup) hands every
+        # child COLUMNS=80, so a signature past column 80 matched nothing ().
         res = subprocess.run(
-            ["ps", "-eo", "pid,ppid,etimes,comm,args"],
+            ["ps", "-ww", "-eo", "pid,ppid,etimes,comm,args"],
             capture_output=True, text=True, timeout=15,
         )
         if res.returncode != 0:

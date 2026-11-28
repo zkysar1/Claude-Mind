@@ -392,6 +392,68 @@ def test_a_row_older_than_the_files_last_commit_does_not_contest():
         assert _committed(repo) == {"core/config/arch.md"}, r.stderr
 
 
+# --------------------------------------------------------------------------- #
+#  — a commit's %ct is when it was MADE, not when it LANDED here
+# --------------------------------------------------------------------------- #
+
+def _land_old_commit(repo: Path, rel: str, body: str, made_ago: int = 86400) -> int:
+    """Commit on a side branch with an old committer date, then fast-forward the
+    main branch onto it: the commit is a day old, its landing here is now.
+    Returns the reflog second of the landing."""
+    # The side commit is made in a separate worktree: a commit made in this
+    # checkout would put a `commit:` entry containing it in HEAD's reflog, but a
+    # remote commit reaches this checkout only through the merge.
+    wt = repo.parent / "remote-wt"
+    _git(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    _write(wt, rel, body)
+    _git(wt, "add", rel)
+    old = f"@{int(time.time()) - made_ago} +0000"
+    subprocess.run(["git", "commit", "-qm", "remote work"], cwd=wt, check=True,
+                   timeout=15, capture_output=True,
+                   env={**os.environ, "GIT_COMMITTER_DATE": old, "GIT_AUTHOR_DATE": old})
+    time.sleep(1.1)  # the landing must not share a second with the setup
+    _git(repo, "merge", "-q", "--ff-only", "feat")
+    gd = _git(repo, "reflog", "--date=unix", "--format=%gd", "-1", "HEAD").strip()
+    return int(gd[gd.index("{") + 1:gd.index("}")])
+
+
+def _contest_after_landing(row_offset: int):
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        landed = _land_old_commit(repo, "core/config/arch.md", "# base\nremote\n")
+        made = int(_git(repo, "log", "-1", "--format=%ct", "--", "core/config/arch.md").strip())
+        assert landed - made > 80000, (landed, made)  # the commit is old, the landing is not
+        before = int(_git(repo, "rev-list", "--count", "HEAD").strip())
+        _record(repo, "core/config/arch.md", SID_B, mtime=landed + row_offset)
+        _write(repo, "core/config/arch.md", "# base\nremote\nmine\n")
+        _record(repo, "core/config/arch.md", SID_A)
+        r = _run_commit(shim, _bind(_final5_args(), repo, SID_A))
+        assert r.returncode == 0, r.stderr
+        # HEAD already holds the remote commit's version of the file, so the
+        # question is whether THIS run added a commit that carries it.
+        shipped = int(_git(repo, "rev-list", "--count", "HEAD").strip()) > before
+        return shipped, _dirty(repo), r.stderr
+
+
+def test_a_row_written_by_the_merge_that_landed_the_commit_does_not_contest():
+    """A fast-forward lands a day-old commit; the recorder logs the landing write
+    at the merge second, which is newer than %ct for good. It is the landing, not
+    another writer's change, so this session's edit stages (g-115-15993)."""
+    shipped, dirty, stderr = _contest_after_landing(0)
+    assert shipped and "core/config/arch.md" not in dirty, stderr
+
+
+def test_a_row_after_the_landing_still_contests():
+    """Positive control: a change by another session AFTER the landing is live."""
+    shipped, dirty, stderr = _contest_after_landing(30)
+    assert not shipped, stderr
+    assert "core/config/arch.md" in dirty
+    assert f"also-changed-by-another): core/config/arch.md (other: {SID_B[:8]})" in stderr, stderr
+
+
 def _open_window(repo: Path, sid: str, command: str, start: float) -> None:
     """The window bash-agent-inject opens before a command, with a chosen start."""
     d = repo / "agents" / "alpha" / "sessions" / sid / _bash_inflight.DIRNAME

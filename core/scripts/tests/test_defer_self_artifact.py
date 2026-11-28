@@ -124,6 +124,69 @@ def test_grant_verb_advisory_never_refuses_and_a_probe_silences_it():
     assert probed["advisories"] == [] and probed["refuse"] is False
 
 
+#  (2026-11-28): a worker parked the goal on its own draft PR. The defer
+# named only the stored predicate id; the release note bound the PR to the goal's branch.
+SELF_WAIT_RECORD = {
+    "progress_note": (
+        "u1-fold-build-20261119 (alpha, pass 91): outcome 1 built and proven. - Draft PR "
+        "1014 to dev, branch alpha/g-374-2365-fold-mind-usage-into-env-row, head 31245236 "
+        "(base dev beccfdc0). Not READY, no review requested, no merge."),
+    "verification": {"outcomes": [], "checks": [], "preconditions": [
+        {"type": "pr_merged", "id": "pr1014-merged", "repo": "example-owner/example-repo",
+         "pr": 1014}]},
+}
+
+
+def test_a_stored_wait_id_on_the_goals_own_pr_is_refused():
+    for text in ("precondition_unmet:pr1014-merged", "precondition_unmet: pr1014-merged",
+                 "precondition_unmet: pc-2365-window, pr1014-merged"):
+        r = evaluate("g-374-2365", text, goal_record=SELF_WAIT_RECORD)
+        assert r["refuse"] is True, text
+        b = r["bindings"][0]
+        assert b["key"] == "1014" and b["wait"] == "pr1014-merged", text
+        assert b["token"] == "alpha/g-374-2365-fold-mind-usage-into-env-row"
+        assert "stored wait pr1014-merged" in r["reason"]
+    # the id alone decides: the release path writes the defer BEFORE the predicate
+    bare = {"progress_note": SELF_WAIT_RECORD["progress_note"]}
+    assert evaluate("g-374-2365", "precondition_unmet:pr1014-merged", goal_record=bare)["refuse"] is True
+    assert evaluate("g-373-12", "precondition_unmet:pr528-merged", goal_record=CANON_RECORD)["refuse"] is True
+
+
+def test_a_wait_id_that_is_another_goals_pr_or_not_the_gate_is_allowed():
+    # 's live shape: two PRs no line of this record ties to the goal
+    assert evaluate("g-374-2365", "precondition_unmet:pr28-merged,pr16-merged",
+                    goal_record=SELF_WAIT_RECORD)["refuse"] is False
+    # outside the leading id list, or with no prefix, the id is history
+    for text in ("precondition_unmet: the DEV re-run has not happened; pr1014-merged passed",
+                 "precondition_unmet: the DEV window is shut; earlier gates were "
+                 "pc-2365-window, pr1014-merged",
+                 "pr1014-merged is the wait"):
+        assert evaluate("g-374-2365", text, goal_record=SELF_WAIT_RECORD)["refuse"] is False, text
+
+
+def test_a_stored_pr_merged_wait_named_first_is_refused_unless_it_merged():
+    # 's live shape: the first clause names the PR, the record stores its merge
+    rec = {"progress_note": "UNIT (alpha worker Body, 2026-11-13): draft PR 945 -> dev, "
+                            "branch alpha/g-374-1863-once-subgoal-idempotent, head 2eb68c76.",
+           "verification": {"preconditions": [{"type": "pr_merged", "id": "pr-945-merged",
+                                               "repo": "example-owner/example-repo", "pr": 945}]}}
+    text = "precondition_unmet: PR 945 (example-repo -> dev) goes in only at its DEV sequencer TURN."
+    r = evaluate("g-374-1863", text, goal_record=rec)
+    assert r["refuse"] is True and r["bindings"][0]["wait"] == "pr-945-merged"
+    # without the stored wait the clause says nothing about landing, and without the
+    # prefix the first clause is not a stated gate
+    notes_only = {"progress_note": rec["progress_note"]}
+    assert evaluate("g-374-1863", text, goal_record=notes_only)["refuse"] is False
+    unprefixed = text.replace("precondition_unmet: ", "")
+    assert evaluate("g-374-1863", unprefixed, goal_record=rec)["refuse"] is False
+    # a clause that says it merged is history, stored wait or not
+    merged = "precondition_unmet: PR 945 merged at 4bf785a4; waiting on the launch window."
+    assert evaluate("g-374-1863", merged, goal_record=rec)["refuse"] is False
+    # a later clause is not the gate
+    later = "precondition_unmet: the launch window is shut; PR 945 is named for context."
+    assert evaluate("g-374-1863", later, goal_record=rec)["refuse"] is False
+
+
 def test_fail_open_on_bad_input():
     for gid, text, rec in ((None, CANON_DEFER, None), ("not-a-goal", CANON_DEFER, None),
                            ("g-373-12", "", None), ("g-373-12", CANON_DEFER, "garbage")):

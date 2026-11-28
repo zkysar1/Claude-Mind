@@ -50,6 +50,28 @@ through the evaluation below like any other. A past date alone never clears a
 goal — every structured predicate must still pass and the uncovered-gate guard
 still applies.
 
+BOX-LOCAL GATES (g-115-15919). A predicate declaring `box_local: true` (only a JSON
+true does; preconditions.md) has a verdict that depends on WHICH box or agent
+evaluates it, and this sweep's one write, clearing `defer_reason`, is fleet-wide. A
+clear keyed on such a verdict is keyed on the evaluating box. The sweep runs in a
+reducer phase, so a goal pinned by `host_is` to a box that runs only worker Bodies
+failed its pin on the reducer's box at every pass, its defer was never cleared, and
+the selector hid the goal on every box, the pinned one included, until the 120 h
+fail-open (measured on g-374-1709: its structured wait was met and its place passed
+unclaimed with the pinned box's Body free). So the clear decision rests on the
+NON-box-local predicates alone, as recurring-precondition-sweep.py's shelve decision
+does (g-115-11190). The box-local ones are set aside BEFORE evaluation and named on
+the detail row as `box_local_set_aside`. Nothing is dropped: the selector evaluates
+every structured precondition per box at selection, so once the defer is clear the
+goal is offered only where its box-local gates pass. A goal whose structured
+predicates are ALL box-local leaves this sweep nothing it may decide on, and is
+skipped like a free-form defer (counted under `skipped_free_form`, with its own
+reason): "the pin passes on this box" says nothing about the gate the defer text
+names, and which box the reducer happens to run on must not decide whether a
+fleet-wide write fires. The uncovered-gate guard below tests coverage against the
+same decision set, so a gate named only by a set-aside predicate is uncovered and
+that skip fails CLOSED.
+
 EVALUATION IS CONCURRENT, APPLYING IS NOT (g-115-11949). The sweep runs in three
 phases: gather the eligible goals, evaluate their predicates up to --workers
 goals at a time, then decide and apply serially in queue order. Evaluating is
@@ -76,7 +98,8 @@ Exit: always 0 (reporting tool). JSON output:
     "scanned": N,
     "eligible": N,            # defer_reason set + precondition_unmet: prefix + age >= threshold
     "evaluated": N,           # had structured preconditions to evaluate
-    "skipped_free_form": N,   # had no structured preconditions (free-form defer)
+    "skipped_free_form": N,   # had no structured preconditions (free-form defer),
+                              # or only box_local ones ()
     "skipped_uncovered_gate": N,  # all predicates passed, but the defer text
                                   # named a gate none of them mentions
                                   # () — the pre-fix wrong-clear count
@@ -365,6 +388,23 @@ def _recheck_candidate(g, max_age_hours):
     return age_h, pcs_raw, struct_pcs
 
 
+_ALL_BOX_LOCAL_REASON = ("every structured precondition is box_local — its verdict "
+                         "depends on the evaluating box, so a fleet-wide clear cannot "
+                         "rest on it; defer is free-form for this sweep (g-115-15919)")
+
+
+def _split_box_local(struct_pcs):
+    """(decidable, set_aside): `struct_pcs` split on the `box_local` marker.
+
+    Only a JSON `true` marks a predicate box-local, the rule
+    recurring-precondition-sweep.py applies (g-115-11190): "true", 1 or "yes" leave
+    an ordinary predicate, because a marker read loosely would set aside a gate
+    nobody declared box-dependent and the clear would then rest on one test fewer."""
+    decidable = [p for p in struct_pcs if p.get("box_local") is not True]
+    set_aside = [p for p in struct_pcs if p.get("box_local") is True]
+    return decidable, set_aside
+
+
 def _evaluate_goals(pc_lists, workers):
     """evaluate_all over each goal's structured predicates, results in INPUT order.
 
@@ -463,7 +503,11 @@ def main():
     for g in all_goals:
         cand = _recheck_candidate(g, args.max_age_hours)
         if cand is not None:
-            candidates.append((g,) + cand)
+            age_h, pcs_raw, struct_pcs = cand
+            # Box-local predicates are set aside BEFORE evaluation ():
+            # their verdict is this box's, and the clear below is fleet-wide.
+            struct_pcs, box_local_pcs = _split_box_local(struct_pcs)
+            candidates.append((g, age_h, pcs_raw, struct_pcs, box_local_pcs))
     pc_results_by_goal = _evaluate_goals([c[3] for c in candidates], args.workers)
 
     scanned = len(all_goals)
@@ -476,9 +520,13 @@ def main():
     would_clear = []
     details = []
 
-    for (g, age_h, pcs_raw, struct_pcs), pc_results in zip(candidates,
-                                                             pc_results_by_goal):
+    for (g, age_h, pcs_raw, struct_pcs, box_local_pcs), pc_results in zip(
+            candidates, pc_results_by_goal):
         reason = g.get("defer_reason") or ""
+        # Named on every row, so a skip or a clear shows what was left out of it.
+        aside = ({"box_local_set_aside": [{"type": p.get("type"), "id": p.get("id")}
+                                          for p in box_local_pcs]}
+                 if box_local_pcs else {})
 
         if not struct_pcs:
             # Vacuous-truth guard: zero structured predicates ≠ "all pass".
@@ -490,10 +538,12 @@ def main():
                 "source": g["_source"],
                 "age_hours": round(age_h, 1),
                 "action": "skipped",
-                "reason": ("no structured preconditions to evaluate — defer "
+                "reason": (_ALL_BOX_LOCAL_REASON if box_local_pcs else
+                           "no structured preconditions to evaluate — defer "
                            "is free-form, LLM judgment required"),
                 "struct_pc_count": 0,
                 "raw_pc_count": len(pcs_raw),
+                **aside,
             })
             continue
 
@@ -516,6 +566,7 @@ def main():
                      "reason": r.reason}
                     for r in failed
                 ],
+                **aside,
             })
             continue
 
@@ -571,6 +622,7 @@ def main():
                 "all_passed": True,
                 "uncovered_gate_refs": uncovered,
                 "would_have_cleared_pre_fix": True,
+                **aside,
             })
             continue
 
@@ -583,6 +635,7 @@ def main():
             "action": "would_clear",
             "struct_pc_count": len(struct_pcs),
             "all_passed": True,
+            **aside,
         }
         would_clear.append(g["id"])
 

@@ -20,7 +20,9 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      stored with a warning, because it does not withhold the goal (holds_now false).
   3. Reads the goal's full record, exactly one live copy (goal-field-append.py's read).
   4. Builds the new verification from the one it read: the entry with the same id is
-     replaced in place, or the entry is appended. Nothing else changes.
+     replaced in place, or the entry is appended. Nothing else changes. A goal that
+     holds none (null or absent) starts from {outcomes: [], checks: [],
+     preconditions: []} (g-115-16247).
   5. Re-reads just before the write and refuses if verification moved. The daemon's
      field-sha256 compare covers text fields only, so this re-read is the guard here;
      a writer landing in the gap between it and the write is not caught.
@@ -28,14 +30,15 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
   7. Reads back and checks what the write could have broken: verification is an
      object (guard-6581), the entry is stored as given, every other entry is unchanged
      and in order, and PRE minus preconditions equals POST minus preconditions
-     (guard-2444, compared with the PRE read, never with the object built here).
+     (guard-2444, compared with the PRE read, never with the object built here; for a
+     goal that held none, PRE is the empty lists).
 
 Usage:
   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
       (--entry-file <path> | --entry-stdin) [--dry-run]
 
 Exit codes: 0 written, unchanged, or a clean --dry-run; 2 usage or a refused entry;
-3 unsafe read; 4 verification is not an object; 6 the write failed; 7 the read-back
+3 unsafe read; 4 verification is set but is not an object; 6 the write failed; 7 the read-back
 did not match (the PRE object is printed for repair); 9 verification moved before
 the write (nothing written; re-run).
 """
@@ -73,6 +76,9 @@ RC_FIELD_SHAPE = 4
 RC_WRITE_FAILED = 6
 RC_VERIFY_FAILED = 7
 RC_CONCURRENT_MODIFICATION = 9
+
+# Where a goal that holds no verification (null or absent) starts from ().
+NO_VERIFICATION = {"outcomes": [], "checks": [], "preconditions": []}
 
 
 def _die(code: int, msg: str, **extra):
@@ -143,11 +149,12 @@ def verify_post(pre: dict, post, entry: dict) -> "list[str]":
 # --- store access ----------------------------------------------------------------
 
 def _verification_of(goal_id: str, source: str):
+    """The goal's verification object, or None when it holds none (null or absent)."""
     row = _gfa.read_goal(goal_id, source)
     v = row.get("verification")
-    if not isinstance(v, dict):
-        _die(RC_FIELD_SHAPE, f"{goal_id} has no verification object (found {type(v).__name__}); "
-                             "this script amends one, it does not create it")
+    if v is not None and not isinstance(v, dict):
+        _die(RC_FIELD_SHAPE, f"{goal_id} verification is a {type(v).__name__}, not an object "
+                             "(guard-6581); this script will not replace it")
     return v
 
 
@@ -191,7 +198,8 @@ def main(argv=None) -> int:
                        f"withhold the goal for ever: {ev['reason']}", evaluation=ev)
 
     pre = _verification_of(a.goal_id, a.source)
-    new, action = merge_entry(pre, entry)
+    base = NO_VERIFICATION if pre is None else pre
+    new, action = merge_entry(base, entry)
     out = {"ok": True, "goal": a.goal_id, "entry_id": entry["id"], "action": action,
            "holds_now": not ev["passed"], "evaluation": ev, "written": False}
     if ev["passed"]:
@@ -211,7 +219,7 @@ def main(argv=None) -> int:
         _die(RC_WRITE_FAILED, f"aspirations-update-goal.sh rc={res.returncode}: "
                               f"{(res.stderr or res.stdout or '').strip()[:600]}")
     post = _gfa.read_goal(a.goal_id, a.source).get("verification")
-    problems = verify_post(pre, post, entry)
+    problems = verify_post(base, post, entry)
     if problems:
         _die(RC_VERIFY_FAILED, "the read-back does not match: " + "; ".join(problems)
              + ". Restore with the pre_verification object below.", pre_verification=pre)

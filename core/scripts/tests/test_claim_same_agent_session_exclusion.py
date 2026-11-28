@@ -50,7 +50,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -58,15 +57,11 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _daemon_fixture import DaemonFixture  # noqa: E402
+from _daemon_fixture import DaemonFixture, aged_claim_stamp  # noqa: E402
 
 LIVE_SID = "11111111-aaaa-bbbb-cccc-111111111111"
 OTHER_SID = "22222222-dddd-eeee-ffff-222222222222"
 STALE_MINUTES = 60
-
-
-def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _make_world(tmp: Path, *, claimed_by=None, claimed_by_sid=None) -> Path:
@@ -81,7 +76,7 @@ def _make_world(tmp: Path, *, claimed_by=None, claimed_by_sid=None) -> Path:
     }
     if claimed_by is not None:
         goal["claimed_by"] = claimed_by
-        goal["claimed_at"] = _now()
+        goal["claimed_at"] = aged_claim_stamp()
     if claimed_by_sid is not None:
         goal["claimed_by_sid"] = claimed_by_sid
     asp = {

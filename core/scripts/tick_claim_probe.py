@@ -27,6 +27,12 @@ to the loop's integrate, and `noloop` the fast-forward around agents/* files. Th
 treats `held`, `unknown`, a crash or any other output as "log only", which is exactly
 its behaviour before either change. Always exits 0.
 
+A SECOND QUESTION, `--pusher` (g-115-12523): may the tick PUSH the shared branch from this
+box? It prints `pusher` only when an agent is RUNNING here and no worker Body is: that loop's own
+close pushes the branch, and the tick then pushes what that close would have pushed, sooner.
+`worker` (a live worker Body: its loop publishes a worker ref and never the shared branch),
+`noloop` and `unknown` license nothing. Same one-line shape, always exits 0.
+
 WHAT "THIS BOX'S BODY" MEANS. A root cron has no session: no MIND_AGENT, no MIND_SID.
   agent     MIND_AGENT when set, else the ONE agent with a local-paths.conf on this box.
             Zero or several -> unknown, except a box whose every worker Body has ended
@@ -360,6 +366,56 @@ def no_loop(roles, states, ended=None):
                       f"{len(roles)} session(s), none a worker Body")
 
 
+def pusher(roles, states, ended=None):
+    """-> (verdict, evidence): may the out-of-loop tick push the SHARED branch from this box
+    (g-115-12523)? Pure, like decide() and no_loop(), and asked by `--pusher`.
+
+    `pusher` only when a loop whose own close pushes that branch runs here: an agent is RUNNING
+    and no worker Body is. A worker Body never pushes the shared branch (its loop publishes a
+    worker ref and the reducer merges it), so a tick that pushed it from a worker box would carry
+    that Body's commits past the reducer. Every other answer is no licence:
+      worker   a worker Body is live here, so a mixed box stays log-only
+      noloop   no agent is RUNNING, so no loop's close is waiting to push
+      unknown  a manifest cannot be read, or records a role this probe does not know
+
+    roles, states and ended are as in no_loop().
+    """
+    ended = ended or {}
+    live = sorted(sid for sid, role in roles.items() if role == WORKER_ROLE and sid not in ended)
+    if live:
+        return "worker", (f"a worker Body runs here ({live[0][:8]}): its loop publishes a "
+                          f"worker ref, never the shared branch")
+    unread = sorted(sid for sid, role in roles.items() if role is None)
+    if unread:
+        return "unknown", f"session {unread[0][:8]} has a {BODY_MARKER} that cannot be read"
+    odd = sorted(sid for sid, role in roles.items() if role and role not in KNOWN_ROLES)
+    if odd:
+        return "unknown", (f"session {odd[0][:8]} records role {roles[odd[0]]!r}, "
+                           f"which this probe does not know")
+    running = sorted(agent for agent, state in states.items() if state == "RUNNING")
+    if not running:
+        return "noloop", f"no loop runs here: {len(states)} agent(s) configured, none RUNNING"
+    return "pusher", (f"{running[0]} is RUNNING here and no worker Body is, so its own close "
+                      f"pushes the shared branch")
+
+
+def probe_pusher(repo):
+    """-> (verdict, evidence) of pusher() over every agent configured on this box."""
+    import _paths
+    root = Path(_paths.PROJECT_ROOT).resolve()
+    if Path(repo).resolve() != root:
+        return "unknown", f"--repo {repo} is not this script's tree ({root})"
+    confs = [c.parent.name for c in _paths.enumerate_agent_confs()]
+    now = time.time()
+    roles, ended = {}, {}
+    for conf_agent in confs:
+        sessions_root = _paths.agent_sessions_root(conf_agent)
+        roles.update(local_sessions(sessions_root))
+        ended.update(ended_sessions(sessions_root, now))
+    states = {a: agent_state(_paths.agent_dir(a)) for a in confs}
+    return pusher(roles, states, ended)
+
+
 def _goal_status_resolver(world):
     """goal_id -> status via goal-resolve.py (live, archived or evicted), else None."""
     spec = importlib.util.spec_from_file_location("goal_resolve", HERE / "goal-resolve.py")
@@ -425,9 +481,15 @@ def main(argv=None):
                                              "hold a claim, or does no loop run here at all? "
                                              "Prints '<none|noloop|held|unknown> <agent> <evidence>'.")
     ap.add_argument("--repo", required=True, help="the tree the sync tick is about to integrate")
+    ap.add_argument("--pusher", action="store_true",
+                    help="ask instead whether the tick may PUSH the shared branch from this box; "
+                         "prints '<pusher|worker|noloop|unknown> - <evidence>' (g-115-12523)")
     args = ap.parse_args(argv)
     try:
-        verdict, agent, evidence = probe(args.repo)
+        if args.pusher:
+            (verdict, evidence), agent = probe_pusher(args.repo), "-"
+        else:
+            verdict, agent, evidence = probe(args.repo)
     except Exception as e:  # noqa: BLE001 -- any doubt is `unknown`, which keeps the tick log-only
         verdict, agent, evidence = "unknown", "-", f"probe failed: {type(e).__name__}: {e}"
     print(f"{verdict} {agent} {evidence}")

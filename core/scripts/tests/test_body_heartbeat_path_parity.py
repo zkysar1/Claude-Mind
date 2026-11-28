@@ -78,13 +78,12 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from _daemon_fixture import DaemonFixture  # noqa: E402
+from _daemon_fixture import DaemonFixture, aged_claim_stamp  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 
 # parents: [0]=tests [1]=scripts [2]=core [3]=repo root.
@@ -116,10 +115,6 @@ if not AGENT:
     )
 
 
-def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-
-
 def _make_world(tmp: Path) -> Path:
     """World whose single goal is already claimed by AGENT from HOLDER_SID."""
     world = tmp / "world"
@@ -130,7 +125,7 @@ def _make_world(tmp: Path) -> Path:
         "status": "pending", "priority": "MEDIUM", "blocked_by": [],
         "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
         "origin_signal": "user_directive", "participants": ["agent"],
-        "claimed_by": AGENT, "claimed_at": _now(),
+        "claimed_by": AGENT, "claimed_at": aged_claim_stamp(),
         "claimed_by_sid": HOLDER_SID,
     }
     asp = {

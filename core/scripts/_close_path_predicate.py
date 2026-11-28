@@ -21,9 +21,11 @@ import shlex
 import time
 
 # The close machinery a worker meets on its way to a close. A path that names one of these is a read of it.
+# recurring-close.sh joined 2026-11-26: over the 24 h to 19:41Z the eleven worker Bodies read its source 25 times
+# with no pointer, and the two that ran it instead of the Phase 4a close read it 23 of those times.
 CLOSE_FILES = re.compile(
     r"gates/closure_evidence\.py|closure-evidence-gate\.py|closure-evidence-write\.sh"
-    r"|gates/residual_work\.py|verify-preflight\.(?:py|sh)|iteration-close\.sh"
+    r"|gates/residual_work\.py|verify-preflight\.(?:py|sh)|iteration-close\.sh|recurring-close\.sh"
     r"|aspirations-verify/SKILL\.md")
 
 # Commands that print a file's text. A segment led by one of these and naming a close file reads its source.
@@ -46,9 +48,20 @@ PATH_TOOLS = frozenset(("Read", "read_file", "Grep", "grep"))
 QUIET_S = 1200
 STAMP_ENV = "CLOSE_PATH_ADVISORY_STAMP"
 
+# The table and its check lead: over the 24 h to 2026-11-27T08:19Z the eleven worker Bodies read the close sources
+# 394 times, every spell of five or more for an unrelated goal, and 15 of those 25 spells came with no pre-flight run
+# in the hour before; the reads searched for the table's rows (narrative, summary, OUTCOME, outcome_note).
 ADVISORY = (
     "[close-path advisory] Closing your own goal never needs the close gates' source. "
+    "Your evidence table goes in your Phase 3.9 narrative file, one row per verification outcome: "
+    "`OUTCOME <n>: MET — <measured value>. Source: <command + output | path | sha | the two timestamps>` or "
+    "`OUTCOME <n>: NOT MET — <what is missing>; deferred to <goal-id>`. To check it, run: "
+    "bash core/scripts/verify-preflight.sh --goal <goal-id> --source <world|agent> --summary-file <that file> "
+    "(it names every failing row and its fix). "
     "A refused close prints its remedy in its last lines: run that, then re-run the same close. "
+    "A worker Body closes a recurring goal through the same worker-loop Phase 4a call (iteration-close.sh "
+    "--phase verify --status completed): it counts the occurrence and prints CLOSE LANDED, and the goal reads "
+    "pending again by design, so do not re-run it. recurring-close.sh is the reducer's close. "
     "An outcome that waits on someone or something else (a review, a deploy, a partner's reading, a date) "
     "is a release, not a close. The recipe is one paragraph of the worker-loop skill, not of the close gates "
     "or aspirations-verify; print it from the repo root with: "
@@ -68,7 +81,9 @@ READS_KEEP = 100
 
 ESCALATED = (
     "[close-path advisory] This box has read the close scripts' source {n} times in the last hour. A compaction "
-    "erases what those reads found, so reading again repeats them. The close is its own check: run the Phase 4a "
+    "erases what those reads found, so reading again repeats them. To check your evidence table, run: "
+    "bash core/scripts/verify-preflight.sh --goal <goal-id> --source <world|agent> --summary-file <your Phase 3.9 "
+    "narrative file>. The close is its own check: run the Phase 4a "
     "close now. A refused close writes no status, the goal stays open, and its last lines name the remedy: do "
     "that, then run the same close again. An outcome that waits on someone or something else (a review, a deploy, "
     "a partner's reading, a date) is a release, not a close: "

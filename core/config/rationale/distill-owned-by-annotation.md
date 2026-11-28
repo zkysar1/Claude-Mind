@@ -71,6 +71,13 @@ Also load-bearing: match each stem with **more than one spelling** (hyphenated
 and space-separated). A single-spelling match turned a real owner into a
 "no owner" probe artifact.
 
+And each spelling must **stand alone** (g-378-12471): a hit flanked by a letter,
+digit, underscore or hyphen is part of a longer name. A plain substring test gave
+a parent node its child's fold goal, and gave a three-letter stem to any goal
+whose text contained those letters. The limit that remains: a space counts as a
+boundary, so a child name written with spaces still matches the parent's spaced
+form.
+
 ## Why the consumer instruction had to be written down
 
 The producer half shipped first, and a grep for `owned_by` across
@@ -145,7 +152,7 @@ producer and the consumer; each makes at least one new test fail.
 - `sig-229` — the two-census recurrence this annotation exists to end
 - `guard-1555` — archived goals disappear from the live store
 - `guard-2228` — title-only probes miss owners named only in a description
-- `core/scripts/tests/test_distill_owned_by_annotation.py` — the 17 tests pinning
+- `core/scripts/tests/test_distill_owned_by_annotation.py` — the 20 tests pinning
   every constraint above
 - `.claude/skills/tree/SKILL.md` DISTILL step 1 — the consumer
 - `core/config/verify-learning-checks.jsonl` section PU2 — the producer/consumer

@@ -1181,3 +1181,160 @@ def test_the_refusal_counts_old_dirty_files_under_not_blocking():
                         describe=lambda repo, sha: {}, main_checkout=lambda repo: repo)
     assert body["blocking"]["dirty_tracked"] == {"/r": ["a.py"]}
     assert body["not_blocking"]["stale_dirty_tracked"] == 2
+
+
+# ── : a tip may be released only by its OWN probe ─────────────────
+# Tests 2 and 3 of _landed_by_content release the probed tip's whole off-ref
+# ancestry. That ancestry can hold the tip of a DIFFERENT live branch whose
+# content the delivered branch merged and then undid: the delivered branch's NET
+# state is on the ref, the other branch's is not.
+
+
+def _merge_then_undo(tmp_path: Path, b_lives: str = "local",
+                     squash: dict | None = None) -> tuple:
+    """Branch b adds F.txt. Branch s adds G.txt, merges b, then deletes F.txt, so
+    s's NET change is G.txt alone, and that is what lands on origin as a squash
+    (`squash`, G.txt by default). b stays a live branch: local-only, or with
+    b_lives="remote" pushed and unmerged. Returns (clone, shas by role)."""
+    squash = squash or {"G.txt": "g\n"}
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    _git(clone, "checkout", "-q", "-b", "b")
+    (clone / "F.txt").write_text("f\n")
+    _git(clone, "add", "-A"); _git(clone, "commit", "-m", "fix(g-test-10703): F")
+    b_tip = _git(clone, "rev-parse", "HEAD")
+    _git(clone, "checkout", "-q", "master")
+    _git(clone, "checkout", "-q", "-b", "s")
+    (clone / "G.txt").write_text("g\n")
+    _git(clone, "add", "-A"); _git(clone, "commit", "-m", "fix(g-test-10703): G")
+    _git(clone, "merge", "--no-edit", "-q", "b")
+    _git(clone, "rm", "-q", "F.txt")
+    _git(clone, "commit", "-m", "fix(g-test-10703): undo F")
+    roles = {"b_tip": b_tip, "g": _git(clone, "rev-parse", "s~2"),
+             "merge": _git(clone, "rev-parse", "s~1"),
+             "undo": _git(clone, "rev-parse", "s")}
+    _git(clone, "checkout", "-q", "master")
+    if b_lives == "remote":
+        _git(clone, "push", "-q", "origin", "b")
+        _git(clone, "branch", "-q", "-D", "b")
+
+    _land_on_origin(tmp_path, clone, "squash", squash, "s (#4)")
+    _git(clone, "fetch", "-q", "origin")
+    # Setup must reproduce the incident, or the tests below pass against the defect.
+    assert _git(clone, "diff", "--name-only", "master", "s") == "G.txt", (
+        "setup failed: s's net change is not G.txt alone")
+    if "F.txt" not in squash:
+        assert "F.txt" not in _git(clone, "ls-tree", "-r", "--name-only",
+                                   "origin/master").split(), (
+            "setup failed: origin has F.txt, so b's content is delivered")
+    if b_lives == "local":
+        for sha in roles.values():
+            _assert_local_only(clone, sha)
+    else:
+        assert _git(clone, "branch", "-r", "--contains", b_tip) == "origin/b"
+    return clone, roles
+
+
+@pytest.mark.parametrize("b_lives", ["local", "remote"])
+def test_a_live_branch_a_delivered_branch_merged_then_undid_still_blocks(
+        tmp_path, framework_repo, b_lives):
+    """The fresh-eyes finding on a34afd29 (). s's net change landed as a
+    squash, so s's whole off-ref ancestry used to be released with it, and that
+    ancestry holds b's tip: a live branch whose F.txt origin does not have. b's
+    tip must keep blocking; only s's own commits are released."""
+    clone, roles = _merge_then_undo(tmp_path, b_lives)
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    res = evaluate(goal_id="g-test-10703", override=None,
+                   repo_path=framework_repo, world_dir=world)
+    assert res["stranded_would_block"] is True, res["stranded_repos"]
+    finding = res["stranded_repos"][0]
+    assert finding["stranded_commits"] == [roles["b_tip"]], finding
+    # CONTROL: s's own three commits are still released, and b's tip is named
+    # nowhere in the release.
+    assert finding["landed_via"] == {roles["g"]: "patch-equivalent",
+                                     roles["merge"]: "content-on-ref",
+                                     roles["undo"]: "content-on-ref"}, finding
+
+
+@pytest.mark.parametrize("b_first", [True, False])
+def test_ancestry_release_leaves_another_refs_tip_to_its_own_probe_in_either_order(
+        tmp_path, b_first):
+    from gates.uncommitted_work import _landed_by_content
+    clone, roles = _merge_then_undo(tmp_path)
+    own = [roles["g"], roles["merge"], roles["undo"]]
+    candidates = [roles["b_tip"], *own] if b_first else [*own, roles["b_tip"]]
+    landed = _landed_by_content(clone, _REF, candidates)
+    assert roles["b_tip"] not in landed, landed
+    assert sorted(landed) == sorted(own), landed
+
+
+def test_a_tip_whose_own_net_state_is_on_the_ref_is_still_released(
+        tmp_path, framework_repo):
+    """POSITIVE CONTROL () for the exclusion above: "only by its own
+    probe" is not "never". Here origin ALSO has b's F.txt, so b's tip passes
+    its own content probe and is released, and s's commits are released as
+    before."""
+    clone, roles = _merge_then_undo(tmp_path,
+                                    squash={"G.txt": "g\n", "F.txt": "f\n"})
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    res = evaluate(goal_id="g-test-10703", override=None,
+                   repo_path=framework_repo, world_dir=world)
+    assert res["stranded_would_block"] is False, res["stranded_repos"]
+    finding = res["stranded_repos"][0]
+    assert sorted(finding["landed_stranded_commits"]) == sorted(roles.values()), finding
+    assert finding["landed_via"][roles["b_tip"]] == "content-on-ref", finding
+
+
+def test_ancestry_release_fails_closed_when_the_ref_tips_cannot_be_read(
+        tmp_path, monkeypatch):
+    """Tri-state (guard-4009 rule 2): with the refs unlistable, a commit that
+    might be another branch's tip is not provably safe to release through an
+    ancestor, so a probed commit releases ITSELF and nothing beneath it."""
+    import gates.uncommitted_work as uw
+    clone, roles = _merge_then_undo(tmp_path)
+    candidates = [roles["undo"], roles["merge"], roles["g"], roles["b_tip"]]
+    own = [roles["g"], roles["merge"], roles["undo"]]
+    # CONTROL: with the refs readable, s's three commits are released.
+    assert sorted(uw._landed_by_content(clone, _REF, candidates)) == sorted(own)
+
+    real_run = subprocess.run
+
+    def no_ref_listing(args, *a, **k):
+        if "for-each-ref" in args:
+            raise subprocess.TimeoutExpired(args, 1)
+        return real_run(args, *a, **k)
+
+    monkeypatch.setattr(uw.subprocess, "run", no_ref_listing)
+    # The merge commit carries b's F.txt, so it cannot pass its own probe: only
+    # the ancestry release reached it, and that release is what is withheld.
+    assert sorted(uw._landed_by_content(clone, _REF, candidates)) == sorted(
+        [roles["g"], roles["undo"]])
+
+
+def test_a_stale_branch_pointer_inside_a_delivered_branch_keeps_blocking(tmp_path):
+    """The price of the exclusion, measured (). A pointer left at an
+    INTERMEDIATE commit of a delivered branch is the tip of its own live ref, so
+    the delivered tip no longer releases it. Its own probe fails once the branch
+    changed the same path again, so it blocks until the pointer is deleted: the
+    safe direction, and the one a backup branch pays."""
+    from gates.uncommitted_work import _landed_by_content
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    _git(clone, "checkout", "-q", "-b", "s")
+    (clone / "A.txt").write_text("v1\n")
+    _git(clone, "add", "-A"); _git(clone, "commit", "-m", "fix(g-test-10703): v1")
+    mid = _git(clone, "rev-parse", "HEAD")
+    _git(clone, "branch", "backup")
+    (clone / "A.txt").write_text("v2\n")
+    _git(clone, "add", "-A"); _git(clone, "commit", "-m", "fix(g-test-10703): v2")
+    tip = _git(clone, "rev-parse", "HEAD")
+    _git(clone, "checkout", "-q", "master")
+    _land_on_origin(tmp_path, clone, "squash", {"A.txt": "v2\n"}, "s (#5)")
+    _git(clone, "fetch", "-q", "origin")
+
+    assert _landed_by_content(clone, _REF, [tip, mid]) == {tip: "content-on-ref"}
+    # CONTROL: with the pointer gone, the same call releases the intermediate
+    # commit through the tip's ancestry.
+    _git(clone, "branch", "-q", "-D", "backup")
+    assert _landed_by_content(clone, _REF, [tip, mid]) == {
+        tip: "content-on-ref", mid: "content-on-ref"}
+
+

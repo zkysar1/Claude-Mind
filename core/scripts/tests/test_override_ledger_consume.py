@@ -145,6 +145,76 @@ def test_human_render_labels_ratio_not_percent(tmp_path, monkeypatch):
     assert "rate=300" not in text and "300.0%" not in text, "must not render as a percent"
 
 
+def test_firings_override_count_is_the_union_of_legacy_and_segments(tmp_path, monkeypatch):
+    """firings_override_count sums the legacy file AND every dated segment
+    (g-115-7972, defect B). A recount from the legacy file alone reads LOWER
+    than the analyzer for any gate that logged into a segment: that gap was
+    filed as an over-count and was not one."""
+    mod = _load_module()
+    ledger = tmp_path / "override-bypass-ledger.jsonl"
+    firings = tmp_path / "gate-firings.jsonl"
+    segment = tmp_path / "gate-firings-2026-08-17.jsonl"
+    ts = _recent_ts(1)
+    _write_jsonl(ledger, [{"ts": ts, "gate": "gate-A", "agent": "zeta",
+                           "justification": "test-fixture"}])
+    _write_jsonl(firings, [{"ts": ts, "gate_id": "gate-A", "decision": "override"}])
+    _write_jsonl(segment, [
+        {"ts": ts, "gate_id": "gate-A", "decision": "override"},
+        {"ts": ts, "gate_id": "gate-A", "decision": "override"},
+        {"ts": ts, "gate_id": "gate-A", "decision": "block"},
+    ])
+    monkeypatch.setattr(mod, "LEDGER_JSONL", ledger)
+    monkeypatch.setattr(mod, "FIRINGS_JSONL", firings)
+
+    legacy_only = mod._load_firings_override_counts(firings, datetime.now() - timedelta(days=30))
+    assert legacy_only["gate-A"] == 1
+    result = mod.analyze(days=30, gate_filter=None, top_k=10)
+    assert result["per_gate"]["gate-A"]["firings_override_count"] == 3, result["per_gate"]["gate-A"]
+
+
+def test_unmapped_slot_resolves_through_the_current_map():
+    """A bulk record written before override_deadline joined SLOT_TO_GATE_ID
+    lists it under gate_ids_unmapped for good (the ledger is append-only). The
+    consumer resolves it against the current map; only a slot still unmapped
+    keeps the `slot:` marker (g-115-7972, defect C)."""
+    mod = _load_module()
+    rec = {
+        "slots_filled": ["override_signal", "override_deadline", "override_future_unknown_slot"],
+        "gate_ids": ["origin-signal-gate"],
+        "gate_ids_unmapped": ["override_deadline", "override_future_unknown_slot"],
+    }
+    assert mod._record_to_gate_ids(rec) == [
+        "origin-signal-gate", "deadline-date-gate", "slot:override_future_unknown_slot",
+    ]
+
+
+def test_suggestions_skip_slot_keys_and_unexercised_bulk_gates(tmp_path, monkeypatch):
+    """A threshold suggestion needs a gate that was actually overridden
+    (g-115-7972, defect D). A `slot:` key is no gate, and a gate only a bulk
+    fan-out named, with no decision=override firing, was never exercised: both
+    stay in per_gate for visibility and draw no suggestion. A cross-lane gate
+    keeps its suggestion, because its ledger record IS the override event."""
+    mod = _load_module()
+    ledger = tmp_path / "override-bypass-ledger.jsonl"
+    firings = tmp_path / "gate-firings.jsonl"
+    ts = _recent_ts(1)
+    bulk = {"ts": ts, "agent": "zeta", "justification": "insight-trigger conversion (sweep): x",
+            "slots_filled": ["override_signal", "override_offload", "override_future_unknown_slot"],
+            "gate_ids": ["gate-A", "gate-B"],
+            "gate_ids_unmapped": ["override_future_unknown_slot"]}
+    cross = {"ts": ts, "agent": "zeta", "gate": "gate-C",
+             "justification": "stale-claim take-back: prior claim by alpha"}
+    _write_jsonl(ledger, [dict(bulk) for _ in range(3)] + [dict(cross) for _ in range(3)])
+    _write_jsonl(firings, [{"ts": ts, "gate_id": "gate-A", "decision": "override"}])
+    monkeypatch.setattr(mod, "LEDGER_JSONL", ledger)
+    monkeypatch.setattr(mod, "FIRINGS_JSONL", firings)
+
+    result = mod.analyze(days=30, gate_filter=None, top_k=10)
+    assert set(result["per_gate"]) == {
+        "gate-A", "gate-B", "gate-C", "slot:override_future_unknown_slot"}
+    assert {s["gate"] for s in result["suggested_threshold_adjustments"]} == {"gate-A", "gate-C"}
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))

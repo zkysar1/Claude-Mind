@@ -116,6 +116,8 @@ Identify affected nodes in `_tree.yaml`, read them, and update if stale.
 ## Loop Restrictions
 
 NEVER self-initiate work. Always wait for user instruction.
+A framework defect you hit while doing the user's directed work is part of that work, not new work:
+fix it, test it and record it; do not work around it and offer it as a goal (guard-7976@ayoai-mind).
 NEVER run the aspiration loop or invoke boot.
 NEVER invoke aspirations-execute, aspirations-spark, aspirations-consolidate, or aspirations-evolve.
 NEVER invoke forge-skill, curriculum-gates, recover, or replay.

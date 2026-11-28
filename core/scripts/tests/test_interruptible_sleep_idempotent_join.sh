@@ -17,15 +17,18 @@
 #      sleeps and must not be joined by one).
 #
 # Pattern: mirrors test_interruptible_sleep_bgjob_registration.sh -- isolated
-# test agent dir under PROJECT_ROOT/agents, short sleeps, cleanup per case.
+# test agent dir under a tmp agents root (MIND_AGENT_DIR, in its C:/ form on
+# Git Bash; the reasons are in that file's header, ), short sleeps,
+# cleanup per case.
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CORE_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
-PROJECT_ROOT="$(cd "$CORE_SCRIPTS/../.." && pwd)"
-_AGENTS_PARENT_DIR="agents"
-_test_agent_dir() { if [ -n "$_AGENTS_PARENT_DIR" ]; then printf '%s/%s/%s' "$PROJECT_ROOT" "$_AGENTS_PARENT_DIR" "$1"; else printf '%s/%s' "$PROJECT_ROOT" "$1"; fi; }
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+if command -v cygpath >/dev/null 2>&1; then TMP_ROOT="$(cygpath -m "$TMP_ROOT")"; fi
+_test_agent_dir() { printf '%s/agents/%s' "$TMP_ROOT" "$1"; }
 INT_SLEEP="$CORE_SCRIPTS/interruptible-sleep.sh"
 
 PASS_COUNT=0
@@ -50,7 +53,7 @@ case1() {
   local adir; adir="$(_test_agent_dir "$agent")"
   mkdir -p "$adir/session"
   local yaml="$adir/session/background-jobs.yaml"
-  MIND_AGENT="$agent" DRY_SLEEP=1 bash "$INT_SLEEP" 14 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" DRY_SLEEP=1 bash "$INT_SLEEP" 14 >/dev/null 2>&1 &
   local first=$!
   if ! _wait_for_marker "$agent" 8; then
     _fail "case1: marker never appeared for the first DRY launch"
@@ -58,7 +61,7 @@ case1() {
   fi
   local t0 t1 rc=0 out
   t0=$(date +%s)
-  out="$(MIND_AGENT="$agent" DRY_SLEEP=1 bash "$INT_SLEEP" 120 2>/dev/null)" || rc=$?
+  out="$(MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" DRY_SLEEP=1 bash "$INT_SLEEP" 120 2>/dev/null)" || rc=$?
   t1=$(date +%s)
   local ids; ids="$(grep -o 'dry-idle-sleep-[0-9]*' "$yaml" 2>/dev/null | sort -u | wc -l | tr -d ' ')"
   wait "$first" 2>/dev/null
@@ -79,7 +82,7 @@ case2() {
   local dead=$!; wait "$dead" 2>/dev/null
   echo "$dead $(( $(date +%s) + 300 )) dry-idle-sleep-$dead" > "$adir/session/.idle-sleep-active"
   local rc=0 out
-  out="$(MIND_AGENT="$agent" DRY_SLEEP=1 bash "$INT_SLEEP" 3 2>/dev/null)" || rc=$?
+  out="$(MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" DRY_SLEEP=1 bash "$INT_SLEEP" 3 2>/dev/null)" || rc=$?
   local marker_after="absent"; [ -e "$adir/session/.idle-sleep-active" ] && marker_after="present"
   rm -rf "$adir"
   if [ "$rc" = "0" ] && [[ "$out" == *"idle-sleep REGISTERED"* ]] && [[ "$out" != *"JOINED"* ]] && [ "$marker_after" = "absent" ]; then
@@ -95,7 +98,7 @@ case3() {
   local adir; adir="$(_test_agent_dir "$agent")"
   mkdir -p "$adir/session"
   local rc=0 out seen="no" i
-  MIND_AGENT="$agent" EXTERNAL_WAIT=1 bash "$INT_SLEEP" 4 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" EXTERNAL_WAIT=1 bash "$INT_SLEEP" 4 >/dev/null 2>&1 &
   local spid=$!
   for (( i=0; i<8; i++ )); do
     [ -e "$adir/session/.idle-sleep-active" ] && seen="yes"

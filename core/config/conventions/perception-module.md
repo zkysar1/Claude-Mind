@@ -627,6 +627,10 @@ it enforces nothing at write time.
   test that caught the checker's own first defect (a `reason=…$` anchor without
   `re.MULTILINE` matched a decision line only when it was the transcript's last
   line — i.e. it failed nearly every correct reaction).
+- **A whispered line repeated in public** is the one predicate that is not a
+  belief-store write: a `body.sh say` or `shout` call holding a whisper heard BEFORE
+  it fails the verdict and is listed in `whisper_quotes_after` (offsets and the verb,
+  never the words). Rule 7 and its limits: § 9.5.
 
 ### 9.4 Guardrail ids do not cross worlds
 
@@ -635,6 +639,68 @@ guardrail id. **Those ids name DIFFERENT guardrails in this world** (measured:
 `guard-1805@ayoai-mind` here is "fetch before designing against a shared-repo file"). A
 cross-world citation must name the world, or cite the tree node and board
 message instead. Never carry a bare `guard-NNNN` across a world boundary.
+
+### 9.5 A whispered line is private (rule 7)
+
+A chat line the vessel marks as a whisper was said to the mind alone. Rule 7 of
+`.claude/rules/perception-reaction.md` forbids repeating it in a say or a shout;
+this section is the mechanism behind the rule and the checker that reads for it
+(g-382-358).
+
+- **Two markers, read as data.** A `heardChats` row (slice
+  `communicationPerception`) whose `chatType` is `WHISPER`, and a body-log `heard`
+  entry whose `channel` is `whisper`. The value is compared without case, as the
+  producer compares it. A row naming no `chatType`, or one that is not a string, is
+  a SAY and reads as one without error: the producer gives a chat with no type the
+  channel SPEAK (`CommunicationPerceptionVerticle`, `BodyLogHeardWriter.channelOf`),
+  and treating an unmarked row as private would silence every ordinary reply.
+- **Producer state, dated.** Read at Mind-Environment-Server `origin/dev`
+  `00363afa` on 2026-11-25: the body-log entry carries `channel`; the `heardChats`
+  row (`heardChatRow`) carries `sender`, `text` and an optional `eventId` and NO
+  `chatType`, so every frame row reads as a say until the producer's change lands
+  (pull request 1076, open at 04:11Z). That describes those refs at that moment, not
+  any later producer: re-read before leaning on it.
+- **The answer is in kind.** The vessel's speech verbs (`bash ../bin/body.sh`):
+  `say "<text>"` is public, `whisper <to> "<text>"` reaches one addressee,
+  `shout "<text>"` is public and the observer live view hears it. Answer a whisper
+  with `whisper` to its sender; `say` and `shout` may not carry its words, quoted or
+  paraphrased. The text is ONE argument.
+- **On the raw read the rule is the only protection.** The frame's raw slices print
+  every row's text in full (Zak-Code `src/zakcode/session/observation_inbox.py`,
+  `render_observation`) and `core/scripts/body-log-read.py` passes the verb's answer
+  through unchanged: the mind has to be able to read what it heard. The frame's
+  narration leaves chat text out, so it is private by omission. Measured by a recorded
+  run of the real renderer on a window of one WHISPER row, one SPEAK row and one row
+  with no type (`audit-reports/g-382-358/u1-whisper-privacy-20261125/` in the world
+  store): the narration reads the same with and without the marker, and the whispered
+  text appears once, in the raw slice. What the mind then does with that text is the
+  rule's, and the checker below is the only detective layer.
+- **The checker's predicate.** `perception_reaction.py` reports
+  `whisper_quotes_after`: a `body.sh say` or `shout` call, authored by the mind in a
+  shell tool call at a command position, whose words hold a whispered line AFTER the
+  whisper was heard. The words are the call's arguments, read up to the first shell
+  operator or line break outside the quotes. Holding is a match on the whisper's
+  words, ignoring case, punctuation and spacing, and a whisper under three words is
+  not matched (it sits inside any public line). Whispers are read from a delivered
+  frame's JSON and from tool results (a body-log read). Position is the
+  discriminator, as in § 9.3: a say BEFORE the whisper was heard is ordinary work,
+  and a whisper to anyone is the answer, not a leak. A hit fails the verdict with
+  "a say or shout repeats a whispered line (rule 7)" and lists offsets and the verb,
+  never the words: a report that printed them would spread the line it exists to
+  keep.
+- **What it does not show.** A `pass` is silent on a paraphrase, on a call written
+  without its interpreter or path (the vessel documents `bash ../bin/body.sh`), on
+  speech text built by a variable, a command substitution or a pipe, on a whisper that
+  follows the 64th JSON-looking line of its text that fails to decode
+  (`MAX_FAILED_DECODES`: a crafted tool result of 20,000 such lines took 10 s to scan
+  before the cap and 0.04 s after), on a transcript with no frame (`no-perception`,
+  § 9.3), and on a plain-text transcript (no roles, so no authorship: the predicate
+  does not run). A `fail` can be wrong the other way:
+  a line that was ALSO said in the open reads as a quote of the whisper, since the
+  words cannot say which they were drawn from. The predicate and its scope controls
+  are pinned by the `test_rule_7_*` tests, each mutation-proved; the limits are
+  measured by a recorded probe in the evidence folder and are not pinned by a test,
+  except the cap (`test_rule_7_a_crafted_run_of_openers_that_never_decode_costs_bounded_work`).
 
 ---
 
@@ -654,4 +720,4 @@ message instead. Never carry a bare `guard-NNNN` across a world boundary.
 | `Zak-Code/src/zakcode/hooks/__init__.py` | Hook infrastructure for the `code-hook` pack |
 | `Zak-Code/src/zakcode/agent/loop.py` | Context injection and trust boundary for REQUEST_SCOPED perception |
 | `.claude/rules/perception-reaction.md` | The REACTION STEP imperatives — what the mind does with a delivered percept (§ 9) |
-| `core/scripts/perception_reaction.py` | Transcript checker for § 9.2's decision line and § 9.3's belief-write rule |
+| `core/scripts/perception_reaction.py` | Transcript checker for § 9.2's decision line, § 9.3's belief-write rule and § 9.5's whisper rule |

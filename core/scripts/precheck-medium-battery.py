@@ -315,9 +315,12 @@ LANES = (
         "finds": {"counts": ("flagged",), "lists": (), "false": ()},
         # . The four counters measure the corpus scanned and move whenever a
         # defer is written or cleared anywhere; the flagged goals (`no_capture`,
-        # `partial_capture`) are enumerated and stay in the fingerprint.
+        # `partial_capture`) are enumerated and stay in the fingerprint. The rows
+        # the precondition lane covers are not findings ().
         "fp_ignore": ("goals_scanned", "defers_total", "defers_naming_an_id",
-                      "defers_asserting_a_dependency"),
+                      "defers_asserting_a_dependency",
+                      "covered_by_structured_predicates",
+                      "covered_by_structured_predicates_count"),
     },
     {
         # The OTHER population precondition-defer-recheck skips, and the one

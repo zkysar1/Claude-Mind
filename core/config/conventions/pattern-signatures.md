@@ -36,7 +36,7 @@ The LLM NEVER reads or edits `world/pattern-signatures.jsonl` directly. All oper
 | `pattern-signatures-read.sh --summary` | Compact one-liner per signature | — |
 | `pattern-signatures-read.sh --count` | Record count only, as `{"count": N}` | — |
 | `pattern-signatures-add.sh` | Validate + append new signature; prints `content_key` right after `id` | JSON |
-| `pattern-signatures-update.sh <id>` | Validate + replace signature | JSON |
+| `pattern-signatures-update.sh <id> [--expect-key <content_key>]` | Validate + replace signature; `--expect-key` asserts WHICH record the id means | JSON |
 | `pattern-signatures-update-field.sh <id> <field> <value> [--expect-key <content_key>]` | Update single field; `--expect-key` asserts WHICH record the id means | — |
 | `pattern-signatures-record-outcome.sh <id> <outcome>` | Append outcome + recalculate confidence | — |
 | `pattern-signatures-set-status.sh <id> <status>` | Change signature status | — |

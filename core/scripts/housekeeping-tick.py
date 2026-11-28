@@ -85,6 +85,15 @@ LANES
      so it IS gated by `shadow` (a dry run until armed). A box can arm it for
      named agents only in core/logs/housekeeping-armed.json (box_armed), which
      never syncs, so the fleet default stays shadow.
+  T  throwaway agent dirs that tests left under the agents root (g-115-9955): a
+     dir there with no self.md whose name marks a test throwaway (a leading "_",
+     the convention every live creator follows, or a legacy name), untouched for
+     throwaway_agent_dir_age_days (default 3; 0 turns it off) and holding no file
+     git tracks. Each is copied into core/logs/graveyard/agents/<stamp>-.../ with
+     a RECEIPT.json beside the copies, and is removed only after
+     destructive_op_gate.verify_archive, the proof the Bash gate demands, passes
+     for it. It deletes and is NOT gated by `shadow`, for lane W's reason. Any
+     other dir without a self.md is reported and never touched.
   W  working-memory temps for the BOUND agent (wm_temp_hygiene.py sweep --apply): the
      per-writer temps (working-memory.yaml.<8 chars>.tmp) that a writer killed mid-dump
      (SIGTERM, SIGKILL) leaves in its session dirs, at least wm_temp_sweep_age_minutes
@@ -138,6 +147,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -201,6 +211,19 @@ ARMING_NAME = "housekeeping-armed.json"
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
 # Lane F's evidence: the scanner appends one record per run here, box-local.
 STALE_REPORT_NAME = "stale-scanner-report.jsonl"
+# Lane T. A test names its throwaway agent dir with a leading "_" (every live
+# creator does, and the daemon's root resolver skips the prefix the same way,
+# mind_api/src/__main__.py, ).
+# The two bare names are residue from tests that no longer create them.
+THROWAWAY_PREFIX = "_"
+LEGACY_THROWAWAY_NAMES = ("test-agent", "dbg-attr-agent")
+# Outside the agents root and every synced tree, gitignored, purged by nothing:
+# the archive cannot die with the delete (archive-before-delete step 3).
+THROWAWAY_GRAVEYARD_REL = ("core", "logs", "graveyard", "agents")
+# A fixture dir holds a handful of files; anything bigger is not left to a tick.
+LANE_T_MAX_DIRS = 50
+LANE_T_MAX_FILES = 2000
+LANE_T_MAX_BYTES = 50 * 1024 * 1024
 # The notice ignores an older report: the scanner's own freshness window.
 STALE_NOTICE_MAX_AGE_HOURS = 24
 
@@ -223,6 +246,9 @@ DEFAULTS = {
     # Lane W. Working-memory temps this many minutes old or older, in the bound agent's dirs, are
     # archived and removed on every executed tick. 0 disables, the same off-switch shape lanes D-G use.
     "wm_temp_sweep_age_minutes": 120,
+    # Lane T. Throwaway agent dirs untouched this many days are archived and removed on every
+    # executed tick. 0 disables, the same off-switch shape lanes D-G and W use.
+    "throwaway_agent_dir_age_days": 3,
     # A lane whose skip reason is identical on this many consecutive records
     # is flagged (). 0 disables.
     "skip_streak_ticks": 20,
@@ -697,6 +723,203 @@ def run_lane_c(agents_root_fn=None) -> list[dict]:
     except Exception as exc:
         rows.append({"error": str(exc)[:200]})
     return rows
+
+
+# ── Lane T: throwaway agent dirs tests left under the agents root ───────────
+
+def _git_tracked_count(d: Path) -> int | None:
+    """How many files git tracks under d; None when git cannot answer, which the
+    caller reads as "keep" (an unanswered question never authorizes a delete)."""
+    try:
+        proc = subprocess.run(["git", "-C", str(d), "ls-files", "-z"],
+                              capture_output=True, timeout=60)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return len([p for p in proc.stdout.split(b"\0") if p])
+
+
+def _file_rows(d: Path) -> list[dict]:
+    """Every regular file and symlink under d, with its size and sha256 (a link's
+    sha256 is of its target string, the way verify_archive compares links)."""
+    rows = []
+    for dp, _dn, fn in os.walk(d, followlinks=False):
+        for f in fn:
+            ap = Path(dp) / f
+            rel = ap.relative_to(d).as_posix()
+            if ap.is_symlink():
+                text = os.readlink(ap).encode("utf-8", "surrogateescape")
+                rows.append({"path": rel, "symlink": True,
+                             "sha256": hashlib.sha256(text).hexdigest()})
+                continue
+            h = hashlib.sha256()
+            with open(ap, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            rows.append({"path": rel, "bytes": ap.stat().st_size, "sha256": h.hexdigest()})
+    return rows
+
+
+def run_lane_t(cfg: dict, agents_root_fn=None, graveyard: Path | None = None,
+               tracked_fn=None, now: float | None = None) -> dict:
+    """Lane T; never raises: a filesystem fault anywhere reads as verdict error
+    and leaves every dir the body had not yet removed in place."""
+    try:
+        return _lane_t(cfg, agents_root_fn, graveyard, tracked_fn, now)
+    except Exception as exc:
+        return {"verdict": "error", "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+
+def _lane_t(cfg: dict, agents_root_fn, graveyard: Path | None, tracked_fn,
+            now: float | None) -> dict:
+    """Archive and remove the throwaway agent dirs tests left behind.
+
+    WHY (g-115-9955). Tests that run real scripts against the live agents root
+    leave agents/<throwaway>/ behind when they are killed mid-case; before their
+    cleanups landed they left them on every run. Each one is a peer to every
+    cross-agent glob (agents_root().glob("*/...")), a row in the fleet liveness
+    sweep and a 'pruned -- NOT pushed' line in every own-cloud flush, and nothing
+    removed them.
+
+    WHAT QUALIFIES, every condition required: a real dir (never a symlink) with
+    no self.md (init-agent.sh writes one for every agent), a throwaway name, a
+    whole tree untouched for throwaway_agent_dir_age_days (a running test's dir is
+    always fresh), within the size caps, and no file that git tracks (git unable
+    to answer counts as tracked). Any other dir without a self.md is reported in
+    `kept` and never touched: testagent is a sanctioned fixture the suite
+    rebuilds (g-115-4887), and a dir like agents/unknown can hold real writes
+    made under a name the writer failed to resolve.
+
+    THE DELETE HOLDS THE BASH GATE'S PROOF. A script that deletes internally is a
+    stated blind spot of the destructive-op gate (destructive-op-gate.md, Known
+    limits: "its own protocol must hold"). So each dir is copied into a fresh
+    event dir under core/logs/graveyard/agents/, a top-level RECEIPT.json naming
+    every dir is written, and a dir is removed only when
+    destructive_op_gate.verify_archive(target, event dir) passes: every file
+    under the target, re-read at that moment, present in the archive with the
+    same size and sha256. A file that appeared after the copy fails it, so the
+    delete is scoped by what was archived, never by the directory (guard-6946).
+
+    NOT GATED BY `shadow`, for lane W's reason: shadow ships true on every box, so
+    a gated lane would leave the residue everywhere, and nothing is removed that
+    the verified archive does not hold. Off-switch: throwaway_agent_dir_age_days 0.
+    """
+    age_days = float(cfg.get("throwaway_agent_dir_age_days") or 0)
+    if age_days <= 0:
+        return {"verdict": "disabled"}
+    if agents_root_fn is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # The chokepoint lanes D-G use (): a test that did not hand this
+        # lane its own root must never touch the real agents root.
+        return {"verdict": "skipped-under-pytest"}
+    ar = agents_root_fn if agents_root_fn is not None else agents_root
+    tracked = tracked_fn if tracked_fn is not None else _git_tracked_count
+    out: dict = {"removed": [], "kept": [], "failed": [], "archive": None}
+    try:
+        if ar is None:
+            raise RuntimeError("agents root unresolvable (_paths import failed)")
+        root = Path(ar())
+        children = sorted(root.iterdir())
+    except Exception as exc:
+        return {"verdict": "error", "error": str(exc)[:200]}
+    cutoff = (now or time.time()) - age_days * 86400
+    due: list[tuple[Path, int, int]] = []
+    for d in children:
+        name = d.name
+        if d.is_symlink():
+            if d.is_dir():
+                out["kept"].append({"name": name, "reason": "a symlink: never followed or removed"})
+            continue
+        if not d.is_dir() or (d / "self.md").exists():
+            continue
+        if not (name.startswith(THROWAWAY_PREFIX) or name in LEGACY_THROWAWAY_NAMES):
+            out["kept"].append({"name": name, "reason": "no self.md, but not a throwaway name"})
+            continue
+        files, nbytes, newest = _tree_stats(d)
+        if newest >= cutoff:
+            out["kept"].append({"name": name, "reason": f"touched within {age_days:g} days"})
+            continue
+        if files > LANE_T_MAX_FILES or nbytes > LANE_T_MAX_BYTES:
+            out["kept"].append({"name": name, "reason": f"too large for a tick ({files} files, {nbytes} bytes)"})
+            continue
+        n_tracked = tracked(d)
+        if n_tracked is None or n_tracked > 0:
+            out["kept"].append({"name": name, "reason": (
+                "git could not say whether it tracks files here" if n_tracked is None
+                else f"git tracks {n_tracked} file(s) here")})
+            continue
+        due.append((d, files, nbytes))
+    if len(due) > LANE_T_MAX_DIRS:
+        out["deferred"] = len(due) - LANE_T_MAX_DIRS
+        due = due[:LANE_T_MAX_DIRS]
+    out["kept_count"] = len(out["kept"])
+    out["kept"] = out["kept"][:25]
+    if not due:
+        out["verdict"] = "ok"
+        return out
+    try:
+        import destructive_op_gate               # the Bash gate's own proof check
+        verify = destructive_op_gate.verify_archive
+        base = Path(graveyard) if graveyard is not None else PROJECT_ROOT.joinpath(*THROWAWAY_GRAVEYARD_REL)
+        stamp = _dt.datetime.now().strftime("%Y%m%dT%H%M%S")
+        event = base / f"{stamp}-{os.getpid()}-housekeeping-throwaway-agent-dirs"
+        event.mkdir(parents=True, exist_ok=False)
+    except Exception as exc:
+        out.update(verdict="error", error=f"no archive could be started: {str(exc)[:200]}")
+        return out
+    out["archive"] = str(event)
+    entries = []
+    for d, files, nbytes in due:
+        try:
+            rows = _file_rows(d)
+            shutil.copytree(d, event / d.name, symlinks=True)
+            entries.append({"name": d.name, "path": str(d), "files": files,
+                            "bytes": nbytes, "contents": rows, "result": "archived"})
+        except Exception as exc:
+            out["failed"].append({"name": d.name, "stage": "archive", "error": str(exc)[:200]})
+    receipt = {
+        "what": "throwaway agent dirs a test left under the agents root",
+        "why": ("housekeeping-tick lane T (g-115-9955): each dir had no self.md, a "
+                "throwaway name, no file git tracks, and no change for "
+                f"{age_days:g} days"),
+        "when": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "by": f"housekeeping-tick lane T, agent {os.environ.get('MIND_AGENT') or 'unbound'}, "
+              f"host {socket.gethostname()}",
+        "agents_root": str(root),
+        "dirs": entries,
+        "restore": ("Copy <this dir>/<name> back to <agents_root>/<name> (cp -a). These are "
+                    "test fixtures: a restored one is a stray again, and the next tick past "
+                    "the age threshold archives it again."),
+        "status": "archived, removal pending",
+    }
+    receipt_path = event / "RECEIPT.json"
+    try:
+        receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    except Exception as exc:
+        out.update(verdict="error", error=f"RECEIPT not written, nothing removed: {str(exc)[:200]}")
+        return out
+    for e in entries:
+        target = Path(e["path"])
+        ok, why = verify(str(target), str(event))
+        if not ok:
+            e["result"] = f"kept: archive not verified ({why})"
+            out["failed"].append({"name": e["name"], "stage": "verify", "error": why[:200]})
+            continue
+        shutil.rmtree(target, ignore_errors=True)
+        if target.exists():
+            e["result"] = "kept: removal left the dir in place"
+            out["failed"].append({"name": e["name"], "stage": "remove", "error": "dir still present"})
+        else:
+            e["result"] = "removed after a verified archive"
+            out["removed"].append(e["name"])
+    receipt["status"] = f"{len(out['removed'])} of {len(due)} removed"
+    try:
+        receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    except Exception as exc:
+        out["receipt_final"] = f"unwritten: {str(exc)[:200]}"
+    out["removed_count"] = len(out["removed"])
+    out["verdict"] = "ok" if not out["failed"] else "partial"
+    return out
 
 
 # ── Lane D: harness transcript archive ──────────────────────────────────────
@@ -1818,6 +2041,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         lane_a = run_lane_a(shadow, purge_cmd=purge_cmd)
     lane_b = run_lane_b(shadow, cfg, scratch_root=scratch_root)
     lane_c = run_lane_c()
+    lane_t = run_lane_t(cfg)
     lane_d = run_lane_d(cfg, archive_cmd=archive_cmd)
     lane_e = run_lane_e(cfg)
     lane_f = run_lane_f(cfg)
@@ -1848,6 +2072,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_a": lane_a,
         "lane_b": lane_b,
         "lane_c": lane_c,
+        "lane_t": lane_t,
         "lane_d": lane_d,
         "lane_e": lane_e,
         "lane_f": lane_f,
@@ -1934,6 +2159,12 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
                                      "skipped-under-pytest"):
         print(f"[housekeeping-tick] WARN — lane S verdict={lane_s.get('verdict')}; "
               f"session scratch NOT swept this run", file=sys.stderr)
+    # Lane T, on its own channel too. `partial` and `error` left a throwaway dir in place (its
+    # archive, when one was started, is named in the record); the next tick tries again.
+    if lane_t.get("verdict") not in ("ok", "disabled", "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane T verdict={lane_t.get('verdict')}; "
+              f"throwaway agent dirs NOT all swept this run "
+              f"({lane_t.get('error') or lane_t.get('failed')})", file=sys.stderr)
     # Lane W, on its own channel too. Any verdict outside this tuple left a temp in place or
     # went unmeasured; its `skipped` key is what skip_streaks reads.
     if lane_w.get("verdict") not in ("ok", "disabled", "not-applicable-unbound",

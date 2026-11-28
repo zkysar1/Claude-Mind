@@ -22,6 +22,7 @@ import _wake_signals as ws  # noqa: E402
 def _agents(root: Path, *names: str) -> Path:
     for name in names:
         (root / name / "session").mkdir(parents=True)
+        (root / name / "self.md").touch()  # init-agent.sh writes it for every agent
     return root
 
 
@@ -46,6 +47,21 @@ def test_without_arguments_the_cli_behaviour_is_unchanged(tmp_path, monkeypatch)
     assert ws.touch_peer_signals("goal-claim-released") == 1
     assert (root / "bravo" / "session" / "goal-claim-released").exists()
     assert not (root / "alpha" / "session" / "goal-claim-released").exists()
+
+
+def test_a_dir_without_self_md_is_not_a_peer(tmp_path, monkeypatch):
+    """A session/ dir alone is a test fixture's residue, not an agent ():
+    the suite gives the off-roster agents/testagent a session/working-memory.yaml
+    on every run, and before this every board post woke it."""
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    root = _agents(tmp_path / "agents", "alpha", "bravo")
+    (root / "testagent" / "session").mkdir(parents=True)
+    (root / "charlie").mkdir()
+    (root / "charlie" / "self.md").touch()  # identity only, never run on this box
+    assert ws.touch_peer_signals("board-activity", agents_root=root, self_agent="alpha") == 1
+    assert (root / "bravo" / "session" / "board-activity").exists()
+    assert not (root / "testagent" / "session" / "board-activity").exists()
+    assert not (root / "charlie" / "session").exists()
 
 
 def test_under_pytest_the_module_root_is_never_touched(tmp_path, monkeypatch):

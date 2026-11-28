@@ -230,12 +230,15 @@ def _scope_head(cell: str) -> str:
 
 
 _RETIRES_ANCHOR = re.compile(
-    r"retires\b[^.\n]{0,80}?`?user_leg_scope`?\s*\**\s*tokens\**", re.I)
+    r"retires\b[^.\n]{0,80}?`?user_leg_scope`?\s*\**\s*tokens?\b\**", re.I)
 _RETIRES_TOKEN = re.compile(r"(?:\s|,|\*|and\b|the\b)*`([a-z0-9-]+)`")
 
 
 def _retired_scopes(cell: str) -> list:
     """Canonical scope tokens a grant DECLARES it retires, anywhere in its cell.
+
+    The declaration reads "tokens" or the singular "token": a one-scope grant is
+    written in the singular, and such a row stayed `unkeyed` until g-115-3894.
 
     `.claude/rules/reclaim-routed-work.md` rule 4 asks grant authors to name the
     specific `user_leg_scope` token a grant invalidates, in machine-findable

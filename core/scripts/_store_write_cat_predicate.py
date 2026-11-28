@@ -37,7 +37,8 @@ _STORE_VERBS = (
 STORE_WRITE_WRAPPERS = frozenset(
     {f"{fam}-{verb}.sh" for fam in _STORE_FAMILIES for verb in _STORE_VERBS}
     | {
-        "goal-field-append.sh", "goal-precondition-set.sh", "board-post.sh",
+        "goal-field-append.sh", "goal-deferred-outcome-append.sh", "goal-precondition-set.sh",
+        "board-post.sh",
         "peer-board-post.sh", "cross-world-post.sh", "meta-set.sh", "wm-set.sh",
         "wm-append.sh", "verified-wm-set.sh", "mind-append.sh", "mind-set.sh",
         "mind-write.sh", "store-field-append.sh", "tree-update.sh",

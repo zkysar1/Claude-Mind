@@ -4623,6 +4623,14 @@ def pull_sweep(be, *, only_root=None, dry_run=False):
              "multipart_deferred": 0, "errors": 0, "pulled_files": [],
              "skipped_machine_local": 0, "skipped_eager_excluded": 0,
              "skipped": None}
+    if only_root is not None and only_root not in _BOOTSTRAP_ROOTS:
+        # A root outside the scope above resolves to an EMPTY root set; the
+        # sweep then reported "scanned 0" at rc 0, which reads as "nothing
+        # diverged" ( F7-a). Refuse it by name instead.
+        stats["refused"] = (f"root {only_root!r} is not pull-swept (scope is "
+                            f"{', '.join(_BOOTSTRAP_ROOTS)}); nothing was examined")
+        stats["skipped"] = stats["refused"]
+        return stats
     if stats["backend"] != "own-cloud":
         stats["skipped"] = "local backend (no-op)"
         return stats
@@ -4892,6 +4900,9 @@ def main() -> int:
         stats = fn(be, only_root=args.root, dry_run=args.dry_run)
         dt = time.time() - t0
         tag = "pull-sweep" if args.pull_sweep else "pull"
+        if stats.get("refused"):
+            print(f"[{tag}] REFUSED: {stats['refused']}", file=sys.stderr)
+            return 2
         if stats.get("skipped"):
             print(f"[{tag}] skipped: {stats['skipped']}")
             return 0

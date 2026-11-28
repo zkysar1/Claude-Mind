@@ -19,6 +19,19 @@
 #   bash core/scripts/worker-own-merge.sh start     # fetch, merge --no-commit origin/main
 #   bash core/scripts/worker-own-merge.sh continue   # after manual resolution, test + commit + push
 #   bash core/scripts/worker-own-merge.sh abort      # cancel the merge
+#   bash core/scripts/worker-own-merge.sh clear-leftovers <path>...
+#                     # archive, then restore to HEAD, uncommitted leftovers of an
+#                     # EARLIER unit that block the integrate (dirty-defer shape)
+#
+# clear-leftovers (): a dirty-defer on a worker Body's own checkout is
+# the Body's alone to clear: the reducer cannot reach it, so routing it there
+# stranded a Body 12 h and 434 commits behind (2026-11-27). Each path is
+# copied (worktree, index, diff against HEAD) with SHA256SUMS and a RECEIPT.md
+# under <agent dir>/temp/checkout-leftovers-<stamp>/ (.archive-marker first, so
+# the temp purge keeps it), the copies are verified against their sources, and
+# only then is the path restored to HEAD (an untracked or added path is
+# removed). A path changed by the unit the Body holds is committed with that
+# unit instead. Shared-store paths (agents/**, .mind-data/**) are refused.
 #
 # Exit codes:
 #   0  success (CLEAN, DONE, or ABORT)
@@ -60,15 +73,17 @@ CMD="${1:-}"
 shift 2>/dev/null || true
 
 case "$CMD" in
-  start|continue|abort) ;;
+  start|continue|abort|clear-leftovers) ;;
   *)
-    log "usage: worker-own-merge.sh {start|continue|abort}"
+    log "usage: worker-own-merge.sh {start|continue|abort|clear-leftovers <path>...}"
     log "  start     fetch origin/main + merge --no-commit --no-ff"
     log "  continue  after resolution: test + commit + push carrier"
     log "  abort     cancel the in-progress merge"
+    log "  clear-leftovers <path>...  archive, then restore to HEAD, an earlier unit's leftovers"
     exit 1
     ;;
 esac
+LEFTOVER_PATHS=("$@")
 
 # --- Helpers ----------------------------------------------------------------
 GITDIR="$(git -C "$REPO" rev-parse --git-dir 2>/dev/null)"
@@ -473,9 +488,155 @@ _do_abort() {
   exit 0
 }
 
+# --- clear-leftovers () ------------------------------------------
+_flat() { printf '%s' "$1" | sed 's|/|__|g'; }
+
+_write_leftover_receipt() {  # $1 = archive dir, $2 = status
+  {
+    echo "# RECEIPT: worker-own-merge.sh clear-leftovers"
+    echo
+    echo "- when: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "- agent: $AGENT, session: $SID"
+    echo "- checkout: $REPO at HEAD $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')"
+    echo "- status: $2"
+    echo "- why: uncommitted leftovers of an earlier unit blocked this checkout's integrate"
+    echo "  (dirty-defer); only the Body that owns a checkout can clear it (g-115-16338)"
+    echo
+    echo "## Paths (path, in HEAD, in index)"
+    sed 's/^/    /' "$1/PATHS.tsv" 2>/dev/null || true
+    echo
+    echo "## Files"
+    echo "<flat> is the path with / written as __. <flat>.worktree is the working-tree file as it was,"
+    echo "<flat>.index the staged blob, <flat>.headdiff 'git diff HEAD' for the path. SHA256SUMS covers them."
+    echo
+    echo "## Restore (into a checkout you mean to change, never mid-merge)"
+    echo "    cp <flat>.worktree <path>      # the working-tree content back"
+    echo "    git apply <flat>.headdiff      # or the change re-applied on top of HEAD"
+  } > "$1/RECEIPT.md"
+}
+
+_do_clear_leftovers() {
+  _require_worker_context
+  if _merge_in_progress || _rebase_in_progress; then
+    log "REFUSED — a merge or rebase is in progress: finish or abort it first."
+    exit 1
+  fi
+  if [ "${#LEFTOVER_PATHS[@]}" -eq 0 ]; then
+    log "REFUSED — name the leftover path(s): the 'git blocked on:' paths the pull printed."
+    exit 1
+  fi
+  local p f bad=() dirty=()
+  for p in "${LEFTOVER_PATHS[@]}"; do
+    case "$p" in
+      ''|/*|..|../*|*/..|*/../*) bad+=("$p (not a path inside the checkout)"); continue ;;
+    esac
+    if _is_shared_store_path "$p"; then
+      bad+=("$p (a shared store: escalate it, never clear it)")
+    elif [ -d "$REPO/$p" ]; then
+      bad+=("$p (a directory: name its files)")
+    fi
+  done
+  if [ "${#bad[@]}" -gt 0 ]; then
+    log "REFUSED — nothing cleared:"
+    for p in "${bad[@]}"; do log "  $p"; done
+    exit 1
+  fi
+  for p in "${LEFTOVER_PATHS[@]}"; do
+    if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=all -- "$p" 2>/dev/null)" ]; then
+      dirty+=("$p")
+    else
+      log "already clean, nothing to clear: $p"
+    fi
+  done
+  if [ "${#dirty[@]}" -eq 0 ]; then
+    log "OWN-MERGE NOTHING-TO-CLEAR"
+    exit 0
+  fi
+
+  local root adir
+  if [ -n "${WORKER_OWN_MERGE_ARCHIVE_ROOT:-}" ]; then
+    root="$WORKER_OWN_MERGE_ARCHIVE_ROOT"
+  elif declare -F agent_dir >/dev/null 2>&1; then
+    root="$(agent_dir "$AGENT")/temp"
+  else
+    log "REFUSED — the agent dir is unresolvable, so there is nowhere to archive; nothing cleared."
+    exit 1
+  fi
+  if ! _treelock_check; then
+    exit 1
+  fi
+  _treelock_acquire
+  trap _treelock_release EXIT
+  mkdir -p "$root"
+  adir="$(mktemp -d "$root/checkout-leftovers-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"
+  # The marker FIRST: the temp purge keeps a directory that carries one.
+  echo "worker-own-merge clear-leftovers archive: RECEIPT.md names the paths and how to restore" \
+    > "$adir/.archive-marker"
+
+  local inhead inindex
+  for p in "${dirty[@]}"; do
+    f="$(_flat "$p")"
+    inhead=0; git -C "$REPO" cat-file -e "HEAD:$p" 2>/dev/null && inhead=1
+    inindex=0; git -C "$REPO" ls-files --error-unmatch -- "$p" >/dev/null 2>&1 && inindex=1
+    if [ -e "$REPO/$p" ] || [ -L "$REPO/$p" ]; then cp -P -p -- "$REPO/$p" "$adir/$f.worktree"; fi
+    if [ "$inindex" = 1 ]; then git -C "$REPO" show ":$p" > "$adir/$f.index"; fi
+    if [ "$inhead" = 1 ]; then git -C "$REPO" diff HEAD -- "$p" > "$adir/$f.headdiff"; fi
+    printf '%s\t%s\t%s\n' "$p" "$inhead" "$inindex" >> "$adir/PATHS.tsv"
+  done
+  ( cd "$adir" && find . -maxdepth 1 -type f \( -name '*.worktree' -o -name '*.index' -o -name '*.headdiff' \) \
+      -printf '%f\0' | sort -z | xargs -0 -r sha256sum -- > SHA256SUMS )
+
+  # Verify every copy against its source BEFORE anything is restored.
+  local mismatch=()
+  for p in "${dirty[@]}"; do
+    f="$(_flat "$p")"
+    if [ -f "$REPO/$p" ] && ! cmp -s -- "$REPO/$p" "$adir/$f.worktree"; then
+      mismatch+=("$p (worktree)")
+    fi
+    if git -C "$REPO" ls-files --error-unmatch -- "$p" >/dev/null 2>&1 \
+       && ! git -C "$REPO" show ":$p" | cmp -s - "$adir/$f.index"; then
+      mismatch+=("$p (index)")
+    fi
+  done
+  if ! ( cd "$adir" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1 ); then
+    mismatch+=("SHA256SUMS")
+  fi
+  if [ "${#mismatch[@]}" -gt 0 ]; then
+    _write_leftover_receipt "$adir" "archive did not match its sources; nothing restored"
+    log "REFUSED — the archive does not match its sources, so nothing was restored: ${mismatch[*]}"
+    log "  archive: $adir"
+    exit 1
+  fi
+
+  local failed=()
+  for p in "${dirty[@]}"; do
+    if git -C "$REPO" cat-file -e "HEAD:$p" 2>/dev/null; then
+      git -C "$REPO" checkout -q HEAD -- "$p" || failed+=("$p")
+    else
+      git -C "$REPO" rm -q --cached --ignore-unmatch -- "$p" >/dev/null 2>&1 || true
+      rm -f -- "$REPO/$p" || failed+=("$p")
+    fi
+    if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=all -- "$p" 2>/dev/null)" ]; then
+      failed+=("$p (still dirty)")
+    fi
+  done
+  if [ "${#failed[@]}" -gt 0 ]; then
+    _write_leftover_receipt "$adir" "archived; restore incomplete: ${failed[*]}"
+    log "OWN-MERGE CLEAR-INCOMPLETE: ${failed[*]}"
+    log "  archive + RECEIPT.md: $adir"
+    exit 1
+  fi
+  _write_leftover_receipt "$adir" "archived, verified, restored to HEAD"
+  log "OWN-MERGE CLEARED ${#dirty[@]} leftover path(s): ${dirty[*]}"
+  log "  archive + RECEIPT.md: $adir"
+  log "  next: bash core/scripts/iteration-push.sh --no-push   # the pull, now unblocked"
+  exit 0
+}
+
 # --- Dispatch ---------------------------------------------------------------
 case "$CMD" in
   start)    _do_start    ;;
   continue) _do_continue ;;
   abort)    _do_abort    ;;
+  clear-leftovers) _do_clear_leftovers ;;
 esac

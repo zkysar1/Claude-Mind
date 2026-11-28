@@ -468,6 +468,9 @@ def _seed_active(meta_dir, experiments):
     (meta_dir / "experiments" / "active-experiments.yaml").write_text(
         yaml.safe_dump({"experiments": experiments}, sort_keys=False),
         encoding="utf-8")
+    # create refuses a strategy file that is not on disk (strategy_not_found).
+    (meta_dir / "goal-selection-strategy.yaml").write_text(
+        yaml.safe_dump({"weights": {"novelty": 0.5}}), encoding="utf-8")
 
 
 def _create_body():
@@ -485,6 +488,12 @@ def test_experiment_create_retry_re_mints_id_against_peer_write(
     the pre-conflict list, so the peer's experiment vanishes.
     """
     _seed_active(meta_dir, [])
+    # create() refuses a missing strategy file (and an unresolvable field) AFTER
+    # its max_concurrent early-return (), so a test that must reach the
+    # retry path seeds the file _create_body names. Without it the request dies
+    # at 400 strategy_not_found and the conflict-retry cycle never runs.
+    (meta_dir / "goal-selection-strategy.yaml").write_text(
+        "weights:\n  novelty: 1.0\n", encoding="utf-8")
     monkeypatch.setattr(EX, "_config",
                         lambda ctx: {"experiments": {"max_concurrent": 10}})
 

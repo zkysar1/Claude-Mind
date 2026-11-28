@@ -414,8 +414,11 @@ def find_unreferenced_daemon_pids(project_root: Path) -> list:
     time; a later one at 3.7 GB RSS that OOM-killed a close mid-verify) and the
     guard-6980 one (ten orphans over 18h holding ~4.25 GB).
 
-    Census via `ps -eo pid=,args=` with the match done in PYTHON, deliberately NOT
-    via `pgrep -f`:
+    Census via `ps -ww -eo pid=,args=` with the match done in PYTHON, deliberately NOT
+    via `pgrep -f`. `-ww` lifts the width cap: without it ps cuts each line at
+    $COLUMNS, which a Python parent that imported readline (pytest 9 does at startup)
+    hands every child as 80, and the module token ends the argv (g-115-16124). The
+    `pgrep -f` reasons:
       * guard-1238 direction 1 (PHANTOM-ALIVE): a `pgrep -f mind_api.src` self-
         matches whenever the pattern is in the probing command line. Here the
         matching happens in-process and `os.getpid()` is dropped explicitly.
@@ -441,7 +444,7 @@ def find_unreferenced_daemon_pids(project_root: Path) -> list:
 
     try:
         out = subprocess.run(
-            ["ps", "-eo", "pid=,args="],
+            ["ps", "-ww", "-eo", "pid=,args="],
             capture_output=True, text=True, timeout=10,
         ).stdout
     except Exception:  # noqa: BLE001 -- no ps (Windows), timeout, permissions

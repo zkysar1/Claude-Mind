@@ -12,7 +12,7 @@ birth-skills nodes). Why each piece looks the way it does: `core/config/rational
 |---|---|
 | Default | absent file, absent line, or any other value: the fleet loop. No Mind changes until it is written. |
 | Reader | `bash core/scripts/loop-profile-get.sh [<agent-dir>]` prints `game-character` or `fleet`. Pure bash; the one reader. |
-| Writer | the vessel, once, at the Mind's birth (per-character Minds only), after `init-agent.sh`, which rewrites profile.yaml on a first boot. The framework never writes it. |
+| Writer | the vessel, for per-character Minds only: at the Mind's birth, after `init-agent.sh` (which rewrites profile.yaml on a first boot), and on a later boot while the profile names no loop, then this line alone. The framework never writes it. |
 
 The line is a plain scalar: quotes and a trailing comment are allowed, indentation is not.
 
@@ -268,9 +268,12 @@ fleet loop has the same gap with a queue of time-gated goals: g-115-9350 owns bo
 
 | Key | Read by | Written by |
 |---|---|---|
-| `loop_profile` | loop-profile-get.sh (/start, stop-hook.sh, postcompact-restore.sh) | the vessel, at birth |
+| `loop_profile` | loop-profile-get.sh (/start, stop-hook.sh, postcompact-restore.sh) | the vessel, at birth or, while absent, on a later boot |
 | `body_skill` | character-next.sh --first | the vessel (or the seed), at birth |
 | `urgent_kinds` | character-next.sh --first (display only) | the seed, at birth |
+
+A line added on a later boot comes alone: the Mind has no `body_skill`, so its first context says
+so and names the default urgent kinds. Neither stops the loop.
 
 ## 8. Premises
 

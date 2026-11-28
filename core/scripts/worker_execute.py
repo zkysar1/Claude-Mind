@@ -1973,6 +1973,7 @@ def _rank_after_meta_init(agent):
 
 _ASPIRATIONS_QUERY = Path(__file__).resolve().parent / "aspirations-query.sh"
 _ASPIRATIONS_RELEASE = Path(__file__).resolve().parent / "aspirations-release.sh"
+_ASPIRATIONS_UPDATE_GOAL = Path(__file__).resolve().parent / "aspirations-update-goal.sh"
 
 
 def held_claims(sid):
@@ -1986,6 +1987,7 @@ def held_claims(sid):
     with the first never worked). Returns [] when the session holds nothing and
     None when the store gives no answer, so the caller walks as before.
     """
+    import held_progress
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     try:
         proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_QUERY), "--goal-field", "claimed_by_sid",
@@ -2000,8 +2002,9 @@ def held_claims(sid):
              "title": r.get("title"), "claimed_at": r.get("claimed_at"), "verdict": "held",
              # claim-role-recheck's judge, read by hand_back_reducer_only below
              "role": _verdict_word(goal_eligibility(r.get("skill"), r.get("executable_by_role"))),
-             # the record's last write, read by hand_back_unmoved below
+             # the record's last write and what it says, read by hand_back_unmoved below
              "last_modified": r.get("last_modified"),
+             "content_fp": held_progress.fingerprint(r),
              # claim-top names no landed commits for a recurring goal (landed_hint below)
              "recurring": bool(r.get("recurring")),
              "next": "you already hold this goal: do NOT claim it or any other; "
@@ -2110,6 +2113,14 @@ def _fresh_goal_record(gid, source):
 # 2026-11-23) does: the close is checked against every outcome in it.
 ENTRY_BRIEF_TARGET = 28_000
 ENTRY_BRIEF_STEPS = ((2_500, 5_000), (1_500, 3_500), (1_000, 2_500), (600, 1_500))
+# claim-top prints this just before CLAIMED. A claim starts a new unit, and a plan left open from
+# the unit before is not its plan, yet the vessel sends that plan with every request. Measured
+# 2026-11-27 on 11 worker Bodies over 598 compactions since 11-24: at 107 of the 481 whose plan
+# named a goal, it named only goals other than the unit being worked. One Body kept an earlier
+# goal's open plan across a new claim; its next two compaction summaries named that goal and it
+# re-planned around it for 95 min, though both post-compaction banners named its claim.
+NEW_UNIT_PLAN_LINE = ("PLAN: {gid} is a new unit. A plan or todo list left from an earlier unit is "
+                      "not its plan: start {gid} with a new plan of its own steps.")
 ENTRY_BRIEF_LIST_END = 2       # the newest entries of a long list field (release_negatives)
 _APPENDED_HEADER = re.compile(r"(?m)^\[appended:[^\]\n]{1,160}\]")
 _ENTRY_BRIEF_CMD = "py -3 core/scripts/worker_execute.py entry-brief"
@@ -2263,6 +2274,45 @@ def _print_field_span(record, field, span):
     return 0
 
 
+def _small_window_session():
+    """True when the selector's own view of this runner is readable and lacks large-context.
+    An unreadable view is not small, so it routes nothing (rb-1028: never hide a goal on a
+    probe failure)."""
+    try:
+        from _runner_capabilities import load_runner_capabilities
+        caps = load_runner_capabilities()
+    except Exception:
+        return False
+    return bool(caps) and "large-context" not in caps
+
+
+def _route_to_large_context(rec, gid, source):
+    """Just before a held-progress hand-back from a session below large-context, add that
+    capability to the goal's requires_capability, so the selector next offers the goal only
+    to a session whose window is LARGE_CONTEXT_MIN_TOKENS or more. Release rows and closes,
+    2026-11-20 to 11-27: 21 hand-backs came from 131k sessions, and of the 11 goals among
+    them that closed later, 200k+ sessions closed 10; the 131k sessions that took one next
+    mostly handed it back again (g-318-155 three times, g-376-413 twice). Skipped for
+    per-box work (a box_local precondition) and when the goal already requires it. True
+    only when the write landed."""
+    from _runner_capabilities import goal_required_capabilities
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    have = goal_required_capabilities(rec)
+    ver = rec.get("verification")
+    pcs = ver.get("preconditions") if isinstance(ver, dict) else None
+    if "large-context" in have or any(isinstance(p, dict) and p.get("box_local")
+                                      for p in (pcs if isinstance(pcs, list) else [])):
+        return False
+    try:
+        proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_UPDATE_GOAL), "--source", source, gid,
+                                       "requires_capability",
+                                       json.dumps(sorted(have | {"large-context"}))),
+                              capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0
+
+
 def hand_back_unmoved(held, sid, agent):
     """(rows still held, ids handed back): on a worker Body with the held-progress trial on,
     warn about each held goal whose record has stood unchanged through held_progress.WARN_AFTER
@@ -2272,9 +2322,7 @@ def hand_back_unmoved(held, sid, agent):
     before a release the record is read again: the release runs only while this session
     still holds the goal with its record unchanged (guard-5423). A failed read or release
     keeps the row held. The box records the hand-back so its own walk does not offer the
-    goal again inside held_progress.COOLDOWN_HOURS. With the time trial on as well, the hours
-    since the base warn and hand back on their own (held_progress.WARN_AFTER_HOURS and
-    HANDBACK_AFTER_HOURS), however few the compactions.
+    goal again inside held_progress.COOLDOWN_HOURS.
     """
     import held_progress
     if not (os.environ.get("BODY_WM_PATH") and sid and agent):
@@ -2290,13 +2338,16 @@ def hand_back_unmoved(held, sid, agent):
         box = ""
     keep, gone = [], []
     freezing = held_progress.freeze_on(state_dir)
-    wall = held_progress.wall_on(state_dir)
+    small = None  # this session's window, read once and only when a hand-back is due
     for row in held:
         gid, source = str(row.get("goal_id")), row.get("source") or "world"
         changed = row.get("last_modified")
+        # A write that left the record saying what it said does not restart the count.
+        base = held_progress.content_base(session_dir, "walk", gid, row.get("claimed_at"),
+                                          row.get("content_fp"), changed, now)
         try:
             word, n, hours, since = held_progress.check(session_dir, gid, row.get("claimed_at"),
-                                                        changed, now, freezing, wall)
+                                                        base, now, freezing)
         except OSError as exc:
             print(f"[select-walk] held-progress check of {gid} skipped: the compaction log is "
                   f"unreadable ({exc})", file=sys.stderr)
@@ -2305,7 +2356,7 @@ def hand_back_unmoved(held, sid, agent):
             keep.append(row)
             if word == "warn":
                 print("[select-walk] " + held_progress.warning(gid, source, n, hours, since,
-                                                               frozen=freezing, wall=wall),
+                                                               frozen=freezing),
                       file=sys.stderr)
             continue
         # The fresh read guards the release (guard-5423): the same holder, and no write since
@@ -2323,8 +2374,12 @@ def hand_back_unmoved(held, sid, agent):
                 if freezing else
                 f"compacted {n} times over {hours:.1f} h while this record stayed unchanged "
                 f"(last change {since}) and wrote no progress into it")
+        if small is None:
+            small = _small_window_session()
+        routed = (" It now requires large-context (a 200k+ token window)."
+                  if small and _route_to_large_context(rec, gid, source) else "")
         reason = (f"handed back by the held-progress check: session {sid[:8]} on {box or 'unknown'} "
-                  f"{what}. Next holder: read "
+                  f"{what}.{routed} Next holder: read "
                   f"progress_note first; if the goal waits on something outside it, release it "
                   f"with --reason-kind not-due and the command whose output shows it is ready.")[:500]
         try:
@@ -2346,10 +2401,17 @@ def hand_back_unmoved(held, sid, agent):
         except (OSError, TypeError, ValueError) as exc:
             print(f"[select-walk] the hand-back ledger write failed ({exc}): this box may be "
                   f"offered {gid} again; do not claim it", file=sys.stderr)
+        # The one moment the Body still holds what it found (: two hand-backs on
+        # 2026-11-26 left the next holder an empty progress_note). The marker is per claim, so
+        # a re-run after a compaction is a no-op in goal-field-append.
+        marker = "handback-" + "".join(ch for ch in str(since) if ch.isalnum()) + f"-c{n}"
         print(f"[select-walk] HANDED BACK {gid}: it went {n} compactions of this session "
               f"({hours:.1f} h) without a close or a release, so this worker released it "
               f"(--reason-kind other). Do not claim it again: this box's walk leaves it out "
-              f"for {held_progress.COOLDOWN_HOURS:g} h. " + held_progress.not_yours({gid: now}),
+              f"for {held_progress.COOLDOWN_HOURS:g} h. One write on it is still yours, first: "
+              f"leave the next holder one line of what you found and what is next: bash "
+              f"core/scripts/goal-field-append.sh --source {source} {gid} progress_note {marker} "
+              f"\"<what you found; what is next>\". Then: " + held_progress.not_yours({gid: now}),
               file=sys.stderr)
     return keep, gone
 
@@ -2684,14 +2746,16 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
             print(cerr.rstrip("\n"), file=sys.stderr)
         if crc == 0:
             hint = "" if row.get("recurring") else landed_hint(goal_id)
+            plan = NEW_UNIT_PLAN_LINE.format(gid=goal_id)
             if cout.strip():
                 # The record gets the room the lines already known take off ENTRY_BRIEF_TARGET,
                 # so the cut never takes the CLAIMED line (see ENTRY_BRIEF_TARGET).
-                room = ENTRY_BRIEF_TARGET - sum(len(s) + 1 for s in (err, cerr, hint) if s)
+                room = ENTRY_BRIEF_TARGET - sum(len(s) + 1 for s in (err, cerr, hint, plan) if s)
                 print(_claim_output(cout.strip(), source, room))
             if hint:
                 print(hint)
             _resume_if_parked(agent, sid)
+            print(plan)
             print(f"CLAIMED {goal_id}")
             return 0
         why = _refusal_code(cerr) or _refusal_code(cout)
@@ -3172,7 +3236,8 @@ def _main(argv=None) -> int:
                   "answer); walking as before. If you claimed a goal earlier in this "
                   "session, work it and do not claim another (g-115-13227)", file=sys.stderr)
         elif held:
-            print("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in held) + "\n]")
+            print("[\n" + ",\n".join(json.dumps({k: v for k, v in r.items() if k != "content_fp"},
+                                                ensure_ascii=False) for r in held) + "\n]")
             names = ", ".join(f"{r['goal_id']} (claimed {r['claimed_at']})" for r in held)
             print(f"[select-walk] HELD: this session already holds {names}. Work what you "
                   f"hold: do NOT claim another goal and do NOT re-claim a held one. Go to "

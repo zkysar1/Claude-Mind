@@ -1302,6 +1302,19 @@ def append_slot(ctx) -> "Response":  # type: ignore[name-defined]
         except ValueError as e:
             return Response.error(400, "validation_failed", str(e))
 
+    # : the slot's two consumers index fields (node_key, created), so a
+    # bare string is refused here instead of crashing a sweep later, and an entry
+    # filed without `created` gets the append time (the true filing time, not a
+    # backfill) so the sweep's auto-resolve compare can run. TWIN of core/scripts/wm.py.
+    if slot == "knowledge_debt":
+        if not isinstance(item, dict):
+            return Response.error(
+                400, "validation_failed",
+                "knowledge_debt entries must be JSON objects (node_key, reason, priority); "
+                f"got {type(item).__name__} (g-115-7026)")
+        if not item.get("created"):
+            item["created"] = item["_item_ts"]
+
     # : promote improvised content keys into `observation` BEFORE the
     # entry is persisted, so every downstream reader sees the canonical shape.
     #  F1: this LIVE daemon path printed nothing on promotion, so in

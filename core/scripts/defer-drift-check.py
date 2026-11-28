@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Defer-Drift Check — flag goals whose deferred_until has gone STALE (PAST)
-while a structured-unmet defer marker persists.
+while a structured-unmet defer marker persists (g-115-1406).
 
 THE GAP THIS FILLS (the complement of precondition-defer-recheck.py):
 precondition-defer-recheck.py SKIPS a goal while its `deferred_until` is in the
@@ -86,12 +86,30 @@ unverifiable here). A `selector_skip` probe (too heavy for a hot path) is NOT ru
 here (g-115-12860): with one left unrun and nothing else failing, the status is
 "skipped_heavy", never "ready".
 
-Reporting tool — NEVER mutates existing goal state. --apply ADDS at most one
-audit Investigate goal (the filing is a new record, never an edit of the
-drifted goals). Exit always 0 except guard-383 fatal on a source read error
-(a silent empty-aggregate would hide drift behind a "0 drifted" lie — same
-fatal-source-read contract as precondition-defer-recheck.py /
+Never edits a drifted goal. --apply ADDS at most one audit Investigate goal and
+RETIRES moot audit goals (below). Exit always 0 except guard-383 fatal on a
+source read error (a silent empty-aggregate would hide drift behind a "0
+drifted" lie — same fatal-source-read contract as precondition-defer-recheck.py /
 parent-supersession-sweep.py).
+
+MOOT-AUDIT RETIREMENT (g-378-15802). A filed audit stays open after every goal
+it lists has been re-gated, and then sits in the candidate pool waiting for a
+Body to claim it. --apply closes such an audit as skipped, oldest first, at most
+--retire-limit per run (as many refusals also end the run), and starts none after
+--retire-budget-seconds. Moot means ALL of:
+  - status candidate or pending, unclaimed, no defer or blocker of its own;
+  - it lists at least one goal (the title ids and the "  - <id> [asp]" lines);
+  - no listed goal is drifted or lapsed-on-schedule now (an on-schedule lapse
+    still needs a probe);
+  - no listed goal is drifted in any metrics-ledger run of the last
+    --retire-quiet-hours, and the ledger must hold at least two runs inside that
+    window plus one older (one clean reading is not a recovery).
+Retirement is skipped when the ledger cannot cover the window, or when
+--min-hours-past narrows the flagged set. Each write first re-reads the audit
+from the store of record and refuses if it changed (_sweep_write_guard). Status
+and outcome_note go in one write; the note names the rule and its evidence and
+keeps any prior note. A listed
+goal that drifts again, with no open audit naming it, is filed afresh.
 
 JSON output:
   {
@@ -112,6 +130,11 @@ JSON output:
     "open_audit_goal_ids": [...],      #   the open class-keyed audits (pending /
     "open_audit_exists": bool,         #   in-progress / candidate), for the human report
     "investigate_filed": str | None,   #   goal_id filed this run (--apply only)
+    "audits_moot": [...],              # open audits eligible for retirement
+    "audits_retired": [{"goal_id", "members"}],   # closed this run (--apply)
+    "audit_retire_refused": [{"goal_id", "reason"}],
+    "audits_kept": {reason: count},    # open audits left open, by reason
+    "retire_skipped": str | None,      # why no retirement was judged
     "actions_taken": "dry-run" | "apply",
     "now": iso,
   }
@@ -125,12 +148,14 @@ Reference: g-115-1406.
 """
 
 import argparse
+import collections
 import datetime as dt
 import json
 import os
 import re
 import socket
 import sys
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -146,6 +171,13 @@ import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 # precondition-defer-recheck.py / defer-recheck.py — rb-468 family).
 from _paths import AGENT_DIR, WORLD_DIR  # noqa: E402
 from _fileops import locked_append_jsonl  # noqa: E402
+# The retirement write guard shared with the sibling scan-then-write sweeps.
+from _sweep_write_guard import (  # noqa: E402
+    reread_goal_authoritative,
+    stale_candidate_reason,
+)
+from _team_state import _is_owncloud_backend  # noqa: E402
+from storage_backend import get_backend  # noqa: E402
 
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -174,6 +206,21 @@ from audit_open_coverage import open_audits, uncovered_ids  # noqa: E402
 # vacuous (, second instance 2026-07-17  — the value,
 # not the flag).
 AUDIT_ORIGIN_SIGNAL = "investigate:defer-drift-audit"
+
+# Retirement of moot audits (docstring: MOOT-AUDIT RETIREMENT). "in-progress"
+# is left out on purpose: someone is working that audit.
+RETIRABLE_STATUSES = ("candidate", "pending")
+RETIRE_PREFIX = "RETIRED AS MOOT by defer-drift-check"
+DEFAULT_RETIRE_LIMIT = 10
+DEFAULT_RETIRE_QUIET_HOURS = 24.0
+# The lane runs inside a shared precheck time budget. One goal write took 28 s
+# here under load (2026-11-26), so a count limit alone does not bound the run.
+DEFAULT_RETIRE_BUDGET_SECONDS = 20.0
+# Member ids as the filer writes them: in the title, and at the head of each
+# listing line in the description. Other ids in the prose are not members.
+_TITLE_ID_RE = re.compile(r"\bg-\d+-\d+(?:-[a-z]\d*)?\b")
+_MEMBER_LINE_RE = re.compile(
+    r"^\s*-\s+(g-\d+-\d+(?:-[a-z]\d*)?)\s+\[", re.MULTILINE)
 
 # The three STRUCTURED_DEFER_PREFIXES (single source of truth:
 # core/scripts/gates/defer_classifier.py). Imported when available so a future
@@ -205,6 +252,15 @@ def _tolerant_decode(source, raw):
     return _rt.tolerant_decode_aggregate(f"defer-drift-check: {source}", raw)
 
 
+def _read_aspirations(source):
+    """Active aspirations of one queue, via the daemon. Raises RtError."""
+    out = _rt.aspirations_read(source=source, active=True)
+    data = _tolerant_decode(source, out)
+    if data is None:
+        return []
+    return (data.get("aspirations") if isinstance(data, dict) else data) or []
+
+
 def _read_goals(source):
     """Read all active goals from world or agent queue via the daemon.
 
@@ -216,16 +272,13 @@ def _read_goals(source):
     precondition-defer-recheck.py / parent-supersession-sweep.py.
     """
     try:
-        out = _rt.aspirations_read(source=source, active=True)
+        aspirations = _read_aspirations(source)
     except _rt.RtError as e:
         print(f"[defer-drift-check] {source} read failed: {e.body or e}",
               file=sys.stderr)
         sys.exit(1)  # guard-383: source error fatal
-    data = _tolerant_decode(source, out)
-    if data is None:
-        return []
     goals = []
-    for asp in (data.get("aspirations") if isinstance(data, dict) else data) or []:
+    for asp in aspirations:
         for g in asp.get("goals", []) or []:
             g["_source"] = source
             g["_aspiration_id"] = asp.get("id")
@@ -526,6 +579,126 @@ def _file_investigate(aspiration_id, entries):
     return "<unknown-id>"
 
 
+def _audit_members(audit):
+    """The goal ids an audit is about: title ids plus listing-line ids."""
+    own = (audit or {}).get("id")
+    title = ((audit or {}).get("title") or "").lower()
+    ids = set(_TITLE_ID_RE.findall(title))
+    ids.update(_MEMBER_LINE_RE.findall((audit or {}).get("description") or ""))
+    ids.discard(own)
+    return ids
+
+
+def _keep_reason(audit, flagged_now, recent_drift):
+    """None when this open audit is moot, else why it stays open. Pure."""
+    if (audit.get("status") or "") not in RETIRABLE_STATUSES:
+        return "status"
+    if audit.get("claimed_by_sid") or audit.get("claimed_by"):
+        return "claimed"
+    if (audit.get("defer_reason") or audit.get("deferred_until")
+            or audit.get("blocked_by")):
+        return "held"
+    members = _audit_members(audit)
+    if not members:
+        return "names-no-member"
+    if members & flagged_now:
+        return "member-flagged-now"
+    if members & recent_drift:
+        return "member-drifted-in-window"
+    return None
+
+
+def _ledger_window(path, now, hours):
+    """(drifted ids, run count, covers) over the last `hours` of the ledger.
+
+    covers is True only when the ledger holds at least two runs inside the
+    window AND at least one older record, so the window is really observed.
+    Runs made with a --min-hours-past filter saw a narrower set and are skipped.
+    """
+    ids, runs, older = set(), 0, False
+    if path is None:
+        return ids, runs, False
+    cutoff = now - dt.timedelta(hours=hours)
+    try:
+        # The ledger is shared: pull it first, so this box does not judge the
+        # window on a stale copy (a no-op on a local backend).
+        get_backend().refresh(path)
+        fh = open(path, encoding="utf-8")
+    except Exception as e:  # noqa: BLE001 — an unread ledger certifies nothing
+        print(f"[defer-drift-check] WARN: ledger read failed: {e}",
+              file=sys.stderr)
+        return ids, runs, False
+    with fh:
+        for line in fh:
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict) or rec.get("min_hours_past"):
+                continue
+            ts = _parse_iso(rec.get("ts"))
+            if ts is None:
+                continue
+            if ts < cutoff:
+                older = True
+                continue
+            runs += 1
+            ids.update(d.get("goal_id") for d in rec.get("drifted") or []
+                       if isinstance(d, dict))
+    return ids, runs, older and runs >= 2
+
+
+def _reread_goal_authoritative(source, goal_id):
+    """(goal, provenance) from the store of record (shared reader)."""
+    return reread_goal_authoritative(
+        source, goal_id,
+        read_aspirations=_read_aspirations,
+        is_owncloud=_is_owncloud_backend,
+        label="defer-drift-check",
+    )
+
+
+def _retire_note(members, now, hours, runs, prior):
+    note = (f"{RETIRE_PREFIX} at {now.isoformat(timespec='seconds')}: every "
+            f"goal this audit lists ({', '.join(members)}) read neither drifted "
+            f"nor lapsed-on-schedule in this run, and none was drifted in the "
+            f"{runs} lane runs the metrics ledger holds for the last "
+            f"{hours:g} h. If one drifts again and no open audit names it, a "
+            f"later run files it afresh.")
+    prior = (prior or "").strip()
+    if prior:
+        note += f"\n\nPRESERVED prior outcome_note:\n{prior}"
+    return note
+
+
+def _retire_audit(audit, flagged_now, recent_drift, now, hours, runs):
+    """Close one moot audit. Returns (members, None) or (None, refusal)."""
+    goal_id = audit.get("id")
+    source = audit.get("_source") or "world"
+    fresh, provenance = _reread_goal_authoritative(source, goal_id)
+    refusal = stale_candidate_reason(
+        fresh, provenance, open_statuses=RETIRABLE_STATUSES)
+    if refusal is None:
+        refusal = _keep_reason(fresh, flagged_now, recent_drift)
+    if refusal:
+        return None, refusal
+    members = sorted(_audit_members(fresh))
+    note = _retire_note(members, now, hours, runs, fresh.get("outcome_note"))
+    # One locked write for both: the note rides the status value (the daemon's
+    # companion form), so the audit is never left closed without its evidence.
+    try:
+        resp = _rt.aspirations_update_goal(
+            goal_id, "status", {"value": "skipped", "outcome_note": note},
+            source=source)
+    except _rt.RtError as e:
+        return None, f"write failed: {(e.body or str(e)).strip()[:300]}"
+    stored = (resp or {}).get("goal") or {}
+    if (stored.get("status") != "skipped"
+            or not (stored.get("outcome_note") or "").startswith(RETIRE_PREFIX)):
+        return None, "write not confirmed: the stored goal lacks status or note"
+    return members, None
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=("Flag goals whose deferred_until is PAST while a "
@@ -562,6 +735,18 @@ def main():
                     help=("Path to the drift metrics JSONL. Omit for the "
                           "default (world/defer-drift-metrics.jsonl); pass an "
                           "empty string to disable logging."))
+    ap.add_argument("--retire-limit", type=int, default=DEFAULT_RETIRE_LIMIT,
+                    help=("Max moot audit goals --apply closes per run, "
+                          "oldest first (default %(default)s; 0 disables)."))
+    ap.add_argument("--retire-quiet-hours", type=float,
+                    default=DEFAULT_RETIRE_QUIET_HOURS,
+                    help=("A listed goal must be absent from every ledger run "
+                          "of this many hours before its audit is moot "
+                          "(default %(default)s)."))
+    ap.add_argument("--retire-budget-seconds", type=float,
+                    default=DEFAULT_RETIRE_BUDGET_SECONDS,
+                    help=("Start no further retirement once this much time "
+                          "has gone into retiring (default %(default)s)."))
     args = ap.parse_args()
     metrics_path = _resolve_metrics_log(args.metrics_log)
 
@@ -618,6 +803,55 @@ def main():
         "now": now.isoformat(timespec="seconds"),
     }
 
+    # Moot-audit retirement. Judged on the dry run too (it is the report);
+    # written only under --apply.
+    retire_skipped, moot, kept = None, [], collections.Counter()
+    flagged_now = {d["goal_id"] for d in drifted + on_schedule if d.get("goal_id")}
+    recent_drift, ledger_runs = set(), 0
+    if args.retire_limit <= 0:
+        retire_skipped = "disabled (--retire-limit 0)"
+    elif args.min_hours_past > 0:
+        retire_skipped = "--min-hours-past narrows the flagged set"
+    else:
+        recent_drift, ledger_runs, covers = _ledger_window(
+            metrics_path, now, args.retire_quiet_hours)
+        if not covers:
+            retire_skipped = (
+                f"the ledger does not cover the {args.retire_quiet_hours:g} h "
+                f"window ({ledger_runs} run(s) inside it)")
+    if retire_skipped is None:
+        for a in sorted(open_audits(all_goals, AUDIT_ORIGIN_SIGNAL),
+                        key=lambda g: (g.get("created_at") or "",
+                                       g.get("id") or "")):
+            reason = _keep_reason(a, flagged_now, recent_drift)
+            if reason:
+                kept[reason] += 1
+            else:
+                moot.append(a)
+    result["audits_moot"] = [a.get("id") for a in moot]
+    result["audits_retired"] = []
+    result["audit_retire_refused"] = []
+    result["audits_kept"] = dict(kept)
+    result["retire_skipped"] = retire_skipped
+    if args.apply:
+        started = time.monotonic()
+        for a in moot:
+            # Refusals do not spend the limit (a stuck oldest audit must not
+            # starve the rest), but --retire-limit of them end the run.
+            if (max(len(result["audits_retired"]),
+                    len(result["audit_retire_refused"])) >= args.retire_limit
+                    or time.monotonic() - started >= args.retire_budget_seconds):
+                break
+            members, refusal = _retire_audit(
+                a, flagged_now, recent_drift, now,
+                args.retire_quiet_hours, ledger_runs)
+            if refusal:
+                result["audit_retire_refused"].append(
+                    {"goal_id": a.get("id"), "reason": refusal})
+            else:
+                result["audits_retired"].append(
+                    {"goal_id": a.get("id"), "members": members})
+
     if args.apply and uncovered:
         entries = [d for d in drifted if d.get("goal_id") in set(uncovered)]
         filed = _file_investigate(args.investigate_aspiration, entries)
@@ -645,6 +879,7 @@ def main():
         "on_schedule_expiry_count": len(on_schedule),
         "min_hours_past": args.min_hours_past,
         "on_schedule_window_days": args.on_schedule_window_days,
+        "audits_retired": [r["goal_id"] for r in result["audits_retired"]],
         "drifted": [
             {
                 "goal_id": d["goal_id"],
@@ -660,6 +895,13 @@ def main():
     if args.output == "human":
         print(f"scanned={scanned} drift_count={len(drifted)} "
               f"on_schedule_expiry={len(on_schedule)}")
+        print(f"  moot_audits={len(moot)} retired={len(result['audits_retired'])}"
+              f" refused={len(result['audit_retire_refused'])}"
+              f" kept={dict(kept)} skipped={retire_skipped or '-'}")
+        for r in result["audits_retired"]:
+            print(f"  [retired] {r['goal_id']} members={','.join(r['members'])}")
+        for r in result["audit_retire_refused"]:
+            print(f"  [retire-refused] {r['goal_id']}: {r['reason']}")
         if drifted:
             print(f"  uncovered={len(uncovered)} "
                   f"(no open audit names these) | open_audits="

@@ -331,6 +331,20 @@ def test_push_verdict_reaches_the_model_only_when_it_did_not_land(
         assert silent_line in r.stdout
 
 
+def test_refused_merge_warning_does_not_claim_a_permanent_freeze(tmp_path):
+    """: ok:false + merge_lane_frozen:1 reaches the model by the
+    catch-all arm. Its text must not say the file stays frozen until reconciled:
+    a 2026-10-06 instance unfroze with no reconcile."""
+    r = _fake_daemon_run(tmp_path, {
+        "ok": False, "pushed": 0, "conflicts": 0, "diverged_skipped": 0,
+        "errors": 1, "merge_lane_frozen": 1,
+        "error_paths": [{"phase": "union-merge-push", "exc": "ConflictError"}]})
+    ctx = _model_context(r)
+    assert ctx and "merge_lane_frozen" in ctx and "x.md" in ctx, (r.stdout, r.stderr)
+    assert "stays frozen until reconciled" not in ctx
+    assert "without a reconcile" in ctx
+
+
 def test_route_error_body_reaches_the_model_and_the_cli_does_not_repeat_it(tmp_path):
     """The route reports a failed sync as a 500 whose body names the error.
     curl -f used to discard that body and fall through to the CLI, which runs

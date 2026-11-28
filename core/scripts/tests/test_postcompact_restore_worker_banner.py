@@ -430,11 +430,11 @@ def _ago(hours):
     return t.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _held_queue(root: Path, changed_h: float, sid: str = BODY_SID) -> None:
+def _held_queue(root: Path, changed_h: float, sid: str = BODY_SID, **extra) -> None:
     (root / "w" / "aspirations.jsonl").write_text(json.dumps({
         "id": "asp-375", "title": "t", "status": "active",
         "goals": [{"id": GOAL, "title": "g", "status": "in-progress",
-                   "claimed_by_sid": sid, "last_modified": _ago(changed_h)}]}) + "\n",
+                   "claimed_by_sid": sid, "last_modified": _ago(changed_h), **extra}]}) + "\n",
         encoding="utf-8")
 
 
@@ -495,6 +495,28 @@ def test_a_goal_not_held_here_unchanged_gets_no_progress_check(repo, holder, cha
     _logged(repo, 4.5, 4, 3.5, 3, 2)
     out = _worker_banner(repo)
     assert "PROGRESS CHECK" not in out
+
+
+def test_a_record_rewritten_unchanged_still_counts_in_the_banner(repo):
+    """2026-11-27: a worker Body re-sent "status in-progress" on its held goal 23 times in 18 h,
+    and each write moved last_modified and restarted the count (held_progress.content_base)."""
+    _trial(repo)
+    _held_queue(repo, 5)
+    _logged(repo, 4, 3)
+    assert "PROGRESS CHECK" not in _worker_banner(repo), "three compactions: no warning yet"
+    _held_queue(repo, 0.1)
+    out = _worker_banner(repo)
+    assert f"PROGRESS CHECK: {GOAL}, which this session holds" in out, out
+    assert "through 4 compactions" in out
+
+
+def test_a_record_whose_content_moved_restarts_the_banner_count(repo):
+    _trial(repo)
+    _held_queue(repo, 5)
+    _logged(repo, 4, 3)
+    _worker_banner(repo)
+    _held_queue(repo, 0.1, progress_note="unit 2: the PR merged")
+    assert "PROGRESS CHECK" not in _worker_banner(repo)
 
 
 def test_a_claim_on_a_rehomed_goal_gets_its_progress_check(repo):
@@ -615,29 +637,9 @@ def test_no_goal_is_named_off_trial_past_the_cooldown_or_from_another_box(repo, 
     assert "NOT YOURS" not in _worker_banner(repo)
 
 
-# --- the time arm (held_progress.py, 2026-11-25) -----------------------------------------
-#
-# A Body whose work runs in sub-agents compacts rarely: on 2026-11-25 one held its goal 7.1 h
-# with 3 compactions after the record's last change, so the count never warned. With the time
-# trial on, the hours since the record's last change warn and hand back on their own.
+# --- hours alone never warn (held_progress.py: the time arm, retired 2026-11-26) ----------
 
-def _wall(root: Path) -> None:
-    (root / _paths.AGENTS_PARENT_DIR / AGENT / "session" / "held-progress-wall-trial").write_text(
-        "", encoding="utf-8")
-
-
-def test_with_the_time_trial_six_hours_unmoved_send_the_body_to_claim_top(repo):
-    _trial(repo)
-    _wall(repo)
-    _held_queue(repo, 6.5)
-    _logged(repo, 4)
-    out = _worker_banner(repo)
-    assert "through 2 compactions" in out, "the one logged and this one"
-    assert "however few the compactions" in out
-    assert "Your next call, before resuming it: py -3 core/scripts/worker_execute.py claim-top" in out
-
-
-def test_without_the_time_trial_the_same_record_gets_no_warning(repo):
+def test_six_and_a_half_hours_unmoved_through_two_compactions_gets_no_warning(repo):
     _trial(repo)
     _held_queue(repo, 6.5)
     _logged(repo, 4)

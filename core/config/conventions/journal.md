@@ -29,6 +29,19 @@ session. Always pair the script call with an Edit/Write to the referenced `.md`.
 See session 96 (source of this convention) for the incident where this pairing
 was implicit and produced a false missing-detail-file audit.
 
+## Plain View File (optional)
+
+A host that shows an agent's journal can name a plain view file in
+`JOURNAL_VIEW_FILE`, relative to the project root. After each entry
+`journal-append.sh` has `core/scripts/_journal_view.py` rewrite that file: a
+marker first line, then the newest entries first (a date heading per day), at
+most 5000 characters, cutting the entry that crosses the cap. Unset (the
+default), nothing is written. The helper writes only a file that is absent or
+carries its marker, and never `research/journal.md`, a symlink, a directory or
+a path outside the project root; any failure is one stderr line. The view is one
+per project root: where several agents share one, it shows whichever agent
+appended last.
+
 ## Record Schema
 Required on stdin: `journal_file` — the stored field VALUE is agent-name-scoped and carries **no `agents/` prefix**: it is the bound agent's name followed by `/journal/YYYY/MM/YYYY-MM-DD.md` (the validator anchors `^{agent}/journal/...$` with the literal bound-agent name). This field value is agent-relative — distinct from the on-disk path `agents/<agent>/journal/...` referenced above.
 Auto-allocated / auto-defaulted if absent: `session` (next integer = max+1), `date` (today ISO)

@@ -140,14 +140,20 @@ def test_est_tokens_unreadable_is_zero(tmp_path):
 def _run_main(node, agent_dir, op="record"):
     env = dict(os.environ)
     env["MIND_AGENT"] = "testagent"
-    # _paths resolution is irrelevant here: main() only needs _default_paths to
-    # return SOMETHING; a broken resolve returns (None, None) and main exits 0
-    # silently, which would make this test vacuously green. Assert stdout
-    # non-empty below to keep it honest.
+    # main() writes its baseline under _paths.AGENT_DIR/session, so point that
+    # constant at the test's tmp dir. MIND_AGENT_DIR is honoured for the
+    # constant only (guard-2985), and the fence reads nothing else. Without it
+    # every run wrote into the REAL agents/testagent/ (60 files by 2026-11-26).
+    # A broken resolve returns (None, None) and main exits 0 silently, so the
+    # tests also assert stdout non-empty to stay honest.
+    env["MIND_AGENT_DIR"] = str(agent_dir)
     r = subprocess.run(
         [sys.executable, str(REPO / "core/scripts/tree_write_fence.py"),
          op, str(node)],
         capture_output=True, text=True, env=env, cwd=str(REPO))
+    assert list((Path(agent_dir) / "session" / "tree-write-baselines").glob("*.json")), (
+        "the baseline did not land in the tmp agent dir, so this run wrote it "
+        "somewhere else (the real agents/testagent/ before 2026-11-26)")
     return r
 
 

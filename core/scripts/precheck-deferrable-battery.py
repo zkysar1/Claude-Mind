@@ -116,12 +116,13 @@ group A left. Before it, group A ran first and one lane at a time. In 113 budget
 g-378-15164's progress note) group A's `lane_ms` had a median of 54 to 67 s of the 100 s, group B was left a
 median of 33 to 46 s, and 112 of the 113 rows dropped lanes (median 13). The lanes themselves are healthy: the
 30 lanes a hand-run started at parallelism 4 finished in about 70 s, every rc 0 (g-115-12792's progress note,
-echo 2026-10-20). The two groups write DISJOINT goal fields, one `update-goal` call per field. Group A's apply
-forms clear `defer_reason`, and clear or re-stamp `blocker_ref` and restore a blocked goal's `status`
-(credential-defer-recheck, g-115-3172), and ADD at most one goal each (defer-drift-check,
-reason-less-blocked-check); group B's write `last_shelved_at`, `last_shelve_reason` and `lastAchievedAt`
-(recurring-precondition-sweep) and release claims (abandoned-claim-check), so a concurrent pair loses no
-update. A group B audit may read a goal from before a group A apply in the same run, and the next run's
+echo 2026-10-20). The two groups write DISJOINT goals or fields, one `update-goal` call per field (the audit retirement below
+is one call for two). Group A's apply forms clear `defer_reason`, clear or re-stamp `blocker_ref` and restore a
+blocked goal's `status` (credential-defer-recheck, g-115-3172), ADD at most one goal each (defer-drift-check,
+reason-less-blocked-check), and close moot, unclaimed audit goals (`status` and `outcome_note`,
+defer-drift-check, g-378-15802); group B's write `last_shelved_at`, `last_shelve_reason` and `lastAchievedAt`
+(recurring-precondition-sweep) and release claims (abandoned-claim-check, claimed goals only), so a concurrent
+pair loses no update. A group B audit may read a goal from before a group A apply in the same run, and the next run's
 signature diff carries the change. The pool keeps `jobs` workers and group A runs on the scheduler thread
 beside them, so up to `jobs` + 1 lanes run at once while group A runs. The census (`battery-lane-census.py`)
 reads the effect from the rows written under `measured-need-5`.
@@ -260,6 +261,9 @@ _MIN_START_S = 3
 # runs just before dropped over budget (): they lead this run, and a streak of
 # drops is counted over these rows, so it reads at most this many runs back.
 _ROTATION_ROWS = 24
+# A row with this many lanes blind at once is a box-wide stall, so a kill window in it says
+# nothing about the lane: `_lane_needs` does not read it ().
+_BOX_STALL_BLIND = 3
 # The share of a lane's own recent finish times that must fit in the window it is given
 # (): with it the lane finished in the window on 9 of its 10 recent runs.
 _NEED_QUANTILE = 0.9
@@ -456,8 +460,11 @@ LANES = (
           timeout=90, est_s=15),
     _lane("embedded-python-audit", "0.5k.16", "embedded-python-audit.py"),
     _lane("tree-adjudication-scan", "0.5k.17", "tree-adjudication-scan.py"),
-    # timeout is the whole budget: 15 of 38 measured starts were killed at 90 s ()
-    _lane("displaced-id-audit", "0.5k.18", "displaced-id-audit.py", timeout=100, est_s=55,
+    # The lane keeps its name, and so its tier-table row, but runs the baseline RATCHET over a
+    # cached audit reading (): the audit itself took 2 to 8 minutes under load and was
+    # killed at the whole 100 s budget in 30% of its starts (, ), and it
+    # re-fired on every box for a standing reading. The audit refreshes detached; this reads a cache.
+    _lane("displaced-id-audit", "0.5k.18", "displaced-id-ratchet.py", timeout=100, est_s=3,
           reserve=True),
     _lane("repo-hygiene-sweep", "0.5k.19", "repo-hygiene-sweep.sh", est_s=60,
           hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
@@ -562,8 +569,9 @@ _FINDS: dict = {
     "check-uncommitted-edits-log-freshness": {"rcs": (1,)},
     "closed-against-own-note-check": {"text": (r"flagged\(>=high\)=[1-9]",)},
     "completed-not-closed-cadence": {"text": (r"^\s*\[cnc-triage\](?!.*noop)",)},
-    "displaced-id-audit": {"text": (r"^\s*DANGLING\s+[1-9]",
-                                    r"STALE CITATIONS OF UNRELATED-CLASS IDS: [1-9]")},
+    # The ratchet exits 0 whatever it finds (1 only under VERIFY_LEARNING_DRIFT_HARD_GATE, 2 on
+    # error), so the verdict is in the TEXT. SKIPPED (no cached reading yet) is not clean.
+    "displaced-id-audit": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR):",), "rcs": (1, 2)},
     # Same exit-0 contract as the marker ratchet below. SKIPPED means the gate could not vouch
     # for its reading (no MEASURED or SCOPE evidence) and nothing was recorded: not clean.
     "domain-leak-hostname-ratchet": {"text": (r"\] (?:REGRESSED|SKIPPED|ERROR):",), "rcs": (1,)},
@@ -677,7 +685,10 @@ _FP: dict = {
     # `scanned` is the size of the population read; `hours_past` is an age and grows with the
     # clock (the member that crossed the line stays in `drifted`). Read in ONE pass (the second
     # was blind), so declared from the payload's shape and the sibling lane's measured `scanned`.
-    "defer-drift-check": {"fp_ignore": ("scanned", "hours_past")},
+    # The three audits_* / retire_skipped keys count open audits, which move while the
+    # drift does not (); a retirement or a refusal stays in the fingerprint.
+    "defer-drift-check": {"fp_ignore": ("scanned", "hours_past", "audits_moot",
+                                        "audits_kept", "retire_skipped")},
     "reason-less-blocked-check": {"fp_ignore": ("scanned",)},       # `scanned` moved 5153 -> 5155
     "reclaim-defer-audit": {"fp_ignore": ("scanned_at",),           # a clock; moved between passes
                             "fp_view": _reclaim_defer_view},
@@ -692,10 +703,11 @@ _FP: dict = {
     # counters beside them churn with the fleet's claims. `age=` grows with the clock.
     "abandoned-claim-check": {"fp_view": _text_view(
         keep=_FINDS["abandoned-claim-check"]["text"], strip=(r"\bage=\d+m",))},
-    # Three census lines, each a count of what was scanned (the file counts move with every test
-    # added). Read in ONE pass (the first dropped over budget).
+    # Four census lines, each a count of what was scanned (the file counts move with every test
+    # added; transitive-scanned also moves with every script that comes to reach a WM write).
+    # Read in ONE pass (the first dropped over budget).
     "check-tests-no-live-agent-wm": {"fp_view": _text_view(
-        strip=(r"^(?:scanned|newly-scanned|shell-scanned)\b.*$",))},
+        strip=(r"^(?:scanned|newly-scanned|transitive-scanned|shell-scanned)\b.*$",))},
     "closed-against-own-note-check": {"fp_view": _text_view(     # the header counters moved
         strip=(r"\b(?:scanned|with_note|any_marker)=\d+",))},
     "completed-not-closed-cadence": {"fp_view": _text_view(      # `scanned : N` moved 4811 -> 4809
@@ -703,9 +715,10 @@ _FP: dict = {
     # The scan sizes named in the report's first two lines (one pass), and the size of the
     # evicted-id census (): a population the report does not list, which grows with
     # every eviction of ANY goal. The census line is a labelled counter, not a measured mover.
+    # The reading's age moves every run; the drift figure and the new dangling ids are the finding.
     "displaced-id-audit": {"fp_view": _text_view(
-        strip=(r"^\s*(?:scanned|swept)\s+\d+ \w+ / \d+ bytes\s*$",
-               r"^\s*evicted goal ids known: \d+ \(aspiration archived_census\)\s*$"))},
+        keep=_FINDS["displaced-id-audit"]["text"],
+        strip=(r"; reading [\d.]+ h old(?:, refresh started)?",))},
     # Four counters of what was read or found; `live=`, `unparseable=` and `unreadable=` are the
     # finding and stay. One pass.
     "dropped-field-audit": {"fp_view": _text_view(
@@ -1222,6 +1235,12 @@ def _lane_needs(rows, mode, host, budget=None):
     BLIND for any other reason (a lock error, an unexpected rc) neither finished nor ran out
     of time, so it says nothing about how long the lane takes.
 
+    A kill in a row where `_BOX_STALL_BLIND` or more lanes read blind together is not read
+    either (g-378-15913): replayed over 154 budget-bound rows
+    (world/audit-reports/g-115-15445/census-20261126), skipping those kills would have
+    started 151 of the 386 lanes a kill window had dropped with 3 s or more left, against
+    145 for capping the kill term at 2x the lane's p90 (g-378-15913).
+
     Only rows of the same `mode` count (a dry form can run a cheaper command), and a row that
     names ANOTHER `host` is skipped: its figures say how long the lane takes there. A row with
     no `host` predates the field and is kept -- it came from one agent's log on its reducer.
@@ -1248,13 +1267,16 @@ def _lane_needs(rows, mode, host, budget=None):
         if not isinstance(lane_ms, dict):
             continue
         done = set(row.get("executed") or [])
-        dead = {b.get("name") for b in row.get("blind") or []
-                if isinstance(b, dict) and "timeout after" in str(b.get("reason", ""))}
+        blind = [b for b in row.get("blind") or [] if isinstance(b, dict)]
+        dead = {b.get("name") for b in blind
+                if "timeout after" in str(b.get("reason", ""))}
+        box_stall = len(blind) >= _BOX_STALL_BLIND
         for name, ms in lane_ms.items():
             if isinstance(ms, bool) or not isinstance(ms, (int, float)):
                 continue
             if name in dead:
-                killed[name].append(ms / 1000.0)
+                if not box_stall:
+                    killed[name].append(ms / 1000.0)
             elif name in done:
                 finished[name].append(ms / 1000.0)
     needs = {}

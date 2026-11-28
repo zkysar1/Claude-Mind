@@ -107,6 +107,8 @@ Agent(team_name="{team}", name="{id}",
       run_in_background=true)
 ```
 
+**After the launch, the registration outlives the call.** Step 3 returns `{status: async_launched}` at once (`run_in_background=true`, and always from a REPL script), so the delegate is still running when the call returns. Wait with `Poll` for its task-notification, and run `pending-agents.sh deregister --id "{id}"` only in the turn that receives it, then verify every claimed write from its own store (guard-6737@ayoai-mind). A deregister in the script that launched the agent leaves the stop hook (Gate 2.5) with no tracked agent while the delegate works (rb-101923@ayoai-mind; the same agent repeated it on 2026-11-26, so the rule sits here, at the call-site).
+
 ## Role Constraints
 
 ### Researcher (default)

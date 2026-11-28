@@ -196,6 +196,7 @@ def test_wrapper_release_wakes_peers_in_the_requests_own_tree(running_daemon):
     agents = project_root / "agents"
     for name in ("alpha", "bravo"):
         (agents / name / "session").mkdir(parents=True, exist_ok=True)
+        (agents / name / "self.md").touch()  # a peer needs both ()
     _seed_aspiration(project_root / "world", {
         "id": "asp-001", "title": "Test", "status": "active",
         "priority": "LOW", "archived": False,

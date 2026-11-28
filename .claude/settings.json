@@ -220,6 +220,11 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-hook.sh",
             "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/assistant-carrier-hook.sh",
+            "timeout": 30
           }
         ]
       }

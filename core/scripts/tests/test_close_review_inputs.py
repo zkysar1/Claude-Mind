@@ -18,6 +18,7 @@ Design notes:
   these files, close-review-verdict.py and q4_provenance_sample.py (guard-1220).
 """
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -244,7 +245,10 @@ def test_no_commit_exits_5_with_the_note_alone_and_an_include_releases_it(
     rc, out, _src, art = _run(box, monkeypatch, capsys, _goal(id=gid), gid=gid,
                               args=("--include", str(node)))
     assert rc == cri.EXIT_OK and "NO COMMIT" not in out
-    assert f"INCLUDED FILE {node}:" in art and "measured 42 widgets" in art
+    # the label is where the file lives, never the path typed (): outside the repo,
+    # that is the file name alone
+    assert "INCLUDED FILE node.md:" in art and "measured 42 widgets" in art
+    assert str(node) not in art
 
 
 def test_a_world_include_resolves_through_paths(box, monkeypatch, capsys, tmp_path):
@@ -253,10 +257,16 @@ def test_a_world_include_resolves_through_paths(box, monkeypatch, capsys, tmp_pa
     node.write_text("tree node text\n")
     stub = type(sys)("_paths")
     stub.resolve_file_path = lambda p: tmp_path / "world-root" / p.split("/", 1)[1]
+    # include_label reads the roots at call time ()
+    stub.WORLD_DIR, stub.META_DIR = tmp_path / "world-root", None
+    stub.PROJECT_ROOT = tmp_path / "repo-root"
+    stub.is_under_agent_dir = lambda _p: False
     monkeypatch.setitem(sys.modules, "_paths", stub)
     rc, out, _src, art = _run(box, monkeypatch, capsys, _goal(),
                               args=("--include", "world/knowledge/n.md"))
     assert rc == cri.EXIT_OK and "tree node text" in art
+    # the artifact keeps the world/ name, never this box's path to the world root
+    assert "INCLUDED FILE world/knowledge/n.md:" in art and str(node) not in art
     # q4 opens the file itself, so its command carries the resolved path, not world/...
     assert f"--artifact {node} " in next(ln for ln in out.splitlines()
                                         if ln.startswith("NEXT bash "))
@@ -508,3 +518,102 @@ def test_a_timeout_timer_firing_after_git_exits_does_not_fail_the_read(box, monk
     monkeypatch.setattr(cri.threading, "Timer", LateTimer)
     rc, out, past = cri._git_capped(str(box["reviewer"]), 100, "rev-parse", "HEAD")
     assert (rc, len(out.strip()), past) == (0, 40, 0)
+
+
+# --- : an --include label names where the file lives, never the typed path ------
+# A scratch file sits under a directory named for its session id, and check 2 reads the
+# artifact for named entities, so a label that carried the typed path put the id's hex groups
+# into a verdict filed in the world store ().
+import _paths  # noqa: E402
+from goal_close_risk_tier import named_entities  # noqa: E402
+
+LEAK_SID = "a1b2c3d4-e5f6-4789-8abc-def012345678"
+#: the groups of that id the entity regex reads: hex runs of seven or more characters
+LEAK_HEX = {"a1b2c3d4", "def012345678"}
+BODY = "measured 42 widgets, per g-9-72\n"
+
+
+def _written(path, text=BODY):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _patch_roots(mp, tmp_path):
+    """A repo root, a world root and a meta root, patched into _paths through the monkeypatch
+    or monkeypatch context 'mp'."""
+    proj, world, meta = tmp_path / "proj", tmp_path / "world-root", tmp_path / "meta-root"
+    (proj / AGENTS_PARENT_DIR / "alpha").mkdir(parents=True)
+    world.mkdir()
+    meta.mkdir()
+    mp.setattr(_paths, "PROJECT_ROOT", proj)
+    mp.setattr(_paths, "WORLD_DIR", world)
+    mp.setattr(_paths, "META_DIR", meta)
+    return proj, world, meta
+
+
+def _scratch_note(proj):
+    return _written(proj / AGENTS_PARENT_DIR / "alpha" / "temp" / "scratch" / LEAK_SID
+                    / "cr" / "note.txt")
+
+
+def test_an_include_is_labelled_by_where_it_lives(monkeypatch, tmp_path):
+    proj, world, meta = _patch_roots(monkeypatch, tmp_path)
+
+    def label(typed):
+        return cri.include_label(cri.include_path(typed))
+
+    assert label(str(_written(proj / "core" / "scripts" / "x.py"))) == "core/scripts/x.py"
+    _written(world / "knowledge" / "n.md")
+    assert label("world/knowledge/n.md") == "world/knowledge/n.md"
+    assert label(str(world / "knowledge" / "n.md")) == "world/knowledge/n.md"
+    _written(meta / "strategies" / "s.yaml")
+    assert label("meta/strategies/s.yaml") == "meta/strategies/s.yaml"
+    assert label(str(_written(tmp_path / "elsewhere" / "z.md"))) == "z.md"
+    # a file under the agent-state directory is its name alone, whatever its path holds
+    scratch = _scratch_note(proj)
+    assert label(str(scratch)) == "note.txt"
+    # a world/ argument that climbs out of its root is judged where it lands
+    assert label(f"world/../proj/{scratch.relative_to(proj).as_posix()}") == "note.txt"
+    # controls: the typed scratch path does hold the id's groups, and its label holds none
+    assert LEAK_HEX <= named_entities(f"INCLUDED FILE {scratch}:")
+    assert not LEAK_HEX & named_entities(f"INCLUDED FILE {label(str(scratch))}:")
+
+
+def test_a_scratch_include_puts_no_session_id_into_the_verdict(box, monkeypatch, capsys, tmp_path):
+    """The consumer decides (guard-1220): the producer's own dry-run verdict, built from the
+    inputs this script wrote for a scratch include, holds no group of the session id in any
+    field, and still reads an id in the included file's body."""
+    with monkeypatch.context() as mp:
+        proj = _patch_roots(mp, tmp_path)[0]
+        scratch = _scratch_note(proj)
+        rc, _out, src, art = _run(box, monkeypatch, capsys, _goal(),
+                                  args=("--no-fetch", "--include", str(scratch)))
+    # The producer runs outside the patched roots: it caches the gate module process-wide.
+    assert rc == cri.EXIT_OK
+    assert "INCLUDED FILE note.txt:" in art and BODY in art
+    assert "temp/scratch" not in art and LEAK_SID not in art
+    assert not any(g in art for g in LEAK_HEX)
+    crv = _load("crv_for_label_test", "close-review-verdict.py")
+    pair = tmp_path / "pair"
+    pair.mkdir()
+
+    def verdict(artifact_text):
+        # --reject without --write is the producer's dry run: the whole verdict, nothing written
+        (pair / "source.txt").write_text(src)
+        (pair / "artifact.txt").write_text(artifact_text)
+        assert crv.main(["--goal", GOAL, "--reviewer", "peer", "--reject",
+                         "--source-file", str(pair / "source.txt"),
+                         "--artifact-file", str(pair / "artifact.txt")]) == 3
+        return capsys.readouterr().out
+
+    built = verdict(art)
+    assert LEAK_SID not in built and not any(g in built for g in LEAK_HEX)
+    # positive control: an id in the included file's body is still extracted
+    assert "g-9-72" in json.loads(built)["fidelity"]["artifact_entities"]
+    # control: the typed path as the label is what put the groups into 's verdict
+    typed = json.loads(verdict(art.replace("INCLUDED FILE note.txt:",
+                                           f"INCLUDED FILE {scratch}:")))
+    assert LEAK_HEX <= set(typed["fidelity"]["artifact_entities"])
+    assert LEAK_HEX <= set(typed["fidelity"]["invented"])
+    assert any(g in line for g in LEAK_HEX for line in typed["findings"])

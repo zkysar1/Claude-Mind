@@ -519,3 +519,54 @@ def test_the_base_decides_what_counts_as_a_deletion_so_the_caller_owns_its_proof
     assert b"the peer's real section" in H(ours, theirs, base=right_base)
     wrong = H(ours, theirs, base=wrong_base)
     assert wrong is not None and b"the peer's real section" not in wrong
+
+
+def _chain(date, source, priors, intro="", body="## Alpha\nshared body\n"):
+    kept = "".join(f'  prior_source_{i}: "{p}"\n' for i, p in enumerate(priors, 1))
+    return (f'---\nlast_updated: "{date}"\nlast_update_trigger:\n'
+            f'  source: "{source}"\n{kept}---\n{intro}\n{body}').encode()
+
+
+def test_with_a_base_an_ARCHIVED_provenance_chain_stays_archived_on_the_same_date():
+    """: the base proves the chain-carrying side never moved, so the
+    equal-date tie-break must not hand its entries back."""
+    base = _chain("2026-08-24", "newest pass", ["old two", "old one"])
+    pruned = _chain("2026-08-24", "newest pass", [])
+    stale_grew = base + b"\n## Beta\nfrom the peer\n"
+    for stale in (base, stale_grew):
+        for a, b in ((pruned, stale), (stale, pruned)):
+            out = H(a, b, base=base)
+            assert out is not None and b"prior_source" not in out, out
+            assert (b"from the peer" in out) == (stale is stale_grew)
+    # The control: with no base nothing can tell archived from never-had.
+    assert b"old one" in H(pruned, base)
+
+
+def test_with_a_base_a_one_sided_change_to_a_BODY_DERIVED_key_converges():
+    """The date reconcile refuses any key outside the two provenance keys, so
+    only the base can tell which side moved this one."""
+    base = _chain("2026-08-24", "newest pass", [])
+    moved = base.replace(b"---\nlast_updated", b"---\nconfidence: 0.9\nlast_updated", 1)
+    for a, b in ((moved, base), (base, moved)):
+        assert b"confidence: 0.9" in (H(a, b, base=base) or b"")
+    assert H(moved, base) is None, "control: base-less still refuses"
+
+
+def test_with_a_base_BOTH_sides_writing_front_matter_still_demotes_the_loser():
+    base = _chain("2026-08-24", "base pass", [])
+    a = _chain("2026-08-26", "pass A", ["base pass"])
+    b = _chain("2026-08-25", "pass B", ["base pass"])
+    out = H(a, b, base=base)
+    assert out == H(b, a, base=base)
+    assert b"pass A" in out and b"pass B" in out and b"base pass" in out
+
+
+def test_with_a_base_a_RETIRED_key_on_the_base_does_not_hide_the_unchanged_side():
+    base = _chain("2026-08-24", "newest pass", ["old one"]).replace(
+        b"---\nlast_updated", b"---\nparent: gone\nlast_updated", 1)
+    # An EARLIER date on the changed side: the date reconcile alone would
+    # take the unchanged one, so only the base comparison keeps the prune.
+    pruned = _chain("2026-08-23", "newest pass", [])
+    for a, b in ((pruned, base), (base, pruned)):
+        out = H(a, b, base=base)
+        assert out is not None and b"prior_source" not in out, out

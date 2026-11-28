@@ -110,6 +110,7 @@ import _aspirations_resurrection as _resurrection  # noqa: E402  # archive-sweep
 import goal_id_patterns  # noqa: E402  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
 import _decomposed_dependents  # noqa: E402  #  — shared with the CLI's cmd_update_goal
 import _reopen_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal and coordination_merge
+import _goal_field_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal, _decomposed_dependents and coordination_merge
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
 # The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
@@ -137,7 +138,9 @@ from gates.residual_work import (  # noqa: E402
 )
 from gates.deferred_outcomes import (  # noqa: E402  ()
     evaluate as _deferred_outcomes_eval,
+    liveness_problems as _deferred_outcomes_liveness,  # 
     refusal_text as _deferred_outcomes_refusal,
+    resolve_append as _deferred_outcomes_resolve_append,  # 
     validate_value as _deferred_outcomes_validate,
 )
 from _override_helpers import audit_bulk_override as _audit_bulk_override  # noqa: E402
@@ -1231,6 +1234,25 @@ def _find_goal(items: List[Dict[str, Any]], goal_id: str) -> Optional[Tuple[int,
     return pointer
 
 
+def _deferred_outcomes_status_of(ctx, source: str, items: List[Dict[str, Any]]):
+    """The lookup the re_deferred_to liveness check () is handed: a goal id -> its
+    status, or None when no goal has the id. The queue being written is read as the caller
+    already holds it (under its lock), then the OTHER queue (world <-> this agent's). Twin of
+    aspirations.py _deferred_outcomes_status_of (guard-742/2323). It raises when it cannot read
+    the other queue, which gates.deferred_outcomes turns into its fail-open sentinel."""
+    def status_of(goal_id: str):
+        found = _find_goal(items, goal_id)
+        if found is None:
+            other, _base = _resolve_paths(ctx, "agent" if source == "world" else "world")
+            if other.exists():
+                found = _find_goal(_read_jsonl(other), goal_id)
+        if found is None:
+            return None
+        _ai, gi, asp = found
+        return asp["goals"][gi].get("status")
+    return status_of
+
+
 def _recompute_progress(asp: Dict[str, Any]) -> None:
     """Derive `progress` from goals — recurring goals excluded from completion
     counts. Mirror of aspirations.py::recompute_progress.
@@ -1378,7 +1400,14 @@ def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
     Tolerates legacy string-shaped `blocked_by` (auto-wrapped to a list
     for the filter, then written back as a list — same shape promotion the
     legacy CLI does).
+
+    STAMPS (g-115-15406). The cascade does not move a dependent's last_modified, so each
+    dependent whose blocked_by or blocked_since it changes carries a per-field stamp in
+    amended_fields, written in the same mutation: the goal merge orders those two fields
+    by it (_goal_field_stamp), and the CLI twin does the same (guard-742).
     """
+    # One moment for every stamp this call writes.
+    now = datetime.now().isoformat(timespec="seconds")
     for asp in items:
         for goal in asp.get("goals", []):
             bb = goal.get("blocked_by", [])
@@ -1387,6 +1416,7 @@ def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
             if bb:
                 cleaned = [b for b in bb if b not in resolved_goal_ids]
                 if len(cleaned) != len(bb):
+                    _stamp_before = _goal_field_stamp.snapshot(goal)
                     goal["blocked_by"] = cleaned
                     if not cleaned:
                         goal["blocked_since"] = None
@@ -1418,6 +1448,7 @@ def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
                         if (goal.get("status") == "blocked"
                                 and not goal.get("blocker_ref")):
                             goal["status"] = "pending"
+                    _goal_field_stamp.stamp_changes(goal, _stamp_before, now)
 
 
 def _find_existing_unblock_for(items: List[Dict[str, Any]],
@@ -4823,7 +4854,21 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # twin: core/scripts/aspirations.py cmd_update_goal (guard-742/2323). A refusal
             # names each wrong entry; there is no override, the write is retried corrected.
             if field == "deferred_outcomes":
-                _do_problems = _deferred_outcomes_validate(value, goal.get(field))
+                # : {"append": <entry>} adds one entry to the stored list HERE, in-lock, so
+                # two appenders cannot overwrite one another. Any other value is judged as before.
+                # Twin: core/scripts/aspirations.py.
+                value, _do_problems = _deferred_outcomes_resolve_append(value, goal.get(field))
+                if not _do_problems:
+                    _do_problems = _deferred_outcomes_validate(value, goal.get(field))
+                if not _do_problems:
+                    # : a re-deferral must name a goal that can still carry the
+                    # outcome. Looked up in-lock; a lookup that fails is a sentinel line and the
+                    # write proceeds (guard-142). Twin: core/scripts/aspirations.py.
+                    _do_problems, _do_notes = _deferred_outcomes_liveness(
+                        value, goal.get(field), goal_id,
+                        _deferred_outcomes_status_of(ctx, source, items))
+                    for _do_note in _do_notes:
+                        print(f"[deferred-outcomes-gate] {goal_id}: {_do_note}", file=sys.stderr)
                 if _do_problems:
                     return Response.json({
                         "error": "deferred_outcomes_invalid",
@@ -4844,6 +4889,11 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # anchor-persist cascade below records the ORIGINAL cadence, not the
             # incoming (possibly already-extended) value. Mirror of cmd_update_goal.
             _prev_interval_hours = goal.get("interval_hours")
+            # : the stamped goal fields (blocked_by, blocked_since) as they
+            # stand BEFORE the write; the stamp after the last cascade covers the field
+            # write and both blocked_since cascades. Byte-parallel with cmd_update_goal
+            # (guard-742).
+            _stamp_before = _goal_field_stamp.snapshot(goal)
 
             goal[field] = value
             if _pr is not None and _pr["promote"]:
@@ -5132,7 +5182,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             if field == "status" and value in _TERMINAL_GOAL_STATUSES:
                 if _decomp_plan is not None:
                     warnings.extend(_decomposed_dependents.apply(
-                        items, _decomp_plan, goal_id))
+                        items, _decomp_plan, goal_id, goal["last_modified"]))
                 _clear_stale_blockers_inline(items, {goal_id})
                 goal.pop("claimed_by", None)
                 goal.pop("claimed_at", None)
@@ -5156,10 +5206,12 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 # (step 6b above) exactly. The stamp shipped keyed off the whole
                 # terminal set and assigning unconditionally — diverging from the
                 # very field it was modelled on, in two directions at once:
-                #   * completed -> reopened (stranded-claim-sweep does this BY
-                #     DESIGN) -> re-completed by another body left completion #1's
-                #     agent beside completion #2's session, so joining the pair
-                #     read a combination that never occurred;
+                #   * completed -> reopened (a deliberate reopen, stamped
+                #     reopened_at since ; the stranded-claim sweep
+                #     did this by design until ) -> re-completed by
+                #     another body left completion #1's agent beside the session
+                #     of completion #2, so joining the pair read a combination
+                #     that never occurred;
                 #   * a SKIPPED goal received a field named completed_by_sid with
                 #     no completed_by beside it (4 such rows measured live
                 #     2026-08-03, of 37 carrying the field at all).
@@ -5200,6 +5252,13 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     return Response.error(
                         400, "invalid_companion", f"{_pn_err} (goal {goal_id})")
                 goal["progress_note"] = _pn_value
+
+            # : stamp every stamped goal field this write changed, in the same
+            # mutation (guard-2872). The generic write above and the two blocked_since
+            # cascades (steps 4 and 8) are all done by here; the dependents cascade of
+            # step 9 stamps its own goals. The stamp is this write's own moment.
+            # Byte-parallel with cmd_update_goal (guard-742).
+            _goal_field_stamp.stamp_changes(goal, _stamp_before, goal["last_modified"])
 
             # 10. recompute_progress (mirror of line 2201). Fires on EVERY
             # successful write, not just status. For non-status writes this
@@ -7662,6 +7721,16 @@ def _hours_since(iso_ts) -> Optional[float]:
     return (datetime.now() - dt).total_seconds() / 3600.0
 
 
+# A claim by another session of the SAME agent that is younger than this is treated
+# as live whatever the liveness probes say (). The claim record is the
+# first thing to reach another box; the holder's heartbeat and in-flight row follow
+# later, so the probes read a Body as dormant exactly when it has just claimed. Five
+# measured double-claims by two Bodies of one agent fell 3 to 32 s apart and each
+# ended in a take-over of a "dormant" holder that was working. The take-over of a
+# genuinely dormant holder still happens, once its claim is older than this.
+_FRESH_CLAIM_GRACE_S = 300
+
+
 def _audit_stale_claim_takeback_inline(ctx, *, goal_id: str,
                                        agent_claiming: str,
                                        prior_claimer: str,
@@ -7719,7 +7788,8 @@ def _audit_cross_session_takeover_inline(ctx, *, goal_id: str,
                                          holder_sid: str,
                                          claim_sid: str,
                                          category: Optional[str] = None,
-                                         title: Optional[str] = None) -> None:
+                                         title: Optional[str] = None,
+                                         claim_age_s: Optional[float] = None) -> None:
     """Log a same-agent cross-session take-over to override-bypass-ledger.jsonl.
 
     g-306-329. The take-over was ALREADY logged before this existed — with
@@ -7758,6 +7828,11 @@ def _audit_cross_session_takeover_inline(ctx, *, goal_id: str,
         "displaced_sid": holder_sid,
         "claiming_sid": claim_sid,
     }
+    if claim_age_s is not None:
+        # : the take-over of a claim younger than _FRESH_CLAIM_GRACE_S is
+        # what the grace refuses, so a row below that age after a daemon restart is
+        # the grace failing.
+        context["displaced_claim_age_s"] = round(claim_age_s, 1)
     if category:
         context["category"] = category
     if title:
@@ -9442,9 +9517,22 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                 #   - caller sent no sid     -> no-op (claim_sid falsy)
                 #   - dormant/previous session -> allowed takeover
                 holder_sid = goal.get("claimed_by_sid")
-                if (holder_sid and claim_sid and holder_sid != claim_sid
-                        and _holder_session_is_live_runner(
-                            ctx, agent_name, holder_sid, goal_id)):
+                _other_sid = bool(holder_sid and claim_sid
+                                  and holder_sid != claim_sid)
+                _holder_live = _other_sid and _holder_session_is_live_runner(
+                    ctx, agent_name, holder_sid, goal_id)
+                # : a claim this young is live whatever the probes say
+                # (_FRESH_CLAIM_GRACE_S). First writer wins: the second claimant
+                # learns here, in one call, not at its first commit a unit later.
+                try:
+                    _age_h = _hours_since(goal.get("claimed_at"))
+                except TypeError:  # an offset-aware stamp: unreadable here, so unparseable
+                    _age_h = None
+                _claim_age_s = None if _age_h is None else _age_h * 3600.0
+                _fresh = (_other_sid and not _holder_live
+                          and _claim_age_s is not None
+                          and abs(_claim_age_s) < _FRESH_CLAIM_GRACE_S)
+                if _holder_live or _fresh:
                     # : the detail must name the holder CORRECTLY.
                     # _holder_session_is_live_runner has returned True for a
                     # live non-reducer worker Body since -a/,
@@ -9481,7 +9569,18 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                                 _running_sid = _f.read().strip()
                     except Exception:  # noqa: BLE001 -- fail to the safe text
                         _running_sid = ""
-                    if _running_sid == holder_sid:
+                    if _fresh:
+                        _holder_clause = (
+                            f"That claim is {_claim_age_s:.0f}s old, inside the "
+                            f"{_FRESH_CLAIM_GRACE_S}s window in which a claim is "
+                            f"treated as live: its holder's heartbeat and "
+                            f"in-flight row reach other boxes more slowly than "
+                            f"the claim does. Two Bodies working one goal "
+                            f"duplicates side effects — do NOT proceed. Pick a "
+                            f"different goal; once the claim is older than the "
+                            f"window a holder with no liveness signal is taken "
+                            f"over.")
+                    elif _running_sid == holder_sid:
                         _holder_clause = (
                             f"That session is this agent's running autonomous "
                             f"loop. Two sessions working one goal duplicates "
@@ -9502,7 +9601,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                         f"(holding sid={holder_sid}, claimed_at="
                         f"{goal.get('claimed_at')}; your sid={claim_sid}). "
                         f"{_holder_clause}")
-                if holder_sid and claim_sid and holder_sid != claim_sid:
+                if _other_sid:
                     # Fell through the refusal above => the holder is DORMANT.
                     # Outcome 4 requires the takeover be logged, not silent:
                     # this is the one path where a claim legitimately changes
@@ -9523,7 +9622,8 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                         ctx, goal_id=goal_id, agent_name=agent_name,
                         holder_sid=holder_sid, claim_sid=claim_sid,
                         category=goal.get("category"),
-                        title=goal.get("title"))
+                        title=goal.get("title"),
+                        claim_age_s=_claim_age_s)
                     claim_summary = (f"claim {goal_id} (cross-session "
                                      f"take-over from dormant {holder_sid})")
 
@@ -9671,13 +9771,39 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
 
             history.snapshot(live_path, base_dir, agent,
                              summary=claim_summary)
+            # : the merge layer arbitrates two live claims by first-claim-wins
+            # on claimed_at, so the stamp must be the moment of the PERSIST, not of the
+            # decision. The snapshot above is the slow step (a directory listing and file
+            # reads on the history store): a shared-disk stall held it for 1104 s on
+            # 2026-11-22, and the stamp taken before it then outranked a claim that had
+            # landed meanwhile. last_modified rides the same reading, as at the first stamp.
+            goal["claimed_at"] = goal["last_modified"] = datetime.now().strftime(
+                "%Y-%m-%dT%H:%M:%S")
             _atomic_write_jsonl(live_path, items)
             changelog.append(base_dir, agent, live_path, "edit",
                              summary=claim_summary,
                              lines_changed=len(items))
             _jsonl_cache().invalidate(live_path)
     except OSError as e:
-        return Response.error(500, "write_failed", str(e))
+        _detail = str(e)
+        if isinstance(e, TimeoutError):
+            # A lock timeout reads as "unclaimed, retry", and hid a peer's live claim
+            # for a 25-minute unclaimed pass (): name the holder from a
+            # lock-free read. A read that fails only drops this note.
+            try:
+                _hit = _find_goal(_read_jsonl(live_path), goal_id)
+                if _hit is not None:
+                    _g = _hit[2]["goals"][_hit[1]]
+                    _detail += (
+                        f" [lock-free read of {goal_id} after the failure: "
+                        f"status={_g.get('status')} claimed_by={_g.get('claimed_by')} "
+                        f"claimed_by_sid={_g.get('claimed_by_sid')} "
+                        f"claimed_at={_g.get('claimed_at')}; a holder other than "
+                        f"you means the goal is taken, none means no claim on this "
+                        f"daemon's copy, so retry]")
+            except Exception:  # noqa: BLE001 -- a note must never replace the error
+                pass
+        return Response.error(500, "write_failed", _detail)
 
     # never-success-without-persistence invariant extended to claim()
     # (; add_goal-pattern ). Two live specimens on a fleet box
@@ -10415,7 +10541,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
 
     Mirrors aspirations.py::cmd_add flow:
       1. Parse body JSON (the aspiration dict)
-      2. Apply defaults (archived, blocked_since)
+      2. Apply defaults (archived, status, goals, blocked_since)
       3. Validate aspiration + embedded goals
       3.5 Run the aspiration-supply gate (aspiration-level; fires only for
           self-generated origins / successor-shaped motivations — g-357-82)
@@ -10458,6 +10584,14 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
     live_path, base_dir = _resolve_paths(ctx, source)
     agent = _agent_name(ctx)
 
+    # goals is iterated below BEFORE validation, so a null, a non-list or a
+    # non-object goal raised TypeError there and answered 500 internal_error
+    # (measured 2026-11-27 with "goals": null). Refuse it as validation would.
+    goals_in = asp.get("goals", [])
+    if not isinstance(goals_in, list) or not all(isinstance(g, dict) for g in goals_in):
+        return Response.error(400, "validation_failed",
+                              "goals must be a list of goal objects")
+
     # --- : server-side ID allocation ---------------------------------
     # The id field is OPTIONAL. When absent (or "auto"/""), the daemon mints
     # the next asp-NNN INSIDE the write lock below — max+1 across live ∪
@@ -10478,6 +10612,17 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
 
     # --- Defaults (outside lock — no file-state dependency) ---
     asp.setdefault("archived", False)
+    # status and goals (2026-11-27): the documented schema (aspirations-add.sh
+    # --schema) gives status as "active (default)" and says goals are usually
+    # added separately via aspirations-add-goal.sh, but _validate_aspiration
+    # requires both keys, so a body written to that schema came back 400
+    # validation_failed "Missing required fields" (the workaround rb-4391
+    # recorded). Default them here, as archived already is. Only an ABSENT key
+    # is defaulted: an explicit value is kept and still validated. An existing
+    # id is refused below (duplicate_id), so the empty default can never stand
+    # in for a live record's goals.
+    asp.setdefault("status", "active")
+    asp.setdefault("goals", [])
     # initial_goal_count: non-recurring goal count at creation, stamped
     # once. Idempotent (never overwritten on a re-add) so fan_out_ratio
     # in _recompute_progress can express growth from the seed. Non-recurring

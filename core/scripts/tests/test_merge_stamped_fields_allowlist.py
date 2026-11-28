@@ -71,7 +71,7 @@ STORE_SCAN = {
             "_merge_id_keyed_jsonl",   # shared union/collision-reid machinery
             "_merge_guard_record",     # per-record field merge (passed as record_merge_fn)
         ),
-        {"id": 3, "displaced_from": 2},
+        {"id": 3, "displaced_from": 2, "displaced_at": 2},
     ),
 }
 

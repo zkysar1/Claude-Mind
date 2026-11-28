@@ -51,6 +51,10 @@ def run(tmp_path, monkeypatch, capsys):
     assert str(we.agent_state_dir(AGENT)).startswith(str(tmp_path))  # guard-7706
     monkeypatch.setattr(we, "_resume_if_parked", lambda agent, sid: None)
     monkeypatch.setattr(we, "_walk_once", lambda top, agent: (0, json.dumps(_kept(1, 2)), ""))
+    # A claim's landed_hint runs a real `git log` on this checkout, and the patch below reaches
+    # the whole process: subprocess's reap poll sleeps too, so a slow reap filled `waits`
+    # (5 of 16 parallel runs red, 2026-11-26). The hint is not what these tests pin.
+    monkeypatch.setattr(we, "landed_hint", lambda goal_id, project_root=None: "")
     waits = []
     monkeypatch.setattr(we.time, "sleep", waits.append)
     monkeypatch.setenv("MIND_SID", SID)

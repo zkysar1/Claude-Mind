@@ -406,7 +406,10 @@ FOR each goal in the in-progress / pending-with-agent-participants query:
         # Safe to consider for out-of-cycle close. Verify the goal is
         # actually done (verification.outcomes satisfied) before marking.
         IF outcomes satisfied AND no partner changelog activity in last 5m:
-            Bash: aspirations-update-goal.sh --source <goal.source> <goal-id> status completed
+            # Never `aspirations-update-goal.sh <id> status completed` here: it can silently
+            # no-op the status (guard-5066). Dependents first (guard-4609), then read the goal back.
+            Bash: dependent-unblock.sh --goal <goal-id> --summary "<what completed>"
+            Bash: aspirations-complete-by.sh <goal-id> $MIND_AGENT --source <goal.source> --key-finding "<evidence>"
             mutated += 1
 
 # MANDATORY, even when every counter is zero (rule 4):

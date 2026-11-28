@@ -15,9 +15,14 @@ so every mid-turn BLOCK left another copy in context. So:
     call earlier (the reply to the rail was text again), the old skill reason
     comes back. Progress since then, or a new turn (a lower count), keeps the
     rail.
-(3) Everything else keeps the old skill reason: a degraded stop reason, an
-    unreadable state file, a state file that cannot be written, and Claude Code
-    input, which has no ``iterations`` and writes no state at all.
+(3) Everything else keeps the old skill reason: any other degraded stop reason,
+    an unreadable state file, a state file that cannot be written, and Claude
+    Code input, which has no ``iterations`` and writes no state at all.
+(4) A stop by Zak-Code's repeat guards (``doom_loop``, ``stuck``) gets a repeat
+    rail that names no skill call either, and the state file marks it
+    (``rail=repeat``). Its bound is the mark: a guard stop within 10 model calls
+    of a repeat rail gets the skill, and clears the mark. A guard needs 3 or more
+    calls to fire, so the one-call test of (2) could never bound it.
 
 HARNESS REUSE from test_stop_hook_in_flight_integration: the same tmp
 PROJECT_ROOT, daemon fixture and production shape (MIND_SID / MIND_AGENT
@@ -27,6 +32,8 @@ calling ``mutate``, so ``mutate`` is where a test stages the state file.
 from __future__ import annotations
 
 import pathlib
+
+import pytest
 
 from test_stop_hook_in_flight_integration import (  # noqa: E402
     AGENT,
@@ -41,6 +48,8 @@ RAIL_MARK = "Worker Body turn ended on a text reply instead of a tool call."
 STATE_NAME = "worker-net-last-block"
 STATE_ASSIGN = '_WN_STATE="$HOOK_AGENT_DIR/sessions/$HOOK_SID/worker-net-last-block"'
 ESCALATE_TEST = "[ $((_WN_ITER - _WN_PREV)) -gt 1 ]"
+REPEAT_MARK = "Worker Body turn was ended by the harness because your calls repeated without progress"
+REPEAT_BOUND = '[ "$_WN_PREV_RAIL" = "repeat" ]'
 
 
 def _zakcode(iterations=42, stop_reason="completed"):
@@ -94,7 +103,19 @@ def _assert_rail(proc, root):
 def _assert_skill(proc, root):
     assert SKILL_REASON in proc.stdout, f"expected the skill reason:\n{proc.stdout}"
     assert RAIL_MARK not in proc.stdout
+    assert REPEAT_MARK not in proc.stdout
     assert " rail=skill " in _last_worker_net_line(root) + " "
+
+
+def _assert_repeat(proc, root, stop_reason="doom_loop"):
+    assert REPEAT_MARK in proc.stdout, f"expected the repeat rail:\n{proc.stdout}"
+    assert f"(stop: {stop_reason})" in proc.stdout
+    assert RAIL_MARK not in proc.stdout
+    for spelling in ("Skill(", "use_skill("):
+        assert spelling not in proc.stdout, (
+            f"the repeat rail contains {spelling!r}, so Zak-Code would deliver the whole "
+            f"skill body anyway:\n{proc.stdout}")
+    assert " rail=repeat " in _last_worker_net_line(root) + " "
 
 
 # ── (1) the rail ─────────────────────────────────────────────────────────────
@@ -162,8 +183,9 @@ def test_mutation_removing_the_bound_turns_the_escalation_red(tmp_path):
 
 # ── (3) everything else keeps the skill reason ───────────────────────────────
 
-def test_a_degraded_stop_gets_the_skill_and_is_still_recorded(tmp_path):
-    proc, root = _run(tmp_path, _zakcode(42, stop_reason="stuck"))
+@pytest.mark.parametrize("stop_reason", ["gave_up", "provider_error", "recipe_stalled"])
+def test_a_degraded_stop_gets_the_skill_and_is_still_recorded(tmp_path, stop_reason):
+    proc, root = _run(tmp_path, _zakcode(42, stop_reason=stop_reason))
     _assert_skill(proc, root)
     assert _state_path(root).read_text(encoding="utf-8") == "iterations=42\n"
 
@@ -197,3 +219,68 @@ def test_a_non_integer_count_is_treated_as_claude_code(tmp_path):
                                  "stop_reason": "completed"})
     _assert_skill(proc, root)
     assert not _state_path(root).exists()
+
+
+# ── (4) the repeat rail ──────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("stop_reason", ["doom_loop", "stuck"])
+def test_a_repeat_guard_stop_gets_the_repeat_rail_and_is_marked(tmp_path, stop_reason):
+    proc, root = _run(tmp_path, _zakcode(42, stop_reason))
+    _assert_repeat(proc, root, stop_reason)
+    assert _state_path(root).read_text(encoding="utf-8") == "iterations=42\nrail=repeat\n"
+
+
+def test_the_repeat_rail_rules_out_the_repeat_and_names_the_way_out(tmp_path):
+    proc, root = _run(tmp_path, _zakcode(42, "doom_loop"))
+    _assert_repeat(proc, root)
+    assert "Do not make the repeated call again" in proc.stdout
+    assert "an echo is not a step" in proc.stdout
+    assert "if that unit has no next step you can take, release the claim" in proc.stdout
+
+
+def test_a_guard_stop_after_a_continue_rail_gets_the_repeat_rail(tmp_path):
+    # Three calls since a BLOCK that was not a repeat rail: the episode is new.
+    proc, root = _run(tmp_path, _zakcode(42, "doom_loop"), state="iterations=39\n")
+    _assert_repeat(proc, root)
+
+
+def test_a_guard_stop_one_call_after_a_block_gets_the_skill(tmp_path):
+    proc, root = _run(tmp_path, _zakcode(42, "stuck"), state="iterations=41\n")
+    _assert_skill(proc, root)
+
+
+@pytest.mark.parametrize("prev", [39, 32], ids=["three_calls", "ten_calls"])
+def test_a_repeat_rail_answered_by_another_guard_stop_gets_the_skill(tmp_path, prev):
+    proc, root = _run(tmp_path, _zakcode(42, "doom_loop"),
+                      state=f"iterations={prev}\nrail=repeat\n")
+    _assert_skill(proc, root)
+    # The skill BLOCK clears the mark, so the guard stop after it starts a new episode.
+    assert _state_path(root).read_text(encoding="utf-8") == "iterations=42\n"
+
+
+def test_a_guard_stop_more_than_ten_calls_after_a_repeat_rail_gets_the_rail(tmp_path):
+    proc, root = _run(tmp_path, _zakcode(42, "stuck"), state="iterations=31\nrail=repeat\n")
+    _assert_repeat(proc, root, "stuck")
+
+
+def test_a_new_turn_after_a_repeat_rail_gets_the_rail(tmp_path):
+    proc, root = _run(tmp_path, _zakcode(3, "doom_loop"), state="iterations=295\nrail=repeat\n")
+    _assert_repeat(proc, root)
+
+
+def test_a_text_end_after_a_repeat_rail_keeps_the_continue_rules(tmp_path):
+    # The mark bounds repeat rails only: a plain text end two calls later gets the continue rail.
+    proc, root = _run(tmp_path, _zakcode(42, "completed"), state="iterations=40\nrail=repeat\n")
+    _assert_rail(proc, root)
+    assert _state_path(root).read_text(encoding="utf-8") == "iterations=42\n"
+
+
+def test_mutation_removing_the_repeat_bound_turns_the_escalation_red(tmp_path):
+    """Without the mark test a guard stop 3 calls after a repeat rail gets the rail again:
+    the property test_a_repeat_rail_answered_by_another_guard_stop_gets_the_skill pins."""
+    def _unbound(src: str) -> str:
+        assert src.count(REPEAT_BOUND) == 1, "the repeat bound moved; update REPEAT_BOUND"
+        return src.replace(REPEAT_BOUND, "false")
+    proc, root = _run(tmp_path, _zakcode(42, "doom_loop"),
+                      state="iterations=39\nrail=repeat\n", edit=_unbound)
+    _assert_repeat(proc, root)

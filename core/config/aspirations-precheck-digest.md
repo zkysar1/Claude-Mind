@@ -101,22 +101,17 @@ Bash: bash core/scripts/credential-defer-recheck.sh --apply
 
 Rationale (WHY defer-drift detective): `core/config/rationale/precheck-gates.md` (2026-06-12 asp-304 incident)
 
-SELF-CONTAINED --apply (rb-428 family — g-115-11720, NOT the old LLM-compose
-pattern): the SCRIPT files the re-gate Investigate itself; the LLM only
-surfaces the WARN (an LLM WARN is the drift class g-115-2595 scripted away).
-Dedup is PER MEMBER (audit_open_coverage): an open class-keyed audit covers a
-drifted id IFF it NAMES that id in title or description; an id no open audit
-names is UNCOVERED and gets a fresh filing — at most ONE per run, naming
-exactly the uncovered ids. An unreadable audit (empty title AND description)
-counts as covering (skip-on-uncertainty). The old any-open-audit suppression
-was the 55-day latch behind g-115-5132; full rationale:
-defer-drift-check.py docstring.
+SELF-CONTAINED --apply (rb-428 family, g-115-11720): the SCRIPT files at most
+ONE re-gate Investigate naming the drifted ids no open audit names, and closes
+moot audits (every listed goal quiet; g-378-15802). The LLM only surfaces the
+output. Dedup and retirement rules: the defer-drift-check.py docstring.
 
 ```
 # Budget meter — Magic Wand 2 (g-115-509). Skip when zone==tight.
 Bash: decision=$(bash core/scripts/aspirations-precheck-budget-meter.sh check defer-drift-check)
 Bash: bash core/scripts/defer-drift-check.sh --apply --output json
-Parse drift_count + drifted[] + uncovered_ids + investigate_filed.
+Parse drift_count + drifted[] + uncovered_ids + investigate_filed + audits_retired.
+IF audits_retired: Output: "▸ defer-drift: closed {len(audits_retired)} moot audit goal(s)"
 IF drift_count == 0:
     continue silently to Phase 0.5b.11   # the clean, common case
 ELSE:

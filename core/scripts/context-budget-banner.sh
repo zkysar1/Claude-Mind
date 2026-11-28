@@ -9,7 +9,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
 f="$AGENT_DIR/session/context-budget.json"
 if [ ! -f "$f" ]; then
-  echo "CTX: unavailable (no budget file; statusLine hook may not have fired yet)"
+  echo "CTX: unavailable (no budget file: no status line writes one for this agent on this host). No context-pressure claim can rest on it."
   exit 0
 fi
 python3 - "$f" <<'PY'
@@ -33,7 +33,23 @@ python3 - "$f" <<'PY'
 # `headroom_tokens`: it is a machine key with a test fixture and registry checks
 # on it, and renaming it would break readers for no gain. Only the SPOKEN label
 # changed. Do not "restore" the old word.
-import json, sys
+import json, os, sys, time
+# A reading the status line has not rewritten for STALE_AFTER_S is not about now, yet its
+# numbers printed as the authority (measured 2026-11-27: a 98-day-old "zone fresh" on a Claude
+# Code box whose status line had stopped writing, 1.7 h old on a live session, and vessel hosts
+# where nothing writes the file). Age is the file's mtime, because the writer stamps updated_at
+# in LOCAL time and a clock compare could be off by a timezone. Healthy writers read 0-5 min old.
+STALE_AFTER_S = 1800
+age_s = time.time() - os.path.getmtime(sys.argv[1])
+if age_s > STALE_AFTER_S:
+    try:
+        with open(sys.argv[1], encoding="utf-8") as fh:
+            when = f"last written {json.load(fh)['updated_at']}, "
+    except Exception:
+        when = ""
+    print(f"CTX: unavailable (budget file {when}{age_s / 3600:.1f} h old: no status line is "
+          "writing it for this agent on this host). No context-pressure claim can rest on it.")
+    sys.exit(0)
 with open(sys.argv[1], encoding="utf-8") as fh:
     d = json.load(fh)
 used_pct = d["used_pct"]

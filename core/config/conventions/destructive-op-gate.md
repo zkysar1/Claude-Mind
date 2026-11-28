@@ -119,6 +119,11 @@ durability (no retention clock, outside every sync root) is a human judgment the
 cannot see. These are stated so a green run is not read as total coverage. Each limit
 is pinned by a `test_known_limit_*` case, so closing one is a deliberate edit.
 
+A script that deletes internally can hold the same proof by calling
+`verify_archive(target, archive)` from this module right before its delete, with a
+top-level `RECEIPT.*` in the archive naming the target. housekeeping-tick lane T does
+this (g-115-9955).
+
 ## Measured (2026-11-01)
 
 Replay of 160248 recorded Bash calls (21 transcripts), every classified target treated

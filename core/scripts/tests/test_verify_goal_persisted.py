@@ -449,7 +449,9 @@ def test_claim_endpoint_refuses_on_resolve_away_loss(tmp_path, monkeypatch, caps
 
 
 def test_claim_endpoint_success_when_claim_persisted(tmp_path, monkeypatch):
-    """Authoritative store shows claimed_by == agent after write → success."""
+    """Authoritative store shows claimed_by == agent AND this session's sid
+    after write → success (g-115-8090: the agent name alone is shared by every
+    Body, so the sid the caller sent must read back too)."""
     gid = "g-115-7702"
     ctx = _fake_ctx(tmp_path, gid, CLAIM_AGENT)
     _quiet_side_writers(monkeypatch)

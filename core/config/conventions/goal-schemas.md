@@ -193,7 +193,7 @@ which passed once another row named a live one.
 
 ---
 
-# Deferred Outcomes (g-115-11058)
+# Deferred Outcomes (g-115-11058, g-115-15631)
 
 A goal that closes with an outcome it could not measure pushes that outcome into a later
 goal, the CARRIER. The closing side is gated (the Closure Evidence Table above, g-375-05: a `NOT MET`
@@ -212,19 +212,29 @@ An entry is an object. Unknown keys are refused.
 | `deferred_at`, `deferred_by` | yes | ISO timestamp, and the agent that wrote the entry |
 | `disposition` | no | `met`, `not-met` or `re-deferred`. Absent means UNADDRESSED |
 | `evidence` | with `met` / `not-met` | met: the measured value and where it came from. not-met: what is missing, and why this goal closes anyway |
-| `re_deferred_to` | with `re-deferred` | the goal id that now carries it. Not this goal. Checked for form, not liveness |
+| `re_deferred_to` | with `re-deferred` | the goal id that now carries it. Not this goal. Checked for form at the close, and for liveness when the disposition is written (below) |
 | `addressed_at`, `addressed_by` | no | when, and by whom, the disposition was set |
 
-**Writing an entry.** The writer is the existing `aspirations-update-goal.sh <carrier>
-deferred_outcomes '<json array>'`, which REPLACES the whole list. Read the carrier with
-`aspirations-query.sh --goal-field goal_id <carrier> --full`, add the entry, write the full
-list back, then read the carrier again to see the entry landed. The write is checked by
-`gates/deferred_outcomes.py validate_value`: a malformed entry, or a list that omits an entry
-the record already holds, is refused with `deferred_outcomes_invalid`. So two goals deferring
-to one carrier at the same moment cannot overwrite each other: the second write holds a stale
-list, is refused with the omitted entry named, and is retried after a re-read. Entries are
-never removed; an entry is answered by a disposition. The closing goal's own `deferred to`
-row stays the record of its side.
+**Adding an entry.** `bash core/scripts/goal-deferred-outcome-append.sh <carrier> --from-goal <goal-id>
+[--outcome-index N] (--text T | --text-file F | --text-stdin)` appends exactly one entry (`--deferred-by`
+and `--deferred-at` default to the caller and now). The write is `aspirations-update-goal.sh <carrier>
+deferred_outcomes '{"append": <entry>}'`: the daemon composes the list while it holds the goal lock, so two
+goals deferring to one carrier at the same moment both land, in either order, and an append cannot overwrite
+an answer the carrier's closer is writing. A malformed entry, an entry that arrives already answered, and a
+repeat of an obligation the record holds (the same `from_goal` and `outcome_index`, or the same text when
+there is no index) are refused with nothing written. The script reads the carrier back from the store and
+says whether it agreed. A daemon older than the form refuses the object: restart it
+(`bash core/scripts/mind-api-start.sh --restart`).
+
+**Answering entries.** The carrier's closer sets each entry's disposition with
+`aspirations-update-goal.sh <carrier> deferred_outcomes '<json array>'`, which REPLACES the whole list. Read
+the carrier with `aspirations-query.sh --goal-field goal_id <carrier> --full`, set the dispositions, write the
+full list back, then read the carrier again. The write is checked by
+`gates/deferred_outcomes.py validate_value`: a malformed entry, or a list that omits an entry the record
+already holds, is refused with `deferred_outcomes_invalid`. Entries are never removed; an entry is answered
+by a disposition. Across machines the store merge unions the two lists by (`from_goal`, `outcome_index`), or
+(`from_goal`, `text`) with no index, an answered copy winning (g-115-16174). The closing goal's own
+`deferred to` row stays the record of its side.
 
 **The gate.** `status` -> `completed` on a goal holding an entry with no disposition, or a
 disposition missing what it needs (the table above), is refused with
@@ -235,6 +245,22 @@ disagree. Recurring goals are not checked. A goal with no `deferred_outcomes` is
 There is no override flag, on purpose: the remedy is data. Set the dispositions
 (`not-met` with its evidence is always available) and retry the close. A flag would be a
 second remedy to plumb through `iteration-close.sh`.
+
+**Liveness of a re-deferral.** An entry answered `re-deferred` must name a goal that can still carry it. The
+write is refused with `deferred_outcomes_invalid`, the entry named, when `re_deferred_to` names no goal in the
+world or agent queue, or one that is not live (`pending` or `in-progress`, the closing side's own set). The
+remedy is a live goal, or `not-met` with its evidence. `gates/deferred_outcomes.py liveness_problems` does the
+check in both write paths, each handing it its own lookup, and an entry already stored with the same target
+is not re-checked. A lookup that cannot run never refuses: the write proceeds and
+`[deferred-outcomes-gate] <goal>: ... NOT CHECKED` is logged.
+
+**Seeing it.** `precheck-eval.sh run-all` (aspirations-precheck, ahead of selection) lists every live goal
+holding more than 3 entries with its count: `| deferred-outcome carriers: g-NNN-NN=5, ...` on the top line, and
+`carriers` in the `deferred-outcomes` result. It reads the queues, not the compact (the compact carries none
+of this field), says `UNREACHABLE` or `PARTIAL READ` rather than going quiet when it could not look, and
+raises no flag. The verify pre-flight prints a `deferred-outcomes` line for the goal under verification: FAIL
+naming each unaddressed entry with its remedy, PASS when every entry has its disposition, SKIPPED when the
+goal holds none. It is `evaluate` on the stored record, read before the close and never the status write.
 
 **Why.** Measured 2026-09-26: a pilot-run carrier (g-377-16) took 7 residual outcomes from
 three closed goals as prose markers in its progress_note. Its own `verification.outcomes`
@@ -544,6 +570,134 @@ stamp does not decide them (g-115-15270):
   the field precondition (g-115-10535) ignores it, so the flip stands, marked
   `precondition_unconfirmed`; and a status that leaves the value the scan read
   and returns to it before the write passes the precondition.
+
+---
+
+# Per-Field Amendment Stamps (`amended_fields`, g-115-15406, 2026-11-24)
+
+`amended_fields` maps a goal field name to the time a writer last changed that field.
+It exists for the goal merge, and for writers that change one field and leave
+`last_modified` alone: the stale-blocker cascade, which drops a finished goal from its
+dependents' `blocked_by`, is the measured one (g-384-27: removed at 16:12:06Z, put back
+by a merge 161.5 s later). The merge picks a whole-record base by `last_modified` and, on
+a tie, by the canonical JSON of the record, so such an amendment survived only when its
+copy happened to be picked. The name and shape are those of the per-field stamps on
+guardrail, reasoning-bank and tree-node entries (`coordination_merge._merge_stamp_map`
+serves them all); on a goal the map holds exactly the two fields below.
+
+## Fields that carry a stamp
+
+`blocked_by` and `blocked_since` (`_goal_field_stamp.STAMPED_FIELDS`). Every other goal
+field is left to the base pick. A field joins that tuple only in the same change that
+makes EVERY writer of it stamp: an unstamped later write loses to an earlier stamped one
+(rb-5493@ayoai-mind, guard-2872@ayoai-mind).
+
+## Stamped at
+
+Every writer of a stamped field, in the same locked write as the field. Each takes
+`snapshot(goal)` before it mutates the goal and `stamp_changes(goal, before, now)` after
+its last mutation of that goal:
+
+- `core/scripts/aspirations.py` `cmd_update_goal` and its daemon twin
+  `mind_api/src/endpoints/aspirations_write.py` `update_goal` (byte-parallel,
+  guard-742@ayoai-mind): a direct write of `blocked_by`; the `blocked_since` that write
+  sets beside it (set when unset, never overwritten, nulled when `blocked_by` is emptied);
+  and `status` `blocked` starting `blocked_since`. `now` is the write's own `last_modified`.
+- The stale-blocker cascades, `aspirations.py` `_clear_stale_blockers` and
+  `aspirations_write.py` `_clear_stale_blockers_inline`, which run on every terminal
+  status and drop the finished goal from each dependent's `blocked_by`. `now` is one
+  `datetime.now().isoformat(timespec="seconds")` per call. They do NOT move the
+  dependent's `last_modified`: the claim rule reads a null-claim side whose
+  `last_modified` postdates `claimed_at` as a release (g-115-2547), and a bump by a
+  cascade would present exactly that (inferred from that rule, not reproduced).
+- `core/scripts/_decomposed_dependents.py` `apply`, which re-points a decomposed
+  parent's dependents at its sinks. Both doors call it with the decomposing write's
+  `last_modified` as `now`, so the module reads no clock.
+- `dependent-unblock.py` and `delivery-recheck.py` write through
+  `aspirations-update-goal.sh`, so they ride the door above.
+
+The rules of a stamp live in `core/scripts/_goal_field_stamp.py` (stdlib only, no clock,
+one definition shared by both doors, the re-pointer and the merge):
+
+- Only a field whose value CHANGED is stamped. An absent key reads as None and `[]`
+  against None is a change. A write that leaves the value as it was must not outrank a
+  peer's real change, and a goal none of the fields changed on is left byte-identical.
+- A stamp is strictly newer than the stamp the copy already holds for that field: `now`,
+  or one second past the held stamp when that is not older.
+- `now` is the write's own moment in the `last_modified` shape (`YYYY-MM-DDTHH:MM:SS`);
+  a writer that cannot name it raises before the goal is touched.
+- Nothing clears a stamp. The map is written with sorted keys.
+
+Never write `amended_fields` by hand through update-goal: a stamp says what its copy
+saw, and a hand-written one makes that copy decide the field.
+
+## Left to the base pick
+
+By design, each with its reason (the `LEFT_TO_THE_BASE_PICK` table in the writer test):
+
+- **Creation:** `aspirations_write.py` `_add_goal_once` and the aspiration `add` route set
+  `blocked_since` on a goal no peer holds yet, so no peer copy carries a stamp to lose to.
+  `aspirations-file-goalset.py` `build_body` is that route's client: it rewrites a plan's
+  `blocked_by` to the ids the route assigned, in the body of a goal not yet created.
+- **The terminal normalizers:** `aspirations.py` `_normalize_terminal_goal`, and
+  `aspirations_write.py` `_normalize_terminal_goals_in` and
+  `_normalize_terminal_goals_cli_parity`, null a field on a goal that is already
+  terminal. No reader consumes it there and the next write renormalizes.
+- **`update-goal-fields`** cannot reach a stamped field: its allowlist
+  (`_BATCH_ALLOWED_FIELDS`) names neither.
+- **Not writers of a goal:** `dependency-cycle-check.py` `_build_edge_kinds` and `main` use
+  the two field names as edge labels and report keys in a detective-only cycle report.
+- **Every other goal field**, nested ones included. `verification.preconditions` would
+  need a stamp per entry.
+
+`core/scripts/tests/test_goal_field_stamp_writers.py` scans every production source under
+`core/scripts` and `mind_api/src` (954 files on 2026-11-24; 13 functions write a stamped
+field: the five that stamp, the five left above and the three named in the two bullets
+above) and fails the day a function writes a stamped field without stamping: add the
+snapshot and `stamp_changes`, or name the function in `LEFT_TO_THE_BASE_PICK` with the
+reason.
+`test_goal_field_amendment_survives_merge.py` pins the merge half.
+
+## Read by
+
+`core/scripts/coordination_merge.py` `_merge_goal`, on every merge route (the own-cloud
+merge and the version-control merge driver for the ledger files).
+
+- **Maps:** unioned per key, the later well-formed stamp for each. A malformed value
+  reads as absent, so it can never outrank a real stamp.
+- **Fields:** for each stamped field, when the two copies carry different stamps, the
+  copy with the strictly later stamp decides the field, ABSENCE INCLUDED (a popped key
+  is a deletion that the one-sided-key rule would otherwise undo). Equal stamps, or
+  none, leave the base pick, so a record no writer has stamped merges exactly as before.
+- **Status:** when the stamped copy EMPTIED a non-empty `blocked_by`, a merged `blocked`
+  status without a `blocker_ref` returns to `pending`, as the writers do (g-115-6262).
+  The merge never bumps `last_modified` to get this.
+- **Not changed:** the base pick, the claim rule, the monotonic fields and the reopen
+  stamp.
+
+## Validation
+
+No `validate_goal` clause. The merge treats a malformed value as absent, so a damaged
+stamp takes its copy out of the comparison instead of failing a write.
+
+## Backward compatibility and rollout
+
+Optional and going-forward: a goal amended before this change carries no stamp, and two
+copies without one merge exactly as before. Registered in `_goal_fields.GOAL_KNOWN_FIELDS`.
+Not in `_COMPACT_GOAL_KEEP`, because the compact readers decide on `blocked_by` and
+`blocked_since`, never on their stamps. A framework copy that takes `coordination_merge.py`
+must take `_goal_field_stamp.py` with it: the merge imports it at module level.
+
+## Not covered
+
+- **Old code:** a box that has not taken the change runs the old merge, which still lets
+  the content tiebreak put an amended `blocked_by` back, and counts the name as an
+  undeclared goal field in `goal-field-census-ratchet`.
+- **Old code writing:** such a box writes `blocked_by` with no stamp, and an unstamped
+  later write loses to an earlier stamped one when it merges with a stamped copy.
+- **Amendments made before the change** carry no stamp and ride the base pick.
+- **Shape 5 for the other fields:** an older copy that carries a later `last_modified`
+  still wins every field that is not stamped.
 
 ---
 

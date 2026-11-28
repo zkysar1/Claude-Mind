@@ -11,19 +11,24 @@
 #     when QUIESCENCE_SLEEP unset/0; consumes file but exits 0 (sleep
 #     completes) when QUIESCENCE_SLEEP=1.
 #
-# Pattern: each case sets up an isolated test agent dir under PROJECT_ROOT,
-# pre-creates the wake signal, runs interruptible-sleep.sh with a short
+# Pattern: each case sets up an isolated test agent dir under a tmp agents
+# root, pre-creates the wake signal, runs interruptible-sleep.sh with a short
 # duration (2s), captures exit code, and verifies file consumption + exit.
+#
+# The tmp root, not the live agents/ (): a run killed mid-case left
+# _mw2-test-<n> dirs behind on fleet clones. The script reads only $AGENT_DIR,
+# which MIND_AGENT_DIR sets; the C:/ form is for the quiescent cases'
+# background-jobs.py registration, since native Windows Python reads /tmp/x as
+# C:\tmp\x (guard-115).
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CORE_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
-# core/scripts → core/scripts/.. = core; need one more "/.." to reach project root.
-PROJECT_ROOT="$(cd "$CORE_SCRIPTS/../.." && pwd)"
-# Phase 2.5.C: sync with _paths.sh AGENTS_PARENT_DIR
-_AGENTS_PARENT_DIR="agents"
-_test_agent_dir() { if [ -n "$_AGENTS_PARENT_DIR" ]; then printf '%s/%s/%s' "$PROJECT_ROOT" "$_AGENTS_PARENT_DIR" "$1"; else printf '%s/%s' "$PROJECT_ROOT" "$1"; fi; }
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+if command -v cygpath >/dev/null 2>&1; then TMP_ROOT="$(cygpath -m "$TMP_ROOT")"; fi
+_test_agent_dir() { printf '%s/agents/%s' "$TMP_ROOT" "$1"; }
 INT_SLEEP="$CORE_SCRIPTS/interruptible-sleep.sh"
 
 PASS_COUNT=0
@@ -68,7 +73,7 @@ run_case() {
   # polling loop should hit it on iteration 0 (or 1).
   local rc=0
   local actual_rc
-  MIND_AGENT="$agent_name" QUIESCENCE_SLEEP="$quiescence_env" \
+  MIND_AGENT="$agent_name" MIND_AGENT_DIR="$agent_dir" QUIESCENCE_SLEEP="$quiescence_env" \
     bash "$INT_SLEEP" 2 >/dev/null 2>&1 || rc=$?
   actual_rc=$rc
 

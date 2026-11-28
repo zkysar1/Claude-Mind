@@ -123,7 +123,9 @@ def classify(streaks, age_min, threshold=DEFAULT_THRESHOLD,
             "reason": "no persistent both-diverged conflicts"
                       + (f" ({len(sub)} sub-threshold transient(s))" if sub else "")
                       + ("; last pull clean" if pull_fresh else
-                         f"; pull unmeasured (no pull record in {pull_max_age_min:.0f}min)"),
+                         f"; pull unmeasured (no pull record in {pull_max_age_min:.0f}min)")
+                      + "; scope: push-side conflicts only, a peer-advanced file is"
+                        " not observed here (g-115-9927)",
             "wedged_count": 0, "files": {}, "age_min": round(age_min, 1), **pf}
 
 

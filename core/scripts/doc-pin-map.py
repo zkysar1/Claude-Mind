@@ -26,7 +26,9 @@ all (LLM-judgement pins) — and **21 sit on narrative prose**. Exactly one of
 those 21 is in `.claude/rules/`. The four largest rule files
 (run-full-suite-after-deep-code.md, retrieve-before-deciding.md,
 code-review-protocol.md, learning-philosophy.md — 116 KB combined, 38% of the
-rules budget) have ZERO content pins from any source.
+rules budget) have ZERO content pins from any source. CORRECTED 2026-11-26:
+the test-file half of that zero was this scanner's blind spot (see
+_ROOT_ANCHOR); fixed, it found 9 test files pinning 6 rules.
 
 CLASSIFIER HONESTY (guard-3938). `_is_statement` applies ONE structural
 convention to ~40 SKILL.md files written by many different agents, and those
@@ -315,15 +317,22 @@ def scan_verify_learning() -> dict:
 
 # A test file that READS a live repo doc. `tmp_path`-rooted fixtures are not
 # pins — only a path anchored at the real repo root couples to real content.
+# A repo-root anchor: a known root name, ANY name walked up with .parents[N]
+# (`SCRIPT.parents[2]` reads a live doc exactly as `REPO` does), or
+# Path(__file__). Both regexes capture (kind, name); a rule segment may end
+# `.md`. Until 2026-11-26 no rule pin was ever found: the anchor list lacked
+# names like SCRIPT, a segment-form match was always resolved as a skill, and
+# a rule's `<name>.md` segment never matched.
+_ROOT_ANCHOR = (r"(?:REPO|REPO_ROOT|ROOT|PROJECT_ROOT|SCRIPTS|SCRIPT_DIR|CORE_SCRIPTS"
+                r"|[A-Za-z_]\w*(?=\.parents\[\d\])"
+                r"|Path\(__file__\)[^\n]*?)")
 _LIVE_DOC_RE = re.compile(
-    r"(?:REPO|REPO_ROOT|ROOT|PROJECT_ROOT|SCRIPTS|SCRIPT_DIR|CORE_SCRIPTS"
-    r"|Path\(__file__\)[^\n]*?)"
-    r"\s*(?:\.parents\[\d\]|\.parent)*\s*/\s*[\"']\.claude[\"']\s*/\s*[\"'](?:skills|rules)[\"']"
-    r"[^\n]*?[\"']([a-z0-9-]+)[\"']"
+    _ROOT_ANCHOR +
+    r"\s*(?:\.parents\[\d\]|\.parent)*\s*/\s*[\"']\.claude[\"']\s*/\s*[\"'](skills|rules)[\"']"
+    r"[^\n]*?[\"']([a-z0-9-]+)(?:\.md)?[\"']"
 )
 _LIVE_INLINE_RE = re.compile(
-    r"(?:REPO|REPO_ROOT|ROOT|PROJECT_ROOT|SCRIPTS|SCRIPT_DIR|CORE_SCRIPTS"
-    r"|Path\(__file__\)[^\n]*?)"
+    _ROOT_ANCHOR +
     r"\s*(?:\.parents\[\d\]|\.parent)*\s*/\s*[\"']\.claude/(skills|rules)/([a-z0-9-]+)"
 )
 _READS_CONTENT_RE = re.compile(r"\.read_text\(|\bopen\(")
@@ -336,12 +345,7 @@ def scan_tests() -> list[dict]:
         for f in sorted(PROJECT_ROOT.glob(pat)):
             text = f.read_text(encoding="utf-8", errors="replace")
             targets: set[str] = set()
-            for m in _LIVE_DOC_RE.finditer(text):
-                name = m.group(1)
-                p = PROJECT_ROOT / ".claude" / "skills" / name / "SKILL.md"
-                if p.is_file():
-                    targets.add(str(p.relative_to(PROJECT_ROOT)))
-            for m in _LIVE_INLINE_RE.finditer(text):
+            for m in (*_LIVE_DOC_RE.finditer(text), *_LIVE_INLINE_RE.finditer(text)):
                 kind, name = m.group(1), m.group(2)
                 p = (PROJECT_ROOT / ".claude" / "skills" / name / "SKILL.md"
                      if kind == "skills" else

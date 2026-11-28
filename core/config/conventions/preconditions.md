@@ -41,6 +41,13 @@ other gate, whatever their list position, and when one fails it leaves the goal
 untouched (no `lastAchievedAt` advance, no shelve trace) instead of shelving a
 record every box shares. Tag ONLY the which-box test and keep state tests
 untagged, so the sweep still shelves the goal on a box that could run it.
+`precondition-defer-recheck.py` (Phase 0.5b.3, a reducer phase) leaves box-local predicates
+out of its clear decision (g-115-15919): clearing `defer_reason` is a fleet-wide write, so it
+rests on the untagged predicates alone, and a goal whose structured predicates are ALL
+box-local is skipped as free-form. A `host_is` pin therefore never holds a defer the other
+predicates have released, and the selector, which evaluates every predicate per box, offers
+the goal only where the pin passes. A state test that carries the tag stops gating the clear
+as well, so tag ONLY the which-box test.
 
 ### `file_exists_after`
 
@@ -125,6 +132,14 @@ interpreter that runs the evaluator; the rest of the line reaches the shell
 unchanged. Bash would parse a Python file as shell, exit rc=2 with empty stdout, and
 the gate would read as an ordinary unmet reading. Write the allowlisted form; there
 is no write-time refusal.
+
+**On Windows `command_succeeds` runs the command under Git Bash, not cmd.exe (g-115-11871).**
+The whole resolved command reaches the Git Bash that `_runtime_bash.resolve_bash` finds as one
+`-c` argument, so `source`, a `VAR=value` prefix and a `|` inside a single-quoted argument mean
+what they mean on Linux; `shell=True` on Windows is cmd.exe, which reads all three differently. The
+System32 WSL launcher is never used, and with no absolute Git Bash the previous `shell=True` route
+is kept. `metric_threshold` still runs through `shell=True` and keeps the old reading until it gets
+the same hand-off.
 
 **A command the shell could not start is not a reading.** Exit 126 or 127 returns
 `passed=false` with `launch_failed=true`, `observed_value=<rc>` and the reason
@@ -452,6 +467,35 @@ entry when one exists (grace — the last observation beats flapping); with no
 cache they fail closed per library convention, keeping the goal gated until a
 `gh`-capable evaluation observes the merge.
 
+### `pr_ready`
+
+Passes when a GitHub PR is **not a draft**: open and marked ready for review, or
+merged. The sibling of `pr_merged` for a wait that ends at the ready flip, not
+at the merge (g-115-15735). Express such a wait here, never as a
+`command_succeeds` over `gh pr view ... isDraft`: `gh` is outside the command
+allowlist, so that form is refused and the selector reads NOT EVALUABLE
+(PERMANENT) on every pass. If the wait should follow the MERGE, use `pr_merged`.
+
+```yaml
+- type: pr_ready
+  id: pr539-ready
+  repo: "owner/name"        # the REMOTE owner/name, as for pr_merged
+  pr: 539                   # positive int
+  cache_ttl_minutes: 30     # optional; re-probe interval while the PR is a draft
+```
+
+**States:** `OPEN` and `isDraft: false` -> pass. `MERGED` -> pass (cached
+terminally). `OPEN` and still a draft -> fail, re-probed after
+`cache_ttl_minutes`. `CLOSED`-unmerged -> fail with a warning (cached 24h).
+
+**Cache:** the same per-agent file as `pr_merged`
+(`pr-merge-state-cache.json`), under the separate key `owner/name#pr#ready`.
+
+**Failure posture:** as `pr_merged`. A failed read (no `gh`, network, auth,
+unexpected payload) trusts a stale cache entry, else fails closed and stays
+`evaluable`, because a runtime read failure is a transient measurement. Only a
+malformed predicate (bad `repo` or `pr`) is `evaluable: false`.
+
 ### `host_is`
 
 Passes only on the box named by `host`. A goal whose remedy can run on ONE
@@ -560,8 +604,9 @@ world|agent] <goal-id> (--entry-file <path> | --entry-stdin) [--dry-run]` (g-115
 it evaluates the entry first (refusing one the evaluator cannot evaluate, and reporting
 `holds_now: false` when the entry already passes and so does not withhold the goal),
 adds the entry or replaces the one with the same `id`, and reads back that nothing else
-moved. `--dry-run` also serves as a read-only check of a stored entry (`action:
-unchanged`).
+moved. A goal whose `verification` is null or absent gets `{outcomes: [], checks: [],
+preconditions: [entry]}`; any other non-object is refused with rc 4 (g-115-16247).
+`--dry-run` also serves as a read-only check of a stored entry (`action: unchanged`).
 
 **Writing the defer without freezing the goal.** `aspirations-update-goal.sh <goal>
 defer_reason "precondition_unmet: ..."` also reads any date in that text and stores it as

@@ -353,6 +353,56 @@ def test_inert_banner_silent_without_a_directive():
     assert buf.getvalue() == ""
 
 
+def _pin_scoped_lane(monkeypatch):
+    """The live shape of 2026-11-27: one lane written asp-374[tag:one-body]."""
+    monkeypatch.setattr(gs, "load_strategic_focus", lambda: {
+        "aspirations": {"asp-374"}, "weight": 1.0, "scope": {"asp-374": {"one-body"}}})
+
+
+def test_inert_banner_names_a_scoped_lane_whose_pool_rows_lack_the_tag(monkeypatch):
+    """A reader saw 98 asp-374 rows in the pool beside a banner saying none reached
+    it, and took the banner for a filter. The rows were there; the lane is scoped
+    to a tag none of them carried. The banner must say that, with the count."""
+    _pin_scoped_lane(monkeypatch)
+    scored = [_row("g-115-1", "asp-115", 9.0),
+              _row("g-374-1", "asp-374", 5.0), _row("g-374-2", "asp-374", 4.0)]
+    picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert picked is None and status["pool_lane_rows"] == 0
+    assert status["scoped_out"] == {"asp-374": {"rows": 2, "tags": ["one-body"]}}
+    buf = io.StringIO()
+    with redirect_stderr(buf):
+        warns = gs.emit_strategic_focus_inert_banner(status)
+    assert len(warns) == 1
+    assert ("SCOPED LANE: the directive covers asp-374 only for goals tagged one-body, "
+            "and 2 asp-374 row(s) ARE in the ranked pool without one") in buf.getvalue()
+
+
+def test_a_tagged_row_of_a_scoped_lane_is_a_lane_row_and_nothing_is_scoped_out(monkeypatch):
+    """Positive control: a tagged row is covered, so the banner stays silent and the
+    untagged sibling is the only row counted out."""
+    _pin_scoped_lane(monkeypatch)
+    tagged = _row("g-374-1", "asp-374", 5.0)
+    tagged["tags"] = ["one-body"]
+    scored = [tagged, _row("g-374-2", "asp-374", 4.0)]
+    _picked, status = gs.apply_strategic_focus_floor(scored, "alpha")
+    assert status["pool_lane_rows"] == 1
+    assert status["scoped_out"] == {"asp-374": {"rows": 1, "tags": ["one-body"]}}
+    buf = io.StringIO()
+    with redirect_stderr(buf):
+        assert gs.emit_strategic_focus_inert_banner(status) == []
+    assert buf.getvalue() == ""
+
+
+def test_a_whole_lane_directive_counts_nothing_scoped_out(monkeypatch):
+    _pin_lanes(monkeypatch)
+    _picked, status = gs.apply_strategic_focus_floor([_row("g-115-1", "asp-115", 9.0)], "alpha")
+    assert status["pool_lane_rows"] == 0 and status["scoped_out"] == {}
+    buf = io.StringIO()
+    with redirect_stderr(buf):
+        gs.emit_strategic_focus_inert_banner(status)
+    assert "STRATEGIC-FOCUS INERT" in buf.getvalue() and "SCOPED LANE" not in buf.getvalue()
+
+
 def test_floor_banner_states_the_pick_is_sanctioned():
     """The claim chokepoint accepts a floor pick without a deviation code only
     because write_scorer_verdict records scored[0] AFTER the hoist. The banner

@@ -77,7 +77,7 @@ When you find yourself wanting to hardcode a domain-specific value in
    unpopulated, you've silently broken the live deployment. Always migrate
    the existing values to the overlay atomically with the core change.
 
-## Active overlays (as of 2026-10-31)
+## Active overlays (as of 2026-11-25)
 
 | Overlay file | Consumer(s) | Pure-domain or merge? |
 |--------------|-------------|------------------------|
@@ -90,6 +90,7 @@ When you find yourself wanting to hardcode a domain-specific value in
 | `world/config/seed-local-scrub.yaml` | `_seed_local_overlay.py` (expands the seed manifest's `local_overlay` placeholder, called from `_seed_engine.load_manifest`); `seed-path-self-reference-scan.sh` and `confidentiality-scan.py` (`sentinels:`; the scan reads them as an optional term source, so a plant that still carries one refuses at seed-transplant Step 12.4) | Pure-domain: the plant-time scrub rules and sentinel tokens that name this deployment's owner, workspace and mail domain, so the shipped manifest names none of them. Absent = no rule applied, one stderr notice, and the scan declares a zero; present but unreadable = the plant refuses (g-115-13016). |
 | `world/config/paid-probe-patterns.yaml` | `gates/paid_probe.py` (filing refusal at the goal-add and edit seams) and `predicate.py` (the evaluation floor) | Pure-domain: the commands this world has measured to reach a per-call-billed service, each with the `min_ttl_minutes` its result cache must hold (`patterns: [{id, regex, min_ttl_minutes}]`). Absent, empty or unreadable = the gate is inert (g-306-572). |
 | `world/config/notification-routing-overlay.yaml` | `notification_routing_gate.py` (`_load_overlay`); `signal-liveness-canary.py` reads it through `_human_only_match` | Merge, additive only: the core `HUMAN_ONLY_PATTERNS` tuple is tried first and keeps its labels; `human_only_patterns: [{label, regex}]` are tried after it, case-insensitive, and the audit line names the label and `(world overlay)`. An overlay can only turn a SUPPRESS into a SEND. Absent, empty or unreadable = the core tuple alone; one bad entry is skipped and reported on stderr without disabling its neighbours; the gate never raises (rb-11694@ayoai-mind). Example: `human_only_patterns: [{label: security exposure, regex: '\bHIGH findings?\b'}]` (g-115-11003). |
+| `world/config/tick-jobs.yaml` | `world-jobs-tick.py` (`load_jobs`), ticked from `iteration-close.sh` and `worker-cycle-preamble.sh` | Pure-domain: the scripts under `world/scripts/` this world runs on a wall-clock cadence per box (`jobs: [{name, script, args, interval_minutes, timeout_s, agents, enabled}]`). Absent or empty = inert and quiet. Content the loader cannot use, a top-level key other than `jobs`, or a bad entry is a named problem (stderr once, and in every tick's summary line), never "no jobs"; one bad entry never disables its neighbours (g-370-12088). Detail: `world-tick-jobs.md`. |
 
 ## Anti-patterns
 

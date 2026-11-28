@@ -2205,6 +2205,62 @@ Outcome 5 is met. The first head-key listing at or after 06:00Z through the hypo
 
 The owed suite is settled by the recorded choice, now with evidence that it still describes the code: the fast tier on the executable change passes (1 file, 0.05% of 1,870, 0 unmapped, 32.2 s), and no GC-family path changed in the 23 commits since U73's family run with the flag set and unset. The question goal g-374-963 closed with the default stood (the standing approval of fleet recommendations; no owner override on the boards). The bundle's table reads all five outcomes as met.
 
+## The archive prune caller, landed dark (U75)
+
+2026-11-27, foxtrot (a worker Body), goal g-374-974. This commit changes the runner and its tests, and one condition in the tick's router. Nothing is pruned yet: no caller passes
+`--prune-apply`, and `.claude/settings.json` does not set `OWNCLOUD_COMPOSITE_GC_PRUNE`. Evidence: `audit-reports/g-374-974/u75-prune-caller-20261127/`.
+
+**Decision (mine; override if you disagree): the caller is the runner itself, after its delete pass.** The goal's other branch, retiring the executor because a bucket rule owns
+retention, is not open: the lifecycle configuration read on 2026-11-20 (`updatedAt` 2026-09-28T06:42:33Z) holds five rules, all noncurrent-version expiry, none reaching
+`_composite-gc-archive/` or `_pruned/` (`audit-reports/g-374-974/u1-first-task-20261120/`). U31 asked for a caller with its own cadence and lease. This one has its own cadence and
+shares the delete pass's lease: a tick of its own would need a second time bound, routing and call site, while the delete pass's tick has all three and runs only on the reducer, and
+one lease means a prune never runs beside a delete pass or another prune.
+
+**What it does** (the runner's module docstring, THE ARCHIVE PRUNE, has the detail):
+- It looks at the archive only after a delete pass that ended `observed` or `applied` and whose state write landed, at most once per 24 h for each mode. At 12 runs a pass against at
+  most 6 new runs a day (U28), one pass a day keeps pace, and the eligible backlog (110 below) drains by 6 or more runs a day.
+- By default it observes (`composite_gc_prune_enumerate`, read only). It removes only with `--prune-apply` AND the backend's prune flag, and the backend runs its control first. A
+  refused apply is an anomaly, with no observe fall-back and no stamp (rb-100679).
+- An apply also needs this box's clock at most 24 h past the head's last write, the store's own time (`head_last_modified`): U31's open clock limit, closed without a backend change. A
+  clock that passes is at most 24 h fast, so the 14 d floor is at least 13 d. A head idle that long refuses too.
+- A head that moves mid-read is tried up to three times, each apply retry capped at what is left of the 12. A prune still busy moves no stamp, so the next due delete pass tries again.
+- Its record is the state document's `prune` block, one entry per mode (the last try, and `at`, the stamp the cadence reads), so a box that only observes never holds up an applying
+  box or writes over its record. It lands in a second write, after the delete pass's own.
+- A pruned run gets a post line naming it. A planned run kept (by reason), a run holding an object the head names and the store lacks, a refusal and a failure are anomalies.
+
+**A gap found in this wiring, and closed.** The tick's de-duplication key is the post's kind, its verdict and each anomaly's lead phrase, so a pass that pruned runs got the same key
+as an earlier delete-only post of that day, and its line would have been withheld. The router now posts a pass that pruned runs whatever was posted that day; the stored key stays the
+condition's, so later delete-only passes are de-duplicated as before. The two new router cases failed on the router as it was and pass with the change.
+
+**The live archive, read only** (2026-11-27T11:34:31Z, from a worker box, `composite_gc_prune_enumerate` and `head_last_modified`; nothing removed): 172 runs, 110 of them 14 d old
+or more; the plan takes the 12 oldest, `20261024T152843Z-04dbd9f3` to `20261026T133125Z-0acaba32` (31.9 to 33.8 d old, the same 12 as the 11-20 read): 5,988 objects, 962,911,462 B,
+none kept at run level. 62 runs are inside retention, 98 over the cap, one name is unknown, and nothing was refused. The enumeration took 51.9 s on its first try, and the head's last
+write was 48 s old. An earlier read at about 10:50Z needed three tries, two of them stopped by a moving head.
+
+**Tests.** The runner and tick test files under moto 5.2.3 (installed into session scratch), `STORAGE_BACKEND=local`, the three composite flags unset: 362 passed, 2 skipped (one
+parametrized case whose page size is a property of the in-memory double). New cases cover both apply licences against the real executor, the clock check and its boundary, each mode's
+cadence, the busy retry and its shrinking room (a real head move in both modes included), the stamp of a refused or raised prune, the order after the delete pass and its state write,
+the anomaly and post lines, the CLI flag and the router's pruned-run post. A mutation proof on an isolated copy sabotaged the runner at 19 single sites (the licences, the clock check
+and its boundary, the stamp rules, the per-mode record, the retry room, the ordering, the busy wording, the anomaly and post lines, the CLI flag): all 19 turned the runner's test file
+red, and the copy came back byte-equal.
+
+**One behaviour seen under moto.** A delimiter listing still returns a run's prefix after every key under it was plain-deleted (only delete markers remain), so
+`composite_gc_runs` still names a pruned run; the planner then keeps it as `no-receipt`, which takes no cap slot. Whether the live store does the same was not measured.
+
+**Limits.**
+- A planned run whose listing disagrees with its receipt is kept and stays among the oldest, taking a cap slot every pass; twelve such runs would stall the prune. The anomaly
+  `prune kept N planned run(s)` shows it each day.
+- How long a first apply takes is not measured (12 runs and 5,988 objects at today's backlog; each object is a HEAD, a delete and a read back). The tick stops a runner at 1,500 s,
+  under the 1,800 s lease. The next apply pass finishes a stopped prune (U31), but the stopped pass's pruned-run line is lost; the tick posts the stop instead.
+
+**Arming (owed to a later unit; the U30 pattern, one commit).** Before it: this change merged; at least three observe passes on the reducer that read `observed` with no prune anomaly
+(the state document's `prune.observe`, or `core/logs/composite-gc-tick.log`; guard-314, guard-1301); the lifecycle configuration read again through the storage host, with its
+`updatedAt`; and `composite_gc_prune_control` run again. The commit pre-registers the runs the first apply will remove with their objects and bytes, the expectation that each
+tombstone's `objects` equals its run's receipt and that the removed count equals the receipt's, and U28's check (two byte readings of the archive prefix 7 d apart after 14 d of
+pruning: PASS under 15% apart, FAIL at 1.5x or more). Its edits: `--prune-apply` on the tick's one runner line, with the three tick tests that pin that line, and
+`OWNCLOUD_COMPOSITE_GC_PRUNE=ayoai-mind` in `.claude/settings.json`. The delete pass deletes by version id, so the archive holds the only copy of what it removed (U28): the arming
+unit must also state what satisfies the goal's archive-before-delete clause for what the prune removes.
+
 ## Staged plan
 
 1. Names, key function and the segment merge handler, registered and dark (outcome
@@ -2246,4 +2302,4 @@ with the split layer on, which the goal owners should confirm.
 
 Lock contention: a naive grep of the
 contention message is contaminated, 15 hits in one corpus dump that merely quotes
-it, so count events in lane logs, not strings. The head PUT rate is every write (U2d; U9). The router's de-duplication and episode end with the real runner (U26). The archive prune executor against a live archive, and the lifecycle config on the day it runs (U28, U31): U31 ran the executor's control and its enumeration on the live store, not a pass, and no archive run exists to prune.
+it, so count events in lane logs, not strings. The head PUT rate is every write (U2d; U9). The router's de-duplication and episode end with the real runner (U26). The archive prune executor against a live archive, and the lifecycle config on the day it runs (U28, U31): U31 ran the executor's control and its enumeration on the live store, not a pass, and no archive run exists to prune. (U75, 2026-11-27: archive runs exist now; the caller landed dark, so still no pass has run.)

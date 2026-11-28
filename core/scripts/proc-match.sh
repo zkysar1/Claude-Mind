@@ -124,14 +124,17 @@ if [ "$PLATFORM" = "windows" ]; then
 else
     # POSIX (Linux + macOS). `ps -eo pid=,args=` is POSIX-specified and carries
     # the full argv on both; the `=` suffixes suppress headers so no header line
-    # can ever be mistaken for a match.
+    # can ever be mistaken for a match. `-ww` (procps and BSD ps alike) lifts the
+    # width cap: without it ps cuts each line at $COLUMNS, and a Python parent
+    # that imported readline (pytest 9 does at startup) hands every child
+    # COLUMNS=80, so a pattern past column 80 matched nothing (2026-11-26).
     #
     # SNAPSHOT FIRST, THEN MATCH — do not pipe ps directly into grep. In a
     # pipeline both run concurrently, so ps can capture the grep, whose argv
     # contains the pattern; that is the same self-match the bracket idiom exists
     # to paper over, and it is a RACE, so it appears intermittently. Letting ps
     # exit before grep starts removes the possibility instead of hiding it.
-    snapshot="$(ps -eo pid=,args= 2>/dev/null)" || snapshot=""
+    snapshot="$(ps -ww -eo pid=,args= 2>/dev/null)" || snapshot=""
     raw="$(printf '%s\n' "$snapshot" | grep -E -- "$PATTERN" 2>/dev/null)" || raw=""
 fi
 

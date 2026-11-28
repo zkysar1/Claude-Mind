@@ -36,6 +36,21 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # refusal exists to remove.
 _ACCEPTED_FLAGS="--goal-status <status> | --goal-field <name> <value> | --title-contains <substr> | --description-contains <substr> | --full"
 
+# A filter that cannot be applied as asked is refused (). The QUERY
+# builder below skips an empty filter, so a missing or empty value used to widen
+# the answer, and `--goal-field <name>` with no value matched only records whose
+# field is literally "". An explicit empty --goal-field VALUE is still an exact
+# match on "", so it stays accepted.
+_refuse_unapplied() {
+    {
+        printf '%s: %s — refusing.\n' "$(basename "$0")" "$1"
+        printf '  A missing or empty value used to be dropped, and the query answered a\n'
+        printf '  different question with exit status 0 (g-115-5437).\n'
+        printf '  Accepted flags: %s\n' "$_ACCEPTED_FLAGS"
+    } >&2
+    exit 2
+}
+
 GOAL_STATUS=""
 GOAL_FIELD_NAME=""
 GOAL_FIELD_VALUE=""
@@ -52,11 +67,13 @@ while [[ $# -gt 0 ]]; do
             GOAL_STATUS="${2-}"
             argv_strict_refuse_flaglike_value "$(basename "$0")" --goal-status \
                 "$GOAL_STATUS" "$_ACCEPTED_FLAGS"
+            [ -n "$GOAL_STATUS" ] || _refuse_unapplied "--goal-status needs a non-empty <status>"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --title-contains)
             TITLE_CONTAINS="${2-}"
             argv_strict_refuse_flaglike_value "$(basename "$0")" --title-contains \
                 "$TITLE_CONTAINS" "$_ACCEPTED_FLAGS"
+            [ -n "$TITLE_CONTAINS" ] || _refuse_unapplied "--title-contains needs a non-empty <substr>"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --description-contains)
             # Substring over the goal's `description` body (). Matches
@@ -67,6 +84,7 @@ while [[ $# -gt 0 ]]; do
             DESC_CONTAINS="${2-}"
             argv_strict_refuse_flaglike_value "$(basename "$0")" --description-contains \
                 "$DESC_CONTAINS" "$_ACCEPTED_FLAGS"
+            [ -n "$DESC_CONTAINS" ] || _refuse_unapplied "--description-contains needs a non-empty <substr>"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --goal-field)
             GOAL_FIELD_NAME="${2-}"
@@ -77,6 +95,9 @@ while [[ $# -gt 0 ]]; do
                 "$GOAL_FIELD_NAME" "$_ACCEPTED_FLAGS"
             argv_strict_refuse_flaglike_value "$(basename "$0")" '--goal-field <value>' \
                 "$GOAL_FIELD_VALUE" "$_ACCEPTED_FLAGS"
+            # After the flaglike checks, so a flag in either slot keeps its own message.
+            [ $# -ge 3 ] && [ -n "$GOAL_FIELD_NAME" ] \
+                || _refuse_unapplied "--goal-field needs two arguments, a non-empty <name> then a <value>"
             shift $(( $# >= 3 ? 3 : ($# >= 2 ? 2 : 1) ));;
         --full)
             # Boolean flag (no value): full-record read mode ().
@@ -105,7 +126,9 @@ while [[ $# -gt 0 ]]; do
             # list, which is where a reader looks for notes.
             argv_strict_help "$(basename "$0")" "<at least one filter> [--full]" \
                 "$_ACCEPTED_FLAGS" \
-"  Default projection emits SIX keys: goal_id, asp_id, source, title, status, category.
+"  A positional, a flag missing its value, or an empty value (the --goal-field VALUE
+  excepted) is REFUSED with exit 2 (g-115-5437).
+  Default projection emits SIX keys: goal_id, asp_id, source, title, status, category.
   A row with source=agent additionally carries read_from=peer-mirror-unverified when
   this box does not hold that agent dir's runner claim (g-115-9276): the row came from
   a mirror that is structurally behind the store of record, whose MISSING rows are
@@ -131,22 +154,12 @@ while [[ $# -gt 0 ]]; do
             # has to fail loudly rather than be documented.
             argv_strict_refuse_unknown "$(basename "$0")" "$1" "$_ACCEPTED_FLAGS";;
         *)
-            # KNOWN RESIDUAL, deliberately not fixed here ( -> ).
-            # This wrapper takes ZERO positionals, and a stray one is still
-            # swallowed. MEASURED on this box rather than assumed:
-            #   `aspirations-query.sh SOMEPOSITIONAL`            -> rc=1, loud
-            #     (the filter-required check below catches it), so a positional
-            #     ALONE cannot produce a wrong answer.
-            #   `aspirations-query.sh --goal-status blocked EXTRA` -> rc=0, and
-            #     byte-identical to the same call without EXTRA. Silently ignored.
-            # That second case is the  class and `_argv_strict.sh`
-            # already carries the remedy (argv_strict_refuse_extra_positional,
-            # maxpos 0). It is NOT adopted here because guard-1562 requires
-            # enumerating what would NEWLY fire, and the textual scan for
-            # positional-passing call sites returned obvious noise (prose words,
-            # `2` from `2>/dev/null`) — an unmeasured blast radius is not a
-            # licence to ship a refusal into a loop-hot read path.
-            shift;;
+            # REFUSE (). This wrapper takes ZERO positionals. A stray one used
+            # to be shifted away, so `--goal-status blocked EXTRA` answered exactly like
+            # the call without EXTRA. Callers were enumerated before refusing
+            # (guard-1562): no executed call in the tracked tree, the world scripts or
+            # the Python callers passes one.
+            argv_strict_refuse_extra_positional "$(basename "$0")" "$1" 0 "$_ACCEPTED_FLAGS";;
     esac
 done
 

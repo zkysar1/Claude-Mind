@@ -47,6 +47,19 @@ GOAL_KNOWN_FIELDS = frozenset({
     'achievedCount',                     # 92
     'alert_repeat_count',                # 17
     'alloc_nonce',                       # 2361
+    # : the per-field amendment stamps of a goal, {field: 'YYYY-MM-DDTHH:MM:SS'}
+    # with sorted keys; the fields are _goal_field_stamp.STAMPED_FIELDS (blocked_by,
+    # blocked_since). WRITERS: aspirations.py cmd_update_goal and its daemon twin
+    # aspirations_write.py update_goal, both stale-blocker cascades (aspirations.py
+    # _clear_stale_blockers, aspirations_write.py _clear_stale_blockers_inline) and
+    # _decomposed_dependents.apply, each in the same mutation as the field. READER:
+    # coordination_merge._merge_goal, where the copy with the strictly later stamp decides
+    # the field. All reach it through _goal_field_stamp.MAP_FIELD, so a scan for the
+    # field-name literal does not find them. 0 at introduction BY CONSTRUCTION -- a
+    # going-forward stamp, registered in the change that ships its writers (rule (a)
+    # above). Never write it by hand through update-goal: a stamp says what its copy saw,
+    # and a hand-written one makes that copy decide the merged field.
+    'amended_fields',                    # 0 (new)
     'args',                              # 19
     'artifact_producing',                # 1
     'asp_id',                            # 2791
@@ -130,6 +143,11 @@ GOAL_KNOWN_FIELDS = frozenset({
     'diagnostic_context',                # 2
     'discovered_by',                     # 1080
     'discovery_type',                    # 1082
+    # displaced_at (): the moment a cross-box merge first re-id'd the
+    # goal, naive UTC. WRITER: coordination_merge._merge_goals, beside
+    # displaced_from; _merge_goal keeps the earliest stamp for the same lost id.
+    # READER: displaced-id-audit.py (the pre/post split). Never write it by hand.
+    'displaced_at',                      # 0 (new: going-forward stamp, no backfill)
     'displaced_from',                    # 14
     'dispatch_lane',                     # 0 --  always-run lane opt-in
                                          # ("always-run" or "always-run:<agent>");
@@ -428,6 +446,12 @@ GOAL_STRAY_FIELDS = {
                   'resolves_no_earlier_than / deferred_until '
                   '(selection-stack review census 2026-08-21)',
     'outcome_note_addendum': 'no writer, no reader, no schema entry — one-off invention',
+    'phase': 'one goal (g-374-2470, in-progress, held by alpha since 2026-11-26T09:25:41, '
+              'value in-progress, a copy of status); NO writer: grep over core/ and .claude/ for '
+              'update-goal calls naming it returns none, and worker_execute.py phase is the '
+              'should-run-phase argument, not a goal field. Declaring it classifies without '
+              'legitimising: the gate refuses it and the record is not popped '
+              '(goal-field-census-ratchet 2026-11-26, g-374-2470).',
     'phase_4_completed_at': 'legacy residue — 2 records on bravo\u2019s agent queue '
               '(g-001-01, g-001-21; values 2026-05-22, both created_at null, recurring '
               'so never archived); NO writer: git log -S over core/, mind_api/src and '

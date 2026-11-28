@@ -65,9 +65,13 @@ _AGENTS_ROOT = _PROJECT_ROOT / _AGENTS_PARENT_DIR if _AGENTS_PARENT_DIR else _PR
 def _peer_agent_names(self_agent, agents_root=_AGENTS_ROOT):
     """Return list of non-self agent names, discovered via project-root scan.
 
-    Only includes directories that look like agents (have a session/ subdir).
-    Filesystem scan is more conservative than reading team-state.yaml because
-    a fresh agent that hasn't written team-state yet still has a session/ dir.
+    Only includes directories that look like agents: a session/ subdir AND a
+    self.md. Filesystem scan is more conservative than reading team-state.yaml
+    because a fresh agent that hasn't written team-state yet still has both
+    (init-agent.sh creates self.md). session/ alone is not enough: tests that
+    bind an off-roster agent against the real repo leave one behind (the
+    agents/testagent fixture of g-115-4887 gets session/working-memory.yaml on
+    every suite run), and every board post then woke it (g-115-9955).
     """
     peers = []
     try:
@@ -78,7 +82,7 @@ def _peer_agent_names(self_agent, agents_root=_AGENTS_ROOT):
                 continue
             if d.name == self_agent:
                 continue
-            if (d / "session").is_dir():
+            if (d / "session").is_dir() and (d / "self.md").is_file():
                 peers.append(d.name)
     except OSError:
         return []

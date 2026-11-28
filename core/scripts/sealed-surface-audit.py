@@ -46,10 +46,12 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never a bare "bash
 GATE_SH = SCRIPT_DIR / "sealed-surface-gate.sh"
 
 
-def _run_gate(payload, cfg_path, cache_path):
+def _run_gate(payload, cfg_path, cache_path, token_log=None):
     env = dict(os.environ)
     env["SEALED_SURFACES_CONFIG"] = cfg_path
     env["SEALED_SURFACES_CACHE"] = cache_path
+    if token_log:
+        env["SEALED_SURFACES_TOKEN_LOG"] = token_log   # an example that carries the token must not count as a use in the live log
     r = subprocess.run(bash_cmd(GATE_SH), input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=60)
     denied = False
     reason = ""
@@ -65,8 +67,8 @@ def _run_gate(payload, cfg_path, cache_path):
 
 KNOWN_TOOLS = frozenset(P.DEFAULT_TOOLS)
 SLOW_REGEX_S = 3.0     # CPU seconds one path regex may cost over one long line built from its own needle (CPU, not wall-clock: a loaded box must not read as a slow regex)
-SLOW_TOTAL_S = 30      # the hard bound on the whole regex-cost child process
-_PROBE_BYTES = 32768
+SLOW_TOTAL_S = 60      # the hard bound on the whole regex-cost child process
+_PROBE_BYTES = P.MAX_INSPECT_CHARS   # the longest text decide() runs a regex over: the worst case the hook can see
 
 
 def _runs_gate(cmd):
@@ -86,24 +88,33 @@ def _examples(raw, kind, findings):
         return []
     out = []
     for i, ex in enumerate(raw):
-        if isinstance(ex, dict) and isinstance(ex.get("tool"), str) and isinstance(ex.get("input"), dict):
+        if isinstance(ex, dict) and isinstance(ex.get("tool"), str) and isinstance(ex.get("input"), dict) and (ex.get("cwd") is None or isinstance(ex.get("cwd"), str)):
             out.append(ex)
         else:
-            findings.append("example_malformed: %s[%d] needs a string tool and an object input" % (kind, i))
+            findings.append("example_malformed: %s[%d] needs a string tool, an object input and, when it has one, a string cwd" % (kind, i))
     return out
 
 
 def _probe_main(cfg_path):
-    """Child process of the regex-cost check: time each path regex over long lines of its surface's own needles; one JSON line per probe."""
-    _cfg, surfaces, _errors, _ = P.load(cfg_path)
+    """Child process of the regex-cost check: time every regex a surface declares (path_regexes and deny_always_regexes searched, safe_forms
+    full-matched) over a line at the length cap, one JSON line per probe. The lines are made of the surface's own needles AND of its allow
+    examples, because a same-line form backtracks hardest on a command that names the prefix and then fails to match, which is what an allow
+    example is."""
+    cfg, surfaces, _errors, _ = P.load(cfg_path)
+    allow = [ex["input"]["command"] for ex in ((cfg or {}).get("examples") or {}).get("allow") or []
+             if isinstance(ex, dict) and ex.get("tool") == "Bash" and isinstance(ex.get("input"), dict) and isinstance(ex["input"].get("command"), str) and ex["input"]["command"]]
     for s in surfaces:
+        units = []
         for w in (list(s.needles) or [s.id])[:3]:
-            for unit in (w + " ", w + "/"):
-                text = unit * max(1, _PROBE_BYTES // len(unit))
-                for i, r in enumerate(s.path_res):
+            units += [w + " ", w + "/"]
+        units += [c + " " for c in allow[:12]]
+        for unit in units:
+            text = unit * max(1, _PROBE_BYTES // len(unit))
+            for field, regexes, call in (("path_regexes", s.path_res, "search"), ("deny_always_regexes", s.always_res, "search"), ("safe_forms", s.safe_res, "fullmatch")):
+                for i, r in enumerate(regexes):
                     t0 = time.process_time()
-                    r.search(text)
-                    print(json.dumps({"surface": s.id, "i": i, "unit": unit, "bytes": len(text), "seconds": time.process_time() - t0}), flush=True)
+                    getattr(r, call)(text)
+                    print(json.dumps({"surface": s.id, "field": field, "i": i, "unit": unit[:60], "bytes": len(text), "seconds": time.process_time() - t0}), flush=True)
     return 0
 
 
@@ -122,8 +133,8 @@ def _slow_regexes(cfg_path):
         except ValueError:
             continue
         if d.get("seconds", 0) > SLOW_REGEX_S:
-            out.append("regex_slow: surface '%s' path_regexes[%d] cost %.1f CPU-s on a %d-byte line of %r (keep path regexes linear: a fixed literal, then a bounded lookahead)" % (
-                d.get("surface"), d.get("i"), d["seconds"], d.get("bytes"), d.get("unit")))
+            out.append("regex_slow: surface '%s' %s[%d] cost %.1f CPU-s on a %d-byte line of %r (keep each regex linear: a fixed literal, then a bounded lookahead)" % (
+                d.get("surface"), d.get("field", "path_regexes"), d.get("i"), d["seconds"], d.get("bytes"), d.get("unit")))
     if r.returncode != 0 and not out:
         out.append("regex_probe_failed: rc=%s %s" % (r.returncode, (r.stderr or "")[-200:].strip()))
     return out
@@ -163,7 +174,9 @@ def audit(cfg_path, registry_path):
                     findings.append("example_tool_unknown: %s names a tool no surface covers, so it never reaches the gate and proves nothing" % tag)
                     continue
                 payload = {"tool_name": tool, "tool_input": ex.get("input")}
-                rc, denied, reason = _run_gate(payload, cfg_path, cache)
+                if isinstance(ex.get("cwd"), str):
+                    payload["cwd"] = ex["cwd"]   # the shell's working directory, as the harness puts it in the hook payload
+                rc, denied, reason = _run_gate(payload, cfg_path, cache, os.path.join(td, "token-uses"))
                 if rc != 0:
                     findings.append("gate_nonzero: %s rc=%s" % (tag, rc))
                 if kind == "deny":
@@ -199,8 +212,10 @@ def audit(cfg_path, registry_path):
         findings.append("registry_unreadable: %s" % e)
     if surfaces:
         findings.extend(_slow_regexes(cfg_path))
+    uses, last = P.read_token_uses()
     return {"config": cfg_path, "status": "ok" if not findings else "findings", "surfaces": [s.id for s in surfaces],
-            "deny_examples": len(deny_ex), "allow_examples": len(allow_ex), "tools": tools, "findings": findings}
+            "deny_examples": len(deny_ex), "allow_examples": len(allow_ex), "tools": tools, "findings": findings,
+            "token_uses": {"count": uses, "last": last}}
 
 
 def main(argv=None):
@@ -227,6 +242,10 @@ def main(argv=None):
         if res["status"] == "ok":
             print("  %d surface(s), %d deny and %d allow control(s) held through the real gate; wired for %s" % (
                 len(res["surfaces"]), res["deny_examples"], res["allow_examples"], ", ".join(res["tools"])))
+        tu = res.get("token_uses")
+        if tu:
+            print("  override token: %d use(s) counted in %s%s (each is a call the token let through that nothing else would have)" % (
+                tu["count"], P.token_log_path(), (", last at " + tu["last"]) if tu["last"] else ""))
     return 1 if res["findings"] else 0
 
 

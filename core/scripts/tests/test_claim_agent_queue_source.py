@@ -54,13 +54,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from _daemon_fixture import DaemonFixture  # noqa: E402
+from _daemon_fixture import DaemonFixture, aged_claim_stamp  # noqa: E402
 
 AGENT = "alpha"
 GOAL_ID = "g-001-10"          # the goal that actually double-executed
@@ -69,10 +68,6 @@ HOLDER_SID = "aaaaaaaa-1111-2222-3333-aaaaaaaaaaaa"
 CLAIMER_SID = "bbbbbbbb-4444-5555-6666-bbbbbbbbbbbb"
 REDUCER_SID = "cccccccc-7777-8888-9999-cccccccccccc"
 STALE_MINUTES = 60
-
-
-def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _make_world(tmp: Path) -> Path:
@@ -115,7 +110,7 @@ def _seed_agent_queue(project_root: Path, *, claimed_by_sid: str | None = None,
     }
     if claimed_by_sid:
         goal["claimed_by"] = AGENT
-        goal["claimed_at"] = _now()
+        goal["claimed_at"] = aged_claim_stamp()
         goal["claimed_by_sid"] = claimed_by_sid
     asp = {
         "id": ASP_ID, "title": "agent cadence", "motivation": "recurring work",

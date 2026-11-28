@@ -27,9 +27,14 @@ if [ -r "$_SS_CACHE" ]; then
   _SS_NE=""; _SS_CFG=""
   { IFS= read -r _SS_NE; IFS= read -r _SS_CFG; } < "$_SS_CACHE" 2>/dev/null
   _SS_NE=${_SS_NE%$'\r'}; _SS_CFG=${_SS_CFG%$'\r'}   # a CRLF cache must read the same as an LF one
+  # The config the ENV names, when it names one: the explicit seam, else the world selector _paths.sh reads first. A cache built for another
+  # config is never trusted. With neither set the body resolves ONE world per checkout (_paths.sh), which is the granularity of this cache.
+  _SS_WANT=${SEALED_SURFACES_CONFIG:-}
+  if [ -z "$_SS_WANT" ] && [ -n "${MIND_WORLD:-}" ]; then _SS_WANT="${MIND_WORLD%/}/conventions/sealed-surfaces.md"; fi
   # Equal mtimes: neither -nt nor -ot. A config path that no longer exists is a world that declares none (nothing to compare).
   # A needle that is not a valid ERE (rc 2) is never trusted: the helper would read an invalid pattern as "no match" and leave.
   if [ -n "$_SS_NE" ] && [ -n "$_SS_CFG" ] \
+     && { [ -z "$_SS_WANT" ] || [ "$_SS_WANT" = "$_SS_CFG" ]; } \
      && { [ ! -e "$_SS_CFG" ] || { ! [ "$_SS_CFG" -nt "$_SS_CACHE" ] && ! [ "$_SS_CFG" -ot "$_SS_CACHE" ]; }; } \
      && { [[ x =~ $_SS_NE ]]; [ "$?" -ne 2 ]; } \
      && source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire "$_SS_NE"; then

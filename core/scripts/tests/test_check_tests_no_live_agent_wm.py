@@ -220,6 +220,9 @@ def test_default_run_reports_the_newly_scanned_count():
     assert "declared testpath(s)" in proc.stdout, proc.stdout
     assert "newly-scanned" in proc.stdout, proc.stdout
     assert "isolation-exempted" in proc.stdout, proc.stdout
+    # The transitive-writer census is a number too (): counted, never silent.
+    assert "transitive-scanned:" in proc.stdout, proc.stdout
+    assert "writer script(s) derived at check time" in proc.stdout, proc.stdout
 
 
 def test_unparseable_testpaths_fail_loud_rather_than_narrowing(tmp_path, monkeypatch):
@@ -396,3 +399,361 @@ def test_agent_shaped_roster_names_are_still_accepted(tmp_path):
     assert proc.returncode == 0, f"rc={proc.returncode}\nstdout:\n{proc.stdout}"
     assert "['alpha', 'test-agent_2']" in proc.stdout, proc.stdout
     assert "INJECTED" in proc.stdout, proc.stdout
+
+
+# --- : the TRANSITIVE writer (guard-6431) --------------------------
+# The shape this check reported PASS over: a test that names no writer and no agent, launches a
+# script whose own code pipes to wm-set.sh, inherits its agent through dict(os.environ), and
+# "isolates" with BODY_WM_PATH, which the daemon behind the hop never reads. The reduction below
+# is of test_fresh_eyes_record_tick_unknown_flag.py as it stood at 3789366f6a, a file observed
+# to advance the live cadence slots on every run (a canary seeded, one file run, the canary gone;
+# two boxes). It is a REDUCTION held as text, never a collectable test file: a copy would be the
+# polluter, and every suite would run it.
+SPECIMEN = '''\
+import os, subprocess, sys
+from pathlib import Path
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = PROJECT_ROOT / "core" / "scripts" / "fresh-eyes-record-tick.sh"
+def _run(args, wm_path):
+    env = dict(os.environ)
+    env["BODY_WM_PATH"] = str(wm_path)
+    env["STORAGE_BACKEND"] = "local"
+    return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env)
+def test_real_call_shape(tmp_path):
+    assert "unknown arg" not in _run([], tmp_path / "wm.yaml").stderr
+'''
+
+# The same file once the daemon hop is redirected to a tmp dir (what the fix did).
+SPECIMEN_REDIRECTED = SPECIMEN.replace(
+    '    env["STORAGE_BACKEND"] = "local"\n',
+    '    env["STORAGE_BACKEND"] = "local"\n    env["RT_DIR"] = str(wm_path.parent)\n',
+)
+
+SPECIMEN_DAEMON_FIXTURE = '''\
+import os, subprocess
+from _daemon_fixture import DaemonFixture
+def test_runs_against_a_throwaway_daemon(tmp_path):
+    with DaemonFixture(tmp_path / "world", agent="probe-agent") as df:
+        env = dict(os.environ, BODY_WM_PATH=str(tmp_path / "wm.yaml"))
+        subprocess.run(["bash", "core/scripts/fresh-eyes-record-tick.sh"], env=env)
+'''
+
+
+def _fixture(env_setup: str, launch: str, header: str = "") -> str:
+    """A test file that builds an environment, then launches a script with it."""
+    return (
+        "import os, subprocess\n"
+        f"{header}"
+        "def test_runs_the_script(tmp_path, monkeypatch):\n"
+        f"{env_setup}"
+        f"    {launch}\n"
+    )
+
+
+DECOY_SUBSCRIPT = '    env = dict(os.environ)\n    env["BODY_WM_PATH"] = str(tmp_path)\n'
+DECOY_DICT = '    env = {**os.environ, "BODY_WM_PATH": str(tmp_path)}\n'
+DECOY_SETENV = '    monkeypatch.setenv("BODY_WM_PATH", str(tmp_path))\n    env = dict(os.environ)\n'
+DECOY_KEYWORD = '    env = dict(os.environ, BODY_WM_PATH=str(tmp_path))\n'
+DECOY_UPDATE_KEYWORD = '    env = dict(os.environ)\n    env.update(BODY_WM_PATH=str(tmp_path))\n'
+NO_CLAIM = '    env = dict(os.environ)\n'
+
+WRITER = "core/scripts/fresh-eyes-record-tick.sh"
+LAUNCH_ARGV = f'subprocess.run(["bash", "{WRITER}"], env=env)'
+
+
+_FAST = {}
+
+
+def _fast_check():
+    """The detector loaded ONCE, with its writer derivation memoised: the REAL derivation runs once.
+
+    Every scan below needs the derived writer set, and deriving it reads every script under
+    core/scripts (about two seconds); a subprocess per case would pay that thirty-odd times. The
+    derivation itself is pinned by test_the_writer_set_is_derived_directly_and_through_callers
+    and test_the_real_polluter_script_is_a_derived_writer, and the CLI end to end by the two
+    e2e cases (test_the_specimen_is_hit, test_the_unfixed_specimen_blob_is_hit).
+    """
+    if "mod" not in _FAST:
+        mod = _load_check("_check_wm_guard_fast")
+        real, memo = mod.transitive_wm_writers, {}
+
+        def memoised(scripts_dir, subcommands):
+            key = (str(scripts_dir), frozenset(subcommands))
+            if key not in memo:
+                memo[key] = real(scripts_dir, subcommands)
+            return memo[key]
+
+        mod.transitive_wm_writers = memoised
+        _FAST["mod"] = mod
+    return _FAST["mod"]
+
+
+def _scan(tmp_path, source: str, name: str = "test_probe.py", e2e: bool = False):
+    """Scan one fixture file; returns an object with .returncode and .stdout.
+
+    In-process by default; e2e=True runs the real CLI as a subprocess, the call shape the
+    precheck lane makes.
+    """
+    import contextlib
+    import io
+    import types
+
+    (tmp_path / name).write_text(source, encoding="utf-8")
+    if e2e:
+        return _run(tmp_path)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = _fast_check().main(["check", str(tmp_path), *ROSTER_ARGS])
+    return types.SimpleNamespace(returncode=rc, stdout=buf.getvalue())
+
+
+def _census(stdout: str) -> tuple[int, int, int, int]:
+    """(launching, hop-isolated, claimed, unverified) from the transitive-scanned line."""
+    import re
+
+    m = re.search(
+        r"(\d+) file\(s\) launch one: (\d+) hop-isolated, (\d+) claim isolation they lack, "
+        r"(\d+) unverified", stdout)
+    assert m, f"no transitive-scanned census in:\n{stdout}"
+    return tuple(int(g) for g in m.groups())
+
+
+def _load_check(name: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_specimen_is_hit(tmp_path):
+    """guard-6431's cheap test: a measured-positive specimen must produce a hit.
+
+    The check printed PASS over this shape for months. Asserted on the exit code, the file
+    named, the script it launches and the census, so a regression shows which half moved.
+    """
+    proc = _scan(tmp_path, SPECIMEN, "test_specimen.py", e2e=True)
+    assert proc.returncode == 1, (
+        "the guard passed the shape it exists to catch: a test that launches a script "
+        f"writing WM through the daemon and isolates with BODY_WM_PATH.\nstdout:\n{proc.stdout}"
+    )
+    assert "test_specimen.py -> launches fresh-eyes-record-tick.sh" in proc.stdout, proc.stdout
+    assert "BODY_WM_PATH" in proc.stdout and "RT_DIR" in proc.stdout, proc.stdout
+    assert _census(proc.stdout) == (1, 0, 1, 0), proc.stdout
+
+
+def test_the_unfixed_specimen_blob_is_hit(tmp_path):
+    """The same cheap test on the REAL file, not only its reduction.
+
+    Skipped, loudly, when the object is not in this checkout (a shallow clone): the reduction
+    above is what always runs.
+    """
+    blob = "3789366f6a"
+    shown = subprocess.run(
+        ["git", "show", f"{blob}:core/scripts/tests/test_fresh_eyes_record_tick_unknown_flag.py"],
+        capture_output=True, text=True, cwd=str(PROJECT_ROOT),
+    )
+    if shown.returncode != 0 or not shown.stdout.strip():
+        pytest.skip(f"git object {blob} is not in this checkout: {shown.stderr.strip()[:120]}")
+    proc = _scan(tmp_path, shown.stdout, "test_specimen_blob.py", e2e=True)
+    assert proc.returncode == 1, proc.stdout
+    assert "launches fresh-eyes-record-tick.sh" in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("env_setup", [
+    pytest.param(DECOY_SUBSCRIPT, id="subscript"),
+    pytest.param(DECOY_DICT, id="dict-literal"),
+    pytest.param(DECOY_SETENV, id="monkeypatch-setenv"),
+    pytest.param(DECOY_KEYWORD, id="dict-keyword"),
+    pytest.param(DECOY_UPDATE_KEYWORD, id="update-keyword"),
+])
+def test_every_spelling_of_the_decoy_claim_is_seen(tmp_path, env_setup):
+    proc = _scan(tmp_path, _fixture(env_setup, LAUNCH_ARGV))
+    assert proc.returncode == 1, f"a spelling of the BODY_WM_PATH claim was missed:\n{proc.stdout}"
+    assert _census(proc.stdout) == (1, 0, 1, 0), proc.stdout
+
+
+@pytest.mark.parametrize("launch, header", [
+    pytest.param(f'subprocess.run(["bash", "/repo/{WRITER}", "--claim"], env=env)', "",
+                 id="argv-path-qualified"),
+    pytest.param(f'subprocess.run("bash {WRITER} --claim", shell=True, env=env)', "",
+                 id="shell-string"),
+    pytest.param('subprocess.run("echo v | bash core/scripts/wm-set.sh slot", shell=True, env=env)',
+                 "", id="pipeline-into-the-wrapper"),
+    pytest.param(f'subprocess.run("MIND_AGENT=x bash {WRITER}", shell=True, env=env)', "",
+                 id="env-prefix"),
+    pytest.param('subprocess.run(["bash", SCRIPT], env=env)', f'SCRIPT = "{WRITER}"\n',
+                 id="through-a-variable"),
+    pytest.param('subprocess.run(["bash", str(SCRIPT_DIR / "fresh-eyes-record-tick.sh")], env=env)',
+                 'from pathlib import Path\nSCRIPT_DIR = Path("core/scripts")\n', id="path-join"),
+    pytest.param("for s in ('fresh-eyes-record-tick.sh',):\n        subprocess.run(['bash', s], env=env)",
+                 "", id="for-loop"),
+    pytest.param(f'subprocess.Popen(["bash", "{WRITER}"], env=env)', "", id="popen"),
+    pytest.param(f'subprocess.check_output(["bash", "{WRITER}"], env=env)', "", id="check-output"),
+    pytest.param(f'subprocess.check_call(["bash", "{WRITER}"], env=env)', "", id="check-call"),
+    pytest.param(f'subprocess.call(["bash", "{WRITER}"], env=env)', "", id="call"),
+    pytest.param(f'subprocess.run(args=["bash", "{WRITER}"], env=env)', "", id="args-keyword"),
+])
+def test_every_way_of_launching_a_writer_script_is_seen(tmp_path, launch, header):
+    proc = _scan(tmp_path, _fixture(DECOY_SUBSCRIPT, launch, header))
+    assert proc.returncode == 1, f"a launch shape was missed:\n{proc.stdout}"
+    assert _census(proc.stdout)[2] == 1, proc.stdout
+
+
+def test_a_parametrized_script_name_is_a_launch(tmp_path):
+    source = (
+        "import os, subprocess\nimport pytest\n"
+        '@pytest.mark.parametrize("script", ["fresh-eyes-record-tick.sh"])\n'
+        "def test_runs(script, tmp_path):\n"
+        "    env = dict(os.environ, BODY_WM_PATH=str(tmp_path))\n"
+        '    subprocess.run(["bash", script], env=env)\n'
+    )
+    proc = _scan(tmp_path, source)
+    assert proc.returncode == 1, proc.stdout
+    assert _census(proc.stdout)[2] == 1, proc.stdout
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param(SPECIMEN_REDIRECTED, id="rt-dir"),
+    pytest.param(SPECIMEN_DAEMON_FIXTURE, id="daemon-fixture"),
+])
+def test_a_redirected_daemon_hop_is_not_flagged(tmp_path, source):
+    """The shape the fix took: RT_DIR at a tmp dir (or an in-process daemon) is the lever."""
+    proc = _scan(tmp_path, source)
+    assert proc.returncode == 0, (
+        f"the guard flagged a launch whose daemon hop is redirected.\nstdout:\n{proc.stdout}")
+    assert _census(proc.stdout) == (1, 1, 0, 0), proc.stdout
+
+
+def test_agent_dir_alone_does_not_redirect_the_daemon_hop(tmp_path):
+    """MIND_AGENT_DIR and BODY_WM_PATH are read by the client; the daemon is handed neither.
+
+    The existing exemption counts MIND_AGENT_DIR for the live-agent conjunction, and that is
+    left as it was. For a daemon-routed writer it isolates nothing (rb-1928), so it must not
+    count as redirecting the hop.
+    """
+    env_setup = DECOY_SUBSCRIPT + '    env["MIND_AGENT_DIR"] = str(tmp_path)\n'
+    proc = _scan(tmp_path, _fixture(env_setup, LAUNCH_ARGV))
+    assert proc.returncode == 1, proc.stdout
+    assert _census(proc.stdout) == (1, 0, 1, 0), proc.stdout
+
+
+@pytest.mark.parametrize("source", [
+    pytest.param(
+        "import os, subprocess\nfrom pathlib import Path\n"
+        'SCRIPT = Path("core/scripts") / "fresh-eyes-record-tick.sh"\n'
+        "def test_runs_text_taken_from_the_script(tmp_path):\n"
+        '    env = dict(os.environ, BODY_WM_PATH=str(tmp_path))\n'
+        '    body = SCRIPT.read_text()\n'
+        '    subprocess.run(["bash", "-c", body], env=env)\n',
+        id="reads-the-source"),
+    pytest.param(_fixture(DECOY_SUBSCRIPT, f'subprocess.run(["bash", "-n", "{WRITER}"], env=env)'),
+                 id="bash-n-list"),
+    pytest.param(_fixture(DECOY_SUBSCRIPT, f'subprocess.run("bash -n {WRITER}", shell=True, env=env)'),
+                 id="bash-n-string"),
+    pytest.param(
+        "import os, subprocess\n"
+        "def test_runs_a_stand_in(tmp_path):\n"
+        '    stand_in = tmp_path / "fresh-eyes-record-tick.sh"\n'
+        '    stand_in.write_text("exit 0\\n")\n'
+        '    env = dict(os.environ, BODY_WM_PATH=str(tmp_path))\n'
+        '    subprocess.run(["bash", str(stand_in)], env=env)\n',
+        id="installs-a-stand-in"),
+    pytest.param(
+        "import os, subprocess\n"
+        "def test_feeds_command_text_to_a_hook(tmp_path):\n"
+        '    env = dict(os.environ, BODY_WM_PATH=str(tmp_path))\n'
+        f'    payload = "bash {WRITER}"\n'
+        '    subprocess.run(["python3", "hook.py"], input=payload, env=env)\n',
+        id="command-text-on-stdin"),
+    pytest.param(_fixture(DECOY_SUBSCRIPT, 'subprocess.run(["echo", "see fresh-eyes-record-tick.sh for details"], env=env)'),
+                 id="prose-mention"),
+    pytest.param(
+        "import os, subprocess\n"
+        "def test_asserts_a_message(tmp_path):\n"
+        '    env = dict(os.environ, BODY_WM_PATH=str(tmp_path))\n'
+        '    r = subprocess.run(["git", "status"], env=env, capture_output=True, text=True)\n'
+        '    assert "fresh-eyes-record-tick.sh" in r.stderr\n',
+        id="assertion-operand"),
+])
+def test_naming_a_writer_script_without_launching_it_is_not_flagged(tmp_path, source):
+    """The measured sources of false launches: reading a script, parsing it, installing a
+    stand-in for it, handing its command text to a hook, and prose or assertions that name it."""
+    proc = _scan(tmp_path, source)
+    assert proc.returncode == 0, (
+        f"the guard flagged a file that only names a writer script.\nstdout:\n{proc.stdout}")
+    assert _census(proc.stdout) == (0, 0, 0, 0), proc.stdout
+
+
+def test_a_launch_that_claims_nothing_is_counted_not_gated(tmp_path):
+    """The unmeasured population: counted so it is visible, never a FAIL (red on arrival)."""
+    proc = _scan(tmp_path, _fixture(NO_CLAIM, LAUNCH_ARGV))
+    assert proc.returncode == 0, proc.stdout
+    assert _census(proc.stdout) == (1, 0, 0, 1), proc.stdout
+
+
+def test_the_decoy_named_only_in_an_assertion_is_not_a_claim(tmp_path):
+    source = (
+        "import os, subprocess\n"
+        "def test_runs(tmp_path):\n"
+        '    rec = {"command": "x"}\n'
+        '    assert "BODY_WM_PATH" not in rec["command"]\n'
+        f'    subprocess.run(["bash", "{WRITER}"], env=dict(os.environ))\n'
+    )
+    proc = _scan(tmp_path, source)
+    assert proc.returncode == 0, proc.stdout
+    assert _census(proc.stdout) == (1, 0, 0, 1), proc.stdout
+
+
+# --- the writer set: derived, direct and transitive ----------------------------
+def test_the_writer_set_is_derived_directly_and_through_callers(tmp_path):
+    mod = _load_check("_check_wm_guard_writers")
+    (tmp_path / "direct-by-name.sh").write_text('echo v | bash "$SCRIPT_DIR/wm-set.sh" slot\n')
+    (tmp_path / "direct-by-route.sh").write_text("rt_call POST /v1/wm/append --body-string x\n")
+    (tmp_path / "direct-by-wm-py.sh").write_text("python wm.py set slot\n")
+    (tmp_path / "one-hop.sh").write_text('bash "$SCRIPT_DIR/direct-by-name.sh"\n')
+    (tmp_path / "two-hops.sh").write_text("bash one-hop.sh\n")
+    (tmp_path / "comment-only.sh").write_text("# calls wm-set.sh later\necho hi\n")
+    (tmp_path / "read-route.sh").write_text("rt_call GET /v1/wm/ages\n")
+    (tmp_path / "lookalike.sh").write_text("bash my-wm-set.sh\n")
+    (tmp_path / "lookalike-callee.sh").write_text("bash my-direct-by-name.sh\n")
+    (tmp_path / "unrelated.sh").write_text("echo nothing\n")
+    writers = mod.transitive_wm_writers(tmp_path, {"set", "append"})
+    assert set(writers) == {"direct-by-name.sh", "direct-by-route.sh", "direct-by-wm-py.sh",
+                            "one-hop.sh", "two-hops.sh"}, sorted(writers)
+    assert writers["two-hops.sh"] == "calls one-hop.sh", writers
+
+
+def test_a_writer_set_that_cannot_be_derived_raises(tmp_path):
+    mod = _load_check("_check_wm_guard_writers_empty")
+    (tmp_path / "unrelated.sh").write_text("echo nothing\n")
+    with pytest.raises(RuntimeError, match="underivable"):
+        mod.transitive_wm_writers(tmp_path, {"set"})
+
+
+def test_main_exits_2_when_the_writer_set_cannot_be_derived(tmp_path, monkeypatch, capsys):
+    """Fail LOUD, like the roster and the wm.py vocabulary: no opinion is not a PASS."""
+    mod = _load_check("_check_wm_guard_writers_main")
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    monkeypatch.setattr(mod, "SCRIPTS_DIR", scripts)
+    scan = tmp_path / "tests"
+    scan.mkdir()
+    (scan / "test_clean.py").write_text(SAFE_NO_WRITE, encoding="utf-8")
+    assert mod.main(["check", str(scan), "--roster", "alpha"]) == 2
+    out = capsys.readouterr().out
+    assert "could not derive the transitive WM writers" in out, out
+    assert _VERDICT_PASS not in out, out
+
+
+def test_the_real_polluter_script_is_a_derived_writer():
+    """Pins the real chain the specimen exercises: fresh-eyes-record-tick.sh -> wm-set.sh.
+
+    If that script stops reaching a writer this fails and says so, instead of the specimen
+    tests quietly changing meaning.
+    """
+    mod = _load_check("_check_wm_guard_real_writers")
+    writers = mod.transitive_wm_writers(mod.SCRIPTS_DIR, mod.wm_write_subcommands())
+    assert "fresh-eyes-record-tick.sh" in writers, sorted(writers)
+    assert "wm-set.sh" in writers, sorted(writers)

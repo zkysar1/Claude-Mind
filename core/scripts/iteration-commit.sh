@@ -634,6 +634,55 @@ def last_commit(path):
         return None
 
 
+_REFLOG = []
+
+
+def reflog_entries():
+    """HEAD's reflog as (unix time, commit), oldest first; [] when unreadable."""
+    if _REFLOG:
+        return _REFLOG
+    try:
+        r = subprocess.run(["git", "-C", proot, "reflog", "--date=unix", "--format=%gd%x09%H", "HEAD"],
+                           capture_output=True, text=True, timeout=30)
+        for ln in (r.stdout.splitlines() if r.returncode == 0 else []):
+            gd, _, sha = ln.partition("\t")
+            ts = gd[gd.find("{") + 1:gd.find("}")]
+            if ts.isdigit() and sha:
+                _REFLOG.append((int(ts), sha))
+        _REFLOG.reverse()
+    except Exception:
+        pass
+    return _REFLOG
+
+
+def landing_time(path, made):
+    """When the path's last commit reached THIS checkout (g-115-15993): the time of
+    the earliest HEAD reflog entry, at or after the commit's own time `made`, whose
+    commit contains it. %ct is when the commit was MADE, often on another box; a
+    merge that lands it here later rewrites the file then, and the Bash recorder
+    logs that mtime (rb-102013). Returns `made` when nothing is found or readable."""
+    try:
+        r = subprocess.run(["git", "-C", proot, "log", "-1", "--format=%H", "--", path],
+                           capture_output=True, text=True, timeout=30)
+        commit = r.stdout.strip()
+        if r.returncode != 0 or not commit:
+            return made
+        checked = 0
+        for ts, sha in reflog_entries():
+            if ts < made:
+                continue
+            checked += 1
+            if checked > 300:
+                break
+            if sha == commit or subprocess.run(
+                    ["git", "-C", proot, "merge-base", "--is-ancestor", commit, sha],
+                    capture_output=True, timeout=30).returncode == 0:
+                return ts
+    except Exception:
+        pass
+    return made
+
+
 # One line per path this session recorded: A = stage it, C = contested.
 for path in sorted(own):
     rows = others.get(path)
@@ -641,7 +690,18 @@ for path in sorted(own):
         since = last_commit(path)
         # Same-second or undatable counts as live: a wrongly kept path is
         # listed, a wrongly staged one ships another writer's change.
-        live = sorted({who for m, who in rows if since is None or m is None or m >= since})
+        strict = False
+        if since is not None:
+            landed = landing_time(path, since)
+            if landed > since:
+                # The commit landed here after it was made. git refuses a merge
+                # over a dirty path it must update, so the landing write is the
+                # file's merged content and its mtime sits at or before the
+                # reflog second: that second is NOT another writer's change,
+                # only a row AFTER it is (the tie rule for the landing case).
+                since, strict = landed, True
+        live = sorted({who for m, who in rows
+                       if since is None or m is None or (m > since if strict else m >= since)})
         if live:
             print(f"C\t{path}\t{', '.join(live)}")
             continue
@@ -1736,45 +1796,24 @@ with open(os.environ["CR_SIG"], "w", encoding="utf-8") as fh:
 CRPYEOF
 }
 
-GIT_LOCK_STALE_S="${ITERATION_COMMIT_GIT_LOCK_STALE_S:-30}"
+# The judgement lives in _git_index_lock.py, shared with iteration-push.sh and the
+# watchdog (). ITERATION_COMMIT_GIT_LOCK_STALE_S overrides its bound.
 clear_stale_git_lock_if_dead() {
-  local gitdir="$REPO/.git"
-  local idxlock="$gitdir/index.lock"
-  [[ -f "$idxlock" ]] || return 1                  # no index.lock -- nothing to clear
-  # (c.1) age gate -- a lock younger than the stale threshold may be a live commit
-  local mt1 now age
-  mt1=$(stat -c %Y "$idxlock" 2>/dev/null || echo 0)
-  now=$(date +%s)
-  age=$(( now - mt1 ))
-  [[ $age -ge $GIT_LOCK_STALE_S ]] || return 1     # too fresh -- assume live
-  # (a) parse the holder PID from a sibling .git/<op>-<PID>.lock (e.g. next-index-51452.lock)
-  local sib pid=""
-  for sib in "$gitdir"/*-[0-9]*.lock; do
-    [[ -e "$sib" ]] || continue
-    [[ "$sib" =~ -([0-9]+)\.lock$ ]] && pid="${BASH_REMATCH[1]}"
-  done
-  # (b) if a PID was found it MUST be dead (absent from `ps -W`). grep -w matches
-  # the PID as a whole word anywhere in ps output (PID or WINPID column); a
-  # coincidental match errs toward "alive" -- the SAFE direction (skip clearing).
-  if [[ -n "$pid" ]] && ps -W 2>/dev/null | grep -qw "$pid"; then
-    echo "[$SCRIPT_NAME] WARN: .git/index.lock holder PID $pid is ALIVE -- NOT clearing (guard-853/883)" >&2
-    return 1
+  [[ -f "$REPO/.git/index.lock" ]] || return 1     # no index.lock -- nothing to clear
+  local lib out repo="$REPO"
+  local -a bound=()
+  lib="$(dirname "${BASH_SOURCE[0]}")/_git_index_lock.py"
+  if command -v cygpath >/dev/null 2>&1; then    # native python reads no /c/ path
+    lib="$(cygpath -m "$lib" || printf '%s' "$lib")"
+    repo="$(cygpath -m "$repo" || printf '%s' "$repo")"
   fi
-  # (c.2) mtime FROZEN across two reads -- a live holder advances the lock mtime.
-  sleep 2
-  local mt2
-  mt2=$(stat -c %Y "$idxlock" 2>/dev/null || echo 0)
-  if [[ "$mt1" != "$mt2" ]]; then
-    echo "[$SCRIPT_NAME] WARN: .git/index.lock mtime advancing ($mt1->$mt2) -- live holder, NOT clearing (guard-883)" >&2
-    return 1
+  [[ -n "${ITERATION_COMMIT_GIT_LOCK_STALE_S:-}" ]] && bound=(--min-age "$ITERATION_COMMIT_GIT_LOCK_STALE_S")
+  if out="$($PYLAUNCH "$lib" clear --repo "$repo" ${bound[@]+"${bound[@]}"} 2>&1)"; then
+    echo "[$SCRIPT_NAME] WARN: cleared VERIFIABLY-STALE git lock -- $out -- guard-883, retrying once" >&2
+    return 0
   fi
-  # All guard-883 conditions hold: verifiably stale. Remove index.lock + the
-  # sibling PID lock(s). This rm is the SANCTIONED clear (guard-853 forbids the
-  # BLIND rm; this path has proven the lock dead + frozen first).
-  rm -f "$idxlock" 2>/dev/null || true
-  for sib in "$gitdir"/*-[0-9]*.lock; do rm -f "$sib" 2>/dev/null || true; done
-  echo "[$SCRIPT_NAME] WARN: cleared VERIFIABLY-STALE git lock (pid=${pid:-none} dead, mtime frozen, age ${age}s>=${GIT_LOCK_STALE_S}s) -- guard-883, retrying once" >&2
-  return 0
+  echo "[$SCRIPT_NAME] WARN: .git/index.lock NOT cleared (guard-853/883) -- $out" >&2
+  return 1
 }
 
 # --- Session scope: pre-stage snapshot () -------------------------

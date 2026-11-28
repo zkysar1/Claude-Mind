@@ -2081,6 +2081,20 @@ def evaluate(failure_reason: str, *,
             "prefix defer_reason with one of these canonical substrings "
             f"to exempt: {', '.join(USER_ONLY_PRECONDITION_SUBSTRINGS)}."
         )
+        # Defer path only: a refused NARRATIVE defer often waits on a named gate that is
+        # not the user's (another agent's step, a merge turn, a deploy). The worker loop's
+        # form for that wait is the structured prefix, which the daemon never sends through
+        # this keyword scan (gates.defer_classifier.is_narrative_defer). Told only "invoke
+        # that capability", writers hunted the matched skill instead: 11 refusals on 3
+        # worker Bodies, 12 to 102 min each before the next release or claim (2026-11-27).
+        structured_hint = (
+            " If the defer waits on a named gate that is not the user's (another "
+            "agent's step, a merge turn, a deploy, an elapsed time), write it "
+            "structured instead: defer_reason \"precondition_unmet: <the gate>\", "
+            "which this keyword check does not read. A wait on the user stays a "
+            "narrative defer and must pass this gate."
+            if _is_defer_ctx else ""
+        )
         result["reason"] = (
             f"Matched agent-provisionable capability in {top['source']}"
             f": {top.get('skill') or top.get('row', '')[:120]}"
@@ -2090,6 +2104,7 @@ def evaluate(failure_reason: str, *,
             f"{bypass_flag_hint} OR "
             '--evidence \'[{"type":"rb","id":"rb-NNN","claim":"..."}]\' '
             "for structured agent self-approval."
+            f"{structured_hint}"
             f"{canonical_hint}"
         )
     elif would_block and session_req_block:

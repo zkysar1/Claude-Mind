@@ -133,7 +133,12 @@ def _ctx(role, agent_dir):
 # WORKER-SAFE, on lock-stale-break's reasoning. It reads the BOX-local dispatcher log and
 # keeps only a byte offset as tick state; the hook that fails open when a dispatcher child
 # expires is skipped for whichever Body made the call, reducer or not.
+#
+# SEVENTH earning (): GitIndexLockProbe is WORKER-SAFE, on git-drift's
+# reasoning. It reads the BOX-local .git/index.lock and process table, and the box
+# where such a lock sits unnoticed is one whose Bodies do not commit.
 ALL_REDUCER_PROBES = {
+    "git-index-lock",
     "worker-stall", "running-sid", "heartbeat", "stalled", "background-job",
     "stop-hook-block", "daemon-health", "clock-skew", "freshness",
     "mirror-wedge", "lock-stale-break", "memory-headroom", "claim-heartbeat",
@@ -308,8 +313,9 @@ def test_worker_registers_exactly_the_box_level_probes(tmp_path):
     # Literal, never len(WORKER_SAFE_PROBES) — the equality above already pins the
     # set, so a self-derived count would assert nothing. This number is the second
     # signature required when a probe joins the worker roster (git-drift, 2026-08-14;
-    # sleep-child, ; lock-stale-break, 2026-11-01; hook-expiry, ).
-    assert len(names) == 9
+    # sleep-child, ; lock-stale-break, 2026-11-01; hook-expiry, ;
+    # git-index-lock, ).
+    assert len(names) == 10
 
 
 def test_reducer_still_registers_every_probe(tmp_path):

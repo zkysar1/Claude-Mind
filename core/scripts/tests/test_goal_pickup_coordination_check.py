@@ -1540,6 +1540,7 @@ def test_telemetry_firing_lands_on_disk(tmp_path):
     # independently-counted populations, biased up by the duplicate-firing
     # rate (measured 65.7% raw vs 48.2% de-duplicated).
     assert rows[0]["extra"]["goal_id"] == "g-999-99"
+    assert rows[0]["extra"]["lane_trace_owed"] is False
     # payload_hash is still emitted; it is a fingerprint, not a join key —
     # two different pickups whose probe inputs coincide share one hash.
     assert "payload_hash" in rows[0]
@@ -1553,6 +1554,62 @@ def test_telemetry_gate_is_registered_in_gates_yaml():
     assert row is not None, "goal-pickup-coordination missing from core/config/gates.yaml"
     assert row["instrumented"] is True
     assert row["script"] == "core/scripts/goal-pickup-coordination-check.py"
+
+
+# ── the lane-trace line on the pre-claim probe () ─────────────────
+# In-process main() with the impure reads stubbed: proves the probe asks about THIS pick with the record's own
+# tags, prints what it gets after the result, and records whether it printed.
+
+def _quiet_main(monkeypatch, capsys, hint):
+    import json
+
+    import _gate_log
+    import lane_trace
+
+    firings = []
+    for name, value in (("_read_goal", lambda source, gid: {"id": gid, "title": "t", "tags": ["one-body"]}),
+                        ("_git_log_commits", lambda *a, **k: []), ("_read_partners", lambda *a, **k: []),
+                        ("_partner_in_flight", lambda: None), ("_board_recent_mentions", lambda *a, **k: []),
+                        ("_agent_live_state", lambda *a, **k: {}), ("_own_goal_commits", lambda *a, **k: []),
+                        ("_scan_product_repos", lambda *a, **k: {"surfaces": [], "repos_scanned": [], "commits": [],
+                                                                 "branch_hits": [], "pr_hits": []})):
+        monkeypatch.setattr(M, name, value)
+    monkeypatch.setattr(_gate_log, "log", lambda *a, **k: firings.append(k))
+    monkeypatch.setattr(lane_trace, "pickup_hint", hint)
+    monkeypatch.setattr(sys, "argv", ["goal-pickup-coordination-check.py", "--goal-id", "g-9", "--output", "json"])
+    assert M.main() == 0
+    out = capsys.readouterr()
+    return json.loads(out.out), out.err, firings
+
+
+def test_the_probe_prints_the_owed_lane_trace_line_and_records_it(monkeypatch, capsys):
+    asked = []
+
+    def hint(goal_id, agent, tags=None):
+        asked.append((goal_id, tags))
+        return "[goal-pickup-coord] ADVISORY: a trace is owed"
+
+    result, err, firings = _quiet_main(monkeypatch, capsys, hint)
+    assert asked == [("g-9", ["one-body"])]
+    assert result["lane_trace_advisory"] == "[goal-pickup-coord] ADVISORY: a trace is owed"
+    assert err.strip().splitlines()[-1] == "[goal-pickup-coord] ADVISORY: a trace is owed"
+    assert firings[-1]["extra"]["lane_trace_owed"] is True
+
+
+def test_the_probe_stays_quiet_when_no_lane_trace_is_owed(monkeypatch, capsys):
+    result, err, firings = _quiet_main(monkeypatch, capsys, lambda goal_id, agent, tags=None: None)
+    assert result["lane_trace_advisory"] is None
+    assert "ADVISORY" not in err
+    assert firings[-1]["extra"]["lane_trace_owed"] is False
+
+
+def test_the_probe_survives_a_failing_lane_check(monkeypatch, capsys):
+    def boom(goal_id, agent, tags=None):
+        raise RuntimeError("board unreadable")
+
+    result, err, _ = _quiet_main(monkeypatch, capsys, boom)
+    assert result["lane_trace_advisory"] is None
+    assert "lane-trace check skipped: board unreadable" in err
 
 
 # --- Done-but-pending disposition ( / gap-100) ------------------

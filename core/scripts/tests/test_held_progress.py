@@ -140,3 +140,57 @@ def test_not_yours_names_each_goal_and_takes_its_steps_off_the_plan():
     two = hp.not_yours({"g-900-02": "2026-11-21T09:00:00", "g-900-01": "2026-11-21T17:05:09"})
     assert "g-900-01 (at 17:05Z), g-900-02 (at 09:00Z)" in two
     assert "Remove their steps from your plan, do not work them" in two
+
+
+# --- the content base (2026-11-28): a write that changes nothing does not restart the count ---
+# 2026-11-27, one worker Body: it re-sent "status in-progress" on the goal it held 23 times in
+# 18 h. Each write moved last_modified, the count started over, never passed 3 of the session's
+# 8 compactions, and a goal whose wait had ended a day earlier was never handed back.
+
+REC = {"id": "g-900-01", "status": "in-progress", "progress_note": "unit 1: PR opened"}
+CLAIM = "2026-11-21T06:06:58"
+
+
+def test_the_fingerprint_reads_every_field_but_the_volatile_ones():
+    stamped = dict(REC, last_modified=_at(1), amended_fields={"blocked_by": _at(1)})
+    assert hp.fingerprint(stamped) == hp.fingerprint(dict(REC, last_modified=_at(9)))
+    assert hp.fingerprint(dict(REC, progress_note="unit 1: PR opened; unit 2: merged")) \
+        != hp.fingerprint(REC), "a note is a change"
+    assert hp.fingerprint(dict(REC, status="pending")) != hp.fingerprint(REC)
+    assert hp.fingerprint(None) is None and hp.fingerprint([REC]) is None
+
+
+def test_a_write_that_changes_nothing_keeps_the_content_base(tmp_path):
+    fp = hp.fingerprint(REC)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp, _at(18), NOW) == _at(18)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp, _at(2), NOW) == _at(18), \
+        "the same content written again: the base stays where the content last changed"
+    moved = hp.fingerprint(dict(REC, progress_note="unit 2: merged"))
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, moved, _at(1), NOW) == _at(1)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, moved, _at(0.5), NOW) == _at(1)
+
+
+def test_each_site_and_each_claim_keeps_its_own_content_base(tmp_path):
+    """The banner reads the local queue and the walk the store: two copies that can differ."""
+    fp_local, fp_store = hp.fingerprint(REC), hp.fingerprint(dict(REC, progress_note="newer"))
+    assert hp.content_base(tmp_path, "banner", "g-900-01", CLAIM, fp_local, _at(9), NOW) == _at(9)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp_store, _at(8), NOW) == _at(8)
+    assert hp.content_base(tmp_path, "banner", "g-900-01", CLAIM, fp_local, _at(3), NOW) == _at(9)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp_store, _at(2), NOW) == _at(8)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", "2026-11-21T12:00:00", fp_store, _at(2),
+                           NOW) == _at(2), "another claim of the goal starts from its own read"
+
+
+@pytest.mark.parametrize("fp, changed", [(None, _at(2)), ("abc", "not a time")],
+                         ids=["no-fingerprint", "unparseable-change"])
+def test_without_a_fingerprint_the_base_is_the_last_write(tmp_path, fp, changed):
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp, changed, NOW) == changed
+    assert not (tmp_path / hp.BASES_FILENAME).exists()
+
+
+@pytest.mark.parametrize("body", ["", "not json", "[1, 2]", '{"walk:g-900-01": "x"}'])
+def test_an_unreadable_base_file_falls_back_to_the_last_write(tmp_path, body):
+    (tmp_path / hp.BASES_FILENAME).write_text(body, encoding="utf-8")
+    fp = hp.fingerprint(REC)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp, _at(5), NOW) == _at(5)
+    assert hp.content_base(tmp_path, "walk", "g-900-01", CLAIM, fp, _at(1), NOW) == _at(5)

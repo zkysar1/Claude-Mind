@@ -12,6 +12,7 @@ automatically when a check is requested.
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -30,7 +31,7 @@ except ImportError:
     print("PyYAML required: pip install pyyaml", file=sys.stderr)
     sys.exit(1)
 
-from _paths import PROJECT_ROOT, WORLD_DIR
+from _paths import AGENT_DIR, PROJECT_ROOT, WORLD_DIR, resolve_file_path
 from _fileops import locked_modify_yaml, locked_append_jsonl
 from _world_config import load_world_config as _load_world_config
 HEALTH_FILE = WORLD_DIR / "infra-health.yaml"
@@ -406,8 +407,67 @@ def probe_component(component):
 
     return {
         "status": "no_probe",
-        "error": "No probe defined for component. Add probe via world/scripts/ or domain conventions.",
+        "error": ("No probe defined for component. Add probe via world/scripts/ or domain conventions. "
+                  "The error check after a deploy or remote call is: bash core/scripts/infra-health.sh error-check"),
     }
+
+
+# ---------------------------------------------------------------------------
+# The error check (the error-response rule's action)
+# ---------------------------------------------------------------------------
+
+#: How long the configured error check may run (seconds).
+ERROR_CHECK_TIMEOUT_S = 120
+
+
+def _error_check_config():
+    """The bound agent's ``error_check`` section (agents/<agent>/infra-health.yaml), or None
+    when the file, the section or its ``script`` is missing."""
+    if AGENT_DIR is None:
+        return None
+    try:
+        data = yaml.safe_load((AGENT_DIR / "infra-health.yaml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    cfg = data.get("error_check") if isinstance(data, dict) else None
+    if not isinstance(cfg, dict) or not str(cfg.get("script") or "").strip():
+        return None
+    return cfg
+
+
+def run_error_check():
+    """Run the configured error check with its ``check_args``; its output goes straight to
+    stdout. Returns its exit code (0 when nothing is configured)."""
+    cfg = _error_check_config()
+    if cfg is None:
+        print("error check: none configured (no error_check script in "
+              "agents/<agent>/infra-health.yaml); nothing to run.")
+        return 0
+    name = str(cfg["script"]).strip()
+    argv = shlex.split(str(cfg.get("check_args") or ""))
+    sys.stdout.flush()
+    try:
+        rc = subprocess.run([_BASH_CMD, str(resolve_file_path(name)), *argv],
+                            cwd=str(PROJECT_ROOT), timeout=ERROR_CHECK_TIMEOUT_S).returncode
+    except subprocess.TimeoutExpired:
+        print(f"error check: {name} timed out after {ERROR_CHECK_TIMEOUT_S}s")
+        return 2
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"error check: {name} could not run: {exc}")
+        return 2
+    print(f"error check: {name} exited {rc}")
+    return rc
+
+
+def _means_error_check(component):
+    """True when ``check <component>`` names the error check, not a component: the name starts
+    with "error" once case and separators are dropped, and no probe script answers it.
+
+    Measured 2026-11-27: sessions looking for the error-response rule's action ran ``check
+    error_check`` and its spellings (error-response, error_alerts, errorcheck, ...), and each
+    one auto-created a component that no probe can ever answer in the shared health file."""
+    folded = "".join(ch for ch in component.lower() if ch.isalnum())
+    return folded.startswith("error") and _find_probe_script(component) is None
 
 
 # ---------------------------------------------------------------------------
@@ -488,6 +548,10 @@ def cmd_check(args):
     components both read the same baseline, second write clobbered first.
     """
     component = args.component
+    if _means_error_check(component):
+        print(f"infra-health: '{component}' is not a component; running the error check "
+              "(next time: bash core/scripts/infra-health.sh error-check)", file=sys.stderr)
+        sys.exit(run_error_check())
     result = probe_component(component)
     result["component"] = component
 
@@ -1174,6 +1238,9 @@ def build_parser():
 
     sub.add_parser("check-all", help="Probe all known components")
 
+    sub.add_parser("error-check", help="Run the error_check script in agents/<agent>/infra-health.yaml "
+                                       "(the error-response rule's check after a deploy or remote call)")
+
     sub.add_parser("status", help="Read current health state")
 
     p_stale = sub.add_parser("stale", help="List components not checked recently")
@@ -1203,9 +1270,14 @@ def build_parser():
     return parser
 
 
+def cmd_error_check(args):
+    sys.exit(run_error_check())
+
+
 DISPATCH = {
     "check": cmd_check,
     "check-all": cmd_check_all,
+    "error-check": cmd_error_check,
     "status": cmd_status,
     "stale": cmd_stale,
     "list": cmd_list,

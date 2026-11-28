@@ -92,6 +92,19 @@ def main(argv=None) -> int:
         return 2
 
     row = _gfa.read_goal(args.goal_id, args.source)      # exits loudly on a projected read
+    if args.field not in row:
+        # Absent is not empty: a misspelled name must never read as a whole,
+        # empty field (). Present-but-empty falls through and reads.
+        present = [f for f in SURFACE_FIELDS if f in row]
+        error = (f"field '{args.field}' is ABSENT from {args.goal_id}: nothing was read. "
+                 f"It was never written, or the name is wrong. Narrative fields on this "
+                 f"record: {', '.join(present) or 'none'}.")
+        if args.json:
+            print(json.dumps({"ok": False, "goal_id": args.goal_id, "field": args.field,
+                              "field_present": False, "error": error}, indent=2))
+        else:
+            print(f"[goal-note-tail] {error}", file=sys.stderr)
+        return 2
     text = row.get(args.field) or ""
     blocks = split_blocks(text)
 

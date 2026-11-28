@@ -930,6 +930,13 @@ one exception is a local re-add, byte for byte, of a section a peer deleted befo
 stale point: it reads as an unedited copy and is dropped. No path writes conflict markers
 into a node: a conflict still returns None and the backend raises its REFUSED freeze.
 
+**Front matter only one side changed (g-378-15409).** With a base, that block is taken as
+the side wrote it (any key; the text between it and the first heading must still match), so a provenance chain a writer archived out of `last_update_trigger` is
+not handed back by an unchanged same-day copy. Before this, the date tie-break ran first and
+restored it. Both sides changing the block still goes to the provenance rules (the loser's
+`source` is demoted; a chain the winner still carries stays), and so does every base-less
+lane, where an archived entry cannot be told from one the peer never had.
+
 **Lanes that never use a base**, and so keep the base-less union and the resurrection
 residual (guard-3645@ayoai-mind; detection stays g-115-7176): the four `_put` paths into
 `_merge_reconcile_put` (their `body` comes from a read inside a lock hold, with no proof it

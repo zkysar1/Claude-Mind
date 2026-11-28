@@ -2044,3 +2044,173 @@ def test_future_clock_filer_payload_quotes_the_rows_and_names_the_hypothesis(mon
     assert p["title"].startswith("Investigate: ") and "2 of 80 row(s)" in p["title"]
     assert "- diary row 2026-11-04T10:33:56: 10:41" in p["description"]
     assert "hypothesis" in p["description"]
+
+
+# ── Lane T: throwaway agent dirs tests left under the agents root () ──
+
+T_CFG = {"throwaway_agent_dir_age_days": 3}
+
+
+def _agent_dir(root: Path, name: str, *, self_md=False,
+               files=("session/working-memory.yaml",), age_days=10.0) -> Path:
+    d = root / name
+    d.mkdir(parents=True, exist_ok=True)
+    for rel in files:
+        p = d / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"{name}:{rel}\n", encoding="utf-8")
+    if self_md:
+        (d / "self.md").write_text("---\n---\n# Self\n", encoding="utf-8")
+    if age_days:
+        _age(d, age_days)
+    return d
+
+
+def _run_t(tmp_path, root, tracked=lambda d: 0, cfg=T_CFG):
+    return HK.run_lane_t(cfg, agents_root_fn=lambda: root,
+                         graveyard=tmp_path / "grave", tracked_fn=tracked)
+
+
+def test_lane_t_disabled_when_age_is_zero(tmp_path):
+    out = _run_t(tmp_path, tmp_path, cfg={"throwaway_agent_dir_age_days": 0})
+    assert out == {"verdict": "disabled"}
+
+
+def test_lane_t_never_touches_the_real_agents_root_under_pytest():
+    assert HK.run_lane_t(T_CFG) == {"verdict": "skipped-under-pytest"}
+
+
+def test_lane_t_archives_verifies_then_removes_an_aged_throwaway_dir(tmp_path):
+    root = tmp_path / "agents"
+    stray = _agent_dir(root, "_qsbg-test-123",
+                       files=("session/background-jobs.yaml", "session/x.log"))
+    real = _agent_dir(root, "alpha", self_md=True)
+    out = _run_t(tmp_path, root)
+    assert out["verdict"] == "ok" and out["removed"] == ["_qsbg-test-123"]
+    assert not stray.exists() and real.is_dir()
+    event = Path(out["archive"])
+    assert event.parent == tmp_path / "grave"
+    assert ((event / "_qsbg-test-123" / "session" / "x.log").read_text(encoding="utf-8")
+            == "_qsbg-test-123:session/x.log\n")
+    receipt = json.loads((event / "RECEIPT.json").read_text(encoding="utf-8"))
+    [entry] = receipt["dirs"]
+    assert entry["name"] == "_qsbg-test-123"
+    assert entry["result"] == "removed after a verified archive"
+    assert {r["path"] for r in entry["contents"]} == {"session/background-jobs.yaml",
+                                                      "session/x.log"}
+    assert receipt["status"] == "1 of 1 removed"
+
+
+def test_lane_t_keeps_every_dir_that_does_not_qualify_and_says_why(tmp_path):
+    root = tmp_path / "agents"
+    _agent_dir(root, "alpha", self_md=True)
+    _agent_dir(root, "testagent")                 # the suite's sanctioned fixture
+    _agent_dir(root, "unknown")                   # may hold misattributed real writes
+    _agent_dir(root, "_mw2-test-9", age_days=0)   # a running test's dir is fresh
+    _agent_dir(root, "_owned-by-git")
+    out = _run_t(tmp_path, root, tracked=lambda d: 2 if d.name == "_owned-by-git" else 0)
+    reasons = {k["name"]: k["reason"] for k in out["kept"]}
+    assert out["verdict"] == "ok" and out["removed"] == [] and out["archive"] is None
+    assert "alpha" not in reasons, "an agent with a self.md is not even reported"
+    assert reasons["testagent"] == reasons["unknown"] == "no self.md, but not a throwaway name"
+    assert reasons["_mw2-test-9"] == "touched within 3 days"
+    assert reasons["_owned-by-git"] == "git tracks 2 file(s) here"
+    for name in ("alpha", "testagent", "unknown", "_mw2-test-9", "_owned-by-git"):
+        assert (root / name).is_dir()
+    assert not (tmp_path / "grave").exists()
+
+
+def test_lane_t_git_unable_to_answer_keeps_the_dir(tmp_path):
+    root = tmp_path / "agents"
+    d = _agent_dir(root, "_gate_test_throwaway_agent_")
+    out = _run_t(tmp_path, root, tracked=lambda d: None)
+    assert d.is_dir() and out["removed"] == []
+    assert out["kept"] == [{"name": "_gate_test_throwaway_agent_",
+                            "reason": "git could not say whether it tracks files here"}]
+
+
+@pytest.mark.parametrize("name", ["test-agent", "dbg-attr-agent"])
+def test_lane_t_sweeps_the_legacy_names(tmp_path, name):
+    root = tmp_path / "agents"
+    _agent_dir(root, name)
+    out = _run_t(tmp_path, root)
+    assert out["removed"] == [name] and not (root / name).exists()
+
+
+def test_lane_t_removes_nothing_the_archive_check_does_not_pass(tmp_path, monkeypatch):
+    import destructive_op_gate as dog
+    seen = []
+    monkeypatch.setattr(dog, "verify_archive",
+                        lambda t, a: (seen.append((t, a)), (False, "a file differs"))[1])
+    root = tmp_path / "agents"
+    d = _agent_dir(root, "_idletick-26780")
+    out = _run_t(tmp_path, root)
+    assert d.is_dir() and out["verdict"] == "partial" and out["removed"] == []
+    assert out["failed"] == [{"name": "_idletick-26780", "stage": "verify",
+                              "error": "a file differs"}]
+    assert seen == [(str(d), out["archive"])]
+    receipt = json.loads((Path(out["archive"]) / "RECEIPT.json").read_text(encoding="utf-8"))
+    assert receipt["status"] == "0 of 1 removed"
+    assert receipt["dirs"][0]["result"].startswith("kept: archive not verified")
+
+
+def test_lane_t_a_file_written_after_the_copy_blocks_the_delete(tmp_path, monkeypatch):
+    # The delete is scoped by what was archived, never by the directory (guard-6946):
+    # the REAL verifier re-reads the target, so a late file fails it.
+    import destructive_op_gate as dog
+    real_verify = dog.verify_archive
+
+    def late_writer(target, archive):
+        (Path(target) / "session" / "late.txt").write_text("after the copy", encoding="utf-8")
+        return real_verify(target, archive)
+
+    monkeypatch.setattr(dog, "verify_archive", late_writer)
+    root = tmp_path / "agents"
+    d = _agent_dir(root, "_cr_session_routing_test_agent_")
+    out = _run_t(tmp_path, root)
+    assert d.is_dir() and (d / "session" / "late.txt").is_file()
+    assert out["removed"] == [] and out["failed"][0]["stage"] == "verify"
+
+
+def test_lane_t_never_follows_or_removes_a_symlinked_dir(tmp_path):
+    root = tmp_path / "agents"
+    root.mkdir()
+    elsewhere = _agent_dir(tmp_path, "_elsewhere")
+    link = root / "_linked"
+    try:
+        link.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this box cannot create a directory symlink")
+    out = _run_t(tmp_path, root)
+    assert out["kept"] == [{"name": "_linked", "reason": "a symlink: never followed or removed"}]
+    assert link.is_symlink() and elsewhere.is_dir() and out["removed"] == []
+
+
+def test_lane_t_a_fault_reads_as_error_and_removes_nothing(tmp_path):
+    root = tmp_path / "agents"
+    d = _agent_dir(root, "_qsbg-test-7")
+
+    def boom(_d):
+        raise PermissionError("denied")
+
+    out = _run_t(tmp_path, root, tracked=boom)
+    assert out == {"verdict": "error", "error": "PermissionError: denied"}
+    assert d.is_dir()
+
+
+def test_lane_t_git_helper_counts_tracked_files():
+    # Positive control for the default tracked_fn: core/scripts is tracked.
+    assert HK._git_tracked_count(SCRIPT_DIR) > 0
+
+
+def test_do_run_carries_lane_t_on_its_own_channel(tmp_path, monkeypatch, capsys):
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    lane_t = {"verdict": "partial", "removed": [],
+              "failed": [{"name": "_x", "stage": "verify", "error": "e"}]}
+    monkeypatch.setattr(HK, "run_lane_t", lambda cfg: lane_t)
+    rec = HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl",
+                    investigate_fn=lambda r, d: {"filed": True})
+    assert rec["lane_t"] == lane_t
+    assert rec["verdict"] == "ok", "lane T reports on its own channel, never lane A's"
+    assert "lane T verdict=partial" in capsys.readouterr().err

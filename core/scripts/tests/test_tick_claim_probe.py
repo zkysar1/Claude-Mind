@@ -582,3 +582,83 @@ def test_a_crashing_probe_answers_unknown(monkeypatch, capsys):
     monkeypatch.setattr(tcp, "probe", boom)
     assert tcp.main(["--repo", "/nowhere"]) == 0
     assert capsys.readouterr().out == "unknown - probe failed: RuntimeError: store unreachable\n"
+
+
+# --------------------------------------------------------------------------- #
+# --pusher: may the tick push the shared branch from this box? ()
+# --------------------------------------------------------------------------- #
+# A loop whose own close pushes the shared branch may have its overdue commit pushed by the tick. A
+# worker Body publishes a worker ref and never that branch, so a box that runs one is never licensed.
+# Every "not a pusher" assertion is paired with the same sessions under a changed input that IS one.
+def test_a_running_loop_with_no_worker_body_is_a_pusher():
+    verdict, evidence = tcp.pusher({SEAT: "reducer"}, {"alpha": "RUNNING"})
+    assert verdict == "pusher", evidence
+    assert evidence == ("alpha is RUNNING here and no worker Body is, so its own close "
+                        "pushes the shared branch")
+    # CONTROL: the same sessions with nothing RUNNING license nothing
+    assert tcp.pusher({SEAT: "reducer"}, {"alpha": "IDLE"}) == (
+        "noloop", "no loop runs here: 1 agent(s) configured, none RUNNING")
+
+
+@pytest.mark.parametrize("roles", [{}, {SEAT: ""}, {SEAT: "observer"}, {SEAT: "reducer"}])
+def test_a_running_loop_beside_no_worker_session_is_a_pusher_whatever_else_ran_here(roles):
+    assert tcp.pusher(roles, {"alpha": "RUNNING"})[0] == "pusher"
+
+
+def test_a_live_worker_body_is_never_a_pusher_even_beside_a_running_loop():
+    verdict, evidence = tcp.pusher({BODY: "worker", SEAT: "reducer"}, {"alpha": "RUNNING"})
+    assert verdict == "worker", evidence
+    assert "worker ref, never the shared branch" in evidence
+    # CONTROL: the same box once that worker's session is over
+    assert tcp.pusher({BODY: "worker", SEAT: "reducer"}, {"alpha": "RUNNING"},
+                      ended={BODY: 7.0})[0] == "pusher"
+
+
+def test_a_doubt_about_a_session_is_unknown_and_never_a_licence():
+    assert tcp.pusher({SEAT: None}, {"alpha": "RUNNING"}) == (
+        "unknown", "session " + SEAT[:8] + " has a body-manifest.yaml that cannot be read")
+    assert tcp.pusher({SEAT: "worker-lite"}, {"alpha": "RUNNING"})[0] == "unknown"
+    # CONTROL: the same box with a readable manifest of a role the writer can record
+    assert tcp.pusher({SEAT: "reducer"}, {"alpha": "RUNNING"})[0] == "pusher"
+
+
+def test_the_pusher_question_and_the_claim_question_call_the_same_box_a_worker_box():
+    """no_loop() hands a box with a live worker Body to decide(); pusher() must name it too."""
+    for roles in ({BODY: "worker"}, {BODY: "worker", SEAT: ""}):
+        assert tcp.no_loop(roles, {"alpha": "IDLE"}) is None
+        assert tcp.pusher(roles, {"alpha": "RUNNING"})[0] == "worker"
+        assert tcp.pusher(roles, {"alpha": "IDLE"})[0] == "worker"
+
+
+def test_probe_pusher_reads_the_box_end_to_end(monkeypatch, tmp_path):
+    root = _fake_box(monkeypatch, tmp_path, ["alpha", "bravo"])
+    (root / "agents/bravo/session").mkdir(parents=True)
+    state = root / "agents/bravo/session/agent-state"
+    state.write_text("RUNNING\n", encoding="utf-8")
+    assert tcp.probe_pusher(str(root))[0] == "pusher"
+    # a live worker Body of ANOTHER agent on the same box (one shared repo) takes the licence away
+    body = root / "agents/alpha/sessions" / BODY
+    body.mkdir(parents=True)
+    (body / tcp.BODY_MARKER).write_text("role: worker\n", encoding="utf-8")
+    assert tcp.probe_pusher(str(root))[0] == "worker"
+    # CONTROL: the same Body once it has been silent for LIVE_HOURS
+    _age(body / tcp.BODY_MARKER, tcp.LIVE_HOURS + 1)
+    assert tcp.probe_pusher(str(root))[0] == "pusher"
+    # and no loop at all licenses nothing
+    state.write_text("IDLE\n", encoding="utf-8")
+    assert tcp.probe_pusher(str(root))[0] == "noloop"
+
+
+def test_the_pusher_flag_on_a_foreign_repo_is_unknown_and_exits_zero(tmp_path):
+    r = subprocess.run([sys.executable, str(CORE_SCRIPTS / "tick_claim_probe.py"),
+                        "--repo", str(tmp_path), "--pusher"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith(f"unknown - --repo {tmp_path} is not this script's tree"), r.stdout
+
+
+def test_a_crashing_pusher_probe_answers_unknown(monkeypatch, capsys):
+    def boom(repo):
+        raise RuntimeError("no sessions dir")
+    monkeypatch.setattr(tcp, "probe_pusher", boom)
+    assert tcp.main(["--repo", "/nowhere", "--pusher"]) == 0
+    assert capsys.readouterr().out == "unknown - probe failed: RuntimeError: no sessions dir\n"

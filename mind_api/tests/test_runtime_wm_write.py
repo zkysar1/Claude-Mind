@@ -261,6 +261,40 @@ def test_append_knowledge_debt_invalid_400(running_daemon):
         raise AssertionError("expected 400 for unresolvable knowledge_debt node_key")
 
 
+def test_append_knowledge_debt_refuses_a_bare_string(running_daemon):
+    """: both sweeps index node_key/created, so a bare string never auto-resolves and
+    crashes a loop that calls .get on every entry; the write refuses it and stores nothing."""
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    before = len((_read_wm(agent_dir)["slots"].get("knowledge_debt") or []))
+    try:
+        _post(port, "/v1/wm/append", {"slot": "knowledge_debt"}, json.dumps("some-node: a plain note"))
+    except urllib.error.HTTPError as e:
+        assert e.code == 400
+        assert json.loads(e.read())["error"] == "validation_failed"
+    else:
+        raise AssertionError("expected 400 for a bare-string knowledge_debt entry")
+    assert len((_read_wm(agent_dir)["slots"].get("knowledge_debt") or [])) == before
+
+
+def test_append_knowledge_debt_stamps_created_when_absent_and_keeps_a_given_one(running_daemon):
+    """: an entry filed without created gets the append time, so the auto-resolve
+    compare can run; a created the filer supplied is left alone."""
+    project_root, port = running_daemon
+    agent_dir = project_root / "agents" / "alpha"
+    status, body = _post(port, "/v1/wm/append", {"slot": "knowledge_debt"},
+                         json.dumps({"node_key": None, "reason": "multi-node debt, no created given"}))
+    assert status == 200, body
+    status, body = _post(port, "/v1/wm/append", {"slot": "knowledge_debt"},
+                         json.dumps({"node_key": None, "reason": "created given", "created": "2026-01-02T03:04:05"}))
+    assert status == 200, body
+    arr = _read_wm(agent_dir)["slots"]["knowledge_debt"]
+    stamped = next(e for e in arr if e.get("reason") == "multi-node debt, no created given")
+    given = next(e for e in arr if e.get("reason") == "created given")
+    assert stamped["created"] == stamped["_item_ts"] and len(stamped["created"]) >= 10
+    assert given["created"] == "2026-01-02T03:04:05"
+
+
 # . The two strings below are VERBATIM from
 # agents/alpha/capture-evictions-archive.jsonl — the only two non-boolean
 # `load_bearing` values in 24,620 archived rows, each re-archived 9 times. Both

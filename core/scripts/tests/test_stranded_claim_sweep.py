@@ -264,6 +264,10 @@ def tmp_agent(tmp_path, monkeypatch):
     diary.write_text("", encoding="utf-8")
     monkeypatch.setenv("MIND_AGENT", agent_name)
     monkeypatch.setenv("MIND_AGENT_DIR", str(agent_dir))
+    # : the sweep reads the claim holder's Body diary carrier under
+    # world/body-diaries/, so every test gets a tmp world, never the real one.
+    import _paths
+    monkeypatch.setattr(_paths, "WORLD_DIR", tmp_path / "world")
     return agent_name, agent_dir, diary
 
 
@@ -2077,14 +2081,16 @@ def test_carrier_read_goes_through_the_backend_not_the_local_mirror(
         capsys,
     )
 
-    assert seen, "carrier was read WITHOUT consulting the backend — a local-mirror " \
-                 "read cannot see a worker box's carrier and would release the claim"
-    assert seen[0] == carrier.resolve()
+    # Not seen[0]: the sweep also reads the agent-wide diary through the backend
+    # (diary_divergence, ), so the claim is that THIS path was read.
+    assert carrier.resolve() in seen, \
+        "carrier was read WITHOUT consulting the backend — a local-mirror " \
+        "read cannot see a worker box's carrier and would release the claim"
     # The absolute path is load-bearing, not cosmetic: OwnCloudBackend._s3_key
     # raises ValueError outside a configured root and read_authoritative_bytes
     # CATCHES that, silently returning local-mirror bytes from the one method
     # that promises never to read the mirror (_fleet_diary.py docstring).
-    assert seen[0].is_absolute()
+    assert all(p.is_absolute() for p in seen)
     record = summary["stranded"][0]
     assert record["body_carrier"]["read_via"] == "authoritative"
     assert record["body_carrier"]["verdict"] == "fresh-correct"

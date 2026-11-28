@@ -232,6 +232,57 @@ def test_a_rerun_after_a_partial_retire_counts_the_retired_paths_as_moved(world)
     assert it["action"] == "refuse" and "no longer holds" in it["why"]
 
 
+@pytest.mark.parametrize("new", ["knowledge/tree/a/.archive/node.md",
+                                 "knowledge/tree/a/.archive/node.v1.md"])
+def test_a_same_directory_archive_move_resumes_after_exit_7(world, new):
+    # : the copy run 1 landed under <dir>/.archive/ has a name that starts "node.",
+    # so the re-run read it as one of the node's own archives, queued it to .archive/.archive/
+    # and refused the batch ("both moved and a move's target"). It is the move's own new path.
+    (world / OLD).write_bytes(BODY)
+    store = Store({OLD: BODY})
+    first = Steps(store, retire_rc=6)
+    _items, rc = _go(world, store, first, pairs=((OLD, new),))
+    assert rc == wm.EXIT_OLD_KEPT and first.landed == [world / new]      # stopped after the landing
+    store.files[new] = BODY                  # the land stand-in writes no store; the real route does
+    second = Steps(store)
+    items, rc = _go(world, store, second, pairs=((OLD, new),))
+    assert [it["action"] for it in items] == ["done"] and rc == wm.EXIT_OK
+    assert second.retired == [{"path": OLD, "successor": new}]             # resumed at step 4
+    assert (world / new).read_bytes() == BODY
+    assert not (world / "knowledge/tree/a/.archive/.archive").exists()
+
+
+def test_a_same_directory_move_still_takes_a_genuine_archive_of_the_node(world):
+    # control for the test above (): only a move's own new path is spared, so the
+    # node's real archive moves with it, beside the copy run 1 landed
+    new = "knowledge/tree/a/.archive/node.md"
+    arch = world / "knowledge/tree/a/.archive"
+    arch.mkdir()
+    (world / OLD).write_bytes(BODY)
+    (arch / "node.md").write_bytes(BODY)                    # landed by run 1: the pair's new path
+    (arch / "node.v1.md").write_bytes(b"retired once\n")    # the node's own archive: no pair's path
+    store = Store({OLD: BODY, new: BODY, "knowledge/tree/a/.archive/node.v1.md": b"retired once\n"})
+    assert wm.expand([(OLD, new)], world_root=world, store_names=_names(store)) == {
+        OLD: new,
+        "knowledge/tree/a/.archive/node.v1.md": "knowledge/tree/a/.archive/.archive/node.v1.md"}
+
+
+def test_a_resumed_same_directory_batch_spares_every_moves_new_path(world):
+    # : node.md and node.v2.md both move into their directory's .archive, and the
+    # batch is resumed after world-delete retired node.v2.md alone. node.md's archive pass
+    # meets node.v2.md's landed copy: its name starts "node." and no longer has a longer
+    # sibling beside it, yet it is the new path of another move in the batch
+    a, b = OLD, "knowledge/tree/a/node.v2.md"
+    na, nb = "knowledge/tree/a/.archive/node.md", "knowledge/tree/a/.archive/node.v2.md"
+    (world / a).write_bytes(BODY)                  # node.v2.md is retired: on neither disk nor store
+    for rel in (na, nb):
+        (world / rel).parent.mkdir(parents=True, exist_ok=True)
+        (world / rel).write_bytes(BODY)            # both landed by run 1
+    store = Store({a: BODY, na: BODY, nb: BODY})
+    got = wm.expand([(a, na), (b, nb)], world_root=world, store_names=_names(store))
+    assert got == {a: na, b: nb}
+
+
 @pytest.mark.parametrize("local_old, store_old, local_new, store_new, why", [
     (BODY, b"other\n", None, None, "sync first"),
     (None, None, None, None, "neither the store nor this box holds it"),

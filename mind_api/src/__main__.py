@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import random
 import signal
 import sys
 import threading
@@ -56,6 +57,47 @@ _OWNCLOUD_SYNC_DEFAULT_INTERVAL = 120
 # Override via OWNCLOUD_PULL_EVERY_N; 0 disables the pull half.
 _OWNCLOUD_PULL_DEFAULT_EVERY_N = 5
 
+# : the sweep cadence is jittered, and a box with no agent session parks.
+# Every wait is the interval times a uniform draw in [1 - J, 1 + J]; the first sweep
+# waits a random extra offset and the pull counter starts at a random phase. Without
+# them, daemons restarted together (a code roll restarts a fleet inside minutes) share
+# one clock: their pulls all fall on the 5th cycle, 30 s + 4 intervals after start.
+_OWNCLOUD_SYNC_JITTER = 0.20
+_OWNCLOUD_START_OFFSET_MAX_S = 300
+# With no agent session on the box nothing reads its mirror, so the thread runs no
+# sweep or pull and re-checks every _OWNCLOUD_PARK_POLL_S: a session dir appearing
+# (/start writes agents/<name>/sessions/<SID>/) resumes it within that poll.
+_OWNCLOUD_PARK_POLL_S = 15
+
+
+def _jittered_wait(interval: float, elapsed: float, rng) -> float:
+    """Seconds until the next cycle: `interval` scaled by a uniform draw in
+    [1 - _OWNCLOUD_SYNC_JITTER, 1 + _OWNCLOUD_SYNC_JITTER], less the `elapsed` the
+    cycle took, and never under 1 s."""
+    scale = rng.uniform(1.0 - _OWNCLOUD_SYNC_JITTER, 1.0 + _OWNCLOUD_SYNC_JITTER)
+    return max(1.0, interval * scale - elapsed)
+
+
+def _agent_session_bound(project_root: Path) -> bool:
+    """True when some agent has a per-session dir on this box
+    (agents/<name>/sessions/<SID>/, which /start writes when it binds a session).
+    False only when every agent's sessions dir is absent or empty. A box that
+    cannot be read answers True, so it keeps sweeping."""
+    from .agent_paths import AGENTS_PARENT_DIR, SESSIONS_DIRNAME
+    try:
+        agents_root = project_root / AGENTS_PARENT_DIR if AGENTS_PARENT_DIR else project_root
+        with os.scandir(agents_root) as agents:
+            for agent in agents:
+                try:
+                    with os.scandir(os.path.join(agent.path, SESSIONS_DIRNAME)) as sessions:
+                        if next(sessions, None) is not None:
+                            return True
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+        return False
+    except OSError:
+        return True
+
 
 def _project_root() -> Path:
     """Resolve PROJECT_ROOT — the directory containing `mind_api/`."""
@@ -94,6 +136,10 @@ _N3_ALLOWED_EXACT = frozenset({
     # READ in _start_owncloud_sync_thread, so it is listed here for the read⇔loadable
     # pin (test_owncloud_sync_controls.py). Non-secret flag, same class as the interval.
     "OWNCLOUD_SWEEP_OWNER",
+    # : OWNCLOUD_PARK_WITHOUT_AGENT=off keeps the sweep running on a box with no
+    # agent session. READ in _start_owncloud_sync_thread, so it is listed here for the
+    # read<->loadable pin (test_owncloud_sync_controls.py). Non-secret flag.
+    "OWNCLOUD_PARK_WITHOUT_AGENT",
     "ENVIRONMENT_ID",
     # FR-4/FR-5 (BRD Shared-State-API): daemon auth token (a secret,
     # loaded like the MIND_AWS_* scoped-credential family) + the opt-in
@@ -550,6 +596,14 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     (in _N3_ALLOWED_EXACT, or a MIND_AWS_ key) -- test_owncloud_sync_controls.py
     pins exactly that and will fail if this docstring names something dead.
 
+    CADENCE AND PARKING (g-353-13536). Every wait is the interval times a uniform draw
+    in [0.8, 1.2], the first sweep waits a random extra offset (at most 300 s) and the
+    pull counter starts at a random phase, so daemons restarted together do not sweep and
+    pull in step. While no agent has a session dir on this box (agents/<name>/sessions/
+    empty or absent for every agent, so nothing reads the mirror) the loop runs no sweep,
+    pull or counter flush: it re-checks every 15 s, and the first cycle after a session
+    appears also pulls. OWNCLOUD_PARK_WITHOUT_AGENT=off keeps the always-sweep behavior.
+
     Returns the started Thread, or None when the sweep is not applicable."""
     if os.environ.get("STORAGE_BACKEND", "local").strip().lower() != "own-cloud":
         return None
@@ -568,6 +622,12 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     # : one sweeper per governed root per box. OWNCLOUD_SWEEP_OWNER=off restores
     # the pre-gate behavior (this daemon sweeps every root); read once here, like the interval.
     sweep_owner_flag = os.environ.get("OWNCLOUD_SWEEP_OWNER", "")
+    # : OWNCLOUD_PARK_WITHOUT_AGENT=off keeps this daemon sweeping on a box with no
+    # agent session; read once here, like the interval. The rng is this daemon's own, so its
+    # jitter and start offset differ from every other daemon's.
+    park_without_agent = (os.environ.get("OWNCLOUD_PARK_WITHOUT_AGENT", "").strip().lower()
+                          not in ("off", "0", "false", "no"))
+    rng = random.Random()
 
     scripts_dir = str(project_root / "core" / "scripts")
     if scripts_dir not in sys.path:
@@ -611,8 +671,10 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
                       f"errors={mstats.get('errors', 0)}", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 — materialization must never kill the sweep
             print(f"[owncloud-materialize] error (non-fatal): {e}", file=sys.stderr)
-        # Settle delay: don't fire the periodic PUSH sweep during startup churn.
-        if shutdown.wait(timeout=min(interval, 30)):
+        # Settle delay: don't fire the periodic PUSH sweep during startup churn. The random
+        # extra offset keeps daemons restarted together from sweeping in step ().
+        if shutdown.wait(timeout=min(interval, 30)
+                         + rng.uniform(0.0, min(float(interval), _OWNCLOUD_START_OFFSET_MAX_S))):
             return
         # : claim the roots this daemon sweeps. Two daemons on one box share one
         # local mirror, so a second pusher only doubles the store traffic (677 versions of
@@ -637,8 +699,26 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
             gate = None
             print(f"[owncloud-sweep-owner] gate unavailable, sweeping every root: {e}",
                   file=sys.stderr)
-        cycle = 0
+        # A random phase for the pull counter: the first pull falls on cycle 1..pull_every,
+        # so daemons restarted together do not all scan the store on the same cycle.
+        cycle = rng.randrange(pull_every) if pull_every else 0
+        parked = False
         while not shutdown.is_set():
+            # : no agent session on this box, so nothing reads its mirror: run no
+            # sweep, pull or counter flush, and look again soon.
+            if park_without_agent and not _agent_session_bound(project_root):
+                if not parked:
+                    parked = True
+                    print("[owncloud-sync] parked: no agent session dir under agents/*/sessions/ "
+                          "on this box, so no sweep or pull runs until one appears "
+                          "(OWNCLOUD_PARK_WITHOUT_AGENT=off keeps sweeping)", file=sys.stderr)
+                if shutdown.wait(timeout=_OWNCLOUD_PARK_POLL_S):
+                    break
+                continue
+            if parked:
+                parked = False
+                cycle = pull_every - 1 if pull_every else 0  # pull first: the mirror is as old as the park
+                print("[owncloud-sync] resumed: an agent session dir appeared", file=sys.stderr)
             t0 = time.monotonic()
             try:
                 stats = owncloud_sync.sweep(
@@ -738,7 +818,7 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
                     print(f"[owncloud-pull] pull-sweep error (retry next cycle): {e}",
                           file=sys.stderr)
             elapsed = time.monotonic() - t0
-            if shutdown.wait(timeout=max(1.0, interval - elapsed)):
+            if shutdown.wait(timeout=_jittered_wait(interval, elapsed, rng)):
                 break
 
     def _run():

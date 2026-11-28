@@ -49,6 +49,7 @@ import socket
 import sys
 import threading
 import time
+from datetime import datetime, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -72,6 +73,18 @@ try:
     from _paths import META_DIR as _REAL_META_DIR
 except Exception:
     _REAL_META_DIR = None
+
+
+def aged_claim_stamp(hours: float = 1.0) -> str:
+    """A claim stamp `hours` old, for a goal that another session already holds.
+
+    claim() treats a same-agent claim younger than _FRESH_CLAIM_GRACE_S as live
+    whatever the liveness probes say (g-115-8090), so a holder seeded with the stamp
+    "now" is refused by that window and the test stops measuring the probes. Seed
+    the holder with this unless the window itself is the subject
+    (mind_api/tests/test_claim_fresh_grace.py).
+    """
+    return (datetime.now() - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def make_project_root(tmp: Path, world: Path, agent: str = "alpha",

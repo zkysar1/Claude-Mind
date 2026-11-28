@@ -26,11 +26,15 @@ Coverage:
      mtime is kept, a concurrent removal or addition is kept
   4. a writer in ANOTHER PROCESS holding the lock is waited for, not
      overwritten (a thread lock alone would fail this)
-  5. structure: no function saves the manifest wholesale except the merge
-     itself and the stamp, which holds the lock across its read and write
+  5. structure: no function saves the manifest wholesale, by bare or attribute
+     call; every bulk writer saves through the merge, and entries are appended
+     only by the merge, the version-identity adopt and the stamp
+  6. every pull pass keeps an entry another writer saved while it walked: its
+     base is the manifest as it loaded it, not a fresh read (g-115-13070)
 
 Harness: moto S3 + the real OwnCloudBackend (its write_bytes does the PUT,
-the mirror write and the real stamp), RUNTIME_DIR in tmp_path.
+the mirror write and the real stamp), RUNTIME_DIR in tmp_path. Only the
+`cloud` fixture needs moto; the other tests run without it.
 """
 from __future__ import annotations
 
@@ -48,10 +52,6 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPTS))
-
-moto = pytest.importorskip("moto")
-boto3 = pytest.importorskip("boto3")
-from moto import mock_aws  # noqa: E402
 
 import owncloud_sync as ocs  # noqa: E402
 
@@ -80,6 +80,11 @@ def _box(monkeypatch, tmp_path):
 
 @pytest.fixture
 def cloud(monkeypatch, tmp_path):
+    # Imported here, not at module level: the merge table, the cross-process
+    # lock and the AST pin use neither, and a module-level skip took them too.
+    pytest.importorskip("moto")
+    boto3 = pytest.importorskip("boto3")
+    from moto import mock_aws
     for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
               "AWS_SECURITY_TOKEN", "AWS_SESSION_TOKEN"):
         monkeypatch.setenv(k, "testing")
@@ -103,10 +108,12 @@ def cloud(monkeypatch, tmp_path):
 def _backend(cloud):
     from owncloud_backend import OwnCloudBackend
     world = cloud["root"] / "world"
-    world.mkdir(parents=True, exist_ok=True)
+    agents = cloud["root"] / "agents"
+    for root in (world, agents):
+        root.mkdir(parents=True, exist_ok=True)
     be = OwnCloudBackend(
         env_id=ENV_ID, bucket=BUCKET, lock_table=LOCKS,
-        sessions_table=SESSIONS, root_map=[(world, "world")],
+        sessions_table=SESSIONS, root_map=[(world, "world"), (agents, "agents")],
         machine_id="m1", region=REGION, s3=cloud["s3"], ddb=cloud["ddb"])
     return be, world
 
@@ -188,15 +195,18 @@ def test_conflict_rule_table():
     base = {"untouched": _e(1, "u1"), "theirs-newer": _e(1, "a1"),
             "ours-newer": _e(1, "b1"), "theirs-no-mtime": _e(1, "c1"),
             "they-removed": _e(1, "d1"), "we-remove": _e(1, "e1"),
-            "we-remove-they-changed": _e(1, "f1"), "same": _e(1, "s1")}
+            "we-remove-they-changed": _e(1, "f1"), "same": _e(1, "s1"),
+            "we-left-theirs-older": _e(5, "i5"), "tie": _e(1, "j1")}
     cur = {"untouched": _e(1, "u1"), "theirs-newer": _e(9, "a9"),
            "ours-newer": _e(2, "b2"), "theirs-no-mtime": {"md5": "c9", "etag": "x"},
            "we-remove": _e(1, "e1"), "we-remove-they-changed": _e(4, "f4"),
-           "same": _e(1, "s1"), "they-added": _e(7, "g7")}
+           "same": _e(1, "s1"), "they-added": _e(7, "g7"),
+           "we-left-theirs-older": _e(3, "i3"), "tie": _e(4, "j4t")}
     new = {"untouched": _e(3, "u3"), "theirs-newer": _e(3, "a3"),
            "ours-newer": _e(3, "b3"), "theirs-no-mtime": _e(3, "c3"),
            "they-removed": _e(3, "d3"), "same": _e(1, "s1"),
-           "we-added": _e(3, "h3")}
+           "we-added": _e(3, "h3"),
+           "we-left-theirs-older": _e(5, "i5"), "tie": _e(4, "j4o")}
     snapshot = json.dumps([base, cur, new], sort_keys=True)
 
     out = ocs._merge_manifest_changes(cur, base, new)
@@ -210,6 +220,8 @@ def test_conflict_rule_table():
         "same": _e(1, "s1"),
         "they-added": _e(7, "g7"),           # not ours to drop
         "we-added": _e(3, "h3"),
+        "we-left-theirs-older": _e(3, "i3"), # we did not change it: disk wins
+        "tie": _e(4, "j4t"),                 # equal mtimes: keep theirs
     }, out
     # "they-removed" stays removed (their removal beats our older entry);
     # "we-remove" is removed (nobody else touched it).
@@ -287,17 +299,88 @@ def test_a_failed_read_never_shrinks_the_manifest(cloud, monkeypatch):
     assert {k: m.get(k) for k in seed} == seed, (
         f"a failed read must not shrink the manifest to the writer's own entries: {m}")
     assert set(m) == set(seed) | {"world/n.md"}, m
+    # Positive control: the same merge writes once the read works, so its
+    # absence above came from the failed read.
+    ocs._commit_manifest({**seed, "world/c.md": _e(2, "c2")}, dict(seed))
+    assert _manifest().get("world/c.md") == _e(2, "c2"), _manifest()
+
+
+# A key none of the pull passes visits; only the "other writer" touches it.
+OTHER = "world/zz-another-writer.md"
+
+# (pass, the store file it must pull, whether the manifest already holds a
+# baseline for that file, the call)
+_PULL_PASSES = [
+    ("pull_continuity", "agents/alpha/session/handoff.yaml", False,
+     lambda be, tmp: ocs.pull_continuity(be, "alpha")),
+    # the adopt lane commits once before the walk, against its own copy
+    ("pull_continuity-adopt", "agents/alpha/session/handoff.yaml", True,
+     lambda be, tmp: ocs.pull_continuity(be, "alpha",
+                                         adopt_store={"handoff.yaml"})),
+    ("pull_temp", "agents/alpha/temp/notes.md", False,
+     lambda be, tmp: ocs.pull_temp(be, "alpha")),
+    ("materialize_firmware", "world/scripts/tool.sh", False,
+     lambda be, tmp: ocs.materialize_firmware(be, tmp / "proj", force=True)),
+    ("pull_bootstrap", "world/notes/boot.md", False,
+     lambda be, tmp: ocs.pull_bootstrap(be, only_root="world")),
+    ("pull_sweep", "world/notes/sweep.md", False,
+     lambda be, tmp: ocs.pull_sweep(be, only_root="world")),
+]
+
+
+@pytest.mark.parametrize(
+    "seeded,has_baseline,call", [p[1:] for p in _PULL_PASSES],
+    ids=[p[0] for p in _PULL_PASSES])
+def test_a_pull_pass_keeps_an_entry_written_during_its_walk(
+        cloud, monkeypatch, tmp_path, seeded, has_baseline, call):
+    """Another writer changes a key right after the pass loaded the manifest.
+    The pass must keep that newer entry: it saves only its own difference from
+    the copy it loaded. A pass that merged against a fresh read would see its
+    stale copy of the key as its own change and put the old value back."""
+    # the passes no-op on the local backend; every S3 call here goes to moto
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    monkeypatch.setattr(ocs, "_SWEEP_STATS_LOG", tmp_path / "sweep-stats.jsonl")
+    be, _world = _backend(cloud)
+    body = b"from the store\n"
+    cloud["s3"].put_object(Bucket=BUCKET, Body=body,
+                           Key=be._s3_key(cloud["root"] / seeded))
+    seed = {OTHER: _e(1, "old")}
+    if has_baseline:
+        seed[seeded] = _e(1, "stale")
+    ocs._save_manifest(seed)
+    real_load = ocs._load_pass_manifest
+    loads = []
+
+    def _load_then_the_other_writer(stats, who):
+        loaded = real_load(stats, who)
+        loads.append(who)
+        with ocs._manifest_lock():
+            ocs._append_manifest_changes({OTHER: _e(2, "new")})
+        return loaded
+
+    monkeypatch.setattr(ocs, "_load_pass_manifest", _load_then_the_other_writer)
+
+    stats = call(be, tmp_path)
+
+    assert loads, f"the pass never loaded through the seam: {stats}"
+    m = _manifest()
+    assert m.get(seeded, {}).get("md5") == _md5(body), (
+        f"positive control: the pass's own entry did not land: {stats} {m}")
+    assert m.get(OTHER) == _e(2, "new"), (
+        f"the pass put back the entry it loaded over a newer one: {m.get(OTHER)}")
 
 
 def _callers(path: Path, name: str) -> set:
-    """Names of the functions that call `name` directly."""
+    """Names of the functions that call `name`, bare or as an attribute
+    (`owncloud_sync.name(...)`)."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found = set()
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for node in ast.walk(fn):
-                if (isinstance(node, ast.Call)
-                        and getattr(node.func, "id", None) == name):
+                if isinstance(node, ast.Call) and name in (
+                        getattr(node.func, "id", None),
+                        getattr(node.func, "attr", None)):
                     found.add(fn.name)
     return found
 

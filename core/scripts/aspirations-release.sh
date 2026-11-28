@@ -443,6 +443,21 @@ _stamp_progress() {
     return 0
 }
 
+# --- The unit's uncommitted edits travel with the goal () --------
+# `save` (before the POST) puts the releasing session's own edits for THIS unit into the
+# goal's progress_note and a local copy; `restore` (after a release the daemon really made)
+# checks those files out from HEAD, so a later close of this session cannot ship them under
+# another goal and the next holder starts from the note. Trial-gated, fail-open and silent on
+# stdout inside release_wip.py, whose header has the file rule and the measurements.
+_wip() {
+    [ -n "${MIND_AGENT:-}" ] && [ -n "${MIND_SID:-}" ] || return 0
+    # shellcheck disable=SC2086  # rt_python_launcher is intentionally word-split
+    $(rt_python_launcher) "$CORE_ROOT/scripts/release_wip.py" "$1" "$GOAL_ID" --source "$SOURCE_VAL" \
+        >/dev/null || true
+    return 0
+}
+_wip save
+
 # --- Context sensor BEFORE the release fires () -----------------
 # A release is the most expensive scope-narrowing action an agent takes: the
 # goal goes back to the queue unfinished. The measured 2026-09-09 incident
@@ -498,6 +513,7 @@ goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
+        _release_kept_claim || _wip restore
         _stamp_progress
         _clear_in_flight
         _clear_iteration_checkpoint
@@ -525,6 +541,7 @@ goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
+                _release_kept_claim || _wip restore
                 _stamp_progress
                 _clear_in_flight
                 _clear_iteration_checkpoint

@@ -19,16 +19,23 @@
 #      whole mechanism admissible).
 #
 # Pattern: mirrors test_interruptible_sleep_signal_class.sh — isolated test
-# agent dir under PROJECT_ROOT/agents, short sleeps, cleanup per case.
+# agent dir under a tmp agents root, short sleeps, cleanup per case.
+#
+# The tmp root, not the live agents/ (): a run killed mid-case left
+# _qsbg-test-<n> dirs behind on every fleet clone. interruptible-sleep.sh reads
+# only $AGENT_DIR and background-jobs.py only _paths.AGENT_DIR, and both honour
+# MIND_AGENT_DIR, so every call below passes it. On Git Bash the root is handed
+# over in its C:/ form: native Windows Python reads /tmp/x as C:\tmp\x, so the
+# ledger would land outside the dir this test reads (guard-115).
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CORE_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
-PROJECT_ROOT="$(cd "$CORE_SCRIPTS/../.." && pwd)"
-# Phase 2.5.C: sync with _paths.sh AGENTS_PARENT_DIR
-_AGENTS_PARENT_DIR="agents"
-_test_agent_dir() { if [ -n "$_AGENTS_PARENT_DIR" ]; then printf '%s/%s/%s' "$PROJECT_ROOT" "$_AGENTS_PARENT_DIR" "$1"; else printf '%s/%s' "$PROJECT_ROOT" "$1"; fi; }
+TMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TMP_ROOT"' EXIT
+if command -v cygpath >/dev/null 2>&1; then TMP_ROOT="$(cygpath -m "$TMP_ROOT")"; fi
+_test_agent_dir() { printf '%s/agents/%s' "$TMP_ROOT" "$1"; }
 INT_SLEEP="$CORE_SCRIPTS/interruptible-sleep.sh"
 BG_JOBS="$CORE_SCRIPTS/background-jobs.sh"
 
@@ -58,7 +65,7 @@ _row_present() {  # $1=agent ; rc 0 = row present
 
 _has_pending_rc() {  # $1=agent ; echoes has-pending rc
   local rc=0
-  MIND_AGENT="$1" bash "$BG_JOBS" has-pending >/dev/null 2>&1 || rc=$?
+  MIND_AGENT="$1" MIND_AGENT_DIR="$(_test_agent_dir "$1")" bash "$BG_JOBS" has-pending >/dev/null 2>&1 || rc=$?
   echo "$rc"
 }
 
@@ -68,7 +75,7 @@ case1() {
   local adir; adir="$(_test_agent_dir "$agent")"
   mkdir -p "$adir/session"
   local rc=0
-  MIND_AGENT="$agent" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 8 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 8 >/dev/null 2>&1 &
   local spid=$!
   if ! _wait_for_row "$agent" 6; then
     _fail "case1: row never appeared during QUIESCENCE_SLEEP=1 sleep"
@@ -92,7 +99,7 @@ case2() {
   local adir; adir="$(_test_agent_dir "$agent")"
   mkdir -p "$adir/session"
   local rc=0
-  MIND_AGENT="$agent" bash "$INT_SLEEP" 4 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" bash "$INT_SLEEP" 4 >/dev/null 2>&1 &
   local spid=$!
   local seen="no" i
   for (( i=0; i<6; i++ )); do
@@ -115,7 +122,7 @@ case3() {
   mkdir -p "$adir/session"
   local rc=0 t0 t1
   t0=$(date +%s)
-  MIND_AGENT="$agent" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 60 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 60 >/dev/null 2>&1 &
   local spid=$!
   if ! _wait_for_row "$agent" 6; then
     _fail "case3: row never appeared"; kill -9 "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -rf "$adir"; return
@@ -138,7 +145,7 @@ case4() {
   local adir; adir="$(_test_agent_dir "$agent")"
   mkdir -p "$adir/session"
   local rc=0
-  MIND_AGENT="$agent" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 60 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 60 >/dev/null 2>&1 &
   local spid=$!
   if ! _wait_for_row "$agent" 6; then
     _fail "case4: row never appeared"; kill -9 "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -rf "$adir"; return
@@ -164,7 +171,7 @@ case5() {
   local agent="_qsbg-test-$RANDOM"
   local adir; adir="$(_test_agent_dir "$agent")"
   mkdir -p "$adir/session"
-  MIND_AGENT="$agent" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 60 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" QUIESCENCE_SLEEP=1 bash "$INT_SLEEP" 60 >/dev/null 2>&1 &
   local spid=$!
   if ! _wait_for_row "$agent" 6; then
     _fail "case5: row never appeared"; kill -9 "$spid" 2>/dev/null; wait "$spid" 2>/dev/null; rm -rf "$adir"; return
@@ -195,7 +202,7 @@ case6() {
   mkdir -p "$adir/session"
   local yaml="$adir/session/background-jobs.yaml"
   local rc=0
-  MIND_AGENT="$agent" EXTERNAL_WAIT=1 bash "$INT_SLEEP" 8 >/dev/null 2>&1 &
+  MIND_AGENT="$agent" MIND_AGENT_DIR="$adir" EXTERNAL_WAIT=1 bash "$INT_SLEEP" 8 >/dev/null 2>&1 &
   local spid=$!
   local seen="no" i
   for (( i=0; i<12; i++ )); do

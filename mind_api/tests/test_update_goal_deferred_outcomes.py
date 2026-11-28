@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,8 +42,8 @@ def _post(port: int, path: str, query: dict, body: bytes, *, agent: str = "alpha
         return e.code, e.read().decode("utf-8")
 
 
-def _update_goal(port, field, value):
-    return _post(port, "/v1/aspirations/update-goal", {"id": GID, "field": field, "source": "world"},
+def _update_goal(port, field, value, gid=GID):
+    return _post(port, "/v1/aspirations/update-goal", {"id": gid, "field": field, "source": "world"},
                  json.dumps(value).encode("utf-8"))
 
 
@@ -61,6 +62,20 @@ def _entry(**over):
 
 
 MET = {"disposition": "met", "evidence": "87/537 = 16.2 %. Source: msg-20260930-040549"}
+
+TARGET = "g-001-51"
+OTHER = "g-001-52"
+
+
+def _add_goal(port, gid, title, *, asp="asp-001", source="world"):
+    code, body = _post(port, "/v1/aspirations/add-goal", {"asp_id": asp, "source": source},
+                       json.dumps({"id": gid, "title": title, "status": "pending",
+                                   "origin_signal": "user_directive"}).encode("utf-8"))
+    assert code == 200, body
+
+
+def _redeferred(target, **over):
+    return _entry(disposition="re-deferred", re_deferred_to=target, **over)
 
 
 @pytest.fixture
@@ -176,6 +191,191 @@ def test_the_field_is_known_to_the_unknown_field_gate(carrier):
     _, port = carrier
     code, body = _update_goal(port, "deferred_outcomes", [_entry()])
     assert code == 200 and "unknown_goal_field" not in body
+
+
+# --- re_deferred_to liveness (): a re-deferral must name a goal that can still carry it ---
+
+def test_a_redeferral_to_a_live_goal_lands(carrier):
+    project_root, port = carrier
+    _add_goal(port, TARGET, "Successor that carries the withheld outcome")
+    code, body = _update_goal(port, "deferred_outcomes", [_redeferred(TARGET)])
+    assert code == 200, body
+    assert _stored(project_root)["deferred_outcomes"] == [_redeferred(TARGET)]
+
+
+def test_a_redeferral_to_a_goal_nothing_has_is_refused_and_nothing_lands(carrier):
+    project_root, port = carrier
+    code, body = _update_goal(port, "deferred_outcomes", [_redeferred(TARGET)])
+    assert code == 400, body
+    err = json.loads(body)
+    assert err["error"] == "deferred_outcomes_invalid" and err["gate"] == "deferred-outcomes-gate"
+    assert TARGET in err["problems"][0] and "names no goal" in err["problems"][0]
+    assert "deferred_outcomes" not in _stored(project_root)
+    _add_goal(port, TARGET, "Successor that carries the withheld outcome")  # control: same write, the goal exists now
+    assert _update_goal(port, "deferred_outcomes", [_redeferred(TARGET)])[0] == 200
+
+
+def test_a_redeferral_to_a_closed_goal_is_refused_with_its_status(carrier):
+    project_root, port = carrier
+    _add_goal(port, TARGET, "Successor that carries the withheld outcome")
+    assert _update_goal(port, "status", "completed", gid=TARGET)[0] == 200
+    code, body = _update_goal(port, "deferred_outcomes", [_redeferred(TARGET)])
+    assert code == 400, body
+    assert "is completed" in json.loads(body)["problems"][0]
+    assert "deferred_outcomes" not in _stored(project_root)
+    _add_goal(port, OTHER, "Second successor goal still open")  # control: a live target lands
+    assert _update_goal(port, "deferred_outcomes", [_redeferred(OTHER)])[0] == 200
+
+
+def test_the_agent_queue_is_searched_too(carrier):
+    _, port = carrier
+    _add_goal(port, "g-100-01", "Agent queue successor", asp="asp-100", source="agent")
+    code, body = _update_goal(port, "deferred_outcomes", [_redeferred("g-100-01")])
+    assert code == 200, body  # a target the world queue lacks is not a missing goal
+
+
+def test_an_entry_already_held_is_not_rechecked_when_its_target_closes(carrier):
+    _, port = carrier
+    _add_goal(port, TARGET, "Successor that carries the withheld outcome")
+    held = _redeferred(TARGET)
+    assert _update_goal(port, "deferred_outcomes", [held])[0] == 200
+    assert _update_goal(port, "status", "completed", gid=TARGET)[0] == 200
+    more = _entry(from_goal="g-377-12", outcome_index=1)
+    code, body = _update_goal(port, "deferred_outcomes", [held, more])
+    assert code == 200, body  # an unrelated entry is added; the held one is not looked up again
+    code, body = _update_goal(port, "deferred_outcomes", [held, more, _redeferred(TARGET, from_goal="g-377-15")])
+    assert code == 400 and "entry 3" in json.loads(body)["problems"][0]  # control: a NEW re-deferral to it is refused
+
+
+def test_a_lookup_that_fails_lets_the_write_land_and_says_so(carrier, aspirations_write_module, monkeypatch, capsys):
+    project_root, port = carrier
+
+    def _broken(ctx, source, items):
+        def status_of(goal_id):
+            raise OSError("store unreadable")
+        return status_of
+
+    monkeypatch.setattr(aspirations_write_module, "_deferred_outcomes_status_of", _broken)
+    code, body = _update_goal(port, "deferred_outcomes", [_redeferred("g-001-99")])
+    assert code == 200, body  # guard-142: the check's own failure is never a refusal
+    assert _stored(project_root)["deferred_outcomes"] == [_redeferred("g-001-99")]
+    assert f"[deferred-outcomes-gate] {GID}: re_deferred_to liveness NOT CHECKED for g-001-99" in capsys.readouterr().err
+
+
+# --- the append form (): {"append": <entry>} adds one entry, composed under the goal lock ---
+
+def _append(port, entry, gid=GID):
+    return _update_goal(port, "deferred_outcomes", {"append": entry}, gid)
+
+
+def test_an_append_starts_the_list_and_then_keeps_every_held_entry_and_answer(carrier):
+    project_root, port = carrier
+    assert _append(port, _entry(from_goal="g-377-12", outcome_index=1))[0] == 200
+    assert _stored(project_root)["deferred_outcomes"] == [_entry(from_goal="g-377-12", outcome_index=1)]
+    answered = _entry(from_goal="g-377-12", outcome_index=1, **MET)  # the carrier's closer answers it
+    assert _update_goal(port, "deferred_outcomes", [answered])[0] == 200
+    code, body = _append(port, _entry())
+    assert code == 200, body
+    assert _stored(project_root)["deferred_outcomes"] == [answered, _entry()]  # the held answer is untouched
+
+
+def test_an_appended_entry_is_an_open_obligation_that_refuses_the_close(carrier):
+    project_root, port = carrier
+    assert _append(port, _entry())[0] == 200
+    code, body = _update_goal(port, "status", "completed")
+    assert code == 400 and json.loads(body)["error"] == "deferred_outcomes_unaddressed", body
+
+
+def test_a_repeat_of_a_held_obligation_is_refused_and_nothing_lands(carrier):
+    project_root, port = carrier
+    first = _entry()
+    assert _append(port, first)[0] == 200
+    code, body = _append(port, _entry(text="reworded", deferred_at="2026-11-01T00:00:00", deferred_by="bravo"))
+    assert code == 400, body
+    err = json.loads(body)
+    assert err["error"] == "deferred_outcomes_invalid" and err["gate"] == "deferred-outcomes-gate"
+    assert "already holds an entry from g-377-07 (outcome 2)" in err["problems"][0]
+    assert _stored(project_root)["deferred_outcomes"] == [first]
+    assert _append(port, _entry(outcome_index=3))[0] == 200  # control: another outcome of that goal
+
+
+def test_a_malformed_append_is_refused_and_nothing_lands(carrier):
+    project_root, port = carrier
+    code, body = _append(port, _entry(dispostion="met"))
+    assert code == 400, body
+    problems = json.loads(body)["problems"]
+    assert problems[0].startswith("append: ") and "dispostion" in problems[0]
+    assert "deferred_outcomes" not in _stored(project_root)
+    assert _append(port, _entry())[0] == 200  # control: spelled right
+
+
+def test_an_entry_born_answered_is_refused_and_nothing_lands(carrier):
+    project_root, port = carrier
+    code, body = _append(port, _entry(**MET))
+    assert code == 400 and "no answer" in json.loads(body)["problems"][0], body
+    assert "deferred_outcomes" not in _stored(project_root)
+    assert _append(port, _entry())[0] == 200  # control: the same entry, unanswered
+
+
+def test_an_append_that_carries_more_than_the_entry_is_refused(carrier):
+    project_root, port = carrier
+    code, body = _update_goal(port, "deferred_outcomes", {"append": _entry(), "extra": 1})
+    assert code == 400 and "one key" in json.loads(body)["problems"][0], body
+    assert "deferred_outcomes" not in _stored(project_root)
+
+
+def test_an_append_onto_a_field_that_is_not_a_list_is_refused(carrier):
+    project_root, port = carrier
+    code, body = _post(port, "/v1/aspirations/add-goal", {"asp_id": "asp-001", "source": "world"},
+                       json.dumps({"id": "g-001-60", "title": "Holds prose", "status": "pending",
+                                   "origin_signal": "user_directive",
+                                   "deferred_outcomes": "see the progress note"}).encode("utf-8"))
+    assert code == 200, body
+    code, body = _append(port, _entry(), gid="g-001-60")
+    assert code == 400 and "not a list" in json.loads(body)["problems"][0], body
+    assert _append(port, _entry())[0] == 200  # control: the carrier whose field is empty
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_two_appends_both_land_in_either_order(carrier, order):
+    project_root, port = carrier
+    pair = [_entry(from_goal="g-377-10"), _entry(from_goal="g-377-11")]
+    for i in order:
+        assert _append(port, pair[i])[0] == 200
+    assert _stored(project_root)["deferred_outcomes"] == [pair[i] for i in order]
+
+
+def _burst(port, entries):
+    """Send every entry at the same instant from its own thread; the status codes come back."""
+    barrier = threading.Barrier(len(entries))
+    codes = []
+
+    def go(entry):
+        barrier.wait()
+        codes.append(_append(port, entry, gid=GID)[0])
+
+    threads = [threading.Thread(target=go, args=(e,)) for e in entries]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    return codes
+
+
+def test_appenders_that_arrive_together_all_land(carrier):
+    project_root, port = carrier
+    entries = [_entry(from_goal=f"g-377-{n}") for n in range(10, 22)]
+    assert _burst(port, entries) == [200] * len(entries)
+    stored = _stored(project_root)["deferred_outcomes"]
+    assert sorted(e["from_goal"] for e in stored) == sorted(e["from_goal"] for e in entries)
+    assert len(stored) == len(entries), "an entry landed twice or an append overwrote another"
+
+
+def test_one_obligation_appended_by_several_writers_at_once_lands_exactly_once(carrier):
+    project_root, port = carrier
+    entries = [_entry(deferred_by=f"agent-{n}") for n in range(6)]  # the same (from_goal, outcome_index)
+    assert sorted(_burst(port, entries)) == [200] + [400] * 5
+    assert len(_stored(project_root)["deferred_outcomes"]) == 1
 
 
 def _wrapper(project_root, *args):

@@ -34,6 +34,7 @@ Config:
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -51,6 +52,7 @@ from _gate_log import log as _gate_log  # type: ignore
 from _prefix_registry import PRIMITIVE_PREFIXES  # type: ignore
 from _dependency_graph import norm_blocked_by  # type: ignore  (guard-5479 SSOT)
 from _goal_census import effective_counts  # type: ignore  (B9-deep census-augmented counts)
+from gates.residual_work import ACTIVE_STATUSES  # type: ignore  (the closing side's own definition of a live goal, )
 from _drain_title import (  # type: ignore  ( owner-scope drain SSOT)
     _DRAIN_GOAL_TITLE_PREFIX, _DRAIN_GOAL_TITLE_INFIX, is_drain_action_title)
 import temp_decisions  # type: ignore  (the temp/ review census, 2026-10-05)
@@ -1013,6 +1015,26 @@ def _has_recent_reports(asp_id, recent_goals, age_days, source=None):
     return False
 
 
+# : a skipped goal that a PROBE or SWEEP filed as a condition report is a
+# disposition, not a failed attempt. The probe retires it as skipped once the condition
+# clears (its own note says no investigation was performed), or a Body skips a sweep's
+# re-filed false flag as moot. A Body that claimed one to judge it stamped started, which
+# survives a release, so the never-attempted rule keeps the skip, and origin_signal, the
+# field that names the producer, is stripped by the compact projection. title survives and
+# each producer owns one fixed template, so the title carries the class: the same proxy as
+# Unblock:/Residual:. One row per producer, with the window that earned it; add a row only
+# when a flagged window held a member. test_condition_report_titles_name_their_producers
+# pins each row to its producer's source.
+_CONDITION_REPORT_TITLES = re.compile("|".join((
+    # agent-watchdog GitDriftProbe.  2026-11-27T11:47:  + .
+    r"Investigate: git/capacity drift on ",
+    # agent-watchdog Body-hold probe.  2026-11-24 window (recheck on ).
+    r"Investigate: Body \S+ has held \S+ for \d+ h with a live carrier",
+    # completed-not-committed-sweep tier 2.  2026-11-27T10:55:  + .
+    r"Investigate: g-[\w-]+ closed completed but its commit is stranded on an unmerged branch",
+)))
+
+
 def _close_key(goal):
     """cmd_cycles window order: close time, oldest first. A goal with no
     completed_at sorts before every dated one, and sorted() is stable, so
@@ -1084,12 +1106,15 @@ def cmd_cycles(args, config, compact):
         # skipped as MOOT after a worker claims them to judge, so they carry
         # `started` and pass the rule above. Same title-prefix proxy as
         # `Unblock:`: `title` survives the projection, `origin_signal` does not.
+        # : a probe's or sweep's condition-report skips, same reasoning,
+        # keyed on the producer's title template (_CONDITION_REPORT_TITLES).
         resolved = [
             g for g in resolved
             if not (
                 g.get("status") == "skipped"
                 and (
                     (g.get("title") or "").strip().startswith(("Unblock:", "Residual:"))
+                    or _CONDITION_REPORT_TITLES.match((g.get("title") or "").strip())
                     or not g.get("started")
                 )
             )
@@ -1884,6 +1909,13 @@ def cmd_run_all(args, config, compact):
             f" | deadline: {nearest[0]['asp_id']} {nearest[0]['days_remaining']}d"
         )
 
+    # The carriers ride the TOP LINE for the same reason the deadline clock does: the lane raises no flag,
+    # so nothing directs a reader to its summary (). Silent when no live goal holds more than the
+    # line and the lane read every queue; a lane that could NOT look says so here rather than going quiet.
+    carrier_line = (results.get("deferred-outcomes") or {}).get("top_line")
+    if carrier_line:
+        summary += f" | {carrier_line}"
+
     return {
         "subcommand": "run-all",
         "summary": summary,
@@ -2272,8 +2304,131 @@ def cmd_deadline_proximity(args, config, compact):
 # purpose; recorded here so a later reader does not "fix" the placement.
 SUBCMDS.append(("deadline-proximity", cmd_deadline_proximity))
 
+# ─────────────────────────────────────────────────────────────────────────
+# Deferred-outcome carriers () — iteration-header surface, never a gate
+# ─────────────────────────────────────────────────────────────────────────
+
+# A carrier is a goal other goals pushed an unmeasured outcome into. It owes every entry before it can
+# close (goal-schemas.md, "Deferred Outcomes"), so one holding MORE than this meets all of that
+# verification at once, and nothing the selector shows says so. The line is the goal's own.
+_DEFERRED_OUTCOMES_OVERLOAD_ABOVE = 3
+
+
+def _scan_carrier_store(path, source, carriers, tally):
+    """Collect the carriers of one aspirations.jsonl an aspiration at a time (the world queue is ~40 MB).
+
+    COUNTS what it cannot read (guard-3714): one unparseable line hides every goal in that aspiration, so
+    a zero over a store it partly skipped must not read as a clean zero.
+    """
+    with open(path, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                asp = json.loads(line)
+            except json.JSONDecodeError:
+                asp = None
+            if not isinstance(asp, dict):
+                tally["parse_skipped"] += 1
+                continue
+            for g in asp.get("goals") or []:
+                if not isinstance(g, dict):
+                    continue
+                tally["goals_scanned"] += 1
+                entries = g.get("deferred_outcomes")
+                if entries is None:
+                    continue
+                if not isinstance(entries, list):
+                    tally["non_list"] += 1  # the completion gate names it (evaluate); not counted as entries here
+                    continue
+                if entries:
+                    tally["holding_entries"] += 1
+                if len(entries) > _DEFERRED_OUTCOMES_OVERLOAD_ABOVE and g.get("status") in ACTIVE_STATUSES:
+                    carriers.append({
+                        "goal_id": g.get("id"),
+                        "asp_id": asp.get("id"),
+                        "source": source,
+                        "status": g.get("status"),
+                        "entry_count": len(entries),
+                    })
+
+
+def cmd_deferred_outcomes(args, config, compact):
+    """Every live goal holding more than _DEFERRED_OUTCOMES_OVERLOAD_ABOVE deferred_outcomes entries, each
+    with its entry count (g-115-15631). Report-only, fail-open, and NO FLAGS: the deadline-proximity
+    contract, for the same reason (guard-4794). A flag would re-present identically every iteration for as
+    long as the carrier lives, and the carrier's own close already refuses while an entry is unanswered. The
+    listing rides run-all's TOP LINE instead (see cmd_run_all), which is where a reader already looks.
+
+    IGNORES the compact DELIBERATELY. The compact is a goal projection that carries none of this field
+    (measured 2026-11-24: 3,286 goals, 27 goal keys, deferred_outcomes not among them), so a lane built on
+    it would report "none" on every box forever: the guard-2467 false-zero wearing the shape of health. It
+    reads the two queues this box schedules from, raw and read-only: the world queue and this agent's own.
+    LIVE is ACTIVE_STATUSES, the closing side's own definition of a goal that can still answer an entry,
+    imported rather than restated.
+    """
+    carriers, read, absent, unreadable = [], [], [], []
+    tally = {"goals_scanned": 0, "holding_entries": 0, "non_list": 0, "parse_skipped": 0}
+    stores = []
+    if WORLD_DIR:
+        stores.append(("world", Path(WORLD_DIR) / "aspirations.jsonl"))
+    if AGENT_DIR is not None:
+        stores.append(("agent", Path(AGENT_DIR) / "aspirations.jsonl"))
+    for source, path in stores:
+        if not path.exists():
+            absent.append(source)
+            continue
+        try:
+            _scan_carrier_store(path, source, carriers, tally)
+            read.append(source)
+        except OSError as e:
+            unreadable.append(f"{source} {type(e).__name__}")
+    carriers.sort(key=lambda c: (-c["entry_count"], str(c["goal_id"])))
+
+    gaps = []
+    if unreadable:
+        gaps.append("unreadable: " + ", ".join(unreadable))
+    if tally["parse_skipped"]:
+        gaps.append(f"{tally['parse_skipped']} unparseable line(s) skipped, each hiding its whole aspiration")
+    gap_text = "; ".join(gaps)
+    above = _DEFERRED_OUTCOMES_OVERLOAD_ABOVE
+    listing = ", ".join(f"{c['goal_id']}={c['entry_count']}" for c in carriers)
+    scanned = (f"scanned {tally['goals_scanned']} goal(s) in {len(read)} queue(s), "
+               f"{tally['holding_entries']} hold any entries")
+
+    # A zero over a lane that could not look is UNREACHABLE, never "none" (guard-4093).
+    if not read:
+        detail = "; ".join(gaps + ([f"absent: {', '.join(absent)}"] if absent else []))
+        summary = "deferred-outcomes: UNREACHABLE, no queue could be read" + (f" ({detail})" if detail else "")
+        top_line = "deferred-outcome carriers: UNREACHABLE"
+    elif carriers:
+        summary = f"deferred-outcomes: {len(carriers)} live goal(s) hold more than {above} entries: {listing} | {scanned}"
+        top_line = f"deferred-outcome carriers: {listing}"
+    else:
+        summary = f"deferred-outcomes: none over {above} | {scanned}"
+        top_line = None
+    if read and gaps:
+        summary += f" | PARTIAL READ: {gap_text}"
+        top_line = (top_line or "deferred-outcome carriers: none found") + f" (PARTIAL READ: {gap_text})"
+
+    return {
+        "subcommand": "deferred-outcomes",
+        "summary": summary,
+        "flags": [],
+        "top_line": top_line,
+        "carriers": carriers,
+        "threshold_entries": above,
+        "provenance": "local-mirror",
+        "coverage": {"queues_read": read, "queues_absent": absent, "queues_unreadable": unreadable, **tally},
+    }
+
+
+SUBCMDS.append(("deferred-outcomes", cmd_deferred_outcomes))
+
 DISPATCH = {
     "deadline-proximity": cmd_deadline_proximity,
+    "deferred-outcomes": cmd_deferred_outcomes,
     "run-all": cmd_run_all,
     "peer-thread-relay": cmd_peer_thread_relay,
     "claim-integrity": cmd_claim_integrity,

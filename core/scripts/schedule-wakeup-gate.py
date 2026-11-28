@@ -90,6 +90,14 @@ hours. This check refuses re-arming THAT net (matched by its prompt head)
 while this session's stop marker exists. Only that net: a wake-up a person
 arms after the stop, or one waiting on the world, is not the loop's business.
 
+SIXTH FAILURE (2026-11-26, alpha) -- the third check's TEXT on a worker Body.
+A worker's agent-state is the reducer's file and reads IDLE for months, so a
+worker that arms the sentinel after a restart is denied with "You are IDLE: the
+loop is stopped". Measured over 24 h on 11 worker Bodies: 3 such arms, all
+denied, each followed by 8-21 minutes of stop-marker checks on a live loop. The
+deny stands (the sentinel is the reducer's net); a worker Body gets
+WORKER_SENTINEL_DENY_REASON, which says nothing is stopped and names its net.
+
 Fail-open contract (CRITICAL — do not change without revisiting the trade):
 this gate exists to catch a known LLM mistake, not to be a critical-path
 dependency. Any parse/IO/logic error -> approve. A broken gate is recoverable
@@ -174,6 +182,22 @@ ARM_DENY_REASON = (
     "sets agent-state to RUNNING; this gate approves the sentinel from there.\n\n"
     "See .claude/rules/schedule-wakeup-correctness.md (Re-arm FIRST on "
     "resurrection)."
+)
+
+
+# Same deny, worker Body (sixth failure in the module docstring): its agent-state
+# is the reducer's file, so ARM_DENY_REASON's "you are IDLE, the loop is stopped"
+# is false there and sends the Body hunting stop markers.
+WORKER_SENTINEL_DENY_REASON = (
+    "ScheduleWakeup rejected: <<autonomous-loop-dynamic>> is the REDUCER's loop "
+    "net, and this session is a worker Body (it has a forked "
+    "sessions/<SID>/working-memory.yaml).\n\n"
+    "Nothing is stopped. A worker Body's agent-state reads IDLE by design -- that "
+    "file belongs to the reducer -- so it says nothing about YOUR loop, and there "
+    "is no stop marker to check.\n\n"
+    "What to do instead: carry on with the worker loop where you were. If you "
+    "meant to re-arm your net after a restart or a resume, the worker's net is the "
+    "one `bash core/scripts/deadman-directive.sh --role worker` prints."
 )
 
 
@@ -346,6 +370,22 @@ def _session_stop_marker(session_id):
     return session.parent / "sessions" / session_id / "stop-requested"
 
 
+def _is_worker_body_session(session_id):
+    """True when `session_id` is a forked worker Body: its sessions/<SID>/ dir holds
+    a working-memory.yaml, the predicate execution-diary._is_worker_body uses (only
+    a non-reducer Body forks one). Resolved like `_session_stop_marker`; any fault
+    is False, which keeps the generic deny text, so the deny itself never moves."""
+    if not isinstance(session_id, str) or not _SAFE_SID.fullmatch(session_id):
+        return False
+    try:
+        session = _session_dir(session_id)
+        if session is None:
+            return False
+        return (session.parent / "sessions" / session_id / "working-memory.yaml").is_file()
+    except Exception:
+        return False
+
+
 def _arm_on_stopped_body(tool_input, session_id):
     """True when a Body an operator stopped is re-arming its worker deadman net.
 
@@ -467,6 +507,8 @@ def main():
         emit_deny(STOP_DENY_REASON)
 
     if _arm_would_resurrect_nothing(tool_input, payload.get("session_id", "")):
+        if _is_worker_body_session(payload.get("session_id", "")):
+            emit_deny(WORKER_SENTINEL_DENY_REASON)
         emit_deny(_arm_deny_reason(payload.get("session_id", "")))
 
     if _arm_on_stopped_body(tool_input, payload.get("session_id", "")):

@@ -24,6 +24,8 @@ spec_from_file_location, the same shape as test_defer_recheck_patterns.py.
 from __future__ import annotations
 
 import importlib.util
+import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -106,3 +108,101 @@ def test_after_is_no_longer_inside_dep_verb_before():
     # lookahead in DEP_AFTER_ID dead code.
     assert MOD.DEP_VERB_BEFORE.search("RE-DERIVED after the g-326-871 close") is None
     assert MOD.DEP_VERB_BEFORE.search("unblocks after g-376-120 lands") is None
+
+
+# -- : a defer the precondition lane owns is counted, not flagged ----
+
+_TIME_GATE = {"type": "after_time", "id": "pc-three-days",
+              "available_at": "2099-01-01T00:00:00",
+              "description": "three full days after g-380-05 released"}
+_LEG = {"type": "goal_completed_after", "id": "second-leg", "goal_id": "g-382-88",
+        "after_ref": "iso:2026-10-26T00:00:00"}
+
+
+def _goal(gid: str, reason: str, preds: list) -> dict:
+    return {"id": gid, "status": "pending", "priority": "LOW", "defer_reason": reason,
+            "verification": {"preconditions": preds}, "_source": "world"}
+
+
+def _report(monkeypatch, capsys, goals: list) -> dict:
+    """main() over fixture goals, with the REAL extractor and cover function."""
+    real = MOD._load_sibling
+
+    def loader(filename, module_name):
+        mod = real(filename, module_name)
+        if filename == "defer-recheck.py":
+            monkeypatch.setattr(mod, "_read_goals",
+                                lambda source: goals if source == "world" else [])
+        return mod
+
+    monkeypatch.setattr(MOD, "_load_sibling", loader)
+    monkeypatch.setattr(sys, "argv", ["defer-citation-parity-check.py"])
+    assert MOD.main() == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _ids(rows: list) -> list:
+    return [r["goal_id"] for r in rows]
+
+
+def test_covered_precondition_defers_are_counted_not_flagged(monkeypatch, capsys):
+    rep = _report(monkeypatch, capsys, [
+        _goal("g-374-920", "precondition_unmet: held behind g-380-05 for three days",
+              [_TIME_GATE]),
+        _goal("g-382-34", "precondition_unmet: second client leg, g-382-88 clears it",
+              [{"type": "file_check", "path": "x"}, dict(_LEG, selector_skip=True)]),
+    ])
+    assert rep["flagged"] == 0
+    assert rep["no_capture"] == [] and rep["partial_capture"] == []
+    assert rep["covered_by_structured_predicates_count"] == 2
+    assert _ids(rep["covered_by_structured_predicates"]) == ["g-374-920", "g-382-34"]
+    assert all(r["captured"] == [] for r in rep["covered_by_structured_predicates"])
+
+
+@pytest.mark.parametrize("reason,preds", [
+    # no predicate carries the named id: the prefix alone must never cover it
+    ("precondition_unmet: held behind g-380-05",
+     [{"type": "after_time", "id": "t", "available_at": "2099-01-01T00:00:00"}]),
+    # nothing structured to evaluate (strings never reach the precondition lane)
+    ("precondition_unmet: held behind g-380-05", []),
+    ("precondition_unmet: held behind g-380-05", ["after g-380-05"]),
+    # one named id covered, another not
+    ("precondition_unmet: g-382-88 clears it, and it is behind g-1-2", [_LEG]),
+    # the precondition lane reads only precondition_unmet: defers
+    ("waiting: held behind g-380-05", [_TIME_GATE]),
+])
+def test_uncovered_dependency_is_still_flagged(monkeypatch, capsys, reason, preds):
+    rep = _report(monkeypatch, capsys, [_goal("g-9-9", reason, preds)])
+    assert _ids(rep["no_capture"]) == ["g-9-9"]
+    assert rep["covered_by_structured_predicates"] == []
+
+
+@pytest.mark.parametrize("skip,bucket", [
+    (True, "partial_capture"), (False, "covered_by_structured_predicates"),
+])
+def test_partial_capture_needs_selector_enforced_cover(monkeypatch, capsys, skip, bucket):
+    # defer-recheck clears this on g-1-2 alone; only the selector then holds the
+    # goal, and the selector drops selector_skip predicates.
+    preds = [{"type": "goal_completed_after", "id": "first", "goal_id": "g-1-2",
+              "after_ref": "iso:2026-10-26T00:00:00"},
+             dict(_LEG, selector_skip=skip)]
+    rep = _report(monkeypatch, capsys, [_goal(
+        "g-9-9", "precondition_unmet: depends on: g-1-2; g-382-88 clears it", preds)])
+    assert _ids(rep[bucket]) == ["g-9-9"]
+    assert rep[bucket][0]["captured"] == ["g-1-2"]
+    assert rep["flagged"] == (1 if skip else 0)
+
+
+def test_no_structured_predicate_is_never_cover():
+    # The precondition lane never clears on zero structured predicates, so an
+    # empty list covers nothing even when no id is visible ().
+    lane = MOD._load_sibling("precondition-defer-recheck.py", "lane_under_test")
+    reason = "precondition_unmet: a delivery window"
+    assert MOD._covered_by_structured_predicates(
+        lane, _goal("g-9-9", reason, []), reason, []) is False
+
+
+def test_stays_report_only(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["defer-citation-parity-check.py", "--apply"])
+    with pytest.raises(SystemExit):
+        MOD.main()

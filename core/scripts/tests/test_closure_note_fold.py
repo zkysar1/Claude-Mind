@@ -300,7 +300,8 @@ def _sandbox(tmp_path: Path):
     helper = SCRIPTS / "closure-evidence-write.sh"
     (scripts / "closure-evidence-write.sh").write_text(helper.read_text(encoding="utf-8"),
                                                        encoding="utf-8")
-    for name in ("_python_launcher.sh", "_body_stamp.py"):
+    # record_echo_digest.py: the status write's output passes through it (_write_digest).
+    for name in ("_python_launcher.sh", "_body_stamp.py", "record_echo_digest.py"):
         (scripts / name).write_text((SCRIPTS / name).read_text(encoding="utf-8"),
                                     encoding="utf-8")
     (scripts / "aspirations-query.sh").write_text(cew.STUB_QUERY, encoding="utf-8")
@@ -380,6 +381,14 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
         'python3() { "$PY_REAL" "$@"; }',     # the gate block calls bare python3
         _extract_winpath_def(),
         _extract("_queue_close_stamp"),
+        # The status write runs through the real helper, which keeps the write's exit code.
+        _extract("_write_digest"),
+        # The refusal's stored-note line: the real record probe, through the real producer's
+        # --probe-only, reads the stub query's EXISTING_NOTE.
+        _extract("_probe_goal_outcome_note"),
+        _extract("_narrative_blocked_by_stored_note"),
+        _extract("_narrative_blocked_line"),
+        '_probe_is_recurring() { printf "%s" "$T_IS_REC"; }',
         '_append_recent_completion() { printf "APPEND %s\\n" "$1" >> "$T_LOG"; }',
         f"SCRIPT_DIR={shlex.quote(scripts.as_posix())}",
         f"CORE_ROOT={shlex.quote(core.as_posix())}",
@@ -597,6 +606,25 @@ def test_a_refusal_with_nothing_staged_gives_no_staging_advice(tmp_path, repo):
     assert "REFUSED — CLOSURE EVIDENCE" in p.stderr
     assert "staged from your --narrative-file" not in p.stderr
     assert "Your --narrative-file was not read" not in p.stderr
+
+
+def test_a_refusal_after_a_stored_note_blocked_the_narrative_says_the_file_was_not_used(tmp_path, repo):
+    """The producer never overwrites a one-time goal's stored note, so a readable narrative is
+    not staged and the gate judges the stored note. Below the gate's own advice (fix the stored
+    note), the close says the file was not used and how to make it the note. Measured
+    2026-11-26: a worker Body re-ran such a close 6 times over 7 h without that line."""
+    p, records, _ = _close(tmp_path, repo, blocks=("stage", "gate"), gate_rc="3",
+                           existing_note="TEARDOWN done; tests pass")
+    assert p.returncode != 0 and "AFTER" not in p.stdout
+    assert "STAGED=0" in p.stdout and "never clobber" in p.stderr, p.stdout + p.stderr
+    narrative = (tmp_path / "narrative.md").as_posix()
+    assert f"Your --narrative-file was not used: {GID} already holds an outcome_note" in p.stderr, p.stderr
+    assert f"--outcome-note-file {narrative} in place of --narrative-file" in p.stderr
+    assert "Your --narrative-file was not read" not in p.stderr
+    assert not [r for r in records if r.startswith(("UPDATE", "BATCH"))], records
+    # The control: a refused STAGED note (no stored note) gets the staging line, not this one.
+    p, _records, _ = _close(tmp_path / "staged", repo, blocks=("stage", "gate"), gate_rc="3")
+    assert "staged from your --narrative-file" in p.stderr and "was not used" not in p.stderr
 
 
 @pytest.mark.parametrize("narrative_text", [None, ""], ids=["missing", "empty"])

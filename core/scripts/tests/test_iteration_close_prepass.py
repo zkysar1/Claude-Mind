@@ -300,7 +300,7 @@ def _dsg_block() -> str:
 
 def _wire(tmp_path: Path, *, pre=4, full=0, ceg=0, crg=0, uwg=0, recurring="false",
           narrative="", note_file="", ov_ce="", ov_nm="", ov_unc="", auto_unc="",
-          summary="the close's summary", real_uwg_repo: Path | None = None):
+          summary="the close's summary", real_uwg_repo: Path | None = None, stored_note=""):
     scripts, core = tmp_path / "scripts", tmp_path / "core"
     scripts.mkdir(exist_ok=True)
     (core / "logs").mkdir(parents=True, exist_ok=True)
@@ -318,8 +318,11 @@ OVERRIDE_CLOSURE_EVIDENCE="$T_OV_CE"; OVERRIDE_NOTE_MARKER="$T_OV_NM"
 OVERRIDE_UNCOMMITTED="$T_OV_UNC"; OVERRIDE_DOMAIN_SUITE=""
 python3() {{ "$T_PY" "$@"; }}
 _probe_is_recurring() {{ printf '%s' "$T_RECURRING"; }}
+_probe_goal_outcome_note() {{ printf '%s' "$T_STORED_NOTE"; }}
 {_extract("_winpath")}
 {_extract("_prepass_cheap_gates")}
+{_extract("_narrative_blocked_by_stored_note")}
+{_extract("_narrative_blocked_line")}
 _verify_slice() {{
     local AUTO_OVERRIDE_UNCOMMITTED="$T_AUTO_UNC"
 {_dsg_block()}
@@ -334,7 +337,7 @@ echo "VERIFY_RC=$rc"
            "T_RC_CRG": str(crg), "T_RC_UWG": str(uwg), "T_RECURRING": recurring,
            "T_NARRATIVE": narrative, "T_NOTE_FILE": note_file, "T_OV_CE": ov_ce,
            "T_OV_NM": ov_nm, "T_OV_UNC": ov_unc, "T_AUTO_UNC": auto_unc, "T_SUMMARY": summary,
-           "T_REAL_UWG": str(UWG), "T_REPO": str(real_uwg_repo or ""),
+           "T_REAL_UWG": str(UWG), "T_REPO": str(real_uwg_repo or ""), "T_STORED_NOTE": stored_note,
            "MIND_AGENT": "nobody-test-agent", "STORAGE_BACKEND": "local"}
     p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=120, env=env)
     assert "VERIFY_RC=" in p.stdout, p.stdout + p.stderr
@@ -463,6 +466,42 @@ def test_an_unread_narrative_is_named_only_when_a_note_check_refused(tmp_path):
     assert "Your --narrative-file was not read" not in err
     rc, rows, err = _wire(tmp_path, crg=1, narrative=narrative)
     assert rc == 1 and f"Your --narrative-file was not read: {narrative}" in err, err
+
+
+def test_a_readable_narrative_a_stored_note_blocks_is_judged_before_the_suite(tmp_path):
+    """A one-time goal's stored note is never overwritten, so a readable --narrative-file is
+    not staged and both note checks read the stored note after the suite. They read it before
+    the suite instead, and a refusal says the file was not used. Measured 2026-11-26: one worker
+    Body re-ran such a close 6 times over 7 h, 4 of them paying the domain suite first."""
+    narrative = tmp_path / "narrative.md"
+    narrative.write_text(MET, encoding="utf-8")
+    rc, rows, err = _wire(tmp_path, ceg=3, narrative=narrative.as_posix(), stored_note=UNMET)
+    assert rc == 1, err
+    assert _names(rows) == ["domain-suite-gate.py pre", *CHEAP], "the suite call must not run"
+    assert "REFUSED before the domain suite (g-115-13103)" in err
+    assert "Your --narrative-file was not used: g-999-01 already holds an outcome_note" in err, err
+    assert f"--outcome-note-file {narrative.as_posix()} in place of --narrative-file" in err, err
+    assert "Your --narrative-file was not read" not in err
+    # A stored note that passes costs nothing more: the suite runs and no line is printed.
+    rc, rows, err = _wire(tmp_path, narrative=narrative.as_posix(), stored_note=MET)
+    assert rc == 0, err
+    assert _names(rows) == ["domain-suite-gate.py pre", *CHEAP, "domain-suite-gate.py"]
+    assert "was not used" not in err
+
+
+@pytest.mark.parametrize("stored,recurring", [("", "false"), (UNMET, "true")],
+                         ids=["no-stored-note", "recurring"])
+def test_a_readable_narrative_nothing_blocks_still_waits_for_the_suite(tmp_path, stored, recurring):
+    """The control: with no stored note, or on a recurring goal (its note is superseded, not
+    kept), the file is staged after the suite, so both note checks still wait for it."""
+    narrative = tmp_path / "narrative.md"
+    narrative.write_text(MET, encoding="utf-8")
+    rc, rows, err = _wire(tmp_path, ceg=3, crg=1, narrative=narrative.as_posix(),
+                          stored_note=stored, recurring=recurring)
+    ran = [r["gate"] for r in rows if "--pre-pass" in r["argv"]]
+    assert "closure-evidence-gate.py" not in ran and "close-review-gate.py" not in ran, ran
+    assert rc == 0 and _names(rows)[-1] == "domain-suite-gate.py", err
+    assert "was not used" not in err
 
 
 def test_closure_evidence_gets_the_summary_and_the_note_that_will_land(tmp_path):

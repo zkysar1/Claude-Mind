@@ -157,6 +157,18 @@ def test_rt_spawn_refuses_shared_claim_from_pytest(tmp_path):
     assert "attempting daemon start" not in log, (
         "rt_spawn proceeded to spawn despite the gate"
     )
+    # : the remedy the refusal prints must be one this path honors.
+    # _runtime.sh reads RT_DIR alone, so an "or RUNTIME_DIR" clause sent a test
+    # author to an isolation that left the call on the live daemon.
+    assert "Set RT_DIR to a tmp dir" in log, (
+        f"the refusal no longer names RT_DIR as the isolation. log={log[:600]}"
+    )
+    assert "(or RUNTIME_DIR)" not in log, (
+        "the refusal offers RUNTIME_DIR, which the wrapper path does not read"
+    )
+    assert "MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1" in log, (
+        f"the refusal lost the opt-in name. log={log[:600]}"
+    )
 
 
 def test_isolated_runtime_is_allowed(tmp_path):

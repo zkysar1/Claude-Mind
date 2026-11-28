@@ -33,7 +33,9 @@ matching multiple tags appear in each cluster.
 Suggested threshold adjustments: heuristic — if a single tag accounts for
 >=50% of overrides on a single gate (with N>=3), suggest reviewing whether
 that pattern is a legitimate bypass or a sign the gate threshold is too
-tight.
+tight. A `slot:` key is no gate, and a gate that only a bulk fan-out named,
+with no firing-side override, was never exercised: neither draws a
+suggestion (g-115-7972).
 
 Usage:
   py -3 core/scripts/override-ledger-consume.py [--days N] [--output json|human]
@@ -216,7 +218,12 @@ def _record_to_gate_ids(rec: dict) -> list[str]:
                     out.append(f"slot:{slot}")
     unmapped = rec.get("gate_ids_unmapped")
     if isinstance(unmapped, list):
-        out.extend(f"slot:{s}" for s in unmapped if isinstance(s, str))
+        # The ledger is append-only: a record written before a slot joined
+        # SLOT_TO_GATE_ID lists it here for good, so resolve it against the
+        # CURRENT map at read time. Only a slot still unmapped keeps the
+        # `slot:` marker ().
+        out.extend(SLOT_TO_GATE_ID.get(s) or f"slot:{s}"
+                   for s in unmapped if isinstance(s, str))
     single = rec.get("gate")
     if isinstance(single, str) and single:
         out.append(single)
@@ -243,8 +250,10 @@ def analyze(days: int, gate_filter: str | None, top_k: int):
     records = list(_load_ledger(LEDGER_JSONL, since))
     # : read through the store's composition seam (see _gate_log
     # .firings_paths) rather than a hardcoded filename, so date segments are
-    # picked up with no change here. Counters sum across segments; today the
-    # seam resolves to exactly FIRINGS_JSONL, so the result is unchanged.
+    # picked up with no change here. Counters sum across the legacy file AND
+    # every dated segment (101 paths on 2026-11-24), so firings_override_count
+    # is the union of the store: recounting from meta/gate-firings.jsonl alone
+    # drops the segments and is how  once read this metric as wrong.
     # Derive the search dir from FIRINGS_JSONL rather than letting the seam
     # resolve META_DIR itself: callers (and tests) configure the store by
     # setting that module constant, so a seam that bypassed it would silently
@@ -321,6 +330,14 @@ def analyze(days: int, gate_filter: str | None, top_k: int):
     # override-requests for the same legitimate-looking pattern.
     suggestions: list[dict] = []
     for gate, tags in per_gate_tags.items():
+        # : a suggestion needs a gate that was actually overridden: a
+        # firing-side decision=override, or a cross-lane ledger record (which IS
+        # the override event). A gate only a bulk fan-out named was never
+        # exercised, and a `slot:` key is no gate at all (it has neither); both
+        # stay in per_gate for visibility and draw no suggestion.
+        if per_gate_rate[gate]["firings_override_count"] == 0 and not any(
+                r.get("gate") for r in per_gate_records[gate]):
+            continue
         total = sum(tags.values())
         if total < 3:
             continue

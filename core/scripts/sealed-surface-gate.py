@@ -12,7 +12,8 @@ would block legitimate calls and stall autonomous loops. Escape hatch for a comm
 the surface's override token in the command.
 
 It also keeps the wrapper's needle cache current (refresh_cache), so a call that cannot name a sealed surface
-never starts this interpreter.
+never starts this interpreter. The payload's cwd is read too (a bare listing in a sealed directory prints its names), and a call
+the override token let through is counted in core/logs/sealed-surface-token-uses (no command text).
 """
 
 import os
@@ -47,13 +48,16 @@ def main() -> None:
         cfg, surfaces, _errors, path, mtime_ns = P.load_ex()
         if path is not None:
             P.refresh_cache(_cache_path(), path, surfaces, mtime_ns)
-        reason = P.decide(tool, payload.get("tool_input"), surfaces)
+        reason, token_uses = P.decide_ex(tool, payload.get("tool_input"), surfaces, payload.get("cwd"))
     except Exception:
         # Fail open. See the contract above.
         return approve_no_mutation()
 
     if reason:
         return emit_deny(reason)
+    if token_uses:
+        # The override token is an honor-system escape, so each call it let through is counted (best effort: record_token_uses never raises).
+        P.record_token_uses(tool, token_uses)
     return approve_no_mutation()
 
 

@@ -43,7 +43,44 @@ KNOWN_CAPABILITIES = frozenset({
     "git-push",         # this runner can push commits (not a read-only clone)
     "studio-session",   # a live product Studio session -- see note in _probe_default_capabilities
     "win32",            # a Windows runner () -- platform-probed, never hand-declared
+    "large-context",    # this session's window is >= LARGE_CONTEXT_MIN_TOKENS -- harness-probed (see below)
 })
+
+# A goal priced for a big window (a sweep measured at ~110k tokens, taken only with
+# 180k+ to compaction) cannot finish inside a 131k-class session: measured
+# 2026-11-26, two such Bodies held  for 7 h and 11 h, compacting every 1.5-2 h
+# and re-reading the close code after each, while 600k sessions close it in ~45 min.
+LARGE_CONTEXT_MIN_TOKENS = 200_000
+
+
+def _session_context_window(environ=None):
+    """The token window of the harness session running this process, or None.
+
+    Read from the markers each harness exports to every command it runs -- the same
+    detector as `_runtime.sh rt_judge_provenance` and schedule-wakeup-gate.py,
+    Claude Code first:
+      * Claude Code (`CLAUDECODE` set): `CLAUDE_CODE_AUTO_COMPACT_WINDOW` when it is
+        a positive int (the effective window it compacts against), else 200,000,
+        its smallest model window.
+      * Zak-Code (`ZAKCODE_SESSION` set): `ZAKCODE_CONTEXT_WINDOW`, the explicit
+        window that harness requires at startup.
+    None when no harness is identifiable or its value is not a positive int, so
+    the probe fails safe (capability absent).
+    """
+    env = os.environ if environ is None else environ
+
+    def _pos_int(name):
+        try:
+            v = int(str(env.get(name) or "").strip())
+        except ValueError:
+            return None
+        return v if v > 0 else None
+
+    if (env.get("CLAUDECODE") or "").strip():
+        return _pos_int("CLAUDE_CODE_AUTO_COMPACT_WINDOW") or 200_000
+    if (env.get("ZAKCODE_SESSION") or "").strip():
+        return _pos_int("ZAKCODE_CONTEXT_WINDOW")
+    return None
 
 # Tokens that ARE in KNOWN_CAPABILITIES but that NO probe ever asserts, so a box
 # provides them ONLY by hand-declaring `runner_capabilities.provides`. Validating
@@ -128,6 +165,14 @@ def _probe_default_capabilities():
         import sys as _sys
         if os.name == "nt" or str(_sys.platform).startswith("win"):
             caps.add("win32")
+    except Exception:
+        pass
+    # large-context: the harness session's window is big enough for a goal priced
+    # beyond a 131k-class session. Probed from the harness env, never hand-declared.
+    try:
+        w = _session_context_window()
+        if w is not None and w >= LARGE_CONTEXT_MIN_TOKENS:
+            caps.add("large-context")
     except Exception:
         pass
     # git-push: default-PRESENT. A wrongly-claimed git-push only affects goals

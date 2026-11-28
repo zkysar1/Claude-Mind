@@ -1979,3 +1979,142 @@ class TestHandledReceiptQueue:
         rows = [json.loads(l) for l in (tmp_path / "coordination-reads.jsonl").read_text().splitlines()]
         assert [r["msg_id"] for r in rows] == ["msg-1", "msg-2", "msg-3"]
         assert all(r["kind"] == "handled" for r in rows)
+
+
+# ---------------------------------------------------------------------------
+#  outcome 2 -- receipt-after-action across the queue
+# ---------------------------------------------------------------------------
+
+class TestReceiptAfterActionAcrossTheQueue:
+    """dispose does the action first and queues the HANDLED receipt last, and scan
+    writes the queue before it reads, so a crash re-presents the post or leaves its
+    receipt queued, and never drops the post or stacks a second receipt.
+
+    Driven through the real receipt writer and reader (board._append_receipts,
+    board._load_read_msg_ids) over one tmp ledger and through scan itself, with the
+    unhandled read emulated as the daemon does it: every post the reader holds no
+    HANDLED receipt for. A crash is an exception raised at the seam, which leaves the
+    files as a killed process would.
+    """
+
+    POST = "msg-20261127-080000-bravo-1"
+
+    @pytest.fixture
+    def triage_pass(self, tmp_path, monkeypatch, capsys):
+        import board
+        from types import SimpleNamespace
+
+        ledger = tmp_path / "coordination-reads.jsonl"
+        spool = tmp_path / "state" / "board-triage-handled-spool.jsonl"
+        post = _make_post(self.POST, "bravo", text="please look",
+                          tags=["requires_action_by:zeta"])
+        monkeypatch.setattr(board, "reads_sidecar_path", lambda ch: ledger)
+        monkeypatch.setattr(board_triage, "_spool_path", lambda agent: spool)
+        # flush's default writer is the mark-read CLI: call the writer the CLI calls
+        monkeypatch.setattr(
+            board_triage, "_real_mark_handled",
+            lambda ch, ids: board._append_receipts(
+                ch, "zeta", "sid-1", ids.split(","), "handled"))
+        monkeypatch.setattr(
+            board_triage, "_board_read",
+            lambda ch, since, unhandled_only=False: [
+                p for p in [post]
+                if p["id"] not in board._load_read_msg_ids(ch, "zeta", "handled")])
+        monkeypatch.setattr(board_triage, "_get_local_roster",
+                            lambda: {"alpha", "bravo", "zeta"})
+        monkeypatch.setattr(board_triage, "_get_environment_id", lambda: "local-env")
+        acted = []
+
+        def scan():
+            board_triage._cmd_scan(
+                board_triage._build_parser().parse_args(["scan", "--json"]), "zeta")
+            return [p["id"] for p in json.loads(capsys.readouterr().out)]
+
+        def dispose(**seams):
+            io_ = {"post_reply": lambda ch, mid, text: acted.append(mid),
+                   "mark_handled": board_triage._spool_mark_handled("zeta")}
+            io_.update(seams)
+            return board_triage.dispose(post, {"disposition": "DO_NOW"}, io_,
+                                        reply_text="done")
+
+        def queued():
+            if not spool.exists():
+                return []
+            return [json.loads(l)["msg_id"] for l in spool.read_text().splitlines()
+                    if l.strip()]
+
+        return SimpleNamespace(
+            acted=acted, scan=scan, dispose=dispose, queued=queued,
+            receipts=lambda: sorted(
+                board._load_read_msg_ids("coordination", "zeta", "handled")),
+            rows=lambda: len(ledger.read_text().splitlines()) if ledger.exists() else 0)
+
+    def test_a_failed_action_queues_no_receipt_and_the_post_stays_unhandled(
+            self, triage_pass):
+        t = triage_pass
+
+        def refused(*a):
+            raise OSError("board unreachable")
+        with pytest.raises(OSError):
+            t.dispose(post_reply=refused)
+        assert t.queued() == [] and t.receipts() == []
+        assert t.scan() == [self.POST]
+
+    def test_a_crash_between_the_action_and_the_queue_write_re_presents_the_post(
+            self, triage_pass, monkeypatch):
+        import _fileops
+        t = triage_pass
+
+        def killed(*a, **k):
+            raise OSError("process killed before the receipt was queued")
+        with monkeypatch.context() as m:
+            m.setattr(_fileops, "locked_append_jsonl", killed)
+            with pytest.raises(OSError):
+                t.dispose()
+        assert t.acted == [self.POST]                    # the action had landed
+        assert t.queued() == [] and t.receipts() == []   # no receipt exists anywhere
+        assert t.scan() == [self.POST]                   # so the post is presented again
+
+    def test_a_crash_between_the_queue_write_and_the_flush_loses_no_receipt(
+            self, triage_pass):
+        t = triage_pass
+        t.dispose()          # the process dies here: the receipt is queued, not written
+        assert t.queued() == [self.POST] and t.receipts() == []
+        assert t.scan() == []    # scan flushes before it reads: the post is not listed again
+        assert t.receipts() == [self.POST] and t.queued() == []
+        assert t.scan() == [] and t.rows() == 1
+        assert t.acted == [self.POST]    # and the action ran once
+
+    def test_a_failed_flush_keeps_the_receipt_queued_and_the_next_scan_writes_it_once(
+            self, triage_pass, monkeypatch):
+        t = triage_pass
+        t.dispose()
+
+        def unreachable(ch, ids):
+            raise OSError("store unreachable")
+        with monkeypatch.context() as m:
+            m.setattr(board_triage, "_real_mark_handled", unreachable)
+            assert t.scan() == [self.POST]      # presented again: no receipt was written
+            assert t.queued() == [self.POST]    # and the receipt is not lost
+        assert t.scan() == []
+        assert t.receipts() == [self.POST] and t.rows() == 1 and t.queued() == []
+
+    def test_a_crash_after_the_ledger_write_and_before_the_queue_is_cleared_writes_one_receipt(
+            self, triage_pass, monkeypatch):
+        import _fileops
+        t = triage_pass
+        t.dispose()
+        real, calls = _fileops.locked_modify_jsonl, []
+
+        def dies_clearing_the_queue(path, fn):
+            calls.append(path)
+            if len(calls) == 2:    # call 1 reads the queue, call 2 clears what was written
+                raise OSError("process killed after the receipt reached the ledger")
+            return real(path, fn)
+        with monkeypatch.context() as m:
+            m.setattr(_fileops, "locked_modify_jsonl", dies_clearing_the_queue)
+            with pytest.raises(OSError):
+                board_triage.flush_handled("zeta")
+        assert t.receipts() == [self.POST] and t.queued() == [self.POST]
+        board_triage.flush_handled("zeta")    # the leftover is re-sent; the writer dedupes by id
+        assert t.rows() == 1 and t.queued() == []

@@ -49,6 +49,8 @@ CORPUS = [
     ("Bash", {"command": "bash core/scripts/iteration-close.sh --phase verify --goal g-1 --status completed"}, None),
     ("Bash", {"command": "cat core/scripts/closure-evidence-gate.py"}, "closure-evidence-gate.py"),
     ("Bash", {"command": "py -3 core/scripts/closure-evidence-gate.py --goal g-1"}, None),
+    ("Bash", {"command": "grep -n RECURRING_TALLY_OWNER core/scripts/recurring-close.sh"}, "recurring-close.sh"),
+    ("Bash", {"command": "bash core/scripts/recurring-close.sh g-1 routine --source world"}, None),
     # the env prefix the agent-inject hook prepends, and a cd, do not hide the reader
     ("Bash", {"command": INJECTED + 'grep -n -E "defer|NOT MET" core/scripts/gates/closure_evidence.py'},
      "gates/closure_evidence.py"),
@@ -105,9 +107,34 @@ def test_the_wrapper_needle_is_a_superset_of_every_close_file():
     would be a finding skipped in silence."""
     needle = re.compile(_wrapper_needles()[0])
     alternatives = [a.replace("\\.", ".") for a in P.CLOSE_FILES.pattern.replace("(?:py|sh)", "py").split("|")]
-    assert len(alternatives) == 7
+    assert len(alternatives) == 8
     for path in alternatives:
         assert needle.search(json.dumps({"tool_input": {"path": "core/scripts/" + path}})), path
+
+
+def test_the_advisory_tells_a_worker_how_a_recurring_goal_closes():
+    """Two worker Bodies that met guard-1591's reducer wording closed a recurring goal through recurring-close.sh
+    and read its source 23 times in a day (2026-11-26). The pointer names the worker's own close for a recurring
+    goal and whose close recurring-close.sh is, so a worker reading either script gets the answer."""
+    assert P.detect("Read", {"path": "core/scripts/recurring-close.sh"}) == "recurring-close.sh"
+    assert "recurring goal through the same worker-loop Phase 4a call" in P.ADVISORY
+    assert "recurring-close.sh is the reducer's close" in P.ADVISORY
+
+
+def test_the_advisory_gives_the_table_rows_and_the_check_that_reads_them():
+    """Over the 24 h to 2026-11-27T08:19Z, 15 of 25 reading spells came with no pre-flight run before them, and the
+    reads searched for the table's rows. Both texts name the pre-flight with the worker's file; the advisory also
+    gives the rows, copied from the worker-loop skill (one source), and the command's flags are the CLI's own."""
+    skill = (PROJECT_ROOT / ".claude" / "skills" / "worker-loop" / "SKILL.md").read_text(encoding="utf-8")
+    rows = re.findall(r"`(OUTCOME <n>: [^`]+)`", P.ADVISORY)
+    assert len(rows) == 2 and all(row in skill for row in rows), rows
+    cli = (PROJECT_ROOT / "core" / "scripts" / "verify-preflight.py").read_text(encoding="utf-8")
+    for text in (P.ADVISORY, P.ESCALATED):
+        check = re.search(r"bash core/scripts/verify-preflight\.sh( --\S+ <[^>]+>)+", text)
+        assert check, text[:160]
+        flags = re.findall(r"(--[a-z-]+) <", check.group(0))
+        assert flags == ["--goal", "--source", "--summary-file"], flags
+        assert all(f'add_argument("{f}"' in cli for f in flags), flags
 
 
 def test_the_advisory_points_at_a_recipe_that_exists():

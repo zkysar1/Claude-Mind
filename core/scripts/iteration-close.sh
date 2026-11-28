@@ -85,7 +85,8 @@
 # that posture — its run_phase prints `PHASE FAILED` and CONTINUES, so the outer
 # wrapper degrades loudly. This file is the documented EXCEPTION, for one reason:
 # do_verify's status write (`"${update_cmd[@]}"`, the one call whose failure means
-# THE CLOSE DID NOT HAPPEN) is invoked BARE precisely so it is fatal. Under
+# THE CLOSE DID NOT HAPPEN) is invoked BARE precisely so it is fatal (through
+# _write_digest, which returns the write's own exit code, ). Under
 # `set -uo pipefail` that refusal would print and the function would CARRY ON into
 # the outcome_class / completed_by_role stamps, the `Completed:` COORDINATION BOARD
 # POST and the team-state in_flight clear — announcing to the reducer and every
@@ -1113,6 +1114,8 @@ _checkpoint_refresh() {
     # treats it as "no compare", so a caller with no GOAL_ID keeps its exact
     # previous behavior.
     local goal_id="${2-}"
+    # A session outside the loop owns no iteration checkpoint (guard-7812).
+    if [[ "${CLOSE_OUTSIDE_LOOP:-0}" == "1" ]]; then return 0; fi
     # Keep this as ONE line-continued invocation and keep --if-goal on it:
     # test_iteration_close_checkpoint_goal_id.py pins the three call sites BY
     # SHAPE with a COUNT assertion (guard-2921 -- measured on this same file).
@@ -1161,6 +1164,7 @@ _checkpoint_refresh() {
 _checkpoint_update() {
     local goal_id="${1-}"
     shift
+    if [[ "${CLOSE_OUTSIDE_LOOP:-0}" == "1" ]]; then return 0; fi
     bash "$CORE_ROOT/scripts/loop-state-save.sh" update "$@" \
         --if-goal "$goal_id" || true
 }
@@ -1256,6 +1260,33 @@ _clear_close_owed_sentinel() {
         keep:*)
             echo "[iteration-close] pending_close_owed left set: it names ${_verdict#keep:}, not $GOAL_ID. That goal's close is still owed." >&2 ;;
     esac
+}
+
+# Outside the loop (guard-7812) the slot above is not written, because nothing in
+# that session runs the steps it names. The learning the close owes still needs a
+# durable record, so it becomes one knowledge_debt row: a list, one row per goal (so
+# a second close meets no refusal), prune-protected, and read by /encode-session
+# Lane 1.6 and by the loop's own debt sweep. Non-fatal like the sentinel.
+_record_outside_loop_owed_learning() {
+    local _row
+    _row="$(GOAL_ID="$GOAL_ID" SOURCE="$SOURCE" python3 -c '
+import datetime, json, os
+g, s = os.environ["GOAL_ID"], os.environ.get("SOURCE") or "world"
+print(json.dumps({
+    "node_key": None,
+    "reason": ("outside-loop close: %s (%s) was closed deep in an assistant or reader "
+               "session, where its spark, state-update and learning gate do not run. "
+               "Encode what it taught (tree, reasoning bank, experience) or run "
+               "/encode-session." % (g, s)),
+    "source_goal": g,
+    "priority": "HIGH",
+    "created": datetime.date.today().isoformat(),
+}))' 2>/dev/null || true)"
+    if [[ -z "$_row" ]] || ! printf '%s' "$_row" | bash "$SCRIPT_DIR/wm-append.sh" knowledge_debt >/dev/null 2>&1; then
+        echo "[iteration-close] WARN: the knowledge_debt row for $GOAL_ID's owed learning did not land (non-fatal). Encode it by hand or run /encode-session." >&2
+        return 0
+    fi
+    echo "[iteration-close] OUTSIDE THE LOOP: no pending_close_owed slot and no checkpoint write for $GOAL_ID (guard-7812). Its owed learning is the knowledge_debt row just filed." >&2
 }
 
 # ─── Shared helper: probe whether GOAL_ID is a recurring goal ───────────────
@@ -1607,16 +1638,19 @@ print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
 # occurrence's note on the record, which a pre-pass would refuse on every retry). A
 # missing or empty one stages nothing, so both read here what they read after the suite,
 # and both run (2026-11-25: 26 of 70 narrative-file closes on 11 worker Bodies named a
-# file no earlier call had written); uncommitted work when the status
+# file no earlier call had written). So does a readable one that a stored note blocks
+# (_narrative_blocked_by_stored_note); uncommitted work when the status
 # write will not enforce it (a recurring goal, a caller override, or the auto-override
 # do_verify decided). It is a function so the tests can source it.
 # Returns 1 to refuse; the EXIT trap then prints the retry line.
 _prepass_cheap_gates() {
-    local refused=0 rc args unread=0 noted=0
+    local refused=0 rc args unread=0 noted=0 blocked=0
     if [[ -n "$NARRATIVE_FILE" && ! ( -r "$NARRATIVE_FILE" && -s "$NARRATIVE_FILE" ) ]]; then
         unread=1
+    elif _narrative_blocked_by_stored_note; then
+        blocked=1
     fi
-    if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 ) && -z "$OVERRIDE_CLOSURE_EVIDENCE" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
+    if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 || $blocked -eq 1 ) && -z "$OVERRIDE_CLOSURE_EVIDENCE" && -f "$SCRIPT_DIR/closure-evidence-gate.py" ]]; then
         args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-stdin --pre-pass)
         [[ -n "$OUTCOME_NOTE_FILE" ]] && args+=(--outcome-note-file "$(_winpath "$OUTCOME_NOTE_FILE")")
         rc=0
@@ -1624,7 +1658,7 @@ _prepass_cheap_gates() {
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
         if [[ $rc -eq 3 ]]; then refused=1; noted=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }closure-evidence-gate"; fi
     fi
-    if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 ) && -z "$OVERRIDE_NOTE_MARKER" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
+    if [[ ( -z "$NARRATIVE_FILE" || $unread -eq 1 || $blocked -eq 1 ) && -z "$OVERRIDE_NOTE_MARKER" && -f "$SCRIPT_DIR/close-review-gate.py" ]]; then
         rc=0
         python3 "$(_winpath "$SCRIPT_DIR/close-review-gate.py")" --goal "$GOAL_ID" --source "$SOURCE" --pre-pass \
             </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
@@ -1639,11 +1673,125 @@ _prepass_cheap_gates() {
     fi
     if (( refused )); then
         echo "[iteration-close] ✖ REFUSED before the domain suite (g-115-13103): goal $GOAL_ID stays open, and the suite did not run. Fix what is named above, then re-run this close." >&2
-        if (( unread && noted )); then
+        if (( blocked && noted )); then
+            _narrative_blocked_line
+        elif (( unread && noted )); then
             echo "[iteration-close]   Your --narrative-file was not read: $NARRATIVE_FILE is missing or empty, so the checks above read the record's note or your --summary text instead. Write your Phase 3.9 narrative to that file, opening with one OUTCOME row per verification outcome, then re-run this same close." >&2
         fi
         return 1
     fi
+    return 0
+}
+
+# A one-time goal's stored outcome_note is never overwritten (closure-evidence-write.sh), so
+# a readable --narrative-file is not used on such a goal: nothing is staged and the note gates
+# read the STORED note. On 2026-11-26 one worker Body re-ran such a close 6 times over 7 h,
+# each run paying the domain suite (25 min, in the background) before the refusal, whose text
+# never said the file had not been used. Callers: the pre-pass, so the stored note is judged
+# before the suite, and the closure-evidence refusal after it. Fail-open: a probe that cannot
+# read the record answers "not blocked", which leaves the close as it was.
+_narrative_blocked_by_stored_note() {
+    [[ -n "$NARRATIVE_FILE" && -r "$NARRATIVE_FILE" && -s "$NARRATIVE_FILE" ]] || return 1
+    [[ "$(_probe_is_recurring)" != "true" ]] || return 1
+    [[ -n "$(_probe_goal_outcome_note)" ]]
+}
+
+_narrative_blocked_line() {
+    echo "[iteration-close]   Your --narrative-file was not used: $GOAL_ID already holds an outcome_note, and a one-time goal's note is never overwritten, so the gate read that stored note, not $NARRATIVE_FILE. Fix the stored note as shown above, or re-run this same close with --outcome-note-file $NARRATIVE_FILE in place of --narrative-file: that file REPLACES the stored note." >&2
+}
+
+# Worker-loop Phase 4b, written by the close itself (). A worker's completed unit
+# reaches the reducer ONLY through its goals_completed_this_session row: body-merge.py's
+# _stamp_merged_goal_ids diffs that slot across the merge (), and worker_retrospective.py
+# runs the reducer-only lanes (journal, team-state, findings, experience, imp@k) for exactly those
+# ids. The row was the Body's own step, and Bodies missed it: on 2026-11-26, 2 of the 7 one-off
+# units the live worker sessions had closed had no row (: the Body went straight to its
+# next cycle; : the Body spent 75 min sending helpers to decide whether the step was due).
+# Built from the store's record (asp_id, work_class), not the local read-through cache. A one-off
+# goal already in the slot is not appended again; a recurring one appends per occurrence, since
+# every forked slot carries the reducer's older rows. An unreadable slot reads as "no row": the
+# worst case is a duplicate, which _stamp_merged_goal_ids dedupes. Sets HANDOFF_ROW to written,
+# present or failed:<why>. Fail-open: the close has landed; a failed row is named in its line.
+_worker_handoff_row() {
+    HANDOFF_ROW=""
+    local rec row have rc=0
+    rec="$(bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field id "$GOAL_ID" --full 2>/dev/null)" || rec=""
+    # The record goes in on stdin: one environment string is capped at 128 KiB, and a goal record
+    # with a long progress_note can pass that.
+    row="$(printf '%s' "$rec" | GID="$GOAL_ID" REC_FLAG="$IS_RECURRING" CORE_SCRIPTS="$CORE_ROOT/scripts" python3 -c '
+import json, os, sys
+sys.path.insert(0, os.environ["CORE_SCRIPTS"])
+try:
+    d = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(3)
+rows = d if isinstance(d, list) else (d.get("goals") or d.get("results") or [d])
+gid = os.environ["GID"]
+g = next((r for r in rows if isinstance(r, dict) and (r.get("id") or r.get("goal_id")) == gid), None)
+if not g or not g.get("asp_id"):
+    sys.exit(4)
+wc = g.get("work_class") or ""
+if not wc:
+    from _work_class import resolve
+    wc = resolve(g.get("category"))
+    wc = "" if wc == "unclassified" else wc
+out = {"goal_id": gid, "aspiration_id": g["asp_id"], "recurring": os.environ["REC_FLAG"] == "true"}
+if wc:
+    out["work_class"] = wc
+print(json.dumps(out))
+')" || rc=$?
+    if [[ $rc -ne 0 || -z "$row" ]]; then
+        HANDOFF_ROW="failed:the goal record could not be read, rc=$rc"
+        return 0
+    fi
+    if [[ "$IS_RECURRING" != "true" ]]; then
+        have="$(bash "$SCRIPT_DIR/wm-read.sh" goals_completed_this_session --json 2>/dev/null | GID="$GOAL_ID" python3 -c '
+import json, os, sys
+try:
+    rows = json.load(sys.stdin)
+except ValueError:
+    rows = []
+ok = isinstance(rows, list) and any(isinstance(r, dict) and r.get("goal_id") == os.environ["GID"] for r in rows)
+print("yes" if ok else "no")
+')" || have="no"
+        if [[ "$have" == "yes" ]]; then
+            HANDOFF_ROW="present"
+            return 0
+        fi
+    fi
+    if printf '%s\n' "$row" | bash "$SCRIPT_DIR/wm-append.sh" goals_completed_this_session >/dev/null 2>&1; then
+        HANDOFF_ROW="written"
+    else
+        HANDOFF_ROW="failed:wm-append refused the row"
+    fi
+    return 0
+}
+
+# Run one goal store write without letting its success echo, the whole goal record
+# as indent=2 JSON, into the close's output (). A close makes one to seven
+# such writes; measured 2026-11-28 on worker Bodies the echoes were 90-98% of every
+# landed close's output, and past the tool-output cap the caller saw only the first
+# ~2,000 characters, never the CLOSE LANDED or NEXT line at the end. stdout is
+# captured and passed through record_echo_digest.py, which keeps every line that is
+# not a goal record; stderr, where the wrappers put every refusal and warning, is
+# not touched. With an expected status the digest prints one line naming the goal
+# and the status it reads, or a WARNING when that is not the status written
+# (guard-5066). The rc is the write's own, so a failed write called bare still
+# aborts the phase under set -e, as the bare call did, after printing whatever it
+# put on stdout. Not /dev/null (guard-989): nothing but the record is held back.
+# Usage: _write_digest <label> <expected-status-or-empty> <command...>
+_write_digest() {
+    local _label="$1" _expect="$2" _out _rc=0
+    shift 2
+    _out="$("$@")" || _rc=$?
+    if (( _rc != 0 )); then
+        [[ -n "$_out" ]] && printf '%s\n' "$_out"
+        return "$_rc"
+    fi
+    [[ -n "$_out" ]] || return 0
+    printf '%s\n' "$_out" | python3 "$(_winpath "$SCRIPT_DIR/record_echo_digest.py")" \
+        --label "$_label" ${_expect:+--expect-status "$_expect"} \
+        || printf '%s\n' "$_out"
     return 0
 }
 
@@ -1784,6 +1932,19 @@ do_verify() {
     if [[ "${BODY_ROLE:-}" == "worker" ]]; then
         bash "$SCRIPT_DIR/pending-deploys-gate.sh" --agent "$AGENT" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+    fi
+
+    # Worker carrier publish (). The worker auto-override below records that
+    # worker-loop Phase 3.8 pushed HEAD to refs/workers/<agent>/<sid>; this makes that true for
+    # the commits only git can carry, whether or not the LLM ran the step (measured: 48 carrier
+    # pushes in 275 closes, and 3 of 3 own code commits left on no remote ref). Publish-only:
+    # no fetch, no merge, HEAD not moved, nothing at all while a merge is open. Any status, as
+    # with the sweep above; never a drain, whose HEAD holds the drainer's work. Stdout is at most
+    # one WORKER-PUBLISH-FAILED line, and stderr is left to reach the loop, like the reducer's push.
+    # The push is capped at 30 s (a normal one takes about a second): an unreachable remote must not
+    # hold the close, and the next close retries.
+    if [[ "${BODY_ROLE:-}" == "worker" && -z "$DRAIN" ]]; then
+        ITERATION_PUSH_TIMEOUT_S=30 bash "$SCRIPT_DIR/iteration-push.sh" --repo "$PROJECT_ROOT" --publish-worker || true
     fi
 
     #  auto-override: for deep-outcome iterations, iteration-commit.sh
@@ -1945,6 +2106,9 @@ do_verify() {
                 # producer's own line names --summary-file), so the gate judged the record's
                 # note or the summary and named a missing table. Name the file (2026-11-25).
                 echo "[iteration-close]   Your --narrative-file was not read: $NARRATIVE_FILE is missing or empty, so the gate checked the note named above instead. Write your Phase 3.9 narrative to that file, opening with one OUTCOME row per verification outcome, then re-run this same close." >&2
+            elif [[ -n "${_nf_stage:-}" ]] && _narrative_blocked_by_stored_note; then
+                # Staging mode never writes the record, so a declined file left the stored note as it was.
+                _narrative_blocked_line
             fi
             return 1
         elif [[ $_ceg_rc -ne 0 ]]; then
@@ -2059,7 +2223,10 @@ do_verify() {
             bash "$SCRIPT_DIR/closure-evidence-write.sh" --goal "$GOAL_ID" --source "$SOURCE" \
                 --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" || true
         fi
-        bash "$SCRIPT_DIR/aspirations-complete-by.sh" --source "$SOURCE" "$GOAL_ID"
+        # No expected status: a recurring goal reads pending again by design, and the
+        # close's CLOSE LANDED line says so ().
+        _write_digest "[iteration-close] complete-by:" "" \
+            bash "$SCRIPT_DIR/aspirations-complete-by.sh" --source "$SOURCE" "$GOAL_ID"
 
         # -- : WORKER-ONLY recurring-tally advance -------------------
         # The five counters a recurring close must advance -- substantive_runs,
@@ -2123,7 +2290,8 @@ do_verify() {
             local _tf _tv
             while IFS=$'\t' read -r _tf _tv; do
                 [[ -n "$_tf" ]] || continue
-                bash "$SCRIPT_DIR/aspirations-update-goal.sh" --source "$SOURCE" "$GOAL_ID" "$_tf" "$_tv" \
+                _write_digest "[iteration-close] recurring-tally:" "" \
+                    bash "$SCRIPT_DIR/aspirations-update-goal.sh" --source "$SOURCE" "$GOAL_ID" "$_tf" "$_tv" \
                     || echo "[iteration-close] WARN recurring-tally: $_tf stamp failed for $GOAL_ID (non-fatal; close already committed)" >&2
             done < <(GID="$GOAL_ID" SRC_FLAG="$SOURCE" OUTCOME="$OUTCOME" \
                          NOW="$(date +%Y-%m-%dT%H:%M:%S)" \
@@ -2165,10 +2333,11 @@ do_verify() {
         fi
         if (( NOTE_STAGED )); then
             # The producer already signed the staged text, or deliberately did not.
-            MIND_NOTE_SIGNED=1 "${update_cmd[@]}"
+            _write_digest "[iteration-close] status write:" "$GOAL_STATUS" \
+                env MIND_NOTE_SIGNED=1 "${update_cmd[@]}"
             rm -f -- "$OUTCOME_NOTE_FILE"
         else
-            "${update_cmd[@]}"
+            _write_digest "[iteration-close] status write:" "$GOAL_STATUS" "${update_cmd[@]}"
         fi
         # Owed-close sentinel (): the write above made this goal
         # completed BEFORE its spark, state-update and learning-gate ran, so name
@@ -2178,8 +2347,13 @@ do_verify() {
         # the sentinel. Reducer, deep, non-recurring, not a drain: a worker Body
         # runs no state-update (its spark is the Phase 3.5 capture) and a drained
         # goal is another session's unit, so the slot would never clear for either.
-        if [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && -z "$DRAIN" && "${BODY_ROLE:-}" != "worker" ]]; then
+        if [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && -z "$DRAIN" && "${BODY_ROLE:-}" != "worker" && "${CLOSE_OUTSIDE_LOOP:-0}" != "1" ]]; then
             _write_close_owed_sentinel
+        fi
+        # Outside the loop (guard-7812) nothing runs the steps that slot names, so the
+        # same close files its owed learning where /encode-session reads it instead.
+        if [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && -z "$DRAIN" && "${BODY_ROLE:-}" != "worker" && "${CLOSE_OUTSIDE_LOOP:-0}" == "1" ]]; then
+            _record_outside_loop_owed_learning
         fi
         # completed_date: NO separate stamp here (). The daemon's 6a
         # cascade (, aspirations_write.py) auto-stamps
@@ -2840,6 +3014,15 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
             --status "$GOAL_STATUS" --outcome "$OUTCOME" --source "$SOURCE" || true
     fi
 
+    # Worker-loop Phase 4b, done here (): see _worker_handoff_row. A worker's own
+    # completed close only: not a drain (another session's unit) and not recurring-close.sh
+    # (RECURRING_TALLY_OWNER), whose state-update phase writes the row itself.
+    local HANDOFF_ROW="" _handoff=""
+    if [[ -z "$DRAIN" && "${BODY_ROLE:-}" == "worker" && -z "${RECURRING_TALLY_OWNER:-}" \
+          && "$GOAL_STATUS" == "completed" ]]; then
+        _worker_handoff_row
+    fi
+
     # ── Phase-6 spark imperative for NON-recurring deep closes () ──
     # recurring-close.sh emits an outcome-aware imperative + the
     # pending_phase_6_spark WM sentinel for recurring deep closes ( /
@@ -2867,6 +3050,14 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
     # Routine outcomes stay silent (skip-rule: spark is deep-only). Recurring
     # closes skip this block — recurring-close.sh writes the sentinel itself
     # with the POST-FLIP outcome, which this phase cannot know.
+    # The worker lines below name what the close did with the hand-off row (); with
+    # no HANDOFF_ROW they keep the old by-hand step.
+    _handoff="Continue to worker-loop Phase 4b (hand-off row) then Phase 5"
+    case "${HANDOFF_ROW:-}" in
+        written) _handoff="Hand-off row written, so worker-loop Phase 4b is done: do not run it. Continue to worker-loop Phase 5" ;;
+        present) _handoff="Hand-off row already present, so worker-loop Phase 4b is done: do not run it. Continue to worker-loop Phase 5" ;;
+        failed:*) _handoff="Hand-off row NOT written (${HANDOFF_ROW#failed:}): run worker-loop Phase 4b by hand, then Phase 5" ;;
+    esac
     if [[ "$GOAL_STATUS" == "completed" && "$OUTCOME" == "deep" && "$IS_RECURRING" != "true" ]]; then
         # In-turn prompt. Since  made --outcome required at do_verify's
         # entry, OUTCOME is always populated here, so this fires on every deep
@@ -2888,7 +3079,11 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
             # imperative here would contradict worker-loop Phase 4c and
             # invite a worker to run a phase it must skip (2026-08-16,
             #  review). Say what the worker's next step IS.
-            echo "[iteration-close] NEXT (worker Body): spark for $GOAL_ID was captured in worker-loop Phase 3.5 (spark_capture; the reducer replays it) — do NOT invoke Skill(aspirations-spark). Continue to worker-loop Phase 4b (hand-off row) then Phase 5 (re-enter for the next unit)."
+            echo "[iteration-close] NEXT (worker Body): spark for $GOAL_ID was captured in worker-loop Phase 3.5 (spark_capture; the reducer replays it) — do NOT invoke Skill(aspirations-spark). $_handoff (re-enter for the next unit)."
+        elif [[ "${CLOSE_OUTSIDE_LOOP:-0}" == "1" ]]; then
+            # guard-7812: an assistant or reader session runs none of the loop's
+            # phases, so the reducer's imperative below names steps it must not take.
+            echo "[iteration-close] NEXT (outside the loop): the spark and state-update that record what $GOAL_ID taught do not run in this session. Encode it now (reasoning-bank-add.sh, a tree node edit, the experience archive) or run /encode-session, which reads the knowledge_debt row this close filed. Do NOT invoke Skill(aspirations-spark) or run --phase state-update, learning-gate or productivity-check."
         else
             echo "[iteration-close] NEXT: Phase 6 spark REQUIRED for $GOAL_ID (outcome=deep, non-recurring) — invoke Skill(aspirations-spark) BEFORE the state-update phase. In-turn spark is recorded by spark-fire-dedup; the sentinel self-clears either way."
         fi
@@ -2900,9 +3095,9 @@ with open(os.environ["GD_FILE"], "a", encoding="utf-8") as f:
         # line above, had none (). Not inside recurring-close.sh
         # (RECURRING_TALLY_OWNER), which prints its own worker terminal.
         if [[ "$IS_RECURRING" == "true" ]]; then
-            echo "[iteration-close] CLOSE LANDED (worker Body): this occurrence of $GOAL_ID is counted (lastAchievedAt advanced). A recurring goal's status reads pending again by design until its next occurrence is due: that is not a failed close, so do not re-run it. Continue to worker-loop Phase 4b (hand-off row) then Phase 5."
+            echo "[iteration-close] CLOSE LANDED (worker Body): this occurrence of $GOAL_ID is counted (lastAchievedAt advanced). A recurring goal's status reads pending again by design until its next occurrence is due: that is not a failed close, so do not re-run it. $_handoff."
         elif [[ "$GOAL_STATUS" == "completed" ]]; then
-            echo "[iteration-close] CLOSE LANDED (worker Body): $GOAL_ID status=completed. Continue to worker-loop Phase 4b (hand-off row) then Phase 5."
+            echo "[iteration-close] CLOSE LANDED (worker Body): $GOAL_ID status=completed. $_handoff."
         else
             echo "[iteration-close] CLOSE LANDED (worker Body): $GOAL_ID status=$GOAL_STATUS. No hand-off row (worker-loop Phase 4b is for completed units only). Continue to worker-loop Phase 5."
         fi
@@ -5424,6 +5619,13 @@ do_productivity_check() {
     python3 "$(_winpath "$SCRIPT_DIR/commons-lane-tick.py")" --tick --source iteration-close \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
+    # World jobs tick ( U4) — the wall-clock scheduler for the scripts a world registers in
+    # world/config/tick-jobs.yaml. INERT until a world lists a job; per-job interval, each due run spawned
+    # DETACHED after its stamp, fail-open. Workers call it from worker-cycle-preamble.sh (Phase -0.1).
+    # Rationale (WHY a tick of its own, the trust model): core/config/rationale/world-jobs-tick.md
+    python3 "$(_winpath "$SCRIPT_DIR/world-jobs-tick.py")" --tick --source iteration-close \
+        2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
+
     # Stale-sentinel canary () — defense-in-depth for Cat C sentinels
     # (bash writer + SKILL-only consumer). Detects sentinels set continuously
     # across N canary runs without being cleared (consumer SKILL likely bypassed)
@@ -5584,6 +5786,12 @@ do_productivity_check() {
     # always exit 0, one line normally; loud banner only when >= 1 iteration
     # closed since the precheck last started.
     bash "$SCRIPT_DIR/precheck-gap-check.sh" 2>/dev/null || true
+    # Tight-zone boundary primer (). The iteration checkpoint is gone and every write is in
+    # a store, so this is the one moment a compaction costs nothing: when the budget reads tight,
+    # say so in-turn and leave the flag a selector term is to read ( unit 2). Above the imperative like the gap
+    # check, which must stay the terminal line (return-protocol.md). Fail-open and never a stop
+    # signal (guard-3479); stderr joins the maintenance battery's log.
+    bash "$SCRIPT_DIR/compaction-primer.sh" arm 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
     # STATE-MISMATCH LANDING (). agent-state left RUNNING under this
     # loop — a recovery-gate yank (2026-09-01: live rate-limited reducers were
     # demoted mid-iteration) or a /stop from another window. The landing script
@@ -5763,6 +5971,23 @@ case "$PHASE" in
     recover)             PHASE_NAME="phase-recover" ;;
     *) echo "unknown phase: $PHASE" >&2; exit 2 ;;
 esac
+
+# --------------------------- a close outside the loop ---------------------------
+# guard-7812, rb-102155: an assistant or reader session closes through this script
+# too, and nothing in that session runs the spark, state-update or learning gate the
+# loop's own records stand for. So such a close writes no iteration checkpoint
+# (_checkpoint_refresh, _checkpoint_update; aspirations-claim.sh anchors none for it)
+# and no pending_close_owed slot, and files its owed learning as a knowledge_debt row
+# instead (_record_outside_loop_owed_learning). A mode that cannot be read counts as
+# the loop: the old behaviour, which loses nothing.
+# Rationale (WHY a close outside the loop writes neither record): core/config/rationale/owed-close-sentinel.md
+case "$(bash "$SCRIPT_DIR/session-mode-get.sh" 2>/dev/null || true)" in
+    reader|assistant) CLOSE_OUTSIDE_LOOP=1 ;;
+    *)                CLOSE_OUTSIDE_LOOP=0 ;;
+esac
+# A live worker Body reads its box's agent-wide mode, which need not say autonomous on
+# a worker's box; BODY_ROLE (bash-agent-inject.py) is what says it is in the loop.
+if [[ "${BODY_ROLE:-}" == "worker" ]]; then CLOSE_OUTSIDE_LOOP=0; fi
 
 # --------------------------- dispatch ---------------------------
 # trap-on-EXIT ensures phase-end fires even when the phase body errors under set -e.

@@ -44,6 +44,16 @@ explicit argv, never ambient, and the report prints the roster as INJECTED so a
 run that used it cannot be read as one that derived it. An empty `--roster` is
 refused (exit 2) exactly as an empty derived roster is, and so is a name that
 is not agent-shaped (a path swallowed because the names were left out).
+
+THE TRANSITIVE WRITER (g-115-6065, guard-6431). Everything above recognises a writer by
+its NAME in the test file, so a test that runs a script which pipes to wm-set.sh one level
+down names no writer, and this check reported PASS over exactly such a file while the file
+advanced the live cadence slots on every run. The writer set is now DERIVED AT CHECK TIME as
+the shell scripts that reach a WM writer, and one class of file is gated: it launches one of
+them while claiming isolation through BODY_WM_PATH, which cannot reach the daemon behind the
+hop, with nothing redirecting the hop (RT_DIR, a DaemonFixture). A file that launches one
+and claims nothing is COUNTED as unverified and is not gated. The reasoning and the measured
+population are the comment block above transitive_wm_writers.
 """
 from __future__ import annotations
 
@@ -59,6 +69,7 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1].parent
 TESTS_DIR = PROJECT_ROOT / "core" / "scripts" / "tests"
+SCRIPTS_DIR = PROJECT_ROOT / "core" / "scripts"
 
 # --- Every DECLARED testpath, not one ( outcome 4) ----------------
 # TESTS_DIR above was the whole scan surface: 1,356 files, while the 145 under
@@ -143,6 +154,10 @@ WM_HTTP_ROUTE_PREFIX = "/v1/wm/"
 # Exemptions are COUNTED and REPORTED, never silent: a suppression nobody can
 # see is indistinguishable from a population that was never there (guard-2352).
 AGENT_DIR_REDIRECT_ENV = "MIND_AGENT_DIR"
+# The lever that reaches a DAEMON hop (): the wrappers read RT_DIR to find which
+# daemon to call, so pointing it at a tmp dir whose daemon.port names a fake redirects every
+# request. guard-1547 measured RT_DIR as the load-bearing one for the wrapper path.
+RT_DIR_REDIRECT_ENV = "RT_DIR"
 
 # The second isolation mechanism: the suite's in-process daemon over a TMP
 # project root. It is how the HTTP route above is exercised hermetically, so
@@ -204,6 +219,316 @@ def wm_write_subcommands() -> set[str]:
             "WM_READONLY_SUBCOMMANDS is stale and this check would pass vacuously"
         )
     return writes
+
+# --- The TRANSITIVE writer (, guard-6431) ---------------------------
+# Everything above recognises a writer by its NAME in the test file. A test that runs
+# fresh-eyes-record-tick.sh names no writer: that script's own code pipes to wm-set.sh
+# (fresh-eyes-record-tick.sh:138), one script below anything the AST scan reads. This check
+# reported PASS over exactly that file, 2,270 files scanned, while the file advanced the LIVE
+# cadence slots on every run (observed on two boxes: a canary slot seeded, one file run, the
+# canary gone).
+#
+# That file's isolation was BODY_WM_PATH and STORAGE_BACKEND=local. A daemon-routed writer is
+# performed by the DAEMON, a separate process with its own environment, so neither reaches it.
+# The hop hands it the agent name, the session id and the tenant and nothing else
+# (_runtime.sh rt_call headers at :1152-1166, _rt.py:148-161), so the only test-side levers
+# that reach it are the one that picks WHICH daemon the wrapper talks to (RT_DIR, guard-1547)
+# and an in-process daemon over a tmp root (DaemonFixture).
+#
+# THE WRITER SET IS DERIVED AT CHECK TIME, NEVER LISTED, for the reason the roster and
+# wm.py's verbs are (guard-1699): a listed set goes stale when a script starts or stops
+# reaching a writer, and the check keeps printing PASS. It is the shell scripts under
+# core/scripts whose own code lines name a WM writer (a wrapper, a /v1/wm/ write route, a
+# wm.py write verb), closed over the scripts that name one of those. Whole-line comments
+# never count (_shell_code_lines).
+#
+# A FILE LAUNCHES A WRITER SCRIPT WHEN ITS NAME REACHES THE ARGV OF A SPAWN CALL, directly or
+# through a variable (an assignment, a loop, a parametrize). Naming one is not launching it:
+# most test files that name one READ its source, install a stub of it, or hand its command
+# text to a hook on stdin, and none of those reaches the daemon. A launch made through a
+# helper that lives in another module is not seen.
+#
+# THE GATED CLASS IS NARROW, AND THE NARROWING IS MEASURED ( unit 22). Launching
+# is not itself the defect; the CLAIM is. A file that launches one and sets BODY_WM_PATH,
+# the lever guard-862 tells a test author to use, believes its write is redirected, and for
+# these scripts it is not: an author reaches this by following the framework's own advice,
+# and it is the specimen's whole shape. A file that launches one and claims nothing is
+# COUNTED (unverified) and not gated: nobody has measured that those write live state, and a
+# gate over unmeasured files is red on arrival, which is how this module's first predicate
+# came to be a conjunction. The numbers and the hand classification are in the unit's
+# deposit (world/audit-reports//).
+WM_DECOY_ENV = "BODY_WM_PATH"
+
+_SPAWN_ATTRS = frozenset({"run", "Popen", "check_output", "check_call", "call"})
+# What reading a path yields is DATA about the file, never the file: it carries no script name.
+_CONTENT_ATTRS = frozenset({"read_text", "read_bytes", "read", "readlines", "exists", "is_file",
+                           "is_dir", "stat", "open"})
+_INSTALL_ATTRS = frozenset({"write_text", "write_bytes", "touch", "chmod", "symlink_to"})
+_SEGMENT_SPLIT = re.compile(r"\||&&|;|\n")
+_ENV_ASSIGN = re.compile(r"[A-Za-z_]\w*=\S*")
+_UNPARSED = object()
+
+
+def _name_re(name: str) -> "re.Pattern[str]":
+    """name as a WHOLE token: verified-wm-set.sh does not contain wm-set.sh."""
+    return re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])")
+
+
+def transitive_wm_writers(scripts_dir: Path, write_subcommands: set[str]) -> dict[str, str]:
+    """Shell scripts under scripts_dir that reach a working-memory write: name -> why.
+
+    DIRECT: a code line names a WM writer wrapper, a /v1/wm/<write-verb> route or
+    "wm.py <write-verb>". TRANSITIVE: a code line names a script already in the set, closed
+    to a fixpoint. Raises so main() can fail LOUD (exit 2): a check that cannot see what
+    reaches a writer has no opinion about whether a test launched one, exactly as it has none
+    about a roster it could not derive.
+    """
+    code: dict[str, str] = {}
+    for p in sorted(scripts_dir.glob("*.sh")):
+        try:
+            code[p.name] = "\n".join(
+                _shell_code_lines(p.read_text(encoding="utf-8", errors="replace")))
+        except OSError as exc:
+            raise RuntimeError(f"could not read {p}: {exc}") from exc
+    direct = [_name_re(w) for w in WM_WRITER_PATHS]
+    if write_subcommands:
+        verbs = "|".join(re.escape(v) for v in sorted(write_subcommands))
+        direct.append(re.compile(re.escape(WM_HTTP_ROUTE_PREFIX) + rf"(?:{verbs})\b"))
+        direct.append(re.compile(rf"wm\.py\s+(?:{verbs})\b"))
+    writers = {n: "names a WM writer" for n, c in code.items()
+               if any(rx.search(c) for rx in direct)}
+    changed = True
+    while changed and writers:
+        changed = False
+        # ONE alternation per round, not one search per known writer per script: that cost
+        # 1.4 s over 700 scripts (26,832 searches), and every run of the check pays it.
+        callee_rx = re.compile(
+            r"(?<![\w.-])(" + "|".join(re.escape(w) for w in sorted(writers, key=len, reverse=True))
+            + r")(?![\w-])")
+        for n, c in code.items():
+            if n in writers:
+                continue
+            hits = {m.group(1) for m in callee_rx.finditer(c)}
+            if hits:
+                writers[n] = f"calls {min(hits)}"
+                changed = True
+    if not writers:
+        raise RuntimeError(
+            f"no shell script under {scripts_dir} reaches a working-memory write, so the "
+            "transitive vocabulary is underivable and every launch would read as harmless"
+        )
+    return writers
+
+
+def _parse(path: Path):
+    """(tree, docstring ids, comparison-operand ids, source text), or None when the file does
+    not parse.
+
+    Parsed ONCE per file and handed to both analyses: the scan is most of this check's
+    wall time and the precheck lane that runs it has a budget.
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    return tree, _docstring_nodes(tree), _compare_operand_nodes(tree), text
+
+
+def _names_env(tree: ast.AST, docs: set[int], key: str,
+               compared: frozenset[int] | set[int] = frozenset()) -> bool:
+    """True when the file names the environment variable key: as a keyword
+    (dict(os.environ, KEY=...)) or as a string equal to it, which is how a dict key, a
+    subscript (env["KEY"] = ...) and monkeypatch.setenv("KEY", ...) all spell it. PRESENCE is
+    the predicate, not the value: the value is a fixture path no static read can resolve
+    (guard-1802). A string that is a direct operand of a comparison (assert "KEY" not in text)
+    checks what a message SAYS and is skipped when the caller passes the comparison operands."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if any(kw.arg == key for kw in node.keywords):
+                return True
+        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and id(node) not in docs and id(node) not in compared
+                and node.value == key):
+            return True
+    return False
+
+
+def _names_daemon_fixture(tree: ast.AST) -> bool:
+    return any(
+        (isinstance(n, ast.Name) and n.id == DAEMON_FIXTURE_NAME)
+        or (isinstance(n, ast.Attribute) and n.attr == DAEMON_FIXTURE_NAME)
+        for n in ast.walk(tree)
+    )
+
+
+def _hop_isolation_reason(tree: ast.AST, docs: set[int], compared: set[int]) -> str | None:
+    """What redirects the DAEMON hop, and nothing else: RT_DIR or a DaemonFixture.
+
+    Narrower than _isolation_reason on purpose. MIND_AGENT_DIR and BODY_WM_PATH live in the
+    test's own process tree, and the daemon behind the hop is handed neither (see above), so a
+    file that sets only those has isolated nothing a daemon-routed writer can reach.
+    """
+    if _names_env(tree, docs, RT_DIR_REDIRECT_ENV, compared):
+        return RT_DIR_REDIRECT_ENV
+    if _names_daemon_fixture(tree):
+        return DAEMON_FIXTURE_NAME
+    return None
+
+
+def _command_position_writer(text: str, writers: dict[str, str]) -> str | None:
+    """The derived writer script a string would RUN, or None.
+
+    The script must sit at command position in some segment of the string: bare
+    ("fresh-eyes-record-tick.sh"), path-qualified, behind bash or sh, behind VAR=value
+    prefixes, or after a pipe, && or ;. A sentence that merely mentions the name
+    ("see x.sh for details") does not run it.
+    """
+    for segment in _SEGMENT_SPLIT.split(text):
+        tokens = segment.split()
+        while tokens and _ENV_ASSIGN.fullmatch(tokens[0]):
+            tokens = tokens[1:]
+        if tokens and tokens[0] in ("bash", "sh"):
+            tokens = tokens[1:]
+            flags = []
+            while tokens and tokens[0].startswith("-"):
+                flags.append(tokens[0])
+                tokens = tokens[1:]
+            if "-n" in flags:
+                continue    # bash -n only PARSES the script
+        if tokens:
+            name = tokens[0].rsplit("/", 1)[-1]
+            if name in writers:
+                return name
+    return None
+
+
+def _argv_exprs(tree: ast.AST) -> list[ast.AST]:
+    """The ARGV expression of every spawn call: the first argument of subprocess.run / Popen /
+    check_output / check_call / call. The env=, input= and cwd= arguments are not argv: a hook
+    test that feeds command text to a hook on stdin does not run that command."""
+    out: list[ast.AST] = []
+    for node in ast.walk(tree):
+        fn = node.func if isinstance(node, ast.Call) else None
+        if (isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name)
+                and fn.value.id == "subprocess" and fn.attr in _SPAWN_ATTRS):
+            out.extend(node.args[:1] or [kw.value for kw in node.keywords if kw.arg == "args"])
+    return [a for a in out if not _is_syntax_check(a)]
+
+
+def _is_syntax_check(argv: ast.AST) -> bool:
+    """An argv list carrying -n is bash -n: it parses the script and never runs it."""
+    return (isinstance(argv, (ast.List, ast.Tuple))
+            and any(isinstance(e, ast.Constant) and e.value == "-n" for e in argv.elts))
+
+
+def _parametrize_names(deco: ast.expr) -> set[str]:
+    """The argument names a pytest.mark.parametrize decorator binds: "a,b" or ["a", "b"]."""
+    if not (isinstance(deco, ast.Call) and isinstance(deco.func, ast.Attribute)
+            and deco.func.attr == "parametrize" and len(deco.args) >= 2):
+        return set()
+    spec = deco.args[0]
+    if isinstance(spec, ast.Constant) and isinstance(spec.value, str):
+        return {n.strip() for n in spec.value.split(",") if n.strip()}
+    if isinstance(spec, (ast.List, ast.Tuple)):
+        return {e.value for e in spec.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+    return set()
+
+
+def _launched_writers(tree: ast.AST, writers: dict[str, str]) -> set[str]:
+    """The derived writer scripts this file LAUNCHES: their names reach a spawn call's argv.
+
+    SEEDS are the string constants that put a writer script at command position. A variable
+    CARRIES the writer scripts of whatever is
+    assigned to it, iterated into it by a for, or bound to it by a parametrize, to a
+    fixpoint. A script is launched when a seed or a carrying variable sits inside an argv.
+    What a path's CONTENT yields (read_text, exists, stat) is data and carries nothing:
+    reading a script's source to pin a line does not run it.
+    """
+    argv = _argv_exprs(tree)
+    if not argv:
+        return set()
+    # A file the test WRITES (a stub or stand-in installed in a sandbox) is not the script.
+    installed: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _INSTALL_ATTRS and isinstance(node.func.value, ast.Name)):
+            installed.add(node.func.value.id)
+    seeds: dict[int, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            name = _command_position_writer(node.value, writers)
+            if name is not None:
+                seeds[id(node)] = name
+    if not seeds:
+        return set()
+    bindings: list[tuple[set[str], ast.AST]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            bindings.append(({t.id for t in node.targets if isinstance(t, ast.Name)}, node.value))
+        elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            bindings.append(({node.target.id}, node.iter))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for deco in node.decorator_list:
+                if _parametrize_names(deco):
+                    bindings.append((_parametrize_names(deco), deco.args[1]))
+    carries: dict[str, set[str]] = {}
+
+    def held_by(expr: ast.AST) -> set[str]:
+        found: set[str] = set()
+        stack = [expr]
+        while stack:
+            n = stack.pop()
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                    and n.func.attr in _CONTENT_ATTRS):
+                continue
+            if id(n) in seeds:
+                found.add(seeds[id(n)])
+            elif isinstance(n, ast.Name) and n.id in carries and n.id not in installed:
+                found |= carries[n.id]
+            stack.extend(ast.iter_child_nodes(n))
+        return found
+
+    changed = True
+    while changed:
+        changed = False
+        for targets, value in bindings:
+            held = held_by(value)
+            for t in targets:
+                if held - carries.setdefault(t, set()):
+                    carries[t] |= held
+                    changed = True
+    launched: set[str] = set()
+    for expr in argv:
+        launched |= held_by(expr)
+    return launched
+
+
+def analyze_transitive(path: Path, writers: dict[str, str],
+                       parsed: object = _UNPARSED) -> tuple[list[str], str]:
+    """(the derived writer scripts this file launches, its verdict).
+
+    none          launches no derived writer script
+    hop-isolated  launches one, and RT_DIR or a DaemonFixture redirects the daemon hop
+    claimed       launches one and sets BODY_WM_PATH, which no daemon reads (GATED)
+    unverified    launches one and claims nothing (counted, never gated)
+    """
+    if parsed is _UNPARSED:
+        parsed = _parse(path)
+    if parsed is None:
+        return [], "none"
+    tree, docs, compared, text = parsed
+    if not any(name in text for name in writers):
+        return [], "none"
+    launched = sorted(_launched_writers(tree, writers))
+    if not launched:
+        return [], "none"
+    if _hop_isolation_reason(tree, docs, compared):
+        return launched, "hop-isolated"
+    if _names_env(tree, docs, WM_DECOY_ENV, compared):
+        return launched, "claimed"
+    return launched, "unverified"
+
 
 # --- Shell surface () ---------------------------------------------
 # The .py glob below used to be the whole check, so all 36 shell tests under
@@ -328,8 +653,8 @@ def _wm_py_write_call(tree: ast.AST, write_subcommands: set[str]) -> bool:
     return False
 
 
-def analyze(path: Path, roster: set[str],
-            write_subcommands: set[str]) -> tuple[list[str], str | None]:
+def analyze(path: Path, roster: set[str], write_subcommands: set[str],
+            parsed: object = _UNPARSED) -> tuple[list[str], str | None]:
     """Return (the live-roster agent names this file binds, if it also writes WM;
     the isolation mechanism that keeps those writes off them, or None).
 
@@ -337,12 +662,11 @@ def analyze(path: Path, roster: set[str],
     either) but still returns the PAIR main() unpacks: the bare `[]` it used to
     return crashed the whole check with a ValueError (g-374-628-a fresh-eyes).
     """
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-    except SyntaxError:
+    if parsed is _UNPARSED:
+        parsed = _parse(path)
+    if parsed is None:
         return [], None
-    docs = _docstring_nodes(tree)
-    compared = _compare_operand_nodes(tree)
+    tree, docs, compared, _text = parsed
 
     writes_wm = _wm_py_write_call(tree, write_subcommands)
     bound: set[str] = set()
@@ -442,27 +766,15 @@ def _isolation_reason(tree: ast.AST, docs: set[int]) -> str | None:
     requiring a resolvable literal would make the exemption unreachable for
     every real caller — the over-narrow-predicate failure of guard-1802, where
     a live candidate set of zero stood against 28 real goals.
-    """
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            for k in node.keys:
-                if isinstance(k, ast.Constant) and k.value == AGENT_DIR_REDIRECT_ENV:
-                    return AGENT_DIR_REDIRECT_ENV
-        elif isinstance(node, ast.Assign):
-            for tgt in node.targets:
-                if (isinstance(tgt, ast.Subscript) and isinstance(tgt.slice, ast.Constant)
-                        and tgt.slice.value == AGENT_DIR_REDIRECT_ENV):
-                    return AGENT_DIR_REDIRECT_ENV
-        elif (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in docs and node.value == AGENT_DIR_REDIRECT_ENV):
-            # monkeypatch.setenv("MIND_AGENT_DIR", ...) and friends.
-            return AGENT_DIR_REDIRECT_ENV
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id == DAEMON_FIXTURE_NAME:
-            return DAEMON_FIXTURE_NAME
-        if isinstance(node, ast.Attribute) and node.attr == DAEMON_FIXTURE_NAME:
-            return DAEMON_FIXTURE_NAME
+    A THIRD lever, RT_DIR, is recognised as well (g-115-6065): it points the wrappers at a
+    different daemon, so a write that goes through the daemon hop cannot reach the live one.
+    """
+    for key in (AGENT_DIR_REDIRECT_ENV, RT_DIR_REDIRECT_ENV):
+        if _names_env(tree, docs, key):
+            return key
+    if _names_daemon_fixture(tree):
+        return DAEMON_FIXTURE_NAME
     return None
 
 
@@ -573,6 +885,16 @@ def main(argv: list[str]) -> int:
         print("  An unrecognised write route must not read as 'no write happened'.")
         return 2
 
+    # Same fail-loud contract, one level further down: wm.py's verbs say what a write LOOKS
+    # like, and this says which scripts REACH one. A test that launches such a script writes
+    # working memory without naming a writer ().
+    try:
+        writers = transitive_wm_writers(SCRIPTS_DIR, write_subcommands)
+    except Exception as exc:
+        print(f"FAIL: could not derive the transitive WM writers — {exc}")
+        print("  A script that reaches a writer one level down must not read as 'no write happened'.")
+        return 2
+
     # Same fail-loud contract, one axis further out (outcome 4): the roster says
     # WHO a write could reach, the vocabulary what a write LOOKS like, and this
     # says WHERE we are entitled to look. A PASS from a check that silently
@@ -592,17 +914,31 @@ def main(argv: list[str]) -> int:
     per_dir: list[tuple[Path, int]] = []
     redirect_exempted = 0
     exempt_reasons: dict[str, int] = {}
+    t_launching = 0
+    t_isolated = 0
+    t_unverified = 0
+    t_claimed: list[tuple[Path, list[str]]] = []
     for scan_dir in scan_dirs:
         dir_scanned = 0
         for p in sorted(scan_dir.glob("*.py")):
             scanned += 1
             dir_scanned += 1
-            bad, isolation = analyze(p, roster, write_subcommands)
+            parsed = _parse(p)
+            bad, isolation = analyze(p, roster, write_subcommands, parsed)
             if isolation:
                 redirect_exempted += 1
                 exempt_reasons[isolation] = exempt_reasons.get(isolation, 0) + 1
             if bad:
                 offenders.append((p, bad))
+            launched, verdict = analyze_transitive(p, writers, parsed)
+            if launched:
+                t_launching += 1
+                if verdict == "hop-isolated":
+                    t_isolated += 1
+                elif verdict == "claimed":
+                    t_claimed.append((p, launched))
+                else:
+                    t_unverified += 1
         per_dir.append((scan_dir, dir_scanned))
 
     # What widening the scan surface newly bought, stated as a number rather
@@ -647,6 +983,9 @@ def main(argv: list[str]) -> int:
         detail = "none"
     print(f"isolation-exempted: {redirect_exempted} file(s) bind a live-roster agent "
           f"and write WM, but the write cannot reach it ({detail})")
+    print(f"transitive-scanned: {len(writers)} writer script(s) derived at check time; "
+          f"{t_launching} file(s) launch one: {t_isolated} hop-isolated, {len(t_claimed)} claim "
+          f"isolation they lack, {t_unverified} unverified (counted, not gated)")
     print(f"shell-scanned: {shell_scanned} file(s), "
           f"{shell_exempted} matching but allowlisted to an owning goal")
     if scanned == 0 and shell_scanned == 0:
@@ -680,7 +1019,17 @@ def main(argv: list[str]) -> int:
               f"reading as coverage. Delete them:")
         for name, goal in stale_allowlist:
             print(f"  - {name} (was owned by {goal})")
-    if offenders or shell_offenders or stale_allowlist:
+    if t_claimed:
+        print(f"FAIL: {len(t_claimed)} test file(s) claim WM isolation with {WM_DECOY_ENV} but launch "
+              f"a script that writes WM through the daemon, and nothing redirects the daemon hop:")
+        for p, names in t_claimed:
+            shown = p.relative_to(PROJECT_ROOT) if PROJECT_ROOT in p.parents else p
+            print(f"  - {shown} -> launches {', '.join(names)}")
+        print(f"  {WM_DECOY_ENV} does not reach the process that performs the write: for these scripts")
+        print("  that is the daemon, which is handed only the agent name, the session id and")
+        print(f"  the tenant. Point {RT_DIR_REDIRECT_ENV} at a tmp dir whose daemon.port names a recording")
+        print("  fake (guard-1547, g-115-6065), or run the script against a DaemonFixture.")
+    if offenders or shell_offenders or stale_allowlist or t_claimed:
         return 1
     print("PASS: no test writes working memory for a live-roster agent.")
     return 0

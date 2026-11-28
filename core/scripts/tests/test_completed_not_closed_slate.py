@@ -365,6 +365,9 @@ def test_hold_ledger_is_keyed_by_acting_agent_not_queried_holder(
         return tmp_path / f"ledger-{agent}.jsonl"
 
     monkeypatch.setattr(m, "holds_path", _fake_holds_path)
+    # --hold reads the goal through the live query wrapper, which refuses a fixture
+    # id on a box without the runner claim; _run_hold below patches it the same way.
+    monkeypatch.setattr(m, "_load_one", lambda g, t: {"goal_id": g, "outcome_note": ""})
     monkeypatch.setenv("MIND_AGENT", "alpha")
     monkeypatch.setenv("MIND_SID", "cd5fd3b9")
 
@@ -407,6 +410,7 @@ def test_own_lane_hold_behaviour_is_unchanged(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(m, "holds_path",
                         lambda agent: (seen.append(agent),
                                        tmp_path / f"ledger-{agent}.jsonl")[1])
+    monkeypatch.setattr(m, "_load_one", lambda g, t: {"goal_id": g, "outcome_note": ""})
     monkeypatch.setenv("MIND_AGENT", "alpha")
     monkeypatch.setenv("MIND_SID", "cd5fd3b9")
     monkeypatch.setattr("sys.argv", ["cnc", "--hold", "g-9-01", "--reason", "own lane"])

@@ -115,7 +115,7 @@ if [ "${FENCE_ROLE:-}" = "worker" ]; then
         # MIND_SID on both writes below: a Stop hook carries CLAUDECODE but never
         # MIND_SID, so the subagent write guard would refuse them as an unmarked
         # harness writer (; core/config/conventions/subagent-write-census.md).
-        printf '%s\n' "${AGENT} worker Body ${HOOK_SID} on $(uname -n 2>/dev/null) PARKED by the worker loop-exhaustion fence (g-115-11083): ${W_REASON}. Resumable: its first re-poll is due on the short stall-park interval and it resumes on its next claim. A stall-park is a defect signal -- the Body kept ending turns while holding no claim." \
+        printf '%s\n' "LOOP-STALL: ${AGENT} worker Body ${HOOK_SID} on $(uname -n 2>/dev/null) PARKED by the worker stall fence (g-115-11083): ${W_REASON}. Resumable: its first re-poll is due on the short stall-park interval and it resumes on its next claim. A stall-park is a defect signal -- the Body kept ending turns while holding no claim." \
             | MIND_SID="$HOOK_SID" bash "$SCRIPT_DIR/board-post.sh" --channel coordination --type finding \
                 --tags "worker-stall,body-parked,loop-exhaustion-fence" >&2 \
             || echo "[loop-exhaustion-fence] WARN: board post failed; the stop-reason record still alerts" >&2
@@ -191,7 +191,7 @@ case "$VERDICT" in
         echo "[loop-exhaustion-fence] WARN: stop decided (${REASON}) but session-signal-set failed; reverted stop-target-mode. Loop continues." >&2
         exit 0
     fi
-    printf '%s loop-exhaustion-fence stop agent=%s sid=%s verdict=%s\n' \
+    printf '%s LOOP-STALL: fence stop agent=%s sid=%s verdict=%s\n' \
         "$(date +%Y-%m-%dT%H:%M:%S)" "$AGENT" "${HOOK_SID:-}" "$VERDICT_JSON" \
         >> "$SESSION_DIR/loop-exhaustion-fence.log" 2>/dev/null || true
     echo "LOOP-STALL STOP: ${REASON}. stop-requested is now SET (target mode: assistant). Your next action is the ordinary graceful stop at Phase -1.4 — complete in-flight obligations and stop. This was decided by a script gate, not by you."

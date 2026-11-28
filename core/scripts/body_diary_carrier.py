@@ -178,6 +178,22 @@ def append_row(agent_name: str, sid: str, line: str, world_dir=None) -> bool:
     return push(path)
 
 
+def _valid_lines(raw: bytes) -> list[str]:
+    """The stripped lines of `raw` that parse as JSON. A torn or partial line is
+    skipped so it cannot strand the rest of the file."""
+    out: list[str] = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            json.loads(line)
+        except Exception:  # noqa: BLE001
+            continue
+        out.append(line)
+    return out
+
+
 def read_carrier_lines(agent_name: str, world_dir=None, backend=None) -> list[str]:
     """All of an agent's worker-Body carrier rows, authoritative-first per file.
 
@@ -243,13 +259,41 @@ def read_carrier_lines(agent_name: str, world_dir=None, backend=None) -> list[st
                 continue
         if raw is None:
             continue
-        for line in raw.decode("utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:  # a torn/partial line must not strand the rest of the file
-                json.loads(line)
-            except Exception:  # noqa: BLE001
-                continue
-            out.append(line)
+        out.extend(_valid_lines(raw))
     return out
+
+
+def read_body_lines(agent_name: str, sid: str, world_dir=None,
+                    backend: object = "unset") -> tuple[list[str], str]:
+    """ONE Body's carrier rows, with where they were read from ().
+
+    Returns `(rows, provenance)`. Provenance is `authoritative` (read from the
+    store of record), `absent` (the store has no such object), `local-mirror`
+    (the store did not answer, so these are this box's bytes) or `error`.
+    Read a MISS under the last two as unmeasured, never as the store saying
+    "no rows". Never raises. A `sid` that is not a plain file name is refused.
+    """
+    if not agent_name or not sid or "/" in sid or "\\" in sid or sid.startswith("."):
+        return [], "error"
+    try:
+        path = carrier_path(agent_name, sid, world_dir).resolve()
+    except (ImportError, OSError, TypeError, ValueError):
+        return [], "error"
+    if backend == "unset":
+        try:
+            from storage_backend import get_backend
+
+            backend = get_backend()
+        except Exception:  # noqa: BLE001 — degrade to the local copy
+            backend = None
+    if backend is not None:
+        try:
+            return _valid_lines(backend.read_authoritative_bytes(path)), "authoritative"
+        except FileNotFoundError:
+            return [], "absent"
+        except Exception:  # noqa: BLE001 — store did not answer: local copy
+            pass
+    try:
+        return _valid_lines(path.read_bytes()), "local-mirror"
+    except OSError:
+        return [], "error"

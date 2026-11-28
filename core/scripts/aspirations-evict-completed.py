@@ -26,6 +26,9 @@ WHAT IS EVICTED
     - status in TERMINAL_STATUSES (completed | skipped | expired | decomposed |
       superseded)
     - NOT recurring (recurring goals never terminate; they stay live forever)
+    - NOT named by a non-terminal goal's description just before a note field, as
+      in the residual carrier's "Read <id>'s outcome_note" (_pointed_at): an
+      evicted record can no longer be read for that note
     - its terminal date (completed_at | completed_date | last_modified) is MORE
       than --age-days ago (default 45 — well beyond completion-report lookback
       (~7d), reflection lookback, and trajectory's velocity window (last 5), so
@@ -150,11 +153,58 @@ def _terminal_dt(goal: dict):
     return None
 
 
-def _eligible(goal: dict, cutoff: datetime) -> bool:
-    """True iff this goal should be evicted (aged, terminal, non-recurring)."""
+# A live goal that names another goal right before a note field needs that record kept,
+# because an evicted record is kept nowhere queryable (WHERE THE RECORDS GO above). The
+# worst case is the residual carrier (gates/residual_work.py successor_description),
+# whose whole spec is its clause plus "Read <id>'s outcome_note for full context".
+# Measured 2026-11-27: 19 of 25 open carriers pointed at an evicted parent (one was
+# claimed and released 9 times; one Body spent 3 h searching archives for a note no
+# store held), and open goals named 125 gone records right before a note field. Every
+# text value of the record is scanned, not only the description (guard-7780: a spare
+# scan that skipped progress_note missed 98 of 197 pinned targets). Only open goals pin:
+# a terminal goal executes nothing. An id written AFTER the field ("the outcome_note of
+# <id>") is not caught.
+_NOTE_FIELD_RE = re.compile(r"outcome_note|progress_note")
+_GOAL_ID_IN_TEXT_RE = re.compile(r"\bg-\d+-\d+(?:-[a-z]\b)?")  # _GOAL_SEQ_RE's grammar, unanchored
+_NOTE_POINTER_WINDOW = 60  # chars before the field name that are searched for ids
+
+
+def _text_values(obj):
+    """Every string value inside a goal record (keys are skipped: a field NAME such as
+    "progress_note" is not a pointer)."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from _text_values(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _text_values(v)
+
+
+def _pointed_at(items) -> set:
+    """Goal ids that a NON-terminal goal's text names within _NOTE_POINTER_WINDOW chars
+    before a note field. Such a goal stays live until every goal naming it is terminal."""
+    out = set()
+    for asp in items:
+        for g in asp.get("goals", []) or []:
+            if g.get("status") in TERMINAL_STATUSES:
+                continue
+            for text in _text_values(g):
+                for m in _NOTE_FIELD_RE.finditer(text):
+                    out.update(_GOAL_ID_IN_TEXT_RE.findall(
+                        text[max(0, m.start() - _NOTE_POINTER_WINDOW):m.start()]))
+    return out
+
+
+def _eligible(goal: dict, cutoff: datetime, keep=frozenset()) -> bool:
+    """True iff this goal should be evicted (aged, terminal, non-recurring, and not in
+    `keep`, the ids live goals name before a note field: _pointed_at)."""
     if goal.get("recurring"):
         return False
     if goal.get("status") not in TERMINAL_STATUSES:
+        return False
+    if goal.get("id") in keep:
         return False
     dt = _terminal_dt(goal)
     if dt is None:
@@ -559,6 +609,7 @@ def _plan(items, cutoff):
     grand_n = 0
     grand_bytes = 0
     violations = []
+    keep = _pointed_at(items)
     for asp in items:
         v = _conservation_violation(asp)
         if v:
@@ -568,7 +619,7 @@ def _plan(items, cutoff):
         n = 0
         freed = 0
         for g in asp.get("goals", []) or []:
-            if _eligible(g, cutoff):
+            if _eligible(g, cutoff, keep):
                 n += 1
                 freed += len(json.dumps(g, ensure_ascii=True))
         if n:
@@ -586,6 +637,7 @@ def _make_evictor(cutoff):
     def _evict(items):
         before = {asp.get("id", f"#{i}"): _metric_fingerprint(asp)
                   for i, asp in enumerate(items)}
+        keep = _pointed_at(items)  # from this locked, force-fresh read
         for asp in items:
             v = _conservation_violation(asp)
             if v:
@@ -598,7 +650,7 @@ def _make_evictor(cutoff):
             goals = asp.get("goals", []) or []
             kept = []
             for g in goals:
-                if _eligible(g, cutoff):
+                if _eligible(g, cutoff, keep):
                     _bump_census(asp, g.get("status"), g.get("id"))
                     _bump_closer_role(asp, g)
                     _bump_superseded_by(asp, g)

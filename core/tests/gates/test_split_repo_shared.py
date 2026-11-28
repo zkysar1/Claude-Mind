@@ -7,10 +7,22 @@ when containment was asked against the default branch. `completed-not-committed
 registry-blind. Both now share `core/scripts/_split_repo.py`.
 
 What these tests pin, in priority order:
-  1. FAIL-CLOSED. Every unreadable input yields the EMPTY set, so every caller
-     falls through to its default-branch behaviour. Widening on an unreadable
-     registry would turn a close gate into a rubber stamp, silently, in the
-     dangerous direction — so this is the invariant with the most cases.
+  1. FAIL-CLOSED. Every input that does not yield a registry table yields the
+     EMPTY set, so every caller falls through to its default-branch behaviour.
+     Widening on a registry we could not read would turn a close gate into a
+     rubber stamp, silently, in the dangerous direction — so this is the
+     invariant with the most cases. It holds for three different failures, and
+     each has its own test under its own name (g-115-9795: a test called
+     "unreadable" that built an ABSENT registry stood in for the UNDECODABLE
+     one, and that is what hid the escape):
+       ABSENT       there is no world or no file: nothing to open.
+       UNDECODABLE  the file is there and its bytes are not UTF-8. The one that
+                    escaped, because UnicodeDecodeError is a ValueError and
+                    not an OSError.
+       UNPARSEABLE  it decodes and holds no registry table to read.
+     The same invariant bounds the table (it ends at the next heading of ANY
+     level) and the cell (Split? counts only when it is exactly yes): a loose
+     reading of either widens, and widening is the dangerous direction.
   2. NO DRIFT BETWEEN CONSUMERS. The sweep's published `split_repo_names` and
      the shared parse must agree. That agreement IS the lift; if it can drift,
      nothing was fixed.
@@ -71,6 +83,59 @@ def test_unparseable_table_returns_empty(tmp_path):
     assert split_repo_names(str(tmp_path)) == frozenset()
 
 
+# ABSENT, UNDECODABLE and UNPARSEABLE are three different failures, and each has
+# its own test. ABSENT and UNPARSEABLE always did; UNDECODABLE had none, and it
+# was the one that escaped (): UnicodeDecodeError subclasses
+# ValueError, not OSError, so a registry that EXISTS but is not UTF-8 raised out
+# of split_repo_names instead of returning the empty set.
+_SHAPED = "\n".join([
+    "# Doc",
+    "",
+    "## Split-Repo Registry",
+    "",
+    "| Repo | Split? | Since | Notes |",
+    "|---|---|---|---|",
+    "| `Alpha-App` | **YES** | 2026-01-01 | a dev lane @@NOTE@@ |",
+    "| `Beta-App` | no | 2026-01-01 | single-branch flow stands |",
+    "",
+    "## Next Section",
+    "",
+])
+# Not UTF-8: a cp1252 save turns smart quotes into lone 0x93 / 0x94 bytes, which
+# is how a markdown convention acquires them.
+_NOT_UTF8 = b"\x93smart\x94"
+
+
+def _shaped_registry_bytes(note: bytes) -> bytes:
+    """The registry in the live shape (four columns, a bold YES cell) with
+    `note` spliced into the Alpha-App row's notes cell, as raw bytes."""
+    head, tail = _SHAPED.split("@@NOTE@@")
+    return head.encode("utf-8") + note + tail.encode("utf-8")
+
+
+def _write_registry_bytes(root: Path, raw: bytes) -> Path:
+    conv = root / "conventions"
+    conv.mkdir(parents=True, exist_ok=True)
+    (conv / "sdlc-environments.md").write_bytes(raw)
+    return root
+
+
+def test_undecodable_registry_returns_empty(tmp_path):
+    raw = _shaped_registry_bytes(_NOT_UTF8)
+    # The isolating precondition: the file really cannot be decoded.
+    with pytest.raises(UnicodeDecodeError):
+        raw.decode("utf-8")
+    # Control: the same table with the bytes made valid parses to its YES row, so
+    # the empty set below is the decode failure and not a fixture that parses to
+    # nothing.
+    clean = _write_registry_bytes(tmp_path / "clean", _shaped_registry_bytes(b"ok"))
+    assert split_repo_names(str(clean)) == frozenset({"Alpha-App"})
+    # And not errors="replace": that would half-parse the mangled table into the
+    # very set the control returned and call it a registry.
+    corrupt = _write_registry_bytes(tmp_path / "corrupt", raw)
+    assert split_repo_names(str(corrupt)) == frozenset()
+
+
 # ─── 2. the parse itself ─────────────────────────────────────────────────────
 
 def test_parses_yes_rows_only_and_stops_at_next_heading(tmp_path):
@@ -84,6 +149,62 @@ def test_parses_yes_rows_only_and_stops_at_next_heading(tmp_path):
         "",
         "## Next Section",
         "| `Gamma-App` | YES |",
+    ]))
+    assert split_repo_names(str(tmp_path)) == frozenset({"Alpha-App"})
+
+
+# The registry table ends at the NEXT HEADING OF ANY LEVEL, not only at an h2. The
+# live convention keeps `###` sub-sections below the table, and the parser used to
+# read on to the next `##`, so any row there marked YES joined the split set and
+# widened what counts as landed (). Levels 1-6 are all here; h2 is the
+# control that always ended it.
+@pytest.mark.parametrize(
+    "marker", ["#", "##", "###", "####", "#####", "######"],
+    ids=["h1", "h2", "h3", "h4", "h5", "h6"])
+def test_table_ends_at_a_heading_of_any_level(tmp_path, marker):
+    _write_registry(tmp_path, "\n".join([
+        "## Split-Repo Registry",
+        "| Repo | Split? |",
+        "| --- | --- |",
+        "| `Alpha-App` | YES |",
+        "",
+        f"{marker} Below the registry",
+        "| Repo | Split? |",
+        "| --- | --- |",
+        "| `Decoy-App` | YES |",
+    ]))
+    assert split_repo_names(str(tmp_path)) == frozenset({"Alpha-App"})
+
+
+# The Split? cell must BE yes: any case, any whitespace around it, and the bold
+# markers the live table wraps it in. A substring test reads `NOT YES` as yes, the
+# one comparison shape that can only widen, in a module whose whole contract is
+# that a doubt narrows ().
+@pytest.mark.parametrize(
+    "cell", ["**YES**", "YES", "yes", "**Yes**", "*YES*", "  **YES**  "],
+    ids=["bold", "plain", "lower", "bold-title", "italic", "padded"])
+def test_a_cell_that_is_yes_admits_the_repo(tmp_path, cell):
+    _write_registry(tmp_path, "\n".join([
+        "## Split-Repo Registry",
+        "| Repo | Split? |",
+        "| --- | --- |",
+        f"| `Alpha-App` | {cell} |",
+    ]))
+    assert split_repo_names(str(tmp_path)) == frozenset({"Alpha-App"})
+
+
+@pytest.mark.parametrize(
+    "cell",
+    ["NOT YES", "WAS YES, now NO", "YES (pending)", "**YES** (pending)",
+     "**NOT YES**"],
+    ids=["not-yes", "was-yes", "yes-pending", "bold-yes-pending", "bold-not-yes"])
+def test_a_cell_that_is_not_exactly_yes_does_not_admit_the_repo(tmp_path, cell):
+    _write_registry(tmp_path, "\n".join([
+        "## Split-Repo Registry",
+        "| Repo | Split? |",
+        "| --- | --- |",
+        "| `Alpha-App` | **YES** |",  # control: the table parses and this row is admitted
+        f"| `Beta-App` | {cell} |",
     ]))
     assert split_repo_names(str(tmp_path)) == frozenset({"Alpha-App"})
 
@@ -173,14 +294,36 @@ def test_gate_landing_ref_falls_back_when_not_listed(
     assert got != "refs/remotes/origin/dev"
 
 
-def test_gate_landing_ref_falls_back_when_registry_unreadable(
+def test_gate_landing_ref_falls_back_when_registry_absent(
         repo_with_dev, monkeypatch):
-    """Fail-closed end to end: an unreadable registry must leave the gate
-    behaving exactly as it did before this change."""
+    """Fail-closed end to end: an ABSENT registry (there is no world directory
+    to open) must leave the gate behaving exactly as it did before this change.
+    A registry that is present and not UTF-8 is the next test: a different
+    failure, and the one that used to raise."""
     monkeypatch.setenv("WORLD_PATH", "/nonexistent/definitely/not/here")
     uw = _load_by_path("uw_gate3", SCRIPTS / "gates" / "uncommitted_work.py")
     assert uw._repo_landing_ref(repo_with_dev) == uw._repo_default_ref(
         repo_with_dev)
+
+
+def test_gate_landing_ref_falls_back_when_registry_undecodable(
+        repo_with_dev, tmp_path, monkeypatch):
+    """Fail-closed end to end for a registry that is PRESENT and not UTF-8
+    (g-115-9795). The gate catches only what a git probe can raise, so before the
+    shared parse caught UnicodeDecodeError this call raised. The repair belongs in
+    _split_repo, not in a second `except` here: the sweep reads the same parse and
+    has no `except` at all."""
+    world = tmp_path / "world"
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    uw = _load_by_path("uw_gate4", SCRIPTS / "gates" / "uncommitted_work.py")
+    default = uw._repo_default_ref(repo_with_dev)
+    assert default != "refs/remotes/origin/dev"  # the two outcomes differ
+    # Control: decodable, the registry lists the repo and the gate lands on dev.
+    _write_registry_bytes(world, _shaped_registry_bytes(b"ok"))
+    assert uw._repo_landing_ref(repo_with_dev) == "refs/remotes/origin/dev"
+    # The same table with bytes that are not UTF-8: the default ref, and no raise.
+    _write_registry_bytes(world, _shaped_registry_bytes(_NOT_UTF8))
+    assert uw._repo_landing_ref(repo_with_dev) == default
 
 
 # ─── 6. a linked worktree is its main checkout; the world path is an argument ─

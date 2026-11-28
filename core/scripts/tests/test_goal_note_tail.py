@@ -196,6 +196,33 @@ def test_empty_field_does_not_crash_and_reports_zeroes(monkeypatch, capsys):
     assert d["tail"] == ""
 
 
+@pytest.mark.parametrize("field", ["descriptoin", "outcome_note"])
+@pytest.mark.parametrize("mode", [[], ["--json"]])
+def test_absent_field_is_refused_not_read_as_empty(monkeypatch, capsys, field, mode):
+    """: a misspelled name, and a known field the record never got,
+    both used to print as a whole empty field at rc 0."""
+    row = _row("x")
+    del row["outcome_note"]
+    monkeypatch.setattr(gnt._gfa, "read_goal", lambda gid, src: row)
+    rc = gnt.main(["g-000-01", "--field", field] + mode)
+    cap = capsys.readouterr()
+    assert rc == 2
+    assert "this IS the whole field" not in cap.out
+    if mode:
+        d = json.loads(cap.out)
+        assert d["ok"] is False and d["field_present"] is False
+        assert "field_bytes" not in d and "ABSENT" in d["error"]
+    else:
+        assert cap.out == "" and "ABSENT" in cap.err
+
+
+@pytest.mark.parametrize("value", ["", None])
+def test_present_but_empty_field_still_reads_in_human_mode(monkeypatch, capsys, value):
+    rc, out = _run_main(monkeypatch, capsys, _row(value), ["g-000-01"])
+    assert rc == 0
+    assert "field 0 B in 0 block(s)" in out and "this IS the whole field" in out
+
+
 def test_blocks_below_one_is_refused(monkeypatch, capsys):
     monkeypatch.setattr(gnt._gfa, "read_goal", lambda gid, src: _row("x"))
     assert gnt.main(["g-000-01", "--blocks", "0"]) == 2

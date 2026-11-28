@@ -17,6 +17,9 @@ keeps and what it refuses, so that is what these tests pin.
      a key are each refused; --dry-run writes nothing; an entry that passes now is
      written with a warning.
   5. The shell wrapper refuses a call with no goal id.
+  6. A goal with no verification (null or absent) gets the empty lists plus the entry,
+     on the write and the --dry-run path; any other non-object is still refused
+     (g-115-16247).
 
 No test here writes to a goal store.
 """
@@ -303,3 +306,68 @@ def test_the_wrapper_refuses_a_call_with_no_goal_id():
     proc = subprocess.run(bash_cmd(WRAPPER, "--entry-stdin"), input="{}", capture_output=True,
                           text=True, timeout=120)
     assert proc.returncode == 2, proc.stderr
+
+
+# ── 6. a goal that holds no verification () ───────────────────────
+
+def _bare_store(absent=False, **kw):
+    store = _Store(**kw)
+    if absent:
+        del store.goal["verification"]
+    else:
+        store.goal["verification"] = None
+    return store
+
+
+@pytest.mark.parametrize("absent", [False, True], ids=["null", "absent"])
+def test_main_stores_the_entry_on_a_goal_with_no_verification(monkeypatch, capsys, absent):
+    store = _bare_store(absent)
+    rc, out, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == 0, err
+    want = {"outcomes": [], "checks": [], "preconditions": [NEW]}
+    assert store.writes == [want] and store.goal["verification"] == want
+    res = json.loads(out)
+    assert res["action"] == "added" and res["written"] is True and res["confirm_read"] == "agreed"
+    assert PCS.NO_VERIFICATION == {"outcomes": [], "checks": [], "preconditions": []}, "the start must not be mutated"
+
+
+def test_dry_run_on_a_goal_with_no_verification_writes_nothing(monkeypatch, capsys):
+    store = _bare_store()
+    rc, out, err = _main(monkeypatch, capsys, store, NEW, "--dry-run")
+    assert rc == 0, err
+    assert store.writes == [] and store.goal["verification"] is None
+    res = json.loads(out)
+    assert res["action"] == "added" and res["preconditions_ids"] == ["pc-slot"]
+
+
+@pytest.mark.parametrize("value", ["checks: none", ["a"], 7], ids=["string", "list", "number"])
+def test_main_still_refuses_a_verification_that_is_not_an_object(monkeypatch, capsys, value):
+    store = _Store()
+    store.goal["verification"] = value
+    rc, _, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == PCS.RC_FIELD_SHAPE and "not an object" in err
+    assert store.writes == []
+
+
+def test_main_refuses_when_a_verification_appears_before_the_write(monkeypatch, capsys):
+    store = _bare_store()
+    reads = []
+    run = store.run
+
+    def moving(argv, input=None, **kw):
+        if "aspirations-query.sh" in " ".join(str(a) for a in argv):
+            reads.append(1)
+            if len(reads) > 1:
+                store.goal["verification"] = {"outcomes": ["added by a peer"]}
+        return run(argv, input=input, **kw)
+
+    store.run = moving
+    rc, _, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == PCS.RC_CONCURRENT_MODIFICATION and "NOTHING WAS WRITTEN" in err
+    assert store.writes == []
+
+
+def test_the_read_back_stays_strict_on_a_goal_that_had_none(monkeypatch, capsys):
+    store = _bare_store(drop_on_write="checks")
+    rc, _, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == PCS.RC_VERIFY_FAILED and json.loads(err)["pre_verification"] is None

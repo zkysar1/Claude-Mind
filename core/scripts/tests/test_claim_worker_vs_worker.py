@@ -48,13 +48,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from _daemon_fixture import DaemonFixture  # noqa: E402
+from _daemon_fixture import DaemonFixture, aged_claim_stamp  # noqa: E402
 
 GOAL_ID = "g-300-02"
 # The holder is a WORKER Body — deliberately NOT the reducer.
@@ -64,10 +63,6 @@ CLAIMER_SID = "66666666-dddd-eeee-ffff-666666666666"
 # The REDUCER — owns running-session-id, and is neither of the two above.
 REDUCER_SID = "77777777-1111-2222-3333-777777777777"
 STALE_MINUTES = 60
-
-
-def _now() -> str:
-    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _make_world(tmp: Path) -> Path:
@@ -80,7 +75,7 @@ def _make_world(tmp: Path) -> Path:
         "status": "pending", "priority": "MEDIUM", "blocked_by": [],
         "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
         "origin_signal": "user_directive", "participants": ["agent"],
-        "claimed_by": "alpha", "claimed_at": _now(),
+        "claimed_by": "alpha", "claimed_at": aged_claim_stamp(),
         "claimed_by_sid": HOLDER_SID,
     }
     asp = {

@@ -42,6 +42,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -52,9 +53,6 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 # core/scripts -> core -> project root. _paths.py uses the same derivation.
 PROJECT_ROOT = CORE_SCRIPTS.parent.parent
 GATE_PY = CORE_SCRIPTS / "recurring-loop-state-mutate.py"
-
-sys.path.insert(0, str(CORE_SCRIPTS))
-from _paths import agent_dir as _agent_dir  # noqa: E402
 
 
 def _make_wm(agent_dir: Path, loop_state: dict) -> Path:
@@ -71,24 +69,24 @@ def _make_wm(agent_dir: Path, loop_state: dict) -> Path:
     return wm_path
 
 
-def _run_gate(agent_name: str, goal_id: str, outcome: str) -> tuple[int, str, str]:
+def _run_gate(agent_name: str, agent_dir: Path, goal_id: str, outcome: str) -> tuple[int, str, str]:
     """Run the gate as a subprocess. Returns (rc, stdout, stderr).
 
-    _paths.py derives PROJECT_ROOT from its own file location and is NOT
-    overridable via env. So the test agent directory must live at the actual
-    PROJECT_ROOT/<agent_name>; MIND_AGENT then resolves AGENT_DIR correctly.
+    The fixture agent dir lives in a tmp root, never under the live agents/
+    (g-115-9955). The gate reads AGENT_DIR only to check it is set, and finds
+    the working memory through wm.wm_path(), which BODY_WM_PATH below points at
+    the fixture; MIND_AGENT_DIR routes the AGENT_DIR constant there too.
     """
     env = os.environ.copy()
     env["MIND_AGENT"] = agent_name
+    env["MIND_AGENT_DIR"] = str(agent_dir)
     # guard-862 / guard-3375 (): on a worker Body, bash-agent-inject
     # sets BODY_WM_PATH to the LIVE per-Body WM, and wm.wm_path() checks it
     # FIRST — outranking MIND_AGENT entirely. Inheriting it made the gate
     # mutate live Body loop_state and fail all 8 cases against live counters
     # (measured cc-07 2026-08-17). Pin it to the fixture so the subprocess
     # resolves the sandbox WM on every box class.
-    env["BODY_WM_PATH"] = str(
-        _agent_dir(agent_name) / "session" / "working-memory.yaml"
-    )
+    env["BODY_WM_PATH"] = str(agent_dir / "session" / "working-memory.yaml")
 
     proc = subprocess.run(
         [sys.executable, str(GATE_PY), "--goal-id", goal_id, "--outcome", outcome],
@@ -293,15 +291,15 @@ def main() -> int:
 
     for case in CASES:
         cid = case["id"]
-        # _paths.py hardcodes PROJECT_ROOT — the test agent dir MUST live at
-        # the real project root. Use a session-unique name + cleanup in finally.
+        # A tmp root per case (see _run_gate); removed in finally.
         agent_name = f"_mw1-test-{uuid.uuid4().hex[:8]}"
-        agent_dir = _agent_dir(agent_name)
+        tmp_root = Path(tempfile.mkdtemp(prefix="mw1-test-"))
+        agent_dir = tmp_root / "agents" / agent_name
         agent_dir.mkdir(parents=True, exist_ok=True)
 
         try:
             wm_path = _make_wm(agent_dir, case["initial"])
-            rc, stdout, stderr = _run_gate(agent_name, case["goal_id"], case["outcome_in"])
+            rc, stdout, stderr = _run_gate(agent_name, agent_dir, case["goal_id"], case["outcome_in"])
 
             if rc != 0:
                 failures.append(
@@ -346,8 +344,7 @@ def main() -> int:
                     f"goals={actual['goals_completed']}"
                 )
         finally:
-            # Clean up the test agent dir under PROJECT_ROOT regardless of pass/fail.
-            shutil.rmtree(agent_dir, ignore_errors=True)
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
     print()
     if failures:

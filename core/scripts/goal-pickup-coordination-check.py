@@ -1153,6 +1153,18 @@ def _read_goal(source, goal_id):
     return None
 
 
+def _lane_trace_advisory(goal_id, goal):
+    """The PM-first lane-trace line the loop seat owes for this pick, or None (). This probe names the
+    pick in its own call before the claim, so the trace can still precede the claim. Fail-open."""
+    try:
+        import lane_trace
+        tags = (goal.get("tags") or []) if goal else None
+        return lane_trace.pickup_hint(goal_id, os.environ.get("MIND_AGENT", ""), tags=tags)
+    except Exception as e:
+        print(f"[goal-pickup-coord] lane-trace check skipped: {e}", file=sys.stderr)
+        return None
+
+
 # Bound for the count-limited walk that REPLACED `--since` in every probe
 # below (). Sized against measured volume in this repo on 2026-08-20:
 # 519 commits in the busiest 48h window, 1562 in 168h (the widest default,
@@ -2592,6 +2604,7 @@ def main():
                                matched_uncommitted=matched_uncommitted,
                                partner_in_flight=partner_in_flight,
                                board_hits=board_hits, product=product)
+    lane_trace_line = _lane_trace_advisory(args.goal_id, goal)
 
     result = {
         "shipped_verdict": shipped_verdict,
@@ -2628,6 +2641,8 @@ def main():
         "partner_in_flight": partner_in_flight,
         "recent_partners": partners,
         "advisory": advisory,
+        # Emitted on every run (guard-5271): null = no trace owed, or not this seat.
+        "lane_trace_advisory": lane_trace_line,
         "now": dt.datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -2684,7 +2699,9 @@ def main():
                    "product_repos_scanned": len(product["repos_scanned"]),
                    "shipped_verdict": shipped_verdict,
                    "own_goal_commits": len(own_commits),
-                   "partner_in_flight": bool(partner_in_flight)})
+                   "partner_in_flight": bool(partner_in_flight),
+                   # Lets the lane-trace re-measure join a pick to whether the hint printed.
+                   "lane_trace_owed": bool(lane_trace_line)})
     except Exception:
         pass  # best-effort; telemetry must never change the advisory verdict
 
@@ -2708,6 +2725,9 @@ def main():
             print("  " + advisory)
     else:
         print(json.dumps(result, indent=2))
+    if lane_trace_line:
+        sys.stdout.flush()
+        print(lane_trace_line, file=sys.stderr)
     return 0
 
 

@@ -33,6 +33,12 @@ the defer's own clause:
              commit c8c0a23)".
   UNLANDED   the same clause says that artifact has NOT landed: open, unmerged,
              not yet merged/deployed/on main, to be merged, awaiting merge, draft.
+             A `precondition_unmet:` defer states its gate first, so there a PR is
+             also unlanded when its merge is a predicate id in the leading id list
+             ("precondition_unmet:pr1014-merged"), or when the first clause names
+             it, the record stores its merge as a pr_merged precondition, and the
+             clause does not say it merged. g-374-2365 waited 9 days on that
+             text and its own draft PR 1014 (2026-11-28).
 
 WHY BOTH, MEASURED — the goal filing called the ownership match alone
 "zero-judgement, no false-positive surface". That was falsified on the live
@@ -145,6 +151,14 @@ _UNLANDED_RE = re.compile(
 _GRANT_VERB_RE = re.compile(
     r"\b(merge|merges|merging|push|pushes|pushing|deploy|deploys|deploying|"
     r"release|releases|releasing|roll ?back|rolls back|rolling back)\b", re.I)
+# A stored-wait defer names its unmet gate first: "precondition_unmet:pr1014-merged"
+# or "precondition_unmet: PR 945 (...) goes in only at its TURN". The leading id
+# list is comma-joined ids before any free text; a PR-merge predicate id in it is a
+# PR the defer says has not merged (, 2026-11-28).
+_PRECOND_PREFIX_RE = re.compile(r"\s*precondition_unmet:\s*", re.I)
+_PRECOND_ID_LIST_RE = re.compile(r"[A-Za-z0-9][\w.-]*(?:\s*,\s*[A-Za-z0-9][\w.-]*)*")
+_PR_WAIT_ID_RE = re.compile(r"(?:^|[-_])pr[-_]?(\d{2,6})[-_](?:merged|landed)(?=$|[-_])", re.I)
+_LANDED_RE = re.compile(r"\b(?:merged|landed|deployed|released)\b", re.I)
 
 
 def _empty(skip_reason: Optional[str] = None) -> Dict[str, Any]:
@@ -275,6 +289,33 @@ def record_bindings(goal_id: str, refs: Dict[str, List[str]],
     return out
 
 
+def _wait_id_prs(body: str) -> Dict[str, str]:
+    """PR number -> id, for each PR-merge predicate id in the leading id list of a
+    precondition_unmet: defer. Ids later in the text are history, not the gate."""
+    m = _PRECOND_PREFIX_RE.match(body)
+    ids = _PRECOND_ID_LIST_RE.match(body, m.end()) if m else None
+    out: Dict[str, str] = {}
+    for tok in re.split(r"\s*,\s*", ids.group(0)) if ids else []:
+        w = _PR_WAIT_ID_RE.search(tok)
+        if w:
+            out.setdefault(w.group(1), tok)
+    return out
+
+
+def _stored_pr_waits(goal_record: Any) -> Dict[str, str]:
+    """PR number -> id of each pr_merged entry in the record's verification.preconditions."""
+    v = goal_record.get("verification") if isinstance(goal_record, dict) else None
+    pcs = v.get("preconditions") if isinstance(v, dict) else None
+    out: Dict[str, str] = {}
+    for p in pcs if isinstance(pcs, list) else []:
+        if not isinstance(p, dict) or p.get("type") != "pr_merged":
+            continue
+        pr = str(p.get("pr", "")).strip()
+        if pr.isdigit():
+            out.setdefault(pr, str(p.get("id") or "pr_merged"))
+    return out
+
+
 def _probe_citation_re():
     try:
         from .defer_routing_target import _PROBE_CITATION_RE
@@ -311,17 +352,36 @@ def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, A
         if goal_record is None:
             result["skip_reason"] = "no goal record supplied; lane 2 skipped"
         else:
-            bound = {b["key"]: b for b in record_bindings(
-                goal_id, external_refs(body), goal_record)}
+            refs = external_refs(body)
+            wait_ids = _wait_id_prs(body)
+            stored = _stored_pr_waits(goal_record) if _PRECOND_PREFIX_RE.match(body) else {}
+            refs["prs"] = sorted(set(refs["prs"]) | set(wait_ids), key=int)
+            bound = {b["key"]: b for b in record_bindings(goal_id, refs, goal_record)}
+            brk = _CLAUSE_BREAK_RE.search(body)
+            first_end = brk.start() if brk else len(body)
             for m in list(_PR_RE.finditer(body)) + list(_SHA_RE.finditer(body)):
                 key = m.group(1) if m.re is _PR_RE else m.group(0).lower()
                 b = bound.get(key)
                 if b is None or any(x["key"] == key for x in result["bindings"]):
                     continue
                 clause = _clause(body, m.start(), m.end())
-                if _UNLANDED_RE.search(clause):
-                    result["bindings"].append(
-                        dict(b, defer_clause=" ".join(clause.split())[:240]))
+                extra = {}
+                if not _UNLANDED_RE.search(clause):
+                    # The first clause of a stored-wait defer states its gate; when
+                    # the record stores this PR's merge as the wait and the clause
+                    # does not say it merged, the PR is the unlanded gate.
+                    if not (m.re is _PR_RE and key in stored and m.start() < first_end
+                            and not _LANDED_RE.search(clause)):
+                        continue
+                    extra = {"wait": stored[key]}
+                result["bindings"].append(
+                    dict(b, defer_clause=" ".join(clause.split())[:240], **extra))
+            for key, tok in wait_ids.items():
+                b = bound.get(key)
+                if b is None or any(x["key"] == key for x in result["bindings"]):
+                    continue
+                result["bindings"].append(dict(
+                    b, defer_clause=" ".join(_clause(body, 0, 0).split())[:240], wait=tok))
         # Decision first, prose second (guard-3803).
         result["refuse"] = bool(result["artifacts"] or result["bindings"])
     except Exception:
@@ -340,7 +400,9 @@ def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, A
                              + a["clause"] + "\"")
             for b in result["bindings"]:
                 lines.append("  - the defer names " + b["ref"] + " as unlanded (\""
-                             + b["defer_clause"] + "\"), and this goal's own "
+                             + b["defer_clause"] + "\""
+                             + (", stored wait " + b["wait"] if b.get("wait") else "")
+                             + "), and this goal's own "
                              + b["field"] + " ties it to " + b["token"] + ": \""
                              + b["clause"] + "\"")
             lines.append("Two legal responses: (1) LAND IT — merge, push or "

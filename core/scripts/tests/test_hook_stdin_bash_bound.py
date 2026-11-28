@@ -48,6 +48,7 @@ HOOKS = (
     "uncommitted-edits-record.sh",
     "zakcode-session-end-hook.sh",
     "parked-body-gate.sh",   # both modes, in bash before Python: `stamp` reads the prompt, the bare PreToolUse call reads the session id (early exit)
+    "assistant-carrier-hook.sh",   # the Stop hook that publishes an assistant seat's commits ()
 )
 # The exit status each end-to-end hook is documented to return on an empty payload. zakcode's is the "skipped" exit 2 its header lists.
 E2E_RC = {
@@ -56,6 +57,7 @@ E2E_RC = {
     "user-prompt-retrieval-inject.sh": 0,
     "uncommitted-edits-record.sh": 0,
     "zakcode-session-end-hook.sh": 2,
+    "assistant-carrier-hook.sh": 0,
 }
 
 # A stdin read that has no file operand: `$(cat)`, `"$(cat)" || exit 1`, `$(cat 2>/dev/null)`, `$(cat 2>/dev/null || echo "{}")`.

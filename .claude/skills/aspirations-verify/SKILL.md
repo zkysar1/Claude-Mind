@@ -27,8 +27,8 @@ structured escalation protocol for goals with empty checks.
 Mandatory writes for this obligation: see `core/config/obligation-schema.yaml`
 → `obligations.verify`. Abbreviation is permitted only when one of the
 `abbreviated_allowed_when` conditions holds (routine outcome, or
-`context_budget.zone == tight`). Zone is distance-to-autocompact, not raw
-usage — see `core/scripts/context-budget-status.py` `classify_zone`. When
+`context_budget.zone == tight`). `outcome_class` is this execution's (Phase
+4-post, or worker-loop's `--outcome`), never a goal-record field. When
 the tight-zone condition is the basis for abbreviation, `Bash: bash
 core/scripts/context-budget-banner.sh` and quote its output before claiming
 the condition. When abbreviating on the tight-zone condition, log TWO lines

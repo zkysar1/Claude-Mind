@@ -414,7 +414,7 @@ rt_spawn() {
     if [ -n "${PYTEST_CURRENT_TEST:-}" ] \
        && [ "$(canon_dir "$RT_DIR")" = "$(canon_dir "$PROJECT_ROOT/mind_api/state")" ] \
        && [ "${MIND_ALLOW_SHARED_DAEMON_FROM_TEST:-}" != "1" ]; then
-        echo "[$stamp] rt_spawn — REFUSED: pytest parent (${PYTEST_CURRENT_TEST}) would claim the SHARED $RT_DIR and kill the live daemon. Set RT_DIR (or RUNTIME_DIR) to a tmp dir in the test env, or MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1. Daemon NOT started. (g-115-3329)" >> "$RT_SPAWN_LOG"
+        echo "[$stamp] rt_spawn — REFUSED: pytest parent (${PYTEST_CURRENT_TEST}) would claim the SHARED $RT_DIR and kill the live daemon. Set RT_DIR to a tmp dir in the test env (this wrapper path reads RT_DIR alone; RUNTIME_DIR does not isolate it), or MIND_ALLOW_SHARED_DAEMON_FROM_TEST=1. Daemon NOT started. (g-115-3329)" >> "$RT_SPAWN_LOG"
         return 0
     fi
 

@@ -162,6 +162,7 @@ def test_post_coordination_wakes_peers_in_the_requests_own_tree(running_daemon):
     agents = project_root / "agents"
     for name in ("alpha", "bravo"):
         (agents / name / "session").mkdir(parents=True, exist_ok=True)
+        (agents / name / "self.md").touch()  # a peer needs both ()
     status, body = _post_raw(port, "/v1/board/post",
                              {"channel": "coordination"}, "claim g-1-1")
     assert status == 200, body

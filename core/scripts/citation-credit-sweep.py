@@ -286,6 +286,16 @@ def main(argv=None) -> int:
                 else:
                     skipped_total += 1
             except Exception as e:
+                if (getattr(e, "status", None) == 409
+                        and "displaced_id_unasserted" in str(getattr(e, "body", "") or "")):
+                    # The daemon ANSWERED and refused this one id: it names more than one
+                    # record after a merge re-id'd another off it, and a commit message
+                    # cannot say which (). A verdict about the id, not an outage:
+                    # skip it and go on, or one stale citation would read as a dead daemon
+                    # and stall every later sha.
+                    say(f"SKIP {rid}: the daemon refused it as ambiguous (re-id'd by a merge)")
+                    skipped_total += 1
+                    continue
                 # Daemon unreachable: stop crediting, leave the REMAINING
                 # shas unledgered for the next sweep. This row's uncredited
                 # tail is the accepted claim-first loss.

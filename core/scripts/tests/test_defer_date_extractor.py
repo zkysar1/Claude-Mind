@@ -341,6 +341,57 @@ def test_regate_unit_decisions():
     assert regate("soon", "Not before 2027-01-15", now)["action"] == "keep"
 
 
+def test_regate_decides_an_offset_bearing_gate_instead_of_raising():
+    """: a stored gate carrying a Z or a numeric offset is decided like a naive one.
+
+    regate used to parse str(existing).replace("Z", ""), which leaves +00:00 and -05:00 AWARE, and
+    `aware <= naive now` raised TypeError out of both defer_reason writers (guard-1398, guard-4372).
+    Every gate below sits a day or more from `now`, so the verdict does not depend on the box's
+    local zone: parse_naive_iso converts an aware value to local naive time.
+    """
+    from datetime import datetime
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    from gates.defer_date import regate
+    now = datetime(2026, 11, 24, 12, 0, 0)
+    for lapsed in ("2026-11-01T00:00:00+00:00", "2026-11-01T00:00:00-05:00",
+                   "2026-11-01T00:00:00Z", "2026-11-01T00:00:00"):
+        r = regate(lapsed, "re-derived: partner still silent", now)
+        assert (r["action"], r["deferred_until"]) == ("clear", None), lapsed
+        r = regate(lapsed, "Not before 2027-01-15", now)
+        assert (r["action"], r["deferred_until"]) == ("replace", "2027-01-15T00:00:00"), lapsed
+    for future in ("2027-03-01T00:00:00+00:00", "2027-03-01T00:00:00-05:00",
+                   "2027-03-01T00:00:00Z"):
+        r = regate(future, "Not before 2027-01-15", now)
+        assert (r["action"], r["deferred_until"]) == ("keep", future), future
+    # the measured repro, an hour before now: whichever side the local zone puts it, it returns
+    r = regate("2026-11-24T20:00:00+00:00", "no date here", datetime(2026, 11, 24, 21, 0, 0))
+    assert r["action"] in ("clear", "keep")
+
+
+def test_regate_leaves_an_unparseable_gate_alone():
+    from datetime import datetime
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    from gates.defer_date import regate
+    now = datetime(2026, 11, 24, 12, 0, 0)
+    for junk in ("soon", "2026-13-45T00:00:00", "null"):
+        r = regate(junk, "Not before 2027-01-15", now)
+        assert (r["action"], r["deferred_until"]) == ("keep", junk), junk
+
+
+def test_wiring_lapsed_offset_gate_is_cleared_when_the_new_reason_has_no_date():
+    # : the lapsed-gate rewrite below, over a gate stored with a numeric offset.
+    # Before the fix regate raised TypeError and the write failed.
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_test_aspirations(Path(tmpd))
+        _seed_gate(world, "2026-01-01T00:00:00+00:00")
+        rc, out, err = _run_update(world, "g-100-01", "defer_reason",
+                                   "re-derived today: partner still silent", _REF)
+        assert rc == 0, f"rc={rc}\nstdout={out}\nstderr={err}"
+        g = _read_goal(world, "g-100-01")
+        assert g["defer_reason"] == "re-derived today: partner still silent"
+        assert g["deferred_until"] is None
+
+
 def test_wiring_lapsed_gate_is_cleared_when_the_new_reason_has_no_date():
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_test_aspirations(Path(tmpd))

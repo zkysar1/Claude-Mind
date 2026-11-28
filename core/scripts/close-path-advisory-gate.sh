@@ -18,7 +18,7 @@
 
 # : leave before _paths.sh when the raw payload names none of the close files (a superset of
 # CLOSE_FILES in _close_path_predicate.py, so a finding is never skipped; see _hook_bash_cheap.sh).
-if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|aspirations-verify'; then exit 0; fi
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire 'closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|recurring-close|aspirations-verify'; then exit 0; fi
 
 # Resolve this script's dir ONCE, without a subprocess (see
 # embedded-block-extraction-gate.sh for the measured per-call cost of

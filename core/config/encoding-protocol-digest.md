@@ -263,7 +263,8 @@ the skill — the exact drift this digest exists to prevent):
    Coercing on READ (rather than rewriting the stored element) is deliberate:
    the sweep's RMW is lock-free between read and write-back, so the fewer
    writes racing a concurrent wm-append, the better.
-1. AUTO-RESOLVE on node update: node.last_updated >= debt.created —
+1. AUTO-RESOLVE on node update: node.last_updated >= debt.created (else debt._item_ts,
+   which every append stamps; the write also stamps `created` now, g-115-7026) —
    date-only [:10] compare on BOTH sides (node stores date-only; >= not >
    so a same-day node edit counts) → resolution_method:
    auto_resolved_by_node_update.

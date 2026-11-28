@@ -1,0 +1,747 @@
+"""Tests for world-jobs-tick.py - the wall-clock scheduler for the scripts a world registers (, U4).
+
+A world lists scripts in world/config/tick-jobs.yaml; this tick decides WHEN each one runs on THIS box and
+spawns it detached. The framework never learns what a job does, so these tests pin the promises that make a
+scheduler safe to wire into every worker pass and every reducer close:
+
+  - it is INERT until a world registers something, and a registry it cannot use is a NAMED problem, never a
+    silent "no jobs" (an absent file is the only quiet case);
+  - a registry is world-writable, so a job may only name a script INSIDE world/scripts, and its argv is a
+    list of strings, never a shell line;
+  - it stamps BEFORE it spawns, never starts a job still running, and a stamp that did not save means no
+    spawn: a cadence gate whose stamp store fails must refuse, not run (rb-11208);
+  - the verdict comes from what the run RETURNED, a timeout kills the job's whole process group, and the
+    ledger holds counts, never a job's output;
+  - it is fail-open: an error is one stderr line and exit 0, so no job can stall a loop.
+
+Run: STORAGE_BACKEND=local python -m pytest core/scripts/tests/test_world_jobs_tick.py -q
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+SCRIPTS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS))
+
+import _world_config  # noqa: E402
+
+
+def _load(modname, filename):
+    spec = importlib.util.spec_from_file_location(modname, SCRIPTS / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+TICK = _load("world_jobs_tick", "world-jobs-tick.py")
+NOW = dt.datetime(2026, 11, 25, 9, 0, 0)
+
+
+@pytest.fixture(autouse=True)
+def world(tmp_path, monkeypatch):
+    """Every test gets its own empty world, so none can read or start the real world's jobs."""
+    w = tmp_path / "world"
+    (w / "scripts").mkdir(parents=True)
+    (w / "config").mkdir()
+    monkeypatch.setattr(TICK, "WORLD_DIR", w)
+    monkeypatch.setenv("MIND_WORLD", str(w))
+    _world_config.clear_cache()
+    yield w
+    _world_config.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def _hermetic(tmp_path, monkeypatch):
+    monkeypatch.setattr(TICK, "_now", lambda: NOW)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setenv("WJT_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("WJT_LEDGER_PATH", str(tmp_path / "logs" / "ledger.jsonl"))
+    monkeypatch.setenv("WJT_ALLOW", "1")        # the tick is inert under pytest unless a test asks for it
+
+
+@pytest.fixture
+def spawns(monkeypatch):
+    calls = []
+
+    def fake(name, source):
+        calls.append((name, source))
+        return True
+
+    monkeypatch.setattr(TICK, "_spawn", fake)
+    return calls
+
+
+def iso(when):
+    return when.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def ago(minutes):
+    return iso(NOW - dt.timedelta(minutes=minutes))
+
+
+def put_script(world, rel="job.py", body="import sys\nsys.exit(0)\n"):
+    path = world / "scripts" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def put_registry(world, jobs=None, text=None):
+    path = world / "config" / "tick-jobs.yaml"
+    path.write_text(text if text is not None else yaml.safe_dump({"jobs": jobs}), encoding="utf-8")
+    _world_config.clear_cache()
+    return path
+
+
+def job(**over):
+    base = {"name": "widget-sync", "script": "job.py", "interval_minutes": 15}
+    base.update(over)
+    return base
+
+
+def parsed(world, **over):
+    """A Job built through the real parser, so a test never hand-builds a shape the parser would refuse."""
+    put_script(world)
+    jobs, problems = TICK.parse_jobs({"jobs": [job(**over)]}, world / "scripts")
+    assert not problems, problems
+    return jobs[0]
+
+
+def tick_args(**over):
+    ns = dict(tick=True, run=False, job=None, force=False, dry_run=False, status=False, json=False,
+              source="test", show_output=False)
+    ns.update(over)
+    return argparse.Namespace(**ns)
+
+
+def state_dir():
+    return Path(os.environ["WJT_STATE_DIR"])
+
+
+def state_of(name):
+    path = state_dir() / f"{name}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def put_state(name, **fields):
+    state_dir().mkdir(parents=True, exist_ok=True)
+    (state_dir() / f"{name}.json").write_text(json.dumps(fields), encoding="utf-8")
+
+
+def ledger():
+    path = Path(os.environ["WJT_LEDGER_PATH"])
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+
+
+# ------------------------------------------------------------------------------------ the registry ----
+def test_an_absent_registry_is_inert_and_quiet(world):
+    assert not (world / "config" / "tick-jobs.yaml").exists()
+    assert TICK.load_jobs() == ([], [])
+
+
+@pytest.mark.parametrize("text", ["", "# nothing registered yet\n", "jobs: []\n", "jobs:\n"])
+def test_an_empty_registry_is_inert_and_quiet(world, text):
+    put_registry(world, text=text)
+    assert TICK.load_jobs() == ([], [])
+
+
+@pytest.mark.parametrize("text", ["jobs: [unclosed\n", "- a\n- list\n", "just a scalar\n"])
+def test_a_registry_the_loader_cannot_use_is_a_named_problem(world, text):
+    put_registry(world, text=text)
+    jobs, problems = TICK.load_jobs()
+    assert jobs == []
+    assert len(problems) == 1 and "not a readable mapping" in problems[0]
+
+
+def test_a_misspelt_top_level_key_is_a_named_problem(world):
+    put_script(world)
+    put_registry(world, text=yaml.safe_dump({"job": [job()]}))          # "job:" where "jobs:" was meant
+    jobs, problems = TICK.load_jobs()
+    assert jobs == []
+    assert len(problems) == 1 and "unknown top-level key(s): job" in problems[0]
+
+
+def test_a_valid_job_parses_with_its_defaults(world):
+    script = put_script(world)
+    put_registry(world, [job()])
+    jobs, problems = TICK.load_jobs()
+    assert problems == []
+    only = jobs[0]
+    assert (only.name, only.args, only.interval_minutes, only.timeout_s, only.agents, only.enabled) == (
+        "widget-sync", (), 15.0, 600, None, True)
+    assert only.script == script.resolve()
+
+
+def test_every_field_is_read(world):
+    put_script(world, "tools/run.sh", "echo ok\n")
+    only = parsed(world, script="tools/run.sh", args=["--a", "b c"], interval_minutes=2.5, timeout_s=120,
+                  agents=["Alpha", " bravo "], enabled=False)
+    assert only.args == ("--a", "b c")
+    assert only.interval_minutes == 2.5 and only.timeout_s == 120
+    assert only.agents == ("alpha", "bravo") and only.enabled is False
+
+
+BAD = [
+    ({"bogus": 1}, "unknown key"),
+    ({"name": "Bad Name"}, "name must be kebab-case"),
+    ({"name": ""}, "name must be kebab-case"),
+    ({"name": 5}, "name must be kebab-case"),
+    ({"name": "-lead"}, "name must be kebab-case"),
+    ({"name": "x" * 64}, "name must be kebab-case"),
+    ({"script": ""}, "script is missing"),
+    ({"script": None}, "script is missing"),
+    ({"script": "../escape.py"}, "'..'"),
+    ({"script": "a/../job.py"}, "'..'"),
+    ({"script": "/abs/job.py"}, "relative path"),
+    ({"script": "C:/job.py"}, "relative path"),
+    ({"script": "dir\\job.py"}, "relative path"),
+    ({"script": "job.txt"}, "end in .py or .sh"),
+    ({"script": "missing.py"}, "does not exist"),
+    ({"args": "run"}, "list of strings"),
+    ({"args": [1]}, "list of strings"),
+    ({"args": None}, "list of strings"),
+    ({"args": ["a\0b"]}, "list of strings"),
+    ({"interval_minutes": 0}, "interval_minutes"),
+    ({"interval_minutes": 0.5}, "interval_minutes"),
+    ({"interval_minutes": 10081}, "interval_minutes"),
+    ({"interval_minutes": True}, "interval_minutes"),
+    ({"interval_minutes": "5"}, "interval_minutes"),
+    ({"interval_minutes": None}, "interval_minutes"),
+    ({"timeout_s": 9}, "timeout_s"),
+    ({"timeout_s": 3601}, "timeout_s"),
+    ({"timeout_s": 1.5}, "timeout_s"),
+    ({"timeout_s": True}, "timeout_s"),
+    ({"timeout_s": "60"}, "timeout_s"),
+    ({"agents": []}, "agents"),
+    ({"agents": "alpha"}, "agents"),
+    ({"agents": [1]}, "agents"),
+    ({"agents": ["  "]}, "agents"),
+    ({"enabled": "false"}, "enabled"),
+    ({"enabled": 1}, "enabled"),
+    ({"enabled": None}, "enabled"),
+]
+
+
+@pytest.mark.parametrize("over,fragment", BAD)
+def test_a_bad_entry_is_skipped_and_named_and_its_neighbour_still_runs(world, over, fragment):
+    put_script(world)
+    jobs, problems = TICK.parse_jobs({"jobs": [job(**over), job(name="good-job")]}, world / "scripts")
+    assert [j.name for j in jobs] == ["good-job"]
+    assert len(problems) == 1 and fragment in problems[0]
+
+
+@pytest.mark.parametrize("over", [{"interval_minutes": 1}, {"interval_minutes": 10080}, {"timeout_s": 10},
+                                  {"timeout_s": 3600}])
+def test_the_bounds_are_inclusive(world, over):
+    parsed(world, **over)           # parsed() asserts there is no problem
+
+
+def test_duplicate_names_keep_the_first_and_name_the_second(world):
+    put_script(world)
+    put_script(world, "other.py")
+    jobs, problems = TICK.parse_jobs({"jobs": [job(), job(script="other.py")]}, world / "scripts")
+    assert len(jobs) == 1 and jobs[0].script.name == "job.py"
+    assert len(problems) == 1 and "duplicate name" in problems[0]
+
+
+def test_jobs_that_is_not_a_list_is_a_problem(world):
+    jobs, problems = TICK.parse_jobs({"jobs": {"widget-sync": {}}}, world / "scripts")
+    assert jobs == [] and problems == ["jobs is not a list"]
+
+
+def test_a_nested_script_path_is_allowed(world):
+    put_script(world, "tools/deep/run.py")
+    assert parsed(world, script="tools/deep/run.py").script.name == "run.py"
+
+
+def test_a_symlink_out_of_world_scripts_is_refused(world, tmp_path):
+    outside = tmp_path / "outside.py"
+    outside.write_text("pass\n", encoding="utf-8")
+    put_script(world)
+    try:
+        (world / "scripts" / "escape.py").symlink_to(outside)
+        (world / "scripts" / "inside.py").symlink_to(world / "scripts" / "job.py")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable here")
+    jobs, problems = TICK.parse_jobs({"jobs": [job(name="out", script="escape.py"),
+                                               job(name="in", script="inside.py")]}, world / "scripts")
+    assert [j.name for j in jobs] == ["in"]                      # the control: a link that stays inside is fine
+    assert len(problems) == 1 and "not a file inside world/scripts" in problems[0]
+
+
+# ------------------------------------------------------------------------------------ the decision ----
+@pytest.mark.parametrize("over,state,agent,force,want", [
+    ({"enabled": False}, {}, "alpha", False, (False, "disabled")),
+    ({"agents": ["alpha"]}, {}, "", False, (False, "not-applicable-unbound")),
+    ({"agents": ["alpha"]}, {}, "bravo", False, (False, "other-agent")),
+    ({"agents": ["alpha"]}, {}, "ALPHA", False, (True, "due")),
+    ({}, {}, "", False, (True, "due")),                                      # no filter: it runs unbound
+    ({}, {"last_start": ago(14)}, "alpha", False, (False, "not-due")),
+    ({}, {"last_start": ago(15)}, "alpha", False, (True, "due")),            # the interval is >=, never >
+    ({}, {"last_start": ago(1)}, "alpha", True, (True, "due")),              # --force skips the interval ...
+    ({}, {"last_start": "garbage"}, "alpha", False, (True, "due")),          # an unreadable stamp runs, never wedges
+    ({}, {"running_since": ago(5)}, "alpha", False, (False, "already-running")),
+    ({}, {"running_since": ago(5)}, "alpha", True, (False, "already-running")),   # ... and nothing else
+    ({}, {"running_since": ago(14)}, "alpha", False, (False, "already-running")),  # 600 s timeout + 300 s margin
+    ({}, {"running_since": ago(15)}, "alpha", False, (True, "due")),              # stale at exactly the margin
+    ({"timeout_s": 60}, {"running_since": ago(5)}, "alpha", False, (False, "already-running")),
+    ({"timeout_s": 60}, {"running_since": ago(6)}, "alpha", False, (True, "due")),
+    ({"enabled": False, "agents": ["alpha"]}, {"running_since": ago(1)}, "bravo", True, (False, "disabled")),
+])
+def test_decide_matrix(world, over, state, agent, force, want):
+    assert TICK.decide(parsed(world, **over), state, agent, NOW, force) == want
+
+
+# ---------------------------------------------------------------------------------------- the tick ----
+def test_claim_is_stamped_before_the_spawn(world, monkeypatch):
+    put_script(world)
+    put_registry(world, [job()])
+    seen = []
+
+    def fake(name, source):
+        seen.append((name, source, state_of(name)))      # what a crashing spawn would leave behind
+        return True
+
+    monkeypatch.setattr(TICK, "_spawn", fake)
+    assert TICK.do_tick(tick_args(source="close")) == 0
+    name, source, at_spawn = seen[0]
+    assert (name, source) == ("widget-sync", "close")
+    assert at_spawn["last_start"] == iso(NOW) and at_spawn["running_since"] == iso(NOW)
+    assert at_spawn["last_source"] == "close"
+
+
+def test_a_stamp_that_did_not_save_spawns_nothing(world, spawns, monkeypatch, capsys):
+    put_script(world)
+    put_registry(world, [job()])
+    monkeypatch.setattr(TICK, "save_state", lambda path, state: False)
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == []
+    assert "could not be saved, so no run is started" in capsys.readouterr().err
+
+
+def test_an_unwritable_state_dir_spawns_nothing(world, spawns, tmp_path, monkeypatch):
+    put_script(world)
+    put_registry(world, [job()])
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setenv("WJT_STATE_DIR", str(blocker / "state"))      # a directory cannot be made under a file
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == []
+
+
+def test_only_due_jobs_spawn(world, spawns):
+    put_script(world)
+    put_registry(world, [job(name="due-one"), job(name="not-due"), job(name="off", enabled=False)])
+    put_state("not-due", last_start=ago(1))
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("due-one", "test")]
+    assert state_of("not-due") == {"last_start": ago(1)}            # a job that did not run is not re-stamped
+    assert state_of("off") == {}
+
+
+def test_a_failed_spawn_clears_the_claim_and_counts_a_failure(world, monkeypatch):
+    put_script(world)
+    put_registry(world, [job()])
+    monkeypatch.setattr(TICK, "_spawn", lambda name, source: False)
+    assert TICK.do_tick(tick_args()) == 0
+    st = state_of("widget-sync")
+    assert "running_since" not in st                  # nothing is running, so nothing blocks the next interval
+    assert st["last_verdict"] == "spawn-error" and st["consecutive_failures"] == 1
+    assert st["last_start"] == iso(NOW)               # stamped: a failing spawn waits an interval, never a hot loop
+
+
+def test_a_run_still_going_is_not_started_twice(world, spawns):
+    put_script(world)
+    put_registry(world, [job()])
+    TICK.do_tick(tick_args())
+    TICK.do_tick(tick_args(force=True))                # force skips the interval; the claim still holds
+    assert spawns == [("widget-sync", "test")]
+
+
+def test_dry_run_writes_nothing_and_leaves_the_warning_for_the_real_tick(world, spawns, capsys):
+    put_script(world)
+    put_registry(world, [job(), job(name="bad-key", bogus=1)])
+    assert TICK.do_tick(tick_args(dry_run=True)) == 0
+    first = capsys.readouterr()
+    assert spawns == [] and (not state_dir().exists() or not list(state_dir().iterdir()))
+    report = json.loads(first.out)
+    assert report["decisions"] == [{"job": "widget-sync", "due": True, "reason": "due"}]
+    assert len(report["problems"]) == 1
+    assert "WARN: job 'bad-key'" in first.err
+    TICK.do_tick(tick_args())                          # the once-only warning was NOT used up by the dry run
+    assert "WARN: job 'bad-key'" in capsys.readouterr().err
+
+
+def test_registry_problems_are_warned_once_but_reported_every_tick(world, spawns, capsys):
+    put_script(world)
+    put_registry(world, [job(), job(name="bad-key", bogus=1)])
+    TICK.do_tick(tick_args())
+    one = capsys.readouterr()
+    reg = state_dir() / "_registry.json"
+    os.utime(reg, (1, 1))                              # an unchanged registry must not be rewritten each pass
+    TICK.do_tick(tick_args())
+    two = capsys.readouterr()
+    assert "WARN: job 'bad-key'" in one.err and "WARN" not in two.err
+    assert "problems" in json.loads(one.out) and "problems" in json.loads(two.out)
+    assert reg.stat().st_mtime == 1
+
+
+def test_a_new_problem_is_named_without_repeating_the_old_one(world, spawns, capsys):
+    put_script(world)
+    put_registry(world, [job(), job(name="bad-one", bogus=1)])
+    TICK.do_tick(tick_args())
+    capsys.readouterr()
+    put_registry(world, [job(), job(name="bad-one", bogus=1), job(name="bad-two", bogus=2)])
+    TICK.do_tick(tick_args())
+    err = capsys.readouterr().err
+    assert "WARN: job 'bad-two'" in err and "bad-one" not in err      # only what is new is named
+    put_registry(world, [job()])                                       # the problems are fixed ...
+    TICK.do_tick(tick_args())
+    capsys.readouterr()
+    put_registry(world, [job(), job(name="bad-one", bogus=1)])         # ... and one returns: named again
+    TICK.do_tick(tick_args())
+    assert "WARN: job 'bad-one'" in capsys.readouterr().err
+
+
+def test_a_tick_with_nothing_to_say_prints_nothing(world, spawns, capsys):
+    put_script(world)
+    put_registry(world, [job()])
+    put_state("widget-sync", last_start=ago(1))
+    assert TICK.do_tick(tick_args()) == 0
+    out = capsys.readouterr()
+    assert out.out == "" and out.err == "" and spawns == []
+
+
+def test_the_tick_names_what_it_spawned(world, spawns, capsys):
+    put_script(world)
+    put_registry(world, [job()])
+    TICK.do_tick(tick_args())
+    assert json.loads(capsys.readouterr().out) == {"op": "world-jobs-tick", "spawned": ["widget-sync"]}
+
+
+@pytest.mark.parametrize("n,reported", [(2, False), (3, True), (7, True)])
+def test_a_job_failing_three_times_running_is_reported(world, spawns, capsys, n, reported):
+    put_script(world)
+    put_registry(world, [job()])
+    put_state("widget-sync", last_start=ago(1), consecutive_failures=n, last_verdict="failed", last_rc=3,
+              last_end=ago(1))
+    TICK.do_tick(tick_args())
+    out = capsys.readouterr().out
+    if not reported:
+        assert out == ""
+        return
+    bad = json.loads(out)["failing"]
+    assert bad == [{"job": "widget-sync", "consecutive_failures": n, "last_verdict": "failed", "last_rc": 3,
+                    "last_end": ago(1)}]
+
+
+def test_the_tick_is_inert_under_pytest_unless_allowed(world, spawns, monkeypatch):
+    put_script(world)
+    put_registry(world, [job()])
+    monkeypatch.delenv("WJT_ALLOW")
+    assert os.environ.get("PYTEST_CURRENT_TEST")                    # pytest sets it for the test's duration
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [] and state_of("widget-sync") == {}
+    monkeypatch.setenv("WJT_ALLOW", "1")                            # the control: the same call, now allowed
+    TICK.do_tick(tick_args())
+    assert spawns == [("widget-sync", "test")]
+
+
+def test_the_agents_filter_follows_the_bound_agent(world, spawns, monkeypatch):
+    put_script(world)
+    put_registry(world, [job(agents=["alpha"])])
+    monkeypatch.setenv("MIND_AGENT", "bravo")
+    TICK.do_tick(tick_args())
+    monkeypatch.delenv("MIND_AGENT")
+    TICK.do_tick(tick_args())
+    assert spawns == []
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    TICK.do_tick(tick_args())
+    assert spawns == [("widget-sync", "test")]
+
+
+def test_a_corrupt_state_file_means_run_not_wedge(world, spawns):
+    put_script(world)
+    put_registry(world, [job()])
+    state_dir().mkdir(parents=True)
+    (state_dir() / "widget-sync.json").write_text("{not json", encoding="utf-8")
+    TICK.do_tick(tick_args())
+    assert spawns == [("widget-sync", "test")]
+    assert state_of("widget-sync")["last_start"] == iso(NOW)        # and the file is whole JSON again
+
+
+# ---------------------------------------------------------------------------------------- the spawn ----
+def test_spawn_is_detached_with_no_inherited_stdio(monkeypatch):
+    seen = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            seen["argv"], seen["kwargs"] = argv, kwargs
+
+    monkeypatch.setattr(TICK.subprocess, "Popen", FakePopen)
+    assert TICK._spawn("widget-sync", "src") is True
+    argv, kwargs = seen["argv"], seen["kwargs"]
+    assert argv[0] == sys.executable and argv[1].endswith("world-jobs-tick.py")
+    assert argv[2:] == ["--run", "--job", "widget-sync", "--source", "src"]
+    for stream in ("stdin", "stdout", "stderr"):
+        assert kwargs[stream] is TICK.subprocess.DEVNULL
+    assert kwargs["cwd"] == str(TICK.PROJECT_ROOT)
+    if os.name == "nt":
+        assert kwargs["creationflags"] & 0x00000008
+    else:
+        assert kwargs["start_new_session"] is True
+
+
+def test_a_spawn_that_raises_is_false_not_an_exception(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise OSError("no process slots")
+
+    monkeypatch.setattr(TICK.subprocess, "Popen", boom)
+    assert TICK._spawn("widget-sync", "src") is False
+    assert "could not spawn widget-sync" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------------------------------ the run ----
+def test_a_run_that_exits_zero_is_ok_and_leaves_one_ledger_line(world):
+    put_script(world, body="print('hi')\n")
+    put_registry(world, [job(timeout_s=30)])
+    put_state("widget-sync", running_since=ago(1))
+    record = TICK.do_run("widget-sync", "t")
+    assert (record["verdict"], record["rc"], record["out_bytes"], record["err_bytes"]) == ("ok", 0, 3, 0)
+    st = state_of("widget-sync")
+    assert "running_since" not in st                  # the claim is released by the run that held it
+    assert (st["last_verdict"], st["last_rc"], st["runs"], st["consecutive_failures"]) == ("ok", 0, 1, 0)
+    lines = ledger()
+    assert len(lines) == 1 and lines[0]["job"] == "widget-sync" and lines[0]["agent"] == "alpha"
+    assert lines[0]["source"] == "t" and lines[0]["verdict"] == "ok"
+
+
+def test_a_failing_run_counts_up_and_the_next_ok_resets(world):
+    put_script(world, body="import sys\nsys.exit(3)\n")
+    put_registry(world, [job(timeout_s=30)])
+    assert TICK.do_run("widget-sync", "t")["verdict"] == "failed"
+    assert TICK.do_run("widget-sync", "t")["rc"] == 3
+    assert state_of("widget-sync")["consecutive_failures"] == 2
+    put_script(world, body="pass\n")
+    assert TICK.do_run("widget-sync", "t")["verdict"] == "ok"
+    st = state_of("widget-sync")
+    assert st["consecutive_failures"] == 0 and st["runs"] == 3
+
+
+def test_a_timeout_is_a_verdict_and_the_registry_timeout_is_the_one_enforced(world, monkeypatch):
+    put_script(world)
+    put_registry(world, [job(timeout_s=120)])
+    asked = []
+
+    def fake_execute(cmd, timeout_s):
+        asked.append(timeout_s)
+        return TICK.Result(None, "", "", True)
+
+    monkeypatch.setattr(TICK, "execute", fake_execute)
+    record = TICK.do_run("widget-sync", "t")
+    assert asked == [120]
+    assert record["verdict"] == "timeout" and record["rc"] is None
+    assert state_of("widget-sync")["consecutive_failures"] == 1
+
+
+def test_a_job_removed_since_the_tick_is_not_found(world):
+    put_registry(world, [])
+    record = TICK.do_run("ghost", "t")
+    assert record["verdict"] == "not-found"
+    assert state_of("ghost")["consecutive_failures"] == 1
+
+
+def test_args_and_environment_reach_the_job_without_a_shell(world, tmp_path, monkeypatch):
+    out = tmp_path / "seen.json"
+    put_script(world, body="import json, os, sys\nopen(os.environ['WJT_TEST_OUT'], 'w').write(json.dumps(sys.argv[1:]))\n")
+    put_registry(world, [job(args=["--flag", "two words", "$HOME"], timeout_s=30)])
+    monkeypatch.setenv("WJT_TEST_OUT", str(out))
+    assert TICK.do_run("widget-sync", "t")["verdict"] == "ok"
+    assert json.loads(out.read_text(encoding="utf-8")) == ["--flag", "two words", "$HOME"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_a_shell_job_runs_through_the_runtime_bash_resolver(world):
+    put_script(world, "job.sh", "echo ok\n")
+    put_registry(world, [job(script="job.sh", timeout_s=30)])
+    record = TICK.do_run("widget-sync", "t")
+    assert record["verdict"] == "ok" and record["out_bytes"] == 3
+
+
+def test_job_output_never_reaches_the_ledger_or_the_state(world, tmp_path, capsys):
+    marker = "SENTINEL-OUTPUT-4417"
+    put_script(world, body=f"import sys\nprint('{marker}')\nsys.stderr.write('{marker}')\nsys.exit(1)\n")
+    put_registry(world, [job(timeout_s=30)])
+    record = TICK.do_run("widget-sync", "t")
+    assert record["out_bytes"] > 0 and record["err_bytes"] > 0
+    seen = capsys.readouterr()
+    assert marker not in seen.out + seen.err                       # nothing is echoed by default
+    kept = Path(os.environ["WJT_LEDGER_PATH"]).read_text(encoding="utf-8") + json.dumps(state_of("widget-sync"))
+    assert marker not in kept
+    TICK.do_run("widget-sync", "t", show_output=True)              # the control: the job DID print it
+    shown = capsys.readouterr()
+    assert marker in shown.out and marker in shown.err
+    assert marker not in Path(os.environ["WJT_LEDGER_PATH"]).read_text(encoding="utf-8")
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:                                                           # a zombie is dead for this purpose
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX")
+def test_a_timeout_kills_the_jobs_whole_process_group(tmp_path):
+    pidfile = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    result = TICK.execute([sys.executable, "-c", code], 2)
+    assert result.timed_out and result.rc is None and TICK.verdict_of(result) == "timeout"
+    pid = int(pidfile.read_text())
+    for _ in range(40):
+        if not _alive(pid):
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the grandchild outlived the job's timeout")
+
+
+def test_a_program_that_cannot_start_is_a_result_not_an_exception():
+    result = TICK.execute([str(Path("/nonexistent") / "no-such-binary")], 5)
+    assert result.rc is None and not result.timed_out and result.err
+    assert TICK.verdict_of(result) == "spawn-error"
+
+
+@pytest.mark.parametrize("result,want", [
+    (("rc", 0, False), "ok"), (("rc", 1, False), "failed"), (("rc", 255, False), "failed"),
+    (("rc", None, True), "timeout"), (("rc", None, False), "spawn-error"),
+])
+def test_verdict_of(result, want):
+    _, rc, timed_out = result
+    assert TICK.verdict_of(TICK.Result(rc, "", "", timed_out)) == want
+
+
+# ----------------------------------------------------------------------------------------- the ledger ----
+def test_the_ledger_bounds_itself(tmp_path, monkeypatch):
+    path = tmp_path / "bounded.jsonl"
+    monkeypatch.setattr(TICK, "LEDGER_MAX_BYTES", 2000)
+    monkeypatch.setattr(TICK, "LEDGER_KEEP_LINES", 5)
+    for i in range(100):
+        TICK.append_record(path, {"i": i, "pad": "x" * 50})
+    lines = path.read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in lines]                    # no torn line
+    assert len(rows) < 100 and rows[-1]["i"] == 99
+    assert [r["i"] for r in rows] == list(range(rows[0]["i"], 100))      # the newest are kept, in order
+    assert path.stat().st_size <= 2000 + 100
+
+
+# ------------------------------------------------------------------------------------------ the status ----
+def test_status_json_reports_state_and_problems(world, capsys):
+    put_script(world)
+    put_registry(world, [job(), job(name="bad-key", bogus=1)])
+    put_state("widget-sync", last_start=ago(3), last_verdict="failed", last_rc=3, consecutive_failures=2, runs=4)
+    assert TICK.do_status(True) == 0
+    report = json.loads(capsys.readouterr().out)
+    row = report["jobs"][0]
+    assert (row["job"], row["last_verdict"], row["last_rc"], row["consecutive_failures"], row["runs"]) == (
+        "widget-sync", "failed", 3, 2, 4)
+    assert len(report["problems"]) == 1
+
+
+def test_status_with_no_registry_says_so(capsys):
+    assert TICK.do_status(False) == 0
+    assert "no jobs registered" in capsys.readouterr().out
+
+
+# -------------------------------------------------------------------------------------------- main ----
+def test_main_is_fail_open(monkeypatch, capsys):
+    def boom(args):
+        raise RuntimeError("the registry exploded")
+
+    monkeypatch.setattr(TICK, "do_tick", boom)
+    monkeypatch.setattr(sys, "argv", ["world-jobs-tick.py", "--tick"])
+    assert TICK.main() == 0
+    assert "RuntimeError: the registry exploded" in capsys.readouterr().err
+
+
+def test_main_run_without_a_job_is_a_noop(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["world-jobs-tick.py", "--run"])
+    assert TICK.main() == 0
+    assert "--run needs --job" in capsys.readouterr().err
+
+
+def test_main_with_no_mode_prints_usage_and_exits_zero(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["world-jobs-tick.py"])
+    assert TICK.main() == 0
+    assert "usage" in capsys.readouterr().err.lower()
+
+
+# ------------------------------------------------------------------------------------------ end to end ----
+def test_a_real_tick_runs_a_real_job_detached(world, tmp_path, monkeypatch):
+    marker = tmp_path / "ran.txt"
+    put_script(world, body="import os, time\ntime.sleep(4)\nopen(os.environ['WJT_TEST_MARKER'], 'w').write('done')\n")
+    put_registry(world, [job(timeout_s=60)])
+    monkeypatch.setenv("WJT_TEST_MARKER", str(marker))
+    began = time.time()
+    assert TICK.do_tick(tick_args(source="e2e")) == 0
+    assert time.time() - began < 3                                 # the tick returned while the job still sleeps
+    assert state_of("widget-sync")["running_since"] == iso(NOW)    # claimed, and not yet reported
+    deadline = time.time() + 40
+    while time.time() < deadline and not ledger():
+        time.sleep(0.2)
+    assert ledger(), "the detached run never reported"
+    record = ledger()[0]
+    assert (record["verdict"], record["rc"], record["source"]) == ("ok", 0, "e2e")
+    assert marker.read_text(encoding="utf-8") == "done"
+    assert "running_since" not in state_of("widget-sync")
+
+
+# ----------------------------------------------------------------------------------------------- wiring ----
+REPO = SCRIPTS.parent.parent
+
+
+def test_the_reducer_close_ticks_the_world_in_the_shape_the_other_ticks_use():
+    text = (SCRIPTS / "iteration-close.sh").read_text(encoding="utf-8")
+    shape = re.compile(
+        r'python3 "\$\(_winpath "\$SCRIPT_DIR/world-jobs-tick\.py"\)" --tick --source iteration-close \\\n'
+        r'\s+2>>"\$CORE_ROOT/logs/iteration-close-stderr\.log" \|\| true')
+    assert len(shape.findall(text)) == 1, "iteration-close.sh must tick the world's jobs once, fail-open"
+
+
+def test_init_world_seeds_a_registry_that_is_inert_and_quiet(world):
+    text = (SCRIPTS / "init-world.sh").read_text(encoding="utf-8")
+    block = re.search(r"seed_needed \"\$WORLD/config/tick-jobs\.yaml\"; then cat > \"\$WORLD/config/tick-jobs\.yaml\" << 'EOF'\n"
+                      r"(.*?)\nEOF\nfi", text, re.S)
+    assert block, "init-world.sh no longer seeds config/tick-jobs.yaml"
+    assert yaml.safe_load(block.group(1)) == {"jobs": []}
+    put_registry(world, text=block.group(1) + "\n")
+    assert TICK.load_jobs() == ([], [])
+
+
+def test_the_convention_names_every_registry_key():
+    text = (REPO / "core" / "config" / "conventions" / "world-tick-jobs.md").read_text(encoding="utf-8")
+    missing = [key for key in sorted(TICK.JOB_KEYS) if f"{key}:" not in text]
+    assert not missing, f"the convention's registry example no longer shows {missing}"

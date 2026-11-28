@@ -32,20 +32,16 @@ another claim of the goal never inherits it. FREEZE TRIAL: only where
 FREEZE_TRIAL_FILENAME exists in the agent's state dir; elsewhere check() answers exactly
 as before.
 
-THE TIME ARM (2026-11-25). The count sees only the main session's compactions, and a Body
-whose work runs in sub-agents, or in long calls, compacts rarely. Measured 2026-11-25 on
-one worker Body (transcript metadata and the goal record): it held its goal 7.1 h, its 4
-sub-agents ran 317 tool calls, none wrote to the record, and 3 compactions came after the
-record's last change, so the count never warned. Over the 48 h to 2026-11-25T16:22 on 11
-worker Bodies, 83 holds ended (40 closes, 43 releases); in 6 the longest stretch with no
-write to the record lasted 6 h or more, and 5 of those 6 passed fewer than HANDBACK_AFTER
-compactions in it. With the time arm the hours since the base count on their own as well:
-a warning from WARN_AFTER_HOURS, a hand-back from HANDBACK_AFTER_HOURS, however few the
-compactions. TIME TRIAL: only where WALL_TRIAL_FILENAME exists in the agent's state dir;
-elsewhere every answer and every wording is the one before the arm.
+THE TIME ARM (trialled 2026-11-25, retired 2026-11-26). Hours since the base warned (4 h)
+and handed back (6 h) on their own, however few the compactions. Its first hand-back cut a
+holder that was finishing, and over 48 h on 11 worker Bodies a 6 h hand-back at the cycle
+top would have cut 3 closes to free 1 release: closes often follow re-orientation-heavy
+stretches, so hours without a write do not tell a stuck hold from a near-close. The count
+alone decides.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -56,12 +52,19 @@ TRIAL_FILENAME = "held-progress-trial"
 HANDBACKS_FILENAME = "held-progress-handbacks.json"
 FREEZE_FILENAME = "held-progress-freeze.json"
 FREEZE_TRIAL_FILENAME = "held-progress-freeze-trial"
-WALL_TRIAL_FILENAME = "held-progress-wall-trial"
+BASES_FILENAME = "held-progress-bases.json"
+
+#: The goal fields a write can move while the record says what it said (2026-11-28). The store
+#: stamps last_modified on every write, one that leaves the value as it was included, and
+#: amended_fields carries per-field stamps of such a moment. A worker that re-enters its loop
+#: re-sends "status in-progress" on the goal it already holds: measured 2026-11-27 on one worker
+#: Body, 23 such writes in 18 h each moved last_modified, so the count started over every time
+#: and never passed 3 of the 8 compactions the session logged, and a goal whose wait had ended a
+#: day earlier was never handed back.
+VOLATILE_FIELDS = frozenset({"last_modified", "amended_fields"})
 WARN_AFTER = 4
 HANDBACK_AFTER = 6
 HANDBACK_MIN_HOURS = 3.0
-WARN_AFTER_HOURS = 4.0
-HANDBACK_AFTER_HOURS = 6.0
 COOLDOWN_HOURS = 24.0
 
 
@@ -113,15 +116,13 @@ def compactions_since(session_dir, since):
     return n
 
 
-def verdict(n, hours, wall=False) -> str:
-    """'handback', 'warn' or 'ok' for `n` compactions over `hours` with the record unchanged.
-    `wall`: the time trial is on, so the hours count on their own as well."""
+def verdict(n, hours) -> str:
+    """'handback', 'warn' or 'ok' for `n` compactions over `hours` with the record unchanged."""
     if n is None or hours is None:
         return "ok"
-    if (n >= HANDBACK_AFTER or (wall and hours >= HANDBACK_AFTER_HOURS)) \
-            and hours >= HANDBACK_MIN_HOURS:
+    if n >= HANDBACK_AFTER and hours >= HANDBACK_MIN_HOURS:
         return "handback"
-    return "warn" if n >= WARN_AFTER or (wall and hours >= WARN_AFTER_HOURS) else "ok"
+    return "warn" if n >= WARN_AFTER else "ok"
 
 
 def frozen_since(session_dir, goal_id, claimed_at):
@@ -160,32 +161,65 @@ def freeze_on(state_dir) -> bool:
     return bool(state_dir) and (Path(state_dir) / FREEZE_TRIAL_FILENAME).exists()
 
 
-def wall_on(state_dir) -> bool:
-    """Whether the time trial is on: WALL_TRIAL_FILENAME in the agent's state dir."""
-    return bool(state_dir) and (Path(state_dir) / WALL_TRIAL_FILENAME).exists()
+def fingerprint(record):
+    """A short hash of what `record` says: every field but VOLATILE_FIELDS. None for a record
+    that is not a dict."""
+    if not isinstance(record, dict):
+        return None
+    body = {k: v for k, v in record.items() if k not in VOLATILE_FIELDS}
+    text = json.dumps(body, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-def check(session_dir, goal_id, claimed_at, last_modified, now, freezing=False, wall=False):
+def content_base(session_dir, site, goal_id, claimed_at, fp, last_modified, now):
+    """The record's last change IN CONTENT as call site `site` has seen it for this claim: the
+    last_modified of the read where its fingerprint last differed, so a write that left the
+    content as it was moves last_modified and not this. Each site keeps its own entry, because
+    the two read different copies of the record (the banner the local queue, the walk the store)
+    and one shared entry would flip between them. With no fingerprint, or an unparseable
+    last_modified, the answer is last_modified, as before this existed. Never raises."""
+    if not fp or _parse(last_modified) is None:
+        return last_modified
+    path = Path(session_dir) / BASES_FILENAME
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = {}
+    doc = doc if isinstance(doc, dict) else {}
+    key = f"{site}:{goal_id}"
+    entry = doc.get(key)
+    if (isinstance(entry, dict) and entry.get("claimed_at") == claimed_at
+            and entry.get("fp") == fp and _parse(entry.get("since")) is not None):
+        return entry["since"]
+    doc[key] = {"claimed_at": claimed_at, "fp": fp, "since": last_modified, "at": now}
+    try:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return last_modified
+
+
+def check(session_dir, goal_id, claimed_at, last_modified, now, freezing=False):
     """(word, n, hours, since) for a goal this session holds. `since` is the base the count
     runs from: with `freezing`, the one frozen at this claim's first warning when a marker
     exists, else the record's last change. With `freezing`, the first 'warn' or 'handback'
     on a base nothing has frozen yet freezes it; without it the answer is the one before the
-    freeze, byte for byte. `wall` adds the time arm (verdict). compactions_since may raise
-    OSError."""
+    freeze, byte for byte. compactions_since may raise OSError."""
     frozen = frozen_since(session_dir, goal_id, claimed_at) if freezing else None
     since = frozen or last_modified
     n = compactions_since(session_dir, since)
     hours = hours_since(since, now)
-    word = verdict(n, hours, wall)
+    word = verdict(n, hours)
     if freezing and frozen is None and word != "ok":
         freeze(session_dir, goal_id, claimed_at, since, now)
     return word, n, hours, since
 
 
-def warning(goal_id, source, n, hours, since, frozen=False, wall=False) -> str:
+def warning(goal_id, source, n, hours, since, frozen=False) -> str:
     """The one wording the banner and the walk both print. `frozen`: the freeze trial is on,
-    so a note no longer restarts the count, and the wording must not say it does. `wall`: the
-    time trial is on, so the wording names the hours that hand the goal back on their own.
+    so a note no longer restarts the count, and the wording must not say it does.
 
     Both wordings' note marker is this warning's own (its base and its count), the same on a
     retry of it: goal-field-append keeps one note per marker, so the old fixed marker
@@ -194,8 +228,6 @@ def warning(goal_id, source, n, hours, since, frozen=False, wall=False) -> str:
     by worker Bodies reused `progress` on a field, all on Bodies without the freeze, and one
     of them is measured lost)."""
     marker = "held-" + "".join(ch for ch in str(since) if ch.isalnum()) + f"-c{n}"
-    also = (f" (or {HANDBACK_AFTER_HOURS:g} h {'from' if frozen else 'since'} it, however few "
-            f"the compactions)") if wall else ""
     if not frozen:
         return (f"PROGRESS CHECK: {goal_id}, which this session holds, has a record unchanged "
                 f"through {n} compactions ({hours:.1f} h, since {since}). Write one line of what "
@@ -204,11 +236,11 @@ def warning(goal_id, source, n, hours, since, frozen=False, wall=False) -> str:
                 f"next>\". If you cannot move it, hand it back yourself with aspirations-release.sh, "
                 f"a --reason-kind, and a reason that names what stops it as a command and its "
                 f"expected output (guard-6678). At {HANDBACK_AFTER} compactions with the record "
-                f"unchanged and {HANDBACK_MIN_HOURS:g} h since its last change{also}, "
+                f"unchanged and {HANDBACK_MIN_HOURS:g} h since its last change, "
                 f"worker_execute.py claim-top hands it back itself.")
     return (f"PROGRESS CHECK: {goal_id}, which this session holds, has gone through {n} "
             f"compactions ({hours:.1f} h) since {since} without a close or a release. At "
-            f"{HANDBACK_AFTER} compactions and {HANDBACK_MIN_HOURS:g} h from {since}{also}, "
+            f"{HANDBACK_AFTER} compactions and {HANDBACK_MIN_HOURS:g} h from {since}, "
             f"worker_execute.py claim-top hands it back, and a note written to the record from "
             f"now on does not restart that count. So finish the unit and close it, or hand it "
             f"back yourself with aspirations-release.sh, a --reason-kind, and a reason that names "

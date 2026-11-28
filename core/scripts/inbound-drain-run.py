@@ -67,6 +67,10 @@ def _world_path() -> Path | None:
     return Path(v) if v else None
 
 
+#: The stderr line the core default slot writes when its aspiration resolver exits
+#: non-zero. An empty id alone reads as "still unwired" ().
+RESOLVER_FAILED_MARK = "[inbound-drain] resolver-failed:"
+
 #: The DEFAULT slot, used when this world does not fill the hook. Pattern B says
 #: the world slot is an OVERRIDE, and until 2026-09-07 an unfilled hook meant the
 #: feature was simply absent. That is the right default for an optional hook and
@@ -242,6 +246,13 @@ def run(apply: bool = False, slot_override: Path | None = None) -> dict:
                                             "no erase primitive yet, text the pipeline writer cannot "
                                             "reach, or a page only a person can judge): see erasures "
                                             "in the drain output"})
+    # The resolver crashing and the resolver finding nothing both hand the engine an empty
+    # id, so without this entry a broken interpreter reads as a vessel still unwired
+    # ().
+    if RESOLVER_FAILED_MARK in (proc.stderr or ""):
+        res["failed"].append({"file": "-", "reason":
+                              "the directive-aspiration resolver failed, so this pass ran with "
+                              "no target aspiration (run the slot by hand to see its error)"})
     # STRANDED records (): a record a PRIOR run claimed into processing/
     # and never completed. The drain deliberately leaves it there — re-applying a
     # member's half-applied instruction is an operator judgment, not a sweep's

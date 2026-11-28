@@ -314,6 +314,34 @@ class UnixProcessAgeCorruptionTest(unittest.TestCase):
         self.assertEqual([p["ProcessId"] for p in procs], [pid])
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "the Unix branch reads procps ps")
+class PsWidthTest(unittest.TestCase):
+    """. ps cuts each line at $COLUMNS unless it is passed -ww, and a Python
+    parent that imported readline (pytest 9 does at startup) hands every child
+    COLUMNS=80, so a process whose signature sits past column 80 matched nothing."""
+
+    _MARKER = "ps-width-marker-g-115-16124"
+
+    def test_a_signature_past_column_80_is_read_under_columns_80(self):
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)", "x" * 100, self._MARKER])
+        real_run = subprocess.run
+
+        def run_with_columns_80(*args, **kwargs):
+            kwargs["env"] = dict(os.environ, COLUMNS="80")
+            return real_run(*args, **kwargs)
+
+        try:
+            with mock.patch.object(sjs.subprocess, "run", side_effect=run_with_columns_80):
+                procs = sjs.get_all_processes()
+            mine = [p for p in procs if p["ProcessId"] == child.pid]
+            self.assertEqual(len(mine), 1, "the live child must be in the census")
+            self.assertIn(self._MARKER, mine[0]["CommandLine"])
+        finally:
+            child.kill()
+            child.wait(timeout=10)
+
+
 class KillOutcomeOnlyForASeenDeathTest(unittest.TestCase):
     """. is_alive returned `"Y" in out` on Windows, so a PowerShell
     probe that failed or timed out on a busy box read as dead, and kill_candidate

@@ -3,7 +3,7 @@
 
 A SEALED SURFACE is a set of paths whose directory names or file contents carry a value the console
 must never print (a held-out identifier, a credential-bearing path). The world declares its surfaces
-as DATA -- the fenced "json sealed-surfaces" block of conventions/sealed-surfaces.md -- so core names
+as DATA -- the fenced "json sealed-surfaces" block of world/conventions/sealed-surfaces.md -- so core names
 no domain literal and a world without that file gets a gate that does nothing (existence-gated hook
 slot, domain-hooks.md Pattern B).
 
@@ -11,9 +11,14 @@ Given ONE tool call (its name and its input) and that data, decide() answers: ma
   Bash  : refused when the command text matches a surface's path_regexes unless the command carries
           one of the surface's redactor_markers (the outer redactor is on the call), is a safe_form
           (a command that prints no name), or carries the surface's override token (the command only
-          QUOTES the path). A deny_always regex refuses even with a marker (a channel no redactor
-          reaches: the harness prints the new directory after a cd).
+          QUOTES the path). A deny_always regex refuses even with a marker or the token (a channel no
+          redactor reaches: the harness prints the new directory after a cd). A command that names no
+          surface is judged as if it did when the payload's working directory matches the surface's
+          path_regexes; it clears only by a marker, a safe_form, or a first clause that is an absolute cd out.
   Read, Grep, Glob : refused when the path input matches; no redactor can sit on those tools.
+  Any tool: a text longer than MAX_INSPECT_CHARS is never run through a surface's regexes (their cost on such
+          a text is not bounded); it is refused when it holds one of the surface's needles or the surface
+          declares none.
 
 Imported by BOTH sealed-surface-gate.py (Layer A, PreToolUse) and sealed-surface-audit.py (Layer C,
 the config's own controls through the real wrapper). Do NOT inline this logic in either caller: a gate
@@ -26,11 +31,17 @@ and reported by compile_surfaces() so the audit can name it; a silent skip would
 import json
 import os
 import re
+import time
 
 CONFIG_RELPATH = os.path.join("conventions", "sealed-surfaces.md")
 DEFAULT_TOOLS = ("Bash", "Read", "Grep", "Glob")
 DEFAULT_OVERRIDE = "SEALED_SURFACE_TEXT_ONLY"
 NEVER_MATCHES = "SEALED_SURFACE_NEEDLE_NEVER_MATCHES"
+# No surface regex runs over a text longer than this. The world writes the regexes, and a same-line form is quadratic in the length of its
+# line: 0.69 CPU-s at 67 KB and 2.67 at 134 KB on the world's own surface (), against a hook timeout of 10 s that lets the call
+# through. Over 228,515 Bash commands on one box the longest was 31,734 characters (99th percentile 5,427, none over 65,536), so the cap
+# refuses nothing that was observed.
+MAX_INSPECT_CHARS = 65536
 # A needle must survive JSON encoding unchanged, or the wrapper's raw-payload prefilter could miss it.
 # Matched with .match(): a "$" anchor would let a trailing newline through, and that newline would split the two-line cache.
 _NEEDLE_OK = re.compile(r"[A-Za-z0-9._/@:=+ -]+\Z")
@@ -138,17 +149,26 @@ def inspected_texts(tool_name, tool_input):
     return out
 
 
+_CONVENTION = "core/config/conventions/sealed-surfaces.md"
+
+
+def _head(s):
+    return "REFUSED (sealed-surface-gate" + ((", " + s.guard) if s.guard else "") + "): "
+
+
 def _bash_reason(s):
-    wrap = ""
+    """The refusal for a command that names a surface. Built by concatenation, never a format string: a refusal that fails to build becomes an approval
+    (guard-3803). It names only forms the gate accepts, and never the override token: a refusal that ends with its own exception is read as a procedure
+    (guard-5502, rb-9686). The one exception, a note that only quotes the path, is in the convention this text points to."""
+    msg = _head(s) + "this command names the sealed surface '" + s.id + "' and carries no outer redactor, so any name or line it prints can put a sealed value on the console."
     if s.markers:
-        wrap = (" Wrap the WHOLE call and its stderr: ( <your command> ) 2>&1 | %s ." % (s.hint or s.markers[0]))
+        msg += " Wrap the WHOLE call and its stderr: ( <your command> ) 2>&1 | " + (s.hint or s.markers[0]) + " . Or run"
     else:
-        wrap = " No redactor form exists for this surface: run a program that prints only counts or True/False."
-    return (
-        "REFUSED (sealed-surface-gate%s): this command names the sealed surface '%s' and carries no outer redactor, "
-        "so any name or line it prints can put a sealed value on the console.%s A command that only QUOTES the path "
-        "(a note, a commit message) may include %s." % ((", " + s.guard) if s.guard else "", s.id, wrap, s.override)
-    )
+        msg += " No redactor form exists for this surface: run"
+    msg += " a program that prints only counts or True/False and keep the sealed path off the command line (the program opens the surface itself; a command that names the path is refused whatever it runs)."
+    if s.safe_res:
+        msg += " A command shaped like a safe form the world declares (one that prints no name, such as a line count read from stdin) is also accepted."
+    return msg + " The accepted forms and the one exception: " + _CONVENTION + "."
 
 
 def _always_reason(s):
@@ -166,32 +186,146 @@ def _tool_reason(tool_name, s):
     )
 
 
-def decide(tool_name, tool_input, surfaces):
-    """Return a REASON to refuse, or None to allow. Same-call only: a PreToolUse gate has no cross-call state."""
+def _cwd_reason(s):
+    msg = (_head(s) + "the working directory of this shell is inside the sealed surface '" + s.id + "', so a bare listing or read here prints names from it, and this command carries "
+           "no outer redactor. Leave first: start the command with an absolute cd to a directory outside the surface (cd /abs/path && ...)")
+    if s.markers:
+        msg += ", or wrap the WHOLE call and its stderr: ( <your command> ) 2>&1 | " + (s.hint or s.markers[0]) + " ."
+    else:
+        msg += "."
+    return msg + " " + _CONVENTION + "."
+
+
+def _over_cap_reason(s, n):
+    return (_head(s) + "this text is " + str(n) + " characters long, over the " + str(MAX_INSPECT_CHARS) + " the gate reads (a longer text could not be checked in the time a hook has), "
+            "and it may name the sealed surface '" + s.id + "'. Put the long body in a file with the Write tool and send a short command. " + _CONVENTION + ".")
+
+
+def _holds_needle(s, text):
+    """True when the text holds one of the surface's needles (case-folded for a case-insensitive surface), or the surface declares none: a text that cannot be ruled out may name it."""
+    if not s.needles:
+        return True
+    hay = text.lower() if s.ci else text
+    return any((n.lower() if s.ci else n) in hay for n in s.needles)
+
+
+def _cwd_texts(cwd):
+    """The payload's working directory as the path texts a surface's regexes are tried on: slash-spelled (it is a path, so a backslash is a separator), bare and with a trailing
+    slash (a directory is named by its children). Empty when the payload carries none."""
+    if not isinstance(cwd, str) or not cwd or len(cwd) > MAX_INSPECT_CHARS:
+        return ()
+    c = cwd.replace("\\", "/")
+    return (c, c.rstrip("/") + "/")
+
+
+_PATHCH = r"""[^\s;&|<>$\x60()'"\\]"""
+# A command that opens by leaving: a lone cd, cd ~, or cd to an absolute path, then the end of the command, &&, ; or a new line. Nothing else leaves a working directory (a cd in a pipe runs in a subshell).
+_LEAVE = re.compile(r"\s*cd(?:[ \t]+(?:--[ \t]+)?(?P<t>~|/" + _PATHCH + r"*|[A-Za-z]:/" + _PATHCH + r"*))?[ \t]*(?:\Z|&&|;|\r?\n)")
+
+
+def _leaves(cmd, surfaces):
+    """True when the command opens with a cd to home or to a directory that no surface's path_regexes match."""
+    m = _LEAVE.match(cmd)
+    if not m:
+        return False
+    t = m.group("t")
+    if t is None or t == "~":
+        return True
+    return not any(r.search(c) for c in (t, t.rstrip("/") + "/") for s in surfaces for r in s.path_res)
+
+
+def decide_ex(tool_name, tool_input, surfaces, cwd=None):
+    """(reason, token_uses). reason is a REASON to refuse, or None to allow; token_uses names each surface whose override token was what let an allowed call through (empty when
+    the call is refused, or the token was not needed). Same-call only: a PreToolUse gate has no cross-call state."""
     try:
         texts = inspected_texts(tool_name, tool_input)
         if not texts or not surfaces:
-            return None
+            return None, ()
+        cwds = _cwd_texts(cwd) if tool_name == "Bash" else ()
+        used = []
         for s in surfaces:
             if tool_name not in s.tools:
                 continue
-            if not any(r.search(t) for t in texts for r in s.path_res):
+            big = [t for t in texts if len(t) > MAX_INSPECT_CHARS]
+            if big and any(_holds_needle(s, t) for t in big):
+                return _over_cap_reason(s, max(len(t) for t in big)), ()
+            near = [t for t in texts if len(t) <= MAX_INSPECT_CHARS]
+            if not any(r.search(t) for t in near for r in s.path_res):
+                if cwds and any(r.search(c) for c in cwds for r in s.path_res):
+                    cmd = texts[0]
+                    if any(m in cmd for m in s.markers):
+                        continue
+                    if len(cmd) <= MAX_INSPECT_CHARS and (_leaves(cmd, surfaces) or any(r.fullmatch(cmd.strip()) for r in s.safe_res)):
+                        continue
+                    return _cwd_reason(s), ()
                 continue
             if tool_name != "Bash":
-                return _tool_reason(tool_name, s)
-            cmd = texts[0]
-            if s.override in cmd:
-                continue
+                return _tool_reason(tool_name, s), ()
+            cmd = near[0]
             if any(r.search(cmd) for r in s.always_res):
-                return _always_reason(s)
-            if any(m in cmd for m in s.markers):
+                return _always_reason(s), ()
+            cleared = any(m in cmd for m in s.markers) or any(r.fullmatch(cmd.strip()) for r in s.safe_res)
+            if s.override in cmd:
+                if not cleared:
+                    used.append(s.id)
                 continue
-            if any(r.fullmatch(cmd.strip()) for r in s.safe_res):
+            if cleared:
                 continue
-            return _bash_reason(s)
-        return None
+            return _bash_reason(s), ()
+        return None, tuple(used)
     except Exception:
-        return None
+        return None, ()
+
+
+def decide(tool_name, tool_input, surfaces, cwd=None):
+    """Return a REASON to refuse, or None to allow: decide_ex without the token accounting."""
+    return decide_ex(tool_name, tool_input, surfaces, cwd)[0]
+
+
+TOKEN_LOG_NAME = "sealed-surface-token-uses"
+
+
+def token_log_path():
+    """Where the gate counts the calls an override token let through: SEALED_SURFACES_TOKEN_LOG, else core/logs/<name> beside the needle cache."""
+    env = os.environ.get("SEALED_SURFACES_TOKEN_LOG")
+    if env:
+        return env
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs", TOKEN_LOG_NAME)
+
+
+def record_token_uses(tool_name, surface_ids, path=None):
+    """Best effort, never raises: one JSON line per surface whose override token let a call through, stamped with naive UTC. A line names the tool and the surface and nothing the call
+    held (a command that quotes a sealed path must not be copied into a log). The token is an honor-system escape, so its use is counted where the audit can read it."""
+    try:
+        p = path or token_log_path()
+        d = os.path.dirname(p)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+        body = "".join(json.dumps({"at": stamp, "surface": str(sid), "tool": str(tool_name)}, sort_keys=True) + "\n" for sid in surface_ids)
+        with open(p, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(body)
+        return True
+    except Exception:
+        return False
+
+
+def read_token_uses(path=None):
+    """(count, last_at) of the token log; (0, None) when there is none or it cannot be read. A line that does not parse is not counted."""
+    n, last = 0, None
+    try:
+        with open(path or token_log_path(), "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("at"):
+                    n += 1
+                    last = str(rec["at"])
+    except OSError:
+        return 0, None
+    return n, last
 
 
 def _needle_part(n, ci):
@@ -269,7 +403,7 @@ def config_path(world_dir=None):
 def load_ex(cfg_path=None):
     """(cfg, surfaces, errors, path, mtime_ns). Everything None/empty when there is no readable config. mtime_ns is read from the SAME
     handle the text is read through, and BEFORE it: an edit that lands between the two leaves the older stamp on the newer text, which
-    the wrapper reads as stale (a rebuild), never the newer stamp on the older text (a cache trusted for a config it was not built from)."""
+    the wrapper reads as stale (a rebuild), never the newer stamp on the older text (a cache trusted for a config it was not built from). Source: g-376-159."""
     p = cfg_path or config_path()
     if not p:
         return None, [], [], None, None

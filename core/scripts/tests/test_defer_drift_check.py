@@ -16,6 +16,7 @@ import datetime as dt
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "defer-drift-check.py"
@@ -569,3 +570,314 @@ def test_main_apply_non_dup_error_surfaces_without_retry(monkeypatch, capsys):
     assert res["investigate_filed"] is None
     assert "investigate_error" in res
     assert len(calls) == 1  # no override retry on a non-duplication error
+
+
+# ── moot-audit retirement () ────────────────────────────────────
+#
+# --apply closes an audit once none of the goals it lists is flagged. main()
+# reads the clock itself, so these ledgers are dated from the real now.
+
+QUIET_ROWS = [(30, []), (12, []), (1, [])]
+# A literal, so building a fixture does not re-import the script (about 1 s).
+AUDIT_SIGNAL = "investigate:defer-drift-audit"
+
+
+def _listing_audit(goal_id, members, created_at="2026-10-01T00:00:00",
+                   prose="", **kw):
+    """An audit in the shape _build_investigate writes."""
+    title = (f"Investigate: re-gate {len(members)} drifted defer(s) "
+             + " ".join(members))
+    desc = ("Drifted goals (most-overdue first):\n"
+            + "".join(f"  - {m} [asp-304] (world): deferred_until=x\n"
+                      for m in members) + prose)
+    g = {"id": goal_id, "status": "candidate", "title": title,
+         "description": desc, "origin_signal": AUDIT_SIGNAL,
+         "created_at": created_at}
+    g.update(kw)
+    return g
+
+
+def _regated(goal_id):
+    return _goal(id=goal_id, deferred_until="2099-01-01T00:00:00")
+
+
+def _write_ledger(path, rows):
+    """rows: (hours_ago, drifted_ids[, extra record keys])."""
+    now = dt.datetime.now()
+    lines = []
+    for row in rows:
+        ts = (now - dt.timedelta(hours=row[0])).isoformat(timespec="seconds")
+        rec = {"ts": ts, "min_hours_past": 0.0,
+               "drifted": [{"goal_id": i} for i in row[1]]}
+        if len(row) > 2:
+            rec.update(row[2])
+        lines.append(json.dumps(rec))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _queue():
+    """One drifted goal, two re-gated ones, and four audits over them."""
+    return [
+        _goal(),
+        _regated("g-304-20"),
+        _regated("g-304-30"),
+        _listing_audit("g-115-late", ["g-304-20"],
+                       created_at="2026-11-02T00:00:00"),
+        _listing_audit("g-115-busy", ["g-304-11"]),
+        _listing_audit("g-115-flap", ["g-304-30"]),
+        _listing_audit("g-115-early", ["g-304-20"],
+                       created_at="2026-11-01T00:00:00",
+                       outcome_note="found by hand"),
+    ]
+
+
+def _patch_store(monkeypatch, mod, world_goals, updates, fail_on=None):
+    """A fake store behind both the scan and the pre-write re-read."""
+    def read(source):
+        goals = world_goals if source == "world" else []
+        return [{"id": "asp-304", "goals": [dict(g) for g in goals]}]
+
+    def update(goal_id, field, value, source="world"):
+        if fail_on == (goal_id, field):
+            raise mod._rt.RtError("daemon 400", status=400, body="gate refused")
+        updates.append((goal_id, field, value, source))
+        return {"goal": {"id": goal_id, "status": value["value"],
+                         "outcome_note": value["outcome_note"]}}
+
+    monkeypatch.setattr(mod, "_read_aspirations", read)
+    monkeypatch.setattr(mod, "_is_owncloud_backend", lambda: False)
+    monkeypatch.setattr(mod._rt, "aspirations_update_goal", update)
+    _patch_add(monkeypatch, mod, [])   # never the real daemon
+
+
+def _retire_run(monkeypatch, mod, capsys, ledger, *argv, **store):
+    goals, updates = _queue(), []
+    _patch_store(monkeypatch, mod, goals, updates, **store)
+    rc, res = _run_main(monkeypatch, mod,
+                        ["--metrics-log", str(ledger), *argv], capsys)
+    assert rc == 0
+    return res, updates
+
+
+def test_audit_members_are_title_and_listing_ids_not_prose():
+    mod = _import()
+    assert mod.AUDIT_ORIGIN_SIGNAL == AUDIT_SIGNAL
+    a = _listing_audit("g-115-1", ["g-304-11", "g-304-12-a"],
+                       prose="Filed by the lane of g-115-11720, near g-9-9.\n")
+    a["title"] += " g-304-13"                 # a title-only member
+    a["description"] += "  - g-115-1 [asp-115] (world): its own id\n"
+    assert mod._audit_members(a) == {"g-304-11", "g-304-12-a", "g-304-13"}
+
+
+def test_keep_reason_names_each_thing_that_holds_an_audit_open():
+    mod = _import()
+
+    def base(**kw):
+        return _listing_audit("g-115-1", ["g-304-20"], **kw)
+
+    assert mod._keep_reason(base(), set(), set()) is None
+    assert mod._keep_reason(base(status="pending"), set(), set()) is None
+    assert mod._keep_reason(base(blocked_by=[]), set(), set()) is None
+    for kw, why in (
+            ({"status": "in-progress"}, "status"),
+            ({"claimed_by_sid": "s"}, "claimed"),
+            ({"claimed_by": "a"}, "claimed"),
+            ({"defer_reason": "precondition_unmet: x"}, "held"),
+            ({"deferred_until": "2099-01-01T00:00:00"}, "held"),
+            ({"blocked_by": ["g-1-1"]}, "held")):
+        assert mod._keep_reason(base(**kw), set(), set()) == why, kw
+    unlisted = _audit("g-115-2", title="Investigate: re-gate", status="candidate")
+    assert mod._keep_reason(unlisted, set(), set()) == "names-no-member"
+    assert mod._keep_reason(base(), {"g-304-20"}, set()) == "member-flagged-now"
+    assert (mod._keep_reason(base(), set(), {"g-304-20"})
+            == "member-drifted-in-window")
+
+
+def test_ledger_window_needs_two_runs_inside_and_one_older(tmp_path):
+    mod = _import()
+    now = dt.datetime.now()
+    p = tmp_path / "ledger.jsonl"
+    assert mod._ledger_window(None, now, 24) == (set(), 0, False)
+    assert mod._ledger_window(p, now, 24) == (set(), 0, False)   # no file
+    _write_ledger(p, [(30, []), (1, [])])
+    assert mod._ledger_window(p, now, 24)[1:] == (1, False)
+    _write_ledger(p, [(12, []), (1, [])])
+    assert mod._ledger_window(p, now, 24)[1:] == (2, False)      # none older
+    _write_ledger(p, [(30, ["g-304-40"]), (12, ["g-304-15"]), (1, [])])
+    p.write_text("not json\n" + p.read_text(encoding="utf-8"), encoding="utf-8")
+    assert mod._ledger_window(p, now, 24) == ({"g-304-15"}, 2, True)
+
+
+def test_ledger_window_ignores_runs_made_with_a_filter(tmp_path):
+    mod = _import()
+    p = _write_ledger(tmp_path / "ledger.jsonl", [
+        (30, []), (12, []), (1, ["g-304-15"], {"min_hours_past": 5.0})])
+    assert mod._ledger_window(p, dt.datetime.now(), 24) == (set(), 1, False)
+
+
+def test_ledger_window_pulls_the_shared_ledger_before_reading(tmp_path, monkeypatch):
+    mod = _import()
+    p = tmp_path / "ledger.jsonl"
+
+    class Pull:
+        def refresh(self, path):
+            _write_ledger(Path(path), QUIET_ROWS)
+
+    monkeypatch.setattr(mod, "get_backend", Pull)
+    assert mod._ledger_window(p, dt.datetime.now(), 24) == (set(), 2, True)
+
+
+def test_ledger_window_unpullable_ledger_certifies_nothing(tmp_path, monkeypatch):
+    mod = _import()
+    p = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+
+    class Down:
+        def refresh(self, path):
+            raise OSError("store unreachable")
+
+    monkeypatch.setattr(mod, "get_backend", Down)
+    assert mod._ledger_window(p, dt.datetime.now(), 24) == (set(), 0, False)
+
+
+def test_retire_note_states_its_evidence_and_keeps_a_prior_note():
+    mod = _import()
+    note = mod._retire_note(["g-1-1"], NOW, 24, 3, "found by hand")
+    assert note.startswith(mod.RETIRE_PREFIX) and "g-1-1" in note
+    assert "3 lane runs" in note and "last 24 h" in note
+    assert note.endswith("PRESERVED prior outcome_note:\nfound by hand")
+    assert "PRESERVED" not in mod._retire_note(["g-1-1"], NOW, 24, 3, "  ")
+
+
+def test_main_apply_retires_moot_audits_oldest_first(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl",
+                           [(30, []), (12, ["g-304-30"]), (1, [])])
+    res, updates = _retire_run(monkeypatch, mod, capsys, ledger,
+                               "--apply", "--retire-limit", "1")
+    assert res["audits_moot"] == ["g-115-early", "g-115-late"]
+    assert res["audits_kept"] == {"member-flagged-now": 1,
+                                  "member-drifted-in-window": 1}
+    assert res["audits_retired"] == [
+        {"goal_id": "g-115-early", "members": ["g-304-20"]}]
+    # One write carries both, so no audit closes without its evidence.
+    assert [(u[0], u[1], u[3]) for u in updates] == [
+        ("g-115-early", "status", "world")]
+    sent = updates[0][2]
+    assert sent["value"] == "skipped"
+    assert sent["outcome_note"].startswith(mod.RETIRE_PREFIX)
+    assert "found by hand" in sent["outcome_note"]
+    last = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+    assert last["audits_retired"] == ["g-115-early"]
+
+
+def test_main_dry_run_lists_moot_audits_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    res, updates = _retire_run(monkeypatch, mod, capsys, ledger)
+    assert res["audits_moot"] == ["g-115-flap", "g-115-early", "g-115-late"]
+    assert res["retire_skipped"] is None
+    assert res["audits_retired"] == [] and updates == []
+
+
+def test_main_apply_retires_nothing_when_it_cannot_judge(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    full = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    thin = _write_ledger(tmp_path / "thin.jsonl", [(1, [])])
+    for ledger, extra, why in (
+            ("", (), "does not cover"),
+            (thin, (), "does not cover"),
+            (full, ("--retire-limit", "0"), "disabled"),
+            (full, ("--min-hours-past", "1"), "min-hours-past")):
+        res, updates = _retire_run(monkeypatch, mod, capsys, ledger,
+                                   "--apply", *extra)
+        assert why in res["retire_skipped"], (ledger, extra)
+        assert res["audits_moot"] == [] and updates == [], (ledger, extra)
+
+
+def _patch_changed_since_scan(monkeypatch, mod, changes):
+    """The re-read shows each goal in `changes` with those fields added."""
+    real = mod._reread_goal_authoritative
+
+    def reread(source, goal_id):
+        goal, provenance = real(source, goal_id)
+        return dict(goal, **changes.get(goal_id, {})), provenance
+
+    monkeypatch.setattr(mod, "_reread_goal_authoritative", reread)
+
+
+def test_main_apply_refusal_does_not_spend_the_limit(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    _patch_changed_since_scan(monkeypatch, mod, {
+        "g-115-flap": {"claimed_by_sid": "another-session"}})
+    res, updates = _retire_run(monkeypatch, mod, capsys, ledger,
+                               "--apply", "--retire-limit", "2")
+    assert [r["goal_id"] for r in res["audit_retire_refused"]] == ["g-115-flap"]
+    assert "claim in flight" in res["audit_retire_refused"][0]["reason"]
+    assert [r["goal_id"] for r in res["audits_retired"]] == [
+        "g-115-early", "g-115-late"]
+    assert {u[0] for u in updates} == {"g-115-early", "g-115-late"}
+
+
+def test_main_apply_refusals_reaching_the_limit_end_the_run(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    _patch_changed_since_scan(monkeypatch, mod, {
+        "g-115-flap": {"status": "in-progress"},
+        "g-115-early": {"defer_reason": "precondition_unmet: new hold"}})
+    res, updates = _retire_run(monkeypatch, mod, capsys, ledger,
+                               "--apply", "--retire-limit", "2")
+    refused = {r["goal_id"]: r["reason"] for r in res["audit_retire_refused"]}
+    assert "status changed" in refused["g-115-flap"]
+    assert refused["g-115-early"] == "held"
+    assert res["audits_retired"] == [] and updates == []
+
+
+def test_main_apply_failed_write_is_reported_not_counted(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    res, updates = _retire_run(monkeypatch, mod, capsys, ledger,
+                               "--apply", "--retire-limit", "1",
+                               fail_on=("g-115-flap", "status"))
+    assert res["audits_retired"] == [] and updates == []
+    reason = res["audit_retire_refused"][0]["reason"]
+    assert reason.startswith("write failed") and "gate refused" in reason
+
+
+def test_main_apply_unconfirmed_write_is_refused(tmp_path, monkeypatch, capsys):
+    """A daemon that stores the status but drops the note is not a retirement."""
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    goals = _queue()
+    _patch_store(monkeypatch, mod, goals, [])
+    monkeypatch.setattr(mod._rt, "aspirations_update_goal",
+                        lambda *a, **k: {"goal": {"status": "skipped"}})
+    rc, res = _run_main(monkeypatch, mod,
+                        ["--apply", "--retire-limit", "1",
+                         "--metrics-log", str(ledger)], capsys)
+    assert res["audits_retired"] == []
+    assert res["audit_retire_refused"][0]["reason"].startswith(
+        "write not confirmed")
+
+
+def test_main_apply_stops_starting_writes_after_the_time_budget(tmp_path, monkeypatch, capsys):
+    mod = _import()
+    ledger = _write_ledger(tmp_path / "ledger.jsonl", QUIET_ROWS)
+    clock = [0.0]
+    monkeypatch.setattr(mod, "time",
+                        types.SimpleNamespace(monotonic=lambda: clock[0]))
+    for budget, retired in (("20", 1), ("60", 3)):
+        goals, updates = _queue(), []
+        _patch_store(monkeypatch, mod, goals, updates)
+        slow = mod._rt.aspirations_update_goal
+
+        def write(*a, _slow=slow, **k):
+            clock[0] += 25.0                   # a loaded box
+            return _slow(*a, **k)
+
+        monkeypatch.setattr(mod._rt, "aspirations_update_goal", write)
+        rc, res = _run_main(monkeypatch, mod,
+                            ["--apply", "--retire-budget-seconds", budget,
+                             "--metrics-log", str(ledger)], capsys)
+        assert len(res["audits_retired"]) == retired, budget

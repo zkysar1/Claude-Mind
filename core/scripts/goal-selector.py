@@ -4527,17 +4527,62 @@ def _blocked_reason_counts(blocked):
     return counts
 
 
-def trace_root_bottleneck(goal_id, goal_map, done_ids, blocker_by_skill, blocker_by_category=None, visited=None):
+def _blocked_cause(entry):
+    """Cause label for a collect_blocked entry: the ONE renderer both views share.
+
+    cmd_blocked renders it on a goal's own row and trace_root_bottleneck renders it
+    where a dependency chain ends at that goal. They were two derivations: the tracer
+    read only deferred_until / skill-infra / participants and fell through to READY,
+    so a goal held by a defer_reason, a precondition, a candidate tier, a hypothesis
+    gate or a routing read DEFERRED / precondition_unmet / ... on its own row and
+    READY to its downstream (g-353-02, guard-2332, rb-10548; g-115-4529).
+    """
+    cause_map = {
+        "infrastructure": entry.get("block_detail", "INFRA"),
+        "deferred": "DEFERRED until {t}".format(
+            t=entry.get("deferred_until", "?")),
+        "hypothesis_gate": entry.get("block_detail", "hypothesis gate"),
+        "explicit_status": entry.get("block_detail", "explicit block"),
+    }
+    return cause_map.get(entry["block_reason"], entry["block_reason"])
+
+
+def trace_root_bottleneck(goal_id, goal_map, done_ids, blocker_by_skill, blocker_by_category=None, visited=None, own_entries=None):
     """Walk dependency chains to find the ultimate root blocker.
 
     Returns (root_goal_id, cause_label) tuple.
     Follows blocked_by references recursively until hitting a terminal condition.
+
+    own_entries maps goal_id -> that goal's collect_blocked entry. A goal with one is
+    classified THERE, so the walk reports that classification rather than re-deriving
+    a narrower one; None keeps the walk's own reading (a caller with no
+    collect_blocked output).
     """
     if visited is None:
         visited = set()
     if goal_id in visited:
         return (goal_id, "CYCLE")
     visited.add(goal_id)
+
+    # collect_blocked already classified this goal, so its entry decides and a chain
+    # ending here cannot disagree with the goal's own row (guard-2332). A `dependency`
+    # entry is a hop, not a root, and takes the walk below. An explicit block with an
+    # unmet blocked_by edge roots to that dependency (: 581 of 592 blocked
+    # rows rooted to themselves while 20 of 21 explicit rows carried a live edge,
+    # measured 2026-09-21). Scope is explicit_status ONLY: infrastructure preempting
+    # dependency is collect_blocked's intended check order, and deferred /
+    # hypothesis_gate are clock gates whose root is the goal itself (guard-2314). A
+    # view narrowed by --only-reason has no entry for the classes it skipped
+    # (suppressed_reasons names them), and those roots keep the walk's reading.
+    own = (own_entries or {}).get(goal_id)
+    if own is not None and own["block_reason"] != "dependency":
+        if own["block_reason"] == "explicit_status":
+            unmet = [b for b in _ensure_list((goal_map.get(goal_id) or {}).get("blocked_by"))
+                     if b and b not in done_ids]
+            if unmet:
+                return trace_root_bottleneck(unmet[0], goal_map, done_ids, blocker_by_skill,
+                                             blocker_by_category, visited, own_entries)
+        return (goal_id, _blocked_cause(own))
 
     goal = goal_map.get(goal_id)
     if not goal:
@@ -4559,7 +4604,8 @@ def trace_root_bottleneck(goal_id, goal_map, done_ids, blocker_by_skill, blocker
         if unsatisfied:
             # Follow first dep only — preserves 1:1 goal→bottleneck invariant
             return trace_root_bottleneck(unsatisfied[0], goal_map, done_ids,
-                                         blocker_by_skill, blocker_by_category, visited)
+                                         blocker_by_skill, blocker_by_category, visited,
+                                         own_entries)
 
         # No unsatisfied deps — this IS the root. Classify it.
         deferred = goal.get("deferred_until")
@@ -7603,11 +7649,14 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
               "picked": None, "yielded_to_drain_lane": False,
               "yielded_to_deadline_floor": False,
               "honored_by_merit": False,
-              "role_excluded_reducer_only": 0, "role_excluded_role_released": 0}
+              "role_excluded_reducer_only": 0, "role_excluded_role_released": 0,
+              "scoped_out": {}}
     if not agent_name or not scored:
         return None, status
     try:
-        lanes = load_strategic_focus()["aspirations"]
+        _sf = load_strategic_focus()
+        lanes = _sf["aspirations"]
+        _scope = _sf.get("scope") or {}
     except Exception as e:  # pragma: no cover - fail-open guard
         print(f"[goal-selector] strategic-focus floor skipped "
               f"({type(e).__name__}: {e})", file=sys.stderr)
@@ -7619,6 +7668,14 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     lane_rows = [s for s in scored
                  if strategic_focus_covers(s.get("aspiration_id"), s.get("tags"))]
     status["pool_lane_rows"] = len(lane_rows)
+    # A tag-scoped lane (asp-NNN[tag:a,b]) covers only its goals carrying a scope
+    # tag. Count that aspiration's pool rows left out for want of one, so the inert
+    # banner can say so: 98 such rows once read as "filtered upstream" (2026-11-27).
+    for _asp, _tags in sorted(_scope.items()):
+        _n = sum(1 for s in scored if s.get("aspiration_id") == _asp
+                 and not strategic_focus_covers(_asp, s.get("tags")))
+        if _n:
+            status["scoped_out"][_asp] = {"rows": _n, "tags": sorted(_tags)}
     nominees = [s for s in lane_rows
                 if not lane_nominee_exclusion(s)
                 and _strategic_focus_claimable(s, agent_name)]
@@ -8157,6 +8214,11 @@ def emit_strategic_focus_inert_banner(status):
         "missing lane, or a needed directive edit from a one-box empty pool.".format(
             n=len(lanes), lanes=", ".join(lanes))
     )
+    for asp, so in sorted((status.get("scoped_out") or {}).items()):
+        warn += (" SCOPED LANE: the directive covers {asp} only for goals tagged "
+                 "{tags}, and {n} {asp} row(s) ARE in the ranked pool without one, "
+                 "so they are not lane rows (not filtered, not outranked).").format(
+                     asp=asp, tags=" or ".join(so["tags"]), n=so["rows"])
     print(warn, file=sys.stderr)
     return [warn]
 
@@ -9069,67 +9131,16 @@ def cmd_blocked(args):
                 for cat in b.get("affected_categories", []):
                     blocker_by_category[cat] = b
 
-    # Trace root bottleneck for each blocked goal
+    # Trace root bottleneck for each blocked goal. ONE walk for every row: an entry
+    # collect_blocked classified is its own root (an explicit block with an unmet edge
+    # roots to that dependency), and a chain ending at it reports the same pair, so
+    # the two views cannot disagree (guard-2332, ).
+    own_entries = {e["goal_id"]: e for e in blocked}
     for entry in blocked:
-        gid = entry["goal_id"]
-        if entry["block_reason"] == "dependency":
-            # Follow the chain to its root
-            root_id, cause = trace_root_bottleneck(
-                gid, goal_map, all_done_ids, blocker_by_skill, blocker_by_category)
-            entry["root_bottleneck"] = {"goal_id": root_id, "cause": cause}
-        else:
-            # : an explicitly-blocked goal carrying an unmet blocked_by
-            # edge roots to that DEPENDENCY, not to itself. collect_blocked check 1
-            # fires on status alone and `continue`s BEFORE the pending-only filter,
-            # so such a goal can never reach the dependency branch by construction
-            # (the L624 blocker_ref comment records the same preemption from the
-            # other side). Rooting it to self made root_bottleneck unable to answer
-            # the one question it exists for: measured 2026-09-21, 581 of 592
-            # blocked rows rooted to themselves and only 9 roots gated anything,
-            # while 20 of 21 explicit_status rows carried a live unmet edge.
-            #
-            # Trace from the DEPENDENCY, never from gid: trace_root_bottleneck
-            # terminates immediately on status == "blocked", so starting at gid
-            # re-derives the very self-root this replaces. Seed visited with gid so
-            # a chain looping back terminates as CYCLE instead of recursing.
-            #
-            # Scope is explicit_status ONLY, deliberately. infrastructure preempting
-            # dependency is the documented intent of the check order in
-            # collect_blocked ("higher-level blocks must precede lower-level"), and
-            # deferred/hypothesis_gate are clock gates whose root genuinely is the
-            # goal itself. Narrowing/widening applied at THIS decision site rather
-            # than at the classification scan that feeds every other branch
-            # (guard-2314).
-            #
-            # INHERITED CAVEAT (rb-10548): the cause LABEL on a newly-traced row
-            # comes from trace_root_bottleneck's pending-root tail, which reads only
-            # deferred_until / skill-infra / participants and falls through to READY
-            # — measured wrong on ~60% of READY-labelled rows. This change fixes the
-            # root ID, not that label. Read the root's own block_reason before
-            # trusting a READY. Not fixed here: different defect, its own evidence.
-            _self_unmet = [
-                b for b in _ensure_list(goal_map.get(gid, {}).get("blocked_by"))
-                if b and b not in all_done_ids
-            ]
-            if entry["block_reason"] == "explicit_status" and _self_unmet:
-                root_id, cause = trace_root_bottleneck(
-                    _self_unmet[0], goal_map, all_done_ids,
-                    blocker_by_skill, blocker_by_category, {gid})
-                entry["root_bottleneck"] = {"goal_id": root_id, "cause": cause}
-            else:
-                # Non-dependency blocks: root is self, cause from block_detail
-                cause_map = {
-                    "infrastructure": entry.get("block_detail", "INFRA"),
-                    "deferred": "DEFERRED until {t}".format(
-                        t=entry.get("deferred_until", "?")),
-                    "hypothesis_gate": entry.get("block_detail", "hypothesis gate"),
-                    "explicit_status": entry.get("block_detail", "explicit block"),
-                }
-                entry["root_bottleneck"] = {
-                    "goal_id": gid,
-                    "cause": cause_map.get(entry["block_reason"],
-                                           entry["block_reason"]),
-                }
+        root_id, cause = trace_root_bottleneck(
+            entry["goal_id"], goal_map, all_done_ids, blocker_by_skill,
+            blocker_by_category, own_entries=own_entries)
+        entry["root_bottleneck"] = {"goal_id": root_id, "cause": cause}
 
     # Group by root bottleneck → build bottlenecks array
     root_groups = {}

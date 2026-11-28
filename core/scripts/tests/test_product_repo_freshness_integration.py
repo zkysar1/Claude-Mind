@@ -198,7 +198,9 @@ def test_repo_absent_from_the_registry_stays_on_main(tmp_path):
     assert rec["integration_branch"] is None
 
 
-def test_unreadable_registry_fails_closed(tmp_path):
+def test_absent_registry_fails_closed(tmp_path):
+    """A world with no registry at all (ABSENT: no conventions/ here to open)
+    lists no split repo, so the checkout stays on main."""
     work, _ = _make_split(tmp_path, "SplitRepo")
     empty_world = tmp_path / "no-world"
     empty_world.mkdir()

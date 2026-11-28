@@ -33,7 +33,8 @@ it (every file under it, from the store listing and this box's tree) and its arc
 beside it, <dir>/.archive/X.<suffix> (decision-rule-retire's retired rules, restored
 twins), to <new dir>/.archive/<new stem>.<suffix>. An archive that a longer sibling
 node's name also prefixes (X.v2.full.md beside node X.v2.md, on this disk or in the
-store) stays with that node.
+store) stays with that node. So does a file that is a move's own new path: resuming a move
+of X.md into its own .archive/ meets the copy the first run landed there (g-378-15632).
 
 Refused before anything is written: a move onto its own path, two moves to one new
 path, a path that is both moved and a move's target, and a move that changes only the
@@ -111,8 +112,9 @@ def read_pairs(raw: str, from_file: str | None) -> list:
 
 def expand(pairs, *, world_root: Path, store_names) -> dict:
     """{old: new} for every file the moves carry: X.md brings the directory X/ and its
-    archives <dir>/.archive/X.* (store_names(dir) union this box's tree). ValueError when
-    two moves disagree, or for a move the run could not survive (see the module doc)."""
+    archives <dir>/.archive/X.* (store_names(dir) union this box's tree), except a file that
+    is some move's own new path. ValueError when two moves disagree, or for a move the run
+    could not survive (see the module doc)."""
     out = {}
 
     def put(old, new):
@@ -128,6 +130,7 @@ def expand(pairs, *, world_root: Path, store_names) -> dict:
                     found.add((Path(dirpath) / f).relative_to(local_dir).as_posix())
         return sorted(n for n in found if not n.endswith(".tmp"))
 
+    targets = {new for _, new in pairs}
     tops = {}  # the store's file names directly in a directory, listed once
     for old, new in pairs:
         put(old, new)
@@ -141,6 +144,8 @@ def expand(pairs, *, world_root: Path, store_names) -> dict:
         for rel in names(oarch):
             if not rel.startswith(ostem + "."):
                 continue
+            if f"{oarch}/{rel}" in targets:
+                continue  # a move's own new path: the copy a first run landed ()
             sib = f"{ostem}.{rel[len(ostem) + 1:].split('.')[0]}.md"
             longer = (op + "/" if op else "") + sib
             if long_path(world_root / longer).is_file():

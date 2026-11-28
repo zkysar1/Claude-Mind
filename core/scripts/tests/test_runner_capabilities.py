@@ -397,3 +397,85 @@ def test_multiroot_whitespace_and_empty_parts_tolerated(monkeypatch, tmp_path, t
 @pytest.mark.parametrize("value", ["", "/nonexistent/a;/nonexistent/b", ";", None])
 def test_multiroot_absent_when_no_root_resolves(monkeypatch, value):
     assert _probe_awp(monkeypatch, value) is False
+
+
+# ── large-context: probed from the harness's own window marker ──
+
+_HARNESS_VARS = ("CLAUDECODE", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+                 "ZAKCODE_SESSION", "ZAKCODE_MODEL", "ZAKCODE_CONTEXT_WINDOW")
+
+
+def _probe_with_env(monkeypatch, **env):
+    """Run the real probe under exactly the given harness variables (the test
+    process itself may run under a harness, so every one is cleared first)."""
+    for k in _HARNESS_VARS:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    return rc._probe_default_capabilities()
+
+
+def test_large_context_is_a_known_capability():
+    assert "large-context" in rc.KNOWN_CAPABILITIES
+
+
+def test_large_context_probed_on_a_600k_claude_code_session(monkeypatch):
+    caps = _probe_with_env(monkeypatch, CLAUDECODE="1",
+                           CLAUDE_CODE_AUTO_COMPACT_WINDOW="600000")
+    assert "large-context" in caps
+
+
+def test_large_context_probed_on_claude_code_default_window(monkeypatch):
+    # No override: Claude Code's smallest model window (200k) still qualifies.
+    assert "large-context" in _probe_with_env(monkeypatch, CLAUDECODE="1")
+
+
+def test_large_context_absent_on_a_131k_zakcode_session(monkeypatch):
+    # Negative control: without it the tests above would pass on a probe that
+    # adds the token unconditionally.
+    caps = _probe_with_env(monkeypatch, ZAKCODE_SESSION="s1",
+                           ZAKCODE_CONTEXT_WINDOW="131072")
+    assert "large-context" not in caps
+
+
+def test_large_context_present_on_a_large_zakcode_session(monkeypatch):
+    # The token tracks the window, not the harness name.
+    caps = _probe_with_env(monkeypatch, ZAKCODE_SESSION="s1",
+                           ZAKCODE_CONTEXT_WINDOW="400000")
+    assert "large-context" in caps
+
+
+@pytest.mark.parametrize("env", [
+    {},                                                    # no harness marker
+    {"ZAKCODE_SESSION": "s1"},                             # vessel, window unset
+    {"ZAKCODE_SESSION": "s1", "ZAKCODE_CONTEXT_WINDOW": "big"},
+    {"ZAKCODE_SESSION": "s1", "ZAKCODE_CONTEXT_WINDOW": "-5"},
+])
+def test_large_context_fails_safe_when_window_unreadable(monkeypatch, env):
+    assert "large-context" not in _probe_with_env(monkeypatch, **env)
+
+
+@pytest.mark.parametrize("env,want", [
+    ({"CLAUDECODE": "1", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "600000"}, 600000),
+    ({"CLAUDECODE": "1"}, 200000),
+    ({"CLAUDECODE": "1", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "0"}, 200000),
+    ({"ZAKCODE_SESSION": "s1", "ZAKCODE_CONTEXT_WINDOW": "131072"}, 131072),
+    ({"ZAKCODE_SESSION": "s1"}, None),
+    ({}, None),
+])
+def test_session_context_window(env, want):
+    assert rc._session_context_window(env) == want
+
+
+def test_large_context_goal_filtered_on_a_small_window_runner(monkeypatch):
+    # End to end through the filter: the 131k runner drops the priced goal while
+    # it has other work, and the 600k runner keeps it.
+    cands = [_cand("g-light"), _cand("g-priced", ["large-context"])]
+    small = _probe_with_env(monkeypatch, ZAKCODE_SESSION="s1",
+                            ZAKCODE_CONTEXT_WINDOW="131072")
+    out, dropped = rc.apply_capability_filter(cands, small)
+    assert dropped == 1 and [c["goal"]["id"] for c in out] == ["g-light"]
+    big = _probe_with_env(monkeypatch, CLAUDECODE="1",
+                          CLAUDE_CODE_AUTO_COMPACT_WINDOW="600000")
+    out, dropped = rc.apply_capability_filter(cands, big)
+    assert dropped == 0 and len(out) == 2

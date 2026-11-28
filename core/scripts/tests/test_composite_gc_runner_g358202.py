@@ -28,6 +28,9 @@ Coverage:
   8. the result: skip reasons, the pass's own restores, an exception, the post contract
   9. the CLI: one JSON line, exit codes
  10. the backend methods and the pure helpers
+ 11. the archive prune (g-374-974): observe by default, apply only with both licences and a clock close to the store's,
+     its own observe and apply cadence, a busy head retried within the remaining room, only after a clean delete pass,
+     its refusals and removals in the result and the post
 
 File basename starts with ``test_`` so domain-leak-check.sh skips it.
 """
@@ -70,7 +73,7 @@ HORIZON = runner.TRUST_WINDOW_S + runner.INTERVAL_S
 
 @pytest.fixture(autouse=True)
 def _flags_off(monkeypatch):
-    for name in (comp.FLAG_ENV, comp.GC_FLAG_ENV):
+    for name in (comp.FLAG_ENV, comp.GC_FLAG_ENV, comp.GC_PRUNE_FLAG_ENV):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -964,8 +967,11 @@ def test_main_apply_flag_reaches_run_pass(monkeypatch, capsys, writer_on):
     monkeypatch.setattr(runner, "run_pass", fake_run_pass)
     runner.main([])
     assert seen["apply"] is False and seen["force"] is False and seen["interval_s"] == runner.INTERVAL_S
+    assert seen["prune_apply"] is False
     runner.main(["--apply", "--force", "--interval-s", "60"])
-    assert seen["apply"] is True and seen["force"] is True and seen["interval_s"] == 60.0
+    assert seen["apply"] is True and seen["force"] is True and seen["interval_s"] == 60.0 and seen["prune_apply"] is False
+    runner.main(["--prune-apply"])  # its own switch: --apply never implies it
+    assert seen["prune_apply"] is True and seen["apply"] is False
     capsys.readouterr()
 
 
@@ -1064,3 +1070,299 @@ def test_composite_gc_runs_treats_a_truncated_listing_without_a_token_as_an_erro
     tap.rule("list_objects_v2", lambda kw: True, lambda kw: {"IsTruncated": True, "CommonPrefixes": []}, when="instead")
     with pytest.raises(comp.CompositeError):
         be.composite_gc_runs()
+
+
+# ---- 11. the archive prune () ------------------------------------------------------------------
+
+BUSY = "needed-unknown: head-moved-during-read"
+
+
+@pytest.fixture
+def prune_on(monkeypatch):
+    monkeypatch.setenv(comp.GC_PRUNE_FLAG_ENV, ENV_ID)
+
+
+def _archived_world(tmp_path, s3):
+    """_world after a real delete pass, so the archive holds one run; `later` is a pass clock at which it may be pruned."""
+    w = _world(tmp_path, s3)
+    t0 = time.time()
+    runner.run_pass(w.be, w.p, now=t0)
+    ran = runner.run_pass(w.be, w.p, apply=True, now=t0 + GRACE + 10)
+    assert ran["deleted"] == [w.orphan]
+    w.run_id = ran["run_id"]
+    w.later = comp.gc_run_time(w.run_id) + comp.GC_PRUNE_AFTER_S + 3600
+    return w
+
+
+def _receipt_status(w, run_id):
+    body = w.s3.get_object(Bucket=BUCKET, Key=comp.gc_receipt_key(ENV_ROOT, run_id))["Body"].read()
+    return json.loads(body)["status"]
+
+
+def _fresh_head(monkeypatch, w):
+    """An aged pass clock stands for a later day, and on a live fleet the head was written moments before it."""
+    monkeypatch.setattr(w.be, "head_last_modified", lambda p: w.later - 30)
+
+
+class _PruneBe(_FakeBe):
+    """_FakeBe plus the three methods the prune calls. Each queue's last entry repeats; an exception entry is raised.
+    `head_age` is how long before NOW_I the head was last written (None: no time to read)."""
+
+    def __init__(self, *, prune_results=(), prune_enums=(), head_age=60.0, **kw):
+        kw.setdefault("enum_results", [_enum()])
+        super().__init__(**kw)
+        self.prune_results, self.prune_enums, self.head_age = list(prune_results), list(prune_enums), head_age
+        self.prune_calls = []
+
+    @staticmethod
+    def _next(queue):
+        r = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    def head_last_modified(self, path):
+        return None if self.head_age is None else NOW_I - self.head_age
+
+    def composite_gc_prune_enumerate(self, path, now, **kw):
+        self.prune_calls.append(("enumerate", kw))
+        return self._next(self.prune_enums)
+
+    def composite_gc_prune_apply(self, path, now, **kw):
+        self.prune_calls.append(("apply", kw))
+        return self._next(self.prune_results)
+
+
+def _pplan(prune=(), kept=None, refused=()):
+    return comp.PrunePlan(list(prune), dict(kept or {}), list(refused), [], {"runs": len(prune)}, {})
+
+
+def _penum(plan=None, keeps=None, why=None):
+    plan = plan or _pplan()
+    return comp.PruneEnumeration(plan, {r: comp.RunRemoval([], [], (keeps or {}).get(r)) for r in plan.prune}, why)
+
+
+def _papplied(stopped=None, pruned=(), skipped=None, plan=None):
+    return comp.PruneApplied(stopped, plan or _pplan(), None, list(pruned), dict(skipped or {}))
+
+
+def _clean_delete():
+    return _applied(None, plan=_plan())
+
+
+def test_the_real_backend_has_every_method_the_prune_calls():
+    from owncloud_backend import OwnCloudBackend  # noqa: PLC0415
+    assert [n for n in runner._PRUNE_BACKEND_METHODS if not callable(getattr(OwnCloudBackend, n, None))] == []
+
+
+def test_the_prune_observes_by_default_and_removes_nothing_even_with_its_flag_on(s3, tmp_path, writer_on, gc_on, prune_on):
+    w = _archived_world(tmp_path, s3)
+    mark = len(w.tap.calls)
+    res = runner.run_pass(w.be, w.p, apply=True, now=w.later)  # the tick's own call: --apply and no --prune-apply
+    pr = res["prune"]
+    assert (pr["mode"], pr["verdict"], pr["would_prune"], pr["pruned"]) == ("observe", "observed", [w.run_id], [])
+    assert [c for c in w.tap.calls[mark:] if c[0] == "delete_object"] == [] and _receipt_status(w, w.run_id) == "done"
+    block = _doc(w, "state")["prune"]
+    assert block["observe"]["at"] == pytest.approx(w.later) and "apply" not in block
+    assert block["observe"]["would_prune"] == [w.run_id] and res["anomalies"] == [] and res["post"] is None
+
+
+def test_prune_apply_with_both_licences_removes_an_old_run_where_the_delete_is_undoable(s3, tmp_path, monkeypatch, request,
+                                                                                        writer_on, gc_on, prune_on):
+    w = _archived_world(tmp_path, s3)
+    _fresh_head(monkeypatch, w)
+    res = runner.run_pass(w.be, w.p, apply=True, prune_apply=True, now=w.later)
+    pr = res["prune"]
+    if "versioned" in request.node.callspec.params["s3"]:
+        assert (pr["mode"], pr["verdict"], pr["pruned"], pr["skipped"]) == ("apply", "applied", [w.run_id], {})
+        tomb = json.loads(w.s3.get_object(Bucket=BUCKET, Key=comp.gc_pruned_key(ENV_ROOT, w.run_id))["Body"].read())
+        assert (tomb["status"], tomb["run_id"]) == ("pruned", w.run_id) and tomb["removed"]
+        assert w.s3.list_objects_v2(Bucket=BUCKET, Prefix=comp.gc_run_prefix(ENV_ROOT, w.run_id)).get("Contents", []) == []
+        # moto still lists a run prefix whose objects are all delete markers, so the run may be named again: never planned
+        assert w.be.composite_gc_prune_enumerate(w.p, w.later).plan.prune == [] and res["anomalies"] == []
+        assert res["post"]["severity"] == "deleted" and "pruned 1 archive run(s)" in res["post"]["body"]
+        entry = _doc(w, "state")["prune"]["apply"]
+        assert w.run_id in res["post"]["body"] and entry["pruned"] == [w.run_id]
+        assert entry["at"] == pytest.approx(w.later)
+    else:  # no versioning, no undo: the backend's control stops the pass before the first removal
+        assert (pr["verdict"], pr["pruned"]) == ("refused: control-failed: control-store-not-versioned", [])
+        assert res["anomalies"] == ["prune refused: control-failed: control-store-not-versioned"]
+        assert _receipt_status(w, w.run_id) == "done" and res["post"]["severity"] == "anomaly"
+
+
+def test_prune_apply_without_its_flag_is_reported_and_stamps_no_prune_cadence(s3, tmp_path, monkeypatch, writer_on, gc_on):
+    w = _archived_world(tmp_path, s3)
+    _fresh_head(monkeypatch, w)
+    before = _doc(w, "state")["prune"]
+    mark = len(w.tap.calls)
+    res = runner.run_pass(w.be, w.p, apply=True, prune_apply=True, now=w.later)
+    assert (res["prune"]["verdict"], res["prune"]["pruned"]) == ("refused: prune-not-enabled", [])
+    assert len(res["anomalies"]) == 1 and res["anomalies"][0].startswith("prune apply refused: prune-not-enabled (")
+    assert socket.gethostname() in res["anomalies"][0] and res["post"]["severity"] == "anomaly"
+    block = _doc(w, "state")["prune"]
+    assert block["observe"] == before["observe"] and "apply" not in before
+    assert block["apply"]["verdict"] == "refused: prune-not-enabled" and "at" not in block["apply"]  # the cadence stands
+    assert [c for c in w.tap.calls[mark:] if c[0] == "delete_object"] == [] and _receipt_status(w, w.run_id) == "done"
+
+
+def test_prune_apply_is_refused_when_this_clock_is_past_the_heads_last_write_by_over_a_day(s3, tmp_path, monkeypatch,
+                                                                                          writer_on, gc_on, prune_on):
+    w = _archived_world(tmp_path, s3)  # the real head reading: `later` is two weeks past the head's write, as a fast box sees it
+    applied = []
+    monkeypatch.setattr(w.be, "composite_gc_prune_apply", lambda *a, **k: applied.append(k))
+    res = runner.run_pass(w.be, w.p, apply=True, prune_apply=True, now=w.later)
+    pr = res["prune"]
+    assert pr["verdict"] == "refused: clock-check" and applied == []
+    assert pr["head_age_s"] == pytest.approx(w.later - time.time(), abs=600)  # read from the store, not made up
+    assert len(res["anomalies"]) == 1 and res["anomalies"][0].startswith("prune clock check refused the apply: ")
+    entry = _doc(w, "state")["prune"]["apply"]
+    assert entry["verdict"] == "refused: clock-check" and "at" not in entry and _receipt_status(w, w.run_id) == "done"
+    observed = runner.run_pass(w.be, w.p, apply=True, now=w.later, force=True)["prune"]  # the control: observing needs no clock
+    assert (observed["verdict"], observed["would_prune"]) == ("observed", [w.run_id])
+
+
+@pytest.mark.parametrize("age,allowed", [(runner.PRUNE_CLOCK_AHEAD_MAX_S, True), (runner.PRUNE_CLOCK_AHEAD_MAX_S + 1, False),
+                                         (-120, True), (None, False)], ids=["at-limit", "past-limit", "box-behind", "unread"])
+def test_the_clock_check_boundary_for_an_apply(writer_on, age, allowed):
+    be = _PruneBe(prune_results=[_papplied()], apply_result=_clean_delete(), head_age=age)
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I)
+    assert (res["prune"]["verdict"] == "applied") is allowed
+    assert [c for c, _kw in be.prune_calls] == (["apply"] if allowed else [])
+    if not allowed:
+        assert res["anomalies"][0].startswith("prune clock check refused the apply: ")
+
+
+def test_observe_and_apply_keep_their_own_daily_cadence(writer_on):
+    be = _PruneBe(prune_results=[_papplied()], prune_enums=[_penum()], apply_result=_clean_delete())
+    assert runner.run_pass(be, PATH, now=NOW_I, interval_s=0)["prune"]["verdict"] == "observed"
+    block = be.docs["state"]["prune"]
+    assert block["observe"]["at"] == NOW_I and "apply" not in block
+    assert runner.run_pass(be, PATH, now=NOW_I + 3600, interval_s=0)["prune"]["verdict"] == "not-due"
+    assert be.docs["state"]["prune"] == block and be.docs["state"]["last_pass_at"] == NOW_I + 3600  # carried forward
+    ran = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I + 3600, interval_s=0)
+    assert ran["prune"]["verdict"] == "applied"  # an observe never holds up an apply
+    after = be.docs["state"]["prune"]
+    assert (after["observe"], after["apply"]["at"]) == (block["observe"], NOW_I + 3600)  # nor writes over its entry
+    due = NOW_I + runner.PRUNE_INTERVAL_S
+    assert runner.run_pass(be, PATH, now=due - 1, interval_s=0)["prune"]["verdict"] == "not-due"
+    assert runner.run_pass(be, PATH, now=due, interval_s=0)["prune"]["verdict"] == "observed"
+
+
+def test_a_busy_apply_is_retried_within_the_room_left_and_stamps_nothing_while_it_stays_busy(writer_on):
+    slept = []
+    be = _PruneBe(prune_results=[_papplied(BUSY, pruned=["r1", "r2"]), _papplied(BUSY, pruned=["r3"]), _papplied(BUSY)],
+                  apply_result=_clean_delete())
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I, sleep=slept.append)
+    room = comp.GC_PRUNE_MAX_RUNS
+    assert [kw["max_runs"] for _c, kw in be.prune_calls] == [room, room - 2, room - 3]
+    pr = res["prune"]
+    assert (pr["verdict"], pr["attempts"], pr["pruned"]) == ("busy", runner.HEAD_MOVED_ATTEMPTS, ["r1", "r2", "r3"])
+    assert slept == [runner.HEAD_MOVED_BACKOFF_S] * (runner.HEAD_MOVED_ATTEMPTS - 1) and res["anomalies"] == []
+    assert res["post"]["severity"] == "deleted" and "pruned 3 archive run(s)" in res["post"]["body"]
+    entry = be.docs["state"]["prune"]["apply"]
+    assert (entry["verdict"], entry["pruned"]) == ("busy", ["r1", "r2", "r3"])
+    assert "at" not in entry  # no stamp, so the next delete pass tries again
+
+
+def test_a_busy_enumeration_is_retried_and_then_observed(writer_on):
+    moved = _penum(_pplan(refused=["needed-unknown"]), why="head-moved-during-read")
+    be = _PruneBe(prune_enums=[moved, _penum(_pplan(prune=["a"]))])
+    res = runner.run_pass(be, PATH, now=NOW_I, sleep=lambda s: None)
+    assert (res["prune"]["verdict"], res["prune"]["attempts"], res["prune"]["would_prune"]) == ("observed", 2, ["a"])
+    assert be.docs["state"]["prune"]["observe"]["at"] == NOW_I and res["anomalies"] == []
+
+
+@pytest.mark.parametrize("mode_apply", [False, True], ids=["observe", "apply"])
+def test_a_real_head_move_during_the_prunes_read_is_busy_in_both_modes(s3, tmp_path, monkeypatch, writer_on, gc_on, prune_on,
+                                                                      mode_apply):
+    """Pins the runner's busy wording to what the real backend says: _enum_stop's for an observe, composite_gc_prune_apply's
+    for an apply (it enumerates through the same method)."""
+    w = _archived_world(tmp_path, s3)
+    _fresh_head(monkeypatch, w)
+    real = w.be.composite_gc_prune_enumerate
+    heads = [w.head2]
+    extras = [((2, 100), (3, 50)), ((2, 100), (3, 50), (1, 7)), ((2, 100), (3, 50), (1, 7), (3, 90))]
+
+    def moving(path, now, **kw):
+        extra = extras[len(heads) - 1]
+        w.tap.rule("list_objects_v2", lambda k: k.get("Prefix") == comp.segment_s3_key(w.key, ""),
+                   lambda k: heads.append(_publish(w.s3, w.key, _state(*extra), old_head=heads[-1])[1]), when="after")
+        return real(path, now, **kw)
+
+    monkeypatch.setattr(w.be, "composite_gc_prune_enumerate", moving)
+    res = runner.run_pass(w.be, w.p, apply=True, prune_apply=mode_apply, now=w.later, sleep=lambda s: None)
+    assert (res["prune"]["verdict"], res["prune"]["attempts"]) == ("busy", runner.HEAD_MOVED_ATTEMPTS)
+    assert len(heads) == 1 + runner.HEAD_MOVED_ATTEMPTS  # the control: the head really moved in every attempt
+    assert res["anomalies"] == [] and _receipt_status(w, w.run_id) == "done"
+
+
+@pytest.mark.parametrize("result,anomaly", [
+    (_papplied("control-failed: control-store-not-versioned"), "prune refused: control-failed: control-store-not-versioned"),
+    (_papplied("run-stopped: changed-since-listing", skipped={"a": "changed-since-listing"}),
+     "prune refused: run-stopped: changed-since-listing"),
+    (RuntimeError("boom"), "prune pass failed: RuntimeError"),
+], ids=["control", "run-stopped", "raised"])
+def test_a_refused_or_failed_prune_is_an_anomaly_that_stamps_and_keeps_the_delete_result(writer_on, result, anomaly):
+    be = _PruneBe(prune_results=[result], apply_result=_applied(None, plan=_plan(), run_id="R", deleted=["x"]))
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I)
+    assert (res["verdict"], res["deleted"]) == ("applied", ["x"])
+    assert any(a.startswith(anomaly) for a in res["anomalies"]) and res["post"]["severity"] == "anomaly"
+    assert "run R" in res["post"]["body"]
+    assert be.docs["state"]["prune"]["apply"]["at"] == NOW_I and be.docs["state"]["last_pass_at"] == NOW_I
+
+
+@pytest.mark.parametrize("delete", [_applied("head-changed-layout", plan=_plan()), RuntimeError("x"),
+                                    _applied(None, plan=_plan(refused=["head-moved-during-enumeration"]))],
+                         ids=["refused", "raised", "busy"])
+def test_the_prune_runs_only_after_a_delete_pass_that_ended_clean(writer_on, delete):
+    be = _PruneBe(prune_enums=[_penum()], apply_result=delete)
+    res = runner.run_pass(be, PATH, apply=True, now=NOW_I, sleep=lambda s: None)
+    assert res["verdict"] not in runner._PRUNE_AFTER_VERDICTS
+    assert be.prune_calls == [] and res["prune"]["verdict"] == "not-run" and "prune" not in be.docs["state"]
+
+
+def test_a_planned_run_that_stays_and_an_archived_object_the_head_needs_are_anomalies(writer_on):
+    plan = _pplan(prune=["a", "b"], kept={"c": "head-needs-archived-object", "d": "inside-retention", "e": "over-cap"})
+    be = _PruneBe(prune_enums=[_penum(plan, keeps={"b": "receipt-malformed"})])
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert (res["prune"]["would_prune"], res["prune"]["skipped"]) == (["a"], {"b": "receipt-malformed"})
+    assert res["prune"]["kept"] == {"head-needs-archived-object": 1, "inside-retention": 1, "over-cap": 1}
+    assert [a.split(":")[0] for a in res["anomalies"]] == [
+        "prune kept 1 planned run(s)", "prune found 1 run(s) holding an object the head names and the store lacks"]
+    quiet = _PruneBe(prune_enums=[_penum(_pplan(kept={"d": "inside-retention", "e": "over-cap"}))])  # the control
+    assert runner.run_pass(quiet, PATH, now=NOW_I)["anomalies"] == []
+
+
+def test_a_state_that_cannot_be_written_skips_the_prune(writer_on):
+    be = _PruneBe(prune_enums=[_penum()])
+
+    def refuse(path, doc, obj):
+        if doc == "state":
+            raise RuntimeError("no write")
+
+    be.composite_gc_state_put = refuse
+    res = runner.run_pass(be, PATH, now=NOW_I)
+    assert be.prune_calls == [] and res["prune"] is None
+    assert any(a.startswith("state-write-failed") for a in res["anomalies"])
+
+
+def test_a_pass_stopped_during_the_prune_has_already_stored_the_delete_passs_stamp(writer_on):
+    be = _PruneBe(prune_enums=[KeyboardInterrupt()])
+    with pytest.raises(KeyboardInterrupt):
+        runner.run_pass(be, PATH, now=NOW_I)
+    assert be.docs["state"]["last_pass_at"] == NOW_I and "prune" not in be.docs["state"]
+    assert be.calls[-1][0] == "release"
+
+
+def test_a_prune_block_that_is_not_an_object_is_replaced(writer_on):
+    be = _PruneBe(prune_enums=[_penum()], state={"format": 1, "last_pass_at": 1.0, "prune": "junk"})
+    assert runner.run_pass(be, PATH, now=NOW_I)["prune"]["verdict"] == "observed"
+    assert be.docs["state"]["prune"]["observe"]["at"] == NOW_I
+
+
+def test_a_try_that_moves_no_stamp_keeps_the_earlier_one(writer_on):
+    be = _PruneBe(prune_results=[_papplied(BUSY)], apply_result=_clean_delete(),
+                  state={"format": 1, "last_pass_at": 1.0, "prune": {"apply": {"at": NOW_I - runner.PRUNE_INTERVAL_S}}})
+    res = runner.run_pass(be, PATH, apply=True, prune_apply=True, now=NOW_I, sleep=lambda s: None)
+    entry = be.docs["state"]["prune"]["apply"]
+    assert res["prune"]["verdict"] == entry["verdict"] == "busy" and entry["at"] == NOW_I - runner.PRUNE_INTERVAL_S

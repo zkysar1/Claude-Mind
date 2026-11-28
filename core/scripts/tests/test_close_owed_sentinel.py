@@ -457,6 +457,10 @@ def test_clear_leaves_the_slot_when_the_helper_is_missing():
 # 3. SITING -- source pins on iteration-close.sh
 # ===========================================================================
 
+# do_verify's status write when no note is staged. It runs through _write_digest, which
+# keeps the write's exit code, so a refused write still aborts the phase ().
+STATUS_WRITE_LINE = '_write_digest "[iteration-close] status write:" "$GOAL_STATUS" "${update_cmd[@]}"'
+
 
 def _lines() -> list:
     return ITERATION_CLOSE_SH.read_text(encoding="utf-8").splitlines()
@@ -477,7 +481,7 @@ def test_write_is_sited_in_do_verify_between_the_status_write_and_the_later_book
     lines = _lines()
     dv = _find(lines, lambda ln: ln.startswith("do_verify() {"), what="do_verify")
     dsu = _find(lines, lambda ln: ln.startswith("do_state_update() {"), what="do_state_update")
-    status = _find(lines, lambda ln: ln.strip() == '"${update_cmd[@]}"', dv, 'the "${update_cmd[@]}" status write')
+    status = _find(lines, lambda ln: ln.strip() == STATUS_WRITE_LINE, dv, "the status write")
     call = _call_line(lines, WRITE, dv)
     # : the stamp is queued for do_verify's one flush now, not its own update-goal call.
     stamp = _find(lines, lambda ln: '_queue_close_stamp outcome_class "$OUTCOME"' in ln, status, "the outcome_class stamp")
@@ -539,7 +543,7 @@ def test_write_sits_inside_the_non_recurring_branch_of_the_status_write():
 
     els = _find(lines, lambda ln: at_branch_level(ln, "else"), rec_if, "the else of the IS_RECURRING branch")
     fi = _find(lines, lambda ln: at_branch_level(ln, "fi"), els, "the fi closing the IS_RECURRING branch")
-    status = _find(lines, lambda ln: ln.strip() == '"${update_cmd[@]}"', els, "the status write")
+    status = _find(lines, lambda ln: ln.strip() == STATUS_WRITE_LINE, els, "the status write")
     call = _call_line(lines, WRITE, dv)
     assert rec_if < els < status < call < fi, \
         "the write must sit in the one-shot (non-recurring) branch, after its status write"

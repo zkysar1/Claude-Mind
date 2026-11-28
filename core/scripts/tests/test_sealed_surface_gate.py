@@ -80,8 +80,9 @@ def env(tmp_path):
     cfg = _write_cfg(tmp_path, _cfg())
     cache = tmp_path / "needles"
     e = dict(os.environ)
-    e.update({"SEALED_SURFACES_CONFIG": str(cfg), "SEALED_SURFACES_CACHE": str(cache)})
+    e.update({"SEALED_SURFACES_CONFIG": str(cfg), "SEALED_SURFACES_CACHE": str(cache), "SEALED_SURFACES_TOKEN_LOG": str(tmp_path / "token-uses")})
     e.pop("SEALED_SURFACE_GATE_PY", None)
+    e.pop("MIND_WORLD", None)
     return cfg, cache, e
 
 
@@ -121,7 +122,7 @@ def test_bash_naming_a_surface_is_refused_with_an_actionable_reason(env):
     why = _reason(r)
     assert "vault-tree" in why and "guard-test" in why
     assert MARK in why                      # the redactor to put on the call
-    assert P.DEFAULT_OVERRIDE in why        # the quote-only escape
+    assert P.DEFAULT_OVERRIDE not in why    # a refusal that names its own exception is read as a procedure (guard-5502); the convention carries it
 
 
 def test_redactor_marker_clears_the_same_command(env):
@@ -830,3 +831,354 @@ def test_the_real_registry_wires_the_gate_for_every_tool_the_default_surfaces_co
         kids = mod.HR.select_children(reg, "PreToolUse", t)
         assert any(mod._runs_gate(k.get("command")) for k in kids), t
     assert not any(mod._runs_gate(k.get("command")) for k in mod.HR.select_children(reg, "PreToolUse", "NoSuchTool"))   # control: not wired everywhere
+
+
+# ---- : the five limits  carried ---------------------------------------------------------------------------------------------
+# Item 1: the override token never beats the always-deny, and each call it lets through is counted.
+# Item 2: the refusal names only forms the gate accepts, and never its own exception.
+# Item 3: the payload's working directory is read.  Item 4: a cache built for another config is not trusted when the env names one.
+# Item 5: no regex runs over a text longer than MAX_INSPECT_CHARS.
+
+CAP = P.MAX_INSPECT_CHARS
+INSIDE = "/w/sealed-tree/inner"
+NOMARK = {"id": "plain-dir", "guard": "guard-test", "needles": ["plain-dir"], "path_regexes": [r"plain-dir/inner(?![A-Za-z0-9_-])"],
+          "redactor_markers": [], "safe_forms": []}
+
+
+def _bash_in(cmd, cwd):
+    p = _bash(cmd)
+    p["cwd"] = cwd
+    return p
+
+
+def _token_log(env_t):
+    p = Path(env_t[2]["SEALED_SURFACES_TOKEN_LOG"])
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def _env_for(env_t, tmp_path, surfaces, name):
+    """A copy of the fixture env that points at a config of its own (same cache, same private token log)."""
+    _cfgp, cache, e = env_t
+    cfg = _write_cfg(tmp_path, _cfg(surfaces=surfaces), name=name)
+    e2 = dict(e)
+    e2["SEALED_SURFACES_CONFIG"] = str(cfg)
+    return cfg, cache, e2
+
+
+def test_the_override_token_does_not_clear_a_deny_always_command(env):
+    cd = "cd sealed-tree/inner/entry-1 && ls"
+    assert _denied(_run(env, _bash(cd)))                                                # positive control: refused bare
+    r = _run(env, _bash(cd + " # " + P.DEFAULT_OVERRIDE))
+    assert _denied(r) and "no pipe reaches" in _reason(r)                               # the always-deny's own refusal: the token does not clear it
+    assert not _denied(_run(env, _bash("echo note: ls sealed-tree/inner/ # " + P.DEFAULT_OVERRIDE)))   # control: a command that only quotes the path still passes
+    assert _token_log(env) == [dict(at=_token_log(env)[0]["at"], surface="vault-tree", tool="Bash")]    # and only that one was counted
+
+
+def test_a_call_the_token_let_through_is_counted_and_a_call_it_did_not_decide_is_not(env):
+    quoted = "echo note: ls sealed-tree/inner/ # " + P.DEFAULT_OVERRIDE
+    assert not _denied(_run(env, _bash(quoted)))
+    rows = _token_log(env)
+    assert len(rows) == 1 and rows[0]["surface"] == "vault-tree" and rows[0]["tool"] == "Bash" and rows[0]["at"]
+    assert "sealed-tree" not in json.dumps(rows) and "echo" not in json.dumps(rows)       # the surface and the tool, never what the command held
+    assert not _denied(_run(env, _bash("( ls sealed-tree/inner/ ) 2>&1 | sed -E 's/x/y/' # " + MARK + " " + P.DEFAULT_OVERRIDE)))   # the redactor already cleared it
+    assert _denied(_run(env, _bash("cd sealed-tree/inner/entry-1 # " + P.DEFAULT_OVERRIDE)))                                         # a refusal
+    assert not _denied(_run(env, _bash("ls /tmp # " + P.DEFAULT_OVERRIDE)))                                                          # a call that names no surface
+    assert len(_token_log(env)) == 1
+
+
+def test_a_command_the_token_cleared_for_two_surfaces_is_counted_once_for_each(env):
+    cmd = "echo note: sealed-tree/inner/ and reports/one/secret-list.txt # " + P.DEFAULT_OVERRIDE
+    assert not _denied(_run(env, _bash(cmd)))
+    assert sorted(r["surface"] for r in _token_log(env)) == ["plain-file", "vault-tree"]
+
+
+def test_a_token_log_that_cannot_be_written_never_changes_the_decision(env, tmp_path):
+    blocker = tmp_path / "afile"
+    blocker.write_text("x")
+    r = _run(env, _bash("echo note: ls sealed-tree/inner/ # " + P.DEFAULT_OVERRIDE), extra_env={"SEALED_SURFACES_TOKEN_LOG": str(blocker / "sub" / "log")})
+    assert r.returncode == 0 and r.stdout.strip() == ""
+    assert P.record_token_uses("Bash", ["x"], path=str(blocker / "sub" / "log")) is False     # best effort: reports the failure, never raises
+
+
+def test_the_audit_reports_the_counted_token_uses_and_does_not_count_its_own_examples(env, tmp_path, monkeypatch):
+    cfg, _cache, _e = env
+    log = tmp_path / "live-token-log"
+    log.write_text(json.dumps({"at": "2026-11-27T08:00:00", "surface": "vault-tree", "tool": "Bash"}) + "\nnot json\n"
+                   + json.dumps({"at": "2026-11-27T09:30:00", "surface": "plain-file", "tool": "Bash"}) + "\n")
+    monkeypatch.setenv("SEALED_SURFACES_TOKEN_LOG", str(log))
+    ex = json.loads(json.dumps(EXAMPLES))
+    ex["allow"].append({"tool": "Bash", "input": {"command": "echo note: ls sealed-tree/inner/ # " + P.DEFAULT_OVERRIDE}})
+    cfg2 = _write_cfg(tmp_path, _cfg(examples=ex), name="with-token-example.md")
+    before = log.read_text()
+    rc, res = _audit(cfg2, _registry(tmp_path))
+    assert rc == 0 and res["findings"] == []
+    assert res["token_uses"] == {"count": 2, "last": "2026-11-27T09:30:00"}              # the line that does not parse is not counted
+    assert log.read_text() == before                                                     # the audit's own token example went to a private log
+    r = subprocess.run([sys.executable, str(AUDIT), "--config", str(cfg2), "--registry", str(_registry(tmp_path))], capture_output=True, text=True, timeout=180)
+    assert "override token: 2 use(s)" in r.stdout and "2026-11-27T09:30:00" in r.stdout
+
+
+def test_the_refusal_never_names_the_override_token_and_names_only_forms_the_gate_accepts(env, tmp_path):
+    why = _reason(_run(env, _bash("ls sealed-tree/inner/")))                             # a surface with a redactor and a safe form
+    assert "SEALED_SURFACE" not in why and P.DEFAULT_OVERRIDE not in why
+    assert MARK in why and "keep the sealed path off the command line" in why and "safe form" in why and "sealed-surfaces.md" in why
+    no_redactor = _reason(_run(env, _bash("cat reports/one/secret-list.txt")))           # a surface with no redactor form
+    assert "SEALED_SURFACE" not in no_redactor and "No redactor form exists" in no_redactor and "keep the sealed path off the command line" in no_redactor
+    bare = _env_for(env, tmp_path, [NOMARK], "nomark.md")                                  # no redactor and no safe form: neither is promised
+    plain = _reason(_run(bare, _bash("ls plain-dir/inner/")))
+    assert "SEALED_SURFACE" not in plain and "No redactor form exists" in plain and "safe form" not in plain and "sealed-surfaces.md" in plain
+
+
+def test_the_advised_program_form_is_accepted_when_the_path_stays_off_the_command_line(env):
+    assert _denied(_run(env, _bash("py -3 count.py sealed-tree/inner/")))                  # the sealed path on the command line: refused whatever it runs
+    assert not _denied(_run(env, _bash("py -3 count.py")))                                  # the advised form: the program opens the surface itself
+
+
+def test_a_bare_listing_in_a_sealed_working_directory_is_refused_and_the_same_call_elsewhere_is_not(env):
+    assert not _denied(_run(env, _bash_in("ls", "/w/elsewhere")))                           # control: the same call from another directory
+    assert not _denied(_run(env, _bash_in("ls", "/w/sealed-tree")))                         # the tree root is not sealed: the surface's own definition decides
+    r = _run(env, _bash_in("ls", INSIDE))
+    assert _denied(r) and "working directory" in _reason(r) and "vault-tree" in _reason(r) and "cd /abs/path" in _reason(r)
+    assert _denied(_run(env, _bash_in("ls", INSIDE + "/entry-1/deeper")))                   # anywhere below it
+    assert "SEALED_SURFACE" not in _reason(r)
+
+
+@pytest.mark.parametrize("cmd", ["( ls ) 2>&1 | sed -E 's/x/y/' # " + MARK, "wc -l < f.txt", "cd /opt/project && ls", "cd /opt/project; ls", "cd", "cd ~ && ls",
+                                 "cd C:/proj && dir", "  cd /opt/project", "cd -- /opt/project && ls", "cd /opt/project\nls", "cd /opt/project\r\nls",
+                                 "cd\n/opt/project"])   # the last: a lone cd, then a command of its own
+def test_a_marker_a_safe_form_or_an_absolute_cd_out_clears_a_sealed_working_directory(env, cmd):
+    assert _denied(_run(env, _bash_in("ls", INSIDE)))                                       # positive control
+    assert not _denied(_run(env, _bash_in(cmd, INSIDE))), cmd
+
+
+@pytest.mark.parametrize("cmd", ["cd .. && ls", "cd inner2 && ls", "ls | cat", "echo hi", "pwd", "cd /w/sealed-tree/inner && ls", "ls && cd /opt/project", "cd /opt/project | ls",
+                                 "cdrom /opt/project"])
+def test_nothing_else_clears_a_sealed_working_directory(env, cmd):
+    assert _denied(_run(env, _bash_in(cmd, INSIDE))), cmd
+
+
+def test_a_cd_to_a_directory_inside_a_surface_is_not_a_way_out(env):
+    assert _denied(_run(env, _bash_in("cd /w/sealed-tree/inner/entry-1", INSIDE)))         # the always-deny
+    assert _denied(_run(env, _bash_in("cd /w/sealed-tree/deep", INSIDE)))                  # a surface's directory: refused by name (the command holds the path); the leave check alone is pinned by the slash-dir test
+    assert not _denied(_run(env, _bash_in("cd /w/sealed-tree", INSIDE)))                   # a directory outside every surface is a way out
+
+
+@pytest.mark.parametrize("cwd", [None, "", 7, ["/w/sealed-tree/inner"], {"a": 1}, True])
+def test_a_payload_cwd_that_is_missing_or_not_a_string_is_ignored(env, cwd):
+    assert not _denied(_run(env, _bash_in("ls", cwd)))
+
+
+def test_a_windows_spelled_working_directory_is_read_as_a_path_and_reaches_the_body_on_a_warm_cache(env):
+    assert not _denied(_run(env, _bash("ls /tmp")))                                          # warm the cache with a call that needs no body
+    assert _denied(_run(env, _bash_in("ls", "C:\\w\\sealed-tree\\inner")))                   # cold or warm: the needle is in the raw payload
+    assert _denied(_run(env, _bash_in("ls", "C:\\w\\sealed-tree\\inner\\")))
+
+
+def test_a_sealed_working_directory_does_not_touch_the_other_tools(env):
+    ok = {"tool_name": "Read", "tool_input": {"file_path": "/x/other"}, "cwd": INSIDE}
+    assert not _denied(_run(env, ok))
+    grep = {"tool_name": "Grep", "tool_input": {"pattern": "p", "path": "/x/other"}, "cwd": INSIDE}
+    assert not _denied(_run(env, grep))
+    assert _denied(_run(env, {"tool_name": "Read", "tool_input": {"file_path": "/x/sealed-tree/inner/f"}, "cwd": "/w/elsewhere"}))   # control: the path decides, as before
+
+
+def test_a_directory_is_named_by_its_children_so_a_regex_that_needs_the_slash_still_reads_the_working_directory(tmp_path, env):
+    slash = dict(id="slash-dir", needles=["slash-dir"], path_regexes=[r"slash-dir/(?!public)"], redactor_markers=[], safe_forms=[])
+    e = _env_for(env, tmp_path, [slash], "slash.md")
+    assert _denied(_run(e, _bash_in("ls", "/w/slash-dir")))                                  # the bare directory, spelled without its trailing slash
+    assert not _denied(_run(e, _bash_in("ls", "/w/slash-dir/public")))                       # control: the surface's own allowlisted child
+    assert _denied(_run(e, _bash_in("cd /w/slash-dir", "/w/slash-dir/x")))                   # a cd to the bare directory is a way in, not out
+    assert not _denied(_run(e, _bash_in("cd /w/other", "/w/slash-dir/x")))                    # control: a directory outside the surface is a way out
+
+
+def test_a_sealed_working_directory_is_refused_by_a_surface_with_no_redactor_form_too(env, tmp_path):
+    bare = _env_for(env, tmp_path, [NOMARK], "nomark.md")
+    r = _run(bare, _bash_in("ls", "/w/plain-dir/inner"))
+    assert _denied(r) and "plain-dir" in _reason(r) and "wrap the WHOLE call" not in _reason(r)
+    assert not _denied(_run(bare, _bash_in("cd /opt/x && ls", "/w/plain-dir/inner")))
+
+
+def test_audit_runs_an_examples_cwd_through_the_real_gate(env, tmp_path):
+    ex = json.loads(json.dumps(EXAMPLES))
+    ex["deny"].append({"tool": "Bash", "input": {"command": "ls"}, "cwd": INSIDE})
+    ex["allow"].append({"tool": "Bash", "input": {"command": "cd /opt/project && ls"}, "cwd": INSIDE})
+    good = _write_cfg(tmp_path, _cfg(examples=ex), name="cwd-ok.md")
+    rc, res = _audit(good, _registry(tmp_path))
+    assert rc == 0 and res["findings"] == [] and res["deny_examples"] == 9 and res["allow_examples"] == 4
+    ex["deny"][-1] = {"tool": "Bash", "input": {"command": "ls"}, "cwd": "/w/elsewhere"}      # control: a deny example whose cwd is outside the surface
+    bad = _write_cfg(tmp_path, _cfg(examples=ex), name="cwd-bad.md")
+    rc2, res2 = _audit(bad, _registry(tmp_path))
+    assert rc2 == 1 and any(f.startswith("deny_example_passed") for f in res2["findings"])
+    ex["deny"][-1] = {"tool": "Bash", "input": {"command": "ls"}, "cwd": 7}
+    worse = _write_cfg(tmp_path, _cfg(examples=ex), name="cwd-malformed.md")
+    rc3, res3 = _audit(worse, _registry(tmp_path))
+    assert rc3 == 1 and any(f.startswith("example_malformed") and "cwd" in f for f in res3["findings"])
+
+
+def _two_worlds(tmp_path):
+    def one(name, needle):
+        return dict(id=name, needles=[needle], path_regexes=[needle + "/x"], redactor_markers=[], safe_forms=[])
+    return one("alpha", "alpha-only"), one("beta", "beta-only")
+
+
+def test_a_cache_warmed_by_another_config_is_not_trusted_when_the_env_names_this_one(env, tmp_path):
+    a, b = _two_worlds(tmp_path)
+    cfg_a = _write_cfg(tmp_path, {"schema": 1, "enabled": True, "surfaces": [a]}, name="world-a.md")
+    cfg_b = _write_cfg(tmp_path, {"schema": 1, "enabled": True, "surfaces": [b]}, name="world-b.md")
+    _c, cache, base = env
+    shared = tmp_path / "shared-needles"
+    ea = (cfg_a, shared, dict(base, SEALED_SURFACES_CONFIG=str(cfg_a), SEALED_SURFACES_CACHE=str(shared)))
+    eb = (cfg_b, shared, dict(base, SEALED_SURFACES_CONFIG=str(cfg_b), SEALED_SURFACES_CACHE=str(shared)))
+    assert not _denied(_run(ea, _bash("ls /tmp")))                                           # config A warms the shared cache
+    assert _denied(_run(eb, _bash("ls beta-only/x")))                                        # config B, same cache path: refused, not left early on A's needles
+    assert _denied(_run(eb, _bash("ls beta-only/x")))                                        # and again, on the cache the body rebuilt for B
+    assert not _denied(_run(ea, _bash("ls beta-only/x")))                                    # control: A's own config declares no such surface
+    assert _denied(_run(ea, _bash("ls alpha-only/x")))                                       # and the cache serves A again after B
+
+
+def test_a_cache_built_for_another_world_is_not_trusted_when_the_ayoai_world_env_names_this_one(env, tmp_path):
+    a, b = _two_worlds(tmp_path)
+    wa, wb = tmp_path / "wa", tmp_path / "wb"
+    for w, s in ((wa, a), (wb, b)):
+        (w / "conventions").mkdir(parents=True)
+        _write_cfg(w / "conventions", {"schema": 1, "enabled": True, "surfaces": [s]}, name="sealed-surfaces.md")
+    _c, _cache, base = env
+    shared = tmp_path / "shared-needles"
+    nocfg = {k: v for k, v in base.items() if k != "SEALED_SURFACES_CONFIG"}
+    ea = (wa, shared, dict(nocfg, MIND_WORLD=str(wa), SEALED_SURFACES_CACHE=str(shared)))
+    eb = (wb, shared, dict(nocfg, MIND_WORLD=str(wb) + "/", SEALED_SURFACES_CACHE=str(shared)))     # a trailing slash reads the same
+    assert not _denied(_run(ea, _bash("ls /tmp")))
+    assert _denied(_run(eb, _bash("ls beta-only/x")))
+    assert not _denied(_run(ea, _bash("ls beta-only/x")))
+
+
+def test_the_wrapper_builds_the_same_world_config_path_the_body_builds():
+    # the assignment itself, not any mention of the file name: a comment that names sealed-surfaces.md must not satisfy this
+    assert '_SS_WANT="${MIND_WORLD%/}/' + P.CONFIG_RELPATH.replace(os.sep, "/") + '"' in WRAPPER.read_text()
+
+
+def test_the_cheap_leave_fires_when_no_env_names_a_config_and_when_ayoai_world_names_the_cached_one(env, tmp_path):
+    cfg, cache, e = env
+    fake, ran = _marker_gate(tmp_path)
+    neither = {k: v for k, v in e.items() if k not in ("SEALED_SURFACES_CONFIG", "MIND_WORLD")}
+    _make_cache(cache, cfg, "sealed-tree|secret-list")
+    r = _run((cfg, cache, neither), _bash("ls /tmp"), extra_env={"SEALED_SURFACE_GATE_PY": str(fake)})
+    assert r.returncode == 0 and not ran.exists()                                              # the hook's own shape: no env names a world, so the cache is trusted on its mtime
+    _run((cfg, cache, neither), _bash("ls sealed-tree/inner/"), extra_env={"SEALED_SURFACE_GATE_PY": str(fake)})
+    assert ran.exists()                                                                        # positive control: a payload that holds a needle reaches the body
+    ran.unlink()
+    world = tmp_path / "w"
+    (world / "conventions").mkdir(parents=True)
+    wcfg = _write_cfg(world / "conventions", _cfg(), name="sealed-surfaces.md")
+    _make_cache(cache, wcfg, "sealed-tree|secret-list")
+    for spelled in (str(world), str(world) + "/"):
+        _run((wcfg, cache, dict(neither, MIND_WORLD=spelled)), _bash("ls /tmp"), extra_env={"SEALED_SURFACE_GATE_PY": str(fake)})
+        assert not ran.exists(), spelled                                                       # the env names the config the cache was built for, however the directory is spelled
+
+
+def test_a_text_over_the_cap_that_names_a_surface_is_refused_unread_and_one_under_it_is_judged_as_before(env):
+    pad = "x" * (CAP + 10)
+    marked = "( ls sealed-tree/inner/ ) 2>&1 | sed -E 's/x/y/' # " + MARK + " # "
+    assert not _denied(_run(env, _bash(marked + "x" * (CAP - len(marked)))))                  # control: exactly the cap, the redactor clears it
+    named = "ls sealed-tree/inner/ "
+    assert _denied(_run(env, _bash(named + "x" * (CAP - len(named)))))                         # exactly the cap and no redactor: still read, and the ordinary rule refuses it
+    r = _run(env, _bash(marked + "x" * (CAP - len(marked) + 1)))                               # one character over
+    assert _denied(r) and "characters long" in _reason(r) and "vault-tree" in _reason(r) and "Write tool" in _reason(r) and str(CAP) in _reason(r)
+    assert _denied(_run(env, _bash("echo note: ls sealed-tree/inner/ # " + P.DEFAULT_OVERRIDE + " " + pad)))   # the token does not clear it
+    assert not _denied(_run(env, _bash("echo " + pad)))                                         # no needle: never read, approved
+    assert "SEALED_SURFACE" not in _reason(r)
+
+
+def test_decide_never_runs_a_regex_over_a_text_over_the_cap():
+    class Spy:
+        calls = 0
+        longest = 0
+
+        def search(self, text="", *_a, **_k):
+            Spy.calls += 1
+            Spy.longest = max(Spy.longest, len(text))
+
+        fullmatch = match = search
+
+    def surfaces(spec):
+        out, errs = P.compile_surfaces({"schema": 1, "enabled": True, "surfaces": [spec]})
+        assert not errs
+        for s in out:
+            s.path_res = s.safe_res = s.always_res = (Spy(),)
+        return out
+
+    ss = surfaces(dict(TREE))
+    assert P.decide("Bash", {"command": "ls sealed-tree " + "x" * CAP}, ss)                     # holds a needle: refused, and no regex ran
+    assert P.decide("Bash", {"command": "y" * (CAP + 1)}, surfaces(dict(TREE, needles=[]))) # a surface that declares no needle cannot rule the text out
+    assert P.decide("Bash", {"command": "echo " + "y" * (CAP + 1)}, ss) is None                # no needle: approved, and no regex ran
+    assert Spy.calls == 0
+    assert P.decide("Bash", {"command": "ls sealed-tree"}, ss) is None and Spy.calls > 0         # control: within the cap the regexes do run
+    assert Spy.longest <= CAP                                                                   # no regex saw a text longer than the cap
+    Spy.longest = 0
+    P.decide("Bash", {"command": "ls"}, ss, cwd="/w/sealed-tree/inner/" + "x" * CAP)         # a working directory over the cap is not read either
+    assert Spy.longest <= CAP
+
+
+def test_a_needle_is_found_in_an_over_cap_text_whatever_its_case_when_the_surface_ignores_case():
+    ci = dict(id="ci-dir", needles=["secret-dir"], path_regexes=[r"(?i)secret-dir/inner"], redactor_markers=[], safe_forms=[])
+    ss, errs = P.compile_surfaces({"schema": 1, "enabled": True, "surfaces": [ci]})
+    assert not errs and ss[0].ci
+    assert P.decide("Bash", {"command": "echo SECRET-DIR " + "x" * CAP}, ss)
+    cs = dict(ci, id="cs-dir", path_regexes=[r"secret-dir/inner"])
+    ss2, errs2 = P.compile_surfaces({"schema": 1, "enabled": True, "surfaces": [cs]})
+    assert not errs2 and not ss2[0].ci
+    assert P.decide("Bash", {"command": "echo SECRET-DIR " + "x" * CAP}, ss2) is None          # control: a case-sensitive surface needs the exact case
+
+
+def test_the_cap_applies_to_every_tool_a_surface_covers(env):
+    for call in ({"tool_name": "Read", "tool_input": {"file_path": "/x/sealed-tree/" + "a" * CAP}},
+                 {"tool_name": "Grep", "tool_input": {"pattern": "p", "path": "/x/other", "glob": "sealed-tree/" + "g" * CAP}},
+                 {"tool_name": "Glob", "tool_input": {"pattern": "/x/sealed-tree/" + "g" * CAP}}):
+        r = _run(env, call)
+        assert _denied(r) and "characters long" in _reason(r), call["tool_name"]               # no path regex matches any of these: only the cap can refuse them
+    assert not _denied(_run(env, {"tool_name": "Read", "tool_input": {"file_path": "/x/sealed-tree/short"}}))   # control: the same prefix under the cap names no sealed child
+
+
+def test_audit_times_each_regex_at_the_length_cap_and_probes_every_regex_a_surface_declares(env, tmp_path, monkeypatch):
+    cfg, _c, _e = env
+    mod = _load_audit()
+    assert mod._PROBE_BYTES == P.MAX_INSPECT_CHARS
+    r = subprocess.run([sys.executable, str(AUDIT), "--probe-regexes", str(cfg)], capture_output=True, text=True, timeout=120)
+    rows = [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+    assert {(d["surface"], d["field"]) for d in rows} >= {("vault-tree", "path_regexes"), ("vault-tree", "deny_always_regexes"), ("vault-tree", "safe_forms")}
+    assert all(CAP - 200 < d["bytes"] <= CAP for d in rows)                                       # at the cap, not under it
+    assert any(d["unit"].startswith("ls /tmp") for d in rows) and any(d["unit"].startswith("sealed-tree") for d in rows)   # an allow example and a needle are both probe lines
+    monkeypatch.setattr(mod, "SLOW_REGEX_S", -1.0)
+    slow = [f for f in mod.audit(str(cfg), str(_registry(tmp_path)))["findings"] if f.startswith("regex_slow")]
+    assert any("vault-tree" in f and "deny_always_regexes[0]" in f for f in slow) and any("vault-tree" in f and "safe_forms[0]" in f for f in slow)
+
+
+def test_a_command_over_the_cap_is_never_matched_against_a_safe_form_from_a_sealed_working_directory():
+    class Reads:
+        longest = 0
+
+        def search(self, text, *_a, **_k):
+            Reads.longest = max(Reads.longest, len(text))
+            return text.startswith("/w/")                                                      # only the working directory names the surface
+
+        def fullmatch(self, text, *_a, **_k):
+            Reads.longest = max(Reads.longest, len(text))
+
+        match = search
+
+    ss, errs = P.compile_surfaces({"schema": 1, "enabled": True, "surfaces": [TREE]})
+    assert not errs
+    for s in ss:
+        s.path_res = s.safe_res = (Reads(),)
+        s.always_res = ()
+    big = "echo " + "y" * (CAP + 1)
+    why = P.decide("Bash", {"command": big}, ss, cwd=INSIDE)
+    assert why and "working directory" in why                                                  # refused: a leave cannot be read off a text this long, and no redactor is on it
+    assert Reads.longest <= CAP                                                                # and no world regex ran over it
+    assert P.decide("Bash", {"command": big + " # " + MARK}, ss, cwd=INSIDE) is None          # the redactor still clears it (a substring test, not a regex)
+    assert Reads.longest <= CAP
+
+
+def test_the_cap_sits_above_the_longest_command_measured_and_below_the_length_where_a_same_line_regex_costs_seconds():
+    assert 31734 < P.MAX_INSPECT_CHARS <= 131072                                               # 228,515 Bash commands on one box peaked at 31,734 chars; a same-line regex costs 2.67 CPU-s at 134 KB (hook timeout 10 s)
+
