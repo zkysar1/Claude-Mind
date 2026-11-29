@@ -1,6 +1,6 @@
 ---
 name: stop
-description: "Stops the autonomous learning loop gracefully: writes stop-requested for Phase -1.4, waits for in-flight obligations (verify, state-update), consolidates session state via /aspirations-consolidate, drops the agent to assistant mode by default (or reader with --reader), and transitions state to IDLE. USER-ONLY — Claude must NEVER invoke /stop. Fires only when the user types /stop {agent-name} [--reader]. Agent name is REQUIRED — refuses with an error and a list of available agents otherwise. Preserves handoff.yaml for the next session to resume."
+description: "Stops the autonomous learning loop gracefully: writes stop-requested for Phase -1.4, waits for in-flight obligations (verify, state-update), consolidates session state via /aspirations-consolidate, drops the agent to assistant mode by default (or reader with --reader), and transitions state to IDLE. USER-ONLY — Claude must NEVER invoke /stop. Fires only when the user types /stop {agent-name} [--reader] [--save]. Agent name is REQUIRED — refuses with an error and a list of available agents otherwise. Preserves handoff.yaml for the next session to resume."
 triggers:
   - "/stop"
 disable-model-invocation: true
@@ -19,7 +19,11 @@ USER-ONLY COMMAND. Claude must NEVER invoke this skill.
 ```
 /stop <agent-name>          # Stop the named agent + drop to assistant (reconciliation-ready)
 /stop <agent-name> --reader # Stop the named agent + drop to reader (read-only, walking away)
+/stop <agent-name> --save   # A chat (assistant) session saves what it learned, then stops (IDLE step 1.5)
 ```
+
+A host that serves this Mind ends a chat run by queuing `/stop <agent-name> --save` as the
+session's last typed line. A person may type `--save` too; a plain `/stop` saves nothing new.
 
 **Agent name is REQUIRED.** A bare `/stop` (no positional argument) is refused with a
 clear error and the list of available agent directories. This prevents the cross-session
@@ -38,7 +42,7 @@ switch. Pass `--reader` for the read-only safe floor when walking away.
 
 **Step 0.5: Parse arguments** — flag-parsing runs before positional-parsing so `/stop --reader` (no agent-name) is not mis-interpreted as `/stop <agent-name=--reader>`.
 
-1. **Flag parsing**: If any argument is the literal string `--reader`, set `target_mode = "reader"`. Otherwise `target_mode = "assistant"`. This determines where the agent lands after the stop completes. Unknown flags are ignored (user will see the default output and can re-try).
+1. **Flag parsing**: If any argument is the literal string `--reader`, set `target_mode = "reader"`. Otherwise `target_mode = "assistant"`. This determines where the agent lands after the stop completes. If any argument is the literal string `--save`, set `save_first = true`, otherwise `false`; only the IDLE branch reads it (step 1.5), because the RUNNING branch's consolidation and the worker path's `--relay` pass already save. Unknown flags are ignored (user will see the default output and can re-try).
 
 2. **Agent name resolution (REQUIRED)**: Take the first argument that does NOT start with `--` as `<agent-name>`. The positional argument is mandatory — there is NO fallback to current session binding.
 
@@ -429,6 +433,30 @@ the in-turn chain is interrupted, but the normal path no longer depends on it �
 
 ### IDLE (assistant or reader mode)
 1. Check current mode: Bash: `session-mode-get.sh`
+1.5. **Save this chat session's learning, only on `--save`** (g-386-06). Assistant mode
+   has no other point where a chat's findings are written, so without this step what the
+   session researched ends with it. IF `save_first` AND the step-1 mode is `assistant`
+   (reader mode writes nothing), run both, in this order, before step 2's mode change
+   (encode-session refuses reader mode):
+   a. The journal row, one bash call, first because the host's stop reserve is a hard
+      bound and this is the part that must survive an overrun. The summary reaches the
+      writer through a quoted heredoc and `read -r`, so the shell parses nothing the
+      chat carried in (quotes, `$`, backticks). Write one line under the fixed prefix,
+      never a newline: a line that is only `SAVED_AT_STOP` would end the heredoc early
+      and run what follows. Keep the closing `SAVED_AT_STOP` alone at the start of its
+      line. Bash:
+```
+IFS= read -r JS <<'SAVED_AT_STOP'
+chat session saved at its stop: <one line naming what it researched, answered or changed, or nothing new when that is true>
+SAVED_AT_STOP
+bash core/scripts/journal-append.sh --goal encode-session --outcome-class routine --summary "$JS" || true
+```
+   b. Skill: `encode-session` with args `--quick --at-stop` (its At-Stop Mode). Fail-open:
+      a refusal or an error does not stop the steps below. When the skill returns,
+      continue with step 2: the stop is not finished.
+   Both must end inside the host's stop reserve; past it the host interrupts the turn.
+   A skipped save is not caught here: a deployment's run grader catches it by reading
+   whether the session's journal, experience and tree counts grew (guard-399).
 2. If current mode != `target_mode` (from Step 0.5):
    Bash: `session-mode-set.sh <target_mode>`
 3. Output:
@@ -484,6 +512,8 @@ Output: "Agent has not been started yet. Type `/start <name>` to begin."
     marks the Body `closed-pending-merge`.
   It never touches an agent-wide file. The reducer is not signalled and keeps running
   (g-306-125).
+- Calls (IDLE branch, `--save` only, step 1.5): `core/scripts/journal-append.sh`, then
+  `Skill: encode-session` with args `--quick --at-stop`, both before the mode change.
 - Calls (worker path): `core/scripts/body-claims-release.py`, then `Skill: encode-session`
   with args `--relay`, and last `core/scripts/session-binding-write.sh`, which lands the
   session in `target_mode`.

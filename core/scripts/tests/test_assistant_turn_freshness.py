@@ -255,6 +255,48 @@ def test_tail_smaller_than_file_still_finds_recent(tmp_path):
         datetime(2026, 8, 15, 11, 50, 0)
 
 
+def test_assistant_turn_behind_a_post_compact_tail_is_found(tmp_path):
+    """The 2026-11-28 false recovery, scaled down: after an autocompact the newest
+    rows are the summary and re-attached files, then one multi-megabyte
+    data-flow-records line, so the default 400 KB tail holds no assistant row.
+    The live session's last turn sits just behind it and must still suppress."""
+    lines = [_row("assistant", "2026-08-15T11:50:00.000Z"),
+             _row("user", "2026-08-15T11:51:00.000Z", pad="s" * 30_000)]
+    lines += [_row("attachment", "2026-08-15T11:51:01.000Z", pad="a" * 200_000)
+              for _ in range(3)]
+    lines.append(_row("data-flow-records", None, pad="d" * 1_500_000))
+    v, rc = _check(tmp_path, lines)
+    p = tmp_path / "projects" / "-opt-ayoai-mind" / ("%s.jsonl" % SID)
+    assert p.stat().st_size - p.read_bytes().rfind(b'"assistant"') > atf.TAIL_BYTES
+    assert rc == 0 and v["suppress"] is True
+    assert v["verdict"] == "recent_assistant_turn"
+    assert v["age_minutes"] == pytest.approx(10.0)
+
+
+def test_line_cut_by_a_read_edge_is_joined_not_dropped(tmp_path):
+    """The first read's left edge lands inside the only assistant row: its bytes
+    are carried into the earlier read and the joined row is parsed whole."""
+    td = _mktranscript(tmp_path, [
+        _row("assistant", "2026-08-15T11:50:00.000Z", pad="q" * 3_000),
+        _row("user", "2026-08-15T11:55:00.000Z", pad="u" * 500),
+    ])
+    p = td / ("%s.jsonl" % SID)
+    assert atf.newest_assistant_timestamp(p, NOW, tail_bytes=1_000) == \
+        datetime(2026, 8, 15, 11, 50, 0)
+
+
+def test_scan_reach_is_bounded_by_max_bytes(tmp_path):
+    """The longer reach is capped: an assistant row further back than max_bytes
+    is not read, so a genuine wedge's long tail costs at most the cap."""
+    td = _mktranscript(tmp_path, [_row("assistant", "2026-08-15T11:50:00.000Z")] +
+                       [_row("user", "2026-08-15T11:55:00.000Z", pad="u" * 900)
+                        for _ in range(10)])
+    p = td / ("%s.jsonl" % SID)
+    assert atf.newest_assistant_timestamp(p, NOW, tail_bytes=1_000, max_bytes=5_000) is None
+    assert atf.newest_assistant_timestamp(p, NOW, tail_bytes=1_000, max_bytes=50_000) == \
+        datetime(2026, 8, 15, 11, 50, 0)
+
+
 # --- threshold resolution -------------------------------------------------
 
 def test_env_override_wins(tmp_path, monkeypatch):

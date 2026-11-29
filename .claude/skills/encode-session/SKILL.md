@@ -59,10 +59,7 @@ almost always < 2 KB), the only sanctioned scratch home is
   Move a kept one to `agents/<name>/temp/` (its purge spares receipted
   dirs); scratch idle 7 days is reclaimed (lane S where armed, `temp-store.md`). guard-6001.
 
-The 2026-05-20 incident that motivated this policy: alpha session
-materialized 8 JSON payloads under `PROJECT_ROOT/.scratch-encode-session/`,
-applied all 8 successfully, then exited without cleanup. All payloads
-were correct; the only failure was the scratch-location choice.
+# Rationale (WHY this policy, and this skill's other incidents): core/config/rationale/encode-session.md
 
 ## Sub-commands
 
@@ -70,6 +67,8 @@ were correct; the only failure was the scratch-location choice.
 /encode-session              — Full pass (Lanes 1-7)
 /encode-session --quick      — Encoding lanes only (Lanes 1, 2, 3)
                                Skips Discovery, Verify-Learning, Meta, Self lanes
+/encode-session --quick --at-stop
+                             — /stop --save, a chat session's last turn (At-Stop Mode)
 /encode-session --relay      — Worker-Body mode (/stop's worker branch): Lane 1 + 4.1
                                judgment, every output to this Body's WM capture lanes.
                                Writes no shared store, files nothing, commits nothing
@@ -86,6 +85,19 @@ output to this Body's WM capture lanes instead.
 
 Before the first write, Read `core/config/conventions/worker-relay.md`. It gives
 the lane each output goes to, the entry shape and the summary line.
+
+## At-Stop Mode (`--quick --at-stop`, a chat session's last turn)
+
+`/stop --save` runs this inside the host's stop reserve (600 s), so it keeps the save
+and no more; why each cut: the rationale file. No one reads a proposal after this
+turn, so Lane 1.1 creates what it would propose.
+- **Runs:** Phase 0; Phase 1; Lanes 1.0 and 1.1 for at most two topics, the most
+  used first (two nodes created or edited in all); Lane 1.5; Phase Final's read-back
+  and summary; Final.5 steps 1-2 only where `git remote get-url origin` succeeds (a
+  vessel's workspace has no git remote); Final.5 step 3 once, with no repair.
+- **Skips:** the Freshness Sweep, 1.2-1.4, 1.6, Lanes 2-7 and Lane 1.5's relay goal.
+  A member's words may become a tree note or an experience row, never a guardrail,
+  a reasoning-bank entry or a goal.
 
 ## Phase 0: Load Conventions
 
@@ -145,7 +157,9 @@ session — never reconstructed from prior-session memory (per
 
 5. Triage:
    IF the chat session was purely Q&A (no writes, no diagnostics, no state
-   changes):
+   changes, and no research: an answer found by a web search or fetch, or by a
+   codebase search, is NOT pure Q&A, because what it found is what this pass
+   keeps; /respond Step 4.5 queues it as knowledge_debt for Lane 1.6):
      Print: "encode-session: pure Q&A session — nothing substantive to encode."
      SKIP to Phase Final and emit empty summary.
      (Do NOT generate spurious encodings just to fill a checklist.)
@@ -175,7 +189,8 @@ new aspiration") — encoding writes are the same shape: dedup decisions on
 new artifacts.
 
 ```
-For each distinct topic the session produced encodable content for:
+For each distinct topic the session produced encodable content for (WITH
+--at-stop, only the at most two topics Lane 1.1 will write):
   Bash: retrieve.sh --category "{topic}" --depth medium --read-only --quiet
 
   Stash the returned JSON for this topic as encoding_snapshot[{topic}] —
@@ -208,7 +223,8 @@ For each distinct topic the session produced encodable content for:
 ### 1.1 Knowledge Tree
 
 ```
-For each domain topic discussed with substantive new content:
+For each domain topic discussed with substantive new content (WITH --at-stop, at
+most two, the most used first: one node each, edited or created):
   IF encoding_snapshot[{topic}].tree_nodes has a leaf match (Lane 1.0):
     Use that node; skip tree-find-node.sh
   ELSE:
@@ -220,27 +236,24 @@ For each domain topic discussed with substantive new content:
                           last_update_trigger:
                             type: encode-session
     # BLOCK form: never a bare string, never the one-line {type: ...} dict.
-    # T21 (tree-front-matter-sync.py) REFUSES a string trigger and silently
-    # leaves _tree.yaml's last_updated stale — the 2026-06-04 drift incident
-    # (node windows-maxpath-pathresolution lagged 5 months) was THIS lane
-    # writing the string form. On a one-line dict T21 syncs the date but never
-    # stamps it: only a block-form trigger gets `session: <SID>`, the key
-    # tree-edit-since.py attributes by. This lane's one-line form left every
-    # encode-session edit unstamped, so a concurrent session's stuck edit was
-    # handed to the wrong session's Final.5 read-back (2026-09-27, g-115-8448).
-    # If the node already carries a string or one-line trigger, replace it in
-    # the same Edit. Lane 1.6's debt-reconciliation trigger takes the same form.
-    # No explicit tree-update.sh --set last_updated call — the PostToolUse
-    # hook (T21) fires on every tree-node Edit and, given the dict trigger,
-    # atomically bumps BOTH the .md front matter AND _tree.yaml's
-    # nodes[key].last_updated + top-level last_updated. A redundant explicit
-    # call would just duplicate the hook's work.
+    # T21 (tree-front-matter-sync.py) REFUSES a string trigger, and only a
+    # block-form trigger gets `session: <SID>`, the key tree-edit-since.py
+    # attributes by. If the node already carries a string or one-line trigger,
+    # replace it in the same Edit. Lane 1.6's debt-reconciliation trigger takes
+    # the same form. No explicit tree-update.sh --set last_updated call: the
+    # PostToolUse hook (T21) bumps the .md and _tree.yaml. Why: the rationale file.
     Print: ENCODED tree:<node.key> — "<one-line of what was added>"
   IF no node exists for a substantive new topic:
     PROPOSE creating it (do NOT auto-create from chat-context — too easy to
     over-encode). Print proposal: parent, key, summary.
+    WITH --at-stop, CREATE it instead: the session ends with this turn, so a
+    proposal would reach no one. Each goes under the nearest node
+    tree-find-node.sh returned, its findings and their sources
+    as the markdown on stdin (`--help`):
+      Bash: bash core/scripts/tree-add-child-node.sh --parent <key> --key <child-key> --summary '<line>' --poignancy <1-10>
+    Print: ENCODED tree:<child-key> (created at stop)
 
-THEN — Tree Freshness Sweep (digest Section C2; added 2026-08-21 after a
+THEN (skipped --at-stop) — Tree Freshness Sweep (digest Section C2; added 2026-08-21 after a
 measured miss: a node's stale "Open (unfiled)" claim survived every encode
 pass for ~3 weeks until the user manually prompted a tree review). New
 content is only half the tree lane — the other half keeps EXISTING nodes
@@ -268,7 +281,7 @@ tree-find-node.sh --text "<subsystem>" --top 3), run C2's four checks:
   Print per action: RECONCILED|CORRECTED|ADDENDUM|BOLSTERED tree:<key>
 ```
 
-### 1.2 Reasoning Bank
+### 1.2 Reasoning Bank (skipped --at-stop)
 
 ```
 For each diagnostic insight, heuristic, or causal pattern that emerged:
@@ -300,7 +313,7 @@ For each diagnostic insight, heuristic, or causal pattern that emerged:
     Print: ENCODED rb:<id from stdout> — "<title>"
 ```
 
-### 1.3 Guardrails (Operational Gotcha Auto-Detection)
+### 1.3 Guardrails (Operational Gotcha Auto-Detection; skipped --at-stop)
 
 Apply the same structural keyword triggers as aspirations-spark Phase 6.5 to
 the conversation transcript:
@@ -342,7 +355,7 @@ For each signal hit:
     Same path as 1.2, with tags ["ops-gotcha", "chat-derived"]
 ```
 
-### 1.4 Pattern Signatures
+### 1.4 Pattern Signatures (skipped --at-stop)
 
 ```
 IF the conversation reveals a recurring procedure shape (multi-step pattern
@@ -361,7 +374,8 @@ ELSE: SKIP silently.
 
 ```
 IF the conversation contained substantial work (debugging, multi-file design,
-non-trivial diagnosis) that future readers would benefit from re-reading:
+non-trivial diagnosis) that future readers would benefit from re-reading, or
+(WITH --at-stop) research whose findings Lane 1.1 encoded:
   experience_id = "exp-encode-session-<YYYY-MM-DD>-<slug>"
   Write agents/<agent>/experience/<experience_id>.md with:
     - Conversation summary
@@ -389,6 +403,9 @@ non-trivial diagnosis) that future readers would benefit from re-reading:
   Print: ENCODED experience:<experience_id>  (only after the grep confirms 1)
 
   NO_CLAIM BRANCH (g-115-10122): the add returned {"error":"no_claim"}, grep → 0.
+  WITH --at-stop: print NOT ENCODED experience:<experience_id> (no_claim at stop),
+  keep the .md and file nothing; steps 1-2 below do not run, so no goal is made
+  from chat text.
   experience.jsonl is an AGENT-DIR store: on an own-cloud world only the box
   holding the agent's live runner claim may write it. The refusal is
   STRUCTURAL ("NO retry or refresh can EVER succeed from here"): NEVER retry
@@ -440,7 +457,7 @@ non-trivial diagnosis) that future readers would benefit from re-reading:
 ELSE (pure Q&A, trivial chat): SKIP.
 ```
 
-### 1.6 Knowledge-Debt Sweep (E17)
+### 1.6 Knowledge-Debt Sweep (E17; skipped --at-stop)
 
 Chat-mode counterpart of `aspirations-consolidate` Step 2.25 — the resolver
 for WM `knowledge_debt` entries filed by `/respond` (in an assistant-only
@@ -476,7 +493,7 @@ Report:
 **Cross-reference**: `core/config/conventions/encoding-triggers.md` E17 row;
 `core/config/encoding-protocol-digest.md` Section E (algorithm SSOT).
 
-## Lane 2: Out-of-Cycle Work (Maintain Cognitive Primitive)
+## Lane 2: Out-of-Cycle Work (Maintain Cognitive Primitive; skipped --at-stop)
 
 Inline completions that bypassed the goal pipeline get filed as Maintain goals
 so the standard encoding pipeline runs on them per CLAUDE.md "Cognitive
@@ -520,7 +537,7 @@ For each substantive inline completion in this chat:
 If no inline completions: SKIP, no output.
 ```
 
-## Lane 3: Unblock Re-probe
+## Lane 3: Unblock Re-probe (skipped --at-stop)
 
 Did our chat-session work falsify any existing blocker's defer_reason?
 
@@ -928,9 +945,7 @@ verified: report it as unverified, never as encoded. Tree-only, as Lane 5's `--l
 
 **Root-cruft check (runs first — feeds the Proposals block).** The L1 hook
 governs only Write/Edit; Bash mkdir/heredoc/redirects create repo-root files
-invisibly. Field incident 2026-08-26 (a client deployment): a session left
-temp_*/list_* ground-truth scripts at PROJECT_ROOT and the encode pass ended
-without noticing them. From Phase 1's `git status --short`: any top-level
+invisibly. From Phase 1's `git status --short`: any top-level
 untracked file (`?? <name>` with no slash) matching session-temp shapes
 (temp*, tmp*, scratch*, list_*, *ground_truth*) — or any root file this
 session itself created — gets ONE Proposals entry naming the files, the
@@ -964,9 +979,7 @@ Proposals (genuinely-open items only — see reconciliation rule below):
 reconcile each candidate against this run's OWN action lines: anything already
 materialized this pass (an ENCODED / RECONCILED / CORRECTED / FILED /
 FORGE GAP line above) is an action, not a proposal — a proposals entry
-contradicting the run's own output is itself the defect (field incident
-2026-08-26, a client deployment: a tree node listed as a pending proposal minutes
-after its ENCODED line printed). Every surviving proposal carries its
+contradicting the run's own output is itself the defect. Every surviving proposal carries its
 deferral reason (needs user OK / over-encode risk / machinery unavailable)
 alongside the MECHANISM mark below.
 
@@ -982,26 +995,16 @@ communication-clarity rule 6:
 
 The terminal Bash call (per Return Protocol below) also resets the
 `assistant_turn_count` working-memory slot — see Return Protocol for the
-exact command. Why the reset: `/respond` Step 7.6 increments this slot on
-every substantive assistant-mode turn and surfaces a nudge at multiples of
-10. An encode-session run flushes in-flight learning to the tree, so the
-counter must restart at 0 — otherwise the nudge re-fires on every
-subsequent turn (10, 20, 30, ...) instead of waiting for a fresh window.
+exact command. `/respond` Step 7.6 nudges at every 10th turn of that counter, and
+this pass is the flush the nudge asks for.
 
 ### Phase Final.5: Session-Close Commit (g-115-6126)
 
 Runs AFTER the summary block and proposals, BEFORE the Return Protocol
-terminal call. This is the chat-mode analogue of the loop's iteration-close
-commit, and it exists because assistant mode otherwise has NO commit/push
-obligation anywhere: `core/config/modes/assistant.md`, `respond/SKILL.md`,
-and `stop/SKILL.md` contain zero git protocol (measured 2026-08-13/14), the
-graceful-stop D6.65 push-flush runs only on the RUNNING-loop path, and
-`iteration-push.sh` self-heal-commits ONLY `agents/<self>/*` churn
-(g-115-2249 pathspec) — so a framework edit (`core/**`, `.claude/**`,
-`CLAUDE.md`) made in assistant mode is committed by NOTHING and sits
-uncommitted until a hand-sweep (measured: the g-115-6098 edit sat 01:05 →
-~10:20 on 2026-08-13 until swept as 77a8bd80a; three such hand-sweeps on
-08-11/12/13 are exactly this step, done manually).
+terminal call. It is the chat-mode analogue of the loop's iteration-close
+commit: nothing else commits an assistant-mode edit. With --at-stop, run steps 1-2
+only where `git remote get-url origin` succeeds, and step 3 once, with no repair:
+name in the summary what it lists.
 
 ```
 # 1. Commit THIS SESSION's churn with standard attribution. --session-sid
@@ -1019,13 +1022,8 @@ uncommitted until a hand-sweep (measured: the g-115-6098 edit sat 01:05 →
 #    sensitive patterns (.env*, *.key, ...) — run it unconditionally.
 #    --outcome deep is REQUIRED: the script no-ops on routine by design, and a
 #    session that reached this skill has learning writes worth committing.
-#    THE `source` IS LOAD-BEARING, NOT DECORATION (measured 2026-08-19): a
-#    bare Bash tool call has $PROJECT_ROOT UNSET, so `--repo "$PROJECT_ROOT"`
-#    passes an EMPTY value and the script exits 1 with
-#    "missing required flag(s): --goal-id, --title, --outcome, --repo are all
-#    required" — naming all four flags you definitely passed. That error reads
-#    as a broken script, and an LLM that believes it skips the commit, which
-#    restores the exact assistant-mode gap g-115-6126 added this step to close.
+#    The `source` is load-bearing: without it $PROJECT_ROOT is unset and the
+#    script exits 1 naming all four flags as missing (see the rationale file).
 Bash: source core/scripts/_paths.sh && bash core/scripts/iteration-commit.sh \
         --goal-id encode-session \
         --title "session-close learning flush" --outcome deep \
@@ -1051,7 +1049,8 @@ Bash: bash core/scripts/session-close-push.sh --commit <commit_sha from step 1> 
 #    no-stamp fail-open, tree-edit-since.py docstring). A node is yours only
 #    if `grep -m1 -E '^\s*session:' <node>` prints this $MIND_SID. Yours → an
 #    "ENCODED tree:<key>" line printed above was FALSE — repair now (rb-9443
-#    recipe), re-run until OK, and say so in the summary. Unstamped or another
+#    recipe), re-run until OK, and say so in the summary (--at-stop: no
+#    repair, name it). Unstamped or another
 #    SID → someone else's stuck edit, not your failed encoding: file it in the
 #    MirrorWedgeProbe shape (g-115-11189) and say so. rc=2 (blind) is not clean.
 #    rc=3 (PULL-FAILING) is not a failed encoding: name the listed paths in the
@@ -1065,29 +1064,16 @@ Bash: bash core/scripts/session-close-push.sh --commit <commit_sha from step 1> 
 Bash: bash core/scripts/mirror-integrity-check.sh
 ```
 
-**MIRROR ASYMMETRY — do NOT copy this step to `/aspirations-spark`.** The
-header rule ("the two skills must evolve together") covers the ENCODING
-lanes. This step is deliberately encode-session-ONLY: the autonomous loop
-already commits at iteration-close (`iteration-commit.sh` from
-state-update/iteration-close wiring) and pushes at `do_productivity_check`,
-so mirroring this step into the loop path would double-commit every
-iteration. The asymmetry is the fix, not an oversight. Step 3 (and Phase 1
-step 1b) are likewise encode-session-ONLY: the loop already runs
-MirrorWedgeProbe from the watchdog tick every iteration. The remaining gap is
-the hook-level gate for chat mode (SessionStart banner / PreToolUse[Edit]
-advisory on a frozen node) — tracked by g-115-8029, not by this skill.
-
-The Lane 1.5 NO_CLAIM BRANCH (g-115-10122) is likewise NOT mirrored into
-`/aspirations-spark`. That skill runs only in the reducer's loop, which holds
-the runner claim by construction, so its experience add is never refused
-`no_claim` and the branch would be unreachable there. A worker Body never runs
-`/aspirations-spark` either: its hand-off is worker-loop Phase 3.6
-`exp_capture`, a write to its own Body WM that needs no claim.
+**MIRROR ASYMMETRY — do NOT copy this step to `/aspirations-spark`**, nor Phase 1
+step 1b, nor the Lane 1.5 NO_CLAIM BRANCH: the loop already commits, pushes and
+probes for wedges on its own path, so a mirror would double-commit every iteration.
+# Rationale (WHY Final.5 exists and is not mirrored): core/config/rationale/encode-session.md
 
 ## Chaining
 
 - **Called by**: User (`/encode-session`); agent (rare — only at end of complex
-  chat-mode work-blocks); `/stop`'s worker branch with `--relay` (step 3). NOT
+  chat-mode work-blocks); `/stop`'s worker branch with `--relay` (step 3);
+  `/stop`'s IDLE branch with `--quick --at-stop` when the line carries `--save`. NOT
   called by `/aspirations` loop directly — that path uses `/aspirations-spark` per goal.
 - **Calls**: `tree-update.sh`, `tree-find-node.sh`, `reasoning-bank-add.sh`,
   `reasoning-bank-increment.sh`, `reasoning-bank-update-field.sh`,

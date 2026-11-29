@@ -3109,6 +3109,38 @@ def _eval_staged_preconditions(pcs_lists):
     return verdicts
 
 
+def _pcs_full_key(pcs):
+    """Identity of one structured-precondition list, each predicate's own `id` INCLUDED."""
+    return json.dumps(pcs, sort_keys=True, default=str)
+
+
+def _eval_precondition_lists(pcs_lists):
+    """{_pcs_full_key: evaluate_all results} for collect_blocked's branch 6, on the staged pass's pool.
+
+    Keyed with the predicate ids, unlike _eval_staged_preconditions: branch 6 reports which predicate
+    failed, so two lists that differ only in ids must not share results. A list whose evaluation
+    raised is left out; the second pass then evaluates it inline, where the exception surfaces
+    exactly as it did before.
+    """
+    todo = {}
+    for pcs in pcs_lists:
+        todo.setdefault(_pcs_full_key(pcs), pcs)
+    if not todo:
+        return {}
+    from concurrent.futures import ThreadPoolExecutor
+    from predicate import evaluate_all as _eval_preconditions
+
+    def _one(item):
+        key, pcs = item
+        try:
+            return key, _eval_preconditions(pcs, mode="fail_fast", include_skippable=False)
+        except Exception:  # noqa: BLE001 -- re-raised by the inline evaluation in the second pass
+            return key, None
+
+    with ThreadPoolExecutor(max_workers=min(_precondition_workers(), len(todo))) as pool:
+        return {key: res for key, res in pool.map(_one, todo.items()) if res is not None}
+
+
 def collect_candidates(aspirations, known_blockers=None, source="world",
                        global_done_ids=None, claim_timeout_hours=None,
                        reallocation_hours=None,
@@ -3885,7 +3917,8 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     dependency_timeout_hours=None,
                     reallocation_hours=None,
                     global_live_ids=None,
-                    only_reasons=None):
+                    only_reasons=None,
+                    _pc_lists=None, _pc_results=None):
     """Return blocked goals with reasons (inverse of collect_candidates).
 
     Checks blocking conditions in priority order (first match = primary reason):
@@ -3927,7 +3960,28 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
     a narrowed view is PARTIAL rather than filtered, and cmd_blocked marks it
     as such (`only_reasons` / `suppressed_reasons` / `summary.partial_view`).
     Default None = today's behaviour exactly (guard-3328).
+
+    Branch 6 runs one subprocess per command_succeeds predicate, one goal at a
+    time: measured 2026-11-28 on a fleet box, `goal-selector.sh blocked` took
+    69.5 s and 181.5 s, of which 63.0 s and 175.2 s were 116-117 serial
+    evaluate_all calls (g-115-11877). So a first pass (_pc_lists) only records
+    the lists branch 6 would evaluate, they run on the staged pass's thread pool
+    (SELECTOR_PRECONDITION_WORKERS; 1 keeps the single serial pass), and the
+    second pass reads their results (_pc_results). The cascade writes no record,
+    so both passes classify the same goals, and a list the first pass did not
+    record is evaluated inline as before.
     """
+    if (_pc_lists is None and _pc_results is None and _precondition_workers() > 1
+            and not blocked_skips_tail(only_reasons)):
+        _pc_lists_seen = []
+        collect_blocked(aspirations, known_blockers=known_blockers,
+                        global_done_ids=global_done_ids,
+                        defer_reason_timeout_hours=defer_reason_timeout_hours,
+                        dependency_timeout_hours=dependency_timeout_hours,
+                        reallocation_hours=reallocation_hours,
+                        global_live_ids=global_live_ids, only_reasons=only_reasons,
+                        _pc_lists=_pc_lists_seen)
+        _pc_results = _eval_precondition_lists(_pc_lists_seen)
     today = date.today()
     blocked = []
     # only_reasons is resolved to a single boolean ONCE — the branch-6 test it
@@ -4302,9 +4356,14 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
             if isinstance(fw, dict) and "type" in fw:
                 struct_pcs.append(fw)
             if struct_pcs:
-                from predicate import evaluate_all as _eval_preconditions
-                results = _eval_preconditions(struct_pcs, mode="fail_fast",
-                                              include_skippable=False)
+                if _pc_lists is not None:  # the first pass only records the work
+                    _pc_lists.append(struct_pcs)
+                    continue
+                results = (_pc_results or {}).get(_pcs_full_key(struct_pcs))
+                if results is None:
+                    from predicate import evaluate_all as _eval_preconditions
+                    results = _eval_preconditions(struct_pcs, mode="fail_fast",
+                                                  include_skippable=False)
                 failed = [r for r in results if not r.passed]
                 if failed:
                     failed_ids = [r.predicate_id or r.type for r in failed]
@@ -9227,7 +9286,11 @@ def main():
     args = parser.parse_args()
     if getattr(args, "top", None) is not None and args.top < 1:
         parser.error("--top must be at least 1")
-    {"select": cmd_select, "blocked": cmd_blocked}[args.command](args)
+    # One parse of each goal queue per run, however many preconditions resolve a goal
+    # referent (predicate.goal_store_memo, ).
+    from predicate import goal_store_memo
+    with goal_store_memo():
+        {"select": cmd_select, "blocked": cmd_blocked}[args.command](args)
 
 
 if __name__ == "__main__":

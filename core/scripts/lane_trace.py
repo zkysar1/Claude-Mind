@@ -238,6 +238,16 @@ def is_outside(goal, lanes, scope):
     return bool(lanes) and not _focus_scope.covers(goal["asp"], goal["tags"], lanes, scope)
 
 
+def scope_note(goal, lanes, scope):
+    """The clause that explains an outside verdict for a goal whose aspiration is a TAG-SCOPED lane, else ''.
+    Without it '<goal> is outside the boosted lanes (..., asp-N, ...)' reads as a contradiction for a goal in asp-N."""
+    want = (scope or {}).get(goal["asp"]) if goal["asp"] in (lanes or ()) else None
+    if not want:
+        return ""
+    return (", where %s boosts only goals tagged %s and %s carries none of those tags"
+            % (goal["asp"], " or ".join(sorted(want)), goal["id"]))
+
+
 def holder_text(g, agent):
     if g["claimed_by"] and g["status"] == "in-progress":
         return "held by this agent" if g["claimed_by"] == agent else "held by %s" % g["claimed_by"]
@@ -281,11 +291,14 @@ def compose(ctx):
     lines = [
         "PM-FIRST TRACE for %s (%s, %s, clock read in the call that posts this)."
         % (pick["id"], agent, now.strftime("%Y-%m-%d %H:%M:%SZ")),
-        'PICK: %s "%s" (%s, %s queue), %s the boosted lanes (%s).'
+        'PICK: %s "%s" (%s, %s queue), %s the boosted lanes (%s)%s.'
         % (pick["id"], _clip(pick["title"], 110), pick["asp"] or "aspiration unknown", pick["source"] or "unknown",
-           "outside" if ctx["outside"] else "inside", ", ".join(lanes) or "none named"),
+           "outside" if ctx["outside"] else "inside", ", ".join(lanes) or "none named",
+           scope_note(pick, ctx["lanes"], ctx.get("scope")) if ctx["outside"] else ""),
     ]
-    if pick["claimed_by"] and pick["status"] == "in-progress":
+    # claimed_by alone decides it: a claim made without --start leaves the goal pending, and a release or a
+    # terminal status clears claimed_by, so a set claimed_by on a goal is a live claim whatever its status.
+    if pick["claimed_by"]:
         lines.append("ORDER: the pick is ALREADY CLAIMED (claimed_by %s%s), so this trace comes AFTER the claim."
                      % (pick["claimed_by"], " at %s" % pick["claimed_at"] if pick["claimed_at"] else ""))
     else:
@@ -364,11 +377,12 @@ def advisory_line(goal, lanes, scope, agent, recent_rows, now, step="claim"):
             return None
     head, order = (("[goal-pickup-coord]", "post it BEFORE the claim") if step == "pickup"
                    else ("[aspirations-claim]", "post it now"))
-    return ("%s ADVISORY (%s): %s is outside the boosted lanes (%s) and %s has no PM-first trace naming it "
+    return ("%s ADVISORY (%s): %s is outside the boosted lanes (%s)%s, and %s has no PM-first trace naming it "
             "on the coordination board in the last %d minutes. The rule puts the trace BEFORE the claim (owed while below "
             "the lane floor); %s: bash core/scripts/lane-trace.sh --goal %s --verdict <V> --eligible <N> "
             "--why \"<reason>\" (add --dry-run to read it first)."
-            % (head, GOAL_REF, goal["id"], ", ".join(sorted(lanes)), agent, RECENT_MINUTES, order, goal["id"]))
+            % (head, GOAL_REF, goal["id"], ", ".join(sorted(lanes)), scope_note(goal, lanes, scope), agent,
+               RECENT_MINUTES, order, goal["id"]))
 
 
 def owed_line(goal_id, agent, run, now, tags=None, step="claim"):
@@ -460,7 +474,7 @@ def run_trace(args, agent, run, now, out=print, err=None):
                     "partner holds or that was filtered upstream is absent from it by design" % verdict.get("ts"))
     outside = is_outside(pick, lanes, scope)
     ctx = {"pick": pick, "agent": agent, "now": now, "verdict": verdict, "verdict_path": vpath, "lanes": lanes,
-           "outside": outside, "named": named, "unread": unread, "not_lane": not_lane, "eligible": eligible,
+           "scope": scope, "outside": outside, "named": named, "unread": unread, "not_lane": not_lane, "eligible": eligible,
            "verdict_text": (args.verdict or "").strip(), "why": why}
     body, tags = compose(ctx)
     missing = [flag for flag, val in (("--verdict", ctx["verdict_text"]), ("--eligible", eligible), ("--why", why)) if not val]

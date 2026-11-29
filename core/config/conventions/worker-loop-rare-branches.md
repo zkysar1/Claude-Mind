@@ -104,15 +104,23 @@ IF rc 1: Read: core/config/conventions/worker-loop-rare-branches.md   # run its 
 ## Merge escalation (Phase -0.3)
 
 `iteration-push.sh --no-push` printed "— ESCALATION REQUIRED (g-" (ONCE per streak), or the preamble
-printed "phase -0.3 integrate streak:" (EVERY cycle while one lasts): a repeating CONFLICT
-(g-306-315) or integrate DEFER (g-115-6934) never clears by retrying, and until it clears no
-framework fix reaches this checkout.
+printed "phase -0.3 integrate streak:" or "phase -0.3 open merge:" (EVERY cycle while one lasts): a
+repeating CONFLICT (g-306-315), an integrate DEFER (g-115-6934) or an unfinished merge never clears
+by retrying, and until it clears no framework fix reaches this checkout.
 At entry: the output you branched on. Do not re-run `iteration-push.sh` here, except as below.
 
 ```
-    IF headline "g-306-315", or shape=conflict-abort (content CONFLICT):
+    IF the preamble printed "phase -0.3 open merge:" (MERGE_HEAD present; start refuses it):
+        # This checkout's own merge: nothing commits or pulls until it closes, so FINISH it.
+        # Resolve each unmerged path (keep both sides' tests; it must still parse), git add,
+        # then worker-own-merge.sh continue (opened by hand = no recorded paths, so it tests
+        # every staged path: run it in the background). abort REFUSES while a path the merge
+        # staged has new unstaged rows (a store write since): finishing is then the only exit.
+    ELSE IF headline "g-306-315", or shape=conflict-abort (content CONFLICT):
         Bash: bash core/scripts/worker-own-merge.sh start
-        # rc=0 CLEAN → continue. rc=1 REFUSED. rc=2 RESOLVE → follow its output, git add, then
+        # rc=0 CLEAN → continue. rc=1 REFUSED: "tree-lock" = another session holds the tree, so
+        # retry on the next cycle, never git-merge by hand; any other refusal posts (below).
+        # rc=2 RESOLVE → follow its output, git add, then
         # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once; rc=1 resolve+retry).
         IF own-merge not fully resolved:
             Bash: bash core/scripts/worker-own-merge.sh abort
@@ -126,7 +134,8 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
     IF not resolved above, or shape=durable-crossagent-defer — on the cycle the headline printed:
         board-post.sh … escalation merge-wedge,<g-id> body=paths,behind=N,host (guard-997@ayoai-mind)
         sq-013 → spark_capture WM; reducer Unblock.
-    Never git-merge or clear files by hand outside own-merge.
+    Never git-merge or clear files by hand outside own-merge, /reconcile-fleet-fork included (it is
+    for whole boxes: a hand merge here has no recorded paths and nothing in the loop finishes it).
     Do NOT stop the loop; post and sq-013 once per streak.
 ```
 

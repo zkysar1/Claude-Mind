@@ -136,6 +136,21 @@ if [ "$STREAK_N" -ge 2 ]; then
     BLOCKED=$(grep -F -- "git blocked on: " "$OUT" 2>/dev/null | tail -n 1 | sed 's/.*git blocked on: //' | cut -c1-300)
     echo "phase -0.3 integrate streak: $STREAK_N failed in a row since ${STREAK_SINCE:-?}, shape=${STREAK_SHAPE:-unknown}${BLOCKED:+, blocked on: $BLOCKED}"
 fi
+# An OPEN merge (MERGE_HEAD present) stops every commit and every pull here until it closes, and nothing
+# above names it: the pull only logs it and own-merge start refuses it. So each cycle names it, with the
+# paths still unmerged (2026-11-28: a Body sat 12.8 h mid-merge while each cycle printed only the streak).
+OPEN_MERGE=""
+if [ -n "$GD" ] && [ -f "$GD/MERGE_HEAD" ]; then
+    OPEN_MERGE=yes
+    if UNMERGED=$(git diff --name-only --diff-filter=U 2>/dev/null); then
+        UNMERGED=$(printf '%s\n' "$UNMERGED" | sed -n '1,5p' | tr '\n' ' ' | sed 's/ *$//')
+    else
+        UNMERGED="(unreadable)"
+    fi
+    OPENED="by hand"; [ -f "$GD/OWN_MERGE_PATHS" ] && OPENED="by own-merge start"
+    AGE=""; MT=$(date -r "$GD/MERGE_HEAD" +%s 2>/dev/null) && AGE=" $(( ($(date +%s) - MT) / 3600 ))h ago"
+    echo "phase -0.3 open merge: MERGE_HEAD $(head -c 10 "$GD/MERGE_HEAD" 2>/dev/null), opened ${OPENED}${AGE}, unmerged: ${UNMERGED:-none} -- no commit or pull lands until it closes"
+fi
 
 # Phase -0.25 — pull the latest product repos. Fail-open; its lines are echoed so the off-default ones are read.
 run product-pull python3 "$CORE_ROOT/scripts/product-repo-freshness.py" --pull
@@ -166,7 +181,7 @@ echo "phase 0.5 worker_reducer_liveness: rc=$RC | $(last_line "$OUT")"
 echo "full phase output: ${LOG:-not kept (no session bound, or its scratch home is unwritable)}"
 FIRST=""
 TAG=""
-if [ -n "$ESC" ] || [ "$STREAK_N" -ge 2 ]; then
+if [ -n "$ESC" ] || [ "$STREAK_N" -ge 2 ] || [ -n "$OPEN_MERGE" ]; then
     TAG=" escalation=yes"
     FIRST="first Read core/config/conventions/worker-loop-rare-branches.md and run its \"Merge escalation\" section; then "
 elif [ -n "$UNCHECKED" ]; then

@@ -49,10 +49,11 @@ guard-487's fail-closed-as-suppressed. This mirrors the runner-token gate's own
 reasoning in recovery-gate.sh: an undeterminable signal must not silently
 disable the genuine-wedge path, which is the costlier failure.
 
-TAIL ONLY, never a full parse. Measured on one box: a 400 KB tail of a 281 MB
+TAIL FIRST, never a full parse. Measured on one box: a 400 KB tail of a 281 MB
 live transcript resolves the newest assistant timestamp in 1.6 ms (another box
 measured 21 ms on a 60 MB file), which is well inside a SessionStart hook
-budget. Parsing the whole file is not.
+budget. Parsing the whole file is not. When that tail holds no assistant row
+the scan goes on backwards, but never past MAX_SCAN_BYTES (see there).
 
 Exit codes (recovery-gate Path D gates on these):
   0  = a recent assistant turn EXISTS  -> SUPPRESS Path D (no recovery)
@@ -102,6 +103,18 @@ DEFAULT_FRESH_MINUTES = 60.0
 # than the one needed. A tail that captured ZERO assistant rows would read as
 # "no recent turn" and fail toward RECOVERY, so the margin is deliberate.
 TAIL_BYTES = 400_000
+
+# TAIL_BYTES is the FIRST window, not the whole reach. Measured 2026-11-28 on a
+# reducer's 1.97 GB transcript: right after an autocompact the newest rows are
+# the summary and the re-attached files (about 0.6 MB), then a 5.4 MB
+# data-flow-records line, so the 400 KB tail held ZERO assistant rows and Path D
+# recovered the live, just-compacted reducer to IDLE (recovery-yank-reverse put
+# it back ten minutes later). When the window holds no credible assistant row the
+# scan continues backwards in _STEP_BYTES reads up to this many bytes from the
+# end. It still returns on the first credible row, so a healthy transcript costs
+# what it did; only a tail with no assistant row pays for the longer reach.
+MAX_SCAN_BYTES = 32 * 2**20
+_STEP_BYTES = 2**20
 
 
 def fresh_threshold_minutes():
@@ -192,18 +205,23 @@ def newest_assistant_timestamp_zakcode(doc_path, now):
     return newest
 
 
-def newest_assistant_timestamp(transcript_path, now, tail_bytes=TAIL_BYTES):
+def newest_assistant_timestamp(transcript_path, now, tail_bytes=TAIL_BYTES,
+                               max_bytes=MAX_SCAN_BYTES):
     """Newest CREDIBLE assistant-turn timestamp in the tail, or None.
 
-    Scans the tail backwards and returns on the first match, so cost is
-    independent of file size.
+    Scans backwards from the end and returns on the first match. The first read
+    is ``tail_bytes``; while no credible assistant row has turned up the scan
+    reads further back, never past ``max(tail_bytes, max_bytes)`` bytes from
+    the end, so cost is bounded by that reach and independent of file size.
 
     Every row-level hazard here is the one phase-wedge-check.py's
     ``last_diary_activity`` documents, re-checked against THIS store rather than
     inherited (the two stores have different writers and different shapes):
 
-    - The FIRST line of the tail is discarded: a byte-offset seek lands
-      mid-line, and half a JSON object is not a row.
+    - A line cut by a read's left edge is never parsed half: a byte-offset
+      seek lands mid-line, and half a JSON object is not a row. Its bytes are
+      carried into the next (earlier) read, and a line still open when the
+      reach runs out is dropped.
     - Non-dict rows are skipped -- a bare JSON scalar/array raises
       ``AttributeError`` on ``.get`` otherwise.
     - Rows timestamped AFTER ``now`` are ignored. A future-dated row is not
@@ -219,30 +237,35 @@ def newest_assistant_timestamp(transcript_path, now, tail_bytes=TAIL_BYTES):
     """
     transcript_path = Path(transcript_path)
     size = transcript_path.stat().st_size
-    n = min(tail_bytes, size)
+    reach = min(size, max(tail_bytes, max_bytes))
+    start = size                   # the scanned region is [start, size)
+    carry = b""                    # a line cut by the previous read's left edge
+    step = tail_bytes
     with open(transcript_path, "rb") as f:
-        if size > n:
-            f.seek(size - n)
-        chunk = f.read(n)
-    lines = chunk.split(b"\n")
-    if size > n:
-        lines = lines[1:]          # partial first line -- not a row
-    for raw in reversed(lines):
-        raw = raw.strip()
-        if not raw:
-            continue
-        try:
-            e = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        if not isinstance(e, dict):
-            continue
-        if e.get("type") != "assistant":
-            continue
-        ts = parse_naive_iso(e.get("timestamp"))
-        if ts is None or ts > now:
-            continue               # unparseable, or future-dated -> not credible
-        return ts
+        while size - start < reach:
+            n = min(step, reach - (size - start))
+            start -= n
+            f.seek(start)
+            lines = (f.read(n) + carry).split(b"\n")
+            # Above the start of the file the first piece may be cut: carry it.
+            carry = lines.pop(0) if start > 0 else b""
+            for raw in reversed(lines):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    e = json.loads(raw)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(e, dict):
+                    continue
+                if e.get("type") != "assistant":
+                    continue
+                ts = parse_naive_iso(e.get("timestamp"))
+                if ts is None or ts > now:
+                    continue       # unparseable, or future-dated -> not credible
+                return ts
+            step = _STEP_BYTES
     return None
 
 

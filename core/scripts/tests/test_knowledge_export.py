@@ -1691,3 +1691,52 @@ def test_resolve_handle_flag_without_a_value_refuses_instead_of_exporting(
     captured = capsys.readouterr()
     assert captured.out == "", "a usage error must print nothing on stdout"
     assert "--resolve-handle requires a handle value" in captured.err
+
+
+# ── : a new world exports an honest all-zero bundle ──────────────────
+
+def _treeless_world(root: Path, guardrails: list[dict]) -> Path:
+    """A world with no tree index and only the given guardrail rows (a vessel at birth)."""
+    world = root / "world"
+    world.mkdir(parents=True)
+    (root / "agents" / "alpha").mkdir(parents=True)
+    _write_jsonl(world / "guardrails.jsonl", guardrails)
+    return world
+
+
+def test_new_world_with_only_a_birth_guardrail_exports_an_all_zero_bundle(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The birth guardrail cites a framework goal and is hidden by design, so it is not evidence.
+
+    Raw store bytes used to count, and the refusal left the member no bundle.
+    """
+    world = _treeless_world(tmp_path, [
+        {"status": "active", "category": "marine-biology/method", "source": "resident",
+         "rule": "Birth rule planted by the provisioner for g-123-45."},
+    ])
+    assert (world / "guardrails.jsonl").stat().st_size > 0, "fixture must hold raw bytes"
+    assert M.world_store_evidence(world) == {}
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    monkeypatch.delenv("META_PATH", raising=False)
+    out = tmp_path / "bundle.json"
+    assert M.main(["-o", str(out)]) == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert not any(payload["counts"][k] for k in M.KNOWLEDGE_COUNT_KEYS), payload["counts"]
+
+
+def test_treeless_world_with_an_exposable_unexported_guardrail_still_refuses(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The degraded case the gate protects: a candidate row exists and the projection drops it."""
+    world = _treeless_world(tmp_path, [
+        {"status": "active", "category": "marine-biology/method",
+         "rule": "Verify every claim against two sources."},
+    ])
+    assert M.world_store_evidence(world).get("guardrails.jsonl")
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    monkeypatch.delenv("META_PATH", raising=False)
+    out = tmp_path / "bundle.json"
+    assert M.main(["-o", str(out)]) == 2
+    assert not out.exists()
+    assert "REFUSING to write an all-zero bundle" in capsys.readouterr().err

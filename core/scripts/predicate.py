@@ -25,6 +25,7 @@ the offending predicate but NEVER crash the caller. The selector/caller
 decides what to do with a failed result.
 """
 
+import contextlib
 import fnmatch
 import functools
 import glob
@@ -34,6 +35,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -399,6 +401,55 @@ def _goal_queue_paths() -> List[Path]:
     return paths
 
 
+# One parse of each goal queue per selector run (). Every goal_completed_after and
+# vcs_commits_since predicate resolves its referent by parsing the world live store, its archive and
+# every agent queue: measured 2026-11-28 on one fleet box, 85.8 MB and 0.8 s of parse per lookup,
+# about 35 lookups per `goal-selector.sh blocked`, 3.7 GB of its 4.0 GB of reads. Inside
+# goal_store_memo() a queue file is parsed once and reused while its mtime and size are unchanged.
+# Off by default: the daemon evaluates checks through gates/check_schema and lives for days, so a
+# standing memo would pin the parsed stores (about 180 MB) in it. Callers only read the records.
+_GOAL_STORE_MEMO: Optional[Dict[str, Any]] = None
+_GOAL_STORE_MEMO_DEPTH = 0
+_GOAL_STORE_MEMO_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def goal_store_memo():
+    """Within the block, each goal queue file is parsed at most once per (mtime, size)."""
+    global _GOAL_STORE_MEMO, _GOAL_STORE_MEMO_DEPTH
+    with _GOAL_STORE_MEMO_LOCK:
+        if _GOAL_STORE_MEMO_DEPTH == 0:
+            _GOAL_STORE_MEMO = {}
+        _GOAL_STORE_MEMO_DEPTH += 1
+    try:
+        yield
+    finally:
+        with _GOAL_STORE_MEMO_LOCK:
+            _GOAL_STORE_MEMO_DEPTH -= 1
+            if _GOAL_STORE_MEMO_DEPTH == 0:
+                _GOAL_STORE_MEMO = None
+
+
+def _read_goal_queue(path: Path, asp_mod) -> list:
+    """`asp_mod.read_jsonl(path)`, served from goal_store_memo() while it is active."""
+    memo = _GOAL_STORE_MEMO
+    if memo is None:
+        return asp_mod.read_jsonl(path)
+    try:
+        st = path.stat()
+    except OSError:
+        return asp_mod.read_jsonl(path)
+    key = (st.st_mtime_ns, st.st_size)
+    # Held across the parse, so the staged pass's threads wait for one parse instead of each doing it.
+    with _GOAL_STORE_MEMO_LOCK:
+        hit = memo.get(str(path))
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        items = asp_mod.read_jsonl(path)
+        memo[str(path)] = (key, items)
+        return items
+
+
 def _resolve_goal_referent(goal_id: str):
     """-> (record | None, disposition, status). Never raises on a missing store.
 
@@ -443,7 +494,7 @@ def _resolve_goal_referent(goal_id: str):
     for idx, path in enumerate(paths):
         if not path.exists():
             continue
-        items = asp_mod.read_jsonl(path)
+        items = _read_goal_queue(path, asp_mod)
         if idx < 2:
             # Only the world stores carry an archived_census; keep the parsed
             # items so the census pass below re-reads nothing (guard-6972).

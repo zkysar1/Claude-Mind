@@ -93,6 +93,7 @@ def test_anything_but_a_typed_stop_is_silent(skill, source):
     ('"/stop echo"', "echo"),              # a loader that leaves the quotes on
     ("'/stop echo'", "echo"),
     ("/stop echo --reader", "echo"),       # extra tokens are the skill's business
+    ("/stop echo --save", "echo"),         # the host's chat-run ending line ()
     ("/stop", ""), ("/stop ", ""),         # a bare stop addresses nobody
     ("", ""), (None, ""),
     ("stop echo", ""), ("/start echo", ""), ("echo", ""),

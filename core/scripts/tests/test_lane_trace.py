@@ -200,6 +200,31 @@ def test_compose_says_which_side_of_the_claim_it_is_on():
     assert "unclaimed (pending) at post time, so this trace comes BEFORE the claim" in before
 
 
+def test_compose_reads_a_claim_made_without_start_as_claimed():
+    """A claim made without --start leaves the goal pending with claimed_by set, and that is a live claim (a release
+    or a terminal status clears claimed_by). Measured on g-374-2889, 2026-11-28: a dry run eight minutes after the
+    claim printed 'unclaimed (pending) at post time, so this trace comes BEFORE the claim'."""
+    claimed = lt._norm_goal(goal("g-pick", "asp-99", claimed_by=AGENT, status="pending", claimed_at="2026-11-24T11:55:00"))
+    body, _ = lt.compose(_ctx(pick=claimed))
+    assert "ALREADY CLAIMED (claimed_by agent-a at 2026-11-24T11:55:00), so this trace comes AFTER the claim" in body
+    assert "BEFORE the claim" not in body
+
+
+def test_an_outside_verdict_in_a_tag_scoped_lane_names_the_tag_the_goal_lacks():
+    """asp-20 is boosted only for goals tagged core. Listing the lanes without that scope made a goal in asp-20 read
+    'is outside the boosted lanes (asp-10, asp-20)', which looks false on its face (g-374-2889, 2026-11-28)."""
+    line = _adv(goal("g-3", "asp-20"), [])
+    assert ("g-3 is outside the boosted lanes (asp-10, asp-20), where asp-20 boosts only goals tagged core and g-3 "
+            "carries none of those tags, and agent-a has no PM-first trace naming it") in line
+    assert "\n" not in line
+    assert "where" not in _adv(goal("g-9", "asp-99"), []).split("has no PM-first trace")[0]   # unscoped: no note
+    scoped, _ = lt.compose(_ctx(pick=lt._norm_goal(goal("g-3", "asp-20")), scope=SCOPE))
+    assert ("outside the boosted lanes (asp-10, asp-20), where asp-20 boosts only goals tagged core and g-3 carries "
+            "none of those tags.") in scoped
+    plain, _ = lt.compose(_ctx(scope=SCOPE))                                                  # g-pick is in asp-99
+    assert "outside the boosted lanes (asp-10, asp-20)." in plain
+
+
 def test_compose_without_a_verdict_does_not_invent_a_rank_or_a_census():
     body, _ = lt.compose(_ctx(verdict_path="/x/scorer-verdict.json"))
     assert "no scorer verdict was readable on this box (/x/scorer-verdict.json)" in body

@@ -237,6 +237,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _serve(self, method: str) -> None:
         started = time.monotonic()
+        self._client_gone = False
         # Pre-bind so the access_log in the finally clause has something to
         # read even if an exception fires before they're set in the try.
         resp: Optional[Response] = None
@@ -487,13 +488,21 @@ class _Handler(BaseHTTPRequestHandler):
         return {k: v[-1] for k, v in qs.items() if v}
 
     def _write_response(self, resp: Response) -> None:
-        self.send_response(resp.status)
-        self.send_header("Content-Type", resp.content_type)
-        self.send_header("Content-Length", str(len(resp.body)))
-        self.send_header("X-Runtime-Version", __version__)
-        self.end_headers()
-        if resp.body:
-            self.wfile.write(resp.body)
+        # : a client that gave up (a hook client's curl --max-time) closes the socket before the reply is
+        # written. That is the CLIENT's timeout, not a server fault: it must not reach the handler's
+        # `except Exception` and be logged as a 500 internal_error. Only the WRITE is guarded; a handler that
+        # raises BrokenPipeError itself is still a 500.
+        try:
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.content_type)
+            self.send_header("Content-Length", str(len(resp.body)))
+            self.send_header("X-Runtime-Version", __version__)
+            self.end_headers()
+            if resp.body:
+                self.wfile.write(resp.body)
+        except (BrokenPipeError, ConnectionResetError):
+            self._client_gone = True
+            self.close_connection = True
 
     def _access_log(self, method: str, dur_ms: float, resp: Optional[Response], agent: Optional[str]) -> None:
         # Record into reservoir-sampled stats (for /v1/admin/stats). Key by
@@ -512,7 +521,13 @@ class _Handler(BaseHTTPRequestHandler):
         # failed" from "internal error". Body parse failure → skip silently.
         err_code = None
         err_detail = None
-        if resp is not None and resp.status >= 400 and resp.body:
+        client_gone = bool(getattr(self, "_client_gone", False))
+        if client_gone:
+            # 499: the client closed the connection before the reply was written. Still a visible non-2xx failure
+            # (the caller saw none of it), but not a server fault. Duration is kept.
+            err_code = "client_gone"
+            err_detail = f"client closed the connection before the {resp.status if resp else 0} reply was written"
+        elif resp is not None and resp.status >= 400 and resp.body:
             try:
                 err = json.loads(resp.body.decode("utf-8"))
                 if isinstance(err, dict):
@@ -529,9 +544,11 @@ class _Handler(BaseHTTPRequestHandler):
                 "method": method,
                 "path": self.path,
                 "agent": agent or "",
-                "status": resp.status if resp else 0,
+                "status": 499 if client_gone else (resp.status if resp else 0),
                 "duration_ms": round(dur_ms, 3),
             }
+            if client_gone:
+                record["client_gone"] = True
             if err_code is not None:
                 record["error"] = err_code
             if err_detail is not None:

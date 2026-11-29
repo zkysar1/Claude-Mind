@@ -225,11 +225,17 @@ def _call(port: int, env: dict):
         return None, repr(exc).encode("utf-8"), time.monotonic() - t0
 
 
+SCAN_S = 10.0          # how long bash-edit-record's scan may take after its reply; under HOLD_S, so a scan that waits for the held lock fails here
+
+
 def _answer(lane, case: Case):
-    """One call of the case: (status, body, seconds, whether the handler changed what the probe watches)."""
+    """One call of the case: (status, body, seconds, whether the handler changed what the probe watches). bash-edit-record replies
+    before its scan and finishes the work on a worker (g-386-03), so the probe waits for that worker first: a probe taken at the
+    reply lists the directory, the worker writes its row and removes the pending file, and the probe then reads no change."""
     env = case.build(lane)
     before = case.probe(lane)
     status, body, seconds = _call(lane.port, env)
+    assert he.drain_bash_edit_worker(SCAN_S), f"the bash-edit-record scan did not finish within {SCAN_S} s of the reply"
     return status, body, seconds, case.probe(lane) != before
 
 

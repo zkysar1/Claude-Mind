@@ -166,6 +166,14 @@
           },
           {
             "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/broad-checkout-grep-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "\"command\".*grep"
+            ]
+          },
+          {
+            "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/git-hook-bypass-gate.sh",
             "timeout": 15,
             "needles": [

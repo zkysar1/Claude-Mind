@@ -13,8 +13,9 @@ reaches the real world, the git tree or a daemon:
   3. parked: park-due rc 1 ends on PARK_WAIT with its seconds and waiter line; rc 0 and an
      error both continue (fail toward polling, as the skill says);
   4. the reducer poll's rc 1 ends on PARK; no other phase's rc is ever branched on;
-  5. iteration-push's escalation headline (it logs to STDERR) is caught and named first, and a
-     live integrate streak (2+) is named on every cycle, with the paths git blocked on;
+  5. iteration-push's escalation headline (it logs to STDERR) is caught and named first, a
+     live integrate streak (2+) is named on every cycle, with the paths git blocked on, and so
+     is an open merge (MERGE_HEAD), with the paths still unmerged;
   6. an unrecognised body_state and a missing manifest resolve toward running;
   7. the light-prime sentinel decides which half the directive names;
   8. each phase's output is kept in the session's scratch home; with no session bound
@@ -276,8 +277,66 @@ def test_no_streak_or_a_single_defer_raises_nothing(tmp_path, content):
     _set(stubs, "iteration-push.sh", err=STREAK_DEFER)
     cp = _run(root, stubs)
     assert "integrate streak" not in cp.stdout
+    assert "open merge" not in cp.stdout  # a git dir with no MERGE_HEAD has no open merge to name
     assert "integer expression" not in cp.stderr  # an unreadable count is no streak, and no error either
     assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
+
+
+def _open_merge(root: Path, *, resolved: bool, own: bool) -> None:
+    """A REAL open merge in the staged root's git dir: f.py conflicts, so MERGE_HEAD stays, and s.jsonl
+    merged cleanly and then took a new unstaged row (a store write during the merge, as on the measured
+    Body): modified, never unmerged. resolved: f.py is fixed and added, the merge still uncommitted.
+    own: own-merge start's recorded path list exists."""
+    def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                               "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(root), *args],
+                              check=check, capture_output=True, encoding="utf-8")
+    f, s = root / "f.py", root / "s.jsonl"
+    git("init", "-q")
+    f.write_text("x = 0\n", encoding="utf-8")
+    s.write_text('{"r": 0}\n', encoding="utf-8")
+    git("add", "f.py", "s.jsonl")
+    git("commit", "-qm", "base")
+    main = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    git("checkout", "-qb", "other")
+    f.write_text("x = 2\n", encoding="utf-8")
+    s.write_text('{"r": 0}\n{"r": 1}\n', encoding="utf-8")
+    git("commit", "-qam", "theirs")
+    git("checkout", "-q", main)
+    f.write_text("x = 1\n", encoding="utf-8")
+    git("commit", "-qam", "ours")
+    assert git("merge", "other", check=False).returncode != 0
+    assert (root / ".git" / "MERGE_HEAD").is_file()
+    with s.open("a", encoding="utf-8") as fh:
+        fh.write('{"r": 2}\n')
+    assert git("status", "--porcelain").stdout.count("MM s.jsonl") == 1
+    if resolved:
+        f.write_text("x = 1\ny = 2\n", encoding="utf-8")
+        git("add", "f.py")
+    if own:
+        (root / ".git" / "OWN_MERGE_PATHS").write_text("f.py\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("resolved,own,unmerged,opened",
+                         [(False, False, "f.py", "by hand"), (True, True, "none", "by own-merge start")])
+def test_an_open_merge_is_named_every_cycle_and_raises_the_escalation(tmp_path, resolved, own, unmerged, opened):
+    """2026-11-28: a Body sat 12.8 h mid-merge. No commit or pull could land, the pull only logged it,
+    own-merge start refused it, and each cycle printed only the streak. Every cycle now names the open
+    merge with the paths still unmerged, and it raises the escalation even with no streak at all."""
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    _open_merge(root, resolved=resolved, own=own)
+    cp = _run(root, stubs)
+    assert cp.returncode == 0, cp.stderr
+    named = [ln for ln in cp.stdout.splitlines() if ln.startswith("phase -0.3 open merge: MERGE_HEAD ")]
+    assert len(named) == 1, cp.stdout
+    assert f", opened {opened} 0h ago, unmerged: {unmerged} -- " in named[0], named[0]
+    assert named[0].endswith("-- no commit or pull lands until it closes"), named[0]
+    assert "integrate streak" not in cp.stdout  # the open merge alone raised it
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=SELECT escalation=yes -- first Read "), last
+    assert '"Merge escalation"' in last
+    assert '"phase -0.3 open merge:"' in RARE.read_text(encoding="utf-8"), "the section lost the branch the line names"
 
 
 def test_a_box_that_predates_the_pull_flag_says_so_and_continues(tmp_path):

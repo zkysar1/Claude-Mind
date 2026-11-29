@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.126",
+    "previous_version": "2.12.125",
+    "date": "2026-11-29",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "12 framework commits past v2.12.125 (non-merge commits touching core, .claude, mind_api and CLAUDE.md: core/scripts 11, core/config 6, skills 5, mind_api/src 1, mind_api/tests 1; 29 files changed, 2377 insertions, 153 deletions): the hooks/eval reply before the bash-edit-record scan with a gone client logged as 499 (g-386-03), the all-zero knowledge-export bundle for a new world (g-386-05), the at-stop save of a chat session, stop --save (g-386-06), the Zak-Code whole-checkout grep refusal (g-115-16495), the recovery-gate Path D liveness read past a post-compact tail, the lane-trace claim and tag fix (g-374-2889), the worker-loop open-merge line and the selector reading each goal queue once per run (g-115-11877). .claude/settings.json and .zakcode/settings.json are unchanged. Deployment-shaped run at the tested ref 352bb18fba: three legs plus the invisible leg, CONTROL 4/4 seeded probes red on each. Legs 1-3 read 241 red of 51364 tests (332 skipped) in 2244 files. The first leg-2 process died in a native crash and wrote no junit; leg 2 re-ran without test_retrieve_supp_membership_e2e.py, which read 1 passed alone at the candidate and at v2.12.125. Invisible leg: 81 pass, 4 red, 1 skip of 86 files; leg 1's invisible lane: 28 pass, 3 red. Each leg's red files re-ran as one short process at the candidate and at v2.12.125: leg 1 25 red at both, leg 2 11, leg 3 184, the same ids at both refs, and the red and skipped invisible files read the same at both refs; 21 ids read red only inside the long legs (the order-dependent class, owner g-115-12970). 37 of leg 3's 39 red files are mind_api files that need a daemon the shaped checkout does not have. Owner audit over the 69 red files (run-full-suite.py's ownership join, 5193 open rows): 26 exact, 42 partial, 1 none, test_infra_health_error_check.py, whose 6 reds read only inside leg 1 and are recorded on g-115-12970. Rehearsed plant at the tested ref: promotion preflight CLEAN, seed preflight PUBLISHABLE 7/7, confidentiality scan CLEAN (4571 files), domain-leak sweep CLEAN, 0 bare store ids, 4560 files planted with seed-verify 0 fails and 1 warn (path self-reference scan). The plant adds 5 test files and changes 7; in the deployment shape (CONTROL 4/4, daemon_integration deselected) they read 366 passed in core/scripts/tests (9 files) and 81 passed in mind_api/tests (3 files), 0 red, and the 7 changed files read 340 passed, 0 red at the v2.12.125 plant. Origin moved 95 commits (28 non-merge, 61 files) past the tested ref before the cut; 2 of the 61 are framework files (core/scripts/_broad_checkout_grep_predicate.py and its test, 43f34c2499, g-115-16495) and 59 are agent data; they are merged past the release commit and are not in this tag.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.125",
     "previous_version": "2.12.124",
     "date": "2026-11-28",

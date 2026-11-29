@@ -47,6 +47,7 @@ from knowledge_projection import (  # noqa: E402
     Redactor,
     _node_key,
     _record_id,
+    exposure_candidate,
     exposure_counts,
     handle_inputs_present,
     is_domain_tree_node,
@@ -275,6 +276,14 @@ def world_store_evidence(world_path: Path) -> dict[str, int]:
     The positive control for an all-zero bundle (``guard-2298``: print the unfiltered
     population beside the zero). A world with readable bytes here and zeros in the bundle
     is a BROKEN EXPORT; a world with zeros here is simply new, and must still export.
+
+    Guardrail and reasoning-bank evidence counts only rows :func:`exposure_candidate` keeps,
+    i.e. rows the projection could ever export. Raw file bytes were the wrong measure: a new
+    world holds the provisioner's birth guardrail (cites a framework goal, hidden by design),
+    so its file read as "holds knowledge" and the refusal fired on an honest empty export,
+    leaving the member no bundle at all (g-386-05). Filtering by the candidacy test keeps the
+    gate for the case it protects (an exposable row the projection failed to export) with no
+    new refusal rule. Tree and pipeline evidence keep raw bytes.
     """
     out: dict[str, int] = {}
     tree_dir = _resolve_tree_dir(world_path)
@@ -283,11 +292,21 @@ def world_store_evidence(world_path: Path) -> dict[str, int]:
             out["tree_index_bytes"] = (tree_dir / "_tree.yaml").stat().st_size
         except OSError:
             pass
-    for name in ("reasoning-bank.jsonl", "guardrails.jsonl", "pipeline.jsonl"):
+    for name, kind in (
+        ("reasoning-bank.jsonl", "lesson"),
+        ("guardrails.jsonl", "guardrail"),
+        ("pipeline.jsonl", None),
+    ):
         try:
             size = (world_path / name).stat().st_size
         except OSError:
             continue
+        if kind is not None:
+            size = sum(
+                len(json.dumps(r))
+                for r in _read_jsonl(world_path / name)
+                if exposure_candidate(kind, r)
+            )
         if size:
             out[name] = size
     return {k: v for k, v in out.items() if v}

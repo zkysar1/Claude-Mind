@@ -478,6 +478,139 @@ def _write_bash_edit_cursor(path: Path, epoch: int) -> None:
         pass
 
 
+# The scan is the slow half: the stat walk over core/ and .claude/ is ~0.1 s on a fleet box and, measured on a vessel workspace
+# on the shared filesystem (, 5,483 files), 4.1 s cold and 0.2 s warm; the hook client gives up at 2 s. So the reply does NOT
+# wait for it: the cursor moves, the call is queued, and one worker thread per agent runs record() calls one at a time. A call that
+# arrives while a scan runs is queued behind it (a re-run, never a second concurrent scan); a queue past _BASH_EDIT_QUEUE_MAX is
+# folded into its last entry (widest window), so a burst cannot grow without bound. The worker outlives its queue by
+# _BASH_EDIT_IDLE_S, so a run of Bash calls is served by one thread, not a thread started and ended per call (a thread per call
+# widened the daemon's RSS band past the leak a census must read: , test_daemon_rss_census.py).
+#
+# "A duplicate, never a loss" (_bash_edit_record.py) across a daemon exit: the cursor moves before the reply, so a daemon that dies
+# with a scan still queued would lose that window for good. So before the cursor moves, the OLDEST cursor of the unscanned calls is
+# written to .bash-edit-pending, and the file is removed only once the queue has drained. The file, the cursor and the queue move
+# under one lock, so a worker that finds its queue empty never removes a window a call has named and not yet queued. A call that
+# finds the file while this process has no scan queued or running (a dead daemon's leftover) scans from the older cursor; record()
+# dedups on (file, mtime), so what that covers twice is a duplicate, not a loss. A worker that cannot be started is the old
+# behaviour: the scan runs inline, before the reply.
+
+_BASH_EDIT_PENDING = ".bash-edit-pending"
+_BASH_EDIT_QUEUE_MAX = 32
+_BASH_EDIT_IDLE_S = 60.0                             # how long a worker with an empty queue waits for the next call before it exits
+_bash_edit_cv = threading.Condition()
+_bash_edit_workers: Dict[str, dict] = {}             # key: the agent's log path; value: {"queue": [kwargs], "running": bool, "busy": bool}
+
+
+def _run_bash_edit_record(kwargs: dict) -> None:
+    try:
+        import _bash_edit_record
+        _bash_edit_record.record(**kwargs)
+    except Exception:
+        pass                                         # the wrapper's `|| true`: a row that cannot be made is lost, the command is not
+
+
+def _bash_edit_worker_loop(key: str, pending_path: Path) -> None:
+    idle_until = None
+    while True:
+        with _bash_edit_cv:
+            st = _bash_edit_workers[key]
+            st["busy"] = False
+            if not st["queue"]:
+                if idle_until is None:               # the queue has just drained
+                    try:
+                        pending_path.unlink()        # every window the file named has been scanned
+                    except OSError:
+                        pass
+                    _bash_edit_cv.notify_all()       # a drain waiting on this worker
+                    idle_until = time.monotonic() + _BASH_EDIT_IDLE_S
+                left = idle_until - time.monotonic()
+                if left <= 0:
+                    st["running"] = False            # the queue is empty and the flag drops under one lock: no call is stranded
+                    if _bash_edit_workers.get(key) is st:
+                        del _bash_edit_workers[key]
+                    return
+                _bash_edit_cv.wait(left)
+                continue
+            idle_until = None
+            kwargs = st["queue"].pop(0)
+            st["busy"] = True
+        _run_bash_edit_record(kwargs)                # outside the lock: the scan is the slow part
+
+
+def _close_folded_window(kwargs: dict) -> None:
+    """A call folded into the queue's last entry gives up its own record() run, and with it the close of its command's window
+    (record() closes that first). Close it here, so an ended command is not read as a running one until its window expires.
+    What the command changed is still scanned, by the widened window; it is credited to an open window or to none."""
+    try:
+        import _bash_edit_record
+        import _bash_inflight
+        sid = _bash_edit_record.clean_sid(kwargs["sid"])
+        if kwargs["sroot"] and sid and kwargs["key"]:
+            _bash_inflight.close_window(os.path.join(kwargs["sroot"], sid), kwargs["key"])
+    except Exception:
+        pass
+
+
+def _enqueue_bash_edit_record(kwargs: dict, pending_path: Path, cursor_path: Path) -> list:
+    """Name the unscanned window in the pending file, move the cursor and queue one record() call on the agent's single worker,
+    under one lock. Returns the calls the caller must scan inline: none, unless no worker could be started."""
+    key = kwargs["logp"]
+    folded = None
+    with _bash_edit_cv:
+        st = _bash_edit_workers.setdefault(key, {"queue": [], "running": False, "busy": False})
+        pending_cur = kwargs["cur"]
+        try:
+            older = pending_path.read_text(encoding="utf-8").strip()
+            if _CURSOR_DIGITS.fullmatch(older):
+                if st["queue"] or st["busy"]:
+                    pending_cur = min(pending_cur, int(older))                   # this process's worker still owns those windows
+                else:
+                    kwargs["cur"] = pending_cur = min(pending_cur, int(older))   # a dead daemon's leftover: scan from it, a duplicate at worst
+        except OSError:
+            pass
+        try:
+            pending_path.write_text(f"{pending_cur}\n", encoding="utf-8")
+        except OSError:
+            pass                                     # no file: a daemon exit before the scan loses the window, as the wrapper's crash does
+        _write_bash_edit_cursor(cursor_path, kwargs["nowe"])             # advanced BEFORE the scan, as in the wrapper
+        if len(st["queue"]) >= _BASH_EDIT_QUEUE_MAX:
+            last = st["queue"][-1]
+            last["cur"] = min(last["cur"], kwargs["cur"])
+            last["nowe"] = max(last["nowe"], kwargs["nowe"])
+            folded = kwargs
+        else:
+            st["queue"].append(kwargs)
+        _bash_edit_cv.notify_all()                   # a worker waiting with an empty queue
+        start = not st["running"]
+        st["running"] = True
+    if folded is not None:
+        _close_folded_window(folded)
+    if not start:
+        return []
+    try:
+        threading.Thread(target=_bash_edit_worker_loop, args=(key, pending_path), name="bash-edit-record", daemon=True).start()
+    except Exception:
+        with _bash_edit_cv:
+            st["running"] = False
+            stranded, st["queue"] = st["queue"], []   # every call queued behind the failed start, not only this one
+            _bash_edit_cv.notify_all()
+        return stranded
+    return []
+
+
+def drain_bash_edit_worker(timeout: float = 30.0) -> bool:
+    """Wait until no bash-edit-record scan is queued or running (tests, a clean exit). True when idle. A worker waiting for its
+    next call with an empty queue is idle."""
+    deadline = time.monotonic() + timeout
+    with _bash_edit_cv:
+        while any(st["busy"] or st["queue"] for st in _bash_edit_workers.values()):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            _bash_edit_cv.wait(left)
+    return True
+
+
 def _bash_edit_record_post_tool(ctx, env: dict) -> Optional[Result]:
     """bash-edit-record.sh for a PostToolUse[Bash] payload: record the framework files changed since the agent's cursor."""
     payload = env["payload"]
@@ -488,6 +621,7 @@ def _bash_edit_record_post_tool(ctx, env: dict) -> Optional[Result]:
     paths = ctx.paths
     state_dir = paths.state_dir
     cursor_path = state_dir / _BASH_EDIT_CURSOR
+    pending_path = state_dir / _BASH_EDIT_PENDING
     now = int(time.time())
     if not cursor_path.is_file():                    # first run: set the cursor and record nothing. Where the session dir
         _write_bash_edit_cursor(cursor_path, now)    # is missing (the wrapper's `[ -d ] || exit 0`) the write fails and nothing is made
@@ -500,13 +634,17 @@ def _bash_edit_record_post_tool(ctx, env: dict) -> Optional[Result]:
         return None
     text = raw.decode("utf-8", "replace").rstrip("\n")                   # $(<file) drops every trailing newline
     cur = int(text) if _CURSOR_DIGITS.fullmatch(text) else now - 120     # a corrupt cursor is a small window
-    _write_bash_edit_cursor(cursor_path, now)                            # advanced BEFORE the scan, as in the wrapper
-    try:
-        _bash_edit_record.record(
-            proot=str(paths.project_root), logp=str(state_dir / "uncommitted-edits.jsonl"), cur=cur, nowe=now, sid=sid,
-            sroot=str(paths.sessions_root), key=_bash_edit_record.payload_key(payload))
-    except Exception:
-        pass                                         # the wrapper's `|| true`: a row that cannot be made is lost, the command is not
+    kwargs = dict(
+        proot=str(paths.project_root), logp=str(state_dir / "uncommitted-edits.jsonl"), cur=cur, nowe=now, sid=sid,
+        sroot=str(paths.sessions_root), key=_bash_edit_record.payload_key(payload))
+    inline = _enqueue_bash_edit_record(kwargs, pending_path, cursor_path)   # moves the pending file and the cursor first
+    if inline:                                       # no worker could be started: the inline scan of old
+        for kw in inline:
+            _run_bash_edit_record(kw)
+        try:
+            pending_path.unlink()
+        except OSError:
+            pass
     return PASS
 
 

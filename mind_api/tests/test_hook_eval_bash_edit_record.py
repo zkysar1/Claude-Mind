@@ -27,6 +27,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 import types
 from dataclasses import dataclass, field
@@ -213,7 +214,8 @@ def _launches(w) -> list:
 
 def _effects(w, base: int) -> dict:
     """What a call left: whether the session dir is there, the rows without the clock, the windows left, whether the cursor
-    moved to the call's own clock."""
+    moved to the call's own clock. The scan runs on the daemon's worker after the reply (g-386-03): wait for it first."""
+    assert he.drain_bash_edit_worker(30), "the bash-edit-record worker did not go idle"
     log = w.asd / "uncommitted-edits.jsonl"
     rows = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()] if log.exists() else []
     for r in rows:
@@ -387,6 +389,7 @@ def test_the_engine_is_called_with_the_arguments_the_body_gets_from_the_wrapper(
     t0 = int(time.time())
     status, _ = _post(world.port, _envelope(_doc(SID_A, CMD_A)))
     t1 = int(time.time())
+    assert he.drain_bash_edit_worker(30)
     assert status == 200 and len(spy) == 1
     kw = spy[0]
     assert set(kw) == {"proot", "logp", "cur", "nowe", "sid", "sroot", "key"}
@@ -403,21 +406,25 @@ def test_the_engine_is_called_with_the_arguments_the_body_gets_from_the_wrapper(
 def test_a_corrupt_cursor_hands_the_engine_a_window_of_two_minutes_before_now(world, spy):
     _reset(world, int(time.time()), "garbage\n")
     assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert he.drain_bash_edit_worker(30)
     assert len(spy) == 1 and spy[0]["cur"] == spy[0]["nowe"] - 120
 
 
 def test_a_first_run_and_a_missing_session_dir_never_reach_the_engine(world, spy):
     _reset(world, int(time.time()), None)
     assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert he.drain_bash_edit_worker(30)                 # a scan queued by mistake would reach the spy after the reply
     assert (world.asd / ".bash-edit-cursor").is_file() and spy == []
     shutil.rmtree(world.asd)
     assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert he.drain_bash_edit_worker(30)
     assert not world.asd.exists() and spy == []
 
 
 def test_the_key_is_empty_when_the_command_cannot_be_hashed(world, spy):
     _reset(world, int(time.time()))
     assert _post(world.port, _envelope(_doc(SID_A, CMD_A, tool_input={"command": 7})))[0] == 200
+    assert he.drain_bash_edit_worker(30)
     assert spy[0]["key"] == ""
 
 
@@ -427,6 +434,161 @@ def test_the_cli_and_the_endpoint_call_one_function():
     assert "engine.record(" in cli and "os.walk" not in cli, "the body must hand the work to the engine"
     assert "_bash_edit_record.record(" in handler
     assert "os.walk" not in handler, "the handler must not carry a walk of its own"
+
+
+# --- the reply does not wait for the scan () ----------------------------------------------------------
+
+class _GatedRecord:
+    """Stands in for record(): blocks every call on a gate, then runs the real one; counts the calls running at once."""
+
+    def __init__(self, monkeypatch):
+        self.real = _bash_edit_record.record
+        self.gate = threading.Event()
+        self.started = threading.Event()
+        self.lock = threading.Lock()
+        self.running = self.peak = 0
+        self.calls: list = []
+        monkeypatch.setattr(_bash_edit_record, "record", self)
+
+    def __call__(self, **kwargs):
+        with self.lock:
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            self.calls.append(kwargs)
+        self.started.set()
+        try:
+            assert self.gate.wait(30)
+            return self.real(**kwargs)
+        finally:
+            with self.lock:
+                self.running -= 1
+
+
+@pytest.fixture
+def gated(world, monkeypatch):
+    g = _GatedRecord(monkeypatch)
+    yield g
+    g.gate.set()
+    he.drain_bash_edit_worker(30)
+
+
+def test_a_served_call_returns_before_a_slow_scan_finishes_and_its_rows_land_after(world, gated):
+    base = int(time.time())
+    _reset(world, base)
+    _make(world, "core/scripts/changed.py", base - 5)
+    status, body = _post(world.port, _envelope(_doc(SID_A, CMD_A)))
+    assert (status, body.decode("utf-8")) == (200, SILENT)
+    assert gated.started.wait(10), "control: the scan was started"
+    assert gated.running == 1 and not (world.asd / "uncommitted-edits.jsonl").exists(), "the reply came while the scan was still held"
+    assert int((world.asd / ".bash-edit-cursor").read_text().strip()) >= base, "the cursor moved before the reply"
+    gated.gate.set()
+    fx = _effects(world, base)                      # drains the worker first
+    assert [r["file"] for r in fx["rows"]] == ["core/scripts/changed.py"]
+
+
+def test_two_back_to_back_calls_never_scan_at_once_and_log_no_duplicate_rows(world, gated):
+    base = int(time.time())
+    _reset(world, base)
+    _make(world, "core/scripts/changed.py", base - 5)
+    assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert gated.started.wait(10)
+    assert _post(world.port, _envelope(_doc(SID_B, CMD_B)))[0] == 200, "a call arriving while a scan runs is answered, not held"
+    assert gated.running == 1 and len(gated.calls) == 1, "the second call waits behind the running scan"
+    gated.gate.set()
+    fx = _effects(world, base)
+    assert len(gated.calls) == 2 and gated.peak == 1, "both scans ran, one at a time"
+    assert [r["file"] for r in fx["rows"]] == ["core/scripts/changed.py"], "the same change is logged once"
+
+
+def test_the_oldest_unscanned_cursor_is_kept_on_disk_until_the_queue_drains(world, gated):
+    base = int(time.time())
+    _reset(world, base)
+    pending = world.asd / ".bash-edit-pending"
+    assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert gated.started.wait(10)
+    assert pending.read_text().strip() == str(base - 60), "a daemon exit now would leave the window named for the next call"
+    gated.gate.set()
+    _effects(world, base)
+    assert not pending.exists()
+
+
+def test_a_dead_daemons_pending_window_is_scanned_again_as_a_duplicate_never_lost(world, spy):
+    base = int(time.time())
+    _reset(world, base)
+    (world.asd / ".bash-edit-pending").write_text(f"{base - 500}\n")
+    assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert he.drain_bash_edit_worker(30)
+    assert len(spy) == 1 and spy[0]["cur"] == base - 500, "the scan starts at the older cursor"
+    assert int((world.asd / ".bash-edit-cursor").read_text().strip()) >= base
+
+
+def test_a_worker_that_cannot_start_falls_back_to_the_inline_scan(world, spy, monkeypatch):
+    _reset(world, int(time.time()))
+
+    def refuse(*a, **k):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(he, "threading", types.SimpleNamespace(Thread=refuse))
+    status, _ = _post(world.port, _envelope(_doc(SID_A, CMD_A)))
+    assert status == 200 and len(spy) == 1, "the scan ran before the reply"
+    assert not (world.asd / ".bash-edit-pending").exists()
+
+
+def test_a_run_of_calls_is_served_by_one_worker_thread_not_a_thread_per_call(world, spy, monkeypatch):
+    """A thread started and ended per call widened the daemon's RSS band past the leak the census must read (,
+    test_daemon_rss_census.py): a worker whose queue drained waits for the next call, so three calls start one thread."""
+    _reset(world, int(time.time()))
+    started = []
+
+    class _Counting(threading.Thread):
+        def start(self):
+            if self.name == "bash-edit-record":
+                started.append(self.name)
+            return super().start()
+
+    monkeypatch.setattr(he.threading, "Thread", _Counting)
+    for doc in (_doc(SID_A, CMD_A), _doc(SID_B, CMD_B), _doc(SID_A, CMD_A)):
+        assert _post(world.port, _envelope(doc))[0] == 200
+        assert he.drain_bash_edit_worker(30)
+    assert len(spy) == 3, "control: every call was scanned"
+    assert len(started) == 1, f"{len(started)} worker threads were started for three calls"
+
+
+def test_a_call_folded_into_a_full_queue_closes_its_own_command_window(world, gated):
+    """Past _BASH_EDIT_QUEUE_MAX a call widens the last queued window and gives up its own record() run, which is where a
+    command's window is closed (g-386-03). The fold closes it, so the ended command is not read as a running one."""
+    base = int(time.time())
+    _reset(world, base)
+    assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    assert gated.started.wait(10), "control: the first scan is held, so every later call queues"
+    for _ in range(he._BASH_EDIT_QUEUE_MAX):
+        assert _post(world.port, _envelope(_doc(SID_A, CMD_A)))[0] == 200
+    _window(world, SID_B, CMD_B, base - 30)
+    assert SID_B in {sid for sid, _ in bif.open_windows(world.sessions)}, "control: the window is open before the call"
+    assert _post(world.port, _envelope(_doc(SID_B, CMD_B)))[0] == 200
+    assert len(he._bash_edit_workers[str(world.asd / "uncommitted-edits.jsonl")]["queue"]) == he._BASH_EDIT_QUEUE_MAX, \
+        "the call folded: the queue did not grow"
+    assert SID_B not in {sid for sid, _ in bif.open_windows(world.sessions)}, "the folded call left its command's window open"
+
+
+def test_the_pending_file_the_cursor_and_the_queue_move_under_one_lock(world):
+    """A worker whose queue drained removes the pending file under the queue's lock. A call that named its window in that file
+    before it held the lock could lose it to that removal and then queue (g-386-03), so a call writes nothing until it holds it."""
+    base = int(time.time())
+    _reset(world, base)
+    cursor = _cursor_bytes(world)
+    answered: list = []
+    with he._bash_edit_cv:
+        t = threading.Thread(target=lambda: answered.append(_post(world.port, _envelope(_doc(SID_A, CMD_A)))[0]), daemon=True)
+        t.start()
+        time.sleep(0.5)
+        assert answered == [], "control: the call waits for the lock"
+        assert _cursor_bytes(world) == cursor and not (world.asd / ".bash-edit-pending").exists(), \
+            "the call moved the cursor or named its window before it held the queue's lock"
+    t.join(20)
+    assert answered == [200]
+    assert he.drain_bash_edit_worker(30)
+    assert _cursor_bytes(world) != cursor, "control: once the lock is free the call moves the cursor"
 
 
 # --- the declines and the failures ---------------------------------------------------------------------------
