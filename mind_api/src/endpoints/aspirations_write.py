@@ -98,6 +98,7 @@ from _goal_census import TERMINAL_STATUSES as _CENSUS_TERMINAL_STATUSES  # noqa:
 from _goal_fields import (  # noqa: E402
     is_known as _is_known_goal_field,
     unknown_field_error as _unknown_goal_field_error,
+    skip_kind_problem as _skip_kind_problem,  # 
 )
 # : claim()'s terminal-status refusal. REUSED, not redefined —
 # _goal_census.TERMINAL_STATUSES is drift-tested against
@@ -894,6 +895,9 @@ def _validate_goal(goal: Dict[str, Any], *, require_id: bool = True) -> None:
         raise ValueError(f"Invalid goal status for {gid}: {goal['status']}")
     if "recurring" in goal and not isinstance(goal["recurring"], bool):
         raise ValueError(f"Goal {gid}: recurring must be a boolean")
+    kind_problem = _skip_kind_problem(goal.get("skip_kind"))
+    if kind_problem:
+        raise ValueError(f"Goal {gid}: {kind_problem}")
     # A CLEARED interval_hours (present-but-None) is VALID (). The
     # key-presence form rejected it, so the documented recurring-retirement
     # sequence (recurring=false -> interval_hours=null -> lastAchievedAt=null)
@@ -2435,6 +2439,20 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
     """
     from ..server import Response
 
+    # MALFORMED-JSON REFUSAL (). Both value encoders keep the raw string
+    # when JSON does not parse; for a list or object field that stores a typo as
+    # text. Ahead of the per-field shape gates so the answer names the JSON error.
+    # The wrapper and the CLI twin call the same helper in _goal_fields.
+    from _goal_fields import malformed_structured_error as _malformed_error
+    _malformed = _malformed_error(field, value)
+    if _malformed:
+        return Response.json({
+            "error": "malformed_structured_value",
+            "gate": "structured-field-json",
+            "field": field,
+            "detail": _malformed,
+        }, status=400), None, None
+
     # blocker_ref SHAPE REFUSAL (). A blocker_ref must be absent,
     # empty, or a dict -- never a scalar. add-goal already routes its ref
     # through gates.blocker_ref.validate; this generic field-update path wrote
@@ -2606,6 +2624,19 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 ),
                 "received_preview": repr(value)[:200],
                 "valid_scopes": sorted(_VALID_USER_LEG_SCOPES),
+            }, status=400), None, None
+
+    # skip_kind MEMBERSHIP REFUSAL (). cmd_cycles reads any kind other
+    # than 'failed' as a skip that is not failure evidence, so a value outside the
+    # closed set must never be stored. CLI twin in cmd_update_goal (guard-742).
+    if field == "skip_kind":
+        problem = _skip_kind_problem(value)
+        if problem:
+            return Response.json({
+                "error": "skip_kind_not_canonical",
+                "gate": "skip-kind-membership-gate",
+                "detail": problem,
+                "received_preview": repr(value)[:200],
             }, status=400), None, None
 
     if field == "status" and value == "completed":
@@ -5079,6 +5110,16 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 else:
                     goal["blocked_since"] = None
 
+            # 4b. skip_kind names why the goal is skipped (). A status
+            # write to anything else ends that skip, so a reopened goal that is
+            # later skipped without a kind counts as failure evidence again.
+            # Cleared to None, never popped (): a popped key comes
+            # back from any peer copy that still holds it at the next merge.
+            # Byte-parallel with cmd_update_goal (guard-742).
+            if (field == "status" and value != "skipped"
+                    and goal.get("skip_kind") is not None):
+                goal["skip_kind"] = None
+
             # === PR 7i status cascades ===
             # All five fire on field == "status". Order mirrors
             # cmd_update_goal lines 2100-2200 so anyone reading both files
@@ -7410,6 +7451,15 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                           "warnings": _warnings or None})
 
 
+def _recurring_not_due(goal):
+    """The shared due rule, with the same pull-signal bypass goal-selector applies."""
+    from _config_overlay import merged_config
+    from _recurring_due import not_due_yet
+    pull = (merged_config("aspirations.yaml") or {}).get("pull_boost") or {}
+    return not_due_yet(goal, pull_enabled=bool(pull.get("enabled", True)),
+                       pull_max_age_hours=float(pull.get("max_age_hours", 24.0)))
+
+
 def _audit_cross_lane_claim_inline(ctx, *, goal_id: str,
                                    agent_claiming: str,
                                    intended_agent: str,
@@ -9053,6 +9103,9 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                               "query parameter 'agent' required")
 
     cross_lane = (ctx.query.get("cross_lane") or "").strip() or None
+    # Early re-run of a recurring goal (): the value is the stated reason,
+    # recorded in the claim's history summary.
+    allow_early = (ctx.query.get("allow_early") or "").strip() or None
     # Lane-pin override (). A pin is a USER directive, so the escape
     # hatch is deliberately a justification string rather than a bare boolean:
     # the value is what lands in override-bypass-ledger.jsonl, and an override
@@ -9255,6 +9308,29 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     f"done — do NOT execute it and do NOT write an outcome_note "
                     f"onto this record. Re-run goal-selector.sh for a fresh "
                     f"candidate.")
+
+            # Not-due refusal for a recurring goal (). A close resets it
+            # to pending, so the branch above cannot see a close that landed seconds
+            # ago, and the same unit then runs twice. Read here, under the write
+            # lock, from the record this claim is about to change. A session that
+            # already holds the goal is not claiming it again. Fails open on its own
+            # error: a broken due check must not wedge the queue.
+            early = None
+            if not (claim_sid and goal.get("claimed_by") == agent_name
+                    and goal.get("claimed_by_sid") == claim_sid):
+                try:
+                    early = _recurring_not_due(goal)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[claim] recurring due check failed open for {goal_id}: "
+                          f"{exc}", file=sys.stderr)
+            if early is not None and not allow_early:
+                return Response.error(409, "recurring_not_due",
+                    f"Goal {goal_id} is recurring and not due: it was last achieved "
+                    f"{early[0]:.2f}h ago and its interval is {early[1]:g}h "
+                    f"(lastAchievedAt={goal.get('lastAchievedAt')!r}, "
+                    f"completed_by={goal.get('completed_by')!r}). Another run just "
+                    f"covered it: do NOT execute it; take another goal. To run it "
+                    f"early on purpose, claim again with --allow-early '<reason>'.")
 
             # SID-less claim refusal (-b). The same-agent/other-session
             # guard below requires BOTH holder_sid AND claim_sid; a claim that
@@ -9768,6 +9844,9 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                         _recompute_progress(asp)
                         claim_summary += " +start"
                         start_result = "applied"
+
+            if early is not None:
+                claim_summary += f" (early: {allow_early[:200]})"
 
             history.snapshot(live_path, base_dir, agent,
                              summary=claim_summary)

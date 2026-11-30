@@ -101,6 +101,7 @@ import json
 import os
 import sys
 import tarfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -477,7 +478,13 @@ def main() -> int:
         entries, total = build_manifest(args.include_archives)
         blob = None
     else:
+        started = time.monotonic()
         entries, total, blob = build_snapshot(args.include_archives)
+        # Phase lines on stderr: a run killed by the tick's time bound prints no
+        # JSON, so these are what says which phase it died in ().
+        print(f"[cold-snapshot] built {len(entries)} entries, {total} source bytes "
+              f"-> {len(blob)} archive bytes in {time.monotonic() - started:.0f}s",
+              file=sys.stderr, flush=True)
     ok = [e for e in entries if "error" not in e]
     failed = [e for e in entries if "error" in e]
 
@@ -544,7 +551,12 @@ def main() -> int:
         "manifest": entries,
     }
 
-    backend.s3.put_object(Bucket=backend.bucket, Key=archive_key, Body=blob)
+    # Managed (multipart) upload: a single PutObject is capped at 5 GiB, and the
+    # 2026-11-27 archive was already 4,335,499,967 bytes ().
+    started = time.monotonic()
+    backend.s3.upload_fileobj(io.BytesIO(blob), backend.bucket, archive_key)
+    print(f"[cold-snapshot] uploaded {len(blob)} bytes in "
+          f"{time.monotonic() - started:.0f}s", file=sys.stderr, flush=True)
     backend.s3.put_object(
         Bucket=backend.bucket, Key=receipt_key,
         Body=json.dumps(receipt, indent=2).encode("utf-8"),

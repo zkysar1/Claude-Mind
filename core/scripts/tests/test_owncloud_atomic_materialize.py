@@ -121,6 +121,7 @@ def test_atomic_write_never_exposes_the_truncate_window(tmp_path):
 
     samples, bad = _hammer(
         _atomic_write_local, tmp_path / "atomic.bin", duration_s=1.5)
+    assert samples > 0
     assert bad == 0, (
         f"reader observed {bad}/{samples} empty-or-partial reads through "
         f"_atomic_write_local — the atomic idiom regressed (control observed "

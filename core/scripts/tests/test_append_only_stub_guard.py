@@ -95,6 +95,19 @@ def _guard(repo: Path, *paths: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=60, env=env)
 
 
+def _guards_own_stderr(r: subprocess.CompletedProcess) -> str:
+    """The guard's stderr without the [_paths] resolver notices.
+
+    _paths.py prints one when MIND_AGENT names an agent that has no local-paths.conf,
+    unless the box also has a .mind-data/ tree AND that agent's directory (g-115-3356).
+    'testagent' is no box's agent, so whether the notice appears depends on the box and
+    not on the guard. The assertion is that the GUARD said nothing, so only the
+    resolver's own prefix is dropped: any other line still counts.
+    """
+    return "".join(ln for ln in r.stderr.splitlines(keepends=True)
+                   if not ln.startswith("[_paths] WARN:"))
+
+
 # --------------------------------------------------------------------------- #
 # The guard's decisions
 # --------------------------------------------------------------------------- #
@@ -152,7 +165,7 @@ def test_growth_and_unregistered_stores_are_left_alone(tmp_path):
 
     r = _guard(repo, STORE, other)
 
-    assert r.returncode == 0 and r.stdout == "" and r.stderr == "", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "" and _guards_own_stderr(r) == "", (r.stdout, r.stderr)
     assert {p: (repo / p).read_bytes() for p in (STORE, other)} == before
 
 
@@ -204,8 +217,11 @@ def test_a_guard_without_its_merge_handlers_says_so_and_stages_as_before(tmp_pat
     _write(repo, STORE, _rows(1, start=10_000, tag="new"))
     before = (repo / STORE).read_bytes()
 
-    r = subprocess.run([sys.executable, "-I", str(lone / GUARD.name), "--repo", str(repo), STORE],
-                       capture_output=True, text=True, timeout=60)
+    # -I ignores every PYTHON* variable, so without -X utf8 the child's stderr falls back to the
+    # console code page: the guard's message holds an em dash (0x97 in cp1252) that a UTF-8 parent
+    # cannot decode, and r.stderr comes back None. -X survives -I; the parent decodes the same way.
+    r = subprocess.run([sys.executable, "-X", "utf8", "-I", str(lone / GUARD.name), "--repo", str(repo), STORE],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
 
     assert r.returncode == 0 and r.stdout == "", (r.stdout, r.stderr)
     assert "merge handlers unavailable" in r.stderr and "guard skipped" in r.stderr, r.stderr

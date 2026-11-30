@@ -67,9 +67,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_advisory,
-    emit_deny,
+    PASS_RESULT,
+    advisory_result,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 # Root resolution is SHARED with path-resolution-hook.py () so the
@@ -587,16 +588,16 @@ def extract_targets(cmd, _depth=0):
     return targets
 
 
-def main():
-    data = stdin_json_or_approve()
+def _judge(data, env):
+    """The verdict for one payload; evaluate() turns an error into None."""
     tool_name = data.get("tool_name", "") or ""
     if tool_name != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = data.get("tool_input") or {}
     cmd = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
     if not cmd or not isinstance(cmd, str):
-        approve_no_mutation()
+        return PASS_RESULT
 
     # Fast filter: skip commands that can't possibly create files.
     # MUST list every verb extract_targets can extract, or that verb's support
@@ -604,7 +605,7 @@ def main():
     # (; guard-3448 — a gate is only as broad as its entry points).
     # `\s>` already admits the `>|` clobber form, so it needs no entry here.
     if not re.search(r'(mkdir|touch|tee|cp|mv|sed|install|\bdd\b|\s>)', cmd):
-        approve_no_mutation()
+        return PASS_RESULT
 
     # --- Harness-scratchpad deny () --------------------------------
     # Placed HERE, above PROJECT_ROOT / agent / conf resolution, for the same
@@ -640,26 +641,26 @@ def main():
     _sid = data.get("session_id", "") or ""
     for _verb, _target in _sp_targets:
         if is_harness_scratchpad(_target):
-            emit_deny(scratchpad_deny_reason(f"Bash ({_verb})", _target,
-                                             scratch_home_for(_sid)))
+            return deny_result(scratchpad_deny_reason(f"Bash ({_verb})", _target,
+                                                      scratch_home_for(_sid, env=env)))
         # One temp home (user directive 2026-11-09): the retired session-scratch
         # homes are refused here too, unbound included, naming the same file in
         # the one home. Same predicate and wording as the Write/Edit hook.
         _redirect = retired_scratch_redirect(_target, _sid)
         if _redirect:
-            emit_deny(one_home_deny_reason(f"Bash ({_verb})", _target, _redirect,
-                                           "retired"))
+            return deny_result(one_home_deny_reason(f"Bash ({_verb})", _target, _redirect,
+                                                    "retired"))
 
-    project_root = os.environ.get("PROJECT_ROOT", "")
+    project_root = env.get("PROJECT_ROOT", "")
     if not project_root:
-        approve_no_mutation()
+        return PASS_RESULT
     pr_norm = norm_path(project_root)
     if not pr_norm:
-        approve_no_mutation()
+        return PASS_RESULT
 
     # Resolve bound agent
     sid = data.get("session_id", "") or ""
-    agent = os.environ.get("MIND_AGENT", "") or ""
+    agent = env.get("MIND_AGENT", "") or ""
     if not agent and sid:
         try:
             from _resolve_agent_from_sid import resolve as _resolve_agent
@@ -667,7 +668,7 @@ def main():
         except Exception:
             agent = ""
     if not agent:
-        approve_no_mutation()
+        return PASS_RESULT
 
     # Read paths conf for WORLD/META
     conf_path = os.path.join(_resolve_agent_dir(project_root, agent),
@@ -693,11 +694,12 @@ def main():
     # dir (compared against the configured root), and conf-absent sessions
     # (cannot know the configured root — stay silent, fail-open).
     #
-    # COLLECTED, not emitted here: emitting exits the hook, and until 2026-09-23
-    # it did, so a stray dir switched off every deny below for every Bash call.
+    # COLLECTED, not returned here: returning answers the call, and until
+    # 2026-09-23 the advisory did exit the hook, so a stray dir switched off
+    # every deny below for every Bash call.
     # Measured on a client box: client-mind has carried a stray world/ and meta/ since
     # 2026-09-04, and its agent got this advisory 38 times today while no Bash deny
-    # could fire. _finish() emits what was collected; a deny still wins.
+    # could fire. _finish() returns what was collected; a deny still wins.
     advisories = []
     if conf_present:
         try:
@@ -724,12 +726,12 @@ def main():
             pass
 
     def _finish():
-        """Approve, carrying any collected advisories. Every approve exit below
-        the stray check goes through here, so the stray advisory still fires on
-        every write-shaped call, as it did when it exited early."""
+        """The approve answer, carrying any collected advisories. Every approve
+        return below the stray check goes through here, so the stray advisory
+        still fires on every write-shaped call, as it did when it exited early."""
         if advisories:
-            emit_advisory("\n\n".join(advisories))
-        approve_no_mutation()
+            return advisory_result("\n\n".join(advisories))
+        return PASS_RESULT
 
     # Allowed roots — the SAME list path-resolution-hook.py builds, from the
     # SAME helper, so the two tool surfaces cannot answer "is this path in
@@ -750,12 +752,12 @@ def main():
     if mp_norm:
         governed.append(("META_PATH", mp_norm))
     if not governed:
-        _finish()
+        return _finish()
 
     # Extract candidate targets
     targets = extract_targets(cmd)
     if not targets:
-        _finish()
+        return _finish()
 
     # Check each target. A cross-agent write () is only RECORDED here and
     # advised after the loop, so a deny for any target in the same command wins.
@@ -826,7 +828,7 @@ def main():
                     f"See: .claude/rules/path-resolution.md "
                     f"\"L1 Cruft Prevention\" section."
                 )
-                emit_deny(reason)
+                return deny_result(reason)
 
         # --- Block: write target is absolute AND outside all allowed roots ---
         # Tool-surface parity with path-resolution-hook.py's closing branch
@@ -859,8 +861,8 @@ def main():
         # instead. After the allowed-roots test, so a root that itself lives in
         # system temp (a test fixture's tmp dir) still approves.
         if is_system_temp(target_norm):
-            emit_deny(one_home_deny_reason(f"Bash ({verb})", raw_path,
-                                           scratch_home(agent, sid), "system-temp"))
+            return deny_result(one_home_deny_reason(f"Bash ({verb})", raw_path,
+                                                    scratch_home(agent, sid), "system-temp"))
         # DENY — restored by  after the two false-positive classes
         # that forced the advisory downgrade were bounded by the span rule in
         # extract_targets() (see its docstring for the design and the rejected
@@ -903,19 +905,36 @@ def main():
             f"worth reporting, not a reason to weaken the branch.\n"
             f"See: .claude/rules/path-resolution.md.\n"
         )
-        emit_deny(reason)
+        return deny_result(reason)
 
     if cross_hit:
         verb, raw_path, other = cross_hit
         advisories.append(cross_agent_advisory(
             f"Bash ({verb})", raw_path, agent, other, sid, agent_dir_norm))
-    _finish()
+    return _finish()
 
 
-try:
-    main()
-except Exception:
-    # Catch-all fail-open
-    pass
+def evaluate(payload, env):
+    """The hook's answer for one payload under `env`, as hook_helpers describes.
 
-sys.exit(0)
+    PROJECT_ROOT and MIND_AGENT come from `env`. The temp-dir checks use this
+    process's temp dir and the verdict reads the local filesystem, so a second
+    caller must run on the box that makes the write.
+    """
+    try:
+        return _judge(payload, env)
+    except Exception:
+        return None  # catch-all fail-open: the hook approves
+
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # Catch-all fail-open
+        pass
+    sys.exit(0)

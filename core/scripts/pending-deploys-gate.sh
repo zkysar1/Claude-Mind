@@ -105,6 +105,10 @@ done
 
 PD="$SCRIPT_DIR/pending-deploys.py"
 [ -f "$PD" ] || { echo '{"checked":0,"error":"no-capture-layer"}'; exit 0; }   # SG-a absent -> nothing to gate
+# Hand python a native path (): iteration-close.sh runs this gate with MSYS_NO_PATHCONV=1
+# inherited, so the /c/... form is not converted and python cannot open the tracker. The fast exit below
+# reads that as "nothing pending", so the gate never refused a closure. No cygpath off Windows.
+if command -v cygpath >/dev/null 2>&1; then PD="$(cygpath -m "$PD")"; fi
 
 # ── Fast exit: no pending entries (the common case) ─────────────────────────
 hp=(has-pending)

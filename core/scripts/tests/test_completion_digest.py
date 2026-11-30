@@ -384,6 +384,33 @@ def test_window_clamp_is_visible_when_queue_retention_is_shorter_than_since(worl
     assert "/day" in md and "(~1.0/day)" not in md
 
 
+def test_a_pointer_kept_row_does_not_set_the_coverage_floor(world):
+    """: eviction keeps an old row whose note an open goal names, so it is no horizon."""
+    floor = NOW - timedelta(hours=6)
+    kept = NOW - timedelta(hours=40)
+    _write(world, [{
+        "id": "asp-1", "title": "Retention", "status": "active", "goals": [
+            _goal("g-1-1", "completed", completed_at=kept.isoformat(),
+                  completed_by="alpha", completed_by_sid="aaaa1111"),
+            _goal("g-1-2", "completed", completed_at=floor.isoformat(),
+                  completed_by="alpha", completed_by_sid="bbbb2222"),
+            _goal("g-1-3", "completed", completed_at=(NOW - timedelta(hours=2)).isoformat(),
+                  completed_by="bravo", completed_by_sid="cccc3333"),
+            _goal("g-1-4", "pending", description="Read g-1-1's outcome_note for full context"),
+        ]}])
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    cov = data["coverage"]
+    assert cov["clamped"] is True
+    assert cov["covered_from"] == floor.isoformat(), "a pointer-kept row was read as the retention floor"
+    assert len(data["done"]) == 3, "the older row is still listed"
+
+    md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    html = cd.render_html(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
+    assert "DATA COVERS ONLY" in md and "DATA COVERS ONLY" in html
+    # 2 closes inside ~6h is 8.0/day; counting the kept row would read 12.0/day.
+    assert "~8.0/day" in md and "~8.0/day" in html
+
+
 def test_fully_covered_window_does_not_clamp(world):
     """Negative control: an unconditional clamp would pass the test above alone."""
     _write(world, [{

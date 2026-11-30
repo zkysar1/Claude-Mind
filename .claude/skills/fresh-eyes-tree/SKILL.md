@@ -657,7 +657,9 @@ Bash: bash core/scripts/fresh-eyes-record-tick.sh last_fresh_eyes_tree_review
 # AFTER the encode step keeps the interruption case no worse than today.
 Bash: mkdir -p agents/<agent>/temp/drained && mv agents/<agent>/temp/fresh-eyes-tree-{the-Phase-4-isotime}.md agents/<agent>/temp/drained/ 2>/dev/null || true
 
-# Step 2: Board post (best-effort)
+# Step 2: Board post (best-effort). Keep `--tags fresh-eyes-tree` exactly: this
+# post is also the proof the review ran. After 6h the cadence gate treats a stamp
+# with no such post and no staged briefing as not a firing (g-115-6065).
 Bash: echo "Fresh-eyes TREE review completed; briefing archived to agents/<agent>/temp/drained/fresh-eyes-tree-{today-isotime}.md." | bash core/scripts/board-post.sh --channel general --type status --tags fresh-eyes-tree || true
 ```
 

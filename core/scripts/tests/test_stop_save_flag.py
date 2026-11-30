@@ -120,6 +120,21 @@ def test_at_stop_keeps_the_research_as_an_experience_row():
     lane = _section(_text(ENCODE), "### 1.5 Experience Archive", "### 1.6 Knowledge-Debt Sweep")
     condition = lane.split("experience_id =", 1)[0]
     assert "WITH --at-stop" in condition
+    #  O2 (2026-11-29): a session writes what its member asks it to keep when it is asked, so at the
+    # stop Lane 1.1 finds that research covered and writes nothing; the row must not hang on Lane 1.1.
+    assert "or the session wrote them earlier" in _flat(condition)
+
+
+def test_the_at_stop_head_carries_lane_1_5_before_the_replay_cut():
+    # A compaction replays only the first ~20 KB of an invoked skill (measured cuts 18,767 to 21,295 bytes,
+    # tree node skill-replay-head-cut-after-compaction), Lane 1.5 starts past that, and the  O2 stop
+    # turn compacted mid-save. So the At-Stop Mode section, inside the lowest cut, says what Lane 1.5 keeps and
+    # tells a compacted session to read it again.
+    text = _text(ENCODE)
+    mode = _flat(_section(text, "## At-Stop Mode", "## Phase 0"))
+    assert "or the session wrote them earlier" in mode
+    assert "Read § 1.5 of this file before Phase Final" in mode
+    assert len(text[: text.index("## Phase 0")].encode("utf-8")) < 18_767
 
 
 def test_the_stop_continues_after_the_encode_pass_returns():

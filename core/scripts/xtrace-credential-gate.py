@@ -51,8 +51,9 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_deny,
+    PASS_RESULT,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 from _xtrace_credential_predicate import (  # noqa: E402
@@ -70,7 +71,7 @@ except Exception:  # pragma: no cover - defensive
         return None
 
 
-def _search_dirs(project_root):
+def _search_dirs(project_root, env):
     """Directories a bare script name may resolve against.
 
     The world tree is an EXTERNAL, user-configured path, so it is read from the
@@ -79,7 +80,7 @@ def _search_dirs(project_root):
     the gate silently inert for the entire real population.
     """
     dirs = [os.path.join(project_root, "core", "scripts")]
-    world = os.environ.get("WORLD_PATH") or os.environ.get("MIND_WORLD")
+    world = env.get("WORLD_PATH") or env.get("MIND_WORLD")
     if world:
         dirs.append(os.path.join(world, "scripts"))
     return dirs
@@ -137,20 +138,25 @@ def _print_check_off(project_root):
     return os.path.exists(os.path.join(project_root, "core", "logs", "credential-print-gate-off"))
 
 
-def main():
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """The gate's verdict for one PreToolUse payload, as hook_helpers.finish takes it ().
+
+    `env` is the environment the verdict is for: PROJECT_ROOT, the world path and every $NAME in a
+    traced script's path resolve from it, so a caller answering for another process passes that
+    process's environment.
+    """
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
 
-    project_root = os.environ.get("PROJECT_ROOT") or str(SCRIPT_DIR.parent.parent)
-    search = _search_dirs(project_root)
-    scripts = offending(command, project_root, search)
+    project_root = env.get("PROJECT_ROOT") or str(SCRIPT_DIR.parent.parent)
+    search = _search_dirs(project_root, env)
+    scripts = offending(command, project_root, search, env)
     if scripts:
         _gate_log_write(
             GATE_ID, "block",
@@ -158,7 +164,7 @@ def main():
             trigger_matched=",".join(Path(s).name for s in scripts),
             payload=command,
         )
-        emit_deny(build_reason(scripts))
+        return deny_result(build_reason(scripts))
 
     printed = prints_secret_values(command)
     if printed and not _print_check_off(project_root):
@@ -168,7 +174,7 @@ def main():
             trigger_matched="credential-print",
             payload=command,
         )
-        emit_deny(build_print_reason(printed))
+        return deny_result(build_print_reason(printed))
 
     # THE OVERRIDE IS THE DECISION MOST WORTH RECORDING, and the deny message
     # above PROMISES it is ("The bypass is recorded"). An unlogged bypass makes
@@ -179,7 +185,7 @@ def main():
     # the token and re-run. Only a command that WOULD have been denied is a real
     # bypass -- otherwise every command merely mentioning the token would log.
     if command and OVERRIDE_TOKEN in command:
-        bypassed = offending(command.replace(OVERRIDE_TOKEN, ""), project_root, search)
+        bypassed = offending(command.replace(OVERRIDE_TOKEN, ""), project_root, search, env)
         if bypassed:
             _gate_log_write(
                 GATE_ID, "override",
@@ -193,11 +199,15 @@ def main():
     # a noop record per invocation would write thousands of rows a day to buy an
     # invocation denominator nothing here consumes. block and override -- the
     # two decisions that carry security meaning -- are both recorded.
-    approve_no_mutation()
+    return PASS_RESULT
+
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":
-    # except Exception lets SystemExit (raised by approve/emit_deny via
+    # except Exception lets SystemExit (raised by approve/finish via
     # sys.exit) propagate cleanly. The catch is only for unexpected bugs in
     # main() - in which case we still fail-open per the docstring contract.
     try:

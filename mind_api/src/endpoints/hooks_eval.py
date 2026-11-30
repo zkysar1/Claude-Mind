@@ -1,4 +1,4 @@
-"""POST /v1/hooks/eval — serve one ADVISORY hook call from the daemon ().
+"""POST /v1/hooks/eval — serve one hook call from the daemon (advisory hooks: ; gates: ).
 
 The hook-tax plan (world/audit-reports/hook-tax-plan/plan.md, section 3 Stage 1
 and section 7) replaces the interpreter + script launch of a recurring advisory
@@ -29,6 +29,7 @@ would silently resolve to whichever agent sorts first.
 RESPONSE 200 — the hook's observable behaviour, so the wrapper can replay it:
   {"ok": true, "hook_id", "event", "decision": "pass"|"deny",
    "exit_code", "stdout", "stderr"}
+"deny" is exit 2 or a PreToolUse structured deny on stdout.
 The silent pass is the common case. Its exact bytes are pinned by a test so a
 bash wrapper can recognise it with a substring match and no JSON parser.
 
@@ -41,6 +42,7 @@ pair. A handler declines when answering would mean re-implementing the script's 
 work: evolution-record serves only a call with no sidecar to finalize (a no-op),
 presence-tick only a call it can record the way the script does, and context-reads-record
 only a call whose file_path, session and ranged-read flag it reads the way the wrapper does.
+A gate (_GATE_HOOKS) is its script's own evaluate(), and declines when that cannot judge.
 
 context-reads-record on PostToolUse WRITES the session's tracker file, with the engine the
 script ends in (core/scripts/context_reads.py), so there is no second implementation of what
@@ -62,11 +64,13 @@ from __future__ import annotations
 import contextlib
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -751,6 +755,71 @@ def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
     return PASS
 
 
+# --- PreToolUse gates whose verdict is a function of the call alone () --------------------------
+#
+# Each of these gates puts its verdict in evaluate(payload, env), and its main() is finish(evaluate(..., os.environ))
+# (hook_helpers), so what the script prints for a call is that function's return value. The handler calls the same
+# function: there is no second implementation to drift. Listed are gates that read only the payload and modules
+# shipped beside them. A gate that reads the caller's environment, files or repository needs the caller's process
+# and is not listed; _NoCallerEnv turns any environment read by a listed gate into a decline, so one that starts to
+# read it goes back to the script instead of being judged on an empty environment.
+#
+# Declined (409, the launcher then runs the script, which fails open or closed as it always has): the gate could not
+# judge (evaluate returns None), it raised, or its module did not load.
+#
+# The daemon serves the code it loaded: these gate files and hook_helpers are in mind-api-code-changed.sh's list
+# (their predicates are underscore modules, already covered), so a commit or merge that touches one recycles it.
+
+_GATE_HOOKS = ("embedded-block-extraction-gate", "gradle-tests-gate", "mutation-proof-hand-roll-gate",
+               "silent-zero-gate", "trailing-echo-exit-gate")
+
+
+class _NeedsCallerEnv(Exception):
+    """A gate judged in the daemon read the environment, which only the calling process has."""
+
+
+class _NoCallerEnv(Mapping):
+    """The environment handed to a gate judged here: any read raises, so the call is declined."""
+
+    def __getitem__(self, key):
+        raise _NeedsCallerEnv(key)
+
+    def __iter__(self):
+        raise _NeedsCallerEnv("the whole environment")
+
+    def __len__(self):
+        raise _NeedsCallerEnv("the whole environment")
+
+
+_gate_evaluators: Dict[str, Callable] = {}
+_gate_load_lock = threading.Lock()
+
+
+def _gate_evaluator(name: str) -> Callable:
+    """evaluate() of core/scripts/<name>.py, loaded once (a hyphenated script name has no import statement)."""
+    evaluate = _gate_evaluators.get(name)
+    if evaluate is None:
+        import hook_helpers                 # every served gate imports it; named here so the import-surface pin sees it
+        with _gate_load_lock:
+            evaluate = _gate_evaluators.get(name)
+            if evaluate is None:
+                path = Path(hook_helpers.__file__).with_name(name + ".py")
+                spec = importlib.util.spec_from_file_location("_hook_gate_" + name.replace("-", "_"), path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                evaluate = _gate_evaluators[name] = module.evaluate
+    return evaluate
+
+
+def _gate_pre_tool(name: str) -> Callable:
+    def handler(ctx, env: dict) -> Optional[Result]:
+        try:
+            return _gate_evaluator(name)(env["payload"], _NoCallerEnv())
+        except (Exception, SystemExit):     # a gate exits on a failed import; the script owns every failure
+            return None
+    return handler
+
+
 # (hook_id, event) -> handler(ctx, envelope) -> Result, or None to decline this call
 HOOKS: Dict[Tuple[str, str], Callable] = {
     ("presence-tick", "PreToolUse"): _presence_tick_pre_tool,
@@ -760,6 +829,7 @@ HOOKS: Dict[Tuple[str, str], Callable] = {
     ("bash-edit-record", "PostToolUse"): _bash_edit_record_post_tool,
     ("lock-symmetry-lint", "PostToolUse"): _lock_symmetry_lint_post_tool,
     ("tree-sync-check", "PostToolUse"): _tree_sync_check_post_tool,
+    **{(name, "PreToolUse"): _gate_pre_tool(name) for name in _GATE_HOOKS},
 }
 
 
@@ -865,6 +935,19 @@ def _soak_note(kind: str, hook_id: str = "") -> None:
             _soak_by_hook[hook_id] = _soak_by_hook.get(hook_id, 0) + 1
 
 
+def _decision(exit_code: int, stdout: str) -> str:
+    """"deny" for either way a hook refuses a call: exit 2, or a PreToolUse structured deny on stdout."""
+    if exit_code == 2:
+        return "deny"
+    if stdout:
+        try:
+            if json.loads(stdout)["hookSpecificOutput"]["permissionDecision"] == "deny":
+                return "deny"
+        except (ValueError, KeyError, TypeError):
+            pass
+    return "pass"
+
+
 def eval_hook(ctx) -> "Response":  # type: ignore[name-defined]
     from ..server import Response  # local import — avoids cycle at module load
     _soak_note("calls")
@@ -908,7 +991,7 @@ def eval_hook(ctx) -> "Response":  # type: ignore[name-defined]
         "ok": True,
         "hook_id": env["hook_id"],
         "event": env["event"],
-        "decision": "deny" if exit_code == 2 else "pass",
+        "decision": _decision(exit_code, stdout),
         "exit_code": exit_code,
         "stdout": stdout,
         "stderr": stderr,

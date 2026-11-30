@@ -294,6 +294,8 @@ STAGES = (
             "pending-questions-migrate",
             # , registered in the same change as the battery lane.
             "tree-write-conflict-check",
+            # , registered in the same change as the battery lane.
+            "booked-run",
         ),
         # Count re-derived from the tuple, never re-typed: the sibling battery's
         # own docstring records seven stale "five lanes" claims from doing that.
@@ -532,6 +534,89 @@ def _meter(action, runner, sweep=None):
     argv = [_METER, action] + ([sweep] if sweep else [])
     rc, out, _ms, err = runner(argv, 30)[:4]  # 5th slot (stderr) unused here
     return None if err is not None else (out or "").strip() or None
+
+
+_MEDIUM_STAGE_KEY = "medium-battery"
+
+
+def _medium_lanes():
+    """(meter name, invocations) per medium lane, read from the battery's own registry."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "precheck_medium_battery_registry", SCRIPT_DIR / "precheck-medium-battery.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return [(lane["meter_name"], len(lane.get("variants") or ((),))) for lane in mod.LANES]
+
+
+def _meter_state_path():
+    """$AGENT_DIR/session/precheck-budget-state.json, honouring the MIND_AGENT_DIR test seam."""
+    import os
+
+    override = (os.environ.get("MIND_AGENT_DIR") or "").strip()
+    if override:
+        return Path(override) / "session" / "precheck-budget-state.json"
+    from _paths import AGENT_DIR
+
+    return Path(AGENT_DIR) / "session" / "precheck-budget-state.json" if AGENT_DIR else None
+
+
+def medium_lane_split(state, lanes):
+    """What the meter rows say about each medium lane. An `executed` row is written
+    per invocation on the success path only, so a lane still running, or one that
+    died at its own cap, reads admitted-but-not-completed."""
+    rows = [r for r in state.get("sweeps") or [] if isinstance(r, dict)]
+    out = []
+    for name, invocations in lanes:
+        seen = [r.get("decision") for r in rows if r.get("sweep") == name]
+        done = seen.count("executed")
+        if done >= invocations:
+            status = "lane-completed"
+        elif done or "run" in seen:
+            status = "admitted-but-not-completed"
+        elif "drop" in seen:
+            status = "not admitted (dropped by the meter)"
+        else:
+            status = "not admitted"
+        out.append({"lane": name, "status": status, "executed": done,
+                    "invocations": invocations})
+    return out
+
+
+def _medium_kill_split(meter_start, run_start_ms):
+    """The lane split of a medium stage killed at its cap, or why it is unknown.
+    Only this run's meter state counts: a worker Body writes none, and an older
+    file belongs to an earlier entry."""
+    if meter_start == "skipped-worker-body":
+        return {"lanes_unknown": "a worker Body writes no meter state"}
+    try:
+        state = json.loads(_meter_state_path().read_text(encoding="utf-8"))
+        if state.get("disabled"):
+            return {"lanes_unknown": "the meter is disabled"}
+        if int(state.get("start_ms") or 0) < run_start_ms - 5000:
+            return {"lanes_unknown": "the meter state is older than this run"}
+        return {"lanes": medium_lane_split(state, _medium_lanes())}
+    except Exception as exc:
+        # An unread state is unknown, never "nothing completed" (guard-1091).
+        return {"lanes_unknown": f"meter state unreadable ({exc.__class__.__name__})"}
+
+
+def _medium_kill_leg(blind):
+    """The NEXT ACTION sentence for a medium stage killed at its cap ("" otherwise)."""
+    row = next((b for b in blind if "lanes" in b or "lanes_unknown" in b), None)
+    if row is None:
+        return ""
+    head = "For the killed medium battery: "
+    if "lanes" not in row:
+        return (head + f"its lane state is unknown ({row['lanes_unknown']}), so read "
+                "precheck-budget-state.json before running any medium lane by hand. ")
+    todo = [lane["lane"] for lane in row["lanes"] if lane["status"] != "lane-completed"]
+    if not todo:
+        return head + "every medium lane completed, so run none of them again. "
+    return (head + f"run by hand ONLY the lanes it did not complete ({', '.join(todo)}), "
+            "re-reading precheck-budget-state.json first because the killed battery "
+            "may still be running them. ")
 
 
 def _findings_from(stage_key, payload):
@@ -889,6 +974,12 @@ def _emit(report, as_json):
                                             led.get("unchanged", 0)))
         for b in blind:
             print("  ▸ BLIND %s/%s: %s" % (b["stage"], b["name"], b["reason"]))
+            for lane in b.get("lanes", []):
+                runs = ("" if lane["invocations"] == 1
+                        else " (%d of %d runs)" % (lane["executed"], lane["invocations"]))
+                print("      lane %s: %s%s" % (lane["lane"], lane["status"], runs))
+            if "lanes_unknown" in b:
+                print("      lanes unknown: %s" % b["lanes_unknown"])
 
     if holding:
         print("\nHOLDING (a mechanism working as designed: no action is available on these now; "
@@ -1121,6 +1212,7 @@ def _emit(report, as_json):
     # imperative stays byte-identical on an entry without any.
     hold_leg = ("HOLDING rows above need no disposition: no action is available on them now. "
                 if holding else "")
+    medium_leg = _medium_kill_leg(blind)
     # The chain below MUST name Skill(aspirations-select) between the precheck
     # tail and Skill(aspirations-execute). Until 2026-09-03 it read "claim from
     # SELECTION and enter execution — Skill(aspirations-execute)", and a reducer
@@ -1136,7 +1228,7 @@ def _emit(report, as_json):
           "This entry ran "
           "the always-run, medium AND deferrable tiers, so there is no table-lane "
           "tail to resume; a BLIND or DROPPED lane above falls back to its "
-          "tier-table Invocation (g-115-8001). " + precheck_leg +
+          "tier-table Invocation (g-115-8001). " + medium_leg + precheck_leg +
           "Phase 2: Skill(aspirations-select) — the candidates printed above "
           "are its INPUT, not a substitute: directive ack/honor, the "
           "insight-trigger scan of the findings board, self-abstention and the "
@@ -1248,6 +1340,7 @@ def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
     # Recorded, not discarded: a skipped meter must be VISIBLE in the report, or
     # a reader cannot tell "stamps written" from "stamps deliberately not written"
     # (guard-1760 — a battery that reports only what it did is the blind spot).
+    run_start_ms = int(time.time() * 1000)
     report["meter"] = {"start": _meter("start", runner)}
 
     for stage in STAGES:
@@ -1263,9 +1356,12 @@ def run(as_json=False, apply=False, runner=None, md_path=None) -> int:
 
         if err is not None:
             row["note"] = err
-            report["blind"].append({
-                "stage": stage["key"], "name": stage["script"], "reason": err,
-            })
+            blind_row = {"stage": stage["key"], "name": stage["script"], "reason": err}
+            if stage["key"] == _MEDIUM_STAGE_KEY and rc == 124:
+                # The battery outlives this kill, so name what its meter rows show
+                # instead of leaving the whole stage unknown ().
+                blind_row.update(_medium_kill_split(report["meter"]["start"], run_start_ms))
+            report["blind"].append(blind_row)
             errors.append(err)
             report["stages"].append(row)
             continue

@@ -2305,9 +2305,9 @@ def _route_to_large_context(rec, gid, source):
         return False
     try:
         proc = subprocess.run(bash_cmd(str(_ASPIRATIONS_UPDATE_GOAL), "--source", source, gid,
-                                       "requires_capability",
-                                       json.dumps(sorted(have | {"large-context"}))),
-                              capture_output=True, text=True, timeout=300)
+                                       "requires_capability", "--value-stdin"),
+                              capture_output=True, text=True, timeout=300,
+                              input=json.dumps(sorted(have | {"large-context"})))
     except (OSError, subprocess.TimeoutExpired):
         return False
     return proc.returncode == 0
@@ -2466,6 +2466,9 @@ ROTATE_ARMED_FILENAME = "rotate-armed"
 ROTATE_FAILED_FILENAME = "rotate-failed"
 ROTATE_AFTER_COMPACTIONS = 2
 ROTATE_MARK = "[select-walk] ROTATE (g-353-13568)"
+# The one write a held-progress hand-back asks for, as hand_back_unmoved prints it on the
+# walk's stderr: (source, goal id, marker). claim_top reads it there.
+_HANDBACK_WRITE = re.compile(r"goal-field-append\.sh --source (\S+) (\S+) progress_note (handback-\S+) ")
 HARNESS_TRANSCRIPTS_DIR = Path("/etc/zakcode/transcripts")
 _ROTATE_HELPER = Path(__file__).resolve().parent / "worker-rotate.sh"
 _CLOSE_SENTINEL = "body-closing"
@@ -2581,8 +2584,16 @@ def write_select_census(census, session_dir) -> None:
 # Phase 2 run them.
 _CLAIM = Path(__file__).resolve().parent / "aspirations-claim.sh"
 _CLAIM_HOLDER_CODES = ("already_claimed", "same_agent_other_session")  # another session has it
-_CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found")  # it closed since the walk
+# it closed since the walk (recurring_not_due: a recurring close resets it to pending)
+_CLAIM_GONE_CODES = ("goal_terminal", "goal_not_found", "recurring_not_due")
 _CLAIM_ROLE_CODES = ("role_reducer_only",)  # the wrapper's role pre-check: stamped since the walk
+# Not this box's or this lane's to claim, so the next row is tried (). no_claim: the agent
+# queue's runner claim is on another box (STRUCTURAL: the daemon's write fence refuses every retry
+# from here). cross_lane_refused / lane_pin_refused: the goal is routed to another agent, or lies
+# outside the lane pinned for this one, and only an override claims past either, which claim-top
+# never passes. Stopping on them ended the walk with claimable rows untried below it (measured
+# 2026-11-22, ; and 2026-11-25, a worker box whose walk led with four agent rows).
+_CLAIM_NOT_MINE_CODES = ("no_claim", "cross_lane_refused", "lane_pin_refused")
 # A claim refused with write_failed because the world store's write lock was not acquired in time
 # wrote nothing (the claim endpoint takes that lock before it reads or writes, and a same agent+sid
 # re-claim is idempotent): it is load, not a verdict, so the same row is tried again. Measured
@@ -2671,9 +2682,11 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
     which the walk's own selector run just wrote) follows WHY the top is not taken:
     the walk dropped it (reducer-only) -> self-abstention; the walk yielded it to
     faster sessions -> no code, the census sanctions it (pace-yield); another
-    session holds it -> partner-claim; it closed since the walk -> no-goals-rebound.
-    No verdict -> no code (the gate fails open). Any other refusal stops the call,
-    so no code is ever guessed and force-override is never used (guard-5817).
+    session holds it -> partner-claim; it closed since the walk -> no-goals-rebound;
+    this box or this lane may not claim it (_CLAIM_NOT_MINE_CODES) -> self-abstention,
+    as the walk's own drop. No verdict -> no code (the gate fails open). Any other
+    refusal stops the call, so no code is ever guessed and force-override is never
+    used (guard-5817).
 
     stdout ends with exactly one line: CLAIMED <id> (rc 0), HELD <ids> (rc 0, this
     session already holds them), WOULD-CLAIM <id> ... (rc 0, --dry-run), NO-CLAIM
@@ -2695,6 +2708,18 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
         print(f"NO-CLAIM select-walk printed no row list ({len(out)} bytes of stdout); "
               f"run claim-top again")
         return 3
+    # A walk that handed a goal back asks for one line on it first. A claim in the same call
+    # ends this output on CLAIMED <next>, the line worker-loop Phase 1 follows, and the line is
+    # never written (2026-11-29: two hand-backs went straight to the next goal's entry-brief).
+    # So this call claims nothing and the write is the last line; the next claim-top claims.
+    owed = _HANDBACK_WRITE.findall(err or "")
+    if owed:
+        writes = "; ".join(f"bash core/scripts/goal-field-append.sh --source {src} {gid} progress_note "
+                           f"{mark} \"<what you found; what is next>\"" for src, gid, mark in owed)
+        print(f"NO-CLAIM HANDBACK {','.join(gid for _, gid, _ in owed)}: this walk handed it back, "
+              f"and one write on it is yours before any new claim: {writes}. Then run claim-top "
+              f"again: it claims the next goal")
+        return 1
     held = [r for r in rows if r.get("verdict") == "held"]
     if held:
         print(out.strip())
@@ -2771,6 +2796,10 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
         if why in _CLAIM_ROLE_CODES:
             if goal_id == scorer_top:
                 divergence = "self-abstention"  # the walk would have dropped it, as above
+            continue
+        if why in _CLAIM_NOT_MINE_CODES:
+            if goal_id == scorer_top:
+                divergence = "self-abstention"  # a capability mismatch, as the walk's own drop
             continue
         if _lock_timeout(cout, cerr):
             print(f"NO-CLAIM {goal_id} was refused (write_failed: the world store's write lock stayed "
@@ -3223,6 +3252,7 @@ def _main(argv=None) -> int:
         # A claim this session already holds outranks the whole walk ():
         # no ranking and no census, only the held rows and what to do with them.
         held = held_claims(sid) if sid else []
+        _unmoved = []  # the goals the held-progress check hands back in this walk
         if held:
             # Every pass judges what is held, too: a goal its own record reserves for the
             # reducer is handed back here, and with nothing left held the walk runs below.
@@ -3255,9 +3285,12 @@ def _main(argv=None) -> int:
                 _resume_if_parked(agent, sid)
             return 0
         # The unit boundary: this session holds nothing. A session on rotation trial that has
-        # compacted enough ends here for a fresh one on this Body ( lever 5).
+        # compacted enough ends here for a fresh one on this Body ( lever 5), but not
+        # in a walk whose held-progress check just handed a goal back: that hand-back asks for
+        # one line of what was found first, and "end this turn now" pre-empts it (2026-11-29:
+        # handed back 12:42:53Z, rotation armed 12:42:58Z, no line written). The next walk rotates.
         rot_agent = args.agent or os.environ.get("MIND_AGENT") or AGENT_NAME
-        if sid and rot_agent:
+        if sid and rot_agent and not _unmoved:
             rot_dir = agent_session_dir(rot_agent, sid)
             verdict, ncomp = rotation_decision(rot_dir, sid, held)
             if verdict == "rotate" and arm_rotation(rot_agent, sid, rot_dir, ncomp):

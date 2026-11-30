@@ -1204,6 +1204,26 @@ def _merge_deferred_outcomes(a: list, b: list) -> list:
 # included; every other goal field stays with the whole-record base pick and its own rules.
 
 
+def _carry_claim_executor(out: dict, claim_side: dict, losing_sid=None) -> None:
+    """executed_by / executed_by_sid follow the claim that stands ().
+
+    The claim's --start stamps them beside the claim, so a claim that carries its
+    own start stamp brings the pair. A claim that carries none keeps the base
+    pick, minus a stamp naming the losing claim's session: left in place, that
+    stamp read to the loser as a late claim write over its own live work.
+    Chooses by field values only, so the merge stays commutative (guard-907)."""
+    own = claim_side.get("claimed_by_sid")
+    if own and claim_side.get("executed_by_sid") == own:
+        for field in ("executed_by", "executed_by_sid"):
+            if claim_side.get(field) is not None:
+                out[field] = claim_side[field]
+            else:
+                out.pop(field, None)
+    elif losing_sid and out.get("executed_by_sid") == losing_sid:
+        out.pop("executed_by", None)
+        out.pop("executed_by_sid", None)
+
+
 def _merge_goal(a: dict, b: dict) -> dict:
     """Commutative merge of two records of the SAME goal id, edited on both
     machines. Base = the newer-``last_modified`` snapshot (LWW for the many
@@ -1455,6 +1475,7 @@ def _merge_goal(a: dict, b: dict) -> dict:
             out["claimed_by_sid"] = first["claimed_by_sid"]
         else:
             out.pop("claimed_by_sid", None)
+        _carry_claim_executor(out, first, (b if first is a else a).get("claimed_by_sid"))
     elif bool(ca_by) != bool(cb_by):
         # Exactly ONE side carries a live claim; the other is null. Keep the
         # claim UNLESS the null side is PROVABLY NEWER than the claim -- i.e. its
@@ -1501,6 +1522,7 @@ def _merge_goal(a: dict, b: dict) -> dict:
                 out["claimed_by_sid"] = claim_side["claimed_by_sid"]
             else:
                 out.pop("claimed_by_sid", None)
+            _carry_claim_executor(out, claim_side)
     # Merged NON-recurring terminal status clears the claim pair (merge-layer
     # mirror of the write-path claim-clearing invariant). Recurring goals
     # cycle completed -> pending, so their claims are left to the LWW base.

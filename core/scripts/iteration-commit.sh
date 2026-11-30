@@ -1832,7 +1832,13 @@ fi
 # integrate leaves) is repaired before staging, or left out of this commit when
 # it cannot be: committing the stub records the deletion.
 if [[ ${#staged_files[@]} -gt 0 ]]; then
-  _sg_drop="$($PYLAUNCH "$(dirname "${BASH_SOURCE[0]}")/append-only-stub-guard.py" --repo "$REPO" "${staged_files[@]}")" || _sg_drop=""
+  # Hand python a native path (). iteration-close.sh runs this with MSYS_NO_PATHCONV=1
+  # inherited, so the /c/... dirname of BASH_SOURCE is not converted, python cannot open the guard,
+  # and the fallback below reads that as "nothing to leave out": the guard never ran on a loop
+  # commit. No cygpath off Windows.
+  _sg_py="$(dirname "${BASH_SOURCE[0]}")/append-only-stub-guard.py"
+  if command -v cygpath >/dev/null 2>&1; then _sg_py="$(cygpath -m "$_sg_py")"; fi
+  _sg_drop="$($PYLAUNCH "$_sg_py" --repo "$REPO" "${staged_files[@]}")" || _sg_drop=""
   if [[ -n "$_sg_drop" ]]; then
     _sg_kept=()
     for _p in "${staged_files[@]}"; do

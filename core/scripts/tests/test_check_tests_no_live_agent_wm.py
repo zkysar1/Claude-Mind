@@ -725,6 +725,25 @@ def test_the_writer_set_is_derived_directly_and_through_callers(tmp_path):
     assert writers["two-hops.sh"] == "calls one-hop.sh", writers
 
 
+def test_a_script_named_only_in_printed_help_is_not_a_caller(tmp_path):
+    """: one usage line that named a script made its host a writer, and so every script
+    that names the host after it. A heredoc that a bare cat prints is text. A piped one runs, and
+    an unquoted one still runs its command substitutions, so both keep counting."""
+    mod = _load_check("_check_wm_guard_help_text")
+    (tmp_path / "wm-set.sh").write_text("rt_call POST /v1/wm/set\n")
+    (tmp_path / "help-quoted.sh").write_text(
+        "usage() {\n  cat <<'EOF'\n  run by wm-set.sh at every close\nEOF\n}\n")
+    (tmp_path / "help-stderr.sh").write_text("cat >&2 <<USAGE\n  see wm-set.sh\nUSAGE\n")
+    (tmp_path / "help-tabbed.sh").write_text("\tcat <<-END\n\tsee wm-set.sh\n\tEND\n")
+    (tmp_path / "piped.sh").write_text("cat <<EOF | bash\nbash wm-set.sh slot\nEOF\n")
+    (tmp_path / "substituted.sh").write_text("cat <<EOF\n$(bash wm-set.sh slot)\nEOF\n")
+    (tmp_path / "after-help.sh").write_text("cat <<'EOF'\n  help\nEOF\nbash wm-set.sh slot\n")
+    (tmp_path / "unterminated.sh").write_text("cat <<'EOF'\nbash wm-set.sh slot\n")
+    writers = mod.transitive_wm_writers(tmp_path, {"set"})
+    assert set(writers) == {"wm-set.sh", "piped.sh", "substituted.sh", "after-help.sh",
+                            "unterminated.sh"}, sorted(writers)
+
+
 def test_a_writer_set_that_cannot_be_derived_raises(tmp_path):
     mod = _load_check("_check_wm_guard_writers_empty")
     (tmp_path / "unrelated.sh").write_text("echo nothing\n")

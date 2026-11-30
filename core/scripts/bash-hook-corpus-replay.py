@@ -32,6 +32,7 @@ Usage:
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -45,47 +46,19 @@ sys.path.insert(0, str(SCRIPT_DIR))
 BASH_HOOK = SCRIPT_DIR / "bash-path-resolution-hook.py"
 DEFAULT_CORPUS = Path("/root/.claude/projects/-opt-ayoai-mind")
 
-import types  # noqa: E402
-
 
 def _load_hook_functions():
-    """Load the hook's REAL function defs without running it.
+    """Load the hook's REAL functions without running it.
 
-    bash-path-resolution-hook.py is a hook script, not a module: it has NO
-    `if __name__ == "__main__"` guard — it calls `main()` unconditionally and
-    then `sys.exit(0)` at module level (line ~488). A plain import therefore
-    EXECUTES the hook against empty stdin and kills the importing process,
-    which presents as rc=0 with zero output and no traceback. (Observed while
-    building this harness; it is also the likely reason earlier ad-hoc replays
-    reimplemented the extraction logic instead of importing it.)
-
-    So: read the real source, truncate at the trailing driver block, exec the
-    definitions. The functions used for triage (`extract_targets`,
-    `strip_payload_spans`, `strip_heredoc_bodies`, `is_under`) are then the
-    ACTUAL ones the live hook runs — not a copy that can drift. Stage 2 still
-    re-runs the production entry point as a subprocess, so this shortcut only
-    ever affects which commands get SHORTLISTED, never a reported verdict.
-
-    A documented ALTERNATIVE exists and is equally valid: stub stdin and
-    swallow the `SystemExit`, which imports the module cleanly (see the
-    `hook-authoring-pitfalls` tree node, which retracts an earlier "cannot be
-    exec_module'd" claim). Truncation is used here because it never executes
-    `main()` at all, so the harness cannot be perturbed by a future hook that
-    acquires side effects before its exit — but either is fine, and neither
-    should be re-derived from scratch next time.
+    The functions used for triage (`extract_targets`, `strip_payload_spans`,
+    `strip_heredoc_bodies`, `is_under`) are then the ACTUAL ones the live hook
+    runs, not a copy that can drift. Stage 2 still re-runs the production entry
+    point as a subprocess, so this import only ever affects which commands get
+    SHORTLISTED, never a reported verdict.
     """
-    src = BASH_HOOK.read_text(encoding="utf-8")
-    marker = "\ntry:\n    main()"
-    idx = src.find(marker)
-    if idx == -1:
-        raise RuntimeError(
-            "bash-path-resolution-hook.py driver block not found — its tail "
-            "changed shape. Re-check the truncation marker before trusting "
-            "any replay output."
-        )
-    mod = types.ModuleType("bash_hook_defs")
-    mod.__file__ = str(BASH_HOOK)
-    exec(compile(src[:idx], str(BASH_HOOK), "exec"), mod.__dict__)
+    spec = importlib.util.spec_from_file_location("bash_hook_defs", BASH_HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
     for fn in ("extract_targets", "is_under"):
         if not callable(getattr(mod, fn, None)):
             raise RuntimeError(f"hook function {fn}() missing after load")
@@ -132,7 +105,7 @@ def iter_bash_commands(paths):
 
 def build_root_context(agent):
     """Resolve the same roots the live hook resolves for this agent."""
-    # Mirrors bash-path-resolution-hook.py main() L316-323 exactly — same
+    # Mirrors bash-path-resolution-hook.py _judge() exactly — same
     # conf path, same read_paths_conf/compute_allowed_roots call shape. Do not
     # "simplify" this: a divergence here changes which commands get shortlisted.
     conf = PROJECT_ROOT / "agents" / agent / "local-paths.conf"
@@ -143,7 +116,7 @@ def build_root_context(agent):
 
 
 def triage(cmd, conf_present, allowed_roots):
-    """Stage 1: would the out-of-root branch fire? Mirrors main()'s guard order.
+    """Stage 1: would the out-of-root branch fire? Mirrors _judge()'s guard order.
 
     Returns a list of (verb, raw_path) that reach the out-of-root branch.
     Fail-open on any error — a triage bug must never masquerade as a finding.
@@ -162,7 +135,7 @@ def triage(cmd, conf_present, allowed_roots):
                 continue
             if any(_hook.is_under(target_norm, root) for _, root in allowed_roots):
                 continue
-            # One temp home (2026-11-09): main() refuses system temp in its own
+            # One temp home (2026-11-09): _judge() refuses system temp in its own
             # branch, by design, naming the scratch home. Not an out-of-root
             # false-positive candidate, so it stays out of this measurement.
             if is_system_temp(target_norm):

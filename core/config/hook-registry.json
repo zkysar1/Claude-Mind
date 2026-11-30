@@ -90,7 +90,9 @@
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bare-bash-authoring-gate.sh",
             "timeout": 15,
             "needles": [
-              "-c|<<"
+              "\"command\".*-c[^A-Za-z0-9_-]",
+              "\"command\".*-[^[:alnum:][:space:]_-]",
+              "\"command\".*<<"
             ]
           },
           {

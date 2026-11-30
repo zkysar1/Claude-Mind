@@ -40,6 +40,22 @@
 #                                            core/scripts/tree_lock.py
 #                                            core/scripts/owner_pii_store_gate.py
 #                                            core/scripts/wm_temp_hygiene.py
+#                                            core/scripts/hook_helpers.py
+#                                            core/scripts/embedded-block-extraction-gate.py
+#                                            core/scripts/gradle-tests-gate.py
+#                                            core/scripts/mutation-proof-hand-roll-gate.py
+#                                            core/scripts/silent-zero-gate.py
+#                                            core/scripts/trailing-echo-exit-gate.py
+#
+#      hook_helpers.py and the five gate scripts added 2026-11-29 (, worker Body alpha).
+#      mind_api/src/endpoints/hooks_eval.py loads these gates BY PATH (a hyphenated name has no import
+#      statement) and calls their evaluate(), so the daemon holds them in-process; each imports
+#      hook_helpers. The AST pin cannot see a by-path load, so test_hook_eval_gates.py pins these lines.
+#                                            core/scripts/_recurring_due.py
+#                                            core/scripts/pull_signal_producer.py
+#
+#      _recurring_due.py and pull_signal_producer.py added 2026-11-28 (): claim() imports the
+#      due rule inside the request, and the rule imports the pull-signal predicate.
 #
 #      wm_temp_hygiene.py added 2026-11-25 (, worker Body alpha). The working-memory temp
 #      hygiene module: mind_api/src/endpoints/wm_write.py imports it at module top, for the creator and
@@ -335,6 +351,15 @@ DAEMON_PATHSPEC=(
     core/scripts/tree_lock.py
     core/scripts/owner_pii_store_gate.py
     core/scripts/wm_temp_hygiene.py
+    core/scripts/hook_helpers.py
+    core/scripts/embedded-block-extraction-gate.py
+    core/scripts/gradle-tests-gate.py
+    core/scripts/mutation-proof-hand-roll-gate.py
+    core/scripts/silent-zero-gate.py
+    core/scripts/trailing-echo-exit-gate.py
+    # claim() imports the due rule, which imports the pull-signal predicate ()
+    core/scripts/_recurring_due.py
+    core/scripts/pull_signal_producer.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

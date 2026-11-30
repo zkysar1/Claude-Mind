@@ -353,3 +353,55 @@ def test_a_close_missing_its_verification_block_is_observed_as_no_outcomes(runni
     assert _close(port, "g-006-04")[0] == 200
     ex = _closes(root, "g-006-04")[0]["extra"]
     assert (ex["has_outcomes"], ex["would_block"]) == (False, False)
+
+
+# ── the game-character loop's proven close, end to end on the daemon ────────
+
+def _update(port, gid, field, value):
+    return _post(port, "/v1/aspirations/update-goal", {"id": gid, "field": field, "source": "world"},
+                 json.dumps(value).encode("utf-8"))
+
+
+def test_the_game_loops_three_writes_land_and_its_proven_close_is_counted_as_passing(running_daemon):
+    """character-loop.py's record, as the daemon sees it: `sent` writes body_aspire (a known goal field, so it is
+    not refused unknown_goal_field), a proven done writes the one evidence row to outcome_note, then complete-by
+    with X-Mind-Body-Role: character. The loop claims nothing, so the close is unattributed, and the role is how
+    closure-would-block-report.py counts it; the row it wrote is graded would-pass with no change here."""
+    import importlib.util
+    root, port = running_daemon
+    spec = importlib.util.spec_from_file_location(
+        "character_loop_daemon_e2e", Path(__file__).resolve().parents[2] / "core" / "scripts" / "character-loop.py")
+    cl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cl)
+    _seed(root, _goal("g-007-01", status="pending", claimed_by=None, claimed_by_sid=None, claimed_at=None,
+                      verification={"outcomes": ["Walk to the river"]}))
+    send = {"phrase": "walk to the river", "sent_at": "2026-11-14T11:55:00"}
+    code, body = _update(port, "g-007-01", "body_aspire", send)
+    assert code == 200, body
+    assert _stored(root, "g-007-01")["body_aspire"] == send
+    goal = _stored(root, "g-007-01")
+    note = cl._proof_note(goal, ("walk to the river", cl._when(send["sent_at"])), "rowan-1.a", 7,
+                          "2026-11-14T11:58:30.120Z")
+    code, body = _update(port, "g-007-01", "outcome_note", note)
+    assert code == 200, body
+    code, body = _post(port, "/v1/aspirations/complete-by",
+                       {"goal_id": "g-007-01", "source": "world", "agent_name": "rowan",
+                        "key_finding": "reached the river"},
+                       headers={"X-Mind-Body-Role": cl.CLOSER_ROLE})
+    assert code == 200, body
+    assert _stored(root, "g-007-01")["status"] == "completed"
+    (row,) = _closes(root, "g-007-01")
+    ex = row["extra"]
+    assert (ex["closure_path"], ex["population"], ex["closer_role"]) == ("complete_by", "unattributed", "character")
+    assert (ex["has_outcomes"], ex["would_block"], ex["no_table"]) == (True, False, False)
+
+
+def test_control_the_game_loops_unproven_close_is_counted_as_would_block(running_daemon):
+    root, port = running_daemon
+    _seed(root, _goal("g-007-02", status="pending", claimed_by=None, claimed_by_sid=None, claimed_at=None))
+    code, body = _post(port, "/v1/aspirations/complete-by",
+                       {"goal_id": "g-007-02", "source": "world", "agent_name": "rowan"},
+                       headers={"X-Mind-Body-Role": "character"})
+    assert code == 200, body
+    ex = _closes(root, "g-007-02")[0]["extra"]
+    assert (ex["closer_role"], ex["would_block"], ex["no_table"]) == ("character", True, True)

@@ -47,8 +47,9 @@ broke during startup. The agent sees symptom #3 and must look for causes #1 and
 
 ## Rules
 
-1. **Check error alerts after EVERY infrastructure interaction** — not just
-   failures. "The server ran fine" is an assumption. Error alerts are evidence.
+1. **Check error alerts once for EVERY goal that deployed or called a remote
+   service** — not just failures, and at Phase 4.1, never after each call mid-goal.
+   "The server ran fine" is an assumption. Error alerts are evidence.
 2. **Try fix before blocking** — the agent attempts one inline fix before creating
    a blocker. Not a retry loop — one attempt, then either fixed or blocked.
 3. **Look for cascade patterns** — sort by timestamp (oldest first). The earliest
@@ -79,8 +80,12 @@ broke during startup. The agent sees symptom #3 and must look for causes #1 and
 **Phase 4.0 (fast-path)**: Skill returns INFRASTRUCTURE_UNAVAILABLE or RESOURCE_BLOCKED →
 invoke CREATE_BLOCKER directly (no email check, no inline fix — problem is at preflight).
 
-**Phase 4.1 (full diagnosis)**: Goal ran and failed or guardrail found issues →
-1. **SEEK ERROR ALERTS** — via `error_check` config in `agents/<agent>/infra-health.yaml`
+**Phase 4.1 (the error check)**: every goal that made a deploy or a remote service call
+runs `bash core/scripts/infra-health.sh error-check` once, success or failure (after a
+failure, 45 s later, for late alerts). Rule 1 above; the error-response rule says the same.
+
+**Phase 4.1 (full diagnosis)**: Goal ran and failed, the check reported alerts, or a guardrail found issues →
+1. **SEEK ERROR ALERTS** — the error check's output (`error_check` config in `agents/<agent>/infra-health.yaml`)
 2. **CASCADE DETECTION** — sort alerts by timestamp ascending, earliest = root cause
 3. **DETERMINE SEVERITY** — confirmed_infrastructure, explicit_failure, or soft_failure
 4. **TRY FIX INLINE** — search knowledge tree, reasoning bank, experience for solutions. One attempt.

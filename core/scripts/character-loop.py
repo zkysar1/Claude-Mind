@@ -26,9 +26,12 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
   first   (character-next.sh --first)   the small first context of iteration 1, or the same
           {"next": "idle"} line when agent-state is not RUNNING. A failure in it ends in the same
           error line, as in next.
-  record  (character-record.sh)         the light record of one goal run: done or failed. One JSON
-          line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written but
-          not its diary line, 5 the write sent and its outcome unknown (record() says why).
+  record  (character-record.sh)         the light record of one goal run: sent, done or failed. sent
+          notes the aspire the Mind just sent for the goal, and the goal then waits for the body's proof;
+          done closes it, citing the body log's goal entry (--body-entry) when an aspire waits for one.
+          One JSON line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written
+          but not its diary line, 5 the write sent and its outcome unknown, 6 no proof: a done that the
+          body log does not back, nothing written (record() says why).
 
 The contract (selector, entry, commands, first context, the seams with the vessel and the
 harness) is core/config/conventions/character-loop.md. Why the code looks this way is
@@ -38,6 +41,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -56,6 +60,7 @@ from _wake_timers import (  # noqa: E402
     _add_hours,
     _parse_iso,
 )
+from gates.closure_would_block import evaluate as _would_block  # noqa: E402
 
 # One foreground call is capped at 600 s on both harnesses, and the skill asks for that timeout
 # (zakcode's default is 120 s). interruptible-sleep.sh counts one-second steps, which run long on
@@ -72,16 +77,50 @@ FAILED_RETRY_MINUTES = 30
 # fixed cap (guard-918): the write runs with RT_CURL_TIMEOUT cut to 45 s from the framework's 90, so
 # a request that gets no reply ends the wrapper itself, and the 75 s cap only catches a wrapper that
 # hangs. The diary line, a local script, gets 10 s. Budget: next is 500 s of wait + 15 + ERROR_WAIT_S + 10 =
-# 585 s inside its 600 s call; record is 75 + 10 = 85 s inside the Mind's default 120 s call.
+# 585 s inside its 600 s call. record is one write and the diary line, 75 + 10 = 85 s, inside even the Mind's
+# default 120 s call; a done that writes its evidence note first is the body-log read, two writes and the diary
+# line, 45 + 75 + 75 + 10 = 205 s, so the skill gives every record call the same 600 s timeout as next.
 DAEMON_CHECK_TIMEOUT_S = 15
 RECORD_CURL_TIMEOUT_S = 45
 WRITE_TIMEOUT_S = RECORD_CURL_TIMEOUT_S + 30
 DIARY_TIMEOUT_S = 10
+# The body verb bounds its own request at 30 s (body-log-read.py); this bounds the verb, with 15 s of headroom.
+BODY_LOG_TIMEOUT_S = 45
 # character-record.sh's exit codes besides 0 (recorded). 1 stays a crash and 2 argparse's usage error, so a
 # caller can tell each of these from a malfunction (guard-5430).
 RC_NOT_SENT = 3       # the record sent nothing: the goal is not written
 RC_DIARY_MISSING = 4  # the goal write landed, the diary line did not
 RC_UNKNOWN = 5        # the write was sent and did not report success: the goal may or may not be written
+RC_NO_PROOF = 6       # a done the body log does not back: nothing is written
+# An aspire the Mind sent for a goal (record `sent`) holds that goal out of the picker this long while the body
+# log's proof is awaited, and a plain done (one citing no entry) is refused for as long. After it, the goal is due
+# again: the Mind sees the unproven send on the goal line and may cite a late entry, act again, record failed, or
+# record done with no proof, which the close counter counts as unproven (rationale: "Why done waits for the
+# body's proof").
+PENDING_PROOF_MINUTES = 30
+# A goal entry stamped this much before the send it is cited for still counts: the body's clock and the Mind's
+# are two machines' clocks. An entry older than that is an earlier aspire's.
+PROOF_SKEW_S = 60
+# The body verb, as the Mind types it from the workspace root (body-log-read.py VERB), and its answer's shape
+# (body-log/v0; the same three patterns as body-log-read.py, which a test pins).
+BODY_VERB = "../bin/body.sh"
+LOG_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+BODY_LOG_HEADER_RE = re.compile(r"^BODY LOG for .+ \(body-log/v0\), (\d+) entries: ")
+BODY_LOG_LAST_RE = re.compile(r"^cursor=(\S+) logId=(\S+) more=(\S+) gap=(\S+) reset=(\S+)$")
+# The vessel cuts a goal entry's title past 64 characters to 63 and an ellipsis, and marks the entry truncated
+# (the engine's BodyLog NAME_MAX_CHARS and cutTo). Such a title is matched as a prefix of the phrase sent, and
+# only when at least this many characters of it are left.
+TITLE_ELLIPSIS = "\u2026"
+TITLE_PREFIX_MIN_CHARS = 8
+# Every outcome_note this loop writes opens with one of these, so it can tell its own note, which a later record
+# may replace, from one another writer left, which it never touches.
+PROOF_ROW_PREFIX = "OUTCOME 1: MET - the body log's goal entry "
+PROOF_LINE_PREFIX = "Body-log proof: the goal entry "
+NO_PROOF_PREFIX = "No body-log proof: "
+OWN_NOTE_PREFIXES = (PROOF_ROW_PREFIX, PROOF_LINE_PREFIX, NO_PROOF_PREFIX)
+# The role a record's complete-by write carries (X-Mind-Body-Role), so the close counter can count this loop's
+# closes: they are never a claim holder's, because this loop claims nothing.
+CLOSER_ROLE = "character"
 OPEN_STATUSES = ("pending", "in-progress")
 # Another agent's claim holds its goal this many hours after claimed_at (at most twice a recurring
 # goal's interval), then lapses: goal-selector.py's claim timeout, read there from aspirations.yaml
@@ -266,6 +305,31 @@ def _blocked_by(goal):
     return [dep for dep in deps if isinstance(dep, str)]
 
 
+def _unproven_send(goal):
+    """(phrase, sent_at) of the aspire the Mind last sent for this goal (its body_aspire, which record `sent`
+    writes), while nothing has closed the goal since; else None. Closed since: a one-shot goal no longer pending or
+    in progress, a recurring goal whose lastAchievedAt is at or after the send. A body_aspire of the wrong shape,
+    or with a sent_at that does not read as a time, is no send (the fleet's fail-open: it holds nothing)."""
+    send = goal.get("body_aspire")
+    if not isinstance(send, dict):
+        return None
+    phrase, sent_at = send.get("phrase"), _when(send.get("sent_at"))
+    if not isinstance(phrase, str) or not phrase.strip() or sent_at is None:
+        return None
+    if goal.get("recurring"):
+        last = _when(goal.get("lastAchievedAt"))
+        if last is not None and last >= sent_at:
+            return None
+    elif str(goal.get("status") or "").lower() not in OPEN_STATUSES:
+        return None
+    return " ".join(phrase.split()), sent_at
+
+
+def _proof_window_end(send):
+    """When the wait for an unproven send's proof ends: PENDING_PROOF_MINUTES after it was sent."""
+    return send[1] + timedelta(minutes=PENDING_PROOF_MINUTES)
+
+
 def due_at(goal, now, live_ids, source):
     """When this profile may run the goal, or None if it never picks it.
 
@@ -288,6 +352,8 @@ def due_at(goal, now, live_ids, source):
     due since the lapse, as a past deferred_until makes it due since that time. A defer_reason_set_at
     or claimed_at that is absent, unreadable (_when) or still ahead of now holds nothing, as the
     selector's hours_since reads it (the fleet's fail-open).
+    An aspire the Mind sent for the goal and nothing has closed since (_unproven_send) holds it until
+    PENDING_PROOF_MINUTES after the send, while the body log's proof is awaited; then it is due again.
     """
     gid = goal.get("id")
     if not isinstance(gid, str) or not gid:
@@ -325,6 +391,9 @@ def due_at(goal, now, live_ids, source):
         lapse = _add_hours(claimed, hours)
         if lapse is not None and lapse > due:
             due = lapse
+    send = _unproven_send(goal)
+    if send is not None and _proof_window_end(send) > due:
+        due = _proof_window_end(send)
     return due
 
 
@@ -359,7 +428,9 @@ def pick(pairs, now):
 
 
 def goal_view(source, goal):
-    return {
+    """The goal as the `goal` line shows it. `sent` is there only when an aspire sent for it has no proof yet
+    and its wait has ended: the Mind may still find its entry in the body log and cite it."""
+    view = {
         "id": goal.get("id"),
         "title": goal.get("title"),
         "skill": goal.get("skill") or None,
@@ -367,6 +438,10 @@ def goal_view(source, goal):
         "recurring": bool(goal.get("recurring")),
         "source": source,
     }
+    send = _unproven_send(goal)
+    if send is not None:
+        view["sent"] = {"phrase": send[0], "at": _iso(send[1])}
+    return view
 
 
 def wait_seconds(next_due, now):
@@ -420,21 +495,22 @@ def wait(seconds):
         return 0
 
 
-def _run(argv, timeout, text=None, env=None):
+def _run(argv, timeout, text=None, env=None, cwd=None):
     """(exit code, output) of one script: its stdout and stderr together, the exit code None when it was
     killed for still running after `timeout` seconds. `text` is its stdin. Only temp files are held, never a
     pipe: subprocess.run's timeout waits on a pipe that an orphaned descendant keeps open, which on Windows
     never ends, so over a pipe the timeout fires on some boxes only (rb-101179, guard-4375). The output is
     read as UTF-8 with bad bytes replaced: the wrappers print UTF-8 on every platform (a bare text read uses
     the platform's code page, cp1252 on Windows), and a decode error would fail a record whose write had
-    already landed (g-374-2370). A script that cannot start raises OSError, which is the caller's to name."""
+    already landed (g-374-2370). `cwd` is where it runs (the body verb runs from the workspace root). A script
+    that cannot start raises OSError, which is the caller's to name."""
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as out, \
             tempfile.TemporaryFile("w+", encoding="utf-8") as stdin:
         stdin.write(text or "")
         stdin.seek(0)
         try:
             code = subprocess.run(argv, stdin=stdin, stdout=out, stderr=subprocess.STDOUT, env=env,
-                                  check=False, timeout=timeout).returncode
+                                  cwd=cwd, check=False, timeout=timeout).returncode
         except subprocess.TimeoutExpired:
             code = None
         out.seek(0)
@@ -668,11 +744,132 @@ def first_context():
     lines += [
         "",
         "NOW: choose what your character does first. With the Bash tool, send exactly one aspire, as YOUR BODY says.",
-        "Then record the goal it served:  bash core/scripts/character-record.sh --source <its source> <goal-id> done \"first aspire\"",
+        "Then record the goal it served, with the goal phrase your aspire sent:  "
+        "bash core/scripts/character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"",
         "Then run the loop, with a 600000 ms Bash timeout:  bash core/scripts/character-next.sh",
     ]
     print(_printable("\n".join(lines)))
     return 0
+
+
+# --- the body's proof ----------------------------------------------------------------------
+
+class _NoProof(Exception):
+    """The body log does not back a done: the message says why, and nothing is written."""
+
+
+def _entry_ref(ref):
+    """(logId, seq) of a --body-entry value `<logId>:<seq>`. A log id may hold a colon itself, so the seq is what
+    follows the last one. Raises _NoProof for a value that is not a log id and a whole seq of 1 or more."""
+    log_id, colon, seq = str(ref).rpartition(":")
+    if not colon or not LOG_ID_RE.match(log_id) or not re.fullmatch(r"[0-9]{1,18}", seq) or int(seq) < 1:
+        raise _NoProof(f"--body-entry {ref!r} is not <logId>:<seq>, the log id and the seq of one body-log entry "
+                       f"(the logId is on the log's cursor line, the seq on the entry)")
+    return log_id, int(seq)
+
+
+def _read_entry(log_id, seq):
+    """Entry `seq` of the body log `log_id`, as the body verb prints it from the workspace root:
+    `bash ../bin/body.sh log --since <seq - 1> --log-id <logId> --max 1`. Read whole and checked as body-log/v0
+    (its header, its count of entries, its cursor line), or _NoProof says why it is not that entry. The verb's
+    output and its error lines arrive together (_run), so the answer is found by its header line."""
+    if not (Path(PROJECT_ROOT) / BODY_VERB).is_file():
+        raise _NoProof(f"there is no body verb at {BODY_VERB} from the workspace root: this Mind is not on a "
+                       f"vessel, so no body log can be read")
+    try:
+        code, out = _run(bash_cmd(BODY_VERB, "log", "--since", seq - 1, "--log-id", log_id, "--max", 1),
+                         BODY_LOG_TIMEOUT_S, cwd=str(PROJECT_ROOT))
+    except (OSError, ValueError) as exc:  # the verb did not start, or (win32) bash_cmd refused the log id
+        raise _NoProof(f"the body verb could not be run: {type(exc).__name__}: {exc}") from None
+    if code is None:
+        raise _NoProof(f"the body verb gave no answer within {BODY_LOG_TIMEOUT_S} s")
+    if code != 0:
+        raise _NoProof(f"the body verb exited {code}: {' '.join(out.split())[-300:]}")
+    lines = [ln.rstrip("\r") for ln in out.split("\n")]
+    start = next((i for i, ln in enumerate(lines) if BODY_LOG_HEADER_RE.match(ln)), None)
+    if start is None:
+        raise _NoProof("the body verb's answer does not open with the body-log/v0 header")
+    count = int(BODY_LOG_HEADER_RE.match(lines[start]).group(1))
+    last = BODY_LOG_LAST_RE.match(lines[start + 1 + count]) if start + 1 + count < len(lines) else None
+    if not last:
+        raise _NoProof(f"the body verb's answer counts {count} entries and does not end with its cursor line")
+    if last.group(2) != log_id or last.group(5) != "false":
+        raise _NoProof(f"the body's log is no longer {log_id} (it answered as log {last.group(2)}, a new body "
+                       f"since), so that entry cannot be read")
+    if count == 0:
+        raise _NoProof(f"the body log {log_id} holds no entry at or after seq {seq}")
+    try:
+        entry = json.loads(lines[start + 1])
+    except ValueError:
+        raise _NoProof("the body verb printed an entry that is not JSON") from None
+    found = entry.get("seq") if isinstance(entry, dict) else None
+    if found != seq:
+        raise _NoProof(f"seq {seq} is no longer in the body log {log_id}, which keeps only its newest entries "
+                       f"(the first it holds after seq {seq - 1} is {found})")
+    return entry
+
+
+def _title_matches(entry, phrase):
+    """True when the entry's title is the phrase sent, whitespace aside, or, for a title the vessel cut to fit
+    (it ends in an ellipsis and the entry says truncated), a start of it TITLE_PREFIX_MIN_CHARS or more long."""
+    title, phrase = " ".join(str(entry.get("title") or "").split()), " ".join(phrase.split())
+    if title and title == phrase:
+        return True
+    if entry.get("truncated") is not True or not title.endswith(TITLE_ELLIPSIS):
+        return False
+    stem = title[:-len(TITLE_ELLIPSIS)].strip()
+    return len(stem) >= TITLE_PREFIX_MIN_CHARS and phrase.startswith(stem)
+
+
+def _check_entry(entry, send, log_id, seq):
+    """Raise _NoProof unless `entry` is the body's report that the aspire `send` was achieved: a goal entry,
+    outcome done, origin mind (every Mind aspire, and nothing else), titled with the phrase sent, written no
+    earlier than PROOF_SKEW_S before the send. Returns the entry's time as written."""
+    phrase, sent_at = send
+    where = f"entry {log_id}:{seq}"
+    if entry.get("kind") != "goal":
+        raise _NoProof(f"{where} is a {entry.get('kind')!r} entry, not a goal entry")
+    if entry.get("outcome") != "done":
+        raise _NoProof(f"{where} reads outcome {entry.get('outcome')!r}, not done: if the body failed or is stuck "
+                       f"on this goal, record failed")
+    if entry.get("origin") != "mind":
+        raise _NoProof(f"{where} has origin {entry.get('origin')!r}, not mind: it is not a goal the Mind aspired to")
+    if not _title_matches(entry, phrase):
+        raise _NoProof(f"{where} is titled {entry.get('title')!r}, not the aspire sent for this goal ({phrase!r})")
+    written = _when(entry.get("t"))
+    if written is None:
+        raise _NoProof(f"{where} has no time that reads as one ({entry.get('t')!r})")
+    if written < sent_at - timedelta(seconds=PROOF_SKEW_S):
+        raise _NoProof(f"{where} was written at {entry.get('t')}, before the aspire was sent at {_iso(sent_at)}: "
+                       f"it is an earlier aspire's")
+    return str(entry.get("t"))
+
+
+def _proof_note(goal, send, log_id, seq, written):
+    """The outcome_note a proven done writes: ONE evidence row when the goal declares exactly one verification
+    outcome (the vessel's seeded goals declare their title), which the closure-evidence check grades as MET; else
+    the same fact on one line with no row, because one body-log entry proves one act and never several outcomes,
+    and a row per outcome would claim the others met. The closure-would-block check (structural, no I/O) is run on
+    the row: it must pass, or the record refuses rather than write a row the counter would grade defective."""
+    phrase, sent_at = send
+    fact = (f"{log_id}:{seq} reads outcome done, origin mind, for the aspire \"{phrase.replace(chr(34), chr(39))}\" "
+            f"sent {_iso(sent_at)}Z; the body logged it done at {written}. "
+            f"Source: `bash {BODY_VERB} log --since {seq - 1} --log-id {log_id} --max 1`.")
+    row = PROOF_ROW_PREFIX + fact
+    verdict = _would_block(dict(goal, outcome_note=row), closure_path="complete_by", closer_role=CLOSER_ROLE)
+    if verdict["n_outcomes"] != 1:
+        return PROOF_LINE_PREFIX + fact
+    if verdict["would_block"]:
+        raise _NoProof(f"the evidence row built for this goal would not pass the closure-evidence check "
+                       f"({verdict['decision_path']}, {verdict['n_problems']} problem(s)), so it was not written")
+    return row
+
+
+def _note_is_ours(goal):
+    """True when the goal's outcome_note is empty or one this loop wrote (OWN_NOTE_PREFIXES): only such a note is
+    replaced. A note another writer left is never touched."""
+    note = goal.get("outcome_note")
+    return not isinstance(note, str) or not note.strip() or note.startswith(OWN_NOTE_PREFIXES)
 
 
 # --- the record ----------------------------------------------------------------------------
@@ -682,22 +879,41 @@ def _not_sent(goal_id, detail):
     return emit({"recorded": False, "state": "not-sent", "goal_id": goal_id, "detail": detail}, rc=RC_NOT_SENT)
 
 
-def record(goal_id, outcome, note, source=None):
-    """done: aspirations-complete-by.sh (a recurring goal advances lastAchievedAt and its counts,
-    a one-shot goal closes). failed: deferred_until FAILED_RETRY_MINUTES out. Then one
-    execution-diary line. One JSON line says what happened, and the exit code is the same fact:
+def _no_proof(goal_id, source, detail):
+    """A done the body log does not back: nothing was sent (RC_NO_PROOF)."""
+    return emit({"recorded": False, "state": "no-proof", "goal_id": goal_id, "source": source,
+                 "detail": f"{detail}. Nothing was written."}, rc=RC_NO_PROOF)
 
-      0 recorded           {"recorded": "done", "goal_id", "source", "wrote", "diary": true}
+
+def record(goal_id, outcome, note, source=None, body_entry=None):
+    """sent: the aspire the Mind just sent for the goal, `note` being its phrase, as the goal's body_aspire
+    {phrase, sent_at}; the picker then holds the goal PENDING_PROOF_MINUTES while the body's proof is awaited.
+    done: aspirations-complete-by.sh (a recurring goal advances lastAchievedAt and its counts, a one-shot goal
+    closes), sent with X-Mind-Body-Role character so the close counter can count it. With `body_entry`
+    (<logId>:<seq>), the body log's entry for the unproven send is read and checked (_read_entry, _check_entry)
+    and the evidence written as the goal's outcome_note first (_proof_note). Without it, a done is refused while
+    an unproven send's wait is open, and otherwise closes with no proof; a proof note this loop left from an
+    earlier cycle is first replaced by a no-proof line, so the counter never grades a stale proof.
+    failed: deferred_until FAILED_RETRY_MINUTES out. Then one execution-diary line. One JSON line says what
+    happened, and the exit code is the same fact:
+
+      0 recorded           {"recorded": "sent"|"done"|"failed", "goal_id", "source", "wrote", "diary": true},
+                           and "proof": "<logId>:<seq>" on a proven done
       3 nothing sent       {"recorded": false, "state": "not-sent", "goal_id", "detail"}: the queues
-                           could not be read, the goal is in no queue or in both, or the write could not start
-      4 diary line missing {"recorded": "done", "state": "diary-missing", ..., "diary": false, "detail"}:
+                           could not be read, the goal is in no queue or in both, a sent names no phrase, or the
+                           write could not start
+      4 diary line missing {"recorded": <outcome>, "state": "diary-missing", ..., "diary": false, "detail"}:
                            the goal write landed (a retry would close a recurring cycle twice)
-      5 outcome unknown    {"recorded": false, "state": "unknown", "goal_id", "source", "detail"}: the write
+      5 outcome unknown    {"recorded": false, "state": "unknown", "goal_id", "source", "detail"}: a write
                            timed out or exited non-zero. That does not prove nothing was written: rt_call
                            reports a reply it never got as exit 1, and the daemon can fail a write that landed.
+      6 no proof           {"recorded": false, "state": "no-proof", "goal_id", "source", "detail"}: a done the
+                           body log does not back (the entry is not the body's done for the aspire sent, or
+                           cannot be read, or no entry is cited while the wait is open). Nothing was sent.
 
     Whatever the code, a caller never repeats the act and never runs the record again: a write that may
-    have landed is checked by reading the store, which the next call of the loop does.
+    have landed is checked by reading the store, which the next call of the loop does. A no-proof done may be
+    recorded again once its cause is gone (the entry is in the log, or the wait has ended).
     `source` (world or agent, the queue character-next.sh named) picks the queue. Without it the id
     must name a goal in one queue only: the record never guesses between two goals."""
     try:
@@ -710,38 +926,91 @@ def record(goal_id, outcome, note, source=None):
     if len({s for s, _ in matches}) > 1:
         return _not_sent(goal_id, f"{goal_id} is a goal in both the world and the agent queue: run it again with "
                                   f"--source world or --source agent (character-next.sh named the source)")
-    source = matches[0][0]
+    source, goal = matches[0]
+    if outcome == "sent" and not note:
+        return _not_sent(goal_id, "a sent record names the aspire it sent: character-record.sh --source <source> "
+                                  f"{goal_id} sent \"<the goal phrase of your aspire>\"")
+    now = _now()
+    send = _unproven_send(goal)
+    proof, evidence = None, None
+    if outcome == "done" and body_entry is not None:
+        if send is None:
+            return _no_proof(goal_id, source, f"no aspire sent for {goal_id} waits for proof, so no body-log entry "
+                                              f"can prove it: after an aspire, record sent \"<its phrase>\"")
+        try:
+            log_id, seq = _entry_ref(body_entry)
+            written = _check_entry(_read_entry(log_id, seq), send, log_id, seq)
+            evidence = _proof_note(goal, send, log_id, seq, written)
+        except _NoProof as exc:
+            return _no_proof(goal_id, source, str(exc))
+        proof = f"{log_id}:{seq}"
+    elif outcome == "done":
+        if send is not None and now < _proof_window_end(send):
+            return _no_proof(goal_id, source, (
+                f"the aspire \"{send[0]}\" sent for {goal_id} at {_iso(send[1])} waits for the body's proof until "
+                f"{_iso(_proof_window_end(send))}: record done --body-entry <logId>:<seq> once your body log shows "
+                f"its goal entry with outcome done, or failed \"<why>\" if it shows failed or stuck"))
+        note_now = goal.get("outcome_note")
+        if isinstance(note_now, str) and note_now.strip() and _note_is_ours(goal):
+            evidence = (f"{NO_PROOF_PREFIX}character-record.sh recorded done at {_iso(now)}Z on the Mind's word, "
+                        f"citing no body-log entry.")
+    writes = []  # (argv, env, what it wrote), sent in order; each must succeed before the next is sent
+    window = dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S))
     try:
-        if outcome == "done":
+        if outcome == "sent":
+            value = json.dumps({"phrase": note, "sent_at": _iso(now)}, ensure_ascii=False)
+            writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
+                                    "body_aspire", value), window, f"body_aspire sent_at {_iso(now)}"))
+        elif outcome == "done":
+            told = []  # what the complete-by label adds: a note left alone, an aspire closed with no proof
+            if evidence is not None and _note_is_ours(goal):
+                what = f"outcome_note (proof {proof})" if proof else "outcome_note (no proof)"
+                writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
+                                        "outcome_note", evidence), window, what))
+            elif evidence is not None:
+                told.append("outcome_note left as another writer wrote it")
+            if proof is None and send is not None:
+                told.append(f"no proof for the aspire sent {_iso(send[1])}")
             head = (SCRIPTS / "aspirations-complete-by.sh", goal_id, AGENT_NAME, "--source", source)
-            wrote = "complete-by"
+            closer = dict(window, BODY_ROLE=CLOSER_ROLE)
             try:
-                cmd = bash_cmd(*head, *(("--key-finding", note) if note else ()))
+                cmd, what = bash_cmd(*head, *(("--key-finding", note) if note else ())), "complete-by"
             except ValueError:  # win32 only: bash_cmd refuses a note Windows would corrupt in transit
-                cmd, wrote = bash_cmd(*head), "complete-by, the note in the diary line only"
+                cmd, what = bash_cmd(*head), "complete-by, the note in the diary line only"
+            writes.append((cmd, closer, ", ".join([what, *told])))
         else:
-            until = _iso(_now() + timedelta(minutes=FAILED_RETRY_MINUTES))
-            cmd = bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
-                           goal_id, "deferred_until", until)
-            wrote = f"deferred_until {until}"
+            until = _iso(now + timedelta(minutes=FAILED_RETRY_MINUTES))
+            writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
+                                    goal_id, "deferred_until", until), window, f"deferred_until {until}"))
     except ValueError as exc:  # win32 only: bash_cmd refuses an argument Windows would corrupt
         return _not_sent(goal_id, f"the {outcome} write for {goal_id} was not sent: {exc}")
-    try:
-        code, text = _run(cmd, WRITE_TIMEOUT_S, env=dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S)))
-    except OSError as exc:  # the script did not start
-        return _not_sent(goal_id, f"the {outcome} write for {goal_id} could not be started: {type(exc).__name__}: {exc}")
-    if code != 0:
-        how = f"did not finish within {WRITE_TIMEOUT_S} s" if code is None else f"exited {code}"
-        return emit({"recorded": False, "state": "unknown", "goal_id": goal_id, "source": source,
-                     "detail": f"the {outcome} write for {goal_id} {how}, so the goal may or may not be written: "
-                               f"{' '.join(text.split())[-600:]}"}, rc=RC_UNKNOWN)
-    landed, why = _diary({"entry_type": "decision", "goal_id": goal_id,
-                          "content": f"character-record: {outcome} ({wrote}): {note}".rstrip(": ")})
-    if not landed:
-        return emit({"recorded": outcome, "state": "diary-missing", "goal_id": goal_id, "source": source,
-                     "wrote": wrote, "diary": False,
+    landed = []
+    for argv, env, what in writes:
+        try:
+            code, text = _run(argv, WRITE_TIMEOUT_S, env=env)
+        except OSError as exc:  # the script did not start
+            if not landed:
+                return _not_sent(goal_id, f"the {outcome} write for {goal_id} could not be started: "
+                                          f"{type(exc).__name__}: {exc}")
+            code, text = 127, f"{type(exc).__name__}: {exc}"
+        if code != 0:
+            how = f"did not finish within {WRITE_TIMEOUT_S} s" if code is None else f"exited {code}"
+            before = f" ({', '.join(landed)} landed before it)" if landed else ""
+            return emit({"recorded": False, "state": "unknown", "goal_id": goal_id, "source": source,
+                         "detail": f"the {outcome} write for {goal_id} {how}, so the goal may or may not be "
+                                   f"written{before}: {' '.join(text.split())[-600:]}"}, rc=RC_UNKNOWN)
+        landed.append(what)
+    wrote = ", ".join(landed)
+    entry = {"entry_type": "decision", "goal_id": goal_id,
+             "content": f"character-record: {outcome} ({wrote}): {note}".rstrip(": ")}
+    landed_diary, why = _diary(entry)
+    row = {"recorded": outcome, "goal_id": goal_id, "source": source, "wrote": wrote}
+    if proof:
+        row["proof"] = proof
+    if not landed_diary:
+        return emit({**row, "state": "diary-missing", "diary": False,
                      "detail": f"the goal write landed, the diary line did not ({why})"}, rc=RC_DIARY_MISSING)
-    return emit({"recorded": outcome, "goal_id": goal_id, "source": source, "wrote": wrote, "diary": True})
+    return emit({**row, "diary": True})
 
 
 def main(argv=None):
@@ -753,9 +1022,13 @@ def main(argv=None):
     rec = sub.add_parser("record")
     rec.add_argument("--source", choices=("world", "agent"), default=None)
     rec.add_argument("goal_id")
-    rec.add_argument("outcome", choices=("done", "failed"))
+    rec.add_argument("--body-entry", default=None, metavar="<logId>:<seq>",
+                     help="on done: the body log's goal entry that proves the aspire sent for the goal")
+    rec.add_argument("outcome", choices=("sent", "done", "failed"))
     rec.add_argument("note", nargs="?", default="")
     args = parser.parse_args(argv)
+    if args.cmd == "record" and args.body_entry is not None and args.outcome != "done":
+        parser.error("--body-entry goes with done only")
     if args.cmd == "next":
         return decide(args.peek)
     if args.cmd == "first":
@@ -771,7 +1044,7 @@ def main(argv=None):
             return error(f"{type(exc).__name__}: {exc}")
     if not AGENT_DIR:
         return _not_sent(args.goal_id, "no agent is bound (MIND_AGENT is not set), so no goal can be recorded")
-    return record(args.goal_id, args.outcome, " ".join(args.note.split()), args.source)
+    return record(args.goal_id, args.outcome, " ".join(args.note.split()), args.source, args.body_entry)
 
 
 if __name__ == "__main__":

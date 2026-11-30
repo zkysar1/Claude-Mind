@@ -713,6 +713,13 @@ def do_run(args) -> int:
             result_json = {}
         verdict = result_json.get("verdict") or ("error" if proc.returncode else "unknown")
         detail = (proc.stderr or "").strip()[-500:] or f"rc={proc.returncode}"
+    except subprocess.TimeoutExpired as exc:
+        # The child's stderr up to the kill carries its phase lines; the bare
+        # exception text drops them. It is bytes here even under text=True.
+        partial = exc.stderr or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", "replace")
+        detail = f"timed out after {exc.timeout:g}s | stderr: {partial.strip()[-400:]}"
     except Exception as exc:
         detail = str(exc)[:500]
 

@@ -41,17 +41,36 @@ every such unit failed before it tested anything.
 So does goal-run-number.sh, which iteration-close.sh do_verify runs to number
 the close for the world's post-verify hook (g-115-11665). The wrapper could not
 open its own .py, so the hook got no run number and reported nothing.
+
+The note and filing writers inherit it too (g-115-11665): closure-evidence-write.sh,
+aspirations-update-goal.sh and aspirations-add-goal.sh opened their .py helpers through
+the /c/... form, so a worker Body's note and filing went out unsigned and the
+stale-narrative gate never ran. iteration-commit.sh opened its append-only stub guard the
+same way, so a goal commit recorded the deletion of rows a stub had lost. So did
+liveness-check.sh (its engine) and escalation-target.sh (its resolver, through the environment),
+and pending-deploys-gate.sh (its deploy tracker, which its fast exit reads as nothing pending),
+recovery-yank-reverse.sh and state-mismatch-landing.sh (their yank helpers), and the evict and
+vacuum ticks (their config probes, which resolve a read error to disabled), and
+worker-ref-consume.sh (its carry ledger, merge audit and retire gate).
 """
 import json
 import os
 import subprocess
 import sys
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from _bash_helpers import BASH
 from test_check_no_ownership_flag import GATE_SH, READ_GET, _repo_with
+import test_append_only_stub_guard as stubguard
+import test_body_stamp as bodystamp
+import test_recovery_yank as recoveryyank
+import test_worker_ref_consume as wrc
+from test_worker_ref_consume import aged, fwstore_repo, repo  # noqa: F401  (fixtures, not tests)
+import test_worker_closure_evidence as cew
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 
@@ -308,3 +327,325 @@ def test_goal_run_number_wrapper_opens_its_py_with_the_variable_inherited():
     assert "can't open file" not in out, out
     assert r.returncode == 0, out
     assert "Print the run ordinal for a goal." in r.stdout, out
+
+
+# The note and filing writers (). closure-evidence-write.sh,
+# aspirations-update-goal.sh and aspirations-add-goal.sh built the path of
+# _body_stamp.py, and for the closure writer three more helpers, from `cd ... && pwd`,
+# the /c/... form. iteration-close.sh runs them with the variable inherited, so Windows
+# python opened C:\c\...: a worker Body's note and filing went out unsigned, and the
+# stale-narrative gate never ran. Each test drives the REAL script, staged beside stubs
+# for its daemon calls, with the variable SET, and asserts on what was written.
+_LOOP_WORKER_ENV = {**bodystamp.WORKER_ENV, "MSYS_NO_PATHCONV": "1"}
+
+_GATE_STUB = "import os, sys\nopen(os.environ['CEW_GATE_MARK'], 'w').write('ran')\nsys.exit(0)\n"
+
+
+def test_closure_writer_opens_its_python_helpers_with_the_variable_inherited(tmp_path):
+    # Three doors in one run, each with its own failure shape: the stale-source gate
+    # (its stub leaves a marker), the normalization that drops this Body's own line from
+    # the middle of a narrative, and the signature appended at the end.
+    script = cew._stage(tmp_path)
+    (script.parent / "_body_stamp.py").write_text(
+        (SCRIPTS / "_body_stamp.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (script.parent / "stale-summary-source-gate.py").write_text(_GATE_STUB, encoding="utf-8")
+    note = tmp_path / "n.txt"
+    note.write_bytes(
+        f"OUTCOME 1: MET. measured.\n{bodystamp.NOTE_LINE}\nsecond paragraph".encode("utf-8"))
+    env = {**cew._env(tmp_path), **_LOOP_WORKER_ENV, "CEW_GATE_MARK": str(tmp_path / "gate-ran")}
+    proc = subprocess.run(
+        [BASH, script.as_posix(), "--goal", cew.GID, "--source", "world",
+         "--summary-file", str(note), "--prefix", "[worker-loop] close:"],
+        capture_output=True, text=True, env=env, timeout=120)
+    out = proc.stdout + proc.stderr
+    assert "can't open file" not in out, out
+    assert (tmp_path / "gate-ran").exists(), "python never opened the stale-source gate: " + out
+    writes = cew._note_writes(tmp_path)
+    assert len(writes) == 1, out
+    value = writes[0][writes[0].index("outcome_note") + 1]
+    assert value == "OUTCOME 1: MET. measured.\nsecond paragraph\n\n" + bodystamp.NOTE_LINE, out
+
+
+def test_closure_writer_archives_a_superseded_note_with_the_variable_inherited(tmp_path):
+    # A recurring supersede over the shrink floor archives the prior note through
+    # closure-note-archive.py before it writes: the one helper the other test never reaches.
+    script = cew._stage_floor(tmp_path)
+    prior = "P" * 6000
+    proc, calls = cew._run_floor(tmp_path, script, "S" * 300, cew._marked(prior, ach=4),
+                                 achieved=5, extra={"MSYS_NO_PATHCONV": "1"})
+    out = proc.stdout + proc.stderr
+    assert "can't open file" not in out, out
+    assert proc.returncode == 0, out
+    assert len(calls) == 2, f"the archive was never made, so the override never followed: {out}"
+    assert prior in cew._archive_file(tmp_path).read_text(encoding="utf-8")
+
+
+def test_update_goal_signs_a_worker_note_with_the_variable_inherited(tmp_path):
+    proc, sent = bodystamp._update(
+        tmp_path, ["--source", "world", "g-1-01", "progress_note", "measured it"],
+        _LOOP_WORKER_ENV)
+    assert "can't open file" not in proc.stderr, proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert sent == "measured it\n\n" + bodystamp.NOTE_LINE
+
+
+def test_add_goal_signs_a_worker_filing_with_the_variable_inherited(tmp_path):
+    proc, sent = bodystamp._file(tmp_path, bodystamp.FILING, worker=True,
+                                 env_extra={"MSYS_NO_PATHCONV": "1"})
+    assert "can't open file" not in proc.stderr, proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(sent)["description"] == "Case C: machine-local.\n\n" + bodystamp.FILING_LINE
+
+
+# iteration-commit.sh (). iteration-close.sh runs it with the variable
+# inherited and calls it through the /c/... spelling of SCRIPT_DIR, so the dirname of its
+# own BASH_SOURCE reached python unconverted: python could not open the append-only stub
+# guard, the fallback read that as "nothing to leave out", and a goal commit recorded the
+# deletion of the rows a stub had lost. The test asserts on the committed store.
+def test_goal_commit_runs_the_stub_guard_with_the_variable_inherited(tmp_path):
+    store = stubguard._goal_store("agent-changelog")
+    head = stubguard._rows(5)
+    repo, shim = stubguard._goal_commit_repo(tmp_path, head, store)
+    new = stubguard._rows(1, start=10_000, tag="new")
+    stubguard._write(repo, store, new)  # the stub: it lost the rows HEAD holds
+    env = stubguard._hermetic_env(MIND_AGENT="alpha", PYTHONPATH=str(stubguard.CORE_SCRIPTS),
+                                  MSYS_NO_PATHCONV="1")
+    # --repo in the native spelling, as _platform.sh gives iteration-close.sh's PROJECT_ROOT.
+    r = subprocess.run(
+        [BASH, stubguard._to_bash_path(shim), "--goal-id", "g-test-sg-01", "--title",
+         "Apply: stub guard", "--outcome", "deep", "--repo", repo.as_posix()],
+        env=env, capture_output=True, text=True, timeout=120)
+    out = r.stdout + r.stderr
+    assert "can't open file" not in out, out
+    assert r.returncode == 0, out
+    assert f"REPAIRED {store}" in r.stderr, out
+    assert stubguard._rows_of(stubguard._git(repo, "show", f"HEAD:{store}")) == stubguard._canon(head + new)
+
+
+# liveness-check.sh and escalation-target.sh (). Both reach python with a
+# path built from `cd ... && pwd` (the /c/... form): liveness-check.sh as the argv of its
+# engine, escalation-target.sh through the environment (ET_DIR, ET_WORLD). With the
+# variable inherited the engine was never opened (rc=2, no verdict) and the resolver was
+# never imported (the wrapper answered its fallback target). The engines are stubs: the
+# seam under test is the path, and each stub answers only if python could open it.
+def _stage_stub_paths(tmp_path):
+    core = tmp_path / "core" / "scripts"
+    core.mkdir(parents=True)
+    (core / "_paths.sh").write_text(
+        'PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"\n'
+        'WORLD_PATH="$PROJECT_ROOT/world"\n'
+        'python3() { "$PY_REAL" "$@"; }\n', encoding="utf-8", newline="\n")
+    return core
+
+
+def test_liveness_check_opens_its_engine_with_the_variable_inherited(tmp_path):
+    core = _stage_stub_paths(tmp_path)
+    (core / "liveness-check.sh").write_bytes((SCRIPTS / "liveness-check.sh").read_bytes())
+    (core / "team-state-read.sh").write_text(
+        "#!/usr/bin/env bash\necho 2026-01-01T00:00:00\n", encoding="utf-8", newline="\n")
+    (core / "liveness_check.py").write_text(
+        "import json\nprint(json.dumps({'verdict': 'alive', 'engine': 'stub'}))\n",
+        encoding="utf-8", newline="\n")
+    r = subprocess.run(
+        [BASH, (core / "liveness-check.sh").as_posix(), "--agent", "alpha", "--json"],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
+        env={**_inherited_env(), "PY_REAL": sys.executable})
+    out = r.stdout + r.stderr
+    assert "can't open file" not in out, out
+    assert r.returncode == 0, out
+    assert json.loads(r.stdout)["engine"] == "stub", out
+
+
+_STUB_RESOLVER = (
+    "import os\n"
+    "def resolve(core_root, world, agent_dir):\n"
+    "    if world is not None and not os.path.isdir(world):\n"
+    "        raise SystemExit('world is not a directory: %s' % world)\n"
+    "    return 'asp-999', 'resolved:stub'\n"
+    "def source_flag(asp, world, agent_dir):\n"
+    "    return 'world'\n")
+
+
+@pytest.mark.parametrize("shape", ["default", "world-dir"])
+def test_escalation_target_imports_its_resolver_with_the_variable_inherited(tmp_path, shape):
+    core = _stage_stub_paths(tmp_path)
+    (core / "escalation-target.sh").write_bytes((SCRIPTS / "escalation-target.sh").read_bytes())
+    (core / "_escalation_target.py").write_text(_STUB_RESOLVER, encoding="utf-8", newline="\n")
+    (core / "_paths.py").write_text("AGENT_DIR = CORE_ROOT = WORLD_DIR = None\n",
+                                    encoding="utf-8", newline="\n")
+    world = tmp_path / "world"
+    world.mkdir()
+    # The world-dir door: a caller hands the world in the /c/... spelling its own pwd gave.
+    args = ["--json"] if shape == "default" else ["--world-dir", _msys_spelling(world), "--json"]
+    r = subprocess.run([BASH, (core / "escalation-target.sh").as_posix(), *args],
+                       cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
+                       env={**_inherited_env(), "PY_REAL": sys.executable})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert json.loads(r.stdout)["resolved_via"] == "resolved:stub", out
+
+
+# pending-deploys-gate.sh (). iteration-close.sh runs it with the variable
+# inherited, and it opens the deploy tracker through the /c/... spelling of its own
+# directory. Python could not open it, and the fast exit reads that as "nothing pending":
+# the gate answered {"checked":0,...} on every close and never refused one. The tracker
+# is a stub that reports one pending deploy and verifies it; the assertion is that the
+# gate checked and cleared it.
+_STUB_TRACKER = (
+    "import json, sys\n"
+    "a = sys.argv[1:]\n"
+    "if 'has-pending' in a:\n"
+    "    sys.exit(0)\n"
+    "if 'list' in a:\n"
+    "    print(json.dumps([{'repo': 'acme/widget', 'sha': 'abcdef1234567', 'dir': '', 'goal_id': 'g-1-01'}]))\n"
+    "    sys.exit(0)\n"
+    "if 'resolve' in a:\n"
+    "    print(json.dumps({'status': 'verified'}))\n"
+    "    sys.exit(0)\n"
+    "sys.exit(2)\n")
+
+
+def test_pending_deploys_gate_opens_its_tracker_with_the_variable_inherited(tmp_path):
+    core = _stage_stub_paths(tmp_path)
+    for name in ("pending-deploys-gate.sh", "_argv_strict.sh"):
+        (core / name).write_bytes((SCRIPTS / name).read_bytes())
+    (core / "pending-deploys.py").write_text(_STUB_TRACKER, encoding="utf-8", newline="\n")
+    r = subprocess.run(
+        [BASH, (core / "pending-deploys-gate.sh").as_posix(), "--agent", "alpha", "--goal", "g-1-01"],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
+        env={**_inherited_env(), "PY_REAL": sys.executable})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    verdict = json.loads(r.stdout.strip().splitlines()[-1])
+    assert (verdict["checked"], verdict["cleared"]) == (1, 1), out
+
+
+# recovery-yank-reverse.sh and state-mismatch-landing.sh (). The landing runs
+# under iteration-close.sh with the variable inherited and starts the reversal, so both
+# opened their python helpers through the /c/... spelling: the reversal's gates read an
+# unopenable helper as "preconditions not met", and the landing printed "No recovery-gate
+# yank on record" over a yank that did happen. The sandbox is the one test_recovery_yank
+# builds, and the test process carries the variable to its children.
+def test_yank_reversal_restores_running_with_the_variable_inherited(tmp_path, monkeypatch):
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    started = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    root, adir = recoveryyank._sandbox(tmp_path, entries=[recoveryyank._recent_yank()],
+                                       binding_started=started)
+    # The reversal clears the stop-reason latch through a fail-open call whose output goes to /dev/null
+    # (stop-reason-record.py --clear), so a helper python cannot open leaves no trace but a latch that
+    # stays set. Planted here so that trace is read.
+    latch = adir / "session" / "last-stop-reason"
+    latch.write_text("planted by the test", encoding="utf-8")
+    r = recoveryyank._run_reverse(root)
+    out = r.stdout + r.stderr
+    assert "can't open file" not in out, out
+    assert r.returncode == 0, out
+    state = (adir / "session" / "agent-state").read_text(encoding="utf-8").strip()
+    assert state == "RUNNING", out
+    assert not latch.exists(), "the reversal left the stop-reason latch standing: " + out
+
+
+def test_state_mismatch_landing_names_the_yank_with_the_variable_inherited(tmp_path, monkeypatch):
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    # A yank of ANOTHER sid: this session cannot reverse it, so the landing classifies it.
+    root, _ = recoveryyank._sandbox(tmp_path, entries=[recoveryyank._recent_yank()])
+    r = recoveryyank._run_landing(root, sid=recoveryyank.OTHER_SID)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "demoted this agent" in r.stdout, r.stdout
+    assert "No recovery-gate yank on record" not in r.stdout, r.stdout
+
+
+# aspirations-evict-tick.sh and history-vacuum-tick.sh (). iteration-close.sh
+# runs both ticks with the variable inherited. Each reads its config through python and
+# resolves ANY read error to "disabled", and each opened that python through the /c/...
+# spelling: the probe failed, the tick exited 0, and neither the eviction nor the vacuum
+# ever ran. The engines are stubs; the test asserts the stub ran, which is the only proof
+# that python opened the path.
+_STUB_EVICTOR = "print('evictor stub ran')\n"
+
+
+def test_evict_tick_reads_its_config_and_runs_its_evictor_with_the_variable_inherited(tmp_path):
+    core = _stage_stub_paths(tmp_path)
+    (core / "aspirations-evict-tick.sh").write_bytes((SCRIPTS / "aspirations-evict-tick.sh").read_bytes())
+    (core / "aspirations-evict-completed.py").write_text(_STUB_EVICTOR, encoding="utf-8", newline="\n")
+    cfg = tmp_path / "core" / "config"
+    cfg.mkdir(parents=True)
+    (cfg / "aspirations.yaml").write_text(
+        "aspirations_eviction:\n  enabled: true\n  interval_hours: 24\n  age_days: 3\n  apply: false\n",
+        encoding="utf-8", newline="\n")
+    r = subprocess.run([BASH, (core / "aspirations-evict-tick.sh").as_posix()],
+                       cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
+                       env={**_inherited_env(), "PY_REAL": sys.executable})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    log = tmp_path / "core" / "logs" / "aspirations-evict-tick.log"
+    stamp = tmp_path / "core" / "logs" / ".aspirations-evict-last-run"
+    for _ in range(100):  # the run is backgrounded: its stamp lands after its log
+        if stamp.exists():
+            break
+        time.sleep(0.25)
+    assert stamp.exists(), "the tick resolved to disabled and never ran its evictor: " + out
+    assert log.read_text(encoding="utf-8").count("evictor stub ran") == 2, log.read_text(encoding="utf-8")
+
+
+_STUB_VACUUM = (
+    "import sys\n"
+    "if '--config-probe' in sys.argv:\n"
+    "    print('true 24 2 6')\n"
+    "    sys.exit(0)\n"
+    "if '--base-dir' in sys.argv:\n"
+    "    open(sys.argv[sys.argv.index('--base-dir') + 1] + '/.history/ran', 'w').write('ran')\n"
+    "    sys.exit(0)\n"
+    "sys.exit(2)\n")
+
+
+def test_history_vacuum_tick_reads_its_config_and_runs_its_entry_with_the_variable_inherited(tmp_path):
+    core = _stage_stub_paths(tmp_path)
+    (core / "history-vacuum-tick.sh").write_bytes((SCRIPTS / "history-vacuum-tick.sh").read_bytes())
+    (core / "history_vacuum_archive.py").write_text(_STUB_VACUUM, encoding="utf-8", newline="\n")
+    base = tmp_path / "base"
+    (base / ".history").mkdir(parents=True)
+    r = subprocess.run([BASH, (core / "history-vacuum-tick.sh").as_posix(), base.as_posix()],
+                       cwd=str(tmp_path), capture_output=True, text=True, timeout=120,
+                       env={**_inherited_env(), "PY_REAL": sys.executable,
+                            "HISTORY_VACUUM_TICK_SYNC": "1",
+                            "HISTORY_VACUUM_TICK_LOG": str(tmp_path / "vacuum.log")})
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert (base / ".history" / "ran").exists(), "the tick resolved to disabled and never ran its entry: " + out
+    assert (base / ".history" / ".vacuum-last-run").exists(), out
+
+
+# worker-ref-consume.sh (). iteration-close.sh runs its --check with the variable
+# inherited, and the script built every helper path from `cd ... && pwd` (the /c/... form).
+# Measured by running test_worker_ref_consume.py whole with the variable exported: five tests
+# failed, all on a helper python could not open (the carry ledger read UNREADABLE, the merge
+# audit UNMEASURED, the retire gate refused). These two reuse its fixtures and its assertions.
+def test_consume_check_reads_its_carry_ledger_and_audit_with_the_variable_inherited(
+        fwstore_repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    block, lines, merge_at = wrc._fwstore_block(fwstore_repo["work"], "sid-overwrite", tmp_path)
+    assert "UNREADABLE" not in block, block
+    assert any(f"audit {wrc.STORE}: NOT CLEARED" in ln for ln in lines[:merge_at]), block
+
+
+def test_consume_retire_runs_its_real_gate_with_the_variable_inherited(aged, tmp_path, monkeypatch):
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    aged["make"](3 * wrc.DAY, "sid-dead")
+    r = wrc._consume(aged["work"], "--retire", "refs/workers/alpha/sid-dead",
+                     env=wrc._real_gate_env(tmp_path, "stale"))
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "sid-dead" not in wrc._remote_refs(aged["work"])
+
+
+def test_consume_report_resolves_its_default_repo_with_the_variable_inherited(repo, monkeypatch):
+    # The loop and the reducer call worker-ref-consume.sh with no --repo, so REPO is PROJECT_ROOT in the
+    # /c/... form _paths.sh gives it (). The tests above hand it a native --repo, which a
+    # conversion cannot tell from none. Native git answers "not a git repository" to the /c/... form
+    # under the variable, and the report then names no carrier at all.
+    monkeypatch.setenv("MSYS_NO_PATHCONV", "1")
+    r = wrc._run([BASH, wrc.CONSUME.as_posix(), "--json"],
+                 env={"ITERATION_PUSH_REPO": _msys_spelling(repo["work"])})
+    assert r.returncode == 0, r.stderr + r.stdout
+    by_sid, _ = wrc._refs_by_sid(r.stdout)
+    assert {"sid-aaaa", "sid-bbbb"} <= set(by_sid), r.stdout + r.stderr

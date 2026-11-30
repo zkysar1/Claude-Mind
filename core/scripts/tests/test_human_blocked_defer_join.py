@@ -877,8 +877,12 @@ def test_goal_leg_carries_the_closer(monkeypatch):
 
 @pytest.mark.parametrize("who,expect", [
     ("alpha", True), ("Alpha worker Body bd98eded", True), ("bravo", True),
+    ("bravo-on-behalf-of-user", True), ("alpha-on-behalf-of-user-2026-07-28", True),
+    ("alpha-reclaim-lane-q-unchallenged-default-action", True),
     ("owner", False), ("owner via alpha relay", False), ("user", False),
-    ("", False), (None, False), ("alphabet soup", False)])
+    ("owner-via-bravo-chat-20260910", False),
+    ("owner-delegated-bravo-verified-by-zeta", False),
+    ("", False), (None, False), ("alphabet soup", False), ("alphabet-soup", False)])
 def test_the_answerer_is_an_agent_only_when_its_first_word_names_one(who, expect):
     assert hbdj._answered_by_agent(who, {"alpha", "bravo"}) is expect
 
@@ -901,7 +905,22 @@ def test_a_goal_carried_agent_closure_is_not_a_human_answer(monkeypatch, capsys)
     assert set(_sig(res, "g-1")) == {"pq_closed_by_agent"}
 
 
-@pytest.mark.parametrize("who", ["owner", "owner via alpha relay", ""])
+@pytest.mark.parametrize("who", [
+    "bravo-on-behalf-of-user", "alpha-on-behalf-of-user-2026-07-28",
+    "alpha-reclaim-lane-q-unchallenged-default-action"])
+def test_a_hyphen_decorated_agent_closure_is_not_a_human_answer(monkeypatch, capsys, who):
+    """The closers the live store holds: 119 of 286 closed questions carried one of these
+    (measured 2026-11-29, g-115-11645). A whitespace word keeps `-` inside it, so the
+    roster never matched and every one read as a human grant."""
+    goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
+    pq = {"pq-real": hbdj._Status("answered", who)}
+    _, res = _run(monkeypatch, capsys, goals, pq=pq)
+    assert set(_sig(res, "g-1")) == {"pq_closed_by_agent"}
+    assert res["deterministic_count"] == 0 and res["close_artifact_count"] == 1
+
+
+@pytest.mark.parametrize("who", ["owner", "owner via alpha relay", "",
+                                 "owner-via-bravo-chat-20260910"])
 def test_a_principal_or_unnamed_closure_still_reports_a_human_answer(monkeypatch, capsys, who):
     goals = [_goal("g-1", "human_blocked: relay_down per pq-real.")]
     pq = {"pq-real": hbdj._Status("answered", who)}

@@ -40,6 +40,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
 
 EVICTOR="$SCRIPT_DIR/aspirations-evict-completed.py"
+# Hand python native paths (): iteration-close.sh runs this tick with MSYS_NO_PATHCONV=1
+# inherited, so the /c/... form _paths.sh gives PROJECT_ROOT and SCRIPT_DIR is not converted. The config
+# probe then fails and resolves to disabled, and eviction never runs. No cygpath off Windows.
+TICK_CFG_PATH="$PROJECT_ROOT/core/config/aspirations.yaml"
+if command -v cygpath >/dev/null 2>&1; then
+    EVICTOR="$(cygpath -m "$EVICTOR")"
+    TICK_CFG_PATH="$(cygpath -m "$TICK_CFG_PATH")"
+fi
 LOG="${CORE_ROOT:-$SCRIPT_DIR/..}/logs/aspirations-evict-tick.log"
 STAMP="${CORE_ROOT:-$SCRIPT_DIR/..}/logs/.aspirations-evict-last-run"
 LOCKDIR="${CORE_ROOT:-$SCRIPT_DIR/..}/logs/.aspirations-evict-lock"
@@ -48,7 +56,7 @@ mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
 # --- Config probe (single python read; fail-SAFE to disabled) ----------------
 # guard-879: forward resolved paths explicitly; heredoc python has no __file__.
 export MIND_WORLD="${WORLD_PATH:-}" MIND_META="${META_PATH:-}"
-probe="$(TICK_CFG="$PROJECT_ROOT/core/config/aspirations.yaml" python3 - <<'PY' 2>/dev/null || echo "false 24 3 false"
+probe="$(TICK_CFG="$TICK_CFG_PATH" python3 - <<'PY' 2>/dev/null || echo "false 24 3 false"
 import os, yaml
 try:
     cfg = yaml.safe_load(open(os.environ["TICK_CFG"], encoding="utf-8"))

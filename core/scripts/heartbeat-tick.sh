@@ -280,7 +280,13 @@ if [ -n "${MIND_SID:-}" ]; then
         _HB_BASE="$(cd "$PROJECT_ROOT" && git merge-base HEAD origin/main)" \
             || { echo "[heartbeat-tick] main_base not published (carrier written without it; git's message is above)" >&2
                  _HB_BASE=""; }
-        [[ "$_HB_BASE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || _HB_BASE=""
+        # SPELL LETTERS OUT in the value checks below (). bash =~
+        # follows the locale's collation, so under en_US.UTF-8 on Git Bash a
+        # range such as [a-z] also matches uppercase and accented letters. A
+        # listed character matches only itself and needs no LC_ALL=C subshell
+        # on this per-call path.
+        _HB_LOWER='abcdefghijklmnopqrstuvwxyz'
+        [[ "$_HB_BASE" =~ ^([0-9abcdef]{40}|[0-9abcdef]{64})$ ]] || _HB_BASE=""
         # : publish the HARNESS this Body runs in ("claude-code" or
         # "zakcode"), resolved by _runtime.sh rt_judge_provenance in this
         # process. The HIGH-goal pace forecast counts the live workers of each
@@ -288,7 +294,7 @@ if [ -n "${MIND_SID:-}" ]; then
         # definitions out of the tick. EMPTY IS THE SAFE DIRECTION, as for the
         # fields above: a carrier with no harness is counted under no harness.
         _HB_HARNESS="$(source "$(dirname "$0")/_runtime.sh" && rt_judge_provenance && printf '%s' "$RT_JUDGE_HARNESS")" || _HB_HARNESS=""
-        [[ "$_HB_HARNESS" =~ ^[a-z-]{0,32}$ ]] || _HB_HARNESS=""
+        [[ "$_HB_HARNESS" =~ ^[${_HB_LOWER}-]{0,32}$ ]] || _HB_HARNESS=""
         # : publish PROGRESS beside liveness. `ts` says this Body is
         # ticking; only the stamp says it is working, because interruptible-sleep.sh
         # ticks every minute through an idle day. Progress is the later of the
@@ -305,7 +311,9 @@ if [ -n "${MIND_SID:-}" ]; then
         # A stamp written in Windows text mode ends in CRLF: drop the CR so the kind still matches.
         _HB_PROG_KIND="${_HB_PROG_KIND%$'\r'}"
         if [ -f "$_HB_BODY_DIR/body-manifest.yaml" ]; then
-            _hb_re_role="^role:[[:space:]]*['\"]?([a-z]{1,16})"
+            # The value must end at a quote, a space or the line end, so a
+            # mixed-case value is refused rather than cut at its first capital.
+            _hb_re_role="^role:[[:space:]]*['\"]?([${_HB_LOWER}]{1,16})(['\"[:space:]]|\$)"
             _hb_re_started="^started_at:[[:space:]]*['\"]?([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
             while IFS= read -r _hb_line || [ -n "$_hb_line" ]; do
                 if [[ "$_hb_line" =~ $_hb_re_role ]]; then
@@ -317,7 +325,7 @@ if [ -n "${MIND_SID:-}" ]; then
         fi
         [[ "$_HB_PROG_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] \
             || { _HB_PROG_AT=""; _HB_PROG_KIND=""; }
-        [[ "$_HB_PROG_KIND" =~ ^[a-z]{1,16}$ ]] || _HB_PROG_KIND=""
+        [[ "$_HB_PROG_KIND" =~ ^[${_HB_LOWER}]{1,16}$ ]] || _HB_PROG_KIND=""
         if [ -n "$_HB_STARTED" ] && { [ -z "$_HB_PROG_AT" ] || [[ "$_HB_STARTED" > "$_HB_PROG_AT" ]]; }; then
             _HB_PROG_AT="$_HB_STARTED"; _HB_PROG_KIND="start"
         fi
@@ -336,7 +344,7 @@ if [ -n "${MIND_SID:-}" ]; then
             read -r _HB_CAPS_EPOCH _HB_CAPS_AT _HB_CAPS _ < "$_HB_CAPS_FILE" || true
             _HB_CAPS="${_HB_CAPS%$'\r'}"   # a CRLF line ending, from any Windows writer
         fi
-        _hb_re_caps='^[a-z0-9=:;-]{1,200}$'
+        _hb_re_caps='^[abcdefghijklmnopqrstuvwxyz0-9=:;-]{1,200}$'
         if ! [[ "$_HB_CAPS_EPOCH" =~ ^[1-9][0-9]{0,11}$ ]] \
             || ! [[ "$_HB_CAPS_AT" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] \
             || ! [[ "$_HB_CAPS" =~ $_hb_re_caps ]]; then

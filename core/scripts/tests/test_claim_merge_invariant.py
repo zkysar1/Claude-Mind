@@ -469,3 +469,59 @@ def test_terminal_clear_multiround_convergence():
     m1 = _merged_pair(done, claim)
     m2 = _merged_pair(m1, claim)
     assert json.dumps(m1, sort_keys=True) == json.dumps(m2, sort_keys=True)
+
+
+# --- the executor stamp follows the claim that stands () ---------
+
+def _claimed_and_started(sid, at, modified):
+    return _goal(claimed_by="alpha", claimed_at=at, claimed_by_sid=sid,
+                 executed_by="alpha", executed_by_sid=sid,
+                 status="in-progress", last_modified=modified)
+
+
+def test_a_losing_claim_leaves_no_executor_stamp_on_the_winners_claim():
+    """The  shape: the second claim carries the newer last_modified,
+    so the base pick starts from it and its executed_by_sid stayed behind."""
+    winner = _claimed_and_started(SID_A, "2026-11-28T00:16:37", "2026-11-28T00:16:37")
+    loser = _claimed_and_started(SID_B, "2026-11-28T00:22:00", "2026-11-28T00:25:21")
+    m = _merged_pair(winner, loser)
+    assert (m["claimed_by_sid"], m["executed_by_sid"], m["executed_by"]) == (SID_A, SID_A, "alpha")
+
+
+def test_a_winner_that_never_started_sheds_the_losers_executor_stamp():
+    winner = _goal(claimed_by="alpha", claimed_at="2026-11-28T00:16:37", claimed_by_sid=SID_A,
+                   status="in-progress", last_modified="2026-11-28T00:16:37")
+    loser = _claimed_and_started(SID_B, "2026-11-28T00:22:00", "2026-11-28T00:25:21")
+    m = _merged_pair(winner, loser)
+    assert m["claimed_by_sid"] == SID_A
+    assert "executed_by_sid" not in m and "executed_by" not in m
+
+
+def test_a_kept_claim_brings_its_start_stamp_over_a_newer_stale_snapshot():
+    claim = _claimed_and_started(SID_A, "2026-11-28T08:00:00", "2026-11-28T07:00:00")
+    snapshot = _goal(status="pending", executed_by="alpha", executed_by_sid=SID_B,
+                     last_modified="2026-11-28T07:30:00")
+    m = _merged_pair(claim, snapshot)
+    assert (m["claimed_by_sid"], m["executed_by_sid"]) == (SID_A, SID_A)
+
+
+def test_a_release_keeps_the_last_executor_as_history():
+    claim = _claimed_and_started(SID_A, "2026-11-28T08:00:00", "2026-11-28T07:00:00")
+    released = _goal(status="pending", executed_by="alpha", executed_by_sid=SID_A,
+                     last_modified="2026-11-28T09:00:00")
+    m = _merged_pair(claim, released)
+    assert "claimed_by" not in m and m["executed_by_sid"] == SID_A
+
+
+def test_the_loser_of_a_merged_conflict_reads_taken_not_overwritten():
+    """Merge and still-mine together: the whole path the filing measured."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "gsr_for_merge", Path(__file__).resolve().parent.parent / "goal-store-resolve.py")
+    gsr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gsr)
+    winner = _claimed_and_started(SID_A, "2026-11-28T00:16:37", "2026-11-28T00:16:37")
+    loser = _claimed_and_started(SID_B, "2026-11-28T00:22:00", "2026-11-28T00:25:21")
+    m = _merged_pair(winner, loser)
+    assert gsr.claim_state(m, SID_B)[0] == "taken"
+    assert gsr.claim_state(m, SID_A)[0] == "held"

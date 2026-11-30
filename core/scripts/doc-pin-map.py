@@ -224,7 +224,7 @@ def scan_verify_learning() -> dict:
             unresolved.append({"source_line": idx, "token": tm.group(1),
                                "check": s[:160]})
             continue
-        rel = str(target.relative_to(PROJECT_ROOT))
+        rel = target.relative_to(PROJECT_ROOT).as_posix()
         if rel not in body_cache:
             body_cache[rel] = target.read_text(
                 encoding="utf-8", errors="replace").splitlines()
@@ -351,7 +351,7 @@ def scan_tests() -> list[dict]:
                      if kind == "skills" else
                      PROJECT_ROOT / ".claude" / "rules" / f"{name}.md")
                 if p.is_file():
-                    targets.add(str(p.relative_to(PROJECT_ROOT)))
+                    targets.add(p.relative_to(PROJECT_ROOT).as_posix())
             if not targets:
                 continue
             reads = bool(_READS_CONTENT_RE.search(text))
@@ -367,7 +367,7 @@ def scan_tests() -> list[dict]:
                     if v:
                         needles.append(v)
             for t in sorted(targets):
-                rows.append({"source": str(f.relative_to(PROJECT_ROOT)),
+                rows.append({"source": f.relative_to(PROJECT_ROOT).as_posix(),
                              "target": t,
                              "reads_content": reads,
                              "verdict": "CONTENT-PIN" if reads else "PATH-FIXTURE",

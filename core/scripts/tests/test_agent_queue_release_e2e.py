@@ -355,6 +355,10 @@ def test_release_clears_the_body_in_flight_row():
     """
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd))
+        # A Body-row write for an agent with no stored row is refused () and the
+        # writer only warns, so the fixture registers the agent's row before the setup write.
+        (world / "team-state.yaml").write_text(
+            f"agent_status:\n  {AGENT}:\n    last_active: '{_now()}'\n", encoding="utf-8")
         with DaemonFixture(world, agent=AGENT) as df:
             _seed_config(df.project_root)
             _seed_agent_queue(df.project_root)

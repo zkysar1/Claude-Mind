@@ -189,6 +189,8 @@ SKIP_STREAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-skip-streak"
 MIND_SEED_STALE_ORIGIN_SIGNAL = "investigate:housekeeping-tick-mind-seed-stale"
 SCRATCH_LEAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-scratch-leak"
 FUTURE_CLOCK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-future-clock"
+# Four of the five findings are about ONE BOX (its purge, its ledger, its dirs), so those file under
+# a box-qualified key (_box_signal, ). The mind-seed key is a fact about the fleet and stays bare.
 # The string-valued keys a lane uses to say it did NOT do its work, and why.
 SKIP_REASON_KEYS = ("skipped", "sessions_skipped")
 DEDUP_HOURS = 48
@@ -1717,6 +1719,12 @@ def _filer_id() -> str:
     return f"{agent}@{socket.gethostname()}"
 
 
+def _box_signal(base: str) -> str:
+    """The dedup key of a finding about THIS box. Under one fleet-wide key, one box's open or
+    fresh goal hid every other box's distinct finding (g-115-16567)."""
+    return f"{base}@{socket.gethostname()}"
+
+
 def append_record(record: dict, log_path: Path | None = None) -> None:
     p = log_path or _log_path()
     try:
@@ -1727,7 +1735,7 @@ def append_record(record: dict, log_path: Path | None = None) -> None:
         print(f"[housekeeping-tick] record append failed: {exc}", file=sys.stderr)
 
 
-def _recent_investigate_exists(origin_signal: str = ORIGIN_SIGNAL) -> bool:
+def _recent_investigate_exists(origin_signal: str) -> bool:
     """Deduped-filing gate — cold-snapshot-tick's read_any idiom verbatim:
     fails CLOSED (True = suppress) when the queues cannot actually be READ,
     guard-487; an absent file counts as unread, not as no-duplicate.
@@ -1740,7 +1748,12 @@ def _recent_investigate_exists(origin_signal: str = ORIGIN_SIGNAL) -> bool:
     (guard-3419), so a condition that outlives its goal can still re-file.
     Lane E rides the same predicate (g-358-151): a frozen seed stays stale on
     every tick, so its open goal must suppress at any age. One predicate, not a
-    per-caller flag (reconciled g-358-156)."""
+    per-caller flag (reconciled g-358-156).
+
+    Under a box-qualified key (_box_signal) a `candidate` goal is open too: the
+    filers' own goals wait in that tier, so each box re-filed an identical twin
+    every 48 h (g-115-16567). A bare key keeps the three statuses."""
+    open_statuses = OPEN_STATUSES + (("candidate",) if "@" in origin_signal else ())
     cutoff = _dt.datetime.now() - _dt.timedelta(hours=DEDUP_HOURS)
     if WORLD_DIR is None and AGENT_DIR is None:
         return True
@@ -1762,7 +1775,7 @@ def _recent_investigate_exists(origin_signal: str = ORIGIN_SIGNAL) -> bool:
             for g in (rec.get("goals") or []):
                 if (g.get("origin_signal") or "") != origin_signal:
                     continue
-                if g.get("status") in OPEN_STATUSES:
+                if g.get("status") in open_statuses:
                     return True
                 created = g.get("created_at") or ""
                 try:
@@ -1775,7 +1788,8 @@ def _recent_investigate_exists(origin_signal: str = ORIGIN_SIGNAL) -> bool:
 
 def file_investigate(reason: str, detail: str) -> dict:
     """ONE deduped Investigate for a degraded/failed armed run."""
-    if _recent_investigate_exists():
+    signal = _box_signal(ORIGIN_SIGNAL)
+    if _recent_investigate_exists(signal):
         return {"filed": False, "suppressed": "recent-duplicate"}
     filer = _filer_id()
     payload = {
@@ -1797,7 +1811,7 @@ def file_investigate(reason: str, detail: str) -> dict:
         "priority": "MEDIUM",
         "participants": ["agent"],
         "category": "infrastructure",
-        "origin_signal": ORIGIN_SIGNAL,
+        "origin_signal": signal,
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["housekeeping-tick", "temp-store", "citation-integrity"],
@@ -1845,7 +1859,8 @@ def file_mind_seed_stale_investigate(reason: str, detail: str) -> dict:
 def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
     """ONE deduped Investigate for a lane L leak, on its own origin signal. It files
     in shadow too: filing deletes nothing, and every box runs shadow."""
-    if _recent_investigate_exists(SCRATCH_LEAK_ORIGIN_SIGNAL):
+    signal = _box_signal(SCRATCH_LEAK_ORIGIN_SIGNAL)
+    if _recent_investigate_exists(signal):
         return {"filed": False, "suppressed": "recent-or-open-duplicate"}
     filer = _filer_id()
     return _add_goal({
@@ -1870,7 +1885,7 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
         "priority": "MEDIUM",
         "participants": ["agent"],
         "category": "infrastructure",
-        "origin_signal": SCRATCH_LEAK_ORIGIN_SIGNAL,
+        "origin_signal": signal,
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["housekeeping-tick", "scratch", "leak"],
@@ -1880,7 +1895,8 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
 def file_future_clock_investigate(reason: str, detail: str) -> dict:
     """ONE deduped Investigate for a lane M flag, on its own origin signal. It files in shadow too:
     filing deletes nothing, and the goal is what puts the rows in front of a Body (g-115-15432)."""
-    if _recent_investigate_exists(FUTURE_CLOCK_ORIGIN_SIGNAL):
+    signal = _box_signal(FUTURE_CLOCK_ORIGIN_SIGNAL)
+    if _recent_investigate_exists(signal):
         return {"filed": False, "suppressed": "recent-or-open-duplicate"}
     filer = _filer_id()
     return _add_goal({
@@ -1905,7 +1921,7 @@ def file_future_clock_investigate(reason: str, detail: str) -> dict:
         "priority": "MEDIUM",
         "participants": ["agent"],
         "category": "framework",
-        "origin_signal": FUTURE_CLOCK_ORIGIN_SIGNAL,
+        "origin_signal": signal,
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["housekeeping-tick", "future-clock", "typed-from-estimate"],
@@ -1991,7 +2007,8 @@ def skip_streaks(record: dict, history: list[dict], ticks: int) -> list[dict]:
 
 def file_skip_streak_investigate(reason: str, detail: str) -> dict:
     """ONE deduped Investigate for a lane that skips for the same reason every tick."""
-    if _recent_investigate_exists(SKIP_STREAK_ORIGIN_SIGNAL):
+    signal = _box_signal(SKIP_STREAK_ORIGIN_SIGNAL)
+    if _recent_investigate_exists(signal):
         return {"filed": False, "suppressed": "recent-duplicate"}
     filer = _filer_id()
     return _add_goal({
@@ -2010,7 +2027,7 @@ def file_skip_streak_investigate(reason: str, detail: str) -> dict:
         "priority": "MEDIUM",
         "participants": ["agent"],
         "category": "infrastructure",
-        "origin_signal": SKIP_STREAK_ORIGIN_SIGNAL,
+        "origin_signal": signal,
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["housekeeping-tick", "skip-streak"],

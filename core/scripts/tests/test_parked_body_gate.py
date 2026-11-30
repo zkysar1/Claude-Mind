@@ -16,6 +16,7 @@ Run: py -3 -m pytest core/scripts/tests/test_parked_body_gate.py -v
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -124,7 +125,22 @@ def test_parked_body_work_call_is_denied_positive_control():
         assert _park(env) == "parked"
         r = _bash(env, WORK_CMD)
         assert _denied(r), f"a parked Body's work call must be denied: {r.stdout!r}"
-        assert "Skill(worker-loop)" in r.stdout, "the deny must name the park check's entry"
+        _names_the_preamble_and_lets_it_through(env, r)
+
+
+# Until 2026-11-29 the deny said "Invoke Skill(worker-loop)": five denies on three
+# parked Bodies each loaded the 28 KB skill and none ran the park check after it, while
+# notes naming the preamble command were followed 3 of 3 times. So a deny names that one
+# command, never a skill load, and the command it names must pass this gate.
+_NAMED_CMD = re.compile(r"Your next call is this one Bash command: (.+?) -- ")
+
+
+def _names_the_preamble_and_lets_it_through(env, denied):
+    reason = json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "Skill(" not in reason, f"the deny must not send a parked Body to load a skill: {reason!r}"
+    m = _NAMED_CMD.search(reason)
+    assert m and m.group(1) == "bash core/scripts/worker-cycle-preamble.sh", reason
+    assert _approved(_bash(env, m.group(1))), "the command the deny names must pass the gate"
 
 
 def test_parked_body_file_writers_are_denied():
@@ -198,7 +214,8 @@ def test_a_hand_poll_stays_refused_and_the_refusal_routes_to_the_check():
         _park(env)
         r = _bash(env, HAND_POLL_CMD)
         assert _denied(r), f"a hand-run Phase 0.5 poll is not the park check: {r.stdout!r}"
-        assert "Skill(worker-loop)" in r.stdout and "PREAMBLE_NEXT" in r.stdout, r.stdout
+        assert "PREAMBLE_NEXT" in r.stdout, r.stdout
+        _names_the_preamble_and_lets_it_through(env, r)
         assert "Not due:" not in r.stdout, "the clock alone must not read as the check's answer"
 
 
@@ -233,8 +250,8 @@ def test_an_echo_is_denied_once_the_repoll_is_due_and_the_park_check_still_passe
         for command in (PARK_PROMPT_ECHO, 'echo "parked; wakeup armed"'):
             r = _bash(env, command)
             assert _denied(r), f"an echo must not skip a due park check: {command!r} -> {r.stdout!r}"
-            assert "RE-POLL DUE" in r.stdout and "Skill(worker-loop)" in r.stdout, r.stdout
-            assert "body-manifest.py park-due" in r.stdout, r.stdout
+            assert "RE-POLL DUE" in r.stdout and "body-manifest.py park-due" in r.stdout, r.stdout
+            _names_the_preamble_and_lets_it_through(env, r)
         # The way out stays open (guard-5488): the park check passes, and its DUE answer opens the re-poll.
         assert _approved(_bash(env, PARK_DUE_CMD))
         due = _manifest_cli(env, "park-due")

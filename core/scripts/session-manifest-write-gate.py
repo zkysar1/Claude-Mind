@@ -221,34 +221,21 @@ def _read_agent_mode(agent_name: str) -> str:
         return "unknown"
 
 
-def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(
-        description=(
-            "Gate writes under <agent>/session/ against session-manifest.yaml "
-            "registration. Allows out-of-scope and registered paths; gates "
-            "unregistered paths by agent-mode."
-        )
-    )
-    ap.add_argument("path", help="Target path the writer wants to create or modify.")
-    ap.add_argument("--output", default="human", choices=["json", "human"],
-                    help="Output format. 'human' writes severity-prefixed stderr; "
-                         "'json' writes a single object to stdout.")
-    args = ap.parse_args(argv)
-
-    target = Path(args.path)
-
+def decide(target: Path) -> dict:
+    """The verdict for one target path: {allowed, reason, severity, mode, agent,
+    basename}. The CLI prints it; the PreToolUse hook adapter calls this in its
+    own process (g-115-12621)."""
     # (a) Out-of-scope: not under any agent's session/.
     agent_name, basename, ancestor_dirs = _find_owning_agent(target)
     if agent_name is None:
-        _emit({
+        return {
             "allowed": True,
             "reason": "out_of_scope",
             "severity": "none",
             "mode": None,
             "agent": None,
             "basename": None,
-        }, args.output)
-        return
+        }
 
     # (b) Load manifest. Fail-open on any load error.
     loaded = _load_manifest_entries()
@@ -256,32 +243,25 @@ def main(argv=None) -> None:
     mode = _read_agent_mode(agent_name)
 
     if registered_files is None:
-        if args.output != "json":
-            print(
-                f"[session-manifest-gate] WARN: cannot load {MANIFEST_PATH} — "
-                f"failing open", file=sys.stderr
-            )
-        _emit({
+        return {
             "allowed": True,
             "reason": "manifest_load_error",
             "severity": "none",
             "mode": mode,
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
-        return
+        }
 
     # (c) Registered as a file? Allow.
     if basename in registered_files:
-        _emit({
+        return {
             "allowed": True,
             "reason": "registered",
             "severity": "none",
             "mode": mode,
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
-        return
+        }
 
     # (c.5) Registered under a dir-type entry? Allow. ()
     # Symmetric with the clear-pipeline, which walks dir-type registrations on
@@ -292,15 +272,14 @@ def main(argv=None) -> None:
     # precedence and the reason payload distinguishes the two paths.
     if _path_under_registered_dir(ancestor_dirs, registered_dirs):
         matched_segment = next(seg for seg in ancestor_dirs if seg in registered_dirs)
-        _emit({
+        return {
             "allowed": True,
             "reason": f"registered_dir:{matched_segment}",
             "severity": "none",
             "mode": mode,
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
-        return
+        }
 
     # (c.75) Registered via a glob: true entry? Allow. ()
     # snapshot/clear/orphan-scan treat glob entries as fnmatch patterns against
@@ -315,15 +294,14 @@ def main(argv=None) -> None:
         (pat for pat in registered_globs if fnmatch.fnmatch(basename, pat)), None
     )
     if matched_glob is not None:
-        _emit({
+        return {
             "allowed": True,
             "reason": f"registered_glob:{matched_glob}",
             "severity": "none",
             "mode": mode,
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
-        return
+        }
 
     # (d) Unregistered — dispatch by mode. Name the valid sync_tiers (derived
     # from the manifest, not hardcoded — guard-426) and the wedge consequence,
@@ -337,41 +315,64 @@ def main(argv=None) -> None:
     )
 
     if mode == "autonomous":
-        _emit({
+        return {
             "allowed": False,
             "reason": reason_text,
             "severity": "block",
             "mode": "autonomous",
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
+        }
     elif mode == "assistant":
-        _emit({
+        return {
             "allowed": False,
             "reason": reason_text,
             "severity": "warn",
             "mode": "assistant",
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
+        }
     elif mode == "reader":
-        _emit({
+        return {
             "allowed": True,
             "reason": reason_text,
             "severity": "info",
             "mode": "reader",
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
+        }
     else:
-        _emit({
+        return {
             "allowed": True,
             "reason": f"{reason_text} — agent-mode unknown, failing open",
             "severity": "info",
             "mode": mode,
             "agent": agent_name,
             "basename": basename,
-        }, args.output)
+        }
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(
+        description=(
+            "Gate writes under <agent>/session/ against session-manifest.yaml "
+            "registration. Allows out-of-scope and registered paths; gates "
+            "unregistered paths by agent-mode."
+        )
+    )
+    ap.add_argument("path", help="Target path the writer wants to create or modify.")
+    ap.add_argument("--output", default="human", choices=["json", "human"],
+                    help="Output format. 'human' writes severity-prefixed stderr; "
+                         "'json' writes a single object to stdout.")
+    args = ap.parse_args(argv)
+
+    result = decide(Path(args.path))
+    if result["reason"] == "manifest_load_error" and args.output != "json":
+        print(
+            f"[session-manifest-gate] WARN: cannot load {MANIFEST_PATH} — "
+            f"failing open", file=sys.stderr
+        )
+    _emit(result, args.output)
 
 
 if __name__ == "__main__":

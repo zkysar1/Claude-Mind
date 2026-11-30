@@ -286,6 +286,13 @@ scope, conventions broken, dead code left behind.
 
 ## Writing the verdict
 
+**Prose goes in a file.** The shell expands a backtick pair or a dollar sign inside
+double quotes before the script sees it, and a written verdict keeps what arrived.
+Write the strings to a JSON file with the Write tool and pass `--text-json <file>`:
+`{"check": [...], "finding": [...], "citation": ["<id>=<one-line role reason>"]}`
+(any key may be left out). The strings are added to `--check`, `--finding` and
+`--citation` unchanged. The command lines below show those flags for short literal text.
+
 ```bash
 # REJECT — the normal outcome when any check fails
 py -3 core/scripts/close-review-verdict.py \

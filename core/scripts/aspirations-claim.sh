@@ -41,6 +41,7 @@ DEVIATION=""
 OVERRIDE_LANE_PIN=""
 VERDICT_FILE=""
 START=""
+ALLOW_EARLY=""
 # (PASSTHROUGH array removed : it was written in three places and read
 # in none — a vestigial leftover of the pre-daemon cutover. Its only live effect
 # was the `-*` branch's shift-the-flag-only behavior, which is the defect fixed
@@ -51,6 +52,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --cross-lane)
             CROSS_LANE="${2-}"
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --allow-early)
+            # Early re-run of a recurring goal (). The daemon refuses a
+            # claim on a recurring goal whose interval has not elapsed; the VALUE
+            # is the stated reason and lands in the claim's history summary.
+            ALLOW_EARLY="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-lane-pin)
             # Lane-pin gate escape hatch (). FORWARDED to the daemon,
@@ -142,7 +149,7 @@ while [[ $# -gt 0 ]]; do
             # core/config, and world/scripts — no caller passes any flag but
             # --source and --deviation.
             echo "Error: unrecognized flag '$1'." >&2
-            echo "  Accepted: --deviation <code> | --cross-lane <reason> | --source <world|agent> | --goal[-id] <id> | --override-lane-pin <reason> | --verdict-file <path> | --start" >&2
+            echo "  Accepted: --deviation <code> | --cross-lane <reason> | --source <world|agent> | --goal[-id] <id> | --override-lane-pin <reason> | --allow-early <reason> | --verdict-file <path> | --start" >&2
             echo "  Usage: aspirations-claim.sh <goal-id> [<agent-name>] [--deviation <code>]" >&2
             exit 1;;
         *)
@@ -826,6 +833,9 @@ fi
 # passes it sends a byte-identical request to what a pre-change daemon receives.
 if [ -n "${OVERRIDE_LANE_PIN:-}" ]; then
     QUERY="${QUERY}&override_lane_pin=$(rt_url_encode "${OVERRIDE_LANE_PIN}")"
+fi
+if [ -n "${ALLOW_EARLY:-}" ]; then
+    QUERY="${QUERY}&allow_early=$(rt_url_encode "${ALLOW_EARLY}")"
 fi
 # : forward the queue selector. Omitted when empty so the endpoint's
 # "world" default applies and no existing caller changes behavior. Sending

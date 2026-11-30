@@ -98,6 +98,10 @@ turn, so Lane 1.1 creates what it would propose.
 - **Skips:** the Freshness Sweep, 1.2-1.4, 1.6, Lanes 2-7 and Lane 1.5's relay goal.
   A member's words may become a tree note or an experience row, never a guardrail,
   a reasoning-bank entry or a goal.
+- **Lane 1.5 keeps research** whose findings are in the tree, whether Lane 1.1 encoded
+  them at this stop or the session wrote them earlier. A compaction replays only this
+  file's head, which ends before § 1.5: if § 1.5 is not in view, Read § 1.5 of this
+  file before Phase Final.
 
 ## Phase 0: Load Conventions
 
@@ -375,7 +379,8 @@ ELSE: SKIP silently.
 ```
 IF the conversation contained substantial work (debugging, multi-file design,
 non-trivial diagnosis) that future readers would benefit from re-reading, or
-(WITH --at-stop) research whose findings Lane 1.1 encoded:
+(WITH --at-stop) research whose findings are in the tree, whether Lane 1.1
+encoded them at this stop or the session wrote them earlier:
   experience_id = "exp-encode-session-<YYYY-MM-DD>-<slug>"
   Write agents/<agent>/experience/<experience_id>.md with:
     - Conversation summary
@@ -387,7 +392,7 @@ non-trivial diagnosis) that future readers would benefit from re-reading, or
     category: "<topic-category>" # REQUIRED — omitting it fails validation
     content_path: "agents/<agent>/experience/<experience_id>.md"  # REQUIRED
     summary: <one-line>
-    tree_nodes_related: <nodes touched in 1.1>
+    tree_nodes_related: <nodes touched in 1.1, or holding that research>
     tags: ["chat-derived", ...]
     # ALL FIVE of id/type/category/content_path/summary are REQUIRED, and a
     # validation failure is EASY TO MISS (g-115-2847): the error object
@@ -462,9 +467,9 @@ ELSE (pure Q&A, trivial chat): SKIP.
 Chat-mode counterpart of `aspirations-consolidate` Step 2.25 — the resolver
 for WM `knowledge_debt` entries filed by `/respond` (in an assistant-only
 session nothing else consumes them, so they accumulate indefinitely). Runs
-AFTER 1.1–1.5 so debts whose target node this pass just edited auto-resolve
-on the date check. Co-located with encoding rather than a top-level lane
-because it writes the same stores via the same machinery.
+AFTER 1.1–1.5 so step 1 can see this pass's own edits. Co-located with
+encoding rather than a top-level lane because it writes the same stores via
+the same machinery.
 
 ```
 Bash: bash core/scripts/wm-read.sh knowledge_debt --json
@@ -472,7 +477,7 @@ IF empty or null:
   Print: "DEBT SWEEP: no outstanding entries — skip."  → Lane 2.
 
 Apply digest Section E's algorithm VERBATIM (HIGH-first, then oldest):
-  auto-resolve on node update (date-only >= compare, both sides [:10])
+  auto-resolve only an attributable update (debt-attribution.sh, step 1)
   → null-key goal-routing (the MAJORITY shape; derive asp-<NNN> from the
     goal id; NEVER resolve null-key debt on age)
   → inline resolution when HIGH or sessions_deferred >= 2
@@ -1103,14 +1108,9 @@ shared world stores AND to per-agent working memory. Prefer running
 writes. The framework's lockfiles handle ordering, but the LLM may briefly
 see "file is locked" retries — that's expected, not a failure.
 
-For Lane 1.6 specifically: the sweep does wm-read → mutate → wm-set across
-multiple Bash invocations, releasing the WM advisory lock between them, so a
-concurrent autonomous-loop `wm-append knowledge_debt` lands in that window.
-It is no longer LOST (g-115-8667): digest Section E step 5 carries the
-`--expect-update-count` CAS token, so the racing write is REFUSED with rc 9
-and the sweep re-applies onto a fresh read. Follow the digest's retry — the
-token alone detects the collision without resolving it. Same for
-`aspirations-consolidate` Step 2.25, which routes through the same step.
+Lane 1.6's write-back is refused with rc 9 when a concurrent `wm-append
+knowledge_debt` lands between its read and its write: follow the digest's retry
+(why: `core/config/rationale/encode-session.md`).
 
 ## Return Protocol
 

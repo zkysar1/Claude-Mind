@@ -70,6 +70,18 @@ done
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || true
 
+# Hand python native paths (): a caller that sourced _platform.sh exports
+# MSYS_NO_PATHCONV=1, so a /c/... value reaches python through the ENVIRONMENT unconverted. ET_DIR then
+# fails the import and the wrapper answers its fallback target, not the resolved one. After the
+# source above, which can reset SCRIPT_DIR (rb-10320). No cygpath off Windows.
+_ET_DIR="$SCRIPT_DIR"; _ET_WORLD="$WORLD_ARG"
+if command -v cygpath >/dev/null 2>&1; then
+    _ET_DIR="$(cygpath -m "$SCRIPT_DIR")"
+    # Only a POSIX-absolute --world-dir (/c/..., /tmp/...) needs it: a native C:\... value is read as typed,
+    # and the error text below keeps the spelling the caller gave.
+    case "$WORLD_ARG" in /*) _ET_WORLD="$(cygpath -m "$WORLD_ARG")" ;; esac
+fi
+
 # TARGET MODE: an early, fail-closed branch, so the fail-open path below is unchanged.
 if [ -n "$WORLD_ARG" ]; then
     if [ ! -d "$WORLD_ARG" ]; then
@@ -77,7 +89,7 @@ if [ -n "$WORLD_ARG" ]; then
         exit 2
     fi
     # guard-165: values reach python through the ENVIRONMENT, never the program text.
-    _out="$(ET_MODE="$MODE" ET_DIR="$SCRIPT_DIR" ET_WORLD="$WORLD_ARG" python3 -c '
+    _out="$(ET_MODE="$MODE" ET_DIR="$_ET_DIR" ET_WORLD="$_ET_WORLD" python3 -c '
 import json, os, sys
 sys.path.insert(0, os.environ["ET_DIR"])
 from _escalation_target import resolve, source_flag
@@ -110,7 +122,7 @@ fi
 
 # guard-165: values reach python through the ENVIRONMENT; the source is
 # single-quoted so the shell never interpolates into the program text.
-_out="$(ET_MODE="$MODE" ET_DIR="$SCRIPT_DIR" python3 -c '
+_out="$(ET_MODE="$MODE" ET_DIR="$_ET_DIR" python3 -c '
 import json, os, sys
 sys.path.insert(0, os.environ["ET_DIR"])
 from _escalation_target import resolve, source_flag

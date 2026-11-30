@@ -65,9 +65,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     from hook_helpers import (
-        approve_no_mutation,
-        emit_deny,
+        PASS_RESULT,
+        deny_result,
         extract_file_path,
+        finish,
         stdin_json_or_approve,
     )
     from _resolve_agent_from_sid import resolve as resolve_agent
@@ -222,157 +223,158 @@ def _audit_override(agent: str, rel_path: str, reason: str, tool_name: str) -> N
         pass
 
 
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. It reads the
+    session's state files, and an accepted override appends its audit row here,
+    so the caller must run on the writing box."""
+    data = payload
+    if not isinstance(data, dict):
+        return PASS_RESULT
+
+    tool_name = data.get("tool_name", "")
+    if tool_name not in ("Write", "Edit", "MultiEdit"):
+        return PASS_RESULT
+
+    tool_input = data.get("tool_input", {})
+    file_path = extract_file_path(tool_input)
+    if not file_path:
+        return PASS_RESULT
+
+    rel = repo_relative(file_path)
+    if rel is None or not in_scope(rel):
+        return PASS_RESULT
+
+    # Resolve bound agent from SID
+    sid = data.get("session_id", "")
+    if not sid:
+        return PASS_RESULT
+    agent = resolve_agent(sid, PROJECT_ROOT)
+    if not agent:
+        return PASS_RESULT
+
+    agent_dir = resolve_agent_dir(agent)
+    if not agent_dir.is_dir():
+        return PASS_RESULT
+
+    state = _read_state(agent_dir)
+    # POST_RECOVERY_EDIT_OVERRIDE="second half of this gate's own mode-read repair under
+    # an explicit user directive — passing sid is what makes the fixed _read_mode reachable"
+    # `sid` is load-bearing here, not decorative: without it _read_mode falls
+    # back to the AGENT-WIDE agent-mode file, which on a multi-Body box
+    # reports whichever Body started last rather than this session. See
+    # _read_mode's docstring for the measured case.
+    mode = _read_mode(agent_dir, sid)
+    # Only the (IDLE, autonomous) tuple is in scope for this gate.
+    if state != "IDLE" or mode != "autonomous":
+        return PASS_RESULT
+
+    # WORKER-BODY EXEMPTION (). The tuple above stopped being
+    # "unambiguously crashed" when the Mind/Body split landed: a WORKER is
+    # (IDLE, autonomous) BY DESIGN — it never flips agent-state, and that is
+    # its normal, healthy, work-in-flight condition. Without this check the
+    # gate fires on every framework edit a worker makes and the only way
+    # through is the override, which is how a gate stops being a gate. Live
+    # evidence in the ledger before the fix: 3 of the last 3 records were a
+    # worker, one of them editing worker-loop/SKILL.md itself.
+    #
+    # This NARROWS the gate by positively identifying a worker; it does not
+    # weaken the crashed-reducer catch the gate exists for. A crashed or
+    # auto-recovered REDUCER has no forked per-session working memory (it
+    # stays on the agent-wide WM), so the canonical incident — charlie
+    # session d600a945, an orphan edit against a confabulated goal id — is
+    # still refused exactly as before.
+    #
+    # Predicate: a Body with a forked sessions/<SID>/working-memory.yaml is
+    # a WORKER. Same one bash-agent-inject keys BODY_WM_PATH on and
+    # worker_reducer_liveness / reducer_self_fence derive. Derived LOCALLY
+    # rather than imported, following guard-2445 — so no module can quietly
+    # change another's meaning of "which Body is this".
+    if (agent_dir / "sessions" / sid / "working-memory.yaml").exists():
+        return PASS_RESULT
+
+    # GRACEFUL-STOP EXEMPTION (). Second population the tuple
+    # mis-describes, found the same way the worker one was: the deferred
+    # stop sequence sets IDLE at D1 (aspirations-graceful-stop/SKILL.md:268)
+    # and the target mode only at D7, so D4 consolidation — and every other
+    # step in that window — runs at (IDLE, autonomous) BY DESIGN. Without
+    # this the gate refuses framework edits for the whole stop and the only
+    # way through is the override, whose token must land IN the edit content
+    # and therefore becomes permanent cruft in a framework file. That cost is
+    # what made alpha abandon the edit outright on 2026-08-05 rather than
+    # override — so the ledger shows zero graceful-stop overrides while the
+    # false-positive was real. A ledger of ACCEPTED overrides cannot count
+    # REFUSALS; do not read its emptiness as evidence the gate never fired.
+    #
+    # Predicate: stop-checkpoint.json, written at GS-0 (SKILL.md:134) and
+    # cleared ONLY by D7's mode-flip call, so its presence brackets exactly
+    # the stop sequence and nothing else. Derived LOCALLY per guard-2445
+    # rather than shelling out to stop-checkpoint.sh — this is a PreToolUse
+    # hot path and stop_checkpoint.py owns the same literal at
+    # CHECKPOINT_NAME.
+    #
+    # guard-1562 enumeration of what is NEWLY permitted: framework edits at
+    # (IDLE, autonomous), non-worker, WITH a checkpoint present. THREE
+    # members — member (c) was found by the fresh-eyes pass on this very
+    # change, after this comment had already been written claiming two.
+    # (a) a live graceful stop D1..D7 — legitimate per the Mode invariant.
+    # (b) an INTERRUPTED stop whose checkpoint outlived it. That is not the
+    #     canonical incident's state: a checkpoint exists only because a stop
+    #     was deliberately requested, and CLAUDE.md's Session Start Protocol
+    #     routes that exact tuple (checkpoint present + mode still
+    #     autonomous) straight into /aspirations-graceful-stop --resume. The
+    #     crashed-mid-goal reducer the gate exists for leaves NO checkpoint,
+    #     so the canonical incident (charlie d600a945) is still refused.
+    # (c) NOT BOX-LOCAL — a checkpoint written by ANOTHER instance of this
+    #     same agent on a DIFFERENT machine. stop-checkpoint.json is absent
+    #     from core/config/session-manifest.yaml, so owncloud_sync falls to
+    #     its unregistered heuristic and syncs any known data extension:
+    #     measured 2026-08-06, _session_file_machine_local(
+    #     "stop-checkpoint.json", ...) returns False, where agent-state
+    #     returns True. The record carries stop_started_at / target_mode /
+    #     last_updated / resume_count and NO machine or SID field, so this
+    #     gate has nothing to key box-identity on and cannot narrow (c)
+    #     itself. Registering the file machine_local in the manifest is the
+    #     fix, and it is NOT scoped here because the same cross-box leak
+    #     already misroutes the Session Start Protocol into
+    #     `--resume` for a stop that happened on another box — a larger,
+    #     PRE-EXISTING surface than this exemption. Tracked by .
+    #     Until that lands, member (c) is a KNOWN residual: it narrows the
+    #     gate slightly more than intended on a multi-box agent, and it
+    #     cannot re-open the canonical incident, which requires no
+    #     checkpoint to exist anywhere.
+    if (agent_dir / "session" / "stop-checkpoint.json").exists():
+        return PASS_RESULT
+
+    # Override path — log + approve, surface to stderr.
+    proposed = _extract_proposed_content(tool_name, tool_input)
+    reason = has_override(proposed) if proposed else None
+    if reason:
+        _audit_override(agent, rel, reason, tool_name)
+        return (0, "", f"[post-recovery-edit-gate] OVERRIDE accepted for {rel}: {reason}\n")
+
+    deny_reason = (
+        f"REFUSED: post-recovery-edit gate.\n\n"
+        f"The {tool_name} to `{rel}` is blocked.\n\n"
+        f"Agent `{agent}` is in (state=IDLE, mode=autonomous) — that tuple\n"
+        "means the autonomous loop crashed or was auto-recovered from a hung\n"
+        "autocompact. There is no goal in flight, so framework-file edits\n"
+        "attempted from here are orphans by construction (canonical incident:\n"
+        "g-001-15 / charlie session d600a945, 2026-05-20).\n\n"
+        "To proceed, fix the state first:\n"
+        "  /start " + agent + " --mode autonomous   (resume the loop properly)\n"
+        "  /start " + agent + " --mode assistant    (user-directed mode, edits OK)\n\n"
+        "Bypass (rare — recovery-flow edits before /start can be invoked):\n"
+        "include POST_RECOVERY_EDIT_OVERRIDE=\"<one-line justification>\" in\n"
+        "the edit content. Logged to world/post-recovery-edits.jsonl."
+    )
+    return deny_result(deny_reason)
+
+
 def main():
     try:
-        data = stdin_json_or_approve()
-        if not isinstance(data, dict):
-            approve_no_mutation()
-
-        tool_name = data.get("tool_name", "")
-        if tool_name not in ("Write", "Edit", "MultiEdit"):
-            approve_no_mutation()
-
-        tool_input = data.get("tool_input", {})
-        file_path = extract_file_path(tool_input)
-        if not file_path:
-            approve_no_mutation()
-
-        rel = repo_relative(file_path)
-        if rel is None or not in_scope(rel):
-            approve_no_mutation()
-
-        # Resolve bound agent from SID
-        sid = data.get("session_id", "")
-        if not sid:
-            approve_no_mutation()
-        agent = resolve_agent(sid, PROJECT_ROOT)
-        if not agent:
-            approve_no_mutation()
-
-        agent_dir = resolve_agent_dir(agent)
-        if not agent_dir.is_dir():
-            approve_no_mutation()
-
-        state = _read_state(agent_dir)
-        # POST_RECOVERY_EDIT_OVERRIDE="second half of this gate's own mode-read repair under
-        # an explicit user directive — passing sid is what makes the fixed _read_mode reachable"
-        # `sid` is load-bearing here, not decorative: without it _read_mode falls
-        # back to the AGENT-WIDE agent-mode file, which on a multi-Body box
-        # reports whichever Body started last rather than this session. See
-        # _read_mode's docstring for the measured case.
-        mode = _read_mode(agent_dir, sid)
-        # Only the (IDLE, autonomous) tuple is in scope for this gate.
-        if state != "IDLE" or mode != "autonomous":
-            approve_no_mutation()
-
-        # WORKER-BODY EXEMPTION (). The tuple above stopped being
-        # "unambiguously crashed" when the Mind/Body split landed: a WORKER is
-        # (IDLE, autonomous) BY DESIGN — it never flips agent-state, and that is
-        # its normal, healthy, work-in-flight condition. Without this check the
-        # gate fires on every framework edit a worker makes and the only way
-        # through is the override, which is how a gate stops being a gate. Live
-        # evidence in the ledger before the fix: 3 of the last 3 records were a
-        # worker, one of them editing worker-loop/SKILL.md itself.
-        #
-        # This NARROWS the gate by positively identifying a worker; it does not
-        # weaken the crashed-reducer catch the gate exists for. A crashed or
-        # auto-recovered REDUCER has no forked per-session working memory (it
-        # stays on the agent-wide WM), so the canonical incident — charlie
-        # session d600a945, an orphan edit against a confabulated goal id — is
-        # still refused exactly as before.
-        #
-        # Predicate: a Body with a forked sessions/<SID>/working-memory.yaml is
-        # a WORKER. Same one bash-agent-inject keys BODY_WM_PATH on and
-        # worker_reducer_liveness / reducer_self_fence derive. Derived LOCALLY
-        # rather than imported, following guard-2445 — so no module can quietly
-        # change another's meaning of "which Body is this".
-        if (agent_dir / "sessions" / sid / "working-memory.yaml").exists():
-            approve_no_mutation()
-
-        # GRACEFUL-STOP EXEMPTION (). Second population the tuple
-        # mis-describes, found the same way the worker one was: the deferred
-        # stop sequence sets IDLE at D1 (aspirations-graceful-stop/SKILL.md:268)
-        # and the target mode only at D7, so D4 consolidation — and every other
-        # step in that window — runs at (IDLE, autonomous) BY DESIGN. Without
-        # this the gate refuses framework edits for the whole stop and the only
-        # way through is the override, whose token must land IN the edit content
-        # and therefore becomes permanent cruft in a framework file. That cost is
-        # what made alpha abandon the edit outright on 2026-08-05 rather than
-        # override — so the ledger shows zero graceful-stop overrides while the
-        # false-positive was real. A ledger of ACCEPTED overrides cannot count
-        # REFUSALS; do not read its emptiness as evidence the gate never fired.
-        #
-        # Predicate: stop-checkpoint.json, written at GS-0 (SKILL.md:134) and
-        # cleared ONLY by D7's mode-flip call, so its presence brackets exactly
-        # the stop sequence and nothing else. Derived LOCALLY per guard-2445
-        # rather than shelling out to stop-checkpoint.sh — this is a PreToolUse
-        # hot path and stop_checkpoint.py owns the same literal at
-        # CHECKPOINT_NAME.
-        #
-        # guard-1562 enumeration of what is NEWLY permitted: framework edits at
-        # (IDLE, autonomous), non-worker, WITH a checkpoint present. THREE
-        # members — member (c) was found by the fresh-eyes pass on this very
-        # change, after this comment had already been written claiming two.
-        # (a) a live graceful stop D1..D7 — legitimate per the Mode invariant.
-        # (b) an INTERRUPTED stop whose checkpoint outlived it. That is not the
-        #     canonical incident's state: a checkpoint exists only because a stop
-        #     was deliberately requested, and CLAUDE.md's Session Start Protocol
-        #     routes that exact tuple (checkpoint present + mode still
-        #     autonomous) straight into /aspirations-graceful-stop --resume. The
-        #     crashed-mid-goal reducer the gate exists for leaves NO checkpoint,
-        #     so the canonical incident (charlie d600a945) is still refused.
-        # (c) NOT BOX-LOCAL — a checkpoint written by ANOTHER instance of this
-        #     same agent on a DIFFERENT machine. stop-checkpoint.json is absent
-        #     from core/config/session-manifest.yaml, so owncloud_sync falls to
-        #     its unregistered heuristic and syncs any known data extension:
-        #     measured 2026-08-06, _session_file_machine_local(
-        #     "stop-checkpoint.json", ...) returns False, where agent-state
-        #     returns True. The record carries stop_started_at / target_mode /
-        #     last_updated / resume_count and NO machine or SID field, so this
-        #     gate has nothing to key box-identity on and cannot narrow (c)
-        #     itself. Registering the file machine_local in the manifest is the
-        #     fix, and it is NOT scoped here because the same cross-box leak
-        #     already misroutes the Session Start Protocol into
-        #     `--resume` for a stop that happened on another box — a larger,
-        #     PRE-EXISTING surface than this exemption. Tracked by .
-        #     Until that lands, member (c) is a KNOWN residual: it narrows the
-        #     gate slightly more than intended on a multi-box agent, and it
-        #     cannot re-open the canonical incident, which requires no
-        #     checkpoint to exist anywhere.
-        if (agent_dir / "session" / "stop-checkpoint.json").exists():
-            approve_no_mutation()
-
-        # Override path — log + approve, surface to stderr.
-        proposed = _extract_proposed_content(tool_name, tool_input)
-        reason = has_override(proposed) if proposed else None
-        if reason:
-            _audit_override(agent, rel, reason, tool_name)
-            sys.stderr.write(
-                f"[post-recovery-edit-gate] OVERRIDE accepted for {rel}: {reason}\n"
-            )
-            approve_no_mutation()
-
-        deny_reason = (
-            f"REFUSED: post-recovery-edit gate.\n\n"
-            f"The {tool_name} to `{rel}` is blocked.\n\n"
-            f"Agent `{agent}` is in (state=IDLE, mode=autonomous) — that tuple\n"
-            "means the autonomous loop crashed or was auto-recovered from a hung\n"
-            "autocompact. There is no goal in flight, so framework-file edits\n"
-            "attempted from here are orphans by construction (canonical incident:\n"
-            "g-001-15 / charlie session d600a945, 2026-05-20).\n\n"
-            "To proceed, fix the state first:\n"
-            "  /start " + agent + " --mode autonomous   (resume the loop properly)\n"
-            "  /start " + agent + " --mode assistant    (user-directed mode, edits OK)\n\n"
-            "Bypass (rare — recovery-flow edits before /start can be invoked):\n"
-            "include POST_RECOVERY_EDIT_OVERRIDE=\"<one-line justification>\" in\n"
-            "the edit content. Logged to world/post-recovery-edits.jsonl."
-        )
-        emit_deny(deny_reason)
+        finish(evaluate(stdin_json_or_approve(), os.environ))
     except Exception:
-        try:
-            sys.exit(0)
-        except Exception:
-            pass
+        sys.exit(0)  # never block on a gate bug
 
 
 if __name__ == "__main__":

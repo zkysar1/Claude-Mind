@@ -44,12 +44,16 @@ def _world() -> str:
     return out.stdout
 
 
+SESSION_ID = "7d1c3a5e-c4b2-4e91-8f0a-c9e86d7989bf"
+
+
 def _payload(cmd: str, extra=None, *, cwd=None) -> bytes:
     """A Bash PreToolUse payload. `extra` adds tool_input keys (a row may carry them as its third element)."""
     tool_input = {"command": cmd, **(extra or {})}
     # The REAL envelope, not a bare three-key one: transcript_path ends in .jsonl and permission_mode holds "rm" (
-    # unit 10: a needle that reads either matches every production payload and the gate never leaves).
-    envelope = {"session_id": "s", "transcript_path": "/root/.claude/projects/p/abc.jsonl", "cwd": cwd or str(ROOT),
+    # unit 10: a needle that reads either matches every production payload and the gate never leaves). The session id is a UUID,
+    # and this one holds "-c": about one id in eight does, and a needle that reads it never leaves in that session ().
+    envelope = {"session_id": SESSION_ID, "transcript_path": f"/root/.claude/projects/p/{SESSION_ID}.jsonl", "cwd": cwd or str(ROOT),
                 "permission_mode": "default", "hook_event_name": "PreToolUse", "tool_name": "Bash"}
     return json.dumps({**envelope, "tool_input": tool_input, "tool_use_id": "toolu_1"}, ensure_ascii=False).encode()
 
@@ -336,13 +340,17 @@ GATES = {
         CORE_SCRIPTS / "bare-bash-authoring-gate.py",
         [
             ("py -3 -c \"import subprocess; subprocess.run(['bash','x.sh'])\"", True),
+            ("py -3 \"-c\" \"import subprocess; subprocess.run(['bash','x.sh'])\"", True),
+            # the token -c spelled with quotes between its two characters, beside a literal -c elsewhere (the body's own pre-check)
+            ("py -3 -''c \"import subprocess; subprocess.run(['bash','x.sh'])\" --cfg", True),
             ("python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['bash', 'x.sh'])\nEOF", True),
             ("py -3 -c \"print(1)\"", False),
             ("python3 - <<'EOF'\nprint(1)\nEOF", False),
             ("grep -c foo file", False),
+            ("bash core/scripts/x.sh --category a --channel b --check", False),
             ("ls -la", False),
         ],
-        ["-c|<<"],
+        ['"command".*-c[^A-Za-z0-9_-]', '"command".*-[^[:alnum:][:space:]_-]', '"command".*<<'],
     ),
     "bash-path-resolution-hook": (
         CORE_SCRIPTS / "bash-path-resolution-hook.sh",
@@ -514,10 +522,8 @@ def test_helper_puts_the_exact_bytes_back(payload):
     assert out[1] == hashlib.sha256(payload).hexdigest()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="shim is a shell script")
-@pytest.mark.parametrize("gate", sorted(GATES))
-def test_approve_payload_starts_no_interpreter(gate, tmp_path):
-    wrapper, _, rows, _n = GATES[gate]
+def _counting_interpreter_env(gate, tmp_path):
+    """The gate's environment with a python3/python shim first on PATH that logs each launch to the returned file."""
     log = tmp_path / "launches"
     shim = tmp_path / "bin"
     shim.mkdir()
@@ -526,6 +532,25 @@ def test_approve_payload_starts_no_interpreter(gate, tmp_path):
         (shim / name).chmod(0o755)
     env = _gate_env(gate)
     env["PATH"] = f"{shim}:{env['PATH']}"
+    return env, log
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shim is a shell script")
+def test_bare_bash_leaves_on_a_dash_c_that_is_not_the_token(tmp_path):
+    """A -c in a long option, the session id or the working directory is not the token -c: no interpreter starts ()."""
+    env, log = _counting_interpreter_env("bare-bash-authoring-gate", tmp_path)
+    wrapper = GATES["bare-bash-authoring-gate"][0]
+    for cmd, cwd in (("bash core/scripts/x.sh --category a --channel b --check", NEUTRAL_CWD), ("ls -la", "/srv/acme-c")):
+        r = _run([BASH, Path(wrapper).as_posix()], _payload(cmd, cwd=cwd), env)
+        assert r.returncode == 0 and r.stdout == b""
+        assert not log.exists(), f"{cmd!r} in {cwd!r} must not start the interpreter"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="shim is a shell script")
+@pytest.mark.parametrize("gate", sorted(GATES))
+def test_approve_payload_starts_no_interpreter(gate, tmp_path):
+    wrapper, _, rows, _n = GATES[gate]
+    env, log = _counting_interpreter_env(gate, tmp_path)
     r = _run([BASH, Path(wrapper).as_posix()], _payload("ls -la", cwd=NEUTRAL_CWD), env)
     assert r.returncode == 0 and r.stdout == b""
     assert not log.exists(), "an approve payload must leave before any interpreter starts"

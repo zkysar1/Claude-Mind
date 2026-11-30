@@ -218,8 +218,13 @@ backslash paths and the husk has no `temp/` (g-115-14786); an interrupted collec
 from the invisible runner and a module-level skip as a vacuous RED (g-115-12476); `stop_daemons()` read `/proc` and
 stopped nothing on Windows, and never saw a daemon a test pointed at a RUNTIME_DIR of its own (fixed in g-115-14797: it
 reads the process table through psutil, takes a daemon's launcher and children down with it and sweeps `mind_api.src`
-processes by CWD under the leg worktree; no Windows leg has confirmed it yet, so there match leftovers by CWD as well
-as by command line before removing a leg worktree, rb-7489@ayoai-mind). (3) Take the pytest-invisible population from
+processes by CWD under the leg worktree; confirmed 2026-11-26 on a native Windows 10 box with stand-in daemons, not a
+real one (a launcher, a pid-file process and its child; a process started inside the worktree; a control with its own
+runtime directory; each carrying `-m mind_api.src`): a shaped leg listed all 5 processes that had to stop in
+`daemons_stopped`, left the control alive and removed the worktree with nothing under it, while the `/proc`-only
+function returned `[]` and left all 7 running. A real daemon was not part of that run, so there still match leftovers
+by CWD as well as by command line before removing a leg worktree, rb-7489@ayoai-mind). (3) Take the pytest-invisible
+population from
 `run-invisible-suites.sh --list`, never a `*.sh` glob: the two runners in the glob made `--files` refuse a
 whole leg, 8 NO-VERDICTs beside a green CONTROL. Count no file as pytest-invisible that the `--list` omits: a
 file pytest collects but skips at module level contributes no test item (guard-6825@ayoai-mind), and handed to `--files` by

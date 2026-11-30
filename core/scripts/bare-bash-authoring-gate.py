@@ -53,6 +53,7 @@ reintroduction proving the honour-system layer insufficient); rb-5143 (the
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shlex
 import sys
@@ -60,8 +61,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_deny,
+    PASS_RESULT,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 
@@ -311,19 +313,20 @@ def extract_heredoc_to_py_file(command: str) -> list[str]:
     return out
 
 
-def main() -> None:
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """The gate's verdict for one PreToolUse payload, as hook_helpers.finish takes it ().
+    None when the detection engine could not judge the command."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     snippets = (
         extract_inline_python(command)
@@ -334,7 +337,7 @@ def main() -> None:
     # heredoc extractors; dedupe so one violation is reported once.
     snippets = list(dict.fromkeys(snippets))
     if not snippets:
-        approve_no_mutation()
+        return PASS_RESULT
 
     engine = _load_engine()
     if engine is None:
@@ -344,7 +347,7 @@ def main() -> None:
         # unless it is recorded (guard-502's rationale: a branch with no record
         # reads identically to "gate never ran").
         _log("fail_open", path="engine_unavailable")
-        approve_no_mutation()
+        return None
 
     findings: list[str] = []
     for src in snippets:
@@ -356,16 +359,19 @@ def main() -> None:
             # SILENT-BREAKAGE PATH, same class as engine_unavailable: the
             # detector threw, so this payload was never actually scanned.
             _log("fail_open", path="scan_source_raised", error=repr(exc)[:200])
-            approve_no_mutation()
+            return None
         for lineno, form, detail in hits:
             findings.append(f"  line {lineno} [{form}] {detail}")
 
     if findings:
-        # Log BEFORE emit_deny: emit_deny terminates the process.
         _log("block", path="bare_bash_argv_found",
              form="; ".join(f.strip() for f in findings)[:200])
-        emit_deny(DENY_TEMPLATE.format(findings="\n".join(findings)))
-    approve_no_mutation()
+        return deny_result(DENY_TEMPLATE.format(findings="\n".join(findings)))
+    return PASS_RESULT
+
+
+def main() -> None:
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

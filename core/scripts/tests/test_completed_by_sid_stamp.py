@@ -458,8 +458,11 @@ def test_the_record_a_recurring_close_leaves_is_what_the_resolver_reads_as_a_rep
             assert verdict == "not-completed" and "repeat_close" not in ev, (verdict, ev)
 
             # The next occurrence is claimed first, and that claim turns the arm off.
+            # allow_early: the fixture claims the next occurrence seconds after the close, inside
+            # the interval, which claim() otherwise refuses as recurring_not_due ().
             status, out = _post(df.port, "/v1/aspirations/claim",
-                                {"id": "g-100-05", "agent": "delta", "sid": ACTOR_SID, "source": "world", "start": "true"},
+                                {"id": "g-100-05", "agent": "delta", "sid": ACTOR_SID, "source": "world", "start": "true",
+                                 "allow_early": "fixture: the next occurrence"},
                                 "delta")
             assert status == 200, f"claim status={status}; body={out!r}"
             assert _find_goal(world, "g-100-05").get("claimed_by_sid") == ACTOR_SID, "the control must be a real claim"

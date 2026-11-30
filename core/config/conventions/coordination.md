@@ -302,7 +302,7 @@ normal pipeline resolution cycle.
      Use `goal-selector.sh blocked` and scan for goals whose `blocked_by` or description
      references the same artifact, file, or module touched by the change.
    - **Q3: Knowledge/hypothesis invalidation** — Does the change invalidate existing
-     tree knowledge or active hypotheses? Use `tree-find-node.sh {artifact_or_topic}` and
+     tree knowledge or active hypotheses? Use `tree-find-node.sh --text "{artifact_or_topic}"` and
      `pipeline-read.sh --stage active` to check for stale facts or assumptions that
      depended on the pre-change state.
 

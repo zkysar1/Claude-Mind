@@ -449,7 +449,7 @@ rt_no_daemon_error() { echo "no daemon" >&2; exit 1; }
 """
 
 
-def _file(tmp_path, body, worker, with_helper=True):
+def _file(tmp_path, body, worker, with_helper=True, env_extra=None):
     """File `body` through the staged wrapper. Returns (proc, the body it POSTed)."""
     core = tmp_path / "core" / "scripts"
     core.mkdir(parents=True)
@@ -462,6 +462,7 @@ def _file(tmp_path, body, worker, with_helper=True):
            "BODY_SINK": str(sink)}
     if worker:
         env.update(WORKER_ENV)
+    env.update(env_extra or {})
     proc = subprocess.run([BASH, (core / "aspirations-add-goal.sh").as_posix(), "asp-1"],
                           input=body, capture_output=True, text=True, env=env, timeout=60)
     return proc, (sink.read_text(encoding="utf-8") if sink.exists() else None)
@@ -521,7 +522,8 @@ rt_call() {
 rt_try_autospawn() { return 1; }
 rt_no_daemon_error() { echo "no daemon" >&2; exit 1; }
 """
-UPDATE_FILES = ("aspirations-update-goal.sh", "_goal-arg-normalize.sh", "_argv_strict.sh")
+UPDATE_FILES = ("aspirations-update-goal.sh", "_goal-arg-normalize.sh", "_argv_strict.sh",
+                "_goal_fields.py")   # the encoder imports it for a broken-JSON value ()
 STDIN_REPLACE = ["--source", "world", "--value-stdin", "--override-narrative-replace", "whole note"]
 
 

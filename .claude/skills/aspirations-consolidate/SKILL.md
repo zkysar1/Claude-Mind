@@ -478,11 +478,10 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
        # or hits the ceiling while this sweep reports success (guard-1970):
        #   IF isinstance(entry, str): entry = {node_key: null, reason: entry,
        #       priority: "medium", created: null, sessions_deferred: 0}
-       # created:null must NOT auto-resolve — no date is not a node date.
        Sort by priority (HIGH first), then by age (oldest first)
        For each debt:
            Read target node .md file
-           IF node was updated AFTER debt was created → mark resolved, skip
+           IF debt-attribution.sh resolves it (digest Section E step 1) → mark resolved, skip
 
            # NULL-KEY LANE (g-115-5150). Rationale + measurements: digest
            # Section E step 2 (SSOT) — null is the DESIGNED majority shape.

@@ -22,11 +22,22 @@ and temp folders, so the same command is fast there. The harness markers are the
 hook_dispatch.detect_semantics reads: Claude Code exports CLAUDECODE, Zak-Code exports
 ZAKCODE_SESSION. Neither marker, or both: unknown harness, approve.
 
-What it lets through: any ``--exclude-dir`` (the author scoped the read); a root below the
-checkout (``core``, ``$WORLD_PATH/knowledge`` ...); ``rg`` (it skips hidden and
-git-ignored folders by default); ``find``; a relative root after a ``cd`` in the same
-command (the folder is unknown); and a command carrying ``BROAD_GREP_OK=`` (a deliberate
-whole-tree read, named in the deny).
+What it lets through: an ``--exclude-dir`` that skips the mirror (its folder name, such as
+``.mind-data``, or a glob matching it) or any ``--exclude-dir`` on a root that IS the mirror
+(the author scoped a read inside it); a root below the checkout (``core``,
+``$WORLD_PATH/knowledge`` ...); ``rg`` (it skips hidden and git-ignored folders by default);
+``find``; a relative root after a ``cd`` in the same command (the folder is unknown); and a
+command carrying ``BROAD_GREP_OK=`` (a deliberate whole-tree read, named in the deny).
+
+Follow-up (measured 2026-11-29 on the same workers, after this gate reached them): the
+searches it still let through were an ``--exclude-dir=.git``-style grep of the checkout that
+never skipped the mirror (3 calls, 729 s in 6 hours), a root ABOVE the checkout such as
+``/opt`` (274 s in 3 hours), and the deny's own old framework-code advice, ``grep -rn`` over
+``core .claude mind_api``: 2.9 s warm on a worker against 78 ms for ``git grep`` over the
+same tracked files, because ``core`` also holds untracked logs; one such search with
+``agents`` added (about 1.6 GB of session data) ran 31 s while the host read 146 MB/s. So a
+proper ancestor of the checkout (never ``/``) is a broad root, an ``--exclude-dir`` counts
+only when it skips the mirror, and the deny suggests ``git grep`` for framework code.
 
 NOT covered, stated so a pass is not over-read: ``find ... -exec grep`` and
 ``... | xargs grep``; ``rg --hidden``/``--no-ignore``/``-uu``; ``git grep`` (tracked files
@@ -37,6 +48,7 @@ only, already fast); a glob below a root (``<checkout>/*`` skips the dot folders
 Every error path returns None (fail open): a broken predicate must approve.
 """
 
+import fnmatch
 import os
 
 try:
@@ -70,10 +82,14 @@ def _norm(path):
 
 
 def broad_roots(environ):
-    """The checkout root, the world and meta mirrors, and the mirrors' parent folder when it
-    sits inside the checkout (the local mirror folder)."""
+    """The checkout root and its proper ancestors (never ``/``), the world and meta mirrors,
+    and the mirrors' parent folder when it sits inside the checkout (the local mirror folder)."""
     project = _norm(environ.get("PROJECT_ROOT") or environ.get("CLAUDE_PROJECT_DIR") or "")
     roots = {project} if project else set()
+    above = _norm(os.path.dirname(project)) if project.startswith("/") else ""
+    while above not in ("", "/", "."):
+        roots.add(above)
+        above = _norm(os.path.dirname(above))
     for name in ("WORLD_PATH", "WORLD_DIR", "META_PATH", "META_DIR"):
         value = _norm(environ.get(name) or "")
         if not value:
@@ -88,9 +104,37 @@ def broad_roots(environ):
     return roots
 
 
+def mirror_paths(environ):
+    """The world and meta mirrors themselves (a root that IS one may scope with any --exclude-dir)."""
+    return {_norm(environ.get(n) or "") for n in ("WORLD_PATH", "WORLD_DIR", "META_PATH", "META_DIR")} - {"", "/", "."}
+
+
+def mirror_names(environ):
+    """Folder names an --exclude-dir must skip for a root that CONTAINS the mirror: each mirror's
+    own name and its parent's name when that parent sits inside the checkout."""
+    project = _norm(environ.get("PROJECT_ROOT") or environ.get("CLAUDE_PROJECT_DIR") or "")
+    names = set()
+    for value in mirror_paths(environ):
+        names.add(os.path.basename(value))
+        parent = _norm(os.path.dirname(value))
+        if project and parent != project and parent.startswith(project + "/"):
+            names.add(os.path.basename(parent))
+    return names - {""}
+
+
+def _skips_mirror(excludes, names):
+    """True when an --exclude-dir value (a glob, or a shell {a,b} list) matches a mirror folder name."""
+    for value in excludes:
+        parts = value[1:-1].split(",") if value.startswith("{") and value.endswith("}") else [value]
+        if any(fnmatch.fnmatchcase(name, part) for part in parts if part for name in names):
+            return True
+    return False
+
+
 def _parse_recursive_grep(argv):
-    """(recursive, operands, has_exclude_dir) for a grep/egrep argv."""
-    recursive = has_exclude = pattern_given = False
+    """(recursive, operands, exclude_dir_values) for a grep/egrep argv."""
+    recursive = pattern_given = False
+    excludes = []
     positional = []
     i = 0
     while i < len(argv):
@@ -104,7 +148,7 @@ def _parse_recursive_grep(argv):
             if name in ("--recursive", "--dereference-recursive"):
                 recursive = True
             elif name == "--exclude-dir":
-                has_exclude = True
+                excludes.append(val if eq else (argv[i] if i < len(argv) else ""))
                 i += 0 if eq else 1
             elif name == "--directories":
                 value = val if eq else (argv[i] if i < len(argv) else "")
@@ -136,7 +180,7 @@ def _parse_recursive_grep(argv):
             continue
         positional.append(tok)
     operands = positional if pattern_given else positional[1:]
-    return recursive, operands, has_exclude
+    return recursive, operands, excludes
 
 
 def find_violation(command, environ=None, cwd=None):
@@ -150,6 +194,7 @@ def find_violation(command, environ=None, cwd=None):
         roots = broad_roots(environ)
         if not roots:
             return None
+        mirrors, names = mirror_paths(environ), mirror_names(environ)
         tokens = _tokenize(_strip_heredoc_bodies(command))
         if not tokens:
             return None
@@ -165,8 +210,8 @@ def find_violation(command, environ=None, cwd=None):
             hit = _grep_invocation(cmd)
             if not hit or hit[0] not in ("grep", "egrep"):
                 continue
-            recursive, operands, has_exclude = _parse_recursive_grep([_expand(t, variables) for t in hit[1]])
-            if not recursive or has_exclude:
+            recursive, operands, excludes = _parse_recursive_grep([_expand(t, variables) for t in hit[1]])
+            if not recursive:
                 continue
             for operand in operands or ["."]:
                 if "$" in operand:
@@ -178,6 +223,9 @@ def find_violation(command, environ=None, cwd=None):
                 else:
                     continue
                 if target in roots:
+                    holds_mirror = any(m.startswith(target + "/") for m in mirrors)
+                    if excludes and (target in mirrors or not holds_mirror or _skips_mirror(excludes, names)):
+                        continue
                     return {"tool": hit[0], "root": target, "operand": operand,
                             "world": _norm(environ.get("WORLD_PATH") or environ.get("WORLD_DIR") or ""),
                             "project": _norm(environ.get("PROJECT_ROOT") or environ.get("CLAUDE_PROJECT_DIR") or "")}
@@ -199,8 +247,9 @@ def deny_text(finding):
         "Search the narrow place instead:\n"
         "  - a goal id: bash core/scripts/aspirations-query.sh --goal-field id <goal-id> --full ; "
         "commits that name it: git log --oneline --grep='<goal-id>'\n"
-        "  - framework code, rules or skills: grep -rn '<pattern>' " + project + "/core " + project + "/.claude "
-        + project + "/mind_api\n"
+        "  - framework code, rules or skills (tracked files only, well under a second): git -C " + project
+        + " grep -n '<pattern>' -- core .claude mind_api  (grep -rn over those folders also reads their untracked "
+        "logs and caches, and agents/ holds about 1.6 GB of session data)\n"
         "  - knowledge or conventions: grep -rn '<pattern>' " + world + "/knowledge " + world + "/conventions\n"
         "  - the whole checkout without the data mirror: rg -n '<pattern>' " + project
         + "  (ripgrep skips hidden and git-ignored folders)\n"

@@ -284,6 +284,17 @@ REJOIN_BEAT_STALE_SECONDS = 2 * (REJOIN_POLL_SECONDS + REJOIN_PROBE_TIMEOUT_SECO
 # The Bash tool's maximum: the longest a Claude Code harness lets the waiter live.
 REJOIN_WAITER_TIMEOUT_MS = 7200000
 WAITER_LINE_PREFIX = "park-waiter: "
+# A STALE PARK (measured 2026-11-29). The park step acts on the verdict of a poll taken
+# earlier, and a Body can reach it long after: two of three first parks that night ran
+# 16.5 and 30.5 min after their polls, 6.5 and 10 min after the reducer's claim was LIVE
+# again, and each Body then sat parked beside a live reducer. So a reducer-gone park on an
+# ACTIVE Body reads the claim once more and refuses it (PARK_LIVE_EXIT, nothing parked)
+# when the poll saw no live claim and its own decide() would continue now. At most one
+# refusal per PARK_LIVE_REFUSAL_COOLDOWN_SECONDS, so two claim reads that disagree cannot
+# bounce a Body between its preamble and the park.
+PARK_LIVE_REFUSAL_FILENAME = "park-live-refusal.json"
+PARK_LIVE_REFUSAL_COOLDOWN_SECONDS = 600
+PARK_LIVE_EXIT = 6
 # The clause runner-claim.sh prints on its LIVE line: "heartbeat {age}s old". The
 # age is negative when the reducer's clock runs ahead of this box's.
 _HEARTBEAT_AGE_RE = re.compile(r"heartbeat (-?\d+)s old")
@@ -1312,6 +1323,56 @@ def _probe_rejoin(sid: str, agent: str, project_root: Path | None, data: dict,
     return fire, reason
 
 
+def reducer_live_at_park(sid: str, agent: str, project_root: Path | None = None,
+                         probe=None) -> str | None:
+    """Why a reducer-gone park must not happen now, or None to park as before.
+
+    Refuses (returns the reason) only when ALL of these hold:
+      - the Body is ACTIVE: a re-park keeps its orbit, and a closed Body never parks;
+      - the Phase 0.5 poll that sent it here read NO live claim (its state's last_rc is a
+        non-zero int). A poll that read a LIVE claim and still said park (a takeover onto
+        another box, a same-box restart) is obeyed, since its reason still holds;
+      - no refusal in the last PARK_LIVE_REFUSAL_COOLDOWN_SECONDS;
+      - the claim reads LIVE now (rc 0 and a machine on the LIVE line) and the poll's own
+        decide(), on the poll's state (read here, never written), answers CONTINUE for an
+        active Body.
+    Any error, and a state written before last_rc existed, returns None, so the park goes
+    ahead as before. `probe` is a test seam.
+    """
+    try:
+        import time
+        import worker_reducer_liveness as wrl
+        if read_manifest(sid, agent, project_root).get("body_state") != "active":
+            return None
+        adir, session_dir, _ = _agent_paths(agent, sid, project_root)
+        state = wrl._read_state(wrl._state_path(adir, sid))
+        last_rc = state.get("last_rc") if isinstance(state, dict) else None
+        if not isinstance(last_rc, int) or last_rc == 0:
+            return None
+        marker = session_dir / PARK_LIVE_REFUSAL_FILENAME
+        try:
+            if time.time() - marker.stat().st_mtime < PARK_LIVE_REFUSAL_COOLDOWN_SECONDS:
+                return None
+        except FileNotFoundError:
+            pass
+        rc, output = (probe or (lambda: _claim_status(agent)))()
+        machine = wrl._parse_machine(output or "")
+        if rc != 0 or not machine:
+            return None
+        verdict = wrl.decide(rc, machine, state.get("expected_machine"),
+                             int(state.get("consecutive_errors") or 0),
+                             observed_token_fp=wrl._parse_token_fp(output),
+                             expected_token_fp=state.get("expected_token_fp"),
+                             body_state="active")
+        if verdict.get("verdict") != wrl.VERDICT_CONTINUE:
+            return None
+        _write_atomic(marker, json.dumps({"at": _now_iso_local(), "poll_rc": last_rc,
+                                          "machine": machine}) + "\n")
+        return verdict.get("reason") or f"reducer LIVE on {machine}"
+    except Exception:  # noqa: BLE001 -- fail open: a broken check must never stop a park
+        return None
+
+
 def rejoin_wait(sid: str, agent: str, project_root: Path | None = None,
                 interval: float = REJOIN_POLL_SECONDS, probe=None, sleep=None,
                 max_hours: float = PARK_MAX_HOURS) -> tuple:
@@ -2050,8 +2111,30 @@ def main(argv=None):
                     for reason in refusals:
                         print(f"  {reason}", file=sys.stderr)
                     return 5
-            print(park_body(args.sid, args.agent, supply_seen=pace_yielded > 0,
-                            cause=args.cause))
+            # EXIT PARK_LIVE_EXIT = the reducer the poll judged gone reads LIVE again, so
+            # nothing was parked (see PARK_LIVE_REFUSAL_FILENAME).
+            if args.cause == REDUCER_GONE_CAUSE:
+                live = reducer_live_at_park(args.sid, args.agent)
+                if live:
+                    print("reducer-live")
+                    print(f"  {live}: the reducer your Phase 0.5 poll judged gone is back, so "
+                          f"NOTHING was parked. Do not post, record or arm the park: run "
+                          f"bash core/scripts/worker-cycle-preamble.sh and follow its last line.")
+                    return PARK_LIVE_EXIT
+            result = park_body(args.sid, args.agent, supply_seen=pace_yielded > 0,
+                               cause=args.cause)
+            print(result)
+            # A first reducer-gone park names its waiter at once ('s line, as
+            # park-due prints it on a not-due wake). , 2026-11-29: none of three
+            # first parks started a waiter in the park turn. Advisory: it can never change
+            # the verdict on the first line or the exit code.
+            if result == "parked" and args.cause == REDUCER_GONE_CAUSE:
+                try:
+                    waiter_line = rejoin_waiter_line(args.sid, args.agent)
+                except Exception:  # noqa: BLE001 -- the verdict must stand
+                    waiter_line = None
+                if waiter_line:
+                    print(waiter_line)
             if summary:
                 print(summary)
         elif args.cmd == "resume":

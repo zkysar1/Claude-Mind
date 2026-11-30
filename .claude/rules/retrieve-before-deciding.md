@@ -1,5 +1,5 @@
 ---
-description: "Before a consequential decision, run core/scripts/retrieve.sh on its subject; re-reading this rule is not retrieval."
+description: "Run core/scripts/retrieve.sh once per subject and kind of write in a goal; later steps reuse that. Re-reading this rule is not retrieval."
 ---
 
 # Retrieve Before Deciding
@@ -59,8 +59,9 @@ or has to be undone. In particular:
    the next cross-box merge. Retrieve on the MECHANISM; correct a
    non-identity field or write a new record instead (g-115-11549).
 
-If you find yourself making one of these decisions without having
-retrieved in the same turn, STOP and retrieve first.
+If you are about to make one of these decisions with no retrieval for
+it in this goal or task, STOP and retrieve first. Re-reading this rule
+is not retrieval.
 
 ## Retrieval entry point
 
@@ -85,19 +86,16 @@ notification, or answering the user beyond echoing a fresh read.
   (`outcome_class: routine`; retrieval can be similarly light)
 - Reading a file the user just pointed at (the file IS the source of truth)
 - Cleanup of artifacts the agent itself just created in the same turn
+- A later step of the same goal on the same subject and the same kind of
+  write: one retrieval covers them. A new subject, a new kind of write
+  (guard-2873@ayoai-mind) or a check invented mid-goal (rb-5845@ayoai-mind)
+  needs its own
 
 ## Anti-patterns
 
-- Picking the next goal because the scorer ranked it first, without
-  retrieving cross-cutting guardrails
 - Verifying a goal's outcome by re-reading the artifact only
-- Recording a high-surprise hypothesis resolution without retrieving the
-  beliefs / RB entries it may have falsified
 - Responding to an inbound board post by acting on its text alone
-- Writing a new aspiration without retrieving guardrails about
-  recently-failed aspirations in the same category
 - Re-probing a blocker by running the canonical script alone
-- Applying a framework-file fix without the pre-apply consultation
 - Prescribing a fix in a goal, note or post, having retrieved against
   the problem but never the remedy
 - Retrieving on what a census is ABOUT and never on the act of counting —

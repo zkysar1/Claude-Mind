@@ -54,4 +54,9 @@ ARGS=(--agent "$AGENT" --last-active "$LAST_ACTIVE" --threshold-hours "$THRESHOL
       --world-dir "$WORLD_PATH" --backend "$BACKEND")
 [ -n "$JSON_FLAG" ] && ARGS+=("$JSON_FLAG")
 
-python3 "$HERE/liveness_check.py" "${ARGS[@]}"
+# Hand python a native path (): a caller that sourced _platform.sh exports
+# MSYS_NO_PATHCONV=1, so the /c/... form HERE holds is not converted, python cannot open the
+# engine, and the call ends rc=2 with no verdict. No cygpath off Windows.
+_lc_py="$HERE/liveness_check.py"
+if command -v cygpath >/dev/null 2>&1; then _lc_py="$(cygpath -m "$_lc_py")"; fi
+python3 "$_lc_py" "${ARGS[@]}"

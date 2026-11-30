@@ -636,15 +636,7 @@ IF step_8_wrote_insight:   # True when Step 8 entered "compress into Key Insight
 
 ```
 # ── Step 8.55: Residual-Work Carrier Check (scope-narrowed completions) ──
-# Origin: g-335-1176 (2026-08-12) + owner directive 2026-08-13 ("we need to
-# be a goal generator"). A goal was completed as analyst scope — premises
-# validated, verification criteria written, "no product code was written" —
-# and the implementation had NO pending carrier anywhere: the spec sat on a
-# completed record, which is a TERMINAL store nothing selects or executes.
-# Step 8.5 could not catch it: its input is the tree-insight text and its
-# keyword scan targets discovered problems, not deliberate scope narrowing.
-# This step's input is the OUTCOME narrative, and its unit is the gap
-# between FILED scope and EXECUTED scope.
+# Rationale (WHY a residual needs a live carrier): core/config/rationale/residual-work-carrier-check.md
 #
 # Unlike 8.5 this is not keyword-gated — it is ONE question, answered on
 # every deep completion:
@@ -662,7 +654,13 @@ FOR each residual item (usually 0-3):
     1. An EXISTING pending goal carries it — verified by live title-probe
        (aspirations-query.sh --title-contains, never a remembered id;
        rb-7425) — and outcome_note names that id ("residual carried by
-       g-NNN-NN").
+       g-NNN-NN"). "Carries" means ITS OWN verification.outcomes hold the
+       check, or you push it there: bash core/scripts/
+       goal-deferred-outcome-append.sh <carrier> --from-goal <this-goal>
+       --text-file <f> (the carrier then cannot complete until it answers;
+       goal-schemas.md "Deferred Outcomes"). A progress_note line, or a goal
+       that only builds what the check needs, is NOT a carrier
+       (guard-7753@ayoai-mind).
     2. FILE the carrier NOW (aspirations-add-goal.sh; Idea/Investigate/
        Unblock per Cognitive Primitives) and name the new id in
        outcome_note. If this execution produced verification criteria or a

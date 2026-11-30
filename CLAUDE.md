@@ -121,7 +121,7 @@ Schema, script API, or protocol details for any subsystem — read from `core/co
 | `governed-store-write-classes.md` | Merge-protected vs fence-only store classification |
 | `world-contract.md` | ENVIRONMENT_ID / COMMONS_POLICY, cross-world guardrails |
 | `cross-deployment-channel.md` | **This world is not alone.** Peer deployments, `environments/*.yaml` registry, live board channel, `peer-board-post.sh` |
-| `hot-path-size-budget.md` | Always-loaded prose may not GROW, and CLAUDE.md + unscoped rules stay ≤150k chars: the `commit-msg` hook refuses both; `hot-path-size-gate.sh --check` reports |
+| `hot-path-size-budget.md` | Always-loaded prose may not GROW; CLAUDE.md + unscoped rules stay ≤150k chars: `commit-msg` refuses both; `hot-path-size-gate.sh --check --no-ratchet` reports |
 
 Additional files exist in `core/config/conventions/` beyond those listed. On-demand specs: `core/config/{hypothesis,knowledge}-conventions.md`, `core/config/architecture-reference.md`, `core/config/verification-checklist{,-domain-specific}.md`, `core/config/status-output.md`.
 

@@ -6,7 +6,7 @@ guard-1621) at the TOOL layer, which is what g-115-3494's verification criteria
 require: "The goal is NOT closed by creating an additional rule, guardrail, or
 reasoning-bank entry restating the same lesson."
 
-ADVISORY, NEVER BLOCKING. Every match calls emit_advisory -- permissionDecision
+ADVISORY, NEVER BLOCKING. Every match returns advisory_result -- permissionDecision
 stays "allow" and the command runs. Deliberate, for the same three reasons the
 sibling embedded-block gate states:
 
@@ -24,7 +24,7 @@ The predicate lives in _mutation_proof_predicate.py, shared verbatim with any
 future Layer-C detective so gate and audit cannot drift about what the shape IS.
 
 SAFETY: fail open on ANY error (guard-591 body contract) -- import failure,
-malformed payload, unexpected shape all reach approve_no_mutation(). A hook that
+malformed payload, unexpected shape all end in a silent approve. A hook that
 breaks must never break the Bash tool.
 """
 
@@ -34,42 +34,46 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from hook_helpers import (approve_no_mutation, emit_advisory,
+    from hook_helpers import (PASS_RESULT, advisory_result, finish,
                               stdin_json_or_approve)
 except Exception:
     sys.exit(0)
 
 
-def main():
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr), or None when the predicate could not judge."""
     try:
         from _mutation_proof_predicate import advisory_text, detect
     except Exception:
-        approve_no_mutation()
+        return None
 
-    payload = stdin_json_or_approve()
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     if payload.get("tool_name") not in (None, "Bash"):
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     try:
         finding = detect(command)
     except Exception:
-        approve_no_mutation()
+        return None
 
     if not finding:
-        approve_no_mutation()
+        return PASS_RESULT
 
-    emit_advisory(advisory_text(finding))
+    return advisory_result(advisory_text(finding))
+
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

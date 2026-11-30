@@ -534,11 +534,19 @@ def test_the_production_reader_speaks_the_predicates_vocabulary(tmp_path, monkey
         assert (row["carrier"]["verdict"], row["releasable"]) == (verdict, releasable), body
 
 
-def _run_cli(tmp_path, monkeypatch, capsys, goals, reader, *extra, team_state=None):
+def _no_diary(agent, sid, goal_id, since_iso):
+    """The diary reader the CLI tests run with unless they pass one: it finds nothing,
+    so the carrier decides, and no test reads the live world's diary carriers."""
+    return {"hit": False, "row_ts": None, "provenance": "absent"}
+
+
+def _run_cli(tmp_path, monkeypatch, capsys, goals, reader, *extra, team_state=None,
+             diary=None):
     goals_file, ts_file = tmp_path / "goals.json", tmp_path / "ts.json"
     goals_file.write_text(json.dumps(goals), encoding="utf-8")
     ts_file.write_text(json.dumps(team_state or _team_state(alpha={})), encoding="utf-8")
     monkeypatch.setattr(cli, "_carrier_reader", lambda: reader)
+    monkeypatch.setattr(cli, "_diary_reader", lambda: diary or _no_diary)
     monkeypatch.setattr(sys, "argv", ["abandoned-claim-check.py", "--goals", str(goals_file),
                                       "--team-state", str(ts_file), "--authoritative", *extra])
     assert cli.main() == 0
@@ -615,6 +623,8 @@ def test_the_wrapper_counts_five_conditions_and_the_release_reason_names_the_fif
     assert "nothing met all four" not in said[0]
     reason = cli._release_reason("abandoned", {}, 180, 180)
     assert "body-heartbeat carrier does not read live" in reason
+    # : the released goal's note also says the diary carrier was read.
+    assert "no row for this goal in the last 180m was read from its diary carrier" in reason
 
 
 # ---- : the second class - the in-flight row OUTLIVES its holder ---------
@@ -828,3 +838,188 @@ def test_the_cli_json_carries_the_dead_holder_rows_and_the_release_marker(
     assert (report["dead_holder_count"], report["abandoned_count"], report["releasable_count"]) == (1, 0, 0)
     assert report["dead_holder_releasable"] == 1 and report["reap_minutes"] == 180.0
     assert report["dead_holders"][0]["goal_id"] == "g-115-817"
+
+
+# ---- : the diary rung of condition 5 ----------------------------------------
+#
+# THE DEFECT. A holder that is not a worker Body (the owner seat: an assistant session on a
+# box where its agent's loop does not run) writes no body heartbeat, so its carrier reads
+# stale however busy it is, and this lane released its claims. Its diary rows now reach
+# world/body-diaries/<agent>/<sid>.jsonl, which stranded-claim-sweep already reads, and the
+# lane reads the same rows through the sweep's own probe. Each keep has its release beside it.
+
+from _abandoned_claim import _holder_diary  # noqa: E402
+
+_STALE = ("stale", {"carrier_age_minutes": 300.0, "carrier_host": "box-1",
+                    "read_via": "authoritative"})
+
+
+def _diary(hit, row_ts="2026-09-04T22:30:00", provenance="authoritative"):
+    """A diary_reader that answers one way and records every (agent, sid, goal, since) asked."""
+    calls = []
+
+    def read(agent, sid, goal_id, since_iso):
+        calls.append((agent, sid, goal_id, since_iso))
+        return {"hit": hit, "row_ts": row_ts if hit else None, "provenance": provenance}
+
+    read.calls = calls
+    return read
+
+
+def _raising_diary(exc):
+    def read(agent, sid, goal_id, since_iso):
+        raise exc
+
+    return read
+
+
+def test_a_diary_row_inside_the_window_keeps_a_claim_the_stale_carrier_would_release():
+    goals, ts = [_held_goal("g-386-02")], _team_state(alpha={})
+    carrier = _reader(*_STALE[:1], **_STALE[1])
+    # The control: the stale carrier alone releases it (the 2026-11-29 shape).
+    assert find_abandoned(goals, ts, NOW, carrier_reader=carrier)["releasable_count"] == 1
+
+    diary = _diary(True)
+    report = find_abandoned(goals, ts, NOW, carrier_reader=carrier, diary_reader=diary)
+    row = report["abandoned"][0]
+    assert report["abandoned_count"] == 1, "the row is still reported"
+    assert (row["releasable"], report["releasable_count"]) == (False, 0)
+    assert (report["diary_held"], report["carrier_held"]) == (1, 0)
+    assert row["hold_reasons"] == [
+        "holder session 2866bd0c is live: its diary carrier holds a row for g-386-02 at "
+        "2026-09-04T22:30:00 (authoritative read), inside the 180m window"]
+    assert row["holder_diary_carrier"]["hit"] is True
+    # The bound: the claim is older than the window, so the read starts at now minus the
+    # window and an older row keeps nothing (one row buys one window, never the claim's life).
+    assert diary.calls == [("alpha", SID, "g-386-02", "2026-09-04T20:00:00")]
+
+
+def test_no_diary_row_leaves_the_stale_carrier_verdict_standing():
+    diary = _diary(False)
+    report = find_abandoned([_held_goal("g-1")], _team_state(alpha={}), NOW,
+                            carrier_reader=_reader(*_STALE[:1], **_STALE[1]),
+                            diary_reader=diary)
+    row = report["abandoned"][0]
+    assert (row["releasable"], row["hold_reasons"], report["diary_held"]) == (True, [], 0)
+    assert row["holder_diary_carrier"]["hit"] is False and len(diary.calls) == 1
+
+
+def test_the_diary_window_starts_at_the_later_of_the_claim_and_now_minus_the_window():
+    """A row from before the claim is not evidence about this claim."""
+    diary = _diary(False)
+    _holder_diary(diary, _held_goal("g-1", age_minutes=30), "alpha", SID, NOW, 180)
+    _holder_diary(diary, _held_goal("g-1", age_minutes=600), "alpha", SID, NOW, 180)
+    assert [c[3] for c in diary.calls] == ["2026-09-04T22:30:00", "2026-09-04T20:00:00"]
+
+
+def test_the_diary_is_not_read_when_the_carrier_or_conditions_1_4_decide():
+    diary = _diary(True)
+    for carrier in (_reader("fresh-correct", carrier_age_minutes=5.0, read_via="authoritative"),
+                    _reader("unreadable")):
+        find_abandoned([_held_goal("g-1")], _team_state(alpha={}), NOW,
+                       carrier_reader=carrier, diary_reader=diary)
+    held_ts = _team_state(alpha={"in_flight_bodies": {SID: {"goal_id": "g-1"}}})
+    find_abandoned([_held_goal("g-1")], held_ts, NOW,
+                   carrier_reader=_reader(*_STALE[:1], **_STALE[1]), diary_reader=diary)
+    find_abandoned([_held_goal("g-1")], _team_state(alpha={}), NOW, authoritative=False,
+                   carrier_reader=_reader(*_STALE[:1], **_STALE[1]), diary_reader=diary)
+    find_abandoned([_held_goal("g-1", sid=None)], _team_state(alpha={}), NOW,
+                   carrier_reader=_reader(*_STALE[:1], **_STALE[1]), diary_reader=diary)
+    assert diary.calls == []
+
+
+@pytest.mark.parametrize("diary", [
+    _raising_diary(RuntimeError("store down")),
+    _raising_diary(SystemExit(1)),
+    (lambda agent, sid, goal_id, since_iso: None),
+    (lambda agent, sid, goal_id, since_iso: {"hit": "yes"}),
+], ids=["raises", "system-exit", "not-a-dict", "truthy-not-true"])
+def test_a_diary_read_that_fails_finds_nothing_and_the_carrier_decides(diary):
+    row = find_abandoned([_held_goal("g-1")], _team_state(alpha={}), NOW,
+                         carrier_reader=_reader(*_STALE[:1], **_STALE[1]),
+                         diary_reader=diary)["abandoned"][0]
+    assert row["releasable"] is True and row["holder_diary_carrier"]["hit"] is False
+
+
+def test_a_dead_holder_whose_diary_carrier_has_a_row_is_alive_and_not_reported():
+    goals, ts = [_held_goal("g-386-06", age_minutes=600)], _row_ts("g-386-06")
+    carrier = _reader(*_DEAD[:1], **_DEAD[1])
+    # The control: without the rung the stale carrier reports it, releasable on an
+    # authoritative read (the seat's , its own row naming the goal, 2026-11-29).
+    control = find_dead_holders(goals, ts, NOW, carrier_reader=carrier, authoritative=True)
+    assert (control["dead_holder_count"], control["dead_holder_releasable"]) == (1, 1)
+
+    diary = _diary(True)
+    report = find_dead_holders(goals, ts, NOW, carrier_reader=carrier, authoritative=True,
+                               diary_reader=diary)
+    assert (report["dead_holder_count"], report["dead_holder_examined"],
+            report["dead_holder_unread"], report["dead_holder_diary_live"]) == (0, 1, 0, 1)
+    assert diary.calls == [("alpha", SID, "g-386-06", "2026-09-04T20:00:00")]
+
+    missed = find_dead_holders(goals, ts, NOW, carrier_reader=carrier, authoritative=True,
+                               diary_reader=_diary(False))
+    assert (missed["dead_holder_count"], missed["dead_holder_releasable"],
+            missed["dead_holder_diary_live"]) == (1, 1, 0)
+    assert missed["dead_holders"][0]["holder_diary_carrier"]["hit"] is False
+
+
+def test_the_dead_holder_diary_is_not_read_for_a_live_or_unjudgeable_carrier():
+    diary = _diary(True)
+    for carrier in (_reader("fresh-correct", carrier_age_minutes=5.0, read_via="authoritative"),
+                    _reader("unreadable")):
+        find_dead_holders([_held_goal("g-1")], _row_ts(), NOW, carrier_reader=carrier,
+                          diary_reader=diary)
+    assert diary.calls == []
+
+
+def test_the_cli_holds_a_row_its_diary_carrier_keeps_and_says_why(tmp_path, monkeypatch, capsys):
+    goals = [_held_goal("g-seat"), _held_goal("g-dead", sid="dead-sid-0000")]
+
+    def diary(agent, sid, goal_id, since_iso):
+        hit = sid == SID
+        return {"hit": hit, "row_ts": "2026-11-29T14:58:06" if hit else None,
+                "provenance": "authoritative"}
+
+    lines = _run_cli(tmp_path, monkeypatch, capsys, goals, lambda a, s: _STALE,
+                     diary=diary).splitlines()
+    assert "releasable=1 carrier_held=0 diary_held=1" in lines[0]
+    assert "dead_holder_diary_live=0" in lines[0]
+    seat = next(i for i, ln in enumerate(lines) if ln.lstrip().startswith("hold") and "g-seat" in ln)
+    assert ("its diary carrier holds a row for g-seat at 2026-11-29T14:58:06 "
+            "(authoritative read), inside the 180m window") in lines[seat + 1]
+    assert [ln for ln in lines if ln.startswith("RELEASABLE_IDS")] == ["RELEASABLE_IDS g-dead"]
+
+
+def test_the_production_diary_reader_is_the_sweeps_probe_and_honours_its_bounds(
+        tmp_path, monkeypatch):
+    """Through a real carrier file: the reader the CLI builds is stranded-claim-sweep's
+    `_holder_carrier_diary_probe`, so a row keeps a claim in this lane exactly when it
+    keeps it in the sweep. A row from before the window, another goal's row and the
+    claim-time breadcrumb keep nothing (rb-9759)."""
+    monkeypatch.setattr(_paths, "WORLD_DIR", tmp_path / "world")
+    reader = cli._diary_reader()
+    assert reader.__name__ == "_holder_carrier_diary_probe"
+    now = datetime.now()
+    carrier = tmp_path / "world" / "body-diaries" / "alpha" / f"{SID}.jsonl"
+    carrier.parent.mkdir(parents=True)
+
+    def row(minutes_ago, content="seat still on g-1", goal="g-1"):
+        ts = (now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+        return json.dumps({"entry_type": "observation", "goal_id": goal, "timestamp": ts,
+                           "content": content})
+
+    goal = _held_goal("g-1")
+    goal["claimed_at"] = (now - timedelta(minutes=600)).isoformat(timespec="seconds")
+    cases = [  # (carrier rows, releasable)
+        ([row(30)], False),
+        ([row(240)], True),
+        ([row(30, content="claim-time liveness breadcrumb for g-1")], True),
+        ([row(30, goal="g-other")], True),
+        ([], True),
+    ]
+    for rows, releasable in cases:
+        carrier.write_text("".join(r + "\n" for r in rows), encoding="utf-8")
+        report = find_abandoned([goal], _team_state(alpha={}), now,
+                                carrier_reader=_reader(*_STALE[:1], **_STALE[1]),
+                                diary_reader=reader)
+        assert report["abandoned"][0]["releasable"] is releasable, rows

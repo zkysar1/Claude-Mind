@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import string
 import subprocess
 import sys
 import time
@@ -100,7 +101,9 @@ def test_caps_grammar_equals_the_tick_guard():
     sh = (CORE_SCRIPTS / "heartbeat-tick.sh").read_text(encoding="utf-8")
     m = re.search(r"_hb_re_caps='([^']+)'", sh)
     assert m, "heartbeat-tick.sh no longer guards the caps field"
-    assert m.group(1) == bc.CAPS_RE.pattern
+    # The shell spells the lowercase letters out: bash =~ ranges follow the
+    # locale's collation, so [a-z] there also accepted capitals ().
+    assert m.group(1) == bc.CAPS_RE.pattern.replace("a-z", string.ascii_lowercase)
 
 
 def test_every_off_reason_a_check_returns_has_plain_words():

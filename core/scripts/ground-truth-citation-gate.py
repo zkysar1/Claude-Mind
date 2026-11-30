@@ -37,6 +37,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 from ground_truth_citation import analyze  # noqa: E402
+from hook_helpers import PASS_RESULT, finish  # noqa: E402
 
 FRONT_MATTER_FLAG = "ground_truth: true"
 
@@ -136,25 +137,26 @@ def _retrieved_predicate(session_id):
     return _retrieved
 
 
-def main() -> int:
-    try:
-        payload = json.load(sys.stdin)
-    except Exception:
-        return 0
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. The scope test
+    reads the target file and the decorative check reads this box's provenance
+    manifest, so the caller must run on the box that makes the write."""
+    if not isinstance(payload, dict):
+        return PASS_RESULT
     tool_name = payload.get("tool_name") or ""
     if tool_name not in ("Write", "Edit", "MultiEdit"):
-        return 0
+        return PASS_RESULT
     ti = payload.get("tool_input") or {}
     file_path = ti.get("file_path") or ""
     added = _added_text(tool_name, ti)
     if not added.strip():
-        return 0
+        return PASS_RESULT
     if not _in_scope(file_path, added):
-        return 0
+        return PASS_RESULT
 
     findings = analyze(added, retrieved=_retrieved_predicate(payload.get("session_id")))
     if not findings:
-        return 0
+        return PASS_RESULT
 
     lines = [
         "[ground-truth-citation-gate] ADVISORY (g-357-45): "
@@ -174,14 +176,9 @@ def main() -> int:
         "and is flagged at the same severity as none.")
     msg = "\n".join(lines)
 
-    # Human terminal. NOT redundant with the payload below: a non-blocking hook's
-    # stderr does not reach the model, and the structured payload does not reach
-    # the terminal (guard-1680). Two readers, two channels.
-    print(msg, file=sys.stderr)
-
-    decision = "deny" if os.environ.get(
+    decision = "deny" if env.get(
         "GROUND_TRUTH_CITATION_GATE", "").strip().lower() == "refuse" else "allow"
-    print(json.dumps({
+    out = json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": decision,
@@ -189,13 +186,24 @@ def main() -> int:
             "additionalContext": msg,
         },
         "systemMessage": msg,
-    }))
-    return 0
+    })
+    # The stderr copy is for the human terminal. NOT redundant with the payload:
+    # a non-blocking hook's stderr does not reach the model, and the structured
+    # payload does not reach the terminal (guard-1680). Two readers, two channels.
+    return (0, out + "\n", msg + "\n")
+
+
+def main() -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:
+        sys.exit(0)
+    finish(evaluate(payload, os.environ))
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        main()
     except SystemExit:
         raise
     except Exception:

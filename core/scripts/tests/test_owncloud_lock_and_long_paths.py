@@ -285,6 +285,21 @@ def test_long_path_is_identity_off_windows(tmp_path):
     assert long_path(p) == p
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the prefix is Windows-only")
+def test_long_path_force_prefixes_a_short_windows_directory(tmp_path):
+    """: a short root over deep children still needs the prefix to be LISTED."""
+    prefix = chr(92) * 2 + "?" + chr(92)
+    assert long_path(tmp_path) == tmp_path, "the default stays identity below the threshold"
+    forced = long_path(tmp_path, force=True)
+    assert str(forced) == prefix + str(tmp_path)
+    assert long_path(forced, force=True) == forced, "not idempotent"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="identity off Windows")
+def test_long_path_force_is_identity_off_windows(tmp_path):
+    assert long_path(tmp_path, force=True) == tmp_path
+
+
 @pytest.fixture
 def deep_root(tmp_path):
     """tmp_path, removed through the long-path spelling afterwards: pytest's

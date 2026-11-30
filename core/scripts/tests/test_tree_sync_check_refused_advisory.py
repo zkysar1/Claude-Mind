@@ -115,6 +115,22 @@ def _context(out):
     return spec["additionalContext"]
 
 
+def _quiet_apart_from_resolver_notice(out):
+    """What the hook told the model, minus the [_paths] resolver notice.
+
+    The sandbox session has no binding, so the hook hands Layer A an empty MIND_AGENT, and
+    _paths.py prints "MIND_AGENT unset, falling through to first agent" on a box with two or
+    more agents/*/local-paths.conf (g-115-13268). The hook surfaces every line it does not
+    recognise, by design, so on such a box the notice rides in additionalContext. Whether it
+    appears is a fact about the box and not about the sync, so only the resolver's own prefix
+    is dropped here: any other line still counts.
+    """
+    ctx = _context(out)
+    if ctx is None:
+        return ""
+    return "\n".join(ln for ln in ctx.splitlines() if not ln.startswith("[_paths] WARN:"))
+
+
 # --------------------------------------------- A. refusals reach the model
 
 
@@ -155,7 +171,8 @@ def test_healthy_sync_stays_quiet(tmp_path):
 
     node, tree_yaml, env = _world(tmp_path / "run", HEALTHY.encode("utf-8"))
     out = _hook(node, env)
-    assert out == "", "a routine confirmation reached the model: %s" % out
+    assert _quiet_apart_from_resolver_notice(out) == "", \
+        "a routine confirmation reached the model: %s" % out
     # Layer A really ran inside the wrapper: the node and the index both moved.
     assert STALE not in node.read_text(encoding="utf-8")
     assert STALE not in tree_yaml.read_text(encoding="utf-8")

@@ -207,6 +207,10 @@ core/logs/
 /world/
 /meta/
 
+# A booked run's booking and tick state, written on the machine that runs it
+# (core/config/conventions/booked-run.md).
+/booking/
+
 # .mind-data/ — local storage root (asp-330 ".mind-data/ Universal Storage
 # Architecture", M3 init convention). When PROJECT_ROOT/.mind-data/ exists it is
 # the storage root by convention (world -> .mind-data/world, meta -> .mind-data/meta;

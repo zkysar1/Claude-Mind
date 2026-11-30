@@ -34,42 +34,47 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from hook_helpers import (approve_no_mutation, emit_advisory,
+    from hook_helpers import (PASS_RESULT, advisory_result, finish,
                               stdin_json_or_approve)
 except Exception:
     sys.exit(0)
 
 
-def main():
+def evaluate(payload, env):
+    """The gate's verdict for one PreToolUse payload, as hook_helpers.finish takes it ().
+    None when the predicate could not judge the command."""
     try:
         from _embedded_block_predicate import advisory_text, detect
     except Exception:
-        approve_no_mutation()
+        return None
 
-    payload = stdin_json_or_approve()
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     if payload.get("tool_name") not in (None, "Bash"):
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     try:
         finding = detect(command)
     except Exception:
-        approve_no_mutation()
+        return None
 
     if not finding:
-        approve_no_mutation()
+        return PASS_RESULT
 
-    emit_advisory(advisory_text(finding))
+    return advisory_result(advisory_text(finding))
+
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

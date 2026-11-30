@@ -113,6 +113,7 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5b.1d | directive-mix-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/directive-mix-check.sh`. Read-only, no --apply. Surfaces directive-vs-actual close mix; finding is `on_directive_ok=false`. OBSERVABILITY ONLY — never a selection override (scorer sovereignty; rb-5003 surfacing != eliciting) |
 | 0.5b.1e | inbound-drain | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/inbound-drain-run.sh --apply --json`. Audited entry point for the `inbound-drain` Pattern B executable hook slot; reports `no-slot` / `not-a-vessel`, never a bare 0 |
 | 0.5b.1f | pending-questions-migrate | always-run | dispatched by the ALWAYS-RUN battery; standalone `bash core/scripts/pending-questions-migrate.sh --apply`. Files this agent's legacy open questions as goals; finds are `filed`, `left_behind` |
+| 0.5b.1g | booked-run | always-run | ALWAYS-RUN battery; standalone `bash core/scripts/booked-run.sh tick --apply --json`. `failed` or `stuck`: `core/config/conventions/booked-run.md` |
 | 0.5b.2b | handoff-aging-check | always-run | same battery → Phase 0.5b.2b section; standalone fallback `bash core/scripts/handoff-aging-check.sh --apply` |
 | 0.5b.2c | board-ask-age-check | always-run | dispatched by the ALWAYS-RUN battery (Phase 0-pre.0e); standalone fallback `bash core/scripts/board-ask-age-check.sh --apply`. `own_aging_count`: dispose via `board-triage.sh scan`; `takeover_eligible_count`: `board-triage.sh take --msg-id <id>` (`load-conventions.sh board`, § Board Triage) |
 | 0.5b.3 | precondition-defer-recheck | medium | `bash core/scripts/precondition-defer-recheck.sh --max-age-hours 2 --apply` |
@@ -429,13 +430,9 @@ IF output reports wrapper_failed or error=...:
 
 *Fallback only when Step 0-open did not run — `iteration-open.sh --apply`
 dispatches this battery itself as its `always-run-battery` stage, so running it
-here as well escalates the four `--apply` notification lanes TWICE.* (The two
-were built concurrently on two boxes — g-115-6466 on box A, g-115-6468 on
-box B — and auto-merged without a conflict; this line is the seam.)
-
+here as well escalates the four `--apply` notification lanes TWICE.*
 Sibling of the sentinel battery above, for the always-run tier: one call that
-runs the five STANDALONE always-run lanes (0.5b.1b, 0.5b.1c, 0.5b.2, 0.5b.2b,
-0.5g.7) under the meter and prints FINDINGS ONLY.
+runs the standalone always-run lanes under the meter and prints FINDINGS ONLY.
 # Rationale (WHY findings-only, WHY status≠completeness, WHY 0.5g.7 still re-runs): core/config/rationale/always-run-battery.md
 
 ```

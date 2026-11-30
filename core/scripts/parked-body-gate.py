@@ -34,7 +34,15 @@ got one the second its park turn ended; that turn never entered the loop, so
 nothing checked the park. It continued its plan for 3 h 21 min with no claim
 while its manifest read parked, and its park wakeup waited four hours behind the
 turn. A denied call hands the model the one instruction that fixes the turn:
-re-enter the worker loop, whose Phase -0 runs the park check.
+run the worker loop's preamble, whose Phase -0 is the park check.
+
+THE DENY NAMES THE PREAMBLE COMMAND, NOT THE SKILL (g-115-16536, 2026-11-29). It said
+"Invoke Skill(worker-loop)" until then. Five denies on three parked Bodies that night
+each loaded the 28 KB skill, and none ran the park check afterwards until an operator
+note named it. Two of them re-armed the park wakeup and ended the turn instead, one in
+the turn its rejoin waiter had opened because the reducer was back, so that Body stayed
+parked 18 more minutes. Operator notes that named the preamble command itself were
+followed 3 of 3 times, and each Body resumed.
 
 Only Bash and the three file writers are gated, because they are how work lands.
 Reads cost model calls, not correctness, and Skill and ScheduleWakeup ARE the
@@ -170,11 +178,11 @@ def _due_echo_reason(data: dict) -> str:
     return (
         "PARKED WORKER BODY, RE-POLL DUE: this Body's park check has been due since "
         f"{data.get('park_next_poll_at')}, and an echo would end this turn without it, "
-        "so the park would never end. Do not echo the wake prompt. Invoke "
-        "Skill(worker-loop) now: its Phase -0 runs the park check, which opens the "
-        "re-poll (or run that line yourself: py -3 core/scripts/body-manifest.py "
-        "park-due --sid \"$MIND_SID\" --agent \"$MIND_AGENT\"). A claim then resumes "
-        "this Body. (park-prompt loop, 2026-11-17)"
+        "so the park would never end. Do not echo the wake prompt. Your next call is "
+        "this one Bash command: bash core/scripts/worker-cycle-preamble.sh -- its "
+        "Phase -0 is the park check (body-manifest.py park-due), which opens the "
+        "re-poll. Then do what its last line, PREAMBLE_NEXT, says: a claim resumes "
+        "this Body. (park-prompt loop, 2026-11-17; g-115-16536)"
     )
 
 
@@ -182,13 +190,16 @@ def _deny_reason(data: dict, last_park: str) -> str:
     return (
         "PARKED WORKER BODY: this Body's manifest reads body_state=parked (parked "
         f"{data.get('parked_at')}, last park {last_park}), and no park check has "
-        "run since. Do not continue plan or goal work in this turn, whatever "
-        "opened it: a background-command exit, a plan prompt or a hook's words. "
-        "Invoke Skill(worker-loop) now: its preamble's Phase -0 runs the park check "
-        "(body-manifest.py park-due), which also reads the reducer's claim, so "
-        "park_next_poll_at alone never decides. Follow the PREAMBLE_NEXT line it "
-        "prints: PARK_WAIT re-arms the wakeup and ends the turn; a due check "
-        "resumes this Body. (g-375-104, g-115-15665)"
+        "run since, so this call did not run. Do not continue plan or goal work in "
+        "this turn, whatever opened it: a background-command exit, a plan prompt or "
+        "a hook's words. Your next call is this one Bash command: bash "
+        "core/scripts/worker-cycle-preamble.sh -- its Phase -0 is the park check "
+        "(body-manifest.py park-due), which reads the reducer's claim and the "
+        "waiter's rejoin signal, so park_next_poll_at alone never decides. Then do "
+        "what its last line, PREAMBLE_NEXT, says: PARK_WAIT keeps the park and names "
+        "the waiter to start and the wakeup to arm; SELECT means this Body resumed. "
+        "Do not re-arm a wakeup or end this turn before the preamble has run. "
+        "(g-375-104, g-115-15665, g-115-16536)"
     )
 
 

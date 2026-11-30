@@ -150,6 +150,11 @@ CASES = {
         ("tree-sync-check", "PostToolUse"),
         lambda lane: _envelope("tree-sync-check", "PostToolUse", "Edit", file_path=str(lane.target)),
         200, lambda lane: _tree(lane.root, "agents"), True),
+    # a gate judged from the call alone reads no store, writes nothing and takes no lock ()
+    **{f"{name}/PreToolUse": Case(
+        (name, "PreToolUse"),
+        lambda lane, name=name: _envelope(name, "PreToolUse", "Bash", command="ls"),
+        200, lambda lane: _tree(lane.root, "agents"), False) for name in he._GATE_HOOKS},
 }
 
 # The two locks a long goal-store write holds: the store's own, and the changelog's (the write pipeline appends the

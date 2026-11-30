@@ -20,8 +20,17 @@ For the whole world queue and for the strategic-focus lanes, over each window (d
                tier       an origin the routing gate parks (candidate_origins, park_origins)
                other      any other head; the routing gate fails these open to pending, so
                           they reach the committed queue with no vetting at all
-             and `unvetted`: committed inflow that is neither an exempt-lane filing nor a
-             promote naming a necessity class — the scope-creep indicator this report exists for
+             and by DOOR, the path a goal took into the committed queue. Filed: exempt, user and
+             detection (_goal_source.infer), resolve, receipt (an inline-fix Maintain), carrier
+             (residual:<goal>, or decomposition:<goal> whose parent does not read decomposed),
+             high (a tier head filed HIGH), tier_other, fail_open. Promoted: groomer,
+             starvation, drain, priority-raise, claimed (a free-form promoted_by), bare (a raw
+             status write). `unvetted` is the inflow through UNVETTED_DOORS, the doors no second
+             reader stands behind, and `unvetted_by_door` names them: the scope-creep indicator
+             this report exists for. The bucket reads the filer's label and the door reads what
+             happened, so a carrier filed under decomposition: is exempt by bucket and unvetted by
+             door (UNVETTED_DEF 2; definition 1 counted every non-exempt filing plus a groomer
+             promote naming no class)
 
 plus a snapshot of the queue now (committed open, candidates, the shared intake-pressure
 reading) and `reverted`: goals a promote row moved to pending that read candidate again with no
@@ -91,6 +100,10 @@ OPEN_COMMITTED = ("pending", "in-progress", "blocked")
 NECESSITY_RE = re.compile(r"NECESSITY ([a-z]+) cites")
 UNCAPPED = {"starvation-failsafe": "starvation", "kill-switch-drain": "drain",
             "priority-raise": "priority-raise"}
+GROOM_NOTE_RE = re.compile(r"GROOM promote\b")
+UNVETTED_DOORS = frozenset({"carrier", "high", "tier_other", "fail_open",   # filed
+                            "bare", "claimed", "priority-raise"})            # promoted
+UNVETTED_DEF = 2      # bump when UNVETTED_DOORS changes; every recorded row carries it
 DEFAULT_WINDOWS = ("1h", "24h", "7d")
 TOP = 8
 LEDGER_TARGET = 20   # the weekly net committed growth the owner wants ( dialectic addendum)
@@ -172,8 +185,18 @@ def filed_tier(goal, rows):
 
 
 def promoter(row):
+    """Who moved a candidate to pending: an uncapped door, by its stamp; the groomer (a necessity
+    class, or its GROOM note alone for a HIGH goal, which names no class); claimed (a free-form
+    promoted_by that nothing verifies); bare (a raw status write: no stamp, no class, no note)."""
     ev = row.get("evidence") or {}
-    return UNCAPPED.get(ev.get("promoted_by"), "groomer")
+    by = ev.get("promoted_by")
+    if by in UNCAPPED:
+        return UNCAPPED[by]
+    if by:
+        return "claimed"
+    if necessity(row) or GROOM_NOTE_RE.search(str(ev.get("progress_note") or "")):
+        return "groomer"
+    return "bare"
 
 
 def necessity(row):
@@ -181,12 +204,43 @@ def necessity(row):
     return m.group(1) if m else None
 
 
+def _parent_status(goal, goals):
+    """The status of the goal its origin names (decomposition:<goal-id>), None when unread."""
+    tail = str(goal.get("origin_signal") or "").split(":", 1)[-1].split()
+    hit = goals.get(tail[0]) if tail else None
+    return hit[1].get("status") if hit else None
+
+
+def filing_door(goal, h, cfg, goals):
+    """The door a goal filed straight into the committed tier came through. A decomposition:
+    filing is an HTN child only when its parent reads decomposed: the closure gate's remedy files
+    a close carrier under that label because the label lands pending (gates/closure_evidence.py
+    remedy_lines). An unread parent counts as a carrier: of the 55 readable parents of the
+    decomposition: filings of 2026-11-13..29, none read decomposed."""
+    from gates.intake_route import _is_high, _is_resolve_goal   # the routing gate's own predicates
+    import _goal_source
+    if h == "maintain" and goal.get("status") == "completed":
+        return "receipt"
+    if h == "residual" or (h == "decomposition" and _parent_status(goal, goals) != "decomposed"):
+        return "carrier"
+    if h in cfg["tier"]:
+        if _is_resolve_goal(goal):
+            return "resolve"
+        return "high" if _is_high(goal) else "tier_other"
+    if h in cfg["exempt"]:
+        return "exempt"
+    source = _goal_source.infer(goal.get("origin_signal"))
+    if source == "user":
+        return "user"
+    return "detection" if source == "cycle-detector" else "fail_open"
+
+
 def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
     """The flow numbers for one window [start, end) over the goals `scope` admits."""
     added = Counter()
     added_heads, added_agents = Counter(), Counter()
-    inflow = Counter()
-    committed_heads = Counter()
+    inflow, doors = Counter(), Counter()
+    unvetted_heads = Counter()
     for gid, (asp, g) in goals.items():
         if g.get("recurring") or not scope(asp, g):
             continue
@@ -203,11 +257,11 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
         added_heads[h] += 1
         added_agents[str(g.get("filed_by_agent") or g.get("created_by") or "?")] += 1
         if tier == "committed":
-            b = bucket(h, cfg)
-            inflow[f"filed_{b}"] += 1
-            committed_heads[h] += 1
-            if b != "exempt":
-                inflow["unvetted"] += 1
+            inflow[f"filed_{bucket(h, cfg)}"] += 1
+            door = filing_door(g, h, cfg, goals)
+            doors[door] += 1
+            if door in UNVETTED_DOORS:
+                unvetted_heads[h] += 1
 
     moves = Counter()
     by_promoter, by_need = Counter(), Counter()
@@ -225,11 +279,9 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
                 moves["promoted"] += 1
                 p = promoter(r)
                 by_promoter[p] += 1
-                n = necessity(r)
-                by_need[n or "unstated"] += 1
+                doors[p] += 1
+                by_need[necessity(r) or "unstated"] += 1
                 inflow["promoted"] += 1
-                if p == "groomer" and n is None:
-                    inflow["unvetted"] += 1
             elif v == "demote":
                 moves["demoted"] += 1
             elif v == "merge":
@@ -263,6 +315,7 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
                 done["committed_dropped"] += 1
 
     total_inflow = inflow["filed_exempt"] + inflow["filed_tier"] + inflow["filed_other"] + inflow["promoted"]
+    unvetted = sum(n for d, n in doors.items() if d in UNVETTED_DOORS)
     out = {
         "added": {"total": added["total"], "as_candidate": added["candidate"],
                   "as_committed": added["committed"], "high": added["high"],
@@ -279,12 +332,13 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
                              "filed_tier": inflow["filed_tier"],
                              "filed_other": inflow["filed_other"],
                              "promoted": inflow["promoted"],
-                             "unvetted": inflow["unvetted"],
-                             "unvetted_pct": (round(100.0 * inflow["unvetted"] / total_inflow, 1)
+                             "unvetted": unvetted,
+                             "unvetted_pct": (round(100.0 * unvetted / total_inflow, 1)
                                               if total_inflow else None),
-                             "top_unvetted_origins": [
-                                 (h, n) for h, n in committed_heads.most_common()
-                                 if bucket(h, cfg) != "exempt"][:TOP]},
+                             "by_door": dict(doors.most_common()),
+                             "unvetted_by_door": {d: n for d, n in doors.most_common()
+                                                  if d in UNVETTED_DOORS},
+                             "top_unvetted_origins": unvetted_heads.most_common(TOP)},
         "net_committed": (total_inflow - moves["demoted"] - done["completed"]
                           - done["committed_dropped"]),
     }
@@ -391,7 +445,8 @@ def record_row(report):
     """The compact row --record appends: the owner's four numbers and the indicator, per
     uncensored window, for the world and the focus lanes."""
     row = {"ts": report["computed_at"], "depth_days": report["intake_pressure"].get("depth_days"),
-           "pressure": report["intake_pressure"].get("state"), "now": report["now"], "windows": {}}
+           "pressure": report["intake_pressure"].get("state"), "unvetted_def": UNVETTED_DEF,
+           "now": report["now"], "windows": {}}
     for label, w in report["windows"].items():
         if w["censored"]:
             continue
@@ -402,6 +457,7 @@ def record_row(report):
                     "promoted": c["promoted"], "promoted_necessity": c["promoted_necessity"],
                     "demoted": c["demoted"], "inflow": c["committed_inflow"]["total"],
                     "unvetted": c["committed_inflow"]["unvetted"],
+                    "unvetted_by_door": c["committed_inflow"]["unvetted_by_door"],
                     "net_committed": c["net_committed"]}
             for scope, c in w["current"].items()}
     return row
@@ -420,11 +476,12 @@ def line(report, label="24h"):
     w = report["windows"][shown]
     c, p = w["current"]["world"], w["previous"]["world"]
     ci = c["committed_inflow"]
+    doors = "".join(f", {d} {n}" for d, n in ci["unvetted_by_door"].items())
     return (f"{shown}: completed {c['completed']} (prior {p['completed']}), added "
             f"{c['added']['total']} (prior {p['added']['total']}): {c['added']['as_candidate']} "
             f"parked, {c['added']['as_committed']} committed, {c['added']['high']} HIGH; promoted "
             f"{c['promoted']} (prior {p['promoted']}), demoted {c['demoted']}; committed inflow "
-            f"{ci['total']}, unvetted {ci['unvetted']} ({ci['unvetted_pct']}%), net committed "
+            f"{ci['total']}, unvetted {ci['unvetted']} ({ci['unvetted_pct']}%{doors}), net committed "
             f"{c['net_committed']:+d}")
 
 

@@ -12,7 +12,7 @@
 #
 # Contract:
 #   - Reads current completed-goals count from fresh-eyes-cadence-check.sh --print-current
-#   - Writes {timestamp, goals_count_at_last_fire} to wm.last_fresh_eyes_review
+#   - Writes {timestamp, goals_count_at_last_fire} to the named WM slot
 #   - Reads the slot back and verifies non-null payload
 #   - Exit 0 on verified write; exit 1 with diagnostic on any failure
 #
@@ -26,13 +26,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
 
-# Optional positional arg: WM slot name. Defaults to last_fresh_eyes_review
-# (backward compat with the original fresh-eyes-review ritual). Sibling rituals
-# pass their own slot: e.g., `fresh-eyes-record-tick.sh last_fresh_eyes_program_review`.
-SLOT_NAME="${1:-last_fresh_eyes_review}"
+# Required first positional arg: the WM slot of the ritual being recorded, e.g.
+# `fresh-eyes-record-tick.sh last_fresh_eyes_program_review`. There is NO default
+# (): the old one was the review slot, so any call that left the slot
+# out marked the review as run when no review had run.
+SLOT_NAME="${1:-}"
 
-# --claim may appear in ANY position, and a flag must never be mistaken for a
-# slot name. Positional-only detection (`[[ "${2:-}" == "--claim" ]]`) had a
+# --claim may appear anywhere after the slot, and a flag must never be mistaken
+# for a slot name. Positional-only detection (`[[ "${2:-}" == "--claim" ]]`) had a
 # silent footgun found by fresh-eyes-code on this very commit: invoking
 # `<script> --claim` with the slot omitted left $2 empty, so claim mode was NOT
 # entered and the call fell through to a REAL end-of-ritual stamp against a WM
@@ -45,12 +46,12 @@ for _arg in "$@"; do
         CLAIM_MODE=1
         continue
     fi
-    # REFUSE any other --flag, BEFORE any write (). The coercion on the
-    # line below exists to stop a flag being bound to the slot positional, and that
-    # purpose is kept — but on its own it silently turned EVERY unrecognised flag
-    # into a REAL stamp against the default slot. Measured twice, same agent, same
-    # script, same slot: `--help` (2026-08-02) and `--print-current --world-only`
-    # (2026-08-04) each clobbered a live cadence stamp, and the prior value was
+    # REFUSE any other --flag, BEFORE any write (). A coercion that
+    # stopped a flag being bound to the slot positional once turned EVERY
+    # unrecognised flag into a REAL stamp against the then-default slot. Measured
+    # twice, same agent, same script, same slot: `--help` (2026-08-02) and
+    # `--print-current --world-only` (2026-08-04) each clobbered a live cadence
+    # stamp, and the prior value was
     # unrecoverable because this WM file has no history. A recorder with no required
     # argument has no safe failure mode for an exploratory invocation — every wrong
     # call was a successful write.
@@ -66,11 +67,15 @@ for _arg in "$@"; do
     # this directory that already fails this way.
     if [[ "$_arg" == --* ]]; then
         echo "unknown arg: $_arg" >&2
-        echo "usage: fresh-eyes-record-tick.sh [<wm-slot-name>] [--claim]" >&2
+        echo "usage: fresh-eyes-record-tick.sh <wm-slot-name> [--claim]" >&2
         exit 2
     fi
 done
-[[ "$SLOT_NAME" == --* ]] && SLOT_NAME="last_fresh_eyes_review"
+if [[ -z "$SLOT_NAME" || "$SLOT_NAME" == --* ]]; then
+    echo "fresh-eyes-record-tick: missing <wm-slot-name> (it comes first; there is no default)" >&2
+    echo "usage: fresh-eyes-record-tick.sh <wm-slot-name> [--claim]" >&2
+    exit 2
+fi
 
 # Does this slot's config block declare `team_aware: true` (tree/program —
 # shared resources with ONE time series)? Used by BOTH the ritual-START claim

@@ -1740,3 +1740,41 @@ def test_treeless_world_with_an_exposable_unexported_guardrail_still_refuses(
     assert M.main(["-o", str(out)]) == 2
     assert not out.exists()
     assert "REFUSING to write an all-zero bundle" in capsys.readouterr().err
+
+
+def test_treeless_world_with_an_exposable_unexported_lesson_still_refuses(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The reasoning-bank branch of the candidacy filter, pinned the way the guardrail one is."""
+    world = _treeless_world(tmp_path, [])
+    _write_jsonl(world / "reasoning-bank.jsonl", [
+        {"status": "active", "applies_to": "domain", "category": "marine-biology/method",
+         "title": "Tides", "content": "Read the tide table before a shore survey."},
+    ])
+    assert M.world_store_evidence(world).get("reasoning-bank.jsonl")
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    monkeypatch.delenv("META_PATH", raising=False)
+    out = tmp_path / "bundle.json"
+    assert M.main(["-o", str(out)]) == 2
+    assert not out.exists()
+    assert "REFUSING to write an all-zero bundle" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("store", ["guardrails.jsonl", "reasoning-bank.jsonl"])
+def test_treeless_world_whose_store_lines_do_not_parse_still_refuses(
+    tmp_path: Path, monkeypatch, capsys, store: str
+) -> None:
+    """A store with no readable row is broken, not new: its lines may have held exposable rows.
+
+    The candidacy filter alone read it as empty and exported zeros with rc 0, where the
+    raw-bytes measure refused (g-386-05 close review, note 1).
+    """
+    world = _treeless_world(tmp_path, [])
+    (world / store).write_text('{"status": "active", "rule": \n[1, 2]\n', encoding="utf-8")
+    assert M.world_store_evidence(world).get(store)
+    monkeypatch.setenv("WORLD_PATH", str(world))
+    monkeypatch.delenv("META_PATH", raising=False)
+    out = tmp_path / "bundle.json"
+    assert M.main(["-o", str(out)]) == 2
+    assert not out.exists()
+    assert "REFUSING to write an all-zero bundle" in capsys.readouterr().err

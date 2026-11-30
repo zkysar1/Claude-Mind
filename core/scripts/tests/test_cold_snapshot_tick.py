@@ -909,3 +909,23 @@ def test_transcripts_leg_keeps_the_copiers_own_detail_when_the_wrapper_stderr_is
     assert "[target]" in leg["detail"]
     assert "copier exited 137 with no report" in leg["detail"]
     assert "boom: key x" in leg["detail"]
+
+
+def test_a_timed_out_snapshot_keeps_the_childs_partial_stderr(monkeypatch):
+    """: the tick's detail read only 'timed out after 3600 seconds', so
+    nothing said which phase the run died in."""
+    seen = {}
+
+    def _run(cmd, **kw):
+        raise subprocess.TimeoutExpired(
+            cmd, 3600, stderr=b"[target] mode=pinned\n[cold-snapshot] built 7 entries\n")
+
+    monkeypatch.setattr(TICK.subprocess, "run", _run)
+    monkeypatch.setattr(TICK, "_transcripts_leg",
+                        lambda: {"verdict": "ok", "ok": True, "detail": ""})
+    monkeypatch.setattr(TICK, "_backend", lambda: None)
+    monkeypatch.setattr(TICK, "_file_investigate",
+                        lambda reason, detail, **kw: seen.update(detail=detail))
+    TICK.do_run(type("A", (), {"prefix": "cold-snapshots"})())
+    assert "timed out after 3600s" in seen["detail"]
+    assert "[cold-snapshot] built 7 entries" in seen["detail"]

@@ -890,10 +890,11 @@ involved_testing = (goal.category contains "test" OR goal.title has word "test"/
 # action_hint (prose-picked, often a mutator). Rule violated, error alert or
 # failed health check: guardrail_found_issues = true.
 
-# Error-response protocol fires when: guardrail_found_issues OR (failed AND infrastructure).
+# Error check (error-response): ONE per goal, here, success or failure, if it deployed
+# or called a remote service; failure: sleep 45 first. `infra-health.sh error-check`;
+# an alert sets guardrail_found_issues.
 IF guardrail_found_issues OR (NOT goal_succeeded AND involved_infrastructure):
-    # 4.1a SEEK ERROR ALERTS: sleep 45 to catch async delivery (failure-only, skip
-    #      if guardrails already confirmed). Run: infra-health.sh error-check.
+    # 4.1a ERROR ALERTS: from that check.
     # 4.1b CASCADE DETECTION: sort alerts by timestamp; earliest = root cause;
     #      build cascade_report {root_cause, cascade_effects, agent_observed_symptom, chain_summary}.
     # 4.1c SEVERITY: alerts present → "confirmed_infrastructure";

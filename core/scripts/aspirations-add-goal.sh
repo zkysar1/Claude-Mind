@@ -254,8 +254,12 @@ source "$CORE_ROOT/scripts/_runtime.sh"
 # body the helper cannot sign passes through unchanged; a helper failure files
 # the goal unsigned, aloud.
 if [ "${BODY_ROLE:-}" = "worker" ] && [ -n "$BODY" ]; then
+    # Hand python a native path (): a caller that sourced _platform.sh exports
+    # MSYS_NO_PATHCONV=1, so the /c/... form is not converted and the helper cannot be opened.
+    _bs_py="$CORE_ROOT/scripts/_body_stamp.py"
+    if command -v cygpath >/dev/null 2>&1; then _bs_py="$(cygpath -m "$_bs_py")"; fi
     # shellcheck disable=SC2046
-    if _signed_body="$(printf '%s' "$BODY" | $(rt_python_launcher) "$CORE_ROOT/scripts/_body_stamp.py" description)" \
+    if _signed_body="$(printf '%s' "$BODY" | $(rt_python_launcher) "$_bs_py" description)" \
             && [ -n "$_signed_body" ]; then
         BODY="$_signed_body"
     else

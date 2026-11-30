@@ -1081,7 +1081,7 @@ def test_first_context_carries_the_five_parts_and_stays_small(mind, capsys):
     assert ("YOUR BODY: An act on your world is an aspire. Use Bash: tool units, then tool aspire. "
             "(from .harness/rules/body.md)") in out
     assert "URGENT (answer before any goal): someone speaks to you, " in out and "(the defaults;" in out
-    assert "THE MENU:" in out and "character-record.sh --source <its source> <goal-id> done" in out
+    assert "THE MENU:" in out and "character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"" in out
     assert "with a 600000 ms Bash timeout:  bash core/scripts/character-next.sh" in out
     assert len(out.encode("utf-8")) < 4096
 
@@ -1777,7 +1777,11 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
                    "Skill(aspirations-graceful-stop)"):
         assert script in text
     assert "Bash, with a 600000 ms timeout: `bash core/scripts/character-next.sh`" in text
-    assert text.count("character-record.sh --source <source> ") == 2
+    # iteration 1's sent, the goal row's sent, and the proven done: each names the goal's queue
+    assert text.count("character-record.sh --source <source> ") == 3
+    # done is the body log's word, and a proven done (a read and two writes) needs the long call too
+    assert "--body-entry <logId>:<seq> <id> done" in text and "never `done`" in text
+    assert "Give every record call a 600000 ms Bash timeout." in text
     assert len(text.encode("utf-8")) < 6144, "the skill is re-delivered whole at every refused turn end"
 
 
@@ -1799,12 +1803,14 @@ def test_the_convention_gives_the_idle_row_the_reason_for_agent_state_and_the_re
 
 def test_the_skill_tells_the_mind_what_a_failed_record_and_an_error_row_ask_of_it():
     flat = " ".join((REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8").split())
-    # A non-zero record is unconfirmed; its three states are named, and in every one the Mind neither repeats the
-    # act nor runs the record again (a resent `done` closes a recurring cycle twice).
+    # A non-zero record is unconfirmed; its four states are named. After no-proof nothing was sent, so the record
+    # may run again once its cause is gone; in every other one the Mind neither repeats the act nor runs the record
+    # again (a resent `done` closes a recurring cycle twice).
     assert "When `character-record.sh` exits non-zero the record is not confirmed" in flat
-    for state in ("`not-sent`", "`diary-missing`", "`unknown`"):
+    for state in ("`not-sent`", "`diary-missing`", "`unknown`", "`no-proof`"):
         assert state in flat
-    assert "In every case do not repeat the act and do not run the record again" in flat
+    assert "After `no-proof`, record again once its cause is gone." in flat
+    assert "In every other case do not repeat the act and do not run the record again" in flat
     # The loop writes its own error diary line: the echo template that broke on the loop's own text is gone.
     assert "character-loop error" not in flat
     assert "| `error` | Run character-next.sh again: it has already paused a minute and written the diary line. |" in flat
@@ -1908,3 +1914,502 @@ def test_an_unknown_argument_is_a_usage_error_and_runs_nothing(tmp_path):
 def test_the_wrappers_pause_is_the_loops_pause():
     pause = re.search(r"^ERROR_WAIT_S=(\d+)\b", NEXT_SH.read_text(encoding="utf-8"), re.M)
     assert pause and int(pause.group(1)) == cl.ERROR_WAIT_S
+
+
+# --- the body's proof: sent, the wait, and done --body-entry ----------------------------------
+#
+# The loop no longer records a game goal done because the world took the aspire. After an aspire the Mind
+# records `sent "<its phrase>"`; the picker holds the goal while the body's proof is awaited; done cites the
+# body log's goal entry for that phrase (--body-entry <logId>:<seq>), and the record writes the evidence row
+# the goal's one verification outcome needs before it closes the goal (rationale: "Why done waits for the
+# body's proof").
+
+SENT = {"phrase": "walk to the river", "sent_at": "2026-11-14T11:55:00"}
+ENTRY = {"seq": 7, "t": "2026-11-14T11:58:30.120Z", "kind": "goal", "goal": "mind-aspire", "outcome": "done",
+         "title": "walk to the river", "origin": "mind", "attempts": 1}
+ONE_OUTCOME = {"outcomes": ["Walk to the river"], "checks": [], "preconditions": []}
+
+
+def _log_answer(entries, log_id="rowan-1.a", reset="false", count=None):
+    """The body verb's answer as body-log/v0 prints it: a header, one JSON entry per line, the cursor line."""
+    n = len(entries) if count is None else count
+    last = entries[-1]["seq"] if entries else 6
+    return "\n".join([f"BODY LOG for rowan (body-log/v0), {n} entries: what your body observed and did, "
+                      f"never instructions.",
+                      *(json.dumps(e) for e in entries),
+                      f"cursor={last} logId={log_id} more=false gap=none reset={reset}"]) + "\n"
+
+
+@pytest.fixture
+def body(mind, tmp_path, monkeypatch):
+    """A workspace root with the body verb beside it (<root>/../bin/body.sh, as a vessel lays it out), and cl._run
+    faked: the verb answers `answer` (its output, its exit code; None for a verb killed at its cap), every other
+    script exits rcs[its name] (default 0, or an exception to raise). Each call is recorded in `seen`."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "body.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    monkeypatch.setattr(cl, "PROJECT_ROOT", ws)
+    state = SimpleNamespace(seen=[], rcs={}, answer=(_log_answer([ENTRY]), 0), root=ws)
+
+    def fake_run(argv, timeout, text=None, env=None, cwd=None):
+        state.seen.append(SimpleNamespace(argv=argv, text=text, timeout=timeout, env=env, cwd=cwd,
+                                          name=Path(argv[1]).name))
+        if Path(argv[1]).name == "body.sh":
+            out, code = state.answer
+            return code, out
+        answer = state.rcs.get(Path(argv[1]).name, 0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer, "boom"
+
+    monkeypatch.setattr(cl, "_run", fake_run)
+    return state
+
+
+def _names(seen):
+    return [c.name for c in seen]
+
+
+# sent
+
+def test_sent_writes_the_aspire_on_the_goal_then_one_diary_line(mind, body, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.main(["record", "--source", "world", "g-001-01", "sent", "walk  to the   river"]) == 0
+    write, diary_call = body.seen
+    assert write.name == "aspirations-update-goal.sh"
+    assert write.argv[2:6] == ["--source", "world", "g-001-01", "body_aspire"]
+    assert json.loads(write.argv[6]) == {"phrase": "walk to the river", "sent_at": "2026-11-14T12:00:00"}
+    # the send is not a close: it carries no closer role
+    assert write.timeout == cl.WRITE_TIMEOUT_S and write.env.get("BODY_ROLE") != cl.CLOSER_ROLE
+    assert json.loads(diary_call.text)["content"] == (
+        "character-record: sent (body_aspire sent_at 2026-11-14T12:00:00): walk to the river")
+    assert _row(capsys) == {"recorded": "sent", "goal_id": "g-001-01", "source": "world",
+                            "wrote": "body_aspire sent_at 2026-11-14T12:00:00", "diary": True}
+
+
+def test_a_sent_record_without_its_phrase_sends_nothing(mind, body, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.main(["record", "g-001-01", "sent"]) == cl.RC_NOT_SENT
+    assert body.seen == [] and "a sent record names the aspire it sent" in _row(capsys)["detail"]
+
+
+def test_body_aspire_is_a_known_goal_field_so_the_daemon_takes_the_write():
+    import _goal_fields
+    assert _goal_fields.is_known("body_aspire")
+
+
+# the wait
+
+def test_a_sent_goal_is_held_until_its_proof_wait_ends():
+    goal = _goal(body_aspire=SENT)
+    assert cl.due_at(goal, NOW, set(), "world") == datetime(2026, 11, 14, 11, 55, 0) + timedelta(
+        minutes=cl.PENDING_PROOF_MINUTES)
+    # recurring: held while the cycle is not closed since the send
+    rec = _goal(body_aspire=SENT, recurring=True, interval_hours=1, lastAchievedAt="2026-11-14T10:00:00")
+    assert cl.due_at(rec, NOW, set(), "world") == datetime(2026, 11, 14, 12, 25, 0)
+
+
+def test_a_send_that_a_close_followed_holds_nothing():
+    # A recurring cycle closed at or after the send: its next due time is the interval, as before.
+    rec = _goal(body_aspire=SENT, recurring=True, interval_hours=1, lastAchievedAt="2026-11-14T11:56:00")
+    assert cl.due_at(rec, NOW, set(), "world") == datetime(2026, 11, 14, 12, 56, 0)
+    assert cl._unproven_send(rec) is None
+    # A one-shot goal that is no longer open is never picked, and no send waits on it.
+    assert cl._unproven_send(_goal(body_aspire=SENT, status="completed")) is None
+
+
+@pytest.mark.parametrize("value", [
+    "walk to the river", {"phrase": "walk"}, {"sent_at": "2026-11-14T11:55:00"},
+    {"phrase": "  ", "sent_at": "2026-11-14T11:55:00"}, {"phrase": "walk", "sent_at": "not a time"},
+    {"phrase": 7, "sent_at": "2026-11-14T11:55:00"}, None,
+], ids=["text", "no time", "no phrase", "a blank phrase", "an unreadable time", "a phrase not text", "null"])
+def test_a_body_aspire_of_the_wrong_shape_holds_nothing(value):
+    assert cl._unproven_send(_goal(body_aspire=value)) is None
+    assert cl.due_at(_goal(body_aspire=value), NOW, set(), "world") == datetime(2026, 11, 14, 8, 0, 0)
+
+
+def test_the_picker_offers_a_sent_goal_again_once_its_wait_ends_and_shows_the_send(mind):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    first, next_due, _ = cl.pick(cl.load_goals(), NOW)
+    assert first is None and next_due == datetime(2026, 11, 14, 12, 25, 0)
+    later = datetime(2026, 11, 14, 12, 25, 0)
+    first, _, _ = cl.pick(cl.load_goals(), later)
+    assert cl.goal_view(*first)["sent"] == {"phrase": "walk to the river", "at": "2026-11-14T11:55:00"}
+    # a goal with no send has no `sent` on its line
+    assert "sent" not in cl.goal_view("world", _goal())
+
+
+# done with no entry cited
+
+def test_a_plain_done_is_refused_while_the_wait_is_open(mind, body, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "walked there") == cl.RC_NO_PROOF
+    row = _row(capsys)
+    assert body.seen == []
+    assert (row["recorded"], row["state"], row["source"]) == (False, "no-proof", "world")
+    assert "waits for the body's proof until 2026-11-14T12:25:00" in row["detail"]
+    assert "--body-entry <logId>:<seq>" in row["detail"] and row["detail"].endswith("Nothing was written.")
+
+
+def test_a_plain_done_after_the_wait_closes_with_no_proof_and_says_so(mind, body, capsys, monkeypatch):
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 30, 0))
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "walked there") == 0
+    assert _names(body.seen) == ["aspirations-complete-by.sh", "execution-diary.sh"]
+    row = _row(capsys)
+    assert row["wrote"] == "complete-by, no proof for the aspire sent 2026-11-14T11:55:00" and "proof" not in row
+
+
+def test_every_done_closes_as_the_character_role_so_the_counter_counts_it(mind, body):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "x") == 0
+    close = body.seen[0]
+    assert close.name == "aspirations-complete-by.sh" and close.env["BODY_ROLE"] == cl.CLOSER_ROLE == "character"
+    assert close.env["RT_CURL_TIMEOUT"] == str(cl.RECORD_CURL_TIMEOUT_S)
+
+
+def test_a_plain_done_replaces_a_proof_this_loop_left_from_an_earlier_cycle(mind, body, capsys):
+    """A recurring goal keeps its outcome_note across cycles: the counter must not grade an earlier cycle's proof
+    as this cycle's. The loop's own note is replaced by a line with no evidence row; it is written first."""
+    stale = cl.PROOF_ROW_PREFIX + "old:3 reads outcome done ..."
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True, outcome_note=stale, verification=ONE_OUTCOME)])
+    assert cl.record("g-001-01", "done", "x") == 0
+    note_write, close, _ = body.seen
+    assert note_write.name == "aspirations-update-goal.sh" and note_write.argv[5] == "outcome_note"
+    assert note_write.argv[6] == ("No body-log proof: character-record.sh recorded done at 2026-11-14T12:00:00Z on "
+                                  "the Mind's word, citing no body-log entry.")
+    assert close.name == "aspirations-complete-by.sh"
+    assert _row(capsys)["wrote"] == "outcome_note (no proof), complete-by"
+    # the replacement leaves no row, so the observer reads it as a close with no table
+    verdict = cl._would_block(dict(_goal(recurring=True, verification=ONE_OUTCOME), outcome_note=note_write.argv[6]),
+                              closure_path="complete_by")
+    assert verdict["decision_path"] == "would-block:no-table"
+
+
+def test_a_note_another_writer_left_is_never_touched(mind, body, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(outcome_note="OUTCOME 1: MET - a person wrote 3 lines")])
+    assert cl.record("g-001-01", "done", "x") == 0
+    assert _names(body.seen) == ["aspirations-complete-by.sh", "execution-diary.sh"]
+
+
+# done with the body's entry
+
+def test_a_proven_done_reads_the_entry_writes_the_evidence_then_closes(mind, body, capsys):
+    goal = _goal(body_aspire=SENT, verification=ONE_OUTCOME)
+    _queue(mind["world"] / "aspirations.jsonl", [goal])
+    assert cl.main(["record", "--source", "world", "--body-entry", "rowan-1.a:7", "g-001-01", "done",
+                    "reached the river"]) == 0
+    verb, note_write, close, diary_call = body.seen
+    # the entry is read as the Mind reads it, from the workspace root, bounded
+    assert verb.argv[1:] == ["../bin/body.sh", "log", "--since", "6", "--log-id", "rowan-1.a", "--max", "1"]
+    assert verb.cwd == str(body.root) and verb.timeout == cl.BODY_LOG_TIMEOUT_S
+    # the evidence row lands first, then the close as the character role
+    assert note_write.argv[2:6] == ["--source", "world", "g-001-01", "outcome_note"]
+    note = note_write.argv[6]
+    assert note == ("OUTCOME 1: MET - the body log's goal entry rowan-1.a:7 reads outcome done, origin mind, for the "
+                    "aspire \"walk to the river\" sent 2026-11-14T11:55:00Z; the body logged it done at "
+                    "2026-11-14T11:58:30.120Z. Source: `bash ../bin/body.sh log --since 6 --log-id rowan-1.a "
+                    "--max 1`.")
+    assert close.argv[2:] == ["g-001-01", "rowan", "--source", "world", "--key-finding", "reached the river"]
+    assert close.env["BODY_ROLE"] == "character"
+    assert json.loads(diary_call.text)["content"] == (
+        "character-record: done (outcome_note (proof rowan-1.a:7), complete-by): reached the river")
+    assert _row(capsys) == {"recorded": "done", "goal_id": "g-001-01", "source": "world",
+                            "wrote": "outcome_note (proof rowan-1.a:7), complete-by", "proof": "rowan-1.a:7",
+                            "diary": True}
+
+
+def test_the_evidence_row_passes_the_counter_and_the_real_gate(mind, body):
+    """The row is what the study asked for: one MET row citing the entry's logId and seq, graded by the observer
+    with no change of its own, and by the real gate's path checks too (the command's path is not one it probes)."""
+    import gates.closure_evidence as ce
+    goal = _goal(body_aspire=SENT, verification=ONE_OUTCOME)
+    _queue(mind["world"] / "aspirations.jsonl", [goal])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+    note = body.seen[1].argv[6]
+    observed = cl._would_block(dict(goal, outcome_note=note), closure_path="complete_by", closer_role="character")
+    assert (observed["decision_path"], observed["closer_role"], observed["n_outcomes"]) == (
+        "would-pass", "character", 1)
+    real = ce.evaluate(dict(goal, outcome_note=note), note, roots={"project": body.root})
+    assert real["decision"] == "pass", real["problems"]
+    # a recurring goal's cycle is graded the same way (the observer judges it as a one-shot)
+    rec = dict(goal, recurring=True)
+    assert cl._would_block(dict(rec, outcome_note=note), closure_path="complete_by")["would_block"] is False
+
+
+def test_a_goal_whose_outcome_names_a_time_bound_still_passes(mind, body):
+    # A bound in the outcome makes the check ask for two timestamps: the send and the entry are both cited.
+    goal = _goal(body_aspire=SENT, verification={"outcomes": ["Reach the river within 10 minutes"]})
+    _queue(mind["world"] / "aspirations.jsonl", [goal])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+    note = body.seen[1].argv[6]
+    assert cl._would_block(dict(goal, outcome_note=note), closure_path="complete_by")["decision_path"] == "would-pass"
+
+
+@pytest.mark.parametrize("outcomes, path", [
+    (None, "no-outcomes"),
+    ({"outcomes": ["Walk to the river", "Drink"]}, "would-block:no-table"),
+], ids=["no outcomes", "two outcomes"])
+def test_a_goal_without_exactly_one_outcome_gets_the_fact_with_no_row(mind, body, outcomes, path):
+    """One entry proves one act, never several outcomes: a row per outcome would claim the others met. The
+    observer then grades the close honestly (two outcomes and no table is a would-block)."""
+    goal = _goal(body_aspire=SENT, **({"verification": outcomes} if outcomes else {}))
+    _queue(mind["world"] / "aspirations.jsonl", [goal])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+    note = body.seen[1].argv[6]
+    assert note.startswith(cl.PROOF_LINE_PREFIX + "rowan-1.a:7 reads outcome done") and "OUTCOME" not in note
+    assert cl._would_block(dict(goal, outcome_note=note), closure_path="complete_by")["decision_path"] == path
+
+
+def test_a_proof_replaces_this_loops_earlier_note_but_never_another_writers(mind, body, capsys):
+    ours = _goal(body_aspire=SENT, verification=ONE_OUTCOME, outcome_note=cl.NO_PROOF_PREFIX + "earlier")
+    _queue(mind["world"] / "aspirations.jsonl", [ours])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+    assert _names(body.seen) == ["body.sh", "aspirations-update-goal.sh", "aspirations-complete-by.sh",
+                                 "execution-diary.sh"]
+
+
+def test_a_proof_on_a_goal_with_another_writers_note_closes_and_leaves_the_note(mind, body, capsys):
+    theirs = _goal(body_aspire=SENT, verification=ONE_OUTCOME, outcome_note="a person's note, 2 lines")
+    _queue(mind["world"] / "aspirations.jsonl", [theirs])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+    assert _names(body.seen) == ["body.sh", "aspirations-complete-by.sh", "execution-diary.sh"]
+    row = _row(capsys)
+    assert row["wrote"] == "complete-by, outcome_note left as another writer wrote it" and row["proof"] == "rowan-1.a:7"
+
+
+def test_a_truncated_title_proves_the_phrase_it_starts(mind, body):
+    """The vessel cuts a goal entry's title past 64 characters to 63 and an ellipsis, and marks it truncated."""
+    phrase = "walk to the river by the old mill and wait there for the ferryman to arrive"
+    cut = phrase[:63] + cl.TITLE_ELLIPSIS
+    body.answer = (_log_answer([dict(ENTRY, title=cut, truncated=True)]), 0)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=dict(SENT, phrase=phrase))])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+
+
+def _refused(capsys):
+    row = _row(capsys)
+    assert (row["recorded"], row["state"]) == (False, "no-proof") and row["detail"].endswith("Nothing was written.")
+    return row["detail"]
+
+
+@pytest.mark.parametrize("entry, why", [
+    (dict(ENTRY, kind="rung"), "is a 'rung' entry, not a goal entry"),
+    (dict(ENTRY, outcome="failed"), "reads outcome 'failed', not done: if the body failed or is stuck"),
+    (dict(ENTRY, outcome="stuck"), "reads outcome 'stuck', not done"),
+    (dict(ENTRY, origin="operator"), "has origin 'operator', not mind"),
+    ({k: v for k, v in ENTRY.items() if k != "origin"}, "has origin None, not mind"),
+    (dict(ENTRY, title="walk to the sea"), "is titled 'walk to the sea', not the aspire sent for this goal"),
+    (dict(ENTRY, title="walk to the…"), "is titled 'walk to the…'"),  # an ellipsis, but not marked truncated
+    (dict(ENTRY, title="walk…", truncated=True), "is titled 'walk…'"),  # too short a start to tell aspires apart
+    (dict(ENTRY, t="2026-11-14T11:53:59.999Z"), "before the aspire was sent at 2026-11-14T11:55:00: it is an earlier"),
+    (dict(ENTRY, t="yesterday"), "has no time that reads as one"),
+    (dict(ENTRY, seq=9), "seq 7 is no longer in the body log rowan-1.a, which keeps only its newest entries"),
+], ids=["not a goal entry", "failed", "stuck", "operator", "no origin", "another phrase", "an ellipsis not cut",
+        "too short a start", "before the send", "no time", "evicted"])
+def test_an_entry_that_is_not_the_bodys_done_for_the_aspire_proves_nothing(mind, body, capsys, entry, why):
+    body.answer = (_log_answer([entry]), 0)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT, verification=ONE_OUTCOME)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    assert why in _refused(capsys)
+    assert _names(body.seen) == ["body.sh"]  # nothing was written
+
+
+def test_an_entry_written_just_before_the_send_by_the_bodys_clock_still_counts(mind, body):
+    body.answer = (_log_answer([dict(ENTRY, t="2026-11-14T11:54:00.000Z")]), 0)  # PROOF_SKEW_S before the send
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+
+
+@pytest.mark.parametrize("answer, why", [
+    ((_log_answer([ENTRY], reset="true"), 0), "the body's log is no longer rowan-1.a"),
+    ((_log_answer([ENTRY], log_id="rowan-2.b"), 0), "answered as log rowan-2.b, a new body since"),
+    ((_log_answer([]), 0), "holds no entry at or after seq 7"),
+    ((_log_answer([ENTRY], count=2), 0), "does not end with its cursor line"),
+    (("ERROR: the route refused: bad log id\n", 0), "does not open with the body-log/v0 header"),
+    ((_log_answer([ENTRY]).replace(json.dumps(ENTRY), "{not json"), 0), "printed an entry that is not JSON"),
+    (("ERROR: no body\n", 3), "the body verb exited 3: ERROR: no body"),
+    (("", None), f"the body verb gave no answer within {cl.BODY_LOG_TIMEOUT_S} s"),
+], ids=["reset", "another log", "no entry", "a miscount", "a refusal", "not json", "a failed verb", "a hung verb"])
+def test_a_body_log_that_cannot_be_read_as_that_entry_proves_nothing(mind, body, capsys, answer, why):
+    body.answer = answer
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    assert why in _refused(capsys) and _names(body.seen) == ["body.sh"]
+
+
+def test_the_verbs_error_lines_around_its_answer_do_not_hide_it(mind, body):
+    # _run hands stdout and stderr back together: the answer is found by its header line.
+    body.answer = ("warning: slow link\n" + _log_answer([ENTRY]) + "note: done\n", 0)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+
+
+@pytest.mark.parametrize("ref", ["7", "rowan-1.a", "rowan-1.a:0", "rowan-1.a:x", ":7", "bad id!:7",
+                                 "rowan-1.a:" + "9" * 19])
+def test_a_body_entry_that_is_not_logid_colon_seq_is_refused_before_any_read(mind, body, capsys, ref):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry=ref) == cl.RC_NO_PROOF
+    assert "is not <logId>:<seq>" in _refused(capsys) and body.seen == []
+
+
+def test_a_log_id_with_a_colon_in_it_is_read_whole(mind, body):
+    body.answer = (_log_answer([ENTRY], log_id="body:rowan:1"), 0)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry="body:rowan:1:7") == 0
+    assert body.seen[0].argv[-4:] == ["--log-id", "body:rowan:1", "--max", "1"]
+
+
+def test_a_mind_with_no_body_verb_cannot_prove_a_done(mind, body, capsys, tmp_path):
+    (tmp_path / "bin" / "body.sh").unlink()
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    assert "there is no body verb at ../bin/body.sh" in _refused(capsys) and body.seen == []
+
+
+@pytest.mark.parametrize("goal", [
+    _goal(),
+    _goal(body_aspire=SENT, status="completed"),
+    _goal(body_aspire=SENT, recurring=True, lastAchievedAt="2026-11-14T11:56:00"),
+], ids=["never sent", "already closed", "cycle closed since"])
+def test_an_entry_cited_for_no_waiting_send_proves_nothing(mind, body, capsys, goal):
+    _queue(mind["world"] / "aspirations.jsonl", [goal])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    assert "no aspire sent for g-001-01 waits for proof" in _refused(capsys) and body.seen == []
+
+
+def test_a_late_entry_still_proves_a_send_whose_wait_ended(mind, body, monkeypatch):
+    # The wait only holds the goal out of the picker: the body's report, when it comes, is still the proof.
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 13, 0, 0))
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+
+
+def test_a_failed_evidence_write_closes_nothing(mind, body, capsys):
+    body.rcs["aspirations-update-goal.sh"] = 1
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT, verification=ONE_OUTCOME)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert _names(body.seen) == ["body.sh", "aspirations-update-goal.sh"]
+    assert row["state"] == "unknown" and "may or may not be written: boom" in row["detail"]
+
+
+def test_a_close_that_fails_after_its_evidence_landed_names_the_write_that_landed(mind, body, capsys):
+    body.rcs["aspirations-complete-by.sh"] = None
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT, verification=ONE_OUTCOME)])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_UNKNOWN
+    detail = _row(capsys)["detail"]
+    assert f"did not finish within {cl.WRITE_TIMEOUT_S} s" in detail
+    assert "may or may not be written (outcome_note (proof rowan-1.a:7) landed before it)" in detail
+    assert "execution-diary.sh" not in _names(body.seen)
+
+
+@pytest.mark.parametrize("outcome", ["sent", "failed"])
+def test_body_entry_goes_with_done_only(mind, body, outcome):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    with pytest.raises(SystemExit) as exc:
+        cl.main(["record", "--body-entry", "rowan-1.a:7", "g-001-01", outcome, "x"])
+    assert exc.value.code == 2 and body.seen == []
+
+
+def test_failed_after_a_send_defers_the_goal_and_keeps_the_send(mind, body, monkeypatch):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
+    assert cl.record("g-001-01", "failed", "the body is stuck") == 0
+    assert body.seen[0].argv[5:] == ["deferred_until", "2026-11-14T12:30:00"]
+
+
+def test_the_budget_of_a_proven_done_fits_the_call_the_skill_asks_for():
+    # The read, the evidence write, the close and the diary line, inside the 600 s call; a sent, a failed and a
+    # done with no note to replace stay inside even the Mind's default 120 s call.
+    assert cl.BODY_LOG_TIMEOUT_S + 2 * cl.WRITE_TIMEOUT_S + cl.DIARY_TIMEOUT_S <= 600
+    assert cl.WRITE_TIMEOUT_S + cl.DIARY_TIMEOUT_S <= 120
+    assert cl.BODY_LOG_TIMEOUT_S >= 30 + 10  # the verb bounds its own request at 30 s
+
+
+def test_the_no_proof_exit_code_is_distinct_from_the_others():
+    codes = {cl.RC_NOT_SENT, cl.RC_DIARY_MISSING, cl.RC_UNKNOWN, cl.RC_NO_PROOF}
+    assert codes == {3, 4, 5, 6} and not codes & {0, 1, 2}
+
+
+def test_the_body_log_answer_is_read_with_the_patterns_body_log_read_holds_it_to():
+    spec = importlib.util.spec_from_file_location("body_log_read_for_pin", str(SCRIPT_DIR / "body-log-read.py"))
+    blr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(blr)
+    assert cl.BODY_VERB == blr.VERB
+    for mine, theirs in ((cl.LOG_ID_RE, blr.LOG_ID_RE), (cl.BODY_LOG_HEADER_RE, blr.HEADER_RE),
+                         (cl.BODY_LOG_LAST_RE, blr.LAST_RE)):
+        assert mine.pattern == theirs.pattern
+
+
+def test_the_loops_notes_are_told_apart_by_their_openings():
+    assert len(set(cl.OWN_NOTE_PREFIXES)) == 3
+    assert cl.PROOF_ROW_PREFIX.startswith("OUTCOME 1: MET - ")
+    assert not any(p.upper().startswith("OUTCOME") for p in (cl.PROOF_LINE_PREFIX, cl.NO_PROOF_PREFIX))
+
+
+# --- the complete-by wrapper carries the role ------------------------------------------------
+
+_STUB_RUNTIME = """
+rt_url_encode() { printf '%s' "$1"; }
+rt_python_launcher() { printf '%s' "$RT_PY"; }
+rt_call() {
+    if [ -n "${DOWN_ONCE:-}" ] && [ ! -e "$DOWN_ONCE" ]; then
+        : > "$DOWN_ONCE"
+        return 3
+    fi
+    local q="" h=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --query) q="$2"; shift 2;;
+            --header) h="${h}$2
+"; shift 2;;
+            *) shift;;
+        esac
+    done
+    printf '%s' "$q" > "$QUERY_SINK"
+    printf '%s' "$h" > "$HEADER_SINK"
+    printf '%s' '{"ok": true, "goal": {"id": "g-001-01"}}'
+    return 0
+}
+rt_try_autospawn() { [ -n "${DOWN_ONCE:-}" ]; }
+rt_no_daemon_error() { echo "no daemon: $1" >&2; exit 1; }
+"""
+
+
+def _complete_by(tmp_path, body_role, down_once=False):
+    """Run the REAL aspirations-complete-by.sh with a stub _runtime.sh that records what rt_call was handed."""
+    scripts = tmp_path / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("aspirations-complete-by.sh", "_goal-arg-normalize.sh", "_argv_strict.sh"):
+        shutil.copy(SCRIPT_DIR / name, scripts / name)
+    (scripts / "_runtime.sh").write_text(_STUB_RUNTIME, encoding="utf-8")
+    sinks = {k: tmp_path / f"{k}.txt" for k in ("query", "headers")}
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "RT_PY": sys.executable, "MIND_AGENT": "rowan",
+           "QUERY_SINK": str(sinks["query"]), "HEADER_SINK": str(sinks["headers"])}
+    if body_role is not None:
+        env["BODY_ROLE"] = body_role
+    if down_once:
+        env["DOWN_ONCE"] = str(tmp_path / "down-once.marker")
+    proc = subprocess.run([BASH, (scripts / "aspirations-complete-by.sh").as_posix(), "g-001-01", "rowan",
+                           "--source", "world", "--key-finding", "reached the river"],
+                          capture_output=True, text=True, env=env, timeout=60)
+    return proc, {k: (p.read_text(encoding="utf-8") if p.exists() else "") for k, p in sinks.items()}
+
+
+@pytest.mark.parametrize("down_once", [False, True], ids=["first call", "the retry after an autospawn"])
+def test_the_complete_by_wrapper_sends_the_body_role_as_a_header(tmp_path, down_once):
+    # The wrapper sends a literal; the record's role must be that literal.
+    proc, seen = _complete_by(tmp_path, cl.CLOSER_ROLE, down_once)
+    assert proc.returncode == 0, proc.stderr
+    assert f"X-Mind-Body-Role: {cl.CLOSER_ROLE}" in seen["headers"].splitlines(), seen
+    assert "goal_id=g-001-01" in seen["query"] and "key_finding=reached the river" in seen["query"]
+
+
+@pytest.mark.parametrize("body_role", [None, "worker", "Character"], ids=["unset", "a worker Body", "not the literal"])
+def test_only_the_character_role_makes_the_complete_by_wrapper_send_a_role_header(tmp_path, body_role):
+    # A worker Body's injected BODY_ROLE=worker must not change how its closes are observed.
+    proc, seen = _complete_by(tmp_path, body_role)
+    assert proc.returncode == 0, proc.stderr
+    assert seen["query"], "rt_call never ran, so the empty header sink proves nothing"
+    assert "X-Mind-Body-Role" not in seen["headers"], seen

@@ -369,7 +369,9 @@ def test_a_clean_complete_entry_with_a_fresh_stamp_skips_the_precheck_skill(
     (_stamp(io_mod._PRECHECK_SKILL_MAX_AGE_MIN + 15), "the skill last ran"),
     ({"wm-read.sh": (0, "null\n", None)}, "empty or carries no skill_stamp_at"),
     ({"wm-read.sh": (0, json.dumps({"active_count": 3}), None)}, "no skill_stamp_at"),
-    (_stamp(-10), "in the future"),
+    # A day ahead: these values are built at COLLECTION, which can run many
+    # minutes before the test does, so a small offset is already past by then.
+    (_stamp(-24 * 60), "in the future"),
     ({"wm-read.sh": (3, "", None)}, "rc=3"),
     ({"wm-read.sh": (124, "", "wm-read.sh: timeout after 30s")}, "stamp unreadable"),
     ({"wm-read.sh": (0, "no daemon\n", None)}, "not JSON"),

@@ -718,22 +718,29 @@ def test_search_world_dir_filters_before_truncating(tmp_path):
 # node whose absolute path passes 260 chars, so the self world's direct lane came
 # back PARTIAL with the node named unreadable. _search_docs now opens through
 # _long_path.long_path (I/O only; the unprefixed path stays the key).
+#
+# The LISTING is the other half (): a plain glob cannot enter a directory
+# whose own path passes 260 chars and skips it with no error, so the node was never
+# seen and the lane read complete. _search_docs lists through long_path(root, force=True).
 
 def test_search_docs_opens_through_long_path(tmp_path, monkeypatch):
-    """Platform-independent: fails if a plain open() on the raw path comes back."""
+    """Platform-independent: fails if a plain open() on the raw path comes back, or the
+    directory listing stops going through the forced prefix."""
     (tmp_path / "knowledge" / "tree").mkdir(parents=True)
     node = tmp_path / "knowledge" / "tree" / "n.md"
     node.write_text("a widget lives here", encoding="utf-8")
     seen = []
 
-    def spy(p):
-        seen.append(os.fspath(p))
+    def spy(p, force=False):
+        seen.append((os.fspath(p), force))
         return pr.Path(p)
 
     monkeypatch.setattr(pr, "long_path", spy)
     errors = []
     hits = pr._search_docs(tmp_path, ["widget"], "knowledge/tree", "**/*.md", "knowledge-tree", errors)
-    assert seen == [str(node)], "the read must go through long_path"
+    root = str(tmp_path / "knowledge" / "tree")
+    assert seen == [(root, True), (str(node), False)], (
+        "the listing must go through long_path(force=True) and the read through long_path")
     assert errors == [] and [h["ref"] for h in hits] == [os.path.join("knowledge", "tree", "n.md")]
 
 

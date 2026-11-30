@@ -102,6 +102,7 @@ from pull_signal_producer import live_age_hours as _pull_live_age_hours  # noqa:
 from peer_surface import (parse_routing_tag,  # noqa: E402
                           routing_tag_targets_agent)
 from cadence_signals import evaluate_cadence_signal  # noqa: E402  ( signal-gated cadence)
+from _recurring_due import get_interval_hours  # noqa: E402  ( SSOT, shared with the claim gate)
 # Single source of truth for terminal goal statuses — see aspirations.py.
 # Derived sets below (SKIP_STATUSES, ABANDONED_STATUSES) stay consistent if a new
 # status is added to TERMINAL_GOAL_STATUSES.
@@ -2934,19 +2935,6 @@ def hours_since(timestamp_str):
         return hours
     except (ValueError, TypeError):
         return None
-
-
-def get_interval_hours(goal):
-    """Get the recurring interval in hours for a goal.
-
-    Reads interval_hours first, falls back to remind_days * 24, defaults to 24.
-    A cleared interval_hours (None) reads as absent (g-115-11591).
-    """
-    if goal.get("interval_hours") is not None:
-        return goal["interval_hours"]
-    if "remind_days" in goal:
-        return goal["remind_days"] * 24
-    return 24
 
 
 # ---------------------------------------------------------------------------
@@ -6285,13 +6273,18 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
         goal.get("release_negatives"), datetime.now())
-    # The newest kind=not-due entry inside its 2 h window, unless the goal is recurring
-    # or its deferred_until is the releaser's own later time, so a worker's walk on ANY
+    # The newest kind=not-due entry inside its 12 h window, unless the goal is recurring,
+    # its deferred_until is the releaser's own later time, or that release cites one of
+    # the goal's own preconditions (whose gate then decides), so a worker's walk on ANY
     # box skips a goal another Body just found not due. Sparse too.
+    _verification = goal.get("verification")
+    _pcs = _verification.get("preconditions") if isinstance(_verification, dict) else None
     _not_due_release_at = reducer_selection_policy.latest_not_due_release_at(
         goal.get("release_negatives"), datetime.now(),
         recurring=bool(goal.get("recurring")),
-        deferred_until=goal.get("deferred_until"))
+        deferred_until=goal.get("deferred_until"),
+        precondition_ids=[p.get("id") for p in _pcs if isinstance(p, dict)]
+        if isinstance(_pcs, list) else ())
     # The boxes that released this goal with kind=other inside the hour, so the
     # releasing box's next walk moves on while every other box may take it. Sparse too.
     _other_release_boxes = reducer_selection_policy.other_release_boxes(
@@ -8023,6 +8016,14 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
     the very next invocation. A standing user directive and a starving recurring
     goal both outrank a policy preference.
 
+    AGENT-ONLY ROWS JOIN THE NOMINEES WHEN THE AGENT RUNS NO BODY OF ITS OWN
+    (g-115-16562). The threshold counts every agent's workers, but a row routed
+    only to this agent, or in its own queue, has none of them as a taker. With no
+    live Body of this agent the reducer alone can claim it, so promoting
+    reducer-only work over it starved it. Measured on one such reducer over the 7
+    days to 2026-11-29: the floor promoted a row on 77 of 169 passes, while five
+    HIGH rows routed only to it had waited 24-35 h.
+
     NEVER BLOCKS SELECTION — but FAIL-OPEN IS THE CALL SITE'S PROPERTY, NOT THIS
     FUNCTION'S. This line read "Fail-open throughout: never raises" until
     2026-09-14 and that was false here: the sentence is inherited from
@@ -8040,7 +8041,8 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
     """
     status = {"role": None, "branch": None, "live_workers": 0, "detail": {},
               "reducer_only_rows": 0, "reducer_only_rows_unclaimable": 0,
-              "unclaimable": [], "picked": None, "yielded": False}
+              "unclaimable": [], "picked": None, "yielded": False,
+              "own_live_workers": None, "agent_only_nominees": 0}
 
     try:
         body_role, sid, running_sid = _reducer_policy_inputs(agent_dir)
@@ -8061,9 +8063,11 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         # regression to everyone who meets it later (it cost one reducer a baseline
         # run against a pristine worktree to rule out). Restoring the seam is the
         # module's own pattern, not a new one.
+        team_state = _load_team_state_cached() or {}
+        at = now or datetime.now()
+        fresh_hours = cfg.get("claim_fresh_hours", 6.0)
         detail = reducer_selection_policy.live_worker_count(
-            _load_team_state_cached() or {}, now or datetime.now(),
-            cfg.get("claim_fresh_hours", 6.0), exclude_sid=sid)
+            team_state, at, fresh_hours, exclude_sid=sid)
         status["detail"] = detail
         status["live_workers"] = detail["live"]
 
@@ -8119,8 +8123,21 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         status["unclaimable"] = [
             {"goal_id": r.get("goal_id"), "intended_agent": r.get("intended_agent")}
             for r in skipped[:10]]
+        # AGENT-ONLY ROWS (): with no live Body of this agent they have
+        # no taker but this reducer, so they compete with the reducer-only rows.
+        if agent_name:
+            status["own_live_workers"] = reducer_selection_policy.live_worker_count(
+                team_state, at, fresh_hours, exclude_sid=sid, agent=agent_name)["live"]
+        if status["own_live_workers"] == 0:
+            agent_only = [r for r in scored
+                          if not reducer_selection_policy.is_reducer_only_row(r)
+                          and reducer_selection_policy.is_agent_only_row(r, agent_name)
+                          and _strategic_focus_claimable(r, agent_name)]
+            status["agent_only_nominees"] = len(agent_only)
+            keep = {id(r) for r in nominees + agent_only}
+            nominees = [r for r in scored if id(r) in keep]  # scored order
         if not nominees:
-            return None, status  # nothing reducer-only and claimable -- the inert case
+            return None, status  # nothing the floor may promote -- the inert case
         if prior_hoist_fired:
             status["yielded"] = True
             return None, status
@@ -8165,6 +8182,8 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
                     "reducer_only_rows_unclaimable":
                         status["reducer_only_rows_unclaimable"],
                     "unclaimable": status["unclaimable"],
+                    "own_live_workers": status["own_live_workers"],
+                    "agent_only_nominees": status["agent_only_nominees"],
                     "picked": status["picked"],
                     "yielded": status["yielded"],
                 },
@@ -8179,17 +8198,22 @@ def emit_reducer_only_floor_banner(picked, status):
     re-litigated into a deviation that is not needed (guard-2331 direction B)."""
     if picked is None:
         return
+    own = ""
+    if status.get("agent_only_nominees"):
+        own = (" This agent runs no live worker Body of its own, so {k} row(s) "
+               "only it can claim competed for the slot too.".format(
+                   k=status["agent_only_nominees"]))
     print(
         "[goal-selector] REDUCER-ONLY FLOOR: promoted {gid} to top — {n} live "
-        "worker Bod(ies) >= threshold {t}, so the reducer steps back from "
-        "ordinary goals and takes reducer-only work while the workers keep the "
-        "rest claimable. {r} reducer-only row(s) were in the pool, {u} of them "
+        "worker Bod(ies) >= threshold {t}, so the reducer steps back from goals "
+        "the workers can claim and takes work only it can do.{own} {r} "
+        "reducer-only row(s) were in the pool, {u} of them "
         "routed to another agent and skipped. Scores are "
         "UNCHANGED; only ordering moved, for this one slot. This IS the "
         "sanctioned top pick — claim it without a deviation code.".format(
             gid=picked.get("goal_id"), n=status.get("live_workers", 0),
             t=status.get("threshold", "?"), r=status.get("reducer_only_rows", 0),
-            u=status.get("reducer_only_rows_unclaimable", 0)),
+            u=status.get("reducer_only_rows_unclaimable", 0), own=own),
         file=sys.stderr,
     )
 

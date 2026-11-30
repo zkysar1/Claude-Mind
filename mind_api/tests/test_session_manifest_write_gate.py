@@ -24,9 +24,10 @@ Plus unit tests for the helpers:
   - _find_owning_agent returns the 3-tuple (agent, basename, ancestor_dirs)
 
 Pattern: importlib + sys.path (matches test_defer_recheck_patterns.py) so the
-hyphen-named script loads under a hyphen-free attribute name. Subprocess
-invocations mimic the production hook
-(`session-manifest-write-gate-hook.py` shells out via subprocess.run).
+hyphen-named script loads under a hyphen-free attribute name. The CLI cases
+run main(); the hook adapter (`session-manifest-write-gate-hook.py`) calls the
+gate's decide() in its own process, and its three entry points are compared at
+the end of this file.
 
 domain-leak-exempt: pedagogical examples use agent name "delta" matching the
 canonical g-115-784 probe trace — keeps the scenario faithful to the
@@ -36,6 +37,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +50,8 @@ CORE_SCRIPTS = REPO_ROOT / "core" / "scripts"
 GATE_PATH = CORE_SCRIPTS / "session-manifest-write-gate.py"
 
 sys.path.insert(0, str(CORE_SCRIPTS))
+
+from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never bare "bash")
 
 
 def _import_gate():
@@ -382,6 +387,97 @@ def test_unregistered_mode_dispatch(
     assert rc == expect_rc, f"mode={mode}: expected rc {expect_rc}, got {rc}; data={data}"
     assert data["allowed"] is expect_allowed
     assert data["severity"] == expect_sev
+
+
+# ---------------------------------------------------------------------------
+# Hook adapter: evaluate(), the .py and the .sh answer alike ()
+# ---------------------------------------------------------------------------
+
+HOOK = "session-manifest-write-gate-hook"
+
+# evaluate() in an interpreter of its own, so _paths resolves to the copied tree.
+_EVALUATE = (
+    "import importlib.util, json, os, sys\n"
+    "spec = importlib.util.spec_from_file_location('hook_under_test', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "print(json.dumps(mod.evaluate(json.load(sys.stdin), os.environ)))\n"
+)
+
+
+@pytest.fixture(scope="module")
+def hook_repo(tmp_path_factory):
+    """The tmp repo plus copies of the hook, the gate and the helpers they load,
+    so that _paths resolves PROJECT_ROOT there and every path judges the tmp
+    manifest and mode file."""
+    repo, _ = _build_tmp_repo(tmp_path_factory.mktemp("hook"))
+    dst = repo / "core" / "scripts"
+    dst.mkdir()
+    for src in CORE_SCRIPTS.iterdir():
+        if src.is_file() and (src.name.startswith(("_", "session-manifest-write-gate"))
+                              or src.name == "hook_helpers.py"):
+            shutil.copy2(src, dst / src.name)
+    return repo
+
+
+def _harness_env():
+    # What the harness hands a hook: no project root, world pin or agent binding.
+    return {k: v for k, v in os.environ.items()
+            if k not in ("PROJECT_ROOT", "WORLD_PATH", "META_PATH", "AGENT_DIR")
+            and not k.startswith("MIND_")}
+
+
+def _answer(argv, payload, env):
+    proc = subprocess.run(argv, input=json.dumps(payload), capture_output=True,
+                          text=True, env=env, timeout=60)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+@pytest.mark.parametrize("mode, tool, name, severity", [
+    ("autonomous", "Write", "unregistered-probe.json", "block"),
+    ("autonomous", "Edit", "unregistered-probe.json", "block"),
+    ("autonomous", "MultiEdit", "unregistered-probe.json", "block"),
+    ("assistant", "Write", "unregistered-probe.json", "warn"),
+    ("reader", "Write", "unregistered-probe.json", None),
+    ("autonomous", "Write", "working-memory.yaml", None),
+    ("autonomous", "Write", "scratch/x.txt", None),
+    ("autonomous", "Write", "body-heartbeat-abc.json", None),
+])
+def test_hook_paths_answer_alike(hook_repo, mode, tool, name, severity):
+    session = hook_repo / "agents" / "delta" / "session"
+    (session / "agent-mode").write_text(mode, encoding="utf-8")
+    payload = {"tool_name": tool, "tool_input": {"file_path": str(session / name)}}
+    hook = hook_repo / "core" / "scripts" / f"{HOOK}.py"
+    env = dict(_harness_env(), PROJECT_ROOT=str(hook_repo))
+    rc, out, err = _answer([sys.executable, "-c", _EVALUATE, str(hook)], payload, env)
+    assert rc == 0, err
+    evaluated = tuple(json.loads(out))
+    assert _answer([sys.executable, str(hook)], payload, env)[:2] == evaluated[:2]
+    wrapper = bash_cmd(str(hook.with_suffix(".sh")))
+    assert _answer(wrapper, payload, _harness_env())[:2] == evaluated[:2]
+    if severity is None:
+        assert evaluated == (0, "", "")
+    else:
+        assert evaluated[1], f"expected a deny, got {evaluated}"
+        verdict = json.loads(evaluated[1])["hookSpecificOutput"]
+        assert verdict["permissionDecision"] == "deny"
+        assert verdict["permissionDecisionReason"].startswith(
+            f"session-manifest-write-gate ({severity}, mode={mode}): unregistered file")
+
+
+@pytest.mark.parametrize("error", [RuntimeError("predicate failure"), SystemExit(0)])
+def test_hook_that_cannot_judge_returns_none(monkeypatch, error):
+    # A second caller must be able to tell "could not judge" from "allowed".
+    spec = importlib.util.spec_from_file_location("hook_cannot_judge", CORE_SCRIPTS / f"{HOOK}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _raise(path):
+        raise error
+
+    monkeypatch.setattr(mod, "_load_gate", _raise)
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(CORE_SCRIPTS / "x.py")}}
+    assert mod.evaluate(payload, {"PROJECT_ROOT": str(REPO_ROOT)}) is None
 
 
 if __name__ == "__main__":

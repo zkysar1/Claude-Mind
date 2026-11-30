@@ -564,6 +564,9 @@ for channel in general findings coordination decisions; do
 done
 echo "  Created message board channels"
 
+# Plans and daily progress notes of booked runs (core/config/conventions/booked-run.md).
+mkdir -p "$WORLD/learning-plan"
+
 # --- 9.5. Forged skills registry ---
 if seed_needed "$WORLD/forged-skills.yaml"; then
 cat > "$WORLD/forged-skills.yaml" << 'EOF'

@@ -903,7 +903,7 @@ eat the stamp write.
 ### Step 1: Record the stamp (LOAD-BEARING — never skip)
 
 ```
-Bash: bash core/scripts/fresh-eyes-record-tick.sh
+Bash: bash core/scripts/fresh-eyes-record-tick.sh last_fresh_eyes_review
 ```
 
 This wrapper reads the current completed-goals count via
@@ -947,10 +947,9 @@ terminal action — Step 2's board-post remains the skill's final tool call.
 Bash: echo "Fresh-eyes review completed; briefing archived. Decision: {decision from Phase 5.5}." | bash core/scripts/board-post.sh --channel general --type status --tags fresh-eyes-review || true
 ```
 
-The `|| true` ensures board-post failure (board file locked, quota
-issue, etc.) does NOT propagate back through the skill and does NOT
-affect the already-completed stamp write. Board-post is
-cross-agent-visibility nice-to-have, not load-bearing.
+The `|| true` keeps a failed post from failing the skill or undoing the stamp.
+Keep `--tags fresh-eyes-review`: this post is also the cadence gate's proof
+the review ran (g-115-6065).
 
 The board-post is the terminal action — per Return Protocol requirements,
 the skill does NOT end with text output.

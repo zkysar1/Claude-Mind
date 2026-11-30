@@ -41,6 +41,7 @@ Future tightening MAY log overrides to a ledger like
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -49,10 +50,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     from hook_helpers import (
-        approve_no_mutation,
-        emit_advisory,
-        emit_deny,
+        PASS_RESULT,
+        advisory_result,
+        deny_result,
         extract_file_path,
+        finish,
         stdin_json_or_approve,
     )
 except Exception:
@@ -370,22 +372,21 @@ def prose_class_denial(rel: str, verdict: str, lines: list) -> str:
     )
 
 
-def check_prose_class(rel: str, file_path: str, tool_name: str, tool_input: dict) -> None:
-    """Refuse (emit_deny) or flag (emit_advisory) a NEW marker in a prose-class
-    file; return to allow."""
+def check_prose_class(rel: str, file_path: str, tool_name: str, tool_input: dict) -> "tuple | None":
+    """The deny or advisory result for a NEW marker in a prose-class file, or an
+    allow result carrying an override note; None to allow silently."""
     proposed = _extract_proposed_content(tool_name, tool_input)
     if not proposed or not claims_exemption(proposed):
-        return
+        return None
     reason = has_override(proposed)
     if reason:
-        sys.stderr.write(f"[marker-placement-gate] OVERRIDE accepted for {rel}: {reason}\n")
-        return
+        return (0, "", f"[marker-placement-gate] OVERRIDE accepted for {rel}: {reason}\n")
     simulated = simulate_edit(tool_name, tool_input, Path(file_path))
     if simulated is None:
-        return
+        return None
     before, after = simulated
     if claims_exemption(before) or not claims_exemption(after):
-        return  # not a NEW marker: the file already opted out, or the edit leaves none
+        return None  # not a NEW marker: the file already opted out, or the edit leaves none
     pattern = _term_pattern()
     if pattern is None:
         verdict, lines, detail = "unmeasured", [], "the effective blocklist could not be read"
@@ -393,90 +394,93 @@ def check_prose_class(rel: str, file_path: str, tool_name: str, tool_input: dict
         verdict, lines = prose_class_verdict(rel, blank_marker_lines(after), pattern)
         detail = "the Python text does not parse"
     if verdict == "unmeasured":
-        emit_advisory(
+        return advisory_result(
             f"[marker-placement-gate] the new opt-out marker in {rel} was allowed UNCHECKED "
             f"({detail}). Confirm by hand that a string in code, not prose, needs it."
         )
     if verdict in ("hides-nothing", "prose-only"):
-        emit_deny(prose_class_denial(rel, verdict, lines))
+        return deny_result(prose_class_denial(rel, verdict, lines))
+    return None
+
+
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. The prose-class
+    check reads the file being edited, so the caller must run on the box that
+    makes the write."""
+    data = payload
+    if not isinstance(data, dict):
+        return PASS_RESULT
+
+    tool_name = data.get("tool_name", "")
+    if tool_name not in ("Write", "Edit", "MultiEdit"):
+        return PASS_RESULT
+
+    tool_input = data.get("tool_input", {})
+    file_path = extract_file_path(tool_input)
+    if not file_path:
+        return PASS_RESULT
+
+    rel = repo_relative(file_path)
+    if rel is None:
+        return PASS_RESULT
+    if not in_scope(rel):
+        if prose_class_scope(rel):
+            try:
+                result = check_prose_class(rel, file_path, tool_name, tool_input)
+                if result is not None:
+                    return result
+            except Exception as exc:
+                # Never block on a gate bug, but never hide one either: a silent
+                # allow would leave this check dead with nobody told (guard-3001).
+                return advisory_result(
+                    f"[marker-placement-gate] the prose-class check failed ({type(exc).__name__}: {exc}); "
+                    f"any new opt-out marker in {rel} was allowed UNCHECKED."
+                )
+        return PASS_RESULT
+
+    proposed = _extract_proposed_content(tool_name, tool_input)
+    if not proposed:
+        return PASS_RESULT
+
+    # ANCHORED (): only a token that OPENS A COMMENT claims the
+    # exemption, so prose that merely names the marker no longer trips this
+    # gate. MARKER_TOKEN remains imported for the diagnostic text below.
+    if not claims_exemption(proposed):
+        return PASS_RESULT
+
+    # Override path — approve, but surface the justification on stderr
+    # so it's visible in tool output. Future tightening may log overrides.
+    reason = has_override(proposed)
+    if reason:
+        return (0, "", f"[marker-placement-gate] OVERRIDE accepted for {rel}: {reason}\n")
+
+    deny_reason = (
+        f"REFUSED: marker-placement gate.\n\n"
+        f"The write to `{rel}` would introduce a `domain-leak-exempt:` marker.\n\n"
+        "Per `.claude/rules/domain-free-examples.md` § 'Marker Restriction':\n"
+        "  - `.claude/skills/*/SKILL.md` and `core/config/conventions/*.md`\n"
+        "    should genericize examples (use 'agent-a', 'service-x',\n"
+        "    'the framework') rather than carry the marker.\n"
+        "  - The marker is reserved for executable code (scripts/tests) where\n"
+        "    domain strings are FUNCTIONAL (regex patterns, sentinel arrays,\n"
+        "    test fixtures). It is NOT a license to keep domain examples in\n"
+        "    rule or convention prose.\n\n"
+        "If this file genuinely needs the marker (rare — e.g., verification-grep\n"
+        "sentinels that must not be transformed, or a file whose purpose is to\n"
+        "DOCUMENT the marker), add a string of the form:\n"
+        "  MARKER_PLACEMENT_OVERRIDE=\"<one-line justification>\"\n"
+        "to your edit. Permanent allowlist entries (no justification needed per\n"
+        "edit) live in `core/scripts/marker-placement-gate.py` ALLOWLIST set —\n"
+        "keep `core/scripts/domain-leak-check.sh` ALLOWLIST array in sync."
+    )
+    return deny_result(deny_reason)
 
 
 def main():
     try:
-        data = stdin_json_or_approve()
-        if not isinstance(data, dict):
-            approve_no_mutation()
-
-        tool_name = data.get("tool_name", "")
-        if tool_name not in ("Write", "Edit", "MultiEdit"):
-            approve_no_mutation()
-
-        tool_input = data.get("tool_input", {})
-        file_path = extract_file_path(tool_input)
-        if not file_path:
-            approve_no_mutation()
-
-        rel = repo_relative(file_path)
-        if rel is None:
-            approve_no_mutation()
-        if not in_scope(rel):
-            if prose_class_scope(rel):
-                try:
-                    check_prose_class(rel, file_path, tool_name, tool_input)
-                except Exception as exc:
-                    # Never block on a gate bug, but never hide one either: a silent
-                    # allow would leave this check dead with nobody told (guard-3001).
-                    emit_advisory(
-                        f"[marker-placement-gate] the prose-class check failed ({type(exc).__name__}: {exc}); "
-                        f"any new opt-out marker in {rel} was allowed UNCHECKED."
-                    )
-            approve_no_mutation()
-
-        proposed = _extract_proposed_content(tool_name, tool_input)
-        if not proposed:
-            approve_no_mutation()
-
-        # ANCHORED (): only a token that OPENS A COMMENT claims the
-        # exemption, so prose that merely names the marker no longer trips this
-        # gate. MARKER_TOKEN remains imported for the diagnostic text below.
-        if not claims_exemption(proposed):
-            approve_no_mutation()
-
-        # Override path — approve, but surface the justification on stderr
-        # so it's visible in tool output. Future tightening may log overrides.
-        reason = has_override(proposed)
-        if reason:
-            sys.stderr.write(
-                f"[marker-placement-gate] OVERRIDE accepted for {rel}: {reason}\n"
-            )
-            approve_no_mutation()
-
-        deny_reason = (
-            f"REFUSED: marker-placement gate.\n\n"
-            f"The write to `{rel}` would introduce a `domain-leak-exempt:` marker.\n\n"
-            "Per `.claude/rules/domain-free-examples.md` § 'Marker Restriction':\n"
-            "  - `.claude/skills/*/SKILL.md` and `core/config/conventions/*.md`\n"
-            "    should genericize examples (use 'agent-a', 'service-x',\n"
-            "    'the framework') rather than carry the marker.\n"
-            "  - The marker is reserved for executable code (scripts/tests) where\n"
-            "    domain strings are FUNCTIONAL (regex patterns, sentinel arrays,\n"
-            "    test fixtures). It is NOT a license to keep domain examples in\n"
-            "    rule or convention prose.\n\n"
-            "If this file genuinely needs the marker (rare — e.g., verification-grep\n"
-            "sentinels that must not be transformed, or a file whose purpose is to\n"
-            "DOCUMENT the marker), add a string of the form:\n"
-            "  MARKER_PLACEMENT_OVERRIDE=\"<one-line justification>\"\n"
-            "to your edit. Permanent allowlist entries (no justification needed per\n"
-            "edit) live in `core/scripts/marker-placement-gate.py` ALLOWLIST set —\n"
-            "keep `core/scripts/domain-leak-check.sh` ALLOWLIST array in sync."
-        )
-        emit_deny(deny_reason)
+        finish(evaluate(stdin_json_or_approve(), os.environ))
     except Exception:
-        # Bottom catch-all — never block on a gate bug
-        try:
-            sys.exit(0)
-        except Exception:
-            pass
+        sys.exit(0)  # never block on a gate bug
 
 
 if __name__ == "__main__":

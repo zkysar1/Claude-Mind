@@ -695,6 +695,27 @@ def _read(path: str | None, inline: str | None, what: str) -> str:
         raise SystemExit(f"close-review-verdict: cannot read --{what}-file {path}: {exc}")
 
 
+def _add_text_json(path: str, args, ap) -> None:
+    """Append the strings of a JSON file to --check, --finding and --citation.
+
+    The reviewer's prose is recorded verbatim, so it must be able to reach this
+    script without passing through a shell, which expands a backtick pair or a
+    dollar sign inside double quotes before argv exists (g-115-15924).
+    """
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        ap.error(f"--text-json {path}: {exc}")
+    keys = ("check", "finding", "citation")
+    if not isinstance(data, dict) or set(data) - set(keys):
+        ap.error(f"--text-json {path}: expected an object with only the keys {', '.join(keys)}")
+    for key in keys:
+        values = data.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            ap.error(f"--text-json {path}: {key!r} must be a list of strings")
+        getattr(args, key).extend(values)
+
+
 def main(argv=None) -> int:
     # The "written ->" line prints the ledger path before routing runs. On a strict
     # stdout that cannot encode a character of that path the print raised, so the
@@ -734,6 +755,10 @@ def main(argv=None) -> int:
                          "one-line role reason (repeatable, one id each). Refused "
                          "when the diff carries the substitution signature; a "
                          "target miss is a REJECT, never an attestation.")
+    ap.add_argument("--text-json", default=None, metavar="PATH",
+                    help='a UTF-8 JSON object {"check": [...], "finding": [...], '
+                         '"citation": ["ID=REASON"]} whose strings are added to those '
+                         "flags unchanged; use it for prose a shell would alter")
     ap.add_argument("--route-to-goal", choices=("world", "agent"), default=None,
                     help="on a WRITTEN REJECT, append the findings to the goal's "
                          "progress_note via goal-field-append.sh, so the rework "
@@ -745,6 +770,8 @@ def main(argv=None) -> int:
     ap.add_argument("--write", action="store_true",
                     help="write the artifact; without this the verdict is only reported")
     args = ap.parse_args(argv)
+    if args.text_json:
+        _add_text_json(args.text_json, args, ap)
     citations = {}
     for raw in args.citation:
         cid, sep, reason = raw.partition("=")

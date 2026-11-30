@@ -255,6 +255,49 @@ def test_probe_exception_cannot_tell(monkeypatch):
     assert held is None and prov.startswith("probe-error:")
 
 
+# --- : the probe in a process whose env hides an own-cloud box --
+
+def _real_resolver_with_claim_on(monkeypatch, holder_machine):
+    """Run the REAL ownership resolver (no owncloud_sync stub) as a worker's bare select-walk
+    process meets it: STORAGE_BACKEND unset, the box's .env.local declaring own-cloud (the
+    bootstrap stand-in supplies it, as the real one does outside pytest), and one fresh RUNNING
+    claim for alpha held by `holder_machine`. This box is 'worker-box'."""
+    import time
+    import storage_backend
+    from owncloud_backend import RunnerClaim
+
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    monkeypatch.delenv("OWNERSHIP_STALE_SECONDS", raising=False)
+    monkeypatch.setattr(storage_backend, "_bootstrap_env_defaults",
+                        lambda root=None: monkeypatch.setenv("STORAGE_BACKEND", "own-cloud"))
+
+    class _ClaimTable:
+        machine_id = "worker-box"
+
+        def list_runner_claims(self):
+            return [RunnerClaim(agent="alpha", machine_id=holder_machine,
+                                agent_state="RUNNING", heartbeat_at=int(time.time()))]
+
+    monkeypatch.setattr(storage_backend, "get_backend", lambda: _ClaimTable())
+
+
+def test_probe_unset_env_on_an_owncloud_box_drops_the_agent_row(monkeypatch):
+    # OUTCOME 1: the probe used to answer (True, 'local-backend') here, so the walk judged every
+    # agent-queue row eligible and the claim endpoint then refused each one no_claim. It now
+    # answers from the live claims, and the row is dropped as reducer-only before the claim.
+    _real_resolver_with_claim_on(monkeypatch, "reducer-box")
+    assert we._agent_queue_claim_probe("alpha") == (False, "live-claims")
+    v = we.goal_eligibility(None, None, source="agent", agent="alpha")
+    assert not v.eligible and we._verdict_word(v) == "reducer-only"
+
+
+def test_probe_unset_env_on_the_claim_holding_box_keeps_the_agent_row(monkeypatch):
+    # Positive control: the same resolution on the box that holds the claim keeps the row.
+    _real_resolver_with_claim_on(monkeypatch, "worker-box")
+    assert we._agent_queue_claim_probe("alpha") == (True, "live-claims")
+    assert we.goal_eligibility(None, None, source="agent", agent="alpha").eligible
+
+
 # --- goal_eligibility: the source gate verdicts ----------------------------
 
 def test_source_agent_no_claim_is_reducer_only(monkeypatch):

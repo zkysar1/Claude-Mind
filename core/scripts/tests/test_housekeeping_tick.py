@@ -954,7 +954,7 @@ def _one_goal_queue(tmp_path, monkeypatch, status, age_hours, signal=None):
     created = (dt.datetime.now() - dt.timedelta(hours=age_hours)).strftime(
         "%Y-%m-%dT%H:%M:%S")
     goal = {"id": "g-999-01", "status": status, "created_at": created,
-            "origin_signal": signal or HK.SKIP_STREAK_ORIGIN_SIGNAL}
+            "origin_signal": signal or HK._box_signal(HK.SKIP_STREAK_ORIGIN_SIGNAL)}
     (tmp_path / "aspirations.jsonl").write_text(
         json.dumps({"id": "asp-999", "goals": [goal]}) + "\n", encoding="utf-8")
     monkeypatch.setattr(HK, "WORLD_DIR", str(tmp_path))     # guard-2102
@@ -982,7 +982,7 @@ def test_open_goal_past_the_window_suppresses_skip_streak_filing(tmp_path, monke
 @pytest.mark.parametrize("status", ["in-progress", "blocked"])
 def test_every_open_status_suppresses_past_the_window(tmp_path, monkeypatch, status):
     _one_goal_queue(tmp_path, monkeypatch, status, STALE)
-    assert HK._recent_investigate_exists(HK.SKIP_STREAK_ORIGIN_SIGNAL) is True
+    assert HK._recent_investigate_exists(HK._box_signal(HK.SKIP_STREAK_ORIGIN_SIGNAL)) is True
 
 
 def test_closed_goal_past_the_window_allows_refiling(tmp_path, monkeypatch):
@@ -991,23 +991,49 @@ def test_closed_goal_past_the_window_allows_refiling(tmp_path, monkeypatch):
     calls = _add_goal_calls(monkeypatch)
     out = HK.file_skip_streak_investigate("lane_b.skipped=no-scratch-root", "[]")
     assert out == {"filed": True}
-    assert [c["origin_signal"] for c in calls] == [HK.SKIP_STREAK_ORIGIN_SIGNAL]
+    assert [c["origin_signal"] for c in calls] == [HK._box_signal(HK.SKIP_STREAK_ORIGIN_SIGNAL)]
+
+
+# ── box-qualified keys () ────────────────────────────────────────
+
+@pytest.mark.parametrize("filer_fn,base", [
+    ("file_investigate", "ORIGIN_SIGNAL"),
+    ("file_skip_streak_investigate", "SKIP_STREAK_ORIGIN_SIGNAL"),
+    ("file_scratch_leak_investigate", "SCRATCH_LEAK_ORIGIN_SIGNAL"),
+    ("file_future_clock_investigate", "FUTURE_CLOCK_ORIGIN_SIGNAL"),
+])
+def test_per_box_candidate_suppresses_its_own_box_only(tmp_path, monkeypatch, filer_fn, base):
+    key = getattr(HK, base)
+    monkeypatch.setattr(HK.socket, "gethostname", lambda: "box-a")
+    _one_goal_queue(tmp_path, monkeypatch, "candidate", STALE, signal=f"{key}@box-a")
+    calls = _add_goal_calls(monkeypatch)
+    assert getattr(HK, filer_fn)("reason", "detail")["filed"] is False
+    assert calls == []
+    monkeypatch.setattr(HK.socket, "gethostname", lambda: "box-b")
+    assert getattr(HK, filer_fn)("reason", "detail") == {"filed": True}
+    assert [c["origin_signal"] for c in calls] == [f"{key}@box-b"]
+
+
+def test_fleet_key_keeps_its_three_open_statuses(tmp_path, monkeypatch):
+    _one_goal_queue(tmp_path, monkeypatch, "candidate", STALE,
+                    signal=HK.MIND_SEED_STALE_ORIGIN_SIGNAL)
+    assert HK._recent_investigate_exists(HK.MIND_SEED_STALE_ORIGIN_SIGNAL) is False
 
 
 def test_closed_goal_inside_the_window_still_suppresses(tmp_path, monkeypatch):
     _one_goal_queue(tmp_path, monkeypatch, "completed", 1)
-    assert HK._recent_investigate_exists(HK.SKIP_STREAK_ORIGIN_SIGNAL) is True
+    assert HK._recent_investigate_exists(HK._box_signal(HK.SKIP_STREAK_ORIGIN_SIGNAL)) is True
 
 
 def test_open_goal_under_another_signal_does_not_suppress(tmp_path, monkeypatch):
-    _one_goal_queue(tmp_path, monkeypatch, "pending", STALE, signal=HK.ORIGIN_SIGNAL)
+    _one_goal_queue(tmp_path, monkeypatch, "pending", STALE, signal=HK._box_signal(HK.ORIGIN_SIGNAL))
     calls = _add_goal_calls(monkeypatch)
     assert HK.file_skip_streak_investigate("lane_b.skipped=x", "[]") == {"filed": True}
     assert len(calls) == 1
 
 
 def test_lane_a_filer_shares_the_open_goal_suppression(tmp_path, monkeypatch):
-    _one_goal_queue(tmp_path, monkeypatch, "pending", STALE, signal=HK.ORIGIN_SIGNAL)
+    _one_goal_queue(tmp_path, monkeypatch, "pending", STALE, signal=HK._box_signal(HK.ORIGIN_SIGNAL))
     calls = _add_goal_calls(monkeypatch)
     assert HK.file_investigate("purge-error", "{}") == {
         "filed": False, "suppressed": "recent-duplicate"}
@@ -1977,7 +2003,7 @@ def test_scratch_leak_filer_dedups_on_its_own_signal(monkeypatch):
     seen = []
     monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: (seen.append(sig), True)[1])
     assert HK.file_scratch_leak_investigate("1 new file(s)", "[]")["filed"] is False
-    assert seen == [HK.SCRATCH_LEAK_ORIGIN_SIGNAL]
+    assert seen == [HK._box_signal(HK.SCRATCH_LEAK_ORIGIN_SIGNAL)]
 
 
 def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
@@ -1986,7 +2012,7 @@ def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
     monkeypatch.setattr(HK, "_add_goal", lambda payload: (sent.append(payload), {"filed": True})[1])
     HK.file_scratch_leak_investigate("3 new file(s)", "[...]")
     p = sent[0]
-    assert p["origin_signal"] == HK.SCRATCH_LEAK_ORIGIN_SIGNAL
+    assert p["origin_signal"] == HK._box_signal(HK.SCRATCH_LEAK_ORIGIN_SIGNAL)
     assert p["title"].startswith("Investigate: ") and "3 new file(s)" in p["title"]
     assert "temp/scratch/<SID>/" in p["description"]
 
@@ -2029,7 +2055,7 @@ def test_future_clock_filer_dedups_on_its_own_signal(monkeypatch):
     seen = []
     monkeypatch.setattr(HK, "_recent_investigate_exists", lambda sig: (seen.append(sig), True)[1])
     assert HK.file_future_clock_investigate("1 of 9 row(s)", "- row")["filed"] is False
-    assert seen == [HK.FUTURE_CLOCK_ORIGIN_SIGNAL]
+    assert seen == [HK._box_signal(HK.FUTURE_CLOCK_ORIGIN_SIGNAL)]
     assert len({HK.ORIGIN_SIGNAL, HK.SKIP_STREAK_ORIGIN_SIGNAL, HK.MIND_SEED_STALE_ORIGIN_SIGNAL,
                 HK.SCRATCH_LEAK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_ORIGIN_SIGNAL}) == 5
 
@@ -2040,7 +2066,7 @@ def test_future_clock_filer_payload_quotes_the_rows_and_names_the_hypothesis(mon
     monkeypatch.setattr(HK, "_add_goal", lambda payload: (sent.append(payload), {"filed": True})[1])
     HK.file_future_clock_investigate("2 of 80 row(s)", "- diary row 2026-11-04T10:33:56: 10:41")
     p = sent[0]
-    assert p["origin_signal"] == HK.FUTURE_CLOCK_ORIGIN_SIGNAL and p["participants"] == ["agent"]
+    assert p["origin_signal"] == HK._box_signal(HK.FUTURE_CLOCK_ORIGIN_SIGNAL) and p["participants"] == ["agent"]
     assert p["title"].startswith("Investigate: ") and "2 of 80 row(s)" in p["title"]
     assert "- diary row 2026-11-04T10:33:56: 10:41" in p["description"]
     assert "hypothesis" in p["description"]

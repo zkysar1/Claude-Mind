@@ -588,8 +588,8 @@ g-240-60 incident applies here too).
 Bash: bash core/scripts/fresh-eyes-record-tick.sh last_fresh_eyes_program_review
 ```
 
-The positional slot-name arg routes the tick to this ritual's slot instead
-of `last_fresh_eyes_review`. The wrapper reads the current completed-goals
+The positional slot-name arg (required, no default) routes the tick to this
+ritual's slot. The wrapper reads the current completed-goals
 count via `fresh-eyes-cadence-check.sh --print-current` (slot-agnostic),
 writes the slot atomically, and verifies the slot is non-null after the
 write (fails exit 1 on silent write failure). One script call, one failure
@@ -620,8 +620,10 @@ Bash: echo "Fresh-eyes PROGRAM review completed; briefing archived. Decision: {d
 
 The `|| true` ensures board-post failure (board file locked, quota
 issue, etc.) does NOT propagate back through the skill and does NOT
-affect the already-completed stamp write. Board-post is
-cross-agent-visibility nice-to-have, not load-bearing.
+affect the already-completed stamp write. Keep `--tags fresh-eyes-program`
+exactly: this post is also the proof the review ran. After 6h the cadence gate
+treats a stamp with no such post and no staged briefing as not a firing, so the
+review runs again (g-115-6065).
 
 The board-post is the terminal action — per Return Protocol requirements,
 the skill does NOT end with text output.

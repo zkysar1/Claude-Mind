@@ -33,6 +33,10 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
 
 ENTRY="$SCRIPT_DIR/history_vacuum_archive.py"
+# Hand python a native path (): iteration-close.sh runs this tick with MSYS_NO_PATHCONV=1
+# inherited, so the /c/... form is not converted. The config probe below then fails and resolves to
+# disabled, and the vacuum never runs. No cygpath off Windows.
+if command -v cygpath >/dev/null 2>&1; then ENTRY="$(cygpath -m "$ENTRY")"; fi
 LOG="${HISTORY_VACUUM_TICK_LOG:-${CORE_ROOT:-$SCRIPT_DIR/..}/logs/history-vacuum-tick.log}"  # seam: tests only
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
 

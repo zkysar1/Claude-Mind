@@ -439,7 +439,11 @@ fi
 NOTE_STAMP=""
 if [[ "${BODY_ROLE:-}" == "worker" && -z "${MIND_NOTE_SIGNED:-}" ]] \
         && [[ "$FIELD" == "progress_note" || "$FIELD" == "outcome_note" || -n "$OUTCOME_NOTE" ]]; then
-    if ! NOTE_STAMP="$($(rt_python_launcher) "$CORE_ROOT/scripts/_body_stamp.py" line)"; then
+    # Hand python a native path (): iteration-close.sh inherits MSYS_NO_PATHCONV=1
+    # from _platform.sh, so the /c/... form is not converted and the helper cannot be opened.
+    _bs_py="$CORE_ROOT/scripts/_body_stamp.py"
+    if command -v cygpath >/dev/null 2>&1; then _bs_py="$(cygpath -m "$_bs_py")"; fi
+    if ! NOTE_STAMP="$($(rt_python_launcher) "$_bs_py" line)"; then
         NOTE_STAMP=""
         echo "Warning: could not sign this worker note (_body_stamp.py failed); writing it unsigned." >&2
     fi
@@ -455,7 +459,7 @@ fi
 # The program still arrives via `-c` (argv), which is what keeps stdin free for the
 # data: `python3 -` or a heredoc-fed program would consume stdin ITSELF and silently
 # discard the piped value (guard-4740 / guard-4728).
-ENCODED_VALUE=$(printf '%s' "$VALUE" | MIND_NOTE_STAMP="$NOTE_STAMP" MIND_NOTE_FIELD="$FIELD" MIND_COMPANION_NOTE="$OUTCOME_NOTE" MIND_COMPANION_LEDGER_EVIDENCE="$LEDGER_EVIDENCE" MIND_COMPANION_LEDGER_VERDICT="$LEDGER_VERDICT" $(rt_python_launcher) -c '
+ENCODED_VALUE=$(printf '%s' "$VALUE" | MIND_NOTE_STAMP="$NOTE_STAMP" MIND_NOTE_FIELD="$FIELD" MIND_SCRIPTS_DIR="$CORE_ROOT/scripts" MIND_COMPANION_NOTE="$OUTCOME_NOTE" MIND_COMPANION_LEDGER_EVIDENCE="$LEDGER_EVIDENCE" MIND_COMPANION_LEDGER_VERDICT="$LEDGER_VERDICT" $(rt_python_launcher) -c '
 import json, sys
 v = sys.stdin.read()
 if v == "true":
@@ -471,6 +475,15 @@ elif v.startswith("{") or v.startswith("["):
         r = json.loads(v)
     except json.JSONDecodeError:
         r = v
+        # : a list or object field is never stored as broken JSON text.
+        # The daemon refuses the same write; refusing here too names the error
+        # before any POST. Text fields keep the raw string.
+        import os
+        sys.path.insert(0, os.environ["MIND_SCRIPTS_DIR"])
+        from _goal_fields import malformed_structured_error
+        _err = malformed_structured_error(os.environ.get("MIND_NOTE_FIELD"), v)
+        if _err:
+            sys.exit(_err)
 else:
     try:
         r = int(v)

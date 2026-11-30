@@ -287,11 +287,8 @@ def test_an_allowlisted_file_is_outside_the_prose_class(gate, monkeypatch):
 
 
 def _decide(gate, capsys, rel, path, tool_name, tool_input):
-    try:
-        gate.check_prose_class(rel, str(path), tool_name, tool_input)
-    except SystemExit:
-        pass
-    out = capsys.readouterr().out
+    result = gate.check_prose_class(rel, str(path), tool_name, tool_input)
+    out = result[1] if result else ""
     if not out.strip():
         return "allow", ""
     hso = json.loads(out)["hookSpecificOutput"]

@@ -65,9 +65,8 @@ while [[ $# -gt 0 ]]; do
             # newly fire). Unlike those wrappers this one loses nothing by it:
             # the required-arg guard below already exits 1 with
             # "Error: --text or --find argument is required." when a caller
-            # passes a bare topic, so the two documented `tree-find-node.sh
-            # {artifact_or_topic}` sites fail LOUDLY today and are unchanged by
-            # this arm.
+            # passes a bare topic. That refusal is on stderr only, so no doc may
+            # prescribe the bare shape ().
             shift;;
     esac
 done

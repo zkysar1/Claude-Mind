@@ -491,6 +491,18 @@ def test_another_sessions_claim_over_a_goal_this_session_still_executes_is_overw
     assert _gsr.claim_state(_unit(claimed_by_sid=OTHER), ME)[0] == "overwritten"
 
 
+@pytest.mark.parametrize("claimed_at,verdict", [
+    ("2026-11-28T00:16:37", "taken"),        # older than this unit's claim: lost first-claim-wins
+    ("2026-11-28T00:21:30", "overwritten"),  # inside the minute of slack before selected_at
+    ("2026-11-28T00:40:00", "overwritten"),  # newer: a late write over a live executor
+    (None, "overwritten"),                   # nothing to date the stamp by
+], ids=["older", "within-slack", "newer", "undated"])
+def test_a_stamp_older_than_this_units_claim_is_a_lost_claim_not_an_overwrite(claimed_at, verdict):
+    """: a Body that lost first-claim-wins was told to contest and keep executing."""
+    rec = _unit(claimed_by_sid=OTHER, claimed_at=claimed_at)
+    assert _gsr.claim_state(rec, ME, "2026-11-28T00:22:00")[0] == verdict
+
+
 def test_a_popped_claim_after_another_session_started_it_is_taken():
     assert _gsr.claim_state(_no_claim(executed_by_sid=OTHER), ME)[0] == "taken"
 

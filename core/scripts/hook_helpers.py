@@ -14,7 +14,12 @@ Hook contract (Claude Code PreToolUse): exit 0 with empty stdout = approve
 with no mutation. Structured JSON on stdout = deny with reason. Any uncaught
 exception MUST be swallowed so a broken hook never blocks legitimate work.
 Each adapter retains its own bottom catch-all `try/except: pass` block; this
-module only standardizes the four-helper surface area.
+module only standardizes that surface area.
+
+A gate that a process other than its hook may also judge (g-115-12621) puts the
+verdict in `evaluate(payload, env)`, which returns what the hook process would
+show, (exit_code, stdout, stderr), or None when it could not judge (it may also
+raise). Its main() is then finish(evaluate(stdin_json_or_approve(), os.environ)).
 """
 
 import json
@@ -29,14 +34,34 @@ from _stdio import reconfigure_stdio  # noqa: E402
 reconfigure_stdio()
 
 
+# What a silent approve shows: exit 0, nothing on either stream.
+PASS_RESULT = (0, "", "")
+
+
 def approve_no_mutation():
     """Exit 0 with no stdout — Claude Code's "approve with no mutation"."""
     sys.exit(0)
 
 
-def emit_deny(reason):
-    """Emit structured deny response per Claude Code PreToolUse hook contract.
-    Exit code 0 + JSON on stdout. Caller controls the reason text."""
+def finish(result):
+    """Be the hook for one verdict: write its two streams and exit with its code.
+
+    None means the gate could not judge, and the hook approves, as it always has.
+    A caller that is not the hook must run the hook instead.
+    """
+    if result is None:
+        sys.exit(0)
+    exit_code, out, err = result
+    if out:
+        sys.stdout.write(out)
+    if err:
+        sys.stderr.write(err)
+    sys.exit(exit_code)
+
+
+def deny_result(reason):
+    """The (exit_code, stdout, stderr) of a structured deny per the Claude Code
+    PreToolUse hook contract: exit 0 + JSON on stdout. Caller controls the text."""
     payload = {
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -44,18 +69,23 @@ def emit_deny(reason):
             "permissionDecisionReason": reason,
         }
     }
-    print(json.dumps(payload))
-    sys.exit(0)
+    return (0, json.dumps(payload) + "\n", "")
 
 
-def emit_advisory(message):
-    """Emit a NON-BLOCKING advisory per Claude Code PreToolUse contract.
+def emit_deny(reason):
+    """Emit deny_result(reason) as this hook's answer and exit."""
+    finish(deny_result(reason))
+
+
+def advisory_result(message):
+    """The (exit_code, stdout, stderr) of a NON-BLOCKING advisory per the Claude
+    Code PreToolUse contract.
 
     permissionDecision stays "allow" — the command runs; the message rides
     EVERY non-blocking channel because delivery was measured field-by-field
     (g-115-3511, trailing-echo-exit-gate): allow+reason alone does NOT reach
     the model; the full shape below is the one that delivers. stderr is also
-    written for the human terminal. Exits 0 like every helper here.
+    written for the human terminal. Exit code 0.
     """
     payload = {
         "hookSpecificOutput": {
@@ -66,9 +96,12 @@ def emit_advisory(message):
         },
         "systemMessage": message,
     }
-    print(json.dumps(payload))
-    print(message, file=sys.stderr)
-    sys.exit(0)
+    return (0, json.dumps(payload) + "\n", str(message) + "\n")
+
+
+def emit_advisory(message):
+    """Emit advisory_result(message) as this hook's answer and exit."""
+    finish(advisory_result(message))
 
 
 def _read_stdin_bounded(timeout_s=None):

@@ -209,6 +209,59 @@ def test_ownership_local_backend_owns_all(wire):
     assert _mod._owned_agents() is None, "local backend owns all (None)"
 
 
+# ── : an UNSET STORAGE_BACKEND is resolved the way get_backend() resolves it ──
+
+def _bootstrap_stub(monkeypatch, supplies):
+    """Stand in for storage_backend._bootstrap_env_defaults (a no-op under pytest): record each
+    call and, when `supplies` is set, fill STORAGE_BACKEND as the real one does from .env.local
+    or the environment registry. It sets through monkeypatch, so teardown undoes it."""
+    calls = []
+
+    def _stub(root=None):
+        calls.append(root)
+        if supplies:
+            monkeypatch.setenv("STORAGE_BACKEND", supplies)
+
+    monkeypatch.setattr(storage_backend, "_bootstrap_env_defaults", _stub)
+    return calls
+
+
+def test_ownership_unset_env_on_an_owncloud_box_reads_the_live_claims(monkeypatch):
+    # A bare CLI process (a worker's select-walk) on a box whose .env.local declares own-cloud
+    # starts with STORAGE_BACKEND unset. The raw read answered ('local-backend', own all) while
+    # the daemon refused every write to the queue no_claim. Resolved, the answer comes from the
+    # live claims: alpha's claim is on machineA, this box is machineB, so it owns nothing.
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    calls = _bootstrap_stub(monkeypatch, "own-cloud")
+    monkeypatch.setattr(storage_backend, "get_backend",
+                        lambda: _FakeClaimBackend("machineB", [_claim("alpha", "machineA")]))
+    assert _mod._owned_agents_with_provenance() == (set(), "live-claims")
+    assert len(calls) == 1, "the unset value is resolved once, before it is read"
+
+
+def test_ownership_unset_env_with_nothing_declared_stays_local(monkeypatch):
+    # A genuine local box: the bootstrap supplies nothing, so own-all stands and no claim
+    # backend is built.
+    monkeypatch.delenv("STORAGE_BACKEND", raising=False)
+    calls = _bootstrap_stub(monkeypatch, None)
+
+    def _no_backend():
+        raise AssertionError("a local box builds no claim backend")
+
+    monkeypatch.setattr(storage_backend, "get_backend", _no_backend)
+    assert _mod._owned_agents_with_provenance() == (None, "local-backend")
+    assert len(calls) == 1
+
+
+def test_ownership_an_explicit_local_pin_is_not_resolved(monkeypatch):
+    # guard-955: the test-runner pin STORAGE_BACKEND=local is used as given. The bootstrap is
+    # not consulted, so an own-cloud .env.local on the box cannot turn the pin into own-cloud.
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    calls = _bootstrap_stub(monkeypatch, "own-cloud")
+    assert _mod._owned_agents_with_provenance() == (None, "local-backend")
+    assert calls == [], "a value that is set is never resolved"
+
+
 # ── claim-filter predicate: only my-machine, RUNNING, fresh claims count ──
 
 def test_ownership_peer_running_claim_not_owned_by_me(wire):

@@ -38,6 +38,8 @@ the same change that ships the writer — never as a drive-by.
 """
 from __future__ import annotations
 
+import json
+
 # Every field name legitimately present on a goal record. Sorted; the trailing
 # comment on each line is the number of live goals carrying it at derivation
 # time, which is evidence of use rather than a constraint.
@@ -67,6 +69,16 @@ GOAL_KNOWN_FIELDS = frozenset({
     'blocked_by',                        # 154
     'blocked_since',                     # 98
     'blocker_ref',                       # 14
+    # 0 live (new). The aspire a game-character Mind last sent for the goal:
+    # {"phrase": <the aspire's goal phrase>, "sent_at": <naive UTC iso>}.
+    # WRITTEN by character-loop.py record `sent` through
+    # `aspirations-update-goal.sh --source <q> <goal> body_aspire '{...}'`; READ
+    # by the same file's picker (holds the goal while the body's proof is
+    # awaited) and by its `done --body-entry` check (the body-log entry must be
+    # the body's done for this phrase, written after sent_at). Shipped with its
+    # writer, per this module's extension rule. Contract:
+    # core/config/conventions/character-loop.md, sections 3 and 4.
+    'body_aspire',                       # 0 (new)
     'cadence_signal',                    # 2
     # 0 live (). READ by cargo-cult-detector.py in BOTH adaptive-
     # cadence paths — _propose_new_interval (auto-extend, ) and
@@ -352,6 +364,11 @@ GOAL_KNOWN_FIELDS = frozenset({
     'sandbox',                           # 17
     'sessions_active',                   # 1
     'skill',                             # 378
+    # : why a skipped goal was skipped, a closed set (SKIP_KINDS below).
+    # WRITER: aspirations-update-goal.sh through both doors, which refuse any other
+    # value. A status write to anything but skipped clears it. READER:
+    # precheck-eval.py cmd_cycles, which the compact keep-set feeds.
+    'skip_kind',                         # 0 at add time (new field)
     'skip_reason',                       # 1
     'source',                            # 2791
     'source_s3_key',                     # 6
@@ -481,6 +498,30 @@ def is_known(field: str) -> bool:
     return field in GOAL_KNOWN_FIELDS
 
 
+# : why a goal was skipped. cmd_cycles (precheck-eval.py) counts a
+# skipped goal as failure evidence only when this is absent or 'failed'; every
+# other kind says the skip was a disposition, not a failed attempt. A goal with
+# no kind, which is every goal skipped before the field shipped, stays evidence.
+SKIP_KINDS = frozenset({
+    "moot",        # the premise no longer holds, so there was nothing to do
+    "superseded",  # other work took this goal's place
+    "duplicate",   # another goal already owns the same work
+    "cleared",     # the condition the goal reported ended
+    "declined",    # a decision not to do it, such as an approved triage
+    "failed",      # attempted and not achieved
+})
+NON_FAILURE_SKIP_KINDS = SKIP_KINDS - {"failed"}
+
+
+def skip_kind_problem(value) -> str | None:
+    """Why `value` may not be stored as a goal's skip_kind, or None when it may.
+    None itself is allowed and clears the field."""
+    if value is None or (isinstance(value, str) and value in SKIP_KINDS):
+        return None
+    return (f"skip_kind must be one of {', '.join(sorted(SKIP_KINDS))}, or null to "
+            f"clear it; got {value!r:.120}")
+
+
 def unknown_field_error(field: str) -> str:
     """The refusal message. Names the field, says why, and gives the escape hatch.
 
@@ -509,4 +550,41 @@ def unknown_field_error(field: str) -> str:
         f"accepted and do nothing. To add a genuinely new field, pass "
         f"--allow-new-field \"<justification>\" (audited), and register it in "
         f"_goal_fields.py in the same change that ships its writer."
+    )
+
+
+# Goal fields whose stored value is a list or an object (). Types counted
+# over the live queue on 2026-11-28 (2,069 goals): each field below that a live goal
+# carried held a list or a dict, and no goal field held a string opening with a
+# bracket. closure_stands is a documented dict that no live goal carried then.
+# Only registered names (GOAL_KNOWN_FIELDS) are listed.
+# A text field is deliberately absent: a note may open with "[appended:...]".
+GOAL_STRUCTURED_FIELDS = frozenset({
+    'amended_fields', 'blocked_by', 'blocker_ref', 'closure_stands',
+    'deferred_outcomes', 'depends_on', 'participants', 'preconditions', 'pull_signal', 'release_negatives',
+    'requires_capability', 'tags', 'verification', 'verify_verdict',
+})
+
+
+def malformed_structured_error(field, value):
+    """Refusal text when a list/object field is about to be stored as JSON-looking text.
+
+    Both value encoders (the update-goal wrapper and aspirations.py parse_value)
+    keep the raw string when JSON starting with { or [ does not parse, so without
+    this a typo is stored as text while the write reports success (g-115-16401).
+    Returns None for every other write.
+    """
+    if field not in GOAL_STRUCTURED_FIELDS or not isinstance(value, str):
+        return None
+    if value.lstrip()[:1] not in ('{', '['):
+        return None
+    try:
+        json.loads(value)
+        why = "it parses as JSON but arrived as a string, so it was encoded twice"
+    except json.JSONDecodeError as exc:
+        why = f"JSON error: {exc}"
+    return (
+        f"BLOCKED: malformed_structured_value: goal field '{field}' holds a list or "
+        f"an object, and the value given would be stored as text ({why}). Nothing "
+        f"was written. Pass valid JSON. (g-115-16401)"
     )

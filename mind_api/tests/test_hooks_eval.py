@@ -1149,4 +1149,8 @@ def test_exactly_the_audited_pairs_are_served():
     assert set(he.HOOKS) == {("presence-tick", "PreToolUse"), ("presence-tick", "PostToolUse"),
                              ("evolution-record", "PostToolUse"), ("context-reads-record", "PostToolUse"),
                              ("bash-edit-record", "PostToolUse"), ("lock-symmetry-lint", "PostToolUse"),
-                             ("tree-sync-check", "PostToolUse")}
+                             ("tree-sync-check", "PostToolUse"),
+                             # the gates of ; their table is test_hook_eval_gates.py
+                             ("embedded-block-extraction-gate", "PreToolUse"), ("gradle-tests-gate", "PreToolUse"),
+                             ("mutation-proof-hand-roll-gate", "PreToolUse"), ("silent-zero-gate", "PreToolUse"),
+                             ("trailing-echo-exit-gate", "PreToolUse")}

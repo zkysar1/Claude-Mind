@@ -55,7 +55,8 @@ when ALL FIVE hold:
   4. the team-state read was AUTHORITATIVE, and
   5. the holder is not demonstrably alive: the body-heartbeat carrier of the
      claim's `claimed_by_sid`, read from the store of record, does not say
-     `fresh-correct` (g-115-12932).
+     `fresh-correct` (g-115-12932), and the holder's own diary carrier holds no
+     row for the goal inside the window (THE DIARY RUNG below, g-115-16255).
 
 Condition 4 is not ceremony. `team-state-read.sh --json` is the authoritative
 reader; the local tree is a read-through cache under own-cloud (guard-980), and
@@ -89,6 +90,20 @@ store of record: the same verdict read from the local mirror proves nothing
 (guard-980), so it reports instead. Anything else, a reader that raises, or no
 usable reader reports and releases NOTHING (the guard-4000 direction). A claim
 that records no `claimed_by_sid` has no carrier to read; conditions 1-4 decide it.
+
+THE DIARY RUNG (g-115-16255). A session that is not a worker Body writes no body
+heartbeat: the owner seat, an assistant session on a box where the agent's loop does
+not run, reads `stale` or `closed` there however busy it is. Its diary rows ride
+`world/body-diaries/<agent>/<sid>.jsonl` (execution-diary.py `_is_off_runner_session`),
+the carrier stranded-claim-sweep already reads, so this lane reads the same evidence
+through an injected `diary_reader(agent, sid, goal_id, since_iso)`: the sweep's own
+`_holder_carrier_diary_probe`, so a row means one thing in both lanes. A row for the
+goal newer than the later of claimed_at and now minus `threshold_minutes` keeps the
+claim; the claim-time breadcrumb never counts (rb-9759). It is read only for a row the
+carrier would let go, and a read that fails or finds nothing leaves the carrier's
+verdict standing, which is the behaviour before this rung. Measured 2026-11-29 (bravo,
+one fleet box): the seat's g-386-02 claim was released at 14:01:50 though the seat had written
+diary rows for it at 11:59:53, 13:23:55 and 13:53:22.
 
 Pure by design: `find_abandoned` takes plain data and an injected reader, so the
 predicate can be tested without a daemon, a world, or a live fleet. Called
@@ -132,11 +147,14 @@ re-reads the claim first and is announced so the holder can re-claim
      `_carrier_hold_reason` as condition 5. An unreadable carrier, a reader that
      raises, or a not-live verdict read from the local mirror reports nothing and is
      COUNTED in `dead_holder_unread`, so a blind scan cannot read as a clean one.
+  4. the holder's diary carrier holds no row for the goal inside the window (the
+     diary rung of condition 5). A holder that wrote one is alive and is not
+     reported, like a `fresh-correct` one; it is COUNTED in `dead_holder_diary_live`.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterable
 
 DEFAULT_THRESHOLD_MINUTES = 180  # mirrors DEFAULT_REAP_STALE_MINUTES
@@ -297,6 +315,29 @@ def _carrier_hold_reason(carrier: dict, sid: str) -> str | None:
             "not releasing")
 
 
+def _holder_diary(reader: Any, goal: dict, agent: str, sid: str, now: datetime,
+                  window_minutes: float) -> dict:
+    """The holder's own diary-carrier evidence for this goal (THE DIARY RUNG).
+
+    Bounded as stranded-claim-sweep bounds its rung: only a row newer than the
+    later of claimed_at and now minus `window_minutes` counts, so one row buys one
+    window and a dead holder's old rows keep nothing. A reader that raises, or
+    answers anything but a dict, found nothing; the carrier verdict then stands.
+    """
+    claimed = _parse_ts(goal.get("claimed_at") or goal.get("started"))
+    floor = now - timedelta(minutes=window_minutes)
+    since = (max(claimed, floor) if claimed else floor).isoformat(timespec="seconds")
+    try:
+        answer = reader(agent, sid, str(goal.get("id") or ""), since)
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        answer = {"provenance": "error", "error": f"{type(exc).__name__}: {exc}"[:120]}
+    if not isinstance(answer, dict):
+        answer = {"provenance": "error", "error": "the diary reader answered no dict"}
+    return {"hit": answer.get("hit") is True, "row_ts": answer.get("row_ts"),
+            "provenance": answer.get("provenance"), "since": since,
+            "error": answer.get("error")}
+
+
 def find_abandoned(
     goals: Iterable[dict],
     team_state: dict | None,
@@ -304,6 +345,7 @@ def find_abandoned(
     threshold_minutes: float = DEFAULT_THRESHOLD_MINUTES,
     authoritative: bool = True,
     carrier_reader: Any = None,
+    diary_reader: Any = None,
 ) -> dict:
     """Report claims no live in-flight row accounts for.
 
@@ -314,6 +356,8 @@ def find_abandoned(
     `carrier_reader(agent, sid) -> (verdict, evidence)` feeds keep-safe condition
     5 (module docstring). It is called only for a row that conditions 1-4 would
     release, once per holder, and only when the claim records a `claimed_by_sid`.
+    `diary_reader(agent, sid, goal_id, since_iso) -> dict` is that condition's
+    diary rung, read only for a row the carrier would let go.
     """
     held = held_goal_ids(team_state)
     scanned = 0
@@ -321,6 +365,7 @@ def find_abandoned(
     rows: list[dict] = []
     carrier_memo: dict = {}
     carrier_held = 0
+    diary_held = 0
 
     for goal in goals:
         if not isinstance(goal, dict):
@@ -358,6 +403,7 @@ def find_abandoned(
 
         # Condition 5 - only for a row 1-4 would release, so a held row costs no read.
         carrier = None
+        diary = None
         if releasable and carrier_reader is not None:
             holder_sid = str(goal.get("claimed_by_sid") or "").strip()
             if not holder_sid:
@@ -371,6 +417,17 @@ def find_abandoned(
                     releasable = False
                     reasons.append(why)
                     carrier_held += 1
+                elif diary_reader is not None:
+                    diary = _holder_diary(diary_reader, goal, str(claimed_by),
+                                          holder_sid, now, threshold_minutes)
+                    if diary["hit"]:
+                        releasable = False
+                        reasons.append(
+                            f"holder session {holder_sid[:8]} is live: its diary "
+                            f"carrier holds a row for {goal_id} at {diary['row_ts']} "
+                            f"({diary['provenance']} read), inside the "
+                            f"{threshold_minutes:.0f}m window")
+                        diary_held += 1
 
         rows.append(
             {
@@ -384,6 +441,7 @@ def find_abandoned(
                 "releasable": releasable,
                 "hold_reasons": reasons,
                 "carrier": carrier,
+                "holder_diary_carrier": diary,
             }
         )
 
@@ -400,6 +458,7 @@ def find_abandoned(
         "carrier_checked": carrier_reader is not None,
         "carrier_reads": len(carrier_memo),
         "carrier_held": carrier_held,
+        "diary_held": diary_held,
         "abandoned": rows,
     }
 
@@ -444,6 +503,7 @@ def find_dead_holders(
     carrier_reader: Any = None,
     authoritative: bool = False,
     reap_minutes: float | None = None,
+    diary_reader: Any = None,
 ) -> dict:
     """Report claims whose per-Body in-flight row outlives a holder that is gone.
 
@@ -460,7 +520,10 @@ def find_dead_holders(
     The return carries the POPULATION beside the finding count (guard-3830):
     `dead_holder_examined` is the claims that met the row and age conditions and so
     had a carrier read; `dead_holder_unread` is the ones whose carrier could not be
-    judged from the store of record (silent, but counted).
+    judged from the store of record (silent, but counted). `diary_reader` is
+    find_abandoned's diary rung: a holder whose diary carrier holds a row for the
+    goal inside the window is alive, never reported, and counted in
+    `dead_holder_diary_live`.
     """
     reap = float(DEFAULT_REAP_MINUTES if reap_minutes is None else reap_minutes)
     reducer_held: set[str] = set()
@@ -481,6 +544,7 @@ def find_dead_holders(
     carrier_memo: dict = {}
     examined = 0
     unread = 0
+    diary_live = 0
     rows: list[dict] = []
     for goal in goals:
         if not isinstance(goal, dict) or goal.get("status") not in SCANNED_STATUSES:
@@ -502,6 +566,13 @@ def find_dead_holders(
         if _carrier_hold_reason(carrier, holder_sid) is not None:
             unread += 1
             continue
+        diary = None
+        if diary_reader is not None:
+            diary = _holder_diary(diary_reader, goal, str(claimed_by), holder_sid, now,
+                                  threshold_minutes)
+            if diary["hit"]:
+                diary_live += 1
+                continue  # it wrote a row for this goal inside the window: alive
         reasons = _dead_holder_release_blockers(carrier, authoritative, reap)
         rows.append(
             {
@@ -513,6 +584,7 @@ def find_dead_holders(
                 "title": str(goal.get("title") or "")[:100],
                 "aspiration_id": goal.get("aspiration_id"),
                 "carrier": carrier,
+                "holder_diary_carrier": diary,
                 "releasable": not reasons,
                 "hold_reasons": reasons,
             }
@@ -523,6 +595,7 @@ def find_dead_holders(
         "dead_holder_count": len(rows),
         "dead_holder_examined": examined,
         "dead_holder_unread": unread,
+        "dead_holder_diary_live": diary_live,
         "dead_holder_releasable": sum(1 for r in rows if r["releasable"]),
         "reap_minutes": reap,
         "dead_holders": rows,

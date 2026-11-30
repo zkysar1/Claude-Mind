@@ -419,7 +419,7 @@ def write_tree(data):
         for attempt in range(max_retries):
             try:
                 tmp = str(path) + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
+                with open(tmp, "w", encoding="utf-8", newline="") as f:
                     # : the SAME parameters as _fileops.locked_modify_yaml and
                     # the daemon's _write_tree_locked, which every other writer of this
                     # index goes through. This call used to emit flow style at width 200;

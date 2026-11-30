@@ -120,10 +120,19 @@ QUERY="goal_id=$(rt_url_encode "$GOAL_ID")&source=$(rt_url_encode "$SOURCE_VAL")
 if [ -n "${MIND_SID:-}" ]; then
     QUERY="${QUERY}&sid=$(rt_url_encode "$MIND_SID")"
 fi
+# The game-character loop's close rides as X-Mind-Body-Role: character, so the daemon's report-only
+# closure-would-block observer names it as the closer_role. That loop claims nothing, so its closes are never a
+# claim holder's, and this header is how the close counter (closure-would-block-report.py) counts them apart; its
+# record sets BODY_ROLE=character on this one call (core/config/conventions/character-loop.md, section 4). Nothing
+# on complete-by refuses on the role. A LITERAL, as aspirations-release.sh sends its own: BODY_ROLE=worker, which
+# bash-agent-inject.py exports on a worker Body, sends nothing here, so every other caller's close is observed
+# exactly as before, and no caller's value is interpolated into a header (test_unknown_flag_refusal.py).
+declare -a HEADER_ARGS=()
+[ "${BODY_ROLE:-}" = "character" ] && HEADER_ARGS+=(--header "X-Mind-Body-Role: character")
 
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/complete-by \
-    --query "$QUERY")" || rc=$?
+    --query "$QUERY" "${HEADER_ARGS[@]+"${HEADER_ARGS[@]}"}")" || rc=$?
 
 case $rc in
     0)
@@ -147,7 +156,7 @@ else:
         if rt_try_autospawn; then
             rc=0
             RESPONSE="$(rt_call POST /v1/aspirations/complete-by \
-                --query "$QUERY")" || rc=$?
+                --query "$QUERY" "${HEADER_ARGS[@]+"${HEADER_ARGS[@]}"}")" || rc=$?
             if [ "$rc" = "0" ]; then
                 # shellcheck disable=SC2086
                 printf '%s' "$RESPONSE" | $(rt_python_launcher) -c "

@@ -70,6 +70,15 @@
 # Trigger: goals_completed >= min_iterations AND score < stop_threshold
 #          AND no stop-requested already pending (idempotent).
 #
+# Degraded evaluation (). A counter that times out
+# (productivity_gate.counter_timeout_seconds) or fails leaves the encoding term
+# UNKNOWN: the gate says DEGRADED and writes the snapshot with null score and
+# counts. A degraded score below threshold never stops or cools down the agent.
+# Each of these also writes one fail_open ledger row: an unknown encoding term,
+# a suppressed stop, an unreadable config or working memory, a malformed
+# loop_state and any uncaught error. 7-day count:
+#   bash core/scripts/gate-stats.sh --gate productivity-stop-gate --days 7
+#
 # Cool-down ladder (Fix E, 2026-04-22): when the score first drops below
 # threshold, write blocked_sleep_until (reuses Phase -0.5e's sleep-wake
 # machinery) and increment productivity_cooldown_streak instead of firing
@@ -86,6 +95,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/_paths.sh"
 cd "$PROJECT_ROOT"
 
+# A booked run works until its booked time is up: while the booking holds, this gate
+# neither cools down nor stops (core/config/conventions/booked-run.md).
+if BOOKED_UNTIL="$(bash "$SCRIPT_DIR/booked-run.sh" active-until 2>/dev/null)"; then
+    echo "[productivity-gate] held: booked run until $BOOKED_UNTIL (no cool-down sleep, no stop)"
+    exit 0
+fi
+
 AGENT="${MIND_AGENT:-}"
 if [[ -z "$AGENT" ]]; then
     # No agent bound — can't read WM, nothing to do.
@@ -100,16 +116,36 @@ fi
 
 # Delegate the math + state read to Python (simpler than bash arithmetic).
 python3 - <<'PYEOF'
-import json, os, subprocess, sys, yaml
+import json, os, subprocess, sys, traceback
 from pathlib import Path
 sys.path.insert(0, 'core/scripts')
 import _paths
+from _gate_log import log as gate_log
+from _yaml_load import safe_load as yaml_safe_load
 from productivity_gate_ratios import productivity_ratios
 
 agent = os.environ.get("MIND_AGENT", "")
 if not agent:
     sys.exit(0)
 agent_dir = _paths.agent_dir(agent)
+
+def _log_skip(reason, **extra):
+    """One ledger row for an evaluation the gate could not finish (g-115-15280)."""
+    gate_log("productivity-stop-gate", "fail_open", gate_error=reason, extra=extra or None)
+
+def _report_uncaught(exc_type, exc, tb):
+    # : a traceback is not a verdict. Name the failure on one line and
+    # ledger it. The exit status stays 1, so iteration-close still warns.
+    where = ""
+    if tb is not None:
+        last = traceback.extract_tb(tb)[-1]
+        where = f" at {Path(last.filename).name}:{last.lineno}"
+    reason = " ".join(f"{exc_type.__name__}{where}: {exc}".split())
+    print("[productivity-gate] *** DEGRADED — productivity evaluation did not finish: "
+          f"{reason}", file=sys.stderr)
+    _log_skip(reason)
+
+sys.excepthook = _report_uncaught
 
 # Artifact keys — explicit contract between this gate, session_artifacts_count.py,
 # and the config's artifact_weights block. Adding a new artifact kind requires
@@ -131,10 +167,11 @@ COOLDOWN_SLOT = "productivity_cooldown_streak"
 # all thresholds and weights live in core/config/aspirations.yaml.
 try:
     with open(_paths.CONFIG_DIR / "aspirations.yaml", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+        cfg = yaml_safe_load(f) or {}
     pg = cfg["productivity_gate"]
     min_iterations = int(pg["min_iterations"])
     stop_threshold = float(pg["stop_threshold"])
+    counter_timeout_s = float(pg.get("counter_timeout_seconds", 60))
     weights_cfg = pg["artifact_weights"]
     weights = {k: float(weights_cfg[k]) for k in ARTIFACT_KEYS}
     # Cool-down ladder (Fix E). Sub-threshold iterations first trigger a
@@ -146,6 +183,7 @@ except Exception as e:
     # Config read/schema failure — fail-open (don't stop). Loud stderr so
     # the operator sees config drift; silent exit would mask the problem.
     print(f"[productivity-gate] config invalid or missing keys ({e}) — fail-open", file=sys.stderr)
+    _log_skip(f"config invalid or missing keys: {e}")
     sys.exit(0)
 
 # Read loop_state directly from working-memory.yaml — avoids wm-read.sh
@@ -156,7 +194,7 @@ try:
     if not wm_file.exists():
         sys.exit(0)  # no WM yet
     with open(wm_file, encoding="utf-8") as f:
-        wm = yaml.safe_load(f) or {}
+        wm = yaml_safe_load(f) or {}
     # Slots live under wm['slots']; loop_state is stored as a dict directly.
     slots = wm.get("slots") or {}
     loop_state = slots.get("loop_state")
@@ -186,6 +224,7 @@ try:
                 f"fail-open this iter; cooldown evaluation skipped",
                 file=sys.stderr,
             )
+            _log_skip("loop_state malformed string")
             sys.exit(0)
 except Exception as e:
     # Instrumentation: include file size + first 32 bytes so the next
@@ -202,6 +241,7 @@ except Exception as e:
         f"(wm_file_size={wm_size}, prefix={_prefix!r})",
         file=sys.stderr,
     )
+    _log_skip(f"wm read failed: {e}")
     sys.exit(0)
 
 def _to_int_count(v, default=0):
@@ -248,11 +288,15 @@ if goals_completed < min_iterations:
 # session_start on every session entry; if it does, the stderr from the
 # helper surfaces the real issue.
 artifact_py = _paths.CORE_ROOT / "scripts" / "session_artifacts_count.py"
-ar = subprocess.run(
-    [sys.executable, str(artifact_py)],
-    capture_output=True, text=True, timeout=15,
-)
-if ar.stderr:
+# : a timeout is a failed count, handled below like a nonzero exit.
+try:
+    ar = subprocess.run(
+        [sys.executable, str(artifact_py)],
+        capture_output=True, text=True, timeout=counter_timeout_s,
+    )
+except subprocess.TimeoutExpired:
+    ar = None
+if ar is not None and ar.stderr:
     sys.stderr.write(ar.stderr)
 counts = {k: 0 for k in ARTIFACT_KEYS}
 total_artifacts = 0  # unweighted sum, kept for logging
@@ -265,7 +309,8 @@ total_artifacts = 0  # unweighted sum, kept for logging
 # drag a healthy score below stop_threshold and FALSELY STOP THE AGENT. Track the
 # degradation explicitly and refuse to stop on it (see the stop branch below).
 encoding_degraded = ""
-if ar.returncode == 0 and ar.stdout.strip():
+counter_unknown = False  # no count came back at all (timeout or failure)
+if ar is not None and ar.returncode == 0 and ar.stdout.strip():
     payload = json.loads(ar.stdout.strip())
     for k in ARTIFACT_KEYS:
         counts[k] = int(payload.get(k, 0))
@@ -277,7 +322,10 @@ if ar.returncode == 0 and ar.stdout.strip():
                              f"matter (counts are a LOWER BOUND): "
                              f"{', '.join(str(b) for b in _bad[:3])}")
 else:
-    encoding_degraded = (f"session_artifacts_count.py FAILED (rc={ar.returncode}) "
+    counter_unknown = True
+    _why = (f"TIMED OUT after {counter_timeout_s:g}s" if ar is None
+            else f"FAILED (rc={ar.returncode})")
+    encoding_degraded = (f"session_artifacts_count.py {_why} "
                          f"— the encoding term is UNKNOWN, not zero")
 
 # Weighted sum — tree_writes dominates, hyp_* / experience half-weighted.
@@ -326,6 +374,8 @@ if encoding_degraded:
     # measurement ( / guard-1090).
     print(f"[productivity-gate] *** ENCODING SIGNAL DEGRADED — encoding_ratio above is "
           f"NOT a measurement *** {encoding_degraded}", file=sys.stderr)
+    if counter_unknown or score < stop_threshold:
+        _log_skip(encoding_degraded, threshold_decided=score >= stop_threshold)
 
 # --- Routine-streak surface ( / US-08) -------------------------------
 # Make the auto-deep flip counter visible at iteration close so the agent
@@ -376,6 +426,8 @@ try:
     _g4_cd_len = len(cooldown_ladder)
     if score >= stop_threshold:
         _g4_decision = "above_threshold"
+    elif encoding_degraded:
+        _g4_decision = "degraded_no_stop"
     elif _g4_pending_streak < _g4_cd_len:
         _g4_decision = f"cooldown_pending_level_{_g4_pending_streak + 1}_of_{_g4_cd_len}"
     else:
@@ -407,6 +459,14 @@ try:
         "current_streak": _g4_pending_streak,
         "cooldown_ladder_len": _g4_cd_len,
     }
+    if counter_unknown:
+        # : a counter that gave no answer measured nothing. Readers
+        # skip nulls; a zero would enter their averages as a measurement.
+        snapshot["score"] = None
+        snapshot["breakdown"].update(encoding_ratio=None, weighted_artifacts=None,
+                                     raw_total_artifacts=None, counts=None)
+    if encoding_degraded:
+        snapshot["encoding_degraded"] = encoding_degraded
     # : segmented store + locked append. `store_name()` is the ONE
     # writer rule (today's date segment when PRODUCTIVITY_SNAPSHOTS_SEGMENTED is
     # on, the legacy file otherwise); `snapshot_paths()` is the one reader rule.

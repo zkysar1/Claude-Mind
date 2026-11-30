@@ -81,12 +81,19 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never a bare "bash
 #   .claude/skills/fresh-eyes-tree/SKILL.md:587   <script> last_fresh_eyes_tree_review
 #   .claude/skills/fresh-eyes-tree/SKILL.md:93    <script> last_fresh_eyes_tree_review --claim
 #   felt-sense-checkin                            <script> last_felt_sense_checkin
-#   fresh-eyes-review Phase 8                     <script>            (bare)
+#   fresh-eyes-review Phase 8                     <script> last_fresh_eyes_review
 ACCEPTED_SHAPES = [
-    pytest.param([], id="bare-no-args"),
+    pytest.param(["last_fresh_eyes_review"], id="review-slot"),
     pytest.param(["last_fresh_eyes_tree_review"], id="positional-slot"),
-    pytest.param(["--claim"], id="claim-alone"),
     pytest.param(["last_fresh_eyes_tree_review", "--claim"], id="slot-then-claim"),
+]
+
+# : the slot is required and comes first. A bare call used to stamp the
+# review's slot, spending its window with no review run.
+NO_SLOT_SHAPES = [
+    pytest.param([], id="bare-no-args"),
+    pytest.param(["--claim"], id="claim-alone"),
+    pytest.param(["--claim", "last_fresh_eyes_tree_review"], id="flag-before-slot"),
 ]
 
 REFUSED_SHAPES = [
@@ -219,7 +226,7 @@ def test_real_call_shapes_are_not_refused(args, wm, daemon):
     them being refused is a production breakage.
 
     Asserted at the ARG-PARSE boundary rather than on a successful write: the
-    no-arg path calls the cadence-check delegate for a live goal count, so a
+    stamp path calls the cadence-check delegate for a live goal count, so a
     daemon-less environment legitimately fails LATER with a different error. That
     is not this fix's concern, and coupling to it would make the control flaky.
     A refusal is identified positively by its own marker, never by rc alone.
@@ -234,21 +241,19 @@ def test_real_call_shapes_are_not_refused(args, wm, daemon):
     )
 
 
-def test_claim_flag_still_reaches_claim_mode(wm, daemon):
-    """`--claim` is the ONE flag this wrapper parses; it must survive the refusal.
+@pytest.mark.parametrize("args", NO_SLOT_SHAPES)
+def test_a_call_without_a_leading_slot_is_refused_without_writing(args, wm, daemon):
+    """No default slot, and a flag is never bound as one ().
 
-    It is also the case the coercion line was originally added for: with the slot
-    omitted, `$1` IS `--claim`, so the script must both accept the flag and avoid
-    binding it as a slot name. Regressing this would resurrect the footgun that
-    stamped a WM slot literally named "--claim".
+    The `--claim` rows also hold the older footgun shut: a WM slot literally
+    named "--claim" must never be stamped.
     """
-    r = _run(["--claim"], wm, daemon)
-    assert "unknown arg" not in r.stderr
-    combined = r.stdout + r.stderr
-    assert "--claim" not in combined.replace("[--claim]", ""), (
-        f"'--claim' leaked into the slot name — the coercion no longer protects the "
-        f"positional.\nstdout={r.stdout}\nstderr={r.stderr}"
-    )
+    before = wm.read_bytes()
+    r = _run(args, wm, daemon)
+    assert r.returncode == 2, f"{args}: rc={r.returncode}\nstdout={r.stdout}\nstderr={r.stderr}"
+    assert "missing <wm-slot-name>" in r.stderr, r.stderr
+    assert wm.read_bytes() == before
+    assert daemon.posts == [], f"{args} was refused but POSTed: {daemon.posts}"
 
 
 def test_the_write_lands_on_the_recording_daemon_and_nowhere_else(wm, daemon):

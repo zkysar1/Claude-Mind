@@ -27,14 +27,16 @@ block legitimate Bash calls and stall autonomous loops. The explicit escape
 hatch is the GRADLE_TESTS_GATE_OVERRIDE token anywhere in the command.
 """
 
+import os
 import sys
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_deny,
+    PASS_RESULT,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 from _gradle_tests_predicate import (  # noqa: E402
@@ -90,28 +92,30 @@ def build_reason(patterns) -> str:
     return head + "".join(body) + tail
 
 
-def main():
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
 
     patterns = bad_test_patterns(command)
-    if patterns:
-        emit_deny(build_reason(patterns))
+    return deny_result(build_reason(patterns)) if patterns else PASS_RESULT
 
-    approve_no_mutation()
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":
-    # except Exception lets SystemExit (raised by approve/emit_deny via
-    # sys.exit) propagate cleanly. The catch is only for unexpected bugs in
-    # main() - in which case we still fail-open per the docstring contract.
+    # except Exception lets SystemExit (raised by finish and
+    # stdin_json_or_approve via sys.exit) propagate cleanly. The catch is only
+    # for unexpected bugs - in which case we still fail-open per the docstring
+    # contract.
     try:
         main()
     except Exception:

@@ -96,8 +96,13 @@ def _generated_at() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def _read_jsonl(path: Path) -> list[dict[str, object]]:
-    """Parse a JSONL store into a list of dicts. Missing file → []; bad lines skipped."""
+def _read_jsonl(path: Path, *, malformed: list[str] | None = None) -> list[dict[str, object]]:
+    """Parse a JSONL store into a list of dicts. Missing file → []; bad lines skipped.
+
+    A skipped line (it does not parse, or it is not an object) is appended to ``malformed``
+    when the caller passes a list, so the caller can tell an unreadable store from an empty
+    one (:func:`world_store_evidence`).
+    """
     out: list[dict[str, object]] = []
     if not path.is_file():
         return out
@@ -108,9 +113,13 @@ def _read_jsonl(path: Path) -> list[dict[str, object]]:
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:
+            if malformed is not None:
+                malformed.append(line)
             continue
         if isinstance(rec, dict):
             out.append(rec)
+        elif malformed is not None:
+            malformed.append(line)
     return out
 
 
@@ -284,6 +293,11 @@ def world_store_evidence(world_path: Path) -> dict[str, int]:
     leaving the member no bundle at all (g-386-05). Filtering by the candidacy test keeps the
     gate for the case it protects (an exposable row the projection failed to export) with no
     new refusal rule. Tree and pipeline evidence keep raw bytes.
+
+    A line :func:`_read_jsonl` skips counts as evidence too. Whether it held an exposable row
+    cannot be known, so a store whose lines do not parse is a broken store, not a new one.
+    Counting only parsed candidates read a fully corrupt store as empty and exported zeros
+    with rc 0 (g-386-05 close review, note 1).
     """
     out: dict[str, int] = {}
     tree_dir = _resolve_tree_dir(world_path)
@@ -302,11 +316,12 @@ def world_store_evidence(world_path: Path) -> dict[str, int]:
         except OSError:
             continue
         if kind is not None:
+            malformed: list[str] = []
             size = sum(
                 len(json.dumps(r))
-                for r in _read_jsonl(world_path / name)
+                for r in _read_jsonl(world_path / name, malformed=malformed)
                 if exposure_candidate(kind, r)
-            )
+            ) + sum(len(line) for line in malformed)
         if size:
             out[name] = size
     return {k: v for k, v in out.items() if v}

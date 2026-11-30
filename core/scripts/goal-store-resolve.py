@@ -301,7 +301,9 @@ def claim_state(record: dict | None, sid: str, since: str | None = None) -> tupl
                    unit's start): a close of this occurrence since then is completed-by-self.
       overwritten  another session's claim stamp over a goal `sid` still executes: a late claim
                    write landed over a live executor.
-      taken        another session holds the claim stamp, or has started the goal since.
+      taken        another session holds the claim stamp, or has started the goal since. A
+                   stamp OLDER than `since` (`sid`'s own claim) reads taken even over `sid`'s
+                   executor stamp: `sid` lost first-claim-wins (g-115-16445).
       closed       skipped, expired, superseded or decomposed: the goal is gone, not just the claim.
       unknown      no record or no `sid`, a claimed_by name with no sid (an absent sid fails closed,
                    guard-2889), a combination nothing above measured, or a recurring goal with no
@@ -325,7 +327,12 @@ def claim_state(record: dict | None, sid: str, since: str | None = None) -> tupl
     if claimed_sid:
         if _same_sid(claimed_sid, sid):
             return ("held" if status == "in-progress" else "unknown"), evidence
-        return ("overwritten" if executed_sid and _same_sid(executed_sid, sid) else "taken"), evidence
+        if not (executed_sid and _same_sid(executed_sid, sid)):
+            return "taken", evidence
+        start, stamped = _parse_iso(since), _parse_iso(record.get("claimed_at"))
+        if start is not None and stamped is not None and stamped < start - _SINCE_SLACK:
+            return "taken", evidence
+        return "overwritten", evidence
     if claimed_name or status not in ("pending", "in-progress") or not executed_sid:
         return "unknown", evidence
     if not _same_sid(executed_sid, sid):

@@ -73,6 +73,12 @@ _COMPACT_GOAL_KEEP = {
     # carries it (237 goals, +0.40% of the compact, measured 2026-10-26). A compact
     # read from a daemon that predates this key lacks it, and cmd_cycles then keeps
     # store order (the pre-change behaviour).
+    "skip_kind",
+    # skip_kind (): needed by precheck-eval cmd_cycles to drop a skip
+    # that its closer stamped as a disposition; without it that read is a dead
+    # branch ( class). Only a stamped skip carries it (about 20 B each),
+    # and a compact from a daemon that predates the key lacks it, which keeps
+    # every skip as evidence (the pre-change behaviour).
 }
 
 

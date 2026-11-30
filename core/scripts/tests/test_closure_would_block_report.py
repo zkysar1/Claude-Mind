@@ -343,3 +343,60 @@ def test_the_daemon_logs_the_same_payload_shape():
     src = daemon.read_text(encoding="utf-8")
     start = src.index("def _cwb_record(")
     assert 'payload={"goal_id": goal_id}' in src[start:start + 1400]
+
+
+# --- the game-character loop's closes ---------------------------------------------------------
+#
+# That loop claims nothing, so every close it makes is unattributed and stays out of the holder
+# rate. Its record sends X-Mind-Body-Role: character on complete-by, and the report counts those
+# closes in their own block: the share of game goals recorded done with no body-log proof (or proven on a goal
+# whose several outcomes one entry cannot prove).
+
+def _character_rows(at):
+    return [
+        # proven: the evidence row passed
+        close_row(at, "g-001-01", path="complete_by", population="unattributed", role="character"),
+        # recorded done on the Mind's word: no table
+        close_row(at, "g-001-02", path="complete_by", population="unattributed", role="character",
+                  would_block=True, no_table=True),
+        close_row(at, "g-001-03", path="complete_by", population="unattributed", role="character",
+                  would_block=True, no_table=True, recurring=True),
+        # a goal with no verification outcomes: nothing to evidence, not in the rate
+        close_row(at, "g-001-04", path="complete_by", population="unattributed", role="character",
+                  has_outcomes=False),
+        # another closer's close: never in the character block
+        close_row(at, "g-002-01", path="complete_by", population="unattributed", role="worker",
+                  would_block=True, no_table=True),
+    ]
+
+
+def test_the_character_loops_closes_are_counted_in_their_own_block(tmp_path):
+    rep = report(tmp_path, *_character_rows(NOW - timedelta(hours=1)))
+    assert rep["character"] == {"closes": 4, "with_outcomes": 3, "would_block": 2, "no_table": 2,
+                                "populations": {"unattributed": 4},
+                                "rate_would_block_with_outcomes": 0.667}
+    # they are unattributed, so the holder rate never saw them
+    assert rep["holder"]["closes"] == 0
+
+
+def test_a_window_with_no_character_close_has_no_character_rate(tmp_path):
+    rep = report(tmp_path, close_row(NOW - timedelta(hours=1), "g-002-01", role="worker"))
+    assert rep["character"]["closes"] == 0 and rep["character"]["rate_would_block_with_outcomes"] is None
+
+
+def test_the_text_and_json_carry_the_character_block(tmp_path, capsys):
+    meta = write_meta(tmp_path, *_character_rows(NOW - timedelta(hours=1)))
+    assert rpt.main(["--meta-dir", str(meta), "--now", iso(NOW)]) == 0
+    text = capsys.readouterr().out
+    assert "CHARACTER LOOP CLOSES (closer_role character; the game loop claims nothing" in text
+    assert "with verification outcomes: 3" in text
+    assert ("would-block among them: 2 = 67% (done with no body-log proof, or proven on a goal with several outcomes); 2 of them had NO table") in text
+    assert rpt.main(["--meta-dir", str(meta), "--now", iso(NOW), "--output", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["character"]["would_block"] == 2
+
+
+def test_the_character_role_is_the_one_the_game_loop_sends():
+    spec = importlib.util.spec_from_file_location("character_loop_for_role", CORE_SCRIPTS / "character-loop.py")
+    loop = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loop)
+    assert rpt.CHARACTER_ROLE == loop.CLOSER_ROLE == "character"

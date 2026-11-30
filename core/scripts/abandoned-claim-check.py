@@ -23,8 +23,10 @@ The reads made here are holder carriers, for keep-safe condition 5 (g-115-12932)
 and for the dead-holder report (g-115-10920): the body-heartbeat carrier of each
 would-be-released claim's holder, and of each holder whose in-flight row still names
 its claim, read in-process through stranded-claim-sweep's own reader
-(`_carrier_reader`). It is a storage-backend read, not a subprocess, so the
-paragraph above still holds.
+(`_carrier_reader`); and, for a claim that carrier would let go, the holder's own
+diary carrier through the sweep's `_holder_carrier_diary_probe` (`_diary_reader`,
+g-115-16255). Both are storage-backend reads, not subprocesses, so the paragraph
+above still holds.
 
 `--apply` (claim take-back change 2, 2026-11-17) releases both kinds of RELEASABLE
 row in-process, through the daemon client (_rt: HTTP, not a subprocess): the
@@ -133,22 +135,26 @@ def _iter_goals(payload):
                 return
 
 
+def _load_sweep(name: str):
+    """stranded-claim-sweep.py, loaded by path: its file name is hyphenated, so it is
+    loaded as test_carrier_doors_agree.py loads it."""
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).resolve().parent / "stranded-claim-sweep.py")
+    sweep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sweep)
+    return sweep
+
+
 def _carrier_reader():
     """The reader for keep-safe condition 5 (): stranded-claim-sweep's own
     `_body_carrier_verdict`, so the holder's carrier is read from the store of record
     and judged by gates.body_hold.evaluate_carrier exactly as the sweep, the goal
-    selector and the claim endpoint judge it (test_carrier_doors_agree.py). The sweep
-    file has a hyphenated name, so it is loaded by path, as that test loads it.
+    selector and the claim endpoint judge it (test_carrier_doors_agree.py).
 
     A reader that cannot be built is an UNREADABLE carrier for every row, never a
     reason to release: find_abandoned reports those rows and releases nothing."""
     try:
-        spec = importlib.util.spec_from_file_location(
-            "stranded_claim_sweep_carrier",
-            Path(__file__).resolve().parent / "stranded-claim-sweep.py",
-        )
-        sweep = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sweep)
+        sweep = _load_sweep("stranded_claim_sweep_carrier")
         read, fresh = sweep._body_carrier_verdict, sweep.DEFAULT_CARRIER_FRESH_MINUTES
     except (Exception, SystemExit) as exc:  # noqa: BLE001
         error = f"carrier reader unavailable ({type(exc).__name__}: {exc})"[:160]
@@ -158,6 +164,24 @@ def _carrier_reader():
 
         return unavailable
     return lambda agent, sid: read(agent, sid, fresh)
+
+
+def _diary_reader():
+    """The diary rung of condition 5 (): stranded-claim-sweep's own
+    `_holder_carrier_diary_probe`, so a row in the holder's diary carrier keeps a
+    claim in this lane exactly when it keeps it in the sweep.
+
+    A reader that cannot be built finds nothing, so the carrier verdict decides alone,
+    which is this lane's behaviour before the rung (never a reason to release more)."""
+    try:
+        return _load_sweep("stranded_claim_sweep_diary")._holder_carrier_diary_probe
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
+        error = f"diary reader unavailable ({type(exc).__name__}: {exc})"[:160]
+
+        def unavailable(agent, sid, goal_id, since_iso):
+            return {"hit": False, "provenance": "error", "error": error}
+
+        return unavailable
 
 
 def _carrier_text(carrier: dict) -> str:
@@ -197,14 +221,17 @@ def _release_reason(kind: str, row: dict, threshold: float, reap: float) -> str:
         return (f"{_LANE}: no in-flight row of either shape accounts for this claim, "
                 f"it is past the {threshold:.0f}m threshold, the team-state read was "
                 f"authoritative, and the holder session's body-heartbeat carrier does "
-                f"not read live. Returned to the pool; notes preserved.")
+                f"not read live, and no row for this goal in the last "
+                f"{threshold:.0f}m was read from its diary carrier. Returned to the "
+                f"pool; notes preserved.")
     age = row["carrier"].get("age_minutes")
     return (f"{_LANE}, dead holder: the holder session's own in_flight_bodies row "
             f"still names this claim, the claim is past the {threshold:.0f}m "
             f"threshold, the team-state read was authoritative, and that session's "
             f"body-heartbeat carrier, read from the store of record, is {age:.0f}m "
-            f"stale (>= {reap:.0f}m). Returned to the pool and the row removed; "
-            f"notes preserved.")
+            f"stale (>= {reap:.0f}m), and no row for this goal in the last "
+            f"{threshold:.0f}m was read from its diary carrier. Returned to the pool "
+            f"and the row removed; notes preserved.")
 
 
 def _announcement(kind: str, row: dict, caller: str, row_note: str) -> str:
@@ -385,7 +412,7 @@ def main() -> int:
     # still prints but nothing can be released.
     authoritative = bool(args.authoritative and isinstance(team_state, dict))
 
-    now, reader = datetime.now(), _carrier_reader()
+    now, reader, diary = datetime.now(), _carrier_reader(), _diary_reader()
     report = find_abandoned(
         goals,
         team_state,
@@ -393,6 +420,7 @@ def main() -> int:
         threshold_minutes=args.threshold_minutes,
         authoritative=authoritative,
         carrier_reader=reader,
+        diary_reader=diary,
     )
     # The class find_abandoned cannot see (): a row still names a claim
     # whose holder's carrier says it is gone. --apply releases the rows it marks
@@ -402,6 +430,7 @@ def main() -> int:
         threshold_minutes=args.threshold_minutes,
         carrier_reader=reader,
         authoritative=authoritative,
+        diary_reader=diary,
     ))
     report["team_state_readable"] = isinstance(team_state, dict)
     report["goals_readable"] = bool(goals)
@@ -428,8 +457,10 @@ def main() -> int:
         f"abandoned={report['abandoned_count']} "
         f"releasable={report['releasable_count']} "
         f"carrier_held={report['carrier_held']} "
+        f"diary_held={report['diary_held']} "
         f"threshold={report['threshold_minutes']:.0f}m "
         f"authoritative={report['authoritative']} "
+        f"dead_holder_diary_live={report['dead_holder_diary_live']} "
         f"dead_holder_releasable={report['dead_holder_releasable']} "
         f"dead_holder={report['dead_holder_count']} "
         f"dead_holder_examined={report['dead_holder_examined']} "

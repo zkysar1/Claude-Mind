@@ -50,13 +50,15 @@ entry is unread -- why Layer A alone was insufficient).
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
+    PASS_RESULT,
+    finish,
     stdin_json_or_approve,
 )
 
@@ -86,8 +88,8 @@ ADVISORY = (
 )
 
 
-def emit_advisory(message: str) -> None:
-    """Deliver a NON-BLOCKING advisory that actually reaches the model.
+def advisory(message: str) -> tuple:
+    """(exit_code, stdout, stderr) of a NON-BLOCKING advisory that reaches the model.
 
     WHY NOT PLAIN STDERR (measured 2026-07-28, g-115-3511). The obvious
     advisory shape -- write to stderr, exit 0 -- was built first and verified
@@ -137,8 +139,7 @@ def emit_advisory(message: str) -> None:
         # is a few bytes; cost of guessing wrong is a silent gate. Narrowing is
         # tracked in  (needs a FRESH session per probe).
     }
-    sys.stderr.write(message + "\n")
-    print(json.dumps(payload))
+    return (0, json.dumps(payload) + "\n", message + "\n")
 
 
 def _has_heredoc(command: str) -> bool:
@@ -224,33 +225,37 @@ def analyze(command: str):
     return head, stmt.strip(), ("newline" if sep == "\n" else sep)
 
 
-def main() -> None:
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     # The scope restriction that makes this precise. bash-agent-inject.py
     # reads the same key, confirming hooks do receive it.
     if tool_input.get("run_in_background") is not True:
-        approve_no_mutation()
+        return PASS_RESULT
 
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     found = analyze(command)
-    if found:
-        head, stmt, sep = found
-        if len(stmt) > 160:
-            stmt = stmt[:157] + "..."
-        emit_advisory(ADVISORY.format(head=head, stmt=stmt, sep=sep))
-    approve_no_mutation()
+    if not found:
+        return PASS_RESULT
+    head, stmt, sep = found
+    if len(stmt) > 160:
+        stmt = stmt[:157] + "..."
+    return advisory(ADVISORY.format(head=head, stmt=stmt, sep=sep))
+
+
+def main() -> None:
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

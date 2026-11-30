@@ -196,6 +196,18 @@ source "$SCRIPT_DIR/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 REPO="${ITERATION_PUSH_REPO:-${PROJECT_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}}"
 
+# One spelling that native git and python both read (; the block iteration-push.sh
+# carries). A caller that sourced _platform.sh exports MSYS_NO_PATHCONV=1 (iteration-close.sh does), so
+# a /c/... path reaches git.exe and python.exe as-is: every python3 "$SCRIPT_DIR/x.py" below failed
+# "can't open file" (the carry ledger read UNREADABLE, the merge audit UNMEASURED, the retire gate refused),
+# and a /c/... REPO read as "not a git repo". Converted here, below the source above, because _paths.sh
+# re-sets SCRIPT_DIR (rb-10320). A failed conversion keeps the old value, never an empty one:
+# `git -C ""` would act on whatever the cwd is.
+if command -v cygpath >/dev/null 2>&1; then
+  SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR" || printf '%s' "$SCRIPT_DIR")"
+  REPO="$(cygpath -m "$REPO" || printf '%s' "$REPO")"
+fi
+
 DO_FETCH=1
 AS_JSON=0
 MERGE_REF=""

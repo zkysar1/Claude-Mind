@@ -263,11 +263,23 @@ the skill — the exact drift this digest exists to prevent):
    Coercing on READ (rather than rewriting the stored element) is deliberate:
    the sweep's RMW is lock-free between read and write-back, so the fewer
    writes racing a concurrent wm-append, the better.
-1. AUTO-RESOLVE on node update: node.last_updated >= debt.created (else debt._item_ts,
-   which every append stamps; the write also stamps `created` now, g-115-7026) —
-   date-only [:10] compare on BOTH sides (node stores date-only; >= not >
-   so a same-day node edit counts) → resolution_method:
-   auto_resolved_by_node_update.
+1. AUTO-RESOLVE on a node update TRACED to the debt (g-115-6524; node_key set).
+   A node dated on or after a debt shows only that somebody edited it, so ask
+   the predicate; never compare dates by hand:
+     Bash: cat <<'DEBT' | bash core/scripts/debt-attribution.sh \
+             --node-file <`file` from tree-read.sh --node <node_key>> [--term "<fact>"]
+           <the debt row as JSON>
+           DEBT
+   `.resolve` true → resolution_method: auto_resolved_by_node_update. False, or
+   exit 2 (could not judge) → do not resolve here; go on to steps 3 and 4.
+   It requires node last_updated on or after the debt date (`created`, else
+   `_item_ts`, which every append stamps, g-115-7026; date parts only, >=, so
+   a same-day edit counts), and for any reason but "stale-high-retrieval" also
+   one of: a debt-reconciliation trigger; the debt's routed_goal or the start
+   of its reason in the trigger source; a `--term` in the node body. Pick one
+   or two terms naming what the debt says is MISSING (a value, an error
+   string, a function name), never the node's own topic. The debt's
+   source_goal in the trigger source is NOT evidence: it filed the debt.
 2. NULL-KEY LANE (the MAJORITY shape, not an anomaly — /respond files
    debt precisely when no single node covers the correction, so
    node_key=null is DESIGNED; g-115-5150): extract the first g-\d+-\d+

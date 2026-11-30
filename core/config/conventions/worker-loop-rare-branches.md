@@ -143,13 +143,16 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
 
 The poll's JSON on stdout carries {verdict, reason, rc, consecutive_errors}: quote `reason` in the
 stop message. At entry: that JSON (Phase 0.5) or your select-walk rows (Phase 1). Do not re-run the
-poll.
+poll, unless the park step below prints `reducer-live`.
 
 ```
 # THE PARK SEQUENCE (rc=1 here; Phase 1 re-enters it on no eligible goal with its own reason and
 # tags). Post FIRST, then park, record, arm, STOP:
 #   Bash: py -3 core/scripts/body-manifest.py park --sid "$MIND_SID" --agent "$MIND_AGENT" --cause reducer-gone
 #     `parked` = first park; `already-parked` = idempotent re-park, ORIGINAL parked_at preserved.
+#     Under `parked`, this reducer-gone park prints a `park-waiter:` line: the waiter step below.
+#     `reducer-live` (exit 6) = the reducer this poll judged gone is LIVE again and NOTHING was
+#     parked: skip every step below and do what its next line says (re-run the preamble).
 #     POST ON THE FIRST PARK ONLY (`already-parked` is the tell):
 #   Bash: echo "<reason>, this Body PARKED awaiting reducer (re-poll on the park orbit)" \
 #           | bash core/scripts/board-post.sh \
@@ -229,7 +232,8 @@ Bash: aspirations-claim.sh <goal-id> <agent> --source <source> --start
 #   line), run Phase 3.4 again (it must read held) and carry on from where you paused. Refused: someone
 #   claimed it between the two calls, so take branch=salvage.
 # branch=contest (verdict overwritten: another session's claim stamp sits over a goal you still execute, a
-#   claim write that landed late over a live executor): the work stays yours. Post ONCE for the stamp's
+#   claim write that landed late over a live executor; a stamp OLDER than your own claim means you lost
+#   first-claim-wins and is salvage, not this, even if the line says contest): the work stays yours. Post ONCE for the stamp's
 #   holder, then carry on with a diary line at each milestone:
 #     echo "<goal-id>: executed here since <started>; claim stamp <claimed_by_sid from the line> landed over it; please release it" | bash core/scripts/board-post.sh --channel coordination --type handoff --tags affects:<goal-id>,claim-conflict,requires_action_by:<claimed_by from the line>
 #   Run Phase 3.4 at each pause: cleared -> take branch=re-assert; held -> carry on; taken -> take

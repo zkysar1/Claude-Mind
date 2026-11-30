@@ -38,7 +38,7 @@ fails closed (guard-2889, guard-4434). The record then decides the case:
 | completed, `completed_by_sid` another session | completed-elsewhere | stop |
 | skipped, expired, superseded or decomposed | closed | salvage |
 | in progress, claim stamp this session's | held | continue |
-| claim stamp another session's, this session still `executed_by_sid` | overwritten | contest |
+| claim stamp another session's, this session still `executed_by_sid`, stamp not older than this unit's claim | overwritten | contest |
 | claim stamp another session's, any other executor | taken | salvage |
 | no claim stamp, this session still the executor | cleared | re-assert |
 | no claim stamp, another session the executor | taken | salvage |
@@ -54,6 +54,16 @@ back (cleared) or ask the stamp's holder to let go (overwritten). Where another 
 started the goal, the work is a handoff, so the move is to land it and tell the holder (taken, closed).
 The g-353-13578 case is the reason the two are not one branch: its live executor, told to salvage, would
 have handed its goal to the writer of a stale stamp.
+
+**Since g-115-16445 an older stamp is `taken`, and that trades against the case above.** First-claim-wins
+gives a goal to the older `claimed_at`. A Body whose own claim write stalled was told to contest the older,
+working holder (g-370-11999, 2026-11-28), which can run a goal twice. So the merge now drops the later
+claim's executor stamp, and `claim_state` reads a stamp older than the unit's claim as `taken`. The cost:
+`claimed_at` is stamped when the daemon handles the request, so a stalled write from a Body that never
+works the goal can carry the older stamp too. That may be the g-353-13578 shape (its `claimed_at` values
+are not recorded above). There the live executor now salvages: its work is kept (salvage closes and
+releases nothing) and the goal comes back when the stamp's writer releases or a stranded-claim sweep frees
+it. `overwritten` remains for a newer, an undated or a within-slack stamp on an unmerged record.
 
 ## Why a recurring goal needs the unit's start
 

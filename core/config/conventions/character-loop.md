@@ -34,7 +34,7 @@ One JSON line per call:
 
 | `next` | Meaning | The skill then |
 |---|---|---|
-| `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal | runs it, records it |
+| `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4) | runs it, records it |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
 | `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
@@ -79,8 +79,9 @@ which is a change to `/stop` and not part of this gate.
 `mind-api-start.sh` (at most 15 s), the script every wrapper runs on its first refusal: it exits 0
 at once when the daemon is up and its write path is not wedged, and starts the daemon when it is
 down. If the daemon still does not answer, the row is `error`, after the pause, and the cause is
-named. The picker reads the queue files directly while both record writes (`done`, and the
-30-minute backoff of `failed`) go through the daemon, so with it down a goal would be handed out
+named. The picker reads the queue files directly while every record write (the `body_aspire` of
+`sent`, the evidence note and the close of `done`, and the 30-minute backoff of `failed`) goes
+through the daemon, so with it down a goal would be handed out
 again at once and its act would repeat on every call. Two limits remain, and section 4 gives the
 Mind what it needs for each: a daemon that answers but rejects a write, and an act whose record is
 unconfirmed, which the loop may offer again once the goal reads as due.
@@ -115,7 +116,12 @@ Another agent's claim on a pending goal of the world queue holds it until the cl
 after `claimed_at` (`multi_agent.claim_timeout_hours`; at most twice a recurring goal's
 interval), as the selector lets a claim lapse there; the goal is then due since the lapse, as a
 past `deferred_until` makes it due since that time. A `claimed_at` that is absent, unreadable or
-still ahead holds nothing. A timestamp with a numeric offset (`+01:00`) is converted to the
+still ahead holds nothing. An aspire the Mind sent for the goal (`body_aspire` = {phrase, sent_at},
+which `record sent` writes, section 4) holds it until `sent_at` + 30 minutes while the body log's
+proof is awaited, as long as nothing has closed the goal since: a one-shot goal still pending or
+in progress, a recurring goal whose `lastAchievedAt` is absent or before `sent_at`. The goal is then
+due again, and its `goal` row carries `sent`. A `body_aspire` that is not an object, has no phrase,
+or a `sent_at` that does not read as a time holds nothing. A timestamp with a numeric offset (`+01:00`) is converted to the
 process's zone; a trailing `Z` is dropped and the time read as written, the same instant under the
 posture below. One that does not parse, or is out of range, reads as absent. The clock is the process's wall clock, naive UTC by
 the framework's posture (`architecture-reference.md`, "Timestamp Posture"), the clock the fleet's
@@ -174,17 +180,20 @@ a raw line separator inside a value stays in its record. The queues are read fro
 files, so a storage backend other than local is an `error` (section 8, "Premises"); the vessel runs
 `STORAGE_BACKEND=local`.
 
-## 4. The record: `bash core/scripts/character-record.sh [--source world|agent] <goal-id> done|failed "<one line>"`
+## 4. The record: `bash core/scripts/character-record.sh [--source world|agent] [--body-entry <logId>:<seq>] <goal-id> sent|done|failed "<one line>"`
 
 | Outcome | Goal write | Then |
 |---|---|---|
-| `done` | `aspirations-complete-by.sh <goal-id> <agent> --source <queue> --key-finding "<line>"`: a recurring goal advances `lastAchievedAt` and its counts; a one-shot goal closes | one execution-diary line |
+| `sent` | `aspirations-update-goal.sh --source <queue> <goal-id> body_aspire '{"phrase": "<line>", "sent_at": "<now>"}'`: the line is the goal phrase the aspire sent; the picker holds the goal 30 minutes (section 3) | one execution-diary line |
+| `done --body-entry <logId>:<seq>` | the entry is read and checked (below); `aspirations-update-goal.sh ... outcome_note "<evidence>"`, then `aspirations-complete-by.sh <goal-id> <agent> --source <queue> --key-finding "<line>"` with `X-Mind-Body-Role: character` | one execution-diary line |
+| `done` | `aspirations-complete-by.sh` as above: a recurring goal advances `lastAchievedAt` and its counts; a one-shot goal closes. Refused while an aspire sent for the goal waits for its proof | one execution-diary line |
 | `failed` | `aspirations-update-goal.sh --source <queue> <goal-id> deferred_until <now + 30 min>` | one execution-diary line |
 
 `--source` is the queue character-next.sh printed with the goal. Without it the id must name a
-goal in one queue only: an id found in both queues is refused, never guessed.
+goal in one queue only: an id found in both queues is refused, never guessed. `--body-entry` goes
+with `done` only (a usage error with `sent` or `failed`).
 No other field changes: there is no reflection, encoding or report step in this profile.
-The record reads the output of both writes as UTF-8: a byte that is no text is replaced, never an
+The record reads the output of every write as UTF-8: a byte that is no text is replaced, never an
 error, since the write has already landed. A note that starts with `/` reaches the write unchanged.
 
 **What it tells the Mind.** One JSON line, and an exit code that is the same fact (1 stays a crash
@@ -192,10 +201,11 @@ and 2 a usage error, so each of these is told from a malfunction):
 
 | Exit | `state` | Meaning |
 |---|---|---|
-| 0 | none | recorded: `{"recorded": "done" or "failed", "goal_id", "source", "wrote", "diary": true}` |
-| 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, or the write script could not start |
+| 0 | none | recorded: `{"recorded": "sent", "done" or "failed", "goal_id", "source", "wrote", "diary": true}`, and `"proof": "<logId>:<seq>"` on a proven `done` |
+| 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, a `sent` names no phrase, or the write script could not start |
 | 4 | `diary-missing` | the goal write landed and its diary line did not (`recorded` still names the outcome) |
-| 5 | `unknown` | the write was sent and did not report success, by a non-zero exit or by not ending within 75 s: the goal may or may not be written |
+| 5 | `unknown` | a write was sent and did not report success, by a non-zero exit or by not ending within 75 s: the goal may or may not be written; a write that landed before it is named |
+| 6 | `no-proof` | a `done` the body log does not back, and nothing was sent: the cited entry is not the body's done for the aspire sent or cannot be read, or no entry is cited while that aspire's wait is open. `detail` says which |
 
 Exit 5 never claims "not written". The wrapper that sends the write reports a request that got no
 reply as a failure (`rt_call`: "WRITE OUTCOME UNKNOWN"), and the daemon can answer an error for a
@@ -203,24 +213,73 @@ write it already made (`complete_not_persisted`), so a failure does not show tha
 resent `done` on a recurring goal advances `lastAchievedAt` and `achievedCount` twice, which the
 daemon's own comment calls harmful (g-115-8502). So after any non-zero exit the Mind does not
 repeat the act and does not run the record again: it runs character-next.sh, which reads the goal
-as the store now holds it. The skill says so in one paragraph.
+as the store now holds it. The skill says so in one paragraph. Exit 6 is the one exception: nothing
+was sent, so a `done` may be recorded again once its cause is gone (the entry is in the log, or the
+wait has ended), or the goal recorded `failed`.
+
+**The body's proof.** An aspire is the Mind's request, and the world accepting it says nothing about
+whether the body achieved it. So the Mind records an aspire `sent`, never `done`, and the goal waits
+for the body log's goal entry (body-log/v0, the log the vessel's own skill teaches the Mind to read). `done --body-entry <logId>:<seq>`
+reads that one entry as the Mind would, from the workspace root:
+`bash ../bin/body.sh log --since <seq - 1> --log-id <logId> --max 1` (at most 45 s), and refuses
+(`no-proof`) unless all of these hold:
+
+- the goal has an unproven send (section 3), and `../bin/body.sh` is there (this Mind is on a vessel);
+- the answer opens with the body-log/v0 header, counts its entries and ends with its cursor line,
+  whose `logId` is the one cited and whose `reset` is `false` (a new body is a new log);
+- the entry it prints is seq `<seq>` (an entry the log no longer keeps is named so);
+- the entry is `kind` goal, `outcome` done (failed or stuck: record `failed`), `origin` mind;
+- its `title` is the phrase sent, whitespace aside; or, when the entry is `truncated` and its title
+  ends in an ellipsis (the vessel cuts a title past 64 characters to 63), a start of the phrase at
+  least 8 characters long;
+- its `t` reads as a time no earlier than 60 s before `sent_at` (two machines' clocks); an older
+  entry is an earlier aspire's.
+
+The engine keeps one outstanding Mind aspire and writes no entry for an aspire superseded by the
+next one or one whose time runs out, so a goal whose proof never comes stays unproven, and after its
+30 minutes is due again with `sent` on its row. A plain `done` is refused while those 30 minutes run,
+and after them closes with no proof.
+
+**The evidence note.** A proven `done` writes the goal's `outcome_note` before it closes the goal,
+so the report-only check the daemon runs on every close (`gates/closure_would_block.py`, called
+from `complete_by`, which has no blocking closure gate) grades it.
+When the goal declares exactly one verification outcome it is one row:
+`OUTCOME 1: MET - the body log's goal entry <logId>:<seq> reads outcome done, origin mind, for the
+aspire "<phrase>" sent <sent_at>Z; the body logged it done at <t>. Source: \`bash ../bin/body.sh log
+--since <seq - 1> --log-id <logId> --max 1\`.` The record runs that check on the row first and refuses
+a row it would fail. With no outcome, or more than one, the same fact is written on one line opening
+`Body-log proof: the goal entry `, because one entry proves one act and never several outcomes. The
+record replaces only a note it wrote itself (one of those openings, or `No body-log proof: `): a
+note another writer left is never touched, and `wrote` says so. A plain `done` on a goal that still
+carries this loop's proof note from an earlier cycle replaces it with a `No body-log proof:` line,
+so a stale proof is never graded again.
+
+**Counting the closes.** The loop claims nothing, so its closes have no claim holder.
+`aspirations-complete-by.sh` sends `X-Mind-Body-Role: character` when `BODY_ROLE=character` is set
+(that literal only: a worker Body's `BODY_ROLE=worker` sends nothing), which the record sets on its close; the close counter (`closure-would-block-report.py`) counts those
+closes apart, with how many had no evidence table and how many would block.
 
 **The note.** Where `bash_cmd` refuses an argument (Windows: a note it would corrupt on the way to
 bash), the `done` write is sent without `--key-finding` and the note stays in the diary line;
-`wrote` says so. The other arguments are ids, the agent's name and a timestamp; if `bash_cmd`
-refuses one of those, nothing is sent (`not-sent`).
+`wrote` says so. The other arguments are ids, the agent's name and a timestamp, the `body_aspire`
+value of `sent` (which holds its line) and the evidence note (which holds the phrase); if `bash_cmd`
+refuses one of those, nothing is sent (`not-sent`), since every argument is checked before the first
+write.
 
 **Bounds.** Every script the loop runs ends: the daemon check in 15 s, the goal write in 75 s (its
 own request window cut to 45 s through `RT_CURL_TIMEOUT`, plus 30 s of headroom, so the cap never
 kills a request still inside its window), the diary line in 10 s. Each is run with temp files and
 never a pipe, because a timeout over a pipe waits for an orphaned child to close it, which on
-Windows is never. The budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s
-call, and `record` 75 + 10 = 85 s inside the Mind's default 120 s call.
+Windows is never. The body-log read gets 45 s (the verb bounds its own request at 30 s). The
+budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s call; `record` is
+75 + 10 = 85 s for `sent`, `failed` and a `done` with no note to write, and 45 + 75 + 75 + 10 = 205 s
+for a `done` that writes its evidence note first, so the skill gives every `record` call the same
+600000 ms timeout as `next`.
 
 ## 5. The first context: `bash core/scripts/character-next.sh --first`
 
-Iteration 1 reads it, sends exactly one aspire, records the goal that aspire served, and goes
-to the loop. Nothing else loads before the first aspire. It prints, capped:
+Iteration 1 reads it, sends exactly one aspire, records the goal that aspire served as `sent`
+with the goal phrase it sent (section 4), and goes to the loop. Nothing else loads before the first aspire. It prints, capped:
 
 | Part | Source | Cap |
 |---|---|---|
@@ -314,10 +373,16 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `core/scripts/character-next.sh` | `next`, `--peek`, `--first`, and the error row when the python process cannot print a decision |
 | `core/scripts/character-record.sh` | `record` |
 | `core/scripts/interruptible-sleep.sh` | the wait's sleep; this loop gives it `WAKE_BLOCKER_ONLY` and `SLEEP_STALE_BEFORE` (section 3) |
+| `../bin/body.sh` (the vessel's, outside this repo) | the body verb whose `log` the proven `done` reads (section 4) |
+| `core/scripts/gates/closure_would_block.py` | the report-only close check the daemon runs on every close, and the record on its evidence row first (section 4) |
+| `core/scripts/aspirations-complete-by.sh` | the close; sends `X-Mind-Body-Role: character` when `BODY_ROLE` is `character`, and no role header otherwise (section 4) |
+| `core/scripts/closure-would-block-report.py` | the close counter, which counts this loop's closes apart (section 4) |
+| `core/scripts/_goal_fields.py` | the goal-field allowlist, which carries `body_aspire` |
 | `.claude/skills/character-loop/SKILL.md` | the loop as the Mind reads it |
 | `.claude/skills/start/SKILL.md` | the hand-off branch (section 2) |
 | `core/scripts/stop-hook.sh` | the refusal reason, and the cancel on its stopped exits (section 6) |
 | `core/scripts/context-reads-skill-gate.sh` | the re-entry exemption (section 6) |
 | `core/scripts/postcompact-restore.sh`, `postcompact-restore.py` | the compaction restore (section 6) |
 | `core/scripts/tests/test_character_loop.py` | the tests |
+| `core/scripts/tests/test_closure_would_block_report.py`, `mind_api/tests/test_closure_would_block_daemon.py` | the counter's character block, and a proven and an unproven close through the live daemon |
 | `core/scripts/tests/test_interruptible_sleep_wake_scope.sh` | the two sleep settings, case by case against the real script |

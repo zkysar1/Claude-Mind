@@ -112,3 +112,9 @@ announce.
 - `.claude/rules/rationale-extraction.md` — why this file exists here rather
   than inline in the hot-path SKILL.md
 - `.claude/skills/aspirations-precheck/SKILL.md` Phase 0-pre.0e — the consumer
+
+## Why the Phase 0-pre.0e section opens with the fallback line
+
+The battery and the full entry orchestrator were built concurrently on two
+machines (g-115-6466 and g-115-6468) and merged without a conflict; the fallback
+line is the seam between them.

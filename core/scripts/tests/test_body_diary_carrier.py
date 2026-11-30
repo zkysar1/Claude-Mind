@@ -229,6 +229,68 @@ def test_carry_is_fail_open(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# 2b. an off-runner session's rows ride the carrier too ()
+# ---------------------------------------------------------------------------
+# The owner seat: an assistant session on a box where its agent's loop does not
+# run. Its rows strand box-local like a worker Body's, and both claim sweeps then
+# read its claims as abandoned. These subprocesses run under pytest (they inherit
+# PYTEST_CURRENT_TEST), so the seat branch needs the test opt-in to fire at all.
+
+def _seat_env(tmp_path, agent_dir: Path, sid: str, *, opt_in: bool = True) -> dict:
+    env = _env(tmp_path, agent_dir, sid)
+    if opt_in:
+        env["MIND_DIARY_SEAT_CARRY_TEST"] = "1"
+    else:
+        env.pop("MIND_DIARY_SEAT_CARRY_TEST", None)
+    return env
+
+
+def _mk_box(tmp_path, state: str) -> Path:
+    agent_dir = tmp_path / "agents" / "alpha"
+    (agent_dir / "session").mkdir(parents=True)
+    (agent_dir / "session" / "agent-state").write_text(state + "\n")
+    (tmp_path / "meta").mkdir()
+    return agent_dir
+
+
+_SEAT_ROW = json.dumps({"entry_type": "observation", "goal_id": "g-1",
+                        "content": "the seat is still on g-1"})
+
+
+def test_an_off_runner_session_carries_its_row_verbatim(tmp_path):
+    agent_dir = _mk_box(tmp_path, "IDLE")
+    p = _run_diary(_seat_env(tmp_path, agent_dir, "seat-sid"), _SEAT_ROW)
+    assert p.returncode == 0, p.stderr
+    local = (agent_dir / "session" / "execution-diary.jsonl").read_text().strip()
+    carrier = tmp_path / "world" / "body-diaries" / "alpha" / "seat-sid.jsonl"
+    assert carrier.exists(), "an off-runner session's row must reach its own carrier"
+    assert carrier.read_text().strip() == local, "carrier row must be verbatim"
+    assert "body_sid" not in json.loads(local), "the seat is not a Body"
+
+
+def test_the_runner_box_does_not_carry(tmp_path):
+    """A RUNNING box pushes its own diary; carrying would rewrite a carrier object on
+    every loop append for nothing."""
+    agent_dir = _mk_box(tmp_path, "RUNNING")
+    p = _run_diary(_seat_env(tmp_path, agent_dir, "runner-sid"), _SEAT_ROW)
+    assert p.returncode == 0, p.stderr
+    assert (agent_dir / "session" / "execution-diary.jsonl").exists(), "control: it wrote"
+    assert not (tmp_path / "world" / "body-diaries").exists()
+
+
+def test_under_pytest_an_off_runner_row_is_not_carried_without_the_opt_in(tmp_path):
+    """The chokepoint: a test process inherits the real MIND_SID, so without it a
+    test's row would be carried into whatever world its environment resolves."""
+    agent_dir = _mk_box(tmp_path, "IDLE")
+    env = _seat_env(tmp_path, agent_dir, "seat-sid", opt_in=False)
+    assert env.get("PYTEST_CURRENT_TEST"), "control: the subprocess runs under pytest"
+    p = _run_diary(env, _SEAT_ROW)
+    assert p.returncode == 0, p.stderr
+    assert (agent_dir / "session" / "execution-diary.jsonl").exists(), "control: it wrote"
+    assert not (tmp_path / "world" / "body-diaries").exists()
+
+
+# ---------------------------------------------------------------------------
 # 3. read_fleet_diaries union
 # ---------------------------------------------------------------------------
 

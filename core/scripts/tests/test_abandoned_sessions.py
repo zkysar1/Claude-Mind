@@ -12,6 +12,7 @@ pass that closes EVERYTHING satisfies every CLOSE assertion. So the closing
 tests keep a live session in the same run, and the holding tests flip exactly
 one input against a control that closes.
 """
+import datetime
 import importlib.util
 import json
 import os
@@ -855,3 +856,219 @@ def test_the_call_site_reads_the_verdict_and_not_only_the_rc():
     assert src.count("_CBL_OUT=\"$($PYLAUNCH") == 2, "both call sites must capture stdout"
     assert src.count("*-push-failed)") == 2, "both call sites must branch on it"
     assert "close-body-late \\\n                    --sid \"$_BIND_SID\" --agent \"$_BA\" >/dev/null" not in src
+
+
+# ------------------------------------------------- ZAKCODE REGISTRY (2026-11-29)
+# Zak-Code writes no `<config>/sessions/` entry. Its harness keeps
+# <ZAKCODE_HOME>/status/<sid>.json for the one top-level session a process runs:
+# refreshed every 30 s, rewritten `exited` at a normal exit, and MOVED to the new
+# sid's name on /clear, which keeps the pid (Zak-Code status_file.py). The record
+# below has the keys and formats of a live one read on a zc box at 12:03Z that
+# day (guard-4118: a fixture is the production shape, not an assumed one).
+
+
+def _zc_iso(epoch):
+    return datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+
+
+def _zc_status(sid, *, state="model_call", updated=NOW - 10, updated_at=None):
+    return {"v": 1, "pid": 4242, "build": "6f7a91a13095", "session": sid,
+            "workspace": "/opt/mind", "model": "openai/zds-model", "state": state,
+            "since": _zc_iso(updated - 9), "updated_at": updated_at or _zc_iso(updated),
+            "turn": {"started_at": _zc_iso(updated - 33_000), "model_calls": 330,
+                     "tool_calls": 394},
+            "call": {"started_at": _zc_iso(updated - 9), "first_output_at": None,
+                     "phase": "waiting", "model": "openai/zds-model", "thinking_chars": 0,
+                     "text_chars": 0, "tool_call_chars": 0},
+            "tool": None, "plan": {"active": "4", "moved_at": _zc_iso(updated - 430)},
+            "wakeup": {"due_at": _zc_iso(updated - 6_480)}, "last_turn": None}
+
+
+def _zakcode(root, statuses, transcripts=(CUR, DEAD, LIVE), t_mtime=QUIET):
+    home = root / "zakcode"
+    (home / "status").mkdir(parents=True)
+    (home / "transcripts").mkdir(parents=True)
+    for doc in statuses:
+        (home / "status" / f"{doc['session']}.json").write_text(
+            json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
+    for sid in transcripts:
+        t = home / "transcripts" / f"{sid}.jsonl"
+        t.write_text("{}\n", encoding="utf-8")
+        os.utime(t, (t_mtime, t_mtime))
+    return home
+
+
+def _zc_box(tmp_path, *, dead_status=None, **dead_kw):
+    """A zc box: CUR and LIVE run under Zak-Code; DEAD was ended by a /clear,
+    which moved its status file to the next session's name. The Claude Code
+    config dir exists but holds no sessions/ registry, as on the zc boxes."""
+    for sid in (CUR, LIVE):
+        _body(tmp_path, sid)
+    _body(tmp_path, DEAD, **dead_kw)
+    statuses = [_zc_status(CUR), _zc_status(LIVE)] + ([dead_status] if dead_status else [])
+    home = _zakcode(tmp_path, statuses)
+    cfg = tmp_path / "claude"
+    cfg.mkdir()
+    return home, cfg
+
+
+def _zc_run(root, cfg, home, **kw):
+    return ab.late_close_pass(root, kw.pop("current_sid", CUR), now=NOW, config_dir=cfg,
+                              proc=FakeProc({}), boot_epoch=BOOT, pid_domain=DOMAIN,
+                              host=HOST, machine_ids={HOST}, zakcode_dir=home, **kw)
+
+
+def test_zc_box_read_with_the_claude_registry_alone_closes_nothing(tmp_path, pushes):
+    """BEFORE: the measured production failure. Without the Zak-Code registry
+    the positive control can never hold on a zc box, so nothing closes."""
+    home, cfg = _zc_box(tmp_path)
+    s = _zc_run(tmp_path, cfg, None)
+    assert s["authoritative"] is False
+    assert _held(s, DEAD) == ["current-session-not-live-in-registry"]
+    assert _state(tmp_path, DEAD) == "active"
+
+
+def test_zc_cleared_session_closes_and_the_live_one_is_untouched(tmp_path, pushes):
+    home, cfg = _zc_box(tmp_path)
+    s = _zc_run(tmp_path, cfg, home)
+    assert s["authoritative"] is True and s["registry"] == "zakcode"
+    assert s["closed"] == [{"agent": AGENT, "sid": DEAD, "result": "marked"}]
+    assert _state(tmp_path, DEAD) == "closed-pending-merge"
+    assert sorted(p.name for p in _staged_dir(tmp_path).iterdir()) == sorted(
+        [f"{DEAD}-wm.yaml", f"{DEAD}-wm-baseline.yaml", f"{DEAD}-wm.hash"])
+    assert _held(s, LIVE) == ["running"]
+    assert _state(tmp_path, LIVE) == "active" and _state(tmp_path, CUR) == "active"
+
+
+@pytest.mark.parametrize("dead_status, expect", [
+    ("exited", "closed-pending-merge"),
+    ("stale", "closed-pending-merge"),
+    ("fresh-enough", "active"),
+])
+def test_zc_exited_or_stale_file_is_gone_and_a_fresh_one_runs(tmp_path, pushes,
+                                                             dead_status, expect):
+    doc = {"exited": _zc_status(DEAD, state="exited", updated=NOW - 30),
+           "stale": _zc_status(DEAD, updated=NOW - ab.ZAKCODE_STALE_SECONDS - 60),
+           "fresh-enough": _zc_status(DEAD, updated=NOW - ab.ZAKCODE_STALE_SECONDS + 60),
+           }[dead_status]
+    home, cfg = _zc_box(tmp_path, dead_status=doc)
+    s = _zc_run(tmp_path, cfg, home)
+    assert _state(tmp_path, DEAD) == expect
+    if expect == "active":
+        assert _held(s, DEAD) == ["running"]
+
+
+def test_zc_unparseable_refresh_stamp_holds(tmp_path, pushes):
+    home, cfg = _zc_box(tmp_path, dead_status=_zc_status(DEAD, updated_at="soon"))
+    s = _zc_run(tmp_path, cfg, home)
+    assert _held(s, DEAD) == ["liveness-unknown"]
+    assert _state(tmp_path, DEAD) == "active"
+
+
+@pytest.mark.parametrize("current", ["absent", "exited", "stale"])
+def test_zc_registry_must_vouch_for_the_current_session(tmp_path, pushes, current):
+    """The control that closes is test_zc_cleared_session_closes..., which
+    differs from these only in CUR's own status file."""
+    home, cfg = _zc_box(tmp_path)
+    f = home / "status" / f"{CUR}.json"
+    if current == "absent":
+        f.unlink()
+    else:
+        doc = (_zc_status(CUR, state="exited", updated=NOW - 30) if current == "exited"
+               else _zc_status(CUR, updated=NOW - ab.ZAKCODE_STALE_SECONDS - 60))
+        f.write_text(json.dumps(doc), encoding="utf-8")
+    s = _zc_run(tmp_path, cfg, home)
+    assert s["authoritative"] is False
+    assert _held(s, DEAD) == ["current-session-not-live-in-registry;"
+                              "current-session-not-live-in-zakcode-registry"]
+    assert _state(tmp_path, DEAD) == "active"
+
+
+def test_zc_unreadable_status_file_closes_nothing(tmp_path, pushes):
+    home, cfg = _zc_box(tmp_path)
+    (home / "status" / "ffffffff.json").write_text("{half a wri", encoding="utf-8")
+    s = _zc_run(tmp_path, cfg, home)
+    assert s["authoritative"] is False
+    assert _held(s, DEAD) == ["current-session-not-live-in-registry;"
+                              "zakcode-registry-unreadable:1"]
+    assert _state(tmp_path, DEAD) == "active"
+
+
+def test_zc_session_needs_its_transcript_under_zakcode(tmp_path, pushes):
+    """Condition 3 follows the registry: a transcript under the Claude Code
+    config dir does not make a session one Zak-Code ran."""
+    home, cfg = _zc_box(tmp_path)
+    (home / "transcripts" / f"{DEAD}.jsonl").unlink()
+    (cfg / "projects" / "-opt-mind").mkdir(parents=True)
+    t = cfg / "projects" / "-opt-mind" / f"{DEAD}.jsonl"
+    t.write_text("{}\n", encoding="utf-8")
+    os.utime(t, (QUIET, QUIET))
+    s = _zc_run(tmp_path, cfg, home)
+    assert _held(s, DEAD) == ["no-transcript"]
+    assert _state(tmp_path, DEAD) == "active"
+
+
+def test_zc_a_dead_park_closes_and_a_live_park_is_untouched(tmp_path, pushes):
+    """The shape measured 2026-11-29: a park whose session a /clear ended never
+    re-enters to run its own expiry; a park whose status file is fresh is
+    between orbits."""
+    for sid in (CUR,):
+        _body(tmp_path, sid)
+    _body(tmp_path, LIVE, state="parked")
+    _body(tmp_path, DEAD, state="parked")
+    home = _zakcode(tmp_path, [_zc_status(CUR), _zc_status(LIVE, state="idle")])
+    cfg = tmp_path / "claude"
+    cfg.mkdir()
+    s = _zc_run(tmp_path, cfg, home)
+    assert s["closed"] == [{"agent": AGENT, "sid": DEAD, "result": "marked"}]
+    assert _state(tmp_path, DEAD) == "closed-pending-merge"
+    assert _held(s, LIVE) == ["running"] and _state(tmp_path, LIVE) == "parked"
+
+
+def test_zc_session_that_appears_before_the_write_holds(tmp_path, pushes, monkeypatch):
+    """Condition 7 against the SAME registry: the re-read just before the write
+    finds DEAD's file, so the close is abandoned."""
+    home, cfg = _zc_box(tmp_path)
+    real = ab.read_zakcode_registry
+    calls = []
+
+    def reader(h, now):
+        calls.append(1)
+        entries, bad = real(h, now)
+        if len(calls) > 1:
+            entries = entries + [{"sessionId": DEAD, "zakcodeLiveness": ab.LIVE}]
+        return entries, bad
+
+    monkeypatch.setattr(ab, "read_zakcode_registry", reader)
+    s = _zc_run(tmp_path, cfg, home)
+    assert _held(s, DEAD) == ["registry-changed:session-appeared"]
+    assert _state(tmp_path, DEAD) == "active"
+    assert len(calls) >= 2
+
+
+def test_claude_registry_wins_and_never_closes_a_zakcode_session(tmp_path, pushes):
+    """One registry per pass. When Claude Code vouches for the current session,
+    a session that ran under Zak-Code has no transcript there and is held, even
+    though no Claude Code entry names it."""
+    for sid in (CUR, DEAD):
+        _body(tmp_path, sid)
+    cfg = _config(tmp_path, [_entry(CUR, CUR_PID, start="100")], transcripts=(CUR,))
+    home = _zakcode(tmp_path, [_zc_status(DEAD)], transcripts=(DEAD,))
+    s = _zc_run(tmp_path, cfg, home)
+    s2 = ab.late_close_pass(tmp_path, CUR, now=NOW, config_dir=cfg,
+                            proc=FakeProc({CUR_PID: "100"}), boot_epoch=BOOT,
+                            pid_domain=DOMAIN, host=HOST, machine_ids={HOST},
+                            zakcode_dir=home)
+    assert s2["registry"] == "claude"
+    assert _held(s2, DEAD) == ["no-transcript"]
+    assert _state(tmp_path, DEAD) == "active"
+    assert s["authoritative"] is False   # FakeProc({}) cannot vouch; Zak-Code has no CUR
+
+
+def test_zakcode_home_needs_a_status_dir(tmp_path, monkeypatch):
+    home = tmp_path / "zc"
+    monkeypatch.setenv("ZAKCODE_HOME", str(home))
+    assert ab.zakcode_home() is None
+    (home / "status").mkdir(parents=True)
+    assert ab.zakcode_home() == home

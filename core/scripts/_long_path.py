@@ -67,7 +67,7 @@ def open_long_path(path, mode="r", encoding="utf-8"):
 _PREFIX_FROM = 240
 
 
-def long_path(path):
+def long_path(path, *, force=False):
     """`path` as a Path every Win32 file API accepts at any length.
 
     For read AND write, including the mkdir/mkstemp/os.replace dance of an
@@ -75,6 +75,13 @@ def long_path(path):
     Windows once the path reaches _PREFIX_FROM chars (UNC maps to
     `\\\\?\\UNC\\`), and `Path(path)` unchanged below it and everywhere else,
     so the common case is byte-identical to not calling it. Idempotent.
+
+    `force=True` prefixes on Windows at ANY length. Pass it for a DIRECTORY you
+    are about to ENUMERATE (glob root_dir, os.scandir, os.walk). A directory whose
+    own path passes MAX_PATH can be listed only through the prefixed spelling, and
+    the root's length says nothing about its descendants': a short root over deep
+    children is the case _PREFIX_FROM cannot see, and a plain glob skips those
+    children with no error (g-115-15464). No effect off Windows.
 
     Use the result ONLY for file I/O. A prefixed path is not `relative_to()`
     its unprefixed root, so never hand it to code that maps a path to a key.
@@ -85,7 +92,7 @@ def long_path(path):
     if s.startswith("\\\\?\\"):
         return Path(s)
     full = os.path.abspath(s)
-    if len(full) < _PREFIX_FROM:
+    if len(full) < _PREFIX_FROM and not force:
         return Path(path)
     if full.startswith("\\\\"):
         return Path("\\\\?\\UNC\\" + full[2:])

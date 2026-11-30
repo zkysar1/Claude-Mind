@@ -251,16 +251,11 @@ autonomous at entry, so consolidation can run with full permissions.
 Output: "▸ Running stop sequence..."
 
 **IMPORTANT — belt-and-suspenders MIND_AGENT prefix**: every script call in
-D1-D7 below uses the explicit `MIND_AGENT=<agent>` prefix. Not redundant:
-(1) D6 deletes the `.active-agent-$SID` binding file at end-of-sequence, so
-any script call after that line would lose the PreToolUse hook's auto-inject
-source (bug traced 2026-04-22 bravo session-56 — D7's `session-mode-set.sh`
-fired without a prefix right after D6's binding delete, hit "no agent active",
-retried with explicit prefix as workaround). (2) Belt-and-suspenders against
-hook cold-start timeouts (same rationale as /start IDLE-branch Step 2).
-Mirrors the pattern in `.claude/skills/start/SKILL.md` autonomous sub-path.
+D1-D7 below keeps its explicit `MIND_AGENT=<agent>` prefix, even where it
+looks redundant.
 
 ```
+# Rationale (WHY the prefix is not redundant): core/config/rationale/graceful-stop-agent-prefix.md
 # D1: Set IDLE
 Bash: MIND_AGENT=<agent> bash core/scripts/session-state-set.sh IDLE
 # D2: Set stop-loop (allows the stop hook to pass on next fire)
@@ -278,6 +273,9 @@ Bash: MIND_AGENT=<agent> bash core/scripts/session-signal-clear.sh stop-requeste
 #   core/config/rationale/graceful-stop-lease-renewal.md
 Bash: MIND_AGENT=<agent> bash core/scripts/runner-claim.sh heartbeat --agent <agent>
 IF rc != 0: Output: "[runner-claim] WARN: stop-time lease renewal failed (rc=<rc>) — D4's agent-dir writes may be fenced no_claim; re-run this exact renewal if so."
+# D3.7: A booked run writes its last progress note and releases its hold
+# (core/config/conventions/booked-run.md). No booking = no-op. FAIL-OPEN.
+Bash: MIND_AGENT=<agent> bash core/scripts/booked-run.sh tick --apply --final --json
 # D4: Consolidation
 Bash: MIND_AGENT=<agent> bash core/scripts/consolidation-precheck.sh
 IF verdict == "FULL": invoke /aspirations-consolidate with: stop_mode = true

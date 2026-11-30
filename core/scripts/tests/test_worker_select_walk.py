@@ -878,6 +878,7 @@ def _store(tmp_path, monkeypatch, held, fresh=None, release_rc=0, small=False, u
     monkeypatch.setattr(we, "_ASPIRATIONS_RELEASE", release)
     update = tmp_path / "fake-aspirations-update-goal.sh"
     update.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{tmp_path / 'update-args'}'\n"
+                      f"cat > '{tmp_path / 'update-stdin'}'\n"
                       f"echo update >> '{order}'\nexit {update_rc}\n", encoding="utf-8")
     update.chmod(0o755)
     monkeypatch.setattr(we, "_ASPIRATIONS_UPDATE_GOAL", update)
@@ -1042,6 +1043,39 @@ def test_the_hand_back_asks_for_one_line_for_the_next_holder_first(tmp_path, mon
     assert err.index(marker) < err.index("NOT YOURS ANY MORE"), "the one write comes first"
 
 
+def _claim_top_over(monkeypatch, capsys, rows, err):
+    """claim-top over a walk that printed `rows` and `err`; the claim wrapper only records."""
+    claims = []
+    monkeypatch.setattr(we, "_walk_once", lambda top, agent: (0, json.dumps(rows), err))
+    monkeypatch.setattr(we, "_claim_once", lambda *a: claims.append(a[0]) or (0, json.dumps({"id": a[0]}), ""))
+    monkeypatch.setattr(we, "landed_hint", lambda goal_id, project_root=None: "")
+    rc = we._main(["claim-top"])
+    return rc, capsys.readouterr().out.strip().splitlines(), claims
+
+
+def test_claim_top_claims_nothing_in_the_call_whose_walk_handed_a_goal_back(tmp_path, monkeypatch, capsys):
+    """2026-11-29: after a hand-back, claim-top claimed the next goal in the same call, so its
+    last line read CLAIMED <next>, the line worker-loop Phase 1 follows. Two hand-backs went
+    straight to the next goal's entry-brief and never wrote the line (2 of 5 that day got one)."""
+    held = _unmoved(tmp_path, 5, SIX_AFTER)
+    _store(tmp_path, monkeypatch, [held])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    marker = "handback-" + "".join(ch for ch in held["last_modified"] if ch.isalnum()) + "-c6"
+    rc, out, claims = _claim_top_over(monkeypatch, capsys, rows, err)
+    assert rc == 1 and claims == [], "the walk kept g-900-01, and this call claims nothing"
+    assert out[-1].startswith("NO-CLAIM HANDBACK g-900-07: ")
+    assert (f"bash core/scripts/goal-field-append.sh --source world g-900-07 progress_note {marker} "
+            in out[-1]) and out[-1].endswith("Then run claim-top again: it claims the next goal")
+
+
+def test_claim_top_still_claims_after_a_hand_back_that_asks_for_no_line(tmp_path, monkeypatch, capsys):
+    _store(tmp_path, monkeypatch, [_rec(7, role="reducer")])
+    rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
+    assert "HANDED BACK g-900-07" in err, "the role hand-back ran"
+    rc, out, claims = _claim_top_over(monkeypatch, capsys, rows, err)
+    assert (rc, claims, out[-1]) == (0, ["g-900-01"], "CLAIMED g-900-01")
+
+
 def test_four_compactions_warn_and_keep_the_goal(tmp_path, monkeypatch, capsys):
     held = _unmoved(tmp_path, 5, (4.5, 4, 3.5, 3))
     args = _store(tmp_path, monkeypatch, [held])
@@ -1114,6 +1148,11 @@ def _update_argv(tmp_path):
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else None
 
 
+def _update_stdin(tmp_path):
+    path = tmp_path / "update-stdin"
+    return path.read_text(encoding="utf-8") if path.exists() else None
+
+
 def _release_reason(args):
     argv = args.read_text(encoding="utf-8").splitlines()
     return argv[argv.index("--reason") + 1]
@@ -1125,7 +1164,8 @@ def test_a_small_window_hand_back_requires_large_context_before_the_release(
     args = _store(tmp_path, monkeypatch, [held], small=True)
     rows, err, calls = _walk_with_store(tmp_path, monkeypatch, capsys)
     assert _update_argv(tmp_path) == ["--source", "world", "g-900-07", "requires_capability",
-                                      '["large-context"]']
+                                      "--value-stdin"]
+    assert _update_stdin(tmp_path) == '["large-context"]'
     assert (tmp_path / "order").read_text(encoding="utf-8").split() == ["update", "release"], (
         "written while this session still holds it, so no small window is offered it between")
     reason = _release_reason(args)
@@ -1159,7 +1199,9 @@ def test_routing_keeps_the_goals_other_requirements(tmp_path, monkeypatch, capsy
     held = dict(_unmoved(tmp_path, 5, SIX_AFTER), requires_capability=["win32"])
     _store(tmp_path, monkeypatch, [held], small=True)
     _walk_with_store(tmp_path, monkeypatch, capsys)
-    assert _update_argv(tmp_path)[-1] == '["large-context", "win32"]'
+    assert _update_argv(tmp_path) == ["--source", "world", "g-900-07", "requires_capability",
+                                      "--value-stdin"]
+    assert _update_stdin(tmp_path) == '["large-context", "win32"]'
 
 
 def test_a_failed_routing_write_still_hands_back_and_claims_nothing(tmp_path, monkeypatch, capsys):
@@ -1458,6 +1500,43 @@ def test_a_top_the_wrapper_refuses_for_role_is_passed_by_as_self_abstention(
     assert out[-1] == "CLAIMED g-900-02"
 
 
+@pytest.mark.parametrize("code, rc", [("no_claim", 1), ("cross_lane_refused", 2),
+                                      ("lane_pin_refused", 2)])
+def test_a_top_this_box_or_lane_may_not_claim_is_passed_by_as_self_abstention(
+        tmp_path, monkeypatch, capsys, code, rc):
+    # : a row routed to another agent (cross_lane_refused), outside the lane pinned
+    # for this one (lane_pin_refused) or in an agent queue whose runner claim is on another box
+    # (no_claim) is not this Body's to claim, but the row below it is. claim-top claims that row
+    # instead of ending NO-CLAIM with it untried.
+    got_rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2),
+                                        answers={"g-900-01": _refused(code, rc=rc)})
+    assert got_rc == 0
+    assert claims == [("g-900-01", "world", ""), ("g-900-02", "world", "self-abstention")]
+    assert out[-1] == "CLAIMED g-900-02"
+
+
+def test_a_lower_row_this_box_may_not_claim_keeps_the_code_the_top_set(
+        tmp_path, monkeypatch, capsys):
+    # A refused row below the top passes on the code the top's own refusal set; it sets none.
+    kept = _kept(1) + _kept(2, source="agent") + _kept(3)
+    answers = {"g-900-01": _refused("already_claimed"), "g-900-02": _refused("no_claim")}
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, kept, answers=answers)
+    assert rc == 0
+    assert claims == [("g-900-01", "world", ""), ("g-900-02", "agent", "partner-claim"),
+                      ("g-900-03", "world", "partner-claim")]
+    assert out[-1] == "CLAIMED g-900-03"
+
+
+def test_every_row_this_box_may_not_claim_is_no_claim_naming_each(tmp_path, monkeypatch, capsys):
+    answers = {f"g-900-0{i}": _refused("no_claim") for i in (1, 2)}
+    rc, out, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(1, 2, source="agent"),
+                                    answers=answers)
+    assert rc == 1
+    assert [c[0] for c in claims] == ["g-900-01", "g-900-02"]
+    assert out[-1].startswith("NO-CLAIM every kept row was refused")
+    assert "g-900-01 no_claim" in out[-1] and "g-900-02 no_claim" in out[-1]
+
+
 def test_a_top_the_walk_yielded_needs_no_code_its_census_sanctions_it(tmp_path, monkeypatch, capsys):
     census = {"scorer_top": "g-900-01", "scorer_top_dropped": False, "scorer_top_yielded": True}
     rc, _, _, claims = _claim_top(tmp_path, monkeypatch, capsys, _kept(2, 3), census=census)
@@ -1480,7 +1559,6 @@ def test_the_top_is_claimed_first_and_a_row_keeps_its_own_source(tmp_path, monke
 
 @pytest.mark.parametrize("answer, said", [
     ((2, "", "scorer-sovereignty: you claimed g-900-01 ..."), "aspirations-claim.sh exited 2"),
-    (_refused("cross_lane_refused", rc=2), "cross_lane_refused"),
     (_refused("goal_id_collision"), "goal_id_collision"),
     ((1, "", "aspirations-claim.sh: daemon unreachable"), "aspirations-claim.sh exited 1"),
 ])

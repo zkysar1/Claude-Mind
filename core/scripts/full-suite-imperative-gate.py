@@ -37,7 +37,6 @@ The predicate and the imperative text live in `_full_suite_imperative.py` --
 single source of truth shared with the test suite. Do NOT inline either here.
 """
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -45,8 +44,11 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from hook_helpers import (  # noqa: E402
+    PASS_RESULT,
+    advisory_result,
     approve_no_mutation,
-    emit_deny,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 from _full_suite_imperative import (  # noqa: E402
@@ -62,7 +64,7 @@ from _full_suite_imperative import (  # noqa: E402
 )
 
 
-def emit_advisory(message):
+def advisory(message):
     """Non-blocking advisory on the channel that actually reaches the model.
 
     Field selection is NOT a guess -- it is the shape measured to deliver in
@@ -78,23 +80,13 @@ def emit_advisory(message):
     ordinary test invocation, and a 25-line banner in the terminal each time
     would train a human to stop reading hook output altogether.
     """
-    payload = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "permissionDecisionReason": message,
-            "additionalContext": message,
-        },
-        "systemMessage": message,
-    }
-    sys.stderr.write(
-        "[full-suite-imperative] read the VERDICT line first; never pipe the "
-        "runner. (.claude/rules/run-full-suite-after-deep-code.md)\n"
-    )
-    print(json.dumps(payload))
+    exit_code, out, _ = advisory_result(message)
+    return (exit_code, out,
+            "[full-suite-imperative] read the VERDICT line first; never pipe the "
+            "runner. (.claude/rules/run-full-suite-after-deep-code.md)\n")
 
 
-def no_change_refusal(payload, command):
+def no_change_refusal(payload, command, env):
     """The refusal text when `command` is a worker Body starting the Mind full suite
     in a checkout with no framework change of its own; None for every other
     command, and for every question git or the command text cannot answer."""
@@ -103,51 +95,54 @@ def no_change_refusal(payload, command):
     plan = launch_plan(command)
     if plan is None:
         return None
-    cwd = payload.get("cwd") or os.environ.get("PROJECT_ROOT")
+    cwd = payload.get("cwd") or env.get("PROJECT_ROOT")
     tree = runner_dir(plan, cwd)
     if tree is None or framework_change_state(tree) is not False:
         return None
     return NO_CHANGE_REFUSAL
 
 
-def main():
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. The one refusal
+    asks git, run by this process, about the checkout the payload names."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     command = tool_input.get("command")
     if not isinstance(command, str) or not command.strip():
-        approve_no_mutation()
+        return PASS_RESULT
 
     # Before the advisory's own override: that token silences a banner and must
     # not also wave through a refusal it was never written for.
     try:
-        refusal = no_change_refusal(payload, command)
+        refusal = no_change_refusal(payload, command, env)
     except Exception:
         refusal = None
     if refusal:
-        sys.stderr.write(
-            "[full-suite-imperative] refused: a worker's Mind full suite with no "
-            "framework change of its own (%s lets it run)\n" % NO_CHANGE_OVERRIDE
-        )
-        emit_deny(refusal)
+        exit_code, out, _ = deny_result(refusal)
+        return (exit_code, out,
+                "[full-suite-imperative] refused: a worker's Mind full suite with no "
+                "framework change of its own (%s lets it run)\n" % NO_CHANGE_OVERRIDE)
 
     if OVERRIDE_TOKEN in command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     families = matched_families(command)
     if not families:
-        approve_no_mutation()
+        return PASS_RESULT
 
-    emit_advisory(build_message(families))
-    sys.exit(0)
+    return advisory(build_message(families))
+
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

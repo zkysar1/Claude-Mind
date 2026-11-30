@@ -320,7 +320,8 @@ CASES = [
     # bare positional fails LOUDLY today. The two documented
     # `tree-find-node.sh {artifact_or_topic}` sites (coordination.md:184,
     # aspirations-all-blocked/SKILL.md:122) are therefore ALREADY broken and are
-    # NOT newly broken by this arm — measured rc=1 before and after.
+    # NOT newly broken by this arm — measured rc=1 before and after. (Both docs
+    # have named --text since .)
     #
     # Caller scan BEFORE the refusal (the goal's load-bearing ordering), with
     # the Bash:-aware predicate this same goal fixed one unit earlier:

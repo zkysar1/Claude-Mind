@@ -53,6 +53,22 @@ only a fresh /start reopens); a missed one costs one more phantom until the
 next SessionStart. This is also the definition the telemetry reaper's
 SID-granular open question (g-115-1364 / g-115-5114) can share.
 
+ZAKCODE BOXES (2026-11-29). Zak-Code writes no `<config>/sessions/` entry, so on
+its boxes condition 2 never held and every pass closed nothing: measured that day
+on the zc boxes, eight sessions ended by /clear restarts still read active or
+parked, their WM unstaged. Its harness keeps its own registry instead (Zak-Code
+src/zakcode/session/status_file.py): `<ZAKCODE_HOME>/status/<sid>.json` for the
+ONE top-level session a process runs, `updated_at` refreshed every 30 s by a
+daemon thread, rewritten `exited` at a normal exit, and MOVED to the new sid's
+name when /clear or /resume swaps the session. /clear keeps the pid, so a pid says
+nothing there; that file is the record. On it a session is live while its file
+reads a state other than `exited` refreshed within ZAKCODE_STALE_SECONDS; absent,
+`exited` or stale is gone. A pass uses ONE registry: Claude Code's when it vouches
+for the current session, else Zak-Code's when that one does. Condition 3 then
+looks for the transcript under the same harness
+(`<ZAKCODE_HOME>/transcripts/<sid>.jsonl`), so a session that ran under the other
+harness is held `no-transcript`. Conditions 1 and 4 to 7 are unchanged.
+
 WIRING. sessionstart-orchestrator.sh Step 2.8 calls `--hook` with the
 SessionStart payload on stdin. The hook path does only a cheap local scan; when
 there is a candidate it spawns `--run` DETACHED (the housekeeping-tick pattern),
@@ -95,6 +111,11 @@ BOOT_MARGIN_SECONDS = 60.0
 # How long --run waits for this session's own registry entry (the positive
 # control) before giving up and closing nothing.
 AUTHORITY_WAIT_SECONDS = 20.0
+# Zak-Code's own readers call a status file stale after 120 s (status_file.py
+# STALE_THRESHOLD_SECONDS; the refresher writes every 30 s). This pass waits five
+# times that before reading stale as gone, because a wrong close is the
+# unrecoverable direction, and QUIET_MINUTES must still pass on top of it.
+ZAKCODE_STALE_SECONDS = 600.0
 
 LIVE, DEAD, UNKNOWN = "live", "dead", "unknown"
 
@@ -209,6 +230,11 @@ def entry_liveness(entry: dict, *, boot_epoch: Optional[float],
     """LIVE / DEAD / UNKNOWN for one registry entry. UNKNOWN is treated as live
     by every caller — it exists as its own value only so a held session reports
     WHY it was held."""
+    zc = entry.get("zakcodeLiveness")
+    if zc is not None:
+        # Judged by staleness when it was read (read_zakcode_registry); the pid
+        # rules below must never see it, because /clear keeps the pid.
+        return zc if zc in (LIVE, DEAD, UNKNOWN) else UNKNOWN
     pid = entry.get("pid")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return UNKNOWN
@@ -252,6 +278,59 @@ def transcript_mtime(config_dir: Path, sid: str) -> Optional[float]:
     except OSError:
         pass
     return None
+
+
+def zakcode_home() -> Optional[Path]:
+    """Zak-Code's config home when this box runs Zak-Code, else None.
+
+    ZAKCODE_HOME (the zc boxes set /etc/zakcode) or ~/.zakcode, which is the
+    harness's own resolution (zakcode config.zakcode_home). None unless it holds a
+    status/ dir, so a box that never ran Zak-Code reads no second registry."""
+    env = (os.environ.get("ZAKCODE_HOME") or "").strip()
+    home = Path(env).expanduser() if env else Path.home() / ".zakcode"
+    return home if (home / "status").is_dir() else None
+
+
+def _zakcode_verdict(doc: dict, now: float) -> str:
+    if doc.get("state") == "exited":
+        return DEAD
+    try:
+        stamp = _dt.datetime.strptime(str(doc.get("updated_at")), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return UNKNOWN
+    age = now - stamp.replace(tzinfo=_dt.timezone.utc).timestamp()
+    return DEAD if age > ZAKCODE_STALE_SECONDS else LIVE
+
+
+def read_zakcode_registry(home: Path, now: float) -> "tuple[List[dict], int]":
+    """(entries, unreadable_count) from Zak-Code's status files. Each entry
+    carries its verdict as `zakcodeLiveness`, which entry_liveness returns as
+    given. An unreadable file is COUNTED, as in read_registry."""
+    entries: List[dict] = []
+    bad = 0
+    try:
+        files = sorted((home / "status").glob("*.json"))
+    except OSError:
+        return entries, 1
+    for p in files:
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            bad += 1
+            continue
+        sid = doc.get("session") if isinstance(doc, dict) else None
+        if not isinstance(sid, str) or not sid:
+            bad += 1
+            continue
+        entries.append({"sessionId": sid, "zakcodeLiveness": _zakcode_verdict(doc, now)})
+    return entries, bad
+
+
+def zakcode_transcript_mtime(home: Path, sid: str) -> Optional[float]:
+    try:
+        return (home / "transcripts" / f"{sid}.jsonl").stat().st_mtime
+    except OSError:
+        return None
 
 
 def newest_mtime(root: Path) -> Optional[float]:
@@ -327,12 +406,16 @@ def late_close_pass(project_root: Optional[Path] = None, current_sid: str = "", 
                     registry_reader: Optional[Callable[[], "tuple[List[dict], int]"]] = None,
                     host: Optional[str] = None, machine_ids: Optional[set] = None,
                     uid: Optional[int] = None,
-                    authority_wait_seconds: float = 0.0) -> Dict:
+                    authority_wait_seconds: float = 0.0,
+                    zakcode_dir: Optional[Path] = None) -> Dict:
     """One pass over this box's candidate (active or parked) manifests. Never raises; returns a
     summary naming every close and the reason every other candidate was held.
 
     The keyword seams exist for the hermetic tests; production passes none and
-    gets the real registry, process table, boot estimate and identities."""
+    gets the real registry, process table, boot estimate and identities.
+    `zakcode_dir` is the one exception: main() resolves it, and a caller that
+    passes none reads no Zak-Code registry at all (guard-2478: a new external read
+    must not reach every existing caller's real filesystem by default)."""
     pr = project_root or PROJECT_ROOT
     cfg = config_dir or claude_config_dir()
     proc = proc or Proc()
@@ -344,6 +427,8 @@ def late_close_pass(project_root: Optional[Path] = None, current_sid: str = "", 
     if uid is None and hasattr(os, "getuid"):
         uid = os.getuid()
     reader = registry_reader or (lambda: read_registry(cfg))
+    zc_reader = ((lambda: read_zakcode_registry(zakcode_dir, now))
+                 if zakcode_dir is not None else None)
     kw = {"boot_epoch": boot_epoch, "pid_domain": pid_domain, "proc": proc}
     summary: Dict = {"current_sid": current_sid, "dry_run": dry_run,
                      "scanned": 0, "authoritative": False, "authority": None,
@@ -376,34 +461,55 @@ def late_close_pass(project_root: Optional[Path] = None, current_sid: str = "", 
             summary["authority"] = "ok-nothing-to-close"
             return summary
 
-        def authority() -> "tuple[Optional[List[dict]], str]":
+        def authority(only: Optional[str] = None
+                      ) -> "tuple[Optional[List[dict]], str, Optional[str]]":
+            """(entries, why, registry) of the ONE registry that vouches for the
+            current session; `only` pins the re-read to the registry chosen."""
             if not current_sid:
-                return None, "no-current-sid"
-            entries, bad = reader()
-            if bad:
-                return None, f"registry-unreadable:{bad}"
-            if sid_liveness(current_sid, entries, **kw) != LIVE:
-                return None, "current-session-not-live-in-registry"
-            return entries, "ok"
+                return None, "no-current-sid", None
+            reasons = []
+            if only in (None, "claude"):
+                entries, bad = reader()
+                if bad:
+                    reasons.append(f"registry-unreadable:{bad}")
+                elif sid_liveness(current_sid, entries, **kw) == LIVE:
+                    return entries, "ok", "claude"
+                else:
+                    reasons.append("current-session-not-live-in-registry")
+            if zc_reader is not None and only in (None, "zakcode"):
+                entries, bad = zc_reader()
+                if bad:
+                    reasons.append(f"zakcode-registry-unreadable:{bad}")
+                elif sid_liveness(current_sid, entries, **kw) == LIVE:
+                    return entries, "ok", "zakcode"
+                else:
+                    reasons.append("current-session-not-live-in-zakcode-registry")
+            return None, ";".join(reasons), None
 
-        entries, why = authority()
+        entries, why, registry = authority()
         deadline = time.time() + max(0.0, authority_wait_seconds)
         while entries is None and time.time() < deadline:
             time.sleep(1.0)
-            entries, why = authority()
+            entries, why, registry = authority()
         summary["authority"] = why
         if entries is None:
             summary["held"] = [{"agent": a, "sid": s, "reason": why}
                                for a, s, _d, _t in cands]
             return summary
         summary["authoritative"] = True
+        summary["registry"] = registry
+        if registry == "zakcode":
+            t_lookup = lambda s: zakcode_transcript_mtime(zakcode_dir, s)  # noqa: E731
+        else:
+            t_lookup = lambda s: transcript_mtime(cfg, s)  # noqa: E731
         bm = None
         for agent, sid, sdir, text in cands:
             try:
                 reason = _hold_reason(agent, sid, sdir, text, pr, cfg, entries,
-                                      now, host, machine_ids, uid, kw)
+                                      now, host, machine_ids, uid, kw,
+                                      t_lookup=t_lookup)
                 if reason is None:
-                    fresh, why2 = authority()
+                    fresh, why2, _r = authority(only=registry)
                     if fresh is None:
                         reason = f"registry-changed:{why2}"
                     elif sid_liveness(sid, fresh, **kw) != DEAD:
@@ -431,8 +537,9 @@ def late_close_pass(project_root: Optional[Path] = None, current_sid: str = "", 
 
 
 def _hold_reason(agent, sid, sdir, text, pr, cfg, entries, now, host,
-                 machine_ids, uid, kw) -> Optional[str]:
-    """None when every condition for abandoned holds, else the first failure."""
+                 machine_ids, uid, kw, t_lookup=None) -> Optional[str]:
+    """None when every condition for abandoned holds, else the first failure.
+    `t_lookup(sid)` finds the transcript under the registry's own harness."""
     m = _MACHINE_ID_RE.search(text)
     if m and m.group(1).strip() and m.group(1).strip() not in machine_ids:
         return "foreign-machine"
@@ -451,7 +558,7 @@ def _hold_reason(agent, sid, sdir, text, pr, cfg, entries, now, host,
                 return "foreign-owner"
         except OSError:
             return "session-dir-unreadable"
-    t_mtime = transcript_mtime(cfg, sid)
+    t_mtime = t_lookup(sid) if t_lookup is not None else transcript_mtime(cfg, sid)
     if t_mtime is None:
         return "no-transcript"
     verdict = sid_liveness(sid, entries, **kw)
@@ -516,7 +623,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     summary = late_close_pass(
         current_sid=sid, dry_run=args.dry_run,
         boot_epoch=box_boot_epoch(), pid_domain=this_pid_domain(),
-        authority_wait_seconds=args.authority_wait)
+        authority_wait_seconds=args.authority_wait,
+        zakcode_dir=zakcode_home())
     summary["ts"] = _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     print(json.dumps(summary, sort_keys=True))
     return 0

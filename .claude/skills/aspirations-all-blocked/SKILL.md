@@ -123,8 +123,8 @@ FOR EACH review_msg NOT from this agent:
         #     Bash: goal-selector.sh blocked
         #     Scan blocked goals for any whose blocked_by or description
         #     references the same artifact/file/module touched by this change.
-        # Q3: Does this change invalidate existing tree knowledge or active hypotheses?
-        #     Bash: tree-find-node.sh {artifact_or_topic}
+        # Q3: Does it invalidate tree knowledge or active hypotheses?
+        #     Bash: tree-find-node.sh --text "{artifact_or_topic}"
         #     Bash: pipeline-read.sh --stage active
         #     Check if any tree nodes reference the changed artifact with
         #     facts that are now stale, or if active hypotheses assumed the

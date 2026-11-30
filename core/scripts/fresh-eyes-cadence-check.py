@@ -230,6 +230,92 @@ def newest_reconcilable_report(reports_dir: Path, report_glob: str, slot_epoch: 
     return newest, iso_ts
 
 
+# Artifact corroboration (). A cadence stamp CLAIMS the ritual ran,
+# and a write with no ritual behind it silently consumes the whole review window
+# (measured: a test whose writes reached the live stores advanced both stamps
+# with no ritual run). A real ritual also leaves its staged briefing in temp/
+# (this box only) and, from its closing board step, a completion post on the
+# general board tagged `artifact_tag` (visible from every box). A stamp older
+# than the window with neither is not a firing, so the failure costs one extra,
+# visible run instead of a lost review. Measured 2026-11-28 over 30 days: of 369
+# review and program decision posts, 365 had their completion post within 4h
+# (largest gap 219 min). Only "absent" changes the gate's answer: every doubt
+# is "unmeasured" and the stamp is trusted, because a failed read must never look
+# like a missing artifact (the guard-1091 class).
+ARTIFACT_WINDOW_HOURS = 6.0   # a completion post may trail its stamp by this much
+ARTIFACT_LEAD_HOURS = 2.0     # the briefing, or an early post, precedes the stamp
+ARTIFACT_MAX_AGE_DAYS = 30    # older stamps are trusted: no board read that far back
+
+
+def _board_posts(hours: int) -> list:
+    """General-board posts from the last `hours` hours, via the daemon (JSONL)."""
+    out = _rt.rt_call(
+        "GET", "/v1/board/read",
+        query={"channel": "general", "since": f"{hours}h", "json": "1"},
+    )
+    posts = []
+    for line in (out or "").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            posts.append(row)
+    return posts
+
+
+def stamp_artifact_state(stamp, agent, artifact_tag: str, report_glob):
+    """Return (state, detail) for a cadence stamp: did the ritual it claims run?
+
+    state is "present", "absent" or "unmeasured". `agent` is who the stamp says
+    ran the ritual (this agent for a working-memory stamp, `fired_by` for the
+    shared one); None accepts a completion post by any agent."""
+    if not isinstance(stamp, dict):
+        return "unmeasured", "no stamp"
+    if stamp.get("auto_reconciled"):
+        return "present", "re-stamped from a staged briefing"  # 
+    epoch = _parse_iso_epoch(stamp.get("timestamp"))
+    if epoch is None:
+        return "unmeasured", "no real timestamp"  # e.g. the seed-stagger marker
+    age_hours = (datetime.now().timestamp() - epoch) / 3600.0
+    if not ARTIFACT_WINDOW_HOURS <= age_hours <= ARTIFACT_MAX_AGE_DAYS * 24:
+        return "unmeasured", f"stamp age {age_hours:.1f}h is outside the checked range"
+    lead = ARTIFACT_LEAD_HOURS * 3600
+    window = ARTIFACT_WINDOW_HOURS * 3600
+    if agent and report_glob:
+        temp = _paths.agent_dir(agent) / "temp"
+        for folder in (temp, temp / "drained"):
+            for path in folder.glob(report_glob) if folder.is_dir() else ():
+                when = _report_filename_epoch(path.name)
+                # A briefing is written before its stamp, never long after it.
+                if when is not None and -lead <= when - epoch <= 600:
+                    return "present", f"staged briefing {path.name}"
+    try:
+        posts = _board_posts(int(age_hours + ARTIFACT_LEAD_HOURS) + 48)
+    except Exception as exc:  # noqa: BLE001 - an unreadable board proves nothing
+        return "unmeasured", f"board read failed: {exc}"
+    dated = []
+    for post in posts:
+        when = _parse_iso_epoch(post.get("timestamp"))
+        if when is not None:
+            dated.append((when, post))
+    for when, post in dated:
+        if (artifact_tag in (post.get("tags") or [])
+                and (not agent or post.get("author") == agent)
+                and -lead <= when - epoch <= window):
+            return "present", f"board post {post.get('id')}"
+    # Positive control: absence counts only when the read reaches past BOTH ends
+    # of the window, so a frozen or truncated copy of the board proves nothing.
+    if not (any(when < epoch - lead for when, _ in dated)
+            and any(when > epoch + window for when, _ in dated)):
+        return "unmeasured", "the board read does not span the stamp's window"
+    return "absent", (
+        f"no staged briefing here and no {artifact_tag} post by "
+        f"{agent or 'any agent'} from {ARTIFACT_LEAD_HOURS:g}h before it to "
+        f"{ARTIFACT_WINDOW_HOURS:g}h after it"
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--verbose", action="store_true")
@@ -325,6 +411,9 @@ def main() -> int:
         return 1
     slot_name = str(slot_name)
     goal_cadence = int(fe.get("goal_cadence", 25))
+    report_glob = fe.get("report_glob")
+    # The completion-post tag that proves a stamp was a real firing ().
+    artifact_tag = fe.get("artifact_tag")
 
     # Goal-count cadence (the single source of truth)
     current = count_completed_goals()
@@ -472,6 +561,19 @@ def main() -> int:
                 file=sys.stderr,
             )
         return 1
+    # Per-agent artifact check (). It runs only where this stamp is
+    # what would make the gate noop, and only when the agent whose stamp it is
+    # can be named. A stamp with no ritual behind it is treated as not-a-firing.
+    me = os.environ.get("MIND_AGENT", "")
+    if artifact_tag and me and diff < goal_cadence:
+        state, detail = stamp_artifact_state(last, me, artifact_tag, report_glob)
+        if state == "absent":
+            print(
+                f"fresh-eyes-cadence-check: {slot_name} stamp "
+                f"{last.get('timestamp')} is not a firing ({detail}) - treating "
+                f"the ritual as due [g-115-6065]"
+            )
+            diff = goal_cadence
     if diff >= goal_cadence:
         #  team-aware gate: shared-resource rituals (tree, program)
         # have ONE time series, but the per-agent WM slot above never sees a
@@ -619,15 +721,29 @@ def main() -> int:
                         )
                     return 1
                 if team_diff < goal_cadence:
-                    if not args.verbose:
-                        print(
-                            f"fresh-eyes-cadence-check: noop (block={args.config_block}, "
-                            f"per-agent diff={diff}>=cadence={goal_cadence} but team-aware "
-                            f"gate: world diff={team_diff} since team fire by "
-                            f"{(team or {}).get('fired_by', 'unknown')} at "
-                            f"{(team or {}).get('timestamp', '?')} < cadence) [g-115-1388]"
-                        )
-                    return 1
+                    # : the shared stamp suppresses every agent, so it
+                    # must show the ritual its fired_by claims.
+                    state, detail = "unmeasured", ""
+                    if artifact_tag:
+                        by = (team or {}).get("fired_by")
+                        state, detail = stamp_artifact_state(
+                            team, None if by == "unknown" else by,
+                            artifact_tag, report_glob)
+                    if state != "absent":
+                        if not args.verbose:
+                            print(
+                                f"fresh-eyes-cadence-check: noop (block={args.config_block}, "
+                                f"per-agent diff={diff}>=cadence={goal_cadence} but team-aware "
+                                f"gate: world diff={team_diff} since team fire by "
+                                f"{(team or {}).get('fired_by', 'unknown')} at "
+                                f"{(team or {}).get('timestamp', '?')} < cadence) [g-115-1388]"
+                            )
+                        return 1
+                    print(
+                        f"fresh-eyes-cadence-check: shared stamp "
+                        f"shared_cadences.{slot_name} {(team or {}).get('timestamp')} "
+                        f"is not a firing ({detail}) - ignored [g-115-6065]"
+                    )
         #  min_session_goals gate: world-goal completions tick every
         # agent's cadence counter, but per-agent rituals (Self briefing, felt-
         # sense lanes 1-6) need session-scoped data to do real work. When the
@@ -659,7 +775,6 @@ def main() -> int:
         # The slot write mirrors the seed-stagger path above (wm.py set); on write
         # failure we fall through to fire (re-running the review is safe and
         # self-heals via Phase 8 record-tick — better than silently suppressing).
-        report_glob = fe.get("report_glob")
         slot_epoch = _parse_iso_epoch(last.get("timestamp")) if report_glob else None
         if report_glob and slot_epoch is not None:
             agent = os.environ.get("MIND_AGENT", "")

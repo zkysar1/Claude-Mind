@@ -59,6 +59,12 @@ export MIND_AGENT="$AGENT"
 AGENT_DIR="$(agent_dir "$AGENT")"
 SESS="$AGENT_DIR/session"
 PY="$SCRIPT_DIR/recovery_yank.py"
+# Hand python native paths (): state-mismatch-landing.sh runs this with MSYS_NO_PATHCONV=1
+# inherited, so the /c/... form is not converted, python cannot open the helpers, and every gate below
+# reads that as "preconditions not met" or "nothing to record". Converted per site, not by sourcing
+# _platform.sh: the session binding is read before this point. No cygpath off Windows.
+_PY_SD="$SCRIPT_DIR"
+if command -v cygpath >/dev/null 2>&1; then PY="$(cygpath -m "$PY")"; _PY_SD="$(cygpath -m "$SCRIPT_DIR")"; fi
 if command -v timeout >/dev/null 2>&1; then TMO="timeout 45"; else TMO=""; fi
 log() { echo "[recovery-yank-reverse] $*" >&2; }
 # Dotted-key extractor over JSON on stdin (guard-165: the key rides in ENV, never
@@ -145,7 +151,7 @@ rm -f "$SESS/running-session-id.pre-reverse" "$SESS/latest-session-id.pre-revers
 rec="$(python3 "$PY" record-reversal --agent "$AGENT" --sid "$SID" ${NOW:+--now "$NOW"} 2>/dev/null)" \
     || log "record-reversal failed — state restored but the yank_reversed audit entry is missing"
 marker="$(printf '%s' "${rec:-}" | json_field team_state_marker)"
-python3 "$SCRIPT_DIR/stop-reason-record.py" --clear --agent "$AGENT" >/dev/null 2>&1 || true
+python3 "$_PY_SD/stop-reason-record.py" --clear --agent "$AGENT" >/dev/null 2>&1 || true
 if [ -n "$marker" ] && [ -f "$SCRIPT_DIR/team-state-update.sh" ]; then
     $TMO bash "$SCRIPT_DIR/team-state-update.sh" --field "agent_status.$AGENT.last_recovery" --value "$marker" >/dev/null 2>&1 || true
 fi

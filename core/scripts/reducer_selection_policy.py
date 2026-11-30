@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import re
 from typing import Optional
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
@@ -102,12 +103,15 @@ def _parse_ts(value) -> Optional[datetime.datetime]:
 
 
 def live_worker_count(team_state: dict, now: datetime.datetime,
-                      fresh_hours: float, exclude_sid: Optional[str] = None) -> dict:
+                      fresh_hours: float, exclude_sid: Optional[str] = None,
+                      agent: Optional[str] = None) -> dict:
     """Count in_flight_bodies rows across ALL agents with a FRESH claim.
 
     ALL agents, not just this one: every Body in the fleet selects from the same
     `world/aspirations.jsonl`, so every live Body is competition for an ordinary
-    goal regardless of which agent it belongs to.
+    goal regardless of which agent it belongs to. `agent` narrows the count to
+    that agent's own Bodies, the only workers that can take a row only it may
+    claim (g-115-16562).
 
     FRESHNESS IS LOAD-BEARING AND THE GOAL SAYS SO -- "minus stale rows for
     terminal goals". Measured 2026-09-03 on the live board: bravo carried an
@@ -135,7 +139,9 @@ def live_worker_count(team_state: dict, now: datetime.datetime,
     cutoff = None
     if isinstance(fresh_hours, (int, float)) and fresh_hours > 0:
         cutoff = now - datetime.timedelta(hours=float(fresh_hours))
-    for _agent, row in sorted(agents.items()):
+    for name, row in sorted(agents.items()):
+        if agent is not None and name != agent:
+            continue
         bodies = (row or {}).get("in_flight_bodies")
         if not isinstance(bodies, dict):
             continue
@@ -230,6 +236,28 @@ def is_reducer_only_row(row: dict, skill_is_reducer_only: bool = False) -> bool:
     if str(row.get("executable_by_role") or "").strip().lower() == ROLE_REDUCER:
         return True
     return bool(skill_is_reducer_only)
+
+
+def is_agent_only_row(row: dict, agent_name: str) -> bool:
+    """Is this a row only `agent_name`'s own Bodies can claim, and not just let go?
+
+    True for a row routed to that agent by name and for a row in that agent's own
+    queue, which peers' workers do not normally see. The caller still applies the
+    claim path's routing test. When the agent runs no live Body of its own the reducer
+    is the only taker, so the floor lets such a row compete for its slot
+    (g-115-16562: five HIGH rows routed only to such a reducer had waited 24-35 h
+    while the floor promoted reducer-only rows over them).
+
+    A row with a recent not-due, locus or other release is excluded: promoting it
+    would hand the reducer straight back a row that was just let go.
+    """
+    if not isinstance(row, dict) or not agent_name:
+        return False
+    if (row.get("not_due_release_at") or row.get("locus_release_boxes")
+            or row.get("other_release_boxes")):
+        return False
+    return (str(row.get("intended_agent") or "").strip() == agent_name
+            or row.get("source") == "agent")
 
 
 #: How long a role release keeps a goal out of the selector's hoists, in hours.
@@ -362,14 +390,26 @@ def _release_boxes(release_negatives, now, window_hours, kind) -> "list[str]":
 #: How long a not-due release keeps a goal out of a worker's walk, in hours. Measured
 #: 2026-11-24 over 7 days of release_negatives (411 not-due releases of non-recurring
 #: goals): 72 were followed by another claim within 2 h and 53 of those ended not-due
-#: again. Two hours drops those 53 claims and delays 19 productive pick-ups and 4
-#: completions by at most 2 h; six hours would drop 39 more and delay 12 completions.
-NOT_DUE_RELEASE_WINDOW_HOURS = 2.0
+#: again. Two hours dropped those 53 claims and delayed 19 productive pick-ups and 4
+#: completions by at most 2 h; six hours would have dropped 39 more and delayed 12.
+#: Raised to 12 h on 2026-11-29: that count weighed every dropped claim alike, and a claim
+#: is not cheap on a slow Body. From 11-26 to 11-29 the zakcode Bodies held each goal they
+#: then released not-due for a median 3.8 h (144 of their 959 active hours), and 27 of
+#: those 31 goals had been released not-due before. A 12 h hold would have spared them 11
+#: such re-claims (61 h) and 8 more claims of the same goals that ended in a hand-back or
+#: a partial release (54 h), against 4 of their closes held back by at most 12 h; over the
+#: whole fleet, by release time, 177 not-due re-releases against 43 closes. A held-back
+#: close still lands; the hours of a claim that would end not-due go to another goal.
+NOT_DUE_RELEASE_WINDOW_HOURS = 12.0
+
+#: A precondition id as a release reason cites it ("... waits for the TURN; wait pc-g2710-turn").
+_PRECONDITION_ID = re.compile(r"\bpc-[A-Za-z0-9_-]+")
 
 
 def latest_not_due_release_at(release_negatives, now: datetime.datetime,
                               window_hours: float = NOT_DUE_RELEASE_WINDOW_HOURS, *,
-                              recurring: bool = False, deferred_until=None
+                              recurring: bool = False, deferred_until=None,
+                              precondition_ids=()
                               ) -> Optional[str]:
     """The `at` of the newest `kind: not-due` release inside the window, else None.
 
@@ -384,11 +424,22 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     latest_role_release_at, so it ages out, and read for EVERY box: whether a goal is
     due does not depend on the box asking.
 
-    Not for a RECURRING goal: its schedule decides when it is due, and a 2 h hold could
+    Not for a RECURRING goal: its schedule decides when it is due, and a 12 h hold could
     skip an occurrence of a short-interval one. Not when `deferred_until` is at or
     after the release: that is the releaser's own time gate, which the selector's time
     gate keeps while it is ahead and gives up the moment it passes. A deferred_until
     from before the release is a lapsed gate, not a choice, and does not count.
+
+    Not when the newest release's reason cites one of the goal's own precondition ids
+    (`precondition_ids`, from verification.preconditions): that release is paired with
+    a gate the selector evaluates, which keeps the goal out while the gate holds and
+    offers it the moment the gate passes, so the hold would only delay the step the gate
+    opened. Measured 2026-11-29: of 180 re-releases inside 12 h before the hold shipped,
+    95 followed a release that cited its goal's own precondition, and at 20:05 nine of
+    the 16 goals the zakcode walks dropped were such goals, two of them HIGH PR goals:
+    a row reaches a walk only when its preconditions pass (collect_candidates), so each
+    of the nine was held after its own gate had passed. A cited id the goal does not
+    carry, or a reason that cites none, pairs nothing.
 
     Only `kind` exactly `not-due` counts. An entry whose `at` does not parse is
     skipped, never counted. guard-487 asks a suppression gate to fail closed, but a
@@ -399,7 +450,7 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     if recurring or not isinstance(release_negatives, list):
         return None
     cutoff = now - datetime.timedelta(hours=float(window_hours))
-    newest_ts, newest_at = None, None
+    newest_ts, newest = None, None
     for entry in release_negatives:
         if not isinstance(entry, dict):
             continue
@@ -409,13 +460,16 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
         if ts is None or ts < cutoff:
             continue
         if newest_ts is None or ts > newest_ts:
-            newest_ts, newest_at = ts, entry.get("at")
+            newest_ts, newest = ts, entry
     if newest_ts is None:
         return None
     chosen = _parse_ts(deferred_until)
     if chosen is not None and chosen >= newest_ts:
         return None
-    return newest_at
+    cited = {m.rstrip("-_") for m in _PRECONDITION_ID.findall(str(newest.get("reason") or ""))}
+    if cited & {str(p) for p in (precondition_ids or ()) if p}:
+        return None
+    return newest.get("at")
 
 
 #: How long a box's own `other` release keeps that goal out of the SAME box's walk, in

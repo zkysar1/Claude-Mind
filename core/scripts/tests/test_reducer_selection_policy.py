@@ -836,13 +836,13 @@ def _routed(*specs):
             for i, (g, r, ia) in enumerate(specs)]
 
 
-def _floor_as(monkeypatch, agent, rows, prior_hoist=False):
-    """The floor as `agent`'s reducer with five live alpha Bodies. agent_dir is
-    read only for its NAME: _reducer_policy_inputs is stubbed, so nothing on disk
-    is touched."""
+def _floor_as(monkeypatch, agent, rows, prior_hoist=False, team_state=None):
+    """The floor as `agent`'s reducer with five live alpha Bodies unless
+    `team_state` says otherwise. agent_dir is read only for its NAME:
+    _reducer_policy_inputs is stubbed, so nothing on disk is touched."""
     monkeypatch.setattr(gs, "_reducer_policy_inputs",
                         lambda agent_dir: (None, SID, SID))
-    monkeypatch.setattr(gs, "_load_team_state_cached", lambda: _team_state(
+    monkeypatch.setattr(gs, "_load_team_state_cached", lambda: team_state or _team_state(
         *[("alpha", f"s{i}", 1) for i in range(5)]))
     monkeypatch.setattr(gs, "REDUCER_SELECTION_CONFIG", dict(R.DEFAULTS))
     return gs.apply_reducer_only_floor(
@@ -935,3 +935,104 @@ def test_the_diary_row_carries_the_exclusion_on_every_reducer_call(
         {"goal_id": "g-306-284", "intended_agent": "alpha"}]
     assert seen[1]["reducer_selection_policy"]["picked"] is None
     assert "unclaimable=1" in seen[1]["content"]
+
+
+# ─── agent-only rows while the agent runs no Body of its own () ───
+#
+# The threshold counts every agent's workers, but a row routed only to this agent
+# has none of them as a taker: measured 2026-11-29, five HIGH rows routed to a
+# reducer with no Bodies waited 24-35 h while the floor promoted reducer-only rows
+# over them. These pin both directions.
+
+
+def _starved(ia="zeta", source="world", **extra):
+    """A higher-scored ordinary row above a lower-scored reducer-only row."""
+    ordinary = {"goal_id": "g-9-1", "skill": None, "executable_by_role": None,
+                "intended_agent": ia, "source": source, "score": 12.0, **extra}
+    reducer = {"goal_id": "g-9-2", "skill": None, "executable_by_role": "reducer",
+               "intended_agent": "either", "source": "world", "score": 9.0}
+    return [ordinary, reducer]
+
+
+def test_a_row_only_this_reducer_can_claim_is_not_displaced_by_the_floor(
+        monkeypatch, _pinned_roster):
+    seen = _record_sink(monkeypatch)
+    rows = _starved()
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked is not None and picked["goal_id"] == "g-9-1"
+    assert rows[0]["goal_id"] == "g-9-1"
+    assert status["own_live_workers"] == 0 and status["agent_only_nominees"] == 1
+    record = seen[0]["reducer_selection_policy"]
+    assert record["own_live_workers"] == 0 and record["agent_only_nominees"] == 1
+
+
+def test_a_row_anyone_can_claim_still_gets_the_reducer_only_hoist(
+        monkeypatch, _pinned_roster):
+    """The control: the same pool with intended_agent either. Workers can take
+    that row, so the floor promotes the reducer-only row as before."""
+    rows = _starved(ia="either")
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked is not None and picked["goal_id"] == "g-9-2"
+    assert rows[0]["goal_id"] == "g-9-2"
+    assert status["agent_only_nominees"] == 0
+
+
+@pytest.mark.parametrize("own_row, expected", [
+    (("zeta", "z1", 1), "g-9-2"),    # a live Body of its own can take the row
+    (("zeta", "z1", 30), "g-9-1"),   # a stale row is not a live Body
+    (("zeta", SID, 1), "g-9-1"),     # the reducer's own row is not a worker
+])
+def test_only_a_live_worker_body_of_its_own_keeps_the_old_nominee_set(
+        monkeypatch, _pinned_roster, own_row, expected):
+    team = _team_state(*[("alpha", f"s{i}", 1) for i in range(5)], own_row)
+    picked, _status = _floor_as(monkeypatch, "zeta", _starved(), team_state=team)
+    assert picked is not None and picked["goal_id"] == expected
+
+
+def test_a_row_in_the_agents_own_queue_counts_as_its_own(monkeypatch, _pinned_roster):
+    picked, status = _floor_as(monkeypatch, "zeta", _starved(ia=None, source="agent"))
+    assert picked["goal_id"] == "g-9-1" and status["agent_only_nominees"] == 1
+
+
+def test_a_row_routed_away_is_never_an_agent_only_nominee(monkeypatch, _pinned_roster):
+    picked, status = _floor_as(monkeypatch, "zeta", _starved(ia="alpha", source="agent"))
+    assert picked["goal_id"] == "g-9-2" and status["agent_only_nominees"] == 0
+
+
+@pytest.mark.parametrize("marker, value", [
+    ("not_due_release_at", "2026-09-03T11:00:00"),
+    ("locus_release_boxes", ["box-1"]),
+    ("other_release_boxes", ["box-1"]),
+])
+def test_a_just_released_row_is_not_handed_back(monkeypatch, _pinned_roster,
+                                               marker, value):
+    picked, status = _floor_as(monkeypatch, "zeta", _starved(**{marker: value}))
+    assert picked["goal_id"] == "g-9-2" and status["agent_only_nominees"] == 0
+
+
+def test_the_emitted_row_carries_what_the_agent_only_test_reads(
+        monkeypatch, _pinned_roster):
+    """guard-920 / guard-5921: drive the REAL emitter for routing and source."""
+    gs._ACTIVE_DIRECTIVES = []
+    rows = []
+    for gid, ia, role, source in (("g-9-1", "zeta", None, "world"),
+                                  ("g-9-3", None, None, "agent"),
+                                  ("g-9-2", "either", "reducer", "world")):
+        goal = {"id": gid, "title": "t", "priority": "HIGH",
+                "executable_by_role": role, "intended_agent": ia}
+        rows.append(gs.score_goal(
+            {"goal": goal, "aspiration": {"id": "asp-x"}, "source": source},
+            {}, [], []))
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked["goal_id"] == "g-9-1"
+    assert status["agent_only_nominees"] == 2
+
+
+def test_the_banner_says_when_agent_only_rows_competed(monkeypatch, _pinned_roster,
+                                                       capsys):
+    picked, status = _floor_as(monkeypatch, "zeta", _starved())
+    gs.emit_reducer_only_floor_banner(picked, status)
+    assert "1 row(s) only it can claim" in capsys.readouterr().err
+    picked, status = _floor_as(monkeypatch, "zeta", _starved(ia="either"))
+    gs.emit_reducer_only_floor_banner(picked, status)
+    assert "only it can claim" not in capsys.readouterr().err

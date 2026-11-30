@@ -212,10 +212,17 @@ def _board_text(row):
 
 def _search_docs(world_dir, terms, subdir, pattern, store, errors=None):
     hits = []
-    root = os.path.join(str(world_dir), subdir)
-    if not os.path.isdir(root):
+    root = os.path.normpath(os.path.join(str(world_dir), subdir))
+    # LIST through the extended prefix. A plain glob cannot enter a directory whose own
+    # path passes MAX_PATH and skips it with no error, so a deep node was never seen and
+    # the lane still read complete (). root_dir keeps the prefix out of the
+    # pattern, where "?" is a wildcard; it needs Python 3.10+ (the fleet runs 3.12).
+    # io_root is for listing only: `path` below stays the unprefixed key.
+    io_root = os.fspath(long_path(root, force=True))
+    if not os.path.isdir(io_root):
         return hits
-    for path in sorted(glob.glob(os.path.join(root, pattern), recursive=True)):
+    for rel in sorted(glob.glob(pattern, root_dir=io_root, recursive=True)):
+        path = os.path.join(root, rel)
         try:
             body = open(long_path(path), encoding="utf-8", errors="replace").read()  # I/O only: path stays the key
         except OSError:

@@ -19,9 +19,12 @@
 # JSON. Empty stdout + exit 0 = "approve with no mutation" per Claude Code's
 # PreToolUse hook contract.
 
-# : leave before _paths.sh when the raw payload lacks -c or a heredoc marker (all three extractors return nothing without one).
-# A superset, so a finding is never skipped; see _hook_bash_cheap.sh.
-if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '-c|<<'; then exit 0; fi
+# : leave before _paths.sh when the raw payload cannot hold what the three extractors need: the token -c, or a
+# heredoc marker. A superset, so a finding is never skipped; see _hook_bash_cheap.sh. The shlex token -c is spelled as `-c`
+# followed by a non-word character, or with quotes or a backslash between its two characters. : each needle is
+# bounded after the c, because long options such as --category and --check hold -c on most calls, and anchored on "command",
+# so the envelope's metadata (session_id, transcript_path, cwd) cannot make it fire.
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '"command".*-c[^A-Za-z0-9_-]' '"command".*-[^[:alnum:][:space:]_-]' '"command".*<<'; then exit 0; fi
 
 # Resolve this script's dir ONCE. The harness invokes hooks via
 # $CLAUDE_PROJECT_DIR, so "$0" is absolute and the parameter expansion below

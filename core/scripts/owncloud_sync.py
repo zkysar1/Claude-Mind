@@ -1407,7 +1407,24 @@ def _owned_claims(be=None):
     hole this empty-set fallback closes. The `be` parameter is accepted for
     call-site compatibility and is unused — ownership now derives from the live
     claim table, not a local runner-token scan."""
-    kind = os.environ.get("STORAGE_BACKEND", "local").strip().lower()
+    # : decide own-cloud the way get_backend() will (rb-8262). A bare
+    # CLI process (a worker's select-walk, experience-reconcile, the WM
+    # contamination check) starts with STORAGE_BACKEND unset on a box whose
+    # .env.local or environment registry declares own-cloud. The raw read then
+    # answered 'local-backend', own ALL, while the daemon's no_claim fence,
+    # which those callers exist to agree with, refused their writes. A value
+    # that is set (the guard-955 STORAGE_BACKEND=local pin, any override) is
+    # used as given: only an unset one is resolved, and the bootstrap only
+    # setdefaults. It is a no-op under pytest, so tests keep the unset=local
+    # reading unless they stub it.
+    kind = os.environ.get("STORAGE_BACKEND", "").strip().lower()
+    if not kind:
+        try:
+            from storage_backend import _bootstrap_env_defaults
+            _bootstrap_env_defaults()
+        except Exception:  # noqa: BLE001 - unresolvable: read it as before
+            pass
+        kind = os.environ.get("STORAGE_BACKEND", "local").strip().lower()
     if kind != "own-cloud":
         return None, "local-backend", {}
     # : the diagnosable permission-gap type. Safe to import here — own-cloud

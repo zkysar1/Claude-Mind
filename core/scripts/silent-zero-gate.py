@@ -53,14 +53,16 @@ any parse/IO/logic error -> approve. A broken gate is recoverable; a
 fail-closed gate would block legitimate Bash calls and stall autonomous loops.
 """
 
+import os
 import sys
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_deny,
+    PASS_RESULT,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 from _silent_zero_predicate import (  # noqa: E402
@@ -145,32 +147,36 @@ def build_shape_reason(idioms) -> str:
     return head + body + tail
 
 
-def main():
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """The gate's verdict for one PreToolUse payload, as hook_helpers.finish takes it ()."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
 
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
 
     idioms = silent_zero_violations(command)
     if idioms:
-        emit_deny(build_reason(idioms))
+        return deny_result(build_reason(idioms))
 
     # Second form. Checked AFTER the coercion form so that a command carrying
     # both keeps its original, already-pinned message.
     dropped = shape_selective_suppressions(command)
     if dropped:
-        emit_deny(build_shape_reason(dropped))
+        return deny_result(build_shape_reason(dropped))
 
-    approve_no_mutation()
+    return PASS_RESULT
+
+
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":
-    # except Exception lets SystemExit (raised by approve/emit_deny via
+    # except Exception lets SystemExit (raised by approve/finish via
     # sys.exit) propagate cleanly. The catch is only for unexpected bugs in
     # main() - in which case we still fail-open per the docstring contract.
     try:

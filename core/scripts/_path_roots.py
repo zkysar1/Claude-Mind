@@ -176,17 +176,19 @@ def scratch_home(agent, sid):
     return f"agents/{agent or '<agent>'}/temp/scratch/{sid or '<SID>'}/"
 
 
-def scratch_home_for(sid, project_root=None):
+def scratch_home_for(sid, project_root=None, env=None):
     """scratch_home for this session, for a refusal message: the agent from
     $MIND_AGENT, else from the session's binding. Placeholders where unknown.
+    `env` stands in for os.environ for a caller that is not the hook process.
     Called only on a deny path, so the binding read costs nothing on approval.
     Never raises."""
-    agent = os.environ.get("MIND_AGENT", "")
+    env = os.environ if env is None else env
+    agent = env.get("MIND_AGENT", "")
     if not agent and sid:
         try:
             from pathlib import Path
             from _resolve_agent_from_sid import resolve
-            root = project_root or os.environ.get("PROJECT_ROOT", "")
+            root = project_root or env.get("PROJECT_ROOT", "")
             agent = resolve(sid, Path(root)) if root else ""
         except Exception:
             agent = ""

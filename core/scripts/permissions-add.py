@@ -92,16 +92,21 @@ def normalize_path(path: str) -> str:
 def path_match_form(path: str) -> str:
     """Convert a filesystem path to the matcher form Claude Code expects.
 
-    Absolute Windows paths use a `//C:/...` prefix (empirically, from the working
-    settings.local.json on the original deployment; the drive-letter form is not
-    yet re-measured, g-115-11333). POSIX absolute paths take `//` too: Claude Code
+    A Windows drive path becomes `//<drive>/...`, with a lowercase drive letter and
+    no colon: Claude Code turns a Windows path into `/c/...` before matching
+    (code.claude.com/docs/en/permissions). The `//C:/...` form written until now
+    matches nothing. Measured on win32, Claude Code 2.1.330, Manual mode,
+    2026-11-27 (g-115-11333): Read and Edit rules written `//C:/` were both
+    refused, and the same rules written `//c/` were allowed. A `//C:/...` input
+    is rewritten the same way. POSIX absolute paths take `//` too: Claude Code
     anchors a single-leading-slash rule at the settings source, not the filesystem
-    root (code.claude.com/docs/en/permissions: "Use //Users/alice/file for absolute
-    paths"), so `/home/x/world/**` would match <project>/home/x/world/**. An
-    already-`//` path and a relative path pass through.
+    root ("Use //Users/alice/file for absolute paths"), so `/home/x/world/**`
+    would match <project>/home/x/world/**. Other `//` paths and relative paths
+    pass through. audit-paths.sh builds its rules with this function too.
     """
-    if re.match(r"^[A-Za-z]:/", path):
-        return "//" + path
+    drive = re.match(r"^(?://)?([A-Za-z]):/", path)
+    if drive:
+        return "//" + drive.group(1).lower() + "/" + path[drive.end():]
     if path.startswith("/") and not path.startswith("//"):
         return "/" + path
     return path

@@ -309,6 +309,32 @@ def _is_observer_session():
     return bool(runner_sid) and runner_sid != sid
 
 
+def _is_off_runner_session(sid=None):
+    """True for a session with a SID that is neither a worker Body nor its box's runner.
+
+    The owner seat is the case that needed it (g-115-16255): an assistant session on
+    a box where this agent's loop does not run. Its diary rows strand box-local
+    exactly as a worker Body's do (the agent-tree claim fence refuses a push from a
+    box without the runner claim, g-306-555), and it writes no Body heartbeat, so both
+    claim sweeps read its claims as abandoned. Measured 2026-11-29 (bravo, one fleet box):
+    three of the seat's claims were released in one day while it wrote diary rows
+    for them; its local diary held 201012 bytes against the store's 32498.
+
+    The runner is excluded by agent-state: a box whose agent is RUNNING pushes its own
+    diary. An observer beside a runner never gets here, because its writes are
+    dropped before the append (`_is_observer_session`).
+    """
+    if sid is None:
+        sid = (os.environ.get("MIND_SID") or "").strip()
+    if not sid or _is_worker_body(sid):
+        return False
+    try:
+        state = (AGENT_DIR / "session" / "agent-state").read_text(encoding="utf-8").strip()
+    except OSError:
+        state = ""
+    return state != "RUNNING"
+
+
 def now_iso():
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -346,9 +372,20 @@ def _carry_worker_diary_line(line: str) -> None:
     CONTRACT: a carrier problem must never fail the diary write that produced the
     line — the local diary is the durable record, the carrier is a delivery
     accelerator in front of it.
+
+    An off-runner session's rows ride the same carrier (g-115-16255,
+    `_is_off_runner_session`): it is the row stranded-claim-sweep and the
+    abandoned-claim lane read as the holder's own liveness. Not under pytest unless
+    a test opts in with MIND_DIARY_SEAT_CARRY_TEST: a test process inherits the real
+    MIND_SID, and the row would land in whatever world its environment resolves,
+    the live one included.
     """
     if not _is_worker_body():
-        return
+        if not _is_off_runner_session():
+            return
+        if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(
+                "MIND_DIARY_SEAT_CARRY_TEST"):
+            return
     try:
         import body_diary_carrier as _bdc
         _sid = os.environ.get("MIND_SID", "").strip()

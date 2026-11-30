@@ -64,7 +64,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from _runtime_bash import bash_cmd  # noqa: E402
+from _runtime_bash import BASH, bash_cmd  # noqa: E402
 
 # parents: [0]=tests [1]=scripts [2]=core [3]=repo root. Absolute script path
 # so the run does not depend on cwd resolution.
@@ -191,7 +191,8 @@ def _stage_root(tmp: Path, *, with_session_dir: bool,
 def _tick(root: Path, agent_dir: Path, *,
           sid: str | None, args: tuple[str, ...] = (),
           harness_env: dict | None = None,
-          extra_env: dict | None = None) -> subprocess.CompletedProcess:
+          extra_env: dict | None = None,
+          bash: str | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     if extra_env is not None:
         # Environment the TEST decides (e.g. GIT_CEILING_DIRECTORIES pinning git
@@ -233,8 +234,10 @@ def _tick(root: Path, agent_dir: Path, *,
         env.pop("MIND_SID", None)
     else:
         env["MIND_SID"] = sid
-    return subprocess.run(bash_cmd(str(root / "core" / "scripts" / "heartbeat-tick.sh"), *args),
-                          cwd=str(root), env=env,
+    cmd = bash_cmd(str(root / "core" / "scripts" / "heartbeat-tick.sh"), *args)
+    if bash is not None:
+        cmd[0] = bash  # a test that stubs a tool bash already finds picks its own bash (_stubs_first_on_path)
+    return subprocess.run(cmd, cwd=str(root), env=env,
                           capture_output=True, text=True, timeout=180)
 
 
@@ -1040,6 +1043,23 @@ def _stub_mv(bindir: Path, gate: Path, *, fail: bool = False) -> None:
     _stub(bindir / "mv", body.replace("GATE", gate.as_posix()).replace("REAL", real))
 
 
+def _stubs_first_on_path(monkeypatch, bindir: Path) -> str:
+    """Put `bindir` first on PATH for the tick and return the bash to run the tick under (guard-4445).
+
+    On Windows bash_cmd's bash is Git's bin\\bash.exe launcher, which rebuilds PATH with /mingw64/bin and
+    /usr/bin FIRST, so a stub of a tool bash already finds (mv) is never reached. Git's raw usr\\bin\\bash.exe
+    keeps PATH as given; its own gap (rb-1472: no coreutils when usr\\bin is missing from PATH) is closed by
+    listing usr\\bin right after the stubs. Elsewhere this is bash_cmd's own bash and PATH gains the stub dir."""
+    bash, after_stubs = BASH, []
+    if sys.platform == "win32":
+        b = Path(BASH)
+        raw = b if b.parent.parent.name.lower() == "usr" else b.parent.parent / "usr" / "bin" / "bash.exe"
+        if raw.exists():
+            bash, after_stubs = str(raw), [str(raw.parent)]
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bindir), *after_stubs, os.environ.get("PATH", "")]))
+    return bash
+
+
 def _tmps(agent_dir: Path) -> list[str]:
     return sorted(p.name for p in (agent_dir / "session").glob("body-heartbeat-*.json.tmp*"))
 
@@ -1058,11 +1078,11 @@ def test_two_concurrent_writers_each_keep_their_own_tmp(monkeypatch):
         gate = tmp / "gate"
         gate.mkdir()
         _stub_mv(tmp / "bin", gate)
-        monkeypatch.setenv("PATH", f"{tmp / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+        bash = _stubs_first_on_path(monkeypatch, tmp / "bin")
         results: dict = {}
 
         def run(tag: str) -> None:
-            results[tag] = _tick(root, adir, sid=SID, args=("--body-only",))
+            results[tag] = _tick(root, adir, sid=SID, args=("--body-only",), bash=bash)
 
         def wait_for(marker: str) -> None:
             deadline = time.time() + 60
@@ -1111,9 +1131,9 @@ def test_a_failed_rename_removes_its_own_tmp(monkeypatch):
         gate = tmp / "gate"
         gate.mkdir()
         _stub_mv(tmp / "bin", gate, fail=True)
-        monkeypatch.setenv("PATH", f"{tmp / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+        bash = _stubs_first_on_path(monkeypatch, tmp / "bin")
         _write_manifest(adir, "writer-a")
-        r = _tick(root, adir, sid=SID, args=("--body-only",))
+        r = _tick(root, adir, sid=SID, args=("--body-only",), bash=bash)
         assert r.returncode == 0, f"a failed rename must stay fail-open. stderr={r.stderr[-400:]}"
         assert (gate / "at-mv-writer-a").exists(), (
             f"positive control: the write never reached its rename. stderr={r.stderr[-400:]}")
@@ -1238,3 +1258,38 @@ def test_a_missing_or_malformed_line_publishes_empty_and_the_carrier_still_parse
             doc = json.loads(_carrier(adir).read_text(encoding="utf-8"))  # must still parse
             assert (doc["caps"], doc["caps_at"]) == ("", ""), f"{label}: {doc}"
             assert _refresh_started(record), f"{label}: no refresh started"
+
+
+# --- 11. the value checks refuse uppercase under a collating locale () ---
+
+
+def test_value_checks_refuse_uppercase_under_an_en_us_locale(monkeypatch):
+    """bash =~ follows the locale's collation, so under en_US.UTF-8 on Git Bash a
+    range such as [a-z] matched uppercase and a mis-cased value reached the
+    carrier. Force that locale so every box asks the question; the lowercase
+    case runs first, so an empty carrier cannot pass for a refusal."""
+    import json
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    for var in ("LC_ALL", "LC_COLLATE", "LC_CTYPE"):
+        monkeypatch.delenv(var, raising=False)
+    refused = ("", "", "", "")
+    cases = (
+        # (role, progress kind, harness, caps) written -> published
+        (("worker", "claim", "claude-code", "embedding=ok"),
+         ("worker", "claim", "claude-code", "embedding=ok")),
+        (("Worker", "Claim", "Claude-Code", "EMBEDDING=ok"), refused),
+        (("workeR", "claiM", "claude-codE", "embedding=oK"), refused),
+    )
+    for (role, kind, harness, caps), want in cases:
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp = Path(tmpd)
+            root, adir, _ = _caps_root(tmp, f"{int(time.time())} 2026-10-30T03:00:00 {caps}\n")
+            _stub(root / "core" / "scripts" / "_runtime.sh",
+                  f"rt_judge_provenance() {{ RT_JUDGE_HARNESS='{harness}'; }}")
+            sdir = adir / "sessions" / SID
+            (sdir / "body-manifest.yaml").write_text(f"role: '{role}'\n", encoding="utf-8")
+            (sdir / "body-progress").write_bytes(f"2026-10-30T03:00:00 {kind}\n".encode("utf-8"))
+            r, _ = _caps_tick(tmp, root, adir, monkeypatch)
+            doc = json.loads(_carrier(adir).read_text(encoding="utf-8"))
+            got = (doc["role"], doc["last_progress_kind"], doc["harness"], doc["caps"])
+            assert got == want, f"{role}/{kind}/{harness}/{caps}: {got} stderr={r.stderr[-400:]}"

@@ -87,8 +87,10 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from hook_helpers import (  # noqa: E402
+    PASS_RESULT,
     approve_no_mutation,
-    emit_deny,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 
@@ -491,7 +493,7 @@ def running_agents(root: Path):
         return []
 
 
-def box_busy_verdict(root: Path) -> str:
+def box_busy_verdict(root: Path, env=None) -> str:
     """box-busy.sh's answer over `root`'s agents dir: BUSY, NONE_SEEN or UNKNOWN.
 
     The one fail-CLOSED read in this hook (rb-8591: an undeterminable instrument answer refuses;
@@ -513,6 +515,7 @@ def box_busy_verdict(root: Path) -> str:
             capture_output=True,
             text=True,
             timeout=BOX_BUSY_TIMEOUT_S,
+            env=None if env is None else dict(env),
         )
         code, printed = proc.returncode, json.loads(proc.stdout).get("verdict")
     except Exception:
@@ -563,16 +566,17 @@ def _without_env_prefix(cmd: str) -> str:
     return _ENV_PREFIX_RE.sub("", cmd, count=1)
 
 
-def _log(kind: str, cmd: str, hits) -> None:
+def _log(kind: str, cmd: str, hits, env=None) -> None:
+    env = os.environ if env is None else env
     try:
-        root = Path(os.environ.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
+        root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
         log_dir = root / "core" / "logs" / "hook-fires"
         log_dir.mkdir(parents=True, exist_ok=True)
         rec = {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "kind": kind,
-            "agent": os.environ.get("MIND_AGENT") or os.environ.get("MIND_AGENT"),
-            "sid": os.environ.get("MIND_SID") or os.environ.get("MIND_SID"),
+            "agent": env.get("MIND_AGENT") or env.get("MIND_AGENT"),
+            "sid": env.get("MIND_SID") or env.get("MIND_SID"),
             "hits": [list(h) for h in hits][:5],
             "command": _without_env_prefix(cmd)[:400],
         }
@@ -582,19 +586,22 @@ def _log(kind: str, cmd: str, hits) -> None:
         pass
 
 
-def _destructive_check(payload, cmd) -> None:
+def _destructive_check(payload, cmd, env=None):
     """guard-939: refuse a recursive delete of governed data with no verified archive.
 
     The module is imported lazily and every step is fail-open: a missing or broken
     destructive_op_gate must never refuse, or stall, an unrelated Bash call (guard-5430:
-    a test that stages this script into a tmp tree has no gate file beside it)."""
+    a test that stages this script into a tmp tree has no gate file beside it).
+
+    Returns the refusal as hook_helpers.finish takes it, or None."""
+    env = os.environ if env is None else env
     try:
         import destructive_op_gate as dog
 
         if not dog.prefilter(cmd):
-            return
-        root = Path(os.environ.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
-        agent = os.environ.get("MIND_AGENT") or ""
+            return None
+        root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
+        agent = env.get("MIND_AGENT") or ""
         sid = payload.get("session_id") or ""
         if not agent and sid:
             try:
@@ -603,78 +610,89 @@ def _destructive_check(payload, cmd) -> None:
                 agent = resolve(sid, root) or ""
             except Exception:
                 agent = ""
-        ctx = dog.build_context(str(root), agent=agent, cwd=payload.get("cwd") or "", env=dict(os.environ))
+        ctx = dog.build_context(str(root), agent=agent, cwd=payload.get("cwd") or "", env=dict(env))
         verdict = dog.evaluate(cmd, ctx)
     except Exception:
-        return
+        return None
     if verdict.refuse:
-        _log("deny-destructive", cmd, verdict.log_hits())
-        emit_deny(verdict.text())
+        _log("deny-destructive", cmd, verdict.log_hits(), env)
+        return deny_result(verdict.text())
     for note in verdict.notes:
         if note.startswith("fail_open"):
-            _log("fail-open-destructive", cmd, [[note]])
+            _log("fail-open-destructive", cmd, [[note]], env)
             break
+    return None
 
 
-def _shell_python_check(payload, cmd) -> None:
+def _shell_python_check(payload, cmd, env=None):
     """: refuse a shell handed a Python source file (guard-156, guard-350).
 
     shell_runs_python is imported lazily and every step is fail-open, exactly like
     _destructive_check: a missing or broken module must never refuse, or stall, an
-    unrelated Bash call."""
+    unrelated Bash call. Returns the refusal, or None."""
     try:
         import shell_runs_python as srp
 
         hits = srp.find(cmd)
         if not hits:
-            return
+            return None
         text = srp.refusal(hits, payload.get("cwd") or "")
     except Exception:
-        return
-    _log("deny-shell-python", cmd, [list(h) for h in hits])
-    emit_deny(text)
+        return None
+    _log("deny-shell-python", cmd, [list(h) for h in hits], env)
+    return deny_result(text)
 
 
-def main() -> None:
+def evaluate(payload, env):
+    """The guard's verdict for one PreToolUse payload, as hook_helpers.finish takes it ().
+
+    None when it could not judge. Like the hook, a refusal or an accepted override appends a row
+    to the log under env's PROJECT_ROOT, and an override runs the box-busy probe, so a second
+    caller must run on the box that makes the write."""
     try:
-        payload = stdin_json_or_approve()
         if not isinstance(payload, dict) or payload.get("tool_name") != "Bash":
-            approve_no_mutation()
+            return PASS_RESULT
         tool_input = payload.get("tool_input")
         cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
         if not isinstance(cmd, str) or not cmd.strip():
-            approve_no_mutation()
+            return PASS_RESULT
         hits = direct_store_writes(cmd)
         if not hits:
             parses = direct_store_parses(cmd)
             if not parses:
-                _shell_python_check(payload, cmd)
-                _destructive_check(payload, cmd)
-                approve_no_mutation()
+                return (_shell_python_check(payload, cmd, env) or _destructive_check(payload, cmd, env)
+                        or PASS_RESULT)
             # No override for a parse: the reader wrapper always exists for a
             # governed store, so there is no snapshot-restore case to carve out.
-            _log("deny-parse", cmd, parses)
-            emit_deny(build_parse_reason(parses))
+            _log("deny-parse", cmd, parses, env)
+            return deny_result(build_parse_reason(parses))
         if OVERRIDE_TOKEN in cmd:
-            root = Path(os.environ.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
+            root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
             running = running_agents(root)
             if running:
-                _log("override-refused", cmd, hits)
-                emit_deny(build_override_refusal(hits, running))
+                _log("override-refused", cmd, hits, env)
+                return deny_result(build_override_refusal(hits, running))
             # The second question: agent-state is reducer-owned, so a worker-only box reads IDLE
             # while its Body loops (guard-5821). Only a printed NONE_SEEN passes ().
-            box = box_busy_verdict(root)
+            box = box_busy_verdict(root, env)
             if box != "NONE_SEEN":
-                _log("override-refused-box", cmd, list(hits)[:4] + [("box-busy", box)])
-                emit_deny(build_override_refusal(hits, [], box))
-            _shell_python_check(payload, cmd)  # the override waives the store-write refusal only
-            _destructive_check(payload, cmd)
-            _log("override", cmd, hits)
-            approve_no_mutation()
-        _log("deny", cmd, hits)
-        emit_deny(build_reason(hits))
-    except SystemExit:
-        raise
+                _log("override-refused-box", cmd, list(hits)[:4] + [("box-busy", box)], env)
+                return deny_result(build_override_refusal(hits, [], box))
+            # the override waives the store-write refusal only
+            refusal = _shell_python_check(payload, cmd, env) or _destructive_check(payload, cmd, env)
+            if refusal:
+                return refusal
+            _log("override", cmd, hits, env)
+            return PASS_RESULT
+        _log("deny", cmd, hits, env)
+        return deny_result(build_reason(hits))
+    except Exception:
+        return None
+
+
+def main() -> None:
+    try:
+        finish(evaluate(stdin_json_or_approve(), os.environ))
     except Exception:
         approve_no_mutation()
 

@@ -1199,3 +1199,60 @@ def test_the_carrier_is_the_whole_id_after_deferred_to(monkeypatch):
     asked.clear()
     assert m.deferral_advisories("OUTCOME 1: MET — 3 rows; deferred to g-335-1722.") == []
     assert asked == []
+
+
+# ─── : reviewer prose from a file ─────────────────────────────────
+
+SHELL_PROSE = "ran `ls $HOME` and the reviewer's note (it's \"verbatim\") \\n stays"
+
+
+def _dry(tmp_path: Path, *extra):
+    return _run(tmp_path, "--goal", "g-9-1", "--reviewer", "rev",
+                "--source-file", str(_source(tmp_path)),
+                "--artifact-file", str(_fixture(tmp_path, ARTIFACT_ENTITIES[:10])),
+                "--reject", *extra)
+
+
+def _payload(proc) -> dict:
+    out = json.loads(proc.stdout)
+    out.pop("reviewed_at", None)
+    return out
+
+
+def test_text_json_gives_the_same_verdict_as_the_command_line(tmp_path):
+    cite = "rb-7704=cited as precedent, `not` a $deliverable"
+    spec = tmp_path / "text.json"
+    spec.write_text(json.dumps({"check": [SHELL_PROSE], "finding": [SHELL_PROSE + "\nline 2"],
+                                "citation": [cite]}), encoding="utf-8")
+    from_argv = _dry(tmp_path, "--check", SHELL_PROSE, "--finding", SHELL_PROSE + "\nline 2",
+                     "--citation", cite)
+    from_file = _dry(tmp_path, "--text-json", str(spec))
+
+    assert from_file.returncode == from_argv.returncode == 3, from_file.stderr
+    got = _payload(from_file)
+    assert got == _payload(from_argv)
+    assert SHELL_PROSE in got["checks"]
+    assert SHELL_PROSE + "\nline 2" in got["findings"]
+
+
+def test_text_json_prose_is_written_verbatim(tmp_path):
+    spec = tmp_path / "text.json"
+    spec.write_text(json.dumps({"check": [SHELL_PROSE], "finding": [SHELL_PROSE]}),
+                    encoding="utf-8")
+    proc = _dry(tmp_path, "--text-json", str(spec), "--write")
+
+    assert proc.returncode == 3, proc.stderr
+    entry = _latest_verdict(tmp_path, "g-9-1")
+    assert SHELL_PROSE in entry["checks"] and SHELL_PROSE in entry["findings"]
+
+
+@pytest.mark.parametrize("body", [
+    "not json", '["a"]', '{"checks": ["a"]}', '{"check": "a"}', '{"finding": [1]}',
+])
+def test_text_json_refuses_a_shape_it_would_drop_silently(tmp_path, body):
+    spec = tmp_path / "text.json"
+    spec.write_text(body, encoding="utf-8")
+    proc = _dry(tmp_path, "--text-json", str(spec), "--write")
+
+    assert proc.returncode == 2 and "--text-json" in proc.stderr
+    assert not _verdict_file(tmp_path, "g-9-1").exists()

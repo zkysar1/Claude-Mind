@@ -13,7 +13,9 @@ restart ends it where a note and a plain-words rail did not. So:
     ROTATE_AFTER_COMPACTIONS times or more.
 (3) `select-walk` at that boundary arms the rotation (the genuine-close sentinel, the armed
     marker, the helper) and prints no row, only the ROTATE line; without the trial file it
-    walks as before. claim-top passes the ROTATE line on.
+    walks as before. claim-top passes the ROTATE line on. A walk whose held-progress check
+    handed a goal back does not rotate (that hand-back asks for one line of findings first);
+    one that handed back only a goal reserved for the reducer still does.
 (4) worker-rotate.sh, against a fake harness: closes the old session if no stop hook did,
     says /clear, carries the trial file into the new session and says the join note; calls
     itself off (sentinel and marker removed, rotate-failed written) when the turn never
@@ -145,6 +147,40 @@ def test_select_walk_below_the_threshold_walks_as_before(tmp_path, walk_env, cap
     assert walk_env == [] and we.ROTATE_MARK not in capsys.readouterr().err
 
 
+HELD_ROW = {"goal_id": "g-1", "source": "world", "claimed_at": "2026-11-29T07:02:45"}
+
+
+def test_select_walk_that_hands_back_an_unmoved_goal_does_not_rotate(tmp_path, walk_env, monkeypatch,
+                                                                     capsys):
+    # The held-progress hand-back asks the Body for one line of what it found before anything
+    # else; arming the rotation in the same walk told it to end the turn, so the line was lost.
+    _session(tmp_path)
+    _transcript(tmp_path / "t", OLD, 7)
+    monkeypatch.setattr(we, "held_claims", lambda sid: [dict(HELD_ROW)])
+    monkeypatch.setattr(we, "hand_back_reducer_only", lambda held, sid: (held, []))
+    monkeypatch.setattr(we, "hand_back_unmoved", lambda held, sid, agent: ([], ["g-1"]))
+    assert we._main(["select-walk", "--top", "10"]) == 3  # the stubbed ranking was reached
+    out, err = capsys.readouterr()
+    assert "walk reached" in err and we.ROTATE_MARK not in err and walk_env == []
+
+
+def test_select_walk_that_hands_back_a_reducer_only_goal_still_rotates(tmp_path, walk_env, monkeypatch,
+                                                                      capsys):
+    # A role hand-back asks for nothing, so the boundary it leaves rotates as before.
+    _session(tmp_path)
+    _transcript(tmp_path / "t", OLD, 3)
+    monkeypatch.setattr(we, "held_claims", lambda sid: [dict(HELD_ROW)])
+    monkeypatch.setattr(we, "hand_back_reducer_only", lambda held, sid: ([], ["g-1"]))
+
+    def _not_reached(held, sid, agent):
+        raise AssertionError("nothing is left held, so the unmoved check has nothing to judge")
+    monkeypatch.setattr(we, "hand_back_unmoved", _not_reached)
+    assert we._main(["select-walk", "--top", "10"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == [] and we.ROTATE_MARK in err
+    assert walk_env == [(AGENT, OLD, tmp_path / "agents" / AGENT / "sessions" / OLD, 3)]
+
+
 def test_claim_top_passes_the_rotate_line_on(monkeypatch, capsys):
     monkeypatch.setattr(we, "_walk_once", lambda top, agent: (0, "[]\n", f"{we.ROTATE_MARK}: end this turn now\n"))
     assert we.claim_top(10, AGENT, OLD) == 1
@@ -262,6 +298,18 @@ def test_helper_rotates_an_idle_session(tmp_path):
     assert (new_dir / "rotated-from").read_text().split() == [OLD, "compactions=2"]
     assert "close-body-on-genuine --sid " + OLD in (tmp_path / "bm.log").read_text()
     assert "DONE" in (sdir / "rotate.log").read_text()
+
+
+def test_the_join_note_never_sends_a_worker_to_start(tmp_path):
+    """A rotated worker that finds no live reducer (CW0) arms a wake and joins again later: /start
+    on a worker box runs the reducer's branch before any join step. Until 2026-11-29 this note
+    told the Body to run /start there (g-353-13568's rotation, never trialled before the fix)."""
+    root, sdir, env = _harness(tmp_path)
+    proc = _rotate(root, sdir, env)
+    assert proc.returncode == 0, proc.stderr + (sdir / "rotate.log").read_text()
+    note = [c[-1] for c in _calls(tmp_path) if c[0] == "say"][1]
+    assert "run /start" not in note.replace("do not run /start", ""), note
+    assert "step=CW0 (no live reducer), do not run /start" in note and "arm a 30-minute wake" in note
 
 
 def test_helper_skips_the_close_when_the_stop_hook_did_it(tmp_path):

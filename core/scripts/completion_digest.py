@@ -284,6 +284,15 @@ def _clip(s: str, n: int) -> str:
 # data
 # --------------------------------------------------------------------------
 
+def _evictor_pointed_at(asps: list) -> set:
+    """The eviction's own keep set (aspirations-evict-completed.py _pointed_at): goals it holds past their
+    age because an open goal names their note. Imported, never copied, so the two cannot drift."""
+    spec = importlib.util.spec_from_file_location("_digest_evictor", HERE / "aspirations-evict-completed.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod._pointed_at(asps)
+
+
 def load_population_predicate():
     """Import audit-user-to-agent._find_user_participant_goals -- the SSOT for
     'goals that need the user' (guard-1802: a second copy of this predicate is
@@ -386,12 +395,21 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
     # completed_at the queue actually retains so render() can bound the denominator
     # by the covered span and SAY it is doing so (guard-2131: never present a window
     # whose recency you have not measured; a silent clamp is worse than the bug).
-    _all_completed_ts = [
-        _ts(g.get("completed_at"))
+    # : the oldest row is NOT the eviction horizon. The eviction keeps an old row whose note an
+    # open goal names, whatever its age, so such a row says nothing about what else survives from that day.
+    # The floor is the oldest completed row outside that keep set, built over the whole queue as the
+    # eviction builds it. If every completed row is pointer-kept, only the newest is taken as covered.
+    _kept = _evictor_pointed_at(asps)
+    _completed = [
+        (g.get("id"), _ts(g.get("completed_at")))
         for asp in asps for g in (asp.get("goals") or [])
         if g.get("status") == "completed" and _ts(g.get("completed_at"))
     ]
-    _queue_oldest = min(_all_completed_ts) if _all_completed_ts else None
+    _unpointed_ts = [t for gid, t in _completed if gid not in _kept]
+    if _unpointed_ts:
+        _queue_oldest = min(_unpointed_ts)
+    else:
+        _queue_oldest = max((t for _, t in _completed), default=None)
     _covered_from = max(since, _queue_oldest) if (since and _queue_oldest) else (_queue_oldest or since)
     coverage = {
         "requested_since": since.isoformat() if since else None,
@@ -402,6 +420,7 @@ def gather(world: Path, agent: str, since: datetime | None, now: datetime, max_i
                           if _covered_from else None),
         "source": "live world queue only; archive sibling not read",
     }
+    # queue_oldest_completed is that floor: pointer-kept rows older than it are listed, never rated.
 
     for a in active_asps:
         a["window_done"] = sum(1 for d in done if d["asp"] == a["id"])
@@ -880,10 +899,18 @@ def _window_view(data: dict, since: datetime | None, now: datetime):
     if cov.get("clamped") and cov.get("covered_hours"):
         rate_h = cov["covered_hours"]
         return win_h, rate_h, (f"DATA COVERS ONLY last {int(rate_h)}h "
-                               f"(from {cov.get('covered_from', '?')[:16]}; live queue retains no "
-                               f"completed_at older than that, archive not read) — rates below use the "
-                               f"COVERED span, not the requested one")
+                               f"(from {cov.get('covered_from', '?')[:16]}; older closes are evicted from "
+                               f"the live queue, except rows an open goal points at; archive not read) — rates "
+                               f"below use the COVERED span and the closes inside it, not the requested window")
     return win_h, win_h, ""
+
+
+def _rate_count(rows: list, data: dict) -> int:
+    """How many of `rows` the /day rate may count: under a clamp, only closes inside the covered span
+    (a pointer-kept row older than it would be divided by hours that do not hold its neighbors)."""
+    cov = data.get("coverage") or {}
+    floor = cov.get("covered_from") if cov.get("clamped") and cov.get("covered_hours") else None
+    return sum(1 for d in rows if not floor or d.get("at", "") >= floor)
 
 
 def _signal_rows(data: dict):
@@ -945,7 +972,7 @@ def render(data: dict, *, agent: str, since: datetime | None, now: datetime, not
     L.append("## TL;DR")
     organic = [d for d in done if not d["batch"]]
     n_batch = len(done) - len(organic)
-    rate = f" (~{round(len(organic) / (rate_h / 24), 1)}/day)" if rate_h and rate_h > 0 else ""
+    rate = f" (~{round(_rate_count(organic, data) / (rate_h / 24), 1)}/day)" if rate_h and rate_h > 0 else ""
     by_agent = {}
     for d in organic:
         by_agent[d["by"]] = by_agent.get(d["by"], 0) + 1
@@ -1267,7 +1294,7 @@ def render_html(data: dict, *, agent: str, since: datetime | None, now: datetime
 
     # ---- TL;DR tiles
     tiles = []
-    rate = f"~{round(len(organic) / (rate_h / 24), 1)}/day" if rate_h and rate_h > 0 else ""
+    rate = f"~{round(_rate_count(organic, data) / (rate_h / 24), 1)}/day" if rate_h and rate_h > 0 else ""
     tiles.append(_tile("Done", str(len(organic)), f"{sum(1 for d in organic if d['deep'])} deep · {rate}", "#28a745"))
     # Same degraded-read gate as the markdown renderer (zeta F2): never render an
     # unknown question count as a green "+0 open questions" tile.

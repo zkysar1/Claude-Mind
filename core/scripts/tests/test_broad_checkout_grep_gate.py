@@ -84,9 +84,13 @@ def assert_approved(command, cwd=None, tool_name="Bash", env=None):
 def test_founding_search_is_denied_under_zakcode():
     reason = assert_denied(FOUNDING)
     assert "broad-checkout-grep-gate" in reason and ROOT in reason
-    for alternative in ("aspirations-query.sh --goal-field id", "git log --oneline --grep", ROOT + "/core",
+    for alternative in ("aspirations-query.sh --goal-field id", "git log --oneline --grep",
+                        "git -C " + ROOT + " grep -n '<pattern>' -- core .claude mind_api",
                         WORLD + "/knowledge", "rg -n", "--exclude-dir", "BROAD_GREP_OK="):
         assert alternative in reason, alternative
+    # The framework-code advice is git grep over tracked files (78 ms on a worker), not grep -rn
+    # over the same folders (2.9 s warm: core also holds untracked logs).
+    assert "grep -rn '<pattern>' " + ROOT + "/core" not in reason
 
 
 def test_founding_search_is_approved_under_claude_code():
@@ -108,9 +112,18 @@ def test_every_broad_root_is_denied(operand):
 
 
 @pytest.mark.parametrize("operand", [ROOT + "/core", ROOT + "/.claude/rules", WORLD + "/knowledge",
-                                     WORLD + "/conventions/a.md", ROOT + "/agents", "/tmp", "/srv"])
+                                     WORLD + "/conventions/a.md", ROOT + "/agents", "/tmp", "/srv/other-repo"])
 def test_a_root_below_or_beside_the_checkout_is_approved(operand):
     assert_approved("grep -rn 'x' " + operand)
+
+
+def test_a_root_above_the_checkout_is_denied_but_not_the_filesystem_root():
+    """A worker helper's grep -r of /opt read the checkout and more (274 s in 3 hours, 2026-11-29)."""
+    assert_denied("grep -rn 'x' /srv")
+    assert_denied("grep -rn 'x' /srv/")
+    assert_denied("grep -rIn 'x' /srv --include='*.py'")
+    assert_approved("grep -rn 'x' /srv/other-repo")
+    assert_approved("grep -rn 'x' /")
 
 
 def test_world_variable_spelled_as_a_root_is_denied_and_below_it_approved():
@@ -181,11 +194,31 @@ def test_egrep_is_covered_and_rg_find_and_git_grep_are_not():
     assert_approved("git grep -n x")
 
 
-def test_any_exclude_dir_and_the_override_pass_and_their_twins_do_not():
+def test_an_exclude_dir_that_skips_the_mirror_and_the_override_pass_and_their_twins_do_not():
     assert_approved("grep -rn x " + ROOT + " --exclude-dir=.mind-data --exclude-dir=.git")
     assert_approved("grep -rn --exclude-dir .mind-data x " + ROOT)
     assert_approved("BROAD_GREP_OK=stale-claim-sweep grep -rn x " + ROOT)
     assert_denied("grep -rn x " + ROOT + " --exclude=*.pyc")
+
+
+def test_an_exclude_dir_counts_only_when_it_skips_the_mirror():
+    """A worker helper's grep -rIn --exclude-dir=.git --exclude-dir=build ... of the checkout ran 2 to 10
+    minutes a call (3 calls, 729 s, 2026-11-29): excluding .git and build left the mirror in the read."""
+    assert_denied("grep -rIn --exclude-dir=.git --exclude-dir=build --exclude-dir=node_modules x " + ROOT)
+    assert_denied("grep -rn --exclude-dir .git x " + ROOT)
+    assert_denied("grep -rn --exclude-dir=.git x /srv")
+    assert_approved("grep -rIn --exclude-dir=.git --exclude-dir=.mind-data x " + ROOT)
+    assert_approved("grep -rn --exclude-dir={.git,.mind-data} x " + ROOT)
+    assert_approved("grep -rn --exclude-dir='.*' x " + ROOT)
+    assert_approved("grep -rn --exclude-dir=world --exclude-dir=meta x " + ROOT)
+    assert_approved("grep -rn --exclude-dir=.mind-data x /srv")
+    # A root that IS the mirror: any --exclude-dir is a scoped read inside it (the deny's own advice).
+    assert_approved("grep -rn --exclude-dir=telemetry x " + WORLD)
+    assert_denied("grep -rn x " + WORLD)
+    # A checkout that holds no mirror: the old rule (any --exclude-dir) still applies there.
+    outside = {"PROJECT_ROOT": ROOT, "WORLD_PATH": "/data/world", "ZAKCODE_SESSION": "test-session"}
+    assert_approved("grep -rn --exclude-dir=.git x " + ROOT, env=outside)
+    assert_denied("grep -rn x " + ROOT, env=outside)
 
 
 def test_a_glob_operand_is_approved():
@@ -224,10 +257,12 @@ def test_predicate_type_boundary_fails_open():
 
 
 def test_broad_roots_from_the_environment():
-    assert P.broad_roots(PATHS) == {ROOT, WORLD, META, ROOT + "/.mind-data"}
+    assert P.broad_roots(PATHS) == {ROOT, WORLD, META, ROOT + "/.mind-data", "/srv"}  # /srv: an ancestor
     outside = {"PROJECT_ROOT": ROOT, "WORLD_PATH": "/data/world"}
-    assert P.broad_roots(outside) == {ROOT, "/data/world"}  # an outside mirror adds no parent
+    assert P.broad_roots(outside) == {ROOT, "/data/world", "/srv"}  # an outside mirror adds no parent
     assert P.broad_roots({"PROJECT_ROOT": "/"}) == set()
+    assert P.mirror_names(PATHS) == {"world", "meta", ".mind-data"}
+    assert P.mirror_names(outside) == {"world"}
 
 
 # ------------------------------------------------------------ the wrapper, in the harness's environment

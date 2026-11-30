@@ -65,10 +65,10 @@ def test_fresh_create_writes_only_edit_path_rules(tmp_path):
     assert dead(perms["allow"]) == [] and dead(perms["deny"]) == []
     for rule in BASELINE_EDIT_DENIES:
         assert rule in perms["deny"], rule
-    assert "Edit(//C:/example/world/**)" in perms["allow"]
-    assert "Edit(//C:/example/meta/**)" in perms["allow"]
+    assert "Edit(//c/example/world/**)" in perms["allow"]
+    assert "Edit(//c/example/meta/**)" in perms["allow"]
     # Read(*) is seeded on fresh create, so per-path Read allows are redundant.
-    assert not [a for a in perms["allow"] if a.startswith("Read(//C:/example")]
+    assert not [a for a in perms["allow"] if a.startswith("Read(//c/example")]
 
 
 def test_legacy_file_drops_twins_and_keeps_everything_else(tmp_path):

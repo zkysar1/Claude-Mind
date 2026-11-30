@@ -518,6 +518,10 @@ def poll(agent, agent_dir, sid, scripts_dir, error_threshold=DEFAULT_ERROR_THRES
             "consecutive_errors": result["consecutive_errors"],
             "expected_machine": result["expected_machine"],
             "expected_token_fp": result["expected_token_fp"],
+            # The claim read this verdict rests on. body-manifest.py's reducer-gone park
+            # reads it: a park whose poll saw no live claim is refused when the claim
+            # reads LIVE again by the time the park runs (body_manifest.reducer_live_at_park).
+            "last_rc": proc.returncode,
         }), encoding="utf-8")
     except Exception as exc:
         # F1 (). The old comment here read "never let a state-write

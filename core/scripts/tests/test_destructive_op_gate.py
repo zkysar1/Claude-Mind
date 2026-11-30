@@ -805,6 +805,21 @@ def test_hook_denies_with_the_payload_and_logs_it(tree):
     assert rec["kind"] == "deny-destructive" and rec["hits"][0][0] == "recursive delete"
 
 
+@pytest.mark.parametrize("cmd, want", [("rm -rf @A@/zeta", "deny"), ("ls @A@/zeta", "pass")])
+def test_evaluate_answers_as_the_hook_on_a_staged_tree(tree, cmd, want):
+    """: evaluate() gives the hook process's exit code and both streams, byte for byte."""
+    payload = {"tool_name": "Bash", "tool_input": {"command": sub(tree, cmd)}, "cwd": str(tree.proj)}
+    env = dict(os.environ, PROJECT_ROOT=str(tree.proj), MIND_AGENT="alpha", MIND_WORLD=str(tree.world),
+               STORAGE_BACKEND="local")
+    for k in ("MIND_SID", "MIND_SID", "MIND_AGENT"):
+        env.pop(k, None)
+    got = guard_mod.evaluate(payload, env)
+    proc = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), capture_output=True, text=True,
+                          env=env, timeout=60)
+    assert got == (proc.returncode, proc.stdout, proc.stderr)
+    assert ('"deny"' in got[1]) == (want == "deny")
+
+
 @pytest.mark.parametrize("cmd", ["ls @A@/zeta", "rm -rf @A@/alpha/temp/t.txt", "echo 'rm -rf @A@/zeta'",
                                  "git status", "rm -rf @A@/nope"])
 def test_hook_allows_benign_commands(tree, cmd):
@@ -870,7 +885,7 @@ def test_destructive_check_logs_a_fail_open_note(tree, monkeypatch):
     monkeypatch.setenv("MIND_AGENT", "alpha")
     logged = []
     monkeypatch.setattr(dog, "evaluate", lambda cmd, ctx: dog.Verdict([], ["fail_open:ValueError:boom"]))
-    monkeypatch.setattr(guard_mod, "_log", lambda kind, cmd, hits: logged.append((kind, hits)))
+    monkeypatch.setattr(guard_mod, "_log", lambda kind, cmd, hits, env=None: logged.append((kind, hits)))
     assert guard_mod._destructive_check({"cwd": str(tree.proj)}, "rm -rf x") is None
     assert logged == [("fail-open-destructive", [["fail_open:ValueError:boom"]])]
 
@@ -882,7 +897,7 @@ def test_destructive_check_skips_commands_the_prefilter_rejects(tree, monkeypatc
     monkeypatch.setenv("PROJECT_ROOT", str(tree.proj))
     called, logged = [], []
     monkeypatch.setattr(dog, "build_context", lambda *a, **k: called.append(1))
-    monkeypatch.setattr(guard_mod, "_log", lambda kind, cmd, hits: logged.append(kind))
+    monkeypatch.setattr(guard_mod, "_log", lambda kind, cmd, hits, env=None: logged.append(kind))
     assert guard_mod._destructive_check({"cwd": str(tree.proj)}, "git status") is None
     assert called == [] and logged == []
 

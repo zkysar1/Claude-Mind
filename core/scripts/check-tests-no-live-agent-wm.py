@@ -239,8 +239,8 @@ def wm_write_subcommands() -> set[str]:
 # wm.py's verbs are (guard-1699): a listed set goes stale when a script starts or stops
 # reaching a writer, and the check keeps printing PASS. It is the shell scripts under
 # core/scripts whose own code lines name a WM writer (a wrapper, a /v1/wm/ write route, a
-# wm.py write verb), closed over the scripts that name one of those. Whole-line comments
-# never count (_shell_code_lines).
+# wm.py write verb), closed over the scripts that name one of those. Whole-line comments and
+# the help text a bare cat prints never count (_shell_code_lines).
 #
 # A FILE LAUNCHES A WRITER SCRIPT WHEN ITS NAME REACHES THE ARGV OF A SPAWN CALL, directly or
 # through a variable (an assignment, a loop, a parametrize). Naming one is not launching it:
@@ -778,16 +778,47 @@ def _isolation_reason(tree: ast.AST, docs: set[int]) -> str | None:
     return None
 
 
+# A heredoc that a bare `cat` prints is a usage or help block: text, never code (:
+# one usage line naming another script grew the derived writer set from 18 to 212 scripts). A
+# heredoc that is piped or written to a file is not matched, so it still counts.
+_PRINTED_HEREDOC = re.compile(
+    r"""^\s*cat(?:\s+1?>&2)?\s*<<(-?)\s*(["']?)([A-Za-z_]\w*)\2(?:\s+1?>&2)?\s*$""")
+
+
 def _shell_code_lines(text: str) -> list[str]:
-    """Drop whole-line comments so the predicate cannot match prose.
+    """Drop whole-line comments and printed help blocks so the predicate cannot match prose.
 
     Line-leading `#` only. An inline `#` cannot be stripped without a real
     quote-state scanner, and hand-rolling one is how this module's grep
     ancestors produced false positives (see AST, NOT GREP above). The predicate
     below is narrow enough that it does not need one: a comment mentioning the
     WM filename AND $AGENT_DIR on the SAME line is not a shape that occurs.
+
+    The body of a heredoc that a bare `cat` prints is dropped (_PRINTED_HEREDOC). With an
+    unquoted delimiter the shell still runs a $( ) or backtick inside it, so those lines are
+    kept. A block with no closing delimiter is kept whole: an unsure reading counts.
     """
-    return [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    lines = text.splitlines()
+    kept: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if line.lstrip().startswith("#"):
+            continue
+        kept.append(line)
+        m = _PRINTED_HEREDOC.match(line)
+        if m is None:
+            continue
+        dash, quote, delim = m.groups()
+        end = next((j for j in range(i, len(lines))
+                    if (lines[j].lstrip("\t") if dash else lines[j]) == delim), None)
+        if end is None:
+            continue
+        if not quote:
+            kept.extend(b for b in lines[i:end] if "$(" in b or "`" in b)
+        i = end
+    return kept
 
 
 def analyze_shell(path: Path) -> bool:

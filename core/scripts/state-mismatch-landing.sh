@@ -91,7 +91,12 @@ if [ -n "$SID" ] && [ -f "$SESS/recovery-log.jsonl" ] && [ -f "$SCRIPT_DIR/recov
 fi
 
 # Classify what took the state away (same vocabulary the worker's park uses).
-verdict_json="$(python3 "$SCRIPT_DIR/recovery_yank.py" check --agent "$AGENT" --no-team-state --json 2>/dev/null)"
+# Hand python a native path (): iteration-close.sh runs this with MSYS_NO_PATHCONV=1 inherited,
+# so the /c/... form is not converted, python cannot open the helper, and an empty verdict below prints
+# "No recovery-gate yank on record" over a yank that did happen. No cygpath off Windows.
+_ry_py="$SCRIPT_DIR/recovery_yank.py"
+if command -v cygpath >/dev/null 2>&1; then _ry_py="$(cygpath -m "$_ry_py")"; fi
+verdict_json="$(python3 "$_ry_py" check --agent "$AGENT" --no-team-state --json 2>/dev/null)"
 verdict="$(printf '%s' "$verdict_json" | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin)

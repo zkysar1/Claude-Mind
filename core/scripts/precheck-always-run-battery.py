@@ -220,6 +220,16 @@ def _dependency_timeout_holding(payload):
     return "%d dependency candidate(s), every one under a declared owner-decided park" % len(cands)
 
 
+def _booked_run_holding(payload):
+    """A queued step or a written note is the booking working as designed
+    (core/config/conventions/booked-run.md). A dead end ("stuck"), a recorded failure
+    or an unexpected payload still needs a reader."""
+    if (payload.get("status") not in ("active", "ending") or payload.get("stuck") != ""
+            or payload.get("failed") != []):
+        return None
+    return "the booked run queued its next work or wrote its progress note"
+
+
 def _holding_for(lane, payload):
     """The reason this lane's finding is a mechanism holding as designed, or None. None is
     the default and the safe answer: no `holding` key, a lane that recorded a failure, a
@@ -491,6 +501,21 @@ LANES = (
         # it. `legacy_unverified` and the fence liveness counts are informational
         # and deliberately NOT findings (a fresh box has no baselines).
         "finds": {"counts": ("new_diverged",), "lists": (), "false": ()},
+    },
+    {
+        "name": "booked-run",
+        "phase": "0.5b.1g",
+        # In sweep_tier()'s always-run arm by this exact name: a booked run's next step must
+        # not wait for an iteration with budget to spare.
+        "meter_name": "booked-run",
+        "script": "booked-run.sh",
+        # --apply IS the lane: without it the tick only plans, so nothing would queue the next
+        # learning step or write the day's note. With no booking the wrapper answers from bash
+        # alone and reports zero (core/config/conventions/booked-run.md).
+        "apply_flag": True,
+        "extra_args": ("tick", "--json"),
+        "finds": {"counts": ("filed", "notes_written"), "lists": (), "false": ()},
+        "holding": _booked_run_holding,
     },
 )
 

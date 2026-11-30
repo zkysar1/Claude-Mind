@@ -30,7 +30,7 @@ sys.path.insert(0, str(CORE_SCRIPTS))
 
 import _body_stamp  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
-from gates import intake_route, origin_signal  # noqa: E402
+from gates import intake_route, origin_signal, residual_work  # noqa: E402
 from gates.closure_evidence import (  # noqa: E402
     advisory_text, classify, deferred_carriers, evaluate, open_claims, parse_rows, refusal_text,
     remedy_lines, scratch_citations, template_blank_rows, timestamps)
@@ -416,6 +416,12 @@ def test_the_refusal_hands_over_the_carrier_filing_and_the_one_append_that_fixes
     assert lines[i + 2] == "GOAL"
     assert (body["priority"], body["category"], body["participants"]) == ("HIGH", "infra", ["agent"])
     assert origin_signal.is_valid(body["origin_signal"])
+    # rb-102237: the residual-work gate's own carrier label, the one its successor dedup reads first.
+    # It was decomposition:<goal>, which read every carrier as an HTN child and an exempt filing.
+    assert body["origin_signal"] == "residual:g-9-22"
+    carrier = dict(body, id="g-9-30", status="pending")
+    assert residual_work.find_existing_successor(
+        [{"id": "asp-9", "goals": [carrier]}], "g-9-22")["_match_strategy"] == "origin_signal"
     # : the carrier's description names the parent's notes and holds a slot for its design cautions.
     assert "Read g-9-22 progress_note and outcome_note before designing." in body["description"]
     assert "DESIGN CAUTIONS carried from g-9-22: <copy each caution" in body["description"]
@@ -475,6 +481,30 @@ def test_a_stored_note_with_no_table_keeps_the_format_with_both_forms():
     assert "OUTCOME 4: MET - <measured value>" in text
     assert not [ln for ln in lines if ln.startswith("OUTCOME") and "(corrected)" in ln]
     assert len(text.encode("utf-8")) <= 2048
+
+
+def test_a_close_with_no_table_is_told_what_each_row_must_answer():
+    """With no table the problem names only a count, so the closer had to fetch the goal to learn what each
+    row answers. Measured 2026-11-29 over 24 h of worker-Body closes: 6 of 8 refusals had no table, and the
+    Bodies read gate source next. The refusal lists the outcomes, whether or not the note is stored."""
+    note = "Done. The narrative only."
+    r = _eval(note, goal=G4)
+    for stored in (False, True):
+        lines = remedy_lines("g-9-22", r, goal=G4, note=note, stored=stored)
+        text = refusal_text("g-9-22", r, "the close's --summary text", remedy=lines, stored=stored)
+        assert "  The 4 outcome(s) to answer, one row each, in this order:" in lines, stored
+        assert [ln for ln in lines if ln.startswith("    ") and ln[4:5].isdigit()] == [
+            "    1. the unit builds", "    2. the probe answers", "    3. the host is reprovisioned",
+            "    4. the soak runs a day"], stored
+        assert len(text.encode("utf-8")) <= 2048, (stored, len(text.encode("utf-8")))
+        # Copied into a note, the list is prose: it never reads as a row, so it cannot stand in for the table.
+        listed = "\n".join(ln for ln in lines if ln.startswith("    "))
+        assert parse_rows(listed)["rows"] == [] and parse_rows(listed)["malformed"] == []
+    # Control: a note that has a row gets no list; its missing rows are named with their text already.
+    one_row = "OUTCOME 1: MET - build 42 green, sha 1a2b3c4d."
+    r = _eval(one_row, goal=G4)
+    assert r["decision"] == "block"
+    assert not [ln for ln in remedy_lines("g-9-22", r, goal=G4, note=one_row, stored=False) if "to answer" in ln]
 
 
 def test_a_note_that_is_not_stored_gets_the_format_and_each_fix_a_new_marker():

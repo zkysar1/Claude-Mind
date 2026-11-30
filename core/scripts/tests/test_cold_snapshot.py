@@ -449,3 +449,48 @@ def test_archive_marker_matches_gate_firings_segments():
         "pipeline.jsonl",
     ):
         assert cs._is_archive(name) is False, name
+
+
+def test_main_uploads_the_archive_multipart_not_as_one_put(tmp_path, monkeypatch, capsys):
+    """: one PutObject is capped at 5 GiB, so the archive goes through
+    the managed upload; the small receipt stays a single put."""
+    agents = tmp_path / "agents"
+    (agents / "echo").mkdir(parents=True)
+    (agents / "echo" / "self.md").write_text("identity", encoding="utf-8")
+    monkeypatch.setattr(cs, "WORLD_DIR", tmp_path / "nonexistent-world")
+    monkeypatch.setattr(cs, "META_DIR", tmp_path / "nonexistent-meta")
+    monkeypatch.setattr(cs, "AGENTS_DIR", agents)
+    monkeypatch.setattr(cs, "resolve_cold_target", lambda env: {
+        "mode": "pinned", "endpoint": cs.AWS_REGIONAL, "bucket": "cold-bkt",
+        "live_bucket": "live-bkt", "live_endpoint": "", "backend": "own-cloud",
+        "reason": "test"})
+    calls = {"upload": [], "put": []}
+
+    class _S3:
+        def upload_fileobj(self, body, bucket, key):
+            calls["upload"].append((bucket, key, len(body.read())))
+
+        def put_object(self, Bucket, Key, Body):
+            calls["put"].append(Key)
+
+        def head_object(self, Bucket, Key):
+            return {"ContentLength": calls["upload"][0][2]}
+
+    class _Backend:
+        s3 = _S3()
+        bucket = "cold-bkt"
+        env_id = "env"
+
+        def _customer_prefix(self):
+            return "cust/"
+
+    monkeypatch.setattr(cs, "build_cold_backend", lambda target: _Backend())
+    monkeypatch.setattr(sys, "argv", ["cold_snapshot.py", "--output", "json"])
+    rc = cs.main()
+    out, err = capsys.readouterr()
+    assert rc == 0
+    assert json.loads(out)["verdict"] == "ok"
+    assert [k.rsplit("/", 1)[-1] for _, k, _ in calls["upload"]] == ["world-meta.tar.gz"]
+    assert [k.rsplit("/", 1)[-1] for k in calls["put"]] == ["receipt.json"]
+    assert "[cold-snapshot] built 1 entries" in err
+    assert "[cold-snapshot] uploaded" in err

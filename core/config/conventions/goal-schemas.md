@@ -151,7 +151,8 @@ fix it in place: append one corrected row per failing outcome with
 `goal-field-append.sh`, then re-run the same close. The refusal, its JSON line
 (`remedy`) and the verify pre-flight print that command filled in, and when a
 NOT MET row has no live carrier, the `aspirations-add-goal.sh` command that files
-one as `pending` (origin `decomposition:<goal-id>`). Rewriting the whole note
+one as `pending` (origin `residual:<goal-id>`, the residual-work gate's carrier
+label). Rewriting the whole note
 still works: re-run the close with `--outcome-note-file <file>`. That file
 REPLACES the note, and a replacement far shorter than a long note is refused
 (`field_shrink.py`), so put the rows first and keep the note's current text below
@@ -1688,6 +1689,61 @@ safely.
   deficit
 - `guard-3221@ayoai-mind` — a conditional feature must read the artifact the CONSUMER
   receives, not the store the PRODUCER wrote to
+
+# Skip Kind Field (`skip_kind`, g-115-14131)
+
+```json
+{
+  "goal_id": "g-115-123",
+  "status": "skipped",
+  "skip_kind": "moot"
+}
+```
+
+`skip_kind` says why a goal ended `skipped`. It is optional: a goal skipped before the field
+existed has none, and none means no statement.
+
+## Why it exists
+
+The cycles detector (`precheck-eval.py cycles`) reads recent skips as failure evidence. Many skips
+are not failures (an approved triage, a cleared condition, a duplicate), and the status alone cannot
+tell them from an attempt that did not succeed.
+
+## Values (closed set `_goal_fields.SKIP_KINDS`)
+
+| value | meaning | cycles counts it |
+|---|---|---|
+| `moot` | the premise no longer holds, so there was nothing to do | no |
+| `superseded` | other work took this goal's place (also set `superseded_by`) | no |
+| `duplicate` | another goal already owns the same work | no |
+| `cleared` | the condition the goal reported ended | no |
+| `declined` | a decision not to do it, such as an approved triage | no |
+| `failed` | attempted and not achieved | yes |
+
+## Writing and clearing
+
+```bash
+bash core/scripts/aspirations-update-goal.sh --source <world|agent> <goal-id> skip_kind moot
+bash core/scripts/aspirations-update-goal.sh --source <world|agent> <goal-id> status skipped
+```
+
+- Both writers (the daemon behind the wrapper, and `aspirations.py`) refuse any other value, and
+  goal validation refuses it on a new goal. `skip_kind null` clears it.
+- A status write to `skipped` keeps the kind. A status write to anything else clears it, so a goal
+  that is reopened and later skipped without a kind counts again.
+- Clearing stores `null` and never removes the key: at the next cross-box merge a removed key comes
+  back from any peer copy that still holds it.
+- A daemon started before this change does not know the field, so recycle it after pulling.
+
+## Reader
+
+`cmd_cycles` drops a skipped goal from its window when its kind is in
+`_goal_fields.NON_FAILURE_SKIP_KINDS`, and the window then refills with older closes. A skip with no
+kind, with `failed`, or with a value outside the set keeps counting. The compact projection carries
+the field (`_COMPACT_GOAL_KEEP`); without that the reader would never see it.
+
+Tests: `core/scripts/tests/test_skip_kind_writers.py`,
+`core/scripts/tests/test_precheck_cycles_skip_kind.py`.
 
 # Supersession Pointer Field (g-115-7893, 2026-08-27)
 

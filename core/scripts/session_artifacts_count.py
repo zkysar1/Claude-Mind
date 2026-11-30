@@ -63,6 +63,10 @@ if hasattr(sys.stderr, "reconfigure"):
 sys.path.insert(0, str(Path(__file__).parent))
 from _paths import AGENT_DIR, WORLD_DIR  # noqa: E402
 from _long_path import open_long_path  # noqa: E402  —  / rb-450
+# : the shared libyaml loader. The pure-Python scanner spent most of
+# this counter's time on the ~4 MB working memory (parsed twice) and the tree
+# front matter, and pushed it past the gate's timeout under load.
+from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402
 
 import yaml  # required — fail loud if missing
 
@@ -90,7 +94,7 @@ def read_session_start():
     if not wm_path.exists():
         return None
     with open(wm_path, encoding="utf-8") as f:
-        wm = yaml.safe_load(f) or {}
+        wm = _yaml_safe_load(f) or {}
     ss = _iso(wm.get("session_start"))
     return ss or None
 
@@ -190,7 +194,7 @@ def count_yaml_entries(path, field, cutoff):
         return 0
     try:
         with open(path, encoding="utf-8") as f:
-            data = yaml.safe_load(f) or {}
+            data = _yaml_safe_load(f) or {}
     except Exception as e:
         print(f"[session-artifacts] cannot parse {path.name}: {e}", file=sys.stderr)
         return 0
@@ -249,7 +253,7 @@ def count_tree_writes(tree_root, cutoff):
                     break
                 fm_lines.append(line)
         try:
-            fm = yaml.safe_load("".join(fm_lines)) or {}
+            fm = _yaml_safe_load("".join(fm_lines)) or {}
         except yaml.YAMLError as e:
             # : a malformed front matter on ONE node used to raise here
             # and kill the whole count. The comment above says data-format errors
@@ -359,7 +363,7 @@ def count_structural_progress(cutoff):
     if wm_path.exists():
         try:
             with open(wm_path, encoding="utf-8") as f:
-                wm = yaml.safe_load(f) or {}
+                wm = _yaml_safe_load(f) or {}
         except yaml.YAMLError as e:
             print(f"[session-artifacts] cannot parse {wm_path.name}: {e}",
                   file=sys.stderr)

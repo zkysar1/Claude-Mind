@@ -78,6 +78,16 @@ def health(ctx) -> "Response":  # type: ignore[name-defined]
         utilization_spooled = _us.spooled_enabled()
     except Exception:  # never 500 the health probe over a diagnostic field
         utilization_spooled = None
+    # The same proof for the tree-retrieval spool (): the switch
+    # retrieve.py branches on, as THIS process sees it. A box whose daemon
+    # predates this field answers without the key, which is not the same as
+    # false. Read one box with:
+    #   curl -s http://127.0.0.1:$(cat mind_api/state/daemon.port)/v1/admin/health
+    try:
+        import _tree_retrieval_spool as _trs
+        tree_retrieval_spooled = _trs.spooled_enabled()
+    except Exception:
+        tree_retrieval_spooled = None
     # Which object store THIS process resolved ( cutover readiness).
     # The endpoint override travels via .env.local and is read ONCE at backend
     # construction, so a flipped box whose daemon predates the flip keeps
@@ -142,6 +152,7 @@ def health(ctx) -> "Response":  # type: ignore[name-defined]
             "port": ctx.port,
             "git_head_sha": _STARTUP_SHA,
             "utilization_spooled": utilization_spooled,
+            "tree_retrieval_spooled": tree_retrieval_spooled,
             "storage_backend": storage_backend,
             "storage_endpoint": storage_endpoint,
             **clock_posture(),

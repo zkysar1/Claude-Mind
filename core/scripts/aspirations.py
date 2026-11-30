@@ -28,6 +28,7 @@ from _goal_census import derive_progress as _derive_progress  # B9-deep census-a
 from _goal_census import all_evicted_ids as _all_evicted_ids  #  mint-site tombstone awareness
 import _decomposed_dependents  #  — shared with the daemon's update_goal
 import _reopen_stamp  #  - shared with the daemon's update_goal and coordination_merge
+from _goal_fields import skip_kind_problem  #  - shared with the daemon writer
 import _goal_field_stamp  #  - shared with the daemon's update_goal, _decomposed_dependents and coordination_merge
 import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE fragment, guard-1161)
 
@@ -606,6 +607,9 @@ def validate_goal(goal):
     if "recurring" in goal:
         if not isinstance(goal["recurring"], bool):
             raise ValueError(f"Goal {goal['id']}: recurring must be a boolean")
+    kind_problem = skip_kind_problem(goal.get("skip_kind"))
+    if kind_problem:
+        raise ValueError(f"Goal {goal['id']}: {kind_problem}")
     # Validate deferred goal fields if present
     if "deferred_until" in goal:
         val = goal["deferred_until"]
@@ -1796,6 +1800,14 @@ def cmd_update_goal(args):
             sys.exit(1)
         value = value["value"]
 
+    # MALFORMED-JSON REFUSAL (). CLI twin of the daemon check in
+    # aspirations_write.py::_run_update_goal_gates; one helper, both paths.
+    from _goal_fields import malformed_structured_error as _malformed_error
+    _malformed = _malformed_error(field, value)
+    if _malformed:
+        print(_malformed, file=sys.stderr)
+        sys.exit(1)
+
     # UNKNOWN-FIELD GATE (). Twin of the daemon check in
     # mind_api/src/endpoints/aspirations_write.py::update_goal — BOTH import the
     # same list from _goal_fields, so this is a second CALL SITE and never a
@@ -1856,6 +1868,15 @@ def cmd_update_goal(args):
                 f"null. (guard-6104)",
                 file=sys.stderr,
             )
+            sys.exit(1)
+
+    # skip_kind MEMBERSHIP REFUSAL (). CLI twin of the daemon's
+    # refusal: cmd_cycles reads any kind but 'failed' as a skip that is not
+    # failure evidence, so a value outside the closed set must never be stored.
+    if field == "skip_kind":
+        problem = skip_kind_problem(value)
+        if problem:
+            print(f"REFUSED: {problem}", file=sys.stderr)
             sys.exit(1)
 
     # Full-cycle lock: read + archive cross-check + write are atomic
@@ -3242,6 +3263,12 @@ def cmd_update_goal(args):
                     goal["blocked_since"] = datetime.now().isoformat(timespec="seconds")
             else:
                 goal["blocked_since"] = None
+        # : skip_kind names why the goal is skipped, so a status write
+        # to anything else clears it. None, never popped ().
+        # Byte-parallel with the daemon's update_goal (guard-742).
+        if (field == "status" and value != "skipped"
+                and goal.get("skip_kind") is not None):
+            goal["skip_kind"] = None
         # Clear blocked_by refs when goal reaches a terminal status.
         # Claim-clearing invariant (convention Rule 3): terminal transition clears claim.
         # Keyed off TERMINAL_GOAL_STATUSES so any future terminal status auto-enrolls.

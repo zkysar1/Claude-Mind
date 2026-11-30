@@ -140,7 +140,8 @@ seconds, so a file stamped in the call's first second counts as live: that edge 
 
 ## Why done is complete-by and failed is deferred_until
 
-Both are existing, registered fields and wrappers, so the profile adds no schema.
+Both are existing, registered fields and wrappers, so the close and the backoff add no schema
+(`sent` adds one field, `body_aspire`: next section).
 `aspirations-complete-by.sh` is the one close path that works for both kinds of goal: the
 daemon refuses `status=completed` on a recurring goal, and complete-by advances its
 `lastAchievedAt` and counts instead. A failed run must not be picked straight back, or a goal
@@ -148,6 +149,85 @@ that cannot succeed spins the loop; `deferred_until` 30 minutes out is that paus
 skill tells the Mind to file smaller goals rather than repeat a failure (as-needed
 decomposition, the plan's ADaPT reference). The record does nothing else, by design: the plan
 asks for light records.
+
+## Why done waits for the body's proof
+
+The first skill had the Mind record `done` the moment its aspire went out. An aspire is a request: the
+world accepting it says the body has a goal, not that the body achieved it. So every game goal closed
+as achieved on the Mind's word, with no evidence a reader could check, and the close counter could not
+see these closes at all: it sorts closes by claim holder, and this loop claims nothing. The body
+already reports how each goal ended, in its log (body-log/v0): a `goal` entry with `outcome`
+done, failed or stuck, `origin` mind for every Mind aspire, and the aspire's phrase as its `title`.
+That entry is the proof, so `done` now cites it.
+
+**Why `sent`, and why the picker holds the goal.** The engine's goal entry carries the phrase, not the
+queue goal's id, so the only link from an entry back to a goal is what the Mind sent. `sent` stores it
+(`body_aspire` = phrase and time) before any proof exists. The hold follows from the engine keeping
+one outstanding Mind aspire: offering the same goal again at once would have the Mind aspire again and
+supersede the aspire whose proof it waits for, and the engine writes no entry for a superseded goal.
+The hold is 30 minutes, the same pause `failed` takes, a starting value and not a measured one; after it the
+goal is due again and its row says `sent`, so the Mind can look for a late entry, act again, record
+`failed`, or record `done` without proof. The hold covers only the goal that was sent. Another due goal
+is still offered, and its aspire can supersede the first: holding every goal until the first is
+proven would stop the character instead. Which of the two the loop should do is a design call left
+open.
+
+**Why each check on the entry.** Each closes a way a wrong entry could pass for the right one: the
+kind, outcome and origin (a failed or stuck goal is `failed`, an event or the vessel's own goal is not
+the Mind's act); the title (another aspire's entry); the time, no earlier than 60 s before the send,
+the 60 s being two machines' clocks (an earlier aspire with the same phrase); the log id and `reset`
+(a new body is a new log, and its seq 7 is not the old seq 7); the seq (the log keeps only its newest
+entries, so an evicted entry is named, never replaced by the next one). A title the vessel cut to fit
+(past 64 characters it keeps 63 and an ellipsis, and marks the entry truncated) is matched as a start
+of the phrase, and only with at least 8 characters left, so an ellipsis alone matches nothing. The
+answer is read whole and held to body-log/v0 (header, count, cursor line) with the same three
+patterns as `body-log-read.py`, which a test pins. The record does not import that script's reader:
+it asks for one entry by seq rather than reading on from a saved cursor, and it runs the verb through
+its own temp-file runner, which reads the verb's output and errors together, so it finds the answer by
+its header line.
+
+**Why one evidence row, and only for one outcome.** The close counter judges a close by the goal's
+`outcome_note`, so the proof has to be written there, before the close, in the row form the
+closure-evidence check grades (`OUTCOME <n>: MET - <value>. Source: ...`). One entry proves one act.
+When a goal declares one verification outcome (the vessel's seeded goals declare their title) the
+row is that outcome met. With several, a row per outcome would claim all of them met from one entry,
+so the fact goes on one line with no row and the counter grades the close as having no table, which is
+the honest reading. The record runs the same report-only check on its row before writing it and
+refuses rather than write a row the counter would call defective.
+
+**Why a stale proof is replaced and a foreign note never is.** A recurring goal keeps its
+`outcome_note` from cycle to cycle, and the counter reads whatever note is there at the close. A plain
+`done` on a goal whose note is last cycle's proof would be graded as proven, so the record first
+replaces a note it wrote itself (it knows its own by their openings) with a no-proof line. A note
+another writer left may be someone's evidence, and the record never overwrites it; `wrote` says it was
+left.
+
+**Why the close carries a role and the loop still claims nothing.** Claiming would move character
+goals into the fleet's claim machinery (timeouts, other agents' eligibility, the selector's claim
+holds), a far larger change than counting them needs. `aspirations-complete-by.sh` already reaches
+the daemon's close observer, which reads `X-Mind-Body-Role` as the closer's role; the record sets
+`BODY_ROLE=character` on its close and the wrapper sends the header, as a literal and for that value
+only, as `aspirations-release.sh` sends its own: a worker Body's injected `BODY_ROLE=worker` would
+otherwise change how every worker close is observed. On `complete_by` the header changes only what
+the observer records, never whether the close is allowed.
+
+**Why a plain `done` stays possible.** The engine writes no entry for an aspire that was superseded
+or whose time ran out, so a rule that refused every unproven `done` would leave such a goal unclosable.
+After its 30 minutes a plain `done` closes with no proof, and the counter counts it as unproven
+(would block, no table), so the rate is visible instead of hidden. Recording an expired wait as
+`failed` instead is the other reading, and is left open.
+
+**What the engine would make exact.** Two changes in the engine (not made here) would retire the
+stand-ins above. If the aspire carried the queue goal's id and the goal entry returned it, the match
+would be by id, not by phrase and time, and two sends with the same phrase could be told apart. If the
+engine wrote an entry for a goal it superseded or whose time ran out, an unproven goal would have an
+outcome, and the 30-minute wait and the plain `done` after it would have no case left to cover.
+
+**Why the record's budget grew.** A proven `done` reads the log (45 s), writes the note (75 s) and
+closes (75 s) before its diary line (10 s), 205 s in all, past the 120 s a Bash call gets by default.
+So the skill gives every record call the 600 s it gives `next`. A record cut short after its note
+leaves the close unknown. That is safe to meet again: once the goal is closed nothing waits for proof,
+so a second `done --body-entry` is refused (`no-proof`) and never closes a recurring cycle twice.
 
 ## Why reads are strict
 
@@ -443,7 +523,7 @@ write still lets the goal be offered again at once, and an act whose record came
 close both and would be the implicit state machine this profile avoids; the Mind is told in one
 paragraph what to do instead: never repeat the act, never run the record again.
 
-## Why the record names four states and never says "not written" without seeing it
+## Why the record names its states and never says "not written" without seeing it
 
 The first design read the exit code of the record as: exit 1 with no JSON line means nothing was
 written, exit 1 with `diary: false` means the goal landed. That reading of a non-zero exit is
@@ -470,7 +550,11 @@ and from argparse's usage error (2): a code a malfunction can also produce would
 sent" indistinguishable from a fault (guard-5430). The JSON line says the state in words, for the
 reader who does not remember the numbers. A note that `bash_cmd` refuses (Windows) no longer fails
 the record, which would repeat on every attempt: the write goes without `--key-finding` and the note
-stays in the diary line.
+stays in the diary line. `no-proof` (exit 6) came later, with the body's proof, and is the one non-zero
+state after which the record may run again: it is decided before anything is sent, so nothing can
+have landed, and its cause (an entry not yet in the log, a wait not yet ended) can pass. A `done`
+writes two things, the note and then the close; when the close fails after the note landed, `unknown`
+names the note, since the goal may or may not be closed.
 
 ## Why every script the loop runs is bounded, with files and not pipes
 
@@ -483,7 +567,9 @@ reply ends the wrapper itself (reported as unknown, never resent), and the cap i
 30 s of headroom, so it never kills a request still inside its own window and only catches a wrapper
 that hangs (guard-918: a fixed short cap raises mid-request, crashes the caller and drops the write
 silently). The sums fit the calls: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s
-call, and `record` 75 + 10 = 85 s inside the Mind's default 120 s.
+call. `record` was 75 + 10 = 85 s inside the Mind's default 120 s; a proven `done` is now
+45 + 75 + 75 + 10 = 205 s, so the skill gives every record call 600 s ("Why done waits for the body's
+proof").
 
 The scripts run with temp files for stdin and output, never pipes. `subprocess.run(timeout=)` kills
 the child at the cap and then waits for the pipes to close; an orphaned grandchild that inherited a
@@ -664,3 +750,7 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
 - rb-1131 — `MSYS_NO_PATHCONV=1` and a nested `bash` call in a `$(...)` subshell
 - g-374-2370 — the fix of findings 3, 4 and 5 of the fresh-eyes review of PR #12
 - `.claude/skills/character-loop/SKILL.md` — the loop as the Mind reads it
+- `core/scripts/gates/closure_would_block.py`, `core/scripts/closure-would-block-report.py` — the
+  report-only close check and the counter that counts this loop's closes apart
+- `core/scripts/body-log-read.py` — the body-log/v0 reader whose verb and answer patterns the record
+  copies (a test pins them)

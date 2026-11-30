@@ -1,8 +1,9 @@
 # Rationale: encode-session's incidents and its closing-step asymmetries
 
 Referenced from `.claude/skills/encode-session/SKILL.md` (JSON Construction Policy,
-Phase Final, Phase Final.5, Return Protocol). The paragraphs below moved here
-verbatim on 2026-11-28 (g-386-06), so that the skill fits its 65,536 B injection
+At-Stop Mode, Lanes 1.1 and 1.5, Phase Final, Phase Final.5, the Concurrency Note,
+Return Protocol). Most paragraphs below moved here verbatim on 2026-11-28 and
+2026-11-29 (g-386-06), so that the skill fits its 65,536 B injection
 ceiling (`core/config/hot-path-budget.yaml`, set `on-demand-skills`). A skill over
 that ceiling reaches the model truncated, and this one's tail holds Phase Final.5,
 the Chaining list and the Return Protocol.
@@ -141,6 +142,39 @@ Known edge, left as it is: step 1.5 of `/stop` gates on mode `assistant`, so an 
 agent whose mode file reads `autonomous` (left behind by a crash) saves nothing and
 says nothing.
 
+## Why Lane 1.5 at a stop keeps research the session wrote earlier
+
+Written 2026-11-29 (g-386-06, outcome 2). The mode's first cut named only research
+"whose findings Lane 1.1 encoded". A session keeps what its member asks it to keep
+when it is asked, during the chat, so by the stop that research is already in the
+tree: Lane 1.1 finds it covered and writes nothing new for it, and a condition that
+hangs on Lane 1.1 reads false. The run then stores no experience row for the research
+it was asked to do, and that row is one of the three the goal names. The DEV run of
+2026-11-29 failed one step earlier: its resident refused to keep what its member
+asked for, because the vessel recipe's topic anchor limited every note to its topic
+(the recipe's step 4.5-member-ask addresses that). Once the resident keeps the note,
+this condition is the next place the row is lost, so the same fix widened it.
+
+The At-Stop Mode bullet repeats the rule because a compaction replays only the first
+~20 KB of an invoked skill (measured cuts 18,767 to 21,295 bytes, tree node
+skill-replay-head-cut-after-compaction), and § 1.5 starts past the lowest cut, at
+about 20.9 KB. That run's stop turn compacted during the save. The At-Stop Mode
+section ends near 5.7 KB, and `test_stop_save_flag.py` pins it below 18,767 bytes.
+
+## Why Lane 1.6's write-back can be refused with rc 9
+
+Moved verbatim from the Concurrency Note on 2026-11-29 (g-386-06), when Lane 1.5 and
+At-Stop Mode needed the room:
+
+For Lane 1.6 specifically: the sweep does wm-read → mutate → wm-set across
+multiple Bash invocations, releasing the WM advisory lock between them, so a
+concurrent autonomous-loop `wm-append knowledge_debt` lands in that window.
+It is no longer LOST (g-115-8667): digest Section E step 5 carries the
+`--expect-update-count` CAS token, so the racing write is REFUSED with rc 9
+and the sweep re-applies onto a fresh read. Follow the digest's retry — the
+token alone detects the collision without resolving it. Same for
+`aspirations-consolidate` Step 2.25, which routes through the same step.
+
 ## Why Final.5 and the NO_CLAIM branch are not mirrored into /aspirations-spark
 
 **MIRROR ASYMMETRY — do NOT copy this step to `/aspirations-spark`.** The
@@ -174,3 +208,4 @@ gated there, not changed, so nothing in them needs a mirror.
 - `core/config/rationale/proposal-mechanism-marking.md` — the PROBED/INFERRED mark
 - `.claude/skills/aspirations-spark/SKILL.md` Phase 6.5 — the loop-side mirror of Lane 1
 - g-115-6126 (Final.5), g-115-10122 (NO_CLAIM branch), g-115-8029 (chat-mode frozen-node gate)
+- g-386-06 (At-Stop Mode; Lane 1.5 at a stop), g-115-8667 (Lane 1.6's CAS token)

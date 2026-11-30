@@ -58,34 +58,26 @@ shopt -u nullglob
 # Build canonical allow entries: one Edit rule per root. An Edit rule covers every
 # file-editing tool; Write(path)/MultiEdit(path) rules are never matched and print a
 # startup warning (guard-6856). permissions-add.py writes the same Edit-only set.
-# Path format matches the existing settings.local.json style: //C:/path/**
-canonical_allow=()
-for root in "${!canonical_roots[@]}"; do
-  # Normalize to Claude Code's //DRIVE:/... allowlist format.
-  # Inputs may be MSYS2 style (/c/<WORKSPACE>/...), Windows (C:/Users/...),
-  # or already-normalized (//C:/...). Output always //C:/....
-  case "$root" in
-    //[a-zA-Z]:/*)
-      norm="$root"  # already normalized
-      ;;
-    /[a-zA-Z]/*)
-      # MSYS2 form: /c/<WORKSPACE> -> //C:/<WORKSPACE>
-      drive="${root:1:1}"
-      rest="${root:2}"
-      norm="//$(echo "$drive" | tr '[:lower:]' '[:upper:]'):$rest"
-      ;;
-    [a-zA-Z]:/*)
-      # Windows form: C:/Users -> //C:/Users
-      drive="${root:0:1}"
-      rest="${root:2}"
-      norm="//$(echo "$drive" | tr '[:lower:]' '[:upper:]'):$rest"
-      ;;
-    *)
-      norm="$root"
-      ;;
-  esac
-  canonical_allow+=("Edit($norm/**)")
-done
+# The rule form comes from permissions-add.py's path_match_form, the one place
+# that knows what Claude Code matches (): a second copy here wrote
+# //C:/ rules that match nothing. A failed build stops the run, so --apply never
+# rewrites the allow list without its path rules.
+path_rules=$(printf '%s\n' "${!canonical_roots[@]}" | python3 -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("permissions_add", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+sys.stdin.reconfigure(encoding="utf-8")
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+for root in sys.stdin.read().splitlines():
+    if root:
+        print("Edit(" + mod.path_match_form(mod.normalize_path(root)) + "/**)")
+' "$PROJECT_ROOT/core/scripts/permissions-add.py") || path_rules=""
+if [[ -z "$path_rules" ]]; then
+  echo "ERROR: could not build path rules with permissions-add.py; nothing was changed" >&2
+  exit 1
+fi
+mapfile -t canonical_allow <<< "$path_rules"
 
 # Non-path allow rules that should be preserved unchanged.
 preserved_allow=(

@@ -28,6 +28,9 @@ reads the target mode without a fallback.
 Parameters: `core/config/aspirations.yaml` -> `productivity_gate`
 (`min_iterations`, `stop_threshold`).
 
+During a booked run (`core/config/conventions/booked-run.md`) the gate exits before
+any scoring while the booking holds: no cool-down sleep and no stop.
+
 ### 2. `reducer-self-fence.sh` (2026-08-05, g-306-225)
 
 Invoked only by `heartbeat-tick.sh`, on every tick, whatever the backend

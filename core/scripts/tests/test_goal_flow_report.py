@@ -311,3 +311,67 @@ def test_the_at_flag_reads_only_the_series_and_exits_2_when_it_cannot_answer(tmp
     assert json.loads(capsys.readouterr().out)["found"] is False
     assert gfr.main(["--at", "yesterday"]) == 2
     assert "not an ISO instant" in json.loads(capsys.readouterr().out)["error"]
+
+
+SHIPPED = dict(CFG, exempt=CFG["exempt"] | {"decomposition"})   # decomposition is exempt, as shipped
+
+
+def _inflow(goals, rows, cfg=SHIPPED):
+    live = [{"id": "asp-1", "status": "active", "goals": goals}]
+    rep = gfr.build(NOW, [("24h", dt.timedelta(hours=24))], live, [], rows, cfg, None, terminal_dt,
+                    active, {})
+    return rep, rep["windows"]["24h"]["current"]["world"]["committed_inflow"]
+
+
+def test_every_unit_of_committed_inflow_has_one_door_and_the_unreviewed_doors_are_named():
+    goals = [
+        g("p-1", status="decomposed", hours_ago=30),                          # an HTN parent
+        g("p-2", status="completed", hours_ago=30, completed_at=ts(26)),      # a closed goal
+        g("g-1", origin="decomposition:p-1"),                                 # its HTN child
+        g("g-2", origin="decomposition:p-2"),                                 # a close carrier under that label
+        g("g-3", origin="decomposition:g-gone"),                              # parent unread: a carrier
+        g("g-4", origin="residual:p-2"),                                      # a residual carrier
+        g("g-5", origin="user-directed:x"),                                   # the owner's, hyphen spelling
+        g("g-6", origin="chat-goal:x"),                                       # the owner's chat lane
+        g("g-7", origin="routing-mismatch:x"),                                # a detector
+        g("g-8", origin="maintain:x", status="completed", completed_at=ts(1)),  # inline-fix bookkeeping
+        g("g-9", origin="investigate:x", hypothesis_id="h-1"),                # a resolve goal
+        g("g-10", origin="board_post:x"),                                     # an unknown head fails open
+        g("g-11", origin="idea:x", priority="HIGH"),                          # HIGH skips the tier
+        g("g-12", origin="idea:x"),                                           # a tier head pending, no reason read
+    ] + [g(f"c-{i}", hours_ago=40) for i in range(1, 6)]
+    rows = [row("c-1", "promote", 5),                                         # a raw status write
+            row("c-2", "promote", 4, promoted_by="priority-raise"),
+            row("c-3", "promote", 4, promoted_by="owner"),                    # a stamp nothing verifies
+            row("c-4", "promote", 3, progress_note="GROOM promote: NECESSITY defect cites rb-1. x"),
+            row("c-5", "promote", 3, promoted_by="starvation-failsafe")]
+    rep, ci = _inflow(goals, rows)
+    assert ci["by_door"] == {"carrier": 3, "exempt": 1, "user": 2, "detection": 1, "receipt": 1,
+                             "resolve": 1, "fail_open": 1, "high": 1, "tier_other": 1, "bare": 1,
+                             "priority-raise": 1, "claimed": 1, "groomer": 1, "starvation": 1}
+    assert sum(ci["by_door"].values()) == ci["total"] == 17        # the doors partition the inflow
+    assert ci["unvetted_by_door"] == {"carrier": 3, "fail_open": 1, "high": 1, "tier_other": 1,
+                                      "bare": 1, "priority-raise": 1, "claimed": 1}
+    assert ci["unvetted"] == 9 and ci["unvetted_pct"] == 52.9
+    assert dict(ci["top_unvetted_origins"]) == {"decomposition": 2, "residual": 1, "board_post": 1, "idea": 2}
+    assert "unvetted 9 (52.9%, carrier 3, " in gfr.line(rep)
+    rec = gfr.record_row(rep)
+    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 2
+    assert rec["windows"]["24h"]["world"]["unvetted_by_door"]["carrier"] == 3
+
+
+def test_a_window_of_relabelled_carriers_is_exempt_by_label_and_unvetted_by_door():
+    # guard-6564: the limiting case, where the label-based count reads zero
+    goals = [g("p-1", status="completed", hours_ago=30, completed_at=ts(26)),
+             g("g-1", origin="decomposition:p-1"), g("g-2", origin="decomposition:p-1")]
+    _rep, ci = _inflow(goals, [])
+    assert ci["filed_exempt"] == 2
+    assert ci["unvetted"] == 2 and ci["unvetted_by_door"] == {"carrier": 2}
+
+
+def test_a_groom_note_without_a_class_is_the_groomer_and_only_a_bare_write_is_bare():
+    assert gfr.promoter(row("a", "promote", 1, progress_note="GROOM promote (2026-11-14): HIGH")) == "groomer"
+    assert gfr.promoter(row("a", "promote", 1, progress_note="moved by hand")) == "bare"
+    assert gfr.promoter(row("a", "promote", 1)) == "bare"
+    assert gfr.promoter(row("a", "promote", 1, promoted_by="kill-switch-drain")) == "drain"
+    assert gfr.promoter(row("a", "promote", 1, promoted_by="owner-directive")) == "claimed"

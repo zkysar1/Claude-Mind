@@ -693,8 +693,10 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
     3.5 h later still had a 3,021-character note to rebuild by hand. So the
     refusal hands over both commands:
       - when a NOT MET row has no live carrier, the filing that makes one. Its
-        origin is decomposition:<goal>, which intake files as pending, a live
-        status;
+        origin is residual:<goal>, the residual-work gate's own carrier label,
+        which intake fails open to pending, a live status, and which that gate's
+        successor dedup and own-provenance accept path both read (rb-102237: it
+        was decomposition:<goal>, which read every carrier as an HTN child);
       - when the note is the record's stored one, an append of one row per
         failing outcome. Nothing else in the note changes, so there is nothing to
         rebuild and no shrink for the daemon to refuse.
@@ -702,12 +704,23 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
     goal = goal or {}
     fix = result.get("fix") or []
     lines: List[str] = []
+    parsed_note = parse_rows(note)
+    if fix and not parsed_note["rows"] and not parsed_note["malformed"]:
+        # No table at all: the problem names only a count, so the closer had to fetch the goal to learn what
+        # each row answers. Measured 2026-11-29 over 24 h of worker-Body closes: 6 of 8 refusals of this gate
+        # () had no table, and the Bodies read gate source next instead of writing the rows.
+        outcomes, _field = required_outcomes(goal, note)
+        if outcomes:
+            lines.append(f"  The {len(outcomes)} outcome(s) to answer, one row each, in this order:")
+            lines += [f"    {i}. {' '.join(t.split())[:110]}" for i, t in enumerate(outcomes[:8], start=1)]
+            if len(outcomes) > 8:
+                lines.append(f"    ... and {len(outcomes) - 8} more: aspirations-query.sh --goal-field id {goal_id} --full")
     if any(f.get("needs_carrier") for f in fix):
         m = re.match(r"^g-(\d+)-", goal_id)
         body = {"title": f"Residual: <what is missing> (from {goal_id})",
                 "priority": goal.get("priority") or "MEDIUM", "participants": ["agent"],
                 "category": goal.get("category") or "<category>",
-                "origin_signal": f"decomposition:{goal_id}",
+                "origin_signal": f"residual:{goal_id}",
                 "description": (f"<what is missing>, left open by {goal_id}. Read {goal_id} progress_note "
                                 f"and outcome_note before designing. {CAUTIONS_LABEL} {goal_id}: <copy each "
                                 f"caution, do-not or carry-forward line, or write none found after reading "

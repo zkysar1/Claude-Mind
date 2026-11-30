@@ -89,8 +89,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_deny,
+    PASS_RESULT,
+    deny_result,
+    finish,
     stdin_json_or_approve,
 )
 
@@ -435,10 +436,10 @@ def scan_command(command: str) -> list[tuple[str, str]]:
     return deduped
 
 
-def _log_override(justification: str, command: str) -> None:
+def _log_override(justification: str, command: str, env) -> None:
     """Append an audit row. Fail-open — a logging error must not block."""
     try:
-        env_override = os.environ.get("GIT_HOOK_BYPASS_LEDGER")
+        env_override = env.get("GIT_HOOK_BYPASS_LEDGER")
         if env_override:
             ledger = Path(env_override)  # test hermeticity — no residue in the real ledger
         else:
@@ -456,31 +457,32 @@ def _log_override(justification: str, command: str) -> None:
         pass
 
 
-def main() -> None:
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. An accepted
+    override appends its audit row here, whoever calls."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
-        approve_no_mutation()
+        return PASS_RESULT
     if "git" not in command:
-        approve_no_mutation()  # cheap pre-filter before any tokenization
+        return PASS_RESULT  # cheap pre-filter before any tokenization
 
     findings = scan_command(command)
     if not findings:
-        approve_no_mutation()
+        return PASS_RESULT
 
     tokens = _tokenize(command) or []
     justification = find_override(tokens)
     if justification:
-        _log_override(justification, command)
-        approve_no_mutation()
+        _log_override(justification, command, env)
+        return PASS_RESULT
 
     lines = [f"  [{form}] {detail}" for form, detail in findings]
     if justification == "":
@@ -488,7 +490,11 @@ def main() -> None:
             f"  [override-rejected] {OVERRIDE_TOKEN} present but EMPTY — "
             "a written justification is required"
         )
-    emit_deny(DENY_TEMPLATE.format(findings="\n".join(lines)))
+    return deny_result(DENY_TEMPLATE.format(findings="\n".join(lines)))
+
+
+def main() -> None:
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

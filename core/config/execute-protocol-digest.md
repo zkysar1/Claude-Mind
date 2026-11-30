@@ -275,8 +275,14 @@ IF involved_infrastructure (skill or category in infra-health.yaml mappings):
     # Rationale (WHY no action_hint is run): core/config/rationale/guardrail-hint-loop.md
     IF issues found (a rule violated, an error_check alert): guardrail_found_issues = true
 
+IF the goal made a deploy or a remote service call (success or failure):
+    # The error-response rule's ONE check for this goal: here, never after each call mid-goal.
+    IF goal failed: sleep 45   # alerts arrive late
+    Bash: infra-health.sh error-check
+    IF it reports an alert: guardrail_found_issues = true
+
 IF guardrail_found_issues OR (goal failed AND infrastructure):
-    4.1a: Check error alerts (sleep 45 if not from guardrails, read via error_check config)
+    4.1a: Error alerts: the error-check output above
     4.1b: Cascade detection — sort by time, earliest = root cause
     4.1c: Severity: confirmed_infrastructure | explicit_failure | soft_failure
     4.1d: Try inline fix from knowledge tree/reasoning bank/experience

@@ -47,8 +47,10 @@ strength is a field rather than an implicit ordering:
 
   pq_closed_by_agent
                    NO CONFIDENCE (`none`). The cited question reads `answered` or
-                   `resolved`, but its `answered_by` names an AGENT (its first word is
-                   a directory under agents_root). An agent closing a question is not a
+                   `resolved`, but its `answered_by` names an AGENT (it OPENS with a
+                   directory under agents_root, ended by a non-alphanumeric: `alpha
+                   worker Body` and `alpha-on-behalf-of-user` both count). An agent
+                   closing a question is not a
                    human granting the condition, so it must never reach the deterministic
                    rung; the signal stays visible so the closure can be audited. An
                    empty or unreadable answerer is NOT read as an agent: the status is
@@ -195,10 +197,15 @@ def _agent_roster() -> tuple[set[str], str | None]:
 
 
 def _answered_by_agent(who: str, roster: set[str]) -> bool:
-    """True when the answerer's FIRST word names an agent ("alpha worker Body" yes,
-    "owner via alpha relay" no: the leading word is who spoke, the rest is routing)."""
-    words = [w for w in re.split(r"[^a-z0-9_-]+", str(who or "").lower()) if w]
-    return bool(words) and words[0] in roster
+    """True when the answerer OPENS with an agent's name, ended by a non-alphanumeric
+    ("alpha worker Body" and "alpha-on-behalf-of-user" yes, "owner via alpha relay" and
+    "alphabet soup" no: the leading name is who spoke, the rest is routing or decoration).
+
+    Live closers carry hyphen-decorated agent names (119 of 286 closed questions, measured
+    2026-11-29, g-115-11645); a word that keeps `-` inside it never matched the roster."""
+    lead = " ".join(str(who or "").lower().split())
+    return any(lead.startswith(n) and (len(lead) == len(n) or not lead[len(n)].isalnum())
+               for n in roster if n)
 
 
 def _structured_pq_ids(goal: dict, reason: str) -> list[str]:

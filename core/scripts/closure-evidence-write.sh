@@ -80,6 +80,13 @@ source "$_SELF/_python_launcher.sh"
 PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 PROJECT_ROOT="$(cd "$_SELF/../.." && pwd)"
 SCRIPT_DIR="$PROJECT_ROOT/core/scripts"
+# Hand python a native path (). iteration-close.sh sources _platform.sh, so it
+# runs this with MSYS_NO_PATHCONV=1 inherited: MSYS then passes the /c/... form `pwd` gave
+# through unconverted, Windows python opens C:\c\..., the stale-source gate never ran and a
+# worker note went out unsigned. SCRIPT_DIR stays POSIX: the PATH prepend and the bash calls
+# below need that form. No cygpath off Windows.
+_PY_SCRIPT_DIR="$SCRIPT_DIR"
+if command -v cygpath >/dev/null 2>&1; then _PY_SCRIPT_DIR="$(cygpath -m "$SCRIPT_DIR")"; fi
 
 #  BELT: resolve `python3` independently of the CALLER's PATH. The
 # probe below pipes into a bare `python3`, and on a box where that name does not
@@ -270,7 +277,7 @@ if [[ -n "$SUMMARY_FILE" ]]; then
         # tests, where the gate file is absent), and a gate that cannot run
         # must not silently stop every close. Fail OPEN, loudly.
         _sss_rc=0
-        $PYLAUNCH "$SCRIPT_DIR/stale-summary-source-gate.py" \
+        $PYLAUNCH "$_PY_SCRIPT_DIR/stale-summary-source-gate.py" \
             --path "$SUMMARY_FILE" --goal "${GOAL_ID:-}" --source "${SOURCE:-}" \
             --caller "closure-evidence-write.sh:summary-file-read" \
             ${OVERRIDE_STALE_SOURCE:+--override-stale-source "$OVERRIDE_STALE_SOURCE"} \
@@ -316,7 +323,7 @@ fi
 # failure is quiet HERE only because the signing block below calls the same
 # helper and says that failure aloud.
 if [[ "${BODY_ROLE:-}" == "worker" ]] \
-   && _ce_own="$($PYLAUNCH "$SCRIPT_DIR/_body_stamp.py" line 2>/dev/null)" \
+   && _ce_own="$($PYLAUNCH "$_PY_SCRIPT_DIR/_body_stamp.py" line 2>/dev/null)" \
    && [[ -n "$_ce_own" && "$SUMMARY" == *"$_ce_own"* ]]; then
     if _ce_norm="$(printf '%s\n' "$SUMMARY" | CE_OWN="$_ce_own" awk '
             { line[NR] = $0; t = $0; sub(/^[ \t\r]+/, "", t); sub(/[ \t\r]+$/, "", t)
@@ -680,7 +687,7 @@ fi
 # notes worker Bodies wrote through this script and goal-field-append.py carried
 # the line twice, each because the text the Body sent already ended with it.
 if [[ "${BODY_ROLE:-}" == "worker" && "${_CE_DEFER_STAMPED:-0}" -eq 0 ]]; then
-    if _ce_signed="$($PYLAUNCH "$SCRIPT_DIR/_body_stamp.py" line)"; then
+    if _ce_signed="$($PYLAUNCH "$_PY_SCRIPT_DIR/_body_stamp.py" line)"; then
         # The last non-blank line, trimmed, by expansion. A read loop would drop
         # an unterminated final line (guard-3915).
         _ce_last="${SUMMARY%"${SUMMARY##*[![:space:]]}"}"
@@ -759,7 +766,7 @@ _ce_over_floor() {
     local _prior="${_old_len:-${#_existing}}" _floor _why="" _arch="" _k _v _line
     local _sink="" _asha="" _achars="" _pm=0 _just _upd2 _rc2
     _floor=$(( (_prior + 3) / 4 ))
-    if ! _arch="$(printf '%s' "$_existing" | $PYLAUNCH "$SCRIPT_DIR/closure-note-archive.py" \
+    if ! _arch="$(printf '%s' "$_existing" | $PYLAUNCH "$_PY_SCRIPT_DIR/closure-note-archive.py" \
             --goal "$GOAL_ID" --field outcome_note --achieved "$_ach" 2>/dev/null)"; then
         _why="the prior note was not archived: ${_arch#error=}"
         [[ -z "$_arch" ]] && _why="the prior note was not archived: closure-note-archive.py gave no output (missing or crashed)"

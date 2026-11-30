@@ -60,7 +60,6 @@ core/config/conventions/gate-overrides.md (override discipline).
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shlex
@@ -72,7 +71,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from hook_helpers import (  # noqa: E402
-        approve_no_mutation,
+        PASS_RESULT,
+        advisory_result,
+        finish,
         stdin_json_or_approve,
     )
 except Exception:
@@ -80,7 +81,7 @@ except Exception:
     # UNSUPPRESSED (unlike the sibling git-hook-bypass-gate.sh, which pipes
     # python stderr to /dev/null). This gate's advisory writes to stderr on
     # purpose -- that is the human-at-the-terminal channel -- so blanket
-    # suppression there would make emit_advisory's stderr half dead code. The
+    # suppression there would make the advisory's stderr half dead code. The
     # only thing that could otherwise reach stderr is a module-level import
     # traceback on every single Bash call; catching it here removes that risk
     # at the source instead of muting the channel that carries the message.
@@ -137,29 +138,6 @@ ADVISORY_TEMPLATE = (
     "Advisory only -- the command still runs. Suppress with "
     + OVERRIDE_TOKEN + '="<justification>".'
 )
-
-
-def emit_advisory(message: str) -> None:
-    """Deliver a NON-BLOCKING advisory that actually reaches the model.
-
-    Shape copied VERBATIM from trailing-echo-exit-gate.py:113-139, which carries
-    g-115-3511's five-probe delivery table. stderr alone does NOT reach the model
-    from a non-blocking PreToolUse hook (guard-1680) -- only a DENY feeds stderr
-    back. Do NOT narrow these fields from first principles: `allow` +
-    permissionDecisionReason ALONE was probed and did not deliver. stderr is
-    written too, deliberately, as what a human at the terminal sees.
-    """
-    payload = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "permissionDecisionReason": message,
-            "additionalContext": message,
-        },
-        "systemMessage": message,
-    }
-    sys.stderr.write(message + "\n")
-    print(json.dumps(payload))
 
 
 def _basename_lower(tok: str) -> str:
@@ -344,48 +322,56 @@ def scan(tokens: list[str], cwd: str) -> tuple[str, list[str]] | None:
     return sub, uniq
 
 
-def main() -> None:
-    payload = stdin_json_or_approve()
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. It runs `git status`
+    in the command's directory (env CLAUDE_PROJECT_DIR, else the process cwd), so
+    the caller must run on the same box, as the same user."""
     if not isinstance(payload, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     if payload.get("tool_name") != "Bash":
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     command = tool_input.get("command")
     if not isinstance(command, str) or not command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     # Cheap pre-filter before any tokenization or subprocess. INVARIANT: may
     # produce false ADMITS, must never produce a false reject -- every form the
     # predicate matches contains both a git token and one of the subcommands.
     if "git" not in command:
-        approve_no_mutation()
+        return PASS_RESULT
     if "checkout" not in command and "restore" not in command:
-        approve_no_mutation()
+        return PASS_RESULT
 
     tokens = _tokenize(command)
     if not tokens:
-        approve_no_mutation()
+        return PASS_RESULT
 
     if find_override(tokens):
-        approve_no_mutation()
+        return PASS_RESULT
 
-    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    cwd = env.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     result = scan(tokens, cwd)
     if result is None:
-        approve_no_mutation()
+        return PASS_RESULT
 
     sub, findings = result
     shown = findings[:_MAX_REPORTED]
     lines = [f"  {ln}" for ln in shown]
     if len(findings) > _MAX_REPORTED:
         lines.append(f"  ... and {len(findings) - _MAX_REPORTED} more")
-    emit_advisory(ADVISORY_TEMPLATE.format(
+    # The shared advisory shape: allow plus every model-visible field, with the
+    # same text on stderr for a human at the terminal (guard-1680, ).
+    return advisory_result(ADVISORY_TEMPLATE.format(
         sub=sub, n=len(findings), findings="\n".join(lines),
     ))
+
+
+def main() -> None:
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
 
 if __name__ == "__main__":

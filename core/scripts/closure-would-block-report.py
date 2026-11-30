@@ -35,6 +35,15 @@ How to read it:
                Joined from the stamp row iteration-close writes after the status
                commit. "unstamped" means no stamp followed within two hours, which
                is itself the sign of a close that did not go through do_verify.
+  character    The game-character loop's closes (closer_role `character`, which
+               its record sends on complete-by), counted apart from the holder rate
+               because that loop claims nothing, so none of its closes is a holder
+               close. Its would-block rate among closes with verification outcomes
+               is the share of game goals recorded done with no body-log proof, plus
+               any proven done on a goal that declares several outcomes: a proven
+               done writes one evidence row only for a goal with one outcome, since
+               one entry proves one act (core/config/conventions/character-loop.md,
+               section 4).
 
 A window with no close rows prints a NO-DATA line and exits 3. It is not a clean
 rate: mind_api/src has no autoreload, so an observer that landed on disk but whose
@@ -62,6 +71,9 @@ from _gate_log import firings_paths  # noqa: E402
 
 LEDGER_ID = "closure-would-block"
 REAL_GATE_ID = "closure-evidence-gate"
+# The X-Mind-Body-Role the game-character loop's record sends on complete-by (character-loop.py CLOSER_ROLE;
+# a test pins the two together).
+CHARACTER_ROLE = "character"
 
 # Decisions the real gate STORES when it judged NOTHING (): closure_evidence.evaluate returns
 # "noop" for a recurring goal or a goal with no verification outcomes, and the gate emits
@@ -198,6 +210,9 @@ def build_report(rows, *, window_start, now, malformed=0):
     overall = _bucket()
     for c in holder:
         _add(overall, c)
+    character = [c for c in closes if c["closer_role"] == CHARACTER_ROLE]
+    with_outcomes = [c for c in character if c["has_outcomes"]]
+    blocked = sum(1 for c in with_outcomes if c["would_block"])
 
     return {
         "window": {"from": window_start.isoformat(timespec="seconds"),
@@ -207,6 +222,14 @@ def build_report(rows, *, window_start, now, malformed=0):
                  "malformed": malformed},
         "populations": {f"{p}/{pop}": n for (p, pop), n in sorted(populations.items())},
         "holder": _rates(overall),
+        "character": {
+            "closes": len(character),
+            "with_outcomes": len(with_outcomes),
+            "would_block": blocked,
+            "no_table": sum(1 for c in with_outcomes if c["would_block"] and c["no_table"]),
+            "populations": dict(Counter(c["population"] for c in character)),
+            "rate_would_block_with_outcomes": round(blocked / len(with_outcomes), 3) if with_outcomes else None,
+        },
         "gated_sanity": {
             "gated_would_block": overall["would_block_gated"],
             "gated_would_block_empty_note": sum(
@@ -244,6 +267,13 @@ def render_text(rep):
             "  sanity: judged closes the structural verdict would refuse: %d (expected ~0); %d of them had an "
             "empty outcome_note at the status write (a --summary-only close lands its note after it)"
             % (san["gated_would_block"], san["gated_would_block_empty_note"]),
+            ""]
+    ch = rep["character"]
+    out += ["CHARACTER LOOP CLOSES (closer_role %s; the game loop claims nothing, so none counts above): %d | "
+            "with verification outcomes: %d" % (CHARACTER_ROLE, ch["closes"], ch["with_outcomes"]),
+            "  would-block among them: %d = %s (done with no body-log proof, or proven on a goal with several "
+            "outcomes); %d of them had NO table"
+            % (ch["would_block"], _fmt_rate(ch["rate_would_block_with_outcomes"]).strip(), ch["no_table"]),
             ""]
     for title, key in (("BY PATH", "by_path"), ("BY OUTCOME CLASS", "by_outcome_class"),
                        ("BY VERIFICATION", "by_has_outcomes"), ("BY CLOSER ROLE", "by_closer_role"),

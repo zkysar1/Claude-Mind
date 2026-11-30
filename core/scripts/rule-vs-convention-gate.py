@@ -21,6 +21,7 @@ Companion: Layer A = .claude/rules/domain-free-examples.md text injection
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -29,9 +30,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     from hook_helpers import (
-        approve_no_mutation,
-        emit_deny,
+        PASS_RESULT,
+        deny_result,
         extract_file_path,
+        finish,
         stdin_json_or_approve,
     )
 except Exception:
@@ -116,80 +118,83 @@ def _extract_proposed_content(tool_name: str, tool_input: dict) -> str:
     return ""
 
 
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. An existing rule
+    file's marker is read from disk, so the caller must run on the box that makes
+    the write."""
+    data = payload
+    if not isinstance(data, dict):
+        return PASS_RESULT
+
+    tool_name = data.get("tool_name", "")
+    if tool_name not in ("Write", "Edit", "MultiEdit"):
+        return PASS_RESULT
+
+    tool_input = data.get("tool_input", {})
+    file_path = extract_file_path(tool_input)
+    if not file_path:
+        return PASS_RESULT
+
+    if not _is_rule_file(file_path):
+        return PASS_RESULT
+
+    proposed = _extract_proposed_content(tool_name, tool_input)
+    if not proposed:
+        return PASS_RESULT
+
+    # If the new content (or, conservatively, the whole file content for
+    # Write) carries the domain-leak-exempt marker, pass.
+    if _has_exempt_marker(proposed):
+        return PASS_RESULT
+
+    # For Edit/MultiEdit: also check the existing file for the marker —
+    # if the file is already marker-exempt, the marker survives the edit.
+    try:
+        existing = Path(file_path).read_text(encoding="utf-8", errors="ignore")
+        if _has_exempt_marker(existing):
+            return PASS_RESULT
+    except Exception:
+        pass
+
+    blocklist = _load_blocklist()
+    if not blocklist:
+        return PASS_RESULT
+
+    hits = _scan_content(proposed, blocklist)
+    if not hits:
+        return PASS_RESULT
+
+    # Build educational deny message
+    rel = file_path
+    try:
+        rel = str(Path(file_path).relative_to(PROJECT_ROOT))
+    except ValueError:
+        pass
+    hit_list = ", ".join(sorted(set(hits))[:5])
+    reason = (
+        f"REFUSED: rule-vs-convention gate.\n\n"
+        f"The write to `{rel}` introduces domain-specific term(s): {hit_list}\n\n"
+        "Core rules (`.claude/rules/`) must remain domain-agnostic — they\n"
+        "describe universal behavioral discipline that applies regardless\n"
+        "of the agent's deployment.\n\n"
+        "Where domain content goes:\n"
+        "  - Framework-internal schemas / protocols → `core/config/conventions/<name>.md`\n"
+        "  - Domain-specific behavior / wiring   → `world/conventions/<name>.md`\n"
+        "  - Domain-scoped reasoning              → guardrail / RB entry with `applies_to: domain`\n\n"
+        "If the domain reference is pedagogical (a deliberate example to\n"
+        "teach the rule), add `<!-- domain-leak-exempt: <rationale> -->`\n"
+        "or `# domain-leak-exempt: <rationale>` somewhere in the file —\n"
+        "the gate honors that marker.\n\n"
+        "Detail: `.claude/rules/domain-free-examples.md`."
+    )
+    return deny_result(reason)
+
+
 def main():
     try:
-        data = stdin_json_or_approve()
-        if not isinstance(data, dict):
-            approve_no_mutation()
-
-        tool_name = data.get("tool_name", "")
-        if tool_name not in ("Write", "Edit", "MultiEdit"):
-            approve_no_mutation()
-
-        tool_input = data.get("tool_input", {})
-        file_path = extract_file_path(tool_input)
-        if not file_path:
-            approve_no_mutation()
-
-        if not _is_rule_file(file_path):
-            approve_no_mutation()
-
-        proposed = _extract_proposed_content(tool_name, tool_input)
-        if not proposed:
-            approve_no_mutation()
-
-        # If the new content (or, conservatively, the whole file content for
-        # Write) carries the domain-leak-exempt marker, pass.
-        if _has_exempt_marker(proposed):
-            approve_no_mutation()
-
-        # For Edit/MultiEdit: also check the existing file for the marker —
-        # if the file is already marker-exempt, the marker survives the edit.
-        try:
-            existing = Path(file_path).read_text(encoding="utf-8", errors="ignore")
-            if _has_exempt_marker(existing):
-                approve_no_mutation()
-        except Exception:
-            pass
-
-        blocklist = _load_blocklist()
-        if not blocklist:
-            approve_no_mutation()
-
-        hits = _scan_content(proposed, blocklist)
-        if not hits:
-            approve_no_mutation()
-
-        # Build educational deny message
-        rel = file_path
-        try:
-            rel = str(Path(file_path).relative_to(PROJECT_ROOT))
-        except ValueError:
-            pass
-        hit_list = ", ".join(sorted(set(hits))[:5])
-        reason = (
-            f"REFUSED: rule-vs-convention gate.\n\n"
-            f"The write to `{rel}` introduces domain-specific term(s): {hit_list}\n\n"
-            "Core rules (`.claude/rules/`) must remain domain-agnostic — they\n"
-            "describe universal behavioral discipline that applies regardless\n"
-            "of the agent's deployment.\n\n"
-            "Where domain content goes:\n"
-            "  - Framework-internal schemas / protocols → `core/config/conventions/<name>.md`\n"
-            "  - Domain-specific behavior / wiring   → `world/conventions/<name>.md`\n"
-            "  - Domain-scoped reasoning              → guardrail / RB entry with `applies_to: domain`\n\n"
-            "If the domain reference is pedagogical (a deliberate example to\n"
-            "teach the rule), add `<!-- domain-leak-exempt: <rationale> -->`\n"
-            "or `# domain-leak-exempt: <rationale>` somewhere in the file —\n"
-            "the gate honors that marker.\n\n"
-            "Detail: `.claude/rules/domain-free-examples.md`."
-        )
-        emit_deny(reason)
+        finish(evaluate(stdin_json_or_approve(), os.environ))
     except Exception:
-        # Bottom catch-all — never block on a gate bug
-        try:
-            sys.exit(0)
-        except Exception:
-            pass
+        sys.exit(0)  # never block on a gate bug
 
 
 if __name__ == "__main__":

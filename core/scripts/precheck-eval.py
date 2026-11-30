@@ -50,6 +50,7 @@ from _paths import AGENT_DIR, PROJECT_ROOT, CORE_ROOT, META_DIR, WORLD_DIR  # ty
 from _fileops import log_script_decision  # type: ignore
 from _gate_log import log as _gate_log  # type: ignore
 from _prefix_registry import PRIMITIVE_PREFIXES  # type: ignore
+from _goal_fields import NON_FAILURE_SKIP_KINDS  # type: ignore  ()
 from _dependency_graph import norm_blocked_by  # type: ignore  (guard-5479 SSOT)
 from _goal_census import effective_counts  # type: ignore  (B9-deep census-augmented counts)
 from gates.residual_work import ACTIVE_STATUSES  # type: ignore  (the closing side's own definition of a live goal, )
@@ -1196,6 +1197,21 @@ def cmd_cycles(args, config, compact):
         # Until the cutover lands, repeated_failure stays ADVISORY (rb-1320) —
         # believe it only after checking whether the window's skips were ever
         # actually attempted.
+        # : a closer can record why it skipped (goal.skip_kind, the
+        # closed set _goal_fields.SKIP_KINDS). Any kind but 'failed' says the skip
+        # was a disposition, such as an approved backlog triage or a premise that
+        # no longer holds, so it is dropped here, before the slice, and the window
+        # refills with older closes. No kind, 'failed' and any value outside the
+        # set keep counting. skip_kind rides the compact keep-set; without that
+        # this would be a dead branch ().
+        resolved = [
+            g for g in resolved
+            if not (
+                g.get("status") == "skipped"
+                and isinstance(g.get("skip_kind"), str)
+                and g["skip_kind"] in NON_FAILURE_SKIP_KINDS
+            )
+        ]
         if len(resolved) < lookback:
             continue
         recent = sorted(resolved, key=_close_key)[-lookback:]

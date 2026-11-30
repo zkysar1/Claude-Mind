@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import urllib.request
 
+import pytest
+
 
 def _get(port: int, path: str, *, agent: str = "") -> tuple[int, dict]:
     url = f"http://127.0.0.1:{port}{path}"
@@ -38,6 +40,20 @@ def test_health_ok(running_daemon):
     assert "git_head_sha" in body
     sha = body["git_head_sha"]
     assert sha is None or (isinstance(sha, str) and len(sha) == 40)
+
+
+@pytest.mark.parametrize("value,expected", [("1", True), (None, False)])
+def test_health_reports_the_spool_switches(running_daemon, monkeypatch, value, expected):
+    # The fixture serves in this process, so the env set here is the daemon's.
+    for name in ("UTILIZATION_COUNTERS_SPOOLED", "TREE_RETRIEVAL_SPOOLED"):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    _, port = running_daemon
+    _, body = _get(port, "/v1/admin/health")
+    assert body["tree_retrieval_spooled"] is expected
+    assert body["utilization_spooled"] is expected
 
 
 def test_unknown_route_404(running_daemon):

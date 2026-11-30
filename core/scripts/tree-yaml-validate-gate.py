@@ -31,9 +31,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hook_helpers import (  # noqa: E402
-    approve_no_mutation,
-    emit_deny,
+    PASS_RESULT,
+    deny_result,
     extract_file_path,
+    finish,
     stdin_json_or_approve,
 )
 
@@ -234,18 +235,21 @@ def _new_nodes_missing_body(tree_yaml_path, current, proposed):
         return []
 
 
-def main():
-    data = stdin_json_or_approve()
+def evaluate(payload, env):
+    """(exit_code, stdout, stderr) for one PreToolUse payload. It reads the target
+    file and, for the index, each new node's body, so the caller must run on the
+    writing box."""
+    data = payload
     tool_name = data.get("tool_name", "") or ""
     if tool_name not in ("Write", "Edit", "MultiEdit"):
-        approve_no_mutation()
+        return PASS_RESULT
 
     tool_input = data.get("tool_input") or {}
     if not isinstance(tool_input, dict):
-        approve_no_mutation()
+        return PASS_RESULT
     file_path = extract_file_path(tool_input)
     if not file_path or not _is_tree_file(file_path):
-        approve_no_mutation()
+        return PASS_RESULT
 
     open_path = _norm(file_path)
     file_exists = os.path.isfile(open_path)
@@ -255,16 +259,16 @@ def main():
             with open(open_path, "r", encoding="utf-8") as f:
                 current = f.read()
         except Exception:
-            approve_no_mutation()  # cannot read -> fail open
+            return PASS_RESULT  # cannot read -> fail open
 
     proposed = _proposed_content(tool_name, tool_input, current)
     if proposed is None:
-        approve_no_mutation()  # cannot compute -> fail open
+        return PASS_RESULT  # cannot compute -> fail open
 
     # Block ONLY an edit that INTRODUCES a break: the current content must parse
     # (or the file is new). An edit to an already-broken file may be the fix.
     if file_exists and current is not None and not _parses(file_path, current):
-        approve_no_mutation()
+        return PASS_RESULT
 
     # : body-presence gate. A direct _tree.yaml edit that ADDS a node
     # key must have that node's .md body already on disk (write the body FIRST,
@@ -278,7 +282,7 @@ def main():
         if missing:
             listing = "\n".join(f"    - {k}  (expected body: {p})" for k, p in missing[:20])
             more = f"\n    ... and {len(missing) - 20} more" if len(missing) > 20 else ""
-            emit_deny(
+            return deny_result(
                 f"tree-yaml-validate-gate (Layer B, body-presence) blocked {tool_name} to:\n"
                 f"  {file_path}\n"
                 f"This edit ADDS {len(missing)} knowledge-tree node key(s) to _tree.yaml whose "
@@ -308,7 +312,7 @@ def main():
                 f"    - {k!r}: this edit adds {n} more occurrence(s); "
                 f"the key would appear {prop_dups[k] + 1} times in one mapping"
                 for k, n in sorted(introduced.items())[:20])
-            emit_deny(
+            return deny_result(
                 f"tree-yaml-validate-gate (Layer B, duplicate-key) blocked {tool_name} to:\n"
                 f"  {file_path}\n"
                 f"This edit would put the SAME key twice in one YAML mapping:\n"
@@ -325,7 +329,7 @@ def main():
             )
 
     if _parses(file_path, proposed):
-        approve_no_mutation()
+        return PASS_RESULT
 
     # The proposed content would not parse - report the precise YAML error.
     import yaml
@@ -356,13 +360,17 @@ def main():
         f"  (c) This gate VALIDATES, it does not restrict the path: a parse-clean "
         f"direct edit is allowed."
     )
-    emit_deny(reason)
+    return deny_result(reason)
 
 
-try:
-    main()
-except Exception:
-    # Catch-all fail-open: any unexpected error -> approve no mutation.
-    pass
+def main():
+    finish(evaluate(stdin_json_or_approve(), os.environ))
 
-sys.exit(0)
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        # Catch-all fail-open: any unexpected error -> approve no mutation.
+        pass
+    sys.exit(0)
