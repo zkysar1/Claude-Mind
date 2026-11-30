@@ -22,6 +22,7 @@ tests drive the counter math directly.
 """
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -84,6 +85,38 @@ def hermetic(tmp_path, monkeypatch):
 def _counters(wm):
     data = yaml.safe_load(wm.read_text()) or {}
     return (data.get("slots") or {}).get(canary.CANARY_SLOT) or {}
+
+
+# ------------------------------------------------ dedup: the open twin --------
+
+def _seed_twin(tmp_path, monkeypatch, status, hours_ago):
+    created = (canary._dt.datetime.now()
+               - canary._dt.timedelta(hours=hours_ago)).isoformat(timespec="seconds")
+    goal = {"id": "g-test", "status": status, "created_at": created,
+            "origin_signal": "investigate:cadence-stale-canary:evolution"}
+    world = tmp_path / "world"
+    world.mkdir(exist_ok=True)
+    (world / "aspirations.jsonl").write_text(
+        json.dumps({"id": "asp-1", "goals": [goal]}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(canary, "WORLD_DIR", str(world), raising=False)
+    monkeypatch.setattr(canary, "AGENT_DIR", None, raising=False)
+
+
+@pytest.mark.parametrize("status", ["candidate", "blocked", "pending", "in-progress"])
+def test_an_open_twin_suppresses_at_any_age(tmp_path, monkeypatch, status):
+    """P3 (2026-11-29): open means not terminal. A twin parked as a candidate, or
+    blocked, was invisible to the old pending/in-progress test, so past the 168 h
+    window the canary re-filed beside it (13 of 16 filings in 30 days)."""
+    _seed_twin(tmp_path, monkeypatch, status, canary.DEDUP_HOURS + 24)
+    assert canary._recent_investigate_exists("evolution") is True
+
+
+@pytest.mark.parametrize("status", ["completed", "skipped", "superseded", "expired"])
+def test_a_closed_twin_past_the_window_lets_the_canary_re_file(tmp_path, monkeypatch, status):
+    """A re-file after the twin closes is kept: it measures the unfixed condition
+    (rb-10172), so only the open twin holds the lease."""
+    _seed_twin(tmp_path, monkeypatch, status, canary.DEDUP_HOURS + 24)
+    assert canary._recent_investigate_exists("evolution") is False
 
 
 # --------------------------------------------------------- registry -----------

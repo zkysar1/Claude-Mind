@@ -92,16 +92,15 @@ the lane each output goes to, the entry shape and the summary line.
 and no more; why each cut: the rationale file. No one reads a proposal after this
 turn, so Lane 1.1 creates what it would propose.
 - **Runs:** Phase 0; Phase 1; Lanes 1.0 and 1.1 for at most two topics, the most
-  used first (two nodes created or edited in all); Lane 1.5; Phase Final's read-back
+  used first (two nodes created or edited in all); Phase Final's read-back
   and summary; Final.5 steps 1-2 only where `git remote get-url origin` succeeds (a
   vessel's workspace has no git remote); Final.5 step 3 once, with no repair.
-- **Skips:** the Freshness Sweep, 1.2-1.4, 1.6, Lanes 2-7 and Lane 1.5's relay goal.
+- **Skips:** the Freshness Sweep, 1.2-1.6 and Lanes 2-7.
   A member's words may become a tree note or an experience row, never a guardrail,
   a reasoning-bank entry or a goal.
-- **Lane 1.5 keeps research** whose findings are in the tree, whether Lane 1.1 encoded
-  them at this stop or the session wrote them earlier. A compaction replays only this
-  file's head, which ends before § 1.5: if § 1.5 is not in view, Read § 1.5 of this
-  file before Phase Final.
+- **The experience row is /stop's:** its step 1.5 b writes it before this skill loads,
+  because a compaction right after the load can leave the turn without this file's text
+  (measured on a hosted run, 2026-11-30), so Lane 1.5 does not run here.
 
 ## Phase 0: Load Conventions
 
@@ -374,13 +373,11 @@ that has shown up across goals or invocations):
 ELSE: SKIP silently.
 ```
 
-### 1.5 Experience Archive
+### 1.5 Experience Archive (skipped --at-stop: /stop step 1.5 b keeps the row)
 
 ```
 IF the conversation contained substantial work (debugging, multi-file design,
-non-trivial diagnosis) that future readers would benefit from re-reading, or
-(WITH --at-stop) research whose findings are in the tree, whether Lane 1.1
-encoded them at this stop or the session wrote them earlier:
+non-trivial diagnosis) that future readers would benefit from re-reading:
   experience_id = "exp-encode-session-<YYYY-MM-DD>-<slug>"
   Write agents/<agent>/experience/<experience_id>.md with:
     - Conversation summary
@@ -408,9 +405,6 @@ encoded them at this stop or the session wrote them earlier:
   Print: ENCODED experience:<experience_id>  (only after the grep confirms 1)
 
   NO_CLAIM BRANCH (g-115-10122): the add returned {"error":"no_claim"}, grep → 0.
-  WITH --at-stop: print NOT ENCODED experience:<experience_id> (no_claim at stop),
-  keep the .md and file nothing; steps 1-2 below do not run, so no goal is made
-  from chat text.
   experience.jsonl is an AGENT-DIR store: on an own-cloud world only the box
   holding the agent's live runner claim may write it. The refusal is
   STRUCTURAL ("NO retry or refresh can EVER succeed from here"): NEVER retry

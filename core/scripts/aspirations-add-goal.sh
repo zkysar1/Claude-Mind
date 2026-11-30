@@ -89,13 +89,16 @@ Example:
     "priority": "MEDIUM",
     "participants": ["agent"],
     "description": "...",
-    "origin_signal": "idea:g-NNN-NN",
+    "origin_signal": "idea:g-NNN-NN-<short-tag>",
     "category": "framework-architecture"
   }' | bash core/scripts/aspirations-add-goal.sh <asp_id>
 
 origin_signal is REQUIRED on agent-sourced goals (the origin-signal gate
 refuses without it). Match the title prefix (investigate:/idea:/unblock:/
-maintain:<goal-id>) or use "user_directive" for user-instructed goals.
+maintain:) and end it with a short tag for THIS goal's work, e.g.
+maintain:g-NNN-NN-<fix-tag>: the duplication gate reads an exact
+origin_signal match against another goal as a duplicate. Use
+"user_directive" for user-instructed goals.
 
 For full goal schema see core/config/conventions/aspirations.md.
 USAGE

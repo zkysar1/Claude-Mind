@@ -2097,8 +2097,8 @@
 {"k": "bash_bare", "raw": "   Bash: bash core/scripts/guardrails-read.sh --id guard-117 | grep -c \"four-witness\\|SOURCE.*=.*compact\" → verify ≥1\n", "s": 0, "x": "SB"}
 {"k": "check", "raw": "   Check: guard-320 exists (atomic per-agent writes — paired with guard-117)\n", "s": 0, "x": "SB"}
 {"k": "bash_bare", "raw": "   Bash: bash core/scripts/guardrails-read.sh --id guard-320 | grep -c \"atomic .tmp.*mv\\|tmp + mv\" → verify ≥1\n", "s": 0, "x": "SB"}
-{"k": "check", "raw": "   Check: guard-325 exists (PreCompact ordering — serialize must run FIRST among PreCompact hooks)\n", "s": 0, "x": "SB"}
-{"k": "bash_bare", "raw": "   Bash: bash core/scripts/guardrails-read.sh --id guard-325 | grep -c \"precompact-serialize.sh.*FIRST\\|index 0\" → verify ≥1\n", "s": 0, "x": "SB"}
+{"k": "check", "raw": "   Check: guard-7427 exists (PreCompact hooks start in parallel; the serialize lock orders compactions only; it superseded guard-325)\n", "s": 0, "x": "SB"}
+{"k": "bash_bare", "raw": "   Bash: bash core/scripts/guardrails-read.sh --id guard-7427 | grep -c \"start in parallel\" → verify ≥1\n", "s": 0, "x": "SB"}
 {"k": "check", "raw": "   Check: guard-328 exists (acquire/release scope symmetry — release predicate must be superset of acquire predicate; meta lesson)\n", "s": 0, "x": "SB"}
 {"k": "bash_bare", "raw": "   Bash: bash core/scripts/guardrails-read.sh --id guard-328 | grep -c \"SUPERSET\\|release-condition\" → verify ≥1\n", "s": 0, "x": "SB"}
 {"k": "check", "raw": "   Check: rb-348 exists (cross-agent SID swap incident — failure_lesson connects to rb-333 family)\n", "s": 0, "x": "SB"}

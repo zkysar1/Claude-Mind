@@ -731,8 +731,12 @@ _print_recovery_instructions() {
             if [[ "$_vlive" == "candidate" && "$GOAL_STATUS" == "completed" ]]; then
                 # : a candidate cannot be completed until it is pending,
                 # so a bare retry is refused again. Here the pending write is a
-                # PROMOTE that has to come first, not a revert.
-                echo "  Promote first: bash core/scripts/aspirations-update-goal.sh --source ${SOURCE:-world} ${GOAL_ID:-<id>} status pending" >&2
+                # PROMOTE that has to come first, not a revert. Since P5 (2026-11-29)
+                # a promote names its promoter and its reason, so a bare status
+                # write is refused too: the two lines are the groomer's promote and
+                # the owner-directed one (gates/candidate_transition.py promote_check).
+                echo "  Promote first: bash core/scripts/groom-verdict.sh --goal ${GOAL_ID:-<id>} --source ${SOURCE:-world} --verdict promote --necessity <owner|blocker|defect|closing|detection> --cites <ids> --evidence \"<why it is needed now>\"" >&2
+                echo "  Promote first, when the owner directed it: bash core/scripts/aspirations-update-goal.sh --source ${SOURCE:-world} ${GOAL_ID:-<id>} status pending --ledger-evidence '{\"promoted_by\":\"owner\",\"cites\":\"<id of the directive>\"}'" >&2
                 echo "  Then retry: $cmd" >&2
             elif [[ -n "${_GATE_REFUSED:-}" ]]; then
                 # A do_verify gate refused before the status write, and its own text above

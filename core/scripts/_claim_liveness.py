@@ -14,8 +14,9 @@ fields and drops claimed_by), takes --agent and --goal-id args, prints ONE
 verdict line:
 
     LIVE: <reason>            claim intact (claimed_by=agent AND status is
-                              in-progress, OR 'pending' — the shape
-                              aspirations-claim.sh leaves behind; g-115-10473)
+                              in-progress, OR 'pending' or 'candidate' — the
+                              status aspirations-claim.sh leaves as it found
+                              it; g-115-10473, g-115-11704)
     STALE: <reason>           claim superseded / released / taken over
     INDETERMINATE: <reason>   record unreadable or goal not found (fail-open)
 
@@ -103,11 +104,20 @@ def verdict(payload_text: str, agent: str, goal_id: str) -> tuple[str, str]:
     # mind_api/state/spawn.log carries two REFUSED --restart lines
     # ( 07:27,  06:22, both 2026-09-20) — a second-box
     # replication of the incident that filed this goal (guard-7213).
-    if status == "pending" and claimed_by == agent:
+    #
+    # EXTENDED to 'candidate' (, 2026-11-30). The claim script leaves
+    # status as it FOUND it, so a goal claimed while still a candidate reads
+    # 'candidate' + our claim, and the arm above sent it to the same false STALE:
+    # on one fleet box a claim on a candidate goal (claimed 06:50:30Z) made
+    # mind-api-start.sh --restart refuse with rc 3 after a merge that changed
+    # daemon code. The safety argument is unchanged: release() pops claimed_by,
+    # so a released candidate still reaches STALE (pinned by
+    # test_candidate_arm_requires_our_own_claim).
+    if status in ("pending", "candidate") and claimed_by == agent:
         return ("LIVE",
-                f"status='pending' claimed_by={agent} — claimed but not yet "
-                f"advanced (aspirations-claim.sh leaves status at 'pending'; "
-                f"g-115-10473)")
+                f"status={status!r} claimed_by={agent} — claimed but not yet "
+                f"advanced (aspirations-claim.sh leaves status as it found it; "
+                f"g-115-10473, g-115-11704)")
 
     if status != "in-progress":
         return ("STALE",

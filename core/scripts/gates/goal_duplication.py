@@ -280,20 +280,21 @@ _LANE_CONSTANT_ORIGINS = frozenset({
 # 2026-10-17:  and  were filed 51 s apart on one post under one
 # origin_signal, and the second passed with an advisory.
 #
-# The key is the EMBEDDED ID under either prefix, never the assembled
+# The key is the EMBEDDED ID under any post prefix, never the assembled
 # origin_signal (guard-4791: only the prefix differs between two producers). The
 # id is coarser than the unit of work -- one post can lawfully yield two tasks --
 # so the proposal carries a second discriminator at the task's own granularity
 # (guard-4368): `names_task`, a short phrase that must be non-empty and differ from
-# the title of every earlier goal on the post. Both prefixes are in
+# the title of every earlier goal on the post. Every prefix is in
 # origin_signal.ALLOWED_PREFIXES, and insight-trigger-sweep's _CONVERTED_ID_RE is
 # the other reader of this notion of "the id"; test_goal_duplication_gate_post_id_twin
-# pins all three together.
-_POST_ID_ORIGIN_PREFIXES = ("board_post:", "insight_trigger:")
+# pins all three together. review_request: (P4, 2026-11-29) is board_triage's label for
+# a typed review-request post, so a review ask and a board_post: goal on one post are twins.
+_POST_ID_ORIGIN_PREFIXES = ("board_post:", "review_request:", "insight_trigger:")
 
 
 def _post_id_of(origin) -> str:
-    """The board-message id an origin_signal carries under either post prefix,
+    """The board-message id an origin_signal carries under any post prefix,
     else "" -- everything after the prefix, as insight-trigger-sweep reads it."""
     o = str(origin or "").strip()
     for pfx in _POST_ID_ORIGIN_PREFIXES:

@@ -214,6 +214,10 @@ def correction_shape(surface):
             "qualify-in-place (amend the record) or mark retired — "
             "NEVER pop/remove: union-by-id merge has no tombstone (guard-1072)"
         )
+    if surface == "tree_index":
+        # An index summary is a field of the tree index: never a hand edit (guard-740).
+        return ("set it with tree-update.sh --set <key> summary <value>, then regenerate "
+                "the summary cache with load-tree-summary.sh (guard-740)")
     return "edit-in-place"
 
 
@@ -298,6 +302,38 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
         surfaces[name] = rec
 
     add_text_surface("knowledge_tree", WORLD_DIR / "knowledge" / "tree", ["**/*.md"], WORLD_DIR)
+    # 2026-11-30: the index summaries in _tree.yaml are the copy retrieval serves first
+    # (guard-3886, rb-7465), and the **/*.md glob above never reads them; a superseded claim
+    # in one summary stood through two sweeps and was found by a hand grep only. Parsed, not
+    # line-scanned: the index wraps each summary across lines, which splits multi-word tokens.
+    # One unit per node, keyed by node key. The index exists wherever a tree does, so a
+    # missing or unparseable index is a failed path (UNREADABLE), never an informative zero.
+    _index = WORLD_DIR / "knowledge" / "tree" / "_tree.yaml"
+    _idx = {"scanned": 0, "unit": "summaries", "hits": [], "error": None}
+    try:
+        import yaml  # only this surface needs it
+        _loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        _nodes = (yaml.load(_index.read_text(encoding="utf-8"), Loader=_loader) or {}).get("nodes") or {}
+    except FileNotFoundError:
+        _idx["error"], _nodes = f"index missing: {_index}", {}
+    except Exception as exc:
+        _idx["error"], _nodes = f"index unreadable: {exc}", {}
+    for _key, _node in (_nodes.items() if isinstance(_nodes, dict) else ()):
+        _summary = str(_node.get("summary") or "") if isinstance(_node, dict) else ""
+        if not _summary:
+            continue
+        _idx["scanned"] += 1
+        _low = _summary.lower()
+        _matched = sorted({t for t in tokens if t.lower() in _low})
+        if not _matched:
+            continue
+        _verdict, _why = classify(_summary, _matched, tokens, min_tokens)
+        _idx["hits"].append({
+            "surface": "tree_index", "path": f"{_index.name}#{_key}", "record_id": _key,
+            "line": None, "verdict": _verdict, "why": _why, "matched_tokens": _matched,
+            "excerpt": _summary[:240], "correction_shape": correction_shape("tree_index"),
+        })
+    surfaces["tree_index"] = _idx
     add_text_surface("world_conventions", WORLD_DIR / "conventions", ["*.md"], WORLD_DIR)
     add_text_surface("core_conventions", PROJECT_ROOT / "core" / "config" / "conventions", ["*.md"])
     add_text_surface("framework_config", PROJECT_ROOT / "core" / "config", ["*.md", "*.yaml"])

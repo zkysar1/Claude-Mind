@@ -81,6 +81,7 @@ try:
     from _fileops import acquire_lock, release_lock
     from _runtime_bash import bash_cmd  # Windows-safe bash resolution ()
     from _cadence_registry import cadences
+    from _goal_census import TERMINAL_STATUSES  # a twin is open unless terminal (P3)
 except Exception:
     sys.exit(0)
 
@@ -170,7 +171,8 @@ def _recent_investigate_exists(cadence: str, since_hours: int = DEDUP_HOURS) -> 
 
     Returns True (suppress the file) when the world+agent queues already hold an
     Investigate with origin_signal ``investigate:cadence-stale-canary:<cadence>``
-    that is EITHER open (pending/in-progress — a live duplicate) OR was created
+    that is EITHER open (not terminal: a parked candidate or a blocked goal too,
+    P3 2026-11-29 — a live duplicate) OR was created
     within ``since_hours`` (recently filed/resolved — the intermittent re-trip of a
     known-characterised condition). Matches on the precise origin_signal the canary
     stamps, not a title regex.
@@ -204,8 +206,11 @@ def _recent_investigate_exists(cadence: str, since_hours: int = DEDUP_HOURS) -> 
                     for g in asp.get("goals", []):
                         if (g.get("origin_signal") or "") != origin:
                             continue
-                        # OPEN duplicate — always suppress, no time window.
-                        if g.get("status") in ("pending", "in-progress"):
+                        # OPEN duplicate — always suppress, no time window. Open is
+                        # "not terminal": a twin parked as a candidate or blocked was
+                        # invisible to a pending/in-progress test, so the canary
+                        # re-filed beside it (13 of 16 filings in 30 days, P3).
+                        if str(g.get("status") or "") not in TERMINAL_STATUSES:
                             return True
                         # Recently filed/resolved — suppress within cooldown.
                         created = (g.get("created_at") or g.get("created_date")

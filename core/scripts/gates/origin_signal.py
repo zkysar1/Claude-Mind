@@ -85,6 +85,10 @@ from _gate_log import log as _gate_log  # type: ignore
 ALLOWED_PREFIXES = (
     "user_directive",
     "board_post:",
+    # P4 (owner-approved 2026-11-29): the goal board_triage files from a typed
+    # `review-request` post, the Review Gate's ask. An exempt head; the post id is
+    # its key, as for board_post: (gates/goal_duplication._POST_ID_ORIGIN_PREFIXES).
+    "review_request:",
     "pending_question:",
     "failing_test:",
     "resolved_hypothesis:",

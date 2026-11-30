@@ -354,6 +354,22 @@ def _restore_env_per_test():
     yield
 
 
+@pytest.fixture(autouse=True)
+def _forget_add_goal_replays():
+    """Empty the daemon's add-goal replay memory before every test ().
+
+    In-process daemons share it, and it keys on the store's file path plus the
+    request. pytest.ini deletes a passed test's tmp_path, so a later test whose
+    name starts with the same 30 characters can get that path again, and its
+    identical seed request is then answered from the earlier test: no goal is
+    written. Duplicated in core/scripts/tests/conftest.py.
+    """
+    aw = sys.modules.get("mind_api.src.endpoints.aspirations_write")
+    if aw is not None:  # never force the import
+        aw._add_goal_replay.clear()
+    yield
+
+
 @pytest.fixture
 def project_root(tmp_path: Path) -> Path:
     """A throwaway PROJECT_ROOT with a minimal layout the daemon needs."""

@@ -20,8 +20,9 @@ For the whole world queue and for the strategic-focus lanes, over each window (d
                tier       an origin the routing gate parks (candidate_origins, park_origins)
                other      any other head; the routing gate fails these open to pending, so
                           they reach the committed queue with no vetting at all
-             and by DOOR, the path a goal took into the committed queue. Filed: exempt, user and
-             detection (_goal_source.infer), resolve, receipt (an inline-fix Maintain), carrier
+             and by DOOR, the path a goal took into the committed queue. Filed: user and
+             detection (_goal_source.infer; user is read before exempt, which holds every owner
+             head), exempt, resolve, receipt (an inline-fix Maintain), carrier
              (residual:<goal>, or decomposition:<goal> whose parent does not read decomposed),
              high (a tier head filed HIGH), tier_other, fail_open. Promoted: groomer,
              starvation, drain, priority-raise, claimed (a free-form promoted_by), bare (a raw
@@ -227,11 +228,11 @@ def filing_door(goal, h, cfg, goals):
         if _is_resolve_goal(goal):
             return "resolve"
         return "high" if _is_high(goal) else "tier_other"
+    source = _goal_source.infer(goal.get("origin_signal"))
+    if source == "user":       # read before exempt: every owner head is exempt (P4, 2026-11-29)
+        return "user"
     if h in cfg["exempt"]:
         return "exempt"
-    source = _goal_source.infer(goal.get("origin_signal"))
-    if source == "user":
-        return "user"
     return "detection" if source == "cycle-detector" else "fail_open"
 
 

@@ -277,6 +277,10 @@ class Stage:
             rel = p.relative_to(self.root).as_posix()
             if rel.startswith(("core/.pycache/", "core/scripts/")) or "__pycache__" in rel:
                 continue
+            # The unchanged hook imports hook_helpers, which opens its self-destruct log at import; the fast path does not import it.
+            # An EMPTY log is that import, not an effect of the hook under test ().
+            if rel == "core/logs/hook-watchdog.log" and not p.stat().st_size:
+                continue
             snap[rel] = (p.stat().st_mtime_ns, p.read_bytes())
         return snap
 

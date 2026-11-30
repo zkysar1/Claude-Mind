@@ -344,6 +344,33 @@ def test_the_hook_fails_open_and_silent_without_a_bound_session(tmp_path, payloa
     assert _carrier(origin) == _tip(box), _out(control)
 
 
+def test_the_hooks_pull_flag_write_is_marked_as_the_session_and_passes_the_write_guard(tmp_path):
+    """A Stop hook carries CLAUDECODE and no MIND_SID (guard-7726), so subagent-write-guard refused the
+    pull-flag write the carrier push makes as a researcher subagent, on every publish (one fleet
+    box, 2026-11-30). The writer is a stub here that records the session id it received and the real
+    guard's verdict for its environment."""
+    origin, box = _box(tmp_path)
+    seen = box / "pull-env.txt"
+    stub = box / "core" / "scripts" / "pull-signal-set.sh"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "sid=%s\\n" "${{MIND_SID:-}}" > "{seen.as_posix()}"\n'
+        'env -u PYTEST_CURRENT_TEST "$STUB_PY" "$(dirname "$0")/subagent-write-guard.py" '
+        '"$(dirname "$0")/aspirations-update-goal.sh" 2>/dev/null\n'
+        f'printf "guard_rc=%s\\n" "$?" >> "{seen.as_posix()}"\n'
+        "echo 'SET (stub)'\n", encoding="utf-8", newline="\n")
+    stub.chmod(0o755)
+    _commit_file(box, "work.txt", "w\n", "fix: an assistant-seat commit")
+
+    r = _hook(box, _stop_payload(), env_extra={"CLAUDECODE": "1", "STUB_PY": sys.executable})
+
+    assert r.returncode == 0 and r.stdout == "", _out(r)
+    log = (box / ".git" / "iteration-push.log").read_text(encoding="utf-8")
+    assert _carrier(origin) == _tip(box), log
+    assert "pull: SET (stub)" in log, log
+    assert seen.read_text(encoding="utf-8").splitlines() == [f"sid={SID}", "guard_rc=0"], log
+
+
 def test_a_held_batch_reaches_the_person_as_one_system_message(tmp_path):
     origin, box = _box(tmp_path)
     _commit_file(box, "work.txt", "w\n", "work")

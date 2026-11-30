@@ -436,7 +436,7 @@ the in-turn chain is interrupted, but the normal path no longer depends on it â€
 1.5. **Save this chat session's learning, only on `--save`** (g-386-06). Assistant mode
    has no other point where a chat's findings are written, so without this step what the
    session researched ends with it. IF `save_first` AND the step-1 mode is `assistant`
-   (reader mode writes nothing), run both, in this order, before step 2's mode change
+   (reader mode writes nothing), run all three, in this order, before step 2's mode change
    (encode-session refuses reader mode):
    a. The journal row, one bash call, first because the host's stop reserve is a hard
       bound and this is the part that must survive an overrun. The summary reaches the
@@ -451,10 +451,37 @@ chat session saved at its stop: <one line naming what it researched, answered or
 SAVED_AT_STOP
 bash core/scripts/journal-append.sh --goal encode-session --outcome-class routine --summary "$JS" || true
 ```
-   b. Skill: `encode-session` with args `--quick --at-stop` (its At-Stop Mode). Fail-open:
-      a refusal or an error does not stop the steps below. When the skill returns,
-      continue with step 2: the stop is not finished.
-   Both must end inside the host's stop reserve; past it the host interrupts the turn.
+   b. The experience row, one bash call, before any skill loads: loading encode-session
+      into a long chat can compact the turn at once, and the compacted turn no longer has
+      the skill's text (measured on a hosted run, 2026-11-30: the context compacted 11 s
+      after that load and the turn never reached its Lane 1.5). Write it when the session
+      researched or answered from research (a web search or fetch, a code read, a tree
+      note); skip the call only when it did none of these. Both lines follow the journal
+      row's heredoc rules: one line each, never a newline, and the JSON is valid (escape a
+      `"` inside a value). Fill `<slug>` with lowercase words joined by `-` (the writer
+      refuses other characters) and `<category>` the same way. The block stamps the id
+      with the time and puts it where the JSON reads `@ID@`, so a second save on the same
+      day never reuses an id (the writer refuses a duplicate). `tree_nodes_related` names
+      the notes holding the research, or `[]`. The .md comes first because the writer
+      refuses a `content_path` not on disk. Bash:
+```
+XI="exp-encode-session-$(date -u +%Y-%m-%d-%H%M%S)-<slug>"
+IFS= read -r XM <<'SAVED_AT_STOP'
+<one line: what was asked, what the session found and which tree notes hold it>
+SAVED_AT_STOP
+IFS= read -r XJ <<'SAVED_AT_STOP'
+{"id": "@ID@", "type": "chat_session", "category": "<category>", "content_path": "agents/<agent>/experience/@ID@.md", "summary": "<one line>", "tree_nodes_related": ["<node key>"], "tags": ["chat-derived", "at-stop"]}
+SAVED_AT_STOP
+XJ="${XJ//@ID@/$XI}"
+mkdir -p agents/<agent>/experience && printf '%s\n' "$XM" > "agents/<agent>/experience/$XI.md"
+printf '%s\n' "$XJ" | bash core/scripts/experience-add.sh; grep -c "$XI" agents/<agent>/experience.jsonl || true
+```
+      The row landed only when the count reads 1. If the writer answers `no_claim`, keep
+      the .md and file nothing; never retry the add (the refusal is structural).
+   c. Skill: `encode-session` with args `--quick --at-stop` (its At-Stop Mode, which leaves
+      the experience row to step b). Fail-open: a refusal or an error does not stop the
+      steps below. When the skill returns, continue with step 2: the stop is not finished.
+   All three must end inside the host's stop reserve; past it the host interrupts the turn.
    A skipped save is not caught here: a deployment's run grader catches it by reading
    whether the session's journal, experience and tree counts grew (guard-399).
 2. If current mode != `target_mode` (from Step 0.5):
@@ -513,7 +540,8 @@ Output: "Agent has not been started yet. Type `/start <name>` to begin."
   It never touches an agent-wide file. The reducer is not signalled and keeps running
   (g-306-125).
 - Calls (IDLE branch, `--save` only, step 1.5): `core/scripts/journal-append.sh`, then
-  `Skill: encode-session` with args `--quick --at-stop`, both before the mode change.
+  `core/scripts/experience-add.sh`, then `Skill: encode-session` with args
+  `--quick --at-stop`, all three before the mode change.
 - Calls (worker path): `core/scripts/body-claims-release.py`, then `Skill: encode-session`
   with args `--relay`, and last `core/scripts/session-binding-write.sh`, which lands the
   session in `target_mode`.

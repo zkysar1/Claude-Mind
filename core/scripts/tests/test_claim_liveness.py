@@ -89,6 +89,26 @@ def test_pending_arm_sits_below_the_read_quality_guards():
     assert kind == "INDETERMINATE"
 
 
+# ── : `candidate` + OUR OWN claim is LIVE too ─────────────────────
+# The claim script leaves status as it found it, so a goal claimed before its
+# promotion reads 'candidate'. The pre-fix chain returned STALE for it and
+# mind-api-start.sh --restart refused (rc 3) after a merge that changed daemon
+# code. Same discriminator pair as the pending arm: the claim's owner decides.
+def test_live_when_candidate_but_claim_is_ours():
+    kind, reason = verdict(_asp([_goal(status="candidate", claimed_by="alpha")]),
+                           "alpha", "g-115-1")
+    assert kind == "LIVE"
+    assert "candidate" in reason
+
+
+def test_candidate_arm_requires_our_own_claim():
+    # A released candidate (claimed_by popped) and a foreign claim stay STALE.
+    for holder in (None, "bravo"):
+        kind, _ = verdict(_asp([_goal(status="candidate", claimed_by=holder)]),
+                          "alpha", "g-115-1")
+        assert kind == "STALE", f"claimed_by={holder!r} must remain STALE"
+
+
 def test_stale_when_taken_over():
     # status stays in-progress but another agent owns the claim now.
     kind, reason = verdict(_asp([_goal(claimed_by="bravo")]), "alpha", "g-115-1")

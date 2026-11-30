@@ -329,8 +329,11 @@ def test_a_directory_that_cannot_be_listed_is_refused_not_skipped(tmp_path, monk
             raise PermissionError(13, "Permission denied", str(path))
         return real(path)
 
-    monkeypatch.setattr(os, "scandir", deny)
-    assert _refusal(root)[str(root)] == ["nodes: cannot be listed (Permission denied)"]
+    # Undone before teardown (): tmp_path is removed while this test's
+    # monkeypatch is still active, and rmtree hands os.scandir a descriptor.
+    with monkeypatch.context() as m:
+        m.setattr(os, "scandir", deny)
+        assert _refusal(root)[str(root)] == ["nodes: cannot be listed (Permission denied)"]
 
 def test_symlinks_are_refused_and_their_targets_are_not_read(tmp_path):
     root = _clean(tmp_path)

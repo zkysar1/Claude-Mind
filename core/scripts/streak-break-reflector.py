@@ -76,6 +76,7 @@ PROJECT_ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
 from _owner_qualified_signal import qualified_signal  # noqa: E402  (guard-2107, )
+from _goal_census import TERMINAL_STATUSES  # noqa: E402  (a twin is open unless terminal, P3)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
 DEFAULT_PRIORITY = "MEDIUM"
@@ -446,7 +447,12 @@ def _goal_priority(goal_id: str) -> str | None:
 
 
 def _recent_investigate_exists(goal_id: str, since_hours: int = DEDUP_HOURS) -> bool:
-    """Check world + agent queues for a recent streak-break Investigate."""
+    """Check world + agent queues for an open or recent streak-break Investigate.
+
+    An open twin (not terminal, a parked candidate included) suppresses at any
+    age: with only the 48 h window the canary re-filed beside its own open twin
+    18 times in 30 days (P3, 2026-11-29). _auto_resolve_recovered_canaries closes
+    a twin whose cadence recovered, which releases the lease (guard-3419)."""
     cutoff = datetime.now() - timedelta(hours=since_hours)
     # Title order can be either "streak-break — <goal_id>" or
     # "<goal_id> streak-break"; match if BOTH substrings are present.
@@ -473,6 +479,8 @@ def _recent_investigate_exists(goal_id: str, since_hours: int = DEDUP_HOURS) -> 
                     title = g.get("title", "") or ""
                     if not (streak_re.search(title) and goal_re.search(title)):
                         continue
+                    if str(g.get("status") or "") not in TERMINAL_STATUSES:
+                        return True  # an open twin, at any age
                     # cmd_add_goal writes `created_at`; older goals may have
                     # `created_date` or `created` — check all three so dedup
                     # works regardless of writer vintage.
@@ -647,7 +655,7 @@ def _auto_resolve_recovered_canaries(dry_run: bool) -> tuple[int, list[str]]:
             for g in asp.get("goals", []) or []:
                 if not isinstance(g, dict):
                     continue
-                if g.get("status") not in ("pending", "in-progress"):
+                if g.get("status") not in ("pending", "in-progress", "candidate"):
                     continue
                 origin = g.get("origin_signal") or ""
                 m = canary_re.match(origin)
@@ -700,8 +708,18 @@ def _auto_resolve_recovered_canaries(dry_run: bool) -> tuple[int, list[str]]:
                     resolved.append(gid)
                     continue
                 try:
-                    _rt.aspirations_complete_by(
-                        goal_id=gid, source=source, key_finding=note)
+                    if g.get("status") == "candidate":
+                        # candidate -> completed is refused (candidate_transition),
+                        # so a parked canary whose cadence recovered closes moot,
+                        # status and note in one write as groom.write_status sends
+                        prior = g.get("outcome_note") or ""
+                        _rt.aspirations_update_goal(gid, "status", {
+                            "value": "skipped",
+                            "outcome_note": f"{prior}\n\n{note}" if prior else note,
+                        }, source=source)
+                    else:
+                        _rt.aspirations_complete_by(
+                            goal_id=gid, source=source, key_finding=note)
                 except _rt.RtError as e:
                     print(f"[streak-break-reflector] WARN: auto-resolve "
                           f"for {gid} failed: "

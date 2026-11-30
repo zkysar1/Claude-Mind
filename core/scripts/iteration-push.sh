@@ -431,7 +431,11 @@ _ip_push_worker_ref() {
       if [ -z "$_ip_pull_this" ] || [ "$_ip_pull_this" != "$_ip_pull_own" ]; then
         log "  pull: SKIP-foreign-repo (pushed from '${_ip_pull_this:-<unresolvable>}', not '$_ip_pull_own', the only repo the producer reads)"
       else
-        log "  pull: $(bash "$SCRIPT_DIR/pull-signal-set.sh" --if-carrier-content 2>&1 | head -1)"
+        # The write carries the carrier's own session id when this process has none (guard-7726): the
+        # assistant seat's Stop hook runs without MIND_SID, and subagent-write-guard refused every
+        # write from it as a researcher subagent (one fleet box, 2026-11-30 04:19:55 and 07:59:11). The sid is
+        # checked non-empty above; it marks this one call, never the rest of the push.
+        log "  pull: $(MIND_SID="${MIND_SID:-$WORKER_REF_SID}" bash "$SCRIPT_DIR/pull-signal-set.sh" --if-carrier-content 2>&1 | head -1)"
       fi
     fi
     _IP_WREF_RC=0; return 0

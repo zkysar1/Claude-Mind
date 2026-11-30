@@ -279,7 +279,7 @@ IF "create-aspiration: no viable aspirations found" in blocked_idle_attempts:
             "kind": "board_post",
             "id": post["id"],
             "title": "Respond to " + post["id"] + " from " + post["author"],
-            "origin_signal": "board_post:" + post["id"],
+            "origin_signal": ("review_request:" if post["type"] == "review-request" else "board_post:") + post["id"],
             "category": "coordination",
         })
 

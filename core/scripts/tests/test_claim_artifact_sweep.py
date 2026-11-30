@@ -106,6 +106,9 @@ def tmp_world(tmp_path, monkeypatch):
     (world / "knowledge" / "tree" / "sys" / "node.md").write_text(
         "# Node\nWidgetWatch counts the whole prefix with no delimiter, so processed keys count.\n",
         encoding="utf-8")
+    # Every real tree has an index; a quiet one keeps the tree_index surface readable.
+    (world / "knowledge" / "tree" / "_tree.yaml").write_text(
+        "nodes:\n  sys:\n    summary: a quiet index summary\n", encoding="utf-8")
 
     rb = [
         {"id": "rb-001", "title": "asserting entry",
@@ -292,7 +295,7 @@ def test_mind_api_surface_finds_a_stale_daemon_comment(tmp_world):
         "# WidgetWatch counts processed keys because it lacks a delimiter\n", encoding="utf-8")
     res = mod.sweep(TOKENS, min_tokens=2)
     assert res["coverage"]["mind_api"]["scanned"] == 1
-    paths = [h["path"] for h in res["asserts"] if h["surface"] == "mind_api"]
+    paths = [h["path"].replace("\\", "/") for h in res["asserts"] if h["surface"] == "mind_api"]
     assert any(p.endswith("endpoints/w.py") for p in paths)
 
     import shutil
@@ -320,13 +323,45 @@ def test_world_scripts_surface_finds_a_stale_domain_script(tmp_world):
         "# WidgetWatch counts processed keys because it lacks a delimiter\n", encoding="utf-8")
     res = mod.sweep(TOKENS, min_tokens=2)
     assert res["coverage"]["world_scripts"]["scanned"] == 2
-    paths = sorted(h["path"] for h in res["asserts"] if h["surface"] == "world_scripts")
+    paths = sorted(h["path"].replace("\\", "/") for h in res["asserts"] if h["surface"] == "world_scripts")
     assert paths == ["scripts/sub/w.sh", "scripts/w.py"]
 
     import shutil
     shutil.rmtree(world / "scripts")
     gone = mod.sweep(TOKENS, min_tokens=2)
     assert "world_scripts" in gone["unreadable_surfaces"]
+    assert gone["verdict"] == "UNREADABLE_SURFACES"
+
+
+def test_tree_index_surface_finds_a_stale_index_summary(tmp_world):
+    """2026-11-30: the index summaries in _tree.yaml are swept on a DEFAULT run, one unit
+    per node keyed by node key (the **/*.md glob never reads the index); a summary the
+    index wraps across lines still matches a multi-word token; a missing index reads
+    UNREADABLE, never a clean zero."""
+    world, _ = tmp_world
+    index = world / "knowledge" / "tree" / "_tree.yaml"
+    index.write_text(
+        "nodes:\n"
+        "  sys:\n"
+        "    summary: WidgetWatch counts processed keys because it\n"
+        "      lacks a delimiter\n"
+        "  fixed:\n"
+        "    summary: 'FALSIFIED: WidgetWatch does use a delimiter; processed keys are excluded.'\n"
+        "  quiet:\n"
+        "    summary: nothing to see here\n", encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2)
+    assert res["coverage"]["tree_index"]["scanned"] == 3
+    by_key = {h["record_id"]: h["verdict"] for h in res["all_hits"] if h["surface"] == "tree_index"}
+    assert by_key == {"sys": "ASSERTS", "fixed": "ALREADY_CORRECTED"}
+    assert [h["path"] for h in res["asserts"] if h["surface"] == "tree_index"] == ["_tree.yaml#sys"]
+    assert "tree-update.sh --set" in mod.correction_shape("tree_index")
+    # A line scan of the index would miss this token: the index wraps it across two lines.
+    wrapped = mod.sweep(["because it lacks", "WidgetWatch"], min_tokens=2)
+    assert [h["record_id"] for h in wrapped["asserts"] if h["surface"] == "tree_index"] == ["sys"]
+
+    index.unlink()
+    gone = mod.sweep(TOKENS, min_tokens=2)
+    assert "tree_index" in gone["unreadable_surfaces"]
     assert gone["verdict"] == "UNREADABLE_SURFACES"
 
 

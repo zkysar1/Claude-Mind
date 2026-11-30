@@ -752,11 +752,13 @@ def _setup_release_repo(tmp_path, version="0.2.0"):
 def run_release_in(repo, tmp_path, *args, extra_env=None):
     """Run the COPIED release.sh in the isolated repo. Ledger -> tmp_path/meta
     (off-repo, via MIND_META). Seed URL pinned to the dead URL unless
-    extra_env overrides it. Strips session-leaked path/agent env so resolution
-    is deterministic against the tmp repo."""
+    extra_env overrides it. Strips session-leaked path/agent/identity env so
+    resolution is deterministic against the tmp repo (an exported git identity
+    would hide section 13's no-identity case)."""
     env = os.environ.copy()
     for k in ("MIND_AGENT", "MIND_WORLD", "MIND_SID", "WORLD_PATH",
-              "META_PATH", "MIND_GIT_AVAILABLE"):
+              "META_PATH", "MIND_GIT_AVAILABLE", "GIT_AUTHOR_NAME",
+              "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
         env.pop(k, None)
     env["RELEASE_SEED_URL"] = DEAD_URL
     env["MIND_META"] = str(tmp_path / "meta")
@@ -1048,6 +1050,65 @@ def test_release_sh_hands_the_cutter_the_atomic_by_name_push():
     nxt = [ln for ln in src.splitlines() if ln.lstrip().startswith('say "NEXT:')]
     assert len(nxt) == 1 and "git push --atomic origin main v$NEW" in nxt[0]
     assert "push origin main --tags" not in src
+
+
+# ===========================================================================
+# 13. A clone with no git identity refuses the cut before any write (rb-13320)
+# ===========================================================================
+# With no user.name/user.email anywhere, a commit does not fail: git guesses one
+# from the system user and host, and the release commit and tag land under it
+# (v2.12.127 was cut so, in a clone with none). Step 1 asks git with guessing off.
+# The helper removes the identity _setup_release_repo wrote and hides the global
+# and system config, so the box's own identity cannot leak in.
+def _without_git_identity(repo, tmp_path):
+    _git(repo, "config", "--unset", "user.name")
+    _git(repo, "config", "--unset", "user.email")
+    empty = tmp_path / "empty.gitconfig"
+    empty.write_text("", encoding="utf-8")
+    return {"GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+@requires_git
+def test_real_cut_without_git_identity_refused_before_any_write(tmp_path):
+    repo = _setup_release_repo(tmp_path)
+    before = {p: (repo / p).read_text(encoding="utf-8")
+              for p in ("mind_api/src/__init__.py", "RELEASES.json")}
+    r = run_release_in(repo, tmp_path, "patch", "--summary", "x", "--force-release", "y",
+                       extra_env=_without_git_identity(repo, tmp_path))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "no git identity configured" in r.stderr, r.stderr
+    for p, text in before.items():
+        assert (repo / p).read_text(encoding="utf-8") == text, p
+    assert _git(repo, "status", "--porcelain").stdout == ""
+    assert len(_git(repo, "log", "--oneline").stdout.strip().splitlines()) == 1
+    assert "v0.2.1" not in _git(repo, "tag", "-l").stdout
+    assert not (repo / ".release.lock").exists()
+
+
+@requires_git
+def test_identity_given_by_the_environment_cuts_and_authors_the_release(tmp_path):
+    """Positive control for the refusal: the same hidden config with the identity in
+    GIT_AUTHOR_* and GIT_COMMITTER_* cuts, and that identity authors and tags it."""
+    repo = _setup_release_repo(tmp_path)
+    env = _without_git_identity(repo, tmp_path)
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "Env Cutter"
+        env[f"GIT_{role}_EMAIL"] = "env-cutter@example.invalid"
+    r = run_release_in(repo, tmp_path, "patch", "--summary", "x", "--force-release", "y",
+                       extra_env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _git(repo, "log", "-1", "--format=%an|%cn").stdout.strip() == "Env Cutter|Env Cutter"
+    tagger = _git(repo, "for-each-ref", "--format=%(taggername)", "refs/tags/v0.2.1").stdout
+    assert tagger.strip() == "Env Cutter"
+
+
+@requires_git
+def test_dry_run_without_git_identity_notes_it(tmp_path):
+    repo = _setup_release_repo(tmp_path)
+    r = run_release_in(repo, tmp_path, "patch", "--summary", "x", "--force-release", "y",
+                       "--dry-run", extra_env=_without_git_identity(repo, tmp_path))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "no git identity configured (would FAIL a real cut)" in r.stdout, r.stdout
 
 
 if __name__ == "__main__":

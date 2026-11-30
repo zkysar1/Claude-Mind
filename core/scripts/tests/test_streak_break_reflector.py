@@ -263,6 +263,30 @@ def test_dedup_skips_when_recent_investigate_exists():
             assert new_sig.get("dedup_skipped") is True
 
 
+def test_an_open_twin_past_the_window_suppresses_and_a_closed_one_does_not():
+    """P3 (2026-11-29): past the 48 h window the canary re-filed beside its own
+    open twin, 18 times in 30 days, because the check read only created_at. An
+    open twin (any status but a terminal one) now suppresses at any age."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_sbr_under_test", str(REFLECTOR))
+    sbr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sbr)
+    old = (datetime.now() - timedelta(hours=sbr.DEDUP_HOURS + 24)).isoformat(
+        timespec="seconds")
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = Path(tmpd)
+        sbr.WORLD_DIR, sbr.AGENT_DIR = world, None
+        for status, expect in (("candidate", True), ("blocked", True),
+                               ("pending", True), ("skipped", False),
+                               ("completed", False)):
+            twin = {"id": "g-100-99", "status": status, "created_at": old,
+                    "title": "Investigate: g-100-01 streak-break - 9h vs 4h expected"}
+            (world / "aspirations.jsonl").write_text(
+                json.dumps({"id": "asp-100", "goals": [twin]}) + "\n",
+                encoding="utf-8")
+            assert sbr._recent_investigate_exists("g-100-01") is expect, status
+
+
 def test_already_processed_signal_skipped():
     with tempfile.TemporaryDirectory() as tmpd:
         world, agent_dir = _make_world_and_agent(Path(tmpd))
@@ -451,7 +475,7 @@ def test_legacy_signal_falls_back_to_lookup_for_agent_queue():
 
 
 def _inject_canary(world: Path, asp_id: str, canary_gid: str,
-                   source_gid: str, created_at: str):
+                   source_gid: str, created_at: str, status: str = "pending"):
     """Add an Investigate canary directly to the world aspiration's goals.
 
     Bypasses _rt.aspirations_add_goal so we control created_at + status
@@ -469,7 +493,7 @@ def _inject_canary(world: Path, asp_id: str, canary_gid: str,
         "id": canary_gid,
         "title": f"Investigate: {source_gid} streak-break - 9h vs 4h expected",
         "description": "auto-resolve test fixture",
-        "status": "pending",
+        "status": status,
         "priority": "MEDIUM",
         "blocked_by": [],
         "verification": {"outcomes": ["x"], "checks": [],
@@ -535,6 +559,26 @@ def test_auto_resolve_when_cadence_recovers_in_window():
             status = _goal_status(world, "asp-100", "g-100-99")
             assert status == "completed", (
                 f"canary should be completed; got status={status!r}")
+
+
+def test_auto_resolve_closes_a_recovered_candidate_canary_moot():
+    """P3: a canary parked as a candidate is now an open twin, so it needs a
+    release path (guard-3419). candidate -> completed is refused, so a
+    candidate canary whose cadence recovered closes as skipped."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world, agent_dir = _make_world_and_agent(Path(tmpd))
+        with DaemonFixture(world):
+            _inject_canary(world, "asp-100", "g-100-99", "g-100-01",
+                           created_at="2026-05-18T12:00:00", status="candidate")
+            _set_source_last_achieved(world, "asp-100", "g-100-01",
+                                      last_achieved="2026-05-18T14:00:00")
+
+            rc, out, err = _run_reflector(world, agent_dir)
+            assert rc == 0, err
+            assert "1 auto-resolved" in out, f"out={out!r} err={err!r}"
+            status = _goal_status(world, "asp-100", "g-100-99")
+            assert status == "skipped", (
+                f"candidate canary should close moot; got status={status!r}")
 
 
 def test_auto_resolve_skips_when_recovery_too_late():

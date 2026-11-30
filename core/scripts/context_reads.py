@@ -538,12 +538,17 @@ def run_gate(scope: Scope, file_path: str, session_id=None) -> Result:
     if normalized not in tracked:
         return _deleted_path_advisory(scope, normalized) or PASS
 
-    # Already tracked — block with advisory message
+    # Already tracked — block. On exit 2 Claude Code hands the model the hook's
+    # STDERR and drops its stdout, so the reason goes on stderr; on stdout the
+    # model saw a bare hook error naming neither reason nor remedy (guard-2633,
+    # rb-11312).
     try:
         rel = os.path.relpath(normalized, str(scope.project_root).replace("\\", "/"))
     except ValueError:
         rel = normalized
-    return (2, f"Already in context: {rel} — skip re-reading.\n", "")
+    return (2, "", f"Already in context: {rel} — skip re-reading. To re-read it "
+                   "anyway (for example to re-measure it after an edit), read a range "
+                   "(offset/limit).\n")
 
 
 def run_record(scope: Scope, file_path: str, session_id=None,

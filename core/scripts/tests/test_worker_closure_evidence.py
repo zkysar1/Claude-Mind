@@ -1050,6 +1050,11 @@ def _stage_floor(tmp_path, with_archive=True):
         HELPER.read_text(encoding="utf-8"), encoding="utf-8")
     (core / "_python_launcher.sh").write_text(
         (SCRIPTS / "_python_launcher.sh").read_text(encoding="utf-8"), encoding="utf-8")
+    # A landed write's output passes through record_echo_digest.py (_ce_show_write_output,
+    # ), and this stub's precondition line makes it non-empty. Absent, python
+    # prints "can't open file" and the fallback prints the output whole (guard-598).
+    (core / "record_echo_digest.py").write_text(
+        (SCRIPTS / "record_echo_digest.py").read_text(encoding="utf-8"), encoding="utf-8")
     (core / "aspirations-update-goal.sh").write_text(STUB_UPDATE_FLOOR, encoding="utf-8")
     (core / "aspirations-query.sh").write_text(STUB_QUERY, encoding="utf-8")
     if with_archive:

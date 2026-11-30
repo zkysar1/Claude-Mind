@@ -98,7 +98,11 @@ scratch note) counts as DIRTY to its dry-run — commit it as a `chore:` first.
 
 **Three cut-time facts (v2.12.106 hop, g-115-13781).** (1) Cut from a plain full clone of
 the dev origin, hookless and clean (rb-11802@ayoai-mind): `git clone --reference <primary>` dies rc 128
-with `reference repository ... is shallow` when the primary checkout is shallow. (2) The
+with `reference repository ... is shallow` when the primary checkout is shallow. That clone
+carries no git identity, so copy the primary's in before `release.sh`
+(`git -C <clone> config user.name "$(git -C <primary> config user.name)"`, and the same for
+`user.email`): release.sh refuses a clone with none rather than let git guess `root@<host>`
+for the release commit and tag (rb-13320@ayoai-mind; v2.12.127 was cut so). (2) The
 frontier-invariant check fetches the staging repo's `RELEASES.json` anonymously and fails
 closed (`cannot fetch seed RELEASES.json ... (fail-closed)`) while that repo is private. Read
 the feed with `gh api repos/<owner>/<staging-repo>/contents/RELEASES.json -H 'Accept:

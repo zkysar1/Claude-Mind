@@ -373,6 +373,9 @@ READ, EVOLVE = ("context-reads-record", "PostToolUse"), ("evolution-record", "Po
 BASH_EDIT = ("bash-edit-record", "PostToolUse")
 LINT = ("lock-symmetry-lint", "PostToolUse")
 TREE_SYNC = ("tree-sync-check", "PostToolUse")
+GATES = [(name, "PreToolUse") for name in ("embedded-block-extraction-gate", "gradle-tests-gate", "mutation-proof-hand-roll-gate",
+                                           "silent-zero-gate", "trailing-echo-exit-gate")]
+COMMAND_HOOKS = {BASH_EDIT[0]} | {g[0] for g in GATES}      # the hooks whose envelope carries a Bash command and no path
 WARM =census.WARMUP_CYCLES * len(census.PRODUCTION_CYCLE)
 
 
@@ -402,7 +405,9 @@ def _stage(project_root):
 
 
 def _production(capsys, rt, target, *argv):
-    return _census(capsys, rt, "--rps", "100", "--seconds", "1.0", "--mix", "production", "--target-file", str(target),
+    # 123 calls a second over a 27-call cycle is the 4.5 cycles a second the 22-call cycle had at 100: the leak tests need that
+    # many lumps in the window for the band to resolve
+    return _census(capsys, rt, "--rps", "123", "--seconds", "1.0", "--mix", "production", "--target-file", str(target),
                    *argv, agent=AGENT)
 
 
@@ -410,8 +415,10 @@ def _production(capsys, rt, target, *argv):
 
 def test_the_production_cycle_is_the_proportions_a_live_box_counted_and_covers_every_served_pair():
     cycle = census.PRODUCTION_CYCLE
-    assert len(cycle) == 22
-    assert collections.Counter(cycle) == {PRE: 7, POST: 7, BASH_EDIT: 4, READ: 1, EVOLVE: 1, LINT: 1, TREE_SYNC: 1}
+    # exact ON PURPOSE (guard-4223): 22 calls grew to 27 when the daemon began serving the five PreToolUse gates, one call each
+    assert len(cycle) == 27
+    assert collections.Counter(cycle) == {PRE: 7, POST: 7, BASH_EDIT: 4, READ: 1, EVOLVE: 1, LINT: 1, TREE_SYNC: 1,
+                                          **{g: 1 for g in GATES}}
     # a pair the daemon starts serving has to arrive in the mix, or the census silently stops covering it
     assert set(cycle) == set(he.HOOKS)
 
@@ -431,7 +438,7 @@ def test_each_production_envelope_is_one_the_daemon_accepts_and_names_the_tool_i
         if hook_id in ("evolution-record", LINT[0], TREE_SYNC[0]):
             assert payload["tool_input"] == {"file_path": where}
             assert payload["tool_name"] in he._EVOLUTION_TOOLS
-        elif hook_id == "bash-edit-record":
+        elif hook_id == "bash-edit-record" or (hook_id, event) in GATES:
             assert payload["tool_input"] == {"command": "true"}
             assert payload["tool_name"] == "Bash"
         else:
@@ -453,7 +460,7 @@ def test_the_production_mix_sends_the_cycle_in_proportion_after_a_warm_up_it_doe
     assert collections.Counter((e["hook_id"], e["event"]) for _, e in load) == expected
     assert {header for header, _ in sent} == {e["agent"] for _, e in sent} == {AGENT}
     assert {e["sid"] for _, e in sent} == {SID}
-    assert {e["payload"]["tool_input"]["file_path"] for _, e in sent if e["hook_id"] != BASH_EDIT[0]} == {str(target)}
+    assert {e["payload"]["tool_input"]["file_path"] for _, e in sent if e["hook_id"] not in COMMAND_HOOKS} == {str(target)}
     assert r["mix"] == "production"
 
 
@@ -664,7 +671,7 @@ def test_the_varied_mix_names_a_fresh_session_and_file_each_cycle_and_keeps_the_
         assert env["sid"] == env["payload"]["session_id"]
         k = int(env["sid"].rpartition("-v")[2])                     # `<sid>-v<k>`: the cycle this call belongs to
         by_cycle[k].append(env)
-        if env["hook_id"] != BASH_EDIT[0]:
+        if env["hook_id"] not in COMMAND_HOOKS:
             assert env["payload"]["tool_input"] == {"file_path": pool[k]}, env
     assert sorted(by_cycle) == list(range(math.ceil(n / CYCLE)))    # a fresh key for every cycle, none skipped
     for k, envs in by_cycle.items():                                # and each cycle is the unvaried mix's (the last may be cut short)
@@ -673,7 +680,7 @@ def test_the_varied_mix_names_a_fresh_session_and_file_each_cycle_and_keeps_the_
     assert r["fresh"] == {"sessions": math.ceil(n / CYCLE), "paths": math.ceil(n / CYCLE)}
     warm = [json.loads(raw) for _, raw in stub.seen][:WARM]         # the warm-up still names the one session and the one file
     assert {e["sid"] for e in warm} == {SID}
-    assert {e["payload"]["tool_input"]["file_path"] for e in warm if e["hook_id"] != BASH_EDIT[0]} == {str(target)}
+    assert {e["payload"]["tool_input"]["file_path"] for e in warm if e["hook_id"] not in COMMAND_HOOKS} == {str(target)}
 
 
 @pytest.mark.parametrize("vary", ["session", "path"])
@@ -682,7 +689,7 @@ def test_varying_one_key_leaves_the_other_where_the_unvaried_mix_puts_it(stub, c
     rc, r = _production(capsys, stub(), target, "--vary", vary, "--target-dir", str(tmp_path / "pool"))
     sent, cycles = _load_sent(stub), math.ceil(r["calls"]["attempted"] / CYCLE)
     sids = {e["sid"] for e in sent}
-    files = {e["payload"]["tool_input"]["file_path"] for e in sent if e["hook_id"] != BASH_EDIT[0]}
+    files = {e["payload"]["tool_input"]["file_path"] for e in sent if e["hook_id"] not in COMMAND_HOOKS}
     assert cycles > 1
     if vary == "session":
         assert sids == {f"{SID}-v{k}" for k in range(cycles)} and files == {str(target)}
@@ -720,7 +727,7 @@ def test_a_run_that_varies_the_file_is_refused_unless_every_cycle_has_a_file_of_
         assert paths is None and "--target-dir" in refusal, bad
     _pool(tmp_path / "short", 3)
     paths, refusal = _plan(target_dir=str(tmp_path / "short"))
-    assert paths is None and "about 7 cycles" in refusal and "holds 3 usable files" in refusal, refusal
+    assert paths is None and "about 6 cycles" in refusal and "holds 3 usable files" in refusal, refusal
     assert _plan(target_dir=str(tmp_path / "short"), rps=10.0)[0] is not None     # the same directory suffices for a lighter load
 
 

@@ -92,8 +92,8 @@ there: Phase 1, Lanes 1.0-1.6, 2 and 3 and all of Final.5 still ran. A second
 review, of this mode's first cut, found what that cut left open: the Tree
 Freshness Sweep, an uncapped Lane 1.0 and node-edit path, Final.5 step 3's repair
 loop, and a goal filed from chat text by Lane 1.5's relay branch. The mode keeps
-what the goal names (tree notes for the research, one experience row; the stop
-skill writes the journal row) and drops the rest, for three reasons:
+what the goal names (tree notes for the research; the stop skill writes the journal
+row and, since 2026-11-30, the experience row) and drops the rest, for three reasons:
 
 - Time and spend. Each lane is model time and tool calls billed to the run's end.
   Two topics in all, each one node created or edited, bound Lanes 1.0 and 1.1.
@@ -144,6 +144,10 @@ says nothing.
 
 ## Why Lane 1.5 at a stop keeps research the session wrote earlier
 
+Superseded on 2026-11-30 by the next section: Lane 1.5 no longer runs at a stop. Its
+lesson stands (rb-102248): key a save on what the session did, never on what a sibling
+lane writes in the same pass.
+
 Written 2026-11-29 (g-386-06, outcome 2). The mode's first cut named only research
 "whose findings Lane 1.1 encoded". A session keeps what its member asks it to keep
 when it is asked, during the chat, so by the stop that research is already in the
@@ -155,11 +159,52 @@ asked for, because the vessel recipe's topic anchor limited every note to its to
 (the recipe's step 4.5-member-ask addresses that). Once the resident keeps the note,
 this condition is the next place the row is lost, so the same fix widened it.
 
-The At-Stop Mode bullet repeats the rule because a compaction replays only the first
+The At-Stop Mode bullet repeated the rule because a compaction replays only the first
 ~20 KB of an invoked skill (measured cuts 18,767 to 21,295 bytes, tree node
 skill-replay-head-cut-after-compaction), and § 1.5 starts past the lowest cut, at
-about 20.9 KB. That run's stop turn compacted during the save. The At-Stop Mode
-section ends near 5.7 KB, and `test_stop_save_flag.py` pins it below 18,767 bytes.
+about 20.9 KB. That run's stop turn compacted during the save. That replay was
+measured on the fleet's own harness; the hosted run's harness replayed nothing (next
+section). The At-Stop Mode section still ends near 5.7 KB, and `test_stop_save_flag.py`
+still pins it below 18,767 bytes.
+
+## Why the stop skill writes the experience row
+
+Written 2026-11-30 (g-386-06, the second hosted O2 run). The 11-29 fix kept the row in
+Lane 1.5 and told a compacted stop turn to read § 1.5 again. On the hosted run the stop
+turn loaded this skill whole (a 64,238-character tool result), and 11 s later the
+context compacted at 137,283 tokens. The 28 records after the compaction (58,759
+characters) never mention At-Stop, Lane 1.5 or experience-add: the hosted harness
+replayed none of the skill's text, so no instruction inside it could reach the
+compacted turn. That turn ran its read-back, echoed "encode-session complete" and wrote
+no experience row. The journal row, which the stop skill writes before the load, landed
+30 s into the ending. The 11-29 run had the same shape (the load, then a compaction 10 s
+later).
+
+So the row is written where the journal row already was. `/stop` step 1.5 b writes it
+in one bash call, after the journal row and before any skill loads, through the same
+quoted heredoc and `read -r` (one heredoc for the .md line, one for the JSON line). The
+.md comes first because `experience-add.sh` refuses a `content_path` not on disk, and
+the `grep -c` after the add is the read-back Lane 1.5 used. The condition is what the
+session did (a web search or fetch, a code read, a tree note), never what a lane writes
+later in the same stop (rb-102248). The model fills only the slug, in lowercase words
+joined by `-`, because the writer's id pattern refuses capitals and spaces; the block
+stamps the id with the UTC time (`date -u +%Y-%m-%d-%H%M%S`) and puts it where the
+JSON reads `@ID@`. A date-and-slug id, the first cut's, repeats on a second save the
+same day: the add path refuses a duplicate id (409 `duplicate_id`,
+`mind_api/src/endpoints/experience_write.py`), the older row still makes the count read
+1, and the second .md overwrites the first (found by the independent review). The .md
+holds one line (what was asked, what the session found, which notes hold it) where
+Lane 1.5 wrote a summary, decisions and excerpts: the stop reserve has no room for
+more, and the tree notes hold the findings. At-Stop
+Mode no longer runs Lane 1.5, so the stop has one writer for the row, and the no_claim
+rule moved with it (keep the .md, file nothing, never retry). The .md sits under
+`agents/<agent>/`, which Final.5 step 1 stages without the session allowlist it applies
+elsewhere (`iteration-commit.sh --session-sid`), so a checkout with a remote still
+commits it when the pass reaches Final.5.
+
+`test_stop_save_flag.py` runs the block from the skill text with the writer stubbed
+(the .md, then the row, then the count; a second save the same day; hostile text; a
+second line) and checks the row with `experience.validate_record`.
 
 ## Why Lane 1.6's write-back can be refused with rc 9
 
@@ -208,4 +253,8 @@ gated there, not changed, so nothing in them needs a mirror.
 - `core/config/rationale/proposal-mechanism-marking.md` — the PROBED/INFERRED mark
 - `.claude/skills/aspirations-spark/SKILL.md` Phase 6.5 — the loop-side mirror of Lane 1
 - g-115-6126 (Final.5), g-115-10122 (NO_CLAIM branch), g-115-8029 (chat-mode frozen-node gate)
-- g-386-06 (At-Stop Mode; Lane 1.5 at a stop), g-115-8667 (Lane 1.6's CAS token)
+- g-386-06 (At-Stop Mode; Lane 1.5 at a stop; the stop skill's experience row),
+  g-115-8667 (Lane 1.6's CAS token)
+- `.claude/skills/stop/SKILL.md` IDLE step 1.5 — the journal row (a) and the experience
+  row (b), both written before encode-session loads
+- rb-102248 — key an at-stop save on store state, not on a sibling lane's output

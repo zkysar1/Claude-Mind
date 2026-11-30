@@ -50,7 +50,6 @@ from __future__ import annotations
 
 import collections
 import datetime
-import re
 from typing import Optional
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
@@ -402,14 +401,10 @@ def _release_boxes(release_negatives, now, window_hours, kind) -> "list[str]":
 #: close still lands; the hours of a claim that would end not-due go to another goal.
 NOT_DUE_RELEASE_WINDOW_HOURS = 12.0
 
-#: A precondition id as a release reason cites it ("... waits for the TURN; wait pc-g2710-turn").
-_PRECONDITION_ID = re.compile(r"\bpc-[A-Za-z0-9_-]+")
-
 
 def latest_not_due_release_at(release_negatives, now: datetime.datetime,
                               window_hours: float = NOT_DUE_RELEASE_WINDOW_HOURS, *,
-                              recurring: bool = False, deferred_until=None,
-                              precondition_ids=()
+                              recurring: bool = False, deferred_until=None
                               ) -> Optional[str]:
     """The `at` of the newest `kind: not-due` release inside the window, else None.
 
@@ -430,17 +425,6 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     gate keeps while it is ahead and gives up the moment it passes. A deferred_until
     from before the release is a lapsed gate, not a choice, and does not count.
 
-    Not when the newest release's reason cites one of the goal's own precondition ids
-    (`precondition_ids`, from verification.preconditions): that release is paired with
-    a gate the selector evaluates, which keeps the goal out while the gate holds and
-    offers it the moment the gate passes, so the hold would only delay the step the gate
-    opened. Measured 2026-11-29: of 180 re-releases inside 12 h before the hold shipped,
-    95 followed a release that cited its goal's own precondition, and at 20:05 nine of
-    the 16 goals the zakcode walks dropped were such goals, two of them HIGH PR goals:
-    a row reaches a walk only when its preconditions pass (collect_candidates), so each
-    of the nine was held after its own gate had passed. A cited id the goal does not
-    carry, or a reason that cites none, pairs nothing.
-
     Only `kind` exactly `not-due` counts. An entry whose `at` does not parse is
     skipped, never counted. guard-487 asks a suppression gate to fail closed, but a
     window cannot be bounded without its date: holding the goal on an undated entry
@@ -450,7 +434,7 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     if recurring or not isinstance(release_negatives, list):
         return None
     cutoff = now - datetime.timedelta(hours=float(window_hours))
-    newest_ts, newest = None, None
+    newest_ts, newest_at = None, None
     for entry in release_negatives:
         if not isinstance(entry, dict):
             continue
@@ -460,16 +444,13 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
         if ts is None or ts < cutoff:
             continue
         if newest_ts is None or ts > newest_ts:
-            newest_ts, newest = ts, entry
+            newest_ts, newest_at = ts, entry.get("at")
     if newest_ts is None:
         return None
     chosen = _parse_ts(deferred_until)
     if chosen is not None and chosen >= newest_ts:
         return None
-    cited = {m.rstrip("-_") for m in _PRECONDITION_ID.findall(str(newest.get("reason") or ""))}
-    if cited & {str(p) for p in (precondition_ids or ()) if p}:
-        return None
-    return newest.get("at")
+    return newest_at
 
 
 #: How long a box's own `other` release keeps that goal out of the SAME box's walk, in

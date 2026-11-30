@@ -112,7 +112,9 @@ goal = {
         "checks": []
     },
     "blocked_by": [],
-    "origin_signal": "maintain:{triggering_goal_id_or_asp_id}"   # REQUIRED by origin-signal-gate
+    "origin_signal": "maintain:{triggering_goal_id_or_asp_id}-{fix-slug}"   # REQUIRED by origin-signal-gate
+    # The slug names THIS fix: the duplication gate refuses a completed Maintain whose exact
+    # origin_signal another goal already carries, so two fixes from one trigger need two slugs.
 }
 echo '<goal-json>' | bash core/scripts/aspirations-add-goal.sh --source {source} <aspiration_id>
 ```

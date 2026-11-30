@@ -816,7 +816,10 @@ def test_evaluate_answers_as_the_hook_on_a_staged_tree(tree, cmd, want):
     got = guard_mod.evaluate(payload, env)
     proc = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(payload), capture_output=True, text=True,
                           env=env, timeout=60)
-    assert got == (proc.returncode, proc.stdout, proc.stderr)
+    # the path resolver warns on stderr, in the child only, when the checkout has no agents/alpha/local-paths.conf (gitignored, so
+    # absent in a fresh worktree or a release checkout); that line is the checkout's, not the gate's answer, so it is not compared
+    child_err = "".join(l for l in proc.stderr.splitlines(True) if not l.startswith("[_paths] WARN:"))
+    assert got == (proc.returncode, proc.stdout, child_err)
     assert ('"deny"' in got[1]) == (want == "deny")
 
 

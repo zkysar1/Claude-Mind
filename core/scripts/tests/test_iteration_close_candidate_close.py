@@ -119,10 +119,17 @@ def test_a_candidate_close_is_refused_before_any_gate_with_the_promote_first(tmp
     # _probe_goal_status, a whole-aspiration read on every completed close, never calls it.
     assert _argv(tmp_path) == QUERY_ARGV, _argv(tmp_path)
     promote, retry = _line(p.stderr, "Promote first:"), _line(p.stderr, "Then retry:")
-    assert promote.endswith("aspirations-update-goal.sh --source world g-999-1 status pending"), promote
+    owner = _line(p.stderr, "Promote first, when the owner directed it:")
+    # P5 (2026-11-29): a promote names its promoter and its reason, so the remedy is
+    # the groomer's promote or the owner-directed status write, never a bare one.
+    assert ("groom-verdict.sh --goal g-999-1 --source world --verdict promote "
+            "--necessity") in promote, promote
+    assert ("aspirations-update-goal.sh --source world g-999-1 status pending "
+            "--ledger-evidence '{\"promoted_by\":\"owner\"") in owner, owner
     assert "--phase verify --goal g-999-1 --status completed" in retry, retry
     lines = [ln.strip() for ln in p.stderr.splitlines()]
-    assert lines.index(promote) < lines.index(retry), "the promote must come before the retry"
+    assert lines.index(promote) < lines.index(owner) < lines.index(retry), (
+        "the promotes must come before the retry")
     # The bare retry would be refused again, and the pending write is not a revert here.
     assert not _line(p.stderr, "Retry:") and "Revert (mark pending)" not in p.stderr, p.stderr
 

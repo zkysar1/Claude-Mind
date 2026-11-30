@@ -311,6 +311,33 @@ class TestDisposeGOAL:
         assert "g-77-01" in io.replies[0][2]
         assert io.handled == [("coordination", "msg-22")]
 
+    def test_a_review_request_post_is_labelled_review_request(self):
+        """P4 (2026-11-29): a typed review-request post is the Review Gate's ask, so its
+        goal carries the exempt head review_request:; every other post keeps board_post:."""
+        assert board_triage.goal_origin("msg-30", "review-request") == "review_request:msg-30"
+        assert board_triage.goal_origin("msg-30", " Review-Request ") == "review_request:msg-30"
+        for ptype in ("request", "status", "directive", "review", "", None):
+            assert board_triage.goal_origin("msg-30", ptype) == "board_post:msg-30"
+        assert board_triage.goal_origin("msg-30") == "board_post:msg-30"
+
+    def test_a_review_ask_filed_as_board_post_before_p4_is_reused(self):
+        """The label changed under posts already filed: a review ask whose goal carries
+        board_post:<id> is found and reused, never filed twice."""
+        post = _make_post("msg-32", "agent-x@peer-env", ptype="review-request")
+        io = IORecorder(existing_goals={"board_post:msg-32": "g-77-02"})
+        result = board_triage.dispose(post, {"disposition": "GOAL"}, io.as_dict(),
+                                      goal_body={"title": "T",
+                                                 "origin_signal": "review_request:msg-32"})
+        assert io.goals_filed == []
+        assert result["goal_id"] == "g-77-02"
+        assert io.events[:2] == ["find_goal", "find_goal"]
+        # Control: a board_post: origin is looked up once, under its own label only.
+        post2 = _make_post("msg-33", "agent-x@peer-env", ptype="request")
+        io2 = IORecorder(existing_goals={"review_request:msg-33": "g-77-03"})
+        board_triage.dispose(post2, {"disposition": "GOAL"}, io2.as_dict(),
+                             goal_body={"title": "T", "origin_signal": "board_post:msg-33"})
+        assert io2.events.count("find_goal") == 1 and len(io2.goals_filed) == 1
+
     def test_goal_not_filed_leaves_post_unhandled(self):
         """A refused filing raises, posts no reply and writes no receipt."""
         post = _make_post("msg-23", "agent-x@peer-env", ptype="directive")
@@ -1094,6 +1121,20 @@ class TestPlantedBoard:
         assert rec.replies[0][1] == "msg-peer1"
         assert "g-test-1" in rec.replies[0][2]
         assert planted_board.handled_ids() == {"msg-peer1"}
+
+    def test_a_review_request_post_files_its_goal_under_review_request(
+            self, planted_board, tmp_path, monkeypatch):
+        """P4: the CLI path (_new_goal_body) stamps the review ask's exempt head."""
+        desc = tmp_path / "d.txt"
+        desc.write_text("Review the close of g-1-1.")
+        post = _make_post("msg-rr1", "agent-x@other-env", ptype="review-request",
+                          tags=["requires_action_by:zeta"])
+        rec = IORecorder()
+        assert _run_dispose(
+            monkeypatch, planted_board, rec, post,
+            ["--disposition", "GOAL", "--title", "Review g-1-1",
+             "--description-file", str(desc), "--aspiration", "asp-1"]) == 0
+        assert rec.goals_filed[0]["origin_signal"] == "review_request:msg-rr1"
 
     def test_peer_work_ask_is_never_do_now_fyi_or_noted(
             self, planted_board, budget_dir, monkeypatch):

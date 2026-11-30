@@ -284,6 +284,7 @@ to `world/origin-signal-overrides.jsonl`.
 |--------|-------|----------------|
 | `user_directive` | Direct user request | `/respond`, `/create-aspiration from-user` |
 | `board_post:<id>` | Coordination-board post | `insight-trigger-gate.py`, directive-routing |
+| `review_request:<id>` | A typed `review-request` post: the Review Gate's ask, an exempt intake head (P4) | `board_triage.py` `goal_origin`, `aspirations-all-blocked` B0 S2 |
 | `pending_question:<id>` | Unanswered user question | pending-question handlers |
 | `failing_test:<id>` | Failing test run | `run-test-circuit` |
 | `resolved_hypothesis:<id>` | Pipeline resolution | `review-hypotheses`, signal-gated fallback |
@@ -324,8 +325,8 @@ extract a new prefix into this table if a pattern emerges.
 
 ## One post, one goal (`names_task`, g-115-12248-a)
 
-For `board_post:<msg-id>` and `insight_trigger:<msg-id>` the id IS the key, under
-either prefix. The goal-duplication gate refuses a second goal carrying an id that
+For `board_post:<msg-id>`, `review_request:<msg-id>` and `insight_trigger:<msg-id>` the
+id IS the key, under any of the three. The goal-duplication gate refuses a second goal carrying an id that
 a goal in any status, in any queue, already carries (`match_strategy`
 `post_id_twin`). The one escape is the optional string field `names_task` on the
 new goal: a short phrase naming the task this goal adds, non-empty and not equal
@@ -398,7 +399,7 @@ by both the CLI path and the daemon writer endpoint):
 | `user_directive`, `user-directed:*`, `user_directed:*`, `pending_question:*`, `chat-goal:*` | `user` |
 | `recurring_cadence:*`, `recurring:*` | `recurring-cycle` |
 | `failing_test:*`, `resolved_hypothesis:*`, `low_confidence_node:*`, `drift_detected:*`, `monitor:*`, `alert-email:*`, `routing-mismatch:*`, `routing-either-resolve:*`, `insight_trigger:*`, `skill-discovery-audit:*`, `blocker_pattern:*`, `unit-economics-move:*`, `s3-churn:*`, `detector:*` | `cycle-detector` |
-| `decomposition:*`, `parent_aspiration:*`, `unblock:*`, `investigate:*`, `investigation:*`, `idea:*`, `maintain:*`, `apply:*`, `brief:*`, `board_post:*`, `program-change-proposal:*`, `successor:*`, `idle_fallback` | `agent-self` |
+| `decomposition:*`, `parent_aspiration:*`, `unblock:*`, `investigate:*`, `investigation:*`, `idea:*`, `maintain:*`, `apply:*`, `brief:*`, `board_post:*`, `review_request:*`, `program-change-proposal:*`, `successor:*`, `idle_fallback` | `agent-self` |
 
 Variant prefixes (`investigation:` vs canonical `investigate:`, `user-directed:`
 vs canonical `user_directive`, etc.) are recognized for backward compatibility

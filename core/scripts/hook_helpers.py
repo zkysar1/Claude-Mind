@@ -26,6 +26,65 @@ import json
 import os
 import sys
 
+# SELF-DESTRUCT FOR A HOOK THAT NEVER FINISHES (2026-11-29, desktop host). Three
+# bash-store-write-guard.py hooks outlived their Bash calls by 7.6-8.3 hours at
+# ~80% of a core each. A harness hook timeout ends the shell it started, not the
+# python under the .python-shim and the py launcher, so nothing else ever stops a
+# hook that spins. _read_stdin_bounded below cannot help: it bounds the READ, and a
+# hook can spin after it. rb-2120: arm a self-destruct before anything that can
+# block, so it is armed here, at import, not at the read.
+#
+# faulthandler's timer runs on its own C thread and needs no GIL, so it fires even
+# while the hook is inside a single regex match. It writes every thread's traceback
+# to core/logs/hook-watchdog.log (stderr when that cannot be opened), which names
+# the file and line the hook was stuck on, then exits 1: a non-blocking error to
+# the harness, so this fails open like every gate here.
+#
+# ORDERING INVARIANT: HOOK_WATCHDOG_S > the largest hook timeout in
+# .claude/settings.json (610s on 2026-11-29), so the timer can only end a process
+# the harness has already given up on. Asserted by tests/test_hook_watchdog.py.
+# HOOK_WATCHDOG_S=0 turns it off.
+#
+# Armed when the main script sits beside this file and runs as a script. The daemon
+# imports this module to serve gates in-process (it runs with -m), and pytest imports
+# it at collection: neither may carry a timed exit. Another script beside this file
+# that loads a hook body in-process is armed too: one that can outlive the budget
+# cancels the timer right after the load, as bash-hook-corpus-replay.py does
+# (guard-2138).
+_WATCHDOG_LOG = None
+
+
+def _arm_hook_watchdog():
+    global _WATCHDOG_LOG
+    try:
+        if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        if getattr(sys.modules.get("__main__"), "__spec__", None) is not None:
+            return  # a -m run, not a hook script
+        here = os.path.dirname(os.path.abspath(__file__))
+        script = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+        if os.path.normcase(os.path.dirname(script)) != os.path.normcase(here):
+            return
+        try:
+            budget = float(os.environ.get("HOOK_WATCHDOG_S", "900"))
+        except Exception:
+            budget = 900.0
+        if budget <= 0:
+            return
+        import faulthandler
+        log = os.path.join(os.path.dirname(os.path.dirname(here)),
+                           "core", "logs", "hook-watchdog.log")
+        try:
+            _WATCHDOG_LOG = open(log, "a", encoding="utf-8")
+        except OSError:
+            _WATCHDOG_LOG = sys.stderr
+        faulthandler.dump_traceback_later(budget, exit=True, file=_WATCHDOG_LOG)
+    except Exception:
+        pass  # a watchdog that cannot arm must never break the hook it guards
+
+
+_arm_hook_watchdog()
+
 #  / : force utf-8 on stdin/stdout/stderr (covers Windows
 # cp1252 fallback when callers bypass the _platform.sh PYTHONIOENCODING=utf-8
 # shim). Closes acceptance (4) of  — stdin-ingest sweep. Hooks that

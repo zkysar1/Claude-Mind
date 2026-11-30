@@ -193,7 +193,7 @@ def _already_filed_in_aspirations(msg_id):
     so different formats sail past the gate and a duplicate Investigate lands.
 
     This helper scans world + per-agent aspirations.jsonl for goals whose
-    origin_signal matches EITHER format and returns True so `_collect_triggers`
+    origin_signal matches ANY post format and returns True so `_collect_triggers`
     can drop the trigger before `_act_on_trigger` files anything.
 
     Fail-open: if either queue is unreadable, return False and let the
@@ -204,6 +204,7 @@ def _already_filed_in_aspirations(msg_id):
     candidates = {
         "board_post:{}".format(msg_id),
         "insight_trigger:{}".format(msg_id),
+        "review_request:{}".format(msg_id),   # board_triage's review-ask label (P4)
     }
     world = _world_dir()
     agent = os.environ.get("MIND_AGENT", "").strip()

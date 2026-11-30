@@ -191,8 +191,9 @@ while [[ $# -gt 0 ]]; do
             # a status write the way --outcome-note does (body keys, not headers).
             # This arm only TRANSPORTS: the daemon validates both values with
             # gates.candidate_transition.caller_channel, so the policy exists
-            # once. --ledger-evidence takes a JSON object (today only
-            # {"promoted_by":"<kebab-name>"}); --ledger-verdict names the §5
+            # once. --ledger-evidence takes a JSON object (today
+            # {"promoted_by":"<kebab-name>"}, plus "cites" on a promote, which
+            # promote_check reads: P5, 2026-11-29); --ledger-verdict names the §5
             # verdict when the status default is not the writer's (rb-route
             # lands as `skipped`, whose default is close-moot). An empty value
             # is refused, as --expect-sha256 does: it would send no stamp at
@@ -459,7 +460,13 @@ fi
 # The program still arrives via `-c` (argv), which is what keeps stdin free for the
 # data: `python3 -` or a heredoc-fed program would consume stdin ITSELF and silently
 # discard the piped value (guard-4740 / guard-4728).
-ENCODED_VALUE=$(printf '%s' "$VALUE" | MIND_NOTE_STAMP="$NOTE_STAMP" MIND_NOTE_FIELD="$FIELD" MIND_SCRIPTS_DIR="$CORE_ROOT/scripts" MIND_COMPANION_NOTE="$OUTCOME_NOTE" MIND_COMPANION_LEDGER_EVIDENCE="$LEDGER_EVIDENCE" MIND_COMPANION_LEDGER_VERDICT="$LEDGER_VERDICT" $(rt_python_launcher) -c '
+# The parser below imports _goal_fields from MIND_SCRIPTS_DIR when a value opens with
+# '{' or '[' but is not JSON. Hand native python a mixed path, as for _bs_py above: under
+# an inherited MSYS_NO_PATHCONV=1 the /c/... form is not converted, the import fails, and
+# every note write whose stored head opens with '[' dies rc 1 on Windows (2026-11-30).
+_scripts_dir="$CORE_ROOT/scripts"
+if command -v cygpath >/dev/null 2>&1; then _scripts_dir="$(cygpath -m "$_scripts_dir")"; fi
+ENCODED_VALUE=$(printf '%s' "$VALUE" | MIND_NOTE_STAMP="$NOTE_STAMP" MIND_NOTE_FIELD="$FIELD" MIND_SCRIPTS_DIR="$_scripts_dir" MIND_COMPANION_NOTE="$OUTCOME_NOTE" MIND_COMPANION_LEDGER_EVIDENCE="$LEDGER_EVIDENCE" MIND_COMPANION_LEDGER_VERDICT="$LEDGER_VERDICT" $(rt_python_launcher) -c '
 import json, sys
 v = sys.stdin.read()
 if v == "true":

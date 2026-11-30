@@ -67,8 +67,13 @@ def _run(session: Path, *extra: str, capsys):
     return rc, capsys.readouterr().out
 
 
-def test_absent_refuses_and_prints_step9(tmp_path, capsys):
+def test_absent_refuses_and_prints_step9(tmp_path, capsys, monkeypatch):
     _stamp_stop(tmp_path)
+    # The cwd is pinned beside the session dir so the outside-cwd branch runs wherever the basetemp lives: a
+    # basetemp inside the checkout put the session dir under the cwd and printed a relative path.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
     rc, out = _run(tmp_path, capsys=capsys)
     assert rc == 1
     assert "STOP NOT FINISHED" in out and "does not exist" in out

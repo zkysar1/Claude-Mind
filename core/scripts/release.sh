@@ -125,6 +125,18 @@ if [[ "$BRANCH" != "main" ]]; then
   if [[ $DRY -eq 1 ]]; then say "[dry-run] note: on branch '$BRANCH', not main (would FAIL a real cut)";
   else fail "must be on branch 'main' to cut a release (on '$BRANCH')"; fi
 fi
+# With no identity configured, git does not always fail a commit: it can guess one
+# from the system user and host (root@<host>), and the release commit and tag then
+# land under that name, which cannot be rewritten once pushed (rb-13320; v2.12.127
+# was cut so, in a clone with none). Ask git with guessing off, for the author and for
+# the committer (who is also the tagger), so such a clone refuses HERE, before
+# anything is written. An identity in any git config or in GIT_AUTHOR_* and
+# GIT_COMMITTER_* passes.
+if ! git -C "$PROJECT_ROOT" -c user.useConfigOnly=true var GIT_AUTHOR_IDENT >/dev/null 2>&1 \
+   || ! git -C "$PROJECT_ROOT" -c user.useConfigOnly=true var GIT_COMMITTER_IDENT >/dev/null 2>&1; then
+  if [[ $DRY -eq 1 ]]; then say "[dry-run] note: no git identity configured (would FAIL a real cut)";
+  else fail "no git identity configured: git would guess one from the system user and host. Set user.name and user.email in this clone (git config user.name ...; git config user.email ...) or export GIT_AUTHOR_* and GIT_COMMITTER_*, then re-run"; fi
+fi
 
 # --- Step 2: read current version from DISK (M3 — not a daemon/import cache)
 # `|| true` neutralizes pipefail when __init__.py has no __version__ line, so the

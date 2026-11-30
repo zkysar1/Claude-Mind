@@ -182,14 +182,18 @@ def _ledger_rows(world: Path, goal_id: str) -> list:
 # ---------------------------------------------------------------------------
 
 def _cli_update(world: Path, goal_id: str, value: str,
-                extra_args: list | None = None) -> subprocess.CompletedProcess:
+                extra_args: list | None = None,
+                agent: str | None = AGENT) -> subprocess.CompletedProcess:
     """Drive the CLI twin directly — real argparse, real guard, same shape
     as test_update_goal_takeover_guard's Part B (not a transliteration,
     guard-1220)."""
     env = dict(os.environ)
     env["STORAGE_BACKEND"] = "local"
     env["MIND_WORLD"] = str(world)
-    env["MIND_AGENT"] = AGENT
+    if agent is None:   # the owner's own context: no agent behind the write
+        env.pop("MIND_AGENT", None)
+    else:
+        env["MIND_AGENT"] = agent
     env["MIND_SID"] = MY_SID
     cmd = [sys.executable, str(CLI_PATH), "update-goal", goal_id, "status",
            value]
@@ -201,7 +205,8 @@ def _cli_update(world: Path, goal_id: str, value: str,
 
 
 def _daemon_update(port: int, goal_id: str, value: str,
-                   headers: dict | None = None) -> tuple:
+                   headers: dict | None = None,
+                   agent: str | None = AGENT) -> tuple:
     url = (f"http://127.0.0.1:{port}/v1/aspirations/update-goal"
            f"?id={urllib.parse.quote(goal_id)}"
            f"&field={urllib.parse.quote('status')}"
@@ -209,7 +214,8 @@ def _daemon_update(port: int, goal_id: str, value: str,
     data = json.dumps(value).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("Content-Type", "application/json")
-    req.add_header("X-Mind-Agent", AGENT)
+    if agent is not None:   # None: the owner's own context, no agent header
+        req.add_header("X-Mind-Agent", agent)
     req.add_header("X-Mind-Override-All", "test-fixture")
     for k, v in (headers or {}).items():
         req.add_header(k, v)
@@ -235,12 +241,29 @@ ALLOWED_ROWS = [
 ]
 FORBIDDEN_ROWS = ["in-progress", "completed"]
 
+#: A promote names its promoter and its reason (P5, 2026-11-29), so the pending
+#: row is driven as an owner-directed promote; the other two rows owe neither.
+OWNER_RELAY = {"promoted_by": "owner", "cites": "msg-20260101-120000-agent-1"}
+
+
+def _row_value(new_status: str):
+    """The write each allowed row is driven with, as the daemon's JSON body."""
+    if new_status != "pending":
+        return new_status
+    return {"value": new_status, "ledger_evidence": OWNER_RELAY}
+
+
+def _cli_value(new_status: str) -> str:
+    """The same write, as the CLI's value argument."""
+    value = _row_value(new_status)
+    return value if isinstance(value, str) else json.dumps(value)
+
 
 @pytest.mark.parametrize("new_status,verdict", ALLOWED_ROWS)
 def test_cli_allowed_candidate_transitions_ledgered(new_status, verdict):
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), _goal("g-995-01"))
-        res = _cli_update(world, "g-995-01", new_status)
+        res = _cli_update(world, "g-995-01", _cli_value(new_status))
         assert res.returncode == 0, (
             f"candidate -> {new_status} is ALLOWED by the §2 table; "
             f"rc={res.returncode} stderr={res.stderr!r}")
@@ -299,7 +322,7 @@ def test_daemon_allowed_candidate_transitions_ledgered(new_status, verdict):
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), _goal("g-995-03"))
         with DaemonFixture(world, agent=AGENT) as df:
-            code, body = _daemon_update(df.port, "g-995-03", new_status)
+            code, body = _daemon_update(df.port, "g-995-03", _row_value(new_status))
             assert code == 200, (
                 f"candidate -> {new_status} is ALLOWED by the §2 table; "
                 f"code={code} body={body!r}")
@@ -425,7 +448,7 @@ def test_wrapper_path_candidate_promote_is_ledgered():
             env["RT_DIR"] = str(df.runtime_dir)   # the seam that holds
             res = subprocess.run(
                 [BASH, UPDATE_WRAPPER.as_posix(), "g-995-08", "status",
-                 "pending"],
+                 "pending", "--ledger-evidence", json.dumps(OWNER_RELAY)],
                 capture_output=True, text=True, env=env,
                 cwd=str(PROJECT_ROOT), timeout=120)
             assert res.returncode == 0, (
@@ -658,7 +681,7 @@ def test_pure_channel_refuses_a_malformed_channel(status, evidence, verdict, fra
 
 def test_pure_channel_evidence_cannot_displace_the_tables_own_keys():
     """The closed key list is what keeps from/to/rule the table's."""
-    assert ct.CALLER_EVIDENCE_KEYS == ("promoted_by",)
+    assert ct.CALLER_EVIDENCE_KEYS == ("promoted_by", "cites")
     for key in ("from", "to", "rule", "outcome_note"):
         _v, _e, err = ct.caller_channel("pending", {key: "x"})
         assert err and "not allowed" in err, (key, err)
@@ -679,14 +702,14 @@ def test_cli_starvation_stamp_lands_on_the_one_promote_row():
         assert row["evidence"]["rule"], "the stamp must not displace the table's keys"
 
 
-@pytest.mark.parametrize("value", [
-    "pending",
-    json.dumps({"value": "pending", "outcome_note": "GROOM promote: real work"}),
-])
-def test_cli_grooming_promote_without_the_channel_carries_no_promoted_by(value):
+@pytest.mark.parametrize("priority", ["MEDIUM", "HIGH"])
+def test_cli_grooming_promote_without_the_channel_carries_no_promoted_by(priority):
+    """The groomer is recognised by its GROOM block, never by a stamp (P5): a
+    non-HIGH promote's block names its NECESSITY class, a HIGH one may name none."""
+    block = BLOCK if priority == "MEDIUM" else HIGH_BLOCK
     with tempfile.TemporaryDirectory() as tmpd:
-        world = _make_world(Path(tmpd), _goal("g-995-21"))
-        res = _cli_update(world, "g-995-21", value)
+        world = _make_world(Path(tmpd), _goal("g-995-21", priority=priority))
+        res = _cli_update(world, "g-995-21", json.dumps(_pbody(block)))
         assert res.returncode == 0, res.stderr
         rows = _ledger_rows(world, "g-995-21")
         assert len(rows) == 1 and rows[0]["verdict"] == "promote", rows
@@ -802,11 +825,20 @@ def test_wrapper_flags_reach_the_ledger_row_through_the_daemon():
                 res.returncode, res.stderr)
             assert _goal_in(world, "g-995-30")["status"] == "candidate"
             assert _ledger_rows(world, "g-995-30") == []
-            # and a write that names no channel is the historical write
+            # a write that names no promoter is refused (P5), and the owner-directed
+            # form the refusal names lands
             res = _wrapper(df, world, "g-995-30", "status", "pending")
+            assert res.returncode == 1 and "candidate_promote_refused" in res.stderr, (
+                res.returncode, res.stderr)
+            assert _goal_in(world, "g-995-30")["status"] == "candidate"
+            assert _ledger_rows(world, "g-995-30") == []
+            res = _wrapper(df, world, "g-995-30", "status", "pending",
+                           "--ledger-evidence", json.dumps(OWNER_RELAY))
             assert res.returncode == 0, res.stderr
-            (plain,) = _ledger_rows(world, "g-995-30")
-            assert plain["verdict"] == "promote" and "promoted_by" not in plain["evidence"]
+            (relayed,) = _ledger_rows(world, "g-995-30")
+            assert relayed["verdict"] == "promote"
+            assert relayed["evidence"]["promoted_by"] == "owner"
+            assert relayed["evidence"]["cites"] == OWNER_RELAY["cites"]
 
 
 def test_wrapper_refuses_the_flags_on_a_non_status_field_and_on_an_empty_value():
@@ -872,8 +904,11 @@ def test_both_status_update_paths_wire_the_channel_through_one_validator():
 # the same locked write, recorded on the §5 row as evidence.progress_note, and
 # outcome_note is left alone. These tests drive the REAL CLI and the REAL daemon.
 
-BLOCK = ("GROOM promote (2026-10-27T09:00:00, alpha): premise re-measured\n"
-         "[appended:groom-promote-g-995-40]")
+BLOCK = ("GROOM promote (2026-10-27T09:00:00, alpha): NECESSITY blocker cites "
+         "g-995-99. premise re-measured\n[appended:groom-promote-g-995-40]")
+#: a HIGH goal's block, which names no class (groom.py check_necessity; P5)
+HIGH_BLOCK = ("GROOM promote (2026-10-27T09:00:00, alpha): premise re-measured\n"
+              "[appended:groom-promote-g-995-21]")
 
 
 def _pbody(text=BLOCK, status="pending") -> dict:
@@ -1033,6 +1068,204 @@ def test_both_status_update_paths_wire_the_progress_companion_through_the_shared
         text = path.read_text(encoding="utf-8")
         assert "def progress_companion" not in text and "def append_progress" not in text, (
             f"{path.name} carries its own copy of the companion policy")
+
+
+# ---------------------------------------------------------------------------
+# 9. THE PROMOTER RULE (P5, owner-approved 2026-11-29): a promote names its
+#    promoter and its reason
+# ---------------------------------------------------------------------------
+#
+# promote_check() runs inside the lock of both write paths, after the caller
+# channel, on a candidate -> pending status write only. Recognised: the groomer
+# (its GROOM block, carrying the NECESSITY line unless the goal is HIGH), the
+# starvation-failsafe and kill-switch-drain stamps, and the owner (its own
+# context, stamped by the gate, or an agent's stamp that cites the directive).
+
+MEDIUM_GOAL = {"id": "g-995-60", "priority": "MEDIUM"}
+HIGH_GOAL = {"id": "g-995-60", "priority": "HIGH"}
+
+
+@pytest.mark.parametrize("goal,evidence,progress,owner,stamped", [
+    (MEDIUM_GOAL, {}, BLOCK, False, None),                     # the groomer
+    (HIGH_GOAL, {}, HIGH_BLOCK, False, None),                  # a HIGH groom names no class
+    (MEDIUM_GOAL, STARVATION, None, False, "starvation-failsafe"),
+    (MEDIUM_GOAL, {"promoted_by": "kill-switch-drain"}, None, False, "kill-switch-drain"),
+    (MEDIUM_GOAL, OWNER_RELAY, None, False, "owner"),          # an agent carries the directive
+    (MEDIUM_GOAL, {}, None, True, "owner"),                    # the owner's own context
+    (MEDIUM_GOAL, {"promoted_by": "owner"}, None, True, "owner"),
+])
+def test_pure_promote_check_admits_each_recognised_promoter(goal, evidence, progress, owner,
+                                                            stamped):
+    got, err = ct.promote_check(goal, dict(evidence), progress, owner)
+    assert err is None, err
+    assert got.get("promoted_by") == stamped, got
+    rest = {k: v for k, v in got.items() if k != "promoted_by"}
+    assert rest == {k: v for k, v in evidence.items() if k != "promoted_by"}, (
+        "the rule stamps promoted_by in the owner's own context and nothing else")
+
+
+@pytest.mark.parametrize("goal,evidence,progress,fragment", [
+    (MEDIUM_GOAL, {}, None, "names no recognised promoter"),             # the bare write
+    (MEDIUM_GOAL, {}, "a note, not a GROOM block", "names no recognised promoter"),
+    (HIGH_GOAL, {}, None, "names no recognised promoter"),               # HIGH names one too
+    (MEDIUM_GOAL, {"promoted_by": "product-first"}, None, "not a recognised promoter"),
+    (MEDIUM_GOAL, {"promoted_by": "priority-raise"}, None, "priority door"),
+    (MEDIUM_GOAL, {}, HIGH_BLOCK, "names no NECESSITY class"),
+    (MEDIUM_GOAL, {}, BLOCK.replace("blocker", "nice"), "is not one of"),
+    (MEDIUM_GOAL, {}, BLOCK.replace("g-995-99", "g-995-60"), "cites the goal it promotes"),
+    (MEDIUM_GOAL, {}, BLOCK.replace("g-995-99", "PR-12"), "not goal, aspiration"),
+    (MEDIUM_GOAL, {"promoted_by": "owner"}, None, "cites the owner's directive"),
+    (MEDIUM_GOAL, {"promoted_by": "owner", "cites": "g-995-60"}, None,
+     "cites the goal it promotes"),
+    (MEDIUM_GOAL, {"promoted_by": "owner", "cites": "the chat"}, None, "not goal, aspiration"),
+])
+def test_pure_promote_check_refuses_every_other_promote(goal, evidence, progress, fragment):
+    got, err = ct.promote_check(goal, dict(evidence), progress, False)
+    assert got is None and err and err.startswith("BLOCKED") and fragment in err, err
+    assert ct.PROMOTE_RULE in err, "a refusal names the rule"
+
+
+def test_a_refused_promote_prints_both_sanctioned_promotes():
+    _got, err = ct.promote_check(MEDIUM_GOAL, {}, None, False)
+    assert ("bash core/scripts/groom-verdict.sh --goal g-995-60 --verdict promote "
+            "--necessity") in err, err
+    assert all(cls in err for cls in ct.NECESSITY_CLASSES), err
+    assert '"promoted_by": "owner"' in err and '"cites"' in err, err
+
+
+@pytest.mark.parametrize("status,evidence,fragment", [
+    ("skipped", {"cites": "g-1-2"}, "rides only a promote"),
+    ("superseded", {"cites": "g-1-2"}, "rides only a promote"),
+    ("pending", {"cites": ["g-1-2"]}, "comma-separated string"),
+    ("pending", {"cites": "  "}, "comma-separated string"),
+    ("pending", {"cites": 7}, "comma-separated string"),
+])
+def test_pure_channel_takes_cites_on_a_promote_only_and_as_one_string(status, evidence,
+                                                                      fragment):
+    got_verdict, got_evidence, err = ct.caller_channel(status, evidence)
+    assert err and err.startswith("BLOCKED") and fragment in err, err
+    assert (got_verdict, got_evidence) == (None, {})
+    # one wording for both transports (guard-1189)
+    assert not any(w in err for w in ("--", "header", "HTTP", "flag")), err
+
+
+def test_pure_channel_carries_a_promotes_cites():
+    assert ct.caller_channel("pending", OWNER_RELAY) == (None, OWNER_RELAY, None)
+    assert ct.caller_channel("pending", {"cites": " g-1-2 "}) == (None, {"cites": "g-1-2"}, None)
+
+
+def test_the_gates_vocabulary_is_the_groomers():
+    """The gate carries COPIES of groom.py's NECESSITY_CLASSES and CITE_RE (the
+    daemon imports the gate and must not import the groomer's script), and it reads
+    the block groom.py writes. A drift on either side would refuse every grooming
+    promote, so the copies are pinned and the block is built by groom.py's own
+    functions."""
+    import groom
+    assert groom.NECESSITY_CLASSES == ct.NECESSITY_CLASSES
+    assert groom.CITE_RE.pattern == ct.CITE_RE.pattern
+    goal = {"id": "g-995-61", "priority": "MEDIUM", "status": "candidate"}
+    asps = [{"id": "asp-995", "status": "active",
+             "goals": [{"id": "g-995-62", "status": "pending"}, goal]}]
+    line = groom.check_necessity(goal, "blocker", "g-995-62", asps)
+    block = groom.note_block("promote", "alpha", "2026-11-29T18:00:00", f"{line}. why now")
+    assert ct.promote_check(goal, {}, block, False) == ({}, None), block
+    high = dict(goal, priority="HIGH")
+    assert groom.check_necessity(high, None, None, asps) is None
+    block = groom.note_block("promote", "alpha", "2026-11-29T18:00:00", "why now")
+    assert ct.promote_check(high, {}, block, False) == ({}, None), block
+
+
+def test_every_production_promoter_stamp_is_recognised():
+    """A stamp outside STATUS_PROMOTERS is refused, so a renamed stamp would stop
+    the fail-safe and the kill switch. Each writer's own constant is read."""
+    import groom
+    assert groom.STARVATION_PROMOTER in ct.STATUS_PROMOTERS
+    assert groom.DRAIN_PROMOTER in ct.STATUS_PROMOTERS
+    text = (CORE_SCRIPTS / "precheck-eval.py").read_text(encoding="utf-8")
+    found = re.search(r'^STARVATION_PROMOTED_BY = "([^"]+)"', text, re.M)
+    assert found and found.group(1) in ct.STATUS_PROMOTERS, found
+    assert ct.PRIORITY_PROMOTER not in ct.STATUS_PROMOTERS
+
+
+def test_cli_a_promote_that_names_no_promoter_is_refused_and_writes_nothing():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-63"))
+        res = _cli_update(world, "g-995-63", "pending")
+        assert res.returncode != 0 and "names no recognised promoter" in res.stderr, (
+            res.returncode, res.stderr)
+        assert "groom-verdict.sh --goal g-995-63" in res.stderr, res.stderr
+        assert _goal_in(world, "g-995-63")["status"] == "candidate"
+        assert _ledger_rows(world, "g-995-63") == []
+
+
+def test_cli_the_owners_own_context_is_stamped_owner():
+    """A world write with no agent behind it is the owner's (the predicate intake
+    reads, origin_signal.world_user_context): it lands, and its row names the owner."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-64"))
+        res = _cli_update(world, "g-995-64", "pending", agent=None)
+        assert res.returncode == 0, res.stderr
+        (row,) = _ledger_rows(world, "g-995-64")
+        assert row["verdict"] == "promote" and row["evidence"]["promoted_by"] == "owner", row
+
+
+def test_daemon_a_promote_that_names_no_promoter_is_a_400_that_writes_nothing():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), _goal("g-995-65"))
+        with DaemonFixture(world, agent=AGENT) as df:
+            code, body = _daemon_update(df.port, "g-995-65", "pending")
+            assert code == 400 and body.get("error") == "candidate_promote_refused", (code, body)
+            assert "groom-verdict.sh --goal g-995-65" in str(body.get("detail", "")), body
+        assert _goal_in(world, "g-995-65")["status"] == "candidate"
+        assert _ledger_rows(world, "g-995-65") == []
+
+
+def test_daemon_the_owners_context_is_stamped_and_an_agents_owner_stamp_cites():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd), [_goal("g-995-66"), _goal("g-995-67"),
+                                         _goal("g-995-68")])
+        with DaemonFixture(world, agent=AGENT) as df:
+            code, body = _daemon_update(df.port, "g-995-66", "pending", agent=None)
+            assert code == 200, (code, body)
+            code, body = _daemon_update(df.port, "g-995-67",
+                                        _body("pending", {"promoted_by": "owner"}))
+            assert code == 400 and body.get("error") == "candidate_promote_refused", (code, body)
+            assert "cites the owner's directive" in str(body.get("detail", "")), body
+            code, body = _daemon_update(df.port, "g-995-68", _body("pending", OWNER_RELAY))
+            assert code == 200, (code, body)
+        (own,) = _ledger_rows(world, "g-995-66")
+        assert own["evidence"]["promoted_by"] == "owner", own
+        assert _goal_in(world, "g-995-67")["status"] == "candidate"
+        assert _ledger_rows(world, "g-995-67") == []
+        (relay,) = _ledger_rows(world, "g-995-68")
+        assert relay["evidence"]["promoted_by"] == "owner"
+        assert relay["evidence"]["cites"] == OWNER_RELAY["cites"]
+
+
+PROMOTE_MARKERS = {
+    "rule import": "promote_check as _ct_promote_check",
+    "rule call": "_ct_promote_check(",
+    "owner predicate import": "world_user_context as _ct_owner_context",
+    "promote-only guard": 'if value == "pending":',
+}
+
+
+def test_both_status_update_paths_run_the_promoter_rule_after_the_channel():
+    """guard-742 parity for P5: the rule lives once, in gates/candidate_transition.py,
+    and each write path calls it in its ledger branch, after the channel validator
+    and before the row is due."""
+    for path, pattern in ((CLI_PATH, r"^def cmd_update_goal\("),
+                          (DAEMON_PATH, r"^(async )?def update_goal\(")):
+        body = _func_span(path, pattern)
+        missing = [k for k, m in PROMOTE_MARKERS.items() if m not in body]
+        assert not missing, f"{path.name} is missing promoter-rule wiring {missing}"
+        assert (body.index("_ct_channel(") < body.index("_ct_promote_check(")
+                < body.index("_ct_row_due = {")), (
+            f"{path.name} runs the promoter rule outside its ledger branch")
+    for path in (CLI_PATH, DAEMON_PATH):
+        text = path.read_text(encoding="utf-8")
+        assert "STATUS_PROMOTERS" not in text and "NECESSITY_CLASSES" not in text, (
+            f"{path.name} carries its own copy of the promoter rule")
 
 
 # ---------------------------------------------------------------------------

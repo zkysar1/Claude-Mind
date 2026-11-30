@@ -15,10 +15,8 @@ before the fourth wrote the defer.
 THE FIX. reducer_selection_policy.latest_not_due_release_at reads the newest in-window
 not-due entry (12 h; 2 h until 2026-11-29), score_goal emits it as a SPARSE row key, the brief carries it, and
 worker_view drops the row before the cut on every box. It does not apply to a recurring
-goal (its schedule decides when it is due), when the goal's deferred_until is at or
-after the release (the releaser chose its own time, and the selector's time gate keeps it),
-or when that release cites one of the goal's own preconditions (the selector keeps the
-goal out while that gate holds, so a row that reaches a walk is one whose gate passed).
+goal (its schedule decides when it is due), or when the goal's deferred_until is at or
+after the release (the releaser chose its own time, and the selector's time gate keeps it).
 
 HOW THESE RUN: pure functions on literal records and rows, as test_worker_select_walk.py
 and test_reducer_selection_policy.py do. No store is read and nothing is written.
@@ -116,43 +114,6 @@ def test_a_time_the_releaser_chose_wins_and_an_older_gate_does_not():
         assert R.latest_not_due_release_at(negs, NOW, deferred_until=not_chosen) == _ts(1.0), not_chosen
 
 
-def _cites(hours_ago, reason, now=NOW):
-    return dict(_neg("not-due", hours_ago, now=now), reason=reason)
-
-
-def test_a_release_paired_with_one_of_the_goals_own_preconditions_is_not_held():
-    """The release names the gate it waits on as one of the goal's preconditions. The
-    selector keeps the goal out while that gate holds and offers it once the gate passes,
-    so a hold would only delay the step the gate opened (2026-11-29: nine of the 16 goals
-    the zakcode walks dropped were held after their own gate had passed)."""
-    for reason in ("READY posted; waits for the TURN; wait pc-g9-turn",
-                   "waits for the TURN (pc-g9-turn).", "re-keyed pc-g9-turn, then released"):
-        negs = [_cites(1.0, reason)]
-        assert R.latest_not_due_release_at(negs, NOW, precondition_ids=["pc-g9-turn"]) is None, reason
-        assert R.latest_not_due_release_at(negs, NOW, precondition_ids=("pc-g9-x", "pc-g9-turn")) is None
-
-
-def test_a_cited_id_the_goal_lacks_or_a_reason_citing_none_pairs_nothing():
-    """Control: the hold still holds a bare release, and a release citing a gate the goal
-    does not carry (a stale or mistyped id) is as bare as one citing nothing."""
-    cited = [_cites(1.0, "waits for the TURN; wait pc-g9-turn")]
-    bare = [_cites(1.0, "the TURN gate still holds")]
-    assert R.latest_not_due_release_at(cited, NOW, precondition_ids=["pc-g9-other"]) == _ts(1.0)
-    assert R.latest_not_due_release_at(cited, NOW, precondition_ids=["pc-g9"]) == _ts(1.0)
-    assert R.latest_not_due_release_at(cited, NOW) == _ts(1.0)
-    assert R.latest_not_due_release_at(cited, NOW, precondition_ids=[None, ""]) == _ts(1.0)
-    assert R.latest_not_due_release_at(bare, NOW, precondition_ids=["pc-g9-turn"]) == _ts(1.0)
-
-
-def test_only_the_newest_release_decides_whether_it_is_paired():
-    """An older paired release does not excuse a newer bare one, and the other way round."""
-    pcs = ["pc-g9-turn"]
-    older_paired_newer_bare = [_cites(3.0, "wait pc-g9-turn"), _cites(1.0, "still no TURN")]
-    older_bare_newer_paired = [_cites(3.0, "still no TURN"), _cites(1.0, "wait pc-g9-turn")]
-    assert R.latest_not_due_release_at(older_paired_newer_bare, NOW, precondition_ids=pcs) == _ts(1.0)
-    assert R.latest_not_due_release_at(older_bare_newer_paired, NOW, precondition_ids=pcs) is None
-
-
 def test_an_entry_that_cannot_be_dated_is_skipped_never_counted():
     """A window needs a date: holding a goal on an undated entry would hold it for good."""
     junk = [{"kind": "not-due", "at": "not-a-date"}, {"kind": "not-due"},
@@ -179,21 +140,6 @@ def test_score_goal_emits_not_due_release_at_only_for_a_recent_not_due_release()
                   {"release_negatives": [_neg("not-due", 0.5, now=now)], "recurring": True},
                   {"release_negatives": [_neg("not-due", 0.5, now=now)], "deferred_until": recent}):
         assert "not_due_release_at" not in _score(dict(goal, **extra)), extra
-
-
-def test_score_goal_reads_the_goals_own_precondition_ids():
-    """The emitter passes the ids from verification.preconditions, and a malformed field
-    holds the goal as before rather than raising inside the scorer."""
-    now = datetime.datetime.now()
-    goal = {"id": "g-x-6", "title": "t", "priority": "HIGH",
-            "release_negatives": [_cites(0.5, "READY posted; wait pc-g9-turn", now=now)]}
-    own = {"preconditions": [{"id": "pc-g9-turn", "type": "command_succeeds"}]}
-    other = {"preconditions": [{"id": "pc-g9-other", "type": "command_succeeds"}]}
-    assert "not_due_release_at" not in _score(dict(goal, verification=own))
-    assert "not_due_release_at" in _score(dict(goal, verification=other))
-    assert "not_due_release_at" in _score(dict(goal))
-    for odd in (None, "x", {"preconditions": "pc-g9-turn"}, {"preconditions": [None, "pc-g9-turn"]}):
-        assert "not_due_release_at" in _score(dict(goal, verification=odd)), odd
 
 
 def test_the_brief_carries_not_due_release_at_only_where_there_is_one():
@@ -252,18 +198,3 @@ def test_the_measured_shape_end_to_end_record_to_walk():
     kept, census = we.worker_view(gs._brief_rows([_score(held), _score(other)], 2), 10, box="box-c")
     assert [r["goal_id"] for r in kept] == ["g-374-90001", "g-374-90002"]
     assert census["not_due_released_skipped"] == []
-
-
-def test_end_to_end_a_release_paired_with_its_gate_is_offered_and_a_bare_one_is_not():
-    """Two goals released not-due an hour ago: the one whose release cites its own
-    precondition reaches the walk (its gate passed, or the selector would not rank it);
-    the bare one beside it is dropped."""
-    now = datetime.datetime.now()
-    paired = {"id": "g-374-90003", "title": "t", "priority": "HIGH",
-              "verification": {"preconditions": [{"id": "pc-90003-turn", "type": "command_succeeds"}]},
-              "release_negatives": [_cites(1.0, "READY posted; wait pc-90003-turn", now=now)]}
-    bare = {"id": "g-374-90004", "title": "u", "priority": "HIGH",
-            "release_negatives": [_cites(1.0, "no TURN yet", now=now)]}
-    kept, census = we.worker_view(gs._brief_rows([_score(paired), _score(bare)], 2), 10, box="box-c")
-    assert [r["goal_id"] for r in kept] == ["g-374-90003"]
-    assert census["not_due_released_skipped"] == ["g-374-90004"]

@@ -76,8 +76,12 @@ AGENT = "alpha"
 # insight_trigger moved from exempt to candidate on 2026-11-13 (owner in chat, "tighten
 # these too"; goal-intake-management.md §3): 17 filed in 72 h, 0 completed.
 SPEC_CANDIDATE = {"investigate", "idea", "maintain", "insight_trigger"}
+# P4 (owner in chat, 2026-11-29): the owner's own lanes (user-directed, chat-goal,
+# pending_question) and the Review Gate's ask (review_request) are exempt. They were
+# already committed through the fail-open branch; the label is now explicit.
 SPEC_EXEMPT = {"unblock", "alert-email", "failing_test", "drift_detected",
-               "user_directive", "user_directed", "decomposition"}
+               "user_directive", "user_directed", "decomposition",
+               "user-directed", "chat-goal", "pending_question", "review_request"}
 
 ON = {"enabled": True, "candidate_origins": frozenset(SPEC_CANDIDATE),
       "exempt_origins": frozenset(SPEC_EXEMPT)}

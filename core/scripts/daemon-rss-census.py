@@ -13,9 +13,9 @@ THE RUN. One daemon pid (daemon.pid in the runtime dir daemon.port is in: --dir,
 three windows of --seconds each: CONTROL, LOAD, CONTROL. The pid's VmRSS is read from /proc every --interval seconds. In
 the LOAD window POST /v1/hooks/eval goes out at --rps, one new connection per call as the hop client's curl makes it.
 Two mixes, --mix. `empty` (the default) is context-reads-record, PostToolUse, an empty file_path: the request path of
-the endpoint with no handler state behind it. `production` is the seven served pairs in the proportions a live box
-counted, PRODUCTION_CYCLE (of every 22 calls 7 presence-tick Pre, 7 presence-tick Post, 4 bash-edit-record, 1
-context-reads-record, 1 evolution-record, 1 lock-symmetry-lint and 1 tree-sync-check), each through its real handler, so the
+the endpoint with no handler state behind it. `production` is the twelve served pairs in the proportions a live box
+counted, PRODUCTION_CYCLE (of every 27 calls 7 presence-tick Pre, 7 presence-tick Post, 4 bash-edit-record, 1
+context-reads-record, 1 evolution-record, 1 lock-symmetry-lint, 1 tree-sync-check and 1 of each of the five PreToolUse gates), each through its real handler, so the
 presence store, the changelog, the session tracker and the edit-log cursor are written as they are in production. The one cache
 those handlers keep in process that grows with traffic is capped (hooks_eval._GOAL_ID_CAP); lock-symmetry-lint keeps one verdict
 per project root. bash-edit-record is sent with nothing changed under core/, so the census sees its walk and its cursor
@@ -27,10 +27,10 @@ charged to the load reads as a leak. The empty mix imports nothing and has no wa
 and ONE target file, so what it can see is retention per call; a handler that kept something per distinct path or
 per session needs a run that varies them, --vary.
 --vary session|path|both (production mix only) names a FRESH session (`<--sid>-v<k>`) and/or a fresh file (the k-th of the
-files of --target-dir) in each pass over PRODUCTION_CYCLE, 22 calls, so a handler that keeps B bytes per distinct key grows by
-B a cycle: about 45 B per 1000 calls, and the threshold sees a B above 2.8 kB. That is a stress, not the live rate: one agent's
+files of --target-dir) in each pass over PRODUCTION_CYCLE, 27 calls, so a handler that keeps B bytes per distinct key grows by
+B a cycle: about 37 B per 1000 calls, and the threshold sees a B above 3.5 kB. That is a stress, not the live rate: one agent's
 presence log shows 1 session in 11,063 post-tool rows over 72 h, about 0.03 fresh sessions per 1000 hook calls, against this
-run's 45. The daemon must bind the fresh sessions (the stand-in's --stage-sessions) or the handlers decline them
+run's 37. The daemon must bind the fresh sessions (the stand-in's --stage-sessions) or the handlers decline them
 and the run reads INCONCLUSIVE; --target-dir must hold a file for every cycle the load starts, or the run is refused rather
 than repeat a path. The result's "fresh" says how many keys the load named. What a PASS covers: the handlers that read the key
 (presence-tick, bash-edit-record, context-reads-record and tree-sync-check read the session; evolution-record,
@@ -130,6 +130,9 @@ ERROR_SHARE = 0.01
 MISSING_SHARE = 0.05
 # RSS is counted in 4 kB pages: no window is steadier than one page's rounding
 RSS_SD_FLOOR_KB = 4 / math.sqrt(12)
+# the PreToolUse gates hooks_eval serves; each is sent a Bash call that runs `true`
+_GATES = ("embedded-block-extraction-gate", "gradle-tests-gate", "mutation-proof-hand-roll-gate", "silent-zero-gate",
+          "trailing-echo-exit-gate")
 SILENT_PASS = '"exit_code": 0, "stdout": "", "stderr": ""'     # the bytes _hook_eval.sh recognises as a served call
 # The mix a live box makes. Every tool call is a presence-tick Pre and a Post; the rest follow the tool: hook-eval-census.sh
 # read presence-tick 897, context-reads-record 56 and evolution-record 51 of 1,004 calls (2026-10-31, before bash-edit-record
@@ -137,11 +140,14 @@ SILENT_PASS = '"exit_code": 0, "stdout": "", "stderr": ""'     # the bytes _hook
 # Per 20 calls that is 6.7 Pre, 6.7 Post, 4.8 bash-edit-record, 0.9 context-reads-record and 0.8 evolution-record; the cycle
 # is 7 / 7 / 4 / 1 / 1, which kept it at 20. The bash-edit-record share is an estimate until its own hop counter has a day behind it.
 # lock-symmetry-lint and tree-sync-check run on the same Write, Edit and MultiEdit calls as evolution-record, so each takes that
-# share, 1: 7 / 7 / 4 / 1 / 1 / 1 / 1 = 22.
+# share, 1: 7 / 7 / 4 / 1 / 1 / 1 / 1 = 22. The five PreToolUse gates judged from the call alone (hooks_eval._GATE_HOOKS) run on a
+# Bash call; each takes 1, an ESTIMATE: the hop counters of hook-eval-census.sh hold 6 to 363 served calls per gate against 198,972 for
+# presence-tick, since they were wired, so no live proportion exists yet. 22 + 5 = 27.
 PRODUCTION_CYCLE = ((("presence-tick", "PreToolUse"),) * 7 + (("presence-tick", "PostToolUse"),) * 7 +
                     (("bash-edit-record", "PostToolUse"),) * 4 +
                     (("context-reads-record", "PostToolUse"), ("evolution-record", "PostToolUse"),
-                     ("lock-symmetry-lint", "PostToolUse"), ("tree-sync-check", "PostToolUse")))
+                     ("lock-symmetry-lint", "PostToolUse"), ("tree-sync-check", "PostToolUse")) +
+                    tuple((name, "PreToolUse") for name in sorted(_GATES)))
 # Passes over the cycle sent before the first window, uncounted. Two, not one: the second runs the branches that only a
 # repeat reaches (the session tracker's "already recorded", the goal-id memo's hit), so their first-use allocations are
 # warm too.
@@ -188,7 +194,7 @@ def production_body(hook_id, event, agent, sid, cwd, target):
     """The envelope of one call of PRODUCTION_CYCLE. It names `target` as its path, except bash-edit-record's, which carries a
     Bash command, the tool it acts on. A Pre names a tool that is not Bash: the handler returns before it does anything for
     a Bash Pre."""
-    if hook_id == "bash-edit-record":
+    if hook_id == "bash-edit-record" or hook_id in _GATES:
         return envelope(agent, sid, cwd, hook_id, event, "Bash", command="true")
     return envelope(agent, sid, cwd, hook_id, event,
                     "Edit" if hook_id in ("evolution-record", "lock-symmetry-lint", "tree-sync-check") else "Read", target)

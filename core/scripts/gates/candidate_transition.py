@@ -9,8 +9,10 @@ CLI mirror exists so the two cannot drift — guard-2323):
 
 The table (spec §2, "Transition table (enforced in the status-update path)"):
 
-  candidate -> pending      ALLOWED  — grooming promote / starvation
-                                      auto-promote / owner/manual; ledgered
+  candidate -> pending      ALLOWED  — a recognised promoter that gives its
+                                      reason (promote_check, P5): grooming
+                                      promote / starvation auto-promote /
+                                      kill-switch drain / the owner; ledgered
   candidate -> superseded   ALLOWED  — grooming MERGE (outcome_note names the
                                       surviving consolidated goal); ledgered
   candidate -> skipped      ALLOWED  — grooming rb-route (outcome_note carries
@@ -213,7 +215,8 @@ VERDICTS_FOR_STATUS = {
 
 #: Evidence keys a writer may stamp on its own row. A closed list: the row's
 #: from/to/rule keys stay the table's, and nothing else rides in unreviewed.
-CALLER_EVIDENCE_KEYS = ("promoted_by",)
+#: `cites` rides a promote only; promote_check() below reads it (P5).
+CALLER_EVIDENCE_KEYS = ("promoted_by", "cites")
 
 # \Z, not $: with .match() a `$` also matches before a trailing newline, so
 # "starvation-failsafe\n" would pass and be stamped, and the exact-equality
@@ -251,6 +254,17 @@ def caller_channel(new_status: Optional[str], raw_evidence: Any = None,
                     "BLOCKED: ledger_evidence.promoted_by must be a "
                     "lowercase kebab-case name of at most 64 characters")
             evidence["promoted_by"] = who
+        if "cites" in raw_evidence:
+            cites = raw_evidence["cites"]
+            if new_status != "pending":
+                return None, {}, (
+                    f"BLOCKED: ledger_evidence.cites rides only a promote "
+                    f"(candidate -> pending), not candidate -> {new_status}")
+            if not isinstance(cites, str) or not cites.strip():
+                return None, {}, (
+                    "BLOCKED: ledger_evidence.cites must be one comma-separated "
+                    "string of ids")
+            evidence["cites"] = cites.strip()
     verdict = None
     if raw_verdict is not None:
         allowed = VERDICTS_FOR_STATUS.get(new_status, ())
@@ -306,6 +320,144 @@ def append_progress(prior: Any, text: str):
                       f"text; the companion appends to text and will not "
                       f"replace a structured value")
     return f"{prior}\n\n{text}", None
+
+
+# --- The promoter rule (P5, owner-approved 2026-11-29) -------------------------
+#
+# A promote is a commitment: the goal joins the queue every selector reads. So the
+# candidate -> pending STATUS write names who promotes it and why, and
+# promote_check() below refuses any other. Measured on the §5 ledger before the
+# rule (2026-10-02 to 11-29): 380 of 1,055 promotes were bare status writes, and
+# 102 named a promoter nothing defined. The recognised promoters:
+#
+#   groomer              groom.py's promote verdict, never stamped: its
+#                        progress_note companion opens "GROOM promote (" and
+#                        carries the NECESSITY line check_necessity() built (a
+#                        HIGH goal carries none, as there).
+#   starvation-failsafe  §4's fail-safe (precheck-eval.py); the stamp is its reason.
+#   kill-switch-drain    §9's drain (groom.py drain); the stamp is its reason.
+#   owner                the owner's own context, a world write with no agent
+#                        behind it (origin_signal.world_user_context, the
+#                        predicate intake reads), stamped here; or an agent that
+#                        carries the owner's directive, stamps it and cites it.
+#   priority-raise       the priority door above; a status write never carries it.
+#
+# A promoter name with no live caller is not added: any writer could stamp it and
+# skip the groomer's budget and necessity check (bravo, 2026-11-29, ruling out a
+# proposed closing-tail stamp). The PRIORITY write stays its own door (§3a).
+
+#: the stamp of a promote the owner directed
+OWNER_PROMOTER = "owner"
+
+#: the promoted_by values a STATUS write may carry
+STATUS_PROMOTERS = (OWNER_PROMOTER, "starvation-failsafe", "kill-switch-drain")
+
+#: what every refusal below names
+PROMOTE_RULE = ("goal-intake-management.md §2: a promote names its promoter "
+                "and its reason")
+
+#: the necessity test of a non-HIGH promote. A COPY of groom.py's
+#: NECESSITY_CLASSES and CITE_RE: the daemon imports this module, so it must not
+#: import the groomer's script. test_candidate_transition_gate pins them equal.
+NECESSITY_CLASSES = {
+    "owner": "the owner asked for it, or it delivers an outcome the owner named",
+    "blocker": "a live open goal cannot finish without it (cite that goal)",
+    "defect": "a measured defect that reaches users, money, security, safety or data",
+    "closing": "remaining work of an aspiration being closed (cite the aspiration)",
+    "detection": "restores or adds detection of a failure we cannot see today",
+}
+CITE_RE = _re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
+                      r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")
+
+#: the groomer's progress_note block, as groom.py's note_block() opens it
+GROOM_PROMOTE_RE = _re.compile(r"GROOM promote \(")
+#: its reason line, as groom.py's check_necessity() returns it
+NECESSITY_LINE_RE = _re.compile(r"NECESSITY ([a-z]+) cites ([A-Za-z0-9,-]+)")
+
+
+def _promote_remedy(goal_id: str) -> str:
+    """The two sanctioned promotes, named in every refusal below."""
+    return (
+        f"To promote it as the groomer: bash core/scripts/groom-verdict.sh "
+        f"--goal {goal_id} --verdict promote --necessity "
+        f"<{'|'.join(NECESSITY_CLASSES)}> --cites <ids> --evidence "
+        f"\"<why it is needed now>\" (the promote cap applies; a HIGH goal names "
+        f"no class). When the owner directed it, repeat this status write with "
+        f"ledger_evidence {{\"promoted_by\": \"owner\", \"cites\": \"<id of the "
+        f"directive>\"}} (aspirations-update-goal.sh --ledger-evidence). A cite is "
+        f"a goal, aspiration, board-message, rb or guard id. Work that fits no "
+        f"class is nice-to-have: leave it parked.")
+
+
+def _cites_error(cites: str, goal_id: str) -> Optional[str]:
+    """What is wrong with a comma-separated list of cites, or None."""
+    ids = [c.strip() for c in cites.split(",") if c.strip()]
+    if not ids:
+        return "names no id"
+    bad = [c for c in ids if not CITE_RE.match(c)]
+    if bad:
+        return f"names {bad}, which are not goal, aspiration, board-message, rb or guard ids"
+    if goal_id in ids:
+        return "cites the goal it promotes"
+    return None
+
+
+def promote_check(goal: Dict[str, Any], evidence: Dict[str, Any],
+                  progress: Optional[str], owner_context: bool):
+    """Decide who promotes one candidate, and why. Pure; no I/O.
+
+    `goal` is the locked read of the candidate, `evidence` the validated
+    caller_channel() half of its row, `progress` the validated progress_note
+    companion or None, and `owner_context` origin_signal.world_user_context() for
+    this write. Returns (evidence, error): the evidence for the §5 row, stamped
+    promoted_by owner in the owner's own context, or a refusal that names the rule
+    and the two sanctioned promotes. Both write paths call it inside the lock,
+    after caller_channel(), for a candidate -> pending status write only.
+    """
+    gid = str(goal.get("id") or "<id>")
+    who = evidence.get("promoted_by")
+    cites = evidence.get("cites")
+    remedy = _promote_remedy(gid)
+    if who == PRIORITY_PROMOTER:
+        return None, (f"BLOCKED: {gid}: promoted_by {PRIORITY_PROMOTER} is the "
+                      f"priority door's own stamp, never a status write's "
+                      f"({PROMOTE_RULE}). {remedy}")
+    if who is not None and who not in STATUS_PROMOTERS:
+        return None, (f"BLOCKED: {gid}: promoted_by {who!r} is not a recognised "
+                      f"promoter; a status write may name "
+                      f"{', '.join(STATUS_PROMOTERS)} ({PROMOTE_RULE}). {remedy}")
+    if cites is not None:
+        err = _cites_error(cites, gid)
+        if err:
+            return None, f"BLOCKED: {gid}: ledger_evidence.cites {err} ({PROMOTE_RULE})"
+    if who is None:
+        if isinstance(progress, str) and GROOM_PROMOTE_RE.match(progress):
+            line = NECESSITY_LINE_RE.search(progress)
+            if line is None:
+                if str(goal.get("priority") or "").upper() == "HIGH":
+                    return dict(evidence), None
+                return None, (f"BLOCKED: {gid}: this GROOM promote block names no "
+                              f"NECESSITY class, and only a HIGH goal is promoted "
+                              f"without one ({PROMOTE_RULE}). {remedy}")
+            if line.group(1) not in NECESSITY_CLASSES:
+                return None, (f"BLOCKED: {gid}: NECESSITY {line.group(1)!r} is not "
+                              f"one of {', '.join(NECESSITY_CLASSES)} "
+                              f"({PROMOTE_RULE}). {remedy}")
+            err = _cites_error(line.group(2), gid)
+            if err:
+                return None, (f"BLOCKED: {gid}: the NECESSITY line {err} "
+                              f"({PROMOTE_RULE}). {remedy}")
+            return dict(evidence), None
+        if owner_context:
+            return {**evidence, "promoted_by": OWNER_PROMOTER}, None
+        return None, (f"BLOCKED: {gid}: candidate -> pending names no recognised "
+                      f"promoter ({PROMOTE_RULE}). {remedy}")
+    if who == OWNER_PROMOTER and not owner_context and cites is None:
+        return None, (f"BLOCKED: {gid}: an agent that stamps promoted_by owner cites "
+                      f"the owner's directive in ledger_evidence.cites: the board "
+                      f"message or goal where the owner asked. Post a directive "
+                      f"given in chat to the decisions board first ({PROMOTE_RULE})")
+    return dict(evidence), None
 
 
 # --- The ledger (spec §5) ----------------------------------------------------

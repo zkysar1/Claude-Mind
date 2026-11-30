@@ -67,6 +67,13 @@ def _load_hook_functions():
 
 _hook = _load_hook_functions()
 
+# That load imports hook_helpers, which arms its self-destruct timer in any script
+# sitting beside it. This replay can run longer than the budget, so cancel the timer
+# (guard-2138).
+import faulthandler  # noqa: E402
+
+faulthandler.cancel_dump_traceback_later()
+
 from _path_roots import (  # noqa: E402
     compute_allowed_roots,
     is_system_temp,

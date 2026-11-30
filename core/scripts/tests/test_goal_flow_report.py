@@ -360,6 +360,20 @@ def test_every_unit_of_committed_inflow_has_one_door_and_the_unreviewed_doors_ar
     assert rec["windows"]["24h"]["world"]["unvetted_by_door"]["carrier"] == 3
 
 
+def test_an_owner_head_reads_the_user_door_though_exempt_and_a_review_ask_reads_exempt():
+    """P4 (2026-11-29) put every owner head and review_request in exempt_origins, so the user
+    door is read before the exempt one or it is never reached. A review ask filed under
+    board_post: fails open (unvetted); under review_request: it reads exempt."""
+    cfg = dict(SHIPPED, exempt=SHIPPED["exempt"] | {"user_directed", "user-directed", "chat-goal",
+                                                    "pending_question", "review_request"})
+    goals = [g("g-1", origin="user-directed:x"), g("g-2", origin="pending_question:pq-1"),
+             g("g-3", origin="chat-goal:x"), g("g-4", origin="user_directed:y"),
+             g("g-5", origin="review_request:msg-1"), g("g-6", origin="board_post:msg-2")]
+    _, ci = _inflow(goals, [], cfg)
+    assert ci["by_door"] == {"user": 4, "exempt": 1, "fail_open": 1}
+    assert ci["unvetted_by_door"] == {"fail_open": 1} and ci["unvetted"] == 1
+
+
 def test_a_window_of_relabelled_carriers_is_exempt_by_label_and_unvetted_by_door():
     # guard-6564: the limiting case, where the label-based count reads zero
     goals = [g("p-1", status="completed", hours_ago=30, completed_at=ts(26)),

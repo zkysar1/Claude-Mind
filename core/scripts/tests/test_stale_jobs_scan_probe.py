@@ -699,12 +699,118 @@ class TailDevnullOrphanTest(unittest.TestCase):
                     '"C:\\Git\\usr\\bin\\tail.exe" -f log.txt',
                     '"C:\\Git\\usr\\bin\\tail.exe" -n 5 /dev/null'):
             with self.subTest(cmd):
-                self.assertIsNone(sjs.classify_orphan(cmd, "tail.exe"))
+                self.assertNotEqual(sjs.classify_orphan(cmd, "tail.exe"), "tail-devnull")
 
     def test_a_shell_holding_the_wait_text_is_not_this_signature(self):
         """The name filter: the bash.exe whose -c text names the wait is not the tail."""
         self.assertIsNone(sjs.classify_orphan('bash.exe -c "timeout 300 tail -f /dev/null"',
                                               "bash.exe"))
+
+
+# The hook chain on Windows, measured 2026-11-29 on a desktop host: the harness's
+# shell (gone) -> bash running the .python-shim -> the py launcher -> the interpreter.
+# Rooted at THIS checkout: a sibling root would be scoped out as foreign ().
+_HOOK_SCRIPTS = str(sjs.PROJECT_ROOT).replace("\\", "/") + "/core/scripts"
+HOOK_SHIM_BASH = ('"C:\\Program Files\\Git\\usr\\bin\\bash.exe" '
+                  + _HOOK_SCRIPTS + "/.python-shim/python3 " + _HOOK_SCRIPTS + "/bash-store-write-guard.py")
+HOOK_LAUNCHER = "C:\\Windows\\py.exe " + _HOOK_SCRIPTS + "/bash-store-write-guard.py"
+HOOK_INTERPRETER = ("C:\\Users\\u\\AppData\\Local\\Programs\\Python\\Python312\\python.exe "
+                    + _HOOK_SCRIPTS + "/bash-store-write-guard.py")
+
+
+class LauncherChainTest(unittest.TestCase):
+    """2026-11-29 (desktop host): three bash-store-write-guard.py hooks ran 7.6-8.3h at
+    ~80% of a core each and the scan never listed them. Each was python.exe <- py.exe <-
+    the .python-shim bash <- a parent that was gone. The launcher and the shim wait on
+    their child, so they live exactly as long as the stuck hook does, and a gate that
+    stopped at the immediate parent always read "live". The gate walks through that
+    launch plumbing and lets the first process that is not plumbing decide."""
+
+    def _listed(self, *procs):
+        cands = sjs.identify_candidates(list(procs), None, [], set(), sjs.DEFAULT_THRESHOLDS)
+        return {c["pid"]: c["type"] for c in cands}
+
+    def _chain(self):
+        # Each parent born a little before its child, as in a real chain.
+        return [_proc(7003, 7002, 8.00, HOOK_INTERPRETER, "python.exe"),
+                _proc(7002, 7001, 8.01, HOOK_LAUNCHER, "py.exe"),
+                _proc(7001, 7000, 8.02, HOOK_SHIM_BASH, "bash.exe")]
+
+    def test_a_stuck_hook_under_a_live_launcher_chain_is_listed(self):
+        # 7000, the shim's parent, is gone.
+        self.assertEqual(self._listed(*self._chain()),
+                         {7003: "hook-python", 7002: "hook-python"})
+
+    def test_a_chain_that_reaches_a_live_owner_is_protected(self):
+        env = _proc(7000, 6999, 8.03, "env.exe bash /c/repo/core/scripts/.python-shim/python3 "
+                    "C:/repo/core/scripts/bash-store-write-guard.py", "env.exe")
+        dispatcher = _proc(6999, 1, 8.04, "bash.exe /c/repo/core/scripts/hook-dispatcher.sh pre",
+                           "bash.exe")
+        self.assertEqual(self._listed(*self._chain(), env, dispatcher), {})
+
+    def test_a_recycled_pid_inside_the_chain_reads_dead(self):
+        recycled = _proc(7000, 1, 0.25, "notepad.exe", "notepad.exe")  # born after the shim
+        self.assertEqual(self._listed(*self._chain(), recycled),
+                         {7003: "hook-python", 7002: "hook-python"})
+
+    def test_an_ordinary_shell_parent_still_owns_its_child(self):
+        """Only launch plumbing is walked through. A bash running a script owns its
+        children even after its own parent exits (a detached runner), so a hook under
+        one stays protected exactly as before."""
+        runner = _proc(7001, 7000, 8.02, "bash.exe core/scripts/some-runner.sh", "bash.exe")
+        hook = _proc(7003, 7001, 8.00, HOOK_INTERPRETER, "python.exe")
+        self.assertEqual(self._listed(hook, runner), {})
+
+    def test_parent_is_live_walks_the_plumbing(self):
+        chain = self._chain()
+        by_pid = {p["ProcessId"]: p for p in chain}
+        self.assertFalse(sjs._parent_is_live(chain[0], by_pid))
+        by_pid[7000] = _parent(7000, 9.0)
+        self.assertTrue(sjs._parent_is_live(chain[0], by_pid))
+
+
+# The three stages of one Bash call, measured 2026-11-29: each outlived the call by
+# 4.2h, and their parents (MSYS forks) were already gone.
+PIPE_GREP = ('"C:\\Program Files\\Git\\usr\\bin\\grep.exe" -oE .{0,320}g-1-1.{0,320} '
+              'C:/Users/u/.claude/projects/p/s.jsonl')
+PIPE_TAIL = '"C:\\Program Files\\Git\\usr\\bin\\tail.exe" -3'
+PIPE_CUT = '"C:\\Program Files\\Git\\usr\\bin\\cut.exe" -c1-700'
+
+
+class ToolPipelineOrphanTest(unittest.TestCase):
+    """guard-7453: on Windows the harness ends a timed-out Bash call's shell, not the
+    programs its pipeline started. A slow grep keeps a core busy (three stages, 4.2h, on
+    a desktop, 2026-11-29) and, over a shared store, keeps a read handle that refuses
+    every writer. Listed after 1h with a dead parent; never auto-killed, because nothing
+    on its command line ties it to this repo (guard-725)."""
+
+    def _listed(self, *procs):
+        cands = sjs.identify_candidates(list(procs), None, [], set(), sjs.DEFAULT_THRESHOLDS)
+        return {c["pid"]: c["type"] for c in cands}
+
+    def test_dead_parent_aged_stages_are_listed(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 4.2, PIPE_GREP, "grep.exe"),
+                                      _proc(7002, 6002, 4.2, PIPE_TAIL, "tail.exe"),
+                                      _proc(7003, 6003, 4.2, PIPE_CUT, "cut.exe")),
+                         {7001: "tool-pipeline", 7002: "tool-pipeline", 7003: "tool-pipeline"})
+
+    def test_a_live_parent_keeps_a_running_stage_off_the_list(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 4.2, PIPE_GREP, "grep.exe"),
+                                      _parent(6001, 5.0)), {})
+
+    def test_a_young_stage_is_not_listed(self):
+        self.assertEqual(self._listed(_proc(7001, 6001, 0.5, PIPE_GREP, "grep.exe")), {})
+
+    def test_a_tail_wait_keeps_its_own_label(self):
+        self.assertEqual(sjs.classify_orphan(TAIL_WAIT, "tail.exe"), "tail-devnull")
+        self.assertEqual(sjs.classify_orphan(PIPE_TAIL, "tail.exe"), "tool-pipeline")
+
+    def test_other_programs_are_not_this_signature(self):
+        for cmd, name in ((PIPE_GREP, "bash.exe"),
+                          ('bash.exe -c "grep -c x f | tail -1"', "bash.exe"),
+                          ("notepad.exe f.txt", "notepad.exe")):
+            with self.subTest(name=name, cmd=cmd):
+                self.assertNotEqual(sjs.classify_orphan(cmd, name), "tool-pipeline")
 
 
 HELPER = ('"\\\\?\\C:\\Program Files\\Git\\usr\\bin\\cygwin-console-helper.exe" '
@@ -828,7 +934,7 @@ class ReportOnlyLabelsTest(unittest.TestCase):
         return [{"pid": p, "type": label} for p in pids]
 
     def test_report_only_labels_are_never_killed(self):
-        for label in ("console-helper", "inline-python", "tail-devnull"):
+        for label in ("console-helper", "inline-python", "tail-devnull", "tool-pipeline"):
             with self.subTest(label):
                 self.assertEqual(self._kill(self._cands(label, [1, 2])), [])
 

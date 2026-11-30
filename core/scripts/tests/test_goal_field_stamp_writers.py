@@ -27,7 +27,7 @@ LEFT TO THE BASE PICK, and why (the tripwire at the end names each):
   - creation: _add_goal_once and the aspiration add route set blocked_since on a goal
     that no peer holds yet, so no peer copy carries a stamp to lose to.
     aspirations-file-goalset.py build_body is that route's client: the body of a goal that
-    does not exist yet.
+    does not exist yet. booked_run.py _goal builds such a body too.
   - the terminal normalizers null blocked_since (and blocked_by, in the daemon's
     per-aspiration twin) on a goal that is already terminal. No reader consumes those two
     fields on a terminal goal, and the next write renormalizes whatever a merge hands back.
@@ -752,6 +752,9 @@ LEFT_TO_THE_BASE_PICK = {
     ("core/scripts/aspirations-file-goalset.py", "build_body"):
         "creation: builds the body of an add-goal POST for a goal that does not exist yet and "
         "points its blocked_by at the ids the add route assigned; the add route is left above",
+    ("core/scripts/booked_run.py", "_goal"):
+        "creation: builds the body of a booked run's add-goal call for a goal that does not "
+        "exist yet, its blocked_by naming the run's open skill-check goals; same reason",
     ("core/scripts/dependency-cycle-check.py", "_build_edge_kinds"):
         "not a goal writer: a detective-only cycle report that uses the field name as an edge label",
     ("core/scripts/dependency-cycle-check.py", "main"):

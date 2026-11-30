@@ -860,6 +860,29 @@ def _live_sweep_owner_refusal(project_root: Path):
         return None
 
 
+def _own_cloud_backend_refusal(project_root: Path):
+    """Why this start must stop, or None: this python cannot load the own-cloud backend.
+
+    Unlike the sweep-owner check above, this is not a check that might be wrong, so it
+    refuses. A process that cannot import owncloud_backend cannot reach the store, and
+    storage_backend's refresh swallows that and reads the local mirror as the store.
+    Measured 2026-11-29 on a Windows box: a bare `bash` from a Python helper ran
+    mind-api-start.sh under WSL (the g-115-11578 class), that python lacked the store
+    client, the sweep-owner check failed open on the ImportError ("start check
+    unavailable, starting") and the daemon started. Off own-cloud this is a no-op, and
+    only an ImportError refuses."""
+    if os.environ.get("STORAGE_BACKEND", "local").strip().lower() != "own-cloud":
+        return None
+    scripts_dir = str(project_root / "core" / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import owncloud_backend  # noqa: F401,PLC0415  (the import is the probe)
+    except ImportError as e:
+        return str(e)
+    return None
+
+
 @contextlib.contextmanager
 def _spawn_lock(project_root: Path):
     """Serialize the is_daemon_alive() → write_pid_and_port_atomic() window.
@@ -1154,6 +1177,25 @@ def main(argv=None) -> int:
             outcome = _unreferenced_outcome(project_root)
             if outcome is not None:
                 return outcome
+
+            # 2026-11-29: refuse before any runtime file is touched when this python cannot
+            # load the own-cloud backend. Runs ahead of the sweep-owner check below, which
+            # fails open on the same ImportError and would let this start go on.
+            backend_refusal = _own_cloud_backend_refusal(project_root)
+            if backend_refusal:
+                lifecycle.log_event(
+                    project_root, "start-refused", __version__,
+                    reason="own-cloud-backend-unloadable", python=sys.executable,
+                    error=backend_refusal,
+                    recovery="install the own-cloud requirements for this python "
+                             "(check-prerequisites.sh names them), or start the daemon from "
+                             "the box's own shell (Git Bash on Windows, not WSL)",
+                )
+                print(
+                    f"[runtime] refusing to start: STORAGE_BACKEND=own-cloud but {sys.executable} "
+                    f"cannot load the own-cloud backend ({backend_refusal}). A daemon without it "
+                    "would read the local mirror as the store.", file=sys.stderr)
+                return 2
 
             #  (owner ruling 2026-11-18): one daemon per own-cloud mirror, in code.
             # The periodic gate only holds back a second daemon's PUSH sweep; refuse its

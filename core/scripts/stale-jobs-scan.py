@@ -16,15 +16,19 @@ Detection tiers:
   Tier A — Registered jobs past their type-specific lifetime (via each agent's
            background-jobs.yaml).
   Tier B — Unregistered OS-level orphans matching known command-line signatures.
-           The framework ships four, all gated on a dead parent (_parent_is_live):
+           The framework ships five, all gated on a dead parent (_parent_is_live,
+           which walks through launch plumbing: the py launcher, env, the
+           .python-shim bash):
            hook-python, stuck hook processes, where a 30-min threshold alone is
            too short to tell a stuck orphan from a slow hook that still has its
            parent; inline-python, a py launcher running inline code that has no
            child left; console-helper, the helper a dead MSYS parent leaves
            behind, listed only when no other live process shares its console;
-           and tail-devnull, a `tail -f /dev/null` wait (no --pid) whose wrapper
-           was killed: on Windows nothing ends it (rb-101849).
-           The last three name no repo, so they are listed and never auto-killed
+           tail-devnull, a `tail -f /dev/null` wait (no --pid) whose wrapper
+           was killed: on Windows nothing ends it (rb-101849); and tool-pipeline,
+           a grep/cut/tail-style stage still running after the Bash call that
+           piped it timed out (guard-7453).
+           The last four name no repo, so they are listed and never auto-killed
            (REPORT_ONLY_LABELS).
 
 The engine is generic. A deployment adds its own process types through the world
@@ -93,6 +97,7 @@ DEFAULT_THRESHOLDS = {
     "inline-python": 0.5,  # the same class with no script path on its command line
     "console-helper": 1,   # 60 min, the age the first by-hand reap of these held to
     "tail-devnull": 1,     # a deliberate wait lasts minutes; an hour past a dead wrapper is an orphan
+    "tool-pipeline": 1,    # a pipeline stage an hour past its dead Bash call is an orphan
     "default": 12,
 }
 
@@ -101,15 +106,17 @@ _HOOK_PYTHON_LABEL = "hook-python"
 _INLINE_PYTHON_LABEL = "inline-python"
 _CONSOLE_HELPER_LABEL = "console-helper"
 _TAIL_DEVNULL_LABEL = "tail-devnull"
+_TOOL_PIPELINE_LABEL = "tool-pipeline"
 _PARENT_GATED_LABELS = {_HOOK_PYTHON_LABEL, _INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL,
-                        _TAIL_DEVNULL_LABEL}
+                        _TAIL_DEVNULL_LABEL, _TOOL_PIPELINE_LABEL}
 
 # Listed, never auto-killed: nothing on these command lines ties them to this
 # repo, and guard-725 limits an automatic reap to this repo's own orphans. They
 # also stay out of MAX_KILLS_PER_RUN, or a pile of them (11 helpers on one box,
 # ) would hold that gate shut for every other candidate, the floor
 #  removed for foreign orphans.
-REPORT_ONLY_LABELS = {_INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL, _TAIL_DEVNULL_LABEL}
+REPORT_ONLY_LABELS = {_INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL, _TAIL_DEVNULL_LABEL,
+                      _TOOL_PIPELINE_LABEL}
 
 _PYTHON_NAME = re.compile(r"^(python\.exe|py\.exe|python3?)$", re.I)
 _CORE_SCRIPTS = re.compile(r"core[\\/]+scripts", re.I)
@@ -120,6 +127,12 @@ _TAIL_NAME = re.compile(r"^tail(\.exe)?$", re.I)
 # Follow mode, /dev/null, and no --pid (a --pid tail ends with that process). Measured
 # command line of an MSYS tail on Windows: "C:\Program Files\Git\usr\bin\tail.exe" -f /dev/null
 _TAIL_DEVNULL = re.compile(r"^(?!.*--pid)(?=.*\s(?:-[a-z]*f|--follow\b)).*/dev/null", re.I)
+# A text-tool stage of a shell pipeline, matched by image name alone: its arguments
+# are whatever the caller piped, so the name is the whole signature.
+_TOOL_PIPELINE_NAME = re.compile(
+    r"^(?:grep|egrep|fgrep|rg|sed|awk|gawk|cut|head|tail|sort|uniq|tr|wc|xargs|jq)(?:\.exe)?$",
+    re.I)
+_ANY_CMDLINE = re.compile(r"\S")
 
 # Signatures for Tier B (unregistered orphan) classification.
 # Each entry: (label, cmdline_regex, name_filter_regex_or_None).
@@ -158,6 +171,15 @@ FRAMEWORK_SIGNATURES = [
     # refuses the wait on Windows; this lists what still gets through (its override, a tail
     # the gate cannot parse) for a person to stop.
     (_TAIL_DEVNULL_LABEL, _TAIL_DEVNULL, _TAIL_NAME),
+    # tool-pipeline: a text tool from a Bash call's pipeline, still running after the
+    # call timed out. The harness ends the call's shell, not the programs it started
+    # (rb-12264), and a slow scan keeps going: three stages of one
+    # `grep -oE '.{0,320}X.{0,320}' <transcript> | tail -3 | cut -c1-700` ran 4.2h,
+    # the grep at ~65% of a core, on a desktop (2026-11-29). Over a shared store the
+    # same orphan holds a read handle that refuses every writer on the box
+    # (guard-7453). Each stage's parent is an MSYS fork that is already gone, so the
+    # ordinary parent gate sees it. Last, so tail-devnull keeps its waits.
+    (_TOOL_PIPELINE_LABEL, _ANY_CMDLINE, _TOOL_PIPELINE_NAME),
 ]
 
 # Signatures for processes that must NEVER be candidates, regardless of age.
@@ -696,6 +718,22 @@ def process_age_hours(proc):
         return None
 
 
+# Launch plumbing: processes that exist only to start the one under them, so their
+# being alive says nothing about whether anything still owns that process.
+_PLUMBING_NAME = re.compile(r"^(?:py|env)(?:\.exe)?$", re.I)
+_SHELL_NAME = re.compile(r"^(?:bash|sh)(?:\.exe)?$", re.I)
+_PYTHON_SHIM_PATH = re.compile(r"[\\/]\.python-shim[\\/]", re.I)
+_MAX_PLUMBING_HOPS = 8
+
+
+def _is_launch_plumbing(proc):
+    """True for the py launcher, env, and a shell running the .python-shim."""
+    if _PLUMBING_NAME.match(proc.get("Name") or ""):
+        return True
+    return bool(_SHELL_NAME.match(proc.get("Name") or "")
+                and _PYTHON_SHIM_PATH.search(proc.get("CommandLine") or ""))
+
+
 def _parent_is_live(proc, by_pid):
     """True iff `proc`'s parent is still alive AND is plausibly the REAL parent
     (not a recycled PID). Gates the hook-python Tier-B label: an inline-python /
@@ -714,18 +752,34 @@ def _parent_is_live(proc, by_pid):
     false-negatives from a console-less caller — the lifecycle.is_pid_alive root
     cause fixed 2026-05-28. The process-table snapshot is the console-independent
     liveness source the rest of this scanner already relies on (build_do_not_kill,
-    is_alive's Get-CimInstance path)."""
-    ppid = proc.get("ParentProcessId")
-    if not ppid or ppid <= 0:
-        return False
-    parent = by_pid.get(ppid)
-    if parent is None:
-        return False  # parent gone from the table -> dead
-    p_cd = parent.get("CreationDate")
-    c_cd = proc.get("CreationDate")
-    if p_cd is not None and c_cd is not None and p_cd > c_cd:
-        return False  # parent PID recycled (born after child) -> true parent dead
-    return True
+    is_alive's Get-CimInstance path).
+
+    Launch plumbing is walked THROUGH, not stopped at (2026-11-29). On Windows a
+    hook runs as <owner> -> env.exe -> bash .python-shim/python3 -> py.exe ->
+    python.exe, and the py launcher and the shim each wait on their child, so
+    they stay alive exactly as long as a stuck hook does. Stopping at the
+    immediate parent read every such hook as active: three bash-store-write-guard
+    hooks ran 7.6-8.3h at ~80% of a core each and were never listed. So a parent
+    that is plumbing (_is_launch_plumbing) is stepped through, and the first
+    process that is not plumbing decides, under the same gone/recycled checks.
+    An ordinary shell is NOT plumbing: a bash running a script owns its
+    children even after its own parent exits (a detached runner)."""
+    child = proc
+    for _ in range(_MAX_PLUMBING_HOPS):
+        ppid = child.get("ParentProcessId")
+        if not ppid or ppid <= 0:
+            return False
+        parent = by_pid.get(ppid)
+        if parent is None:
+            return False  # parent gone from the table -> dead
+        p_cd = parent.get("CreationDate")
+        c_cd = child.get("CreationDate")
+        if p_cd is not None and c_cd is not None and p_cd > c_cd:
+            return False  # parent PID recycled (born after child) -> true parent dead
+        if not _is_launch_plumbing(parent):
+            return True
+        child = parent  # plumbing only waits on its child: judge what started IT
+    return True  # deeper than any launch chain, so read the last one as an owner
 
 
 def _has_child(proc, all_procs):

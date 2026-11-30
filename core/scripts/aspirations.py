@@ -2467,6 +2467,24 @@ def cmd_update_goal(args):
                 if _cc_err:
                     print(_cc_err, file=sys.stderr)
                     sys.exit(1)
+                # P5 (2026-11-29): a promote names its promoter and its reason.
+                # MIRROR of the daemon's in-lock call (guard-742); the rule is
+                # gates.candidate_transition.promote_check. The owner's own
+                # context reads MIND_AGENT itself: AGENT_DIR falls back to the
+                # first agent with a conf when it is unset.
+                if value == "pending":
+                    from gates.candidate_transition import (
+                        promote_check as _ct_promote_check)
+                    from gates.origin_signal import (
+                        world_user_context as _ct_owner_context)
+                    _cc_evidence, _pc_err = _ct_promote_check(
+                        goal, _cc_evidence, companion_progress,
+                        _ct_owner_context(
+                            args.source,
+                            os.environ.get("MIND_AGENT", "").strip()))
+                    if _pc_err:
+                        print(_pc_err, file=sys.stderr)
+                        sys.exit(1)
                 _ct_row_due = {
                     "verdict": _cc_verdict or _ct["verdict"],
                     "new_status": value,

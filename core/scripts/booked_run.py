@@ -312,9 +312,13 @@ def note_markdown(booking: Booking, day: int, now: datetime, done: list, goals: 
 class DaemonQueue:
     """The world queue, through the add wrapper and the daemon client (guard-555)."""
 
+    # The one store the three calls below share. A goal is filed into the aspiration this
+    # queue read or created, so it always goes to the store that holds that id.
+    SOURCE = "world"
+
     def active_aspirations(self) -> list:
         import _rt  # noqa: PLC0415 - lazy: dry reads and tests do not need it
-        data = json.loads(_rt.aspirations_read(source="world", active=True) or "[]")
+        data = json.loads(_rt.aspirations_read(source=self.SOURCE, active=True) or "[]")
         if isinstance(data, dict):
             data = data.get("aspirations", [])
         if not isinstance(data, list):
@@ -325,7 +329,7 @@ class DaemonQueue:
         from _runtime_bash import BASH  # noqa: PLC0415 (guard-580: never a bare "bash")
         add = shlex.quote((SCRIPT_DIR / "aspirations-add.sh").as_posix())
         proc = subprocess.run(
-            [BASH, "-c", f"{add} --source world --override-supply {shlex.quote(_ASP_WHY)}"],
+            [BASH, "-c", f"{add} --source {self.SOURCE} --override-supply {shlex.quote(_ASP_WHY)}"],
             input=json.dumps(body, ensure_ascii=False), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=_TIMEOUT_S)
         try:
@@ -340,7 +344,7 @@ class DaemonQueue:
     def add_goal(self, asp_id: str, goal: dict) -> str:
         import _rt  # noqa: PLC0415
         try:
-            resp = _rt.aspirations_add_goal(asp_id, goal, source="world",
+            resp = _rt.aspirations_add_goal(asp_id, goal, source=self.SOURCE,
                                             overrides={"Duplication": _GOAL_WHY})
         except Exception as exc:
             body = getattr(exc, "body", None)  # the daemon's own reason, not just the status

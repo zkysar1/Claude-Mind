@@ -183,7 +183,9 @@ def test_the_read_gate_advises_a_first_read_and_still_blocks_a_reread(tmp_path, 
     with pytest.raises(SystemExit) as again:
         cr.cmd_gate(args)
     assert again.value.code == 2                                  # the dedup gate is unchanged
-    assert capsys.readouterr().out.startswith("Already in context")  # and a re-read carries no redirect
+    blocked = capsys.readouterr()
+    assert blocked.err.startswith("Already in context")           # the reason is on stderr: the exit-2 contract
+    assert blocked.out == ""                                      # and a re-read carries no redirect
 
     _tracked(cr, monkeypatch, ())
     args.file_path = str(world / NEW)

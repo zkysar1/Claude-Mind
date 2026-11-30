@@ -3296,8 +3296,13 @@ candidate_tier:
   # insight_trigger moved from exempt to candidate on 2026-11-13 (owner: "tighten these too"):
   # 17 filed in 72 h, 0 completed, 16 still pending, nearly all LOW "Apply: correction" goals.
   candidate_origins: [investigate, idea, maintain, insight_trigger]
+  # P4 (owner-approved 2026-11-29): the owner's own asks (user-directed, chat-goal,
+  # pending_question) and the Review Gate's asks (review_request: what board_triage files
+  # from a typed review-request post) already committed through the fail-open branch.
+  # Listing them makes the label explicit, and groom.py's demote refuses them.
   exempt_origins: [unblock, alert-email, failing_test, drift_detected,
-                   user_directive, user_directed, decomposition]
+                   user_directive, user_directed, decomposition,
+                   user-directed, chat-goal, pending_question, review_request]
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
   promote_cap_per_firing: 10  # owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)

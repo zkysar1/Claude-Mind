@@ -72,6 +72,7 @@ INFER_RECOGNIZED_SIGNALS = [
     "apply:per-source-normalization",
     "brief:cross-cutting-audit",
     "board_post:msg-1",
+    "review_request:msg-1",
 ]
 
 # The seven prefixes this goal added to ALLOWED_PREFIXES.

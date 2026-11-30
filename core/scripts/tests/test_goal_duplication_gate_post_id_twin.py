@@ -161,8 +161,8 @@ def test_same_post_second_goal_refused_in_every_status(env, status, where):
     assert "names_task" in check["reason"], "the reason must say how to proceed"
 
 
-@pytest.mark.parametrize("first_prefix", ["board_post:", "insight_trigger:"])
-@pytest.mark.parametrize("second_prefix", ["board_post:", "insight_trigger:"])
+@pytest.mark.parametrize("first_prefix", ["board_post:", "review_request:", "insight_trigger:"])
+@pytest.mark.parametrize("second_prefix", ["board_post:", "review_request:", "insight_trigger:"])
 def test_same_post_refused_under_either_prefix_on_either_side(env, first_prefix,
                                                               second_prefix):
     _seed(env, [_goal_row(origin=first_prefix + POST)])

@@ -16,9 +16,10 @@ This sweeper closes the gap:
   2. Filters to posts older than 1h (GRACE_HOURS) so authors who file
      their own goal-via-script first aren't pre-empted.
   3. Drops posts without `requires_action_by:<x>` AND `action_type:<y>` tags.
-  4. Dedups against BOTH origin_signal formats in world + per-agent
-     aspirations.jsonl: `insight_trigger:<msg_id>` (this sweeper) and
-     `board_post:<msg_id>` (existing insight-trigger-gate.py). See
+  4. Dedups against every post origin_signal format in world + per-agent
+     aspirations.jsonl: `insight_trigger:<msg_id>` (this sweeper),
+     `board_post:<msg_id>` (existing insight-trigger-gate.py) and
+     `review_request:<msg_id>` (board_triage's review-ask label, P4). See
      core/config/conventions/board.md "Forward-Routing" for the asymmetry.
   5. Files an Apply goal under the RESOLVED escalation aspiration (see
      `_escalation_target`; asp-115 upstream, whatever exists locally elsewhere)
@@ -110,6 +111,26 @@ CHANNEL_EXCLUDE_SUFFIXES = ("-reads.jsonl", "-archive.jsonl")
 GRACE_HOURS = 1.0
 WINDOW_HOURS = 24.0
 MAX_GOALS_PER_RUN = 10
+#  — SIZING RECORD, measured 2026-11-30. DECISION: the cap and the run interval
+# are KEPT; the filing ORDER changed (see the sort in main()).
+# Demand has exceeded the cap since 2026-11-25: 56-63 typed posts a day (48-59 of them
+# resolvable; the rest are refused as ambiguous) against 3.7 runs a day (mean gap 6.5 h; the
+# goal's interval is 5.33 h) x 10 = ~37 filings, and every run ended at the cap. The sweep is
+# not the narrow part of the funnel: its goals land as `candidate` (owner decision
+# 2026-11-13), and the candidate tier held 3,727 parked goals growing ~100 a day, with ~237
+# filed and ~126 completed a day (`intake_pressure.py report`, 2026-11-29). The sweep's ~37 a
+# day is ~16% of that intake. Of the 162 sweep goals filed since 2026-11-25 the grooming lane
+# had judged 31 (30 closed moot, 1 promoted) and 131 were still parked. A higher cap, or a
+# shorter interval (guard-871: a frequency change cannot move a cap-bound ceiling, it only
+# multiplies the same cap), adds parked records that lane has not reached. Re-size from
+# `intake_pressure.py report` and the groom ledger, not from a run's `overflow`.
+# Posts addressed to a ROLE (a goal's holder, a sequencing seat) keep their place in the age
+# order and spend the cap like any other post. Judged so far: seat-addressed 10 moot and 1
+# promoted (a review note a merge had skipped), agent-addressed 20 moot, holder-addressed
+# none yet. No class shows a lower yield, and a replay of six runs with agent posts first
+# aged out 17 role-addressed posts, so a class tier would pick its losers on no evidence.
+# No severity tier either: the same replay filed every `constrains` and `invalidates` post
+# under the age order, and the four it aged out were all `informs`.
 
 #  — RUN MUTEX. load_converted_ids() is a pre-loop SNAPSHOT and the
 # filing loop never adds a newly-filed msg_id back into it, so two OVERLAPPING
@@ -1238,14 +1259,15 @@ def _emit_out_of_window_digest(target, triggers, already_noticed=frozenset()):
 # ---------------------------------------------------------------------------
 
 
-_CONVERTED_ID_RE = re.compile(r'"(?:insight_trigger|board_post):([^"]+)"')
+_CONVERTED_ID_RE = re.compile(r'"(?:insight_trigger|board_post|review_request):([^"]+)"')
 
 
 def load_converted_ids():
     """Single-pass scan of world + per-agent aspirations.jsonl. Returns the
-    set of msg_ids already converted via EITHER origin_signal format:
+    set of msg_ids already converted via ANY post origin_signal format:
       - insight_trigger:<msg_id> — this sweeper's convention
       - board_post:<msg_id> — existing insight-trigger-gate.py convention
+      - review_request:<msg_id> — board_triage's label for a review-request post (P4)
     Dual recognition keeps the two routing mechanisms from filing duplicates
     if/when insight-trigger-gate.py gets fully wired into precheck.
 
@@ -1509,6 +1531,16 @@ def file_goal(trigger, *, dry_run=False):
 # ---------------------------------------------------------------------------
 
 
+def _filing_order_key(t):
+    """The order the per-run cap spends in: oldest post first at the 0.1 h grain `age_h`
+    carries, then msg_id.
+
+    Named rather than an inline lambda so a test can put the old channel-file-name
+    order back in as the positive control of `order_inversions`.
+    """
+    return (-t["age_h"], t["msg_id"])
+
+
 def main():
     # NOT "findings-channel" — this said so until 2026-08-19 () while the
     # module docstring above correctly said "EVERY live board channel", and the run
@@ -1616,6 +1648,20 @@ def main():
                 continue
             pending.append(t)
 
+        # : the cap below spends in THIS order, so this sort decides which post
+        # waits. load_triggers() reads channels sorted by FILE NAME, and before this sort a
+        # channel that sorts late only ever saw the capacity the earlier channels left over:
+        # measured 2026-11-30, no goal had been filed from the findings channel since
+        # 2026-11-17, and none of its 27 resolvable typed posts of the last seven days had
+        # converted. Every trigger has the same window, so its deadline is its post time +
+        # WINDOW_HOURS and oldest-first is earliest-deadline-first: for a given cap it leaves
+        # the fewest posts to age out. Replay of the six runs of 2026-11-28/29 on the board as
+        # it stood: file-name order aged out 10 asks (all from one channel, among them the
+        # only `invalidates` and the only `constrains` post), oldest-first aged out 4, all
+        # `informs`. `age_h` is the one age every trigger carries; msg_id breaks ties so the
+        # order is the same on every box.
+        pending.sort(key=_filing_order_key)
+
         filed = []
         overflow = []
         audit_stale = []  # : skipped because target already terminal
@@ -1671,6 +1717,14 @@ def main():
         # the critical section well past what the stale window is sized for.
         if sweep_lock_held:
             release_lock(SWEEP_LOCK)
+
+    # : the instrument for "the cap did not choose by channel name". An overflow
+    # trigger OLDER than one this run filed is a post that lost its place to a younger one;
+    # the age sort above makes that impossible, so a non-zero count means the cap is spending
+    # out of age order again. Reported on every run, the healthy 0 included.
+    _youngest_filed_age = min((f["trigger"]["age_h"] for f in filed), default=None)
+    order_inversions = 0 if _youngest_filed_age is None else sum(
+        1 for t in overflow if t["age_h"] > _youngest_filed_age)
 
     if dry_run:
         filed_count = len(filed)
@@ -1852,6 +1906,9 @@ def main():
         # why a bare `scanned` assertion could never catch either.
         "filing_failed": filing_failed_count,
         "overflow": len(overflow),
+        # : overflow triggers older than a trigger this run filed. 0 while the cap
+        # spends oldest-first; read it beside `overflow`, which cannot show an order fault.
+        "order_inversions": order_inversions,
         # : the conservation identity, COMPUTED rather than asserted in
         # prose. Four prose defenses claimed this "stays exact" (:105-110, the
         # companion test docstring, 's acceptance criterion) and no test
@@ -1962,7 +2019,8 @@ def main():
         for am in affects_missing:
             print(f"  WARN: {am['msg_id']} affects_goal={am['affects_goal']} not found in any queue; filed as-is")
         if overflow:
-            print(f"  WARN: {len(overflow)} additional triggers exceeded MAX_GOALS_PER_RUN={MAX_GOALS_PER_RUN}")
+            print(f"  WARN: {len(overflow)} additional triggers exceeded MAX_GOALS_PER_RUN={MAX_GOALS_PER_RUN} "
+                  f"(order_inversions={order_inversions})")
         # Audit half — printed on its own line so it can never be misread as a
         # conservation term. Always printed, including the zero case: "0 aged
         # out over a 168h audit" is the reassurance the sweep previously could

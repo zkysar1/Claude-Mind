@@ -4281,6 +4281,24 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     if _cc_err:
                         return Response.error(
                             400, "invalid_ledger_channel", _cc_err)
+                    # P5 (2026-11-29): a promote names its promoter and its
+                    # reason. MIRROR of cmd_update_goal's call (guard-742). The
+                    # owner's own context reads the caller's X-Mind-Agent
+                    # header, never ctx.paths.agent_name, which falls back to the
+                    # first agent when the header is absent.
+                    if value == "pending":
+                        from gates.candidate_transition import (
+                            promote_check as _ct_promote_check)
+                        from gates.origin_signal import (
+                            world_user_context as _ct_owner_context)
+                        _cc_evidence, _pc_err = _ct_promote_check(
+                            goal, _cc_evidence, companion_progress,
+                            _ct_owner_context(
+                                source,
+                                (ctx.headers.get("x-mind-agent") or "").strip()))
+                        if _pc_err:
+                            return Response.error(
+                                400, "candidate_promote_refused", _pc_err)
                     _ct_row_due = {
                         "verdict": _cc_verdict or _ct["verdict"],
                         "new_status": value,
@@ -7659,7 +7677,7 @@ def _self_budget_release_kind(entry_kind, reason):
     """: `not-due` -> `other` when the release reason names the releaser's
     own context budget (the defer-self-budget phrases). Returns (kind, note|None).
 
-    A not-due release hides the goal from EVERY box for 2 h
+    A not-due release hides the goal from EVERY box for 12 h
     (reducer_selection_policy.latest_not_due_release_at) and renews a structured
     defer's clock. A Body's window is a fact about that Body, not the goal: `other`
     skips only the releasing box for 1 h. Measured 2026-11-24: one box wrote 182 of

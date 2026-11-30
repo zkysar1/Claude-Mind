@@ -83,6 +83,7 @@ try:
     from _runtime_bash import bash_cmd  # : Windows-safe bash resolution
     from _sentinel_registry import canary_tracked_slots, consumption_aware_map
     from _sentinel_registry import is_set as _registry_is_set
+    from _goal_census import TERMINAL_STATUSES  # a twin is open unless terminal (P3)
 except Exception:
     sys.exit(0)
 
@@ -120,8 +121,8 @@ DEFAULT_THRESHOLD = 3
 # identical `investigate:stale-sentinel-canary:force_tree_maintain` goals
 # ( 06-24,  06-25,  06-29) polluted the queue,
 # the last ranking #1 in the selector at score 11.13 and displacing real work.
-# `_recent_investigate_exists` suppresses a re-file when an OPEN (pending/
-# in-progress) OR recently-filed (< DEDUP_HOURS) identical-origin_signal
+# `_recent_investigate_exists` suppresses a re-file when an OPEN (not terminal,
+# P3) OR recently-filed (< DEDUP_HOURS) identical-origin_signal
 # Investigate already exists — the rb-428 sweep-family idempotency posture every
 # OTHER filer in this family already has, mirroring the sibling
 # streak-break-reflector._recent_investigate_exists. 168h (7d) because the
@@ -207,7 +208,8 @@ def _recent_investigate_exists(sentinel: str, since_hours: int = DEDUP_HOURS) ->
 
     Returns True (suppress the file) when the world+agent queues already hold an
     Investigate with origin_signal ``investigate:stale-sentinel-canary:<sentinel>``
-    that is EITHER open (pending/in-progress — a live duplicate) OR was created
+    that is EITHER open (not terminal: a parked candidate or a blocked goal too,
+    P3 2026-11-29 — a live duplicate) OR was created
     within ``since_hours`` (recently filed/resolved — the intermittent re-trip
     of a known-characterised condition). Matches on the precise origin_signal the
     canary stamps, not a title regex (the sibling streak-break-reflector matches
@@ -242,8 +244,11 @@ def _recent_investigate_exists(sentinel: str, since_hours: int = DEDUP_HOURS) ->
                     for g in asp.get("goals", []):
                         if (g.get("origin_signal") or "") != origin:
                             continue
-                        # OPEN duplicate — always suppress, no time window.
-                        if g.get("status") in ("pending", "in-progress"):
+                        # OPEN duplicate — always suppress, no time window. Open is
+                        # "not terminal": a twin parked as a candidate or blocked was
+                        # invisible to a pending/in-progress test, so the canary
+                        # re-filed beside it (4 of 8 filings in 30 days, P3).
+                        if str(g.get("status") or "") not in TERMINAL_STATUSES:
                             return True
                         # Recently filed/resolved — suppress within cooldown.
                         created = (g.get("created_at") or g.get("created_date")

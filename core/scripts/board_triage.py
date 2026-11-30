@@ -553,8 +553,15 @@ class DisposeError(Exception):
     """A disposition could not be carried out; the post was NOT marked handled."""
 
 
-def goal_origin(msg_id):
-    """origin_signal of a goal filed from a board post (design item 2)."""
+def goal_origin(msg_id, post_type=None):
+    """origin_signal of a goal filed from a board post (design item 2).
+
+    A typed ``review-request`` post is the Review Gate's ask (coordination.md), so
+    its goal is labelled ``review_request:``, an exempt intake head (P4, owner
+    2026-11-29). Every other post keeps ``board_post:``. The post id is the dedup
+    key under either label (gates/goal_duplication._POST_ID_ORIGIN_PREFIXES)."""
+    if str(post_type or "").strip().lower() == "review-request":
+        return "review_request:{}".format(msg_id)
     return "board_post:{}".format(msg_id)
 
 
@@ -583,7 +590,7 @@ def dispose(post, disposition, io, channel="coordination", reply_text="",
 
     FYI: receipt only. DO_NOW: a goal note (*note_goal* + *note_text*) and/or a
     reply, at least one. GOAL: *covers* an existing goal (note, optional reply),
-    or *goal_body* a new goal (reused when one with the same origin_signal
+    or *goal_body* a new goal (reused when one for the same post
     exists) always followed by a reply naming the goal (``{goal}`` in
     *reply_text* is replaced by its id, else "Tracked as <id>." is appended).
     NOTED_NOT_FILING: needs *reason*. Raises DisposeError, with the post left
@@ -629,10 +636,13 @@ def dispose(post, disposition, io, channel="coordination", reply_text="",
                 raise DisposeError(
                     "GOAL needs --covers <goal id> or a new goal "
                     "(--title with --description-file, or --file-goal)")
-            origin = goal_body.get("origin_signal") or goal_origin(msg_id)
+            origin = goal_body.get("origin_signal") or goal_origin(msg_id, post.get("type"))
             goal_id = io["find_goal"](origin)
+            if not goal_id and origin.startswith("review_request:"):
+                # a review ask filed as board_post: before P4 (2026-11-29) is the same goal
+                goal_id = io["find_goal"](goal_origin(msg_id))
             if goal_id:
-                actions.append("reused goal {} (same origin_signal)".format(goal_id))
+                actions.append("reused goal {} (same post)".format(goal_id))
             else:
                 goal_id = io["file_goal"](goal_body)
                 if not goal_id:
@@ -1495,7 +1505,7 @@ def _new_goal_body(args, post, refuse):
     if not body.get("aspiration"):
         refuse("a new goal needs --aspiration <asp id> (or an 'aspiration' key "
                "in the --file-goal body)")
-    body.setdefault("origin_signal", goal_origin(args.msg_id))
+    body.setdefault("origin_signal", goal_origin(args.msg_id, post.get("type")))
     deadline = extract_deadline(post)
     if deadline and is_peer_author(post.get("author")):
         body.setdefault("resolves_by", deadline)

@@ -151,7 +151,10 @@ RESIDUAL_MARKERS: List[Tuple[str, re.Pattern]] = [
      re.compile(r"\bout\s+of\s+scope\s+(?:for\s+)?this\s+pass\b",
                 re.IGNORECASE)),
     ("deferred_to",
-     re.compile(r"\bdeferred\s+to\b", re.IGNORECASE)),
+     # A negated deferral ("Deferred to none.", "deferred to nobody") asserts no
+     # work remains (); a deferral to a goal id or a named owner still matches.
+     re.compile(r"\bdeferred\s+to\b(?!\s+(?:none|nobody|nothing|no\s+one)\b)",
+                re.IGNORECASE)),
     ("follow_up",
      re.compile(r"(?<!\bno\s)(?<!without\s)\bfollow-up\b", re.IGNORECASE)),
     ("remainder",

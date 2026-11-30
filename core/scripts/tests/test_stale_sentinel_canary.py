@@ -555,6 +555,19 @@ class TestRecentInvestigateDedup(unittest.TestCase):
         self._seed_world([self._inv("force_tree_maintain", status="completed", created=old)])
         self.assertFalse(self.ssc._recent_investigate_exists("force_tree_maintain"))
 
+    def test_old_open_twin_suppresses_whatever_its_open_status(self):
+        # P3 (2026-11-29): a twin parked as a candidate, or blocked, is open too.
+        # Only pending/in-progress were, so past DEDUP_HOURS the canary re-filed
+        # beside its own candidate twin (4 of 8 filings in 30 days).
+        old = (self.ssc._dt.datetime.now()
+               - self.ssc._dt.timedelta(hours=self.ssc.DEDUP_HOURS + 24)).isoformat()
+        for status in ("candidate", "blocked", "pending", "in-progress"):
+            self._seed_world([self._inv("force_tree_maintain", status=status, created=old)])
+            self.assertTrue(self.ssc._recent_investigate_exists("force_tree_maintain"), status)
+        for status in ("skipped", "superseded", "expired"):
+            self._seed_world([self._inv("force_tree_maintain", status=status, created=old)])
+            self.assertFalse(self.ssc._recent_investigate_exists("force_tree_maintain"), status)
+
     def test_other_sentinel_does_not_suppress(self):
         recent = self.ssc._dt.datetime.now().isoformat()
         self._seed_world([self._inv("force_tree_maintain", status="pending", created=recent)])
