@@ -191,6 +191,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -515,7 +516,7 @@ def _knowledge_outcome(disposition: str, report: dict) -> dict:
 
 
 def _apply_directive(record: dict, source: str, asp_id: str, *,
-                     spool_root: Path) -> tuple[str, str]:
+                     spool_root: Path, record_path: Path | None = None) -> tuple[str, str]:
     """File an Assigned free-text directive as a goal via the typed client.
 
     guard-555: a Python parent must reach a daemon-only mutation through
@@ -571,6 +572,14 @@ def _apply_directive(record: dict, source: str, asp_id: str, *,
         # prefix, so the signal has to be explicit here.
         "origin_signal": "user_directive",
     }
+    if record_path is not None:
+        # The add path files an owner-labelled goal as the member's ask only when
+        # owner_cites resolves (P7, _owner_cite): this claimed record, whose text
+        # opens the description above. Without it the goal waits in the candidate tier.
+        # The cite names the record file, percent-encoded, and _owner_cite looks it up
+        # in this box's spool lanes: a cite list splits on whitespace and commas, so an
+        # absolute path through a spool root holding a space never resolved.
+        goal["owner_cites"] = f"inbound:{quote(Path(record_path).name, safe='')}"
     try:
         resp = _rt.aspirations_add_goal(asp_id, goal, source=source)
     except Exception as exc:  # noqa: BLE001 - RtError and transport errors alike
@@ -991,7 +1000,8 @@ def _drain_records(env_dir: Path, *, apply: bool, source: str, asp_id: str,
                                                    report=report)
         else:
             disposition, detail = _apply_directive(record, source, asp_id,
-                                                   spool_root=fence_root)
+                                                   spool_root=fence_root,
+                                                   record_path=claimed)
 
         entry.update(disposition=disposition, detail=detail)
         res["records"].append(entry)

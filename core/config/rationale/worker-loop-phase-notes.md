@@ -132,7 +132,10 @@ reproducing Phases 3.9–4.5.
 # entry points). Moving these two calls below the test re-creates the exact bypass
 # this change exists to remove.
 # READ-ONLY BY CONTRACT: both calls are read wrappers — no counter-bumping flags,
-# no reducer-side writes, no WM mutation. Do not add any.
+# no reducer-side writes, no WM mutation. Do not add any. The one file they write
+# is each read's per-session seen ledger (2026-12-01, light-prime-recency.sh: the whole
+# read once per session, then only what is new), a session file like the sentinel.
+# Why, measured: core/config/rationale/worker-cycle-preamble.md "BYTES, NOT SECONDS".
 # IDENTITY half — once per SESSION. The guard is a sentinel in the per-session dir
 # (the L1-sanctioned sessions/<SID>/, path-resolution.md).
 IF the sentinel EXISTS: skip to Phase -0.4 (the recency slice above ALREADY RAN —

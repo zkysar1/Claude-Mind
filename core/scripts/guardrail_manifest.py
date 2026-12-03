@@ -69,6 +69,31 @@ CRITICAL_ONLY_FOOTER = (
     "bash core/scripts/guardrails-read.sh --id <id>.)\n"
 )
 
+# --session-delta (2026-12-01, the worker light prime). A session's first call prints
+# the default payload and records every id in the session's ledger (session_seen.py).
+# Each later call prints the CRITICAL core again, in full (a compaction may have removed
+# it, and nothing here can see one), then only the rules added since the ledger was
+# written, then a line naming how many were left out and where the whole index is.
+# Nothing is dropped silently, which is the failure rb-5445 names for a slice.
+SESSION_DELTA_KIND = "guardrails"
+DELTA_NEW_HEADER = (
+    "=== Guardrails added since this session first read the whole id index ({first}Z): "
+    "{n}. A bare number is an id written without its \"guard-\" prefix, so 4521 is "
+    "guard-4521. ===\n"
+)
+DELTA_FOOTER = (
+    "(The other {m} active rules were in the whole id index this session read at {first}Z "
+    "and are not repeated. The whole index again: bash core/scripts/guardrail-manifest.sh. "
+    "Expand one rule: bash core/scripts/guardrails-read.sh --id <id>; a category: "
+    "--category <category>.)\n"
+)
+DELTA_NONE = (
+    "(No guardrail was added since this session first read the whole id index at {first}Z; "
+    "its {m} active rules are not repeated. The whole index again: bash "
+    "core/scripts/guardrail-manifest.sh. Expand one rule: bash core/scripts/guardrails-read.sh "
+    "--id <id>; a category: --category <category>.)\n"
+)
+
 # `guard-001: [category] rule text`  — the colon is optional so the parser does
 # not hinge on a punctuation detail of the emitter it does not own.
 LINE_RE = re.compile(r"^(\S+?):?\s+\[([^\]]+)\]\s*(.*)$")
@@ -185,6 +210,44 @@ def render_critical(path):
     return "\n".join(parts) + "\n", len(recs)
 
 
+def session_delta(lines, crit_text, full_text):
+    """(text, ledger path, ledger update or None) for --session-delta.
+
+    The default payload when the session has no ledger yet, when there is no session
+    to key on, or when the ledger module cannot load: more output, never less. The
+    caller writes the update after printing."""
+    default = crit_text + ID_LEGEND + full_text
+    try:
+        import session_seen
+        ledger = session_seen.ledger_path(SESSION_DELTA_KIND)
+        prior = session_seen.read_ledger(ledger)
+    except Exception as e:  # noqa: BLE001 -- the delta is an economy, never a gate
+        sys.stderr.write("[guardrail-manifest] WARN: session ledger unavailable ({}: {}); "
+                         "printing the whole id index.\n".format(type(e).__name__, e))
+        return default, None, None
+    current = []
+    for raw in lines:
+        m = LINE_RE.match(raw.rstrip("\n"))
+        if m:
+            current.append((m.group(1).rstrip(":"), raw))
+    ids = {gid for gid, _ in current}
+    if ledger is None:
+        sys.stderr.write("[guardrail-manifest] --session-delta: no session folder to key on; "
+                         "printing the whole id index.\n")
+        return default, None, None
+    if prior is None:
+        return default, ledger, (ids, session_seen.now_utc())
+    seen, first = prior
+    new = [raw for gid, raw in current if gid not in seen]
+    kept = len(ids & seen)
+    if new:
+        body = (DELTA_NEW_HEADER.format(first=first, n=len(new)) + build(new)[0]
+                + DELTA_FOOTER.format(m=kept, first=first))
+    else:
+        body = DELTA_NONE.format(m=kept, first=first)
+    return crit_text + body, ledger, (seen | ids, first)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument(
@@ -204,7 +267,8 @@ def main():
         help="JSON array of full CRITICAL records; rendered whole ABOVE the id "
              "manifest (additive — failures degrade to no section, never refuse)",
     )
-    ap.add_argument(
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument(
         "--critical-only",
         action="store_true",
         help="emit ONLY the CRITICAL always-load core, without the id manifest: "
@@ -213,9 +277,17 @@ def main():
              "(the post-compaction re-prime of an observer session, g-115-6125). "
              "REFUSES when the core is empty or unavailable",
     )
+    mode.add_argument(
+        "--session-delta",
+        action="store_true",
+        help="the worker light prime's re-entry read: the default payload once per "
+             "session, then the CRITICAL core plus only the rules added since "
+             "(ledger: session_seen.py)",
+    )
     args = ap.parse_args()
 
-    text, count, ncats, bad, continuations = build(sys.stdin)
+    lines = sys.stdin.read().splitlines()
+    text, count, ncats, bad, continuations = build(lines)
 
     if bad:
         sys.stderr.write(
@@ -243,7 +315,10 @@ def main():
     crit_text, crit_n = ("", 0)
     if args.critical_json_file:
         crit_text, crit_n = render_critical(args.critical_json_file)
-    if args.critical_only:
+    ledger, ledger_update = None, None
+    if args.session_delta:
+        text, ledger, ledger_update = session_delta(lines, crit_text, text)
+    elif args.critical_only:
         # The asymmetry with the default path is deliberate: there the section is
         # additive and its absence is yesterday's manifest; here it IS the whole
         # payload, and an empty payload reads as "no CRITICAL rules" ().
@@ -290,6 +365,10 @@ def main():
                 crit_n
             )
         )
+    if ledger_update is not None:
+        sys.stdout.flush()  # printed first, so a failed print never records the rules as seen
+        import session_seen
+        session_seen.write_ledger(ledger, *ledger_update)
     return 0
 
 

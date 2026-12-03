@@ -16,8 +16,12 @@
 # mean the URL is fabricated. The manifest is fed by PostToolUse hooks bound to
 # the Read / WebFetch / WebSearch TOOLS, plus two scripts that record from the
 # INSIDE and are therefore immune to that tool-binding (`tree-read.sh --node` and
-# `retrieve.sh`, both on rc=0 only — ). A page pulled with `curl` in a
-# Bash call, or a file read with `cat`, is still invisible by construction — as is
+# `retrieve.sh`, both on rc=0 only — ). A Bash hook also records a URL
+# fetched with `curl` or `wget` () and a WHOLE git or gh read — `git show
+# <rev>:<path>`, `gh pr|issue view|diff`, `gh api` on a contents, pull or issue
+# endpoint (); the last kind is recorded as `rev:path` and answered here
+# by its bare repo-relative path. A file read with `cat`, `sed` or `grep`, or any
+# read through a pipe or redirect, is still invisible by construction — as is
 # anything retrieved BEFORE the session's most recent manifest reset. Exit 1 is a
 # prompt to go verify, never by itself evidence of invention.
 set -euo pipefail

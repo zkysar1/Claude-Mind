@@ -201,9 +201,15 @@ pieces serve that, all fail-open and none a gate (`core/scripts/compaction_prime
 | Placement row | `record_compaction`, called by `precompact-checkpoint.py` after its checkpoint write | Appends one row per compaction to `session/compaction-placement.jsonl`: `mid_goal` (true when the iteration checkpoint names a goal, false when none exists, null when it is unreadable), `role` (reducer, or worker when the checkpoint lives under `sessions/<sid>/`), `primer_armed`, the budget reading. Only the reducer's compaction removes the flag. |
 | Report | `compaction-primer.sh report [--since T] [--until T] [--role reducer, worker or all]` | The share of compactions that landed mid-goal over `[since, until)`; unknown rows stay out of the denominator. This is the before/after measurement of g-353-144 outcome 2. |
 
-The flag has no consumer yet. The ranking term that reads it belongs in `goal-selector.py`: an LLM-side
-deviation from the scorer's ranking is an audited override, so nothing the primer prints tells the model to
-pick another goal.
+The flag's consumer is the `compaction_primer_bonus` criterion in `goal-selector.py` (g-353-144 unit 2). On
+the reducer only (`reducer_selection_policy.role_of`, both signals), while `live_flag()` reads the flag
+unexpired, a goal whose record says `outcome_class: routine` scores 1.0 and one with `estimated_seconds` of
+300 or less scores 0.5, times the criterion's weight; every other goal, every Body and every run with no flag
+scores 0.0. It is a bonus and never a filter. An LLM-side deviation from the scorer's ranking is an audited
+override, so nothing the primer prints tells the model to pick another goal. The weight lives in meta (one
+source, rb-215@ayoai-mind): a live meta without the key has the term OFF, setting it is the activation (size it against
+the live saturation penalties with `scorer-criterion-contribution-probe` first, guard-5601@ayoai-mind, and record the time
+on g-353-144, since the after window of outcome 2 starts there), and weight 0 is the kill-switch.
 
 **Never write `compact-checkpoint.yaml` at the boundary.** Phase -0.5c, the entry battery and the stop hook
 read that file's EXISTENCE as "a compaction just happened", so a boundary write is consumed at the next

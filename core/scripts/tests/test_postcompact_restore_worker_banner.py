@@ -575,7 +575,11 @@ def test_with_the_freeze_trial_a_note_after_the_warning_does_not_restart_the_cou
         {GOAL: {"since": _ago(7), "claimed_at": None, "at": _ago(3)}}), encoding="utf-8")
     out = _worker_banner(repo)
     assert "through 6 compactions" in out, "five logged after the frozen base and this one"
-    assert "Your next call, before resuming it: py -3 core/scripts/worker_execute.py claim-top" in out
+    # 2026-12-01: the end-unit call first, so the hand-back carries the Body's note; claim-top
+    # after it, which hands the goal back without the note only when end-unit did not release it
+    assert "Your next call, before resuming it: the end-unit call above, with your note" in out
+    assert f"worker_execute.py end-unit {GOAL} --source world --note" in out
+    assert "worker_execute.py claim-top --top 10" in out
 
 
 def test_without_the_freeze_trial_a_note_restarts_the_count_as_before(repo):

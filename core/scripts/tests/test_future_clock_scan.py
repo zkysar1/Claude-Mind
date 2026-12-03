@@ -35,6 +35,36 @@ def test_deadline_phrases_do_not_flag():
     assert fcs.future_clock_tokens("fires at 11:30 tomorrow", NOW) == []
 
 
+@pytest.mark.parametrize("ts, text", [
+    (datetime(2026, 11, 25, 12, 33, 41), "build 1a2b3c; planned stop 12:59:17Z; monitoring"),
+    (datetime(2026, 11, 27, 7, 17, 56), "background task 7, ends by itself about 09:10Z."),
+    (datetime(2026, 10, 25, 18, 34, 8), "(about 17 calls/min), expected end ~20:15Z"),
+    (datetime(2026, 11, 3, 23, 10, 17), "post step 5 (expected about 00:30Z"),
+    (datetime(2026, 11, 7, 4, 22, 4), "Net re-armed to 05:22Z"),
+], ids=["planned", "ends-by", "expected", "paren-expected", "armed-to"])
+def test_stated_schedules_do_not_flag(ts, text):
+    # one case per word adopted from a replay of the filing boxes' diaries ()
+    assert fcs.future_clock_tokens(text, ts) == []
+
+
+def test_a_longer_word_or_a_record_phrase_does_not_hide_a_typed_time():
+    for t in ("unplanned restart seen 10:41Z", "extends by 10:41Z", "an unexpected exit at 10:41Z",
+              "net re-armed at 10:41Z", "read it about 10:41Z"):
+        assert fcs.future_clock_tokens(t, NOW) == ["10:41"], t
+
+
+def test_typed_ahead_reads_still_flag():
+    # shapes of the typed-ahead rows the cadence pass has filed ( outcome 2)
+    for ts, text, tok in (
+        (datetime(2026, 11, 21, 12, 18, 48), "verified: health read 2026-11-21 ~12:25Z. Stage 1", "12:25"),
+        (datetime(2026, 11, 21, 13, 7, 40), "verified: police fire 98 (agent-a, box-5, 2026-11-21 13:10Z): (a) verdict", "13:10"),
+        (datetime(2026, 11, 21, 13, 12, 28), "OUTCOME 1: MET - lean unit (agent-a, box-5, 2026-11-21 ~13:15Z): probe", "13:15"),
+        (datetime(2026, 11, 23, 13, 20, 33), "schema read (13:22Z): the per-creator cap groups cells", "13:22"),
+        (datetime(2026, 11, 23, 13, 24, 27), "schema read 3 (13:40Z): Stage 1 candidate build", "13:40"),
+    ):
+        assert fcs.future_clock_tokens(text, ts) == [tok], text
+
+
 def test_past_and_current_times_do_not_flag():
     assert fcs.future_clock_tokens("probe 10:33Z and 10:34:30Z and 09:12", NOW) == []
 

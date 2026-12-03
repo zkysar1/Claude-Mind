@@ -46,6 +46,13 @@ Mind checkout on 2026-11-12 (g-115-14909, g-115-14382, guard-156). Predicate and
 live in shell_runs_python.py; the deny names py -3 and the .sh wrapper. No override: a
 shell cannot run Python. Logged as kind deny-shell-python.
 
+Also refuses a write to a file an owner-ask cite reads (P7 review, 2026-12-01;
+_owner_proof_paths.py): the owner-prompt log, the booking file and a record under the
+inbound spool (the goal stores were governed already). A cite in owner_cites proves an
+owner's ask only because one writer, never a tool, makes each of them, so no repair writes
+them by hand and the override does not reach them. A read of them is never a refused parse,
+since none has a reader wrapper. Logged as kind deny-proof.
+
 Fail-open contract (CRITICAL): any parse/IO/logic error -> approve. A broken
 gate is recoverable; a fail-closed one stalls every autonomous loop. The one
 exception is the override's second question (below): there the probe is the only
@@ -122,6 +129,7 @@ GOVERNED_BASENAMES = (
     "working-memory.yaml",
     "team-state.yaml",
     "_tree.yaml",
+    "owner-prompts.jsonl",  # P7: the UserPromptSubmit hook's alone (see _OWNER_PROOF_KEYS)
 )
 
 # The sanctioned writer(s), named in the deny so the fix is one copy away.
@@ -159,6 +167,17 @@ WRITER_FOR = {
         "`< file`; there is no --message flag). It stamps id, author, session_id "
         "and the naive timestamp that board-read.sh --since filters on -- a "
         "hand-typed record with a `Z` suffix is invisible to every watcher"
+    ),
+    "owner-prompts.jsonl": (
+        "Only the UserPromptSubmit hook writes it (user-prompt-retrieval-inject.sh records "
+        "the owner's own messages)"
+    ),
+    "booking/booking.json": (
+        "Only the launcher that books the run writes it (core/config/conventions/booked-run.md)"
+    ),
+    "the inbound spool (INBOUND_SPOOL_ROOT)": (
+        "Only the bridge that delivers a member's record and the inbound drain that moves it "
+        "write there (inbound_drain.py)"
     ),
 }
 
@@ -210,7 +229,27 @@ _BASENAME_ALT = "(?:" + "|".join(re.escape(b) for b in GOVERNED_BASENAMES) + ")"
 # placeholder token; an open channel name can, hence the lookahead.
 _BOARD_CHANNEL = r"board/(?!PLACEHOLDER\b)[\w\-]+\.jsonl"
 _BOARD_KEY = "board/<channel>.jsonl"
-_STORE_ALT = "(?:" + _BASENAME_ALT + "|" + _BOARD_CHANNEL + ")"
+# The files an owner-ask cite reads besides the goal stores (P7 review, 2026-12-01;
+# _owner_proof_paths.py): the owner-prompt log by its basename (above), the booking file by its
+# fixed path, and a record under the inbound spool, spelled through INBOUND_SPOOL_ROOT or, where
+# this box configures the spool, as <root-name>/<env>/<lane>/<record>.json. A spool path is the
+# spool wherever it sits, so a temp-looking root does not exempt it (_governed).
+_BOOKING_FILE = r"booking/booking\.json"
+_BOOKING_KEY = "booking/booking.json"
+_SPOOL_KEY = "the inbound spool (INBOUND_SPOOL_ROOT)"
+_SPOOL_ALTS = [r"\$\{?INBOUND_SPOOL_ROOT\}?(?:/[\w.\-${}%]+)*/[\w.\-%]+\.json"]
+try:
+    import _owner_proof_paths
+
+    _spool_root = _owner_proof_paths.spool_root(os.environ.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
+    if _spool_root is not None and _spool_root.name:
+        _SPOOL_ALTS.append(re.escape(_spool_root.name) + r"/[\w.\-${}%]+/(?:"
+                           + "|".join(_owner_proof_paths.SPOOL_LANES) + r")/[\w.\-%]+\.json")
+except Exception:  # fail open: the variable spelling still holds without the module
+    pass
+_SPOOL_RE = re.compile("(?:" + "|".join(_SPOOL_ALTS) + ")$")
+_OWNER_PROOF_KEYS = frozenset({"owner-prompts.jsonl", _BOOKING_KEY, _SPOOL_KEY})
+_STORE_ALT = "(?:" + "|".join([_BASENAME_ALT, _BOARD_CHANNEL, _BOOKING_FILE] + _SPOOL_ALTS) + ")"
 # A path token that ENDS in a governed basename: `world/aspirations.jsonl`,
 # `"$WORLD_PATH/guardrails.jsonl"`, `agents/alpha/session/working-memory.yaml`.
 # The lookbehind keeps `backup-aspirations.jsonl` / `my_guardrails.jsonl` out: a
@@ -298,15 +337,22 @@ def _is_temp_path(token: str) -> bool:
 
 def _basename_of(token: str) -> str:
     """The WRITER_FOR / READER_FOR key for a governed path token. A board channel
-    is keyed by its parent directory (`board/<channel>.jsonl`), every other store
-    by its basename."""
+    is keyed by its parent directory (`board/<channel>.jsonl`), a spool record by
+    the spool, every other store by its basename."""
     m = _BASENAME_END_RE.search(token)
     base = m.group(0) if m else token
-    return _BOARD_KEY if base.startswith("board/") else base
+    if base.startswith("board/"):
+        return _BOARD_KEY
+    return _SPOOL_KEY if _SPOOL_RE.search(base) else base
 
 
 def _governed(token: str) -> bool:
-    return not _is_temp_path(token)
+    return bool(_SPOOL_RE.search(token)) or not _is_temp_path(token)
+
+
+def _parse_governed(token: str) -> bool:
+    """A read of an owner-proof file is never a refused parse: none has a reader wrapper."""
+    return _governed(token) and _basename_of(token) not in _OWNER_PROOF_KEYS
 
 
 def _copy_move_targets(cmd: str):
@@ -396,7 +442,7 @@ def direct_store_parses(cmd: str):
             continue  # a store NAMED in a string is not a store OPENED
         for m in _MENTION_RE.finditer(body):
             tok = m.group(0)
-            if _governed(tok):
+            if _parse_governed(tok):
                 hits.append(("inline Python parsing", tok))
                 break
     for stmt in _STATEMENT_SPLIT.split(cmd):
@@ -404,7 +450,7 @@ def direct_store_parses(cmd: str):
         for i, seg in enumerate(segs[:-1]):
             if not _READ_TOOL_RE.search(seg):
                 continue
-            mention = next((m.group(0) for m in _MENTION_RE.finditer(seg) if _governed(m.group(0))), None)
+            mention = next((m.group(0) for m in _MENTION_RE.finditer(seg) if _parse_governed(m.group(0))), None)
             if mention is None:
                 continue
             if any(_PIPE_PARSER_RE.search(later) for later in segs[i + 1 :]):
@@ -464,6 +510,18 @@ def build_reason(hits) -> str:
         "bypass: if the script cannot express the write you need, file it -- "
         f"`aspirations-add-goal.sh` with title `Investigate: {base} write not "
         "expressible via its script: <what>` -- and continue with the goal."
+    )
+
+
+def build_proof_reason(hits) -> str:
+    idiom, path = hits[0]
+    base = _basename_of(path)
+    return (
+        f"owner-ask proof write refused: {idiom} `{path}`.\n\n"
+        f"{WRITER_FOR[base]}, and no tool of the agent's may. A cite in owner_cites proves an "
+        "owner's ask only because of that (P7, core/config/conventions/goal-schemas.md), so "
+        "there is no in-session bypass and no repair by hand. To file a goal for an owner's "
+        "ask, cite the record the ask left, or file the goal as your own."
     )
 
 
@@ -666,6 +724,12 @@ def evaluate(payload, env):
             # governed store, so there is no snapshot-restore case to carve out.
             _log("deny-parse", cmd, parses, env)
             return deny_result(build_parse_reason(parses))
+        proof = [h for h in hits if _basename_of(h[1]) in _OWNER_PROOF_KEYS]
+        if proof:
+            # Before the override: no repair writes these by hand, and a token that waived the
+            # refusal would let a tool write the record a cite then counts as the owner's.
+            _log("deny-proof", cmd, proof, env)
+            return deny_result(build_proof_reason(proof))
         if OVERRIDE_TOKEN in cmd:
             root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
             running = running_agents(root)

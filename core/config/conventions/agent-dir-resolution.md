@@ -178,7 +178,7 @@ per-session paths use `agent_session_dir(name, sid)`.
      hand-maintained; this block carries only the file SET, which
      is what silently drifted (19 consumers missing, 2026-09-06). -->
 
-Derived cross-agent glob consumers (40 sites, 31 files):
+Derived cross-agent glob consumers (41 sites, 32 files):
 
 - `core/scripts/_frontier.py:190` — `root.glob('*/sessions/*/body-manifest.yaml')`
 - `core/scripts/_paths.py:56` — `agents_root().glob('*/local-paths.conf')`
@@ -188,7 +188,7 @@ Derived cross-agent glob consumers (40 sites, 31 files):
 - `core/scripts/box_busy.py:153` — `agents_root.glob('*/session/body-heartbeat-*.json')`
 - `core/scripts/box_busy.py:171` — `agents_root.glob('*/sessions/*/body-heartbeat')`
 - `core/scripts/checks/temp_durability_invariant.py:175` — `Path(agents_root()).glob('*/temp/*')`
-- `core/scripts/claim_artifact_sweep.py:330` — `agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/claim_artifact_sweep.py:366` — `agents_root().glob('*/aspirations.jsonl')`
 - `core/scripts/counted-close-revert-census.py:221` — `root.glob('*/session/working-memory.yaml')`
 - `core/scripts/counted-close-revert-census.py:223` — `root.glob('*/sessions/*/working-memory.yaml')`
 - `core/scripts/defer-scope-coverage.py:169` — `agents_root().glob('*/')`
@@ -196,11 +196,12 @@ Derived cross-agent glob consumers (40 sites, 31 files):
 - `core/scripts/gates/defer_target_existence.py:104` — `r.glob('*/aspirations.jsonl')`
 - `core/scripts/gates/defer_target_existence.py:105` — `r.glob('*/aspirations-archive.jsonl')`
 - `core/scripts/groom_kit.py:535` — `agents_root().glob('*/candidate-grooming-ledger.jsonl')`
-- `core/scripts/housekeeping-tick.py:488` — `Path(ar()).glob('*/experience.jsonl')`
+- `core/scripts/housekeeping-tick.py:495` — `Path(ar()).glob('*/experience.jsonl')`
 - `core/scripts/inbound-reference-census.py:218` — `agents_root().glob('*/local-paths.conf')`
 - `core/scripts/learning-routing-repair.py:125` — `agents_root().glob('*/experience.jsonl')`
 - `core/scripts/learning-routing-repair.py:126` — `agents_root().glob('*/experience-archive.jsonl')`
-- `core/scripts/predicate.py:395` — `_agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/mirror_health.py:255` — `agents_root().glob('*/aspirations.jsonl')`
+- `core/scripts/predicate.py:397` — `_agents_root().glob('*/aspirations.jsonl')`
 - `core/scripts/repo-hygiene-sweep.py:221` — `Path(agents_root()).glob('*/aspirations.jsonl')`
 - `core/scripts/skill-analytics.py:350` — `agents_root().glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-coinvocation-discovery.py:130` — `base.glob('*/skill-invocations.jsonl')`
@@ -209,11 +210,11 @@ Derived cross-agent glob consumers (40 sites, 31 files):
 - `core/scripts/skill-freshness-report.py:149` — `base.glob('*/skill-invocations.jsonl')`
 - `core/scripts/skill-latency-report.py:111` — `root.glob('*/local-paths.conf')`
 - `core/scripts/skill-retire-candidates.py:158` — `agents_root().glob('*/skill-invocations.jsonl')`
-- `core/scripts/stale-jobs-scan.py:500` — `agents_root().glob('*/session/background-jobs.yaml')`
+- `core/scripts/stale-jobs-scan.py:524` — `agents_root().glob('*/session/background-jobs.yaml')`
 - `core/scripts/team-contribution-report.py:241` — `Path(agents_root).glob('*/aspirations.jsonl')`
 - `core/scripts/utilization-stats.py:485` — `_agents_root().glob('*/local-paths.conf')`
 - `core/scripts/worker_stall.py:972` — `agents_root.glob('*/session')`
-- `mind_api/src/__main__.py:542` — `resolver._agents_root().glob('*/local-paths.conf')`
+- `mind_api/src/__main__.py:547` — `resolver._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/agent_paths.py:297` — `self._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/agent_paths.py:330` — `self._agents_root().glob('*/local-paths.conf')`
 - `mind_api/src/endpoints/skill_analytics.py:398` — `agents_root.glob('*/skill-invocations.jsonl')`

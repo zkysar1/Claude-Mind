@@ -299,7 +299,13 @@ def test_every_served_pair_has_a_case():
 
 def test_the_deadline_is_the_clients():
     text = (CORE_SCRIPTS / "_hook_eval.sh").read_text(encoding="utf-8")
-    assert f"--max-time {DEADLINE_S:g} " in text, "the client's deadline moved: revisit DEADLINE_S and he._LOCK_WAIT_S"
+    default = f'maxt="${{HOOK_EVAL_MAX_TIME_S:-{DEADLINE_S:g}}}"'
+    assert default in text and f"|| maxt={DEADLINE_S:g}" in text and '--max-time "$maxt" ' in text, (
+        "the client's deadline moved: revisit DEADLINE_S and he._LOCK_WAIT_S")
+    # Only a gate launcher may stretch it (hook-tax stage 2): the handlers that wait on locks answer within DEADLINE_S.
+    stretched = {p.stem for p in CORE_SCRIPTS.glob("*.sh")
+                 if p.name != "_hook_eval.sh" and "HOOK_EVAL_MAX_TIME_S=" in p.read_text(encoding="utf-8")}
+    assert stretched == set(he._GATE_HOOKS), sorted(stretched ^ set(he._GATE_HOOKS))
 
 
 def test_the_bounded_waits_one_call_can_add_up_to_less_than_the_deadline():

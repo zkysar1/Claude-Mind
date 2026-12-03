@@ -356,9 +356,13 @@ def main(argv=None) -> int:
     # pick_note's own test: with no --outcome-note-file, a record note is the one
     # checked, and only that note can be fixed by appending to it.
     stored = not args.outcome_note_file and bool(str(goal.get("outcome_note") or "").strip())
+    # A worker Body is handed the release for a NOT MET row, not a carrier filing
+    # (closure_evidence.worker_release_lines). BODY_ROLE is the discriminator the
+    # close writer itself stamps completed_by_role from.
+    worker = os.environ.get("BODY_ROLE", "") == "worker"
     try:
         fields["remedy"] = remedy_lines(args.goal, result, goal=goal, note=note, stored=stored,
-                                        source=args.source)
+                                        source=args.source, worker=worker)
     except Exception as e:  # the commands are help; their fault must not cost the refusal
         fields["remedy"], fields["remedy_error"] = [], str(e)
     remedy = fields["remedy"]

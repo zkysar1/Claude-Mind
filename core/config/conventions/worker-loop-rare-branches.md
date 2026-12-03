@@ -201,6 +201,11 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   0.5, its park call as `park --supply-gap` plus `--decline <goal-id>=<why>`
   for each row of your latest view, released ones too. EXIT 5 = REFUSED, nothing
   parked: stderr names every open row — claim one, or decline it with a reason.
+  THE DEPTH THE GATE ENFORCES (g-115-16537): the census must come from a walk of
+  at least `--top 40`, or one that came back short, with every row claimed or
+  declined. For a lane-pinned agent it also covers every row the pin judges
+  in-lane anywhere in the ranked list: select-walk names those below the cut, and
+  the park is refused while one is neither claimed nor declined.
   Reason "SELECT returned no eligible goal; parked awaiting supply" plus the
   census line park prints, board tags `supply-gap,body-parked` (first park
   only), and the same 3600s wakeup as the LAST call.

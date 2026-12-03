@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # IRREDUCIBLY LOCAL -- per-tool-call hook. Keep local: never add MCP or remote-service indirection here.
 # PreToolUse[Skill] hook (core/config/hook-registry.json): a SUB-AGENT never starts a perpetual loop
-# skill (). The decision and its reasons live in subagent-loop-skill-gate.py. A main
-# session's payload holds no "agent_id", so the wrapper leaves at once, before starting python
+# skill (), and a WORKER BODY never starts the reducer's /aspirations or /boot. The
+# decision and its reasons live in subagent-loop-skill-gate.py. A payload that holds no "agent_id"
+# and names neither skill cannot be refused, so the wrapper leaves at once, before starting python
 # (_hook_bash_cheap.sh's contract). No registry needles: only the Bash block declares them
 # (test_hook_dispatch_needles.py), so the dispatcher starts this wrapper for every Skill call.
 #
@@ -15,7 +16,8 @@ case "$_HOOK_DIR" in
     "$0"|"")        _HOOK_DIR="$(cd "$(dirname "$0")" && pwd)" || exit 0 ;;
     *)              _HOOK_DIR="$(cd "$_HOOK_DIR" && pwd)" || exit 0 ;;
 esac
-if source "$_HOOK_DIR/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '"agent_id"'; then exit 0; fi
+if source "$_HOOK_DIR/_hook_bash_cheap.sh" 2>/dev/null \
+    && hook_bash_cannot_fire '"agent_id"' '[Aa][Ss][Pp][Ii][Rr][Aa][Tt][Ii][Oo][Nn][Ss]' '[Bb][Oo][Oo][Tt]'; then exit 0; fi
 source "$_HOOK_DIR/_python_launcher.sh" 2>/dev/null || exit 0
 rt_python_launcher_into PYLAUNCH || exit 0
 _ERR_DIR="$_HOOK_DIR/../logs/hook-fires"

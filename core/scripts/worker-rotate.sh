@@ -16,6 +16,17 @@
 # A rotation is not a close of the Body's loop (guard-3479): the loop goes on in the new
 # session at once, with no /start.
 #
+# IDLE-STALE (2026-12-01). A turn the interrupt cancels before its first step (zakcode opens a
+# streamed turn's status, then runs the session-start hook, the pre-turn compaction and the
+# prompt hooks before the block that closes it) leaves the status file at "working" with no call,
+# no tool and 0 model calls and tools, while the REPL is back at its idle prompt. The busy marker
+# that turn took is never released or refreshed again (a live turn refreshes it every 30 s). This
+# script read that as a turn that never ends: it interrupted three times, called itself off, and
+# the Body sat idle with no wake: one Body for 11 h (from 11:47Z 11-30), another for 8 h (15:04Z), the
+# only 2 of about 30 rotations that week to be called off. probe() now reports that state as
+# idle-stale (the Body's own .busy over WORKER_ROTATE_STALE s old), the wait takes it as idle, and
+# the call-off waits WORKER_ROTATE_OFFWAIT s after the last interrupt, long enough to see it.
+#
 # Never overwrites a pending say. Every step and refusal is a line in
 # <old session dir>/rotate.log. A refusal BEFORE the old session ended its turn removes the
 # sentinel and the armed marker and writes rotate-failed (no second try in that session), so
@@ -40,16 +51,31 @@ LEDGER=${ZAKCODE_SAY_LEDGER:-/var/log/zakcode/say-ledger.jsonl}
 NAP=${WORKER_ROTATE_NAP:-3}
 GRACE=${WORKER_ROTATE_GRACE:-120}
 REINT=${WORKER_ROTATE_REINTERRUPT:-60}
+STALE=${WORKER_ROTATE_STALE:-150}
+OFFWAIT=${WORKER_ROTATE_OFFWAIT:-$((STALE + 30))}
 PY=${WORKER_ROTATE_PY:-python3}
 OP="worker-rotate (g-353-13568)"
 
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S)" "$*" >> "$SDIR/rotate.log"; }
 nap() { read -r -t "$1" _ <> <(:) || true; }
-probe() {  # "<session> <state>" of the newest harness status file
+probe() {  # "<session> <state>" of the newest harness status file; state idle-stale: see the header
     local f
     f=$(ls -t "$STATUS_DIR"/*.json 2>/dev/null | head -1)
     [ -n "$f" ] || { echo "none none"; return; }
-    "$PY" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("session"), d.get("state"))' "$f" 2>/dev/null || echo "none none"
+    "$PY" - "$f" "$ROOT/.busy" "$STALE" 2>/dev/null <<'Q' || echo "none none"
+import json, os, sys, time
+d = json.load(open(sys.argv[1]))
+st, t = d.get("state"), d.get("turn") or {}
+if (st == "working" and d.get("call") is None and d.get("tool") is None and d.get("pid") is not None
+        and not t.get("model_calls") and not t.get("tool_calls")):
+    try:
+        if (json.load(open(sys.argv[2])).get("pid") == d.get("pid")
+                and time.time() - os.path.getmtime(sys.argv[2]) > float(sys.argv[3])):
+            st = "idle-stale"
+    except (OSError, ValueError, AttributeError):
+        pass
+print(d.get("session"), st)
+Q
 }
 say_free() { [ ! -e "$ROOT/.say" ]; }
 zsay() { "$ZC" say -w "$ROOT" --ledger "$LEDGER" --operator "$OP" "$1" >/dev/null 2>&1; }
@@ -76,9 +102,16 @@ while :; do
         exit 0
     fi
     [ "$st" = idle ] && break
+    if [ "$st" = idle-stale ]; then
+        log "idle-stale: the status reads working with no call and no tool this turn, and this Body's own .busy is over ${STALE}s old: the turn is gone and the REPL is at its prompt; taken as idle"
+        break
+    fi
     now=$(date +%s); el=$((now - t0))
     if [ "$el" -ge "$GRACE" ] && { [ "$interrupts" -eq 0 ] || [ $((now - last_int)) -ge "$REINT" ]; }; then
         if [ "$interrupts" -ge 3 ]; then
+            # A turn the last interrupt cancelled before its first step reads idle-stale only once
+            # its leaked .busy is STALE s old: do not call off before the probe could see that.
+            if [ $((now - last_int)) -lt "$OFFWAIT" ]; then nap "$NAP"; continue; fi
             # The turn never ended, so the stop hook never consumed the sentinel: undo it.
             [ -e "$SDIR/body-closing" ] && call_off "not idle after $interrupts interrupts"
             log "HALT not idle after $interrupts interrupts and the sentinel is gone (closed); a fleet check must restart this Body"
@@ -114,7 +147,7 @@ for i in $(seq 1 100); do
     read -r s st <<<"$(probe)"
     if [ -n "$s" ] && [ "$s" != none ] && [ "$s" != None ] && [ "$s" != "$OLD" ]; then NEW=$s; break; fi
     # A /clear taken from the inbox that left the idle Body on its old session: say it once more.
-    if [ -z "$resaid" ] && [ "$i" -ge 40 ] && [ "$st" = idle ] && say_free; then zsay /clear; resaid=1; log "said /clear again"; fi
+    if [ -z "$resaid" ] && [ "$i" -ge 40 ] && { [ "$st" = idle ] || [ "$st" = idle-stale ]; } && say_free; then zsay /clear; resaid=1; log "said /clear again"; fi
 done
 [ -n "$NEW" ] || { log "HALT no new session after /clear; the old session ${OLD:0:8} is idle and closed: a fleet check must restart this Body"; exit 4; }
 case "$NEW" in *[!A-Za-z0-9-]*) log "HALT the new session id is not one token"; exit 4;; esac

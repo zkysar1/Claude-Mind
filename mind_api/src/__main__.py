@@ -37,6 +37,11 @@ _SPAWN_LOCK_STALE_SECONDS = 30
 # any operator-perceptible orphan-pileup window.
 _SUPERSEDE_CHECK_SECONDS = 10
 
+# guard-7940: cadence (seconds) at which a serving daemon repeats the sweep-owner start
+# check (_live_sweep_owner_refusal) and yields to a live owner of its mirror. The start
+# check cannot see an owner that appears later. One or two small lock reads per root.
+_YIELD_CHECK_SECONDS = 60
+
 # B15: cadence (seconds) of the own-cloud governed-dir mirror sweep. The sweep is
 # incremental (an mtime manifest skips unchanged files), so a tick is an os.walk +
 # local stat per governed file plus an S3 HEAD/PUT only for files that changed
@@ -836,12 +841,16 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
 
 
 def _live_sweep_owner_refusal(project_root: Path):
-    """The live sweep-owner lock that should stop this start, or None ().
+    """The live sweep-owner lock that should stop this daemon, or None ().
 
-    Applies only under own-cloud with the owner gate on. Any failure to decide returns
+    Asked at start, and every _YIELD_CHECK_SECONDS while serving. Under own-cloud only a
+    lock of this daemon's store counts. Any other backend syncs no store but still writes
+    the shared mirror, so a live owner of ANY store refuses it (guard-7940; the 2026-12-02
+    worktree daemon, rb-102369). The roots are the ones the spawning shell exported AND the
+    ones this daemon's resolver serves, so a shell that exported none cannot blind the
+    check (rb-12123). OWNCLOUD_SWEEP_OWNER=off turns it off. Any failure to decide returns
     None: a refusal is fail-closed, so a bug here must never leave a box without a daemon."""
-    if os.environ.get("STORAGE_BACKEND", "local").strip().lower() != "own-cloud":
-        return None
+    own_cloud = os.environ.get("STORAGE_BACKEND", "local").strip().lower() == "own-cloud"
     try:
         scripts_dir = str(project_root / "core" / "scripts")
         if scripts_dir not in sys.path:
@@ -849,14 +858,20 @@ def _live_sweep_owner_refusal(project_root: Path):
         import owncloud_sweep_owner
         if not owncloud_sweep_owner.enabled(os.environ.get("OWNCLOUD_SWEEP_OWNER", "")):
             return None
-        from storage_backend import get_backend
+        store = None
+        if own_cloud:
+            from storage_backend import get_backend
+            store = owncloud_sweep_owner.store_id(get_backend())
         roots = [os.environ.get("MIND_WORLD") or os.environ.get("WORLD_PATH"),
                  os.environ.get("MIND_META") or os.environ.get("META_PATH")]
+        with contextlib.suppress(Exception):  # no resolvable agent: the env roots stand alone
+            from .agent_paths import AgentPathResolver
+            served = AgentPathResolver(project_root).resolve(None)
+            roots += [str(served.world), str(served.meta)]
         return owncloud_sweep_owner.start_refusal(
-            roots, owncloud_sweep_owner.store_id(get_backend()),
-            pid_alive=lifecycle.is_pid_alive)
+            roots, store, pid_alive=lifecycle.is_pid_alive)
     except Exception as e:  # noqa: BLE001
-        print(f"[owncloud-sweep-owner] start check unavailable, starting: {e}", file=sys.stderr)
+        print(f"[owncloud-sweep-owner] check unavailable, serving on: {e}", file=sys.stderr)
         return None
 
 
@@ -1197,7 +1212,8 @@ def main(argv=None) -> int:
                     "would read the local mirror as the store.", file=sys.stderr)
                 return 2
 
-            #  (owner ruling 2026-11-18): one daemon per own-cloud mirror, in code.
+            #  (owner ruling 2026-11-18): one daemon per mirror, in code (any backend
+            # since 2026-12-02, guard-7940).
             # The periodic gate only holds back a second daemon's PUSH sweep; refuse its
             # start instead. Fail-OPEN on every doubt (owncloud_sweep_owner.start_refusal).
             refusal = _live_sweep_owner_refusal(project_root)
@@ -1207,7 +1223,8 @@ def main(argv=None) -> int:
                     project_root, "start-refused", __version__,
                     reason="live-sweep-owner", root=refusal["root"], owner_pid=_o.get("pid"),
                     owner_port=_o.get("port"), owner_clone=_o.get("clone"),
-                    recovery="stop that daemon, or set OWNCLOUD_SWEEP_OWNER=off in .env.local",
+                    recovery="use that daemon or stop it, give this checkout its own world and "
+                             "meta, or set OWNCLOUD_SWEEP_OWNER=off in .env.local",
                 )
                 print(
                     f"[runtime] refusing to start: the daemon of clone {_o.get('clone')!r} "
@@ -1302,6 +1319,7 @@ def main(argv=None) -> int:
     # absent) is fail-open: keep serving, re-check next tick. Pairs with the
     # clear_runtime_files() ownership guard so the superseded exit does not
     # delete the successor's PID/port files.
+    next_yield_check = time.monotonic() + _YIELD_CHECK_SECONDS
     while not shutdown.wait(timeout=_SUPERSEDE_CHECK_SECONDS):
         # serve_forever() died (catastrophic socket/loop failure — NOT the
         # signal/supersession path); its finally already cleared our files.
@@ -1324,8 +1342,26 @@ def main(argv=None) -> int:
             print(f"[runtime] superseded by live pid {owner} (mine {os.getpid()}); "
                   f"shutting down", file=sys.stderr)
             break
-    # : the loop also ends with no signal (the server thread died, or a live
-    # daemon superseded this one), and only a signal sets this event. The sweep thread
+        # guard-7940: the start check cannot see a sweep owner that appears LATER (this
+        # daemon started first, or inside the owner's first-lock settle delay), so it is
+        # repeated here, and a daemon that does not own its mirror's sweep yields to the one
+        # that does (rb-102369).
+        if time.monotonic() >= next_yield_check:
+            next_yield_check = time.monotonic() + _YIELD_CHECK_SECONDS
+            refusal = _live_sweep_owner_refusal(project_root)
+            if refusal:
+                _o = refusal["owner"]
+                lifecycle.log_event(
+                    project_root, "yielded", __version__,
+                    reason="live-sweep-owner", root=refusal["root"], owner_pid=_o.get("pid"),
+                    owner_port=_o.get("port"), owner_clone=_o.get("clone"))
+                print(f"[runtime] yielding to the sweep owner of {refusal['root']}: the daemon "
+                      f"of clone {_o.get('clone')!r} (pid {_o.get('pid')}, port "
+                      f"{_o.get('port')}); shutting down (guard-7940)", file=sys.stderr)
+                break
+    # : the loop also ends with no signal (the server thread died, a live
+    # daemon superseded this one, or it yielded to its mirror's sweep owner), and only a
+    # signal sets this event. The sweep thread
     # waits on it, so set it BEFORE anything below can block: a sweep that outlives its
     # server is a second sweeper on one mirror (guard-7940).
     shutdown.set()

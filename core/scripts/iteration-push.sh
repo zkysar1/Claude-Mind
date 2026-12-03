@@ -287,10 +287,17 @@ if [ "$FF_ONLY" = 1 ]; then NO_PUSH=1; PUSH_WORKER_REF=0; fi
 # the log would cause the wedge it exists to document.
 log() {
   echo "[iteration-push] $*" >&2
-  local _lf="${ITERATION_PUSH_LOG_FILE:-}"
+  local _lf="${ITERATION_PUSH_LOG_FILE:-}" _ts
   if [ -z "$_lf" ] && [ -n "${GITDIR:-}" ]; then _lf="$GITDIR/iteration-push.log"; fi
   if [ -n "$_lf" ]; then
-    printf '%s %s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$*" >>"$_lf" 2>/dev/null || true
+    # printf's own clock where bash has one (4.2+): $(date) is a fork per line, and one untrack of 30,000
+    # paths writes 60,000 lines ().
+    if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 2 ]; }; then
+      printf -v _ts '%(%Y-%m-%dT%H:%M:%S)T' -1
+    else
+      _ts="$(date +%Y-%m-%dT%H:%M:%S)"
+    fi
+    printf '%s %s\n' "$_ts" "$*" >>"$_lf" 2>/dev/null || true
   fi
 }
 # soft_exit <code>: honor <code> only under --strict; otherwise always 0.
@@ -2698,14 +2705,24 @@ _ip_upstream_ignored_subset() {  # NUL-separated paths in -> the subset UPSTREAM
 }
 
 _ip_exclude_locally() {  # paths as args -> one anchored, glob-escaped line each in this repo's info/exclude
-  local _excl _p
+  local _excl _new _add
   _excl="$(git -C "$REPO" rev-parse --git-path info/exclude 2>/dev/null)"
   case "$_excl" in /*|[A-Za-z]:*|'') ;; *) _excl="$REPO/$_excl";; esac
   { [ -n "$_excl" ] && mkdir -p "$(dirname "$_excl")" 2>/dev/null; } || return 0
-  for _p in "$@"; do
-    _p="/$(printf '%s' "$_p" | sed 's/[][*?\\]/\\&/g')"
-    grep -qxF -- "$_p" "$_excl" 2>/dev/null || printf '%s\n' "$_p" >> "$_excl"
-  done
+  [ "$#" -gt 0 ] || return 0
+  _new="$(mktemp 2>/dev/null)" || return 0
+  _add="$(mktemp 2>/dev/null)" || { rm -f "$_new"; return 0; }
+  # Three processes for the whole list, not two per path: sed escapes and anchors every path, awk drops repeats,
+  # grep drops the lines already in the file. A grep and a sed per path took 12 minutes for 30,000 paths, and the
+  # grep re-read a growing file each time ().
+  printf '%s\n' "$@" | sed 's/[][*?\\]/\\&/g; s|^|/|' | awk '!_seen[$0]++' > "$_new" 2>/dev/null
+  if [ -s "$_excl" ]; then
+    grep -vxFf "$_excl" "$_new" > "$_add" 2>/dev/null
+  else
+    cat "$_new" > "$_add" 2>/dev/null
+  fi
+  cat "$_add" >> "$_excl" 2>/dev/null
+  rm -f "$_new" "$_add"
   return 0
 }
 
@@ -2737,29 +2754,25 @@ _ip_exclude_locally() {  # paths as args -> one anchored, glob-escaped line each
 # read-modify-write, so a line another run appends within the same few
 # milliseconds is lost, and that run re-derives it at its next integrate.
 _ip_prune_redundant_excludes() {
-  local _excl _line _body _p _pat _tmp _rc
-  local -A _line_of=()
-  local -a _paths=() _drop=() _gone=()
+  local _excl _p _pat _tmp _rc
+  local -a _paths=() _gone=()
   _excl="$(git -C "$REPO" rev-parse --git-path info/exclude 2>/dev/null)"
   case "$_excl" in /*|[A-Za-z]:*|'') ;; *) _excl="$REPO/$_excl";; esac
   { [ -n "$_excl" ] && [ -f "$_excl" ]; } || return 0
-  while IFS= read -r _line || [ -n "$_line" ]; do
-    case "$_line" in /?*) ;; *) continue;; esac
-    _body="${_line#/}"
-    case "$(printf '%s' "$_body" | sed 's/\\[][*?\\]//g')" in *[][*?\\]*) continue;; esac
-    _p="$(printf '%s' "$_body" | sed 's/\\\([][*?\\]\)/\1/g')"
-    _line_of[$_p]="$_line"
+  # One sed over the file, not two forks per line: it keeps a line only in the shape _ip_exclude_locally writes
+  # (a slash, then a literal path whose glob characters are escaped) and prints that path unescaped ().
+  while IFS= read -r _p || [ -n "$_p" ]; do
     _paths+=("$_p")
-  done < "$_excl"
+  done < <(sed -n '/^\/./{s/^\///;h;s/\\[][*?\\]//g;/[][*?\\]/d;g;s/\\\([][*?\\]\)/\1/g;p;}' "$_excl" 2>/dev/null)
   [ "${#_paths[@]}" -eq 0 ] && return 0
   while IFS= read -r -d '' _p; do
-    _drop+=("${_line_of[$_p]}")
     _gone+=("$_p")
   done < <(printf '%s\0' "${_paths[@]}" | _ip_upstream_ignored_subset HEAD)
-  [ "${#_drop[@]}" -eq 0 ] && return 0
+  [ "${#_gone[@]}" -eq 0 ] && return 0
   _pat="$(mktemp 2>/dev/null)" || return 0
   _tmp="$(mktemp 2>/dev/null)" || { rm -f "$_pat"; return 0; }
-  printf '%s\n' "${_drop[@]}" > "$_pat"
+  # the lines to drop are the ones _ip_exclude_locally writes for those paths
+  printf '%s\n' "${_gone[@]}" | sed 's/[][*?\\]/\\&/g; s|^|/|' > "$_pat"
   grep -vxFf "$_pat" "$_excl" > "$_tmp" 2>/dev/null
   _rc=$?
   # rc 1 = every line was dropped (empty output), which is a result; rc 2 is not.
@@ -2772,8 +2785,18 @@ _ip_prune_redundant_excludes() {
   return 0
 }
 
+_ip_unstage_paths() {  # paths as args -> each back to HEAD's index entry, 200 per git call (a Windows command line is 32 KB)
+  local _i=0
+  local -a _all=("$@")
+  while [ "$_i" -lt "$#" ]; do
+    git -C "$REPO" --literal-pathspecs reset -q -- "${_all[@]:_i:200}" >/dev/null 2>&1 \
+      || log "untrack-ahead: git reset failed for the batch of paths from number $((_i + 1)) — read git status before the next commit (guard-3799)"
+    _i=$((_i + 200))
+  done
+}
+
 _ip_untrack_upstream_ignored_deletions() {
-  local _base _p _out _rc _staged_now _want
+  local _base _p _out _err _rc _staged_now _want
   local -A _gone_here=()
   local -a _deleted=() _cands=() _untracked=() _ign=()
   [ -f "$GITDIR/MERGE_HEAD" ] && return 0
@@ -2814,21 +2837,29 @@ _ip_untrack_upstream_ignored_deletions() {
     return 0
   fi
   _ip_exclude_locally "${_cands[@]}"
-  if ! git -C "$REPO" --literal-pathspecs rm -q --cached -- "${_cands[@]}" >/dev/null 2>&1; then
-    log "untrack-ahead: git rm --cached failed — the merge proceeds as before"
-    return 0
-  fi
+  # The paths go to git on stdin. As arguments the 31,290 paths of one agent-store untrack are 2,242,488 bytes:
+  # over a 2,097,152-byte ARG_MAX git fails with E2BIG, and the merge that follows then deletes every clean path
+  # from the disk (30,000 live files in the hermetic test; a Windows command line is 32 KB). update-index removes
+  # the entries with no pathspec matching: 0.2 s for 31,290 paths where rm --cached took 35 s ().
+  # stderr is kept: an index command's failure has to be visible (guard-3799).
+  _err="$(printf '%s\0' "${_cands[@]}" | git -C "$REPO" update-index --force-remove -z --stdin 2>&1)"
+  _rc=$?
   _staged_now="$(git -C "$REPO" diff --cached --name-only -z 2>/dev/null | tr '\0' '\n' | LC_ALL=C sort)"
   _want="$(printf '%s\n' "${_cands[@]}" | LC_ALL=C sort)"
-  if [ "$_staged_now" != "$_want" ]; then
-    git -C "$REPO" --literal-pathspecs reset -q -- "${_cands[@]}" >/dev/null 2>&1 || true
-    log "untrack-ahead: the index held more than the untrack — restored it; the merge proceeds as before (guard-741)"
+  if [ "$_rc" -ne 0 ] || [ "$_staged_now" != "$_want" ]; then
+    _ip_unstage_paths "${_cands[@]}"
+    if [ "$_rc" -ne 0 ]; then
+      log "untrack-ahead: git update-index --force-remove failed (rc=${_rc}) — restored the index; the merge proceeds as before"
+      [ -n "$_err" ] && printf '%s\n' "$_err" | while IFS= read -r _p; do log "untrack-ahead:   | ${_p}"; done
+    else
+      log "untrack-ahead: the index held more than the untrack — restored it; the merge proceeds as before (guard-741)"
+    fi
     return 0
   fi
   _out="$(git -C "$REPO" commit -q -m "chore(${MIND_AGENT:-iteration-push}): untrack ${#_cands[@]} path(s) $UPSTREAM deleted and ignores, kept on disk (iteration-push untrack-ahead, g-306-536)" 2>&1)"
   _rc=$?
   if [ "$_rc" -ne 0 ]; then
-    git -C "$REPO" --literal-pathspecs reset -q -- "${_cands[@]}" >/dev/null 2>&1 || true
+    _ip_unstage_paths "${_cands[@]}"
     log "untrack-ahead: commit refused (rc=${_rc}) — restored the index; the merge proceeds as before"
     [ -n "$_out" ] && printf '%s\n' "$_out" | while IFS= read -r _p; do log "untrack-ahead:   | ${_p}"; done
     return 0

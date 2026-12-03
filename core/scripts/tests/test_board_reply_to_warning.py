@@ -53,7 +53,7 @@ def _post(env: dict, channel: str, text: str, reply_to: str | None = None
     """Invoke `board.py post`; return (rc, stdout_id, stderr)."""
     board_script = CORE_SCRIPTS / "board.py"
     cmd = [sys.executable, str(board_script), "post",
-           "--channel", channel, "--author", "test-agent"]
+           "--channel", channel, "--author", env["MIND_AGENT"]]  # a post names its own author
     if reply_to is not None:
         cmd += ["--reply-to", reply_to]
     proc = subprocess.run(

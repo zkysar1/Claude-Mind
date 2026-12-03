@@ -416,9 +416,13 @@ def test_the_reprime_reads_are_pinned_to_the_surfaces_they_share_with_the_worker
     surface the worker loop's Phase -0.5 or /prime already uses, so a change at the source
     fails here instead of drifting silently."""
     worker = (REPO / ".claude" / "skills" / "worker-loop" / "SKILL.md").read_text(encoding="utf-8")
-    assert "Bash: bash core/scripts/reasoning-bank-read.sh --recent" in worker
+    # Since 2026-12-01 the worker reads both recency surfaces through one call, as
+    # session deltas (light-prime-recency.sh); the surfaces themselves are unchanged.
+    recency = (REPO / "core" / "scripts" / "light-prime-recency.sh").read_text(encoding="utf-8")
+    assert "Bash: bash core/scripts/light-prime-recency.sh" in worker
+    assert '"$SCRIPT_DIR/reasoning-bank-read.sh" --recent' in recency
     assert "agents/$MIND_AGENT/self.md" in worker
-    assert "bash core/scripts/guardrail-manifest.sh" in worker
+    assert '"$SCRIPT_DIR/guardrail-manifest.sh" --session-delta' in recency
     assert obs.REPRIME_READS[0] == "Read {self_path}"
     assert obs.REPRIME_READS[1] == "Bash: bash core/scripts/reasoning-bank-read.sh --recent"
     # The third read is the same component the worker calls, in the bounded mode inside it.

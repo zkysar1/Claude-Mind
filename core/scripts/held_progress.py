@@ -219,10 +219,11 @@ def check(session_dir, goal_id, claimed_at, last_modified, now, freezing=False):
 
 def warning(goal_id, source, n, hours, since, frozen=False) -> str:
     """The one wording the banner and the walk both print. `frozen`: the freeze trial is on,
-    so a note no longer restarts the count, and the wording must not say it does.
+    so a note no longer restarts the count, and the wording must not say it does: it sends the
+    Body to worker_execute.py end-unit instead, which takes the note itself.
 
-    Both wordings' note marker is this warning's own (its base and its count), the same on a
-    retry of it: goal-field-append keeps one note per marker, so the old fixed marker
+    The unfrozen wording's note marker is this warning's own (its base and its count), the same
+    on a retry of it: goal-field-append keeps one note per marker, so the old fixed marker
     `progress` turns every later note on the goal into a silent no-op (11 open goals already
     held [appended:progress] on 2026-11-24; in the 24 h to 2026-11-25T13:45, 6 of 18 appends
     by worker Bodies reused `progress` on a field, all on Bodies without the freeze, and one
@@ -238,16 +239,24 @@ def warning(goal_id, source, n, hours, since, frozen=False) -> str:
                 f"expected output (guard-6678). At {HANDBACK_AFTER} compactions with the record "
                 f"unchanged and {HANDBACK_MIN_HOURS:g} h since its last change, "
                 f"worker_execute.py claim-top hands it back itself.")
+    # END THIS UNIT (2026-12-01). The old wording offered "finish and close, or release with a
+    # reason naming a command and its output, and either way write a note". Over 11-28..12-01
+    # the 131k Bodies wrote the note and kept working: 36 hand-backs, most leaving the next
+    # holder nothing (6 handback notes held the marker alone). Bodies with the large window end
+    # 17% of their claims as a release with progress written down; the 131k ones 6%. One call
+    # (worker_execute.py end-unit) now ends the unit with the work written down.
     return (f"PROGRESS CHECK: {goal_id}, which this session holds, has gone through {n} "
-            f"compactions ({hours:.1f} h) since {since} without a close or a release. At "
+            f"compactions ({hours:.1f} h) since {since} without a close or a release, and a note "
+            f"written to the record from now on does not restart that count. At "
             f"{HANDBACK_AFTER} compactions and {HANDBACK_MIN_HOURS:g} h from {since}, "
-            f"worker_execute.py claim-top hands it back, and a note written to the record from "
-            f"now on does not restart that count. So finish the unit and close it, or hand it "
-            f"back yourself with aspirations-release.sh, a --reason-kind, and a reason that names "
-            f"what stops it as a command and its expected output (guard-6678). Either way, leave "
-            f"the next holder one line of what you did and what is next: bash "
-            f"core/scripts/goal-field-append.sh --source {source} {goal_id} progress_note {marker} "
-            f"\"<what you did; what is next>\".")
+            f"worker_execute.py claim-top hands it back with none of your work on it. So END THIS "
+            f"UNIT NOW, unless every verification outcome is met and you will close it in your "
+            f"next few calls (worker-loop Phase 4a). One call ends it with your work written down: "
+            f"py -3 core/scripts/worker_execute.py end-unit {goal_id} --source {source} --note "
+            f"\"<what you did, naming the paths, shas, PRs and posts that show it; then what is "
+            f"next, each step as a command and its expected output (guard-6678)>\" (plain text, "
+            f"no backticks). It writes your note to the goal, releases the goal to the next "
+            f"holder and keeps this box off it for {COOLDOWN_HOURS:g} h.")
 
 
 def record_handback(state_dir, goal_id, box, now) -> None:

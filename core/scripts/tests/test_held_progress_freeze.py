@@ -125,28 +125,21 @@ def test_the_warning_says_a_note_does_not_stop_the_hand_back():
     assert text.startswith(f"PROGRESS CHECK: {GOAL}, which this session holds")
     assert "through 4 compactions" in text and f"At {hp.HANDBACK_AFTER} compactions" in text
     assert "does not restart" in text
-    assert f"goal-field-append.sh --source world {GOAL} progress_note" in text, "the note for the next holder stays"
-    assert "aspirations-release.sh" in text and "guard-6678" in text
+    assert "guard-6678" in text, "each next step a command and its expected output"
 
 
-def test_the_frozen_note_marker_is_this_warnings_own():
-    """goal-field-append keeps one note per marker: a present [appended:<marker>] line makes a
-    later append with that marker a no-op that still reports ok. With the fixed marker
-    `progress`, every note after the first on a goal was dropped (11 open goals already held
-    [appended:progress] on 2026-11-24), so the next holder never got it. The frozen warning's
-    marker is unique to its base and its count, and the same on a retry of that warning."""
-    def marker(text):
-        return text.split(f"{GOAL} progress_note ", 1)[1].split(" ", 1)[0]
-    base = _at(5)
-    four = marker(hp.warning(GOAL, "world", 4, 5.0, base, frozen=True))
-    assert four == marker(hp.warning(GOAL, "world", 4, 5.3, base, frozen=True)), "a retry reuses it"
-    five = marker(hp.warning(GOAL, "world", 5, 6.0, base, frozen=True))
-    other_claim = marker(hp.warning(GOAL, "world", 4, 5.0, _at(9), frozen=True))
-    assert len({four, five, other_claim}) == 3, "a later warning or another claim gets its own"
-    assert four != "progress" and "\n" not in four and not four.startswith("[appended:")
-    # the wording without the freeze carries the same marker (2026-11-25: 6 of 18 appends in a
-    # day reused its fixed `progress`); test_held_progress.py pins that wording on its own
-    assert marker(hp.warning(GOAL, "world", 4, 5.0, base)) == four
+def test_the_frozen_warning_ends_the_unit_with_one_call_that_takes_the_note():
+    """2026-12-01: under the old wording ("finish and close, or release with a reason naming a
+    command and its output; either way write a note") the 131k Bodies wrote the note and kept
+    working: 36 hand-backs over 11-28..12-01, most leaving the next holder nothing. The frozen
+    warning now names ONE call, end-unit, which takes the note itself, so it prints no separate
+    note command and no marker a later append could collide with."""
+    text = hp.warning(GOAL, "world", 4, 5.0, _at(5), frozen=True)
+    assert "END THIS UNIT NOW" in text
+    assert f"py -3 core/scripts/worker_execute.py end-unit {GOAL} --source world --note " in text
+    assert "goal-field-append" not in text and "progress_note held-" not in text
+    agent_text = hp.warning(GOAL, "agent", 5, 6.0, _at(6), frozen=True)
+    assert f"end-unit {GOAL} --source agent --note " in agent_text, "the source is the goal's"
 
 
 # --- the freeze trial is off: the answer before the freeze, unchanged -------------------

@@ -68,6 +68,26 @@ def no_live_takeover_leases(monkeypatch):
                         lambda: ([], 4.0))
 
 
+@pytest.fixture(autouse=True)
+def no_live_agent_state(tmp_path, monkeypatch):
+    """No test here writes a real agent's session dir (). _spool_path and
+    _budget_path resolve under agent_state_dir(agent), the checkout's own
+    agents/<agent>/session/, and every write there books a row in that agent's
+    tracked changelog. MIND_AGENT_DIR would not help: agent_state_dir(name) never
+    reads it (guard-2985). The spool and budget_dir
+    fixtures below still override both."""
+    def under_tmp(name):
+        def path(agent):
+            d = tmp_path / "agent-state" / agent
+            d.mkdir(parents=True, exist_ok=True)
+            return d / name
+        return path
+    monkeypatch.setattr(board_triage, "_spool_path",
+                        under_tmp("board-triage-handled-spool.jsonl"))
+    monkeypatch.setattr(board_triage, "_budget_path",
+                        under_tmp("board-triage-budget.json"))
+
+
 @pytest.fixture()
 def local_roster():
     """A small local roster for testing."""
@@ -2159,3 +2179,13 @@ class TestReceiptAfterActionAcrossTheQueue:
         assert t.receipts() == [self.POST] and t.queued() == [self.POST]
         board_triage.flush_handled("zeta")    # the leftover is re-sent; the writer dedupes by id
         assert t.rows() == 1 and t.queued() == []
+
+
+def test_no_test_here_reaches_a_real_agent_session_dir(tmp_path):
+    """: the autouse no_live_agent_state fixture keeps this file's tests
+    out of the checkout's agents/<agent>/session/; this pins it."""
+    from _paths import agent_state_dir
+    for agent in ("alpha", "zeta"):
+        for path in (board_triage._spool_path(agent), board_triage._budget_path(agent)):
+            assert tmp_path in path.parents
+            assert Path(agent_state_dir(agent)) not in path.parents

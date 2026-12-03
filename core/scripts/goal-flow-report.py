@@ -22,16 +22,22 @@ For the whole world queue and for the strategic-focus lanes, over each window (d
                           they reach the committed queue with no vetting at all
              and by DOOR, the path a goal took into the committed queue. Filed: user and
              detection (_goal_source.infer; user is read before exempt, which holds every owner
-             head), exempt, resolve, receipt (an inline-fix Maintain), carrier
-             (residual:<goal>, or decomposition:<goal> whose parent does not read decomposed),
+             head; user_unproven when the add path's owner_ask_provenance reads none, an owner
+             label no interactive session, cite or question backed), exempt, resolve, receipt
+             (an inline-fix Maintain), continuation or carrier
+             (residual:<goal>, or decomposition:<goal> whose parent does not read decomposed:
+             continuation when the parent entered through a vetted door, carrier when its door
+             was unvetted or the parent cannot be read),
              high (a tier head filed HIGH), tier_other, fail_open. Promoted: groomer,
              starvation, drain, priority-raise, claimed (a free-form promoted_by), bare (a raw
              status write). `unvetted` is the inflow through UNVETTED_DOORS, the doors no second
              reader stands behind, and `unvetted_by_door` names them: the scope-creep indicator
              this report exists for. The bucket reads the filer's label and the door reads what
              happened, so a carrier filed under decomposition: is exempt by bucket and unvetted by
-             door (UNVETTED_DEF 2; definition 1 counted every non-exempt filing plus a groomer
-             promote naming no class)
+             door (UNVETTED_DEF 4 reads a carrier whose parent entered through a vetted door as
+             continuation, g-115-16777; 3 added user_unproven, P7 2026-11-30; 2 named the doors
+             and booked every carrier unvetted; definition 1 counted every non-exempt filing plus
+             a groomer promote naming no class)
 
 plus a snapshot of the queue now (committed open, candidates, the shared intake-pressure
 reading) and `reverted`: goals a promote row moved to pending that read candidate again with no
@@ -103,8 +109,14 @@ UNCAPPED = {"starvation-failsafe": "starvation", "kill-switch-drain": "drain",
             "priority-raise": "priority-raise"}
 GROOM_NOTE_RE = re.compile(r"GROOM promote\b")
 UNVETTED_DOORS = frozenset({"carrier", "high", "tier_other", "fail_open",   # filed
+                            "user_unproven",
                             "bare", "claimed", "priority-raise"})            # promoted
-UNVETTED_DEF = 2      # bump when UNVETTED_DOORS changes; every recorded row carries it
+# Origin heads of a carrier (a goal filed to carry undone work). One filed as a candidate is
+# "parked": a free-text follow-up that reaches the committed queue only through the groomer.
+CARRIER_HEADS = frozenset({"residual", "decomposition"})
+# 3 is P7's user_unproven door (2026-11-30). 4 is 's continuation reading (a carrier
+# whose parent entered through a vetted door), which reached main after P7.
+UNVETTED_DEF = 4      # bump when the unvetted reading changes; every recorded row carries it
 DEFAULT_WINDOWS = ("1h", "24h", "7d")
 TOP = 8
 LEDGER_TARGET = 20   # the weekly net committed growth the owner wants ( dialectic addendum)
@@ -212,24 +224,55 @@ def _parent_status(goal, goals):
     return hit[1].get("status") if hit else None
 
 
-def filing_door(goal, h, cfg, goals):
+def _parent_ref(goal, goals):
+    """(parent id, (asp, parent goal) or None) for the goal its origin names (residual:<id>,
+    decomposition:<id>), or (None, None) when the origin names none."""
+    tail = str(goal.get("origin_signal") or "").split(":", 1)[-1].split()
+    return (tail[0], goals.get(tail[0])) if tail else (None, None)
+
+
+def parent_door(goal, goals, cfg, ledger, seen):
+    """The door the goal named by this goal's origin entered the committed tier through, or None
+    when that parent cannot be read (a record evicted from the live list, a cycle). A continuation
+    inherits the review of its parent, so this is the question the report asks of a carrier: a
+    parent promoted out of the candidate tier came through its promoter's door; any other parent
+    came through the door its own filing read."""
+    pid, hit = _parent_ref(goal, goals)
+    if hit is None or pid in seen:
+        return None
+    parent = hit[1]
+    rows = (ledger or {}).get(pid)
+    if filed_tier(parent, rows) == "candidate":
+        promo = next((r for _ts, r in rows or () if r.get("verdict") == "promote"), None)
+        return promoter(promo) if promo is not None else None
+    return filing_door(parent, head(parent), cfg, goals, ledger, seen | {pid})
+
+
+def filing_door(goal, h, cfg, goals, ledger=None, seen=frozenset()):
     """The door a goal filed straight into the committed tier came through. A decomposition:
     filing is an HTN child only when its parent reads decomposed: the closure gate's remedy files
     a close carrier under that label because the label lands pending (gates/closure_evidence.py
-    remedy_lines). An unread parent counts as a carrier: of the 55 readable parents of the
-    decomposition: filings of 2026-11-13..29, none read decomposed."""
+    remedy_lines). A carrier (residual:<goal>, or decomposition: whose parent does not read
+    decomposed) carries the rest of its parent's own scope, so it reads continuation, a vetted
+    door, when its parent entered through a vetted door, and carrier, an unvetted one, when the
+    parent's door was unvetted or the parent cannot be read (of the 55 readable parents of the
+    decomposition: filings of 2026-11-13..29, none read decomposed)."""
     from gates.intake_route import _is_high, _is_resolve_goal   # the routing gate's own predicates
     import _goal_source
     if h == "maintain" and goal.get("status") == "completed":
         return "receipt"
     if h == "residual" or (h == "decomposition" and _parent_status(goal, goals) != "decomposed"):
-        return "carrier"
+        pd = parent_door(goal, goals, cfg, ledger, seen | {goal.get("id")})
+        return "continuation" if pd is not None and pd not in UNVETTED_DOORS else "carrier"
     if h in cfg["tier"]:
         if _is_resolve_goal(goal):
             return "resolve"
         return "high" if _is_high(goal) else "tier_other"
     source = _goal_source.infer(goal.get("origin_signal"))
     if source == "user":       # read before exempt: every owner head is exempt (P4, 2026-11-29)
+        prov = goal.get("owner_ask_provenance")
+        if isinstance(prov, dict) and prov.get("kind") == "none":
+            return "user_unproven"   # an owner label nothing at filing backed (P7, 2026-11-30)
         return "user"
     if h in cfg["exempt"]:
         return "exempt"
@@ -256,10 +299,11 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
         added[tier] += 1
         added["high"] += str(g.get("priority") or "").upper() == "HIGH"
         added_heads[h] += 1
+        added["carrier_parked"] += tier == "candidate" and h in CARRIER_HEADS
         added_agents[str(g.get("filed_by_agent") or g.get("created_by") or "?")] += 1
         if tier == "committed":
             inflow[f"filed_{bucket(h, cfg)}"] += 1
-            door = filing_door(g, h, cfg, goals)
+            door = filing_door(g, h, cfg, goals, ledger)
             doors[door] += 1
             if door in UNVETTED_DOORS:
                 unvetted_heads[h] += 1
@@ -319,6 +363,7 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
     unvetted = sum(n for d, n in doors.items() if d in UNVETTED_DOORS)
     out = {
         "added": {"total": added["total"], "as_candidate": added["candidate"],
+                  "carriers_parked": added["carrier_parked"],
                   "as_committed": added["committed"], "high": added["high"],
                   "top_origins": added_heads.most_common(TOP),
                   "by_agent": added_agents.most_common(TOP)},
@@ -454,6 +499,7 @@ def record_row(report):
         row["windows"][label] = {
             scope: {"completed": c["completed"], "added": c["added"]["total"],
                     "added_parked": c["added"]["as_candidate"],
+                    "carriers_parked": c["added"]["carriers_parked"],
                     "added_committed": c["added"]["as_committed"], "added_high": c["added"]["high"],
                     "promoted": c["promoted"], "promoted_necessity": c["promoted_necessity"],
                     "demoted": c["demoted"], "inflow": c["committed_inflow"]["total"],

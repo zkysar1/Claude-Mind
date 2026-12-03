@@ -27,6 +27,7 @@ the tmp tree and never in a real agent dir. Nothing below carries a copy of the
 analyzer's logic (a test with its own copy pins the copy, not the code).
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -73,6 +74,15 @@ def _streak(shape: str, n: int = 3, base: datetime = BASE, sid: str = SID) -> li
     return [_block(i * 20, shape, sid=sid, base=base) for i in range(n)]
 
 
+def _zone_env() -> dict:
+    """The pytest process's TZ, for a scrubbed child env ().
+
+    _recent() stamps naive local time in THIS process and the analyzer's freshness window reads its own
+    datetime.now(), so a child that falls back to the system zone disagrees with the stamps by the zone
+    offset whenever the two zones differ. With TZ unset there is nothing to pass: both read the system zone."""
+    return {"TZ": os.environ["TZ"]} if "TZ" in os.environ else {}
+
+
 def _run(tmp_path, log_lines, ledger_rows=None, freshness="0"):
     """Run the live analyzer in a throwaway project root; return (proc, warnings)."""
     root = tmp_path / "repo"
@@ -94,6 +104,7 @@ def _run(tmp_path, log_lines, ledger_rows=None, freshness="0"):
         "LOG_PATH": str(log),
         "STORAGE_BACKEND": "local",
         "MIND_WORLD": str(world),
+        **_zone_env(),
     }
     if freshness is not None:
         env["FRESHNESS_SEC"] = freshness
@@ -273,7 +284,7 @@ def test_a_second_run_over_the_same_streak_writes_nothing_new(tmp_path):
     again = subprocess.run(
         [BASH, (root / "core" / "scripts" / "stop-hook-analyze.sh").as_posix()],
         env={"PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(tmp_path), "LOG_PATH": str(tmp_path / "stop-hook.log"),
-             "STORAGE_BACKEND": "local", "MIND_WORLD": str(tmp_path / "world")},
+             "STORAGE_BACKEND": "local", "MIND_WORLD": str(tmp_path / "world"), **_zone_env()},
         capture_output=True, text=True, timeout=120,
     )
     rows = (root / "agents" / AGENT / "session" / "loop-stall-warnings.jsonl").read_text(encoding="utf-8").splitlines()

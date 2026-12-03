@@ -425,3 +425,37 @@ def coverage_note(records, missing=None, ts_field: str = "timestamp") -> str:
                          + (", ..." if len(hit) > 3 else "")
                          + "); window NOT fully covered")
     return "; ".join(parts)
+
+
+# --- Writer argument rules (P7 review, 2026-12-01) ------------------------------------
+# Both write lanes (board.py cmd_post / cmd_mark_read and the daemon's board_write) take a
+# channel and, for a post, an author from their caller: one rule each, here, so the two
+# lanes cannot disagree.
+
+#: a channel is ONE path segment under world/board. peer_board_post.CHANNEL_RE is the
+#: stricter cross-deployment form; this one admits every channel the live board holds.
+CHANNEL_RE = _re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}\Z")
+
+#: authors a post may name other than the calling agent: automations that post on their
+#: own behalf (owncloud_sync's conflict alert must not read as the agent it addresses)
+AUTOMATION_AUTHORS = ("owncloud-sync",)
+
+
+def channel_refusal(channel) -> str | None:
+    """Why `channel` is not a board channel name, or None."""
+    if CHANNEL_RE.match(str(channel or "")):
+        return None
+    return (f"channel {channel!r} is not a board channel name: one path segment of "
+            f"letters, digits, '_' and '-', at most 64 characters")
+
+
+def author_refusal(author, agent) -> str | None:
+    """Why a post may not name `author`, or None. A post is the calling agent's own, or
+    an automation's (AUTOMATION_AUTHORS): any other name would let one agent speak as
+    another, or as the owner. Who wrote a board post is still not proof of anything:
+    a process that writes the store directly picks any author."""
+    name = str(author or "").strip()
+    if not name or name == str(agent or "").strip() or name in AUTOMATION_AUTHORS:
+        return None
+    return (f"author {name!r} is neither the calling agent ({agent or 'none'}) nor an "
+            f"automation ({', '.join(AUTOMATION_AUTHORS)}); a post names its own author")

@@ -329,6 +329,7 @@ initial_state:
       cross_aspiration_support: 0.5  # favor goals that unblock work in other aspirations
       co_invest_alignment: 0.0       # retired (g-375-129): raw is always 0.0; kept because live metas weight it
       critical_blocker_surface: 1.2  # surface goals that unblock high-downstream critical blockers
+      compaction_primer_bonus: 1.0   # reducer-only soft bonus for routine/short goals while the boundary primer is armed (g-353-144); a live meta without this key is OFF, size it with scorer-criterion-contribution-probe before setting it (guard-5601)
     custom_criteria: []
     selection_heuristics: []
 

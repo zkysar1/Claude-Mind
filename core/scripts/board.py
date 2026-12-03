@@ -24,6 +24,7 @@ reconfigure_stdio()
 
 from _paths import WORLD_DIR
 from _board_paths import group_by_channel, post_in_live_half, write_name  # noqa: E402
+from _board_paths import author_refusal, channel_refusal  # noqa: E402
 
 BOARD_DIR = WORLD_DIR / "board"
 DEFAULT_CHANNELS = ["general", "findings", "coordination", "decisions"]
@@ -108,8 +109,13 @@ def cmd_post(args):
         print("Error: No message text provided (pipe to stdin)", file=sys.stderr)
         sys.exit(1)
 
-    author = args.author or os.environ.get("MIND_AGENT", "system")
     channel = args.channel
+    why = (channel_refusal(channel)
+           or author_refusal(args.author, os.environ.get("MIND_AGENT", "")))
+    if why:
+        print(f"Error: {why}", file=sys.stderr)
+        sys.exit(1)
+    author = args.author or os.environ.get("MIND_AGENT", "system")
 
     # Structured message type (optional, defaults to "status" for backward compat)
     msg_type = getattr(args, "type", None) or "status"
@@ -315,6 +321,10 @@ def cmd_mark_read(args):
     consumers can dedupe by (msg_id, reader_agent) when reporting.
     """
     require_board()
+    why = channel_refusal(args.channel)
+    if why:
+        print(f"Error: {why}", file=sys.stderr)
+        sys.exit(1)
 
     if args.ids:
         msg_ids = [i.strip() for i in args.ids.split(",") if i.strip()]

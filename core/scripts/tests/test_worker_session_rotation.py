@@ -20,6 +20,13 @@ restart ends it where a note and a plain-words rail did not. So:
     says /clear, carries the trial file into the new session and says the join note; calls
     itself off (sentinel and marker removed, rotate-failed written) when the turn never
     ends; never says over a pending say; does nothing when the session changed or was stopped.
+(5) worker-rotate.sh takes an IDLE-STALE Body as idle (2026-12-01): a status reading working
+    with no call, no tool and 0 model calls and tools this turn, whose own .busy marker is over
+    WORKER_ROTATE_STALE s old, is a turn cancelled before its first step with the REPL back at
+    its prompt. On 11-30 the helper read that as a turn that never ends, called itself off, and
+    two Bodies sat idle with no wake for 11 h and 8 h. Anything less than all of it is
+    still a running turn, and the call-off waits long enough for the gate to see the marker go
+    stale.
 """
 from __future__ import annotations
 
@@ -225,6 +232,18 @@ with open(os.environ["FAKE_ZC_LOG"], "a", encoding="utf-8") as f:
 if sys.argv[1] == "interrupt" and os.environ.get("FAKE_INTERRUPT_WORKS") == "1":
     with open(os.path.join(st, old + ".json"), "w") as f:
         json.dump({"session": old, "state": "idle"}, f)
+if sys.argv[1] == "interrupt" and os.environ.get("FAKE_INTERRUPT_STALES"):
+    # The interrupt cancels a turn before its first step: the status stays at working with
+    # nothing done, the REPL is idle, and the turn's .busy is never refreshed again ("old":
+    # last refreshed long ago; "fresh": refreshed just now, so it goes stale only later).
+    with open(os.path.join(st, old + ".json"), "w") as f:
+        json.dump({"session": old, "state": "working", "pid": 4242, "call": None, "tool": None,
+                   "turn": {"model_calls": 0, "tool_calls": 0}}, f)
+    busy = os.path.join(os.environ["FAKE_ROOT"], ".busy")
+    with open(busy, "w") as f:
+        json.dump({"pid": 4242, "session": old}, f)
+    if os.environ["FAKE_INTERRUPT_STALES"] == "old":
+        os.utime(busy, (time.time() - 300, time.time() - 300))
 if sys.argv[1] == "say" and sys.argv[-1] == "/clear" and os.environ.get("FAKE_CLEAR_WORKS", "1") == "1":
     p = os.path.join(st, new + ".json")
     with open(p, "w") as f:
@@ -263,9 +282,10 @@ def _harness(tmp_path, state="idle", sentinel=True, live=OLD):
     env = dict(os.environ, ZAKCODE_BIN=str(zc), ZAKCODE_STATUS_DIR=str(status),
                ZAKCODE_SAY_LEDGER=str(tmp_path / "ledger.jsonl"), WORKER_ROTATE_NAP="0.05",
                WORKER_ROTATE_GRACE="0", WORKER_ROTATE_REINTERRUPT="1", WORKER_ROTATE_SETTLE="0",
+               WORKER_ROTATE_OFFWAIT="1",
                WORKER_ROTATE_PY=sys.executable, FAKE_STATUS_DIR=str(status), FAKE_OLD=OLD,
                FAKE_NEW=NEW, FAKE_ZC_LOG=str(tmp_path / "zc.log"), FAKE_BM_LOG=str(tmp_path / "bm.log"),
-               FAKE_SDIR=str(sdir),
+               FAKE_SDIR=str(sdir), FAKE_ROOT=str(root),
                # Git Bash rewrites a "/"-leading argument it passes to a non-MSYS program, and
                # the fake runs under python.exe, so "/clear" arrived as "C:/Program Files/Git/clear"
                # and four tests were red on every Windows box. The real zakcode is Linux-only,
@@ -357,3 +377,73 @@ def test_helper_halts_when_no_new_session_starts(tmp_path):
     assert _rotate(root, sdir, env).returncode == 4
     says = [c[-1] for c in _calls(tmp_path) if c[0] == "say"]
     assert says == ["/clear", "/clear"]  # said once more after the wait, never the note
+
+
+# -- (5) idle-stale: a turn cancelled before its first step ------------------------------
+
+STALE_STATUS = {"session": OLD, "state": "working", "pid": 4242, "call": None, "tool": None,
+                "turn": {"model_calls": 0, "tool_calls": 0}}
+
+
+def _stale_body(tmp_path, root, status=None, busy_pid=4242, busy_age=300.0, busy=True):
+    """The status file and .busy marker a Body leaves when an interrupt cancels its turn before the
+    turn's first step (two Bodies, 11:47Z and 15:04Z 11-30): working, nothing done this turn, and
+    the turn's own marker last refreshed ``busy_age`` seconds ago."""
+    sp = tmp_path / "status" / f"{OLD}.json"
+    sp.write_text(json.dumps(status if status is not None else STALE_STATUS), encoding="utf-8")
+    os.utime(sp, (time.time() - 60, time.time() - 60))
+    if busy:
+        bp = root / ".busy"
+        bp.write_text(json.dumps({"pid": busy_pid, "session": OLD}), encoding="utf-8")
+        os.utime(bp, (time.time() - busy_age, time.time() - busy_age))
+
+
+def test_helper_takes_an_idle_stale_body_as_idle(tmp_path):
+    root, sdir, env = _harness(tmp_path)
+    _stale_body(tmp_path, root)
+    proc = _rotate(root, sdir, env)
+    assert proc.returncode == 0, proc.stderr + (sdir / "rotate.log").read_text()
+    calls = _calls(tmp_path)
+    assert [c[0] for c in calls if c[0] == "interrupt"] == [], "an idle REPL needs no interrupt"
+    assert [c[-1] for c in calls if c[0] == "say"][0] == "/clear"
+    assert "idle-stale" in (sdir / "rotate.log").read_text()
+
+
+@pytest.mark.parametrize("change", [
+    {"busy_age": 10.0},                                     # refreshed 10 s ago: a turn is running
+    {"busy_pid": 999},                                      # another process's marker
+    {"busy": False},                                        # no marker to judge by
+    {"status": {**STALE_STATUS, "turn": {"model_calls": 1, "tool_calls": 0}}},  # it made a call
+    {"status": {**STALE_STATUS, "tool": {"name": "Bash"}}},  # a tool is running
+    {"status": {**STALE_STATUS, "pid": None}},              # no pid to match
+], ids=["fresh-busy", "foreign-busy", "no-busy", "made-a-call", "in-a-tool", "no-pid"])
+def test_anything_less_than_idle_stale_is_still_a_running_turn(tmp_path, change):
+    root, sdir, env = _harness(tmp_path)
+    _stale_body(tmp_path, root, **change)
+    assert _rotate(root, sdir, env).returncode == 3, "interrupted, never ended, called off"
+    assert [c[0] for c in _calls(tmp_path)] == ["interrupt"] * 3
+    assert "idle-stale" not in (sdir / "rotate.log").read_text()
+
+
+def test_an_interrupt_that_cancels_the_turn_before_its_first_step_still_rotates(tmp_path):
+    """The 11-30 incident: the interrupt ends the turn's work but the status keeps saying working.
+    The helper used to interrupt twice more and call itself off; it now rotates the Body."""
+    root, sdir, env = _harness(tmp_path, state="model_call")
+    env["FAKE_INTERRUPT_STALES"] = "old"
+    proc = _rotate(root, sdir, env)
+    assert proc.returncode == 0, proc.stderr + (sdir / "rotate.log").read_text()
+    assert [c[0] for c in _calls(tmp_path)][:2] == ["interrupt", "say"]
+    assert not (sdir / we.ROTATE_FAILED_FILENAME).exists()
+    assert "DONE" in (sdir / "rotate.log").read_text()
+
+
+def test_the_call_off_waits_until_a_leaked_marker_can_read_stale(tmp_path):
+    """Each interrupt leaves a marker refreshed just then, so the Body reads idle-stale only
+    WORKER_ROTATE_STALE s after the last one. Calling off REINTERRUPT s after the third interrupt
+    (the old timing) gave up before that; the call-off now waits OFFWAIT s."""
+    root, sdir, env = _harness(tmp_path, state="model_call")
+    env.update(FAKE_INTERRUPT_STALES="fresh", WORKER_ROTATE_STALE="2", WORKER_ROTATE_OFFWAIT="4")
+    proc = _rotate(root, sdir, env)
+    assert proc.returncode == 0, proc.stderr + (sdir / "rotate.log").read_text()
+    assert [c[0] for c in _calls(tmp_path)].count("interrupt") == 3
+    assert "idle-stale" in (sdir / "rotate.log").read_text()

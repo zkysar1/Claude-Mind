@@ -1740,3 +1740,38 @@ def test_a_held_goal_whose_content_moved_starts_its_count_again(tmp_path, monkey
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# --- : a pinned lane's rows below the cut ----------------------------
+
+def test_a_pinned_lane_row_below_the_cut_is_listed_with_its_rank():
+    """Only rows the walk would not have dropped anyway are listed; rows inside the
+    cut are already census rows."""
+    ranked = ([_row(0, lane_in=True)] + [_row(i) for i in range(1, 45)]
+              + [_row(45, lane_in=True),
+                 _row(46, lane_in=True, not_due_release_at="2026-01-01T00:00:00"),
+                 _row(47, lane_in=True, skill="/reflect"), _row(48)])
+    kept, census = we.worker_view(ranked, 40)
+    assert len(kept) == 40 and kept[0]["goal_id"] == "g-900-00"
+    assert census["lane_below_cut"] == [
+        {"goal_id": "g-900-45", "source": "world", "verdict": "undetermined", "rank": 46}]
+    assert we.worker_view([_row(0, lane_in=True), _row(1)], 40)[1]["lane_below_cut"] == []
+
+
+def test_a_pinned_lane_goal_ranked_below_the_census_refuses_the_supply_park(
+        tmp_path, monkeypatch, capsys):
+    """The only in-lane goal ranks 46th, below the 40-row supply census: declining all
+    40 census rows is not enough to park until that goal is answered too."""
+    sess = _worker_body(tmp_path, monkeypatch)
+    ranked = [_row(i) for i in range(45)] + [_row(45, lane_in=True)] + [_row(i) for i in range(46, 60)]
+    kept, census = we.worker_view(ranked, we.SUPPLY_WALK_MIN)
+    we.write_select_census(census, sess)
+    declines = [a for r in kept for a in ("--decline", f"{r['goal_id']}=outside the lane")]
+    rc, out, err = _park(capsys, "--supply-gap", *declines)
+    assert (rc, out.strip()) == (5, "refused") and _state(tmp_path) == "active"
+    assert "g-900-45 is in this agent's pinned lane, ranked 46" in err and "g-900-46" not in err
+    assert "--source world --start --deviation self-abstention" in err
+    rc, out, _ = _park(capsys, "--supply-gap", *declines,
+                       "--decline", "g-900-45=needs a live session on another box")
+    assert rc == 0 and _state(tmp_path) == "parked"
+    assert "1 pinned-lane row(s) below the cut" in out

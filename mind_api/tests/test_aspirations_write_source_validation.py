@@ -116,3 +116,29 @@ def test_resolve_paths_still_has_no_error_arm():
         "this suite enforces were justified by it NOT doing so (see module "
         "docstring); re-read that argument before deleting or keeping them."
     )
+
+
+def test_owner_cite_check_refuses_an_invalid_source_without_resolving_it(monkeypatch):
+    """: _owner_cite_check is a helper that returns a check, not a handler that returns a
+    Response, so it cannot answer 400. It fails closed instead: a source that names no queue binds a
+    cite to no store, so the check it returns never proves the ask, and the invalid value is never
+    handed to _resolve_paths (whose missing error arm would read it as the WORLD queue).
+
+    _resolve_paths is replaced by a recorder, so the test pins the routing decision and not what a
+    store happens to hold; the two valid sources show the arm does not over-block.
+    """
+    from mind_api.src.endpoints import aspirations_write as aw
+
+    routed = []
+    monkeypatch.setattr(aw, "_resolve_paths", lambda ctx, source: routed.append(source) or (
+        pathlib.Path("live"), pathlib.Path("store")))
+
+    for bad in ("agnet", "Agent", "", None):
+        check = aw._owner_cite_check(None, bad)
+        assert routed == [], f"source {bad!r} reached _resolve_paths and would be read as the WORLD queue"
+        proves, why = check({"id": "g-001-01", "owner_cites": "g-001-02"})
+        assert proves is False and _GUARD in why, (bad, proves, why)
+
+    for ok in ("world", "agent"):
+        aw._owner_cite_check(None, ok)
+    assert routed == ["world", "agent"], "a valid source must still be routed to its store"

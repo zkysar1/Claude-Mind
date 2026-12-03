@@ -18,6 +18,10 @@ Contract asserted here (the durable hard gate):
   - `temp/...`              → APPROVE (the new working-doc SSOT)
   - allowlisted dirs        → APPROVE (journal/, experience/, session/, ...)
   - allowlisted top files   → APPROVE (self.md, COMPLETION-REPORT.md, ...)
+  - owner-proof files       → DENY   (aspirations.jsonl is allowlisted, but the P7
+                                      barrier in the same hook refuses tool writes;
+                                      the barrier exempts a tmp/temp/scratch path, so a
+                                      checkout under one skips this case)
 
 The allowlist SSOT lives in `path-resolution-hook.py`
 (`_AGENT_DIR_ALLOWLIST_DIRS` / `_AGENT_DIR_ALLOWLIST_FILES`) and is mirrored in
@@ -44,6 +48,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+import _owner_proof_paths as opp
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CORE_SCRIPTS = SCRIPT_DIR.parent
@@ -136,7 +142,11 @@ CASES = [
     ("COMPLETION-REPORT.md allowed", "COMPLETION-REPORT.md", "approve"),
     ("BACKLOG.md allowed", "BACKLOG.md", "approve"),
     ("local-paths.conf allowed", "local-paths.conf", "approve"),
-    ("aspirations.jsonl allowed", "aspirations.jsonl", "approve"),
+    # aspirations.jsonl is allowlisted, but the owner-proof barrier in the same hook
+    # refuses every tool write to it outside a tmp/temp/scratch path: only the aspirations
+    # scripts write a goal store (_owner_proof_paths.write_refusal, P7). The test body skips
+    # this case in a checkout under such a path, where the barrier is off by design.
+    ("aspirations.jsonl refused (proof file, scripts only)", "aspirations.jsonl", "deny"),
 ]
 
 
@@ -146,6 +156,14 @@ CASES = [
     ids=[c[0] for c in CASES],
 )
 def test_agent_dir_allowlist(desc: str, rel_path: str, expected: str) -> None:
+    if rel_path == "aspirations.jsonl" and opp._is_temp(
+        PROJECT_ROOT / "agents" / AGENT / rel_path
+    ):
+        # A pinned verify worktree sits under the system temp dir (framework_pull
+        # verify_in_worktree), and the barrier exempts that path by design: "approve"
+        # is the correct decision there, so the deny contract is decidable elsewhere.
+        pytest.skip("owner-proof barrier is off in a temp-located checkout "
+                    "(_owner_proof_paths._is_temp)")
     result = invoke_hook(rel_path)
     assert result["decision"] == expected, (
         f"{desc}: expected {expected}, got {result['decision']}; "

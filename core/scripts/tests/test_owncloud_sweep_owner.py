@@ -601,14 +601,74 @@ def test_a_restart_after_the_previous_owner_died_starts(tmp_path):
     assert _refusal([tmp_path], clock=clk, alive=lambda pid: pid != 7) is None
 
 
-def test_the_daemon_start_check_is_a_no_op_off_own_cloud_or_with_the_switch_off(tmp_path, monkeypatch):
+def test_with_no_store_named_a_live_owner_of_any_store_refuses(tmp_path):
+    # store=None is a daemon that syncs no store (any backend but own-cloud). It still writes
+    # the shared mirror, so a live owner of ANY store refuses it (guard-7940, rb-102369).
+    _gate(store=OTHER_STORE, pid=7, host="box-1").check(tmp_path)
+    got = _refusal([tmp_path], store=None)
+    assert got and got["owner"]["pid"] == 7
+    assert got["lock"] == str(_lock_file(tmp_path, OTHER_STORE))
+
+
+@pytest.mark.parametrize("case", ["own-pid", "dead-pid", "other-host", "expired", "no-lock"])
+def test_with_no_store_named_every_doubt_still_resolves_to_start(tmp_path, case):
+    clk = Clock()
+    if case != "no-lock":
+        _gate(store=OTHER_STORE, pid=7, host="box-1", clock=clk).check(tmp_path)
+    kw = {"clock": clk, "store": None}
+    if case == "own-pid":
+        kw["pid"] = 7
+    elif case == "dead-pid":
+        kw["alive"] = lambda pid: False
+    elif case == "other-host":
+        kw["host"] = "box-2"
+    elif case == "expired":
+        clk.t += 10_000
+    assert _refusal([tmp_path], **kw) is None
+
+
+def test_off_own_cloud_the_daemon_start_check_refuses_on_an_owner_of_any_store(tmp_path, monkeypatch):
+    # A local-backend daemon syncs no store but writes the shared mirror (rb-102369): a live
+    # owner of any store refuses its start; with no owner, or with the switch off, it starts.
+    # The project root is an empty tmp dir, so only the env names roots here.
     sys.path.insert(0, str(PROJECT_ROOT))
     from mind_api.src import __main__ as dmain  # noqa: PLC0415
+    world = tmp_path / "w"
+    world.mkdir()
     monkeypatch.setenv("STORAGE_BACKEND", "local")
-    assert dmain._live_sweep_owner_refusal(PROJECT_ROOT) is None
-    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    monkeypatch.setenv("MIND_WORLD", str(world))
+    monkeypatch.setenv("MIND_META", str(tmp_path / "m-absent"))
+    monkeypatch.setattr(dmain.lifecycle, "is_pid_alive", lambda pid: True)
+    assert dmain._live_sweep_owner_refusal(tmp_path) is None
+    owner_pid = os.getpid() + 1
+    _gate(store=OTHER_STORE, pid=owner_pid, host=__import__("socket").gethostname()).check(world)
+    got = dmain._live_sweep_owner_refusal(tmp_path)
+    assert got and got["root"] == str(world) and got["owner"]["pid"] == owner_pid
     monkeypatch.setenv("OWNCLOUD_SWEEP_OWNER", "off")
-    assert dmain._live_sweep_owner_refusal(PROJECT_ROOT) is None
+    assert dmain._live_sweep_owner_refusal(tmp_path) is None
+    monkeypatch.setenv("STORAGE_BACKEND", "own-cloud")
+    assert dmain._live_sweep_owner_refusal(tmp_path) is None
+
+
+def test_the_daemon_check_reads_the_roots_its_resolver_serves_when_the_env_names_none(tmp_path, monkeypatch):
+    # A spawning shell that exported no roots must not blind the check (rb-12123): the daemon
+    # serves what its resolver reads from an agent's local-paths.conf, so the check reads it too.
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from mind_api.src import __main__ as dmain  # noqa: PLC0415
+    repo, world, meta = tmp_path / "repo", tmp_path / "w", tmp_path / "m"
+    world.mkdir()
+    meta.mkdir()
+    conf = repo / "agents" / "agent-x" / "local-paths.conf"
+    conf.parent.mkdir(parents=True)
+    conf.write_text(f"WORLD_PATH={world.as_posix()}\nMETA_PATH={meta.as_posix()}\n", encoding="utf-8")
+    for name in ("MIND_WORLD", "WORLD_PATH", "MIND_META", "META_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.setattr(dmain.lifecycle, "is_pid_alive", lambda pid: True)
+    assert dmain._live_sweep_owner_refusal(repo) is None
+    _gate(store=OTHER_STORE, pid=os.getpid() + 1, host=__import__("socket").gethostname()).check(meta)
+    got = dmain._live_sweep_owner_refusal(repo)
+    assert got and os.path.samefile(got["root"], meta)
 
 
 def test_the_daemon_start_check_refuses_on_a_live_lock_and_starts_when_it_cannot_decide(tmp_path, monkeypatch):

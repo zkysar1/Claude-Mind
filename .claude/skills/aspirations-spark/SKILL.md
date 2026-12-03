@@ -587,10 +587,10 @@ doubt between framework and domain, pick domain.
     # store whose entire purpose is measuring whether a retrieved pattern helped.
     # The sibling consumer ALREADY carries this exact predicate
     # (pre-apply-consult-gate.py:273, `d.get("goal_id") != goal_id`) — copy it,
-    # do not invent one. Verified against the live emitter (retrieve.py:2336):
-    # `goal_id` is a real top-level key, written as `effective_goal or None`, so
-    # an UNTIED retrieve.sh (no --goal) leaves it None — which correctly fails
-    # this comparison. THE STUB IS THE SAFE SHAPE AND THE POPULATED MANIFEST IS
+    # do not invent one. `goal_id` is a top-level key. An untied call does NOT
+    # leave it None: the daemon stamps the in-flight goal id on it, so a later
+    # probe PASSES this check unless it ran --read-only (guard-7420, rb-12534).
+    # THE STUB IS THE SAFE SHAPE AND THE POPULATED MANIFEST IS
     # THE HARMFUL ONE, so the `retrieved_sigs is empty` check below does NOT
     # subsume this one: it catches only the stub (measured g-115-6349 — the file
     # carried a different goal's id and was skipped ONLY because that manifest

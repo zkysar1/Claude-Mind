@@ -260,6 +260,15 @@ GOAL_KNOWN_FIELDS = frozenset({
     'outcome_note',                      # 966
     'outcome_notes',                     # 25
     'outcome_signal_source',             # 4
+    # P7 (2026-11-30). owner_ask_provenance is WRITTEN only by the add path
+    # (_goal_source.apply_owner_provenance, called by both routing twins), never by a
+    # caller: {kind: interactive|cited|question|none, session_mode}. READ by
+    # goal-flow-report.py filing_door (kind none -> the unvetted user_unproven door).
+    # owner_cites is the caller's pointer to where the owner asked (a board message or
+    # goal id), READ by the same stamp. Both 0 at introduction BY CONSTRUCTION --
+    # going-forward fields registered in the change that ships their writer (rule (a)).
+    'owner_ask_provenance',              # 0 (new)
+    'owner_cites',                       # 0 (new)
     'parent_goal',                       # 6
     'participants',                      # 2774
     'preconditions',                     # 3
@@ -274,6 +283,11 @@ GOAL_KNOWN_FIELDS = frozenset({
     # product outcome the work serves. Routing never reads it (gates/intake_route.py).
     'product_outcome',                   # 0 (new)
     'progress_note',                     # 262
+    # : the Runway Plan v4 protection class of a goal (a class name, or 'ambiguous'). WRITER:
+    # aspirations-update-goal.sh. READERS: goal-selector.py (_protect_class_of, apply_protect_floor: lifts the
+    # goal to the pool's pool_percentile score) and the bulk and class close paths (they refuse the goal).
+    # 0 at introduction BY CONSTRUCTION: the tagging unit writes it after this ships.
+    'protect_class',                     # 0
     'pull_signal',                       # 0 — NEW 2026-08-23 ().
     #   Zero observations is CORRECT, and is exactly why it was missing: this
     #   allowlist was derived 2026-08-18 from a census of keys OBSERVED on live

@@ -21,10 +21,13 @@ WHAT. Three entry points, all fail-open, none a gate:
   report             the share of compactions that landed mid-goal over a window: the
                      before/after measurement of g-353-144 outcome 2.
 
-THE FLAG HAS NO CONSUMER YET. Reading it as a ranking term in goal-selector.py is the next unit
-of g-353-144; until then it is observable and inert. The selector is the only place the bias may
-live, because a deviation from its ranking made by the LLM is an audited override (scorer
-sovereignty, g-115-2812), so nothing printed here tells the LLM to pick a different goal.
+THE CONSUMER is goal-selector.py's compaction_primer_bonus criterion (g-353-144 unit 2). It reads
+the flag through live_flag() on the reducer only and adds a soft bonus to routine and short goals.
+The criterion scores 0.0 for every goal unless the deployment's meta carries a weight for it (one
+source, rb-215), so shipping the code changes no ranking: setting that weight is the activation and
+weight 0 is the kill-switch. The selector is the only place the bias may live, because a deviation
+from its ranking made by the LLM is an audited override (scorer sovereignty, g-115-2812), so
+nothing printed here tells the LLM to pick a different goal.
 
 WHAT IT MUST NOT DO.
   * Write compact-checkpoint.yaml at the boundary. Phase -0.5c (aspirations/SKILL.md), the entry
@@ -101,6 +104,19 @@ def _unlink(path) -> bool:
 def _flag_expired(doc, now) -> bool:
     expires = _parse_ts(doc.get("expires_at"))
     return expires is None or now >= expires
+
+
+def live_flag(session_dir, now=None):
+    """The armed flag when it exists and has not expired, else None.
+
+    The ONE reader of what "armed" means for a consumer: goal-selector.py's compaction_primer_bonus
+    asks here and nowhere else decides it. An unreadable, malformed or expiry-less file reads as not
+    armed (the same rule _flag_expired applies), so a bad flag can only make the bonus vanish.
+    """
+    doc = _read_json(Path(session_dir) / FLAG_NAME)
+    if doc is None or _flag_expired(doc, now or _now()):
+        return None
+    return doc
 
 
 def read_budget(session_dir, now, max_age_s=BUDGET_MAX_AGE_S):

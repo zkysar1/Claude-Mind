@@ -41,6 +41,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 BOOKING_ENV = "BOOKED_RUN_FILE"  # test seam: an explicit booking file path
+BOOKING_RELPATH = Path("booking") / "booking.json"  # under the project root; _owner_cite reads it too
 STATE_NAME = "state.json"  # beside the booking; only this module writes it
 PLAN_ROOT = "learning-plan"  # under the world directory
 DAY_S = 86400
@@ -214,9 +215,13 @@ def plan_markdown(booking: Booking) -> str:
     return "\n".join(lines)
 
 
-def _goal(title, description, priority, outcome, blocked_by) -> dict:
+def _goal(booking: Booking, title, description, priority, outcome, blocked_by) -> dict:
+    # owner_cites: the person's ask is the booking, and the add path files a goal under
+    # an owner label as the owner's only when the cite resolves to a live booking
+    # (P7, _owner_cite); without it this goal would wait in the candidate tier.
     goal = {"title": title, "description": description, "priority": priority,
             "participants": ["agent"], "origin_signal": "user_directive",
+            "owner_cites": f"booking:{booking.key}",
             "verification": {"outcomes": [outcome], "checks": []}}
     if blocked_by:
         goal["blocked_by"] = list(blocked_by)
@@ -225,6 +230,7 @@ def _goal(title, description, priority, outcome, blocked_by) -> dict:
 
 def plan_goal(booking: Booking, plan_ref: str, blocked_by=()) -> dict:
     return _goal(
+        booking,
         PLAN_TITLE,
         f"What was asked: {booking.statement}\n\nThe plan is {plan_ref}. Rewrite its Areas "
         "section with the real areas of what was asked (three or more), each with at least one "
@@ -240,6 +246,7 @@ def plan_goal(booking: Booking, plan_ref: str, blocked_by=()) -> dict:
 def step_goal(booking: Booking, number: int, plan_ref: str, blocked_by=()) -> dict:
     # MEDIUM, not HIGH: the person's other requests during the run must still get done.
     return _goal(
+        booking,
         f"Learning step {number}: study, practise and check one area of the plan",
         f"What was asked: {booking.statement}\n\nThe plan is {plan_ref}. Pick the area whose "
         "check is untried or weakest. Study it (the web unless this home forbids it, and any files "
@@ -256,6 +263,7 @@ def step_goal(booking: Booking, number: int, plan_ref: str, blocked_by=()) -> di
 
 def skill_check_goal(booking: Booking, plan_ref: str) -> dict:
     return _goal(
+        booking,
         SKILL_CHECK_TITLE,
         f"{SKILL_CHECK_MARKER} Before studying what was asked, run `python3 ../bin/skill-check.py "
         f"status` and do what it says. Study waits for this goal.\n\nWhat was asked: "
@@ -564,7 +572,7 @@ def booking_path() -> Path:
     if override:
         return Path(override)
     import _paths  # noqa: PLC0415
-    return Path(_paths.PROJECT_ROOT) / "booking" / "booking.json"
+    return Path(_paths.PROJECT_ROOT) / BOOKING_RELPATH
 
 
 def main(argv: list | None = None) -> int:

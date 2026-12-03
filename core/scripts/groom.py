@@ -1086,6 +1086,14 @@ def cmd_verdict(args):
     if why:
         raise GroomError(RC_STALE, f"{goal_id}: {why}")
 
+    if verdict in ("merge", "close-moot", "rb-route"):
+        # : a protect_class goal is not closed moot by a groom verdict (only the goal's own
+        # executor may close it). Refused BEFORE the re-home below, which would otherwise move it first.
+        from gates.protected_close import evaluate as _protect_eval
+        protected = _protect_eval(goal, VERDICT_STATUS[verdict])
+        if protected:
+            raise GroomError(RC_INVALID, protected["message"])
+
     asps = read_aspirations(source)
     copies = live_copies(asps, goal_id)
     holder = copies[0][0].get("id") if copies else None

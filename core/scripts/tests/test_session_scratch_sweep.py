@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -418,6 +419,56 @@ def test_remove_tree_removes_a_junction_and_never_its_target(tmp_path):
     assert not os.path.lexists(tmp_path / "bare") and intact(out)
 
 
+def _read_only_like_git(path):
+    """A file the way git leaves its objects: read-only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x")
+    os.chmod(path, stat.S_IREAD)
+
+
+def _windows_refuses_read_only(monkeypatch):
+    """Windows will not unlink a read-only file (WinError 5). Say so on every OS, so these tests have
+    teeth on Linux too: a platform branch the Linux suite never takes hides its defects."""
+    real = os.unlink
+
+    def unlink(p, *a, **k):
+        if not os.lstat(p).st_mode & stat.S_IWRITE:
+            raise PermissionError(13, "[WinError 5] Access is denied", p)
+        return real(p, *a, **k)
+    monkeypatch.setattr(os, "unlink", unlink)
+
+
+def test_remove_tree_deletes_a_read_only_file_such_as_a_git_object(tmp_path, monkeypatch):
+    # git writes .git/objects/* read-only. A scratch entry holding a checkout could never be deleted, and
+    # its graveyard run never drained (5,995 errors across 5 runs, measured 2026-11-30)
+    _read_only_like_git(tmp_path / "repo" / ".git" / "objects" / "1b" / "e17ae9c9b9985092")
+    _windows_refuses_read_only(monkeypatch)
+    assert SW.remove_tree(str(tmp_path / "repo")) == []
+    assert not (tmp_path / "repo").exists()
+
+
+def test_graveyard_gc_drains_a_run_that_holds_a_git_checkout(tmp_path, monkeypatch):
+    base = tmp_path / "gy"
+    run = base / ("scratch-sweep-alpha-" + time.strftime("%Y%m%dT%H%M%S", time.gmtime(NOW - 8 * 86400)))
+    _read_only_like_git(run / "tombstones" / "sessions" / "s" / "scratch" / "rv1" / "repo" / ".git" / "objects" / "1b" / "e17a")
+    _windows_refuses_read_only(monkeypatch)
+    done = SW.gc_graveyard(base, NOW, 7, apply=True)
+    assert (done["runs"], done["errors"]) == (1, 0)
+    assert not run.exists()
+
+
+def test_remove_tree_never_clears_the_read_only_bit_of_a_link(tmp_path, monkeypatch):
+    """The retry chmods the file it could not delete, and chmod follows a link to its target: a link
+    must never get it. A regular file stands in for the link, so no symlink privilege is needed."""
+    f = tmp_path / "tree" / "link"
+    _read_only_like_git(f)
+    _windows_refuses_read_only(monkeypatch)
+    monkeypatch.setattr(SW, "_is_link", lambda p: os.path.basename(p) == "link")
+    errors = SW.remove_tree(str(tmp_path / "tree"))
+    assert any("Access is denied" in e for e in errors)
+    assert f.exists() and not f.stat().st_mode & stat.S_IWRITE
+
+
 @WINDOWS_ONLY
 def test_a_junction_root_is_never_swept_and_a_top_level_junction_is_never_walked(tmp_path):
     env = Env(tmp_path)
@@ -683,6 +734,26 @@ def test_archive_cap_keeps_what_does_not_fit(tmp_path, monkeypatch, capsys):
     v = {e["name"]: e["verdict"] for e in doc["entries"]}
     assert v == {"big-a": "archive-then-delete", "big-b": "keep-cited-no-archive"}   # oldest first
     assert "archive cap" in [e for e in doc["entries"] if e["name"] == "big-b"][0]["reason"]
+
+
+def test_an_over_cap_entry_does_not_stall_the_younger_cited_entries_behind_it(tmp_path, monkeypatch, capsys):
+    # : the cap loop added a row's bytes to the running total BEFORE testing them, so a refused row
+    # stayed in the total and every younger row after it was refused too, on every tick (a head-of-line stall).
+    env = Env(tmp_path)
+    for name, size, days in (("huge", 256 * 1024, 30), ("small-a", 32 * 1024, 20), ("small-b", 32 * 1024, 10)):
+        d = env.scratch / name
+        d.mkdir()
+        (d / "blob.bin").write_bytes(os.urandom(size))          # random: no filesystem compresses it away
+        set_age(d, days)
+    env.cite("scratch/huge and scratch/small-a and scratch/small-b")
+    small = SW.walk_entry(str(env.scratch / "small-a"))["disk_bytes"]
+    cap = 3 * small                                             # holds both small rows, never the huge one
+    assert SW.walk_entry(str(env.scratch / "huge"))["disk_bytes"] > cap
+    assert env.run(monkeypatch, "--format", "json", "--archive-cap-gib", str(cap / SW.GIB)) == 0
+    doc = json.loads(capsys.readouterr().out)
+    v = {e["name"]: e["verdict"] for e in doc["entries"]}
+    assert v == {"huge": "keep-cited-no-archive", "small-a": "archive-then-delete", "small-b": "archive-then-delete"}
+    assert "archive cap" in [e for e in doc["entries"] if e["name"] == "huge"][0]["reason"]
 
 
 # -- roots: the one home and the retired ones ---------------------------------

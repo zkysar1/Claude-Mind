@@ -1086,14 +1086,32 @@ def merge_team_state_shard(local: bytes, remote: bytes) -> bytes:
     basename-keyed _HANDLERS never registered the dynamic shard basenames, so
     ``merge_handler_for`` returned None and the backend froze peer shards on the
     both-diverged 412 -> every box saw fresh-SELF + stale-PEERS. Dispatched by
-    the path-pattern branch in ``merge_handler_for`` (g-115-2133)."""
+    the path-pattern branch in ``merge_handler_for`` (g-115-2133).
+
+    THE NEWEST WRITE WINS, judged by ``_team_state._entry_ts`` (the newer of
+    ``last_active`` and ``row_updated``), the rule every other reader of these
+    rows already uses. ``last_active`` alone was the wrong stamp once worker
+    Bodies on many boxes wrote one agent's shard: a claim writes its
+    ``in_flight_bodies`` row and stamps ``row_updated``, never ``last_active``,
+    so a copy carrying the claim TIED a peer's older copy, and the content
+    tiebreak decided (guard-1153: LWW on a stamp the mutation does not write).
+    Measured 2026-12-01 over 10.75 h of the alpha shard's store versions: 5 of
+    105 body-row writes vanished this way, each to an older copy pushed back
+    within 35 s with the same ``last_active`` (4 of the 5 byte-identical to an
+    earlier version), and the stranded-claim sweep released one of those live
+    claims 2 h later. A full tie keeps the old ``last_active`` ordering."""
     a = yaml.safe_load(local.decode("utf-8")) or {}
     b = yaml.safe_load(remote.decode("utf-8")) or {}
     if not isinstance(a, dict) or not isinstance(b, dict):
         # Non-mapping content is unexpected for a shard; fall back to the
         # content-larger blob so the result stays deterministic + commutative.
         return local if _canon(a) >= _canon(b) else remote
-    win, _ = _order_by_ts(a, b, "last_active")
+    from _team_state import _entry_ts  # lazy: an import fault stays in this handler
+    ta, tb = _entry_ts(a), _entry_ts(b)
+    if ta != tb:
+        win = a if ta > tb else b
+    else:
+        win, _ = _order_by_ts(a, b, "last_active")
     # Key order side-independent on divergence (; see merge_team_state).
     return _dump_yaml(_commutative_key_order(a, b, dict(win)))
 

@@ -109,3 +109,143 @@ def apply_default(goal):
         inferred = infer(goal.get("origin_signal"))
         if inferred is not None:
             goal["goal_source"] = inferred
+
+
+# Owner-ask provenance (P7: observed from 2026-11-30, enforced from 2026-12-01). An owner
+# head in origin_signal (infer() == "user") is a label the filer chose: any loop can write
+# user_directive. The add path stamps what IT saw at filing, BEFORE intake routing, and
+# routing parks a `none` filing as a candidate (gates/intake_route.py):
+#   interactive   the filing session's binding mode is assistant or reader, and that
+#                 binding is the filing agent's (_session_binding.binding_mode)
+#   user_context  a world filing with no agent behind it, the owner's own context
+#                 (gates.origin_signal.world_user_context, the predicate routing reads)
+#   cited         no such session, but owner_cites names a record that proves the ask
+#                 (_owner_cite.verified: a goal the owner filed on the same aspiration,
+#                 a live booking for its own aspiration, a directive the drain claimed)
+#   question      a pending_question: goal, which is an agent asking the owner
+#   none          nothing above backs the owner label
+# The stamp's `reason` says which route decided and, for `none`, why each one failed.
+# The stamp is the add path's alone: a caller-supplied owner_ask_provenance is dropped,
+# update-goal refuses to write it, and after filing an owner head enters origin_signal
+# only from an interactive session (owner_field_refusal, guard_goals_rewrite).
+INTERACTIVE_MODES = ("assistant", "reader")
+
+
+def owner_ask_provenance(goal, session_mode, cite_check=None, user_context=False):
+    """The provenance stamp for an owner-labelled goal, or None for any other goal.
+
+    `user_context` is the owner's own context exactly as intake routing reads it, and
+    `cite_check(goal)` answers whether owner_cites proves the ask (_owner_cite.check, a
+    (proves, why) pair; a bare bool reads as one with no why); the check runs only when
+    neither an interactive session nor that context decided. The stamp's `reason` says
+    which route decided and, for `none`, why each route failed."""
+    sig = str(goal.get("origin_signal") or "").strip()
+    if infer(sig) != "user":
+        return None
+    mode = (session_mode or "").strip() or None
+    if sig.startswith("pending_question:"):
+        kind, reason = "question", "a pending_question: goal, an agent asking the owner"
+    elif mode in INTERACTIVE_MODES:
+        kind, reason = "interactive", f"filed from an interactive session ({mode} mode) bound to the filing agent"
+    elif user_context:
+        kind, reason = "user_context", "a world filing with no agent behind it, the owner's own context"
+    else:
+        cited, why = _cite_result(goal, cite_check)
+        if cited:
+            kind, reason = "cited", why or "owner_cites proves the ask"
+        else:
+            kind = "none"
+            reason = (f"nothing backs the owner label: no interactive session (mode "
+                      f"{mode or 'not seen'}), not the owner's own context, "
+                      f"{why or 'owner_cites does not prove the ask'}")
+    return {"kind": kind, "session_mode": mode, "reason": _bounded(reason)}
+
+
+#: a stamp's reason is read by people, and it quotes the filer's own cite text
+REASON_MAX_CHARS = 600
+
+
+def _bounded(text) -> str:
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= REASON_MAX_CHARS else t[:REASON_MAX_CHARS - 3] + "..."
+
+
+def _cite_result(goal, cite_check):
+    """(proves, why) for the goal's owner_cites under cite_check."""
+    if not str(goal.get("owner_cites") or "").strip():
+        return False, "owner_cites is empty"
+    if cite_check is None:
+        return False, "no cite check on this path"
+    res = cite_check(goal)
+    if isinstance(res, tuple):
+        return bool(res[0]), str(res[1] or "") if len(res) > 1 else ""
+    return bool(res), ""
+
+
+def apply_owner_provenance(goal, session_mode, cite_check=None, user_context=False):
+    """Mutate `goal`: stamp owner_ask_provenance on an owner-labelled goal and drop
+    any value the caller supplied, so the stamp is never self-asserted."""
+    goal.pop("owner_ask_provenance", None)
+    prov = owner_ask_provenance(goal, session_mode, cite_check, user_context)
+    if prov is not None:
+        goal["owner_ask_provenance"] = prov
+
+
+def owner_field_refusal(field, value, session_mode, prev=None):
+    """Why update-goal may not write `field` = `value`, or None. Both update-goal twins
+    (aspirations_write.update_goal, aspirations.cmd_update_goal) call it before the lock,
+    with no `prev`. guard_goals_rewrite passes the stored origin_signal as `prev`: an
+    owner head may then be retyped as another of its own class from any session."""
+    if field == "owner_ask_provenance":
+        return ("owner_ask_provenance is the add path's reading of what it saw at filing; "
+                "update-goal never writes it (P7)")
+    if (field == "origin_signal" and infer(value) == "user"
+            and (session_mode or "").strip() not in INTERACTIVE_MODES
+            and not _same_owner_class(prev, value)):
+        return ("an owner head (user_directive, user_directed:, user-directed:, chat-goal:, "
+                "pending_question:) enters origin_signal after filing only from an "
+                "interactive session; from anywhere else, file a new goal whose owner_cites "
+                "proves the owner's ask (P7)")
+    return None
+
+
+def _same_owner_class(prev, value) -> bool:
+    """prev and value are both owner heads, and both or neither a pending_question:."""
+    p, v = str(prev or "").strip(), str(value or "").strip()
+    return (infer(p) == "user"
+            and p.startswith("pending_question:") == v.startswith("pending_question:"))
+
+
+#: what a whole-aspiration rewrite may set on a goal stored as a candidate: the tier, or a
+#: close. Every other status is a promotion, and a promotion names its promoter (P5).
+CANDIDATE_REWRITE_EXITS = ("candidate", "completed", "skipped", "expired", "superseded")
+
+
+def guard_goals_rewrite(queue_goals, new_goals, session_mode):
+    """A whole-aspiration 'goals' rewrite is an edit path too. Each goal already on the
+    queue keeps its stored stamp, a new goal keeps none of its own (add-goal routing
+    stamps it), an existing goal moves into an owner head only from an interactive
+    session (or from another owner head of its class), and a candidate never leaves the
+    tier for an open status. Mutates new_goals; returns why the rewrite is refused, or
+    None. Both update-aspiration twins call it inside the lock, before routing a new goal."""
+    stored = {g.get("id"): g for g in queue_goals or []
+              if isinstance(g, dict) and g.get("id")}
+    for g in new_goals or []:
+        if not isinstance(g, dict):
+            continue
+        prev = stored.get(g.get("id"))
+        g.pop("owner_ask_provenance", None)
+        if prev is None:
+            continue
+        if "owner_ask_provenance" in prev:
+            g["owner_ask_provenance"] = prev["owner_ask_provenance"]
+        if g.get("origin_signal") != prev.get("origin_signal"):
+            why = owner_field_refusal("origin_signal", g.get("origin_signal"), session_mode,
+                                      prev=prev.get("origin_signal"))
+            if why:
+                return f"{g.get('id')}: {why}"
+        if prev.get("status") == "candidate" and g.get("status") not in CANDIDATE_REWRITE_EXITS:
+            return (f"{g.get('id')}: a goals rewrite never moves a candidate to "
+                    f"{g.get('status')!r}; it leaves the tier through update-goal's status "
+                    f"write, which names its promoter (P5), or through a groom verdict")
+    return None

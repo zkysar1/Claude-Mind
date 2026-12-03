@@ -664,12 +664,24 @@ def test_residual_blocks_files_successor_then_citation_passes(
     assert code == 200, f"citing the live successor must pass: {body}"
 
 
+@pytest.mark.parametrize("note, status", [
+    # A free-text follow-up files its successor parked: a candidate carrier
+    # answers it ( item 2, 589897abb5).
+    ("Premises validated; verification criteria written. "
+     "No product code was written this pass.", "candidate"),
+    # The same marker inside an OUTCOME row is the row's own claim, which only a
+    # live carrier answers, so its successor files live. This arm is the control
+    # for test_residual_candidate_carrier_names_promote_and_files_no_twin.
+    ("OUTCOME 1: NOT MET \u2014 No product code was written this pass."
+     "\n\nPremises validated.", "pending"),
+], ids=["free-text", "outcome-row"])
 def test_residual_successor_is_routed_like_a_filing(
-        running_daemon, aspirations_write_module, monkeypatch):
+        running_daemon, aspirations_write_module, monkeypatch, note, status):
     """The Layer-D successor passes the routing step an add-goal filing does
     (owner directive 2026-10-28): the intake route runs on it, and with
     residual: registered as a detector-lane origin it lands attributed
-    (goal_source cycle-detector) instead of null."""
+    (goal_source cycle-detector) instead of null. Its status follows where the
+    marker sits (589897abb5), and the route keeps that status."""
     _, port = running_daemon
     _seed_goal(port)
     _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
@@ -681,10 +693,7 @@ def test_residual_successor_is_routed_like_a_filing(
         routed.append(dict(goal))
 
     monkeypatch.setattr(aspirations_write_module, "_route_new_goal", _spy)
-    code, _ = _update_goal(
-        port, "g-001-50", "outcome_note",
-        "Premises validated; verification criteria written. "
-        "No product code was written this pass.")
+    code, _ = _update_goal(port, "g-001-50", "outcome_note", note)
     assert code == 200
     code, body = _update_goal(port, "g-001-50", "status", "completed")
     assert code == 400
@@ -693,7 +702,7 @@ def test_residual_successor_is_routed_like_a_filing(
     assert [g["id"] for g in routed] == [err["filed_successor_id"]]
     assert routed[0]["origin_signal"] == "residual:g-001-50"
     assert routed[0]["goal_source"] == "cycle-detector"
-    assert routed[0]["status"] == "pending"
+    assert routed[0]["status"] == status
 
 
 def test_residual_override_header_passes(running_daemon,
@@ -822,10 +831,12 @@ def test_residual_refusal_does_not_persist_refused_companion(
 def test_residual_candidate_carrier_names_promote_and_files_no_twin(
         running_daemon, aspirations_write_module, monkeypatch):
     """ outcome 3, end to end against the REAL gate: the only cited
-    carrier is a CANDIDATE (not live), so the close stays refused, the refusal
-    detail names the groom promote exit, and Layer D files NO twin of the
-    candidate. The control is the test above: the same note citing nothing
-    still files its successor."""
+    carrier is a CANDIDATE (not live) and the marker sits inside an OUTCOME row,
+    so the close stays refused, the refusal detail names the groom promote exit,
+    and Layer D files NO twin of the candidate. A free-text marker no longer
+    refuses here: a candidate carrier answers it since 589897abb5 (g-115-16777
+    item 2). The control is test_residual_successor_is_routed_like_a_filing
+    [outcome-row]: the same row citing nothing files its successor."""
     project_root, port = running_daemon
     _seed_goal(port)
     _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
@@ -837,8 +848,8 @@ def test_residual_candidate_carrier_names_promote_and_files_no_twin(
     assert _read_goal_field(project_root, "g-001-60", "status") == "candidate"
     code, _ = _update_goal(
         port, "g-001-50", "outcome_note",
-        "Premises validated; verification criteria written. No product code "
-        "was written this pass. Residual carried by g-001-60.")
+        "OUTCOME 1: NOT MET \u2014 No product code was written this pass. "
+        "Residual carried by g-001-60.\n\nPremises validated.")
     assert code == 200
 
     code, body = _update_goal(port, "g-001-50", "status", "completed")

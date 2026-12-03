@@ -119,6 +119,21 @@ def test_text_from_a_file_arrives_byte_exact(running_daemon, tmp_path):
     assert _stored(project_root, carrier)[0]["text"] == HARD_TEXT  # the trailing newline is not part of it
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the /c/... argument shape exists only under Git Bash on Windows")
+def test_text_from_a_file_given_as_an_msys_path_is_read(running_daemon, tmp_path):
+    # _env sets MSYS_NO_PATHCONV=1, the shape the loop runs in, so Git Bash hands python the /c/...
+    # spelling unconverted and Windows python alone would read it as C:\c\... (rb-12388).
+    project_root, port = running_daemon
+    carrier = _seed_goal(project_root, port)
+    payload = tmp_path / "g-115-15631-outcome.txt"
+    payload.write_bytes((TEXT + "\n").encode("utf-8"))
+    drive, rest = os.path.splitdrive(str(payload.resolve()))
+    msys = "/" + drive.rstrip(":").lower() + rest.replace("\\", "/")
+    rc, _, err = _append(project_root, carrier, "--from-goal", FROM, "--text-file", msys)
+    assert rc == 0, f"exit {rc}: {err}"
+    assert _stored(project_root, carrier)[0]["text"] == TEXT
+
+
 def test_text_from_stdin_arrives_byte_exact(running_daemon):
     project_root, port = running_daemon
     carrier = _seed_goal(project_root, port)

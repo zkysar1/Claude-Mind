@@ -265,6 +265,12 @@ VALID_INTENDED_AGENTS = _valid_intended_agents()
 # the daemon (aspirations_write.py) and this fallback path call ONE
 # implementation. Convention: core/config/conventions/goal-schemas.md.
 from _goal_source import VALID_GOAL_SOURCES, apply_default as _apply_goal_source_default  # noqa: E402
+from _goal_source import apply_owner_provenance as _apply_owner_provenance  # noqa: E402
+from _goal_source import owner_field_refusal as _owner_field_refusal  # noqa: E402
+from _goal_source import guard_goals_rewrite as _guard_goals_rewrite  # noqa: E402
+from _goal_source import INTERACTIVE_MODES as _OWNER_INTERACTIVE_MODES  # noqa: E402
+import _owner_cite  # noqa: E402
+import _session_binding  # noqa: E402
 
 # Re-exported from gates.defer_classifier — that module is the daemon-safe
 # single source of truth for the prefix list and the narrative-classifier
@@ -1473,11 +1479,51 @@ def _find_asp_in_items(items: list, asp_id: str) -> tuple[int, dict] | None:
 def _route_new_goal(goal: dict, source: str) -> None:
     """CLI twin of aspirations_write._route_new_goal (guard-2323 parity): route a
     goal this script mints directly exactly as the daemon's add-goal pipeline
-    routes one — the intake decision, then the goal_source default."""
+    routes one — the owner-ask provenance (P7) FIRST, because intake routing reads it,
+    then the intake decision and the goal_source default. This process's own
+    MIND_SID is the filing session here."""
+    from gates.origin_signal import world_user_context  # noqa: PLC0415
+    agent = os.environ.get("MIND_AGENT", "").strip() or None
+    _apply_owner_provenance(goal, _cli_session_mode(),
+                            cite_check=_cli_owner_cite_check(source),
+                            user_context=world_user_context(source, agent))
     _intake_route_apply(goal, config=_intake_route_config(CORE_ROOT.parent, WORLD_DIR),
-                        source=source,
-                        agent_name=os.environ.get("MIND_AGENT", "").strip() or None)
+                        source=source, agent_name=agent)
     _apply_goal_source_default(goal)
+
+
+def _cli_session_mode():
+    """This process's session binding mode when bound to MIND_AGENT, else None (P7)."""
+    return _session_binding.binding_mode(
+        os.environ.get("MIND_SID", ""), CORE_ROOT.parent,
+        agent=os.environ.get("MIND_AGENT", "").strip() or None)
+
+
+def _cli_owner_cite_check(source: str, asp_id=None):
+    """The daemon's _owner_cite_check, over this script's stores (P7): a (proves, why)
+    pair. A goal or booking cite binds to the store the goal is filed into and to its
+    aspiration (asp_id, else the one the goal's id names); a prompt cite to the log of
+    this process's session (MIND_SID) when that session is bound to MIND_AGENT."""
+    store = AGENT_DIR if source == "agent" else WORLD_DIR
+
+    def check(goal):
+        session = _session_binding.session_dir(
+            os.environ.get("MIND_SID", ""), CORE_ROOT.parent,
+            agent=os.environ.get("MIND_AGENT", "").strip() or None)
+        return _owner_cite.check(goal, project_root=CORE_ROOT.parent, store_dir=store,
+                                 asp_id=asp_id, session_dir=session)
+    return check
+
+
+def _cli_owner_proof(goal, cites) -> bool:
+    """The daemon's _owner_proof (P5): an agent's promoted_by owner is the owner's when
+    this process is the owner's interactive session, or when a cite names a goal the
+    owner filed whose title or description names this goal (_owner_cite.names_goal)."""
+    if (_cli_session_mode() or "") in _OWNER_INTERACTIVE_MODES:
+        return True
+    from _paths import agents_root
+    return _owner_cite.names_goal(goal.get("id"), cites, world_dir=WORLD_DIR,
+                                  agents_root=agents_root())
 
 
 def _file_unblock_under_existing_lock(items: list, original_goal_id: str,
@@ -1759,6 +1805,14 @@ def cmd_update_asp_field(args):
             sys.exit(1)
         idx = result[0]
         asp = items[idx]
+        if field == "goals":
+            # P7: twin of the daemon's whole-aspiration rewrite check, same helper.
+            owner_refusal = _guard_goals_rewrite(
+                [g for a in items for g in (a.get("goals") or [])], value,
+                _cli_session_mode())
+            if owner_refusal:
+                print(f"REFUSED: {owner_refusal}", file=sys.stderr)
+                sys.exit(1)
         asp[field] = value
         items[idx] = asp
         _write_live_under_lock(items, f"update-asp-field {asp_id} {field}")
@@ -1869,6 +1923,15 @@ def cmd_update_goal(args):
                 file=sys.stderr,
             )
             sys.exit(1)
+
+    # OWNER-ASK REFUSALS (P7). CLI twin of the daemon's refusal in
+    # _run_update_goal_gates, through the same helper: never the stamp, and an owner
+    # head enters origin_signal after filing only from an interactive session.
+    _owner_refusal = _owner_field_refusal(
+        field, value, _cli_session_mode() if field == "origin_signal" else None)
+    if _owner_refusal:
+        print(f"REFUSED: {_owner_refusal}", file=sys.stderr)
+        sys.exit(1)
 
     # skip_kind MEMBERSHIP REFUSAL (). CLI twin of the daemon's
     # refusal: cmd_cycles reads any kind but 'failed' as a skip that is not
@@ -2481,7 +2544,8 @@ def cmd_update_goal(args):
                         goal, _cc_evidence, companion_progress,
                         _ct_owner_context(
                             args.source,
-                            os.environ.get("MIND_AGENT", "").strip()))
+                            os.environ.get("MIND_AGENT", "").strip()),
+                        owner_proof=_cli_owner_proof)
                     if _pc_err:
                         print(_pc_err, file=sys.stderr)
                         sys.exit(1)
@@ -2529,6 +2593,14 @@ def cmd_update_goal(args):
         # Keep this guard on ONE line: test_iteration_close_override_forwarding
         # finds status branches with a line-anchored regex, and a wrapped
         # `if (field ...` guard is invisible to it (, 2026-09-26).
+        #  (twin of the daemon's Layer 0d, guard-742): a protect_class goal is not closed moot by this
+        # CLI path (the rb-428 sweeps). It carries no caller session, so every moot close of one is refused.
+        if field == "status" and value in ("skipped", "superseded", "expired"):
+            from gates.protected_close import evaluate as _protect_eval
+            _protected = _protect_eval(goal, value)
+            if _protected:
+                print(f"BLOCKED: {_protected['message']}", file=sys.stderr)
+                sys.exit(1)
         if field == "status" and value == "superseded" and goal.get("status") != "candidate":
             print(f"BLOCKED: Cannot set status=superseded directly on {goal_id}. "
                   f"Pick the route that matches what is true: "

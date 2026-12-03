@@ -1598,6 +1598,21 @@ def test_a_marked_lesson_still_needs_a_domain_applies_to(applies_to, shown) -> N
     assert _counts3(_shown(lessons=[_filed_lesson(applies_to=applies_to)]))[2] == shown
 
 
+def test_a_lesson_filed_in_assistant_mode_is_shown_and_no_other_kind_gains_the_source() -> None:
+    """: a lesson with source assistant-session in a category outside the allowlist reached
+    the bundle as present 1, exported 0. The same turn's guardrail carried autonomous-research."""
+    lesson = _filed_lesson(source="assistant-session", category="field-notes")
+    assert _counts3(_shown(lessons=[_filed_lesson()]))[2] == 1, "positive control"
+    assert kp.is_resident_authored("lesson", lesson) is True
+    assert _counts3(_shown(lessons=[lesson]))[2] == 1
+    assert kp.is_resident_authored("guardrail", _filed_guardrail(source="assistant-session")) is False
+    assert kp.is_resident_authored("hypothesis", _filed_hypothesis(source="assistant-session", position="formed by the loop")) is False
+    # the other legs of the gate still apply to it
+    assert _counts3(_shown(lessons=[{**lesson, "applies_to": "framework"}]))[2] == 0
+    assert _counts3(_shown(lessons=[{**lesson, "failure_lesson": "Planted by g-12-3."}]))[2] == 0
+    assert _counts3(_shown(lessons=[{**lesson, "category": ""}]))[2] == 0
+
+
 def test_a_member_edit_successor_of_a_resident_guardrail_stays_shown() -> None:
     """The applier retires the rule the member corrected and adds a ``member-edit`` successor in
     the same category. It is the member's own words, so a goal id in them does not hide it

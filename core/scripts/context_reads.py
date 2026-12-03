@@ -66,10 +66,12 @@ PARTIAL_PREFIX = "#partial:"
 # local file read (). Contract in the CLI's PROVENANCE_PREFIX block.
 PROVENANCE_PREFIX = "#prov:"
 
-PROVENANCE_KINDS = ("url", "search", "node", "board", "retrieval", "retrieval-auto")
+PROVENANCE_KINDS = ("url", "search", "node", "board", "retrieval", "retrieval-auto", "repo")
 
 # Kinds that count as the agent having actually consulted something.
-# `retrieval-auto` is excluded by construction (guard-1760).
+# `retrieval-auto` is excluded by construction (guard-1760). So is `repo`, a whole git or gh
+# read of a code-hosting source (): it lets a Q4 citation pass, and it is not a
+# consultation of the stores the retrieval pulse asks about.
 DELIBERATE_RETRIEVAL_KINDS = ("url", "search", "node", "board", "retrieval")
 
 DEFAULT_PULSE_THRESHOLD = 15
@@ -734,18 +736,36 @@ def run_retrieval_pulse(scope: Scope, session_id=None, threshold=None,
     return (1, "", "")
 
 
+def _repo_value_path(value: str) -> str:
+    """The repo-relative path inside a `repo` provenance value, or "" when it has none.
+
+    `rev:path` and `owner/name/path` carry one; a URL names a resource, not a path
+    (g-115-15757).
+    """
+    head, sep, tail = value.partition(":")
+    if sep and not tail.startswith("//"):
+        return tail
+    if not sep and value.count("/") >= 2:
+        return value.split("/", 2)[2]
+    return ""
+
+
 def run_provenance_check(scope: Scope, query: str, session_id=None,
                          quiet: bool = False) -> Result:
     """provenance-check: exit 0 = retrieved this session, 1 = not.
 
     Accepts a URL, a file path, or a tree-node key. File paths are answered
-    from the SAME full/partial sets the read tracker already maintains.
+    from the SAME full/partial sets the read tracker already maintains. A whole
+    git or gh read (kind `repo`, recorded as `rev:path`) is also answered by its
+    bare repo-relative path, exactly: a file name alone does not match.
     """
     query = query.strip()
     hits = []
+    repo_path = query.replace("\\", "/")
+    repo_path = repo_path[2:] if repo_path.startswith("./") else repo_path
 
     for kind, ts, value in read_provenance(scope, session_id=session_id):
-        if value == query:
+        if value == query or (kind == "repo" and repo_path and _repo_value_path(value) == repo_path):
             hits.append((kind, ts, value))
 
     # File-path lane: a tracked path is provenance too, recorded by the Read hook.

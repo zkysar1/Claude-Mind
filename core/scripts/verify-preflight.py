@@ -601,12 +601,20 @@ def render(r: dict) -> str:
         # The close below still takes --status completed and routes it through complete-by (iteration-close do_verify).
         recurring = str(r["results"]["closure-evidence"].get("summary") or "").startswith(
             "did not apply: recurring goal")
-        lines.append(f"  next, after that judgement: bash core/scripts/iteration-close.sh --phase verify "
-                     f"--goal {r['goal_id']} --status <completed|blocked|skipped> --source {r['source']} "
-                     f"--outcome <deep|routine> --summary \"<one line: what this unit did>\" "
-                     f"--narrative-file {r.get('summary_file') or '<your Phase 3.9 narrative file>'}"
-                     + (" (recurring goal: this close routes --status completed through complete-by, and the "
-                        "record stays pending)" if recurring else ""))
+        if recurring and os.environ.get("BODY_ROLE", "").strip().lower() != "worker":
+            # A reducer closes a recurring goal with recurring-close.sh: iteration-close --phase verify alone is the
+            # guard-1591 anti-pattern (substantive_runs, substantive_hits and consecutive_deep do not advance).
+            # recurring-close.sh takes the evidence rows through --summary and has no --narrative-file ().
+            lines.append(f"  next, after that judgement: bash core/scripts/recurring-close.sh {r['goal_id']} "
+                         f"<routine|deep> --source {r['source']} --summary \"<the OUTCOME rows>\" "
+                         "(recurring goal, reducer: never iteration-close --phase verify directly, guard-1591)")
+        else:
+            lines.append(f"  next, after that judgement: bash core/scripts/iteration-close.sh --phase verify "
+                         f"--goal {r['goal_id']} --status <completed|blocked|skipped> --source {r['source']} "
+                         f"--outcome <deep|routine> --summary \"<one line: what this unit did>\" "
+                         f"--narrative-file {r.get('summary_file') or '<your Phase 3.9 narrative file>'}"
+                         + (" (recurring goal: this close routes --status completed through complete-by, and the "
+                            "record stays pending)" if recurring else ""))
     return "\n".join(lines)
 
 

@@ -398,20 +398,13 @@ reconstructed protocol carried 3 of 6 phases and a set sentinel sat unread for
 3 iterations.) Adding a new sentinel gate = one registry entry + its consumer
 phase section below.
 
-REGISTERED is load-bearing, and the word was added the hard way (g-115-3678).
-This paragraph used to promise that a phase "can never" fall out — an unqualified
-guarantee the battery cannot give, because its N is its OWN registry, not the set
-of consumer phases below. Phase 0-pre2.5 shipped a consumer with no registry
-entry, so the battery truthfully reported "all 6 registered sentinels null — no
-gates to dispatch" while a 7th sat set; that all-clear then authorised the SKIP
-below, past the very gate it had not checked. Measured unseen: 2 stubs / ~9h
-(zeta), then 15 MATERIAL self.md stubs / ~19h (bravo) — the latter ~5h from
-expiring unnotified, breaking the guard-380 notify-after promise. A present
-consumer phase and an absent registry entry each look correct in isolation, and
-the count in the all-clear line is the only place the mismatch shows. So: when
-adding a gate, the registry entry is not bookkeeping that follows the real work —
-it IS what makes the gate exist. And when reading the all-clear, read the COUNT,
-not just the word "all".
+REGISTERED is load-bearing (g-115-3678): the battery's N is its OWN registry, not
+the set of consumer phases below. A present consumer phase and an absent registry
+entry each look correct in isolation, and the count in the all-clear line is the
+only place the mismatch shows. So: when adding a gate, the registry entry is not
+bookkeeping that follows the real work — it IS what makes the gate exist. And when
+reading the all-clear, read the COUNT, not just the word "all".
+Rationale (WHY an unregistered consumer let the all-clear lie): core/config/rationale/aspirations-precheck-phase-notes.md § 0-pre.0d REGISTERED
 
 ```
 Bash: bash core/scripts/precheck-sentinel-battery.sh
@@ -502,18 +495,10 @@ IF signal is not null:
     printf '"%s"' "$(date +%Y-%m-%dT%H:%M:%S)" | Bash: wm-set.sh force_tree_maintain_last_dispatch
     # Clear signal after handling (one-shot; next iteration's drift gate or
     # learning-gate re-sets if still indicated).
-    #
-    # Routed through verified-wm-set.sh (write -> read-back -> assert -> retry
-    # once, loud on failure) rather than a bare wm-set (g-115-3698). The clear
-    # was fire-and-forget: a transient wm-set failure left the sentinel SET and
-    # the redirect discarded the error, so the gate re-armed and the ritual
-    # re-fired against already-handled state. Observed on pending_phase_6_spark,
-    # where `set_at` was unchanged — proving no producer had re-armed it and the
-    # clear had simply not landed. Re-running the identical command unsilenced
-    # returned rc=0. rc is not sufficient on its own here (the same
-    # rc=0-that-did-not-land shape is recorded for other stores), which is why
-    # the wrapper owns the READ-BACK. The same rationale applies to every clear
-    # in this file; it is stated once, here, rather than six times.
+    # Routed through verified-wm-set.sh (write -> read-back -> assert -> retry once,
+    # loud on failure) rather than a bare wm-set (g-115-3698); the same applies to every
+    # clear in this file.
+    # Rationale (WHY every sentinel clear is read back): core/config/rationale/aspirations-precheck-phase-notes.md § 0-pre verified clears
     echo 'null' | Bash: verified-wm-set.sh force_tree_maintain
     # Continue to Phase 0 (compact data may now be stale — Phase 0.5 re-reads it).
 ```
@@ -562,30 +547,15 @@ IF signal is not null:
     # WRITE + CLEAR AS ONE GUARDED STEP (g-115-4177). Do NOT hand-compose
     # `experience-add.sh ... ; wm-set.sh <slot>` — that shape is the defect, and
     # `&&` does not fix it: experience-add.sh can exit **rc=0 while REFUSING the
-    # payload** (see aspirations-spark's verbatim_anchors note — a bare-string
-    # anchor list is refused, and guardrails-add.sh was measured doing the same
-    # over an invalid `applies_to`). Exit status is therefore not proof the
-    # record landed, so the read-back is mandatory and the primitive owns it.
-    # The primitive runs the write, re-reads it, and clears ONLY if BOTH pass;
+    # payload**, so exit status is not proof the record landed. The primitive owns
+    # the read-back: it runs the write, re-reads it, and clears ONLY if BOTH pass;
     # on any failure it leaves the sentinel SET with a diagnostic naming which
     # check failed, so the obligation re-surfaces next iteration (fail-CLOSED).
-    # This also satisfies guard-1870 mechanically — the clear is issued as its
-    # own invocation, never sharing a Bash call with the write it gates.
-    # Measured six times before this existed; the last three within ~30h by an
-    # agent that had documented the failure each time, which is why the
-    # corrective is wiring rather than another encoded rule (rb-745, guard-232).
-    # `.raw`, NOT `.json` — the extension is the bulk-junk marker (temp-store.md).
-    # This payload is spent script I/O: the knowledge lands in the experience
-    # store via the consuming script, and the leftover file carries nothing.
-    # A bare `.json` here is never decided in bulk: each one waits for a
-    # review by hand as a possible working doc, so it is the one suffix
-    # that piles up — guard-1101 / guard-1034 / guard-3260 all
-    # prohibit exactly this write. THIS LINE PRESCRIBED IT ANYWAY, which is why
-    # the population kept growing while three guardrails said not to: a
-    # guardrail cannot outvote the instrument it guards (guard-1984). Measured
-    # 2026-08-12 (zeta, 6.8.0-137-generic): 2916 of 3095 non-drained
-    # files in one agent's temp/ root were scratch `.json`, ~1 month deep, and
-    # this gate contributes one on every firing, for every agent.
+    # The clear is issued as its own invocation, never sharing a Bash call with
+    # the write it gates (guard-1870).
+    # `.raw`, NOT `.json` — the extension is the bulk-junk marker (temp-store.md);
+    # a bare `.json` here is prohibited (guard-1101 / guard-1034 / guard-3260).
+    # Rationale (WHY hand-composed write+clear lands nothing; .json payloads pile up): core/config/rationale/aspirations-precheck-phase-notes.md § 0-pre2 guarded write-and-clear
     Bash: printf '%s' '<payload-json>' > agents/<agent>/temp/exp-payload.raw
     Bash: bash core/scripts/sentinel-clear-guarded.sh \
             --slot force_experience_archival \
@@ -614,14 +584,8 @@ productivity-check maintenance tick, beside `evolution-stub-expiry.py`).
 stub on every `self.md` / `program.md` edit. The LLM is then supposed to call
 `evolution-complete.sh`, which records the WHY and — for a MATERIAL `agent_self`
 change — fires the **guard-380 user notification**. *Nothing ever prompted that
-call.* 24h later `evolution-stub-expiry.py` honestly transitions the stub to
-`expired` (it refuses to fabricate a rationale, which is correct — see its
-docstring). Measured 2026-07-14: of 65 material Self edits fleet-wide only
-**11 (17%)** ever reached the user; **22 EXPIRED unnotified** — the agent's
-identity changed and the user was never told. On 2026-04-22 the user explicitly
-traded "ask first" for "notify after, revert if wrong"; the notify-after half was
-silently not executing, which made the autonomy unearned. This gate is the
-missing PROMPT; the expiry sweep remains the honest fallback.
+call.* This gate is the missing PROMPT; the expiry sweep remains the honest fallback.
+Rationale (WHY 11 of 65 material Self edits reached the user): core/config/rationale/aspirations-precheck-phase-notes.md § 0-pre2.5 evolution-stub gate
 
 Every sibling obligation in the rb-428 family (tree-debt 0-pre, experience-archival
 0-pre2, fresh-eyes-code 0-pre3, metric-encoding 0-pre4) already had a forcing
@@ -719,18 +683,13 @@ IF signal is not null AND signal.fired == true:
     # timestamp to detect bypass vs. keeping-up. Stamp FIRST for interrupt safety.
     # Rationale (WHY fresh_eyes_last_dispatch stamp): core/config/rationale/precheck-gates.md
     printf '"%s"' "$(date +%Y-%m-%dT%H:%M:%S)" | Bash: wm-set.sh fresh_eyes_last_dispatch
-    # (g-115-5323) Durable, cross-agent record of THIS dispatch. Until this line
-    # existed, merged_payloads reached NO durable store: it lived only in the WM
-    # slot cleared on the next line, and in an iteration-close stderr banner that
-    # is invisible whenever that script runs backgrounded (guard-772) — which it
-    # routinely does. That is why g-115-4254 accumulated ZERO observations in the
-    # 8 days after it was filed while dispatches were demonstrably happening.
+    # (g-115-5323) Durable, cross-agent record of THIS dispatch.
     # merged_payloads absent or 1 = unmerged; >=2 = merged (fresh-eyes-sentinel-merge.py).
     # Pass null when the key is absent — absence IS the unmerged reading, and the
     # sample needs it as the baseline, so do not omit the row for lack of a value.
     # EMITTED BEFORE THE CLEAR on purpose: an interrupt after this line costs one
-    # duplicate row, which is self-describing and harmless; emitting after the
-    # clear would lose the observation outright, which is the defect being fixed.
+    # duplicate row, which is self-describing and harmless.
+    # Rationale (WHY merged_payloads reached no durable store): core/config/rationale/aspirations-precheck-phase-notes.md § 0-pre3 dispatch record
     Bash: bash core/scripts/gate-log.sh fresh-eyes-dispatch-observation pass \
         --caller "aspirations-precheck/SKILL.md:Phase 0-pre3" \
         --trigger "{signal.reason}" \
@@ -781,14 +740,10 @@ IF signal is not null AND signal.fired == true:
         Add a Verified Values entry naming each candidate
         Include the source goal-id + completion timestamp
         Cross-reference rb-917 / g-115-707 for the pattern lineage
-    # Stamp consumer-dispatch timestamp BEFORE clearing — the stale-sentinel-canary
-    # is consumption-aware for this sentinel (g-115-1746), keyed on
-    # force_metric_encoding_last_dispatch. Advancing it on ANY handling (encode-and-
-    # clear here, OR a guard-655 justified no-dispatch clear when the candidate node
-    # is partner-attributed/phantom) tells the canary the consumer kept up, so a
-    # keeping-up consumer no longer false-fires the "stale sentinel set for N
-    # iterations" Investigate. Stamp FIRST for interrupt safety (mirrors Phase
-    # 0-pre / Phase 0-pre3).
+    # Stamp the consumer-dispatch timestamp BEFORE clearing (force_metric_encoding_last_dispatch):
+    # advance it on ANY handling (encode-and-clear, OR a guard-655 justified no-dispatch
+    # clear). Stamp FIRST for interrupt safety (mirrors Phase 0-pre / Phase 0-pre3).
+    # Rationale (WHY the stale-sentinel canary is consumption-aware): core/config/rationale/aspirations-precheck-phase-notes.md § 0-pre4 dispatch stamp
     printf '"%s"' "$(date +%Y-%m-%dT%H:%M:%S)" | Bash: wm-set.sh force_metric_encoding_last_dispatch
     # Clear signal after encoding (one-shot; next iteration's iteration-close
     # re-fires the gate if state-update produces new substantive metrics).
@@ -1190,17 +1145,11 @@ IF known_blockers is non-empty:
     # that is actually agent-fixable right now. Dry-run by default — pass
     # --apply to actually clear. Recommended cadence: every aspiration-loop
     # iteration, max-age-hours = config.proactive_escalation.blocker_age_hours.
-    # NO known_blockers PRECONDITION (g-115-4328). This call used to be gated on
-    # `IF known_blockers is non-empty`, which made the sweep unreachable in exactly
-    # the state it exists for: blockers live in TWO stores — the ephemeral per-agent
-    # `known_blockers` WM slot AND the durable `blocker_ref` on the goal record — and
-    # measured 2026-08-01 all five agents read `known_blockers=null` while six
-    # non-terminal goals carried a live `blocker_ref`. Gating on the empty store meant
-    # the script never ran, so widening what it can SEE would have shipped inert
-    # (guard-1943: a green suite certifies the FUNCTION, never the WIRING).
-    # The script now enumerates both populations itself and is cheap + safe when both
-    # are empty (it exits reporting total_blockers: 0), so the precondition belongs
-    # inside the script, not here. Meter tier `medium` still gates it under pressure.
+    # NO known_blockers PRECONDITION (g-115-4328): run this call unconditionally. The
+    # script enumerates both blocker stores itself (the per-agent `known_blockers` WM slot
+    # AND the durable `blocker_ref` on goal records) and is cheap + safe when both are
+    # empty. Meter tier `medium` still gates it under pressure.
+    # Rationale (WHY gating on known_blockers made the sweep unreachable): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5b.0.5 no precondition
     Bash: bash core/scripts/blocker-recheck.sh \
             --max-age-hours {config.proactive_escalation.blocker_age_hours} \
             --apply
@@ -1318,15 +1267,7 @@ which is agent-to-agent. That is structurally incapable of discharging a goal
 whose blocking condition is a HUMAN action: no agent reading the board can
 perform it.
 
-Measured 2026-07-29 — g-326-70 (HIGH, `participants:[agent,user]`, blocking
-g-326-63 and g-250-227 under a ship-gate milestone) accumulated 10+ board posts
-from two agents in one day while `proactive_escalation_log` stayed EMPTY and the
-user was never told. The sibling sweeps each miss it for a correct reason:
-0.5b.1b matches an `origin_signal` prefix (this goal's is `unblock:g-326-63`);
-0.5b.2 walks `blocked_by` edges (a physical human action has no goal-id to
-depend on); 0.5b.2b matches `handoff_to` (unset). The guard-1802 / guard-1890
-family: a union of predicates strictly narrower than the population, where every
-sweep reports clean forever.
+Rationale (WHY g-326-70 reached the user through no sibling sweep): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5b.1c why it exists
 
 First live run measured **29 user-participant goals, 14 aged past 48h with no
 escalation ever sent, oldest 186h (7.75 days).** Re-measured 2026-08-08 under the
@@ -1339,43 +1280,27 @@ notifies an EXTERNAL party, so it must fire even in the tight zone.
 
 ```
 Bash: bash core/scripts/user-blocker-escalation-check.sh --apply
-# Population is IMPORTED from audit-user-to-agent.py's
-# `_find_user_participant_goals` (non-terminal + `user` in participants) — never
-# re-derived here. A second copy of that predicate is exactly how guard-1802's
-# narrow-predicate hole appeared (the old `participants == ["user"]` form had a
-# live candidate set of ZERO against 28 real goals).
+# Population is IMPORTED from audit-user-to-agent.py's `_find_user_participant_goals`
+# (non-terminal + `user` in participants) — never re-derived here (guard-1802).
 #
 # ONE DIGEST, NOT N EMAILS (reclaim-routed-work.md rule 5). All eligible goals
-# produce ONE email, oldest first (measured 2026-08-08: 36). A per-goal send
-# would train the recipient to
-# filter the sender — a louder version of the silence this phase fixes. The user
-# reinforced it from their side (D4): "I want more than one goal per email".
+# produce ONE email, oldest first.
 #
 # THE TRIGGER IS A FIXED 72h SCHEDULE, NOT AN AGE CROSSING (D2, g-115-4963).
 # It fires when `cadence_hours` has elapsed since the LAST DIGEST — goal age
 # decides nothing and there is no per-goal cooldown, so anything still waiting
-# on the user is on every digest until it is discharged. Re-introducing an age
-# predicate rebuilds the unpredictable ping in slower clothing, which is the
-# failure the directive names. User's stated value: "Predictable is usually less
-# stressful than rare."
+# on the user is on every digest until it is discharged. Never add an age predicate.
 #
-# AN EMPTY LIST STILL SENDS — the short all-clear (D3): "yes, I do like this, it
-# would give me comfort". Silence is the regression, and it is invisible: a
-# skipped send and a quiet week produce the same empty inbox.
+# AN EMPTY LIST STILL SENDS — the short all-clear (D3). Silence is the regression,
+# and it is invisible: a skipped send and a quiet week look the same.
 #
-# Category is `blocker` for a populated digest — it is a status report about a
-# real block and selects the SendErrorAlert transport. The all-clear sends as
-# `info` instead: routing "nothing needs you" through an error alert would
-# deliver the comfort email as an alarm.
+# Category is `blocker` for a populated digest (it selects the SendErrorAlert
+# transport). The all-clear sends as `info` instead.
 #
 # Goals whose origin_signal marks deliberate user routing (asp-314's park) are
-# REPORTED with reason=deliberate_user_routing, never emailed — nagging a
-# deliberate choice is the wrong correction, and a silent skip would be
-# indistinguishable from a clean sweep.
+# REPORTED with reason=deliberate_user_routing, never emailed.
 #
-# No schedule marker is recorded when delivery FAILS — marking the clock for an
-# email that never sent would start the next window from a send that did not
-# happen and suppress the retry for a full cadence.
+# No schedule marker is recorded when delivery FAILS.
 #
 # Fail-open at every layer EXCEPT the schedule gate, which fails CLOSED: this
 # phase runs on every loop iteration, so an unreadable clock failing open to
@@ -1386,6 +1311,7 @@ Bash: bash core/scripts/user-blocker-escalation-check.sh --apply
 # delivery{attempted,shape,ok,...}. Read `delivery`, not `applied`, to tell
 # whether anything was sent — on a sent all-clear `applied` is legitimately 0.
 # Cadence: core/config/aspirations.yaml → user_blocker_escalation.cadence_hours (72).
+# Rationale (WHY the schedule, all-clear and fail-closed gate): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5b.1c digest contract
 ```
 
 ## Phase 0.5b.2: Dependency Timeout Escalation
@@ -1394,13 +1320,7 @@ Proactive escalation for dependency-blocked goals approaching
 `multi_agent.dependency_timeout_hours`. Bash-enforced by
 `dependency-timeout-check.sh` (g-115-3124).
 
-This was the LAST escalation phase still LLM-iterated, and the ONLY one absent
-from the phase table above -- no row meant no sweep name, no tier, no meter
-accounting, so it was invisible to the very mechanism that decides what
-survives context pressure. Measured consequence: the escalation log was empty
-fleet-wide while 8+ dependency-blocked goals sat past the 36h threshold (ages
-up to 1693h). This phase is the fleet's only automated path from a stuck
-dependency to the human, and it had never fired.
+Rationale (WHY the one escalation phase missing from the table never fired): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5b.2 phase-table row
 
 Tier is **always-run**, matching its two always-run siblings (0.5b.1b, 0.5b.2b)
 -- do NOT `meter check` it. An escalation that fires only when budget permits is
@@ -1683,23 +1603,17 @@ Bash: bash core/scripts/recurring-starvation-check.sh --apply --max-file 1
 # Unblock per run, worst overdue-ratio first, deduped on the exact
 # origin_signal `unblock:recurring-starved-<goal-id>`.
 #
-# Read the SUMMARY LINE, not just the FILED line. The cap bounds what is
-# filed, never what is found: first run reported 22 starved and filed 1. A
-# count that stays high across iterations is the finding — 8 of those 22 were
-# echo's own asp-001 lane, all stopped within a 4-hour window on 2026-07-25
-# and unfired for 5 days, which is one common cause rather than 8 independent
-# starvations. Filing per-goal for a cluster like that fragments one
-# diagnosable finding into N undiagnosable ones.
+# Read the SUMMARY LINE, not just the FILED line: the cap bounds what is filed,
+# never what is found, and a count that stays high across iterations is the finding.
 #
-# Two evidence gates, both reported in the summary (guard-138 — a clock-only
-# staleness heuristic must be paired with evidence before it acts):
+# Two evidence gates, both reported in the summary (guard-138):
 #   basis_suppressed=N — declared interval_hours is frequently aspirational,
 #     so the multiple is taken against max(interval, demonstrated p50). Do NOT
-#     quote a declared-interval ratio as urgency without checking the basis
-#     column: g-115-22 declares 6h against a ~30h demonstrated cadence.
+#     quote a declared-interval ratio as urgency without checking the basis column.
 #   shelved=N — a goal whose preconditions/fire_when currently FAIL is parked,
 #     not starved. Same evaluator and same gate-gathering as Phase 0.5c.
 # Fail-open: always exits 0.
+# Rationale (WHY the cap hides a clustered starvation): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5c.1 starved report
 ```
 
 ## Phase 0.5e: Skill-Invocation Cadence Battery (g-115-2984, fix for g-115-2982)
@@ -1709,16 +1623,11 @@ fresh-eyes-review (0.5e, 25 goals), fresh-eyes-program (0.5e.5, 100),
 fresh-eyes-tree (0.5e.7, 200), felt-sense (0.5f, 75), curriculum (0.5i, 24h),
 evolution (0.5j) — and reports which FIRE. This REPLACES the six separate
 per-phase `<cadence>-cadence-check.sh` gate calls (the old Phases
-0.5e/0.5e.5/0.5e.7/0.5f/0.5i/0.5j, now collapsed here). Starvation class it
-kills: felt-sense (0.5f) starved 3 days / 581 goals because the LLM abbreviated
-its phase under context pressure — the gate was never run, so the ritual was
-never invoked (g-115-2982 REFUTED the budget-meter mechanism; the non-fire at
-diff 581≫cadence 75 proved the phase was never invoked). Same pattern as
-precheck-sentinel-battery (g-115-2303) + orchestrator-entry-battery (g-115-2550):
-post-autocompact, "run the cadence battery" is the ONE line that must survive
-summarization; the battery's output re-derives the full cadence set from
-`core/scripts/_cadence_registry.py` (SSOT) so a cadence can never silently fall
-out of the protocol.
+0.5e/0.5e.5/0.5e.7/0.5f/0.5i/0.5j, now collapsed here). The battery's output
+re-derives the full cadence set from `core/scripts/_cadence_registry.py` (SSOT)
+so a cadence can never silently fall out of the protocol; post-autocompact,
+"run the cadence battery" is the ONE line that must survive summarization.
+Rationale (WHY felt-sense starved 581 goals when its phase was abbreviated): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5e cadence battery
 
 Scope: l1-skew (Phase 0.5g) and health-regression (Phase 0.5h) are NOT in the
 battery — they keep their own phases below. l1-skew self-acts (posts findings to
@@ -1826,24 +1735,16 @@ FOR EACH "▸ CADENCE FIRE: <name> (phase <phase>) meter=<meter_name> → <dispa
                              Output: "▸ CURRICULUM: re-evaluated {stage_name} — {gates_passed_count}/{gates_total} gates pass (not yet promotable); snapshot refreshed"
 ```
 
-Per-cadence rationale (the ritual is unchanged — only the CHECK moved into the
-battery):
-- **fresh-eyes-review** (25 goals): portfolio-direction briefing (Self still
-  right? right problems?), archived to `agents/<agent>/temp/`. Distinct from
-  sq-012 + strategic-scan S3b. See `.claude/skills/fresh-eyes-review/SKILL.md`.
-- **fresh-eyes-program** (100 goals): The Program shared-purpose briefing
-  (is `world/program.md` still right? have the Selfs drifted?). See
-  `.claude/skills/fresh-eyes-program/SKILL.md`.
-- **fresh-eyes-tree** (200 goals): L1 taxonomy briefing (are the L1s still the
-  right top-level cuts?). See `.claude/skills/fresh-eyes-tree/SKILL.md`.
-- **felt-sense** (75 goals): structured 7-lane self-audit; material Self findings
-  route through guard-380 post-notification, cosmetic findings journal only. See
-  `.claude/skills/felt-sense-checkin/SKILL.md`.
-- **curriculum** (24h, g-115-1801): read-only gate re-eval so the stored snapshot
-  never goes stale; guard-33 — promotion routes ONLY through /curriculum-gates.
-- **evolution** (g-115-2240): precheck-side net so recurring-heavy sessions
-  (which bypass Phase 8.8) don't starve evolution; idempotent with 8.8 via
-  the shared `last_evolution_at_time` stamp.
+Per-cadence ritual (unchanged — only the CHECK moved into the battery):
+- **fresh-eyes-review** (25 goals): `.claude/skills/fresh-eyes-review/SKILL.md`.
+- **fresh-eyes-program** (100 goals): `.claude/skills/fresh-eyes-program/SKILL.md`.
+- **fresh-eyes-tree** (200 goals): `.claude/skills/fresh-eyes-tree/SKILL.md`.
+- **felt-sense** (75 goals): `.claude/skills/felt-sense-checkin/SKILL.md` — material Self
+  findings route through guard-380 post-notification, cosmetic findings journal only.
+- **curriculum** (24h, g-115-1801): read-only gate re-eval; guard-33 — promotion routes
+  ONLY through /curriculum-gates.
+- **evolution** (g-115-2240): idempotent with 8.8 via the shared `last_evolution_at_time` stamp.
+Rationale (WHY what each cadence ritual is for): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5e cadence rituals
 
 ## Phase 0.5g: L1 Distribution Skew Check (S1 — Tree Taxonomy Review)
 IF decision == "drop": SKIP this phase; continue to Phase 0.5g.5
@@ -1864,15 +1765,10 @@ IF decision == "drop": SKIP this phase; continue to Phase 0.5g.7
 
 Phase 0.5g.6 REPORTS the backlog on a cadence; this phase CONSUMES it, a few
 goals per iteration, as an obligation the reducer discharges before selecting new
-work. It exists because the report had no consumer that the loop was bound to:
-measured 2026-08-16 (alpha reducer), 360 of 361 open alpha
-claims were finished work nobody closed (7 worker SIDs, 261 held by dead Bodies,
-claim ages to 218h), the cadence lane had fired and posted the whole time, and
-the recurring drain goal g-115-6337 (12h) lost in the selector to fresher work.
-The population is a guard-4000 class: a KEEP that never consults age grows
-without bound. Two things fix it together — worker-loop Phase 4a now closes each
-unit at end of unit (so steady-state inflow is ~0), and THIS phase drains what
-still lands here (crashed Bodies, pre-fix backlog, Phase 3.7 STRANDED holds).
+work. Worker-loop Phase 4a now closes each unit at end of unit (so steady-state
+inflow is ~0), and THIS phase drains what still lands here (crashed Bodies,
+pre-fix backlog, Phase 3.7 STRANDED holds).
+Rationale (WHY 360 of 361 open claims were finished work nobody closed): core/config/rationale/aspirations-precheck-phase-notes.md § 0.5g.7 drain phase
 
 Tier is **always-run**: it is bounded (default 3 rows, `completed_not_closed_drain
 .per_iteration` in `core/config/aspirations.yaml`), costs one ~1s daemon read,

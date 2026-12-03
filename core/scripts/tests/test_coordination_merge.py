@@ -412,6 +412,25 @@ def test_shard_whole_snapshot_lww_no_field_stitch():
     assert "in_flight" not in m            # not stitched from the loser
 
 
+def test_shard_claim_row_beats_an_older_copy_with_the_same_last_active():
+    # A claim stamps row_updated, never last_active. Measured 2026-12-01 on the
+    # alpha shard: an older copy pushed back with the SAME last_active won the
+    # content tiebreak and the claim's in_flight_bodies row vanished.
+    zc, other = "47" + "0" * 30, "4a" + "0" * 30
+    older = {"last_active": "2026-12-01T05:08:06", "row_updated": "2026-12-01T05:09:54",
+             "in_flight_bodies": {other: {"goal_id": "g-1"}}}
+    newer = {"last_active": "2026-12-01T05:08:06", "row_updated": "2026-12-01T05:10:38",
+             "in_flight_bodies": {other: {"goal_id": "g-1"}, zc: {"goal_id": "g-2"}}}
+    # Adverse by construction: the last_active order alone keeps the OLDER copy.
+    assert cm._order_by_ts(older, newer, "last_active")[0] is older
+    a, b = _shard(**older), _shard(**newer)
+    for x, y in ((a, b), (b, a)):
+        m = yaml.safe_load(cm.merge_team_state_shard(x, y).decode())
+        assert m["in_flight_bodies"][zc] == {"goal_id": "g-2"}
+        assert m["row_updated"] == "2026-12-01T05:10:38"
+    assert cm.merge_team_state_shard(a, b) == cm.merge_team_state_shard(b, a)
+
+
 def test_shard_non_mapping_fallback_deterministic():
     # Valid YAML that parses to a non-dict (list/scalar) hits the deterministic
     # content-larger fallback rather than raising, and stays symmetric.
@@ -896,6 +915,7 @@ _COLLISIONS = pytest.mark.parametrize("build", [_rb_collision, _goal_collision],
                                       ids=["id-keyed", "goals"])
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX only)")
 def test_displacement_stamp_is_naive_utc(monkeypatch):
     # The stamp is UTC whatever the box's zone says: under a +9h zone a local
     # time would read nine hours ahead of the epoch it is compared with.

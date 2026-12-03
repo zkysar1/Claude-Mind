@@ -2983,11 +2983,13 @@ The four 2026-04-23 ships wire existing orphaned infrastructure into consumers: 
 
 ### BR6C. Step 8.77 User-Push Classifier With created_at Guard
 
-25. **Static**: `grep -q "Step 8.77: User-Notable Event Push Classifier" .claude/skills/aspirations-state-update/SKILL.md` — the classifier step exists.
-26. **Static**: `grep -qE 'goal\.created_at is not None' .claude/skills/aspirations-state-update/SKILL.md` — the None-guard is present on Trigger 2 (guard-420, rb-475). Without it, 80% of Unblock goal completions would crash Phase 8 with TypeError on `(now - None).days`.
-27. **Static**: `grep -q "SINGLE SOURCE OF TRUTH for send history: wm.notification_log" .claude/skills/aspirations-state-update/SKILL.md` — the rate-cap uses the existing /notify-user log, no parallel counter (rb-477).
-28. **Static**: `awk '/^# ── Step 8\.77:/,/^# ── Step 8\.78:/' .claude/skills/aspirations-state-update/SKILL.md | grep -c "Append to agents/<agent>/journal"` returns 0 (guard-422 — no orphaned narrative writes inside the Step 8.77 rate-cap path; iteration Output: line is the single surface for rate-cap suppression). The block header `# ── Step 8.XX:` form is unique to section headers and avoids matching cross-references in front-matter description. The two legitimate "Append to agents/<agent>/journal" hits elsewhere in Steps 7 and 7r are paired with journal-index writes and out of scope.
-29. **Static**: `grep -q "Notify the user about" .claude/skills/aspirations-state-update/SKILL.md` — Step 8.77 dispatches via canonical prose form (forged-skill-resolution.md), not `Skill(notify-user)` direct.
+Step 8.77 now lives in `core/config/state-update-audit-digest.md`, and its decision lives in `core/scripts/user-push-classify.py` (ported 2026-11-29). Until then items 25-27 and 29 grepped `.claude/skills/aspirations-state-update/SKILL.md`, which no longer holds the step, so they failed on every box; item 28 passed only because its awk range was empty.
+
+25. **Static**: `grep -q "Step 8.77: User-Notable Event Push Classifier" core/config/state-update-audit-digest.md` AND `grep -q "user-push-classify.sh" core/config/state-update-audit-digest.md` — the step exists and calls the classifier rather than re-deriving it in prose.
+26. **Runtime**: `python3 -m pytest -q core/scripts/tests/test_user_push_classify.py` passes. It pins every skip condition, trigger and the rate cap, including the created_at None-guard on Trigger 2 (`test_missing_or_unparseable_created_at_skips_trigger_2`; guard-420, rb-475). Without the guard, an Unblock goal with no created_at crashes on `(now - None).days`.
+27. **Static**: `grep -q "SINGLE SOURCE OF TRUTH for THIS AGENT'S per-hour push cadence" core/config/state-update-audit-digest.md` AND `grep -q "wm-read.sh notification_log" core/config/state-update-audit-digest.md` — the rate cap reads the existing /notify-user log, no parallel counter (rb-477).
+28. **Static**: `awk '/^# ── Step 8\.77:/,/^# ── Step 8\.78:/' core/config/state-update-audit-digest.md | grep -c "Append to agents/<agent>/journal"` returns 0, AND the same awk range is non-empty (guard-422 — no orphaned narrative writes inside the rate-cap path; the iteration Output: line is the single surface for rate-cap suppression). Check the range is non-empty, because an empty range also returns 0.
+29. **Static**: `grep -q "Notify the user about" core/config/state-update-audit-digest.md` — Step 8.77 dispatches via canonical prose form (forged-skill-resolution.md), not `Skill(notify-user)` direct.
 
 ## BR7. Cadence-Tick Sibling-Ritual Seed-Stagger (g-270-02 / rb-566)
 

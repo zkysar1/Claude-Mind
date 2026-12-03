@@ -104,8 +104,10 @@ def _world(monkeypatch, tmp_path):
     monkeypatch.setattr(gs, "_get_runner_capabilities", lambda: set())
     monkeypatch.setattr(lp, "_roster", lambda: {"alpha", PINNED, UNPINNED})
     gs._LANE_PINNED_OUT.clear()
+    gs._LANE_IN.clear()
     yield reg
     gs._LANE_PINNED_OUT.clear()
+    gs._LANE_IN.clear()
 
 
 def _ids(candidates):
@@ -123,7 +125,10 @@ def test_fixture_verdicts_are_as_designed():
     assert verdict(G_OUT)["verdict"] == "out-of-lane"
     assert verdict(G_IN)["would_block"] is False
     assert verdict(G_IN)["verdict"] == "in-lane"
+    assert verdict(G_IN)["reason"] == "in-lane"
     assert verdict(G_NEUTRAL)["would_block"] is False
+    # The gate words an unmatched goal `in-lane` too; only the reason tells them apart.
+    assert verdict(G_NEUTRAL)["reason"] == "in-lane-or-unmatched"
     amb = verdict(G_AMBIGUOUS)
     assert amb["would_block"] is False and amb["verdict"] == "ambiguous", amb
 
@@ -272,7 +277,7 @@ def test_banner_names_the_count_and_the_backstop(capsys):
 
 # ── E2E: the live cmd_select path ─────────────────────────────────────────────
 
-def _run_cmd_select(monkeypatch, world_goals, reread_goals=None, scores=None):
+def _run_cmd_select(monkeypatch, world_goals, reread_goals=None, scores=None, top=None):
     """Drive cmd_select with read_jsonl + scoring stubbed (the capability filter's
     harness). `reread_goals`, when given, is what every world read AFTER the first
     returns (the all-blocked re-read); `scores` maps goal id -> score (default 1.0).
@@ -304,7 +309,7 @@ def _run_cmd_select(monkeypatch, world_goals, reread_goals=None, scores=None):
 
     buf = io.StringIO()
     with redirect_stdout(buf):
-        gs.cmd_select(argparse.Namespace())
+        gs.cmd_select(argparse.Namespace(top=top) if top else argparse.Namespace())
     return json.loads(buf.getvalue()), seen.get("banners")
 
 
@@ -393,3 +398,20 @@ def test_a_higher_ranked_out_of_lane_goal_is_dropped_not_out_scored(monkeypatch)
     monkeypatch.setattr(gs, "AGENT_NAME", PINNED)
     pinned, _ = _run_cmd_select(monkeypatch, [G_OUT, G_IN], scores=scores)
     assert [r["goal_id"] for r in pinned] == ["g-in"], pinned
+
+
+# ── : the in-lane mark a worker's walk reads ──────────────────────
+
+def test_brief_rows_mark_only_the_in_lane_goal(monkeypatch):
+    """The walk reads the brief view, so the mark has to ride it. Ambiguous and
+    evidence-free goals stay unmarked, and an earlier call's mark does not leak."""
+    gs._LANE_IN.add("g-neutral")
+    parsed, _ = _run_cmd_select(monkeypatch, ALL_GOALS, top=10)
+    assert {r["goal_id"]: r.get("lane_in", False) for r in parsed} == {
+        "g-in": True, "g-neutral": False, "g-ambiguous": False}, parsed
+
+
+def test_brief_rows_carry_no_mark_for_an_unpinned_agent(monkeypatch):
+    monkeypatch.setattr(gs, "AGENT_NAME", UNPINNED)
+    parsed, _ = _run_cmd_select(monkeypatch, ALL_GOALS, top=10)
+    assert len(parsed) == 4 and not any("lane_in" in r for r in parsed), parsed

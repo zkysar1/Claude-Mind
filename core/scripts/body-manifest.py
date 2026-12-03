@@ -939,6 +939,9 @@ def supply_gap_check(sid: str, agent: str, decline_args=(),
             pace_yielded = 0
         if pace_yielded:
             summary += f"; {pace_yielded} HIGH row(s) left to faster workers"
+        below = len(census.get("lane_below_cut") or [])
+        if below:
+            summary += f"; {below} pinned-lane row(s) below the cut"
     return refusals, summary, pace_yielded
 
 

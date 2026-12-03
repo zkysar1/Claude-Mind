@@ -98,29 +98,12 @@ ranked_goals = parsed_output  # JSON array of scored candidates
 # (Phase 2.55 CROSS-AGENT-ROUTED EXEMPTION). Dropping intended_agent made bravo
 # abstain 13x from its own HIGH-routed g-001-339.
 
-# Partner-claim filter: drop any goal the partner is already in_flight on.
-# This is the live claim-conflict HINT — it avoids wasting decomposition and
-# context-fetch effort on a goal we would lose at the Phase 4 claim-conflict
-# gate anyway. The authoritative gate still runs in the orchestrator (digest
-# Phase 4) immediately before aspirations-claim.sh, because partner state can
-# flip between this filter and the claim attempt.
-#
-# BOTH SHAPES ARE REQUIRED, AND READING ONLY `in_flight` OPENS THIS FILTER
-# COMPLETELY (g-306-276). `in_flight` is REDUCER-OWNED: team-state-in-flight.sh
-# stamps it only when this box's running-session-id exists AND equals MIND_SID,
-# and SKIPs for every other Body — writing `in_flight_bodies.<sid>` instead.
-# So a partner running as a WORKER Body is invisible in `in_flight` (measured
-# 2026-08-10, alpha: null for ALL four live agents while three held live
-# body-row claims). Same defect g-306-160 repaired in
-# goal-pickup-coordination-check.py ("silently opened"); this is the second of
-# three readers, the digest Phase 4 hard gate the third.
-#
-# Staleness is the REAPER's job, not this filter's: body_row_reaper (via
-# stranded-claim-sweep) deletes rows whose carrier is stale for
-# DEFAULT_REAP_STALE_MINUTES (180). Do NOT add a second freshness heuristic
-# here — it would drift and put two policies on one store. The ~3h bound
-# holds ONLY because every row is born with a carrier (g-306-349); a
-# carrier-less row is unreapable at ANY age.
+# Partner-claim filter: drop any goal the partner is already in_flight on — a live claim-conflict HINT;
+# the authoritative gate runs in the digest Phase 4, immediately before aspirations-claim.sh.
+# READ BOTH SHAPES: reading only `in_flight` opens this filter completely (g-306-276) — it is
+# REDUCER-OWNED, so a partner running as a WORKER Body appears only in `in_flight_bodies.<sid>`.
+# Staleness is the REAPER's job (body_row_reaper): do NOT add a freshness heuristic here.
+# Rationale (the measurement, the 180-minute reap bound, carrier-less rows): core/config/rationale/aspirations-select-phase-notes.md
 Bash: team-state-read.sh --field agent_status.<partner>.in_flight.goal_id --json
 Bash: team-state-read.sh --field agent_status.<partner>.in_flight_bodies --json
     # `--field` returns the whole nested map, so no new endpoint/helper is needed.
@@ -164,16 +147,12 @@ Directives influence scoring (handled mechanically by `goal-selector.py` `direct
 criterion). The LLM handles acknowledgment and insight trigger processing.
 
 ```
-# Directive ack + HONOR (g-115-2797 / guard-1310). TWO reads, DIFFERENT scopes AND DIFFERENT
-# WINDOWS (g-115-2990, g-115-10429). ACK dedups (--unhandled-only returns only directives THIS
-# agent has not answered; --mark-read only records SHOWN, g-115-5921) and STAYS at 24h — it asks
-# "have I answered this?"; widening re-acks old directives (the 5x-spam g-115-2990 fixed). HONOR asks
-# "is this still binding?", which the WRITER declares via `expires:` (observed up to 72h), so a
-# 24h honor read went blind for most of each directive's life. Read 96h, then drop ONLY those
-# whose own `expires:` is already past — no `expires:` tag means ADMITTED. That is
-# parse_directive_admission's predicate verbatim: do not re-derive it, and NEVER widen without
-# the filter (96h alone re-admitted 6 EXPIRED directives when measured). 96h must exceed the
-# longest `expires:` in use. Rationale: core/config/rationale/directive-honor-read-window.md
+# Directive ack + HONOR (g-115-2797 / guard-1310): TWO reads, DIFFERENT scopes AND DIFFERENT WINDOWS
+# (g-115-2990, g-115-10429). ACK dedups and STAYS at 24h (--unhandled-only returns only directives THIS
+# agent has not answered; --mark-read only records SHOWN, g-115-5921). HONOR reads 96h, then drops ONLY
+# those whose own `expires:` is already past — no `expires:` tag means ADMITTED (parse_directive_admission's
+# predicate verbatim: do not re-derive it). NEVER widen without that filter; 96h must exceed the longest
+# `expires:` in use. Rationale: core/config/rationale/directive-honor-read-window.md
 Bash: all_directives = board-read.sh --channel coordination --type directive --since 96h --json
         THEN drop any whose tags carry an `expires:<ISO>` earlier than now.
 Bash: new_directives = board-read.sh --channel coordination --type directive --since 24h --unhandled-only --mark-read --json
@@ -201,9 +180,7 @@ FOR EACH directive in new_directives:   # ONLY unhandled directives — dedup by
 #   1. a requires_action_by:{AGENT_NAME} tag;
 #   2. ONLY when NO requires_action_by: tag is present at all, a bare {AGENT_NAME} tag;
 #   3. ONLY when NO explicit routing tag is present at all, its text names this agent (g-115-2870).
-# Steps 1-2: AN EXPLICIT ADDRESSEE IS THE WHOLE ADDRESSEE SET — board-post.sh stamps the AUTHOR's
-# own name into every post, so a bare-name match on an already-addressed directive makes an agent
-# honor work assigned to someone else (g-115-8827). Either tag form may be bare or
+# Steps 1-2: an explicit addressee is the WHOLE addressee set (g-115-8827). Either tag form may be bare or
 # @ENVIRONMENT_ID-qualified (g-115-4188); compare component-wise, never as a prefix (guard-2860).
 # Canonical implementation — import it, do not re-derive it: peer_surface.routing_tag_targets_agent,
 # which goal-selector.py emit_directive_honor_banner calls, so both enforcement points agree.
@@ -215,13 +192,10 @@ FOR EACH directive in all_directives WHERE it is directed at this agent (steps 1
     FOR EACH "target:{goal-id}" tag: directive_targeted_goals[goal-id] = directive.id
 
 # ── DIRECTIVE-HONOR HARD RULE (guard-1310 — the residual LLM-path gap) ──
-# The selector's directive_boost (+3.0, criterion 13b) already ranks a directed goal near
-# the top, but that boost is a SILENT scoring nudge — the LLM selection path (lane
-# discipline / self-abstention / focus judgment in Phase 2.5–2.55) can still pass over it.
-# On 2026-07-20 a USER DIRECTIVE targeting zeta (g-315-390, +2.0) was lane-skipped as
-# "Echo's ARC lane" across 5+ selections over 8h; directive_boost pushed it to #1/#2 every
-# time and the LLM skipped it anyway (0 acks, 0 read-receipts) — then re-committed the
-# identical skip live DURING the g-115-2797 investigation. THEREFORE:
+# The selector's directive_boost (+3.0, criterion 13b) is a SILENT scoring nudge: the LLM selection path
+# (lane discipline / self-abstention / focus judgment in Phase 2.5–2.55) can still pass over a directed goal.
+# Rationale (the 2026-07-20 lane-skip of a user directive across 5+ selections): core/config/rationale/aspirations-select-phase-notes.md
+# THEREFORE:
 IF directive_targeted_goals is non-empty AND any of its goal-ids is in ranked_goals:
     honored = highest-scored ranked_goals entry whose id is in directive_targeted_goals
     Output: "▸ ⚠ DIRECTIVE-HONOR REQUIRED: {honored.id} is targeted by directive
@@ -266,17 +240,12 @@ FOR EACH finding WITH "insight_trigger" in tags:
     IF requires_action_by does not match this agent: SKIP
     IF replied by me (re-read WITHOUT --type; guard-6755): SKIP
 
-    # Stale-trigger guard (g-115-2969 / rb-4860): a trigger whose affects:<goal-id>
-    # target has ALREADY gone terminal is moot — acting on it decides about
-    # finished work AND can clobber the completer's outcome_note (incident
-    # g-335-94: a stale zeta trigger for g-335-94, which completed ~1 min after
-    # the post, drove a moot select decision + overwrote bravo's outcome_note).
-    # Mirrors insight-trigger-sweep audit_stale (rb-1150) into the LLM
-    # select-path. For each affected goal-id, read its current status
-    # (Bash: aspirations-read.sh --source <world|agent> --id asp-<NNN>, then find
-    # the goal by id — the aspiration is the g-<NNN>-* prefix). Filter to
-    # NON-terminal affected goals; a goal whose status is completed/skipped/
-    # expired is terminal.
+    # Stale-trigger guard (g-115-2969 / rb-4860): a trigger whose affects:<goal-id> target has ALREADY gone
+    # terminal is moot — acting on it decides about finished work AND can clobber the completer's
+    # outcome_note. For each affected goal-id, read its current status (Bash: aspirations-read.sh
+    # --source <world|agent> --id asp-<NNN>, then find the goal by id — the aspiration is the g-<NNN>-*
+    # prefix). Filter to NON-terminal affected goals; completed/skipped/expired is terminal.
+    # Rationale (incident g-335-94, the rb-1150 audit_stale mirror): core/config/rationale/aspirations-select-phase-notes.md
     affected_live = [gid for gid in affected_goals if status(gid) not in ("completed","skipped","expired")]
     IF affected_live is empty:
         Output: "▸ INSIGHT TRIGGER (STALE): all affected goal(s) {affected_goals} already terminal — ack-as-stale, no action (g-115-2969)"
@@ -311,28 +280,16 @@ For each goal in ranked_goals:
     if string_pcs:
         Evaluate each against current session state (LLM judgment)
         if any not met:
-            # SHAPE-RECURRING TRAP — string-precondition twin (g-241-04 / rb-441).
-            # When a recurring goal's string precondition fails AFTER the time
-            # gate elapsed, advancing lastAchievedAt prevents overdue_ratio
-            # runaway. Without this branch, a string precondition that
-            # consistently returns "not met" leaves the goal pinned at
-            # increasing urgency every cycle, mirroring the structured-
-            # precondition trap that recurring-precondition-sweep.py
-            # already handles. The structural fix lives in the sweep
-            # script; this branch handles the LLM-evaluated path that
-            # the sweep cannot reach.
+            # SHAPE-RECURRING TRAP — string-precondition twin (g-241-04 / rb-441): when a recurring goal's
+            # string precondition fails AFTER the time gate elapsed, advance lastAchievedAt so overdue_ratio
+            # cannot run away. The structured-precondition twin lives in recurring-precondition-sweep.py; this
+            # branch covers the LLM-evaluated path the sweep cannot reach.
             #
-            # MUST NOT increment consecutive_routine — the goal was never
-            # closed, only shelved by the precondition filter. Cargo-cult-
-            # detector reads consecutive_routine as the "this goal keeps
-            # getting closed cheaply" signal; bumping it on a not-run
-            # would corrupt the calibration logic.
-            #
-            # The time-gate check matches recurring-precondition-sweep.py's
-            # _iter_recurring_past_gate predicate: lastAchievedAt is not
-            # null AND elapsed_hours >= interval_hours. Goals that are
-            # recurring but have never run (no lastAchievedAt) skip the
-            # advance — they have no urgency-runaway problem yet.
+            # MUST NOT increment consecutive_routine — the goal was never closed, only shelved by the
+            # precondition filter. The time-gate check matches the sweep's _iter_recurring_past_gate predicate
+            # (lastAchievedAt not null AND elapsed_hours >= interval_hours); a recurring goal that never ran
+            # skips the advance.
+            # Rationale (WHY each clause): core/config/rationale/aspirations-select-phase-notes.md
             if goal.recurring and goal.lastAchievedAt is not null:
                 elapsed_h = hours_since(goal.lastAchievedAt)
                 interval_h = goal.interval_hours OR (goal.remind_days * 24) OR 24
@@ -443,29 +400,12 @@ top-ranked goal's category before metacognitive assessment commits to it.
 
 ```
 top_goal = ranked_goals[0]
-# --goal is REQUIRED here and is NOT optional decoration (g-115-3466).
-# retrieve.sh records the consult into agents/<agent>/session/retrieval-session.json
-# only when it can name a goal. Absent --goal it falls back to
-# retrieve.py::_infer_in_flight_goal_id(), which reads team-state in_flight — and
-# THIS phase runs during SELECTION, strictly BEFORE the Phase 4 claim that sets
-# in_flight. So the infer can only ever resolve to null (no write at all) or to the
-# PREVIOUS goal (a write credited to the wrong goal). Either way the consult that
-# did happen is invisible for the goal it was performed for, and
-# pre-apply-consult-drift-gate.py — which keys on `retrieval-summary: performed=false`
-# for framework-deep closes — advances its streak on a COMPLIANT close. An
-# enforcement layer that cannot see the compliance it demands punishes the compliant
-# and trains the agent to distrust the sentinel, which is the same drift-to-miss the
-# gate exists to stop.
-# MEASURED 2026-07-27 (mtime discriminator, alpha): in_flight populated + no
-# --goal DOES write (so the infer leg itself is sound — the defect is this call
-# site's ordering, not the fallback); in_flight null + no --goal does NOT write;
-# --read-only suppresses the write in all cases. The sibling call site in
-# code-review-protocol.md step 4 needs NO change: it runs inside Phase 4, after the
-# claim, where infer resolves correctly.
-# Caveat: on a sanctioned deviation the executed goal may differ from
-# ranked_goals[0], so this pre-write can name a candidate that is not ultimately
-# claimed. That is strictly better than naming the previous goal or nothing, and the
-# Phase 4 goal-execution retrieval (which passes --goal explicitly) corrects it.
+# --goal is REQUIRED here, not optional decoration (g-115-3466): retrieve.sh records the consult only
+# when it can name a goal, and this phase runs during SELECTION, strictly BEFORE the Phase 4 claim sets
+# in_flight — so the inferred goal is null (no write) or the PREVIOUS goal (a write credited to the
+# wrong goal). On a sanctioned deviation this pre-write can name a goal that is not ultimately
+# claimed; the Phase 4 retrieval (which passes --goal explicitly) corrects it.
+# Rationale (WHY, the 2026-07-27 measurement, the drift gate): core/config/rationale/aspirations-select-phase-notes.md
 Bash: retrieve.sh --category "{top_goal.category} {top_goal.title[:60]}" --depth shallow --goal {top_goal.goal_id}
 
 From the returned JSON, surface to Phase 2.5:
@@ -534,25 +474,17 @@ IF capability_level < auto_designate_below_capability threshold:
 
 ### Phase 2.55: Self-Abstention Check
 ```
-# Can I add genuine value to this goal given my capabilities?
-# Not about effort — about capability match. (arXiv 2603.28990: 8.6% voluntary
-# abstention in top model improves overall system quality.)
-# DIRECTIVE EXEMPTION (guard-1310, g-115-2797): a goal in directive_targeted_goals
-# (Phase 2.07 — directed at THIS agent) is NOT abstainable on lane/focus grounds. Only a
-# GENUINE capability gap justifies deferral, and it must be a justified-deferral ack
-# (--reply-to the directive naming the hard blocker), NEVER a silent abstain. "Focus
-# mismatch" / "not my lane" is satisfied by the directive itself — do not abstain on it.
-# CROSS-AGENT-ROUTED EXEMPTION (g-115-2940): a candidate with routed_to_me==true
-# (source='cross-agent:<owner>') is BY CONSTRUCTION routed to THIS agent —
-# collect_cross_agent_candidates' strict-match contract only pulls goals where
-# intended_agent==agent_name. So it IS your work, not "someone else's goal": a
-# 'cross-agent'/not-my-lane/'focus mismatch' abstention on it is ALWAYS wrong (the
-# exact bug this goal fixes — bravo abstained 13x from its own HIGH-routed g-001-339,
-# reading source='cross-agent:alpha' as "alpha's goal"). Do NOT set abstained_by or
-# deviation=cross-agent on a routed_to_me candidate. Only a GENUINE capability gap
-# (the goal needs a skill outside your "What I Do") justifies deferral — and then via
-# defer_reason naming the hard gap, never a lane abstention. The intended_agent
-# stamp IS the tasking.
+# Can I add genuine value to this goal given my capabilities? Not about effort — about capability match.
+# DIRECTIVE EXEMPTION (guard-1310, g-115-2797): a goal in directive_targeted_goals (Phase 2.07 — directed at
+# THIS agent) is NOT abstainable on lane/focus grounds ("not my lane" / "focus mismatch" is satisfied by the
+# directive itself). Only a GENUINE capability gap justifies deferral, and then as a justified-deferral ack
+# (--reply-to the directive naming the hard blocker), NEVER a silent abstain.
+# CROSS-AGENT-ROUTED EXEMPTION (g-115-2940): a candidate with routed_to_me==true (source='cross-agent:<owner>')
+# is BY CONSTRUCTION routed to THIS agent (intended_agent==agent_name), so it IS your work: a
+# 'cross-agent'/not-my-lane/'focus mismatch' abstention on it is ALWAYS wrong. Do NOT set abstained_by or
+# deviation=cross-agent on a routed_to_me candidate; only a GENUINE capability gap (a skill outside your
+# "What I Do") justifies deferral — via defer_reason naming the hard gap, never a lane abstention.
+# Rationale (the study behind abstention, the 13x incident): core/config/rationale/aspirations-select-phase-notes.md
 IF goal requires capabilities outside agents/<agent>/self.md "What I Do" section:
     # LOCUS-GATED EXEMPTION (g-115-9179): the defer below is right for a SKILL gap and
     # STRANDS a LOCUS gap — when a capability lives on ONE box, N-1 correct abstentions
@@ -642,17 +574,7 @@ goal = find by goal_id in returned aspiration's goals array
 # already done, or scope the verification never listed — lands at the END, which
 # is exactly what a head-truncated read drops. Print the field's len() FIRST and
 # read until you have consumed it; the read ends at the LAST appended block.
-# Live population, asp-335 (bravo, uname -r 6.8.0-137-generic,
-# 2026-08-13): outcome_note on 520 of 1212 goals, progress_note on 13,
-# outcome_notes on 2. This is not a rare field — it is present on 43% of the
-# aspiration, so a reader who skips it is skipping the handoff by default.
-#
-# WHY THIS LIST AND NOT THE ONE TWO LINES ABOVE. The comment above names
-# "description and verification" twice, and that framing IS the defect: it tells
-# the reader what matters, and the field recording what has ALREADY BEEN BUILT
-# is not in it. `status: pending` does NOT mean unstarted — under the Mind/Body
-# split a worker finishes a goal and hands it back pending, because verify is a
-# reducer-only phase (guard-2803).
+# `status: pending` does NOT mean unstarted: a worker hands finished work back as pending (guard-2803).
 # Rationale (WHY at selection, not a fourth guardrail): core/config/rationale/read-handoff-fields-at-selection.md
 ```
 
@@ -701,51 +623,26 @@ consult it; agent-queue goals are single-agent and never claim.
 
 ## Phase 2.95: Anchor Selection for Autocompact Resilience
 
-Write an iteration checkpoint with the selected goal id. Survives autocompact
-so `postcompact-restore.py` can tell the model exactly which goal was picked —
-prevents post-compact goal-substitution drift (bug traced 2026-04-22 alpha
-session-56: pre-compact selected g-115-22, post-compact resumed as /decompose
-g-250-13 because the compact summary reconstructed the wrong in-flight goal).
+Write an iteration checkpoint with the selected goal id. It survives autocompact, so
+`postcompact-restore.py` can tell the model exactly which goal was picked (no post-compact
+goal-substitution drift).
 
 Cleared in `/aspirations-execute` Phase 8 on goal completion and in
 `/start --recover` / `aspirations-graceful-stop` D6.
 
-**This phase is NO LONGER the only anchor for EITHER source (g-115-3590; the
-`source == agent` half was still true when that was written and stopped being
-true at g-306-249 — see the DECIDED block below, which is the current answer).**
-`aspirations-claim.sh`
-`_post_claim_effects` now anchors the checkpoint itself on every rc=0 claim, so
-a loop that selects by calling `goal-selector.sh` directly instead of invoking
-this skill still gets a world-goal anchor — that drift was the measured cause of
-101 `update_against_missing_checkpoint` rows on one box. The claim chokepoint
-uses ENSURE semantics (writes only when no checkpoint exists or it names a
-DIFFERENT goal), so when this phase has already run its RICHER anchor
-(`selector_score`, `skill`, `cross_agent_owner`) survives untouched.
+**DECIDED, do not re-derive (g-306-249): this phase STAYS, and the claim chokepoint is the NET — they do not half-own the invariant.**
+`aspirations-claim.sh` `_post_claim_effects` also anchors the checkpoint on every rc=0 claim (g-115-3590),
+with ENSURE semantics (writes only when no checkpoint exists or it names a DIFFERENT goal), so a loop that
+selects without invoking this skill still gets a world-goal anchor, and this phase's RICHER anchor
+(`selector_score`, `skill`, `cross_agent_owner`) survives untouched. This phase is the SOLE WRITER of two fields
+the chokepoint cannot know: `cross_agent_owner` (derived HERE from `goal.source.startswith('cross-agent:')`; the
+source is translated to plain `'agent'` before any claim runs, so the claim cannot recover it, and Phase 4's claim
+block reads it back to env-prefix the owner's writes) and `selector_score`/`skill`.
 
-**DECIDED, do not re-derive (g-306-249): this phase STAYS, and the claim
-chokepoint is the NET — they do not half-own the invariant.** The reason above
-has changed and the conclusion has not, which is exactly the case worth writing
-down. Agent-queue goals used to be unable to reach the chokepoint at all: the
-daemon refused them `400 agent_queue_goal` "by design" and the loop digest
-guarded the claim with `IF source==world`. Both are now false — g-306-238 landed
-`&source=agent` (LIVE-probed 2026-08-07: `id=<absent>&source=agent`
-answers "not found in AGENT queue", `source=bogus` answers 400 `invalid_source`)
-and g-306-249 dropped the digest guard. So the chokepoint DOES anchor agent-queue
-goals now, and this phase is no longer the only init site for `source == agent`.
-
-It stays because it is the SOLE WRITER of two fields the chokepoint cannot know:
-`cross_agent_owner` and `selector_score`/`skill`. `cross_agent_owner` is derived
-HERE, from `goal.source.startswith('cross-agent:')`, and the source is translated
-to plain `'agent'` before any claim runs — so by the time `_post_claim_effects`
-sees it, the owner is unrecoverable. Phase 4's claim block READS that field back
-to env-prefix the owner's writes. A cross-agent goal whose anchor lost
-`cross_agent_owner` writes its state into the WRONG agent's tree, silently.
-
-The split is therefore: **this phase owns the anchor's CONTENT; the chokepoint
-owns its EXISTENCE** (ENSURE semantics — writes only when absent or naming a
-different goal, so this phase's richer anchor survives). Retiring this phase
-requires moving `cross_agent_owner` into the claim first, not merely observing
+The split is therefore: **this phase owns the anchor's CONTENT; the chokepoint owns its EXISTENCE.**
+Retiring this phase requires moving `cross_agent_owner` into the claim first, not merely observing
 that the claim now anchors.
+Rationale (the 2026-04-22 drift incident, the 101 `update_against_missing_checkpoint` rows, why the agent-queue half of the old wording stopped being true): core/config/rationale/aspirations-select-phase-notes.md § Phase 2.95
 
 ```
 # Cross-agent source translation (g-115-978 Option 3). collect_cross_agent_candidates

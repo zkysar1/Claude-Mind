@@ -2496,6 +2496,11 @@ def main():
 
     now = dt.datetime.now()
     all_goals = _read_goals("world") + _read_goals("agent")
+    # The whole queue, kept whole. The filing step asks it two questions about
+    # OTHER goals (does an open Investigate own this one? does a completed one
+    # hold the lease on this head?), and the Investigates live in the queue, not in
+    # the one-goal list --goal narrows `all_goals` to below ().
+    queue_goals = all_goals
     # Single-goal scoping (). Applied to the goal POPULATION only —
     # every downstream stage (sha_status, goalid_status, both tiers) is left
     # untouched, so a scoped run and a fleet run evaluate the same goal through
@@ -2709,7 +2714,7 @@ def main():
         for entry in real_flagged:
             # source= must mirror what _file_investigate WRITES, or the dedup
             # looks for a key that is never minted and re-files every run.
-            owner = _open_investigate(entry["goal_id"], all_goals,
+            owner = _open_investigate(entry["goal_id"], queue_goals,
                                       source=entry.get("source") or "world")
             if owner is not None:
                 investigate_owner_open.append(
@@ -2744,7 +2749,7 @@ def main():
         # file should scope it to that class — sha resolves in no candidate repo
         # AND no worker ref contains it — rather than to the bucket as a whole.
         for entry in stranded:
-            owner = _open_investigate(entry["goal_id"], all_goals,
+            owner = _open_investigate(entry["goal_id"], queue_goals,
                                       STRANDED_SIGNAL_PREFIX,
                                       source=entry.get("source") or "world")
             if owner is not None:
@@ -2755,7 +2760,7 @@ def main():
             # Investigate already judged is not re-filed while that verdict is
             # inside its lease; the report names why, so a quiet sweep is
             # distinguishable from a blind one.
-            done = _completed_investigate_for_held_head(entry, all_goals, now=now)
+            done = _completed_investigate_for_held_head(entry, queue_goals, now=now)
             if done:
                 pr = entry.get("pull_request") or {}
                 _held_draft = pr.get("draft") is True

@@ -146,6 +146,20 @@ try:
         except Exception:
             mode = ''
     if mode == 'autonomous':
+        # P7 (2026-12-01): a message the owner types into a session that runs the
+        # loop is recorded in that session's own log, so a goal filed for it can cite
+        # it as owner_cites "prompt:<id>" (_owner_prompt). Only a real binding of
+        # this agent qualifies, since the add path looks the cite up through it.
+        owner_pid = None
+        if b is not None and b.agent == agent:
+            try:
+                import _owner_prompt
+                from _paths import SESSIONS_DIRNAME
+                owner_pid = _owner_prompt.record(
+                    _agent_dir(root, agent) / SESSIONS_DIRNAME / sid,
+                    str(d.get('user_input') or ''))
+            except Exception:
+                owner_pid = None
         # : record the skip with BOTH mode readings, so the
         # stale-binding miss above (binding still autonomous while the
         # agent-wide file already reads assistant after a /stop) is countable.
@@ -158,7 +172,18 @@ try:
             'sid': sid, 'agent': agent, 'mode': mode, 'outcome': 'skip-autonomous',
             'binding_mode': (str(b.mode) if b is not None and getattr(b, 'mode', None)
                              else None),
-            'agent_file_mode': file_mode, 'query_len': len(text[:400])})
+            'agent_file_mode': file_mode, 'query_len': len(text[:400]),
+            'owner_prompt': owner_pid})
+        if owner_pid:
+            print(json.dumps({'hookSpecificOutput': {
+                'hookEventName': 'UserPromptSubmit',
+                'additionalContext': (
+                    f"[owner-prompt] This message is recorded as prompt:{owner_pid} (P7). "
+                    f"This session runs the loop, so a goal you file for it with an owner "
+                    f"head (user_directive) is the owner's ask only when its owner_cites "
+                    f"names \"prompt:{owner_pid}\" and its description quotes the owner's "
+                    f"words: {_owner_prompt.QUOTE_CHARS} characters in a row, or the whole "
+                    f"message if shorter. Without that it parks as a candidate.")}}))
         sys.exit(0)
     # Test seam (freshness-tick EMBED_FRESHNESS_DRYRUN pattern): prove the
     # gates passed without a daemon-dependent retrieval. Vacuous-pin defense —

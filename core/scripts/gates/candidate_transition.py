@@ -339,7 +339,9 @@ def append_progress(prior: Any, text: str):
 #   owner                the owner's own context, a world write with no agent
 #                        behind it (origin_signal.world_user_context, the
 #                        predicate intake reads), stamped here; or an agent that
-#                        carries the owner's directive, stamps it and cites it.
+#                        stamps it and PROVES it (owner_proof below): from the
+#                        owner's interactive session, or citing a goal the owner
+#                        filed that names the promoted goal (_owner_cite.names_goal).
 #   priority-raise       the priority door above; a status write never carries it.
 #
 # A promoter name with no live caller is not added: any writer could stamp it and
@@ -383,10 +385,12 @@ def _promote_remedy(goal_id: str) -> str:
         f"<{'|'.join(NECESSITY_CLASSES)}> --cites <ids> --evidence "
         f"\"<why it is needed now>\" (the promote cap applies; a HIGH goal names "
         f"no class). When the owner directed it, repeat this status write with "
-        f"ledger_evidence {{\"promoted_by\": \"owner\", \"cites\": \"<id of the "
-        f"directive>\"}} (aspirations-update-goal.sh --ledger-evidence). A cite is "
-        f"a goal, aspiration, board-message, rb or guard id. Work that fits no "
-        f"class is nice-to-have: leave it parked.")
+        f"ledger_evidence {{\"promoted_by\": \"owner\"}} from the owner's interactive "
+        f"session, or from anywhere with {{\"promoted_by\": \"owner\", \"cites\": "
+        f"\"<id of a goal the owner filed that names {goal_id}>\"}} "
+        f"(aspirations-update-goal.sh --ledger-evidence); a board post is not proof. A "
+        f"groomer's cite is a goal, aspiration, board-message, rb or guard id. Work that "
+        f"fits no class is nice-to-have: leave it parked.")
 
 
 def _cites_error(cites: str, goal_id: str) -> Optional[str]:
@@ -403,13 +407,17 @@ def _cites_error(cites: str, goal_id: str) -> Optional[str]:
 
 
 def promote_check(goal: Dict[str, Any], evidence: Dict[str, Any],
-                  progress: Optional[str], owner_context: bool):
-    """Decide who promotes one candidate, and why. Pure; no I/O.
+                  progress: Optional[str], owner_context: bool, owner_proof=None):
+    """Decide who promotes one candidate, and why. No I/O of its own.
 
     `goal` is the locked read of the candidate, `evidence` the validated
     caller_channel() half of its row, `progress` the validated progress_note
-    companion or None, and `owner_context` origin_signal.world_user_context() for
-    this write. Returns (evidence, error): the evidence for the §5 row, stamped
+    companion or None, `owner_context` origin_signal.world_user_context() for
+    this write, and `owner_proof(goal, cites)` the caller's answer to "is this
+    promoted_by owner the owner's?": an interactive session, or a cite naming a goal
+    the owner filed that names this one (_owner_cite.names_goal). It is called only
+    for promoted_by owner outside the owner's context; missing or raising, it proves
+    nothing. Returns (evidence, error): the evidence for the §5 row, stamped
     promoted_by owner in the owner's own context, or a refusal that names the rule
     and the two sanctioned promotes. Both write paths call it inside the lock,
     after caller_channel(), for a candidate -> pending status write only.
@@ -452,11 +460,18 @@ def promote_check(goal: Dict[str, Any], evidence: Dict[str, Any],
             return {**evidence, "promoted_by": OWNER_PROMOTER}, None
         return None, (f"BLOCKED: {gid}: candidate -> pending names no recognised "
                       f"promoter ({PROMOTE_RULE}). {remedy}")
-    if who == OWNER_PROMOTER and not owner_context and cites is None:
-        return None, (f"BLOCKED: {gid}: an agent that stamps promoted_by owner cites "
-                      f"the owner's directive in ledger_evidence.cites: the board "
-                      f"message or goal where the owner asked. Post a directive "
-                      f"given in chat to the decisions board first ({PROMOTE_RULE})")
+    if who == OWNER_PROMOTER and not owner_context:
+        try:
+            proven = owner_proof is not None and bool(owner_proof(goal, cites))
+        except Exception:  # noqa: BLE001 - a proof it cannot read proves nothing
+            proven = False
+        if not proven:
+            return None, (f"BLOCKED: {gid}: promoted_by owner from a session the owner "
+                          f"is not at needs a cite that proves the owner asked for this "
+                          f"goal: the id of a goal the owner filed (stamped interactive, "
+                          f"cited or user_context) whose title or description names {gid}. "
+                          f"A board post proves nothing, because any agent can post one "
+                          f"({PROMOTE_RULE}). {remedy}")
     return dict(evidence), None
 
 

@@ -70,7 +70,8 @@ def _build_rt_stub() -> types.ModuleType:
 
 def _post(board, channel: str, tags: str, text: str) -> None:
     """Drive board.cmd_post in-process with stdin/stdout redirected."""
-    ns = types.SimpleNamespace(channel=channel, author="test-agent",
+    # A post names its own author: cmd_post refuses any name but the calling agent's or an automation's ().
+    ns = types.SimpleNamespace(channel=channel, author=os.environ.get("MIND_AGENT", ""),
                                type=None, reply_to=None, tags=tags)
     old_in, old_out = sys.stdin, sys.stdout
     sys.stdin = io.StringIO(text)

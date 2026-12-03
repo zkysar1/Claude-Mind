@@ -7,7 +7,7 @@
 # three PostToolUse recorders now look interchangeable and are not:
 #   context-reads-record.sh        PostToolUse[Read]              -> read tracker (paths)
 #   context-reads-record-fetch.sh  PostToolUse[WebFetch|WebSearch]-> provenance (urls/queries)
-#   THIS                           PostToolUse[Bash]              -> provenance (urls, curl/wget only)
+#   THIS                           PostToolUse[Bash]              -> provenance (urls from curl/wget; whole git and gh reads, )
 #   bash-edit-record.sh            PostToolUse[Bash]              -> uncommitted-edits.jsonl (WRITES)
 # The last one shares this hook's event and is NOT a candidate to extend: it
 # records files this command WROTE, which is a different act from the one the Q4
@@ -30,6 +30,12 @@
 # register as a retrieval and this recorder would launder the very fabricated
 # citation Q4 exists to catch (guard-1901).
 #
+# WHOLE git AND gh READS (). A source read with `git show <rev>:<path>` or
+# through `gh` names no URL, so the pre-filter below also passes those command shapes
+# and the extractor decides what is a whole-resource read (guard-6205: a fragment
+# records nothing). They land as kind `repo`, which the retrieval pulse does not
+# count as a consultation of the stores.
+#
 # Fail-open EVERYWHERE (guard-141): a provenance miss must never break the
 # command whose result the user is waiting on. No `set -e`, no pipefail.
 set -u
@@ -45,7 +51,7 @@ source "$SCRIPT_DIR/_paths.sh" 2>/dev/null || exit 0
 # majority mention no URL at all, so the common path spawns nothing.
 input=$(cat 2>/dev/null) || exit 0
 case "$input" in
-    *http*) ;;
+    *http*|*"git "*show*|*"git "*cat-file*|*"gh pr"*|*"gh issue"*|*"gh api"*) ;;
     *) exit 0 ;;
 esac
 

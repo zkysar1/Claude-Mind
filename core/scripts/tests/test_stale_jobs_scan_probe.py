@@ -775,6 +775,9 @@ PIPE_GREP = ('"C:\\Program Files\\Git\\usr\\bin\\grep.exe" -oE .{0,320}g-1-1.{0,
               'C:/Users/u/.claude/projects/p/s.jsonl')
 PIPE_TAIL = '"C:\\Program Files\\Git\\usr\\bin\\tail.exe" -3'
 PIPE_CUT = '"C:\\Program Files\\Git\\usr\\bin\\cut.exe" -c1-700'
+# A find left by a timed-out call the same night, at ~85% of a core (guard-2576).
+PIPE_FIND = ('"C:\\Program Files\\Git\\usr\\bin\\find.exe" /c/Users/u/.claude /c/repos '
+             '-maxdepth 6 ( -name a-hook* -o -name b-hook* ) -not -path */node_modules/*')
 
 
 class ToolPipelineOrphanTest(unittest.TestCase):
@@ -793,6 +796,10 @@ class ToolPipelineOrphanTest(unittest.TestCase):
                                       _proc(7002, 6002, 4.2, PIPE_TAIL, "tail.exe"),
                                       _proc(7003, 6003, 4.2, PIPE_CUT, "cut.exe")),
                          {7001: "tool-pipeline", 7002: "tool-pipeline", 7003: "tool-pipeline"})
+
+    def test_an_orphaned_find_is_listed(self):
+        self.assertEqual(self._listed(_proc(7004, 6004, 1.5, PIPE_FIND, "find.exe")),
+                         {7004: "tool-pipeline"})
 
     def test_a_live_parent_keeps_a_running_stage_off_the_list(self):
         self.assertEqual(self._listed(_proc(7001, 6001, 4.2, PIPE_GREP, "grep.exe"),

@@ -25,23 +25,37 @@ other skill are different names and pass.
 
 NO OVERRIDE: a sub-agent has no business in its parent's loop, so there is nothing to waive.
 FAIL OPEN: any error allows the call (guard-141).
+
+A WORKER BODY NEVER STARTS THE REDUCER'S LOOP (2026-12-01). The same refusal covers a main session
+that is a worker Body calling /aspirations or /boot, the reducer's loops (guard-517, guard-463). The
+rule was prose only, in worker-loop, the deadman prompt and the compaction banner. Measured 2026-11-30
+22:24 to 2026-12-01 01:52 on three worker Bodies: each called a skill after a compaction, ran the
+orchestrator's Phase -0.5 (loop-active touched 25 s to 101 s before the release), and its Phase -0.5c.1
+stranded-claim sweep released the Body's OWN live claim. That sweep's own-session keep reads the
+reducer in_flight row, which a worker's claim never stamps, and the Body had written no diary row
+since claiming, so the claim read as stranded. The board shows no such release in the 4 days before.
+
+WHO IS A WORKER BODY: the predicate bash-agent-inject.py exports as BODY_ROLE=worker, through the
+same helpers: the session's binding resolves, its per-session dir holds a forked working-memory.yaml
+(created by /start for a non-reducer Body only), and the session has not landed in a reader or
+assistant mode. The recorded runner (running-session-id names the session) passes, so a Body
+promoted to reducer keeps its loop. The reducer and every unbound session pass.
 """
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_helpers import emit_deny, stdin_json_or_approve  # noqa: E402
 
 LOOP_SKILLS = frozenset({"worker-loop", "aspirations", "boot", "character-loop"})
+REDUCER_LOOP_SKILLS = frozenset({"aspirations", "boot"})
 SKILL_TOOLS = ("Skill", "use_skill")
 
 
-def loop_skill_in_subagent(payload):
-    """The loop skill a sub-agent's Skill call names, or None (allow)."""
+def _named_skill(payload, names):
+    """The skill out of `names` that this Skill call names, or None."""
     if not isinstance(payload, dict) or payload.get("tool_name") not in SKILL_TOOLS:
-        return None
-    agent_id = payload.get("agent_id")
-    if not isinstance(agent_id, str) or not agent_id.strip():
         return None
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -50,9 +64,46 @@ def loop_skill_in_subagent(payload):
         value = tool_input.get(key)
         if isinstance(value, str):
             skill = value.strip().lstrip("/").strip().lower()
-            if skill in LOOP_SKILLS:
+            if skill in names:
                 return skill
     return None
+
+
+def _is_subagent(payload):
+    agent_id = payload.get("agent_id") if isinstance(payload, dict) else None
+    return isinstance(agent_id, str) and bool(agent_id.strip())
+
+
+def loop_skill_in_subagent(payload):
+    """The loop skill a sub-agent's Skill call names, or None (allow)."""
+    if not _is_subagent(payload):
+        return None
+    return _named_skill(payload, LOOP_SKILLS)
+
+
+def reducer_loop_skill_in_worker(payload, project_root):
+    """The reducer loop a worker Body's own Skill call names, or None (allow)."""
+    if _is_subagent(payload):
+        return None
+    skill = _named_skill(payload, REDUCER_LOOP_SKILLS)
+    sid = payload.get("session_id") if isinstance(payload, dict) else None
+    if skill is None or not isinstance(sid, str) or not sid.strip():
+        return None
+    sid = sid.strip()
+    from _paths import SESSION_DIRNAME
+    from _session_binding import _SESSIONS_DIRNAME, _agent_dir, landed_mode_in, resolve_binding
+    binding = resolve_binding(sid, project_root)
+    if binding is None:
+        return None
+    agent_dir = _agent_dir(project_root, binding.agent)
+    session_dir = agent_dir / _SESSIONS_DIRNAME / sid
+    if not (session_dir / "working-memory.yaml").is_file() or landed_mode_in(session_dir):
+        return None
+    try:
+        runner = (agent_dir / SESSION_DIRNAME / "running-session-id").read_text(encoding="utf-8").strip()
+    except OSError:
+        runner = ""
+    return None if runner == sid else skill
 
 
 def refusal(skill):
@@ -64,11 +115,25 @@ def refusal(skill):
     )
 
 
+def worker_refusal(skill):
+    return (
+        f"Refused: /{skill} is the reducer's loop, and this session is a worker Body (it has its own "
+        "forked working memory), which never runs it (guard-517, guard-463): its stranded-claim sweep "
+        "would release your own live claim. Call Skill(worker-loop) instead. Its claim step resumes a "
+        "claim this session holds (it prints HELD <id>). Do not retry this call."
+    )
+
+
 def main():
     try:
-        skill = loop_skill_in_subagent(stdin_json_or_approve())
+        payload = stdin_json_or_approve()
+        skill = loop_skill_in_subagent(payload)
         if skill:
             emit_deny(refusal(skill))
+        root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parent.parent.parent)
+        skill = reducer_loop_skill_in_worker(payload, root)
+        if skill:
+            emit_deny(worker_refusal(skill))
     except SystemExit:
         raise
     except Exception:  # noqa: BLE001 -- fail open

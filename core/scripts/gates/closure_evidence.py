@@ -684,8 +684,33 @@ def template_blank_rows(text: str) -> List[Tuple[int, str]]:
     return out
 
 
+def worker_release_lines(goal_id: str, result: dict, source: str = "world") -> List[str]:
+    """The release that leads a WORKER Body's remedy when an outcome row reads NOT MET.
+
+    A NOT MET row is this goal's own outcome, unmet: the pass did not finish the goal. worker-loop
+    Phase 4a names the honest status for that (DID NOT FINISH: release), and open_claim_text leads
+    with the same command for the same reason (guard-6805). The carrier filing below offered a
+    worker the other road: file a "Residual:" goal for its own remainder and close completed. Measured
+    2026-12-01 over worker closes of one-off goals since 11-27, split by the harness that closed them:
+    8 of 27 closes on the 131k-window harness and 12 of 274 on the other deferred an unmet outcome to
+    a goal filed FROM the goal being closed (origin residual: or decomposition:<goal>), and 13 of the
+    first harness's 15 such carriers were titled "Residual:". Five of the six closes a blind review
+    failed over 11-28..12-01, read against each goal's own outcomes, had closed with an outcome NOT MET
+    and deferred. So for a worker the release leads and the filing is not offered; a row may still
+    defer to another live goal whose own work the gap is."""
+    ns = [str(f["n"]) for f in result.get("fix") or [] if f.get("status") == "NOT MET"]
+    if not ns:
+        return []
+    return [f"  Outcome {', '.join(ns)} reads NOT MET, so this pass did not finish {goal_id}. A worker Body "
+            "releases unfinished work instead of closing it (worker-loop Phase 4a, DID NOT FINISH): the goal "
+            "stays open with your summary, and the next pass resumes it. Run this instead of the close:",
+            f"bash core/scripts/iteration-close.sh --phase verify --goal {goal_id} --status released "
+            f"--source {source} --outcome <deep|routine> --summary \"<what this pass did and what is left>\"",
+            "  Close it only when each NOT MET gap is ANOTHER live goal's own work: name that goal in the row."]
+
+
 def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, note: str = "",
-                 stored: bool = False, source: str = "world") -> List[str]:
+                 stored: bool = False, source: str = "world", worker: bool = False) -> List[str]:
     """The commands that fix a refused close, filled in for this goal ().
 
     Measured 2026-10-08 on a fleet box: after one refusal a worker Body read framework
@@ -700,10 +725,13 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
       - when the note is the record's stored one, an append of one row per
         failing outcome. Nothing else in the note changes, so there is nothing to
         rebuild and no shrink for the daemon to refuse.
+    A worker Body (worker=True) is handed the release instead of the filing:
+    worker_release_lines says why, with the measurement.
     Commands sit at column 0, where a here-document needs its closing word."""
     goal = goal or {}
     fix = result.get("fix") or []
-    lines: List[str] = []
+    lines: List[str] = worker_release_lines(goal_id, result, source) if worker else []
+    released = bool(lines)
     parsed_note = parse_rows(note)
     if fix and not parsed_note["rows"] and not parsed_note["malformed"]:
         # No table at all: the problem names only a count, so the closer had to fetch the goal to learn what
@@ -715,7 +743,7 @@ def remedy_lines(goal_id: str, result: dict, *, goal: Optional[dict] = None, not
             lines += [f"    {i}. {' '.join(t.split())[:110]}" for i, t in enumerate(outcomes[:8], start=1)]
             if len(outcomes) > 8:
                 lines.append(f"    ... and {len(outcomes) - 8} more: aspirations-query.sh --goal-field id {goal_id} --full")
-    if any(f.get("needs_carrier") for f in fix):
+    if any(f.get("needs_carrier") for f in fix) and not released:
         m = re.match(r"^g-(\d+)-", goal_id)
         body = {"title": f"Residual: <what is missing> (from {goal_id})",
                 "priority": goal.get("priority") or "MEDIUM", "participants": ["agent"],

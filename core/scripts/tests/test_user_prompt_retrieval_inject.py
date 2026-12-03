@@ -110,13 +110,24 @@ def _run_env(sid, env):
     return r
 
 
-def test_autonomous_mode_session_is_silent(tmp_path):
-    """Binding mode autonomous → no injection: the loop retrieves for itself.
+def _owner_prompt_notice(r):
+    """The autonomous branch prints one thing: the P7 owner-prompt notice, never the
+    dryrun marker or an index. Returns the prompt id the notice names."""
+    out = json.loads(r.stdout)
+    assert "dryrun" not in out, out
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    m = re.match(r"\[owner-prompt\] This message is recorded as prompt:(p-[0-9a-f]{12}) \(P7\)\.", ctx)
+    assert m, ctx
+    return m.group(1)
+
+
+def test_autonomous_mode_session_gets_no_retrieval(tmp_path):
+    """Binding mode autonomous → no retrieval injection: the loop retrieves for itself.
     DRYRUN seam makes the negative non-vacuous — were the gate absent, the
-    dryrun marker would print."""
+    dryrun marker would print. What does print is the P7 owner-prompt notice."""
     env = _binding_tree(tmp_path, "hook-test-sid-0001", "autonomous", "autonomous")
     r = _run_env("hook-test-sid-0001", env)
-    assert r.stdout.strip() == ""
+    assert _owner_prompt_notice(r)
 
 
 def test_observer_binding_mode_overrides_agent_file(tmp_path):
@@ -139,7 +150,32 @@ def test_agent_file_fallback_gates_bindingless_autonomous(tmp_path):
     b = tmp_path / "agents" / "tau" / "sessions" / sid / "binding.yaml"
     b.write_text("agent: tau\nsession_id: %s\n" % sid, encoding="utf-8")
     r = _run_env(sid, env)
-    assert r.stdout.strip() == ""
+    assert _owner_prompt_notice(r)
+
+
+def test_an_owner_message_in_a_loop_session_is_recorded_for_a_prompt_cite(tmp_path):
+    """P7 review B3 (2026-12-01): what the owner types into a session that runs the loop is
+    recorded in that session's own log, and the notice names the record it wrote, so a goal
+    filed for the message can cite prompt:<id>. Nothing else is recorded."""
+    sid = "hook-test-sid-0004"
+    env = _binding_tree(tmp_path, sid, "autonomous", "autonomous")
+    pid = _owner_prompt_notice(_run_env(sid, env))
+    log = tmp_path / "agents" / "tau" / "sessions" / sid / "owner-prompts.jsonl"
+    (rec,) = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert rec["id"] == pid
+    assert rec["text"] == "a substantive domain question long enough to pass every text gate"
+    # an observer session gets the pre-pass and records nothing
+    sid2 = "hook-test-sid-0005"
+    env2 = _binding_tree(tmp_path, sid2, "assistant", "autonomous")
+    assert json.loads(_run_env(sid2, env2).stdout)["dryrun"] is True
+    assert not (tmp_path / "agents" / "tau" / "sessions" / sid2 / "owner-prompts.jsonl").exists()
+    # a perception frame is the vessel reporting, never the owner: no record, no notice
+    r = subprocess.run(bash_cmd(SCRIPT), input=json.dumps({
+        "session_id": sid,
+        "user_input": "[perception — from your vessel, not from a person] envelope=e1 the world moved"}),
+        capture_output=True, text=True, timeout=60, env=env)
+    assert r.returncode != 2 and r.stdout.strip() == ""
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 1
 
 
 # --- session dedup + latency budget ( outcomes 2 and 3) -------------
@@ -290,9 +326,9 @@ def test_fire_log_records_autonomous_skip_with_both_mode_readings(tmp_path):
     after a /stop) must be countable, so the skip carries BOTH readings. The
     DRYRUN seam is set, so an empty stdout proves the gate, not a crash."""
     env = _binding_tree(tmp_path, "fire-sid-0002", "autonomous", "assistant")
-    assert _run_env("fire-sid-0002", env).stdout.strip() == ""
+    pid = _owner_prompt_notice(_run_env("fire-sid-0002", env))
     (r,) = _fire_records(tmp_path)
-    assert r["outcome"] == "skip-autonomous"
+    assert r["outcome"] == "skip-autonomous" and r["owner_prompt"] == pid
     assert (r["binding_mode"], r["agent_file_mode"]) == ("autonomous", "assistant")
 
 

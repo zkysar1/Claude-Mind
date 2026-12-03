@@ -33,7 +33,7 @@ from _runtime_bash import bash_cmd  # noqa: E402
 from gates import intake_route, origin_signal, residual_work  # noqa: E402
 from gates.closure_evidence import (  # noqa: E402
     advisory_text, classify, deferred_carriers, evaluate, open_claims, parse_rows, refusal_text,
-    remedy_lines, scratch_citations, template_blank_rows, timestamps)
+    remedy_lines, scratch_citations, template_blank_rows, timestamps, worker_release_lines)
 
 
 def _load_script(name: str):
@@ -456,6 +456,40 @@ def test_the_printed_commands_run_as_shell(tmp_path):
                                     + ["echo after"]) + "\n", encoding="utf-8")
         out = subprocess.run(bash_cmd(script), capture_output=True, text=True, timeout=60).stdout
         assert out == "\n".join(lines[i + 1:k]) + "\nafter\n", out
+
+
+RELEASE_G922 = ("bash core/scripts/iteration-close.sh --phase verify --goal g-9-22 --status released "
+                "--source world --outcome <deep|routine> --summary \"<what this pass did and what is left>\"")
+
+
+def test_a_worker_is_handed_the_release_first_and_no_carrier_filing():
+    """worker_release_lines: a NOT MET row is the goal's own unmet outcome, so a worker Body's
+    remedy leads with the release (worker-loop Phase 4a, DID NOT FINISH), and the "Residual:"
+    filing for its own remainder is not offered."""
+    r = _eval(STORED_ZC, goal=G4, carrier_status=_status())
+    lines = remedy_lines("g-9-22", r, goal=G4, note=STORED_ZC, stored=True, source="world", worker=True)
+    assert lines[0].startswith("  Outcome 3, 4 reads NOT MET, so this pass did not finish g-9-22.")
+    assert lines[1] == RELEASE_G922
+    assert lines[2].startswith("  Close it only when each NOT MET gap is ANOTHER live goal's own work")
+    assert not any("aspirations-add-goal.sh" in ln or "Residual:" in ln for ln in lines)
+    text = refusal_text("g-9-22", r, "the record's outcome_note", remedy=lines, stored=True)
+    assert len(text.encode("utf-8")) <= 2048, len(text.encode("utf-8"))
+    assert text.index(RELEASE_G922) < text.index("goal-field-append.sh")  # the release leads the fixes
+    # Control: the same refusal for a non-worker closer keeps the filing and offers no release.
+    plain = remedy_lines("g-9-22", r, goal=G4, note=STORED_ZC, stored=True, source="world")
+    assert "bash core/scripts/aspirations-add-goal.sh --source world asp-9 <<'GOAL'" in plain
+    assert not any("--status released" in ln for ln in plain)
+
+
+def test_a_worker_refused_on_met_rows_alone_is_not_told_to_release():
+    """Only an outcome that reads NOT MET means the pass did not finish: a MET row that cites no
+    measured value is a note to fix, and the close stays the action."""
+    r = _eval("OUTCOME 1: MET - the node is written.", goal=GOAL1)
+    assert r["decision"] == "block"
+    lines = remedy_lines("g-1-1", r, goal=GOAL1, note="OUTCOME 1: MET - the node is written.",
+                         stored=True, worker=True)
+    assert lines and not any("--status released" in ln for ln in lines)
+    assert worker_release_lines("g-1-1", r) == []
 
 
 def test_every_printed_row_reads_as_unfilled_and_a_filled_row_does_not():
@@ -903,6 +937,24 @@ def test_a_store_the_gate_cannot_open_is_unknown_not_absent(tmp_path):
     rc, doc, _, _ = _cli(tmp_path, goal, extra_env={"STORAGE_BACKEND": "no-such-backend"})
     assert (rc, doc["decision"]) == (0, "pass")
     assert doc["warnings"] == ["OUTCOME 1: world/knowledge/n.md: store unreadable and not on this box"]
+
+
+def test_cli_hands_a_worker_body_the_release_and_no_carrier_filing(tmp_path):
+    """BODY_ROLE=worker (the role the close writer stamps completed_by_role from) selects
+    worker_release_lines, through the real script; the same close without it keeps the filing."""
+    goal = {**G4, "outcome_note": ROWS_1_2 + "OUTCOME 3: NOT MET - x; deferred to g-9-6\n"
+                                             "OUTCOME 4: NOT MET - y; deferred to g-9-30"}
+    carriers = tmp_path / "carriers.json"
+    carriers.write_text(json.dumps(STATUS), encoding="utf-8")
+    rc, doc, err, _ = _cli(tmp_path, goal, "--carriers-json", str(carriers),
+                           extra_env={"BODY_ROLE": "worker"})
+    assert (rc, doc["decision"]) == (3, "block")
+    assert doc["remedy"][1] == RELEASE_G922
+    assert not any("aspirations-add-goal.sh" in ln for ln in doc["remedy"])
+    assert err.index("REFUSED") < err.index(RELEASE_G922)
+    rc, doc, _, _ = _cli(tmp_path, goal, "--carriers-json", str(carriers))  # control: not a worker
+    assert rc == 3 and "bash core/scripts/aspirations-add-goal.sh --source world asp-9 <<'GOAL'" in doc["remedy"]
+    assert not any("--status released" in ln for ln in doc["remedy"])
 
 
 def test_cli_checks_each_carrier_and_hands_over_the_fix(tmp_path):

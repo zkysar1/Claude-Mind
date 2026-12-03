@@ -195,7 +195,7 @@
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-store-write-guard.sh",
             "timeout": 15,
             "needles": [
-              "aspirations\\.jsonl|aspirations-archive\\.jsonl|pipeline\\.jsonl|experience\\.jsonl|journal\\.jsonl|reasoning-bank\\.jsonl|guardrails\\.jsonl|pattern-signatures\\.jsonl|spark-questions\\.jsonl|meta-log\\.jsonl|evolution-log\\.jsonl|gate-firings\\.jsonl|changelog\\.jsonl|override-bypass-ledger\\.jsonl|execution-diary\\.jsonl|working-memory\\.yaml|team-state\\.yaml|_tree\\.yaml|board/",
+              "aspirations\\.jsonl|aspirations-archive\\.jsonl|pipeline\\.jsonl|experience\\.jsonl|journal\\.jsonl|reasoning-bank\\.jsonl|guardrails\\.jsonl|pattern-signatures\\.jsonl|spark-questions\\.jsonl|meta-log\\.jsonl|evolution-log\\.jsonl|gate-firings\\.jsonl|changelog\\.jsonl|override-bypass-ledger\\.jsonl|execution-diary\\.jsonl|working-memory\\.yaml|team-state\\.yaml|_tree\\.yaml|board/|owner-prompts\\.jsonl|booking/booking\\.json|INBOUND_SPOOL_ROOT|/(inbound|processing|processed|rejected|failed|quarantine)/",
               "[dD][eE][lL][eE][tT][eE]|[rR][eE][mM][oO][vV][eE]|[pP][uU][rR][gG][eE]|[dD][eE][sS][tT][rR][oO][yY]|[tT][eE][rR][mM][iI][nN][aA][tT][eE]|[dD][rR][oO][pP]|[sS][yY][nN][cC]|[tT][rR][uU][nN][cC][aA][tT][eE]|[wW][iI][pP][eE]|[eE][rR][aA][sS][eE]|[pP][rR][uU][nN][eE]",
               "(^|[^[:alnum:]_-]|\\\\[nrtbf])([rR][mM]|[rR][bB]|[rR][mM][dD][iI][rR]|[uU][nN][lL][iI][nN][kK]|[sS][hH][rR][eE][dD])([^[:alnum:]_-]|$)",
               "(^|[^[:alnum:]_.-]|\\\\[nrtbf])((ba|z|da|k)?sh(\\.exe)?[^[:alnum:]_.-][^|;&]*|(source|\\.)(\\\\t|[[:space:]])+[^[:space:]|;&]*)\\.[pP][yY]([^[:alnum:]_]|$)"

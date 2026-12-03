@@ -50,6 +50,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
+from _path_helpers import normalize_msys_path  # noqa: E402  (a /c/... --text-file, rb-12388)
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580/581: never bare "bash")
 from gates.closure_evidence import CARRIER_ID_RE  # noqa: E402  (the goal-id grammar has one home)
 from gates.deferred_outcomes import APPEND_KEY, FIELD, REQUIRED_KEYS, append_problems  # noqa: E402
@@ -93,7 +94,9 @@ def _text_from(args) -> str:
         raw = args.text
     elif args.text_file is not None:
         try:
-            raw = Path(args.text_file).read_bytes().decode("utf-8")
+            # Under MSYS_NO_PATHCONV=1 a Git Bash caller's /c/... path reaches Windows python unconverted,
+            # which reads it as C:\c\... (rb-12388); normalize_msys_path converts it only when C:/... exists.
+            raw = Path(normalize_msys_path(args.text_file)).read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             _die(RC_USAGE, f"cannot read --text-file {args.text_file}: {exc}")
     else:

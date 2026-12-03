@@ -410,6 +410,22 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: compaction-primer.json
+    purpose: boundary-primer flag, armed at a tight iteration close, read by the goal selector on the reducer and spent by the next compaction; expires on its own (g-353-144)
+    writer: compaction_primer.py (arm, record_compaction)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: compaction-placement.jsonl
+    purpose: one row per compaction saying whether a goal was in flight, the before/after measurement of g-353-144 outcome 2
+    writer: compaction_primer.py (record_compaction, called from precompact-checkpoint.py)
+    recovery_action: preserve
+    sync_tier: continuity
+    required_when_idle: false
+    required_when_running: false
+
   - file: statusline-payload-keys.json
     purpose: key names and JSON types of the harness statusLine payload, rewritten on every delivery (g-374-1086); each machine runs its own harness build, so each keeps its own copy
     writer: context-budget-status.py

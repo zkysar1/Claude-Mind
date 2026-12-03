@@ -14,8 +14,8 @@ three windows of --seconds each: CONTROL, LOAD, CONTROL. The pid's VmRSS is read
 the LOAD window POST /v1/hooks/eval goes out at --rps, one new connection per call as the hop client's curl makes it.
 Two mixes, --mix. `empty` (the default) is context-reads-record, PostToolUse, an empty file_path: the request path of
 the endpoint with no handler state behind it. `production` is the twelve served pairs in the proportions a live box
-counted, PRODUCTION_CYCLE (of every 27 calls 7 presence-tick Pre, 7 presence-tick Post, 4 bash-edit-record, 1
-context-reads-record, 1 evolution-record, 1 lock-symmetry-lint, 1 tree-sync-check and 1 of each of the five PreToolUse gates), each through its real handler, so the
+counted, PRODUCTION_CYCLE (of every 33 calls 7 presence-tick Pre, 7 presence-tick Post, 4 bash-edit-record, 1
+context-reads-record, 1 evolution-record, 1 lock-symmetry-lint, 1 tree-sync-check and 1 of each of the eleven PreToolUse gates), each through its real handler, so the
 presence store, the changelog, the session tracker and the edit-log cursor are written as they are in production. The one cache
 those handlers keep in process that grows with traffic is capped (hooks_eval._GOAL_ID_CAP); lock-symmetry-lint keeps one verdict
 per project root. bash-edit-record is sent with nothing changed under core/, so the census sees its walk and its cursor
@@ -27,7 +27,7 @@ charged to the load reads as a leak. The empty mix imports nothing and has no wa
 and ONE target file, so what it can see is retention per call; a handler that kept something per distinct path or
 per session needs a run that varies them, --vary.
 --vary session|path|both (production mix only) names a FRESH session (`<--sid>-v<k>`) and/or a fresh file (the k-th of the
-files of --target-dir) in each pass over PRODUCTION_CYCLE, 27 calls, so a handler that keeps B bytes per distinct key grows by
+files of --target-dir) in each pass over PRODUCTION_CYCLE, 33 calls, so a handler that keeps B bytes per distinct key grows by
 B a cycle: about 37 B per 1000 calls, and the threshold sees a B above 3.5 kB. That is a stress, not the live rate: one agent's
 presence log shows 1 session in 11,063 post-tool rows over 72 h, about 0.03 fresh sessions per 1000 hook calls, against this
 run's 37. The daemon must bind the fresh sessions (the stand-in's --stage-sessions) or the handlers decline them
@@ -131,8 +131,11 @@ MISSING_SHARE = 0.05
 # RSS is counted in 4 kB pages: no window is steadier than one page's rounding
 RSS_SD_FLOOR_KB = 4 / math.sqrt(12)
 # the PreToolUse gates hooks_eval serves; each is sent a Bash call that runs `true`
+# The last three read the file a call names; a Bash call names none, so the cycle sends them the same call and exercises their
+# dispatch, not their file read.
 _GATES = ("embedded-block-extraction-gate", "gradle-tests-gate", "mutation-proof-hand-roll-gate", "silent-zero-gate",
-          "trailing-echo-exit-gate")
+          "trailing-echo-exit-gate", "tree-yaml-validate-gate", "marker-placement-gate", "rule-vs-convention-gate",
+          "session-manifest-write-gate-hook", "bash-path-resolution-hook", "post-recovery-edit-gate")
 SILENT_PASS = '"exit_code": 0, "stdout": "", "stderr": ""'     # the bytes _hook_eval.sh recognises as a served call
 # The mix a live box makes. Every tool call is a presence-tick Pre and a Post; the rest follow the tool: hook-eval-census.sh
 # read presence-tick 897, context-reads-record 56 and evolution-record 51 of 1,004 calls (2026-10-31, before bash-edit-record
@@ -142,7 +145,11 @@ SILENT_PASS = '"exit_code": 0, "stdout": "", "stderr": ""'     # the bytes _hook
 # lock-symmetry-lint and tree-sync-check run on the same Write, Edit and MultiEdit calls as evolution-record, so each takes that
 # share, 1: 7 / 7 / 4 / 1 / 1 / 1 / 1 = 22. The five PreToolUse gates judged from the call alone (hooks_eval._GATE_HOOKS) run on a
 # Bash call; each takes 1, an ESTIMATE: the hop counters of hook-eval-census.sh hold 6 to 363 served calls per gate against 198,972 for
-# presence-tick, since they were wired, so no live proportion exists yet. 22 + 5 = 27.
+# presence-tick, since they were wired, so no live proportion exists yet. The three file-reading gates (class A) join with 1 each:
+# 22 + 8 = 30. The gate that reads PROJECT_ROOT (hooks_eval._ROOT_ENV_GATES) joins with 1, and also sees a Bash call that
+# names no file, so the cycle exercises its dispatch: 22 + 9 = 31. bash-path-resolution-hook joins with 1 (a Bash call with no write verb, which it
+# passes at its fast filter, so again its dispatch): 22 + 10 = 32. post-recovery-edit-gate joins with 1 (a Bash call is not
+# a Write, Edit or MultiEdit, so it passes at once, again its dispatch): 22 + 11 = 33.
 PRODUCTION_CYCLE = ((("presence-tick", "PreToolUse"),) * 7 + (("presence-tick", "PostToolUse"),) * 7 +
                     (("bash-edit-record", "PostToolUse"),) * 4 +
                     (("context-reads-record", "PostToolUse"), ("evolution-record", "PostToolUse"),

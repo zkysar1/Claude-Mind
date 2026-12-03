@@ -129,6 +129,7 @@ from _drain_title import is_drain_action_title  # noqa: E402  ( owner-scope drai
 # local name: collect_candidates and collect_blocked call it, and tests pin both.
 from _deferred_until import has_future_deferred_until as _has_future_deferred_until  # noqa: E402
 import reducer_selection_policy  # noqa: E402  ( reducer selection policy)
+import compaction_primer  # noqa: E402  ( unit 2: the reducer's boundary-primer flag, read through live_flag only)
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
 from _dependency_graph import supersession_satisfied_ids  # noqa: E402  ( SSOT, guard-547)
 from _board_paths import channel_paths, read_paths  # noqa: E402  ( reader seam)
@@ -227,6 +228,11 @@ def expand_done_ids_via_supersession(aspirations, done_ids):
 # cross_aspiration_support criterion (LifingPolls item 2). Empty fallback
 # means the criterion contributes 0 — never errors when supports[] is unset.
 _ASP_COMPLETION_RATIOS: dict = {}
+# Populated by cmd_select before the scoring loop; consumed by score_goal's compaction_primer_bonus
+# criterion ( unit 2). Empty, the default for every importer that does not go through
+# cmd_select (tests, iaus-ab-compare, quiescence-gate), reads 0.0 for every goal: the term is inert
+# unless cmd_select armed it, and load_compaction_primer arms it for the reducer only.
+_COMPACTION_PRIMER: dict = {}
 _STRUCTURED_DEFER_PREFIXES_LOWER = tuple(p.lower() for p in STRUCTURED_DEFER_PREFIXES)
 
 #  per-runner capability filter. Lazily-computed, process-cached set of
@@ -258,6 +264,12 @@ def _get_runner_capabilities():
 # all-blocked re-read (which re-collects the same goals) cannot count one twice.
 # cmd_select clears it before each collection and is the only reader.
 _LANE_PINNED_OUT = set()
+# : ids the same check judged IN the pinned lane on positive evidence
+# (reason `in-lane`; an ambiguous goal, or one the pin matched nowhere, which the
+# gate also words `in-lane` in its verdict, is not added). The brief view marks those rows
+# `lane_in`, so a worker's walk can name an in-lane goal ranked below its cut before
+# it parks. Empty for an unpinned agent; cmd_select clears it with the set above.
+_LANE_IN = set()
 
 
 def _lane_pin_check():
@@ -304,6 +316,8 @@ def _lane_pin_check():
     def check(goal):
         verdict = _lane_pin_eval(AGENT_NAME, goal, registry_text=text,
                                  caller="goal-selector", telemetry=False)
+        if verdict.get("reason") == "in-lane":
+            _LANE_IN.add(goal.get("id"))
         return verdict if verdict.get("would_block") else None
     return check
 
@@ -1014,7 +1028,7 @@ KNOWN_CRITERIA = frozenset({
     "cross_aspiration_support", "evidence_backing", "deferred_readiness",
     "context_coherence", "skill_affinity", "directive_boost",
     "handoff_bonus", "co_invest_alignment", "critical_blocker_surface",
-    "opportunity_boost",
+    "opportunity_boost", "compaction_primer_bonus",
 })
 
 
@@ -1517,6 +1531,58 @@ def load_deadline_floor_config():
 
 
 DEADLINE_FLOOR_CONFIG = load_deadline_floor_config()
+
+
+#  (Runway Plan v4 step 4): the protect_class floor. A goal tagged protect_class is lifted to at least the
+# pool_percentile-th score of the goals NOT tagged, by apply_protect_floor. Pool-relative on purpose, as the deadline floor
+# is: a number written against today's score scale is cancelled by the next re-weighting (guard-5601).
+_PROTECT_FLOOR_DEFAULTS = {
+    "enabled": True,
+    "pool_percentile": 0.75,
+}
+
+
+def load_protect_floor_config():
+    """Load the protect_class floor params from core/config/aspirations.yaml (block protect_floor).
+
+    DEFAULT ON, and no-regression by construction: a goal with no protect_class gets no row key and no
+    lift, so selection is byte-identical outside the tagged set. pool_percentile is the share of the
+    untagged pool a tagged goal is lifted to at least (0.75: the top quarter); it is read as a float
+    in [0, 1] and anything else keeps the default.
+    """
+    defaults = dict(_PROTECT_FLOOR_DEFAULTS)
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_config_overlay", Path(__file__).parent / "_config_overlay.py"
+        )
+        overlay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(overlay)
+        pf = overlay.merged_config("aspirations.yaml").get("protect_floor", {})
+        if isinstance(pf, dict):
+            for k, default in defaults.items():
+                v = pf.get(k)
+                if v is not None:
+                    defaults[k] = type(default)(v)
+            if not 0.0 <= defaults["pool_percentile"] <= 1.0:
+                defaults["pool_percentile"] = _PROTECT_FLOOR_DEFAULTS["pool_percentile"]
+    except Exception:
+        pass
+    return defaults
+
+
+PROTECT_FLOOR_CONFIG = load_protect_floor_config()
+
+
+def _protect_class_of(goal, config):
+    """The goal's protect_class as a stripped non-empty string, or None. ONE reader for the emitter and the
+    tests; a blank, null or non-string value is not a tag."""
+    if not config.get("enabled"):
+        return None
+    value = goal.get("protect_class")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
 
 
 # Hoisted to module level so the FALLBACK values are directly pinnable. They are
@@ -2290,6 +2356,17 @@ def refresh_aspiration_caches(paths=None):
     ``read_authoritative_bytes`` would dodge that hole but reads only to memory
     and never refreshes the cache, so it cannot fix the other readers above.
 
+    ONE CASE OF THAT HOLE IS CURED HERE (user directive 2026-12-01; g-115-9927).
+    A both-diverged file whose local bytes equal a retained, older store version
+    is a stale copy, not unpushed work: git re-imposed an older committed blob,
+    as on agents/bravo/aspirations.jsonl (340,623 B local against 333,833 B in
+    the store, the local bytes identical to a version the store retained from
+    the day before). mirror_drift.heal_stale_copy runs the sweep's own lossless
+    lane for exactly that case -- it archives the old bytes, re-stamps the
+    baseline and takes the ordinary pull, and it never pushes -- and the read
+    is then repeated. Every OTHER both-diverged file still DECLINES: there the
+    local bytes may be the only copy of a write.
+
     FAIL-OPEN, and DELIBERATELY the opposite of unit_claim's REFUSE. There a
     stale cache reports "the unit is free" and produces a duplicate build, so
     refusing is cheap and correct. Here a refusal would stop goal selection for
@@ -2331,12 +2408,43 @@ def refresh_aspiration_caches(paths=None):
         # in which the cache is guaranteed stale is the one state that warns
         # about nothing.
         if _refresh_declined(backend, p):
+            # Try the one provably lossless cure before giving up on the
+            # snapshot. A stale copy (local bytes == a retained older store
+            # version) is repaired by the sweep's own lane, which cures every
+            # later reader in this process too -- a one-off authoritative read
+            # could not. mirror_drift never raises and never writes to the
+            # store; the try is the same belt this selector keeps around every
+            # refresh (it runs once per selection for every Body on the box).
+            try:
+                import mirror_drift
+                heal = mirror_drift.heal_stale_copy(backend, p)
+            except Exception as exc:  # pragma: no cover - defensive
+                heal = {"verdict": "error",
+                        "reason": f"{type(exc).__name__}: {exc}"}
+            if heal["verdict"] == "healed":
+                try:
+                    backend.read_text(str(p), force_fresh=True)
+                    if not _refresh_declined(backend, p):
+                        print(f"[goal-selector] aspiration cache refresh HEALED "
+                              f"for {p} -- the local file was a stale copy of an "
+                              f"older store version, not unpushed work: "
+                              f"{heal['reason']} (g-115-9927).",
+                              file=sys.stderr)
+                        continue
+                    heal = {"verdict": "error", "reason":
+                            "the adopt lane reported success but the refresh "
+                            "still declines"}
+                except Exception as exc:  # pragma: no cover - defensive
+                    heal = {"verdict": "error", "reason":
+                            f"the re-read after the heal failed: "
+                            f"{type(exc).__name__}: {exc}"}
             ok = False
             print(f"[goal-selector] aspiration cache refresh DECLINED for {p} "
                   f"-- both-diverged (local holds unpushed writes AND a peer "
                   f"wrote): the backend returned the LOCAL file and reported "
                   f"success. Scoring from a snapshot that is NOT authoritative; "
-                  f"terminal goals may be ranked (g-115-9276 / g-115-9264).",
+                  f"terminal goals may be ranked (g-115-9276 / g-115-9264). "
+                  f"Self-heal {heal['verdict']}: {heal['reason']}.",
                   file=sys.stderr)
     return ok
 
@@ -5546,6 +5654,34 @@ def emit_directive_honor_banner(scored, agent_name, board_path=None):
 # Scoring
 # ---------------------------------------------------------------------------
 
+# compaction_primer_bonus ( unit 2). "A goal likely to finish before the context line is
+# crossed" can only be read from fields real goal records carry. Measured 2026-11-26 over the 1,551
+# open goals: outcome_class on 9.7% (routine 85, deep 66; all 85 routine rows are recurring) and
+# estimated_seconds on 4.7% (median 1,500 s, 25th percentile 300 s). So the term reaches sweeps and
+# cadence goals, which are the goals that land a compaction between goals, and nothing else.
+PRIMER_ROUTINE_RAW = 1.0
+PRIMER_SHORT_RAW = 0.5
+PRIMER_SHORT_S = 300
+
+
+def compaction_primer_raw(goal, primer):
+    """Raw value of compaction_primer_bonus for one goal: 1.0 routine, 0.5 short, else 0.0.
+
+    `primer` is the reducer's live flag (load_compaction_primer) or {}; with no flag the term is 0.0
+    for every goal. Pure: no I/O and no clock. Never negative and never a filter, so a goal that
+    carries neither field scores exactly what it scored before the term existed (rb-10281: the
+    throttle and the relief valve must not be driven by one variable, and the flag expires).
+    """
+    if not primer:
+        return 0.0
+    if goal.get("outcome_class") == "routine":
+        return PRIMER_ROUTINE_RAW
+    est = goal.get("estimated_seconds")
+    if isinstance(est, (int, float)) and not isinstance(est, bool) and 0 < est <= PRIMER_SHORT_S:
+        return PRIMER_SHORT_RAW
+    return 0.0
+
+
 def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scale=3.0):
     """Score a single goal using the 15-criteria weighted formula."""
     goal, asp, source = cand["goal"], cand["aspiration"], cand.get("source", "world")
@@ -6241,6 +6377,15 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
           or str(goal.get("title") or "").startswith("Idea:")):
         raw["opportunity_boost"] = 0.5
 
+    # 13g. compaction_primer_bonus ( unit 2): while the REDUCER's boundary-primer flag is
+    # armed (the last iteration close read a tight context zone), a goal likely to finish before the
+    # context line is crossed gets a soft bonus, so the next autocompact lands between goals instead
+    # of inside one. Its size is its meta weight alone (rb-215: absent = off, 0 = the kill-switch);
+    # the raw value is never negative and never a filter. Inert unless cmd_select armed
+    # _COMPACTION_PRIMER, which load_compaction_primer does for the reducer only. The weight is
+    # sized against the live saturation penalties on routine goals before it is set (guard-5601).
+    raw["compaction_primer_bonus"] = compaction_primer_raw(goal, _COMPACTION_PRIMER)
+
     # 14. exploration_noise (random value scaled by developmental epsilon)
     raw["exploration_noise"] = random.random()
 
@@ -6331,6 +6476,10 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # post-scoring apply_deadline_floor is its sole reader.
         **({"deadline_floor_days": _own_deadline_days}
            if _deadline_floor_in_window(_own_deadline_days, DEADLINE_FLOOR_CONFIG) else {}),
+        # : sparse. Present only while the goal carries a protect_class and the floor is
+        # enabled; the post-scoring apply_protect_floor is its sole reader.
+        **({"protect_class": _protect_class_of(goal, PROTECT_FLOOR_CONFIG)}
+           if _protect_class_of(goal, PROTECT_FLOOR_CONFIG) else {}),
         "skill": goal.get("skill"),
         "category": category,
         "tags": _ensure_list(goal.get("tags")),
@@ -7124,6 +7273,57 @@ def apply_deadline_floor(scored, config, agent_name, agent_dir=None):
         s.setdefault("raw", {})["deadline_floor_pre_score"] = s["score"]
         s["score"] = round(s["score"] + lift, 2)
         s.setdefault("breakdown", {})["deadline_floor"] = lift
+    return scored
+
+
+def apply_protect_floor(scored, config, agent_name, agent_dir=None):
+    """Lift every row that carries a protect_class to at least the pool_percentile-th score of the rows
+    that do not (g-115-16729, Runway Plan v4 step 4).
+
+    WHY A FLOOR AND NOT A LANE. 38 of the plan's 98 protected goals sit outside the five lanes that keep a
+    boost, so no lane term can protect them; the protection has to be a tag the scorer reads. WHY A
+    PERCENTILE OF THE POOL. It scales with the day's scores and with any re-weighting, where a fixed score
+    would not (guard-5601), and it is a floor, not a top: a protected goal is kept in the top quarter, not
+    put ahead of everything the way a hard deadline is.
+
+    WHO IS HELD (all of): carries a protect_class; agent_executable; claimable by THIS Body (the
+    _strategic_focus_claimable predicate and the split_reducer_bound role gate the deadline floor uses),
+    so a routed-away or reducer-bound row is never lifted to sit at the top of every walk and refused.
+
+    BOOST-ONLY and NO-REGRESSION BY CONSTRUCTION: no score decreases, a row already at or above the floor
+    does not move, and a goal with no protect_class carries no key and is untouched.
+
+    Mutates and returns ``scored`` in place. A lifted row records `breakdown.protect_floor` (the shift)
+    and `raw.protect_floor_pre_score`.
+    """
+    if not config.get("enabled") or not scored:
+        return scored
+    held = []
+    for s in scored:
+        if not s.get("protect_class"):
+            continue
+        if (s.get("raw") or {}).get("agent_executable", 0) <= 0:
+            continue
+        if not _strategic_focus_claimable(s, agent_name):
+            continue
+        held.append(s)
+    if not held:
+        return scored
+    held, _gated = split_reducer_bound(held, agent_dir)
+    if not held:
+        return scored
+    held_ids = {id(s) for s in held}
+    pool = sorted(s["score"] for s in scored if id(s) not in held_ids)
+    if not pool:
+        return scored
+    p = float(config.get("pool_percentile", _PROTECT_FLOOR_DEFAULTS["pool_percentile"]))
+    floor = round(pool[min(len(pool) - 1, int(p * len(pool)))], 2)
+    for s in held:
+        if s["score"] >= floor:
+            continue
+        s.setdefault("raw", {})["protect_floor_pre_score"] = s["score"]
+        s.setdefault("breakdown", {})["protect_floor"] = round(floor - s["score"], 2)
+        s["score"] = floor
     return scored
 
 
@@ -7958,6 +8158,27 @@ def _reducer_policy_inputs(agent_dir):
     return (os.environ.get("BODY_ROLE"), os.environ.get("MIND_SID"), running_sid)
 
 
+def load_compaction_primer(agent_dir):
+    """The reducer's live boundary-primer flag for this selector run, or {} ( unit 2).
+
+    REDUCER ONLY, by the system's own role predicate (reducer_selection_policy.role_of, both signals
+    required): a worker selects byte-identically to before, and an observer or ad-hoc run (role
+    unknown) gets nothing. The flag sits in the agent dir the reducer shares with any co-resident
+    Body, so the role test is what keeps a Body's picks off the reducer's flag. FAIL-OPEN: an
+    unreadable flag, an unreadable role input or any other error reads {}, and the term then adds
+    nothing; a primer must never cost a selection.
+    """
+    try:
+        if agent_dir is None:
+            return {}
+        role = reducer_selection_policy.role_of(*_reducer_policy_inputs(agent_dir))
+        if role != reducer_selection_policy.ROLE_REDUCER:
+            return {}
+        return compaction_primer.live_flag(Path(agent_dir) / "session") or {}
+    except Exception:  # noqa: BLE001 - fail-open by contract
+        return {}
+
+
 def _append_policy_diary(entry, agent_dir):
     """Append ONE reducer_selection_policy row to the execution diary.
 
@@ -8482,6 +8703,9 @@ def _brief_rows(scored, n):
             **({"not_due_release_at": row["not_due_release_at"]} if row.get("not_due_release_at") else {}),
             # A box named here released the row kind=other inside the hour and skips it.
             **({"other_release_boxes": row["other_release_boxes"]} if row.get("other_release_boxes") else {}),
+            # In a pinned agent's own lane: a worker's walk keeps it in view below
+            # the cut, and a supply-gap park answers it ().
+            **({"lane_in": True} if row.get("goal_id") in _LANE_IN else {}),
         })
     return brief
 
@@ -8585,6 +8809,7 @@ def cmd_select(args):
 
     # Collect candidates from both queues
     _LANE_PINNED_OUT.clear()  # : this run's lane-pin drops only
+    _LANE_IN.clear()
     candidates = collect_candidates(
         world_aspirations, known_blockers=known_blockers, source="world",
         global_done_ids=global_done_ids, claim_timeout_hours=claim_timeout_hours,
@@ -8655,6 +8880,7 @@ def cmd_select(args):
         global_done_ids_retry = expand_done_ids_via_supersession(
             all_aspirations_retry, global_done_ids_retry)
         _LANE_PINNED_OUT.clear()  # the re-read re-collects the same goals: count this pass only
+        _LANE_IN.clear()
         retry_candidates = collect_candidates(
             world_retry, known_blockers=known_blockers, source="world",
             global_done_ids=global_done_ids_retry, claim_timeout_hours=claim_timeout_hours,
@@ -8757,6 +8983,9 @@ def cmd_select(args):
         total, done = effective_counts(asp, exclude_statuses=ABANDONED_STATUSES)
         _ASP_COMPLETION_RATIOS[asp.get("id", "")] = (
             done / total if total > 0 else 0.0)
+    # compaction_primer_bonus input ( unit 2): the reducer's own flag, read once per run.
+    global _COMPACTION_PRIMER
+    _COMPACTION_PRIMER = load_compaction_primer(AGENT_DIR)
     scored = [score_goal(c, wm, resolved, sc, epsilon=epsilon, noise_scale=noise_scale)
               for c in candidates]
 
@@ -8822,6 +9051,15 @@ def cmd_select(args):
         apply_deadline_floor(scored, DEADLINE_FLOOR_CONFIG, AGENT_NAME, AGENT_DIR)
     except Exception as e:  # pragma: no cover - defensive; floor must never block
         print(f"[goal-selector] deadline floor error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+
+    # protect_class floor (): a tagged goal is kept at or above the pool's pool_percentile score,
+    # AFTER the deadline floor (a held deadline row stays on top) and BEFORE the sort. Boost-only and inert
+    # for an untagged goal. Fail-open for the same reason as the deadline floor.
+    try:
+        apply_protect_floor(scored, PROTECT_FLOOR_CONFIG, AGENT_NAME, AGENT_DIR)
+    except Exception as e:  # pragma: no cover - defensive; floor must never block
+        print(f"[goal-selector] protect floor error "
               f"({type(e).__name__}: {e})", file=sys.stderr)
 
     # Sort: highest score first, then MOST OVERDUE first among equal scores, then

@@ -26,12 +26,12 @@
 # hit needs one of these basenames, or board/) AND holds none of destructive_op_gate.prefilter's words (the
 # destructive check runs only past that prefilter; the rm family is boundary-anchored the way it is, with an escaped
 # control character counting as a boundary because raw JSON spells a newline backslash-n). A superset, so a deny is
-# never skipped; test_hook_bash_cheap_exit.py asserts the store list covers GOVERNED_BASENAMES. See _hook_bash_cheap.sh.
+# never skipped; test_hook_bash_cheap_exit.py asserts the store list covers GOVERNED_BASENAMES and the P7 owner-proof spellings. See _hook_bash_cheap.sh.
 # : the fourth needle keeps the refusal of a shell run on a Python file (shell_runs_python.py) reachable: a shell
 # word, then anything but a | ; or & up to a word ending in .py, or the source builtin or a dot then such a word. It
 # reads the same text as shell_runs_python._PREFILTER, in raw JSON; test_shell_runs_python.py asserts it covers every hit.
 if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire \
-    'aspirations\.jsonl|aspirations-archive\.jsonl|pipeline\.jsonl|experience\.jsonl|journal\.jsonl|reasoning-bank\.jsonl|guardrails\.jsonl|pattern-signatures\.jsonl|spark-questions\.jsonl|meta-log\.jsonl|evolution-log\.jsonl|gate-firings\.jsonl|changelog\.jsonl|override-bypass-ledger\.jsonl|execution-diary\.jsonl|working-memory\.yaml|team-state\.yaml|_tree\.yaml|board/' \
+    'aspirations\.jsonl|aspirations-archive\.jsonl|pipeline\.jsonl|experience\.jsonl|journal\.jsonl|reasoning-bank\.jsonl|guardrails\.jsonl|pattern-signatures\.jsonl|spark-questions\.jsonl|meta-log\.jsonl|evolution-log\.jsonl|gate-firings\.jsonl|changelog\.jsonl|override-bypass-ledger\.jsonl|execution-diary\.jsonl|working-memory\.yaml|team-state\.yaml|_tree\.yaml|board/|owner-prompts\.jsonl|booking/booking\.json|INBOUND_SPOOL_ROOT|/(inbound|processing|processed|rejected|failed|quarantine)/' \
     '[dD][eE][lL][eE][tT][eE]|[rR][eE][mM][oO][vV][eE]|[pP][uU][rR][gG][eE]|[dD][eE][sS][tT][rR][oO][yY]|[tT][eE][rR][mM][iI][nN][aA][tT][eE]|[dD][rR][oO][pP]|[sS][yY][nN][cC]|[tT][rR][uU][nN][cC][aA][tT][eE]|[wW][iI][pP][eE]|[eE][rR][aA][sS][eE]|[pP][rR][uU][nN][eE]' \
     '(^|[^[:alnum:]_-]|\\[nrtbf])([rR][mM]|[rR][bB]|[rR][mM][dD][iI][rR]|[uU][nN][lL][iI][nN][kK]|[sS][hH][rR][eE][dD])([^[:alnum:]_-]|$)' \
     '(^|[^[:alnum:]_.-]|\\[nrtbf])((ba|z|da|k)?sh(\.exe)?[^[:alnum:]_.-][^|;&]*|(source|\.)(\\t|[[:space:]])+[^[:space:]|;&]*)\.[pP][yY]([^[:alnum:]_]|$)'; then exit 0; fi

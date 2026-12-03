@@ -374,7 +374,10 @@ BASH_EDIT = ("bash-edit-record", "PostToolUse")
 LINT = ("lock-symmetry-lint", "PostToolUse")
 TREE_SYNC = ("tree-sync-check", "PostToolUse")
 GATES = [(name, "PreToolUse") for name in ("embedded-block-extraction-gate", "gradle-tests-gate", "mutation-proof-hand-roll-gate",
-                                           "silent-zero-gate", "trailing-echo-exit-gate")]
+                                           "silent-zero-gate", "trailing-echo-exit-gate",
+                                           "tree-yaml-validate-gate", "marker-placement-gate", "rule-vs-convention-gate",
+                                           "session-manifest-write-gate-hook", "bash-path-resolution-hook",
+                                           "post-recovery-edit-gate")]
 COMMAND_HOOKS = {BASH_EDIT[0]} | {g[0] for g in GATES}      # the hooks whose envelope carries a Bash command and no path
 WARM =census.WARMUP_CYCLES * len(census.PRODUCTION_CYCLE)
 
@@ -405,9 +408,9 @@ def _stage(project_root):
 
 
 def _production(capsys, rt, target, *argv):
-    # 123 calls a second over a 27-call cycle is the 4.5 cycles a second the 22-call cycle had at 100: the leak tests need that
+    # 149 calls a second over a 33-call cycle is the 4.5 cycles a second the 22-call cycle had at 100: the leak tests need that
     # many lumps in the window for the band to resolve
-    return _census(capsys, rt, "--rps", "123", "--seconds", "1.0", "--mix", "production", "--target-file", str(target),
+    return _census(capsys, rt, "--rps", "149", "--seconds", "1.0", "--mix", "production", "--target-file", str(target),
                    *argv, agent=AGENT)
 
 
@@ -415,8 +418,9 @@ def _production(capsys, rt, target, *argv):
 
 def test_the_production_cycle_is_the_proportions_a_live_box_counted_and_covers_every_served_pair():
     cycle = census.PRODUCTION_CYCLE
-    # exact ON PURPOSE (guard-4223): 22 calls grew to 27 when the daemon began serving the five PreToolUse gates, one call each
-    assert len(cycle) == 27
+    # exact ON PURPOSE (guard-4223): 22 calls grew to 27 when the daemon began serving the five PreToolUse gates, one call each,
+    # to 30 with the three gates that read the named file, to 31 with the one that reads PROJECT_ROOT, to 32 with the one that also reads the agent, and to 33 with the one that reads the agent's state files
+    assert len(cycle) == 33
     assert collections.Counter(cycle) == {PRE: 7, POST: 7, BASH_EDIT: 4, READ: 1, EVOLVE: 1, LINT: 1, TREE_SYNC: 1,
                                           **{g: 1 for g in GATES}}
     # a pair the daemon starts serving has to arrive in the mix, or the census silently stops covering it

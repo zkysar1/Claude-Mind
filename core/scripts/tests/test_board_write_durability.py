@@ -50,7 +50,7 @@ def _post_capture_id(env: dict, channel: str, text: str, tags: str = "") -> tupl
     board_script = CORE_SCRIPTS / "board.py"
     proc = subprocess.run(
         [sys.executable, str(board_script), "post",
-         "--channel", channel, "--tags", tags, "--author", "test-agent"],
+         "--channel", channel, "--tags", tags, "--author", env["MIND_AGENT"]],
         input=text, capture_output=True, text=True, env=env,
         cwd=str(PROJECT_ROOT), timeout=30,
     )

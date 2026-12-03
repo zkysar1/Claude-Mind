@@ -16,6 +16,9 @@ THE TABLE (§3, BINDING):
 
   flag off                            -> the filer's status, else pending
   world-source user context           -> pending    (the owner never queues)
+  owner_ask_provenance kind none      -> candidate  (P7: an owner label nothing backs,
+                                                     HIGH included; the stamp is written
+                                                     just before this gate, _goal_source)
   head in exempt_origins              -> pending    (I3: detection lanes)
   head maintain + status completed    -> completed  (inline-fix bookkeeping)
   head in candidate_origins AND a resolve goal (hypothesis_id, or skill
@@ -50,7 +53,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import intake_pressure
 from gates.origin_signal import world_user_context
@@ -108,6 +111,7 @@ def load_config(project_root, world_dir=None) -> Dict[str, Any]:
         "exempt_origins": frozenset(str(x) for x in exempt),
         "park_origins": frozenset(),
         "pressured": False,
+        "world_dir": str(world_dir) if world_dir is not None else None,
     }
     pressure = intake_pressure.parse_config(block, doc.get("aspirations_eviction"))
     if pressure["enabled"]:
@@ -138,16 +142,72 @@ def _names_user(goal: Dict[str, Any]) -> bool:
     return isinstance(parts, list) and any(str(p).strip().lower() == "user" for p in parts)
 
 
+DECOMPOSITION_HEAD = "decomposition"
+UNREADABLE_PARENT = "unreadable"
+
+
+def _decomposition_parent(goal: Dict[str, Any]) -> str:
+    """The parent id of a `decomposition:<goal>` origin, or "" for any other head."""
+    head, _, rest = str(goal.get("origin_signal") or "").partition(":")
+    return rest.strip() if head == DECOMPOSITION_HEAD else ""
+
+
+def parent_goal_status(parent_id: str, config: Dict[str, Any], agent_name) -> str:
+    """The status of `parent_id` in the world queue, then the agent's own, or
+    UNREADABLE_PARENT when neither queue holds it or a read fails (a parent nobody
+    can read earns no exemption). Reads only for a decomposition: head."""
+    import json
+    paths = []
+    if config.get("world_dir"):
+        paths.append(Path(config["world_dir"]) / "aspirations.jsonl")
+    if agent_name:
+        try:
+            from _paths import agent_dir  # type: ignore
+            paths.append(Path(agent_dir(str(agent_name))) / "aspirations.jsonl")
+        except Exception:  # noqa: BLE001 - an unresolvable agent dir reads as no queue
+            pass
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if parent_id not in line:   # cheap skip: most rows never name the parent
+                        continue
+                    try:
+                        asp = json.loads(line)
+                    except ValueError:
+                        continue
+                    for g in asp.get("goals", []) or []:
+                        if g.get("id") == parent_id:
+                            return str(g.get("status") or UNREADABLE_PARENT)
+        except Exception:  # noqa: BLE001 - fail closed on the exemption, never on the filing
+            continue
+    return UNREADABLE_PARENT
+
+
 def route_intake(goal: Dict[str, Any], *, config: Dict[str, Any],
-                 user_context: bool) -> str:
-    """The status `goal` should be filed with: the §3 pseudocode, row for row."""
+                 user_context: bool, parent_status: Optional[str] = None) -> str:
+    """The status `goal` should be filed with: the §3 pseudocode, row for row.
+    `parent_status` is the status of a decomposition: goal's parent. None means it was
+    not read and keeps the label exempt; any value but "decomposed" (the /decompose
+    path) takes the label away, so the filing routes like a residual: one (g-115-16777
+    item 4)."""
     status = goal.get("status")
     if not config.get("enabled"):
         return status or "pending"
     if user_context:
         return "pending"
     head = str(goal.get("origin_signal") or "").split(":")[0]
-    if head in config["exempt_origins"]:
+    # P7 (enforced 2026-12-01): an owner head is exempt below only when the add path saw
+    # an interactive session or a cite that resolves. Priority is the filer's word as
+    # much as the label is, so HIGH does not lift it. No stamp (a site that never
+    # stamps) fails open to the rows below (I1).
+    prov = goal.get("owner_ask_provenance")
+    if isinstance(prov, dict) and prov.get("kind") == "none":
+        # A goal filed already completed (an inline correction recorded done) is a
+        # record, not queue work: parking it would reopen it as a candidate.
+        return "completed" if status == "completed" else CANDIDATE
+    if head in config["exempt_origins"] and not (
+            head == DECOMPOSITION_HEAD and parent_status not in (None, "decomposed")):
         return "pending"
     if head in config["candidate_origins"]:
         if head == "maintain" and status == "completed":
@@ -168,8 +228,13 @@ def route_intake(goal: Dict[str, Any], *, config: Dict[str, Any],
 def apply(goal: Dict[str, Any], *, config: Dict[str, Any], source,
           agent_name) -> str:
     """Route one goal in place and return the verdict. Only "candidate" is written."""
+    parent_status = None
+    parent_id = _decomposition_parent(goal)
+    if parent_id and config.get("enabled"):
+        parent_status = parent_goal_status(parent_id, config, agent_name)
     verdict = route_intake(goal, config=config,
-                           user_context=world_user_context(source, agent_name))
+                           user_context=world_user_context(source, agent_name),
+                           parent_status=parent_status)
     if verdict == CANDIDATE:
         goal["status"] = CANDIDATE
     return verdict

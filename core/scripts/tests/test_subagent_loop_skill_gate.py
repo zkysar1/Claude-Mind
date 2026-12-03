@@ -11,6 +11,12 @@ started with an agent profile (agent_type but no agent_id) must pass, or the gat
 reducer's and every worker's loop. A sub-agent's call to an ordinary skill whose name starts like a
 loop skill (aspirations-verify) passes too, as does any tool other than Skill.
 
+A WORKER BODY AND THE REDUCER'S LOOP (2026-12-01): a worker Body (a bound session with its own forked
+working-memory.yaml, not landed) is refused /aspirations and /boot. Its negatives are load-bearing the
+same way: the reducer (no forked working memory), the recorded runner (running-session-id names the
+session), a landed worker, an unbound session and the worker's own skills (worker-loop,
+aspirations-verify) all pass. Those cases run on a project tree built in tmp_path.
+
 Every gate case runs the REAL wrapper with real hook-stdin JSON (guard-802 shape). Hook contract:
 exit 0 always; a refusal is JSON on stdout with permissionDecision "deny", an allow is empty stdout.
 The dispatcher cases run the real engine (hook_dispatch.dispatch) under both harness semantics, on a
@@ -46,9 +52,9 @@ COMMAND = "bash $CLAUDE_PROJECT_DIR/core/scripts/subagent-loop-skill-gate.sh"
 SCRUB = ("MIND_AGENT", "MIND_SID", "MIND_SUBAGENT_ID", "MIND_SUBAGENT_ROLE", "ZAKCODE_SESSION", "CLAUDECODE")
 
 
-def _env():
+def _env(project=REPO):
     env = {k: v for k, v in os.environ.items() if k not in SCRUB}
-    env["CLAUDE_PROJECT_DIR"] = str(REPO)
+    env["CLAUDE_PROJECT_DIR"] = str(project)
     env["STORAGE_BACKEND"] = "local"
     return env
 
@@ -64,12 +70,12 @@ def _sub(tool_input, tool_name="Skill"):
     return _payload(tool_input, tool_name, agent_id="a7f3c2e19b", agent_type="general-purpose")
 
 
-def _gate(payload, body=False):
+def _gate(payload, body=False, project=REPO):
     """(rc, stdout) of the real wrapper, or of the python body alone when body is True: the wrapper's
     early exit is a saving only, so the body must reach the same answer without it."""
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
     argv = [sys.executable, str(BODY)] if body else [BASH, str(WRAPPER)]
-    r = subprocess.run(argv, input=raw, capture_output=True, timeout=60, env=_env())
+    r = subprocess.run(argv, input=raw, capture_output=True, timeout=60, env=_env(project))
     return r.returncode, r.stdout.decode("utf-8", "replace").strip()
 
 
@@ -125,6 +131,76 @@ def test_a_subagents_other_tool_passes():
 @pytest.mark.parametrize("raw", [b'{"agent_id": "a7f3c2e19b", "tool_name": "Skill", ', b'"agent_id" not json at all', b""])
 def test_an_unreadable_payload_passes(raw):
     assert _gate(raw) == (0, "")
+
+
+# --------------------------------------------------------------------------- a worker Body and the reducer's loop
+
+
+WORKER_SID = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+RUNNER_SID = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+
+
+def _project(tmp_path, *, forked=True, mode="autonomous", runner=RUNNER_SID):
+    """A project tree with one bound session of agent alpha: a worker Body when `forked` (its own
+    working-memory.yaml, as /start makes it for a non-reducer Body), landed when `mode` is reader or
+    assistant. running-session-id names `runner`."""
+    agent = tmp_path / "agents" / "alpha"
+    sdir = agent / "sessions" / WORKER_SID
+    sdir.mkdir(parents=True)
+    (agent / "local-paths.conf").write_text("WORLD_PATH=/nonexistent\n", encoding="utf-8")
+    (sdir / "binding.yaml").write_text(f"session_id: {WORKER_SID}\nagent: alpha\nmode: {mode}\n", encoding="utf-8")
+    if forked:
+        (sdir / "working-memory.yaml").write_text("slots: {}\n", encoding="utf-8")
+    (agent / "session").mkdir()
+    (agent / "session" / "running-session-id").write_text(runner + "\n", encoding="utf-8")
+    return tmp_path
+
+
+def _bound(tool_input):
+    return _payload(tool_input, session_id=WORKER_SID)
+
+
+@pytest.mark.parametrize("body", [False, True], ids=["wrapper", "body"])
+@pytest.mark.parametrize("tool_input,skill", [
+    ({"skill": "aspirations", "args": "loop"}, "aspirations"),  # Claude Code's Skill argument
+    ({"name": "/Aspirations"}, "aspirations"),                   # the vessel's
+    ({"name": " boot "}, "boot"),
+])
+def test_a_worker_bodys_call_to_the_reducers_loop_is_refused(tmp_path, body, tool_input, skill):
+    rc, out = _gate(_bound(tool_input), body, project=_project(tmp_path))
+    assert rc == 0
+    decision, reason = _decision(out)
+    assert decision == "deny"
+    assert f"/{skill} " in reason and "worker Body" in reason and "Skill(worker-loop)" in reason
+
+
+@pytest.mark.parametrize("skill", ["worker-loop", "aspirations-verify", "aspirations-graceful-stop", "reboot-check"])
+def test_a_worker_bodys_own_skills_pass(tmp_path, skill):
+    assert _gate(_bound({"name": skill}), project=_project(tmp_path)) == (0, "")
+
+
+@pytest.mark.parametrize("body", [False, True], ids=["wrapper", "body"])
+def test_the_recorded_runner_keeps_its_loop(tmp_path, body):
+    # A Body promoted to reducer: running-session-id names this very session.
+    project = _project(tmp_path, runner=WORKER_SID)
+    assert _gate(_bound({"skill": "aspirations", "args": "loop"}), body, project=project) == (0, "")
+
+
+@pytest.mark.parametrize("mode", ["reader", "assistant"])
+def test_a_landed_worker_passes(tmp_path, mode):
+    assert _gate(_bound({"skill": "aspirations", "args": "loop"}), project=_project(tmp_path, mode=mode)) == (0, "")
+
+
+@pytest.mark.parametrize("body", [False, True], ids=["wrapper", "body"])
+def test_the_reducer_passes(tmp_path, body):
+    # No forked working memory: the reducer, or an observer bound to the same agent.
+    project = _project(tmp_path, forked=False)
+    assert _gate(_bound({"skill": "aspirations", "args": "loop"}), body, project=project) == (0, "")
+    assert _gate(_bound({"name": "boot"}), body, project=project) == (0, "")
+
+
+def test_an_unbound_session_passes(tmp_path):
+    assert _gate(_payload({"skill": "aspirations", "args": "loop"}), project=_project(tmp_path)) == (0, "")
 
 
 # --------------------------------------------------------------------------- through the dispatcher

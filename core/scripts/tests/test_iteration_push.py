@@ -37,6 +37,27 @@ from _bash_helpers import BASH  # noqa: E402
 PUSH_SH = CORE_SCRIPTS / "iteration-push.sh"
 
 
+@pytest.fixture(autouse=True)
+def dead_daemon_hop(tmp_path_factory, monkeypatch):
+    """: BODY_WM_PATH stops at the daemon hop (guard-2617), so a script run here that writes working
+    memory through the daemon would write the LIVE one. Point the hop (RT_DIR) at a port nothing serves."""
+    rt_dir = tmp_path_factory.mktemp("no-daemon")
+    (rt_dir / "daemon.port").write_text("1", encoding="utf-8")
+    for name in ("RT_PORT_FILE", "RT_PID_FILE", "RT_PARENT_PID_FILE", "RT_SPAWN_LOG"):   # an inherited one overrides RT_DIR
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RT_DIR", str(rt_dir))
+    monkeypatch.setenv("RUNTIME_DIR", str(rt_dir))
+    monkeypatch.setenv("RT_NO_AUTOSPAWN", "1")
+    return rt_dir
+
+
+def test_the_daemon_hop_goes_nowhere(dead_daemon_hop):
+    """Positive control for dead_daemon_hop: the runtime the wrappers source reads this dir, and nothing serves it."""
+    r = subprocess.run([BASH, "-c", 'source "$1" && printf "%s\n" "$RT_DIR" && { rt_is_up && echo up || echo down; }',
+                        "_", (CORE_SCRIPTS / "_runtime.sh").as_posix()], capture_output=True, text=True, timeout=60)
+    assert r.stdout.splitlines() == [str(dead_daemon_hop), "down"], r.stdout + r.stderr
+
+
 # --------------------------------------------------------------------------- #
 # helpers
 # --------------------------------------------------------------------------- #
@@ -4900,3 +4921,148 @@ def test_experience_reconcile_hook_registers_what_the_integrate_delivered(tmp_pa
         assert ids2.count("exp-g-900-01") == 1, ids2
     else:
         assert "exp-g-900-01" not in ids, ids
+
+
+# --------------------------------------------------------------------------- #
+# : untrack-ahead at the size of the agent stores
+# --------------------------------------------------------------------------- #
+# One agent-store untrack is ~31,000 tracked paths (31,290; 2,242,488 bytes of path). Measured on the
+# hermetic harness at 30,000 clean paths: 719 s, and git rm --cached failed with E2BIG (the list was
+# argv, over a 2,097,152-byte ARG_MAX), so the merge that followed DELETED all 30,000 live files from
+# the disk. With the list on stdin and one process per step instead of one per path: 17 s, every file kept.
+def _argv_limit() -> int:
+    return int(subprocess.run(["getconf", "ARG_MAX"], capture_output=True, text=True, check=True).stdout)
+
+
+def _bulk_seed(a: Path, b: Path, files: dict) -> None:
+    """One add and one commit for the whole tree: the per-file helpers cost a git call each."""
+    for rel, content in files.items():
+        p = a / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8", newline="\n")
+    _must(a, "add", "-A")
+    _must(a, "commit", "-q", "-m", "seed the agent stores")
+    _must(a, "push", "-q", "origin", "main")
+    _must(b, "pull", "-q", "origin", "main")
+
+
+def _upstream_untracks_stores(b: Path, tracked: list, rules: str, rules_file: str = ".gitignore") -> None:
+    """The step 4 shape: B drops the paths from the index (directory pathspecs, so B's own argv stays small)
+    and commits the ignore rules for them in the same change."""
+    _must(b, "rm", "-r", "-q", "--cached", "--", *tracked)
+    rf = b / rules_file
+    rf.parent.mkdir(parents=True, exist_ok=True)
+    rf.write_text(rules, encoding="utf-8", newline="\n")
+    _must(b, "add", rules_file)
+    _must(b, "commit", "-q", "-m", "B: untrack the agent stores")
+    _must(b, "push", "-q", "origin", "main")
+
+
+_DEEP = "agents/alpha/experience/" + "/".join(f"{'d' * 199}{i:x}" for i in range(14))  # 14 components of 200 characters
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a 2.9 KB path is over MAX_PATH there; the stdin form also clears the 32 KB command line")
+def test_untrack_ahead_keeps_every_file_when_the_path_list_is_over_the_argv_limit(tmp_path):
+    """The untrack handed git the whole path list as ARGUMENTS. Over ARG_MAX git fails with E2BIG, the log
+    says 'the merge proceeds as before', and the merge deletes every clean file from the disk. This builds a
+    list over THIS box's ARG_MAX out of long paths, so the premise holds without 30,000 files, and edits
+    three of them: the edits must survive too."""
+    limit = _argv_limit()
+    per = len(_DEEP) + len("/f0000.md") + 1
+    n = int(limit * 1.2 / per) + 1
+    if n > 4000:
+        pytest.skip(f"ARG_MAX {limit} needs {n} paths of {per} bytes: not a cheap premise on this box")
+    paths = [f"{_DEEP}/f{i:04d}.md" for i in range(n)]
+    assert sum(len(p.encode()) + 1 for p in paths) > limit, "premise: the list must not fit in one exec"
+    origin, a, b = _clone_pair(tmp_path)
+    _bulk_seed(a, b, {p: f"row {i}\n" for i, p in enumerate(paths)})
+    _upstream_untracks_stores(b, ["agents/alpha/experience"], "agents/alpha/experience/\n")
+    for p in paths[:3]:
+        (a / p).write_text("row edited on this box\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_env(a, "alpha", *_default_flags("--strict"))
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "update-index --force-remove failed" not in r.stderr, r.stderr[-2000:]
+    assert sum(1 for p in paths if (a / p).is_file()) == n, "every live file is still on the disk"
+    assert all((a / p).read_text(encoding="utf-8") == "row edited on this box\n" for p in paths[:3])
+    assert _must(a, "ls-files", "agents/alpha/experience") == ""
+    assert _must(a, "status", "--porcelain") == ""
+    _must(a, "fetch", "-q", "origin", "main")
+    assert _must(a, "rev-list", "--left-right", "--count", "origin/main...main").split() == ["0", "0"]
+
+
+def _fork_shims(tmp_path: Path):
+    """PATH shims that count each call to the commands the untrack used to run once per path."""
+    shim = tmp_path / "shims"
+    shim.mkdir()
+    log = tmp_path / "forks.log"
+    for name in ("sed", "grep", "date", "awk"):
+        real = shutil.which(name)
+        assert real, name
+        (shim / name).write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexec "{real}" "$@"\n',
+                                 encoding="utf-8", newline="\n")
+        (shim / name).chmod(0o755)
+    return {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}, log
+
+
+def _untrack_forks(tmp_path: Path, n: int) -> int:
+    origin, a, b = _clone_pair(tmp_path)
+    paths = [f"agents/alpha/experience/exp-{i:05d}.md" for i in range(n)]
+    _bulk_seed(a, b, {p: f"row {i}\n" for i, p in enumerate(paths)})
+    _upstream_untracks_stores(b, ["agents/alpha/experience"], "agents/alpha/experience/\n")
+    env, log = _fork_shims(tmp_path)
+    r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--strict")],
+                       capture_output=True, text=True, timeout=300, env={**os.environ, "MIND_AGENT": "alpha", **env})
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert sum(1 for p in paths if (a / p).is_file()) == n
+    return len(log.read_text(encoding="utf-8").split()) if log.exists() else 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh PATH shims; the fork cost is measured on Linux")
+def test_untrack_ahead_forks_do_not_grow_with_the_path_count(tmp_path_factory):
+    """A sed and a grep per path in the exclude step, two seds per line in the prune step and a date per log
+    line took 12 minutes for 30,000 paths. Counting calls beats timing them: 100 paths against 1,200 must
+    cost the same number of sed, grep, date and awk processes (the unfixed script adds about 6 per path)."""
+    few = _untrack_forks(tmp_path_factory.mktemp("few"), 100)
+    many = _untrack_forks(tmp_path_factory.mktemp("many"), 1200)
+    assert few >= 5, f"positive control: the shims must see the script's own calls, saw {few}"
+    assert many - few <= 12, f"{few} calls for 100 paths, {many} for 1,200: the untrack forks per path again"
+
+
+def test_untrack_ahead_honours_ignore_rules_committed_in_agents_gitignore(tmp_path):
+    """The ignore mechanism  recommends: the rules live in agents/.gitignore, which reaches this
+    fleet's boxes through git and no promoted deployment through the seed (agents/ is excluded from it).
+    untrack-ahead reads every ancestor directory's .gitignore from upstream, so that file counts. The identity
+    file next to the stores stays tracked."""
+    origin, a, b = _clone_pair(tmp_path)
+    paths = [f"agents/alpha/experience/exp-{i:03d}.md" for i in range(40)] + ["agents/alpha/aspirations.jsonl"]
+    ident = "agents/alpha/self.md"
+    _bulk_seed(a, b, {**{p: f"row {i}\n" for i, p in enumerate(paths)}, ident: "identity\n"})
+    _upstream_untracks_stores(b, ["agents/alpha/experience", "agents/alpha/aspirations.jsonl"],
+                              "/*/experience/\n/*/aspirations.jsonl\n", rules_file="agents/.gitignore")
+    (a / "agents/alpha/aspirations.jsonl").write_text("live rows\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_env(a, "alpha", *_default_flags("--strict"))
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert all((a / p).is_file() for p in paths)
+    assert (a / "agents/alpha/aspirations.jsonl").read_text(encoding="utf-8") == "live rows\n"
+    assert _git(a, "ls-files", "--error-unmatch", "--", ident).returncode == 0, "the identity file stays tracked"
+    assert _must(a, "ls-files", "agents/alpha/experience", "agents/alpha/aspirations.jsonl") == ""
+    assert _must(a, "status", "--porcelain") == ""
+
+
+@pytest.mark.xfail(strict=True, reason="g-115-16885: the untrack decision reads upstream's committed .gitignore files "
+                   "only. A box whose only ignore source is its own info/exclude loses a clean store file to the "
+                   "merge (measured at 300 and 30,000 paths). Remove this marker when the decision also reads the "
+                   "box's own exclude.")
+def test_a_box_with_only_an_info_exclude_rule_keeps_a_clean_store_file(tmp_path):
+    origin, a, b = _clone_pair(tmp_path)
+    store = "agents/alpha/aspirations.jsonl"
+    _bulk_seed(a, b, {store: "live rows\n"})
+    _upstream_untracks_stores(b, [store], "# no rule for the store in the committed files\n")
+    (a / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (a / ".git" / "info" / "exclude").write_text("/agents/*/aspirations.jsonl\n", encoding="utf-8", newline="\n")
+
+    r = _run_push_env(a, "alpha", *_default_flags("--strict"))
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert (a / store).read_text(encoding="utf-8") == "live rows\n"

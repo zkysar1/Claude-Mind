@@ -118,126 +118,68 @@ Bash: bash core/scripts/meta-backpressure.sh evolution-check
 # gate) — placed so reflection/quality outputs are in context but the
 # more expensive fresh-eyes dispatch is still downstream.
 
-# ── Skip conditions (fail-closed; default is NO push) ──
-IF outcome_class == "routine":
-    SKIP silent  # routine outcomes already degate via Part A's auto-deep at 5
-IF NOT goal_succeeded:
-    SKIP silent  # failures route via CREATE_BLOCKER → /notify-user category=blocker
-IF goal.category == "blocker" OR goal.title starts with "Blocker:":
-    SKIP silent  # double-push avoidance — CREATE_BLOCKER already dispatched
-# ── Skip condition #4: user-only mute ──
-# User can mute Step 8.77 entirely by writing the slot:
+# ── The decision is code (ported 2026-11-29) ──
+# core/scripts/user-push-classify.py holds every decidable part of this
+# step: the four skip conditions (routine, failed, blocker, user mute),
+# the three triggers (shipped, resolved-long-blocker, recovered), the
+# created_at None-guard on Trigger 2 (guard-420, rb-475) and the
+# 3-per-rolling-hour rate cap. Pins: core/scripts/tests/
+# test_user_push_classify.py. This step only gathers the inputs and
+# sends what the script says to send. Do NOT re-evaluate the triggers
+# here by hand — edit the script and its pins instead.
+#
+# User-only mute: the user can silence this step by writing the slot
 #   bash core/scripts/wm-set.sh suppress_user_push true
-# Useful when on-call / focusing — agent keeps working but stops pushing
-# user-notable events. Clear with `... wm-set.sh suppress_user_push false`
-# (or wm-clear.sh suppress_user_push). Intentionally has no programmatic
-# writer — agent must never auto-mute itself. Whitelisted in
-# signal-lifecycle-gate.py phantom-reads CATEGORY 2.
-Bash: wm-read.sh suppress_user_push
-IF signal is not null AND signal == "true":
-    Output: "▸ Step 8.77: suppress_user_push set (user-muted) — skipping classifier"
-    SKIP
-
-# ── Trigger evaluation (match any — multiple triggers per goal is valid) ──
-triggers = []   # list of (trigger_id, category, subject, message)
-
-# ---- Trigger 1: shipped — a new capability landed ----
-# Signal: deep outcome AND ship-verb title OR insight_text contains shipping language.
-# Keeps false-positive rate low by requiring the deep-outcome precondition
-# (only non-routine, verified-successful, material outcomes reach here).
-IF outcome_class == "deep":
-    title_matches_ship = re.match(r"^(ship|deploy|release|build|create|add)\b", goal.title, re.I)
-    insight_has_ship = any(s in (insight_text or "").lower()
-                            for s in ["shipped", "deployed", "released to", "landed in"])
-    IF title_matches_ship OR insight_has_ship:
-        # Agent name is READ, never hardcoded (g-335-1202, 2026-08-13). This
-        # line said "Alpha shipped:" literally, so every non-alpha agent that
-        # reached Trigger 1 emailed the user a FALSE ATTRIBUTION for its own
-        # work — and the user-facing channel is exactly where a wrong author
-        # is least recoverable. Caught by bravo at the moment of use.
-        subject = f"{AGENT_NAME.capitalize()} shipped: {goal.title[:60]}"
-        message = (insight_text or goal.title)[:400]
-        triggers.append(("shipped", "info", subject, message))
-
-# ---- Trigger 2: resolved-long-blocker — Unblock goal closed after >= 7d open ----
-# Single source of truth for age = goal.created_at (aspirations schema).
-# DO NOT add fallback fields (created, created_date, blocked_since) — if
-# created_at is missing, the age signal is untrustworthy and the trigger
-# MUST skip. Fail-open matches user-stated design rule ("when in doubt,
-# don't protect"). 40/50 Unblock goals in the live store lack created_at
-# as of 2026-04-23 — guard-first or crash (datetime - None → TypeError).
-IF goal.title starts with "Unblock:" AND goal.created_at is not None:
-    age_days = (now - parse_iso(goal.created_at)).days
-    IF age_days >= 7:
-        title_trimmed = goal.title[9:65].strip() if len(goal.title) > 9 else goal.title
-        subject = f"Unblocked after {age_days}d: {title_trimmed}"
-        message = (insight_text or "")[:400] + f"\n\nBlocker had been open {age_days} days."
-        triggers.append(("resolved-long-blocker", "info", subject, message))
-
-# ---- Trigger 3: recovered — infra/session/job recovery ----
-# Matches output language from recovery-gate, stale-scanner, crash recovery
-# notices. Same keyword set used by Part A's recovery-notice display.
-IF goal.title starts with "Recover:" OR any(
-    k in (insight_text or "").lower() for k in [
-        "crashed runner recovered",
-        "stale_scanner killed",
-        "stale scanner killed",
-        "reaped",
-        "infrastructure recovered",
-        "recovery-gate fired",
-    ]
-):
-    subject = f"Recovered: {goal.title[:60]}"
-    message = (insight_text or goal.title)[:400]
-    triggers.append(("recovered", "info", subject, message))
-
-# ---- Future extensions (NOT shipped in this MVP — documented for next pass) ──
-# Trigger 4: hypothesis-confirmed — requires /review-hypotheses integration
-#            (read outcome + confidence from pipeline record resolved this
-#            iteration). Would fire for correct high-conviction resolutions
-#            AND for wrong-but-high-confidence (surprise) resolutions.
-# Trigger 5: participant-user-goal-created — requires a goal-creation delta
-#            (compact snapshot before/after this iteration) OR a WM counter
-#            that aspirations-add-goal bumps when --participants includes user.
-#            Collapses the original "something to say" flag into the push
-#            classifier. MVP omits because the delta signal isn't wired.
-
-# ── Short-circuit if nothing triggered ──
-IF triggers is empty:
-    SKIP silent
-
-# ── Rate cap: max 3 immediate pushes per rolling hour ──
+# (clear with `... wm-set.sh suppress_user_push false` or wm-clear.sh).
+# Intentionally has no programmatic writer — the agent must never
+# auto-mute itself. Whitelisted in signal-lifecycle-gate.py phantom-reads
+# CATEGORY 2.
+#
 # SINGLE SOURCE OF TRUTH for THIS AGENT'S per-hour push cadence:
 # wm.notification_log (owned by /notify-user; written on successful send
 # only). DO NOT introduce a parallel counter — dual stores drift. The
 # FLEET-WIDE "was the user already told this?" question is a different
 # store — world/notifications-sent.jsonl, written by email-send.sh and read
-# by notify-user Step 1.7 — and is not a duplicate of this one: this is a
-# per-agent rate cap, that is a cross-agent/cross-world topic dedup.
-# Entry shape: {subject, category,
-# sent_at: <ISO 8601 string>}. LLM parses sent_at via datetime.fromisoformat
-# before comparing.
-Bash: wm-read.sh notification_log
-recent_pushes = [e for e in (notification_log or [])
-                 if datetime.fromisoformat(e.sent_at) >= now - timedelta(seconds=3600)]
-push_slots_remaining = max(0, 3 - len(recent_pushes))
+# by notify-user Step 1.7 — and is not a duplicate of this one.
+#
+# wm-read.sh is daemon-only, so the script reads nothing itself: read both
+# slots here and pass the raw values in.
+Bash: wm-read.sh suppress_user_push   → SUPPRESS (null when unset)
+Bash: wm-read.sh notification_log     → NOTIFICATION_LOG (null when unset)
+INPUT_JSON = {"outcome_class": outcome_class, "goal_succeeded": goal_succeeded,
+              "goal": {"title": goal.title, "category": goal.category,
+                       "created_at": goal.created_at},
+              "insight_text": insight_text, "suppress_user_push": SUPPRESS,
+              "notification_log": NOTIFICATION_LOG, "agent_name": AGENT_NAME}
+Bash: printf '%s' "$INPUT_JSON" | bash core/scripts/user-push-classify.sh   → verdict
 
-# ── Dispatch (preserve trigger order; first N under cap go out immediate) ──
+IF verdict.skip == "user_muted":
+    Output: "▸ Step 8.77: suppress_user_push set (user-muted) — skipping classifier"
+IF verdict.skip is not null:
+    SKIP   # routine, not_succeeded, blocker and no_trigger skip silently
+
 # Over-cap pushes are DROPPED, not queued. Rationale: a user-notable moment
 # has decay — a push 6h later stamps the wrong time (rb-464 stale-narrative).
 # Suppression surfaces in the iteration Output line only; do NOT write a
 # shadow journal entry (orphaned — no index via journal-add.sh).
-FOR (trigger_id, category, subject, message) in triggers:
-    IF push_slots_remaining <= 0:
-        Output: f"▸ Step 8.77: user-push suppressed ({trigger_id}, rate cap) — {subject}"
-        CONTINUE
+FOR t in verdict.suppressed:
+    Output: f"▸ Step 8.77: user-push suppressed ({t.trigger_id}, rate cap) — {t.subject}"
+FOR t in verdict.dispatch:
     # Canonical prose form per .claude/rules/forged-skill-resolution.md so a
     # domain-registered notify forge-override can intercept. /notify-user owns
     # 30m same-subject dedup AND the notification_log append — this step
     # decides WHEN, /notify-user decides HOW.
-    Notify the user about {trigger_id} with category={category}, subject={subject}, message={message}.
-    push_slots_remaining -= 1
-    Output: f"▸ Step 8.77: user-push fired ({trigger_id}) — {subject}"
+    Notify the user about {t.trigger_id} with category={t.category}, subject={t.subject}, message={t.message}.
+    Output: f"▸ Step 8.77: user-push fired ({t.trigger_id}) — {t.subject}"
+
+# ---- Future extensions (NOT shipped — documented for the next pass) ──
+# Trigger 4: hypothesis-confirmed — requires /review-hypotheses integration
+#            (read outcome + confidence from pipeline record resolved this
+#            iteration).
+# Trigger 5: participant-user-goal-created — requires a goal-creation delta
+#            or a WM counter that aspirations-add-goal bumps when
+#            --participants includes user.
+# Either one lands in user-push-classify.py, with pins, not here.
 ```
 
 ```

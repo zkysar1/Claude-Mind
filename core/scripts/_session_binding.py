@@ -389,6 +389,45 @@ def resolve_binding(sid: str, project_root: Path) -> Optional[SessionBinding]:
     return binding
 
 
+def binding_mode(sid: Optional[str], project_root: Path,
+                 agent: Optional[str] = None) -> Optional[str]:
+    """The `mode` in session `sid`'s binding (reader, assistant, autonomous), else None.
+
+    None when `sid` or `agent` is empty, when its binding does not resolve or names
+    another agent, and on any error: callers read None as "no session seen". A session
+    files for the agent bound to it, so a caller that names no agent, or another agent
+    borrowing its id, has no session. Callers: the add-goal routing twins
+    (aspirations_write._route_new_goal and the add-goal pipeline's Phase C.5,
+    aspirations._route_new_goal) and both update-goal twins, for owner_ask_provenance
+    (P7; enforced 2026-12-01).
+    """
+    if not sid or not str(sid).strip():
+        return None
+    try:
+        binding = resolve_binding(str(sid).strip(), Path(project_root))
+    except Exception:
+        return None
+    if binding is None or not agent or binding.agent != agent:
+        return None
+    return binding.mode
+
+
+def session_dir(sid: Optional[str], project_root: Path,
+                agent: Optional[str] = None) -> Optional[Path]:
+    """agents/<agent>/sessions/<sid> when session `sid` is bound to `agent`, else None,
+    by binding_mode's rule. The add-goal routing twins look a prompt: cite up there and
+    nowhere else (_owner_cite, P7)."""
+    if not sid or not str(sid).strip() or not agent:
+        return None
+    try:
+        binding = resolve_binding(str(sid).strip(), Path(project_root))
+    except Exception:
+        return None
+    if binding is None or binding.agent != agent:
+        return None
+    return _agent_dir(Path(project_root), agent) / _SESSIONS_DIRNAME / str(sid).strip()
+
+
 def resolve_binding_with_diagnostics(
     sid: str, project_root: Path
 ) -> tuple[Optional[SessionBinding], str]:

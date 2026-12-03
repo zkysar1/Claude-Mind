@@ -851,6 +851,10 @@ def main():
                 # because the file is created by /start FORK-BODY only, for a
                 # non-reducer Body, and an observer session forks no Body — so if
                 # you change EITHER of those two facts, (b) is what breaks.
+                #   (c) core/scripts/subagent-loop-skill-gate.py `reducer_loop_skill_in_worker`
+                #       refuses /aspirations and /boot to a worker (2026-12-01), on this SAME
+                #       predicate. It exempts the session running-session-id names, so a reducer
+                #       mislabeled as in (a) still keeps its loop.
                 _body_state_dir = _body_wm.parent
                 body_clause = (f'export BODY_WM_PATH="{_body_wm.as_posix()}"; '
                                'export BODY_ROLE=worker; ')

@@ -1861,6 +1861,15 @@ class MirrorWedgeProbe(Probe):
     def check(self) -> list[Event]:
         try:
             import mirror_health
+            # The agent queues (agents/*/aspirations.jsonl) sit outside the roots the
+            # sweeps walk, so no conflict streak ever names one (). Refresh
+            # the record probe() reads, on its own cadence. Its own try/except: a failed
+            # observation leaves probe() running exactly as it did before this lane
+            # existed, and the verdict then says the queues were NOT observed.
+            try:
+                mirror_health.observe_queues_if_stale()
+            except Exception as e:  # noqa: BLE001 — observation must never kill the tick
+                sys.stderr.write(f"[mirror-wedge] queue observation error (skipped): {e}\n")
             verdict = mirror_health.probe()
         except Exception as e:  # noqa: BLE001 — probe must never kill the tick
             sys.stderr.write(f"[mirror-wedge] probe error (skipped): {e}\n")
@@ -1895,6 +1904,7 @@ class MirrorWedgeProbe(Probe):
                     probe=self.name, event="mirror_wedged", severity="critical",
                     payload={"wedged_count": verdict.get("wedged_count"),
                              "files": verdict.get("files"),
+                             "queue_files": verdict.get("queue_files"),
                              "consecutive_ticks": self.consecutive_wedged,
                              "goal": goal},
                     summary=(f"mirror WEDGED: {verdict.get('wedged_count')} file(s) "
@@ -1986,6 +1996,12 @@ class MirrorWedgeProbe(Probe):
                         "error": "open goal exists (dedup)"}
             files = sorted((verdict.get("files") or {}).items())
             listing = "; ".join(f"{p} ({n} sweeps)" for p, n in files[:8])
+            # Agent queues come from the queue record, not the sweeps' streaks, so
+            # they carry minutes rather than a sweep count ().
+            queues = sorted((verdict.get("queue_files") or {}).items())
+            if queues:
+                listing = "; ".join(filter(None, [listing] + [
+                    f"{p} (agent queue, {d['minutes']:.0f} min)" for p, d in queues[:8]]))
             body = {
                 "title": (f"Investigate: own-cloud mirror wedge on {self.ctx.agent_name}'s box "
                           f"[{box}] — both-diverged conflict-skips frozen"),
@@ -2005,6 +2021,13 @@ class MirrorWedgeProbe(Probe):
                     f"(per-file direction decision + manifest rebaseline; see "
                     f"g-115-2548 + world board msg-20260718-002816). Auto-filed by "
                     f"agent-watchdog MirrorWedgeProbe (g-115-2549)."
+                    + (" An 'agent queue' entry is an agents/<name>/aspirations.jsonl, "
+                       "outside the roots the sweeps walk, that has stayed both-diverged "
+                       "for the minutes shown: bash core/scripts/mirror-health.sh --queues "
+                       "prints its three-way state; --heal adopts the store over a stale "
+                       "copy (local bytes equal to an older store version, so nothing is "
+                       "lost); a queue holding bytes the store lacks needs "
+                       "/reconcile-owncloud-conflicts (g-115-9927)." if queues else "")
                 ),
                 "category": "framework-infrastructure",
                 "origin_signal": origin_signal,

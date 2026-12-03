@@ -76,10 +76,10 @@ IF SELECT: Phase -0.5 below, then Phase 1.
 # NEVER-PROMOTE: no directive yields "become the reducer".
 
 # Phase -0.5 — LIGHT PRIME (g-306-211). The RECENCY half runs on EVERY re-entry, BEFORE the
-# sentinel test: moving these two calls below it re-creates the bypass they remove. Both are
-# read wrappers; add no counter-bumping flag and no write. /prime never runs for a worker.
-Bash: bash core/scripts/reasoning-bank-read.sh --recent   # rb recency window — EVERY re-entry
-Bash: bash core/scripts/guardrail-manifest.sh   # whole-corpus id manifest (100% coverage, no rule text), EVERY re-entry; expand via --id/--category before acting (guard-1421)
+# sentinel test: moving it below re-creates the bypass. One read call (rb recency window +
+# guardrail index): whole once a session, then only what is new, naming what it left out.
+# Add no counter-bumping flag and no store write. /prime never runs for a worker.
+Bash: bash core/scripts/light-prime-recency.sh   # expand a rule via --id/--category before acting (guard-1421)
 # IDENTITY half — once per SESSION; the guard is a sentinel in the per-session dir.
 Bash: test -f "agents/$MIND_AGENT/sessions/$MIND_SID/light-prime-done" && echo "light-prime: identity half already done this session"
 IF the sentinel EXISTS: skip to Phase 1 (the recency slice above ALREADY RAN).

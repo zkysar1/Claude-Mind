@@ -55,6 +55,7 @@ from ..agent_paths import assert_not_cruft
 
 from _fileops import _validate_no_surrogates  # noqa: E402
 from _board_paths import group_by_channel, post_in_live_half, write_name  # noqa: E402
+from _board_paths import author_refusal, channel_refusal  # noqa: E402
 from storage_backend import get_backend  # noqa: E402  # s5c: own-cloud read freshness
 
 DEFAULT_CHANNELS = ["general", "findings", "coordination", "decisions"]
@@ -221,13 +222,20 @@ def post(ctx) -> "Response":  # type: ignore[name-defined]
     if not channel:
         return Response.error(400, "missing_param",
                               "query parameter 'channel' is required")
+    why = channel_refusal(channel)
+    if why:
+        return Response.error(400, "invalid_channel", why)
 
     text = (ctx.body or b"").decode("utf-8").strip()
     if not text:
         return Response.error(400, "empty_text",
                               "message text required in request body")
 
-    author = (ctx.query.get("author") or "").strip() or _agent_name(ctx)
+    requested = (ctx.query.get("author") or "").strip()
+    why = author_refusal(requested, _agent_name(ctx))
+    if why:
+        return Response.error(400, "author_refused", why)
+    author = requested or _agent_name(ctx)
     msg_type = (ctx.query.get("type") or "").strip() or "status"
     reply_to = ctx.query.get("reply_to") or None
     tags_raw = ctx.query.get("tags")
@@ -386,6 +394,9 @@ def mark_read(ctx) -> "Response":  # type: ignore[name-defined]
     if not channel:
         return Response.error(400, "missing_param",
                               "query parameter 'channel' is required")
+    why = channel_refusal(channel)
+    if why:
+        return Response.error(400, "invalid_channel", why)
 
     ids_raw = ctx.query.get("ids")
     if ids_raw:

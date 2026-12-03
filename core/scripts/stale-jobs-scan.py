@@ -26,7 +26,7 @@ Detection tiers:
            behind, listed only when no other live process shares its console;
            tail-devnull, a `tail -f /dev/null` wait (no --pid) whose wrapper
            was killed: on Windows nothing ends it (rb-101849); and tool-pipeline,
-           a grep/cut/tail-style stage still running after the Bash call that
+           a grep/find/cut-style stage still running after the Bash call that
            piped it timed out (guard-7453).
            The last four name no repo, so they are listed and never auto-killed
            (REPORT_ONLY_LABELS).
@@ -130,7 +130,7 @@ _TAIL_DEVNULL = re.compile(r"^(?!.*--pid)(?=.*\s(?:-[a-z]*f|--follow\b)).*/dev/n
 # A text-tool stage of a shell pipeline, matched by image name alone: its arguments
 # are whatever the caller piped, so the name is the whole signature.
 _TOOL_PIPELINE_NAME = re.compile(
-    r"^(?:grep|egrep|fgrep|rg|sed|awk|gawk|cut|head|tail|sort|uniq|tr|wc|xargs|jq)(?:\.exe)?$",
+    r"^(?:grep|egrep|fgrep|rg|find|sed|awk|gawk|cut|head|tail|sort|uniq|tr|wc|xargs|jq)(?:\.exe)?$",
     re.I)
 _ANY_CMDLINE = re.compile(r"\S")
 
@@ -178,7 +178,9 @@ FRAMEWORK_SIGNATURES = [
     # the grep at ~65% of a core, on a desktop (2026-11-29). Over a shared store the
     # same orphan holds a read handle that refuses every writer on the box
     # (guard-7453). Each stage's parent is an MSYS fork that is already gone, so the
-    # ordinary parent gate sees it. Last, so tail-devnull keeps its waits.
+    # ordinary parent gate sees it. find is a stage too: a `find` over two trees, at
+    # ~85% of a core, outlived its timed-out call the same night (guard-2576).
+    # Last, so tail-devnull keeps its waits.
     (_TOOL_PIPELINE_LABEL, _ANY_CMDLINE, _TOOL_PIPELINE_NAME),
 ]
 

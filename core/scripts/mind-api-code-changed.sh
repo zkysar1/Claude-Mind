@@ -46,6 +46,24 @@
 #                                            core/scripts/mutation-proof-hand-roll-gate.py
 #                                            core/scripts/silent-zero-gate.py
 #                                            core/scripts/trailing-echo-exit-gate.py
+#                                            core/scripts/tree-yaml-validate-gate.py
+#                                            core/scripts/marker-placement-gate.py
+#                                            core/scripts/rule-vs-convention-gate.py
+#                                            core/scripts/session-manifest-write-gate-hook.py
+#                                            core/scripts/session-manifest-write-gate.py
+#                                            core/scripts/bash-path-resolution-hook.py
+#                                            core/scripts/post-recovery-edit-gate.py
+#                                            core/scripts/_resolve_agent_from_sid.py
+#                                            core/scripts/booked_run.py
+#
+#      booked_run.py added 2026-12-02 (, worker Body alpha). _owner_cite.py, which the daemon loads for the
+#      P7 owner-cite check, imports it inside two of its functions, so the daemon holds it in-process while its own path
+#      was not in the pathspec. A commit touching ONLY booked_run.py would have diffed clean, post-commit would have
+#      skipped the restart, and the daemon would have kept judging booking cites with the OLD code. Caught by
+#      test_daemon_import_surface.py (guard-7548's shape).
+#
+#      _recurring_due.py and pull_signal_producer.py added 2026-11-28 (): claim() imports the
+#      due rule inside the request, and the rule imports the pull-signal predicate.
 #
 #      hook_helpers.py and the five gate scripts added 2026-11-29 (, worker Body alpha).
 #      mind_api/src/endpoints/hooks_eval.py loads these gates BY PATH (a hyphenated name has no import
@@ -357,9 +375,20 @@ DAEMON_PATHSPEC=(
     core/scripts/mutation-proof-hand-roll-gate.py
     core/scripts/silent-zero-gate.py
     core/scripts/trailing-echo-exit-gate.py
+    core/scripts/tree-yaml-validate-gate.py
+    core/scripts/marker-placement-gate.py
+    core/scripts/rule-vs-convention-gate.py
+    core/scripts/session-manifest-write-gate-hook.py
+    core/scripts/session-manifest-write-gate.py
+    core/scripts/bash-path-resolution-hook.py
+    core/scripts/_path_roots.py
+    core/scripts/post-recovery-edit-gate.py
+    core/scripts/_resolve_agent_from_sid.py
     # claim() imports the due rule, which imports the pull-signal predicate ()
     core/scripts/_recurring_due.py
     core/scripts/pull_signal_producer.py
+    # the P7 owner-cite check imports it inside two functions of _owner_cite.py ()
+    core/scripts/booked_run.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

@@ -420,6 +420,40 @@ def test_precompact_records_after_its_own_checkpoint_write():
         "a recorder that runs before the checkpoint write can cost the slot restore")
 
 
+# ---- live_flag: the consumer's one reader ( unit 2) ------------------------------------
+
+
+def test_live_flag_returns_an_unexpired_flag_and_none_from_its_expiry_on(tmp_path):
+    m, sd = _load(), _session(tmp_path)
+    _budget(sd)
+    m.arm(sd, now=NOW, sid="sid-1")
+    assert m.live_flag(sd, now=NOW + timedelta(minutes=44))["armed_at"] == NOW.strftime(TS)
+    assert m.live_flag(sd, now=NOW + timedelta(minutes=45)) is None, "now >= expires_at is expired"
+
+
+def test_live_flag_reads_a_missing_unreadable_or_expiry_less_file_as_not_armed(tmp_path):
+    m, sd = _load(), _session(tmp_path)
+    assert m.live_flag(sd, now=NOW) is None, "absent"
+    (sd / FLAG).write_text("{not json", encoding="utf-8")
+    assert m.live_flag(sd, now=NOW) is None, "unreadable"
+    (sd / FLAG).write_text(json.dumps({"armed_at": NOW.strftime(TS)}), encoding="utf-8")
+    assert m.live_flag(sd, now=NOW) is None, "no expires_at is expired by definition"
+    (sd / FLAG).write_text(json.dumps(["not", "a", "dict"]), encoding="utf-8")
+    assert m.live_flag(sd, now=NOW) is None, "wrong shape"
+
+
+def test_live_flag_and_the_placement_row_mean_the_same_thing_by_armed(tmp_path):
+    """One meaning of armed for the consumer and for the measurement it is judged by."""
+    m, sd = _load(), _session(tmp_path)
+    ckpt = sd / "iteration-checkpoint.json"
+    for minutes in (10, 44, 45, 60):
+        _budget(sd)
+        m.arm(sd, now=NOW, sid="s")
+        when = NOW + timedelta(minutes=minutes)
+        want = m.live_flag(sd, now=when) is not None
+        assert m.record_compaction(sd, ckpt, sid="s", now=when)["primer_armed"] is want, minutes
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

@@ -27,7 +27,7 @@ verdict, the first that holds:
                    a git checkout with uncommitted/unpushed work, or the
                    citation scan could not be verified (fail closed)
   keep-cited-no-archive  the same, but no archive can be made (temp/ unusable,
-                   or this run's --archive-cap-gib is spent): nothing is touched
+                   or it does not fit what is left of this run's --archive-cap-gib): nothing is touched
   delete           old, uncited, not held, no unsaved git work
 
 A symlink or a Windows directory junction inside an entry is counted and removed
@@ -769,6 +769,20 @@ def verify_copy(dst: str, expect: dict) -> dict:
             "bad": bad[:5], "bad_count": len(bad)}
 
 
+def _unlink_file(path: str) -> None:
+    """os.unlink that also deletes a read-only file. git writes its object files read-only and Windows
+    refuses to unlink one (WinError 5), so a scratch entry holding a git checkout could never be removed:
+    5,995 errors left 5 graveyard runs undeleted (measured 2026-11-30). Only a plain file is chmod'ed;
+    chmod follows a link to its target, so a link is left as it is."""
+    try:
+        os.unlink(path)
+    except PermissionError:
+        if _is_link(path):
+            raise
+        os.chmod(path, os.stat(path).st_mode | stat.S_IWRITE)
+        os.unlink(path)
+
+
 def remove_tree(path: str) -> list[str]:
     """Delete a tree; return the errors. A symlink or junction in it is unlinked, which removes
     the link alone, and never walked into. A bottom-up os.walk cannot prune, and it walked into
@@ -795,7 +809,7 @@ def remove_tree(path: str) -> list[str]:
                     errors.append(str(exc))
         for f in files:
             try:
-                os.unlink(os.path.join(root, f))
+                _unlink_file(os.path.join(root, f))
             except OSError as exc:
                 errors.append(str(exc))
     for d in reversed(walked):                  # a top-down walk lists parents first; the root is last
@@ -1206,10 +1220,12 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     spent = 0                                   # the per-run archive cap, oldest first like run_apply
     for e in sorted(entries, key=lambda x: x["newest"]):
         if e["verdict"] == "archive-then-delete":
-            spent += copy_bytes(e)
-            if spent > cap:
+            size = copy_bytes(e)
+            if spent + size > cap:              # a refused row spends nothing, so one over-cap entry cannot stall the younger rows behind it
                 e["verdict"] = "keep-cited-no-archive"
-                e["reason"] += "; this run's archive cap (%.1f GiB) is spent" % args.archive_cap_gib
+                e["reason"] += "; it does not fit what is left of this run's archive cap (%.1f GiB)" % args.archive_cap_gib
+            else:
+                spent += size
     gc = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=False)
     meta = {"mode": "APPLY" if args.apply else "DRY RUN (nothing changed)", "agent": args.agent,
             "min_age_days": args.min_age_days, "at": utc_stamp(now), "sessions": len(roots),

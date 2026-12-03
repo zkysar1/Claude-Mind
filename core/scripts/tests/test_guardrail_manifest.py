@@ -558,3 +558,82 @@ def test_wrapper_critical_only_refuses_when_the_severity_fetch_fails(tmp_path):
     assert r.returncode == 2, (r.returncode, r.stderr)
     assert r.stdout == "", "the default path's plain manifest must NOT stand in for the core"
     assert "REFUSING --critical-only" in r.stderr
+
+
+# ── --session-delta (2026-12-01, the worker light prime's re-entry read) ──────
+# Once per session the default payload, recording every id in the session ledger;
+# each later call the CRITICAL core again plus only the rules added since, and a
+# line naming how many were left out. Never fewer bytes than that, never silent.
+
+def _seen_dir(monkeypatch, tmp_path):
+    d = tmp_path / "seen"
+    d.mkdir()
+    monkeypatch.setenv("SESSION_SEEN_DIR", str(d))
+    return d / "light-prime-seen-guardrails"
+
+
+def test_session_delta_first_call_is_the_default_payload_and_records_every_id(monkeypatch, capsys, tmp_path):
+    ledger = _seen_dir(monkeypatch, tmp_path)
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    rc, out, err = _run_main(monkeypatch, capsys, _SRC_THREE,
+                             argv=["--critical-json-file", crit, "--session-delta"])
+    assert rc == 0, err
+    assert out == gm.render_critical(crit)[0] + gm.ID_LEGEND + gm.build(io.StringIO(_SRC_THREE))[0]
+    lines = ledger.read_text().splitlines()
+    assert lines[0].startswith("#first-shown ")
+    assert sorted(lines[1:]) == ["guard-001", "guard-002", "guard-003"]
+
+
+def test_session_delta_later_call_prints_the_core_and_only_the_new_rules(monkeypatch, capsys, tmp_path):
+    ledger = _seen_dir(monkeypatch, tmp_path)
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    argv = ["--critical-json-file", crit, "--session-delta"]
+    _run_main(monkeypatch, capsys, _SRC_THREE, argv=argv)
+    grown = _SRC_THREE + "guard-004: [gamma] d\n"
+    rc, out, err = _run_main(monkeypatch, capsys, grown, argv=argv)
+    assert rc == 0, err
+    # The CRITICAL core comes back in full: a compaction may have removed it.
+    assert out.startswith(gm.render_critical(crit)[0])
+    assert "FULL RULE TEXT ONE" in out and "FULL RULE TEXT TWO" in out
+    # Only the new rule is listed, and the reader is told how many were left out.
+    assert listed_ids(out) == ["guard-004"]
+    assert "The other 3 active rules" in out and "guardrail-manifest.sh" in out
+    assert gm.ID_LEGEND not in out
+    assert "guard-004" in ledger.read_text().split()
+
+
+def test_session_delta_with_nothing_new_names_what_it_left_out(monkeypatch, capsys, tmp_path):
+    _seen_dir(monkeypatch, tmp_path)
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    argv = ["--critical-json-file", crit, "--session-delta"]
+    _run_main(monkeypatch, capsys, _SRC_THREE, argv=argv)
+    rc, out, err = _run_main(monkeypatch, capsys, _SRC_THREE, argv=argv)
+    assert rc == 0, err
+    assert listed_ids(out) == []
+    assert "No guardrail was added" in out and "its 3 active rules are not repeated" in out
+    assert out.startswith(gm.render_critical(crit)[0])
+
+
+def test_session_delta_with_no_session_to_key_on_prints_the_default_payload(monkeypatch, capsys, tmp_path):
+    for var in ("SESSION_SEEN_DIR", "MIND_AGENT", "MIND_SID"):
+        monkeypatch.delenv(var, raising=False)
+    crit = _crit_file(tmp_path, _CRIT_TWO)
+    rc, out, err = _run_main(monkeypatch, capsys, _SRC_THREE,
+                             argv=["--critical-json-file", crit, "--session-delta"])
+    assert rc == 0
+    assert out == gm.render_critical(crit)[0] + gm.ID_LEGEND + gm.build(io.StringIO(_SRC_THREE))[0]
+    assert "no session folder to key on" in err
+
+
+def test_session_delta_coverage_checks_still_refuse_before_any_ledger_write(monkeypatch, capsys, tmp_path):
+    ledger = _seen_dir(monkeypatch, tmp_path)
+    rc, out, err = _run_main(monkeypatch, capsys, _SRC_THREE,
+                             argv=["--session-delta", "--assert-total", "99"])
+    assert rc == 2 and out == "" and "COVERAGE MISMATCH" in err
+    assert not ledger.exists()
+
+
+def test_session_delta_and_critical_only_are_exclusive(monkeypatch, capsys):
+    with pytest.raises(SystemExit) as exc:
+        _run_main(monkeypatch, capsys, _SRC_THREE, argv=["--session-delta", "--critical-only"])
+    assert exc.value.code == 2

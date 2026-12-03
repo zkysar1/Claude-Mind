@@ -2021,6 +2021,7 @@ def test_scratch_leak_filer_payload_names_the_one_home(monkeypatch):
 
 _LANE_M_FLAGGED = {
     "verdict": "flagged", "rows_scanned": 40, "rows_flagged": 1,
+    "feeds": {"groom_ledger": {"rows_scanned": 40, "rows_flagged": 1}},   # run_lane_m always emits it
     "sample": [{"feed": "groom_ledger", "ts": "2026-11-04T10:33:56", "goal_id": "g-9-9", "tokens": ["10:41"],
                 "context": "Probe 10:41Z read the queue"}]}
 
@@ -2070,6 +2071,103 @@ def test_future_clock_filer_payload_quotes_the_rows_and_names_the_hypothesis(mon
     assert p["title"].startswith("Investigate: ") and "2 of 80 row(s)" in p["title"]
     assert "- diary row 2026-11-04T10:33:56: 10:41" in p["description"]
     assert "hypothesis" in p["description"]
+
+
+# ── Lane M files one goal per FEED; a row the shared ledger shows every box files once () ──
+
+_DIARY_ROW = {"feed": "diary", "ts": "2026-11-04T10:33:56", "goal_id": "g-9-8", "tokens": ["10:41"],
+              "context": "Probe 10:41Z read the queue"}
+_LEDGER_ROW = _LANE_M_FLAGGED["sample"][0]
+
+
+def _flag(*rows, **feeds):
+    """A flagged lane M record shaped as run_lane_m returns it: totals, the sample, per-feed counts."""
+    return {"verdict": "flagged", "sample": list(rows), "feeds": feeds,
+            "rows_scanned": sum(f["rows_scanned"] for f in feeds.values()),
+            "rows_flagged": sum(f["rows_flagged"] for f in feeds.values())}
+
+
+def _shared_world(tmp_path, monkeypatch):
+    """ONE world queue that every simulated box reads, as the fleet's is: a goal one box files lands in it
+    as a candidate, the tier the filers' own goals wait in (g-115-16567). Returns the payloads filed."""
+    queue = tmp_path / "aspirations.jsonl"
+    queue.write_text(json.dumps({"id": "asp-999", "goals": []}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(HK, "WORLD_DIR", str(tmp_path))     # guard-2102
+    monkeypatch.setattr(HK, "AGENT_DIR", None)
+    filed = []
+
+    def add_goal(payload):
+        filed.append(payload)
+        asp = json.loads(queue.read_text(encoding="utf-8"))
+        asp["goals"].append({"id": "g-999-%02d" % len(filed), "status": "candidate",
+                             "created_at": dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                             "origin_signal": payload["origin_signal"]})
+        queue.write_text(json.dumps(asp) + "\n", encoding="utf-8")
+        return {"filed": True}
+
+    monkeypatch.setattr(HK, "_add_goal", add_goal)
+    return filed
+
+
+def _tick_on(box, lane_m, tmp_path, monkeypatch):
+    """One do_run on the named box that reads lane_m, filing through the real filers."""
+    monkeypatch.setattr(HK.socket, "gethostname", lambda: box)
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_m", lambda cfg: lane_m)
+    return HK.do_run(dict(SCFG), "test", log_path=tmp_path / f"{box}.jsonl")
+
+
+def test_a_ledger_row_every_box_scans_files_one_goal(tmp_path, monkeypatch):
+    """Every box's tick flags the SAME ledger row, because the ledger is one shared store. Under a key that
+    named the filing box that was one goal per box: seven Investigates for one row (g-115-16837)."""
+    filed = _shared_world(tmp_path, monkeypatch)
+    flag = _flag(_LEDGER_ROW, groom_ledger={"rows_scanned": 40, "rows_flagged": 1})
+    boxes = ("box-a", "box-b", "box-c")
+    for box in boxes:
+        _tick_on(box, flag, tmp_path, monkeypatch)
+    assert [p["origin_signal"] for p in filed] == [HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL]
+    assert not any(box in filed[0]["origin_signal"] for box in boxes)
+
+
+def test_a_diary_hit_files_under_the_box_key_and_another_boxs_still_files(tmp_path, monkeypatch):
+    filed = _shared_world(tmp_path, monkeypatch)
+    flag = _flag(_DIARY_ROW, diary={"rows_scanned": 20, "rows_flagged": 1})
+    for box in ("box-a", "box-a", "box-b"):             # box-a's second tick meets its own open candidate
+        _tick_on(box, flag, tmp_path, monkeypatch)
+    assert [p["origin_signal"] for p in filed] == [
+        f"{HK.FUTURE_CLOCK_ORIGIN_SIGNAL}@box-a", f"{HK.FUTURE_CLOCK_ORIGIN_SIGNAL}@box-b"]
+
+
+def test_the_ledger_key_counts_a_stale_candidate_as_open(tmp_path, monkeypatch):
+    _one_goal_queue(tmp_path, monkeypatch, "candidate", STALE, signal=HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL)
+    calls = _add_goal_calls(monkeypatch)
+    assert HK.file_future_clock_ledger_investigate("1 of 9 row(s)", "- row") == {
+        "filed": False, "suppressed": "recent-or-open-duplicate"}
+    assert calls == []
+    # POSITIVE CONTROL: closed and past the window, the same goal no longer suppresses (guard-3419).
+    _one_goal_queue(tmp_path, monkeypatch, "completed", STALE, signal=HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL)
+    assert HK.file_future_clock_ledger_investigate("1 of 9 row(s)", "- row") == {"filed": True}
+    assert [c["origin_signal"] for c in calls] == [HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL]
+
+
+def test_a_run_that_flags_both_feeds_files_each_with_its_own_rows_and_counts(tmp_path, monkeypatch):
+    flag = _flag(_DIARY_ROW, _LEDGER_ROW, diary={"rows_scanned": 20, "rows_flagged": 1},
+                 groom_ledger={"rows_scanned": 40, "rows_flagged": 2})
+    rec, filed = _lane_m_run(tmp_path, monkeypatch, flag)
+    assert [reason for reason, _ in filed] == ["1 of 20 row(s)", "2 of 40 row(s)"]
+    assert "diary row" in filed[0][1] and "groom_ledger row" not in filed[0][1]
+    assert "groom_ledger row" in filed[1][1] and "diary row" not in filed[1][1]
+    assert rec["investigate_lane_m"] == {"filed": True}
+    assert rec["investigate_lane_m_groom_ledger"] == {"filed": True}
+
+
+def test_the_ledger_key_is_bare_distinct_and_a_sanctioned_origin_signal():
+    from gates.origin_signal import is_valid
+    keys = {HK.ORIGIN_SIGNAL, HK.SKIP_STREAK_ORIGIN_SIGNAL, HK.MIND_SEED_STALE_ORIGIN_SIGNAL,
+            HK.SCRATCH_LEAK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_ORIGIN_SIGNAL, HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL}
+    assert len(keys) == 6 and "@" not in HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL
+    assert is_valid(HK.FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL), "an unsanctioned prefix is silently substituted (guard-2329)"
 
 
 # ── Lane T: throwaway agent dirs tests left under the agents root () ──

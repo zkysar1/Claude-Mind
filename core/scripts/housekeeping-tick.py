@@ -111,8 +111,10 @@ LANES
      and the grooming ledger's evidence notes written in the last
      future_clock_window_hours (default 24; 0 turns it off) are scanned for a
      clock time typed shortly after the row's own timestamp. A flag files ONE
-     deduped Investigate carrying the rows, in shadow too, because filing deletes
-     nothing; the record's lane_m block carries rows scanned and flagged per feed.
+     deduped Investigate PER FEED carrying that feed's rows, in shadow too, because
+     filing deletes nothing: the diary's under a key naming the box, the ledger's
+     (one store every box scans) under one key naming none (g-115-16837); the
+     record's lane_m block carries rows scanned and flagged per feed.
 
 One JSONL record per EXECUTED tick → core/logs/housekeeping-<agent>.jsonl
 (not-due ticks write nothing). Self-gating via
@@ -189,8 +191,11 @@ SKIP_STREAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-skip-streak"
 MIND_SEED_STALE_ORIGIN_SIGNAL = "investigate:housekeeping-tick-mind-seed-stale"
 SCRATCH_LEAK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-scratch-leak"
 FUTURE_CLOCK_ORIGIN_SIGNAL = "investigate:housekeeping-tick-future-clock"
-# Four of the five findings are about ONE BOX (its purge, its ledger, its dirs), so those file under
-# a box-qualified key (_box_signal, ). The mind-seed key is a fact about the fleet and stays bare.
+FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL = "investigate:housekeeping-tick-future-clock-ledger"
+# Four of the six keys are about ONE BOX (its purge, its ledger, its dirs, its diary), so those file under
+# a box-qualified key (_box_signal, ). The mind-seed key and the lane M ledger key are facts about
+# the fleet and stay bare: the grooming ledger is one store every box scans, so a row seen by N boxes is ONE
+# finding ().
 # The string-valued keys a lane uses to say it did NOT do its work, and why.
 SKIP_REASON_KEYS = ("skipped", "sessions_skipped")
 DEDUP_HOURS = 48
@@ -1752,8 +1757,10 @@ def _recent_investigate_exists(origin_signal: str) -> bool:
 
     Under a box-qualified key (_box_signal) a `candidate` goal is open too: the
     filers' own goals wait in that tier, so each box re-filed an identical twin
-    every 48 h (g-115-16567). A bare key keeps the three statuses."""
-    open_statuses = OPEN_STATUSES + (("candidate",) if "@" in origin_signal else ())
+    every 48 h (g-115-16567). The lane M ledger key is bare and counts a candidate as
+    open for the same reason (g-115-16837); every other bare key keeps the three statuses."""
+    open_statuses = OPEN_STATUSES + (
+        ("candidate",) if "@" in origin_signal or origin_signal == FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL else ())
     cutoff = _dt.datetime.now() - _dt.timedelta(hours=DEDUP_HOURS)
     if WORLD_DIR is None and AGENT_DIR is None:
         return True
@@ -1892,15 +1899,15 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
     })
 
 
-def file_future_clock_investigate(reason: str, detail: str) -> dict:
-    """ONE deduped Investigate for a lane M flag, on its own origin signal. It files in shadow too:
-    filing deletes nothing, and the goal is what puts the rows in front of a Body (g-115-15432)."""
-    signal = _box_signal(FUTURE_CLOCK_ORIGIN_SIGNAL)
+def _file_future_clock(signal: str, rows_in: str, reader_note: str, reason: str, detail: str) -> dict:
+    """ONE deduped Investigate for a lane M flag under `signal`. It files in shadow too: filing deletes
+    nothing, and the goal is what puts the rows in front of a Body (g-115-15432). `rows_in` names the feed
+    in the title; `reader_note` says who can read those rows."""
     if _recent_investigate_exists(signal):
         return {"filed": False, "suppressed": "recent-or-open-duplicate"}
     filer = _filer_id()
     return _add_goal({
-        "title": f"Investigate: a clock time typed shortly after its own row's timestamp ({reason}) — "
+        "title": f"Investigate: a clock time typed shortly after its own row's timestamp in {rows_in} ({reason}) — "
                  f"typed from estimate, or a false positive to classify",
         "description": (
             f"housekeeping-tick.py lane M ({filer}) found rows whose text carries a clock time shortly "
@@ -1914,9 +1921,7 @@ def file_future_clock_investigate(reason: str, detail: str) -> dict:
             f"will see it; (3) all false positives: close with each class named, and change DEADLINE_WORDS "
             f"or MAX_AHEAD_S in future-clock-scan.py only against a replay over a week or more of rows, "
             f"never on the row in hand. "
-            f"The scan reads the filing box's diary and the shared grooming ledger, so the rows are quoted "
-            f"above: a Body on another box cannot read that diary. Closing this goal releases the dedup "
-            f"for the next window."
+            f"{reader_note} Closing this goal releases the dedup for the next window."
         ),
         "priority": "MEDIUM",
         "participants": ["agent"],
@@ -1926,6 +1931,24 @@ def file_future_clock_investigate(reason: str, detail: str) -> dict:
         "intended_agent": "either",
         "tags": ["housekeeping-tick", "future-clock", "typed-from-estimate"],
     })
+
+
+def file_future_clock_investigate(reason: str, detail: str) -> dict:
+    """Lane M, DIARY feed: the rows are this box's own, so the key names the box ()."""
+    return _file_future_clock(
+        _box_signal(FUTURE_CLOCK_ORIGIN_SIGNAL), "an execution diary",
+        "The scan reads the filing box's diary, so the rows are quoted above: a Body on another box "
+        "cannot read that diary.", reason, detail)
+
+
+def file_future_clock_ledger_investigate(reason: str, detail: str) -> dict:
+    """Lane M, GROOMING-LEDGER feed: one store every box scans, so a row seen by N boxes files ONE goal
+    under a key that names no box (g-115-16837)."""
+    return _file_future_clock(
+        FUTURE_CLOCK_LEDGER_ORIGIN_SIGNAL, "the shared grooming ledger",
+        "The scan reads the shared grooming ledger, which every box scans, so one flagged row reaches "
+        "every box and files under this one key: this goal covers the fleet, and the rows are quoted above.",
+        reason, detail)
 
 
 def _add_goal(payload: dict) -> dict:
@@ -2203,11 +2226,21 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         reason = f"{lane_m['rows_flagged']} of {lane_m['rows_scanned']} row(s)"
         print(f"[housekeeping-tick] lane M: {reason} carry a clock time shortly after their own "
               f"timestamp; the Investigate carries the sample to classify (guard-2028)", file=sys.stderr)
-        detail = "\n".join(
-            f"- {s['feed']} row {s['ts']}" + (f" ({s['goal_id']})" if s.get("goal_id") else "")
-            + f": {', '.join(s['tokens'])} in \"...{s['context']}...\"" for s in lane_m["sample"])
-        fi = investigate_fn if investigate_fn is not None else file_future_clock_investigate
-        record["investigate_lane_m"] = fi(reason, detail)
+        # One Investigate per feed, each under its own key (): the diary is this box's, the
+        # grooming ledger is one store every box scans, so a ledger row seen by N boxes is ONE finding.
+        # `investigate_lane_m` keeps the first filing; a second feed's result lands beside it.
+        for feed, filer in (("diary", file_future_clock_investigate),
+                            ("groom_ledger", file_future_clock_ledger_investigate)):
+            rows = [s for s in lane_m["sample"] if s["feed"] == feed]
+            if not rows:
+                continue
+            counts = lane_m["feeds"][feed]
+            detail = "\n".join(
+                f"- {s['feed']} row {s['ts']}" + (f" ({s['goal_id']})" if s.get("goal_id") else "")
+                + f": {', '.join(s['tokens'])} in \"...{s['context']}...\"" for s in rows)
+            fi = investigate_fn if investigate_fn is not None else filer
+            key = "investigate_lane_m" if "investigate_lane_m" not in record else f"investigate_lane_m_{feed}"
+            record[key] = fi(f"{counts['rows_flagged']} of {counts['rows_scanned']} row(s)", detail)
     if lane_m.get("error"):
         print(f"[housekeeping-tick] WARN — lane M error={lane_m['error']}; "
               f"future clock times UNMEASURED for a feed this run", file=sys.stderr)

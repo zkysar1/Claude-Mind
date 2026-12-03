@@ -1646,6 +1646,15 @@ print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
 # (_narrative_blocked_by_stored_note); uncommitted work when the status
 # write will not enforce it (a recurring goal, a caller override, or the auto-override
 # do_verify decided). It is a function so the tests can source it.
+#
+# The residual-work gate is the fourth (). It runs inside the status write and
+# files a carrier goal when it refuses, so it cannot be called early; its read-only twin,
+# residual-work-gate.py, calls the same evaluate() on the same queues and files nothing. It
+# judges the note the status write will carry: --outcome-note-file, else the stored note, and
+# for a readable --narrative-file nothing blocks, the note that file stages, produced here by
+# the producer itself (_prestage_narrative_note). Skipped under --override-residual (the write
+# applies and audits it) and for a recurring goal (its close is complete-by, which does not
+# consult the gate).
 # Returns 1 to refuse; the EXIT trap then prints the retry line.
 _prepass_cheap_gates() {
     local refused=0 rc args unread=0 noted=0 blocked=0
@@ -1675,6 +1684,29 @@ _prepass_cheap_gates() {
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
         if [[ $rc -eq 3 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }uncommitted-work-gate"; fi
     fi
+    if [[ -z "${OVERRIDE_RESIDUAL:-}" && -f "$SCRIPT_DIR/residual-work-gate.py" \
+            && "$(_probe_is_recurring)" != "true" ]]; then
+        local rw_note="" rw_prestaged=0 rw_src=""
+        args=(--goal "$GOAL_ID" --source "$SOURCE" --pre-pass)
+        if [[ -n "$NARRATIVE_FILE" ]]; then
+            if (( ! unread && ! blocked )); then
+                rw_note="$(_prestage_narrative_note)"
+                if [[ -n "$rw_note" ]]; then
+                    rw_prestaged=1
+                    rw_src="the note staged from --narrative-file $NARRATIVE_FILE (this goal holds no note, so that file is the note the status write will carry)"
+                fi
+            fi
+        elif [[ -n "$OUTCOME_NOTE_FILE" ]]; then
+            rw_note="$OUTCOME_NOTE_FILE"
+        fi
+        [[ -n "$rw_note" ]] && args+=(--outcome-note-file "$(_winpath "$rw_note")")
+        [[ -n "$rw_src" ]] && args+=(--note-source "$rw_src")
+        rc=0
+        python3 "$(_winpath "$SCRIPT_DIR/residual-work-gate.py")" "${args[@]}" \
+            >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
+        (( rw_prestaged )) && rm -f -- "$rw_note"
+        if [[ $rc -eq 3 ]]; then refused=1; noted=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }residual-work-gate"; fi
+    fi
     if (( refused )); then
         echo "[iteration-close] ✖ REFUSED before the domain suite (g-115-13103): goal $GOAL_ID stays open, and the suite did not run. Fix what is named above, then re-run this close." >&2
         if (( blocked && noted )); then
@@ -1702,6 +1734,25 @@ _narrative_blocked_by_stored_note() {
 
 _narrative_blocked_line() {
     echo "[iteration-close]   Your --narrative-file was not used: $GOAL_ID already holds an outcome_note, and a one-time goal's note is never overwritten, so the gate read that stored note, not $NARRATIVE_FILE. Fix the stored note as shown above, or re-run this same close with --outcome-note-file $NARRATIVE_FILE in place of --narrative-file: that file REPLACES the stored note." >&2
+}
+
+# The note a readable --narrative-file becomes at the status write, produced before the suite so the
+# residual-work check judges the text the write will carry (). It is the staging call in
+# do_verify below, made early into its own file: --stage-file leaves the store untouched, so the
+# caller asks only for a one-time goal (a recurring goal's producer writes directly). Prints the
+# staged file's path, or nothing when the producer stages nothing (a stored note, a stale source)
+# or there is nowhere to stage. Its output goes to the log: the staging call after the suite says
+# it all again.
+_prestage_narrative_note() {
+    [[ -n "${AGENT:-}" && -n "${MIND_SID:-}" ]] || return 0
+    local stage args
+    stage="$(agent_dir "$AGENT")/temp/scratch/$MIND_SID/closure-note-prestaged-$GOAL_ID.txt"
+    mkdir -p "$(dirname "$stage")" && rm -f -- "$stage"
+    args=(--goal "$GOAL_ID" --source "$SOURCE" --summary-file "$NARRATIVE_FILE" --prefix "[worker-loop] close:" --stage-file "$stage")
+    [[ -n "${OVERRIDE_STALE_SOURCE:-}" ]] && args+=(--override-stale-source "$OVERRIDE_STALE_SOURCE")
+    bash "$SCRIPT_DIR/closure-evidence-write.sh" "${args[@]}" >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+    [[ -s "$stage" ]] && printf '%s' "$stage"
+    return 0
 }
 
 # Worker-loop Phase 4b, written by the close itself (). A worker's completed unit
@@ -2912,29 +2963,20 @@ print(json.dumps({
 
     # ── Close-time dependent-defer recheck (, rb-3946 — ADVISORY) ──
     # Scans open goals' defer_reason texts for references to the just-closed
-    # goal (exact id OR >=2 significant title-token overlaps) and prints one
-    # advisory line per hit so the LLM re-probes that defer premise-by-premise
+    # goal (exact id; the >=2 title-token overlap match needs --title, off here)
+    # and prints one advisory line per hit so the LLM re-probes that defer premise-by-premise
     # instead of waiting out the TTL (observed ~11h frozen on /06/07).
     # Surface-only: never mutates, never files; fail-open (`|| true` + the
     # script's own exit-0-on-error contract). completed-status closes only —
     # a blocked/skipped close cannot have satisfied anyone's defer premise.
     if [[ "$GOAL_STATUS" == "completed" ]]; then
-        _cdi_title="$(CDI_SRC="$SOURCE" CDI_GOAL="$GOAL_ID" python3 -c "
-import json, os, sys
-sys.path.insert(0, os.path.join(r'$PROJECT_ROOT', 'core', 'scripts'))
-import _rt
-try:
-    data = _rt.tolerant_decode_aggregate('cdi-title', _rt.aspirations_read(source=os.environ['CDI_SRC'], active=False))
-    for asp in (data.get('aspirations') if isinstance(data, dict) else data) or []:
-        for g in asp.get('goals', []) or []:
-            if g.get('id') == os.environ['CDI_GOAL']:
-                print(g.get('title') or '')
-                raise SystemExit(0)
-except Exception:
-    pass
-" 2>/dev/null || true)"
+        # No --title. The lookup that used to supply it sent a read with no selector flag,
+        # which the daemon answers 400 missing_flag, and swallowed the error, so the title
+        # was always empty and only the exact-id match ever ran (). The
+        # title-overlap match stays off: on the 80 most recent closes it would add 3.3
+        # advisory lines per close, nearly all on generic words.
         python3 "$CORE_ROOT/scripts/close-defer-invalidation.py" \
-            --goal "$GOAL_ID" --title "$_cdi_title" || true
+            --goal "$GOAL_ID" || true
     fi
 
     # ── Gate D OUTCOME telemetry (DORMANT — gated by GATE_D_ENABLED) ──────────
@@ -3422,7 +3464,13 @@ print(json.dumps({
     fi
 
     # Bookkeeping: meta last_updated, session_count already handled elsewhere.
-    bash "$SCRIPT_DIR/aspirations-meta-update.sh" --source "$SOURCE" last_updated "$TODAY"
+    # NON-FATAL (): nothing below reads this date stamp, and bare, under
+    # `set -euo pipefail`, one daemon timeout (curl 28, write outcome unknown) ended the whole
+    # phase here and skipped every step after it: the goals_completed_this_session append,
+    # loop-state-bump-counters, journal-append, iteration-commit and post-state-update-gate.
+    # It is not re-sent in this turn (guard-7374); the next close stamps the same day again.
+    bash "$SCRIPT_DIR/aspirations-meta-update.sh" --source "$SOURCE" last_updated "$TODAY" \
+        || echo "[iteration-close] WARN: meta last_updated stamp failed for $GOAL_ID (rc=$?, fail-open; write outcome unknown, not re-sent; bookkeeping only)" >&2
 
     # Working memory: append goal completion to session-level counter.
     # Emits BOTH asp_id and recurring in one tab-separated line — goal-selector.py

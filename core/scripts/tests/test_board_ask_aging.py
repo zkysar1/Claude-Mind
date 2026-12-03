@@ -63,6 +63,26 @@ def _pin(monkeypatch):
     monkeypatch.setattr(board_triage, "_get_environment_id", lambda: "local-env")
 
 
+@pytest.fixture(autouse=True)
+def no_live_agent_state(tmp_path, monkeypatch):
+    """No test here writes a real agent's session dir (). _spool_path and
+    _budget_path resolve under agent_state_dir(agent), the checkout's own
+    agents/<agent>/session/, and every write there books a row in that agent's
+    tracked changelog. MIND_AGENT_DIR would not help: agent_state_dir(name) never
+    reads it (guard-2985). The fake board
+    still receives the flush, since mark-read runs through subprocess.run."""
+    def under_tmp(name):
+        def path(agent):
+            d = tmp_path / "agent-state" / agent
+            d.mkdir(parents=True, exist_ok=True)
+            return d / name
+        return path
+    monkeypatch.setattr(board_triage, "_spool_path",
+                        under_tmp("board-triage-handled-spool.jsonl"))
+    monkeypatch.setattr(board_triage, "_budget_path",
+                        under_tmp("board-triage-budget.json"))
+
+
 # ---------------------------------------------------------------------------
 # builders
 # ---------------------------------------------------------------------------
@@ -714,3 +734,13 @@ def test_apply_digest_roundtrip_through_the_real_wrapper(tmp_path):
 
     second = _run(aged + digests, apply=True, post=boom)
     assert second["digest"]["reason"] == "cooldown"
+
+
+def test_no_test_here_reaches_a_real_agent_session_dir(tmp_path):
+    """: the autouse no_live_agent_state fixture keeps this file's tests
+    out of the checkout's agents/<agent>/session/; this pins it."""
+    from _paths import agent_state_dir
+    for agent in ("alpha", "zeta"):
+        for path in (board_triage._spool_path(agent), board_triage._budget_path(agent)):
+            assert tmp_path in path.parents
+            assert Path(agent_state_dir(agent)) not in path.parents

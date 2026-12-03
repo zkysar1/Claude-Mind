@@ -9,11 +9,13 @@
 #   guardrails-read.sh --category <cat>    (a whole lane)
 # Rationale + the measurement that rejected per-line compression: guardrail_manifest.py
 #
-# Usage: guardrail-manifest.sh [--stats] [--assert-total N] [--critical-only]
+# Usage: guardrail-manifest.sh [--stats] [--assert-total N] [--critical-only | --session-delta]
 #   --critical-only emits just the CRITICAL always-load core (rule text in full), so
 #   a caller that does not need the whole-corpus index pays a cost that does not grow
 #   with the corpus. The post-compaction re-prime of an observer session is the first
 #   such caller (). It refuses, rc 2, when the core is unavailable.
+#   --session-delta is the worker light prime's re-entry read: the default payload once
+#   per session, then the CRITICAL core plus only the rules added since (session_seen.py).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,0 +1,739 @@
+"""owner_ask_provenance (P7): the add path records what it saw behind an owner label, and
+intake routing parks a label nothing backs (observed from 2026-11-30, enforced 2026-12-01).
+
+An owner head in origin_signal (user_directive, user_directed:..., chat-goal:...) is a label the
+filer chose. These tests pin the stamp both routing twins write BEFORE routing: interactive when
+the filing session's binding is assistant or reader AND bound to the filing agent, user_context
+for the owner's own world filing, cited when owner_cites proves the ask (_owner_cite: an owner
+goal on the same aspiration in the same store, the live booking of the goal's own aspiration, a
+directive this box's inbound drain claimed; a board message never), question for a
+pending_question: goal, none otherwise; never on a non-owner goal; never the caller's own value.
+Routing parks `none` as a candidate, HIGH included, and keeps a completed record completed.
+update-goal never writes the stamp; after filing an owner head enters origin_signal only from an
+interactive session (a goals rewrite may retype one within its class), and a goals rewrite never
+moves a candidate to an open status. names_goal is the owner-promote proof (P5).
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import sys
+import tempfile
+import types
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+CORE_SCRIPTS = SCRIPT_DIR.parent
+REPO = CORE_SCRIPTS.parent.parent
+sys.path.insert(0, str(CORE_SCRIPTS))
+
+import _goal_source  # noqa: E402
+import _owner_cite  # noqa: E402
+import _owner_prompt  # noqa: E402
+import _session_binding  # noqa: E402
+import inbound_drain  # noqa: E402
+from _daemon_fixture import DaemonFixture  # noqa: E402
+from gates import intake_route  # noqa: E402
+
+SID = "0123abcd-0000-4000-8000-0000000000a1"
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+YES = lambda goal: True  # noqa: E731
+NO = lambda goal: False  # noqa: E731
+
+
+def _goal(origin, **kw):
+    g = {"id": "g-1-1", "title": "t", "origin_signal": origin}
+    g.update(kw)
+    return g
+
+
+def _km(goal):
+    """The stamp's kind and session mode; its reason is pinned where the reason is the subject."""
+    p = goal["owner_ask_provenance"]
+    assert isinstance(p.get("reason"), str) and 0 < len(p["reason"]) <= _goal_source.REASON_MAX_CHARS, p
+    return p["kind"], p["session_mode"]
+
+
+def _bind(project_root: Path, sid: str, mode: str, agent: str = "alpha") -> None:
+    d = project_root / "agents" / agent / "sessions" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "binding.yaml").write_text(
+        f"session_id: {sid}\nagent: {agent}\nmode: {mode}\nstarted_at: 2026-11-30T00:00:00\n",
+        encoding="utf-8")
+
+
+# -- the stamp ---------------------------------------------------------------------------
+
+def test_an_owner_label_filed_from_an_interactive_session_reads_interactive():
+    for mode in ("assistant", "reader"):
+        g = _goal("user_directive")
+        _goal_source.apply_owner_provenance(g, mode, cite_check=NO)
+        assert g["owner_ask_provenance"] == {
+            "kind": "interactive", "session_mode": mode,
+            "reason": f"filed from an interactive session ({mode} mode) bound to the filing agent"}
+
+
+def test_a_cite_counts_only_when_it_resolves():
+    g = _goal("user_directed:x")
+    _goal_source.apply_owner_provenance(g, "autonomous", cite_check=YES)
+    assert _km(g) == ("none", "autonomous")  # no cite
+    assert g["owner_ask_provenance"]["reason"].endswith("owner_cites is empty")
+    for check, kind in ((None, "none"), (NO, "none"), (YES, "cited")):
+        g = _goal("user_directed:x", owner_cites="msg-20261130-031414-bravo-1804")
+        _goal_source.apply_owner_provenance(g, "autonomous", cite_check=check)
+        assert _km(g) == (kind, "autonomous"), check
+
+
+def test_the_owners_own_context_reads_user_context_and_a_session_or_a_question_still_wins():
+    g = _goal("user_directive")
+    _goal_source.apply_owner_provenance(g, None, cite_check=NO, user_context=True)
+    assert _km(g) == ("user_context", None)
+    g = _goal("user_directive")
+    _goal_source.apply_owner_provenance(g, "assistant", user_context=True)
+    assert g["owner_ask_provenance"]["kind"] == "interactive"
+    g = _goal("pending_question:pq-1")
+    _goal_source.apply_owner_provenance(g, None, user_context=True)
+    assert g["owner_ask_provenance"]["kind"] == "question"
+
+
+def test_no_session_seen_reads_none_with_no_mode():
+    g = _goal("chat-goal:x")
+    _goal_source.apply_owner_provenance(g, None)
+    assert _km(g) == ("none", None)
+    assert "(mode not seen)" in g["owner_ask_provenance"]["reason"]
+
+
+def test_a_pending_question_is_an_agent_asking_the_owner_not_an_owner_ask():
+    g = _goal("pending_question:pq-1")
+    _goal_source.apply_owner_provenance(g, "autonomous")
+    assert g["owner_ask_provenance"]["kind"] == "question"
+
+
+def test_a_non_owner_goal_gets_no_stamp_and_a_caller_supplied_stamp_never_survives():
+    g = _goal("idea:x", owner_ask_provenance={"kind": "interactive", "session_mode": "assistant"})
+    _goal_source.apply_owner_provenance(g, "assistant")
+    assert "owner_ask_provenance" not in g
+    g = _goal("user_directive", owner_ask_provenance={"kind": "interactive", "session_mode": "assistant",
+                                                      "reason": "trust me"})
+    _goal_source.apply_owner_provenance(g, "autonomous")
+    assert _km(g) == ("none", "autonomous")
+    assert g["owner_ask_provenance"]["reason"] != "trust me"
+
+
+def test_the_stamp_reason_names_what_decided_and_is_bounded():
+    """P7 review (2026-12-01): the stamp says why, so a reader of a parked goal can see which
+    route failed without re-running the check."""
+    g = _goal("user_directive", owner_cites="g-5-1")
+    _goal_source.apply_owner_provenance(g, "autonomous",
+                                        cite_check=lambda goal: (True, "g-5-1 proves the ask"))
+    assert g["owner_ask_provenance"] == {"kind": "cited", "session_mode": "autonomous",
+                                         "reason": "g-5-1 proves the ask"}
+    long_why = "; ".join(f"g-{i}-1: not a goal the owner filed" for i in range(100))
+    g = _goal("user_directive", owner_cites="g-5-1")
+    _goal_source.apply_owner_provenance(g, "autonomous", cite_check=lambda goal: (False, long_why))
+    r = g["owner_ask_provenance"]["reason"]
+    assert g["owner_ask_provenance"]["kind"] == "none"
+    assert len(r) == _goal_source.REASON_MAX_CHARS and r.endswith("...")
+    assert r.startswith("nothing backs the owner label: no interactive session (mode autonomous), "
+                        "not the owner's own context, g-0-1: not a goal the owner filed")
+    g = _goal("pending_question:pq-1")
+    _goal_source.apply_owner_provenance(g, "autonomous")
+    assert g["owner_ask_provenance"]["reason"] == "a pending_question: goal, an agent asking the owner"
+
+
+def test_binding_mode_reads_the_binding_only_for_the_agent_it_names(tmp_path):
+    for agent in ("alpha", "bravo"):
+        (tmp_path / "agents" / agent).mkdir(parents=True)
+        (tmp_path / "agents" / agent / "local-paths.conf").write_text("", encoding="utf-8")
+    _bind(tmp_path, SID, "assistant")
+    assert _session_binding.binding_mode(SID, tmp_path) is None             # names no agent
+    assert _session_binding.binding_mode(SID, tmp_path, agent="alpha") == "assistant"
+    assert _session_binding.binding_mode(SID, tmp_path, agent="bravo") is None   # borrowed id
+    assert _session_binding.binding_mode("", tmp_path) is None
+    assert _session_binding.binding_mode(None, tmp_path) is None
+    assert _session_binding.binding_mode("0123abcd-0000-4000-8000-0000000000b2", tmp_path) is None
+
+
+def test_the_filing_session_dir_is_found_only_through_a_binding_of_the_filing_agent(tmp_path):
+    for agent in ("alpha", "bravo"):
+        (tmp_path / "agents" / agent).mkdir(parents=True)
+        (tmp_path / "agents" / agent / "local-paths.conf").write_text("", encoding="utf-8")
+    _bind(tmp_path, SID, "autonomous")
+    d = _session_binding.session_dir(SID, tmp_path, "alpha")
+    assert d is not None and d.name == SID and d.parent.parent.name == "alpha"
+    assert _session_binding.session_dir(SID, tmp_path, "bravo") is None      # a borrowed id
+    assert _session_binding.session_dir(SID, tmp_path) is None               # names no agent
+    assert _session_binding.session_dir("0123abcd-0000-4000-8000-0000000000b2", tmp_path, "alpha") is None
+    assert _session_binding.session_dir("", tmp_path, "alpha") is None
+
+
+# -- routing -----------------------------------------------------------------------------
+
+CFG = {"enabled": True, "candidate_origins": frozenset({"idea"}),
+       "exempt_origins": frozenset({"user_directive", "user_directed", "chat-goal"}),
+       "park_origins": frozenset(), "pressured": False}
+
+
+def _routed(kind, priority="MEDIUM", config=CFG, user_context=False):
+    g = _goal("user_directive", status="pending", priority=priority)
+    if kind is not None:
+        g["owner_ask_provenance"] = {"kind": kind, "session_mode": None}
+    return intake_route.route_intake(g, config=config, user_context=user_context)
+
+
+def test_routing_parks_an_owner_label_nothing_backs_high_included():
+    assert _routed("none") == "candidate"
+    assert _routed("none", priority="HIGH") == "candidate"
+    for kind in ("interactive", "user_context", "cited", "question"):
+        assert _routed(kind) == "pending", kind
+        assert _routed(kind, priority="HIGH") == "pending", kind
+
+
+def test_routing_without_a_stamp_flag_off_or_owner_context_is_unchanged():
+    assert _routed(None) == "pending"                      # I1: no stamp fails open
+    off = dict(intake_route.OFF)
+    assert _routed("none", config=off) == "pending"         # flag off: the filer's status
+    assert _routed("none", user_context=True) == "pending"  # the owner's own world write
+
+
+def test_routing_keeps_a_completed_record_completed_whatever_backs_its_label():
+    g = _goal("user_directive", status="completed",
+              owner_ask_provenance={"kind": "none", "session_mode": None})
+    assert intake_route.route_intake(g, config=CFG, user_context=False) == "completed"
+
+
+# -- update-goal and whole-aspiration rewrites -------------------------------------------
+
+def test_update_goal_never_writes_the_stamp():
+    for mode in ("assistant", "autonomous", None):
+        assert _goal_source.owner_field_refusal(
+            "owner_ask_provenance", {"kind": "interactive"}, mode)
+        assert _goal_source.owner_field_refusal("owner_ask_provenance", None, mode)
+
+
+def test_an_owner_head_enters_origin_signal_only_from_an_interactive_session():
+    for sig in ("user_directive", "user_directed:x", "user-directed:x", "chat-goal:x",
+                "pending_question:pq-1"):
+        assert _goal_source.owner_field_refusal("origin_signal", sig, "autonomous"), sig
+        assert _goal_source.owner_field_refusal("origin_signal", sig, None), sig
+        assert _goal_source.owner_field_refusal("origin_signal", sig, "assistant") is None, sig
+    assert _goal_source.owner_field_refusal("origin_signal", "idea:x", "autonomous") is None
+    assert _goal_source.owner_field_refusal("priority", "HIGH", "autonomous") is None
+
+
+def test_a_goals_rewrite_keeps_stored_stamps_and_refuses_a_relabel_from_a_loop():
+    stamp = {"kind": "interactive", "session_mode": "assistant"}
+    queue = [_goal("user_directive", id="g-1-1", owner_ask_provenance=stamp),
+             _goal("idea:x", id="g-1-2")]
+    forged = {"kind": "interactive", "session_mode": "assistant"}
+    new = [_goal("user_directive", id="g-1-1", owner_ask_provenance={"kind": "cited"}),
+           _goal("idea:x", id="g-1-2", owner_ask_provenance=forged),
+           _goal("user_directive", id="g-1-9", owner_ask_provenance=forged)]
+    assert _goal_source.guard_goals_rewrite(queue, new, "autonomous") is None
+    assert new[0]["owner_ask_provenance"] == stamp
+    assert "owner_ask_provenance" not in new[1] and "owner_ask_provenance" not in new[2]
+    relabel = [_goal("user_directive", id="g-1-1"), _goal("user_directed:x", id="g-1-2")]
+    why = _goal_source.guard_goals_rewrite(queue, relabel, "autonomous")
+    assert why and why.startswith("g-1-2:")
+    relabel = [_goal("user_directive", id="g-1-1"), _goal("user_directed:x", id="g-1-2")]
+    assert _goal_source.guard_goals_rewrite(queue, relabel, "assistant") is None
+
+
+def test_a_goals_rewrite_may_retype_an_owner_head_within_its_class_only():
+    queue = [_goal("user_directive", id="g-1-1"), _goal("pending_question:pq-1", id="g-1-2")]
+    ok = [_goal("user_directed:x", id="g-1-1"), _goal("pending_question:pq-2", id="g-1-2")]
+    assert _goal_source.guard_goals_rewrite(queue, ok, "autonomous") is None
+    to_q = [_goal("pending_question:pq-9", id="g-1-1"), _goal("pending_question:pq-1", id="g-1-2")]
+    assert (_goal_source.guard_goals_rewrite(queue, to_q, "autonomous") or "").startswith("g-1-1:")
+    from_q = [_goal("user_directive", id="g-1-1"), _goal("user_directive", id="g-1-2")]
+    assert (_goal_source.guard_goals_rewrite(queue, from_q, "autonomous") or "").startswith("g-1-2:")
+    # update-goal passes no stored value, so it keeps refusing from a loop
+    assert _goal_source.owner_field_refusal("origin_signal", "user_directed:x", "autonomous")
+
+
+def test_a_goals_rewrite_never_moves_a_candidate_to_an_open_status():
+    queue = [_goal("idea:x", id="g-1-1", status="candidate")]
+    for status in ("pending", "in-progress", "blocked", None):
+        why = _goal_source.guard_goals_rewrite(
+            queue, [_goal("idea:x", id="g-1-1", status=status)], "assistant")
+        assert why and why.startswith("g-1-1:"), status
+    for status in ("candidate", "completed", "skipped", "expired", "superseded"):
+        assert _goal_source.guard_goals_rewrite(
+            queue, [_goal("idea:x", id="g-1-1", status=status)], "assistant") is None, status
+
+
+# -- _owner_cite -------------------------------------------------------------------------
+
+def _stores(tmp: Path):
+    project, world, agents = tmp / "repo", tmp / "world", tmp / "repo" / "agents"
+    for d in (project, world, agents / "alpha", agents / "bravo"):
+        d.mkdir(parents=True, exist_ok=True)
+    return project, world, agents
+
+
+def _verified(goal, project, store, asp_id=None, now=NOW):
+    return _owner_cite.verified(goal, project_root=project, store_dir=store, asp_id=asp_id,
+                                now=now)
+
+
+def _write(store: Path, *asps, name="aspirations.jsonl"):
+    (store / name).write_text("".join(json.dumps(a) + "\n" for a in asps), encoding="utf-8")
+
+
+def _owner(gid, kind="interactive", sig="user_directive", **kw):
+    return _goal(sig, id=gid, owner_ask_provenance={"kind": kind}, **kw)
+
+
+def test_the_inbound_names_are_the_drains_own():
+    assert _owner_cite.INBOUND_LANES == (inbound_drain.PROCESSING, inbound_drain.PROCESSED)
+    assert _owner_cite.SPOOL_ROOT_ENV == inbound_drain.SPOOL_ROOT_ENV
+    sh = (CORE_SCRIPTS / "inbound-drain-default.sh").read_text(encoding="utf-8")
+    assert "${" + _owner_cite.ENVIRONMENT_KEY_ENV + ":-}" in sh
+
+
+def test_the_goal_the_drain_files_for_a_claimed_directive_verifies(tmp_path, monkeypatch):
+    """The seam, producer to consumer: inbound_drain's own filing of a claimed directive is
+    a goal _owner_cite proves, on the box whose spool it is and on no other."""
+    spool = tmp_path / "spool"
+    claimed = spool / "env-1" / inbound_drain.PROCESSING / "r1.json"
+    claimed.parent.mkdir(parents=True)
+    rec = {"kind": "directive", "text": "plant the herb garden", "environmentKey": "env-1"}
+    claimed.write_text(json.dumps(rec), encoding="utf-8")
+    filed = []
+    stub = types.ModuleType("_rt")
+    stub.aspirations_add_goal = lambda asp_id, goal, source=None: (
+        filed.append(goal) or {"goal_id": "g-5-9"})
+    monkeypatch.setitem(sys.modules, "_rt", stub)
+    monkeypatch.setattr(inbound_drain, "_destination_fence", lambda root: None)
+    status, _ = inbound_drain._apply_directive(rec, "world", "asp-5", spool_root=spool,
+                                               record_path=claimed)
+    assert status == inbound_drain.PROCESSED and len(filed) == 1, (status, filed)
+    assert filed[0]["owner_cites"] == "inbound:r1.json"     # the record's name, not its path
+    monkeypatch.setenv(_owner_cite.SPOOL_ROOT_ENV, str(spool))
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-1")
+    assert _owner_cite.verified(filed[0], project_root=tmp_path)
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-2")
+    assert not _owner_cite.verified(filed[0], project_root=tmp_path)
+
+
+def test_a_drained_directive_whose_path_holds_a_space_still_verifies(tmp_path, monkeypatch):
+    """P7 review (2026-12-01): the drain's cite named the record's absolute path, and a
+    cite list splits on whitespace, so a spool under a path with a space never resolved."""
+    spool = tmp_path / "spool root"
+    claimed = spool / "env-1" / inbound_drain.PROCESSING / "r 1.json"
+    claimed.parent.mkdir(parents=True)
+    rec = {"kind": "directive", "text": "plant the herb garden", "environmentKey": "env-1"}
+    claimed.write_text(json.dumps(rec), encoding="utf-8")
+    filed = []
+    stub = types.ModuleType("_rt")
+    stub.aspirations_add_goal = lambda asp_id, goal, source=None: (
+        filed.append(goal) or {"goal_id": "g-5-9"})
+    monkeypatch.setitem(sys.modules, "_rt", stub)
+    monkeypatch.setattr(inbound_drain, "_destination_fence", lambda root: None)
+    status, _ = inbound_drain._apply_directive(rec, "world", "asp-5", spool_root=spool,
+                                               record_path=claimed)
+    assert status == inbound_drain.PROCESSED and filed[0]["owner_cites"] == "inbound:r%201.json"
+    monkeypatch.setenv(_owner_cite.SPOOL_ROOT_ENV, str(spool))
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-1")
+    assert _owner_cite.verified(filed[0], project_root=tmp_path)
+
+
+def test_a_goal_cite_resolves_only_to_an_owner_goal_on_the_same_aspiration_and_store(tmp_path):
+    project, world, agents = _stores(tmp_path)
+    _write(world, {"id": "asp-5", "goals": [
+               _owner("g-5-1"), _owner("g-5-2", "none"), _owner("g-5-3", sig="idea:x"),
+               _goal("user_directive", id="g-5-4"), _owner("g-5-5", "user_context"),
+               _owner("g-5-6", "question", "pending_question:pq-1")]},
+           {"id": "asp-6", "goals": [_owner("g-6-1")]})
+    _write(agents / "bravo", {"id": "asp-5", "goals": [_owner("g-5-8")]})
+    cite = lambda c, store=world, asp="asp-5": _verified(  # noqa: E731
+        _goal("user_directive", id="g-5-9", owner_cites=c), project, store, asp)
+    assert cite("g-5-1") and cite("g-5-5")
+    assert not cite("g-5-2")              # its own label was unproven
+    assert not cite("g-5-3")              # not an owner head
+    assert not cite("g-5-4")              # filed before the stamp existed
+    assert not cite("g-5-6")              # an agent asking the owner
+    assert not cite("g-6-1")              # an owner ask on ANOTHER aspiration
+    assert not cite("g-5-8")              # an owner ask in ANOTHER store
+    assert cite("g-5-8", store=agents / "bravo")
+    assert not cite("g-7-7")              # no such goal
+    assert cite("g-7-7, g-5-1")           # one resolving token is enough
+    assert not cite("g-7-1 g-7-2 g-7-3 g-7-4 g-7-5 g-5-1")   # the sixth token is never read
+    own = _goal("user_directive", id="g-5-1", owner_cites="g-5-1")
+    assert not _verified(own, project, world, "asp-5")       # a goal never cites itself
+    # the aspiration defaults to the one the goal's id names; nothing binds without both
+    assert _verified(_goal("user_directive", id="g-5-9", owner_cites="g-5-1"), project, world)
+    assert not _verified(_goal("user_directive", id="x", owner_cites="g-5-1"), project, world)
+    assert not _verified(_goal("user_directive", id="g-5-9", owner_cites="g-5-1"), project, None)
+
+
+def test_a_cite_list_is_read_only_so_far():
+    assert _owner_cite.cite_tokens("a, b c,d e f g") == ["a", "b", "c", "d", "e"]
+    assert _owner_cite.cite_tokens("x" * 5000) == ["x" * _owner_cite.MAX_CITE_CHARS]
+    assert _owner_cite.cite_tokens(None) == [] and _owner_cite.cite_tokens("") == []
+
+
+def test_a_board_message_never_proves_an_owner_ask(tmp_path):
+    """Removed 2026-12-01: the board takes a post's author from its caller, so a message no
+    agent seems to have written proves nothing about who asked."""
+    project, world, agents = _stores(tmp_path)
+    (world / "board").mkdir()
+    (world / "board" / "decisions.jsonl").write_text(json.dumps(
+        {"id": "msg-20261201-010102-zak-1", "author": "zak", "text": "do x"}) + "\n",
+        encoding="utf-8")
+    goal = _goal("user_directive", id="g-5-9", owner_cites="msg-20261201-010102-zak-1")
+    assert not _verified(goal, project, world, "asp-5")
+
+
+def test_a_booking_cite_resolves_only_to_the_live_booking_of_its_own_aspiration(tmp_path,
+                                                                                monkeypatch):
+    monkeypatch.delenv("BOOKED_RUN_FILE", raising=False)
+    project, world, agents = _stores(tmp_path)
+    (project / "booking").mkdir()
+    (project / "booking" / "booking.json").write_text(json.dumps({
+        "training_id": "run-1", "statement": "learn x", "booked_seconds": 86400,
+        "launched_at": (NOW - timedelta(hours=1)).isoformat()}), encoding="utf-8")
+    _write(world, {"id": "asp-7", "tags": ["booked-run", "booked-run:run-1"], "goals": []},
+           {"id": "asp-8", "tags": ["booked-run"], "goals": []})
+    cite = lambda c, asp="asp-7", now=NOW: _verified(  # noqa: E731
+        _goal("user_directive", owner_cites=c), project, world, asp, now)
+    assert cite("booking:run-1")
+    assert not cite("booking:run-2")                               # another booking
+    assert not cite("booking:run-1", now=NOW + timedelta(days=2))  # the booking has ended
+    assert not cite("booking:run-1", asp="asp-8")                  # not the booking's aspiration
+    elsewhere = tmp_path / "elsewhere" / "booking.json"            # the tick's own env seam
+    elsewhere.parent.mkdir()
+    (project / "booking" / "booking.json").replace(elsewhere)
+    assert not cite("booking:run-1")
+    monkeypatch.setenv("BOOKED_RUN_FILE", str(elsewhere))
+    assert cite("booking:run-1")
+
+
+def test_an_inbound_cite_resolves_only_to_a_directive_this_boxs_drain_claimed(tmp_path,
+                                                                              monkeypatch):
+    project, world, agents = _stores(tmp_path)
+    spool = tmp_path / "spool"
+    env = spool / "env-1"
+    rec = {"kind": "directive", "text": "plant the herb garden"}
+    for lane in ("processing", "inbound"):
+        (env / lane).mkdir(parents=True)
+        (env / lane / "r1.json").write_text(json.dumps(rec), encoding="utf-8")
+    (env / "processing" / "r2.json").write_text(json.dumps(dict(rec, text="p")), encoding="utf-8")
+    fake = tmp_path / "agent-temp" / "processed"        # any folder named processed
+    fake.mkdir(parents=True)
+    (fake / "r1.json").write_text(json.dumps(rec), encoding="utf-8")
+    footer = _owner_cite.DRAIN_FOOTER + " from the inbound spool. environmentKey=env-1"
+    goal = lambda p, d="plant the herb garden" + footer: _goal(  # noqa: E731
+        "user_directive", owner_cites=f"inbound:{p}", description=d)
+    v = lambda g: _verified(g, project, None)  # noqa: E731 - an inbound cite binds to no store
+    claimed = (env / "processing" / "r1.json").resolve()
+    monkeypatch.delenv(_owner_cite.SPOOL_ROOT_ENV, raising=False)
+    monkeypatch.delenv(_owner_cite.ENVIRONMENT_KEY_ENV, raising=False)
+    assert not v(goal(claimed))                                    # no spool on this box
+    monkeypatch.setenv(_owner_cite.SPOOL_ROOT_ENV, str(spool))
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-1")
+    assert v(goal(claimed))
+    assert not v(goal((fake / "r1.json").resolve()))               # a lane name outside the spool
+    assert not v(goal((env / "inbound" / "r1.json").resolve()))    # not claimed
+    assert not v(goal((env / "processing" / "r2.json").resolve()))  # a record that only opens it
+    assert not v(goal(claimed, d="dig a moat" + footer))           # another text
+    assert not v(goal(claimed, d="plant the herb garden"))         # no drain footer
+    assert not v(goal(Path("processing/r1.json")))                 # relative
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-2")
+    assert not v(goal(claimed))                                    # another environment's spool
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-1")
+    claimed.write_text(json.dumps(dict(rec, kind="verb")), encoding="utf-8")
+    assert not v(goal(claimed))                                    # not a directive
+    claimed.write_bytes(b"\xef\xbb\xbf" + json.dumps(rec).encode("utf-8"))
+    assert v(goal(claimed))                                        # a BOM is read, not refused
+
+
+def test_an_unknown_cite_shape_verifies_nothing(tmp_path):
+    project, world, agents = _stores(tmp_path)
+    for c in ("the owner said so", "pq-12", "https://example.invalid/x", "", "asp-5"):
+        assert not _verified(_goal("user_directive", owner_cites=c), project, world, "asp-5"), c
+
+
+def test_check_says_why_each_cite_failed_and_which_one_proved(tmp_path):
+    project, world, agents = _stores(tmp_path)
+    _write(world, {"id": "asp-5", "goals": [_owner("g-5-1"), _owner("g-5-2", "none")]})
+    chk = lambda c: _owner_cite.check(  # noqa: E731
+        _goal("user_directive", id="g-5-9", owner_cites=c), project_root=project, store_dir=world,
+        asp_id="asp-5", now=NOW)
+    assert chk("") == (False, "owner_cites names no record")
+    assert chk("g-5-2, g-5-1") == (True, "g-5-1 proves the ask")
+    assert chk("g-5-2 g-7-7 pq-3") == (False, (
+        "g-5-2: not a goal the owner filed; g-7-7: no such goal on asp-5 in this store; "
+        "pq-3: not a cite (g-NNN-NN, booking:<key>, inbound:<name>, prompt:<id>)"))
+    assert _owner_cite.verified(_goal("user_directive", id="g-5-9", owner_cites="g-5-1"),
+                                project_root=project, store_dir=world, asp_id="asp-5") is True
+
+
+def test_an_inbound_cite_names_its_record_so_a_space_survives(tmp_path, monkeypatch):
+    """P7 review (2026-12-01): a cite list splits on whitespace, so an absolute record path
+    with a space never resolved. The drain now cites the record's percent-encoded NAME,
+    looked up in this box's processing/ and processed/ lanes."""
+    project, world, agents = _stores(tmp_path)
+    env = tmp_path / "spool root" / "env-1"
+    rec = {"kind": "directive", "text": "plant the herb garden"}
+    for lane, name in (("processed", "r 1.json"), ("processing", "r2.json"), ("inbound", "r3.json")):
+        (env / lane).mkdir(parents=True, exist_ok=True)
+        (env / lane / name).write_text(json.dumps(rec), encoding="utf-8")
+    footer = _owner_cite.DRAIN_FOOTER + " from the inbound spool. environmentKey=env-1"
+    ok = lambda cite: _owner_cite.check(_goal(  # noqa: E731
+        "user_directive", owner_cites=cite, description="plant the herb garden" + footer),
+        project_root=project)[0]
+    monkeypatch.setenv(_owner_cite.SPOOL_ROOT_ENV, str(tmp_path / "spool root"))
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-1")
+    assert ok("inbound:" + quote("r 1.json", safe=""))           # processed/, by encoded name
+    assert ok("inbound:r2.json")                                 # processing/
+    assert not ok("inbound:r3.json")                             # inbound/: never claimed
+    assert not ok("inbound:r 1.json")                            # unencoded, the space splits it
+    assert not ok("inbound:" + quote("../processing/r2.json", safe=""))   # a name is one segment
+    assert not ok("inbound:" + quote("processing/r2.json", safe=""))
+    assert ok("inbound:" + quote(str((env / "processing" / "r2.json").resolve()), safe=""))  # legacy path
+    monkeypatch.setenv(_owner_cite.ENVIRONMENT_KEY_ENV, "env-2")
+    assert not ok("inbound:r2.json")                             # another environment's spool
+
+
+def test_a_prompt_cite_proves_an_owner_message_typed_into_the_filing_session(tmp_path):
+    """P7 review B3 (2026-12-01): an owner message typed into a session that runs the loop
+    is recorded by the UserPromptSubmit hook; a goal filed for it cites prompt:<id> and
+    quotes the owner's words. Looked up only in the filing session's own log."""
+    project, world, agents = _stores(tmp_path)
+    log_dir = agents / "alpha" / "sessions" / SID
+    msg = "please harden the intake route so a typed owner message is never parked"
+    pid = _owner_prompt.record(log_dir, msg, now=NOW - timedelta(hours=1))
+    goal = lambda cite=f"prompt:{pid}", d=msg: _goal(  # noqa: E731
+        "user_directive", owner_cites=cite, description=d)
+    chk = lambda g, sd=log_dir, now=NOW: _owner_cite.check(  # noqa: E731
+        g, project_root=project, session_dir=sd, now=now)
+    assert chk(goal()) == (True, f"prompt:{pid} proves the ask")
+    assert chk(goal(d="Owner asked: " + msg[5:50] + " ..."))[0]   # 45 characters in a row
+    assert not chk(goal(d=msg[:39]))[0]                          # 39 is not 40
+    assert chk(goal(), sd=None) == (False, f"prompt:{pid}: no filing session bound to this "
+                                           "agent to look it up in")
+    assert not chk(goal(), sd=agents / "alpha" / "sessions" / "another-sid")[0]
+    assert not chk(goal(cite="prompt:p-000000000000"))[0]
+    assert not chk(goal(), now=NOW + timedelta(hours=24))[0]     # 25 h old
+    short = "fix the board read lane now"                        # under 40: quote it whole
+    spid = _owner_prompt.record(log_dir, short, now=NOW)
+    assert chk(goal(cite=f"prompt:{spid}", d=f"Owner: {short}."))[0]
+    assert not chk(goal(cite=f"prompt:{spid}", d=short[:-1]))[0]
+    for machine in ("<<autonomous-loop-dynamic>> plus more text here", "too short",
+                    "[perception — from your vessel, not from a person] envelope=e1 x"):
+        assert _owner_prompt.record(log_dir, machine, now=NOW) is None, machine
+
+
+def test_the_script_twin_looks_a_prompt_cite_up_through_this_process_session(tmp_path, monkeypatch):
+    """aspirations.py's twin of the daemon check (guard-2323 parity): the session is
+    MIND_SID, and it counts only when bound to MIND_AGENT."""
+    import aspirations
+    (tmp_path / "agents" / "alpha").mkdir(parents=True)
+    (tmp_path / "agents" / "alpha" / "local-paths.conf").write_text("", encoding="utf-8")
+    _bind(tmp_path, SID, "autonomous")
+    msg = "please make the owner prompt cite work through the script twin as well"
+    pid = _owner_prompt.record(tmp_path / "agents" / "alpha" / "sessions" / SID, msg)
+    monkeypatch.setattr(aspirations, "CORE_ROOT", tmp_path / "core")
+    goal = _goal("user_directive", owner_cites=f"prompt:{pid}", description=msg)
+    monkeypatch.setenv("MIND_SID", SID)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    assert aspirations._cli_owner_cite_check("world", "asp-5")(goal) == (True, f"prompt:{pid} proves the ask")
+    monkeypatch.setenv("MIND_AGENT", "bravo")
+    assert not aspirations._cli_owner_cite_check("world", "asp-5")(goal)[0]
+
+
+def test_an_owner_promote_needs_an_owner_goal_that_names_the_promoted_goal(tmp_path):
+    project, world, agents = _stores(tmp_path)
+    _write(world, {"id": "asp-5", "goals": [
+        _owner("g-5-1", title="promote g-9-9 now"), _owner("g-5-2", title="unrelated"),
+        _owner("g-5-3", "none", title="promote g-9-9"), _owner("g-5-4", title="promote g-9-99"),
+        _owner("g-5-5", sig="idea:x", title="promote g-9-9")]})
+    _write(agents / "bravo", {"id": "asp-6", "goals": [
+        _owner("g-6-1", description="the owner asked: g-9-9, please")]},
+           name="aspirations-archive.jsonl")
+    names = lambda c, gid="g-9-9": _owner_cite.names_goal(  # noqa: E731
+        gid, c, world_dir=world, agents_root=agents)
+    assert names("g-5-1")
+    assert names("g-6-1")                 # any store, archived included
+    assert names("g-7-7 g-5-1")
+    assert not names("g-5-2")             # an owner ask that does not name it
+    assert not names("g-5-3")             # its own label was unproven
+    assert not names("g-5-4")             # g-9-99 is not g-9-9
+    assert not names("g-5-5")             # not an owner head
+    assert not names("g-9-9")             # a goal never proves its own promote
+    assert not names("msg-20261201-010102-zak-1")   # a board post proves nothing
+    assert not names(None) and not names("")
+    assert not names("g-5-1", gid="not-a-goal-id")
+
+
+# -- the daemon --------------------------------------------------------------------------
+
+TIER = ("candidate_tier:\n  enabled: true\n  candidate_origins: [idea]\n"
+        "  exempt_origins: [user_directive, user_directed, chat-goal]\n")
+
+
+def _make_world(tmp: Path) -> Path:
+    world = tmp / "world"
+    world.mkdir()
+    asp = {"id": "asp-100", "title": "owner-ask provenance", "motivation": "m", "scope": "project",
+           "priority": "MEDIUM", "status": "active", "created": "2026-11-30T00:00:00", "goals": []}
+    (world / "aspirations.jsonl").write_text(json.dumps(asp) + "\n", encoding="utf-8")
+    (world / "aspirations-archive.jsonl").write_text("", encoding="utf-8")
+    return world
+
+
+def _post(port: int, path: str, body, sid: str | None,
+          agent: str | None = "alpha") -> tuple[int, str]:
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+                                 data=json.dumps(body).encode("utf-8"), method="POST")
+    req.add_header("Content-Type", "application/json")
+    if agent:   # None sends no agent header: the daemon's paths fall back to their first agent
+        req.add_header("X-Mind-Agent", agent)
+    req.add_header("X-Mind-Override-All", "test-fixture")
+    if sid:
+        req.add_header("X-Mind-Sid", sid)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8")
+
+
+def _goal_by_title(world: Path, title: str) -> dict | None:
+    for line in (world / "aspirations.jsonl").read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            for g in json.loads(line).get("goals", []):
+                if g.get("title") == title:
+                    return g
+    return None
+
+
+def _body(title, priority="MEDIUM"):
+    return {"title": title, "description": "d", "priority": priority, "status": "pending",
+            "blocked_by": [], "participants": ["agent"], "origin_signal": "user_directive",
+            "verification": {"outcomes": ["x"], "checks": [], "preconditions": []},
+            "owner_ask_provenance": {"kind": "interactive", "session_mode": "assistant"}}
+
+
+def test_the_daemon_stamps_before_routing_and_parks_an_unbacked_owner_label():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            (df.project_root / "core" / "config").mkdir(parents=True)
+            (df.project_root / "core" / "config" / "aspirations.yaml").write_text(TIER, encoding="utf-8")
+            _bind(df.project_root, SID, "assistant")
+            cases = (("asked in chat", SID, "interactive", "pending"),
+                     ("no session", None, "none", "candidate"),
+                     ("no session, HIGH", None, "none", "candidate"))
+            for title, sid, kind, status in cases:
+                prio = "HIGH" if "HIGH" in title else "MEDIUM"
+                code, out = _post(df.port, "/v1/aspirations/add-goal?asp_id=asp-100&source=world",
+                                  _body(title, prio), sid)
+                assert code == 200, f"add-goal {title}: status={code}; body={out!r}"
+                g = _goal_by_title(world, title)
+                assert g is not None, out
+                assert g.get("owner_ask_provenance", {}).get("kind") == kind, g
+                assert g.get("status") == status, g
+            # a loop's goal citing the ask that session filed is the owner's. The cite binds
+            # to this store and aspiration, which the add path names before the goal has an id.
+            asked = _goal_by_title(world, "asked in chat")["id"]
+            for title, cite, kind, status in (("cites the ask", asked, "cited", "pending"),
+                                              ("cites no ask", "g-999-1", "none", "candidate")):
+                code, out = _post(df.port, "/v1/aspirations/add-goal?asp_id=asp-100&source=world",
+                                  dict(_body(title), owner_cites=cite), None)
+                assert code == 200, f"add-goal {title}: status={code}; body={out!r}"
+                g = _goal_by_title(world, title)
+                assert g["owner_ask_provenance"]["kind"] == kind and g["status"] == status, g
+
+
+def test_the_daemon_reads_a_session_only_for_the_agent_the_request_names():
+    """A binding proves a session only for the agent the request names. With no agent header the
+    daemon's paths fall back to its first agent, and that fallback is nobody's session (P7 review,
+    2026-12-01): the same bound SID reads interactive with the header and none without it."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            (df.project_root / "core" / "config").mkdir(parents=True)
+            (df.project_root / "core" / "config" / "aspirations.yaml").write_text(TIER, encoding="utf-8")
+            _bind(df.project_root, SID, "assistant")
+            for title, agent, kind, status in (("named agent", "alpha", "interactive", "pending"),
+                                               ("no agent header", None, "none", "candidate")):
+                code, out = _post(df.port, "/v1/aspirations/add-goal?asp_id=asp-100&source=world",
+                                  _body(title), SID, agent=agent)
+                assert code == 200, f"add-goal {title}: status={code}; body={out!r}"
+                g = _goal_by_title(world, title)
+                assert g is not None, out
+                assert g["owner_ask_provenance"]["kind"] == kind and g["status"] == status, g
+
+
+def test_the_daemon_proves_a_prompt_cite_through_the_filing_sessions_own_log():
+    """The seam, hook to add path: the log the hook writes is the one the daemon's cite check
+    reads, through the request's session and agent."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            (df.project_root / "core" / "config").mkdir(parents=True)
+            (df.project_root / "core" / "config" / "aspirations.yaml").write_text(TIER, encoding="utf-8")
+            _bind(df.project_root, SID, "autonomous")
+            msg = "please make the owner prompt cite work end to end through the daemon"
+            pid = _owner_prompt.record(df.project_root / "agents" / "alpha" / "sessions" / SID, msg)
+            for title, desc, sid, kind, status in (("typed ask", msg, SID, "cited", "pending"),
+                                                   ("no quote", "d", SID, "none", "candidate"),
+                                                   ("no session", msg, None, "none", "candidate")):
+                body = dict(_body(title), description=desc, owner_cites=f"prompt:{pid}")
+                code, out = _post(df.port, "/v1/aspirations/add-goal?asp_id=asp-100&source=world",
+                                  body, sid)
+                assert code == 200, f"add-goal {title}: status={code}; body={out!r}"
+                g = _goal_by_title(world, title)
+                assert g is not None, out
+                assert g["owner_ask_provenance"]["kind"] == kind and g["status"] == status, g
+
+
+def test_the_daemon_update_goal_refuses_the_stamp_and_a_relabel_from_a_loop():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            _bind(df.project_root, SID, "assistant")
+            body = dict(_body("plain idea"), origin_signal="idea:plain")
+            code, out = _post(df.port, "/v1/aspirations/add-goal?asp_id=asp-100&source=world",
+                              body, None)
+            assert code == 200, out
+            gid = _goal_by_title(world, "plain idea")["id"]
+            upd = f"/v1/aspirations/update-goal?id={gid}&source=world&field="
+            code, out = _post(df.port, upd + "owner_ask_provenance",
+                              {"kind": "interactive", "session_mode": "assistant"}, SID)
+            assert code == 400 and "owner_ask_field_refused" in out, (code, out)
+            code, out = _post(df.port, upd + "origin_signal", "user_directive", None)
+            assert code == 400 and "owner_ask_field_refused" in out, (code, out)
+            g = _goal_by_title(world, "plain idea")   # read back, never trust the echo
+            assert g["origin_signal"] == "idea:plain" and "owner_ask_provenance" not in g, g
+            code, out = _post(df.port, upd + "origin_signal", "user_directive", SID)
+            assert code == 200, (code, out)
+            assert _goal_by_title(world, "plain idea")["origin_signal"] == "user_directive"
+
+
+def test_both_routing_twins_stamp_the_provenance_before_routing():
+    """guard-2323 parity: the CLI twin and the daemon twin route a new goal the same way,
+    and the stamp precedes the intake decision that reads it."""
+    for path in (CORE_SCRIPTS / "aspirations.py",
+                 REPO / "mind_api" / "src" / "endpoints" / "aspirations_write.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "_route_new_goal")
+        first = {}
+        for c in ast.walk(fn):
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name):
+                first.setdefault(c.func.id, c.lineno)
+                first[c.func.id] = min(first[c.func.id], c.lineno)
+        assert {"_apply_goal_source_default", "_apply_owner_provenance",
+                "_intake_route_apply"} <= set(first), (path.name, sorted(first))
+        assert first["_apply_owner_provenance"] < first["_intake_route_apply"], path.name
+        call = next(c for c in ast.walk(fn) if isinstance(c, ast.Call)
+                    and isinstance(c.func, ast.Name) and c.func.id == "_apply_owner_provenance")
+        assert {"cite_check", "user_context"} <= {k.arg for k in call.keywords}, path.name

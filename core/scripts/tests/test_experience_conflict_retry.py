@@ -643,3 +643,68 @@ def test_archive_goal_conflict_exhaustion_leaves_no_orphan_md(agent_dir, backend
     # 4. No record landed, so the id is genuinely free for a retry.
     assert [r["id"] for r in _live(agent_dir)] == ["exp-seed"], \
         "a record landed despite every write attempt conflicting"
+
+
+# ---------------------------------------------------------------------------
+# The no-claim refusal (measured 2026-11-30, found closing ): the same
+# escape as , from the ownership check. NoClaimError is not an
+# OSError either, so a refused archive stranded the copy and wedged the id.
+# The clause is keyed on a narrower property than "a backend error that is not
+# an OSError": the backend raises it BEFORE any byte is written. The neighbour
+# pin below (guard-2898) keeps an exception without that guarantee on the old
+# path.
+# ---------------------------------------------------------------------------
+
+class _NoClaim(Exception):
+    """Stand-in for OwnCloudBackend's NoClaimError: neither OSError nor conflict."""
+
+
+def _refuse_every_append(backend, monkeypatch, exc):
+    def refusing_append(path, record):
+        backend.append_calls += 1
+        raise exc
+    monkeypatch.setattr(backend, "append_jsonl_record", refusing_append)
+
+
+def test_archive_goal_no_claim_leaves_no_orphan_md(agent_dir, backend, monkeypatch):
+    """A refused write answers 409 no_claim, removes the copy, and is not retried."""
+    monkeypatch.setattr(backend, "no_claim_error", _NoClaim, raising=False)
+    _refuse_every_append(backend, monkeypatch, _NoClaim("no_claim: no runner claim here"))
+    root = agent_dir.parent.parent
+    canonical = agent_dir / "experience" / "exp-g-115-1-aspirations-execute.md"
+    trace_src = root / "traces" / "new.md"
+
+    resp = EW.archive_goal(_ctx(agent_dir, _archive_goal_body(root)))
+
+    body_txt = resp.body.decode("utf-8") if isinstance(resp.body, bytes) else str(resp.body)
+    assert resp.status == 409, "no_claim escaped or was mis-mapped: {}".format(body_txt)
+    assert json.loads(body_txt)["error"] == "no_claim", \
+        "wrong error contract for a refused write: {}".format(body_txt)
+    assert not canonical.exists(), (
+        "orphan .md survived a no_claim refusal at {}: every later archive_goal "
+        "for this id now 409s content_path_exists".format(canonical))
+    assert trace_src.read_text(encoding="utf-8") == "y" * 300, \
+        "the refused attempt consumed or changed the caller's trace source"
+    assert [r["id"] for r in _live(agent_dir)] == ["exp-seed"], \
+        "a record landed despite the write being refused"
+    assert backend.append_calls == 1, \
+        "a no_claim refusal was retried: no retry from this box can ever land it"
+
+
+def test_archive_goal_other_append_errors_keep_the_old_path(agent_dir, backend, monkeypatch):
+    """Neighbour pin (guard-2898). An exception that does not promise "nothing
+    was written" still propagates (the server maps it) and the copy STAYS:
+    removing the file a landed record names would leave a dangling content_path,
+    which is worse than an orphan the pre-lock guard reports as
+    content_path_exists. A broad cleanup must answer that before it lands."""
+    monkeypatch.setattr(backend, "no_claim_error", _NoClaim, raising=False)
+    _refuse_every_append(backend, monkeypatch, RuntimeError("no refusal guarantee"))
+    root = agent_dir.parent.parent
+    canonical = agent_dir / "experience" / "exp-g-115-1-aspirations-execute.md"
+
+    with pytest.raises(RuntimeError):
+        EW.archive_goal(_ctx(agent_dir, _archive_goal_body(root)))
+
+    assert canonical.exists(), \
+        "an exception with no refusal guarantee removed the canonical copy"
+    assert (root / "traces" / "new.md").exists(), "the caller's trace source was consumed"

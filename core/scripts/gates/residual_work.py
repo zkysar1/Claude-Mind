@@ -252,6 +252,48 @@ _WORK_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# THE WORK WORD MUST SIT NEAR THE NOUN (). The clause is a SENTENCE in a
+# hard-wrapped note but a whole closure-table ROW in an unwrapped one (300 to 500
+# characters), so "somewhere in the clause" reached words that have nothing to do
+# with the noun. Two finished closes filed a HIGH carrier that way: a `remainder` in
+# its arithmetic sense matched `goal` 118 characters later ("in the goal's progress
+# note"), and another matched `carry` and `carries` 191 and 277 characters EARLIER
+# ("flooring with carry", "a copy that carries the same lines"). Measured over 1,478
+# real outcome_notes (772 completed), one snapshot (guard-2201): 50 noun hits pass
+# the guard; read by hand, every one that claims undone work has its work word within
+# 88 characters (the widest: "its code-side remainder, that no test pins the values,
+# is filed as g-N"), and the two false carriers sit at 118 and 191. 100 separates
+# them. On the corpus it takes the noun marker off 4 notes: 2 then match nothing
+# (, a data-sense "unachievable remainder", and , a merged twin)
+# and 2 still block on another marker (, ); 60 would also have
+# dropped the 88.
+# The gap counts the characters between the noun and the nearest edge of the work word.
+# NARROWING weakens a gate that BLOCKS (guard-1901, guard-4315): a clause whose only
+# work word lies beyond the window stops blocking on this marker. The six phrase
+# markers are untouched by it and so is every carrier citation; the tests in
+# test_residual_work_false_carriers.py pin both sides.
+_WORK_CONTEXT_WINDOW = 100
+
+# --- Quoted text is MENTIONED, not asserted () -------------------------
+# guard-4049: the gate cannot tell a note that DOES a thing from one that QUOTES it.
+# A commit subject pasted in as evidence ("... ( follow-up) (#296)", wrapped
+# across two lines) is the author naming text, and the marker inside it filed a
+# carrier for work that had shipped. The cut is the NON-ASSERTED REGION (guard-5254),
+# never a wider suppression vocabulary: before the markers are scanned, a double-quoted
+# span of two or more words and a backtick span are blanked to spaces, offsets and
+# newlines kept so every later clause lookup lines up.
+# WHAT IS NOT CUT, each resolved toward DENY (guard-4315): a lone quoted word (scare
+# quotes around an assertion read the same), an opening mark that follows a letter or
+# digit or a closing mark that is followed by one (an inch mark: 5" bracket), a double
+# quote that pairs across more than 300 characters, an odd number of backticks on a
+# line (a fence line or a stray mark), and a code span over 200 characters. A marker
+# OUTSIDE the quotes in the same note still fires. Measured over the same 1,478 notes:
+# 2,394 double-quoted spans, one marker hit inside any quoted or code span (a data-sense
+# "remainder" in a quoted description, on a skipped goal), none genuine.
+_DOUBLE_QUOTED_RE = re.compile(r'(?<![\w"])"(?=\S)([^"]{1,300})(?<=\S)"(?!\w)')
+_BACKTICK_SPAN_RE = re.compile(r"`[^`\n]{1,200}`")
+_NOT_NEWLINE_RE = re.compile(r"[^\n]")
+
 
 # One id pattern for both gates, so a letter-suffixed sub-goal (-c) is read
 # whole and not as its parent  (guard-2414). Seq is open-ended: guard-1161.
@@ -326,33 +368,68 @@ def _split_sentences(text: str) -> List[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def _residual_clause(text: str, first_match_start: int) -> str:
-    """The sentence containing the first matched marker."""
+def _residual_clause_span(text: str, first_match_start: int) -> Tuple[str, int]:
+    """(the sentence containing the first matched marker, its offset in text)."""
     pos = 0
     for sent in _split_sentences(text):
         idx = text.find(sent, pos)
         if idx < 0:
             idx = pos
         if idx <= first_match_start < idx + len(sent):
-            return sent
+            return sent, idx
         pos = idx + len(sent)
     # Fallback: a window around the match.
     lo = max(0, first_match_start - 60)
-    return text[lo:first_match_start + 90].strip()
+    window = text[lo:first_match_start + 90]
+    return window.strip(), lo + len(window) - len(window.lstrip())
 
 
-def _noun_marker_survives(text: str, start: int) -> bool:
-    """True when a bare-noun marker hit is a REAL claim that work remains.
+def _residual_clause(text: str, first_match_start: int) -> str:
+    """The sentence containing the first matched marker."""
+    return _residual_clause_span(text, first_match_start)[0]
+
+
+def _mask_quoted_spans(text: str) -> str:
+    """text with each quoted region blanked to spaces: same length, same newlines.
+
+    What counts as quoted, and what deliberately does not, is the comment above
+    _DOUBLE_QUOTED_RE.
+    """
+    def blank(m: "re.Match[str]") -> str:
+        return _NOT_NEWLINE_RE.sub(" ", m.group(0))
+
+    def blank_phrase(m: "re.Match[str]") -> str:
+        return blank(m) if re.search(r"\s", m.group(1)) else m.group(0)
+
+    masked = _DOUBLE_QUOTED_RE.sub(blank_phrase, text)
+    lines = []
+    for line in masked.split("\n"):
+        if line.count("`") % 2 == 0:
+            line = _BACKTICK_SPAN_RE.sub(blank, line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _noun_marker_survives(text: str, start: int, end: int) -> bool:
+    """True when a bare-noun marker hit [start, end) is a REAL claim that work remains.
 
     Scoped to the SENTENCE containing the hit, not the whole note: a long
     outcome_note routinely discusses successors and remainders in several
     unrelated senses, and widening the window would let any one work-shaped
-    sentence license every other match in the note.
+    sentence license every other match in the note. Inside that sentence the
+    work word must also lie within _WORK_CONTEXT_WINDOW characters of the noun
+    (g-115-16777): an unwrapped note's sentence is a whole table row.
     """
-    clause = _residual_clause(text, start)
+    clause, offset = _residual_clause_span(text, start)
     if _FILING_DECLINE_RE.search(clause):
         return False
-    return bool(_WORK_CONTEXT_RE.search(clause))
+    noun_start, noun_end = start - offset, end - offset
+    for word in _WORK_CONTEXT_RE.finditer(clause):
+        gap = (word.start() - noun_end if word.start() >= noun_end
+               else noun_start - word.end())
+        if gap <= _WORK_CONTEXT_WINDOW:
+            return True
+    return False
 
 
 def _without_superseded_rows(text: str) -> str:
@@ -375,6 +452,27 @@ def _without_superseded_rows(text: str) -> str:
         dropping = False
         kept.append(line)
     return "\n".join(kept).strip()
+
+
+def _in_outcome_row(text: str, pos: int) -> bool:
+    """True when offset `pos` of `text` lies inside an OUTCOME row: from a header
+    line (closure_evidence.ROW_RE) to the next header or the first line that
+    _ends_row(). A marker there is a row's own claim (a NOT MET row, or a MET row
+    that defers part of its work), which only a live carrier may answer; a marker
+    outside the rows is a free-text follow-up, which a candidate carrier answers
+    (g-115-16777 item 2)."""
+    in_row = False
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        bare = line.rstrip("\r\n")
+        if ROW_RE.match(bare):
+            in_row = True
+        elif in_row and _ends_row(bare):
+            in_row = False
+        if offset <= pos < offset + len(line):
+            return in_row
+        offset += len(line)
+    return False
 
 
 def _extract_carrier_candidates(text: str) -> List[str]:
@@ -444,6 +542,8 @@ def evaluate(goal_id: str,
         "residual_clause": None,
         "carrier_refs_found": [],
         "candidate_carriers": [],
+        "marker_in_outcome_row": False,
+        "candidate_lifted": False,
         "own_provenance_found": False,
         "owner_decline_found": False,
         "provenance_found": False,
@@ -464,6 +564,11 @@ def evaluate(goal_id: str,
         result["skipped_reason"] = "empty_outcome_note"
         return result
     text = _without_superseded_rows(text)
+    # The markers are LOCATED on a copy whose quoted regions are blanked ().
+    # Offsets are identical, and every other read of the note, the work-word check around
+    # a located noun included, uses the note as written: a quoted work word still counts
+    # as evidence of work, which is the DENY side (guard-4315).
+    scan_text = _mask_quoted_spans(text)
 
     first_start: Optional[int] = None
     for name, rx in RESIDUAL_MARKERS:
@@ -472,12 +577,14 @@ def evaluate(goal_id: str,
         # whose opening prose mentions "its successor" in an API sense would
         # mask a genuine residual later in the same note.
         if name in _NOUN_MARKERS:
-            m = next((h for h in rx.finditer(text)
-                      if _noun_marker_survives(text, h.start())), None)
+            m = next((h for h in rx.finditer(scan_text)
+                      if _noun_marker_survives(text, h.start(), h.end())), None)
         else:
-            m = rx.search(text)
+            m = rx.search(scan_text)
         if m:
             result["matched_markers"].append(name)
+            if _in_outcome_row(text, m.start()):
+                result["marker_in_outcome_row"] = True
             if first_start is None or m.start() < first_start:
                 first_start = m.start()
     if not result["matched_markers"]:
@@ -610,6 +717,17 @@ def evaluate(goal_id: str,
     if live_found:
         return result
 
+    # Accept path 1a: a CANDIDATE carrier answers a free-text follow-up marker
+    # ( item 2). A candidate is parked for grooming, which is where a
+    # follow-up that may never be worth doing belongs; refusing the close until
+    # someone promotes it turned every such follow-up into a committed goal. It
+    # never answers a marker inside an OUTCOME row (a NOT MET row, or a MET row
+    # that defers part of its work): those claim work the close owes, and
+    # gates/closure_evidence.py keeps requiring a live carrier for them.
+    if result["candidate_carriers"] and not result["marker_in_outcome_row"]:
+        result["candidate_lifted"] = True
+        return result
+
     # Accept path 1b: own-provenance citation — VERIFIED (origin_signal is
     # stored queue state), so it is ranked here with its live sibling rather
     # than below with the two prose inferences. Reported as its own field so
@@ -704,7 +822,7 @@ def find_existing_successor(items: Optional[List[Dict[str, Any]]],
             return None
         for asp in source:
             for g in asp.get("goals", []) or []:
-                if g.get("status") not in ACTIVE_STATUSES:
+                if g.get("status") not in ACTIVE_STATUSES + (CANDIDATE_STATUS,):
                     continue
                 if g.get("origin_signal") == expected_origin:
                     return {**g, "_aspiration_id": asp.get("id", ""),
@@ -762,7 +880,11 @@ def build_successor_goal(original_goal_id: str,
                                     "framework-maintenance"),
         "priority": gate_result.get("successor_priority", "MEDIUM"),
         "participants": ["agent"],
-        "status": "pending",
+        # A free-text follow-up files parked (a candidate carrier answers it);
+        # a marker inside an OUTCOME row, or a HIGH goal (never parked), files live.
+        "status": ("pending" if gate_result.get("marker_in_outcome_row")
+                   or gate_result.get("successor_priority") == "HIGH"
+                   else CANDIDATE_STATUS),
         "blocked_by": [],
         "origin_signal": f"residual:{original_goal_id}",
         "created_at": dt.datetime.now().isoformat(timespec="seconds"),

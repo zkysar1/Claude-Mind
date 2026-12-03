@@ -27,7 +27,12 @@ SLACK_S = 60
 # schedule, or last night's time cited just after midnight: not this detector's finding.
 MAX_AHEAD_S = 7200
 DEADLINE_WINDOW = 40
-DEADLINE_WORDS = ("resolves_by", "deadline", "until", "due", "slot", "window", "next", "fires")
+# Words that mark the time after them as a stated schedule, matched as substrings of the lowercased window. The leading
+# space or bracket keeps a word from matching inside a longer one (unplanned, extends by, unexpected). Add a word only
+# after a replay in which every row it removes is a stated schedule (). Nothing re-checks a time a word hides:
+# a typed time written just after one of these words is not found again except by such a replay.
+DEADLINE_WORDS = ("resolves_by", "deadline", "until", "due", "slot", "window", "next", "fires",
+                  " planned", " ends by", " expected", "(expected", "armed to")
 _TOKEN = re.compile(r"(?<![\d:.\-T])(\d{1,2}):(\d{2})(?::(\d{2}))?(?![\d:])")
 _DATE_BEFORE = re.compile(r"(?:\d{4}-)?(\d{2})-(\d{2})[T ]$")
 

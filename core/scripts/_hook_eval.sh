@@ -11,6 +11,10 @@
 #   fi
 #   ... the launcher's original body, which reads stdin as it always did ...
 #
+# GATES. The refusing PreToolUse gates use the same hop (), with HOOK_EVAL_MAX_TIME_S=5 and their own switch
+# GATES_DAEMON_ENABLED=0. Because only the silent pass is taken from the daemon, a refusal or an advisory is always
+# produced by the local script: every other answer, or no answer, runs it.
+#
 # hook_eval_try makes ONE `POST /v1/hooks/eval` to the already-running daemon and returns 0 ONLY when the daemon
 # answered 200 with the silent-pass body, so "exit 0, print nothing" is exactly what the local body would have done.
 # Every other outcome returns 1 and the launcher runs its body: flag off, no daemon, a daemon that refuses or times
@@ -96,6 +100,8 @@ _hook_eval_attempt() {
     local envelope="" resp="" body="" crc=0 head="" re_sid='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9._-]+)"'
     local re_event='"hook_event_name"[[:space:]]*:[[:space:]]*"([A-Za-z]+)"'
     local tmo="${HOOK_STDIN_TIMEOUT_S:-8}" win="${HOOK_EVAL_SKIP_S:-30}" skip="" skip_until="" now="" dir="" cls=""
+    local maxt="${HOOK_EVAL_MAX_TIME_S:-2}"      # a gate launcher passes 5 (hook-tax stage 2)
+    [[ $maxt =~ ^[1-9][0-9]?$ ]] || maxt=2
     unset HOOK_EVAL_STDIN
 
     [[ $hook_id =~ ^[a-z][a-z0-9-]*$ ]] || return 1
@@ -164,7 +170,7 @@ _hook_eval_attempt() {
     printf -v envelope '{"v":1,"agent":"%s","sid":"%s","cwd":"%s","event":"%s","hook_id":"%s","payload":%s}' \
         "$agent" "$sid" "$cwd" "$event" "$hook_id" "$payload"
     resp="${TMPDIR:-/tmp}/hook-eval.$$.$RANDOM"
-    curl -s --fail --noproxy '*' --connect-timeout 1 --max-time 2 -w '\n%{http_code}' \
+    curl -s --fail --noproxy '*' --connect-timeout 1 --max-time "$maxt" -w '\n%{http_code}' \
         -H "X-Mind-Agent: $agent" -H 'Content-Type: application/json' \
         --data-binary @- "http://127.0.0.1:$port/v1/hooks/eval" <<<"$envelope" 2>/dev/null >"$resp" || crc=$?
     if [[ -e $resp ]]; then

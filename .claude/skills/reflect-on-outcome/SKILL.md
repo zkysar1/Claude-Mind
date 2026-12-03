@@ -452,7 +452,7 @@ After differentiated extraction, check if a contrastive pair exists — a CONFIR
 # BOTH stages REQUIRED: `--stage resolved` alone is a SURVIVORSHIP FILTER — scoreable records
 # age into archived, so a pair there reads as "no pair exists" (g-115-4866, g-115-4715).
 # SIZE: archived is far past 1 MB; a REPL `(await $`...`).stdout` keeps ~1 MB (`truncated: true`,
-# whole copy in `.file`) and parses as a SMALLER store: chain `.text()` or read `.file` (rb-102022).
+# whole copy in `.file`) and parses as a SMALLER store: chain `.text()` or read `.file` (rb-101892).
 Bash: pipeline-read.sh --stage resolved
 Bash: pipeline-read.sh --stage archived
 Find the most recent CONFIRMED in the same category as this hypothesis, over the UNION of both stages

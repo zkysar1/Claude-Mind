@@ -1740,7 +1740,9 @@ def supply_gap_refusals(census, declines, now=None) -> "list[str]":
     when absent or unreadable). `declines` maps goal id -> the reason the Body
     judged it cannot take that goal. Reducer-only rows never reach the census, so
     every row in it is eligible or undetermined and needs a claim or a decline.
-    A census with no rows is a genuine gap: the walk found nothing to offer.
+    So does every `lane_below_cut` row, a pinned agent's in-lane goal ranked
+    below the cut (g-115-16537). A census with neither is a genuine gap: the walk
+    found nothing to offer.
     """
     if not isinstance(census, dict):
         return ["no SELECT census for this session: run `py -3 core/scripts/worker_execute.py "
@@ -1758,9 +1760,51 @@ def supply_gap_refusals(census, declines, now=None) -> "list[str]":
         return [f"the walk stopped at --top {census.get('top')} with rows still ranked below: "
                 f"run `py -3 core/scripts/worker_execute.py select-walk --top {SUPPLY_WALK_MIN}` "
                 "before parking"]
-    return [f"{r.get('goal_id')} is {r.get('verdict')}: claim it, or decline it with "
-            f"--decline {r.get('goal_id')}=<why you cannot take it>"
-            for r in rows if r.get("goal_id") not in declines]
+    open_rows = [f"{r.get('goal_id')} is {r.get('verdict')}: claim it, or decline it with "
+                 f"--decline {r.get('goal_id')}=<why you cannot take it>"
+                 for r in rows if r.get("goal_id") not in declines]
+    # claim-top stops at the cut, so a below-cut claim is made by hand and names the
+    # deviation from the scorer's top.
+    return open_rows + [
+        f"{r.get('goal_id')} is in this agent's pinned lane, ranked {r.get('rank')}, below the "
+        f"cut: claim it (aspirations-claim.sh {r.get('goal_id')} <agent> --source "
+        f"{r.get('source') or 'world'} --start --deviation self-abstention), or decline it with "
+        f"--decline {r.get('goal_id')}=<why you cannot take it>"
+        for r in (census.get("lane_below_cut") or [])
+        if isinstance(r, dict) and r.get("goal_id") not in declines]
+
+
+def _walk_drop(row, word, here):
+    """Why a worker's walk drops this ranked row before the cut, or None to keep it."""
+    if word == "reducer-only":
+        return "reducer"
+    # : THIS box released the row with kind=locus inside the window (it
+    # lacks the tool or host the goal needs), and the next walk here offered it
+    # straight back (two Bodies re-claimed  18 and 6 min after releasing
+    # it, 2026-11-09). Per box: another box may hold the tool. A worker-eligible stamp
+    # does not keep it: that stamp says a worker may run it, not that this box can.
+    boxes = row.get("locus_release_boxes")
+    if here and isinstance(boxes, list) and here in boxes:
+        return "locus"
+    # THIS box released the row kind=other inside the hour (the loop's "will not fit"
+    # release), so the walk moves on instead of handing it straight back. Per box:
+    # every other box may take it now, which a not-due release would forbid.
+    boxes = row.get("other_release_boxes")
+    if here and isinstance(boxes, list) and here in boxes:
+        return "other"
+    # : a Body declined this row on role grounds inside the window, and
+    # the next Linux Body would claim it, spend hours and release it again. A row
+    # stamped worker-eligible stays: the stamp is its author's declaration, a
+    # release one Body's judgement. It ages out at 24 h and the reducer keeps it.
+    if word == "undetermined" and row.get("role_release_at"):
+        return "role"
+    # A Body released this row not-due inside the window and wrote no defer: over 7
+    # days, 72 of 411 such releases were claimed again within 2 h and 53 of those
+    # came back not-due (2026-11-24). Every box, as due-ness is not the box's; a
+    # worker stamp does not keep it, as the stamp says who may run it, not when.
+    if row.get("not_due_release_at"):
+        return "not_due"
+    return None
 
 
 def worker_view(rows, n, agent=None, pace=None, box=None):
@@ -1801,6 +1845,10 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
 
     A row whose `other_release_boxes` names this box is dropped before the cut too:
     this box released it with kind other inside the hour. Every other box keeps it.
+
+    A row the selector marks `lane_in` (the calling agent's pinned lane) that ranks
+    below the cut and is not dropped above is listed in the census as
+    `lane_below_cut`, with its rank: a supply-gap park must answer it (g-115-16537).
     """
     if box is None:
         try:
@@ -1814,48 +1862,16 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
     role_released, locus_released, not_due_released, other_released = [], [], [], []
     top_dropped = top_yielded = False
     forecasts = []
+    dropped = {"locus": locus_released, "other": other_released, "role": role_released,
+               "not_due": not_due_released}
     for row, word in eligibility_walk(rows, agent=agent):
         walked += 1
-        if word == "reducer-only":
-            skipped += 1
-            if walked == 1:
-                top_dropped = True
-            continue
-        # : THIS box released the row with kind=locus inside the window (it
-        # lacks the tool or host the goal needs), and the next walk here offered it
-        # straight back (two Bodies re-claimed  18 and 6 min after releasing
-        # it, 2026-11-09). Per box: another box may hold the tool. A worker-eligible stamp
-        # does not keep it: that stamp says a worker may run it, not that this box can.
-        boxes = row.get("locus_release_boxes")
-        if here and isinstance(boxes, list) and here in boxes:
-            locus_released.append(row.get("goal_id"))
-            if walked == 1:
-                top_dropped = True
-            continue
-        # THIS box released the row kind=other inside the hour (the loop's "will not fit"
-        # release), so the walk moves on instead of handing it straight back. Per box:
-        # every other box may take it now, which a not-due release would forbid.
-        boxes = row.get("other_release_boxes")
-        if here and isinstance(boxes, list) and here in boxes:
-            other_released.append(row.get("goal_id"))
-            if walked == 1:
-                top_dropped = True
-            continue
-        # : a Body declined this row on role grounds inside the window, and
-        # the next Linux Body would claim it, spend hours and release it again. A row
-        # stamped worker-eligible stays: the stamp is its author's declaration, a
-        # release one Body's judgement. It ages out at 24 h and the reducer keeps it.
-        if word == "undetermined" and row.get("role_release_at"):
-            role_released.append(row.get("goal_id"))
-            if walked == 1:
-                top_dropped = True
-            continue
-        # A Body released this row not-due inside the window and wrote no defer: over 7
-        # days, 72 of 411 such releases were claimed again within 2 h and 53 of those
-        # came back not-due (2026-11-24). Every box, as due-ness is not the box's; a
-        # worker stamp does not keep it, as the stamp says who may run it, not when.
-        if row.get("not_due_release_at"):
-            not_due_released.append(row.get("goal_id"))
+        why = _walk_drop(row, word, here)
+        if why:
+            if why == "reducer":
+                skipped += 1
+            else:
+                dropped[why].append(row.get("goal_id"))
             if walked == 1:
                 top_dropped = True
             continue
@@ -1874,6 +1890,15 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
         kept.append(dict(row, verdict=word))
         if len(kept) >= n:
             break
+    # The pinned lane below the cut (): same drop rules, no pace forecast.
+    tail = [(rank, r) for rank, r in enumerate(rows[walked:], start=walked + 1)
+            if r.get("lane_in")]
+    lane_below_cut = [
+        {"goal_id": row.get("goal_id"), "source": row.get("source"), "verdict": word,
+         "rank": rank}
+        for (rank, _), (row, word) in zip(
+            tail, eligibility_walk([r for _, r in tail], agent=agent))
+        if _walk_drop(row, word, here) is None]
     words = [r["verdict"] for r in kept]
     census = {"top": n, "ranked_total": len(rows), "walked": walked,
               "eligible": words.count("eligible"),
@@ -1888,6 +1913,7 @@ def worker_view(rows, n, agent=None, pace=None, box=None):
               "scorer_top_yielded": top_yielded,
               "pace_yielded": sum(f["decision"] == "yield" for f in forecasts),
               "forecasts": forecasts,
+              "lane_below_cut": lane_below_cut,
               "rows": [{"goal_id": r.get("goal_id"), "verdict": r["verdict"]} for r in kept]}
     return kept, census
 
@@ -1974,6 +2000,7 @@ def _rank_after_meta_init(agent):
 _ASPIRATIONS_QUERY = Path(__file__).resolve().parent / "aspirations-query.sh"
 _ASPIRATIONS_RELEASE = Path(__file__).resolve().parent / "aspirations-release.sh"
 _ASPIRATIONS_UPDATE_GOAL = Path(__file__).resolve().parent / "aspirations-update-goal.sh"
+_ITERATION_CLOSE = Path(__file__).resolve().parent / "iteration-close.sh"
 
 
 def held_claims(sid):
@@ -2414,6 +2441,100 @@ def hand_back_unmoved(held, sid, agent):
               f"\"<what you found; what is next>\". Then: " + held_progress.not_yours({gid: now}),
               file=sys.stderr)
     return keep, gone
+
+
+#: The shortest note end-unit takes. Over 11-28..12-01, six hand-back notes held their marker
+#: alone, and the next holder of another wrote that the prior holder left no facts in the record.
+END_UNIT_MIN_NOTE_CHARS = 120
+#: The first words of an end-unit release reason: a reader of release_negatives tells a unit its
+#: holder ended from one the held-progress check took ("handed back by the held-progress check").
+END_UNIT_REASON_PREFIX = "unit ended by its holder"
+
+
+def end_unit(gid, source, note, sid, agent):
+    """rc for `end-unit` (2026-12-01): a worker Body ends the unit it holds with its work written
+    down, instead of holding the goal until the held-progress check takes it with none of that
+    work on it (held_progress.warning has the measurement).
+
+    In order: (1) refuse a note too short to say what was done and what is next, or one that
+    still holds the template's `<what you did` (rc 2, nothing written); (2) a fresh read must
+    show this session holding the goal (rc 3; guard-5423, as at a hand-back); (3) a session
+    below large-context routes the goal to large-context, as a hand-back does; (4) the
+    canonical partial-unit close, iteration-close.sh --phase verify --status released
+    (guard-7898, rb-102011), appends the note to outcome_note, releases the claim with the
+    note's first line as its reason, reads the record back and writes the diary line (rc 1 on a
+    failure: re-run, or claim-top hands the goal back without the note); (5) this box's
+    hand-back ledger keeps its walk off the goal for held_progress.COOLDOWN_HOURS, where a
+    kind-other release by this box alone keeps it off for one hour."""
+    import held_progress
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    note = (note or "").strip()
+    if len(note) < END_UNIT_MIN_NOTE_CHARS or "<what you did" in note:
+        print(f"end-unit: refused, nothing written: the note must say what you did (the paths, "
+              f"shas, PRs and posts that show it) and what is next, in at least "
+              f"{END_UNIT_MIN_NOTE_CHARS} characters of your own words, not the template",
+              file=sys.stderr)
+        return 2
+    if not (sid and agent):
+        print("end-unit: refused, nothing written: no session (MIND_SID and MIND_AGENT)",
+              file=sys.stderr)
+        return 2
+    rec = _fresh_goal_record(gid, source)
+    if not (rec.get("status") == "in-progress" and rec.get("claimed_by_sid") == sid):
+        print(f"end-unit: refused, nothing written: a fresh read does not show this session "
+              f"holding {gid} in {source} (status {rec.get('status')!r}). Read it: "
+              f"{_ENTRY_BRIEF_CMD} {gid} --source {source}", file=sys.stderr)
+        return 3
+    now = held_progress.now_iso()
+    try:
+        n = held_progress.compactions_since(agent_session_dir(agent, sid), rec.get("claimed_at"))
+    except OSError:
+        n = None
+    hours = held_progress.hours_since(rec.get("claimed_at"), now)
+    routed = _small_window_session() and _route_to_large_context(rec, gid, source)
+    span = (f"after {n} compaction(s) and {hours:.1f} h of its claim"
+            if n is not None and hours is not None else "before the end of its claim")
+    head = (f"{END_UNIT_REASON_PREFIX} {span}, with its progress written down below"
+            + (" (a session below large-context: the goal now requires large-context)"
+               if routed else "") + ". Next holder: start from this note.")
+    path = agent_session_dir(agent, sid) / "end-unit" / f"{gid}.txt"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(head + "\n\n" + note + "\n", encoding="utf-8")
+    except OSError as exc:
+        print(f"end-unit: could not write the note file ({exc}); nothing released", file=sys.stderr)
+        return 1
+    try:
+        proc = subprocess.run(bash_cmd(str(_ITERATION_CLOSE), "--phase", "verify", "--goal", gid,
+                                       "--status", "released", "--source", source,
+                                       "--outcome", "deep", "--summary-file", str(path)),
+                              capture_output=True, text=True, timeout=900)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"end-unit: iteration-close did not finish ({type(exc).__name__}): re-run this "
+              f"call; its note write is idempotent", file=sys.stderr)
+        return 1
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stderr or "").strip().splitlines()[-6:])
+        print(f"end-unit: the release of {gid} failed (iteration-close rc={proc.returncode}):\n"
+              f"{tail}\nFix the cause and re-run this call; if it keeps failing, claim-top hands "
+              f"the goal back without your note", file=sys.stderr)
+        return 1
+    try:
+        box = socket.gethostname()
+    except OSError:
+        box = ""
+    try:
+        held_progress.record_handback(agent_state_dir(agent), gid, box, now)
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"end-unit: the hand-back ledger write failed ({exc}): this box may be offered "
+              f"{gid} again; do not claim it", file=sys.stderr)
+    print(f"[end-unit] ENDED {gid}: your note is on its outcome_note and the goal is back in the "
+          f"pool" + (", now requiring large-context" if routed else "")
+          + f"; this box leaves it out for {held_progress.COOLDOWN_HOURS:g} h. "
+          + held_progress.not_yours({gid: now})
+          + " Next: py -3 core/scripts/worker_execute.py claim-top --top 10 (foreground, "
+            "timeout 600000).")
+    return 0
 
 
 def goal_outcomes(goal_id, source=None):
@@ -2987,6 +3108,17 @@ def _main(argv=None) -> int:
     p_eb.add_argument("--field", default=None, help="print this field alone")
     p_eb.add_argument("--range", default=None,
                       help="a:b -- chars of a text field, entries of a list field")
+    p_eu = sub.add_parser("end-unit",
+                          help="end the unit this session holds with your work written down "
+                               "(2026-12-01): the note goes to the goal's outcome_note, the goal "
+                               "is released to the next holder, and this box's walk leaves it "
+                               "out for 24 h. The held-progress check's END THIS UNIT names it")
+    p_eu.add_argument("goal_id")
+    p_eu.add_argument("--source", default="world", help="world|agent (default world)")
+    g_eu = p_eu.add_mutually_exclusive_group(required=True)
+    g_eu.add_argument("--note", default=None,
+                      help="what you did (paths, shas, PRs, posts) and what is next, plain text")
+    g_eu.add_argument("--note-file", default=None, help="a file holding that note")
     p_ct.add_argument("--top", type=int, default=10)
     p_ct.add_argument("--agent", default=None,
                       help="whose queue; defaults to this session's agent")
@@ -3371,6 +3503,11 @@ def _main(argv=None) -> int:
             print(f"[select-walk] dropped too, handed back by THIS box's held-progress check in "
                   f"the last {held_progress.COOLDOWN_HOURS:g} h: {' '.join(map(str, cooled))}",
                   file=sys.stderr)
+        if census["lane_below_cut"]:
+            named = [f"{r['goal_id']} (rank {r['rank']})" for r in census["lane_below_cut"]]
+            print(f"[select-walk] in your pinned lane but below the cut, and a supply-gap park "
+                  f"must answer each (g-115-16537): {len(named)}: {', '.join(named[:20])}"
+                  f"{' ...' if len(named) > 20 else ''}", file=sys.stderr)
         if pace is not None and pace.basis is not None:
             # The walk met a HIGH row, so the forecast ran: say what it decided and why,
             # and record the basis beside the yields it produced ().
@@ -3391,6 +3528,17 @@ def _main(argv=None) -> int:
             print("claim-top: no agent (--agent, or MIND_AGENT in env)", file=sys.stderr)
             return 2
         return claim_top(args.top, agent, os.environ.get("MIND_SID") or "", args.dry_run)
+    if args.cmd == "end-unit":
+        note = args.note
+        if args.note_file:
+            try:
+                note = Path(args.note_file).read_text(encoding="utf-8")
+            except OSError as exc:
+                print(f"end-unit: cannot read --note-file ({exc}); nothing written",
+                      file=sys.stderr)
+                return 2
+        return end_unit(args.goal_id, args.source, note, os.environ.get("MIND_SID") or "",
+                        os.environ.get("MIND_AGENT") or AGENT_NAME or "")
     if args.cmd == "entry-brief":
         record = _fresh_goal_record(args.goal_id, args.source)
         if not record:

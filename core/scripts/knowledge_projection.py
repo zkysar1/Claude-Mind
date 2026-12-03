@@ -84,6 +84,15 @@ RESIDENT_SOURCE = "autonomous-research"
 #: from the member's own view the moment it landed.
 MEMBER_EDIT_SOURCE = "member-edit"
 
+#: ``source`` a LESSON carries when the resident files it in assistant mode (: on DEV
+#: run g374906-as-20261101 the reasoning-bank row read ``assistant-session`` while the same turn's
+#: guardrail read ``autonomous-research``, so the lesson was present 1, exported 0). The value is
+#: the resident's own free text, not a framework writer's: it is on none of the 14,932 reasoning
+#: rows and 7,458 guardrails of the framework corpus (``"source": "assistant-session"`` counted 0 on
+#: each, 2026-11-30; four rows only mention the phrase in their text). Accepted for lessons only,
+#: the one kind the observation covers; a guardrail or hypothesis carrying it stays hidden.
+ASSISTANT_SESSION_SOURCE = "assistant-session"
+
 #: The ``position`` the hypothesis note tool writes. Pipeline rows carry no ``source``, so
 #: this prefix is how a hypothesis filed without a stamp is recognised: 13 of 13 rows of
 #: the oldest resident store (2026-08) carry it and 0 of the 279 framework rows do.
@@ -543,6 +552,8 @@ def is_resident_authored(kind: str, entry: Mapping[str, object]) -> bool:
     - ``source`` is :data:`RESIDENT_SOURCE`, which the guardrail note tool stamps.
     - ``source`` is :data:`MEMBER_EDIT_SOURCE`: the successor of a guardrail the member
       corrected, which carries the category of the rule the member could see.
+    - a lesson whose ``source`` is :data:`ASSISTANT_SESSION_SOURCE`: what the resident files in
+      assistant mode (g-374-1186). Other kinds carrying it stay hidden.
     - a hypothesis' ``position`` begins with the phrase its note tool writes.
 
     A stamp is not enough when the record's own text cites a framework goal id. The
@@ -560,6 +571,8 @@ def is_resident_authored(kind: str, entry: Mapping[str, object]) -> bool:
     if source == MEMBER_EDIT_SOURCE:
         return True
     filed = source == RESIDENT_SOURCE or (
+        kind == "lesson" and source == ASSISTANT_SESSION_SOURCE
+    ) or (
         kind == "hypothesis"
         and str(entry.get("position") or "").startswith(_RESIDENT_HYPOTHESIS_POSITION)
     )
@@ -1341,6 +1354,7 @@ __all__ = [
     "SEEDED_TREE_ROOTS",
     "RESIDENT_SOURCE",
     "MEMBER_EDIT_SOURCE",
+    "ASSISTANT_SESSION_SOURCE",
     "is_active_guardrail",
     "FORGOTTEN_FIELD",
     "RESTORED_FIELD",

@@ -18,6 +18,8 @@ itself.
 g-115-2990 established the scope split (ack dedups, honor does not). g-115-10429 found
 that the split stopped at scope and never reached the WINDOW: both reads were `--since
 24h`, so the honor read inherited a recency bound that answers the ack read's question.
+The ACK window therefore STAYS at 24h: widening it re-acks old directives, the 5x re-ack
+spam g-115-2990 fixed (moved here from the skill's inline comment, g-374-707).
 
 ## Why the narrow honor window was wrong
 

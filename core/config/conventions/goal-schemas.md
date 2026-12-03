@@ -401,6 +401,67 @@ by both the CLI path and the daemon writer endpoint):
 | `failing_test:*`, `resolved_hypothesis:*`, `low_confidence_node:*`, `drift_detected:*`, `monitor:*`, `alert-email:*`, `routing-mismatch:*`, `routing-either-resolve:*`, `insight_trigger:*`, `skill-discovery-audit:*`, `blocker_pattern:*`, `unit-economics-move:*`, `s3-churn:*`, `detector:*` | `cycle-detector` |
 | `decomposition:*`, `parent_aspiration:*`, `unblock:*`, `investigate:*`, `investigation:*`, `idea:*`, `maintain:*`, `apply:*`, `brief:*`, `board_post:*`, `review_request:*`, `program-change-proposal:*`, `successor:*`, `idle_fallback` | `agent-self` |
 
+**Owner-ask provenance (P7: observed from 2026-11-30, enforced from 2026-12-01).** An owner
+head (the `user` row above) is the filer's own label. Both routing twins stamp
+`owner_ask_provenance` = `{kind, session_mode, reason}` on every owner-labelled goal BEFORE
+intake routing (`reason`, added 2026-12-01, at most 600 characters: the route that decided
+and, for `none`, why each route failed, every missed cite token named with its miss from
+`_owner_cite.check`). The first kind that holds wins: `question` for a `pending_question:` goal;
+`interactive` when the filing session's binding mode is `assistant` or `reader` and that
+binding names the filing agent (a binding read without an agent proves nothing);
+`user_context` for the owner's own world filing (`gates.origin_signal.world_user_context`,
+the predicate intake routing reads); `cited` when `owner_cites` proves the ask; `none`
+otherwise. `core/scripts/_owner_cite.py` reads at most 5 cite tokens from 2048 characters,
+and four shapes prove an ask: the id of a goal on the SAME aspiration in the SAME store
+whose own stamp reads `interactive`, `cited` or `user_context`; `booking:<key>` for the live
+booked run, when its tag is on the goal's own aspiration; `inbound:<name>` for a directive
+this box's drain claimed (the record's file name, percent-encoded as the drain writes it since
+2026-12-01, found in `$INBOUND_SPOOL_ROOT/$INBOUND_ENVIRONMENT_KEY/{processing,processed}/`;
+an absolute path to the record still reads; the record's `kind` is `directive`, and the
+description opens with the record's text and the drain's footer); and `prompt:<id>` for a
+message the owner typed into the filing session (`core/scripts/_owner_prompt.py`). In a
+session bound to the filing agent in `autonomous` mode, the UserPromptSubmit hook records each
+message of at least 24 characters that does not open like a harness frame (`<`, `/`,
+`[perception`) in that session's `owner-prompts.jsonl` and tells the session the id; the cite
+holds when the record is in the filing session's own log, at most 24 h old, and the goal's
+title or description quotes 40 characters of it in a row (the whole message when shorter),
+whitespace collapsed. A
+board message proves nothing and is no longer read (removed 2026-12-01): the board takes a
+post's author from its caller, and a direct store write can name any author. With the
+candidate tier on, intake routing parks `none` as a candidate, HIGH included, and keeps a
+completed record completed (`gates/intake_route.py`). A caller-supplied stamp is dropped,
+and update-goal refuses to write it. After filing, an owner head enters `origin_signal` only
+from an interactive session, except that a whole-aspiration `goals` rewrite may retype an
+owner head within its class (a `pending_question:` head stays one). A `goals` rewrite never
+moves a candidate to an open status: a candidate leaves the tier through update-goal's
+status write, which runs the P5 promote check, or through a groom verdict.
+
+**Owner promote (P5, proven with P7's cites, 2026-12-01).** `promoted_by: owner` written from
+a session the owner is not at must be proven: by the owner's interactive session, or by
+`cites` naming a goal the owner filed (stamped `interactive`, `cited` or `user_context`, in
+any store, archive included) whose title or description names the promoted goal's id
+(`_owner_cite.names_goal`). A board post proves nothing. `promote_check` takes the proof as
+`owner_proof`; a missing or raising proof refuses.
+
+Limits: the session id and the agent are still the caller's headers, so a process that
+deliberately borrows another session of the same agent is outside what this closes. Each file
+a cite reads has one writer, and the agent's own tools may not write it (P7 review,
+2026-12-01, `core/scripts/_owner_proof_paths.py`): path-resolution-hook refuses a Write, Edit
+or MultiEdit to a goal store or an `owner-prompts.jsonl` outside a `tmp`, `temp` or `scratch`
+directory, to the booking file, and to anything under `INBOUND_SPOOL_ROOT`; bash-store-write-guard
+refuses a Bash write to the same files, with no override for the last three. NotebookEdit needs
+no guard: it refuses any path that does not end `.ipynb` (measured 2026-12-02), and none of
+these stores and records is a notebook. Neither guard stops a process that
+writes outside those tools, or a Bash write whose target the guard cannot read off
+the command (a path built inside a program, a `cd` followed by a bare name). Signing the
+records would not close that gap on a box where the agent and the writers run as one user,
+since the agent can read any key the writers can, so no signature is built. A prompt the loop
+schedules for itself (ScheduleWakeup, a cron job) is not told apart from a typed one, so it can
+be recorded and cited as the owner's. A goal filed before the stamp existed cannot be cited.
+`goal-flow-report.py` books a
+`none` filing under the unvetted `user_unproven` door (`UNVETTED_DEF` 3). Both fields are
+registered in `core/scripts/_goal_fields.py`.
+
 Variant prefixes (`investigation:` vs canonical `investigate:`, `user-directed:`
 vs canonical `user_directive`, etc.) are recognized for backward compatibility
 with production records pre-dating this field. New goals should use the
@@ -1943,3 +2004,19 @@ shipped-but-unreachable.
 
 **Backward compatibility.** Optional, default absent. Every goal without the
 marker collects, ranks and blocks exactly as before.
+
+
+## `protect_class` (g-115-16729, Runway Plan v4 step 4)
+
+An optional string naming the protected class a goal belongs to (e.g. a money path, a cash saver, `ambiguous`).
+Absent or blank means unprotected. Registered in `GOAL_KNOWN_FIELDS`; written with
+`aspirations-update-goal.sh --source world <goal-id> protect_class <class>`.
+
+- **Selector**: `goal-selector.py` emits the sparse row key `protect_class` (non-blank string only) and
+  `apply_protect_floor` lifts every claimable, executable tagged row to at least the `pool_percentile`-th score
+  (default 0.75) of the untagged rows. Boost-only; untagged rows and rows already above the floor are unchanged.
+  A lifted row records `breakdown.protect_floor` and `raw.protect_floor_pre_score`.
+- **Config**: block `protect_floor` (`enabled`, `pool_percentile`) in `core/config/aspirations.yaml`; the
+  loader falls back to the same defaults. `enabled: false` makes the pass inert.
+- **Close refusal** (`gates/protected_close.py`): a status write of skipped, superseded or expired on a tagged goal is refused (`protected_goal_close_refused`) unless the writer's session is the goal's own `claimed_by_sid` / `executed_by_sid`. It runs in the daemon (`aspirations_write.py` Layer 0d), the CLI twin (`aspirations.py`, which carries no session, so it always refuses) and `groom-verdict` close-moot / merge / rb-route (before the re-home). `completed` and `blocked` are not refused. The only way out is clearing or changing `protect_class`, a visible write of its own.
+- **Tests**: `core/scripts/tests/test_goal_selector_protect_floor.py`, `mind_api/tests/test_protected_close_gate.py`, the protect cases in `core/scripts/tests/test_groom.py`.

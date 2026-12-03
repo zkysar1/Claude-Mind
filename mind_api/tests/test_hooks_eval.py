@@ -1153,4 +1153,13 @@ def test_exactly_the_audited_pairs_are_served():
                              # the gates of ; their table is test_hook_eval_gates.py
                              ("embedded-block-extraction-gate", "PreToolUse"), ("gradle-tests-gate", "PreToolUse"),
                              ("mutation-proof-hand-roll-gate", "PreToolUse"), ("silent-zero-gate", "PreToolUse"),
-                             ("trailing-echo-exit-gate", "PreToolUse")}
+                             ("trailing-echo-exit-gate", "PreToolUse"),
+                             # class A, the gates that also read the named file; their table is the same file
+                             ("tree-yaml-validate-gate", "PreToolUse"), ("marker-placement-gate", "PreToolUse"),
+                             ("rule-vs-convention-gate", "PreToolUse"),
+                             # the gate that reads PROJECT_ROOT and nothing else (hooks_eval._ROOT_ENV_GATES)
+                             ("session-manifest-write-gate-hook", "PreToolUse"),
+                             # the gate that also reads the agent, with a decline for a target outside the root
+                             ("bash-path-resolution-hook", "PreToolUse"),
+                             # the gate that reads the bound agent's state files, declining an override and a path off the root
+                             ("post-recovery-edit-gate", "PreToolUse")}

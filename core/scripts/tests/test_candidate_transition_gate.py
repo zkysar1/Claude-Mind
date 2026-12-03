@@ -230,6 +230,15 @@ def _daemon_update(port: int, goal_id: str, value: str,
             return e.code, {"raw": body}
 
 
+def _bind_session(project_root: Path, sid: str, mode: str, agent: str = AGENT) -> None:
+    """A session binding, so the daemon reads the caller's session mode (P7, P5)."""
+    d = project_root / "agents" / agent / "sessions" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "binding.yaml").write_text(
+        f"session_id: {sid}\nagent: {agent}\nmode: {mode}\nstarted_at: 2026-12-01T00:00:00\n",
+        encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # 1 + 2. THE FIVE ROWS — CLI path
 # ---------------------------------------------------------------------------
@@ -243,7 +252,17 @@ FORBIDDEN_ROWS = ["in-progress", "completed"]
 
 #: A promote names its promoter and its reason (P5, 2026-11-29), so the pending
 #: row is driven as an owner-directed promote; the other two rows owe neither.
-OWNER_RELAY = {"promoted_by": "owner", "cites": "msg-20260101-120000-agent-1"}
+#: From a loop, promoted_by owner is proven by a cite naming a goal the owner filed
+#: that names the promoted goal (_owner_cite.names_goal): _owner_ask() seeds it.
+OWNER_ASK_ID = "g-995-90"
+OWNER_RELAY = {"promoted_by": "owner", "cites": OWNER_ASK_ID}
+
+
+def _owner_ask(*goal_ids: str) -> dict:
+    """The owner's ask, filed from their interactive session, naming `goal_ids`."""
+    return _goal(OWNER_ASK_ID, status="completed", origin_signal="user_directive",
+                 title="owner ask: promote " + " ".join(goal_ids),
+                 owner_ask_provenance={"kind": "interactive", "session_mode": "assistant"})
 
 
 def _row_value(new_status: str):
@@ -262,7 +281,7 @@ def _cli_value(new_status: str) -> str:
 @pytest.mark.parametrize("new_status,verdict", ALLOWED_ROWS)
 def test_cli_allowed_candidate_transitions_ledgered(new_status, verdict):
     with tempfile.TemporaryDirectory() as tmpd:
-        world = _make_world(Path(tmpd), _goal("g-995-01"))
+        world = _make_world(Path(tmpd), [_goal("g-995-01"), _owner_ask("g-995-01")])
         res = _cli_update(world, "g-995-01", _cli_value(new_status))
         assert res.returncode == 0, (
             f"candidate -> {new_status} is ALLOWED by the §2 table; "
@@ -320,7 +339,7 @@ def test_cli_forbidden_candidate_transitions_refused_and_name_the_rule(
 @pytest.mark.parametrize("new_status,verdict", ALLOWED_ROWS)
 def test_daemon_allowed_candidate_transitions_ledgered(new_status, verdict):
     with tempfile.TemporaryDirectory() as tmpd:
-        world = _make_world(Path(tmpd), _goal("g-995-03"))
+        world = _make_world(Path(tmpd), [_goal("g-995-03"), _owner_ask("g-995-03")])
         with DaemonFixture(world, agent=AGENT) as df:
             code, body = _daemon_update(df.port, "g-995-03", _row_value(new_status))
             assert code == 200, (
@@ -438,7 +457,7 @@ def test_wrapper_path_candidate_promote_is_ledgered():
     gate on the road, not beside it (guard-920: the literal production
     call shape)."""
     with tempfile.TemporaryDirectory() as tmpd:
-        world = _make_world(Path(tmpd), _goal("g-995-08"))
+        world = _make_world(Path(tmpd), [_goal("g-995-08"), _owner_ask("g-995-08")])
         with DaemonFixture(world, agent=AGENT) as df:
             env = dict(os.environ)
             env["STORAGE_BACKEND"] = "local"
@@ -805,7 +824,7 @@ def test_wrapper_flags_reach_the_ledger_row_through_the_daemon():
     live daemon, which stamps the row."""
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), [_goal("g-995-28"), _goal("g-995-29"),
-                                         _goal("g-995-30")])
+                                         _goal("g-995-30"), _owner_ask("g-995-30")])
         with DaemonFixture(world, agent=AGENT) as df:
             res = _wrapper(df, world, "--source", "world", "g-995-28", "status", "pending",
                            "--ledger-evidence", json.dumps(STARVATION))
@@ -1079,10 +1098,12 @@ def test_both_status_update_paths_wire_the_progress_companion_through_the_shared
 # channel, on a candidate -> pending status write only. Recognised: the groomer
 # (its GROOM block, carrying the NECESSITY line unless the goal is HIGH), the
 # starvation-failsafe and kill-switch-drain stamps, and the owner (its own
-# context, stamped by the gate, or an agent's stamp that cites the directive).
+# context, stamped by the gate, or an agent's stamp it proves: an interactive
+# session, or a cite naming an owner goal that names the promoted goal).
 
 MEDIUM_GOAL = {"id": "g-995-60", "priority": "MEDIUM"}
 HIGH_GOAL = {"id": "g-995-60", "priority": "HIGH"}
+PROVEN = lambda goal, cites: True  # noqa: E731 - the caller's owner_proof, satisfied
 
 
 @pytest.mark.parametrize("goal,evidence,progress,owner,stamped", [
@@ -1090,13 +1111,13 @@ HIGH_GOAL = {"id": "g-995-60", "priority": "HIGH"}
     (HIGH_GOAL, {}, HIGH_BLOCK, False, None),                  # a HIGH groom names no class
     (MEDIUM_GOAL, STARVATION, None, False, "starvation-failsafe"),
     (MEDIUM_GOAL, {"promoted_by": "kill-switch-drain"}, None, False, "kill-switch-drain"),
-    (MEDIUM_GOAL, OWNER_RELAY, None, False, "owner"),          # an agent carries the directive
+    (MEDIUM_GOAL, OWNER_RELAY, None, False, "owner"),          # an agent proves the owner's ask
     (MEDIUM_GOAL, {}, None, True, "owner"),                    # the owner's own context
     (MEDIUM_GOAL, {"promoted_by": "owner"}, None, True, "owner"),
 ])
 def test_pure_promote_check_admits_each_recognised_promoter(goal, evidence, progress, owner,
                                                             stamped):
-    got, err = ct.promote_check(goal, dict(evidence), progress, owner)
+    got, err = ct.promote_check(goal, dict(evidence), progress, owner, owner_proof=PROVEN)
     assert err is None, err
     assert got.get("promoted_by") == stamped, got
     rest = {k: v for k, v in got.items() if k != "promoted_by"}
@@ -1114,7 +1135,7 @@ def test_pure_promote_check_admits_each_recognised_promoter(goal, evidence, prog
     (MEDIUM_GOAL, {}, BLOCK.replace("blocker", "nice"), "is not one of"),
     (MEDIUM_GOAL, {}, BLOCK.replace("g-995-99", "g-995-60"), "cites the goal it promotes"),
     (MEDIUM_GOAL, {}, BLOCK.replace("g-995-99", "PR-12"), "not goal, aspiration"),
-    (MEDIUM_GOAL, {"promoted_by": "owner"}, None, "cites the owner's directive"),
+    (MEDIUM_GOAL, {"promoted_by": "owner"}, None, "proves the owner asked for this goal"),
     (MEDIUM_GOAL, {"promoted_by": "owner", "cites": "g-995-60"}, None,
      "cites the goal it promotes"),
     (MEDIUM_GOAL, {"promoted_by": "owner", "cites": "the chat"}, None, "not goal, aspiration"),
@@ -1131,6 +1152,24 @@ def test_a_refused_promote_prints_both_sanctioned_promotes():
             "--necessity") in err, err
     assert all(cls in err for cls in ct.NECESSITY_CLASSES), err
     assert '"promoted_by": "owner"' in err and '"cites"' in err, err
+
+
+@pytest.mark.parametrize("proof", [None, lambda goal, cites: False, lambda goal, cites: 1 / 0])
+def test_pure_an_agents_owner_stamp_without_a_proof_is_refused(proof):
+    got, err = ct.promote_check(MEDIUM_GOAL, dict(OWNER_RELAY), None, False, owner_proof=proof)
+    assert got is None and err.startswith("BLOCKED") and "proves the owner asked" in err, err
+    assert "A board post proves nothing" in err and ct.PROMOTE_RULE in err, err
+
+
+def test_pure_the_owner_proof_sees_the_goal_and_its_cites_and_the_owners_context_needs_none():
+    seen = []
+    got, err = ct.promote_check(MEDIUM_GOAL, dict(OWNER_RELAY), None, False,
+                                owner_proof=lambda goal, cites: seen.append((goal["id"], cites)) or True)
+    assert err is None and got["promoted_by"] == "owner", err
+    assert seen == [("g-995-60", OWNER_RELAY["cites"])], seen
+    got, err = ct.promote_check(MEDIUM_GOAL, {"promoted_by": "owner"}, None, True,
+                                owner_proof=lambda goal, cites: 1 / 0)
+    assert err is None and got["promoted_by"] == "owner", err
 
 
 @pytest.mark.parametrize("status,evidence,fragment", [
@@ -1220,26 +1259,39 @@ def test_daemon_a_promote_that_names_no_promoter_is_a_400_that_writes_nothing():
         assert _ledger_rows(world, "g-995-65") == []
 
 
-def test_daemon_the_owners_context_is_stamped_and_an_agents_owner_stamp_cites():
+def test_daemon_the_owners_context_is_stamped_and_an_agents_owner_stamp_is_proven():
     with tempfile.TemporaryDirectory() as tmpd:
         world = _make_world(Path(tmpd), [_goal("g-995-66"), _goal("g-995-67"),
-                                         _goal("g-995-68")])
+                                         _goal("g-995-68"), _goal("g-995-69"),
+                                         _goal("g-995-70"), _owner_ask("g-995-68")])
         with DaemonFixture(world, agent=AGENT) as df:
             code, body = _daemon_update(df.port, "g-995-66", "pending", agent=None)
             assert code == 200, (code, body)
             code, body = _daemon_update(df.port, "g-995-67",
                                         _body("pending", {"promoted_by": "owner"}))
             assert code == 400 and body.get("error") == "candidate_promote_refused", (code, body)
-            assert "cites the owner's directive" in str(body.get("detail", "")), body
+            assert "proves the owner asked" in str(body.get("detail", "")), body
             code, body = _daemon_update(df.port, "g-995-68", _body("pending", OWNER_RELAY))
+            assert code == 200, (code, body)
+            # the owner's ask names , so it proves nothing about 
+            code, body = _daemon_update(df.port, "g-995-69", _body("pending", OWNER_RELAY))
+            assert code == 400 and body.get("error") == "candidate_promote_refused", (code, body)
+            # from the owner's interactive session the stamp needs no cite
+            _bind_session(df.project_root, MY_SID, "assistant")
+            code, body = _daemon_update(df.port, "g-995-70",
+                                        _body("pending", {"promoted_by": "owner"}),
+                                        headers={"X-Mind-Sid": MY_SID})
             assert code == 200, (code, body)
         (own,) = _ledger_rows(world, "g-995-66")
         assert own["evidence"]["promoted_by"] == "owner", own
-        assert _goal_in(world, "g-995-67")["status"] == "candidate"
-        assert _ledger_rows(world, "g-995-67") == []
+        for refused in ("g-995-67", "g-995-69"):
+            assert _goal_in(world, refused)["status"] == "candidate", refused
+            assert _ledger_rows(world, refused) == [], refused
         (relay,) = _ledger_rows(world, "g-995-68")
         assert relay["evidence"]["promoted_by"] == "owner"
         assert relay["evidence"]["cites"] == OWNER_RELAY["cites"]
+        (chat,) = _ledger_rows(world, "g-995-70")
+        assert chat["evidence"]["promoted_by"] == "owner", chat
 
 
 PROMOTE_MARKERS = {
@@ -1247,6 +1299,7 @@ PROMOTE_MARKERS = {
     "rule call": "_ct_promote_check(",
     "owner predicate import": "world_user_context as _ct_owner_context",
     "promote-only guard": 'if value == "pending":',
+    "owner proof": "owner_proof=",
 }
 
 

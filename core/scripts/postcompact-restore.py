@@ -607,7 +607,13 @@ def _held_progress_lines(iter_ckpt, sid):
         if word == "ok":
             return out
         out.append(held_progress.warning(goal_id, source, n, hours, since, frozen=freezing))
-        if word == "handback":
+        if word == "handback" and freezing:
+            # The end-unit call first, so the hand-back carries the Body's note (2026-12-01).
+            out.append(f"Your next call, before resuming it: the end-unit call above, with your "
+                       f"note. Then py -3 core/scripts/worker_execute.py claim-top --top 10 "
+                       f"(foreground, timeout 600000) gives you your next unit; if end-unit did "
+                       f"not release {goal_id}, claim-top hands it back without your note.")
+        elif word == "handback":
             out.append("Your next call, before resuming it: py -3 core/scripts/worker_execute.py "
                        "claim-top --top 10 (foreground, timeout 600000). It hands this goal back "
                        "and gives you your next unit.")

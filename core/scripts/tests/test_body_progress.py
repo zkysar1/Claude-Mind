@@ -75,6 +75,27 @@ T1 = "2026-03-01T03:00:00"
 T2 = "2026-03-01T05:30:00"
 
 
+@pytest.fixture(autouse=True)
+def dead_daemon_hop(tmp_path_factory, monkeypatch):
+    """: BODY_WM_PATH stops at the daemon hop (guard-2617), so a script run here that writes working
+    memory through the daemon would write the LIVE one. Point the hop (RT_DIR) at a port nothing serves."""
+    rt_dir = tmp_path_factory.mktemp("no-daemon")
+    (rt_dir / "daemon.port").write_text("1", encoding="utf-8")
+    for name in ("RT_PORT_FILE", "RT_PID_FILE", "RT_PARENT_PID_FILE", "RT_SPAWN_LOG"):   # an inherited one overrides RT_DIR
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RT_DIR", str(rt_dir))
+    monkeypatch.setenv("RUNTIME_DIR", str(rt_dir))
+    monkeypatch.setenv("RT_NO_AUTOSPAWN", "1")
+    return rt_dir
+
+
+def test_the_daemon_hop_goes_nowhere(dead_daemon_hop):
+    """Positive control for dead_daemon_hop: the runtime the wrappers source reads this dir, and nothing serves it."""
+    r = subprocess.run([BASH, "-c", 'source "$1" && printf "%s\n" "$RT_DIR" && { rt_is_up && echo up || echo down; }',
+                        "_", (CORE_SCRIPTS / "_runtime.sh").as_posix()], capture_output=True, text=True, timeout=60)
+    assert r.stdout.splitlines() == [str(dead_daemon_hop), "down"], r.stdout + r.stderr
+
+
 def _session(root: Path) -> Path:
     sd = root / "agents" / AGENT / "sessions" / SID
     sd.mkdir(parents=True)

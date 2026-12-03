@@ -356,8 +356,55 @@ def test_every_unit_of_committed_inflow_has_one_door_and_the_unreviewed_doors_ar
     assert dict(ci["top_unvetted_origins"]) == {"decomposition": 2, "residual": 1, "board_post": 1, "idea": 2}
     assert "unvetted 9 (52.9%, carrier 3, " in gfr.line(rep)
     rec = gfr.record_row(rep)
-    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 2
+    assert rec["unvetted_def"] == gfr.UNVETTED_DEF == 4   # 3 was P7's user_unproven; 4 is 's continuation
     assert rec["windows"]["24h"]["world"]["unvetted_by_door"]["carrier"] == 3
+
+
+def test_a_carrier_inherits_the_door_its_parent_entered_through():
+    """A carrier carries the rest of its parent's own scope, so it reads continuation (vetted) when
+    the parent entered through a vetted door and carrier (unvetted) when the parent's door was
+    unvetted or the parent cannot be read (g-115-16777, item 1)."""
+    goals = [
+        g("p-user", status="completed", hours_ago=30, completed_at=ts(26), origin="user-directed:x"),
+        g("p-idea", status="completed", hours_ago=30, completed_at=ts(26)),     # tier head, unvetted door
+        g("p-groom", status="completed", hours_ago=30, completed_at=ts(26)),    # promoted by a groomer
+        g("p-bare", status="completed", hours_ago=30, completed_at=ts(26)),     # promoted by a raw write
+        g("c-user", origin="residual:p-user"),
+        g("c-idea", origin="residual:p-idea"),
+        g("c-groom", origin="decomposition:p-groom"),
+        g("c-bare", origin="residual:p-bare"),
+        g("c-gone", origin="residual:g-gone"),
+        g("c-chain", origin="residual:c-user"),        # a continuation of a continuation
+        g("c-chain-bad", origin="residual:c-idea"),    # a carrier of a carrier stays unvetted
+    ]
+    rows = [row("p-groom", "promote", 40, progress_note="GROOM promote: NECESSITY defect cites rb-1. x"),
+            row("p-bare", "promote", 40)]
+    _rep, ci = _inflow(goals, rows)
+    assert ci["by_door"].get("continuation") == 3     # c-user, c-groom and c-chain
+    assert ci["by_door"].get("carrier") == 4
+    assert ci["unvetted_by_door"].get("carrier") == 4
+    assert "continuation" not in ci["unvetted_by_door"]
+    assert gfr.filing_door(goals[4], "residual", SHIPPED, gfr.index_goals(
+        [{"id": "asp-1", "goals": goals}], []), gfr.ledger_by_goal(rows)) == "continuation"
+
+
+def test_a_carrier_filed_as_a_candidate_counts_as_parked_beside_the_doors():
+    """A free-text residual carrier files as a candidate ( item 2): the report counts it
+    apart from the committed doors, and does not count a candidate of any other origin."""
+    goals = [g("k-1", status="candidate", origin="residual:p-x"),
+             g("k-2", status="candidate", origin="decomposition:p-y"),
+             g("k-3", status="candidate", origin="idea:z"),
+             g("k-4", origin="residual:p-x")]
+    w = build(goals, [])["windows"]["24h"]["current"]["world"]
+    assert w["added"]["as_candidate"] == 3 and w["added"]["carriers_parked"] == 2
+    assert w["committed_inflow"]["by_door"].get("carrier") == 1      # only the committed one has a door
+
+
+def test_a_parent_cycle_or_an_unpromoted_candidate_parent_reads_carrier():
+    goals = [g("a-1", origin="residual:a-2"), g("a-2", origin="residual:a-1"),
+             g("p-cand", status="candidate", hours_ago=30), g("c-cand", origin="residual:p-cand")]
+    _rep, ci = _inflow(goals, [])
+    assert ci["by_door"].get("carrier") == 3 and "continuation" not in ci["by_door"]
 
 
 def test_an_owner_head_reads_the_user_door_though_exempt_and_a_review_ask_reads_exempt():
@@ -372,6 +419,22 @@ def test_an_owner_head_reads_the_user_door_though_exempt_and_a_review_ask_reads_
     _, ci = _inflow(goals, [], cfg)
     assert ci["by_door"] == {"user": 4, "exempt": 1, "fail_open": 1}
     assert ci["unvetted_by_door"] == {"fail_open": 1} and ci["unvetted"] == 1
+
+
+def test_an_owner_label_nothing_backed_reads_the_unvetted_user_unproven_door():
+    """P7 (2026-11-30): the add path stamps owner_ask_provenance. A `none` stamp is an owner
+    label no interactive session, cite or question backed, so it is unvetted. A goal filed
+    before the stamp existed carries no stamp and still reads the user door."""
+    cfg = dict(SHIPPED, exempt=SHIPPED["exempt"] | {"user_directed"})
+    goals = [g("g-1", origin="user_directive",
+               owner_ask_provenance={"kind": "none", "session_mode": "autonomous"}),
+             g("g-2", origin="user_directed:x",
+               owner_ask_provenance={"kind": "interactive", "session_mode": "assistant"}),
+             g("g-3", origin="user_directed:y", owner_ask_provenance={"kind": "cited", "session_mode": None}),
+             g("g-4", origin="user_directive")]
+    _, ci = _inflow(goals, [], cfg)
+    assert ci["by_door"] == {"user_unproven": 1, "user": 3}
+    assert ci["unvetted_by_door"] == {"user_unproven": 1} and ci["unvetted"] == 1
 
 
 def test_a_window_of_relabelled_carriers_is_exempt_by_label_and_unvetted_by_door():

@@ -2,9 +2,10 @@
 
 Compact reference for the per-iteration body of `/aspirations loop`. Boot and
 session-end sections stay in `.claude/skills/aspirations/SKILL.md`; the rest
-of the iteration body is condensed here so LOOP_CONTINUE re-reads pay
-~2k tokens instead of ~15k. For rare edge cases (full pseudocode, historical
-notes, fallback branches) read the SKILL.md directly.
+of the iteration body is condensed here so LOOP_CONTINUE re-reads stay small.
+For rare edge cases (full pseudocode, historical notes, fallback branches) read
+the SKILL.md directly. The WHY, history and measurements that used to sit inline
+in this digest are in `core/config/rationale/aspirations-loop-digest-phase-notes.md`.
 
 ## Iteration State Variables (persisted in `loop_state` WM slot by bash gates)
 
@@ -115,25 +116,18 @@ re-introduces the clobber class g-115-1561 fixed.
                    Bash: execution-diary.sh phase-end phase-1-strategic-scan.
               Skill owns its own last_strategic_scan cadence stamp
               (single-writer per guard-155).
-              # SAFETY NET (g-115-4691): the TIME trigger is now ALSO gated in bash by
-              # strategic-scan-cadence-check.sh, registered in _cadence_registry and run
-              # by the precheck Phase 0.5e cadence battery. Idempotent with this phase via
-              # the shared stamp (same pairing as evolution Phase 8.8 <-> precheck 0.5j).
-              # This phase still owns goal_cadence + recurring_settling, which fire SOONER.
-              # The two diary markers above are NOT evidence this phase ran: they sit
-              # INSIDE the LLM-skippable THEN block, so they inherit its skippability —
-              # measured 0 markers in 178 diary lines on a box whose stamp was 3.9h fresh.
+               # SAFETY NET (g-115-4691): the TIME trigger is ALSO gated in bash by
+               # strategic-scan-cadence-check.sh (precheck Phase 0.5e); this phase still owns
+               # goal_cadence + recurring_settling, which fire SOONER. The two diary markers
+               # above are NOT evidence this phase ran.
+               # Rationale (WHY the safety net, and the marker caveat): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 1.5
   Phase 2-2.9 Bash: execution-diary.sh phase-start phase-2-select
               Skill(aspirations-select) → goal | selection_reason | source
               IF selection_reason starts with "all_blocked":
                   Bash: execution-diary.sh phase-end phase-2-select
                   Skill(aspirations-all-blocked) → RETURN (yield turn)
-                  # all-blocked sub-skill owns the B-ladder. Quiescence gate
-                  # (B6.5) branches three ways: rc=1 denied → B6.7 targeted deep
-                  # work; rc=0 approved + approved_but_drainable=true → B6.8 drain
-                  # ONE hygiene unit (decompose/hypothesis/finding) then B7.2
-                  # sleep; rc=0 approved + drainable=false → straight to B7.2
-                  # quiescent sleep (back-compat preserved). (g-303-28)
+                  # all-blocked sub-skill owns the B-ladder (quiescence gate B6.5 and its
+                  # branches: aspirations-all-blocked/SKILL.md, Step B6.5; g-303-28)
               IF goal is None:
                   Bash: execution-diary.sh phase-end phase-2-select
                   # §4 idle ladder (B3 g-353-66): generation is the LAST rung.
@@ -164,39 +158,25 @@ re-introduces the clobber class g-115-1561 fixed.
               "in_flight Field"). Read BOTH shapes:
               Bash: team-state-read.sh --field agent_status.<partner>.in_flight.goal_id --json
               Bash: team-state-read.sh --field agent_status.<partner>.in_flight_bodies --json
-              # BOTH, or this HARD gate is permanently open (g-306-276). `in_flight`
-              # is REDUCER-OWNED — team-state-in-flight.sh SKIPs the stamp for any
-              # non-reducer Body and writes `in_flight_bodies.<sid>` instead — so a
-              # partner running as a WORKER Body is invisible in `in_flight`, which
-              # is EVERY live claim on a multi-body fleet. Measured 2026-08-10:
-              # in_flight null for all 4 live agents while 3 held body-row claims.
-              # `--field` returns the whole nested map; no new endpoint needed.
-              # Staleness is body_row_reaper's job (180min carrier grace), not this
-              # gate's — do not add a second freshness policy over one store.
+               # BOTH, or this HARD gate is permanently open (g-306-276): `in_flight` is
+               # REDUCER-OWNED, so a partner running as a WORKER Body shows only in
+               # `in_flight_bodies`. Staleness is body_row_reaper's job, not this gate's.
+               # Rationale (WHY the Phase 4 comments below are short): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 4
               IF goal.id == the first value, OR goal.id == any body row's goal_id,
               the partner already holds this goal —
               do NOT post a claim, do NOT write team-state, journal the abort
               ("claim-conflict: <partner> in_flight on {goal.id}"),
               and LOOP_CONTINUE.   # no phase-end — phase-start is written AFTER the claim (below)
-              # Same-surface coordination probe (g-305-03): the in_flight gate above
-              # catches a partner CURRENTLY claiming this goal; it does NOT catch a
-              # partner who already SHIPPED overlapping work and released (canonical
-              # 2026-05-13 race — zeta shipped g-115-697, alpha claimed same-surface
-              # g-115-696 4h later). Before claiming, run the advisory check
-              # (git log --since=2h over the goal's surface + partner last_active +
-              # coordination-board partner claim/completion posts naming this goal-id
-              # — the board is the one surface that survives cross-box store
-              # partitions; g-001-311, guard-997, rb-3296):
+               # Same-surface coordination probe (g-305-03): the in_flight gate above does NOT
+               # catch a partner who already SHIPPED overlapping work and released. Before
+               # claiming, run the advisory check (git log --since=2h over the goal's surface +
+               # partner last_active + coordination-board claim/completion posts naming this
+               # goal-id; g-001-311, guard-997, rb-3296):
               Bash: bash core/scripts/goal-pickup-coordination-check.sh --goal-id {goal.id} --source {source} --output json
-              # CROSS-AGENT GOALS MUST DECLARE THEIR OWNER (g-115-5570). When the
-              # selector's source is 'cross-agent:<owner>' (routed_to_me true),
-              # append `--cross-agent-owner <owner>` to the call above. Agent-queue
-              # ids are per-agent, so the probe now treats a bare `--source agent`
-              # id as a PRIVATE record and skips the board lane entirely — correct
-              # for your own g-001-0N cadence goals, WRONG for a cross-agent goal,
-              # which names one shared record a partner genuinely can contend.
-              # Omitting the flag on a cross-agent goal silently disables the only
-              # real race this lane still catches.
+               # CROSS-AGENT GOALS MUST DECLARE THEIR OWNER (g-115-5570). When the selector's
+               # source is 'cross-agent:<owner>' (routed_to_me true), append
+               # `--cross-agent-owner <owner>` to the call above; omitting it silently disables
+               # the only real race this lane still catches.
               IF race_risk == true:
                 IF board_partner_activity has a "claim" entry → a partner's claim is
                 live on another box even though the shared store shows unclaimed
@@ -208,44 +188,17 @@ re-introduces the clobber class g-115-1561 fixed.
                 (do NOT claim). ELSE (surface overlaps but the goal is genuinely still
                 open) proceed to claim — the probe is ADVISORY, never a hard gate
                 (fail-open, exit 0; heuristic affected-paths inference must not freeze work).
-              # THE `IF source==world` GUARD IS GONE (g-306-249). Claim on BOTH
-              # sources. The guard existed because the daemon claim endpoint
-              # REFUSED agent-queue goals with `400 agent_queue_goal`, and the
-              # parse rule below reads any `error` field as "journal abort +
-              # LOOP_CONTINUE" — so dropping it prematurely would have aborted
-              # every agent-source iteration, silently halting the entire
-              # recurring cadence (g-001-01..g-001-10 all live in the agent
-              # queue). That premise is now false on both halves, and both were
-              # MEASURED before this line changed, not inferred:
-              #   - endpoint: g-306-238 landed `&source=agent`. LIVE-probed on
-              #     2026-08-07 with two zero-mutation calls —
-              #     `id=<absent>&source=agent` answers "not found in AGENT
-              #     queue" (a world-resolving daemon says "world queue"), and
-              #     `source=bogus` answers 400 `invalid_source`, a branch that
-              #     exists only in the post-g-306-238 module. Probing the LIVE
-              #     endpoint rather than the file on disk is the whole point:
-              #     pytest imports fresh, the daemon does not (guard-984/742).
-              #   - wrapper: `aspirations-release.sh` hardcoded `source=world`
-              #     and swallowed `--source` into an unread PASSTHROUGH array.
-              #     Fixed FIRST, backward-compatible by default, so Phase 5.3
-              #     below can pair a release with this claim. A claim protocol
-              #     with no matching release strands a claim on every recurring
-              #     cadence goal.
-              # A prior goal recommended dropping this guard on the premise that
-              # "the script already supports both sources" — true of the arg
-              # parser, false of the endpoint. Read that as the standing
-              # caution: BOTH layers have to be measured, and neither vouches
-              # for the other (guard-2374 in both directions).
+               # THE `IF source==world` GUARD IS GONE (g-306-249). Claim on BOTH sources: the
+               # endpoint (`&source=agent`, g-306-238) and the release wrapper were each
+               # MEASURED live before the guard was dropped (guard-2374: measure both layers).
+               # Rationale (WHY the guard went, with both measurements): core/config/rationale/aspirations-loop-digest-phase-notes.md § the IF source==world guard
               aspirations-claim.sh --source {source} --start — its OWN Bash call, output
               VISIBLE (NEVER `>/dev/null 2>&1`, never newline-batched with the
               phase-4 markers below: g-115-2345 — a silenced 409 let echo execute
               zeta's claimed goal for a full phase; guard-1007).
-              # `--source` IS NOT OPTIONAL NOW. The wrapper OMITS the query param
-              # when the flag is absent, so the endpoint's "world" default
-              # applies — an agent-queue goal claimed without it resolves the
-              # WORLD queue, is not found there, and 404s. Dropping the guard
-              # above without adding the flag here would have converted a
-              # deliberate skip into a hard failure on every cadence goal.
+               # `--source` IS NOT OPTIONAL NOW: without it the wrapper omits the query param, the
+               # endpoint's "world" default applies, and an agent-queue goal 404s in the WORLD
+               # queue.
               On that SAME
               claim call, forward the Scorer Sovereignty deviation code from
               select Phase 2.94 as a `--deviation "{deviation_code}"` argument
@@ -266,23 +219,8 @@ re-introduces the clobber class g-115-1561 fixed.
               # `description` included — so on the happy path there is nothing
               # left to fetch. Fire the read below ONLY if the claim response
               # lacks them. Do not fire it "for safety": it costs ~127KB.
-              # The paragraph that follows is the ORIGINAL justification, kept
-              # because it names what goes wrong when the record is absent and
-              # that hazard is unchanged — only the delivery path moved.
-              # The claim used to be the ONLY full-record delivery in the loop
-              # while the guard above gated it off for agent-queue goals, so
-              # they reached Phase 4 with NO `verification` and NO
-              # `description` anywhere in context. Both
-              # upstream surfaces omit them BY DESIGN: the compact is a 27-key
-              # projection, and the selector candidate carries 17 keys whose `raw`
-              # sub-object is the SCORE BREAKDOWN, not the goal record (an easy
-              # thing to assume otherwise). Measured 2026-08-01: 42 of 92
-              # non-terminal agent-queue goals fleet-wide are NON-recurring and 29
-              # of those carry verification — live on all 5 agents, and mostly
-              # Unblock/Idea/Resolve goals with no `skill` field to drive
-              # execution either. Recurring cadence goals are unaffected in
-              # practice (their verification restates the title and `skill` IS
-              # delivered), which is why this stayed invisible.
+               # Rationale (WHY the record read exists: the original justification and its
+               # 2026-08-01 measurements): core/config/rationale/aspirations-loop-digest-phase-notes.md § fallback record read
               IF the claim response lacks `verification`/`description`:
               Bash: aspirations-read.sh --source agent --active
               → locate {goal.id} and carry its `verification` + `description` into
@@ -294,28 +232,17 @@ re-introduces the clobber class g-115-1561 fixed.
               # measured +762997 bytes = +47% (1.55MB → 2.27MB), median 351 B/goal.
               # The omission there is a deliberate size trade; the consumer was
               # the defect.
-              # phase-start AFTER the claim (g-115-1371 / rb-1533): the phase-4-execute marker
-              # MUST post-date claimed_at so the Phase -0.5c.1 stranded-claim sweep's "diary
-              # entry after claimed_at" in-flight signal survives a long post-claim pause
-              # (backgrounded tests, stop-hook re-entry). The prior order (marker BEFORE the
-              # claim) false-released legitimately-in-flight goals. phase-start also means
-              # "Phase 4 began": an autocompact orphan that never reached this line lacks the
-              # marker and is correctly released; a paused-but-working goal has it and is kept.
-              # (A pre-claim diary window or in_flight match would NOT discriminate — both
-              # signals predate the autocompact and persist into the orphan, permanently
-              # freezing the canonical empty-diary orphan.)
+               # phase-start AFTER the claim (g-115-1371 / rb-1533): the marker MUST post-date
+               # claimed_at so the Phase -0.5c.1 stranded-claim sweep keeps a paused-but-working
+               # goal and releases an autocompact orphan (ordering pinned by
+               # test_stranded_claim_sweep.py).
               Bash: execution-diary.sh phase-start phase-4-execute --goal {goal.id}
               Bash: team-state-in-flight.sh --agent <self> --goal-id {goal.id}
               --title "{goal.title}" --phase 4   # live snapshot for partner
-              # NO LONGER SOURCE-ASYMMETRIC (g-115-3199, corrected by g-306-249).
-              # `_post_claim_effects` stamps in_flight + current_focus on every
-              # rc=0 claim, and the claim now runs on BOTH sources — so this call
-              # is redundant on both, not just on world. It is KEPT anyway, and
-              # deliberately: the stamp is idempotent, and it is the only stamp
-              # path left on any branch where the claim did not return rc=0 but
-              # execution continues. Do not delete it on the strength of the
-              # claim-side wiring alone — that reasoning was already wrong once
-              # here in the opposite direction.
+               # NO LONGER SOURCE-ASYMMETRIC (g-115-3199, corrected by g-306-249): this stamp is
+               # redundant with `_post_claim_effects` on rc=0 claims but KEPT — it is idempotent
+               # and the only stamp path on a branch where the claim did not return rc=0. Do not
+               # delete it on the claim-side wiring alone.
               # `started` and `status in-progress` are NOT written here — the claim
               # above owns both (`--start`, g-374-495: one store rewrite, not two;
               # `started` is a daemon setdefault, g-115-2175/g-115-2187-t, and an LLM
@@ -331,21 +258,9 @@ re-introduces the clobber class g-115-1561 fixed.
               Block A/B/C/D pseudocode below is REFERENCE for what the two bash
               writers do. Persisting these fields from the LLM would violate the
               LOOP_CONTINUE contract (no loop_state mirror) and double-count.
-              # RECURRING path (Magic Wand #1, alpha session-60): recurring-close.sh
-              # invokes recurring-loop-state-mutate.sh BEFORE the four iteration-close
-              # phases; it applies Block A/B/C/D atomically under the WM lock and
-              # returns the post-flip outcome on stdout (so the Block A/C routine→deep
-              # flip reaches verify/spark). Running Phase 4.1 in parallel here would
-              # double-count streaks + corrupt cargo-cult detection.
-              # NON-RECURRING path (g-115-1785): iteration-close.sh state-update passes
-              # --recurring false to loop-state-bump-counters.py, which applies Block
-              # A/B + the Block C ceiling-RESET + Block D _this_session counters under
-              # the same RMW as the goals_completed bump. The Block A/C outcome FLIP is
-              # OMITTED (non-recurring goals default to deep — no routine→deep flip to
-              # make — and a state-update-time flip can't reach the already-run
-              # verify/spark; see core/config/rationale/signal-mutation.md). A deep
-              # non-recurring close therefore RESETS routine_streak_global (the drift
-              # this fix eliminated) via bash, not via a fragile LLM patch.
+               # RECURRING and NON-RECURRING paths: see "Signal mutation is FULLY bash-owned on
+               # BOTH paths" above. A deep non-recurring close RESETS routine_streak_global via bash.
+               # Rationale (WHY): core/config/rationale/signal-mutation.md
               # Block A — per-goal streak:
               IF outcome_class == routine:
                 routine_streaks[goal.id] += 1
@@ -396,23 +311,15 @@ re-introduces the clobber class g-115-1561 fixed.
               # REFUSES a released unit — correctly, its counters must not bump. Never
               # force the goal terminal to satisfy the refusal (guard-6733). Answer the
               # Phase 12 residue by hand, then productivity-check, then terminal pair.
-              # SOURCE-AGNOSTIC since g-306-249 — this is the RELEASE half that
-              # HAS to move with the Phase 4 claim guard above. A claim protocol
-              # with no matching release strands a claim on every recurring
-              # cadence goal, and nothing else clears it: neither
-              # recurring-close.sh nor iteration-close.sh touches `claimed_by`
-              # (positive-controlled: 82/296 "goal" matches in those files, 0
-              # for claimed_by). Both wrappers accept `--source` and both daemon
-              # handlers resolve paths from it (`complete_by` L3375/L3392,
-              # `release` L3644/L3650) and pop `claimed_by`.
+               # SOURCE-AGNOSTIC since g-306-249: the RELEASE half that has to move with the Phase 4
+               # claim guard above. A claim with no matching release strands a claim on every
+               # recurring cadence goal (neither recurring-close.sh nor iteration-close.sh touches
+               # `claimed_by`). Rationale (WHY, with the positive control): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 5.3
               # COMPLETED needs no call (g-115-10090): do_verify's status write clears the
               # claim, and a recurring goal's complete-by runs inside it (IS_RECURRING);
               # a second complete-by only re-stamps completed_at.
-              # NET, not owner: stranded-claim-sweep.py releases anything missed
-              # and is already source-aware (it forwards `source` through
-              # rt_call and never went through the wrapper). Do not read its
-              # existence as license to skip the release here — a swept release
-              # is minutes-to-hours late and posts no board pairing.
+               # NET, not owner: stranded-claim-sweep.py releases anything missed, minutes-to-hours
+               # late and with no board pairing. Do not read it as license to skip the release here.
               # Rationale (WHY this increment pairs with Block B reset):
               #   core/config/rationale/circuit-breaker.md
               IF verify_outcome != completed:
@@ -514,17 +421,11 @@ re-introduces the clobber class g-115-1561 fixed.
         rm -f agents/<agent>/session/iteration-checkpoint.json.
 
 LOOP_CONTINUE:
-  # g-283-04/05/06 + g-115-1561: the orchestrator's LOOP_CONTINUE makes NO
-  # loop_state write. Bash gates own the counters + accumulators:
-  # recurring-loop-state-mutate.py (routine_streaks, signals, *_this_session via
-  # recurring-close), loop-state-bump-counters.py (goals_completed,
-  # productive_goals, AND evolutions / last_evolution_at / alignment_check_at /
-  # touched — g-115-1561 — via iteration-close + aspirations-select/-evolve).
-  # The only residual LLM loop_state writes are slot-specific read-merge-writes
-  # in the learning-gate (circuit-breaker pair) and all-blocked (idle/backoff)
-  # sub-skills — see "LLM-owned fields" above. Pinned by
-  # test_compact_restore_loop_state_shape.py (g-283-03),
-  # test_loop_state_counter_advance.py (g-283-06 + g-115-1561).
+  # LOOP_CONTINUE makes NO loop_state write (g-283-04/05/06, g-115-1561): bash gates own
+  # the counters + accumulators; the only residual LLM writes are the two slot-specific
+  # read-merge-writes in "LLM-owned fields" above. Pinned by
+  # test_compact_restore_loop_state_shape.py (g-283-03), test_loop_state_counter_advance.py.
+  # Rationale (WHY): core/config/rationale/aspirations-loop-digest-phase-notes.md § LOOP_CONTINUE
   Skill('aspirations') with args='loop'
 ```
 

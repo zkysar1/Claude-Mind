@@ -199,6 +199,12 @@ from gates.credential_enum import (  # noqa: E402
 from gates.defer_date import regate as _regate_defer_until  # noqa: E402
 from _work_class import resolve as _resolve_work_class  # noqa: E402
 from _goal_source import apply_default as _apply_goal_source_default  # noqa: E402
+from _goal_source import apply_owner_provenance as _apply_owner_provenance  # noqa: E402
+from _goal_source import owner_field_refusal as _owner_field_refusal  # noqa: E402
+from _goal_source import guard_goals_rewrite as _guard_goals_rewrite  # noqa: E402
+from _goal_source import INTERACTIVE_MODES as _OWNER_INTERACTIVE_MODES  # noqa: E402
+import _owner_cite  # noqa: E402
+import _session_binding  # noqa: E402
 
 # Allowed intended_agent values — resolved lazily via the gate's
 # `_active_agents()` accessor so a long-lived daemon picks up new agents
@@ -1535,6 +1541,10 @@ def _route_new_goal(ctx, goal: Dict[str, Any], source: str) -> None:
     2026-10-28). Sites that MOVE or RESTORE an existing record do not call
     it: that record keeps the status it already had.
     test_intake_route_gate.py classifies every goal-append site."""
+    # P7, as in Phase C.5: the stamp comes FIRST, because intake routing reads it.
+    _apply_owner_provenance(goal, _request_session_mode(ctx),
+                            cite_check=_owner_cite_check(ctx, source),
+                            user_context=_owner_user_context(ctx, source))
     _intake_route_apply(goal, config=_intake_route_config(ctx.paths.project_root,
                                                           getattr(ctx.paths, "world", None)),
                         source=source,
@@ -1969,6 +1979,54 @@ def _header_override(ctx, header_name: str) -> Optional[str]:
     return val or None
 
 
+def _request_session_mode(ctx) -> Optional[str]:
+    """The binding mode of the calling session (x-mind-sid) when that session is bound
+    to the calling agent (x-mind-agent), else None (P7). The header, never
+    ctx.paths.agent_name, which falls back to the first agent when the header is absent."""
+    return _session_binding.binding_mode(_request_sid(ctx), ctx.paths.project_root,
+                                         agent=_header_override(ctx, "x-mind-agent"))
+
+
+def _owner_cite_check(ctx, source: str, asp_id: Optional[str] = None):
+    """The cite check owner_ask_provenance runs for this request (P7): a (proves, why)
+    pair. A goal or booking cite binds to the store the goal is filed into and to its
+    aspiration (asp_id, else the one the goal's id names); a prompt cite to the log of the
+    calling session (x-mind-sid) when that session is bound to the calling agent."""
+    if source not in ("world", "agent"):
+        # A helper cannot answer 400 as a handler does, so it fails closed: _resolve_paths has no error arm and
+        # would read this value as the WORLD queue, binding a cite to a store its goal is not filed into. The
+        # check it returns proves nothing ().
+        refusal = f"invalid_source: source must be 'world' or 'agent', got '{source}'"
+        return lambda goal: (False, refusal)
+    store = _resolve_paths(ctx, source)[1]
+
+    def check(goal):
+        session = _session_binding.session_dir(_request_sid(ctx), ctx.paths.project_root,
+                                               agent=_header_override(ctx, "x-mind-agent"))
+        return _owner_cite.check(goal, project_root=ctx.paths.project_root,
+                                 store_dir=store, asp_id=asp_id, session_dir=session)
+    return check
+
+
+def _owner_user_context(ctx, source: str) -> bool:
+    """The owner's own context for this filing, read as intake routing reads it (P7)."""
+    from gates.origin_signal import world_user_context  # noqa: PLC0415
+    return world_user_context(source, getattr(ctx.paths, "agent_name", None))
+
+
+def _owner_proof(ctx):
+    """What proves an agent's promoted_by owner on this request (P5,
+    gates.candidate_transition.promote_check): the owner's interactive session, or a
+    cite naming a goal the owner filed whose title or description names the promoted
+    goal (_owner_cite.names_goal)."""
+    def proof(goal, cites) -> bool:
+        if (_request_session_mode(ctx) or "") in _OWNER_INTERACTIVE_MODES:
+            return True
+        return _owner_cite.names_goal(goal.get("id"), cites, world_dir=ctx.paths.world,
+                                      agents_root=getattr(ctx.paths, "agents_root", None))
+    return proof
+
+
 def _request_sid(ctx) -> Optional[str]:
     """The calling session's id, from the `x-mind-sid` header rt_call sends; None if absent.
 
@@ -2041,7 +2099,8 @@ def _ensure_forge_curriculum_precondition(goal: Dict[str, Any]) -> bool:
     return True
 
 
-def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str
+def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
+                           asp_id: Optional[str] = None
                            ) -> Tuple[Optional["Response"], List[str], Optional[Tuple[str, List[str]]]]:  # type: ignore[name-defined]
     """Run the full add-goal pipeline: advisories → mutators → blockers.
 
@@ -2178,6 +2237,15 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str
     # stored signal matches what the gate accepted.
     if sig_result.get("auto_derived") and sig_result.get("origin_signal"):
         goal["origin_signal"] = sig_result["origin_signal"]
+
+    # P7 (2026-11-30; enforced 2026-12-01): stamp what this path saw behind an owner
+    # label (the calling session's binding mode, the owner's own context, an
+    # owner_cites that proves the ask on this store and aspiration, or nothing:
+    # _goal_source.apply_owner_provenance), BEFORE Phase C.2, which parks a `none`
+    # filing as a candidate.
+    _apply_owner_provenance(goal, _request_session_mode(ctx),
+                            cite_check=_owner_cite_check(ctx, source, asp_id),
+                            user_context=_owner_user_context(ctx, source))
 
     # === Phase C.2: intake routing (; goal-intake-management.md §3) ===
     # After the origin-signal gate, so a Layer-D auto-derived signal is the one
@@ -2451,6 +2519,20 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
             "gate": "structured-field-json",
             "field": field,
             "detail": _malformed,
+        }, status=400), None, None
+
+    # OWNER-ASK REFUSALS (P7, enforced 2026-12-01). The add path stamps
+    # owner_ask_provenance and routes on it, so a write here could launder either
+    # half: rewrite the stamp, or relabel a goal the gate already routed. The CLI
+    # twin (aspirations.cmd_update_goal) refuses the same two through the same helper.
+    _owner_refusal = _owner_field_refusal(
+        field, value, _request_session_mode(ctx) if field == "origin_signal" else None)
+    if _owner_refusal:
+        return Response.json({
+            "error": "owner_ask_field_refused",
+            "gate": "owner-ask-provenance",
+            "field": field,
+            "detail": _owner_refusal,
         }, status=400), None, None
 
     # blocker_ref SHAPE REFUSAL (). A blocker_ref must be absent,
@@ -2753,6 +2835,33 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "error": "defer_self_budget",
                 "gate": "defer-self-budget",
                 "gate_output": _sb,
+            }, status=400), None, None
+
+    # Layer 0d: protected close (). A goal tagged protect_class is not closed moot
+    # (skipped / superseded / expired) by anyone but its own claim holder: the bulk and class
+    # closes of the cleanup (groom-verdict, a field-keyed class script) reach the goal through
+    # THIS write. The only way out is clearing the field, which is its own visible write, so
+    # there is no override header. Fail OPEN: a gate that cannot run must not block a close.
+    if field == "status" and value in ("skipped", "superseded", "expired"):
+        try:
+            from gates.protected_close import evaluate as _protect_eval
+            _pown = None
+            try:
+                _psrc = (ctx.query.get("source") or "world").lower()
+                _pfound = _find_goal(
+                    _jsonl_cache().get(_resolve_paths(ctx, _psrc)[0]), goal_id)
+                if _pfound is not None:
+                    _pown = _pfound[2]["goals"][_pfound[1]]
+            except Exception:
+                _pown = None
+            _pc = _protect_eval(_pown, value, ctx.query.get("sid")) if _pown else None
+        except Exception:
+            _pc = None  # fail OPEN
+        if _pc and _pc.get("refuse"):
+            return Response.json({
+                "error": "protected_goal_close_refused",
+                "gate": "protected-close",
+                "gate_output": _pc,
             }, status=400), None, None
 
     # Capability gate fires ONLY on NARRATIVE defer_reason writes. Structured
@@ -3372,7 +3481,7 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
     # gate evaluation would collapse daemon write throughput. The TOCTOU
     # window between gate evaluation and the write is accepted (legacy CLI
     # has the same window). ---
-    gate_resp, warnings, bulk_audit = _run_add_goal_pipeline(ctx, goal, source)
+    gate_resp, warnings, bulk_audit = _run_add_goal_pipeline(ctx, goal, source, asp_id=asp_id)
     _mark("gate")
     if gate_resp is not None:
         return gate_resp
@@ -4295,7 +4404,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             goal, _cc_evidence, companion_progress,
                             _ct_owner_context(
                                 source,
-                                (ctx.headers.get("x-mind-agent") or "").strip()))
+                                (ctx.headers.get("x-mind-agent") or "").strip()),
+                            owner_proof=_owner_proof(ctx))
                         if _pc_err:
                             return Response.error(
                                 400, "candidate_promote_refused", _pc_err)
@@ -10878,6 +10988,14 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
         if sig_result.get("auto_derived") and sig_result.get("origin_signal"):
             g["origin_signal"] = sig_result["origin_signal"]
 
+    # P7 owner_ask_provenance per goal, BEFORE intake routing reads it.
+    _session_mode = _request_session_mode(ctx)
+    _cite_check = _owner_cite_check(ctx, source, asp.get("id"))
+    _user_ctx = _owner_user_context(ctx, source)
+    for g in asp.get("goals", []):
+        _apply_owner_provenance(g, _session_mode, cite_check=_cite_check,
+                                user_context=_user_ctx)
+
     # Intake routing per goal (; goal-intake-management.md §3) —
     # AFTER the origin-signal gate, exactly as in _run_add_goal_pipeline.
     intake_cfg = _intake_route_config(ctx.paths.project_root, ctx.paths.world)
@@ -11307,6 +11425,13 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
                 on_queue = {g.get("id") for a in items
                             for g in (a.get("goals") or [])
                             if isinstance(g, dict) and g.get("id")}
+                # P7: before routing, so a new goal is stamped by _route_new_goal and
+                # an edited one keeps its stored stamp (both twins, one helper).
+                owner_refusal = _guard_goals_rewrite(
+                    [g for a in items for g in (a.get("goals") or [])],
+                    body["goals"], _request_session_mode(ctx))
+                if owner_refusal:
+                    return Response.error(400, "owner_ask_field_refused", owner_refusal)
                 for g in body["goals"]:
                     if g.get("id") not in on_queue:
                         _route_new_goal(ctx, g, source)

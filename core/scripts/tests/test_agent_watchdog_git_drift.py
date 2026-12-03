@@ -1493,7 +1493,8 @@ def test_host_drive_absent_keeps_old_behaviour(monkeypatch, tmp_path):
 def test_host_drive_reader_is_gated_on_a_populated_mount(monkeypatch):
     real = _real_host_drive_free_gib
     st = type("S", (), {"f_blocks": 1000, "f_frsize": 1 << 30, "f_bavail": 25})()
-    monkeypatch.setattr(WD.os, "statvfs", lambda _m: st)
+    # raising=False: os has no statvfs on Windows, and the reader's gate is the subject here.
+    monkeypatch.setattr(WD.os, "statvfs", lambda _m: st, raising=False)
     monkeypatch.setattr(WD.os, "listdir", lambda _m: ["Users"])
     monkeypatch.setattr(WD.os.path, "ismount", lambda _m: True)
     assert real() == 25.0

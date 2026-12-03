@@ -434,6 +434,26 @@ def main():
     if _ogs is not None and _ogs.decision == "refuse":
         emit_deny(_ogs.message)
 
+    # --- Owner-ask proof write gate (P7 review, 2026-12-01) ---
+    # An owner_cites record proves an owner's ask only because one writer, never a tool, makes
+    # it: the goal stores, the owner-prompt log, the booking file and the inbound spool
+    # (_owner_proof_paths). Like the two gates above it needs only the tool input, so it sits
+    # BEFORE agent resolution. Every error path fails open; an import-time one is logged.
+    _opp = None
+    try:
+        import _owner_proof_paths
+        _opp = _owner_proof_paths.write_refusal(
+            file_path, project_root=os.environ.get("PROJECT_ROOT") or str(Path(__file__).resolve().parents[2]))
+    except Exception as _exc:
+        try:
+            import _gate_log
+            _gate_log.log("owner-proof-write-gate", "fail_open", caller="path-resolution-hook",
+                          gate_error=type(_exc).__name__)
+        except Exception:
+            pass
+    if _opp:
+        emit_deny(_opp)
+
     project_root = os.environ.get("PROJECT_ROOT", "")
     if not project_root:
         approve_no_mutation()

@@ -115,8 +115,10 @@ def _slow_pipeline(monkeypatch, seconds: float):
     window two identical in-flight requests share."""
     orig = aw._run_add_goal_pipeline
 
-    def slow(ctx, goal, source):
-        out = orig(ctx, goal, source)
+    def slow(ctx, goal, source, **kwargs):
+        # Keywords pass through: the caller sends asp_id, and a stub that pins the old
+        # signature turns every filing into a 500 (guard-2385).
+        out = orig(ctx, goal, source, **kwargs)
         time.sleep(seconds)
         return out
 

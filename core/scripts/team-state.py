@@ -125,6 +125,10 @@ def cmd_update(args):
         parsed = json.loads(value)
     except (json.JSONDecodeError, TypeError):
         parsed = value
+        # : object/array-shaped but unparseable = corrupt structure;
+        # refuse instead of storing a string (daemon twin returns invalid_json).
+        if value.lstrip()[:1] in ("{", "["):
+            sys.exit("team-state: invalid_json: value starts with { or [ but is not valid JSON; nothing stored")
 
     #  sharding: agent_status.<name>[...] writes land in that
     # agent's OWN row file — never the shared core file — so heartbeat /

@@ -2055,3 +2055,31 @@ def test_an_unreadable_overlay_switches_the_lane_and_the_relief_off_loudly(monke
     monkeypatch.setattr(_config_overlay, "merged_config", boom)
     assert groom.owned_redetection_knobs()["enabled"] is False
     assert "owned_redetection config unreadable" in capsys.readouterr().err
+
+
+# --- : a protect_class goal is not closed moot by a verdict ---------
+
+@pytest.mark.parametrize("verdict_args", [
+    ("close-moot", "--evidence", "premise gone"),
+    ("merge", "--evidence", "same scope", "--survivor", "g-200-02"),
+], ids=["close-moot", "merge"])
+def test_a_protected_candidate_is_not_closed_moot_by_a_verdict(daemon, verdict_args):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", protect_class="money-path"), _goal("g-200-02", status="pending")]}])
+    rc = verdict("--goal", "g-200-01", "--verdict", *verdict_args)
+    assert rc == groom.RC_INVALID
+    assert [g["status"] for g in d.asps[0]["goals"]] == ["candidate", "pending"]
+    assert not [c for c in d.calls if c[1] == "g-200-01"]      # nothing was written, nothing re-homed
+
+
+def test_a_protected_candidate_can_still_be_kept_or_promoted(daemon):
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", protect_class="money-path"), _goal("g-200-03", protect_class="money-path")]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "keep", "--evidence", "still wanted") == 0
+    assert verdict("--goal", "g-200-03", "--verdict", "promote", "--evidence", "real work") == 0
+
+
+def test_an_unprotected_candidate_still_closes_moot(daemon):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "close-moot", "--evidence", "premise gone") == 0
+    assert d.asps[0]["goals"][0]["status"] == "skipped"

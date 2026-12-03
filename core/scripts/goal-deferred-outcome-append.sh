@@ -26,4 +26,11 @@ cd "$PROJECT_ROOT"
 if [ -f "$CORE_ROOT/scripts/subagent-write-guard.sh" ] \
    && ! bash "$CORE_ROOT/scripts/subagent-write-guard.sh" "$0"; then exit 3; fi
 
-exec python3 "$CORE_ROOT/scripts/goal-deferred-outcome-append.py" "$@"
+# $CORE_ROOT is /c/... under Git Bash. With MSYS path conversion off (MSYS_NO_PATHCONV=1,
+# the shape the wrapper tests and the loop run in) native python reads that as C:\c\... and
+# cannot open its own script (rb-12388 half 1; same idiom as run-full-suite.sh, ).
+# Not _platform.sh: its MSYS_NO_PATHCONV=1 export would stop converting a caller's
+# --text-file path (rb-12388). Linux/macOS have no cygpath and keep the path as is.
+_APPEND_PY="$CORE_ROOT/scripts/goal-deferred-outcome-append.py"
+if command -v cygpath >/dev/null 2>&1; then _APPEND_PY="$(cygpath -m "$_APPEND_PY")"; fi
+exec python3 "$_APPEND_PY" "$@"

@@ -185,6 +185,14 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
         parsed = json.loads(value_str)
     except (json.JSONDecodeError, TypeError):
         parsed = value_str
+        # : an object/array-shaped value that fails to parse is a
+        # corrupt structure, never a string to store (a raw TAB in a hand-built
+        # row stored a string where a dict belongs). Plain strings and
+        # JSON-quoted strings still store as strings.
+        if value_str.lstrip()[:1] in ("{", "["):
+            return Response.error(
+                400, "invalid_json",
+                "value starts with { or [ but is not valid JSON; nothing stored")
 
     agent = _agent_name(ctx)
 

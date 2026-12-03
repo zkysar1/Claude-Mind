@@ -611,6 +611,15 @@ def test_store_write_guard_store_needle_covers_every_governed_basename():
         assert re.search(store_needle, f'"command":"echo x > w/{base}"'), f"{base} is not covered by the wrapper's store needle"
 
 
+def test_store_write_guard_store_needle_covers_the_p7_owner_proof_spellings():
+    """The booking file and the spool are not basenames, so the loop above cannot see them (P7, 2026-12-01)."""
+    import re
+    store_needle = _bswg_needles()[0]
+    for target in ("booking/booking.json", "$INBOUND_SPOOL_ROOT/e/inbound/r.json",
+                   "/srv/inbound-spool/e/processed/r.json", "w/sessions/s/owner-prompts.jsonl"):
+        assert re.search(store_needle, f'"command":"echo x > {target}"'), target
+
+
 def test_store_write_guard_leaves_on_a_realistic_envelope_and_still_denies_past_it():
     """A real payload also carries permission_mode and a transcript .jsonl path: neither may keep an approve call from leaving."""
     env = {"session_id": "s", "transcript_path": "/root/.claude/projects/p/abc.jsonl", "cwd": str(ROOT),

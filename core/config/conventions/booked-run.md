@@ -11,7 +11,10 @@ Code: `core/scripts/booked_run.py` (wrapper `booked-run.sh`). Tests:
 
 ## The booking: `<project root>/booking/booking.json`
 
-One writer: the launcher. Everything else only reads it.
+One writer: the launcher. Everything else only reads it, and the agent's own tools may not
+write it: path-resolution-hook refuses a Write, Edit or MultiEdit to it and bash-store-write-guard
+a Bash write (P7 review, 2026-12-01: a `booking:` cite proves an owner's ask only because
+nothing else writes the booking; `core/scripts/_owner_proof_paths.py`).
 
 | Field | Required | Meaning |
 |---|---|---|

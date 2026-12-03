@@ -919,6 +919,17 @@ def archive_goal(ctx) -> "Response":  # type: ignore[name-defined]
 
     try:
         refused = file_locks.locked_rmw(_live_path(ctx), _cycle)
+    except getattr(get_backend(), "no_claim_error", ()) as e:
+        # The same escape as the conflict clause below, from the ownership
+        # check: NoClaimError is not an OSError either, so the copy2'd .md
+        # outlived a refused archive and wedged its id on content_path_exists
+        # (measured 2026-11-30, found closing ). Removing the copy is
+        # right ONLY because this refusal is raised before any byte is written
+        # (the check runs before _put's first round trip; NO_CLAIM_MESSAGE: the
+        # write did NOT land). An exception without that guarantee still
+        # propagates and keeps the copy. 409 no_claim is server.py's own mapping,
+        # so the caller's answer is unchanged. Empty tuple off own-cloud.
+        return _abort(Response.error(409, "no_claim", str(e)[:600]))
     except get_backend().conflict_error as e:
         # The backend's ConflictError is NOT an OSError, so without this clause
         # it flies past the handler below, _abort never runs, and the copy2'd

@@ -396,10 +396,11 @@ def test_a_pass_prints_the_close_command_and_a_fail_does_not(tmp_path):
     assert "next, after that judgement" not in vp.render(run(Harness(tmp_path, note="")))
 
 
-def test_a_recurring_pass_says_the_close_routes_through_complete_by(tmp_path):
+def test_a_recurring_pass_says_the_close_routes_through_complete_by(tmp_path, monkeypatch):
     """The table check reads 'never status=completed' on a recurring goal, which is the record's status; the close
     still takes --status completed (iteration-close routes it through complete-by). The printed close says so, and only
     for a recurring goal: the one-shot control below prints no such clause."""
+    monkeypatch.setenv("BODY_ROLE", "worker")  # the worker close is the iteration-close line; a reducer is pinned below
     h = Harness(tmp_path, note="")
     h.goal_json.write_text(json.dumps({**GOAL, "recurring": True, "outcome_note": ""}), encoding="utf-8")
     r = run(h)
@@ -410,6 +411,26 @@ def test_a_recurring_pass_says_the_close_routes_through_complete_by(tmp_path):
         "through complete-by, and the record stays pending)")
     one_shot = run(Harness(tmp_path, note=GOOD_NOTE))
     assert one_shot["verdict"] == "PASS" and "complete-by" not in vp.render(one_shot).splitlines()[-1]
+
+
+@pytest.mark.parametrize("role", [None, "", "reducer"])
+def test_a_recurring_pass_on_a_reducer_names_recurring_close_and_never_iteration_close(tmp_path, monkeypatch, role):
+    """: a reducer that closes a recurring goal with iteration-close --phase verify directly is the guard-1591
+    anti-pattern (substantive_runs, substantive_hits and consecutive_deep do not advance). Only BODY_ROLE=worker keeps the
+    iteration-close line; a one-shot goal prints it whatever the role."""
+    if role is None:
+        monkeypatch.delenv("BODY_ROLE", raising=False)
+    else:
+        monkeypatch.setenv("BODY_ROLE", role)
+    h = Harness(tmp_path, note="")
+    h.goal_json.write_text(json.dumps({**GOAL, "recurring": True, "outcome_note": ""}), encoding="utf-8")
+    r = run(h)
+    assert r["verdict"] == "PASS" and r["results"]["closure-evidence"]["summary"].startswith("did not apply: recurring goal")
+    last = vp.render(r).splitlines()[-1]
+    assert last.startswith("  next, after that judgement: bash core/scripts/recurring-close.sh g-1-1 <routine|deep> --source world "), last
+    assert "iteration-close.sh --phase verify --goal" not in last and "--narrative-file" not in last
+    one_shot = vp.render(run(Harness(tmp_path, note=GOOD_NOTE))).splitlines()[-1]
+    assert "iteration-close.sh --phase verify --goal g-1-1" in one_shot and "recurring-close" not in one_shot
 
 
 class _Reached(Exception):

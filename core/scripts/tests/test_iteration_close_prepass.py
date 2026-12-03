@@ -264,13 +264,20 @@ def test_uncommitted_work_pre_pass_refuses_a_dirty_framework_file_and_passes_a_c
 STUB = r'''import json, os, sys
 name = os.path.basename(sys.argv[0])
 stdin = sys.stdin.read() if "--summary-stdin" in sys.argv else None
+note = None  # the text of the file --outcome-note-file names, as the gate would read it
+if "--outcome-note-file" in sys.argv:
+    try:
+        with open(sys.argv[sys.argv.index("--outcome-note-file") + 1], encoding="utf-8") as nf:
+            note = nf.read()
+    except OSError:
+        note = None
 with open(os.environ["T_CALLS"], "a", encoding="utf-8") as f:
-    f.write(json.dumps({"gate": name, "argv": sys.argv[1:], "stdin": stdin}) + "\n")
+    f.write(json.dumps({"gate": name, "argv": sys.argv[1:], "stdin": stdin, "note": note}) + "\n")
 if name == "domain-suite-gate.py":
     key = "T_RC_DSG_PRE" if "--pre-suite-exit" in sys.argv else "T_RC_DSG_FULL"
 else:
     key = {"closure-evidence-gate.py": "T_RC_CEG", "close-review-gate.py": "T_RC_CRG",
-           "uncommitted-work-gate.py": "T_RC_UWG"}[name]
+           "uncommitted-work-gate.py": "T_RC_UWG", "residual-work-gate.py": "T_RC_RWG"}[name]
 sys.exit(int(os.environ.get(key, "0")))
 '''
 # The real uncommitted-work gate behind the stand-in's name: do_verify's own argv, plus the
@@ -282,6 +289,19 @@ p = subprocess.run([sys.executable, os.environ["T_REAL_UWG"], *sys.argv[1:],
                     "--repo-path", os.environ["T_REPO"], "--body-role", "reducer"])
 sys.exit(p.returncode)
 '''
+# closure-evidence-write.sh's stand-in (): it records its call, and as the producer does
+# with --stage-file it writes the staged text to that file and nothing else.
+PRODUCER_STUB = r'''import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["T_CALLS"], "a", encoding="utf-8") as f:
+    f.write(json.dumps({"gate": "closure-evidence-write.sh", "argv": argv, "stdin": None, "note": None}) + "\n")
+if os.environ.get("T_PRODUCER") == "stage" and "--stage-file" in argv:
+    stage = argv[argv.index("--stage-file") + 1]
+    os.makedirs(os.path.dirname(stage), exist_ok=True)
+    with open(stage, "w", encoding="utf-8") as sf:
+        sf.write(os.environ["T_STAGED_TEXT"])
+'''
+PRODUCER_SH = '#!/usr/bin/env bash\nexec "$T_PY" "$(dirname "$0")/_producer_stub.py" "$@"\n'
 GATES = ("domain-suite-gate.py", "closure-evidence-gate.py", "close-review-gate.py",
          "uncommitted-work-gate.py")
 DSG_IF = 'if [[ "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/domain-suite-gate.py" ]]; then'
@@ -300,13 +320,19 @@ def _dsg_block() -> str:
 
 def _wire(tmp_path: Path, *, pre=4, full=0, ceg=0, crg=0, uwg=0, recurring="false",
           narrative="", note_file="", ov_ce="", ov_nm="", ov_unc="", auto_unc="",
-          summary="the close's summary", real_uwg_repo: Path | None = None, stored_note=""):
+          summary="the close's summary", real_uwg_repo: Path | None = None, stored_note="",
+          rwg=None, ov_rw="", producer=None, staged_text="the staged note", agent="", sid="", ov_stale=""):
     scripts, core = tmp_path / "scripts", tmp_path / "core"
     scripts.mkdir(exist_ok=True)
     (core / "logs").mkdir(parents=True, exist_ok=True)
     for g in GATES:
         real = real_uwg_repo is not None and g == "uncommitted-work-gate.py"
         (scripts / g).write_text(REAL_UWG if real else STUB, encoding="utf-8")
+    if rwg is not None:  # the residual-work twin exists on disk only for the tests that name it
+        (scripts / "residual-work-gate.py").write_text(STUB, encoding="utf-8")
+    if producer is not None:
+        (scripts / "_producer_stub.py").write_text(PRODUCER_STUB, encoding="utf-8")
+        (scripts / "closure-evidence-write.sh").write_text(PRODUCER_SH, encoding="utf-8")
     calls = tmp_path / "calls.jsonl"
     calls.unlink(missing_ok=True)
     harness = f"""
@@ -316,19 +342,23 @@ GOAL_ID="g-999-01"; SOURCE="world"; GOAL_STATUS="completed"; DRAIN=""
 SUMMARY="$T_SUMMARY"; NARRATIVE_FILE="$T_NARRATIVE"; OUTCOME_NOTE_FILE="$T_NOTE_FILE"
 OVERRIDE_CLOSURE_EVIDENCE="$T_OV_CE"; OVERRIDE_NOTE_MARKER="$T_OV_NM"
 OVERRIDE_UNCOMMITTED="$T_OV_UNC"; OVERRIDE_DOMAIN_SUITE=""
+OVERRIDE_RESIDUAL="$T_OV_RW"; OVERRIDE_STALE_SOURCE="$T_OV_STALE"; AGENT="$T_AGENT"; MIND_SID="$T_SID"
 python3() {{ "$T_PY" "$@"; }}
+agent_dir() {{ printf '%s' "$T_AGENT_DIR"; }}
 _probe_is_recurring() {{ printf '%s' "$T_RECURRING"; }}
 _probe_goal_outcome_note() {{ printf '%s' "$T_STORED_NOTE"; }}
 {_extract("_winpath")}
 {_extract("_prepass_cheap_gates")}
 {_extract("_narrative_blocked_by_stored_note")}
 {_extract("_narrative_blocked_line")}
+{_extract("_prestage_narrative_note")}
 _verify_slice() {{
     local AUTO_OVERRIDE_UNCOMMITTED="$T_AUTO_UNC"
 {_dsg_block()}
     return 0
 }}
 rc=0; _verify_slice || rc=$?
+echo "GATES_NAMED=${{_GATE_REFUSED:-}}" >&2
 echo "VERIFY_RC=$rc"
 """
     env = {**os.environ, "T_SCRIPTS": scripts.as_posix(), "T_CORE": core.as_posix(),
@@ -338,6 +368,9 @@ echo "VERIFY_RC=$rc"
            "T_NARRATIVE": narrative, "T_NOTE_FILE": note_file, "T_OV_CE": ov_ce,
            "T_OV_NM": ov_nm, "T_OV_UNC": ov_unc, "T_AUTO_UNC": auto_unc, "T_SUMMARY": summary,
            "T_REAL_UWG": str(UWG), "T_REPO": str(real_uwg_repo or ""), "T_STORED_NOTE": stored_note,
+           "T_RC_RWG": str(0 if rwg is None else rwg), "T_OV_RW": ov_rw, "T_AGENT": agent,
+           "T_SID": sid, "T_OV_STALE": ov_stale, "T_AGENT_DIR": (tmp_path / "agentdir").as_posix(),
+           "T_PRODUCER": producer or "", "T_STAGED_TEXT": staged_text,
            "MIND_AGENT": "nobody-test-agent", "STORAGE_BACKEND": "local"}
     p = subprocess.run([BASH, "-c", harness], capture_output=True, text=True, timeout=120, env=env)
     assert "VERIFY_RC=" in p.stdout, p.stdout + p.stderr
@@ -533,3 +566,173 @@ def test_override_uncommitted_takes_the_auto_value_only_at_the_status_write():
     close_review = next(i for i, ln in enumerate(lines) if "close-review-gate.py\")\"" in ln)
     status = next(i for i, ln in enumerate(lines) if STATUS_WRITE in ln)
     assert close_review < sets[0] < status
+
+
+# ─── 5. the residual-work gate's read-only twin () ─────────────
+#
+# The gate refuses inside the status write and files a carrier goal when it does, so do_verify could not
+# call it before the suite. residual-work-gate.py is the same gate without the filing (its own tests are in
+# test_residual_work_gate_prepass.py); these pin how do_verify calls it.
+
+RWG = "residual-work-gate.py"
+PRODUCER = "closure-evidence-write.sh"
+WITH_RWG = ["domain-suite-gate.py pre", *CHEAP, RWG]
+
+
+def _row(rows, gate: str) -> dict:
+    return next(r for r in rows if r["gate"] == gate)
+
+
+def _flag(row: dict, flag: str) -> str:
+    return row["argv"][row["argv"].index(flag) + 1]
+
+
+def _narrative(tmp_path: Path) -> str:
+    written = tmp_path / "narrative.md"
+    written.write_text(MET, encoding="utf-8")
+    return written.as_posix()
+
+
+def test_a_residual_refusal_stops_the_close_before_the_suite(tmp_path):
+    """ outcome 1 on a fixture goal: the twin's refusal code ends the close at the
+    pre-pass, and the call that would run the suite never happens."""
+    rc, rows, err = _wire(tmp_path, rwg=3)
+    assert rc == 1, err
+    assert _names(rows) == WITH_RWG, "the suite call must not run"
+    assert "REFUSED before the domain suite (g-115-13103)" in err
+    assert "GATES_NAMED=residual-work-gate" in err
+    assert _row(rows, RWG)["argv"] == ["--goal", "g-999-01", "--source", "world", "--pre-pass"], \
+        "the twin is never handed an override: a close that passes one skips it"
+
+
+def test_the_residual_gate_runs_beside_every_other_cheap_gate(tmp_path):
+    rc, rows, err = _wire(tmp_path, ceg=3, uwg=3, rwg=3)
+    assert rc == 1 and _names(rows) == WITH_RWG, err
+    assert "GATES_NAMED=closure-evidence-gate and uncommitted-work-gate and residual-work-gate" in err
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 4], ids=["pass", "crash", "usage", "other-code"])
+def test_only_the_residual_gates_own_refusal_code_refuses(tmp_path, code):
+    rc, rows, err = _wire(tmp_path, rwg=code)
+    assert rc == 0, err
+    assert _names(rows) == [*WITH_RWG, "domain-suite-gate.py"]
+    assert "GATES_NAMED=\n" in err
+
+
+def test_the_residual_gate_is_told_the_note_that_rides_the_close(tmp_path):
+    note = tmp_path / "note.md"
+    note.write_text("the note that rides the status write", encoding="utf-8")
+    rc, rows, err = _wire(tmp_path, rwg=0, note_file=note.as_posix())
+    row = _row(rows, RWG)
+    assert _flag(row, "--outcome-note-file") == note.as_posix()
+    assert row["note"] == "the note that rides the status write"
+    # The control: no note rides, so the twin reads the stored one itself and is passed no file.
+    rc, rows, err = _wire(tmp_path, rwg=0)
+    assert "--outcome-note-file" not in _row(rows, RWG)["argv"]
+
+
+@pytest.mark.parametrize("kw", [{"ov_rw": "why"}, {"recurring": "true"}],
+                         ids=["override-residual", "recurring"])
+def test_a_close_the_status_write_would_not_judge_skips_the_residual_gate(tmp_path, kw):
+    rc, rows, err = _wire(tmp_path, rwg=3, **kw)
+    assert rc == 0, err
+    assert RWG not in [r["gate"] for r in rows]
+
+
+def test_a_narrative_is_judged_as_the_note_the_producer_stages_for_it(tmp_path):
+    """The staging call runs after the suite, so the two note gates wait for it. The residual twin
+    cannot: its refusal is the one that matters most before the suite. It runs the producer early
+    into its own stage file, which leaves the store untouched, and reads what the producer staged."""
+    narrative = _narrative(tmp_path)
+    rc, rows, err = _wire(tmp_path, rwg=3, narrative=narrative, producer="stage", agent="alpha",
+                          sid="sid-1", staged_text="the text the status write will carry")
+    assert rc == 1, err
+    assert _names(rows) == ["domain-suite-gate.py pre", "uncommitted-work-gate.py", PRODUCER, RWG]
+    call = _row(rows, PRODUCER)
+    stage = _flag(call, "--stage-file")
+    assert _flag(call, "--summary-file") == narrative
+    assert _flag(call, "--prefix") == "[worker-loop] close:"
+    assert stage.endswith("/temp/scratch/sid-1/closure-note-prestaged-g-999-01.txt")
+    gate = _row(rows, RWG)
+    assert _flag(gate, "--outcome-note-file") == stage
+    assert gate["note"] == "the text the status write will carry"
+    assert narrative in _flag(gate, "--note-source")
+    assert not Path(stage).exists(), "the early stage file is removed once the gate has read it"
+
+
+def test_a_producer_that_stages_nothing_leaves_the_gate_reading_the_stored_note(tmp_path):
+    rc, rows, err = _wire(tmp_path, rwg=0, narrative=_narrative(tmp_path), producer="decline",
+                          agent="alpha", sid="sid-1")
+    assert rc == 0, err
+    assert len([r for r in rows if r["gate"] == PRODUCER]) == 1
+    argv = _row(rows, RWG)["argv"]
+    assert "--outcome-note-file" not in argv and "--note-source" not in argv
+
+
+@pytest.mark.parametrize("case", ["missing-file", "stored-note", "recurring", "no-session", "no-agent"])
+def test_the_producer_is_not_run_early_when_nothing_would_be_staged(tmp_path, case):
+    """A missing file or a stored note stages nothing. A recurring goal's producer writes the store
+    directly, so asking it early would be a write before the suite. No agent or session: nowhere
+    to stage it."""
+    kw = {"agent": "alpha", "sid": "sid-1", "narrative": _narrative(tmp_path), "producer": "stage"}
+    if case == "missing-file":
+        kw["narrative"] = (tmp_path / "absent.md").as_posix()
+    elif case == "stored-note":
+        kw["stored_note"] = "an earlier note"
+    elif case == "recurring":
+        kw["recurring"] = "true"
+    elif case == "no-session":
+        kw["sid"] = ""
+    else:
+        kw["agent"] = ""
+    rc, rows, err = _wire(tmp_path, rwg=0, **kw)
+    assert rc == 0, err
+    assert PRODUCER not in [r["gate"] for r in rows]
+    ran = [r for r in rows if r["gate"] == RWG]
+    assert len(ran) == (0 if case == "recurring" else 1)
+    assert all("--outcome-note-file" not in r["argv"] for r in ran)
+
+
+def test_every_early_producer_call_is_a_stage_call(tmp_path):
+    """Without --stage-file the producer writes the note to the store; early, that would be a
+    write before the suite on a close the suite may still refuse."""
+    rc, rows, err = _wire(tmp_path, rwg=0, narrative=_narrative(tmp_path), producer="stage",
+                          agent="alpha", sid="sid-1")
+    calls = [r for r in rows if r["gate"] == PRODUCER]
+    assert calls and all("--stage-file" in r["argv"] for r in calls)
+
+
+def test_the_early_stage_call_carries_the_closes_stale_source_override(tmp_path):
+    """The producer declines a stale source unless the close says it accepted it, so the early call
+    is handed the same override as the staging call after the suite: without it the twin would read
+    the stored note where the status write carries the narrative's."""
+    kw = {"rwg": 0, "narrative": _narrative(tmp_path), "producer": "stage", "agent": "alpha",
+          "sid": "sid-1"}
+    rc, rows, err = _wire(tmp_path, ov_stale="the source moved on purpose", **kw)
+    assert rc == 0, err
+    assert _flag(_row(rows, PRODUCER), "--override-stale-source") == "the source moved on purpose"
+    rc, rows, err = _wire(tmp_path, **kw)
+    assert "--override-stale-source" not in _row(rows, PRODUCER)["argv"]
+
+
+def test_a_stage_file_left_by_an_earlier_attempt_is_never_judged(tmp_path):
+    """A close that died between the early staging and its removal leaves the file behind. When the
+    producer stages nothing this time, that reads as "no note", never as the old text."""
+    left = tmp_path / "agentdir" / "temp" / "scratch" / "sid-1" / "closure-note-prestaged-g-999-01.txt"
+    left.parent.mkdir(parents=True)
+    left.write_text("left by an earlier attempt", encoding="utf-8")
+    rc, rows, err = _wire(tmp_path, rwg=0, narrative=_narrative(tmp_path), producer="decline",
+                          agent="alpha", sid="sid-1")
+    assert rc == 0, err
+    assert "--outcome-note-file" not in _row(rows, RWG)["argv"]
+    assert not left.exists()
+
+
+def test_a_residual_refusal_on_a_note_the_file_does_not_supply_names_the_file(tmp_path):
+    """Both readings of a --narrative-file that is not the note: a stored note that blocks it, and a
+    file that is missing. The refusal says which one, as it does for the other note gates."""
+    rc, rows, err = _wire(tmp_path, rwg=3, narrative=_narrative(tmp_path), stored_note="a stored note")
+    assert rc == 1 and "Your --narrative-file was not used: g-999-01 already holds an outcome_note" in err, err
+    absent = (tmp_path / "absent.md").as_posix()
+    rc, rows, err = _wire(tmp_path, rwg=3, narrative=absent)
+    assert rc == 1 and f"Your --narrative-file was not read: {absent} is missing or empty" in err, err

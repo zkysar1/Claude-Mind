@@ -41,6 +41,7 @@ The LLM reads ranked output and applies Phase 2.5 metacognitive assessment.
    directive_boost:      cross-agent priority from directives   (weight: 1.5)
    opportunity_boost:    1.0 discovery_type=opportunity, 0.5 idea-class (weight: 0.5; g-115-2525)
    critical_blocker_surface: surface a high-downstream-unlock bottleneck goal (weight: 1.2; g-305-07)
+   compaction_primer_bonus: 1.0 routine / 0.5 short (est <= 300 s) goal while the REDUCER's boundary primer is armed, else 0 (weight: 1.0 seed; absent from a live meta = off; g-353-144)
    user_signal_boost:    user-signal detection (e.g. silent_48h) boost        (weight: 1.2)
    handoff_bonus:        cross-agent handoff routing (raw value IS the bonus)  (weight: 1.0)
    role_affinity:        per-agent work_class preference                       (weight: 1.0)

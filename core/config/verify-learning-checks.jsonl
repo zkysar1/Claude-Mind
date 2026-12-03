@@ -6094,7 +6094,7 @@
 {"k": "bash_named", "raw": "   Bash (tests-pass): test -f core/tests/gates/test_post_state_update_metric_gate.py && { O=$(py -3 -m pytest core/tests/gates/test_post_state_update_metric_gate.py -o addopts= 2>&1); rc=$?; if [ \"$rc\" -eq 0 ] && printf '%s' \"$O\" | grep -qE '[0-9]+ passed'; then echo \"PASS: PMG regression suite green (rc=0, tests executed)\"; else echo \"FAIL: PMG regression suite red, empty (no tests ran) or the file is missing (pytest rc=$rc)\"; printf '%s\\n' \"$O\" | tail -15; fi; } || echo \"FAIL: regression suite red or test file missing\"\n", "s": 0, "x": "PU2", "i": "tests-pass"}
 {"k": "prose", "raw": "\n", "s": 0, "x": "PU2"}
 {"k": "check", "raw": "   Check: `.claude/skills/aspirations-consolidate/SKILL.md` queries both candidate types side-by-side (preserves compound-backlog visibility — distill-only would hide composite debt)\n", "s": 0, "x": "PU2"}
-{"k": "check", "raw": "   Check: `.claude/skills/aspirations/SKILL.md` Phase 8.8 reads maintenance cadence via `tree-read.sh --maintenance` (NOT via `wm-read.sh` — the WM mirror was removed under Option A)\n", "s": 0, "x": "PU2"}
+{"k": "check", "raw": "   Check: `core/config/aspirations-loop-digest.md` Phase 8.8 reads maintenance cadence via `tree-read.sh --maintenance` (NOT via `wm-read.sh` — the WM mirror was removed under Option A)\n", "s": 0, "x": "PU2"}
 {"k": "check", "raw": "   Check: `.claude/skills/aspirations/SKILL.md` Phase -1.4 graceful-stop triggers on `stop-requested` signal only (written exclusively by `/stop`; budget pressure handled by zone-based soft degradation, not hard stop)\n", "s": 0, "x": "PU2"}
 {"k": "prose", "raw": "\n", "s": 0, "x": "PU2"}
 {"k": "why", "raw": "   # Stop-invariant + no-phantom-read invariants (session-49, 2026-04-18)\n", "s": 0, "x": "PU2"}
@@ -10124,7 +10124,7 @@
 {"k": "why", "raw": "   # aspirations-state-update Step 8.77: suppress_user_push read with\n", "s": 1, "x": "CG"}
 {"k": "why", "raw": "   # kill-switch documentation comment block (user invokes manually, no\n", "s": 1, "x": "CG"}
 {"k": "why", "raw": "   # programmatic writer by design)\n", "s": 1, "x": "CG"}
-{"k": "bash_bare", "raw": "   Bash: grep -q 'wm-read.sh suppress_user_push' .claude/skills/aspirations-state-update/SKILL.md && grep -q 'user-only mute' .claude/skills/aspirations-state-update/SKILL.md && echo \"PASS: Step 8.77 suppress_user_push read + kill-switch documentation intact\" || { echo \"FAIL: aspirations-state-update Step 8.77 lost suppress_user_push read or kill-switch documentation\"; false; }\n", "s": 1, "x": "CG"}
+{"k": "bash_bare", "raw": "   Bash: grep -q 'wm-read.sh suppress_user_push' core/config/state-update-audit-digest.md && grep -q 'User-only mute' core/config/state-update-audit-digest.md && echo \"PASS: Step 8.77 suppress_user_push read + kill-switch documentation intact\" || { echo \"FAIL: aspirations-state-update Step 8.77 lost suppress_user_push read or kill-switch documentation\"; false; }\n", "s": 1, "x": "CG"}
 {"k": "prose", "raw": "\n", "s": 1, "x": "CG"}
 {"k": "why", "raw": "   # S49.3: Scripts-referenced gate — every non-helper .sh/.py in core/scripts/\n", "s": 1, "x": "CG"}
 {"k": "why", "raw": "   # must be referenced by a SKILL.md, config, rule, settings, or other script\n", "s": 1, "x": "CG"}

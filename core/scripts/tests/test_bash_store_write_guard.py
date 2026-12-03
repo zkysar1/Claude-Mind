@@ -712,3 +712,57 @@ def test_hook_is_registered_on_the_bash_matcher():
         for h in entry["hooks"]
     ]
     assert any(c.endswith("core/scripts/bash-store-write-guard.sh") for c in bash_hooks)
+
+
+# --- P7 review (2026-12-01): the files an owner-ask cite reads --------------------------
+# One writer each, never a tool (_owner_proof_paths.py). Refused even with the override, and
+# a read of them is never a refused parse.
+
+P7_WRITES = [
+    "echo x > agents/alpha/sessions/s1/owner-prompts.jsonl",
+    "printf '{}' > booking/booking.json",
+    "sed -i 's/a/b/' booking/booking.json",
+    'cat > "$INBOUND_SPOOL_ROOT/env-1/inbound/2026-r.json" <<EOF\n{}\nEOF',
+    "rm ${INBOUND_SPOOL_ROOT}/env-1/processing/r.json",
+    "py -3 -c \"open('booking/booking.json','w').write('{}')\"",
+]
+
+
+@pytest.mark.parametrize("cmd", P7_WRITES)
+def test_a_write_to_an_owner_ask_proof_file_is_refused_even_with_the_override(cmd):
+    for c in (cmd, "STORE_WRITE_GUARD_OVERRIDE=1 " + cmd):
+        decision, reason = run(c)
+        assert decision == "deny", c
+        assert reason.startswith("owner-ask proof write refused"), reason
+        assert "STORE_WRITE_GUARD_OVERRIDE" not in reason
+
+
+def test_a_spool_record_named_through_the_configured_root_is_refused(tmp_path):
+    root = (tmp_path / "inbound-spool").as_posix()
+    env = dict(os.environ, PROJECT_ROOT=str(ROOT), INBOUND_SPOOL_ROOT=root)
+    cases = ((f"cp r.json {root}/env-1/inbound/2026-r.json", "deny"),
+             ("mv /x/inbound-spool/e/processed/a.json /x/inbound-spool/e/failed/a.json", "deny"),
+             ("echo x > data/processed/foo.json", "allow"),
+             (f"ls {root}/env-1/processed > /tmp/l.txt", "allow"))
+    # a spool root under a temp path is still the spool: the temp exemption is for store copies
+    tmp_root_env = dict(env, INBOUND_SPOOL_ROOT="/tmp/inbound-spool")
+    cases = [(c, w, env) for c, w in cases] + [
+        ("cp r.json /tmp/inbound-spool/e/inbound/r.json", "deny", tmp_root_env)]
+    for cmd, want, env in cases:
+        proc = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True,
+                              input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                              env=env, timeout=30)
+        got = "deny" if '"deny"' in proc.stdout else "allow"
+        assert got == want, (cmd, proc.stdout)
+
+
+def test_reading_an_owner_ask_proof_file_is_never_a_refused_parse():
+    for cmd in ('cat agents/alpha/sessions/s1/owner-prompts.jsonl | py -3 -c "import sys; print(sys.stdin.read())"',
+                "py -3 -c \"import json; print(json.load(open('booking/booking.json')))\"",
+                'grep -c directive "$INBOUND_SPOOL_ROOT/env-1/processed/r.json"'):
+        assert run(cmd) == ("allow", ""), cmd
+
+
+def test_every_owner_ask_proof_key_names_its_one_writer():
+    assert _mod._OWNER_PROOF_KEYS <= set(_mod.WRITER_FOR)
+    assert "owner-prompts.jsonl" in _mod.GOVERNED_BASENAMES

@@ -683,7 +683,7 @@ State persists via the `loop_state` WM slot.
 - **Goal selection algorithm**: `core/config/goal-selection-algorithm.md`
 - **Stop/skip conditions**: `Bash: load-stop-skip-conditions.sh` → `core/config/stop-skip-conditions.md`
 - **Execute protocol**: `Bash: load-execute-protocol.sh` → `core/config/execute-protocol-digest.md`
-- **Single-iteration loop body**: `Bash: load-loop-digest.sh` → `core/config/aspirations-loop-digest.md` (~112 lines — reloaded every LOOP_CONTINUE instead of the full body)
+- **Single-iteration loop body**: `Bash: load-loop-digest.sh` → `core/config/aspirations-loop-digest.md` (reloaded every LOOP_CONTINUE instead of the full body)
 - **Output format**: `core/config/status-output.md`
 - **State update protocol**: Defined in /aspirations-state-update
 

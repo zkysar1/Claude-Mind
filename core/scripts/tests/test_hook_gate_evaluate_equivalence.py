@@ -29,6 +29,7 @@ from _runtime_bash import bash_cmd  # noqa: E402  (guard-580: never bare "bash")
 from test_bare_bash_authoring_gate_telemetry import CLEAN_CMD, DENY_CMD  # noqa: E402
 from test_embedded_block_predicate import BRAVO, ECHO, FOXTROT  # noqa: E402
 from test_full_suite_no_change_deny import LAUNCH, WORKER, _commit, _git  # noqa: E402
+from test_post_recovery_edit_gate_worker import IN_SCOPE_FILE, _stage  # noqa: E402
 from test_silent_zero_gate import FOUNDING, SHAPE_FOUNDING  # noqa: E402
 from test_xtrace_credential_gate import _kit, _tree  # noqa: E402
 
@@ -353,6 +354,33 @@ def test_the_suite_refusal_reads_the_env_it_is_given(tmp_path):
     gate = _load(SUITE)
     assert _decision(gate.evaluate(payload, {"PROJECT_ROOT": repo})) == "deny"
     assert _decision(gate.evaluate(payload, {})) == "allow"
+
+
+def test_the_recovery_refusal_is_the_same_on_all_three_paths(tmp_path):
+    # The gate finds its checkout from its own file, so the refusing case needs a staged copy: a crashed reducer's.
+    root, sid = _stage(tmp_path)
+    payload = {"tool_name": "Edit", "session_id": sid,
+               "tool_input": {"file_path": str(root / IN_SCOPE_FILE), "old_string": "x = 0", "new_string": "x = 1"}}
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("MIND_", "WORLD_", "META_", "PROJECT_ROOT"))}
+    driver = ("import importlib.util, json, os, sys\n"
+              "sys.path.insert(0, os.path.dirname(sys.argv[1]))\n"
+              "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"
+              "gate = importlib.util.module_from_spec(spec)\n"
+              "spec.loader.exec_module(gate)\n"
+              "print(json.dumps(gate.evaluate(json.load(sys.stdin), os.environ)))\n")
+
+    def run(argv):
+        proc = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True,
+                              cwd=str(root), env=clean, timeout=120)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    gate = root / "core" / "scripts" / f"{RECOVERY}.py"
+    judged = run([sys.executable, "-c", driver, str(gate)])
+    assert judged[0] == 0, judged[2][-600:]
+    got = tuple(json.loads(judged[1].strip().splitlines()[-1]))
+    assert _decision(got) == "deny", got
+    assert got == run([sys.executable, str(gate)])
+    assert got[:2] == run(bash_cmd(str(gate.with_suffix(".sh"))))[:2]
 
 
 def test_the_citation_refusal_reads_the_env_it_is_given():

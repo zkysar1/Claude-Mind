@@ -127,7 +127,10 @@ def test_a_mode_that_dispatches_nothing_creates_no_pinned_dir(mode, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("sig,rc", [(signal.SIGTERM, 143), (signal.SIGHUP, 143), (signal.SIGINT, 130)])
+# Windows has no SIGHUP, and decorator arguments run at import: a bare signal.SIGHUP here
+# aborts collection of this file and of the whole chunk it runs in (guard-7328).
+@pytest.mark.parametrize("sig,rc", [(signal.SIGTERM, 143), (getattr(signal, "SIGHUP", None), 143),
+                                    (signal.SIGINT, 130)])
 def test_a_signalled_run_still_removes_the_pinned_dir(sig, rc, tmp_path):
     live, probe, runner_tmp, out = _setup(tmp_path)
     proc = subprocess.Popen([BASH, RUNNER.as_posix(), "--files", probe.as_posix()], text=True,

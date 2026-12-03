@@ -345,8 +345,10 @@ housekeeping_tick:
   future_clock_window_hours: 24         # lane M: diary rows and grooming-ledger notes written this
                                         # recently are scanned for a clock time typed shortly after
                                         # the row's own timestamp (future-clock-scan.py). A flag
-                                        # files ONE deduped Investigate carrying the rows, in
-                                        # shadow too. 0 turns it off.
+                                        # files ONE deduped Investigate per feed carrying that
+                                        # feed's rows, in shadow too: a diary flag once per box,
+                                        # a ledger flag once for the fleet (). 0 turns
+                                        # it off.
   scratch_leak_window_hours: 24         # lane L: files written this recently where session
                                         # scratch may no longer land (sessions/<SID>/scratch,
                                         # session/scratch, the harness scratchpad) file ONE
@@ -1994,6 +1996,15 @@ deadline_floor:
   priorities:               # which priorities are held. The filer's scope said HIGH; the MEDIUM instance (a resolver goal at 445 of 2,901) is why MEDIUM is in. Narrow it here, not in code
     - HIGH
     - MEDIUM
+
+# --- PROTECT-CLASS FLOOR (, Runway Plan v4 step 4) ---
+# Post-scoring pass (apply_protect_floor in goal-selector.py): a goal carrying the protect_class field is lifted to at
+# least the pool_percentile-th score of the goals that do not, after the deadline floor and before the sort. The plan's 98
+# protected goals sit in 7 classes, 38 of them outside the five lanes that keep a boost, so protection is a tag the scorer reads.
+# Pool-relative, so it follows re-weighting. Boost-only, and inert for a goal with no protect_class.
+protect_floor:
+  enabled: true
+  pool_percentile: 0.75     # a tagged goal is kept in the top quarter of the untagged pool; 0 turns the lift into a no-op, 1 pins it to the pool's top
 
 # --- PRODUCTIVITY SELF-STOP GATE (Item 2) ---
 # Composite productivity score computed at end of each iteration (via

@@ -155,6 +155,15 @@ criteria:
     sparse_by_design: true
     notes: "handoff_to is sparse-by-design (only filed when one agent routes work to another), but distinct < 2 means routing is one-way only — legitimate finding (e.g., bravo→alpha works but alpha→bravo is missing a writer)."
 
+  - id: compaction_primer_bonus
+    weight_key: compaction_primer_bonus
+    fields_read:
+      - { path: outcome_class,     source: goal, role: discriminator }
+      - { path: estimated_seconds, source: goal, role: discriminator }
+    discriminability_floor: 0.0
+    sparse_by_design: true
+    notes: "g-353-144 unit 2. Fires only on the REDUCER while its boundary-primer flag (session/compaction-primer.json, read through compaction_primer.live_flag) is armed, so the recommender's coverage read says nothing about whether it moves a ranking. The two fields are sparse by design: measured 2026-11-26 over 1,551 open goals, outcome_class on 9.7% (routine 85, deep 66; every routine row is recurring) and estimated_seconds on 4.7% (25th percentile 300 s). A weight absent from the live meta means the term is off."
+
   # ─── Discriminator fields where coverage matters ───────────────────────
 
   - id: user_signal_boost

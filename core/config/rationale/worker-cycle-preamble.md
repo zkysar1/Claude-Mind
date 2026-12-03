@@ -65,6 +65,28 @@ which is the bound the directive itself sets. Note guardrails-read.sh has NO
 the directive names is served by re-reading the whole-corpus one-line index —
 which is exactly what --summary already is.
 
+THE BINDING COST IS BYTES, NOT SECONDS (2026-12-01, the delta now exists). The 0.15s above
+is wall-clock time. For a worker with a 131k-token window the cost that binds is context:
+measured 2026-12-01 on the alpha world, the recency half printed 106,519 B on every
+re-entry (guardrail id index 77,415 B, the ten newest reasoning-bank entries 29,104 B),
+and a worker re-enters after every compaction as well as after every unit. Over the
+72 h window ending 2026-12-01T01:30Z, the 131k-window worker claims handed back with no
+progress written had a median of 6 compactions per claim; the claims that closed had 1.
+Both reads now run as session deltas through one call, core/scripts/light-prime-recency.sh
+(session_seen.py keeps a per-session ledger of the ids shown; the filter sits in that
+composition because a daemon-only reader never runs a python script, per
+no-python-cli-fallback.md): the whole read the first time a session reads it, then only
+the entries added since, under a line that names what was left out and how to read it
+again. The guardrail read prints the CRITICAL core in full on every call, because a
+compaction can remove it and nothing in that read can see one. Measured the same day, a
+later re-entry printed 27,245 B (26,897 + 348) instead of 106,519 B. The directive's
+freshness is unchanged: every re-entry still shows every entry added since the one
+before. What a compaction removes now stays removed until the Body asks for it again,
+which the observer re-prime (g-115-6125) already accepted for the id index; the
+manifest's id-coverage floor holds per session, and nothing is dropped silently, the
+failure rb-5445 names for a slice. The ledgers are session files beside light-prime-done:
+no store write, no counter, no working-memory change.
+
 The skill's `measured unit gaps of 15-92 min` phrase is ALSO a test anchor:
 `test_stranded_claim_sweep.py::test_worker_cycle_gap_figure_still_matches_its_source`
 derives a carrier-freshness window from it, which is why that phrase stayed

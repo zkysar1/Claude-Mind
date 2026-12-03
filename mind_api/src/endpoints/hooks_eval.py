@@ -72,7 +72,7 @@ import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..agent_paths import AGENTS_PARENT_DIR, assert_not_cruft
 
@@ -760,8 +760,8 @@ def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
 # Each of these gates puts its verdict in evaluate(payload, env), and its main() is finish(evaluate(..., os.environ))
 # (hook_helpers), so what the script prints for a call is that function's return value. The handler calls the same
 # function: there is no second implementation to drift. Listed are gates that read only the payload and modules
-# shipped beside them. A gate that reads the caller's environment, files or repository needs the caller's process
-# and is not listed; _NoCallerEnv turns any environment read by a listed gate into a decline, so one that starts to
+# shipped beside them, and (_FILE_GATES) the file the call names by absolute path. A gate that reads the caller's environment
+# or repository needs the caller's process and is not listed; _NoCallerEnv turns any environment read by a listed gate into a decline, so one that starts to
 # read it goes back to the script instead of being judged on an empty environment.
 #
 # Declined (409, the launcher then runs the script, which fails open or closed as it always has): the gate could not
@@ -770,8 +770,32 @@ def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
 # The daemon serves the code it loaded: these gate files and hook_helpers are in mind-api-code-changed.sh's list
 # (their predicates are underscore modules, already covered), so a commit or merge that touches one recycles it.
 
+# Gates that also read the file the call names, by the absolute path in the payload, on this box's disk (class A of
+# plan section 64): none reads the environment (_NoCallerEnv would decline one that began to). A call whose file_path is
+# not an absolute path is declined, because the daemon's working directory is not the caller's and the script would
+# resolve the same string against its own.
+_FILE_GATES = ("tree-yaml-validate-gate", "marker-placement-gate", "rule-vs-convention-gate")
+
+# A gate that reads PROJECT_ROOT, and only that, from its environment (u21): it is handed the daemon's project root for a
+# file under that root and declines a file outside it, since the script's own PROJECT_ROOT could then be another checkout.
+# Any other name still raises, so a gate that starts to read one goes back to the script.
+_ROOT_ENV_GATES = ("session-manifest-write-gate-hook",)
+
+# A gate that also reads MIND_AGENT (u24): bash-path-resolution-hook. The agent is the envelope's. The gate's verdict on a write
+# target outside the project root depends on this process's temp dir (_path_roots reads TMPDIR through tempfile), which only
+# the calling process has, so a call with such a target is declined; a relative target or one under the root is judged here.
+_BASH_PATH_GATES = ("bash-path-resolution-hook",)
+
+# A gate that reads the bound agent's state files and no environment (u30): post-recovery-edit-gate resolves the agent from the
+# payload's session id, takes its root from its own file's location, and appends an audit row when an override is accepted. A
+# call is declined when its file is not an absolute path under the daemon's project root (the script's checkout may differ, and a
+# relative path resolves against the caller's cwd), or when the proposed content carries the override token (the daemon would
+# append the row and the script would then run again and append it twice).
+_STATE_GATES = ("post-recovery-edit-gate",)
+_OVERRIDE_TOKEN = "POST_RECOVERY_EDIT_OVERRIDE="
+
 _GATE_HOOKS = ("embedded-block-extraction-gate", "gradle-tests-gate", "mutation-proof-hand-roll-gate",
-               "silent-zero-gate", "trailing-echo-exit-gate")
+               "silent-zero-gate", "trailing-echo-exit-gate") + _FILE_GATES + _ROOT_ENV_GATES + _BASH_PATH_GATES + _STATE_GATES
 
 
 class _NeedsCallerEnv(Exception):
@@ -791,7 +815,26 @@ class _NoCallerEnv(Mapping):
         raise _NeedsCallerEnv("the whole environment")
 
 
+class _ProjectRootEnv(_NoCallerEnv):
+    """_NoCallerEnv that answers PROJECT_ROOT, the one name _ROOT_ENV_GATES read, and MIND_AGENT when it is given one."""
+
+    def __init__(self, root: str, agent: Optional[str] = None):
+        self._root = root
+        self._agent = agent
+
+    def __getitem__(self, key):
+        if key == "PROJECT_ROOT":
+            return self._root
+        if key == "MIND_AGENT" and self._agent is not None:
+            return self._agent
+        raise _NeedsCallerEnv(key)
+
+    def get(self, key, default=None):
+        return self[key]
+
+
 _gate_evaluators: Dict[str, Callable] = {}
+_gate_modules: Dict[str, Any] = {}
 _gate_load_lock = threading.Lock()
 
 
@@ -807,13 +850,71 @@ def _gate_evaluator(name: str) -> Callable:
                 spec = importlib.util.spec_from_file_location("_hook_gate_" + name.replace("-", "_"), path)
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
+                _gate_modules[name] = module
                 evaluate = _gate_evaluators[name] = module.evaluate
     return evaluate
+
+
+def _names_a_relative_file(payload) -> bool:
+    """True when the call's file_path is set and is not an absolute path (a non-dict tool_input names none)."""
+    tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
+    if not isinstance(tool_input, dict):
+        return False
+    file_path = tool_input.get("file_path")
+    if file_path is None or file_path == "":
+        return False
+    return not (isinstance(file_path, str) and os.path.isabs(file_path))
+
+
+def _names_a_file_outside(payload, root: str) -> bool:
+    """True when the call's file_path is an absolute str that is not under root (the script's checkout may differ)."""
+    if not isinstance(payload, dict) or payload.get("tool_name") not in ("Write", "Edit", "MultiEdit"):
+        return False                                 # the gate passes every other tool before it reads a path
+    tool_input = payload.get("tool_input")
+    file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if not isinstance(file_path, str) or not os.path.isabs(file_path):
+        return False
+    return not file_path.startswith(root.rstrip("/") + "/")
+
+
+def _bash_targets_leave_the_root(payload, root: str) -> bool:
+    """True when a write target of the Bash command is not a plain relative path or a path under root. Such a target's verdict
+    reads the temp dir of the process that runs the hook (tilde and variables resolve there too), so the script judges it.
+    A command the gate's own parser cannot read is declined as well."""
+    tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
+    cmd = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(cmd, str) or not cmd:
+        return False
+    _gate_evaluator("bash-path-resolution-hook")
+    for _verb, target in _gate_modules["bash-path-resolution-hook"].extract_targets(cmd):
+        if not isinstance(target, str) or "$" in target or target.startswith(("~", "\\")) or ":" in target[:3]:
+            return True
+        if target.startswith("/") and not target.startswith(root.rstrip("/") + "/"):
+            return True
+    return False
 
 
 def _gate_pre_tool(name: str) -> Callable:
     def handler(ctx, env: dict) -> Optional[Result]:
         try:
+            if name in _FILE_GATES and _names_a_relative_file(env["payload"]):
+                return None
+            if name in _STATE_GATES:
+                if _names_a_relative_file(env["payload"]) or _OVERRIDE_TOKEN in json.dumps(env["payload"]):
+                    return None
+                if _names_a_file_outside(env["payload"], str(ctx.paths.project_root)):
+                    return None
+                return _gate_evaluator(name)(env["payload"], _NoCallerEnv())
+            if name in _BASH_PATH_GATES:
+                root = str(ctx.paths.project_root)
+                if _bash_targets_leave_the_root(env["payload"], root):
+                    return None
+                return _gate_evaluator(name)(env["payload"], _ProjectRootEnv(root, env["agent"]))
+            if name in _ROOT_ENV_GATES:
+                root = str(ctx.paths.project_root)
+                if _names_a_file_outside(env["payload"], root):
+                    return None
+                return _gate_evaluator(name)(env["payload"], _ProjectRootEnv(root))
             return _gate_evaluator(name)(env["payload"], _NoCallerEnv())
         except (Exception, SystemExit):     # a gate exits on a failed import; the script owns every failure
             return None

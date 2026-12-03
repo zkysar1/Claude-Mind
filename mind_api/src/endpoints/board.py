@@ -387,6 +387,12 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     if not channel:
         return Response.error(400, "missing_param",
                               "query parameter 'channel' is required")
+    # A read takes the same channel rule as a post (P7 review, 2026-12-01): one path
+    # segment, so a read can never open, or mark_read=1 append beside, a file outside
+    # board/.
+    why = _board_paths.channel_refusal(channel)
+    if why:
+        return Response.error(400, "invalid_channel", why)
 
     ch_path = _channel_path(ctx, channel)
     # Refresh the two segments that still take appends BEFORE enumerating, so a
