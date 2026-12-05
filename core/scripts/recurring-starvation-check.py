@@ -75,12 +75,19 @@ on identical inputs, g-115-817's rank swung 4 -> 56 -> 8, because
 exploration_noise makes rank a per-run sample rather than a property of the
 goal. `lastAchievedAt` vs interval is noise-free.
 
-Basis samples are read fleet-wide (every agent dir), which diverges from the
-per-agent twins (cargo-cult-detector._recent_actual_cadence reads only the
-bound agent's diary). Reason: a WORLD recurring goal is closed by whichever
+Basis samples for a WORLD recurring goal are read fleet-wide (every agent dir),
+which diverges from the per-agent twins (cargo-cult-detector._recent_actual_cadence
+reads only the bound agent's diary). Reason: a world goal is closed by whichever
 agent picks it, so a single agent's history systematically undercounts samples
 and biases the basis DOWN toward the raw interval — i.e. toward firing MORE.
 Fleet-wide is the conservative direction for something that files goals.
+
+An AGENT-queue goal takes its samples from its owner alone (g-115-8567). Agent
+queue ids are allocated per queue, so every agent has its own g-001-NN and the
+fleet pool answers about OTHER goals with the same id: measured 2026-12-05 on
+alpha, 8 of 9 sampled agent-queue goals took a 5-sample window made entirely of
+another agent's records, so the basis judging alpha's g-001-10 was 50.4h where
+alpha's own samples read 14.8h.
 
 Report-only by default. `--apply` files at most `--max-file` Unblock goals per
 run (default 1), highest overdue-ratio first, deduplicated on the EXACT
@@ -238,8 +245,15 @@ def _read_source_lines(path: Path, backend, stats: dict | None = None) -> list |
 
 
 def _load_break_actuals(agents_root: Path | None = None,
-                        stats: dict | None = None) -> dict:
+                        stats: dict | None = None,
+                        by_agent: dict | None = None) -> dict:
     """{goal_id: [actual_elapsed_hours, ...]} across every agent's sources.
+
+    The pooled map answers for WORLD goals only. When ``by_agent`` is passed it
+    is filled as {agent_dir_name: {goal_id: [...]}}, the same records kept apart
+    by the queue they belong to: an agent-queue goal id names a different goal in
+    every agent's queue, so scan() judges one on its owner's samples
+    (g-115-8567).
 
     Fail-open per-file and per-line: an unreadable source or a corrupt line
     contributes nothing rather than aborting the sweep. Missing samples only
@@ -297,6 +311,9 @@ def _load_break_actuals(agents_root: Path | None = None,
             val = rec.get("actual_elapsed_hours")
             if gid and isinstance(val, (int, float)) and val > 0:
                 out.setdefault(gid, []).append(float(val))
+                if by_agent is not None:
+                    by_agent.setdefault(adir.name, {}).setdefault(
+                        gid, []).append(float(val))
     return out
 
 
@@ -448,8 +465,15 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
     # than swallowed ( defect 3). An injected `breaks` (unit tests)
     # bypasses the loader, so source counts stay 0 — which is why the caveat
     # below keys on `> 0` and never on `== 0`.
-    break_actuals = (breaks if breaks is not None
-                     else _load_break_actuals(stats=stats))
+    # : the fleet pool answers for world goals only. The agent source
+    # below is the BOUND agent's own queue (_sources), whose ids repeat in every
+    # other agent's queue, so it is judged on the bound agent's own samples.
+    if breaks is not None:
+        break_actuals = own_actuals = breaks
+    else:
+        by_agent: dict = {}
+        break_actuals = _load_break_actuals(stats=stats, by_agent=by_agent)
+        own_actuals = by_agent.get(os.environ.get("MIND_AGENT", "").strip(), {})
 
     for source in _sources():
         for asp in _read_active(source):
@@ -511,7 +535,9 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
                           f"this sweep (not a clean result)", file=sys.stderr)
                     continue
 
-                p50 = _recent_actual_p50(goal.get("id", ""), break_actuals)
+                p50 = _recent_actual_p50(
+                    goal.get("id", ""),
+                    own_actuals if source == "agent" else break_actuals)
                 basis_h = float(interval)
                 basis_reason = "interval"
                 # basis_reason="interval" covers TWO cases a reader must not

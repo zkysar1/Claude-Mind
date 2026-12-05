@@ -739,12 +739,12 @@ Thresholds from `core/config/tree.yaml` `pruning` section.
 
       Before taking the fork, CHECK est_tokens. This arm's trigger is PROACTIVE
       and splitting an under-cap node is a net harm (guard-2006 / rb-5894):
-        - est_tokens >= 26413        -> over cap for certain: take the FORK below.
+        - est_tokens >= 28369        -> over cap for certain: take the FORK below.
         - est_tokens <  25000        -> readable in one Read: the arm's "too big to
           Read" premise is FALSE for it. Do NOT do structural surgery — fall
           through to the 2.a coherence gate and let it distill on merit or mark
           `maintain_exempt`.
-        - 25000 <= est_tokens < 26413 -> UNKNOWN, not over. Re-measure with a real
+        - 25000 <= est_tokens < 28369 -> UNKNOWN, not over. Re-measure with a real
           tokenizer, or treat as under (conservative for a destructive-shaped op).
 
       THE FORK IS THE ROUTE — do not shorten this to "call split-overcap". Its
@@ -756,7 +756,7 @@ Thresholds from `core/config/tree.yaml` `pruning` section.
         - NO natural partition key, OR cross-cutting content sits NESTED inside
           one partition -> that is a DISTILL, not a split: `/tree distill`, STOP.
       A leaf with 0 children normally takes this second branch.
-      # Rationale (WHY the regroup arm is dormant, WHY the floor is 26413, WHY
+      # Rationale (WHY the regroup arm is dormant, WHY the floor is 28369, WHY
       # the fork may not be shortened): core/config/rationale/tree-distill-routing.md
    a. COHERENCE GATE (rb-94 / guard-896): body-read the candidate FIRST. If it
       coheres as one tight document flagged purely by low retrieval (niche, not

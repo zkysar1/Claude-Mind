@@ -481,3 +481,78 @@ def test_the_real_shard_reader_asks_the_store_of_record(monkeypatch):
     monkeypatch.setattr(_team_state, "read_shard_authoritative_with_provenance", _boom)
     row, prov = fake.real_read_holder_shard("agent-x")
     assert row is None and prov.startswith("error: OSError")
+
+
+# --- the own-session branch applies the same body hold () -------------
+# A run whose MIND_SID is unset (the injecting hook fails open on a timeout) cannot
+# tell another session from its own, so every claim takes the own-session branch,
+# whose in_flight test reads reducer rows only. A worker Body writes in_flight_bodies,
+# so a Body mid-unit read as abandoned there (2026-12-01 01:52: a 271-minute claim
+# released with no liveness check). The same holds when the holder sid equals the
+# run's (a delegate runs on its parent's sid, rb-102393).
+
+
+def test_unset_local_sid_keeps_a_live_body_whose_row_names_the_goal(
+        tmp_agent, monkeypatch, capsys):
+    mod, fake = _setup(monkeypatch, tmp_agent)
+    monkeypatch.delenv("MIND_SID", raising=False)
+    _row_names(fake, PEER, GOAL)
+    fake.board_posts = [_noise()]
+
+    summary = _run_main(mod, APPLY, capsys)
+
+    assert summary["released"] == 0 and _releases(fake) == []
+    assert (summary["own_body_hold_checks"], summary["kept_own_body_hold"]) == (1, 1)
+    assert summary["goal_evidence_checks"] == 0, "the foreign-branch split stays exact"
+    rec = summary["stranded"][0]
+    assert rec["verdict"] == "kept" and rec["body_carrier"]["verdict"] == "fresh-correct"
+    assert rec["goal_evidence"]["kind"] == "row"
+    assert "own-branch body hold" in rec["reason"] and "its own sid is unset" in rec["reason"]
+    assert f"in_flight_bodies row for sid={PEER[:8]} names {GOAL}" in rec["reason"]
+
+
+def test_holder_sid_equal_to_this_runs_keeps_a_live_body_whose_row_names_the_goal(
+        tmp_agent, monkeypatch, capsys):
+    """A delegate (or the Body itself) sweeping with the holder's own sid."""
+    mod, fake = _setup(monkeypatch, tmp_agent)
+    monkeypatch.setenv("MIND_SID", PEER)
+    _row_names(fake, PEER, GOAL)
+    fake.board_posts = [_noise()]
+
+    summary = _run_main(mod, APPLY, capsys)
+
+    assert summary["released"] == 0 and summary["kept_own_body_hold"] == 1
+    assert f"its own sid is {PEER[:8]}" in summary["stranded"][0]["reason"]
+
+
+def test_unset_local_sid_releases_a_body_whose_carrier_is_stale(
+        tmp_agent, monkeypatch, capsys):
+    """NEGATIVE CONTROL: a dead Body's carrier goes stale, so its claim goes back
+    even though its row still names the goal (the keep cannot freeze a claim)."""
+    mod, fake = _setup(monkeypatch, tmp_agent, carrier_age=60.0)
+    monkeypatch.delenv("MIND_SID", raising=False)
+    _row_names(fake, PEER, GOAL)
+    fake.board_posts = [_noise()]
+
+    summary = _run_main(mod, APPLY, capsys)
+
+    assert summary["released"] == 1 and len(_releases(fake)) == 1
+    assert (summary["own_body_hold_checks"], summary["kept_own_body_hold"]) == (1, 0)
+    assert summary["stranded"][0]["body_carrier"]["verdict"] == "stale"
+    body = _board_posts(fake)[0]["body"]
+    assert "Liveness checks that did not keep it: body carrier stale" in body
+
+
+def test_unset_local_sid_releases_a_live_body_whose_row_names_another_goal(
+        tmp_agent, monkeypatch, capsys):
+    """NEGATIVE CONTROL: alive is a fact about the session; without its row naming
+    THIS goal the own branch releases as before."""
+    mod, fake = _setup(monkeypatch, tmp_agent)
+    monkeypatch.delenv("MIND_SID", raising=False)
+    _no_row(fake)
+    fake.board_posts = [_noise()]
+
+    summary = _run_main(mod, APPLY, capsys)
+
+    assert summary["released"] == 1 and summary["kept_own_body_hold"] == 0
+    assert summary["own_body_hold_checks"] == 1

@@ -345,6 +345,7 @@ def test_an_entry_saved_while_another_command_ran_survives(agent_cache, monkeypa
     calls = []
 
     def run(cmd, **kw):
+        cmd = cmd[-1] if isinstance(cmd, list) else cmd  # Windows hands subprocess.run [git-bash, "-c", command]
         calls.append(cmd)
         if cmd == a:
             predicate.evaluate(_pc(cache_ttl_minutes=60, command=b))

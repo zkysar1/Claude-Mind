@@ -110,6 +110,51 @@ window is shorter than its caller's cadence is blind for the rest). So the scan 
 - The directive reuses the `— ESCALATION REQUIRED (g-` headline, so the one predicate in
   `worker-loop/SKILL.md` Phase -0.3 covers it beside the merge-wedge lanes.
 
+## Why a store that left git on purpose is retired, not fired (g-115-16885)
+
+Moving the loop-written agent stores out of git is one commit that untracks them and ignores them.
+It removes every row of every `experience.jsonl` and every journal day from git at once, which the
+four rules read as the largest stale copy there could be: replayed on a three-commit repo, the
+scan fired `lost=4` on the index and `journal_lines_removed=4` on the day file and exited 1, which
+makes `iteration-push.sh` print its ESCALATION REQUIRED directive on every box. The directive's
+remedy, a restore from the parent, would put the stores back into git.
+
+A removed watched path is therefore retired, counted apart and not examined, when three conditions
+hold, each for its own reason:
+
+- Absent at the commit under scan. Only the commit that REMOVES a path from git is exempt: a stale
+  copy committed while the store was still tracked lost its rows whatever became of the store later.
+- Absent at the tip. A store that is back in the tip tree (forced in, or restored) was not retired,
+  so the commit that removed it is judged as before.
+- Matched by an ignore file the TIP commits. A removal that says nothing about keeping the file out
+  of git is what the rules exist to catch.
+
+Only committed rules count. They are evaluated in a throwaway repo built from the tip's ignore blobs
+(`git ls-tree` for the root file and every file under the agents dir, then `git check-ignore -v -z
+--stdin`, with every GIT_* variable left out of the environment). `.git/info/exclude`, a global
+excludes file and an uncommitted `.gitignore` are properties of one box: a verdict that read them
+would change with the box that scanned, and a box could silence the alarm for itself (rb-2749).
+`-v` names the rule and also prints a negated rule that matched, which leaves the path NOT ignored,
+so those rows are dropped.
+
+The probe fails toward the alarm, because a silent suppression is the dangerous direction of this
+change (guard-2443). When any step cannot run (git fails, the revision does not resolve, check-ignore
+errors) nothing is retired, the removal is judged as a regression as it was before, and a WARN line says
+the retirement check could not run. The revision check carries its own positive control: the first name
+sent to `cat-file --batch-check` is the root tree of the revision, which always exists, so a revision
+that did not resolve (every path would read absent, guard-1420) raises instead of answering. What is
+retired is never silent: the output gains one line with the count and the rules that retired paths, so
+a rule broader than intended shows as a count nobody expected.
+
+What the scan cannot see is whether the store of record holds the rows. That is the coverage line of
+`mirror-health.sh --agent-stores`, and it has to read AGREE for every store before the untracking
+commit lands. The scan only stops mistaking a retirement for a loss.
+
+Cost: one `cat-file --batch-check` per scanned commit, and for a commit that removed paths the tip also
+lacks, one more plus a throwaway repo. Both batch over every path, because the commit that untracks every
+journal day names thousands (`test_untracking_many_days_costs_a_fixed_number_of_git_calls` pins the call
+count). The watched paths are not ignored today, so the code retires nothing until that commit lands.
+
 ## Replay (2026-10-19, `uname -r` 6.8.0-142-generic)
 
 Window 2026-09-19T13:00:38Z to `ad01793f9b`; 3,065 non-merge candidate commits, all
@@ -140,6 +185,9 @@ surfaced), and the "8 of 8 real" adjudication above.
   and rows lost by a sweep that deletes to nowhere (guard-6655) need their own
   pre-run enumeration.
 - A stale copy of only old rows with no counter rollback is counted, not fired.
+- A removal is retired only by the tip's committed ignore rules. A store removed from git and never
+  ignored, or ignored only by a rule one box holds, still fires; and a rule broader than intended
+  retires whatever it matches, visible only as the count in the retired line.
 - The scan runs where `iteration-push.sh` runs and sees what that clone has fetched.
 - A call that exits before the integrate (this session's own suite holds the tree lock, a
   detached HEAD, no upstream ref) does not scan; the next call's `watermark..HEAD` range
@@ -165,3 +213,6 @@ About 6 minutes. The adjudication scripts and both replay outputs are in
   (the window shorter than the cadence)
 - `core/scripts/tests/test_store_regression_check.py` and the `store_regression_scan`
   cases in `core/scripts/tests/test_iteration_push.py`
+- g-115-16885 (`audit-reports/g-115-16885/` in the world store) — the move of the agent stores out
+  of git that this section's retirement handling serves; `mirror-health.sh --agent-stores` is its
+  coverage check

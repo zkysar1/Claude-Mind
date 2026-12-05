@@ -18,7 +18,8 @@ gateway's tier), reads the ledger this one writes and adds its own rows to it. J
 and experience rows are never candidates.
 
   <world>/commons-lane.yaml          per-world config; a real sweep requires it (empty is valid).
-                                     `arm` creates it on an operator's say-so and never replaces one
+                                     `arm` creates it on an operator's say-so and never replaces one;
+                                     `add-term` adds one private term to it and keeps the rest
   <world>/commons-lane-ledger.jsonl  append-only ledger (merge class a: line union)
 
 A real sweep also requires a dial that permits egress (COMMONS_POLICY selective or public):
@@ -358,7 +359,7 @@ def rules_hash(cfg) -> str:
 # ------------------------------------------------------------------------------- arming --
 # Rationale (WHY arming is one narrow verb): core/config/rationale/commons-lane-tick.md
 class ArmRefused(Exception):
-    """`arm` declined, and says why. Nothing was written."""
+    """`arm` or `add-term` declined, and says why. Nothing was written."""
 
 
 def _exists_message(target) -> str:
@@ -426,6 +427,82 @@ def arm(world_dir, *, agent, every_minutes=TICK_DEFAULTS["every_minutes"], categ
             raise RuntimeError(f"{CONFIG_NAME} was written, but what is on disk is not what was composed; "
                                f"read {target} before relying on it")
     return {"path": str(target), "text": text, "config": cfg, "written": bool(write)}
+
+
+# ------------------------------------------------------------------------------ add-term --
+# Rationale (WHY a second narrow verb, and why it only adds): core/config/rationale/commons-lane-tick.md
+def _with_term(current, term):
+    """`(data, config)`: `current`, the parsed YAML of an existing config, with `term` appended to its private terms, and the
+    config that data must read back as; `(None, config)` when the config already holds `term`, which then stays as it is.
+    Nothing here touches a file, and every earlier term is kept as it was written. A term is compared in the form the loader
+    reads it in (NFKC), so one typed decomposed or full-width is the same term. A difference of case is NOT the same term: the
+    screen reads case its own way, and an exact test can only add a redundant term, never skip a name the screen would miss."""
+    try:
+        old = parse_config(current)
+    except ConfigError as exc:      # its text can hold the world's own patterns: say that it refuses and where to read why
+        raise ArmRefused(f"the existing {CONFIG_NAME} is not one the loader accepts, and add-term does not rewrite a config it "
+                         f"refuses: `commons-lane.sh status` prints why, and it is fixed by hand") from exc
+    if term in old["private_terms"]:
+        return None, old
+    data = dict(current or {})
+    data["private_terms"] = [*(data.get("private_terms") or []), term]
+    want = {**old, "private_terms": [*old["private_terms"], term]}
+    if parse_config(data) != want:
+        raise RuntimeError("the composed config does not read back as the config it was composed from; nothing was written")
+    return data, want
+
+
+def add_private_term(world_dir, term, *, write=False) -> dict:
+    """Add one private term to this world's EXISTING CONFIG_NAME; returns {path, config, added, written}.
+
+    Dry unless `write`. Every earlier term and every other key stays as it is: `tick.send` is left as the operator set it (`arm`
+    writes it false, and this verb never touches it), so a world already sending keeps sending. A term the config already holds is
+    not added twice: nothing is locked or written, so a caller may repeat the call on every boot and the file is written once.
+    A world with no config is refused (`arm` creates one, on an operator's say-so), and so is a config the loader refuses: a rewrite
+    would carry the fault along. The file is re-serialized from its parsed content, so a comment in it is not kept.
+
+    The change is composed and checked BEFORE the lock (guard-3150), composed again INSIDE it (a peer may have written in between),
+    written through _fileops.locked_modify_yaml, and the file is read back after it: the writer's exit is not evidence that the file
+    landed (rb-12668). Nothing it prints or raises carries the term."""
+    if not world_dir or not Path(world_dir).is_dir():       # a typo'd path must not become a new directory
+        raise ArmRefused(f"no world directory to write into ({world_dir or 'unresolved'}): set WORLD_PATH to an existing world")
+    term = unicodedata.normalize("NFKC", term).strip() if isinstance(term, str) else ""
+    if not term:
+        raise ArmRefused("a private term has to be a string with something in it")
+    try:
+        term.encode("utf-8")
+    except UnicodeEncodeError:      # a byte on the command line that is not UTF-8 reads as a lone surrogate, and the lock's own check quotes it
+        raise ArmRefused("a private term has to be text that can be written as UTF-8, and this one holds a character that cannot") from None
+    target = Path(world_dir) / CONFIG_NAME
+    missing = f"no {CONFIG_NAME} in this world to add to: `arm` creates one, on an operator's say-so"
+    if not target.is_file():
+        raise ArmRefused(missing)
+    import yaml
+    try:
+        current = yaml.safe_load(target.read_text(encoding="utf-8"))
+    except Exception as exc:        # a YAML error prints the line it stopped at, which can be a term: the type is enough
+        raise ArmRefused(f"{CONFIG_NAME} is unreadable ({type(exc).__name__}), and add-term does not rewrite what it cannot read: "
+                         f"`commons-lane.sh status` prints why") from exc
+    data, want = _with_term(current, term)
+    if data is None or not write:
+        return {"path": str(target), "config": want, "added": data is not None, "written": False}
+    from _fileops import locked_modify_yaml
+    seen = {}
+
+    def add_inside_the_lock(now):
+        if not target.exists():     # inside the lock and after the backend's refresh, as `arm` looks
+            raise ArmRefused(missing)
+        fresh, expected = _with_term(now, term)
+        seen.update(added=fresh is not None, want=expected)
+        return now if fresh is None else fresh
+
+    locked_modify_yaml(target, add_inside_the_lock, skip_if_unchanged=True)
+    want = seen.get("want", want)
+    if load_config(world_dir) != want:
+        raise RuntimeError(f"{CONFIG_NAME} was written, but what is on disk is not what was composed; "
+                           f"read {target} before relying on it")
+    added = seen.get("added", True)
+    return {"path": str(target), "config": want, "added": added, "written": added}
 
 
 # -------------------------------------------------------------------------- candidates --
@@ -1281,6 +1358,38 @@ def _print_arm(result: dict) -> None:
         print("[commons-lane] add --write to create it.")
 
 
+def _print_add_term(result: dict) -> None:
+    """What `add-term` did, by count: it never prints the term, so its output is safe to log wherever the caller logs."""
+    held = len(result["config"]["private_terms"])
+    if not result["added"]:
+        print(f"[commons-lane] add-term: {result['path']} already holds this term ({held} held); nothing was written")
+    elif result["written"]:
+        print(f"[commons-lane] add-term: added a private term to {result['path']} ({held} held, {held - 1} before); "
+              "every earlier term and every other key is as it was")
+        print(f"[commons-lane] on an own-cloud box, confirm the store holds it: bash core/scripts/backend-cat.sh head "
+              f"{result['path']} --exit-on-drift")
+    else:
+        print(f"[commons-lane] add-term: dry run, nothing written. Would add a private term to {result['path']} "
+              f"({held} held after, {held - 1} before)")
+        print("[commons-lane] add --write to add it.")
+
+
+def _cmd_add_term(args, world) -> int:
+    if len(args.private_term) != 1:         # a second --private-term would otherwise be dropped without a word
+        print("[commons-lane] REFUSED: add-term takes exactly one --private-term per call", file=sys.stderr)
+        return 2
+    try:
+        result = add_private_term(world, args.private_term[0], write=args.write)
+    except ArmRefused as exc:
+        print(f"[commons-lane] REFUSED: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:        # the write or its read-back failed: say so, exit 1, never a traceback
+        print(f"[commons-lane] ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    _print_add_term(result)
+    return 0
+
+
 def _cmd_arm(args, world) -> int:
     try:
         result = arm(world, agent=args.agent, every_minutes=args.every_minutes, categories=args.never_leave_category,
@@ -1327,10 +1436,17 @@ def main(argv=None) -> int:
     a.add_argument("--nothing-private", action="store_true",
                    help="state that this world has nothing to put in any of those four lists")
     a.add_argument("--write", action="store_true", help="create the file (without it, print what would be written)")
+    t = sub.add_parser("add-term", help=f"add one private term to this world's EXISTING {CONFIG_NAME}, keeping the rest "
+                                        "(a dry run unless --write)")
+    t.add_argument("--private-term", action="append", default=[], required=True, metavar="TERM",
+                   help="the word or name whose presence refuses an entry; give it as --private-term=TERM when it starts with a dash")
+    t.add_argument("--write", action="store_true", help="write the file (without it, say what would change)")
     args = ap.parse_args(argv)
     world = _default_world_dir()
     if args.cmd == "arm":           # before the config is read: an existing config, broken or not, is a refusal to arm
         return _cmd_arm(args, world)
+    if args.cmd == "add-term":      # likewise: it reads and checks the config itself, and refuses one the loader refuses
+        return _cmd_add_term(args, world)
     try:
         cfg = effective_config(world)
         since = _normalize_since(args.since) if args.cmd == "queue" and args.since else None

@@ -66,7 +66,8 @@ Five detection lanes (each fails open on parse error):
     steady state, not evidence the corpus was audited.
 
 Output: JSON to stdout. Exit 0 if 0 stale, exit 1 if any stale found.
-Use --text for human summary on stdout.
+Use --text for human summary on stdout. Each finding's `line` counts in
+its `line_file`, which for verify-learning is the check registry.
 
 Invocation:
   py -3 core/scripts/verify-learning-staleness.py
@@ -294,6 +295,24 @@ def load_skill_md(path: Path) -> list[tuple[int, str]]:
               file=sys.stderr)
         return []
     return list(enumerate(text.splitlines(), start=1))
+
+
+def line_file(path: Path) -> str:
+    """The file whose line numbers load_skill_md(path) hands out.
+
+    For verify-learning that is the check registry, not the thin SKILL.md:
+    each registry line holds one corpus line, in order (g-115-9684). When
+    the registry cannot be read, _verify_corpus falls back to the skill file,
+    and then that file is the source. Repo-relative when inside the repo.
+    """
+    source = path
+    if (path.resolve() == DEFAULT_SKILL_MD.resolve()
+            and _verify_corpus.corpus_source() == "registry"):
+        source = _verify_corpus.REGISTRY
+    try:
+        return source.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return str(source)
 
 
 def extract_assertions(lines: list[tuple[int, str]]) -> list[tuple[int, str, str]]:
@@ -899,6 +918,9 @@ def scan(skill_md: Path) -> dict:
         # (here `-c` belongs to grep, not foo.py).
         if kind == "Bash":
             findings.extend(check_argparse_flags(lineno, body))
+    source = line_file(skill_md)
+    for f in findings:
+        f["line_file"] = source
     return {
         "skill_md": str(skill_md),
         "assertions_scanned": len(assertions),
@@ -992,7 +1014,9 @@ def main() -> int:
                   f"{result['parse_lines_scanned_total']} parse-lines, "
                   f"found {stale_total} stale")
             for f in result["findings"]:
-                print(f"  [{f['lane']}] {f['skill']}/SKILL.md "
+                # A skill's own file keeps the short `<skill>/SKILL.md` form.
+                where = f["line_file"].removeprefix(".claude/skills/")
+                print(f"  [{f['lane']}] {where} "
                       f"line {f['line']}: {f['stale_ref']}")
                 print(f"    {f['detail']}")
         else:

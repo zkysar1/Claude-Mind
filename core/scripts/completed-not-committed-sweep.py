@@ -2412,6 +2412,11 @@ def _file_investigate(entry, failure=None):
                 f"the work if it was lost) and confirm origin landing. "
                 f"rb-3135 / g-115-2570 completed!=committed class."),
         }
+    #  (folds ): both bodies above state the bar they close against, which the filing
+    # used to leave out. The Investigate is done when the flagged goal's deliverable is where it was claimed to be.
+    body["verification"] = {"outcomes": [
+        "The flagged goal's deliverable is on the default branch, or its record names why it cannot be. The closing "
+        "note cites the commit, the merge or that record."]}
     try:
         # aspirations_add_goal(asp_id, record, source=...) — record is the dict
         # itself; the daemon returns the parsed created-goal record (a dict).

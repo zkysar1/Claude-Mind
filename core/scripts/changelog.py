@@ -74,9 +74,11 @@ def cmd_read(args):
     if args.agent:
         entries = [e for e in entries if e.get("agent") == args.agent]
 
-    # Filter by --file
+    # Filter by --file. A row a Windows box wrote before  uses a backslash in the path, so both
+    # sides are compared with forward slashes. Drop the replaces once the world changelog holds no such row.
     if args.file:
-        entries = [e for e in entries if args.file in e.get("file", "")]
+        want = args.file.replace("\\", "/")
+        entries = [e for e in entries if want in e.get("file", "").replace("\\", "/")]
 
     # Limit by --last
     if args.last:
@@ -109,7 +111,8 @@ def cmd_stats(args):
                        if datetime.strptime(e["timestamp"], "%Y-%m-%dT%H:%M:%S") >= cutoff]
 
     agent_counts = Counter(e.get("agent", "unknown") for e in entries)
-    file_counts = Counter(e.get("file", "unknown") for e in entries)
+    # One file, one key: the backslash rows of cmd_read's --file filter () fold onto the slash key.
+    file_counts = Counter(e.get("file", "unknown").replace("\\", "/") for e in entries)
     action_counts = Counter(e.get("action", "unknown") for e in entries)
 
     period = f" (last {args.since})" if args.since else " (all time)"

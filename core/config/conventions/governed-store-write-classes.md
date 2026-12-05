@@ -156,8 +156,10 @@ only cover is detective, on the committed history: `store_regression_check.py`,
 run by `iteration-push.sh` after its integrate step over every non-merge commit
 since the last scan, flags a commit that drops young ids without archiving them,
 brings archived ids back, rolls the raise-only counters backward, or shortens a
-past journal day. It covers this index and the journal day files only. Rules,
-replay numbers and limits: `core/config/rationale/store-regression-check.md`.
+past journal day. It covers this index and the journal day files only. A removal
+that takes a store out of git on purpose, under an ignore rule the tip commits, is
+counted apart and not flagged (g-115-16885). Rules, replay numbers and limits:
+`core/config/rationale/store-regression-check.md`.
 
 ### The spool cure has a location trap
 
@@ -1438,6 +1440,22 @@ recorded in `history.md` (guard-2415@ayoai-mind): an append-only file IS its own
 **NOT fixed.** Dormant on a box until its daemon restarts (rb-2952@ayoai-mind), like every registration. A
 union keeps no order, so no reader may rely on position (`ledger_state` sorts by `ts`). Equal
 rows from two boxes both persist; every count is by key, not by row.
+
+### Decision: `world/readings/place-size-ledger.jsonl` — class (b), fence NOT handler (g-388-03, 2026-12-03, alpha worker Body, `uname -r` 6.8.0-142-generic, own-cloud)
+
+Recorded per guard-1816@ayoai-mind step 4, at creation. Append-only JSONL: one run of the size reading writes one row per environment lane (four rows), and the readout reads them back. `merge_handler_for("world/readings/place-size-ledger.jsonl")` returns `None` (called 2026-12-03, with `world/readings/burn-meter.jsonl` → `None` and `world/commons-lane-ledger.jsonl` → `merge_append_only_jsonl` beside it as the controls), so the store is class (b), and this entry keeps it there.
+
+**Writers enumerated (read 2026-12-03).** One writer, `append_rows` in `world/scripts/place-size-signals.py`, through `_fileops.locked_append_jsonl_many` (the list API, not N single appends: guard-5469@ayoai-mind, guard-6904@ayoai-mind). That primitive takes the lock, writes one history snapshot, runs the backend's `append_jsonl_records` inside `_rmw_with_conflict_retry` and appends one changelog row, so a run's four rows land together or not at all (a failed append is exit 1 and nothing landed). A grep of `place-size-ledger` across `core/`, `.claude/`, `mind_api/` and the world's `scripts/`, `conventions/` and `readings/` finds it named only by that writer, its reader `place-size-readout.py`, the baselines file beside it and two runtime-state files of the daemon. Nothing rotates, prunes, rewrites or deletes a row, so there is no removal path, and the recurring goal that runs the writer forbids editing a row by hand.
+
+**Why the fence and not a union handler.** The writer takes no decision from what the store holds: it appends one run's rows. Both cures are open to such a store (guard-1816@ayoai-mind), and the commons ledger above took the union for that reason. This one stays fence-only because the reading runs once a day under one goal claim, so two boxes appending the same object at the same moment is not the case a handler cures; because a handler is a registration in `coordination_merge.py` with its own tests, dormant on a box until its daemon restarts (rb-2952@ayoai-mind), a core change this unit does not otherwise need; and because the reader orders rows by `read_at` and never by file line (guard-3700@ayoai-mind), so a union's lack of order would not change what it reads. The fence is then the whole defense (the table at the top), and the writer holds it through the primitive. `world/scripts/tests/test_place_size.py` pins that `append_rows` makes ONE list-API call with every row, that a run hands all its rows to one append and that a failing append is exit 1; the retry itself belongs to `_fileops` and is shared with the commons writer above, so it is not pinned here.
+
+**Measured (2026-12-03, own-cloud).** Two real runs appended 8 rows, 24,976 bytes, 3,122 bytes a row, and `backend-cat.sh head` read the store, the local file and the baseline as one (`AGREE`, md5 47224e7868aff78f96c7d2b46f50ca7d) after each run. The second append wrote the first history snapshot (one manifest under `.history/snapshots/readings/place-size-ledger.jsonl/`; the first run created the file, so it had nothing to snapshot).
+
+**What caps the object (guard-6904@ayoai-mind).** Nothing yet. At one run a day the file grows by 12,488 bytes a day, about 4.6 MB a year, and each append re-PUTs the whole object, so a year of daily runs costs about 0.83 GB of PUT bytes (365 appends of an object that averages 2.3 MB). The object reaches 20 MB in about 4.4 years: that is the point to revisit, by a segment per year with the reader taking both, or by archiving older rows under archive-before-delete, whichever the goal that finds it chooses. A cadence faster than daily brings the point forward in proportion.
+
+**Snapshot blacklist (guard-2415@ayoai-mind).** No entry in `_SNAPSHOT_BLACKLIST`. Each append snapshots the whole file, which is the O(N²) the blacklist exists to avoid, but at one call a day the file's `.history` is bounded by `DEFAULT_SNAPSHOT_CAP` (500 snapshots, oldest dropped in the write path) and the weekly date-tiered prune, and the precedent at this cadence is `burn-meter.jsonl`, a daily append-only store with no entry (`_fileops.py` names neither it nor `readings/`, read 2026-12-03). The entry becomes right when the cadence rises above daily or the object passes the 20 MB point above: then history.md "To add an entry", steps 1 to 5.
+
+**NOT fixed.** Nothing caps the object (above). Two boxes appending at the same moment on an own-cloud backend is not measured here. The readout reads the local file, so on a box whose mirror lags the store it compares against an older previous row; `backend-cat.sh head` shows whether the mirror agrees. A different measurement writes its own store: the readout reads a row that lacks `lane`, `status`, `read_at` or `version`, or a MEASURED row without `signals`, as an unreadable ledger (exit 3) and never skips it.
 
 ## Cross-references
 

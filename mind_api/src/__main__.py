@@ -1305,6 +1305,13 @@ def main(argv=None) -> int:
     except Exception as e:  # noqa: BLE001
         print(f"[runtime] hook-eval soak sampler not started: {e}", file=sys.stderr)
 
+    # Pointer self-heal: a daemon whose pid and port files were removed keeps serving but is
+    # invisible to every wrapper (a replacement spawn is then refused, guard-7940), so it
+    # republishes them. Files a successor or another host owns are never touched; see
+    # lifecycle.PointerWatch.
+    pointer_watch = lifecycle.PointerWatch(
+        project_root, os.getpid(), server.actual_port, os.getppid())
+
     # Spawn lock released. Serving happens outside the lock so concurrent
     # alive-check spawns see the new PID/port immediately.
     #
@@ -1342,6 +1349,13 @@ def main(argv=None) -> int:
             print(f"[runtime] superseded by live pid {owner} (mine {os.getpid()}); "
                   f"shutting down", file=sys.stderr)
             break
+        repair = pointer_watch.tick()
+        if repair is not None:
+            lifecycle.log_event(
+                project_root, "pointers-" + repair["outcome"], __version__,
+                pid=os.getpid(), port=server.actual_port, **repair)
+            print(f"[runtime] pointer files {repair['damaged']} were missing: "
+                  f"{repair['outcome']} (daemon.log has the evidence)", file=sys.stderr)
         # guard-7940: the start check cannot see a sweep owner that appears LATER (this
         # daemon started first, or inside the owner's first-lock settle delay), so it is
         # repeated here, and a daemon that does not own its mirror's sweep yields to the one

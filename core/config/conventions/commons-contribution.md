@@ -21,7 +21,7 @@ The reasons behind the shape (sweep not hook, fail-closed default, the signature
 | `core/scripts/commons_send.py` | The send stage; `commons-lane.sh send` routes to it. Its `gateway_post` is the one function a request is built in. Nothing else imports it (a test reads the importers). |
 | `core/scripts/commons_screen.py` | This world's local copy of the gateway's leakage test: all 33 residual entries and the secret scan, ported from the gateway version `SCREEN_SOURCE` names and held to that gateway's recorded answers by `test_commons_screen_parity.py`. `SCREEN_COMPLETE` is `True`; a re-port that leaves a detector out must set it `False`, and the send stage refuses to run under a partial screen. |
 | `core/scripts/commons_screen_fuzz.py`, `tests/fixtures/commons-screen-fuzz.cjs` | The differential fuzz of that port against the gateway's compiled gate, run at every re-port (§ "Independent review", last paragraph). Needs node and the gateway's compiled `dist/engine`; `test_commons_screen_fuzz.py` keeps the tool honest and skips its end-to-end test without them. |
-| `<world>/commons-lane.yaml` | Per-world config (below). A real sweep requires the file; an empty mapping is valid. `commons-lane.sh arm` creates it (§ "Arming a world"). |
+| `<world>/commons-lane.yaml` | Per-world config (below). A real sweep requires the file; an empty mapping is valid. `commons-lane.sh arm` creates it and `add-term` adds one private term to it (§ "Arming a world"). |
 | `<world>/commons-lane-ledger.jsonl` | Append-only ledger, merge class (a). Its decision record: `governed-store-write-classes.md`. |
 
 ## What a run does, in order
@@ -339,7 +339,7 @@ Unknown keys are an error.
 | Key | Meaning |
 |---|---|
 | `never_leave: {categories: [..], tags: [..]}` | Entries that never leave this world (matched case-insensitively, by whole label or label part). |
-| `private_terms: [..]` | A hit on any of these words REFUSES the entry, and a tag that holds one, even as a part, is dropped. A term of two or more words is met in any spelling (step 6 above). **This is where a world declares the display name of its home**: the lane knows the environment id and no other name for it. |
+| `private_terms: [..]` | A hit on any of these words REFUSES the entry, and a tag that holds one, even as a part, is dropped. A term of two or more words is met in any spelling (step 6 above). **This is where a world declares the display name of its home**: the lane knows the environment id and no other name for it. A name learned or changed after the arming is added with `add-term`, and the earlier names stay. |
 | `redact: [..]` | Regexes replaced by "a private name". **This is where a world declares its host names and code names**: the framework cannot know them, and nothing box-local joins the config. Matching is case-insensitive. Each pattern is compiled and applied on its own, at every position in the text, and the spans all of them match are merged, so neither the order of the list nor the length of a pattern's text changes what is replaced, and groups, back-references and a leading `(?i)` mean what they say. Within ONE pattern the regex rules hold: `acme\|acme-prod` takes `acme` and leaves `-prod`, so write the longer alternative first. Refused when the file is read: a pattern that is not a regex; one that matches the empty text (`x*`, `a?`); and one that holds any character NFKC rewrites (full-width forms, ligatures, non-breaking spaces, an accent typed as two characters), because the text is in that form before a pattern runs on it and a rewritten pattern can mean something else: type it in that form yourself, which the message shows. A pattern with an alternative that can match nothing at some position (`(?:\b\|acme)`) is accepted, and where that alternative matches nothing the pattern replaces nothing, so give every alternative at least one character. |
 | `agent_names: [..]` | Names stripped on top of the checkout's agent directories that hold a `self.md`. List here any agent a lesson names whose directory is not in this checkout. |
 | `since: DATE \| DATETIME` | The cutoff, in place of the baseline: the operator's decision to share older lessons. |
@@ -416,12 +416,37 @@ initiative. Why it is one narrow verb: `core/config/rationale/commons-lane-tick.
 | Dry run | Without `--write` it prints the file it would create, the dial, and what stays closed, and writes nothing. |
 | Statement | The caller states what never leaves: at least one of `--never-leave-category`, `--never-leave-tag`, `--private-term`, `--redact` (each repeats), or `--nothing-private`. None of them, or `--nothing-private` beside a list, is refused (exit 2). A blank value is not a statement. |
 | Agent | `--agent` must name an agent with a `self.md` in this checkout. It is lowercased and written as `tick.agent`. |
-| Never replaces | A `commons-lane.yaml` that exists (empty, populated or broken) is refused, in a dry run too, and so is one that appears while the lock is held. Edit it by hand or move it aside. |
+| Never replaces | A `commons-lane.yaml` that exists (empty, populated or broken) is refused, in a dry run too, and so is one that appears while the lock is held. Edit it by hand, move it aside, or add one private term to it with `add-term` (below). |
 | What it writes | `never_leave`, `private_terms`, `redact` and `tick` (`agent`, `every_minutes`, `send: false`), as the loader normalizes them. `since`, `daily_cap` and `agent_names` stay at their defaults, and sharing older lessons (`since`) stays a hand edit. There is no flag for `send`: turning sending on is a hand edit after the tick log has been read. |
 | Check, write, read back | The text is composed and read back through the loader's own validation (`parse_config`) BEFORE anything is written. The write is `_fileops.locked_modify_yaml` (lock, refresh from the store, history, changelog, write-through on an own-cloud box), and the file is then loaded again and must equal what was composed (exit 1 otherwise). That read-back is local: on an own-cloud box run the `backend-cat.sh head <path> --exit-on-drift` line `arm` prints to see the store's copy. |
 | Dial | Arming under a private or unresolved dial is allowed, and the output says the lane is OFF or refused. It checks nothing about the gateway or the key. |
 
 Exit codes: 0 printed or created; 1 the write or its read-back failed; 2 refused, with the reason.
+
+### Adding a private term to an armed world (`add-term`)
+
+```
+bash core/scripts/commons-lane.sh add-term --private-term TERM [--write]
+```
+
+`arm` never replaces a config, so an armed world holds the names it was armed with. A name that changes afterwards, or one
+learned after the arming, is then not refused by the screen until it is in the file. `add-term` is the one narrow way to put
+it there: it adds ONE term to the config that is already there, and does nothing else. It carries no say-so of its own: it
+extends an arming that was already decided, and it refuses a world that was never armed. A caller that has the term in hand on
+every boot (a provisioning recipe acting on its member's sharing choice) repeats it safely. Why a second verb, and why it only
+adds: `core/config/rationale/commons-lane-tick.md`.
+
+| Rule | What `add-term` does |
+|---|---|
+| Dry run | Without `--write` it says whether it would add the term, and writes and locks nothing. |
+| Adds, never removes | Every earlier term and every other key stays as it was, `tick.send` included: a world that sends keeps sending, and one that does not is not turned on. There is no flag for it. A name once used stays private. |
+| Held | A term the config already holds (compared in the loader's NFKC form, case as typed) writes nothing and takes no lock, so a repeat call changes nothing. A name that only changed its case is added again, which costs one redundant term and never a spelling the screen would miss. |
+| Needs a config | A world with no `commons-lane.yaml` is refused (`arm` creates one), and so is a config the loader refuses or cannot read: a rewrite would carry the fault along. The refusal says where to read why (`status`) and does not quote the file, because a YAML error prints the line it stopped at and that line can be a term. |
+| One term | Exactly one `--private-term` per call (a second is refused, not dropped). A term that starts with a dash is given as `--private-term=TERM`, since argparse reads the separate form as an option. A blank term is refused, and so is one that cannot be written as UTF-8 (a byte on the command line that is not text), before the lock and without quoting it. |
+| Check, write, read back | The change is composed and read back through `parse_config` before the lock, composed again inside the lock (a term a peer added meanwhile is kept), written by `_fileops.locked_modify_yaml` with `skip_if_unchanged`, and the file is loaded again and must equal what was composed (exit 1 otherwise). The file is re-serialized from its parsed content, so a comment in it is not kept. |
+| Output | Counts and the path, never the term, on every path the verb reports itself. The one text it does not own is argparse's: a misquoted command line (an unquoted term of several words) is answered with the stray words, so give the term as ONE argument, as a recipe does. On an own-cloud box it prints the `backend-cat.sh head <path> --exit-on-drift` line to run after a write. |
+
+Exit codes: 0 added, already held, or a dry run; 1 the write or its read-back failed; 2 refused, with the reason.
 
 ## Sources
 
@@ -535,6 +560,13 @@ from the result XML) turn a named test red.
 that appears while the lock is held included), the sanctioned writer, a write that did not land, and the
 seam with the tick (the tick reads what `arm` wrote as armed for that agent and no other). 21 one-site
 mutations of `commons_lane.py` and of the wrapper each turn the test named for them red.
+`test_commons_lane_add_term.py` (78 tests) holds `add-term`: the dry run, keeping every earlier term and every other key (`tick.send`
+as the operator left it), a held term writing and locking nothing, the refusals (no config, a config the loader refuses, a blank
+term, a second term) leaving the bytes as they were, a peer's term or the file's removal while the lock is held, a write that
+did not land, 23 terms that are data and not YAML structure, the term's absence from every output, and the seams with the screen
+(a lesson naming the term is refused after the add, and one naming an earlier term still is), the tick and the wrapper. 22
+one-site mutations of `commons_lane.py` (2026-12-03, the canonical `mutation-proof-test.sh` on a throwaway copy of the tree)
+each turn the test named for them red.
 `test_fileops_snapshot_blacklist_and_gzip.py` pins the ledger's snapshot blacklist entry.
 
 **Independent review before the first live use (2026-11-13).** Reviewers with no authoring context

@@ -574,6 +574,19 @@ def _seed_and_sync(a: Path, b: Path, files: dict) -> None:
     _must(b, "pull", "-q", "origin", "main")
 
 
+def _clear_line(r: subprocess.CompletedProcess, rel: str) -> str:
+    """The one log line the self-heal wrote about clearing `rel`."""
+    lines = [ln for ln in r.stderr.splitlines()
+             if rel in ln and ("nothing lost" in ln or "DISCARDING" in ln)]
+    assert len(lines) == 1, r.stderr
+    return lines[0]
+
+
+def _kept_copies(repo: Path, rel: str) -> list:
+    """The copies of `rel` the self-heal kept before clearing it."""
+    return sorted((repo / ".git" / "iteration-push-cleared").glob(f"*/{rel}"))
+
+
 def test_selfheal_dirty_tracked_crossagent_clears_and_merges(tmp_path):
     """t1: unstaged tracked agents/<other>/* churn overlapping the merge is
     cleared; the merge retries and succeeds; A's own commit survives; the
@@ -600,6 +613,13 @@ def test_selfheal_dirty_tracked_crossagent_clears_and_merges(tmp_path):
     assert ("self-heal: DISCARDING uncommitted tracked cross-agent work: "
             "agents/bravo/state.jsonl") in r.stderr, r.stderr
     assert "clearing 1 tracked + 0 untracked cross-agent file(s)" in r.stderr
+    # Identical to neither HEAD nor origin, so the bytes are kept first, under
+    # their blob id, and the line says where (user directive 2026-12-03).
+    [kept] = _kept_copies(a, "agents/bravo/state.jsonl")
+    assert kept.read_bytes() == b"dirty-churn\n"
+    oid = _must(a, "hash-object", "--no-filters", str(kept))
+    assert _clear_line(r, "agents/bravo/state.jsonl").endswith(
+        f"iteration-push-cleared/{oid}/agents/bravo/state.jsonl"), r.stderr
 
     # A fully converged; origin holds BOTH A's commit and B's bravo change
     _must(a, "fetch", "-q", "origin", "main")
@@ -636,6 +656,71 @@ def test_selfheal_untracked_crossagent_clears_and_merges(tmp_path):
     # untracked collision removed → merge brought origin's committed version
     assert (a / "agents/bravo/new.jsonl").read_text() == "from-b\n"
     assert _must(a, "status", "--porcelain") == ""
+    [kept] = _kept_copies(a, "agents/bravo/new.jsonl")
+    assert kept.read_bytes() == b"untracked-local\n"
+
+
+def test_selfheal_clears_nothing_unless_every_unproven_copy_is_kept(tmp_path):
+    """Every copy is made before anything is cleared: when one cannot be, the heal
+    defers and not even the file already copied is cleared (user directive 2026-12-03)."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/state.jsonl": "v1\n"})
+    _commit_file(b, "agents/bravo/state.jsonl", "v2-from-b\n", "B: bravo v2")
+    _commit_file(b, "agents/bravo/new.jsonl", "from-b\n", "B: new bravo file")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/keep.sh", "echo keep\n", "A: framework work")
+    (a / "agents/bravo/state.jsonl").write_text("dirty-churn\n", encoding="utf-8", newline="\n")
+    (a / "agents/bravo/new.jsonl").write_text("untracked-local\n", encoding="utf-8", newline="\n")
+    # A cp that refuses the second file only: the tracked copy exists when it fails.
+    shim = tmp_path / "bin" / "cp"
+    shim.parent.mkdir()
+    shim.write_text('#!/bin/sh\ncase "$*" in *new.jsonl*) exit 1 ;; esac\n'
+                    'PATH=/usr/bin:/bin exec cp "$@"\n', encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    env = {**os.environ, "MIND_AGENT": "alpha",
+           "PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"}
+
+    r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--strict")],
+                       capture_output=True, text=True, timeout=120, env=env)
+    assert r.returncode == 1, r.stderr
+    assert "could not keep a copy of agents/bravo/new.jsonl" in r.stderr, r.stderr
+    assert "merge DEFERRED" in r.stderr, r.stderr
+    assert "DISCARDING" not in r.stderr, r.stderr
+    assert len(_kept_copies(a, "agents/bravo/state.jsonl")) == 1   # reached the second copy
+    assert (a / "agents/bravo/state.jsonl").read_text() == "dirty-churn\n"
+    assert (a / "agents/bravo/new.jsonl").read_text() == "untracked-local\n"
+
+
+def test_selfheal_restores_a_locally_deleted_crossagent_file(tmp_path):
+    """A merge refusal that names no path makes every dirty path blocking (here a
+    --ff-only refused once, as a commit landing meanwhile does it). A deleted
+    partner file has no bytes to keep: it is restored, never a defer."""
+    origin, a, b = _clone_pair(tmp_path)
+    _seed_and_sync(a, b, {"agents/bravo/state.jsonl": "v1\n"})
+    _commit_file(b, "base.txt", "base v2\n", "B: base v2")
+    _must(b, "push", "-q", "origin", "main")
+    _commit_file(a, "core/scripts/gone.sh", "echo gone\n", "A: framework work")
+    (a / "agents/bravo/state.jsonl").unlink()
+    flag = tmp_path / "refused-once"
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text('#!/bin/sh\ncase "$*" in *"merge --ff-only"*)\n'
+                    f'  [ -e "{flag.as_posix()}" ] || {{ : > "{flag.as_posix()}"; '
+                    'echo "fatal: Not possible to fast-forward, aborting."; exit 128; } ;;\n'
+                    f'esac\nexec "{Path(shutil.which("git")).as_posix()}" "$@"\n',
+                    encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    env = {**os.environ, "MIND_AGENT": "alpha",
+           "PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"}
+
+    r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--strict")],
+                       capture_output=True, text=True, timeout=120, env=env)
+    assert flag.exists(), r.stderr                       # the refusal happened
+    assert r.returncode == 0, r.stderr
+    assert "self-heal: clearing 1 tracked + 0 untracked" in r.stderr, r.stderr
+    assert "nothing lost" in _clear_line(r, "agents/bravo/state.jsonl")
+    assert (a / "agents/bravo/state.jsonl").read_text() == "v1\n"
+    assert (a / "base.txt").read_text() == "base v2\n"
 
 
 def test_selfheal_staged_crossagent_defers_guard741(tmp_path):
@@ -1220,6 +1305,8 @@ def test_partner_union_ledger_that_drops_a_head_row_is_never_committed(tmp_path)
     assert "only appends to HEAD" not in err, err
     assert ("self-heal: DISCARDING uncommitted tracked cross-agent work: "
             f"{ledger}") in err, err
+    [kept] = _kept_copies(a, ledger)
+    assert kept.read_text(encoding="utf-8") == '{"row": 1}\n{"row": "bravo-new"}\n'
     subj = _must(a, "log", "--format=%s", "-n", "20")
     assert "partner union ledger(s)" not in subj, subj
     assert "bravo-new" not in _must(a, "log", "-p", "-n", "20", "--", ledger)
@@ -1853,6 +1940,8 @@ def test_selfheal_durable_crossagent_serialization_only_still_clears(tmp_path):
     assert r.returncode == 0, f"serialization-only must still clear: {r.stderr}"
     assert "self-heal: clearing" in r.stderr
     assert "push OK" in r.stderr
+    assert "identical to HEAD, nothing lost" in _clear_line(r, "agents/bravo/aspirations.jsonl")
+    assert not (a / ".git" / "iteration-push-cleared").exists()
     assert (a / "agents/bravo/aspirations.jsonl").read_text() == \
         '{"id":"e9","kind":"note","n":9}\n'
 
@@ -2030,6 +2119,8 @@ def test_selfheal_durable_crossagent_identical_to_origin_clears(tmp_path):
     r = _run_push_env(a, "alpha", *_default_flags("--strict"))
     assert r.returncode == 0, f"identical-to-origin must clear: {r.stderr}"
     assert "push OK" in r.stderr, r.stderr
+    assert "identical to origin/main, nothing lost" in _clear_line(r, "agents/bravo/aspirations.jsonl")
+    assert not (a / ".git" / "iteration-push-cleared").exists()
     # Nothing was lost: the merge delivered the very bytes the clear discarded.
     assert (a / "agents/bravo/aspirations.jsonl").read_text() == incoming
 
@@ -2225,7 +2316,9 @@ def test_pushrace_recovery_clears_a_durable_file_byte_identical_to_upstream(
     _assert_blocked_at_the_recovery_merge(r)
     assert r.returncode == 0, f"identical-to-upstream must clear and land: {r.stderr}"
     assert "push-race recovery OK" in r.stderr, r.stderr
-    assert f"self-heal: DISCARDING uncommitted tracked cross-agent work: {rel}" in r.stderr
+    # Proven identical to what the merge brings: the line says so, and no copy is kept.
+    assert "identical to origin/main, nothing lost" in _clear_line(r, rel)
+    assert not (a / ".git" / "iteration-push-cleared").exists()
     assert "g-115-6145" not in r.stderr, r.stderr
     assert (a / rel).read_text() == incoming
     assert _must(a, "status", "--porcelain") == ""
@@ -2340,6 +2433,7 @@ def test_durable_file_byte_identical_to_upstream_clears_even_when_not_utf8(tmp_p
         landed = "push OK"
     assert r.returncode == 0, f"byte-identical must clear whatever its encoding: {r.stderr}"
     assert landed in r.stderr, r.stderr
+    assert "identical to origin/main, nothing lost" in _clear_line(r, rel)
     assert "g-115-6145" not in r.stderr, r.stderr
     assert (a / rel).read_bytes() == incoming
     assert _must(a, "status", "--porcelain") == ""
@@ -5066,3 +5160,245 @@ def test_a_box_with_only_an_info_exclude_rule_keeps_a_clean_store_file(tmp_path)
     r = _run_push_env(a, "alpha", *_default_flags("--strict"))
     assert r.returncode == 0, r.stderr[-2000:]
     assert (a / store).read_text(encoding="utf-8") == "live rows\n"
+
+
+# --------------------------------------------------------------------------- #
+# : untrack-ahead's four give-ups and the ff-only tick no longer let a merge delete a clean file
+# --------------------------------------------------------------------------- #
+# Untrack-ahead gave up in four places and the merge then ran "as before": git removed every clean tracked
+# candidate from the disk. Each test builds the  step 4 shape (upstream untracks the stores and
+# ignores them), forces ONE give-up, and asserts that no clean candidate is missing afterwards and that the
+# state is logged and counted. Each of them fails on the script as it was before .
+_UA_DIR = "agents/alpha/experience"
+_UA_FILES = [f"{_UA_DIR}/exp-{i:03d}.md" for i in range(6)]
+_UA_ROWS = {p: f"row {i}\n" for i, p in enumerate(_UA_FILES)}
+_UA_COUNT = "iteration-push-untrack-protect"
+_UA_POSIX = pytest.mark.skipif(sys.platform == "win32", reason="sh shims and hooks; the protection is exercised on POSIX")
+_UA_NO_UPDATE_INDEX = 'case " $* " in *" update-index "*"--force-remove"*) echo "fatal: simulated index failure" >&2; exit 128;; esac'
+_UA_NO_CHECKOUT_INDEX = 'case " $* " in *" checkout-index "*) echo "fatal: simulated checkout failure" >&2; exit 128;; esac'
+
+
+def _ua_pair(tmp_path: Path, shape: str):
+    """origin, A (this box), B (upstream). B untracks the stores and commits the ignore rule for them. In the
+    'tree' shape A also holds a local commit, so the merge is a true merge; in 'ff' A has nothing local."""
+    origin, a, b = _clone_pair(tmp_path)
+    _bulk_seed(a, b, dict(_UA_ROWS))
+    _upstream_untracks_stores(b, [_UA_DIR], f"{_UA_DIR}/\n")
+    if shape == "tree":
+        _commit_file(a, "agents/alpha/local.txt", "local\n", "A: a local commit")
+    return origin, a, b
+
+
+def _ua_run(a: Path, env_extra: dict = None) -> subprocess.CompletedProcess:
+    return subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--strict")],
+                          capture_output=True, text=True, timeout=300,
+                          env={**os.environ, "MIND_AGENT": "alpha", **(env_extra or {})})
+
+
+def _ua_git_shim(tmp_path: Path, body: str) -> dict:
+    """A git ahead of the real one on PATH. body is sh, run with the caller's arguments first: it may refuse
+    (exit) or run the real command itself ($REAL "$@") and act after it."""
+    shim = tmp_path / "git-shim"
+    shim.mkdir()
+    real = shutil.which("git")
+    assert real
+    (shim / "git").write_text(f'#!/bin/sh\nREAL="{real}"\n{body}\nexec "$REAL" "$@"\n', encoding="utf-8", newline="\n")
+    (shim / "git").chmod(0o755)
+    return {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"}
+
+
+def _ua_racer_body(a: Path) -> str:
+    """After the untrack, another session stages a file: the index then holds more than the untrack."""
+    return ('case " $* " in *" update-index "*"--force-remove"*)\n'
+            '  "$REAL" "$@"; rc=$?\n'
+            f'  "$REAL" -C "{a.as_posix()}" add -- agents/alpha/racer.txt >/dev/null 2>&1\n'
+            '  exit $rc;;\nesac')
+
+
+def _ua_count_line(a: Path) -> str:
+    return (a / ".git" / _UA_COUNT).read_text(encoding="utf-8").splitlines()[-1]
+
+
+def _ua_protected(a: Path, r, why: str, n: int = len(_UA_FILES)) -> None:
+    """The merge landed, no clean candidate is missing, and the state is logged and counted."""
+    out = r.stderr
+    assert r.returncode == 0, out[-3000:]
+    assert _git(a, "merge-base", "--is-ancestor", "origin/main", "HEAD").returncode == 0, "the merge landed"
+    assert [p for p in _UA_FILES if not (a / p).is_file()] == [], out[-3000:]
+    assert all((a / p).read_text(encoding="utf-8") == _UA_ROWS[p] for p in _UA_FILES)
+    assert _must(a, "ls-files", _UA_DIR) == "", "untracked after the merge, as upstream has it"
+    assert _git(a, "check-ignore", "-q", "--", _UA_FILES[0]).returncode == 0
+    assert f"untrack-ahead: protect (g-115-16944, why={why}): put back {n} of {n} path(s)" in out, out[-3000:]
+    line = _ua_count_line(a)
+    assert f" why={why} " in line and f"kept={n} removed={n} restored={n} failed=0" in line, line
+
+
+def _ua_refused_and_whole(a: Path, r) -> None:
+    """The merge did not land (git or the script refused it): every candidate is where it was, nothing counted."""
+    assert all((a / p).read_text(encoding="utf-8") == _UA_ROWS[p] for p in _UA_FILES), r.stderr[-3000:]
+    assert "protect (g-115-16944" not in r.stderr, r.stderr[-3000:]
+    assert not (a / ".git" / _UA_COUNT).exists()
+
+
+@pytest.mark.parametrize("shape,owner", [("ff", "alpha"), ("tree", "alpha"), ("tree", "bravo")])
+def test_untrack_ahead_staged_entries_cost_no_clean_file(tmp_path, shape, owner):
+    """Give-up 1: the index already holds a staged entry, so untrack-ahead does not commit over it. A
+    fast-forward carries the staged entry along and removed every clean candidate from the disk. In a true
+    merge git refuses the staged index; the self-heal then commits this agent's OWN staged entry and retries
+    the merge, which has no untrack and removed them the same way. A partner's staged entry is not the
+    self-heal's to commit, so that merge never lands: the control."""
+    origin, a, b = _ua_pair(tmp_path, shape)
+    staged = f"agents/{owner}/staged.txt"
+    (a / staged).parent.mkdir(parents=True, exist_ok=True)
+    (a / staged).write_text("staged\n", encoding="utf-8", newline="\n")
+    _must(a, "add", staged)
+    r = _ua_run(a)
+    assert "the index already holds staged entries" in r.stderr, r.stderr[-3000:]
+    if shape == "ff":
+        assert _must(a, "diff", "--cached", "--name-only") == staged, "the session's entry stays staged"
+        _ua_protected(a, r, "staged")
+    elif owner == "alpha":
+        assert _git(a, "ls-files", "--error-unmatch", "--", staged).returncode == 0
+        assert _must(a, "diff", "--cached", "--name-only") == "", "the self-heal committed the entry"
+        _ua_protected(a, r, "staged")
+    else:
+        assert _must(a, "diff", "--cached", "--name-only") == staged, "a partner's entry is left staged"
+        _ua_refused_and_whole(a, r)
+
+
+@_UA_POSIX
+@pytest.mark.parametrize("shape", ["ff", "tree"])
+def test_untrack_ahead_a_failing_update_index_costs_no_clean_file(tmp_path, shape):
+    """Give-up 2: git update-index --force-remove fails, the index is restored, and the merge ran."""
+    origin, a, b = _ua_pair(tmp_path, shape)
+    r = _ua_run(a, _ua_git_shim(tmp_path, _UA_NO_UPDATE_INDEX))
+    assert "git update-index --force-remove failed" in r.stderr, r.stderr[-3000:]
+    _ua_protected(a, r, "update-index")
+
+
+@_UA_POSIX
+@pytest.mark.parametrize("shape", ["ff", "tree"])
+def test_untrack_ahead_an_index_that_held_more_costs_no_clean_file(tmp_path, shape):
+    """Give-up 3: after the untrack the index holds more than the untrack (a session staged a file in the
+    window). The index is restored and the merge ran: a fast-forward carries the racer's entry along, and in
+    a true merge the self-heal commits it (its own namespace) and retries."""
+    origin, a, b = _ua_pair(tmp_path, shape)
+    (a / "agents/alpha/racer.txt").write_text("racer\n", encoding="utf-8", newline="\n")
+    r = _ua_run(a, _ua_git_shim(tmp_path, _ua_racer_body(a)))
+    assert "the index held more than the untrack" in r.stderr, r.stderr[-3000:]
+    assert _must(a, "diff", "--cached", "--name-only") == ("agents/alpha/racer.txt" if shape == "ff" else ""), r.stderr[-3000:]
+    _ua_protected(a, r, "index-held-more")
+
+
+@pytest.mark.parametrize("shape", ["ff", "tree"])
+def test_untrack_ahead_a_refused_commit_costs_no_clean_file(tmp_path, shape):
+    """Give-up 4: the untrack commit is refused (a pre-commit hook), the index is restored, and the merge ran."""
+    origin, a, b = _ua_pair(tmp_path, shape)
+    _refusing_pre_commit_hook(a, "refused by a hook")
+    r = _ua_run(a)
+    assert "untrack-ahead: commit refused" in r.stderr, r.stderr[-3000:]
+    _ua_protected(a, r, "commit-refused")
+
+
+@pytest.mark.parametrize("shape", ["ff", "tree"])
+def test_untrack_ahead_that_holds_leaves_the_protection_dormant(tmp_path, shape):
+    """The control for the four above: the same trees with no fault untrack the stores, the merge leaves them
+    on the disk, and nothing is restored or counted."""
+    origin, a, b = _ua_pair(tmp_path, shape)
+    r = _ua_run(a)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert all(f"untrack-ahead: untracked (kept on disk, now in info/exclude): {p}" in r.stderr for p in _UA_FILES)
+    assert all((a / p).read_text(encoding="utf-8") == _UA_ROWS[p] for p in _UA_FILES)
+    assert "protect (g-115-16944" not in r.stderr and not (a / ".git" / _UA_COUNT).exists()
+
+
+@_UA_POSIX
+def test_untrack_ahead_a_failed_restore_raises_the_escalation_headline_and_keeps_the_bytes(tmp_path):
+    """The one state the protection cannot undo by itself: the merge removed the files and putting them back
+    failed. worker-cycle-preamble.sh reads the headline (grep -F with the tail below); the bytes are in the
+    commit the lost-list names, which sits next to the count."""
+    origin, a, b = _ua_pair(tmp_path, "ff")
+    pre = _tip(a)
+    _refusing_pre_commit_hook(a, "refused by a hook")
+    r = _ua_run(a, _ua_git_shim(tmp_path, _UA_NO_CHECKOUT_INDEX))
+    out = r.stderr
+    assert r.returncode == 0, out[-3000:]
+    assert "═══ UNTRACK-AHEAD RESTORE FAILED — ESCALATION REQUIRED (g-115-16944) ═══" in out, out[-3000:]
+    assert "— ESCALATION REQUIRED (g-" in out
+    lost = (a / ".git" / "iteration-push-untrack-lost").read_text(encoding="utf-8").splitlines()
+    assert lost[0] == f"pre={pre}" and sorted(lost[1:]) == sorted(_UA_FILES), lost
+    assert all(not (a / p).exists() for p in _UA_FILES)
+    for p in _UA_FILES:   # nothing is gone for good: every byte is in the commit the list names
+        assert _must(a, "show", f"{pre}:{p}") == _UA_ROWS[p].strip()
+    assert "kept=6 removed=6 restored=0 failed=6" in _ua_count_line(a)
+    assert _must(a, "diff", "--cached", "--name-only") == "", "the restore stages nothing"
+    assert not list((a / ".git").glob("iteration-push-untrack-restore-index.*")), "the throwaway index is gone"
+
+
+def test_untrack_ahead_protection_does_not_bring_back_a_file_that_was_not_on_the_disk(tmp_path):
+    """A candidate this box had already deleted (tracked, missing from the disk) is not resurrected."""
+    origin, a, b = _ua_pair(tmp_path, "ff")
+    gone = _UA_FILES[0]
+    (a / gone).unlink()
+    _refusing_pre_commit_hook(a, "refused by a hook")
+    r = _ua_run(a)
+    assert r.returncode == 0, r.stderr[-3000:]
+    assert not (a / gone).exists(), "not resurrected"
+    assert all((a / p).read_text(encoding="utf-8") == _UA_ROWS[p] for p in _UA_FILES[1:]), r.stderr[-3000:]
+    assert "kept=5 removed=5 restored=5 failed=0" in _ua_count_line(a)
+
+
+@_UA_POSIX
+def test_untrack_ahead_protection_leaves_a_dirty_candidate_to_the_merges_own_refusal(tmp_path):
+    """A candidate with edits this box has not committed is never removed by the merge: git refuses to merge
+    over it. The protection restores only after a merge that LANDED, so the edits stay as written."""
+    origin, a, b = _ua_pair(tmp_path, "ff")
+    edited = _UA_FILES[0]
+    (a / edited).write_text("row edited on this box\n", encoding="utf-8", newline="\n")
+    r = _ua_run(a, _ua_git_shim(tmp_path, _UA_NO_UPDATE_INDEX))
+    assert "git update-index --force-remove failed" in r.stderr, r.stderr[-3000:]
+    assert (a / edited).read_text(encoding="utf-8") == "row edited on this box\n", r.stderr[-3000:]
+    assert all((a / p).is_file() for p in _UA_FILES)
+    assert "protect (g-115-16944" not in r.stderr, r.stderr[-3000:]
+
+
+def test_ff_only_tick_keeps_what_upstream_untracks(tmp_path):
+    """The tick never untracks, so its fast-forward removed every clean candidate ()."""
+    origin, a, b = _ua_pair(tmp_path, "ff")
+    r = _ff(a, "--strict")
+    r.stderr = r.stdout + r.stderr
+    assert _tip(a) == _origin_tip(origin), r.stderr[-3000:]
+    _ua_protected(a, r, "tick")
+
+
+@pytest.mark.parametrize("touches", [False, True])
+def test_ff_only_noloop_tick_keeps_what_upstream_untracks(tmp_path, touches):
+    """The same on the churn path: a modified store this box keeps, with or without the range touching it."""
+    origin, a, b = _clone_pair(tmp_path)
+    _register_ledger_driver(a)
+    _seed_and_sync(a, b, {_STORE: _BASE})
+    _bulk_seed(a, b, dict(_UA_ROWS))
+    _upstream_untracks_stores(b, [_UA_DIR], f"{_UA_DIR}/\n")
+    if touches:
+        _commit_file(b, _STORE, _FROM_B, "B: commits its copy of the store")
+        _must(b, "push", "-q", "origin", "main")
+    (a / _STORE).write_bytes(_CACHE_BYTES)
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    r.stderr = r.stdout + r.stderr
+    assert _tip(a) == _origin_tip(origin), r.stderr[-3000:]
+    assert (a / _STORE).read_bytes() == _CACHE_BYTES
+    _ua_protected(a, r, "tick")
+
+
+def test_ff_only_noloop_tick_leaves_an_edited_candidate_to_its_own_put_back(tmp_path):
+    """An edited candidate is the churn tick's to set aside and put back, edits and all. The protection restores
+    only the clean ones and counts only those: one of the six is edited here, so five are kept and removed."""
+    origin, a, b = _ua_pair(tmp_path, "ff")
+    edited = _UA_FILES[0]
+    (a / edited).write_text("row edited on this box\n", encoding="utf-8", newline="\n")
+    r = _ff(a, "--strict", env_extra=_noloop(tmp_path))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0 and _tip(a) == _origin_tip(origin), out[-3000:]
+    assert (a / edited).read_text(encoding="utf-8") == "row edited on this box\n", out[-3000:]
+    assert all((a / p).read_text(encoding="utf-8") == _UA_ROWS[p] for p in _UA_FILES[1:]), out[-3000:]
+    assert "kept=5 removed=5 restored=5 failed=0" in _ua_count_line(a)

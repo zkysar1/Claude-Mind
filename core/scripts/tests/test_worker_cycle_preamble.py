@@ -60,6 +60,7 @@ PHASES = [
     "agent-watchdog.py --tick",
     "gate-firings-flush.sh",
     "trigger-firings-flush.sh",
+    "evolution-spool-flush.sh",
     "world-jobs-tick.py --tick --source worker-preamble",
     "worker_reducer_liveness.py",
 ]
@@ -219,7 +220,8 @@ def test_no_other_phase_rc_is_branched_on(tmp_path):
     root, sdir, stubs = _stage(tmp_path)
     _manifest(sdir, "active")
     for name, rc in (("heartbeat-tick.sh", 2), ("iteration-push.sh", 1), ("product-repo-freshness.py", 2),
-                     ("agent-watchdog.py", 3), ("gate-firings-flush.sh", 1), ("trigger-firings-flush.sh", 1)):
+                     ("agent-watchdog.py", 3), ("gate-firings-flush.sh", 1), ("trigger-firings-flush.sh", 1),
+                     ("evolution-spool-flush.sh", 1)):
         _set(stubs, name, rc=rc)
     cp = _run(root, stubs)
     assert cp.returncode == 0
@@ -248,7 +250,9 @@ def _streak(root: Path, content: str | None) -> None:
     """A git dir for the staged root, holding iteration-push's streak file when content is given."""
     subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
     if content is not None:
-        (root / ".git" / "iteration-push-defer-streak").write_text(content, encoding="utf-8")
+        # bytes, not write_text: text mode writes CRLF on Windows and `read -r` keeps the CR on the last field
+        # (guard-1688); iteration-push.sh writes this file with LF lines
+        (root / ".git" / "iteration-push-defer-streak").write_bytes(content.encode("utf-8"))
 
 
 def test_a_live_integrate_streak_is_named_every_cycle_with_its_paths(tmp_path):

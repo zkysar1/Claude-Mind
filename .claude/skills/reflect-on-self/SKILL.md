@@ -348,15 +348,40 @@ This sub-skill implements Mode 3 of `/reflect`. It is invoked by the parent `/re
 
 **Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter. Read only the paths returned (files not yet in context). If output is empty, all conventions already loaded — proceed to next step.
 
-## Step 1: Bin Hypotheses by Confidence Level
+## Step 1: Bin Hypotheses by Confidence Level (resolved AND archived)
 
 ```
-Group all resolved hypotheses into confidence bins:
+# BOTH stages are REQUIRED. `--stage resolved` alone is a SURVIVORSHIP FILTER:
+# `resolved` is the small live holding area and records migrate to `archived`
+# as they age, so most scoreable records sit in `archived`. Binning resolved-only
+# calibrates the small, recent, still-live remnant and calls it the whole
+# population: the one input a calibration check cannot afford, because its whole
+# job is to say whether stated confidence matches realised accuracy.
+# (g-115-5100; mirrors Extract Patterns Step 1, g-115-4866, and review-hypotheses
+# Mode 3 Step 1, g-115-3594. Re-measure the resolved/archived split rather than
+# trusting a quoted one: the resolved side churns fast.)
+Bash: pipeline-read.sh --stage resolved
+Bash: pipeline-read.sh --stage archived
+# Bin the UNION of the two. Keep EXPIRED / UNRESOLVABLE out of every bin and out
+# of both terms of every rate (store-wide convention: only CONFIRMED and
+# CORRECTED are scoreable).
+#
+# CROSS-CHECK, and the cheapest one available: `pipeline-read.sh --meta`
+# already carries an `accuracy` block computed over the same union. If the
+# overall accuracy of the bins below disagrees with meta.accuracy.accuracy_pct,
+# YOUR population is wrong — do not report until they reconcile.
+Group all scoreable hypotheses into confidence bins:
+  <50%: [hypotheses]            # one band, as the stored confidence_calibration_bias key keeps it
+    of which 40-49%: [hypotheses]   # report this slice beside the <50% band, split out of it
   50-59%: [hypotheses]
   60-69%: [hypotheses]
   70-79%: [hypotheses]
   80-89%: [hypotheses]
   90-100%: [hypotheses]
+# Keep each record's `type` and report the type axis beside the bins. A recency
+# window, if you add one, is keyed on `formed_date`, not `outcome_date`:
+# corrections resolve first, so an outcome-keyed window reads a falling formation
+# rate as a calibration change. Pipeline records carry no `created` key (rb-12098).
 ```
 
 ## Step 2: Calculate Actual Accuracy Per Bin
@@ -364,6 +389,8 @@ Group all resolved hypotheses into confidence bins:
 ```
 For each bin:
   expected_accuracy = midpoint of bin (e.g., 75% for 70-79%)
+    # the open-ended <50% band has no midpoint: for it, and for its 40-49% slice,
+    # use the mean STATED confidence of the records in the band
   actual_accuracy = confirmed / total in bin
   calibration_error = abs(expected - actual)
 ```
@@ -383,7 +410,7 @@ Bash: echo "reflect-on-self phase documented"
 ## Step 4: Update Calibration Data
 
 Write calibration report to journal and update:
-- Aspirations meta confidence_calibration_bias via Bash: `aspirations-meta-update.sh --source agent -- confidence_calibration_bias <value>` (the `--` lets a negative value land, g-115-10411; read via `aspirations-read.sh --source agent --meta`)
+- Aspirations meta confidence_calibration_bias via Bash: `aspirations-meta-update.sh --source world -- confidence_calibration_bias <value>` (the `--` lets a negative value land, g-115-10411; read via `aspirations-read.sh --source world --meta`; write to world because the loop's unqualified `aspirations-read.sh --meta` calls default to the world meta, where this field already lives, so an agent-meta write lands in a file those calls never read, g-115-5100)
 - `meta/meta-knowledge/_index.yaml` category-level calibration data
 
 ---

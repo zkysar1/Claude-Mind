@@ -2261,6 +2261,57 @@ pruning: PASS under 15% apart, FAIL at 1.5x or more). Its edits: `--prune-apply`
 `OWNCLOUD_COMPOSITE_GC_PRUNE=ayoai-mind` in `.claude/settings.json`. The delete pass deletes by version id, so the archive holds the only copy of what it removed (U28): the arming
 unit must also state what satisfies the goal's archive-before-delete clause for what the prune removes.
 
+## The archive prune armed (U76)
+
+2026-12-03, alpha (a worker Body), goal g-374-974. This commit arms the prune: the tick's one runner line passes `--prune-apply` and `.claude/settings.json` sets
+`OWNCLOUD_COMPOSITE_GC_PRUNE=ayoai-mind`. Either alone removes nothing. No pass has run, and none can before this commit reaches main and the reducer's next tick runs it. Evidence:
+`audit-reports/g-374-974/u76-prune-arming-20261203/` (the readings, the scripts that took them, test and mutation outputs, SHA256SUMS); the expectations the first apply is read against are
+its `PREREGISTRATION.md` (P1 to P10).
+
+**Decision (mine; override if you disagree): arm now, in one commit, with the argument unconditional.** U75's gate is met: the state document's versions hold five scheduled
+`prune.observe` readings on five days, each `observed` with no prune anomaly and the same 12 runs planned. The tick passes `--prune-apply` on every box whether or not it carries the flag,
+the way it already passes `--apply`: a box without the flag gets a refused apply, which is an anomaly by design (rb-100679), so a half-armed box is loud and never a quiet observe. A fresh shell on
+the arming box carried the flag about 3 s after the settings edit, so a session that reloads settings gets the tick and the flag together; another box's arrival is inferred from that, not measured.
+
+**U75's checklist, answered** (readings 2026-12-03, 03:34Z to 03:44Z):
+- The lifecycle configuration, read again through the storage host (`updatedAt` 2026-11-24T16:48:27Z; it was 2026-09-28T06:42:33Z on 11-20, so two rules were added between): seven rules, all
+  noncurrent-version expiry, none an expiration or a transition. The one bucket-wide rule (7 d) is the only one that reaches `_composite-gc-archive/` and `_pruned/`; the six prefix rules (1 d) cover the
+  team-state prefix, spark-questions, fleet-sweep-stamp, pipeline-meta, `aspirations-meta.json` and the head, and none is an ancestor of either archive prefix.
+- `composite_gc_prune_control` run again at arming (03:35:43Z): ok, the sentinel's PUT carried a real version id, a plain delete left one delete marker and one noncurrent version, the restore matched the
+  md5, cleanup clean, 0.064 s.
+- Guard-1305, the target accepts a write before the flip: the first apply also writes under `_composite-gc-archive/_pruned/`, which the control never touches. A 119-byte sentinel written there through
+  the backend's own receipt writer read back equal and was plain-deleted (one delete marker, one noncurrent version); every version was then removed, and the archive's 196 top-level names were unchanged.
+- The first apply's plan (03:37:24Z, third try, the head moved twice): the 12 oldest runs, `20261024T152843Z-04dbd9f3` to `20261026T133125Z-0acaba32`, 5,988 objects, 962,911,462 B, with a sha256 over the
+  sorted delete keys (`a6f29fce…`) and one per run (guard-5670: the set the pass destroyed is diffed against this one afterwards). The archive then held 194 runs, 83,386 objects and 19,642,595,711 B.
+  100 HEADs on sampled planned keys: p50 4.3 ms, p99 14.7 ms, so P7 expects the tick's elapsed time between 120 and 900 s against its 1,500 s bound; an estimate, not a pass.
+
+**What satisfies the goal's archive-before-delete clause for what the prune removes (stated as a choice).** The prune is the end of the archive's own retention, so a copy that no retention clock
+touches (guard-1301's lifecycle-exempt target) cannot exist for it without moving the bytes the prune exists to shed. In its place: (1) the bucket's 7 d noncurrent window, because a plain delete
+leaves every object recoverable by version id (measured on the control's and the probe's sentinels; for real objects that is P4 and P5, read after the first pass); (2) the control before every apply,
+whose miss removes nothing; (3) per run, a tombstone `_pruned/<run>/RECEIPT.json`, written and read back equal before the run's own receipt is deleted, holding each object's key, size and md5, the
+version id each object carried when it was removed, the control's evidence and the restore text; (4) the 12-run cap and the 24 h cadence, so a wrong plan costs at most 12 runs a day, inside the 7 d
+window. I can do the other branch (a cold copy under a graveyard prefix, the `archive-aws-graveyard` skill, guard-4213) and I am choosing not to: it writes about 0.96 GB for the first pass to keep
+bytes the retention rule says to drop. What would change it: an owner instruction, or a lifecycle change that shortens or removes the 7 d window, after which the tombstone's version ids are no
+recovery path.
+
+**Tests.** The tick's three pins changed with the line, and their old names are gone: `test_exactly_one_code_line_names_apply_and_it_starts_the_runner`,
+`test_the_runner_is_started_with_apply_and_nothing_else` and `test_the_tick_passes_apply_whether_or_not_the_delete_flag_is_set` are now
+`test_exactly_one_code_line_names_each_apply_argument_and_it_starts_the_runner`, `test_the_runner_is_started_with_apply_and_prune_apply_and_nothing_else` and
+`test_the_tick_passes_both_apply_arguments_whether_or_not_the_flags_are_set` (flags set and unset); the stub records the prune flag, and `test_the_tick_sets_no_flag_of_its_own` covers it. Fast tier
+(`run-scoped-suite.sh --changed`, flags unset): PASS, 2 files, 0.09% of the corpus, no unmapped file. Four mutants of the tick, each green, red, then green with the file restored byte-equal: drop
+`--prune-apply` (4 red), add `--force` (3), drop `--apply` (4), the tick exports the prune flag itself (3). Environment axis (the change reads a flag): the 18 composite-GC test files under moto 5.2.3,
+`STORAGE_BACKEND=local`, flags unset and flags set: 1,371 passed, 17 skipped, 0 failed both times. A real runner handed `--apply --prune-apply` with all three flags unset printed verdict `inactive`,
+deleted 0, `prune: null`, no anomaly, rc 0. `iteration-close.sh`'s comment at the runner's call site names only `--apply` and is still true; it is left alone because editing it selects 164 tests
+(7.02% of the corpus) for a comment.
+
+**Owed.** The first pass, read against `PREREGISTRATION.md`. U28's check, two byte readings of the archive prefix after the first apply, at +21 d and +28 d (PASS under 15% apart, FAIL at 1.5x or more,
+between: read again 7 d later; the 21 and 28 are this unit's choice). Projection: 18.7 GB after the first pass, 12.2 GB at day 14, 9.85 GB from about day 16. To disarm, unset the flag in the settings
+env (or one box's environment) or take `--prune-apply` off the runner line; either alone stops removal. A removed object stays a noncurrent version for 7 d: GET it with the version id in its tombstone and
+PUT the bytes back at its `archive_key`, never into a local mirror.
+
+**Not measured.** How long a first apply takes; whether the live store's delimiter listing still names a run whose keys sit behind delete markers (P6; moto does, and the planner then keeps the run as
+`no-receipt`); the other boxes' arrival of the flag.
+
 ## Staged plan
 
 1. Names, key function and the segment merge handler, registered and dark (outcome
@@ -2302,4 +2353,4 @@ with the split layer on, which the goal owners should confirm.
 
 Lock contention: a naive grep of the
 contention message is contaminated, 15 hits in one corpus dump that merely quotes
-it, so count events in lane logs, not strings. The head PUT rate is every write (U2d; U9). The router's de-duplication and episode end with the real runner (U26). The archive prune executor against a live archive, and the lifecycle config on the day it runs (U28, U31): U31 ran the executor's control and its enumeration on the live store, not a pass, and no archive run exists to prune. (U75, 2026-11-27: archive runs exist now; the caller landed dark, so still no pass has run.)
+it, so count events in lane logs, not strings. The head PUT rate is every write (U2d; U9). The router's de-duplication and episode end with the real runner (U26). The archive prune executor against a live archive, and the lifecycle config on the day it runs (U28, U31): U31 ran the executor's control and its enumeration on the live store, not a pass, and no archive run exists to prune. (U75, 2026-11-27: archive runs exist now; the caller landed dark, so still no pass has run.) (U76, 2026-12-03: armed in a commit; no pass has run, and none can before the commit reaches main.)

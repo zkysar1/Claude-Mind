@@ -59,6 +59,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from _paths import PROJECT_ROOT, WORLD_DIR, agents_root as _agents_root, agent_dir as _agent_dir
 from _evolution_chain import chain_index, latest_rid_before
+import _evolution_spool
 
 
 # ---------------------------------------------------------------------------
@@ -465,7 +466,11 @@ def load_existing_after_hashes(world_dir):
     """
     out = {kind: {} for kind in _STREAM_FILENAME}
     for kind, fname in _STREAM_FILENAME.items():
-        for e in _stream_rows(world_dir, fname):
+        # : a row this box has spooled is captured, just not landed.
+        # Read the spool BEFORE the stream, so a flush between cannot hide it.
+        spooled = (_evolution_spool.pending(Path(world_dir) / fname)
+                   if fname in _evolution_spool.SPOOLED_STREAMS else [])
+        for e in list(_stream_rows(world_dir, fname)) + spooled:
             ah = e.get("after_hash")
             rid = e.get("revision_id")
             if ah and rid:

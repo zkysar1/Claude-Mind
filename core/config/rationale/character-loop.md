@@ -167,10 +167,27 @@ one outstanding Mind aspire: offering the same goal again at once would have the
 supersede the aspire whose proof it waits for, and the engine writes no entry for a superseded goal.
 The hold is 30 minutes, the same pause `failed` takes, a starting value and not a measured one; after it the
 goal is due again and its row says `sent`, so the Mind can look for a late entry, act again, record
-`failed`, or record `done` without proof. The hold covers only the goal that was sent. Another due goal
-is still offered, and its aspire can supersede the first: holding every goal until the first is
-proven would stop the character instead. Which of the two the loop should do is a design call left
-open.
+`failed`, or record `done` without proof.
+
+**Why the other goals wait too.** At first the hold covered only the goal that was sent, and another
+due goal was still offered at the next call. Two goals that fell due together then went out one right
+after the other: the second aspire replaced the first in the engine, the body log wrote nothing for
+the first, and its goal came back after 30 minutes as unproven, with no trace of why. So while an
+aspire waits, every goal that names no skill is held to the end of its wait (2026-11-30). The body
+can follow one Mind aspire at a time, so a second one sent then is not more work done: it is the first
+undone. The wait ends early on the proof (`done`) or a `failed` record, which defers the goal past
+the wait's end, and never runs past 30 minutes, so a body that never answers costs at most that.
+For that bound to hold, a send stamped more than a minute ahead of the clock (a hand edit, another
+host's clock) holds no other goal, nor does a send on a goal the picker would never offer (one set
+aside after its send): no record the loop writes could release either, and one bad record never
+stops the queue (review, 2026-12-02).
+A goal that names a skill is still offered, because the check-up reads the body log, where the proof
+is found. The wait line carries `sent` so the Mind knows what holds the queue and can look for its
+entry. Two things stay open: a goal of higher priority could be let through and replace a lower one
+(nothing does that yet; a HIGH goal waits up to 30 minutes behind a MEDIUM one), and a skill that
+itself aspires would still replace the aspire that waits. The seeded check-up is such a skill: it
+aspires on what it reads in the body log, and its `goal` row does not show another goal's waiting
+aspire, so it is told neither what to look for nor that an aspire now would replace one.
 
 **Why each check on the entry.** Each closes a way a wrong entry could pass for the right one: the
 kind, outcome and origin (a failed or stuck goal is `failed`, an event or the vessel's own goal is not

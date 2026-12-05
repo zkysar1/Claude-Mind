@@ -121,6 +121,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -4332,6 +4333,215 @@ def pull_temp(be, agent: str, *, dry_run: bool = False,
                 new_manifest[rel_key] = {"mtime": mtime_ns, "md5": new_md5}
 
     if standalone and not dry_run:
+        _commit_manifest(new_manifest, manifest)
+    return stats
+
+
+# --- agent-store materialization ( step 2a) ----------------------
+# Top-level entries of agents/<name>/ that pull_agent_stores never lists:
+# session/ is pull_continuity's, temp/ is pull_temp's, and sessions/ is
+# per-session machine-local state. Each has its own pull and its own rules.
+_AGENT_STORE_SKIP_TOPS = ("session", "sessions", "temp")
+# A first materialisation names thousands of files and the stats ride a JSON
+# response: the name lists are capped, every counter stays exact.
+_AGENT_STORE_FILE_LIST_CAP = 200
+
+
+def _plain_dir_name(name) -> bool:
+    """True for ONE path segment. The agent name arrives on a query string and
+    is joined onto the agents root, so it must not be able to leave it."""
+    return (isinstance(name, str) and name not in ("", ".", "..")
+            and name == name.strip()
+            and not any(c in name for c in "/\\\0*?[]"))
+
+
+def _git_carried_paths(agents_root: Path, agent: str):
+    """Paths under agents/<agent>/ that git's index carries, as posix paths
+    relative to the agent dir; None when the index cannot be read.
+
+    Git is the channel for what it tracks (identity and config travel by git,
+    rb-6963), so the store pull leaves those paths alone. An agents root outside
+    any work tree is carried by nothing and gives the empty set. The repository
+    variables a hook leaves in the environment are dropped: with GIT_DIR set,
+    git -C would answer for the hook's repository, not this one."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE")}
+    try:
+        cp = subprocess.run(
+            ["git", "-C", str(agents_root), "ls-files", "-z", "--", agent],
+            capture_output=True, env=env, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if cp.returncode != 0:
+        return set() if b"not a git repository" in cp.stderr else None
+    prefix = agent + "/"
+    return {p[len(prefix):]
+            for p in cp.stdout.decode("utf-8", "surrogateescape").split("\0")
+            if p.startswith(prefix)}
+
+
+def pull_agent_stores(be, agent: str, *, dry_run: bool = False) -> dict:
+    """Materialise agents/<agent>/'s loop-written stores from the store,
+    freshness-aware, never clobbering unpushed local writes (g-115-16885, 2a).
+
+    WHY IT EXISTS. Once git stops carrying an agent's stores (the g-115-16885
+    untracking commit) a fresh clone, a new owner box or a wiped agent dir has
+    no copy, and nothing pulled agents/ at all: pull_bootstrap and pull_sweep
+    cover world/ and meta/ only (_BOOTSTRAP_ROOTS), pull_continuity reads the
+    session manifest, pull_temp reads temp/. A box that then starts the loop
+    writes fresh stores over the agent's history.
+
+    SCOPE. Every object under agents/<agent>/ except (1) session/, sessions/ and
+    temp/, (2) what the sweep never pushes (machine-local names, excluded
+    dirs), so a pull can never fetch what a push never sends, and (3) every
+    path git's index carries, which git delivers itself. Before the untracking
+    commit git carries everything, so this call finds nothing to do there.
+
+    DECISION PER FILE is _pull_one's table (pull_continuity documents it) with
+    one deliberate difference. An absent local file is pulled; a local file equal
+    to the store is left; a local file that equals its baseline while the store
+    moved is pulled; a local file that left its baseline is NEVER overwritten (the
+    push sweep sends it). A local file with NO baseline that differs is left alone
+    too, and counted (local_unbaselined_skipped): the continuity pull adopts the
+    store there because /start binds an agent that arrived from elsewhere, but a
+    live box's newest appends sit in exactly that state until the push sweep
+    stamps them (the health file of the day, measured 2026-12-02), so nothing
+    proves the local side is the stale one. A listed ETag equal to the local md5
+    settles a file without a per-file HEAD, which is what keeps a warm box at one
+    listing.
+
+    NOT A SWEEP. The store keeps every object a box deleted, because a delete
+    never propagates (g-115-2121), so this pull brings back what was removed on
+    purpose. Run it at bring-up or after a wipe, never on a timer.
+
+    FAIL-CLOSED when git's index cannot be read: a file git carries must not be
+    overwritten from the store, so nothing is pulled and stats["error"] says why.
+    stats["listed"] is the store's object count, so a zero reads as an empty
+    store and not as a pull that never looked (guard-3489)."""
+    stats = {"agent": agent, "listed": 0, "scanned": 0, "pulled": 0,
+             "in_sync": 0, "would_pull": 0, "s3_absent": 0,
+             "local_ahead_skipped": 0, "local_unbaselined_skipped": 0,
+             "multipart_deferred": 0, "errors": 0, "skipped_other_pull": 0, "skipped_machine_local": 0,
+             "skipped_git_carried": 0, "pulled_files": [],
+             "pulled_files_truncated": 0}
+    if not _plain_dir_name(agent):
+        stats["refused"] = (f"agent name {agent!r} is not a single directory "
+                            "name; nothing was examined")
+        stats["error"] = stats["refused"]
+        return stats
+    agents_roots = _roots(be, "agents")
+    if not agents_roots:
+        stats["error"] = "no agents root on backend"
+        return stats
+    agents_root = agents_roots[0][0]
+    agent_dir = agents_root / agent
+    carried = _git_carried_paths(agents_root, agent)
+    if carried is None:
+        stats["error"] = ("git's index could not be read, so nothing was pulled "
+                          "(fail-closed: a path git carries is not the store's to "
+                          "overwrite)")
+        return stats
+    manifest = _load_pass_manifest(stats, "pull_agent_stores")
+    if manifest is None:
+        stats["error"] = "sync manifest unreadable; no baseline decision was made"
+        return stats
+    new_manifest = dict(manifest)
+    try:
+        lister = getattr(be, "list_objects_isolated", None)
+        if lister is not None:
+            objs, list_failures = lister(
+                agent_dir,
+                skip_dir=lambda n: _is_excluded_dir(n) or n in _AGENT_STORE_SKIP_TOPS)
+        else:
+            objs, list_failures = be.list_objects(agent_dir), []
+    except Exception as e:  # noqa: BLE001 — enumeration failed: count + surface
+        _record_error(stats, agent_dir, e, phase="agent-stores-list")
+        stats["error"] = f"agent-stores list failed: {e}"
+        return stats
+    for child, child_exc in list_failures:
+        _record_error(stats, agent_dir / child, child_exc, phase="agent-stores-list")
+        print(f"[pull-agent-stores] WARN: list failed for {agent_dir / child}: "
+              f"{child_exc} (its later pages were not listed; its siblings were)",
+              file=sys.stderr)
+    for rel, etag, _size in objs:
+        stats["listed"] += 1
+        parts = rel.split("/")
+        if len(parts) > 1 and parts[0] in _AGENT_STORE_SKIP_TOPS:
+            stats["skipped_other_pull"] += 1
+            continue
+        full = agent_dir.joinpath(*parts)
+        if (any(_is_excluded_dir(seg) for seg in parts[:-1])
+                or _is_machine_local(parts[-1], "agents", full_path=full,
+                                     root_path=agents_root)):
+            stats["skipped_machine_local"] += 1
+            continue
+        if rel in carried:
+            stats["skipped_git_carried"] += 1
+            continue
+        stats["scanned"] += 1
+        rel_key = f"agents/{agent}/{rel}"
+        _bm, base_md5 = _manifest_entry(manifest.get(rel_key))
+        io_path = long_path(full)
+        if io_path.exists():
+            try:
+                local_md5 = hashlib.md5(io_path.read_bytes()).hexdigest()
+            except OSError as e:
+                _record_error(stats, full, e, phase="agent-stores-read-local")
+                continue
+            in_sync = _etag_matches(etag, local_md5)
+            if not in_sync and base_md5 is None:
+                # No baseline, so nothing proves the local copy is the stale side.
+                # One HEAD settles in-sync from differs, because a transport-encoded
+                # object's ETag is never the plaintext md5 (). A file that
+                # differs is LEFT ALONE and counted: the push sweep reconciles it.
+                try:
+                    head = be.stat(full)
+                except Exception as e:  # noqa: BLE001 — network/credential: count + go on
+                    _record_error(stats, full, e, phase="agent-stores-stat")
+                    continue
+                if head is None:
+                    stats["s3_absent"] += 1
+                    continue
+                if not _content_matches(head, local_md5):
+                    stats["local_unbaselined_skipped"] += 1
+                    continue
+                in_sync = True
+            if in_sync:
+                stats["in_sync"] += 1
+                if not dry_run and base_md5 != local_md5:
+                    try:
+                        new_manifest[rel_key] = {
+                            "mtime": io_path.stat().st_mtime_ns, "md5": local_md5}
+                    except OSError:
+                        pass
+                continue
+        before = stats["pulled"]
+        new_md5 = _pull_one(be, full, dry_run=dry_run, stats=stats,
+                            baseline_md5=base_md5)
+        if stats["pulled"] > before:
+            if len(stats["pulled_files"]) < _AGENT_STORE_FILE_LIST_CAP:
+                stats["pulled_files"].append(rel)
+            else:
+                stats["pulled_files_truncated"] += 1
+        if not dry_run and new_md5 is not None:
+            try:
+                mtime_ns = io_path.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = None
+            if mtime_ns is not None:
+                new_manifest[rel_key] = {"mtime": mtime_ns, "md5": new_md5}
+    # _pull_one names a dry-run file by its absolute local path: report it
+    # relative to the agent dir and capped, like pulled_files.
+    would = stats.pop("would_pull_files", None)
+    if would is not None:
+        lead = str(agent_dir) + os.sep
+        rels = [(w[len(lead):] if w.startswith(lead) else w).replace(os.sep, "/")
+                for w in would]
+        stats["would_pull_files"] = rels[:_AGENT_STORE_FILE_LIST_CAP]
+        if len(rels) > _AGENT_STORE_FILE_LIST_CAP:
+            stats["would_pull_files_truncated"] = (
+                len(rels) - _AGENT_STORE_FILE_LIST_CAP)
+    if not dry_run:
         _commit_manifest(new_manifest, manifest)
     return stats
 

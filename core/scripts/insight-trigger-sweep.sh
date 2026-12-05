@@ -37,4 +37,7 @@ fi
 # Single python3 invocation per python-invocation.md rule 3: inside a .sh
 # wrapper that has sourced _paths.sh, the shim is on PATH and python3 is
 # canonical. exec replaces the bash process — output and exit pass through.
-exec python3 "$SCRIPT_DIR_NATIVE/insight-trigger-sweep.py" "$@"
+# : --self-close makes a live tick also close the Apply goals whose source post is done. The Python
+# side leaves it off by default (a direct call, and every sweep test, never reaches the live goal queue) and
+# skips it on --dry-run, so /prime Step 5.5b pays nothing for it.
+exec python3 "$SCRIPT_DIR_NATIVE/insight-trigger-sweep.py" --self-close "$@"

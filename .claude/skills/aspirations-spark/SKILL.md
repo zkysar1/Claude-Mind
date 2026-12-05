@@ -1198,11 +1198,11 @@ When sq-014 fires after goal completion:
 **sq-c04**: "Is there knowledge in our memory tree that CONTRADICTS what we just learned, or that we now know is STALE?"
 
 When sq-c04 fires after goal completion:
-1. Load tree nodes for the completed goal's category using `tree-read.sh --leaves-under {category_key}`
-2. For each leaf node with articles: check if key insights conflict with the goal's outcome
+1. Load the category's leaves: `tree-read.sh --leaves-under {category_key}`
+2. For each leaf with articles: do key insights conflict with the goal's outcome?
 3. If contradiction found: flag article for re-research:
-      echo '"<article_key> contradicts goal outcome: <summary>"' | wm-append.sh knowledge_debt
-4. If a belief is affected: weaken it via existing belief weakening logic (Step 7.6 or equivalent)
+      echo '{"node_key":null,"reason":"<article_key> contradicts goal outcome: <summary>","priority":"medium"}' | wm-append.sh knowledge_debt
+4. If a belief is affected: weaken it (belief weakening, Step 7.6 or equivalent)
 5. Increment `sparks_generated` on the spark question
 
 #### Work Discovery Spark Handler

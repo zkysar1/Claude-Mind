@@ -139,6 +139,7 @@ YAML for config/indexes. JSONL for lifecycle records (aspirations, pipeline, exp
 
 ### ID Formats
 - Aspirations: `asp-NNN` | Goals: `g-NNN-NN` | Prep tasks: `pt-NNN` | Guardrails: `guard-NNN` | Reasoning bank: `rb-NNN` | Beliefs: `bel-NNN` | Transitions: `trans-NNN` | Spark questions: `sq-NNN` (candidates: `sq-cNN`) | Pattern signatures: `sig-NNN` | Strategy archive: `sa-NNN` | Experiences: `exp-{source-id-or-slug}` | Pipeline: `YYYY-MM-DD_slug`
+- Agent-queue goal ids repeat across agents: always say whose (g-115-8567)
 
 ### Priority Values
 - `HIGH`, `MEDIUM`, `LOW` (uppercase)
@@ -172,7 +173,7 @@ Shared purpose: `world/program.md`. Agent identity: `agents/<agent>/self.md` (YA
 After ANY code change: read the project's CLAUDE.md, run tests, fix errors. Never declare ready until build passes.
 
 ### Knowledge Reconciliation
-After any action that changes the world, check if knowledge tree nodes need updating. Detail: `core/config/conventions/infrastructure.md`.
+See `.claude/rules/knowledge-freshness.md`.
 
 ### Tool Usage + Write Permissions
 

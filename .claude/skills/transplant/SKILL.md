@@ -128,7 +128,11 @@ an exact bring-up checklist.
   5. `/stop <agent>` on the source machine (flushes to S3 + releases DDB claim).
   6. `/start <agent>` on the new machine — Phase A-0 detects the cloned agent and
      resumes it; dynamic ownership means this machine's claim IS the ownership signal.
-     No env edits needed on either machine.
+     No env edits needed on either machine. Once git stops carrying an agent's
+     loop-written stores (g-115-16885), the `owncloud-pull.sh` call `/start` already
+     makes materialises them from the store when the agent dir has no
+     `aspirations.jsonl`; preview it with
+     `bash core/scripts/owncloud-pull.sh --agent <name> --stores-dry-run`.
 
 **Step 5**: Report (final Bash echo). State that no archive was produced (own-cloud
   uses git + S3), the continuity flush result, and the checklist location.

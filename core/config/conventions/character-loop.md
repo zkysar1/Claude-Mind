@@ -36,7 +36,7 @@ One JSON line per call:
 |---|---|---|
 | `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4) | runs it, records it |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
-| `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order) | runs next again |
+| `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order; plus `sent` = [{id, source, phrase, at}] while an aspire waits for its proof, oldest first, section 3's hold) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
 | `idle` | `agent-state` is not `RUNNING`: the agent was stopped, or never started, and a wake-up still held on the session brought the Mind back. No goal is offered and nothing waits | cancels the held wake-up (`ScheduleWakeup` with `stop: true`), then ends the turn |
 | `error` | no agent is bound, the storage backend is not local, a queue could not be read, the daemon the record is written through does not answer, the sleep script failed, or anything else failed in the call (named by its exception type); printed after a 60 s pause, the loop's own diary line naming it written first; neither with `--peek` | runs next again |
@@ -120,8 +120,15 @@ still ahead holds nothing. An aspire the Mind sent for the goal (`body_aspire` =
 which `record sent` writes, section 4) holds it until `sent_at` + 30 minutes while the body log's
 proof is awaited, as long as nothing has closed the goal since: a one-shot goal still pending or
 in progress, a recurring goal whose `lastAchievedAt` is absent or before `sent_at`. The goal is then
-due again, and its `goal` row carries `sent`. A `body_aspire` that is not an object, has no phrase,
-or a `sent_at` that does not read as a time holds nothing. A timestamp with a numeric offset (`+01:00`) is converted to the
+due again, and its `goal` row carries `sent`. While such an aspire waits (its 30 minutes not over,
+and no `deferred_until` at or after their end, which a `failed` record sets), every other goal that
+names no `skill` is due no earlier than the end of that wait, the latest end when several wait: the
+engine keeps one Mind aspire, a newer one replaces it, and the body log writes no entry for the one
+replaced (section 4). A goal that names a `skill` is still offered: the check-up reads the body log,
+where the proof is found. A `wait` row in that time carries `sent`. Only a send on a goal the picker
+would offer (an id, status pending or in progress) holds the others, and one whose `sent_at` is more
+than 60 s (`PROOF_SKEW_S`) ahead of now holds none of them. A `body_aspire` that is not an
+object, has no phrase, or a `sent_at` that does not read as a time holds nothing. A timestamp with a numeric offset (`+01:00`) is converted to the
 process's zone; a trailing `Z` is dropped and the time read as written, the same instant under the
 posture below. One that does not parse, or is out of range, reads as absent. The clock is the process's wall clock, naive UTC by
 the framework's posture (`architecture-reference.md`, "Timestamp Posture"), the clock the fleet's
@@ -237,8 +244,9 @@ reads that one entry as the Mind would, from the workspace root:
 
 The engine keeps one outstanding Mind aspire and writes no entry for an aspire superseded by the
 next one or one whose time runs out, so a goal whose proof never comes stays unproven, and after its
-30 minutes is due again with `sent` on its row. A plain `done` is refused while those 30 minutes run,
-and after them closes with no proof.
+30 minutes is due again with `sent` on its row. While an aspire waits, the picker offers no goal
+that names no skill (section 3); only an urgent answer, or a skill that aspires, can still supersede
+it. A plain `done` is refused while those 30 minutes run, and after them closes with no proof.
 
 **The evidence note.** A proven `done` writes the goal's `outcome_note` before it closes the goal,
 so the report-only check the daemon runs on every close (`gates/closure_would_block.py`, called

@@ -481,7 +481,9 @@ it, harness notifies" instruction, because the Bash `timeout` cap kills a
 
 The faulthandler bound: 600s is 10min, well past the 139.61s slowest legitimate
 test. A true hang therefore fails loud with a stack pointing at the stall instead
-of buffering forever.
+of buffering forever, on a pytest that declares `faulthandler_exit_on_timeout`. On
+7.4.4 only the stack half holds and the hung process keeps running (g-115-6801;
+`pytest.ini` has the box check).
 
 ## Why the Live-Fleet Exception (g-115-3085, 2026-07-25)
 

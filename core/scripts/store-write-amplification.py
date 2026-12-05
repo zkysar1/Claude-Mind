@@ -89,6 +89,11 @@ def collect(days: float | None = None):
                 rel, ts = rec.get("file"), rec.get("timestamp")
                 if not rel:
                     continue
+                # A row a Windows box wrote before  names a nested file with a backslash. Fold it onto
+                # the forward-slash key so one store is one row, and so _synced and the size lookup below see its
+                # directory on a POSIX box. Drop this line once neither the world nor the meta changelog holds a
+                # backslash in its file field.
+                rel = rel.replace("\\", "/")
                 counts[(label, rel)] += 1
                 if ts:
                     first = ts if first is None or ts < first else first

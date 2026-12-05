@@ -1240,6 +1240,101 @@ def test_an_intake_stamped_outcome_class_alone_is_not_a_close(daemon):
     assert [c for c in d.calls if c[1] in ("g-200-03", "g-200-04", "g-200-05")] == []
 
 
+# --- future-deferred candidates () -------------------------------------
+
+LATER, EARLIER = "2026-10-02T09:00:00", "2026-09-30T09:00:00"  # either side of NOW
+
+
+@pytest.mark.parametrize("priority", ["MEDIUM", "HIGH"])
+def test_a_future_deferred_candidate_is_not_promoted_and_spends_no_slot(daemon, capsys, priority):
+    """The selector leaves a goal out while now < deferred_until, so a promote of such a candidate
+    would spend a slot of the cap on a pending goal nothing collects. HIGH is no exception: its
+    promote still counts against the cap the others meet."""
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", deferred_until=LATER, priority=priority)]
+        + [_goal(f"g-200-0{i}") for i in range(2, 5)]}])
+    assert _promote("g-200-01") == groom.RC_DEFERRED
+    err = json.loads(capsys.readouterr().err)["error"]
+    assert LATER in err and "--override-deferred" in err
+    assert d.asps[0]["goals"][0]["status"] == "candidate" and not d.calls
+    # the refused promote spent nothing: all three of the firing's slots still land
+    assert [_promote(f"g-200-0{i}") for i in range(2, 5)] == [0, 0, 0]
+
+
+def test_a_dry_run_names_the_deferred_refusal_too(daemon, capsys):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", deferred_until=LATER)]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "x", "--dry-run") == groom.RC_DEFERRED
+    assert not d.calls
+
+
+@pytest.mark.parametrize("until", [EARLIER, STAMP, "next week", ""])
+def test_a_deferred_until_that_holds_nothing_does_not_hold_a_promote(daemon, until):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", deferred_until=until)]}])
+    assert _promote("g-200-01") == 0
+    assert d.asps[0]["goals"][0]["status"] == "pending"
+
+
+def test_the_date_holds_a_promote_only(daemon):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01", deferred_until=LATER), _goal("g-200-02", deferred_until=LATER)]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "keep") == 0
+    assert verdict("--goal", "g-200-02", "--verdict", "close-moot", "--evidence", "premise gone") == 0
+    assert d.asps[0]["goals"][1]["status"] == "skipped"
+
+
+def test_an_override_promotes_a_future_deferred_candidate_and_records_why(daemon, capsys):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", deferred_until=LATER)]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "promote", "--evidence", "x",
+                   "--override-deferred", "the owner asked") == 0
+    recorded = f"Deferred-date override (deferred_until {LATER}): the owner asked."
+    goal = d.asps[0]["goals"][0]
+    assert goal["status"] == "pending" and recorded in goal["progress_note"]
+    assert json.loads(capsys.readouterr().out)["deferred_override"] == recorded
+    rows, _malformed = groom.read_ledger()
+    assert recorded in rows[0]["evidence"]["progress_note"]
+
+
+@pytest.mark.parametrize("until, extra, rc, decision", [
+    (LATER, (), groom.RC_DEFERRED, "block"),
+    (LATER, ("--override-deferred", "the owner asked"), 0, "override"),
+    (EARLIER, (), 0, "noop")])
+def test_each_promote_decision_on_the_date_is_logged_and_a_dry_run_is_not(
+        daemon, monkeypatch, until, extra, rc, decision):
+    logged = []
+    monkeypatch.setattr(groom, "_gate_log", lambda gate, outcome, **kw: logged.append((gate, outcome)))
+    daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", deferred_until=until)]}])
+    argv = ("--goal", "g-200-01", "--verdict", "promote", "--evidence", "x", *extra)
+    assert verdict(*argv, "--dry-run") == rc and logged == []  # reached the door, wrote no firing
+    assert verdict(*argv) == rc
+    assert logged == [(groom.DEFERRED_GATE_ID, decision)]
+
+
+@pytest.mark.parametrize("argv", [
+    ("--verdict", "keep", "--override-deferred", "why"),
+    ("--verdict", "promote", "--evidence", "x", "--override-deferred", "  ")])
+def test_the_override_applies_only_to_promote_and_needs_a_reason(daemon, argv):
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", deferred_until=LATER)]}])
+    assert verdict("--goal", "g-200-01", *argv) == groom.RC_INVALID
+    assert not d.calls
+
+
+def test_the_bite_carries_deferred_until_and_leaves_a_future_one_out_of_promote_order(daemon, capsys):
+    """The future-dated row is still offered, for a keep or a close, and it names a product outcome, so
+    an order that ignored the date would lead with it."""
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _production_goal("g-100-01", "2026-09-01T08:00:00", work_class="framework", deferred_until=LATER,
+                         product_outcome="shortens a measured loop"),
+        _production_goal("g-200-01", "2026-09-10T08:00:00", work_class="framework", deferred_until=EARLIER),
+        _production_goal("g-300-01", "2026-09-20T08:00:00", work_class="framework")]}])
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert [r["goal_id"] for r in out["bite"]] == ["g-100-01", "g-200-01", "g-300-01"]
+    assert rows["g-100-01"]["deferred_until"] == LATER and rows["g-200-01"]["deferred_until"] == EARLIER
+    assert "deferred_until" not in rows["g-300-01"]
+    assert out["promote_order"] == ["g-200-01", "g-300-01"]
+
+
 def test_invalid_arguments_are_refused_before_any_write(daemon, monkeypatch):
     d = daemon([{"id": "asp-200", "status": "active", "goals": [
         _goal("g-200-01"), _goal("g-200-02", status="completed"), _goal("g-200-03", status="pending")]}])
@@ -1760,6 +1855,18 @@ def test_a_demote_refuses_a_goal_another_open_goal_waits_on(daemon, tier_on, cap
     assert demote("--goal", "g-200-01", "--evidence", "x") == 0
 
 
+def test_a_demote_refuses_a_goal_an_open_goal_waits_on_through_a_precondition(daemon, tier_on, capsys):
+    """: the refusal and the bite's holding lane read one waiters(), which also reads a
+    goal_completed_after precondition, the selector's second sequencing edge (g-115-11884)."""
+    world = _pending_world()
+    world[0]["goals"].append(_goal("g-200-03", status="pending", verification={"preconditions": [
+        {"type": "goal_completed_after", "goal_id": "g-200-01", "after_ref": "2026-09-01"}]}))
+    d = daemon(world)
+    assert demote("--goal", "g-200-01", "--evidence", "x") == groom.RC_INVALID
+    assert "g-200-03" in capsys.readouterr().err
+    assert d.find("g-200-01")[1]["status"] == "pending"
+
+
 def test_a_demote_of_a_goal_that_is_no_longer_pending_is_stale(daemon, tier_on):
     d = daemon([{"id": "asp-200", "status": "active",
                  "goals": [_goal("g-200-01", status="in-progress"), _goal("g-200-02")]}])
@@ -2083,3 +2190,559 @@ def test_an_unprotected_candidate_still_closes_moot(daemon):
     d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
     assert verdict("--goal", "g-200-01", "--verdict", "close-moot", "--evidence", "premise gone") == 0
     assert d.asps[0]["goals"][0]["status"] == "skipped"
+
+
+# --- (a2d) the holding lane: a candidate that holds other work leads the bite () ------
+#
+# A candidate holds work no other reader can release in two ways: an open goal waits on it (no
+# selector sees a candidate, so that wait never ends), or it is the tail of a nearly done
+# aspiration. Measured 2026-11-29 before the change: 86 of the 95 candidates of the four non-focus
+# aspirations consolidation-health calls nearly done had no ledger row, because every focus-lane
+# candidate sorts ahead of them, and 3 candidates sat in a live goal's blocked_by. Every ranking
+# assertion names the rows the lane must not displace (guard-5632).
+
+#: the 2-row bite before the change: the focus lane's two candidates
+OLD_BITE = ["g-300-01", "g-300-02"]
+
+
+def _plain_focus(monkeypatch, lanes):
+    """strategic_focus names `lanes` and intake pressure is off: the lane orders, it relieves nothing."""
+    _pressure(monkeypatch, None)
+    monkeypatch.setattr(groom, "focus_directive", lambda: (list(lanes), {}))
+
+
+def _held_world(waiter_status="pending", ratio=(9, 10), open_extra=0, tail=None, tail_asp=None,
+                **edge):
+    """asp-300 is the focus lane (OLD_BITE); asp-200 is young (2 of 10) and its candidate  is
+    what g-200-p1 (agent-b's, so never in agent-a's bite) waits on, through `edge`; asp-250 is
+    nearly done (`ratio`) and g-250-01 is its one candidate."""
+    done, total = ratio
+    return [_lane(300, 2), {
+        "id": "asp-200", "status": "active", "progress": {"total_goals": 10, "completed_goals": 2},
+        "goals": [_goal("g-200-05", created="2026-09-20", intended_agent=AGENT),
+                  _goal("g-200-p1", status=waiter_status, intended_agent="agent-b",
+                        **(edge or {"blocked_by": ["g-200-05"]}))]},
+        dict({"id": "asp-250", "status": "active",
+              "progress": {"total_goals": total, "completed_goals": done},
+              "goals": ([_goal("g-250-01", created="2026-09-25", intended_agent=AGENT, **(tail or {}))]
+                        + [_goal(f"g-250-p{i}", status="pending") for i in range(open_extra)]
+                        + [_goal(f"g-250-d{i}", status="completed") for i in range(done)])},
+             **(tail_asp or {}))]
+
+
+def _hold_bite(monkeypatch, capsys, groom_bite=2, **cfg):
+    """The bite as JSON, cut at `groom_bite` rows, with consolidation-health's threshold pinned at
+    0.75 (its loader and its ratio stay the real ones)."""
+    monkeypatch.setattr(groom._consolidation_health(), "_load_thresholds", lambda: (0.75, 0.25))
+    monkeypatch.setattr(groom, "load_config",
+                        lambda: (dict(groom.SPEC_DEFAULTS, groom_bite=groom_bite, **cfg), "test"))
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_a_candidate_that_holds_other_work_leads_the_bite_and_displaces_no_row(daemon, monkeypatch,
+                                                                               capsys):
+    _plain_focus(monkeypatch, ["asp-300"])
+    daemon(_held_world())
+    # the premise, measured on the same pool: when no row holds anything, both are behind the cut
+    real = groom.hold_reasons
+    monkeypatch.setattr(groom, "hold_reasons", lambda asps, closing=None: ({}, []))
+    assert [r["goal_id"] for r in _hold_bite(monkeypatch, capsys)["bite"]] == OLD_BITE
+    monkeypatch.setattr(groom, "hold_reasons", real)
+    out = _hold_bite(monkeypatch, capsys)
+    # the waited-on candidate, then the closing tail, then the old bite, every row in its order
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-05", "g-250-01"] + OLD_BITE
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert rows["g-200-05"]["holds"] == {"waited_on_by": ["g-200-p1"]}
+    assert rows["g-250-01"]["holds"] == {"closing_tail": {"aspiration_ratio": 0.9, "open_goals": 1}}
+    assert not any("holds" in rows[g] for g in OLD_BITE)
+    assert out["holding_lane"] == {
+        "room": 2, "waits_on": {"qualified": 1, "leading": 1},
+        "closing_tail": {"enabled": True, "threshold": 0.75, "max_open": 80, "qualified": 1,
+                         "leading": 1, "aspirations": [{"id": "asp-250", "candidates": 1,
+                                                        "aspiration_ratio": 0.9, "open_goals": 1}]}}
+
+
+@pytest.mark.parametrize("edge, leads", [
+    ({"blocked_by": ["g-200-05"]}, True),
+    ({"depends_on": ["g-200-05"]}, True),        # a string entry, as the demote refusal read it
+    ({"verification": {"preconditions": [{"type": "goal_completed_after", "goal_id": "g-200-05",
+                                          "after_ref": "2026-09-01"}]}}, True),
+    ({"depends_on": [{"goal_id": "g-200-05", "expects": "a report"}]}, False),   # passes output
+    ({"verification": {"preconditions": [{"type": "file_exists_after", "goal_id": "g-200-05"}]}},
+     False),
+])
+def test_the_waits_on_kind_reads_three_edge_fields_and_no_other(daemon, monkeypatch, capsys, edge,
+                                                                leads):
+    _plain_focus(monkeypatch, ["asp-300"])
+    daemon(_held_world(**edge))
+    ids = [r["goal_id"] for r in _hold_bite(monkeypatch, capsys, closing_tail_max_open=0)["bite"]]
+    assert ids == (["g-200-05"] + OLD_BITE if leads else OLD_BITE)
+
+
+@pytest.mark.parametrize("status", ["completed", "skipped", "candidate"])
+def test_a_waiter_that_is_not_open_holds_nothing(daemon, monkeypatch, capsys, status):
+    _plain_focus(monkeypatch, ["asp-300"])
+    daemon(_held_world(waiter_status=status))
+    out = _hold_bite(monkeypatch, capsys, closing_tail_max_open=0)
+    assert [r["goal_id"] for r in out["bite"]] == OLD_BITE
+    assert out["holding_lane"]["waits_on"] == {"qualified": 0, "leading": 0}
+
+
+@pytest.mark.parametrize("world, cfg, leads", [
+    ({}, {}, True),                                              # 9 of 10 done, 1 open goal
+    ({"ratio": (7, 10)}, {}, False),                             # 0.7: below the threshold
+    ({"open_extra": 1}, {"closing_tail_max_open": 1}, False),    # 2 open goals over a max of 1
+    ({"tail": {"recurring": True}}, {}, False),                  # a recurring candidate closes nothing
+    ({"tail_asp": {"status": "completed"}}, {}, False),          # a dead aspiration is not closing
+    ({}, {"closing_tail_max_open": 0}, False),                   # the kind switched off
+])
+def test_the_closing_tail_reads_consolidation_healths_predicate_and_its_own_cap(
+        daemon, monkeypatch, capsys, world, cfg, leads):
+    _plain_focus(monkeypatch, ["asp-300"])
+    daemon(_held_world(waiter_status="completed", **world))
+    out = _hold_bite(monkeypatch, capsys, **cfg)
+    assert [r["goal_id"] for r in out["bite"]] == (["g-250-01"] + OLD_BITE if leads else OLD_BITE)
+    if cfg.get("closing_tail_max_open") == 0:
+        assert out["holding_lane"]["closing_tail"] == {
+            "enabled": False, "why": "candidate_tier.closing_tail_max_open is 0"}
+
+
+@pytest.mark.parametrize("bite, order", [
+    # unread leads across both aspirations (asp-260 owes 2 open goals, asp-250 owes 4, so asp-260's
+    # first); then the kept rows by the touch longest ago, whatever the aspiration: asp-260's kept
+    # row comes last though its aspiration is the closer one
+    (5, ["g-260-02", "g-250-02", "g-250-03", "g-250-01", "g-260-01"]),
+    # a bite too short for all of them: the closer aspiration's kept row takes no lane slot from the
+    # other aspiration's unread row (the same kept rows would otherwise lead every firing); the old
+    # order's own third pick, , still follows the lane's three, displaced by none
+    (3, ["g-260-02", "g-250-02", "g-250-03", "g-250-01"]),
+    (2, ["g-260-02", "g-250-02"]),
+])
+def test_inside_the_lane_unread_leads_then_the_oldest_touch_whatever_the_aspiration(
+        daemon, monkeypatch, capsys, bite, order):
+    _pressure(monkeypatch, None)
+    kept, kept_later = "2026-09-29T08:00:00", "2026-09-29T09:00:00"
+    kept_longer, fresh = "2026-09-28T08:00:00", "2026-10-01T08:00:00"
+
+    def nearly_done(num, candidates):
+        return {"id": f"asp-{num}", "status": "active",
+                "progress": {"total_goals": 10, "completed_goals": 9},
+                "goals": candidates + [_goal(f"g-{num}-d{i}", status="completed") for i in range(9)]}
+    daemon([nearly_done(250, [_goal("g-250-01", intended_agent=AGENT, groom_touched_at=kept),
+                              _goal("g-250-02", intended_agent=AGENT),
+                              _goal("g-250-03", intended_agent=AGENT, groom_touched_at=kept_longer),
+                              _goal("g-250-04", intended_agent=AGENT, groom_touched_at=fresh)]),
+            nearly_done(260, [_goal("g-260-01", intended_agent=AGENT, groom_touched_at=kept_later),
+                              _goal("g-260-02", intended_agent=AGENT)])])
+    out = _hold_bite(monkeypatch, capsys, groom_bite=bite)
+    assert [r["goal_id"] for r in out["bite"]] == order
+    assert out["skipped_fresh_touch"] == 1   #  is open, only fenced
+
+
+def test_the_holding_lane_follows_the_lift_and_shares_its_cap(daemon, monkeypatch, capsys):
+    _plain_focus(monkeypatch, ["asp-300"])
+    _knobs(monkeypatch)
+    world = _held_world()
+    world[1]["goals"].append(_goal("g-200-90", intended_agent=AGENT,
+                                   progress_note=_marks(*TWO_AGENTS)))
+    daemon(world)
+    out = _hold_bite(monkeypatch, capsys, groom_bite=2)
+    # the lift row first, then the one holding row the room it leaves can take; the closing tail
+    # is cut, and the summary counts it
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-90", "g-200-05"] + OLD_BITE
+    lane = out["holding_lane"]
+    assert lane["room"] == 1 and lane["waits_on"] == {"qualified": 1, "leading": 1}
+    assert (lane["closing_tail"]["qualified"], lane["closing_tail"]["leading"]) == (1, 0)
+
+
+def test_a_consolidation_health_that_cannot_load_turns_off_only_the_closing_tail(daemon, monkeypatch,
+                                                                                 capsys):
+    _plain_focus(monkeypatch, ["asp-300"])
+
+    def boom():
+        raise ImportError("no consolidation-health here")
+    monkeypatch.setattr(groom, "_consolidation_health", boom)
+    daemon(_held_world())
+    monkeypatch.setattr(groom, "load_config",
+                        lambda: (dict(groom.SPEC_DEFAULTS, groom_bite=2), "test"))
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    cap = capsys.readouterr()
+    out = json.loads(cap.out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-05"] + OLD_BITE   # waits-on needs no predicate
+    assert out["holding_lane"]["closing_tail"] == {
+        "enabled": False, "why": "consolidation-health unavailable: ImportError"}
+    assert "closing-tail lane is off" in cap.err
+
+
+def test_the_closing_tail_calls_consolidation_healths_own_threshold_and_ratio():
+    ch = groom._consolidation_health()
+    knobs = groom.closing_tail_knobs(dict(groom.SPEC_DEFAULTS))
+    assert knobs["enabled"] is True and knobs["threshold"] == ch._load_thresholds()[0]
+    assert knobs["ratio"] is ch._completion_ratio
+    assert knobs["max_open"] == groom.SPEC_DEFAULTS["closing_tail_max_open"] == 80
+
+
+# --- (a2e) the holding-lane relief: a hold the promote's necessity proves passes the pressure cap -------
+#
+# The pressure cap (0 per firing for a non-HIGH promote while intake is pressured) held the candidates the
+# holding lane leads the bite with: a promote of one still met the cap, so the lane moved a row in front of
+# a groomer who then had to keep it. The relief lifts ONLY that cap, and only for a promote that names the
+# necessity its hold proves, so the firing's own cap and the necessity test bind as before. Every control
+# below is a promote the relief must NOT pass, held by the very cap the relieved one passes (guard-5632).
+
+BLOCKER = ("--necessity", "blocker", "--cites", "g-200-71")
+CLOSING = ("--necessity", "closing", "--cites", "asp-250")
+
+
+def _cited(world):
+    """The world with _held_world's waiter renamed to an id a cite can carry: a cite is g-NNN-NN, and the
+    bite tests' g-200-p1 is not one."""
+    return json.loads(json.dumps(world).replace("g-200-p1", "g-200-71"))
+
+
+def _own_queue(world, pending=0, done=0):
+    """`world` with the own queue of asp-250, the aspiration holding the closing tail, shaped: `pending`
+    ready goals (g-250-r*) and `done` goals completed inside the 72 hours before NOW (g-250-w*). Its stored
+    progress, which the closing-tail predicate reads, stays 9 of 10. The default queue is empty, so starved."""
+    asp = next(a for a in world if a["id"] == "asp-250")
+    asp["goals"] += [_goal(f"g-250-r{i}", status="pending") for i in range(pending)]
+    asp["goals"] += [_goal(f"g-250-w{i}", status="completed", completed_at="2026-10-01T10:00:00")
+                     for i in range(done)]
+    return world
+
+
+def _pressured_holds(daemon, monkeypatch, world=None, focus=(), cfg=RELIEF_CFG):
+    """_held_world under intake pressure (cap 0, no repeat-detection) with focus-lane relief configured, which
+    the closing half judges a holder's own queue by, and strategic_focus naming `focus` (no lane by default):
+    g-200-05 is waited on by g-200-71, g-250-01 is the tail of asp-250, which holds no ready goal and so is
+    starved, and g-300-01 and g-300-02 hold nothing."""
+    _focus(monkeypatch, focus, cfg)
+    monkeypatch.setattr(groom._consolidation_health(), "_load_thresholds", lambda: (0.75, 0.25))
+    return daemon(_cited(world or _held_world()))
+
+
+def test_a_waited_on_candidate_promotes_under_pressure_when_it_names_its_waiter(daemon, monkeypatch, capsys):
+    d = _pressured_holds(daemon, monkeypatch)
+    # the controls, each held by the cap the relieved promote passes: the same candidate under a necessity
+    # its hold does not prove, and a candidate the lane does not flag under the very same cite
+    assert _raw_promote("g-200-05", "--necessity", "owner", "--cites", "msg-20261001-110000-agent-b-1") \
+        == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert _raw_promote("g-300-01", *BLOCKER) == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert d.calls == [] and _status(d, "g-200-05") == "candidate"
+    assert _raw_promote("g-200-05", *BLOCKER) == 0
+    assert _status(d, "g-200-05") == "pending"
+
+
+def test_a_closing_tail_candidate_promotes_under_pressure_when_it_cites_its_aspiration(
+        daemon, monkeypatch, capsys):
+    d = _pressured_holds(daemon, monkeypatch)
+    # the controls: the closing necessity citing a live aspiration that does not hold the candidate, a tail
+    # candidate under the waiter's necessity, and a waited-on candidate under the closing one
+    assert _raw_promote("g-250-01", "--necessity", "closing", "--cites", "asp-200") == groom.RC_CAP
+    assert _raw_promote("g-250-01", *BLOCKER) == groom.RC_CAP
+    assert _raw_promote("g-200-05", *CLOSING) == groom.RC_CAP
+    # citing the aspiration that holds it: the cap refuses it, since a waited-on candidate has no closing-tail
+    # hold, and that is not a hold that could not be read
+    assert _raw_promote("g-200-05", "--necessity", "closing", "--cites", "asp-200") == groom.RC_CAP
+    assert "unavailable" not in capsys.readouterr().err
+    assert d.calls == [] and _status(d, "g-250-01") == "candidate"
+    assert _raw_promote("g-250-01", *CLOSING) == 0
+    assert _status(d, "g-250-01") == "pending"
+
+
+def test_a_blocker_cite_must_be_a_goal_that_waits_on_the_candidate(daemon, monkeypatch, capsys):
+    world = _held_world()
+    world[1]["goals"].append(_goal("g-200-72", status="pending", intended_agent="agent-b"))
+    d = _pressured_holds(daemon, monkeypatch, world)
+    # a live open goal passes the necessity test, which takes the cite on trust, but it is no waiter
+    assert _raw_promote("g-200-05", "--necessity", "blocker", "--cites", "g-200-72") == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    # one waiter among the cites is enough, and the sentence names only the waiter
+    assert _raw_promote("g-200-05", "--necessity", "blocker", "--cites", "g-200-72,g-200-71") == 0
+    assert "Holding-lane relief (waited on by g-200-71)." in d.find("g-200-05")[1]["progress_note"]
+
+
+def test_a_relieved_holding_promote_names_its_relief_on_the_goal_and_on_its_ledger_row(daemon, monkeypatch):
+    """The section 5 row's evidence.progress_note is what a count of relief-attributed promotes reads."""
+    d = _pressured_holds(daemon, monkeypatch)
+    assert _raw_promote("g-200-05", *BLOCKER) == 0 and _raw_promote("g-250-01", *CLOSING) == 0
+    rows = {r["goal_id"]: r for r in groom.read_ledger()[0]}
+    for gid, sentence in (("g-200-05", "Holding-lane relief (waited on by g-200-71)."),
+                          ("g-250-01", "Holding-lane relief (closing tail of asp-250 at ratio 0.9 with 1 open; "
+                                       "starved: 0 executable goals, under lane_floor 3).")):
+        assert sentence in d.find(gid)[1]["progress_note"]
+        assert sentence in rows[gid]["evidence"]["progress_note"]
+
+
+def test_a_dry_run_promote_names_the_holding_relief_it_was_admitted_on(daemon, monkeypatch, capsys):
+    d = _pressured_holds(daemon, monkeypatch)
+    assert _raw_promote("g-200-05", *BLOCKER, "--dry-run") == 0
+    budget = json.loads(capsys.readouterr().out)["promote_budget"]
+    assert budget["cap"] == 3 and budget["holding_lane_relief"] == "waited on by g-200-71"
+    assert "pressure" not in budget and "focus_lane_relief" not in budget and not d.calls
+
+
+def test_a_relieved_holding_promote_still_meets_the_firings_own_cap(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, PRESSURED)
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        *(_goal(f"g-200-0{i}", intended_agent=AGENT) for i in range(1, 5)),
+        _goal("g-200-71", status="pending", blocked_by=[f"g-200-0{i}" for i in range(1, 5)])]}])
+    assert [_raw_promote(f"g-200-0{i}", *BLOCKER) for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
+    err = _last_error(capsys)
+    assert "promote cap reached: 3/3" in err and "holding-lane relief (waited on by g-200-71)" in err
+    assert "only this firing's own cap binds" in err and "intake pressure" not in err
+
+
+def test_a_high_candidate_never_asks_for_the_holding_relief(daemon, monkeypatch):
+    """A HIGH promote is never capped, so it never asks: with the necessity and the cite its hold would
+    prove, the hold is still not read (the trap fires if it is) and the note names no relief. The default
+    necessity (owner) never reaches the check, so it cannot stand in for this one."""
+    _pressure(monkeypatch, PRESSURED)
+    monkeypatch.setattr(groom, "hold_reasons",
+                        lambda *a, **k: pytest.fail("a HIGH promote needs no relief"), raising=False)
+    world = _held_world()
+    world[1]["goals"][0]["priority"] = "HIGH"      # , the candidate  waits on
+    d = daemon(_cited(world))
+    assert _raw_promote("g-200-05", *BLOCKER) == 0 and _status(d, "g-200-05") == "pending"
+    assert "Holding-lane relief" not in d.find("g-200-05")[1]["progress_note"]
+
+
+def test_without_pressure_the_holding_relief_is_never_asked_and_the_firings_cap_is_unchanged(
+        daemon, monkeypatch):
+    """Each promote names what its hold proves and none is relieved (the trap fires if one asks): the
+    firing's own cap binds on the fourth, and the note names no relief."""
+    _pressure(monkeypatch, None)
+    monkeypatch.setattr(groom, "hold_reasons",
+                        lambda *a, **k: pytest.fail("no pressure, no relief"), raising=False)
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [
+        *(_goal(f"g-200-0{i}", intended_agent=AGENT) for i in range(1, 5)),
+        _goal("g-200-71", status="pending", blocked_by=[f"g-200-0{i}" for i in range(1, 5)])]}])
+    assert [_raw_promote(f"g-200-0{i}", *BLOCKER) for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
+    assert "Holding-lane relief" not in d.find("g-200-01")[1]["progress_note"]
+
+
+def test_a_hold_that_cannot_be_read_leaves_the_pressure_cap_in_force(daemon, monkeypatch, capsys):
+    d = _pressured_holds(daemon, monkeypatch)
+
+    def boom(asps, closing=None):
+        raise RuntimeError("hold read failed")
+    monkeypatch.setattr(groom, "hold_reasons", boom)
+    assert _raw_promote("g-200-05", *BLOCKER) == groom.RC_CAP
+    cap = capsys.readouterr()
+    assert "intake pressure" in json.loads(cap.err.strip().splitlines()[-1])["error"]
+    assert "holding-lane relief unavailable (RuntimeError: hold read failed)" in cap.err
+    assert d.calls == [] and _status(d, "g-200-05") == "candidate"
+
+
+def test_a_repeat_detection_relief_is_named_before_the_holding_relief(daemon, monkeypatch):
+    _knobs(monkeypatch)
+    world = _held_world()
+    world[1]["goals"][0]["progress_note"] = _marks(*TWO_AGENTS)
+    d = _pressured_holds(daemon, monkeypatch, world)
+    assert _raw_promote("g-200-05", *BLOCKER) == 0
+    note = d.find("g-200-05")[1]["progress_note"]
+    assert "Owned-redetection relief" in note and "Holding-lane relief" not in note
+
+
+@pytest.mark.parametrize("how", ["closing_tail_max_open 0", "consolidation-health cannot load"])
+def test_the_closing_tail_relief_goes_with_its_kind_and_the_waits_on_relief_needs_no_knob(
+        daemon, monkeypatch, capsys, how):
+    d = _pressured_holds(daemon, monkeypatch)
+    if how.startswith("closing_tail_max_open"):
+        monkeypatch.setattr(groom, "load_config",
+                            lambda: (dict(groom.SPEC_DEFAULTS, closing_tail_max_open=0), "test"))
+    else:
+        def boom():
+            raise ImportError("no consolidation-health here")
+        monkeypatch.setattr(groom, "_consolidation_health", boom)
+    assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert _raw_promote("g-200-05", *BLOCKER) == 0
+    assert _status(d, "g-250-01") == "candidate" and _status(d, "g-200-05") == "pending"
+
+
+def test_the_bite_marks_the_hold_rows_a_pressured_promote_will_pass(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, [])      # relief configured: a tail row claims its relief where its holder's queue allows
+    daemon(_held_world())
+    out = _hold_bite(monkeypatch, capsys, groom_bite=2)
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert rows["g-200-05"]["hold_relief"] == ["blocker"] and rows["g-250-01"]["hold_relief"] == ["closing"]
+    assert not any("hold_relief" in rows[g] for g in OLD_BITE)   # the rows the lane does not flag claim nothing
+    assert out["promote_budget"]["pressure"]["hold_relief_rows"] == 2
+
+
+def test_a_row_that_holds_both_ways_names_both_necessities(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, [])
+    daemon(_held_world(blocked_by=["g-200-05", "g-250-01"]))
+    rows = {r["goal_id"]: r for r in _hold_bite(monkeypatch, capsys)["bite"]}
+    assert rows["g-250-01"]["hold_relief"] == ["blocker", "closing"]
+    assert rows["g-200-05"]["hold_relief"] == ["blocker"]
+
+
+def test_a_high_row_claims_no_holding_relief_and_the_header_counts_only_what_a_row_claims(
+        daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, PRESSURED)
+    daemon(_held_world(tail={"priority": "HIGH"}))
+    out = _hold_bite(monkeypatch, capsys)
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert "holds" in rows["g-250-01"] and "hold_relief" not in rows["g-250-01"]
+    assert rows["g-200-05"]["hold_relief"] == ["blocker"]
+    assert out["promote_budget"]["pressure"]["hold_relief_rows"] == 1
+
+
+def test_a_row_that_another_relief_already_passes_claims_no_holding_relief(daemon, monkeypatch, capsys):
+    """A repeat-detected owner passes the cap on its own relief, which a promote names first, so its row
+    claims one relief and the header counts only the rows that claim the holding one."""
+    _knobs(monkeypatch)
+    _focus(monkeypatch, [])
+    world = _held_world()
+    world[1]["goals"][0]["progress_note"] = _marks(*TWO_AGENTS)
+    daemon(world)
+    out = _hold_bite(monkeypatch, capsys)
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert "lift_relief" in rows["g-200-05"] and "holds" in rows["g-200-05"]
+    assert "hold_relief" not in rows["g-200-05"] and rows["g-250-01"]["hold_relief"] == ["closing"]
+    assert out["promote_budget"]["pressure"]["hold_relief_rows"] == 1
+
+
+def test_without_pressure_no_row_claims_the_holding_relief(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, None)
+    daemon(_held_world())
+    out = _hold_bite(monkeypatch, capsys)
+    assert [r["goal_id"] for r in out["bite"]][:2] == ["g-200-05", "g-250-01"]   # the lane still leads
+    assert not any("hold_relief" in r for r in out["bite"]) and "pressure" not in out["promote_budget"]
+
+
+# --- (a2f) the closing half is judged on the holder's own queue (alpha's follow-up, 2026-11-30) ---------
+#
+# A closing-tail hold proves the candidate sits in a nearly done aspiration. It proves nothing about how much
+# that aspiration already queues, which is what the pressure cap bounds and what the focus-lane relief asks of
+# a lane on its own queue. So the closing half asks the holder the same question: it passes while the holder
+# holds fewer than lane_floor executable goals or is under enter_depth_days deep, and is held while the holder
+# is full AND deep. Before it asked, hold_relief decided after candidate_relief had answered None for a lane
+# the focus-lane test had just held, and lifted the cap off that lane. Each control is a promote the relieved
+# ones must NOT pass, held by the very cap they pass (guard-5632).
+
+
+def test_a_closing_tail_promote_is_held_while_its_aspirations_own_queue_is_full_and_deep(
+        daemon, monkeypatch, capsys):
+    d = _pressured_holds(daemon, monkeypatch, _own_queue(_held_world(), pending=40))   # 40 ready, none done
+    assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert d.calls == [] and _status(d, "g-250-01") == "candidate"
+    # the waits-on half asks nothing of a lane: its hold is the open goal that waits, whatever else is queued
+    assert _raw_promote("g-200-05", *BLOCKER) == 0 and _status(d, "g-200-05") == "pending"
+
+
+@pytest.mark.parametrize("shape, open_goals, reading", [
+    ({}, 1, "starved: 0 executable goals, under lane_floor 3"),
+    ({"pending": 2}, 3, "starved: 2 executable goals, under lane_floor 3"),
+    ({"pending": 40, "done": 300}, 41, "its own queue is 0.4 days deep, under 21 days"),
+])
+def test_a_closing_tail_promote_passes_while_its_aspirations_own_queue_is_starved_or_shallow(
+        daemon, monkeypatch, shape, open_goals, reading):
+    d = _pressured_holds(daemon, monkeypatch, _own_queue(_held_world(), **shape))
+    assert _raw_promote("g-250-01", *CLOSING) == 0
+    # the stamp carries the lane's own reading, so a count of relief-attributed promotes can tell why it was open
+    assert (f"Holding-lane relief (closing tail of asp-250 at ratio 0.9 with {open_goals} open; {reading})."
+            in d.find("g-250-01")[1]["progress_note"])
+
+
+def test_a_focus_lane_the_candidate_tier_holds_is_held_for_its_closing_tail_too(daemon, monkeypatch, capsys):
+    """The case that broke it: candidate_relief answers None for a lane the focus-lane test holds, and the
+    closing relief, asked next, lifted the cap off the lane the test had just held."""
+    d = _pressured_holds(daemon, monkeypatch, _own_queue(_held_world(), pending=40), focus=["asp-250"])
+    assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert d.calls == [] and _status(d, "g-250-01") == "candidate"
+
+
+@pytest.mark.parametrize("members, passes", [(["g-250-d0"], False), (["g-250-01"], True)])
+def test_a_closing_lane_holder_relieves_its_closing_work_and_nothing_else(
+        daemon, monkeypatch, capsys, members, passes):
+    world = _held_world()
+    world[2]["closing_set"] = members      # asp-250 freezes a closing set: relieved, for its closing work only
+    d = _pressured_holds(daemon, monkeypatch, world)
+    assert _raw_promote("g-250-01", *CLOSING) == (0 if passes else groom.RC_CAP)
+    if passes:
+        assert ("closing lane (1 in its frozen set): its closing work promotes)."
+                in d.find("g-250-01")[1]["progress_note"])
+    else:
+        assert "intake pressure" in _last_error(capsys) and _status(d, "g-250-01") == "candidate"
+
+
+@pytest.mark.parametrize("what", ["focus_directive", "predicates"])
+def test_a_reading_of_the_holders_queue_that_cannot_be_made_leaves_the_pressure_cap_in_force(
+        daemon, monkeypatch, capsys, what):
+    d = _pressured_holds(daemon, monkeypatch)    # asp-250 is starved: a reading that could be made would relieve
+
+    def boom(*a, **k):
+        raise RuntimeError("no reading")
+    monkeypatch.setattr(groom if what == "focus_directive" else groom.intake_pressure, what, boom)
+    assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
+    cap = capsys.readouterr()
+    assert "intake pressure" in json.loads(cap.err.strip().splitlines()[-1])["error"]
+    assert "focus-lane relief unavailable (RuntimeError: no reading)" in cap.err
+    assert d.calls == [] and _status(d, "g-250-01") == "candidate"
+    assert _raw_promote("g-200-05", *BLOCKER) == 0      # the waits-on kind reads no lane: its relief stands
+
+
+@pytest.mark.parametrize("cfg", [
+    dict(RELIEF_CFG, focus_lane_relief={"enabled": False}),
+    {k: v for k, v in RELIEF_CFG.items() if k != "focus_lane_relief"},
+])
+def test_with_focus_lane_relief_off_the_closing_half_is_off_and_the_waits_on_half_is_not(
+        daemon, monkeypatch, capsys, cfg):
+    d = _pressured_holds(daemon, monkeypatch, cfg=cfg)     # asp-250 is starved, but nothing asks the lane test
+    assert _raw_promote("g-250-01", *CLOSING) == groom.RC_CAP
+    assert "intake pressure" in _last_error(capsys)
+    assert _raw_promote("g-200-05", *BLOCKER) == 0
+    assert _status(d, "g-250-01") == "candidate" and _status(d, "g-200-05") == "pending"
+
+
+def test_a_closing_tail_promote_asks_only_about_the_aspiration_that_holds_the_candidate(daemon, monkeypatch):
+    d = _pressured_holds(daemon, monkeypatch)
+    asked, real = [], groom.intake_pressure.focus_verdicts
+    monkeypatch.setattr(groom.intake_pressure, "focus_verdicts",
+                        lambda lanes, *a, **k: asked.append(list(lanes)) or real(lanes, *a, **k))
+    assert _raw_promote("g-250-01", *CLOSING) == 0 and _status(d, "g-250-01") == "pending"
+    assert asked == [["asp-250"]]      # not the focus lanes, and not the aspiration that holds the waiter
+
+
+def test_relief_verdicts_judges_a_lane_the_directive_does_not_name_only_when_asked_for_it_whole(monkeypatch):
+    _focus(monkeypatch, ["asp-300"])
+    asps, pressure = _held_world(), groom.pressure_state(NOW)
+    assert set(groom.relief_verdicts(asps, pressure, NOW)) == {"asp-300"}                  # the focus lanes
+    assert groom.relief_verdicts(asps, pressure, NOW, lanes=["asp-250"]) == {}             # not named: none
+    whole = groom.relief_verdicts(asps, pressure, NOW, lanes=["asp-250"], whole=True)
+    assert set(whole) == {"asp-250"} and whole["asp-250"]["relieved"] is True              # starved
+
+
+@pytest.mark.parametrize("focus", [[], ["asp-250"]])
+def test_the_bite_claims_the_closing_relief_only_for_a_tail_whose_aspirations_own_queue_lets_it_past(
+        daemon, monkeypatch, capsys, focus):
+    _focus(monkeypatch, focus)
+    daemon(_own_queue(_held_world(), pending=40))      # asp-250 is full and deep: its tail row still holds
+    out = _hold_bite(monkeypatch, capsys, groom_bite=2)
+    rows = {r["goal_id"]: r for r in out["bite"]}
+    assert "closing_tail" in rows["g-250-01"]["holds"] and "hold_relief" not in rows["g-250-01"]
+    assert rows["g-200-05"]["hold_relief"] == ["blocker"]
+    assert out["promote_budget"]["pressure"]["hold_relief_rows"] == 1
+
+
+def test_a_row_that_holds_both_ways_claims_only_the_relief_its_holder_allows(daemon, monkeypatch, capsys):
+    _focus(monkeypatch, [])
+    daemon(_own_queue(_held_world(blocked_by=["g-200-05", "g-250-01"]), pending=40))
+    rows = {r["goal_id"]: r for r in _hold_bite(monkeypatch, capsys)["bite"]}
+    assert rows["g-250-01"]["hold_relief"] == ["blocker"]       # waited on, in a queue the lane test holds
+
+
+def test_the_necessity_table_covers_exactly_the_holds_the_lane_writes():
+    closing = {"enabled": True, "threshold": 0.75, "max_open": 80,
+               "ratio": groom._consolidation_health()._completion_ratio}
+    holds, _tails = groom.hold_reasons(_held_world(blocked_by=["g-200-05", "g-250-01"]), closing)
+    assert set().union(*holds.values()) == set(groom.HOLD_NECESSITY)
+    assert set(groom.HOLD_NECESSITY.values()) <= set(groom.NECESSITY_CLASSES)

@@ -2221,9 +2221,36 @@ def test_release_post_names_a_stale_holder_transcript_with_its_age(
 
 def test_release_post_for_an_own_session_claim_names_no_carrier(
         tmp_agent, monkeypatch, capsys):
-    """CONTROL. The carrier is consulted only for a FOREIGN claim past grace.
-    An own-session release has no `body_carrier` on its record, so a post that
-    named a carrier verdict would be inventing evidence the sweep never read."""
+    """CONTROL. The carrier is consulted only for a claim stamped with a holder sid
+    (g-115-16995 added the own branch to the foreign one). An UNSTAMPED own-session
+    release has no `body_carrier` on its record, so a post that named a carrier
+    verdict would be inventing evidence the sweep never read."""
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    _stub_subprocess(monkeypatch, mod)
+    monkeypatch.setenv("MIND_SID", "1111-this-session")
+    claimed_at = (dt.datetime.now() - dt.timedelta(minutes=30)).replace(microsecond=0)
+    _claimed_goal_fixture(fake, "g-test-post-own", claimed_at, sid=None)
+    fake.set_team_in_flight(None)
+
+    summary = _run_main(mod, ["--apply", "--stale-minutes", "5"], capsys)
+
+    assert summary["released"] == 1 and summary["own_body_hold_checks"] == 0
+    record = summary["stranded"][0]
+    assert "body_carrier" not in record and "holder_transcript" not in record
+    body = _release_post_body(fake)
+    assert "Liveness checks that did not keep it" not in body
+    assert "carrier" not in body.lower()
+    assert "transcript" not in body.lower()
+
+
+def test_release_post_for_a_stamped_own_session_claim_names_the_carrier_it_read(
+        tmp_agent, monkeypatch, capsys):
+    """: a claim stamped with the run's own sid takes the own branch, which
+    now reads that sid's carrier before releasing. The post names that reading (absent
+    here: no carrier was written), and only that one."""
     agent_name, agent_dir, diary = tmp_agent
     mod, fake = _import_and_patch_rt(monkeypatch)
     _patch_agent_dir(monkeypatch, mod, agent_dir)
@@ -2236,12 +2263,12 @@ def test_release_post_for_an_own_session_claim_names_no_carrier(
 
     summary = _run_main(mod, ["--apply", "--stale-minutes", "5"], capsys)
 
-    assert summary["released"] == 1
+    assert summary["released"] == 1 and summary["own_body_hold_checks"] == 1
     record = summary["stranded"][0]
-    assert "body_carrier" not in record and "holder_transcript" not in record
+    assert record["body_carrier"]["verdict"] == "absent"
+    assert "holder_transcript" not in record
     body = _release_post_body(fake)
-    assert "Liveness checks that did not keep it" not in body
-    assert "carrier" not in body.lower()
+    assert "Liveness checks that did not keep it: body carrier absent." in body
     assert "transcript" not in body.lower()
 
 

@@ -317,10 +317,11 @@ def test_preconditions_each_miss_is_a_no_op(tmp_path, knob, expect):
 
 def test_preconditions_cli_rc_and_env_window(tmp_path):
     adir = _agent_dir(tmp_path, entries=[_yank()])
-    ok = _run_py("preconditions", "--agent-dir", str(adir), "--sid", SID, "--now", NOW)
+    # --agent as recovery-yank-reverse.sh passes it: the default is the box's MIND_AGENT.
+    ok = _run_py("preconditions", "--agent", AGENT, "--agent-dir", str(adir), "--sid", SID, "--now", NOW)
     assert ok.returncode == 0, ok.stdout + ok.stderr
-    late = _run_py("preconditions", "--agent-dir", str(adir), "--sid", SID, "--now", "2026-09-01T09:30:00",
-                   env={"RECOVERY_YANK_REVERSE_WINDOW_MINUTES": "60"})
+    late = _run_py("preconditions", "--agent", AGENT, "--agent-dir", str(adir), "--sid", SID,
+                   "--now", "2026-09-01T09:30:00", env={"RECOVERY_YANK_REVERSE_WINDOW_MINUTES": "60"})
     assert late.returncode == 1
     assert "reversal window" in late.stdout
 

@@ -84,6 +84,8 @@ Bash: py -3 core/scripts/agent-watchdog.py --tick
 # shared firings store: an unmoved destination mtime is not evidence (guard-4040@ayoai-mind).
 Bash: bash core/scripts/gate-firings-flush.sh
 Bash: bash core/scripts/trigger-firings-flush.sh
+# Lands the script evolution rows the edit hook spooled (g-115-10832). Same rule: fail-open.
+Bash: bash core/scripts/evolution-spool-flush.sh
 
 # Phase -0.1 — WORLD JOBS TICK (g-370-12088). Starts the jobs this world registered in
 # world/config/tick-jobs.yaml that are due on this box, each detached. Fail-open; never branch on the rc.
@@ -124,6 +126,10 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
         # worker-own-merge.sh continue (rc=0 DONE; rc=3 fix+retry once; rc=1 resolve+retry).
         IF own-merge not fully resolved:
             Bash: bash core/scripts/worker-own-merge.sh abort
+    IF headline "g-115-16944" (UNTRACK-AHEAD RESTORE FAILED; the merge LANDED, so own-merge does not apply):
+        # It took files off the disk that upstream untracks, and putting them back failed. The bytes are in the
+        # commit named by pre= on line 1 of .git/iteration-push-untrack-lost, the paths below it. From the repo
+        # root, per path: git show <pre>:<path> > <path>. Then delete that list file, and post + sq-013 below.
     IF shape=dirty-defer (uncommitted changes in THIS checkout; headline "g-115-6934"):
         # Only this Body can clear its own checkout: the reducer cannot reach it (g-115-16338).
         A blocked-on path the unit you hold changed: commit it with that unit.

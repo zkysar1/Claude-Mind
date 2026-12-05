@@ -960,6 +960,45 @@ _rt_record_elapsed() {
     return 0
 }
 
+# --- Double-timeout note () ---
+# A read that times out on BOTH of rt_call's sends against a daemon that is
+# alive used to be sent two MORE times: every wrapper answers rc=3 with
+# rt_try_autospawn, which SUCCEEDS against a healthy daemon (mind-api-start.sh's
+# fast path; see rt_no_daemon_error), and then makes a second rt_call. That is up
+# to four sends and four ceilings of silence for a request the daemon had already
+# failed to answer in two, and a third send to a daemon that has not answered in
+# two ceilings is no faster than the second (rb-5546).
+#
+# The wrapper's rt_try_autospawn runs in the wrapper's shell and rt_call in a
+# $(...) subshell of it, so the fact that both sends timed out crosses the same
+# way the elapsed time does: through a file, written only on this rare path.
+# One file PER wrapper PID ($$ is the parent shell's PID inside $(...)): a stall
+# is exactly when many wrappers time out at once, and one shared file would be
+# overwritten by the next of them. It holds the write time in epoch seconds; a
+# note older than a minute belongs to a process that reused the PID and is
+# ignored.
+RT_DOUBLE_TIMEOUT_PREFIX="${RT_DOUBLE_TIMEOUT_PREFIX:-$RT_DIR/double-timeout}"
+
+_rt_note_double_timeout() {
+    mkdir -p "$RT_DIR" 2>/dev/null || return 0
+    { printf '%(%s)T\n' -1 > "$RT_DOUBLE_TIMEOUT_PREFIX.$$"; } 2>/dev/null || true
+    # A wrapper that never reaches rt_try_autospawn leaves its note behind.
+    find "$RT_DIR" -maxdepth 1 -name "${RT_DOUBLE_TIMEOUT_PREFIX##*/}.*" -mmin +120 -delete 2>/dev/null || true
+    return 0
+}
+
+# True when THIS wrapper's rt_call timed out on both sends within the last
+# minute. One-shot: the note is removed whether or not it is fresh.
+_rt_double_timeout_pending() {
+    local note="$RT_DOUBLE_TIMEOUT_PREFIX.$$" noted_at="" now_s=""
+    [ -e "$note" ] || return 1
+    { read -r noted_at < "$note"; } 2>/dev/null || true
+    rm -f "$note" 2>/dev/null || true
+    printf -v now_s '%(%s)T' -1 2>/dev/null || return 1
+    case "$noted_at" in ''|*[!0-9]*) return 1;; esac
+    [ $(( now_s - noted_at )) -ge 0 ] && [ $(( now_s - noted_at )) -le 60 ]
+}
+
 # _rt_api_token — the bearer token for rt_curl: ambient env first, else the
 # gitignored .env.local. Python twin: core/scripts/_rt.py::_api_token.
 #
@@ -1433,10 +1472,23 @@ rt_call() {
         _rt_reply "$method" "$path" 3 || out_rc=$?
         return "$out_rc"
     fi
+    # : the re-send below overwrites what the first send left behind, so
+    # read it now. Both sends count as "timed out twice against a live daemon" only
+    # when the SAME daemon process swallowed both (the pid file did not change across
+    # rt_ensure_running): a daemon respawned in between is cold, and the wrapper's
+    # autospawn retry is what reaches it once it is warm.
+    local first_timed_out=0 pid_before="" pid_after=""
+    [ "${_RT_CURL_RC:-}" = 28 ] && first_timed_out=1
+    { read -r pid_before < "$RT_PID_FILE"; } 2>/dev/null || true
     # Try to spawn / recycle and retry once.
     if rt_ensure_running; then
+        { read -r pid_after < "$RT_PID_FILE"; } 2>/dev/null || true
         rc=0
         _rt_curl_capture "$@" || rc=$?
+        if [ "$rc" -eq 3 ] && [ "$first_timed_out" = 1 ] && [ "${_RT_CURL_RC:-}" = 28 ] \
+           && [ -n "$pid_before" ] && [ "$pid_before" = "$pid_after" ]; then
+            _rt_note_double_timeout
+        fi
         _rt_reply "$method" "$path" "$rc" || out_rc=$?
         return "$out_rc"
     fi
@@ -1462,6 +1514,9 @@ rt_call() {
 # wall (4x the ceiling), not 5s. A reader trusting the old comment would budget
 # 1x the ceiling for a timeout when the real cost is ~2x — which is exactly how
 # owncloud-pull.sh's ~190s silent window survived review on three boxes.
+# Since  rt_try_autospawn declines for a read whose two rt_call sends both
+# timed out against a live daemon, so the wrapper's retry no longer adds a third and
+# fourth send to that case; any other rc=3 still costs the second send.
 # Wrappers must probe rt_is_up before treating rc=3 as "absent" (guard-597).
 #
 # Without verification, BOTH paths surface the same
@@ -1554,6 +1609,8 @@ rt_no_daemon_error() {
 # DAEMON-ONLY (2026-05-14 cutover): try to spawn the daemon, return rc=0 if
 # it's now reachable, rc=1 if spawn failed. Used by wrappers on first rc=3.
 # Single retry — if the second call still rc=3, wrapper calls rt_no_daemon_error.
+# Declines (rc=1, nothing spawned) for a read whose two rt_call sends both timed out
+# against a daemon that still answers its health check ().
 rt_try_autospawn() {
     # Same opt-in guard as rt_ensure_running — the wrapper rc=3 branch calls
     # THIS function (which shells mind-api-start.sh), so it must short-circuit
@@ -1561,7 +1618,20 @@ rt_try_autospawn() {
     if [ "${RT_NO_AUTOSPAWN:-0}" = "1" ]; then
         return 1
     fi
-    local spawn_script="$PROJECT_ROOT/core/scripts/mind-api-start.sh"
+    # : this wrapper's rt_call just timed out on BOTH sends and the daemon
+    # still answers its health check. The spawn below would succeed on
+    # mind-api-start.sh's fast path (nothing to start) and the wrapper would send the
+    # same request two more times. Decline: rc=1 takes the wrapper to
+    # rt_no_daemon_error, which names the daemon as reachable but slow. A DOWN daemon
+    # (the probe fails) still spawns and retries, as does every failure that was not
+    # a double timeout.
+    if _rt_double_timeout_pending && rt_is_up; then
+        echo "[runtime] timed out on both of rt_call's sends (RT_CURL_TIMEOUT=${RT_CURL_TIMEOUT}s each) and the daemon answers its health check: the request was not sent again (g-115-13504)." >&2
+        return 1
+    fi
+    # RT_SPAWN_SCRIPT is a test seam (): a test of this function must not
+    # reach the real launcher.
+    local spawn_script="${RT_SPAWN_SCRIPT:-$PROJECT_ROOT/core/scripts/mind-api-start.sh}"
     if [ ! -x "$spawn_script" ] && [ ! -f "$spawn_script" ]; then
         return 1
     fi

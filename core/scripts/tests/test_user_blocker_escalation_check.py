@@ -1323,3 +1323,70 @@ def test_digest_footer_makes_no_reply_to_close_offer(tmp_path):
     assert "TELL THE AGENT" in digest, "the replacement footer is missing"
     assert "Reply asking for the full text of g-long-desc" in digest
     assert "Reply asking for the full text of g-deferred" in digest
+
+
+# ═══ guard-2081: a failed per-source scan must void the aggregate ═══
+# The always-run battery drops stderr, so a scan failure that only wrote to
+# stderr is invisible: the JSON must carry the failure. These pin the fix.
+
+
+def test_failed_leg1_scan_voids_population_complete_and_is_skipped_in_leg2(
+        tmp_path, monkeypatch, capsys):
+    """A find_pop that raises for one source: population_complete is false,
+    scan_errors names the leg/source/error, and leg 2 skips that source."""
+    mod = _load_module()
+    def boom(label, path):
+        raise RuntimeError("boom")
+    def pop_pred(label, path):
+        if label == "world":
+            raise RuntimeError("boom")
+        return []
+    mod._load_population_predicate = lambda: pop_pred
+    wq, aq, blog = (tmp_path / "w.jsonl", tmp_path / "a.jsonl",
+                    tmp_path / "board.json")
+    _write_queue(wq, [_hb_goal("g-hb", reason="human_blocked: x")])
+    aq.write_text("", encoding="utf-8")
+    blog.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "x", "--agent", "t", "--world-aspirations", str(wq),
+        "--agent-aspirations", str(aq), "--board-escalation-log", str(blog),
+        "--no-email", "--no-board"])
+    assert mod.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["population_complete"] is False
+    assert out["scan_errors"] == [
+        {"leg": "user_participant", "source": "world",
+         "error": "RuntimeError: boom"}]
+    # leg 2 skips the failed source: its human_blocked goals must not appear
+    assert out["population"]["human_blocked_defer"] == 0
+    assert out["population"]["human_blocked_predicate_loaded"] is True
+
+
+def test_failed_leg2_scan_records_scan_error(tmp_path, monkeypatch, capsys):
+    """A load_jsonl/parse failure in leg 2 (not leg 1) also sets
+    population_complete False and records the scan error."""
+    mod = _load_module()
+    def bad_predicate(label, path):
+        return [{"goal": _goal("g-u", 500), "aspiration_id": "asp-999",
+                 "shape": "agent-user", "deliberate": False}] if label == "world" else []
+    mod._load_population_predicate = lambda: bad_predicate
+    mod._load_human_blocked_predicate = lambda: (lambda g: "human_blocked: x")
+    # make the leg-2 reader raise for the world source
+    def bad_load_jsonl(path):
+        raise RuntimeError("bad jsonl")
+    mod._load_goal_reader = lambda: bad_load_jsonl
+    wq, aq, blog = (tmp_path / "w.jsonl", tmp_path / "a.jsonl",
+                    tmp_path / "board.json")
+    _write_queue(wq, [])
+    aq.write_text("", encoding="utf-8")
+    blog.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "x", "--agent", "t", "--world-aspirations", str(wq),
+        "--board-escalation-log", str(blog),
+        "--no-email", "--no-board"])
+    assert mod.main() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["population_complete"] is False
+    assert out["scan_errors"] == [
+        {"leg": "human_blocked_defer", "source": "world",
+         "error": "RuntimeError: bad jsonl"}]

@@ -292,7 +292,15 @@ def test_snapshot_shape_and_id(tmp_path):
     assert snap["controls_pass"] is True and all(snap["controls"].values())
     assert snap["config"] == ssw.meaning(CFG) and "hours_cadence" not in snap["config"]
     assert snap["inputs"] == {"tree_nodes": 8, "aspirations": 3, "goals": 12, "population": "world"}
-    assert snap["ledger_block"].startswith("- World-scoped phases") and snap["snapshot_id"] in snap["ledger_block"]
+    heading, bullet = snap["ledger_block"].split("\n")      # : a dated heading, then the one bullet
+    assert heading == "### 2026-10-27T04:0x (zeta, world-scoped phases computed)"
+    assert bullet.startswith("- World-scoped phases") and snap["snapshot_id"] in bullet
+
+
+def test_ledger_heading_buckets_the_minute_to_ten_and_names_the_agent():
+    """: the ten-minute bucket is the readings-ledger merge's own ordering key."""
+    assert ssw.ledger_heading("2026-10-27T04:09:59", "zeta", "x") == "### 2026-10-27T04:0x (zeta, x)"
+    assert ssw.ledger_heading("2026-10-27T23:50:00", "", "x") == "### 2026-10-27T23:5x (unknown, x)"
 
 
 def test_build_snapshot_rejects_wrong_shapes(tmp_path):
@@ -518,9 +526,14 @@ def test_render_reused_names_the_snapshot_and_withholds_the_block(tmp_path):
     deps, _ = make_deps(tmp_path, clock)
     ssw.ensure(deps, CFG)
     res = ssw.ensure(deps, CFG)
-    text = ssw.render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=True)
+    text = ssw.render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=True,
+                             agent="echo", now=NOW + dt.timedelta(hours=1, minutes=12))
     assert "REUSED snapshot ssw-20261027T040000-zeta" in text and "LEDGER OWNER: no" in text
     assert "LEDGER LINE:" in text and "LEDGER BLOCK" not in text
+    lines = text.split("\n")        # : the reusing agent's own heading, above the bullet
+    at = lines.index("LEDGER LINE:")
+    assert lines[at + 1] == "### 2026-10-27T05:1x (echo, world-scoped phases reused)"
+    assert lines[at + 2].startswith("- World-scoped phases: reused snapshot ssw-20261027T040000-zeta")
     for phase in ("S2a ", "S2b ", "S3 ", "S3c ", "S4a ", "S4b "):
         assert phase in text, phase
 
@@ -532,6 +545,10 @@ def test_render_computed_carries_the_block_and_owner_flag(tmp_path):
     text = ssw.render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=True)
     assert "LEDGER OWNER: yes" in text and "LEDGER BLOCK:" in text and "controls 10/10 PASS" in text
     assert "FIRES" in text  # axis 2 at 80%
+    lines = text.split("\n")        # : the block opens at a dated heading, then the bullet
+    at = lines.index("LEDGER BLOCK:")
+    assert lines[at + 1] == "### 2026-10-27T04:0x (zeta, world-scoped phases computed)"
+    assert lines[at + 2].startswith("- World-scoped phases (S2a/S2b/S3/S4a/S4b)")
 
 
 # ---------------------------------------------------------------------------- CLI
@@ -546,6 +563,8 @@ def test_cli_status_and_ensure_exit_codes(tmp_path, monkeypatch, capsys):
     doc = json.loads(out[out.index("{"):])
     assert doc["_outcome"] == "COMPUTED" and doc["_ledger_owner"] is True
     assert ssw.main(["status", "--json"], deps=deps) == 0            # VALID now
+    assert ssw.main(["ensure"], deps=deps) == 0                      # REUSED: the line carries this agent and clock
+    assert "\n### 2026-10-27T04:0x (zeta, world-scoped phases reused)\n- World-scoped phases: reused snapshot" in capsys.readouterr().out
 
 
 def test_cli_config_unreadable_publishes_nothing(tmp_path, monkeypatch, capsys):
@@ -583,3 +602,5 @@ def test_skill_calls_the_script_and_keeps_the_per_agent_phases_per_agent():
     head = skill.split("## Phase S1")[0]
     for must in ("S1", "S3b", "S4.6", "last_strategic_scan", "LEDGER", "REUSED", "COMPUTED", "rc"):
         assert must in head, must
+    # : the refusal a bare-bullet block walks into is named where the block is appended
+    assert "is refused by the readings-ledger merge handler when a peer appends concurrently" in " ".join(head.split())

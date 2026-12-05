@@ -119,12 +119,43 @@
 # and adopting would DESTROY them. Establish that S3 is the side to keep (e.g.
 # `backend-cat.sh head <path>`), then name that one path, on that one agent.
 #
+# --with-stores (, step 2a) ALSO materialises the agent's loop-written
+# stores (experience/, journal/, health/, the *.jsonl stores and their archives)
+# from the store. It exists because, once git stops carrying those files (the
+# own-cloud untracking, ), a fresh clone, a new owner box or a wiped
+# agent dir has NO copy of them and nothing else pulls agents/: the sweep pull
+# covers world/ and meta/ only, the continuity pull reads session/, --with-temp
+# reads temp/. A box that then runs the loop writes fresh stores over the agent's
+# history. The endpoint (owncloud_sync.pull_agent_stores) is a no-clobber pull
+# under the continuity pull's own gate (a local file that left its baseline is
+# never overwritten) plus one rule of its own: a local file that differs and has NO
+# baseline is left alone and counted (unbaselined=N), because a live box's newest
+# appends sit in that state until the push sweep stamps them. It leaves every path
+# git's index carries to git and skips what the push sweep never sends. It is
+# idempotent: a request that outlives its
+# timeout still finishes inside the daemon, and the re-run settles by listing.
+# NOT A SWEEP: the store keeps what a box deleted, so a pull brings that back;
+# run it at bring-up or after a wipe. Per-agent only: refused with --all-agents (a
+# peer agent's dir on this box is a cache of the box that owns it) and with --only
+# (which promises it can never widen the pull). --stores-dry-run lists and
+# classifies without writing, and implies --with-stores.
+#
+# AUTOMATIC: with neither flag, a single-agent call turns --with-stores on when
+# the agent dir has no aspirations.jsonl, i.e. a fresh clone or a wiped dir. That
+# is how /start's existing call materialises the stores with no /start edit
+# (Edit/Write on .claude/skills/start/* is in the deny bucket, guard-103).
+# OWNCLOUD_PULL_STORES_TIMEOUT (default 1800 s) replaces RT_CURL_TIMEOUT for that
+# call only: the --with-temp sweep above took 164.6 s for 1,590 objects, so a
+# store of thousands of objects cannot fit the 90 s default.
+#
 # Usage: bash core/scripts/owncloud-pull.sh [--agent <name>]
 #        bash core/scripts/owncloud-pull.sh --all-agents
 #        bash core/scripts/owncloud-pull.sh --all-agents --only pending-questions.yaml
 #        bash core/scripts/owncloud-pull.sh --agent <name> --with-temp
 #        bash core/scripts/owncloud-pull.sh --agent <name> --only working-memory.yaml \
 #             --adopt-store working-memory.yaml   # unwedge a poisoned baseline
+#        bash core/scripts/owncloud-pull.sh --agent <name> --stores-dry-run   # list + classify, write nothing
+#        bash core/scripts/owncloud-pull.sh --agent <name> --with-stores      # materialise the loop-written stores
 set -euo pipefail
 
 _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
@@ -136,6 +167,8 @@ ALL_AGENTS=""
 ONLY=""
 WITH_TEMP=""
 ADOPT_STORE=""
+WITH_STORES=""
+STORES_DRY_RUN=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --agent) AGENT="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
@@ -143,6 +176,8 @@ while [[ $# -gt 0 ]]; do
         --only) ONLY="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
         --with-temp) WITH_TEMP=1; shift;;
         --adopt-store) ADOPT_STORE="${2-}"; shift $(( $# >= 2 ? 2 : 1 ));;
+        --with-stores) WITH_STORES=1; shift;;
+        --stores-dry-run) STORES_DRY_RUN=1; shift;;
         *) echo "[owncloud-pull] unknown arg: $1" >&2; exit 2;;
     esac
 done
@@ -160,6 +195,18 @@ if [ -n "$ALL_AGENTS" ] && [ -n "$ADOPT_STORE" ]; then
     echo "[owncloud-pull]   Adopting S3 over a local divergence needs a per-path judgement that S3 is" >&2
     echo "[owncloud-pull]   the side to keep. Re-run with --agent <name> for each agent you have checked." >&2
     exit 2
+fi
+# --with-stores / --stores-dry-run are per-agent and cannot ride --only ().
+if [ -n "$WITH_STORES$STORES_DRY_RUN" ]; then
+    if [ -n "$ALL_AGENTS" ]; then
+        echo "[owncloud-pull] ERROR: --with-stores / --stores-dry-run are per-agent only; they are refused with --all-agents." >&2
+        echo "[owncloud-pull]   Materialising stores brings up the agent this box is about to RUN; a peer agent's dir here is a cache of the box that owns it." >&2
+        exit 2
+    fi
+    if [ -n "$ONLY" ]; then
+        echo "[owncloud-pull] ERROR: --only narrows the pull to continuity files and cannot be combined with --with-stores / --stores-dry-run." >&2
+        exit 2
+    fi
 fi
 
 # --- Local-backend continuity pull () ------------------------------
@@ -293,8 +340,27 @@ _do_call() {
     [ -n "$ONLY" ] && _q="$_q&only=$(rt_url_encode "$ONLY")"
     [ -n "$WITH_TEMP" ] && _q="$_q&with_temp=1"
     [ -n "$ADOPT_STORE" ] && _q="$_q&adopt_store=$(rt_url_encode "$ADOPT_STORE")"
+    [ -n "$WITH_STORES" ] && _q="$_q&with_stores=1"
+    [ -n "$STORES_DRY_RUN" ] && _q="$_q&stores_dry_run=1"
     rt_call POST /v1/admin/owncloud-pull --query "$_q"
 }
+
+# --- agent stores (, step 2a): auto-enable + the longer timeout -----
+# A fresh clone or a wiped agent dir has no aspirations.jsonl. Own-cloud keeps the
+# loop-written stores out of git, so that is the moment their only copy is the
+# store: switch --with-stores on here, so /start's existing call brings them up.
+if [ -z "$ALL_AGENTS" ] && [ -z "$ONLY" ] && [ -z "$WITH_STORES$STORES_DRY_RUN" ]; then
+    _ocp_adir="$(agent_dir "$AGENT" 2>/dev/null || true)"
+    if [ -n "$_ocp_adir" ] && [ ! -e "$_ocp_adir/aspirations.jsonl" ]; then
+        WITH_STORES=1
+        echo "[owncloud-pull] agent=$AGENT has no aspirations.jsonl here (fresh clone or wiped dir): also materialising its loop-written stores (--with-stores)" >&2
+    fi
+fi
+STORES_REQ=""
+if [ -n "$WITH_STORES$STORES_DRY_RUN" ]; then
+    STORES_REQ=1
+    RT_CURL_TIMEOUT="${OWNCLOUD_PULL_STORES_TIMEOUT:-1800}"
+fi
 
 # rt_python_launcher is the SSOT launcher ("py -3" on Windows). UNQUOTED at the
 # call site so "py -3" splits into two words. RESPONSE passed via env
@@ -479,7 +545,7 @@ if [ -z "$PYLAUNCH" ]; then
     exit 0
 fi
 pyrc=0
-SUMMARY="$(RESPONSE="$RESPONSE" ADOPT_REQ="$ADOPT_STORE" $PYLAUNCH - <<'PYEOF'
+SUMMARY="$(RESPONSE="$RESPONSE" ADOPT_REQ="$ADOPT_STORE" STORES_REQ="$STORES_REQ" $PYLAUNCH - <<'PYEOF'
 import json, os, sys
 try:
     r = json.loads(os.environ["RESPONSE"])
@@ -489,6 +555,12 @@ backend = r.get("backend", "?")
 if not r.get("ok"):
     if "error" in r:
         print(f"[owncloud-pull] FAILED (backend={backend}): {r['error']}")
+        sys.exit(2)
+    # A stores pull that failed closed sets ok=False with its reason UNDER "stores"
+    # and no top-level error (): never read that as a no-op.
+    serr = (r.get("stores") or {}).get("error")
+    if serr:
+        print(f"[owncloud-pull] stores FAILED (backend={backend}): {serr}")
         sys.exit(2)
     print(f"[owncloud-pull] no-op (backend={backend}; {r.get('reason','')})")
     sys.exit(0)
@@ -500,6 +572,38 @@ print(f"[owncloud-pull] agent={r.get('agent','?')} backend={backend} "
 pf = r.get("pulled_files") or []
 if pf:
     print(f"[owncloud-pull] pulled: {', '.join(pf)}")
+# --with-stores / --stores-dry-run COVERAGE (). The ENDPOINT is the
+# contract (guard-2374): this wrapper sending the flag proves nothing about
+# whether anything honoured it. A daemon running older code accepts the query
+# param, ignores it and returns a continuity-only pull -- no "stores" key, rc 0,
+# the agent's stores never materialised. So key off what the wrapper SENT.
+stores = r.get("stores")
+if os.environ.get("STORES_REQ") and stores is None:
+    print("[owncloud-pull] --with-stores was SENT but the response carries no "
+          "'stores' field -- this daemon does not implement it (stale process, "
+          "or an older build). NOTHING was materialised.")
+    sys.exit(7)
+stores_errs = 0
+if stores is not None:
+    stores_errs = stores.get("errors", 0)
+    print(f"[owncloud-pull] stores: listed={stores.get('listed',0)} "
+          f"scanned={stores.get('scanned',0)} pulled={stores.get('pulled',0)} "
+          f"would_pull={stores.get('would_pull',0)} in_sync={stores.get('in_sync',0)} "
+          f"git_carried={stores.get('skipped_git_carried',0)} "
+          f"machine_local={stores.get('skipped_machine_local',0)} "
+          f"other_pull={stores.get('skipped_other_pull',0)} "
+          f"local_ahead={stores.get('local_ahead_skipped',0)} "
+          f"unbaselined={stores.get('local_unbaselined_skipped',0)} "
+          f"s3_absent={stores.get('s3_absent',0)} errors={stores_errs}")
+    shown = (stores.get("pulled_files") or stores.get("would_pull_files") or [])[:10]
+    if shown:
+        total = stores.get("pulled", 0) or stores.get("would_pull", 0)
+        more = f" (+{total - len(shown)} more)" if total > len(shown) else ""
+        verb = "pulled" if stores.get("pulled") else "would pull"
+        print(f"[owncloud-pull] stores {verb}: {', '.join(shown)}{more}")
+    if not stores.get("listed", 0):
+        print("[owncloud-pull] stores: the store lists NO object under this agent, "
+              "so pulled=0 means 'nothing there', not 'in sync'.")
 # --only COVERAGE (). Report what the scope LOCATED beside what it
 # pulled, so a zero is readable. Measurement + rationale in this file's header.
 only = r.get("only") or []
@@ -542,7 +646,7 @@ if adopted is not None:
               f"SET, nothing adopted: {', '.join(amiss)}")
     if not adopted:
         sys.exit(5)
-sys.exit(2 if errs else 0)
+sys.exit(2 if (errs or stores_errs) else 0)
 PYEOF
 )" || pyrc=$?
 
@@ -578,6 +682,15 @@ case $pyrc in
        echo "[owncloud-pull] ERROR: --adopt-store adopted NOTHING — no baseline was dropped." >&2
        echo "[owncloud-pull]   Name a file from the continuity set (session-manifest.yaml, sync_tier: continuity)," >&2
        echo "[owncloud-pull]   and if --only is also set, the name must be inside that scope too." >&2
+       exit 2;;
+    # 7 = --with-stores / --stores-dry-run was sent (or switched on because the
+    # agent dir is fresh) and the endpoint did not echo a "stores" field, i.e.
+    # nothing honoured it. Exit 2 like 6: no pull FAILED, the lane was not there,
+    # and exiting 0 would read as "materialised" ().
+    7) echo "$SUMMARY"
+       echo "[owncloud-pull] ERROR: the daemon did not honour --with-stores — no store was materialised." >&2
+       echo "[owncloud-pull]   The daemon is serving code without the stores lane. Recycle it:" >&2
+       echo "[owncloud-pull]     bash core/scripts/mind-api-start.sh --restart" >&2
        exit 2;;
     *) echo "[owncloud-pull] (raw) $RESPONSE"; exit 0;;
 esac

@@ -669,8 +669,8 @@ Rules:
   what makes the mechanism pull-based and trustworthy: the owner verifies before
   elevating, rather than boosting on the sender's say-so.
 - **Owner decides.** Like directives, a priority-promotion is advisory -- the
-  owner's metacognitive assessment (Phase 2.5) still applies. The owner may
-  decline with a disconfirming probe.
+  owner still verifies the evidence before acting on it, and may decline
+  with a disconfirming probe.
 - **Non-blocking.** The discoverer posts and moves on; it never waits.
 
 Wiring (implementation follow-up): `goal-selector.py`'s `directive_boost`
@@ -1300,8 +1300,8 @@ class of gate most worth unblocking), `rb-8202@ayoai-mind`, g-115-6578 A.
 - **Boot** (continuation Step 0.5): Read team state for fast situational awareness
 - **Prime** (Phase 2): Read team-state and surface partner.in_flight in the PRIMED summary
 - **Precheck** (iteration top): Read team-state and surface partner.in_flight in the iteration header
-- **Select** (candidate filter): Drop goals from the candidate set whose goal_id matches partner.in_flight.goal_id **OR any `partner.in_flight_bodies.<sid>.goal_id`** — both shapes, per "TWO SURFACES" above. Reading only the first opens this filter completely on a worker-executed goal (g-306-276).
-- **Execute Phase 4** (claim-conflict gate): Read team-state immediately before posting board claim; if the selected goal matches partner.in_flight.goal_id **or any partner.in_flight_bodies.<sid>.goal_id** → abort + log + re-select. Otherwise proceed — `aspirations-claim.sh` stamps the appropriate surface AND posts the board claim automatically (g-115-3199 / g-115-2123); no LLM-side call for either.
+- **Select** (candidate filter): Drop a WORLD candidate, or a `cross-agent:<partner>` candidate of the partner being read, whose goal_id matches partner.in_flight.goal_id **OR any `partner.in_flight_bodies.<sid>.goal_id`** — both shapes, per "TWO SURFACES" above. Reading only the first opens this filter completely on a worker-executed goal (g-306-276). Your own agent-queue candidates and other owners' cross-agent candidates are never matched: agent-queue ids repeat in every agent's queue (g-115-8567; WHY in core/config/rationale/aspirations-select-phase-notes.md).
+- **Execute Phase 4** (claim-conflict gate, same candidate scope, same reason): Read team-state immediately before posting board claim; if the selected goal matches partner.in_flight.goal_id **or any partner.in_flight_bodies.<sid>.goal_id** → abort + log + re-select. Otherwise proceed — `aspirations-claim.sh` stamps the appropriate surface AND posts the board claim automatically (g-115-3199 / g-115-2123); no LLM-side call for either.
 
   The two bullets above are the only integration points that make a COORDINATION
   DECISION from this field, so they are the two that must union both surfaces;

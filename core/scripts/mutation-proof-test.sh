@@ -294,7 +294,29 @@ trap restore EXIT INT TERM
 # cases_unproven:[] and exit 0). That is the k/N-tally-conceals-unproven-cases
 # failure this tool exists to detect, occurring inside the tool itself.
 # Strictly additive: it cannot change any invocation that does not read stdin.
-run_test() { ( cd "$WORKDIR" && bash -c "$TEST_CMD" ) </dev/null >/dev/null 2>&1; }
+#
+# Each run also starts with the target's cached bytecode gone and writes none
+# (guard-4843). CPython trusts a .pyc whose recorded source mtime (whole seconds)
+# and size match, and never checks an unchecked-hash .pyc, so a same-size mutant
+# written in the second the baseline compiled the target ran the baseline's
+# bytecode and read VACUOUS (; test_mutation_proof_bytecode.py).
+# Python itself names the cache file: _paths.sh exports PYTHONPYCACHEPREFIX, which
+# moves every .pyc out of __pycache__/ into a mirrored tree, so a purge of
+# __pycache__/ alone still read VACUOUS under any caller that sourced it.
+purge_target_bytecode() {
+  case "$TARGET" in *.py) ;; *) return 0 ;; esac
+  TARGET="$TARGET" $PY -c '
+import glob, importlib.util, os
+src = os.path.abspath(os.environ["TARGET"])
+stem = glob.escape(os.path.splitext(os.path.basename(src))[0])
+for p in {src, os.path.realpath(src)}:
+    for d in {os.path.dirname(importlib.util.cache_from_source(p)),
+              os.path.join(os.path.dirname(p), "__pycache__")}:
+        for f in glob.glob(os.path.join(glob.escape(d), stem + ".*.pyc")):
+            os.remove(f)
+'
+}
+run_test() { purge_target_bytecode; ( cd "$WORKDIR" && PYTHONDONTWRITEBYTECODE=1 bash -c "$TEST_CMD" ) </dev/null >/dev/null 2>&1; }
 
 emit() {
   # $1 verdict, $2 reason. Single-line JSON on stdout.

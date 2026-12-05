@@ -40,6 +40,10 @@ Modes
   (default)            Read, dedup, file new goals.
   --dry-run            Same probe path; no aspirations writes.
   --json               Emit machine-readable output (used by /prime Step 5.5b).
+  --self-close         After filing, close this sweep's Apply goals whose source post is done
+                       (core/scripts/apply_goal_done.py, g-353-13636). Live runs only; the wrapper
+                       passes it, a direct call does not. At most SELF_CLOSE_CAP_PER_RUN closes, none
+                       started after SELF_CLOSE_BUDGET_S seconds; not a conservation term.
 
 Callers
 -------
@@ -1465,6 +1469,13 @@ def _build_goal_payload(trigger):
         "intended_agent": intended,
         "origin_signal": f"insight_trigger:{trigger['msg_id']}",
         "tags": ["insight-trigger-conversion", f"from:{trigger['author']}", f"to:{trigger['target']}"],
+        #  (folds ): 118 of 119 sweep-filed goals stated no bar, so each close was graded
+        # against nothing. This is the condition apply_goal_done.py's self-close lane tests, so a worker's close
+        # and the lane's close meet one criterion.
+        "verification": {"outcomes": [
+            f"The ask in board post {trigger['msg_id']} is taken up: the work it names is done, or its addressee "
+            "replied to it or marked it HANDLED, or the goal its affects tag names is terminal. The closing note "
+            "cites the work, the reply, the receipt or that goal."]},
     }
     # Carry the target's category so the chore lands in the same lane as the
     # work it unblocks. Only when the target HAS one — never invent a category,
@@ -1541,6 +1552,37 @@ def _filing_order_key(t):
     return (-t["age_h"], t["msg_id"])
 
 
+# : closes one sweep tick's self-close lane may make. A backlog drains through
+# `apply-goal-done.sh --apply --cap N` (a receipted one-time pass), not through the hourly tick.
+SELF_CLOSE_CAP_PER_RUN = 10
+# One close takes about 15 s (measured 2026-12-03: 20 closes in 310 s), and the recurring goal that runs this
+# sweep accepts it on its exit code. After this many seconds the lane starts no new close, so a tick grows by
+# about a minute at most, whatever the cause of a slow close.
+SELF_CLOSE_BUDGET_S = 45
+
+
+def _self_close_lane(enabled, dry_run):
+    """Close the Apply goals this sweep filed once their source post is done ().
+
+    Opt-in: the wrapper passes --self-close and a direct main() call (every sweep test) does not, so no test
+    reaches the live goal queue through it. Skipped on a dry run: /prime runs one on its critical path and
+    the lane reads the whole board. Fail-open: a failure here never costs the filing lane its run."""
+    if not enabled:
+        return {"mode": "off", "reason": "--self-close not passed"}
+    if dry_run:
+        return {"mode": "skipped-dry-run"}
+    try:
+        import apply_goal_done
+        result = apply_goal_done.self_close_pass(dry_run=False, cap=SELF_CLOSE_CAP_PER_RUN,
+                                                 budget_s=SELF_CLOSE_BUDGET_S)
+        result.pop("slate", None)  # the receipt holds the slate; the summary stays short
+        return result
+    except Exception as e:  # noqa: BLE001 - see the docstring: this lane must not fail the sweep
+        print(f"[insight-trigger-sweep] WARN: self-close lane failed (the filing lane is unaffected): {e!r}",
+              file=sys.stderr)
+        return {"mode": "failed", "error": repr(e)[:300]}
+
+
 def main():
     # NOT "findings-channel" — this said so until 2026-08-19 () while the
     # module docstring above correctly said "EVERY live board channel", and the run
@@ -1553,6 +1595,9 @@ def main():
     ap = argparse.ArgumentParser(description="Convert insight_triggers from every live board channel to goals.")
     ap.add_argument("--dry-run", action="store_true", help="Probe-only mode; no writes.")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    ap.add_argument("--self-close", action="store_true",
+                    help="After filing, close this sweep's Apply goals whose source post is done "
+                         "(apply_goal_done.py). Live runs only.")
     args = ap.parse_args()
 
     dry_run = args.dry_run
@@ -1859,6 +1904,11 @@ def main():
         + len(skipped) + len(audit_stale) + len(overflow)
     )
 
+    # : the lane runs AFTER filing, so a goal filed this tick for an already-answered post is
+    # closed in the same tick, and the closed goal stays as the converted-id tombstone that the dedup and
+    # the out-of-window audit read.
+    self_close = _self_close_lane(args.self_close, dry_run)
+
     summary = {
         "mode": "dry-run" if dry_run else "sweep",
         "window_hours": WINDOW_HOURS,
@@ -1965,6 +2015,9 @@ def main():
         # Both-tagged posts older than AUDIT_WINDOW_HOURS. Named so a reader can
         # tell "none aged out" from "I stopped looking" (guard-1760).
         "audit_truncated_older_than_window": oow_truncated,
+        # : Apply goals closed because their source post is done. NOT a conservation term: it acts
+        # on goals filed in EARLIER runs, not on this run's scanned triggers.
+        "self_close": self_close,
         "out_of_window_details": oow_details,
         "pending": [
             {
@@ -2033,6 +2086,12 @@ def main():
               f"already_routed={summary['out_of_window_already_routed']} "
               f"digest_refused={summary['out_of_window_digest_refused']} "
               f"older_than_audit_window={summary['audit_truncated_older_than_window']}")
+        sc = summary["self_close"]
+        print(f"  self-close: mode={sc.get('mode')} considered={sc.get('considered', 0)} "
+              f"closable={sc.get('closable', 0)} closed={sc.get('closed', 0)} failed={sc.get('failed', 0)}"
+              + (f" not_attempted={sc['not_attempted']}" if sc.get("not_attempted") else "")
+              + (f" receipt={sc['receipt']}" if sc.get("receipt") else "")
+              + (f" error={sc['error']}" if sc.get("error") else ""))
         for r in oow_digest_refused:
             tag = r["verdict"].upper().replace("_", "-")
             print(f"  OUT-OF-WINDOW DIGEST REFUSED-{tag}: {r['msg_id']} from {r['author']} "

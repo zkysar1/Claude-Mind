@@ -3965,7 +3965,16 @@ print(sha)
         # GOAL_ID (): lets the gate union in mid-goal commits stamped
         # "(goal-id)" by iteration-commit — the close-time sha alone missed
         # Phase-4 commits (e.g. daemon-restart commits) entirely.
-        gate_json=$(COMMIT_SHA="${_commit_sha:-}" GOAL_ID="${GOAL_ID:-}" bash "$SCRIPT_DIR/post-state-update-gate.sh" deep 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || echo '{"fired":false}')
+        # GOAL_QUEUE (): agent-queue ids repeat in every agent's
+        # queue, so for a goal in our own queue the gate leaves other agents'
+        # same-numbered commits out. Not set for a cross-agent close (MIND_AGENT
+        # overridden to the owner): this session has no dir under that agent.
+        local _goal_queue=""
+        if [[ "${SOURCE:-}" == "agent" && -n "${MIND_SID:-}" && -n "${MIND_AGENT:-}" \
+              && -d "$(agent_session_dir "$MIND_AGENT" "$MIND_SID")" ]]; then
+            _goal_queue="own-agent"
+        fi
+        gate_json=$(COMMIT_SHA="${_commit_sha:-}" GOAL_ID="${GOAL_ID:-}" GOAL_QUEUE="$_goal_queue" bash "$SCRIPT_DIR/post-state-update-gate.sh" deep 2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || echo '{"fired":false}')
         local fired
         fired=$(echo "$gate_json" | python3 -c "import json,sys; d=json.load(sys.stdin); print('true' if d.get('fired') else 'false')" 2>/dev/null || echo false)
         if [[ "$fired" == "true" ]]; then
@@ -5352,6 +5361,10 @@ do_productivity_check() {
     # whole-file .history snapshot (810 MB of PUT bytes / 672 versions per 24h).
     python3 "$(_winpath "$SCRIPT_DIR/trigger-firings-flush.py")" \
         >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
+    # Skill/script evolution rows the PostToolUse recorder spooled ():
+    # one batched append per stream. A failure keeps them for the next tick.
+    bash "$SCRIPT_DIR/evolution-spool-flush.sh" \
+        >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
     # Whole-segment age-cap for the gate-firings store (). The flush
     # above WRITES today's date segment; nothing bounded the segments, because
     # store-hygiene G5 keys on the legacy basename and jsonl_hygiene is
@@ -5647,6 +5660,14 @@ do_productivity_check() {
     # 's verification required exactly that, and retiring the goal
     # moves the obligation rather than dropping it.
     python3 "$(_winpath "$SCRIPT_DIR/cold-snapshot-tick.py")" --tick \
+        2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
+
+    # Per-box lane of the same tick ( F1). The machine-local agent files (the
+    # per-agent changelog above all) exist only on the box that writes them, so this one is
+    # claimed per BOX and archives the agents THIS box runs; the fleet tick above is
+    # unchanged. A worker box has no close, so it needs a world tick job that runs the same
+    # command (core/config/conventions/world-tick-jobs.md). Fail-open like its neighbours.
+    python3 "$(_winpath "$SCRIPT_DIR/cold-snapshot-tick.py")" --tick --lane local \
         2>>"$CORE_ROOT/logs/iteration-close-stderr.log" || true
 
     # Housekeeping tick (P1, 2026-08-21) — per-box temp-purge + scratchpad-GC

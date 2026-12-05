@@ -167,8 +167,9 @@ echo "phase -0.2 agent-watchdog --tick: rc=$RC | $(last_line "$OUT")"
 
 # Phase -0.15 — spool flushes (self-throttling; fail-open).
 run gate-flush bash "$CORE_ROOT/scripts/gate-firings-flush.sh"; G=$RC
-run trigger-flush bash "$CORE_ROOT/scripts/trigger-firings-flush.sh"
-echo "phase -0.15 gate-firings-flush: rc=$G, trigger-firings-flush: rc=$RC"
+run trigger-flush bash "$CORE_ROOT/scripts/trigger-firings-flush.sh"; T=$RC
+run evolution-flush bash "$CORE_ROOT/scripts/evolution-spool-flush.sh"
+echo "phase -0.15 gate-firings-flush: rc=$G, trigger-firings-flush: rc=$T, evolution-spool-flush: rc=$RC"
 
 # Phase -0.1 — world jobs tick: the jobs this world registered (world/config/tick-jobs.yaml) that are due on
 # this box, each spawned detached. It decides and spawns only; fail-open, so never branch on its rc.

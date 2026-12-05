@@ -254,13 +254,10 @@ def _changelog_row(world: Path, file_path: Path) -> None:
     The script's hook environment has no MIND_AGENT, so _fileops attributes the write to 'system'; the row
     keeps that attribution. A lock that is not free in time or a failed write drops the row and says so.
     """
-    from _fileops import _note_changelog_drop
+    from _fileops import _note_changelog_drop, changelog_rel_path
     base = world.resolve()
     changelog = base / "changelog.jsonl"
-    try:
-        rel = str(file_path.resolve().relative_to(base))
-    except ValueError:
-        rel = str(file_path)
+    rel = changelog_rel_path(base, file_path)
     entry = {"timestamp": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), "agent": "system",
              "file": rel, "action": "edit", "summary": "", "lines_changed": 1}
     try:

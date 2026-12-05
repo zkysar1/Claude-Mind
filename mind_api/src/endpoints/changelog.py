@@ -117,10 +117,12 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
     if agent:
         entries = [e for e in entries if e.get("agent") == agent]
 
-    # --file (substring content filter, changelog.py:78-79).
+    # --file (substring content filter, changelog.py:78-79; backslash rows fold onto the slash spelling exactly as
+    # the CLI does, ).
     file_filter = q.get("file")
     if file_filter:
-        entries = [e for e in entries if file_filter in e.get("file", "")]
+        want = file_filter.replace("\\", "/")
+        entries = [e for e in entries if want in e.get("file", "").replace("\\", "/")]
 
     # --last (changelog.py:82-83). argparse type=int then `if args.last:`, so a
     # value of 0 is falsy → no slice. Replicate that exact truthiness gate.
@@ -176,7 +178,7 @@ def stats(ctx) -> "Response":  # type: ignore[name-defined]
                        if datetime.strptime(e["timestamp"], "%Y-%m-%dT%H:%M:%S") >= cutoff]
 
     agent_counts = Counter(e.get("agent", "unknown") for e in entries)
-    file_counts = Counter(e.get("file", "unknown") for e in entries)
+    file_counts = Counter(e.get("file", "unknown").replace("\\", "/") for e in entries)  # CLI parity, 
     action_counts = Counter(e.get("action", "unknown") for e in entries)
 
     # period uses the raw `since` directly (changelog.py:115): an unparseable

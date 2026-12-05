@@ -210,7 +210,8 @@ Resolution steps:
 3. Never assume `meta/` is a child or sibling of the world directory
 
 Bash scripts (`meta-set.sh`, `retrieve.sh`, etc.) resolve paths automatically via
-`_paths.sh` — no manual resolution needed when calling scripts.
+`_paths.sh` — no manual resolution needed when calling scripts. A Read of `world/...` or
+`meta/...` is resolved for you by `read-path-resolve-hook.py`; Write and Edit are not.
 
 Full rule: `.claude/rules/path-resolution.md`
 
@@ -237,9 +238,26 @@ stays a literal relative path from cwd (PROJECT_ROOT), where no `world/` directo
 exists (the local repo holds only `core/`, `.claude/`, and `agents/`; `world/` lives
 at an external `$WORLD_PATH`), so the command fails to find the script. Use
 `source core/scripts/_paths.sh` then `bash "$WORLD_PATH/scripts/<name>.sh" ...`, or
-invoke the script's daemon wrapper. Contrast Read/Write/Edit/MultiEdit (rule above),
-whose `file_path` virtual prefixes ARE resolved by the PreToolUse[Write|Edit] path
-hook — that resolution does NOT extend to Bash tool arguments.
+invoke the script's daemon wrapper. Contrast the Read tool, whose `file_path` virtual
+prefixes ARE resolved by `read-path-resolve-hook.py` (PreToolUse[Read], g-115-8127) —
+and that resolution does NOT extend to Bash tool arguments.
+
+How the Read hook works (measured 2026-12-04, claude 2.1.330, g-115-8127). Claude Code
+expands a relative `file_path` to an absolute one BEFORE any hook runs: a Read of
+`world/x.md`, `./world/x.md` and `<project>/world/x.md` all reach a hook as
+`<project>/world/x.md`. The hook rewrites (updatedInput) a Read of the project's own
+literal `world/` or `meta/` path to the configured root, and only when that literal
+file does not exist and the path has no `..` segment, so it only ever replaces a Read
+that would have failed. A Read of a genuinely missing node still answers "File does
+not exist", now about the configured root. The registry lists it LAST on Read, with
+path needles, so no other Read starts it (`hook-dispatcher.md`, rb-12604@ayoai-mind, guard-7426@ayoai-mind).
+
+Write, Edit and MultiEdit are NOT rewritten. `path-resolution-hook.py` DENIES a
+literal virtual-prefix target and names the configured root in the message, and Claude
+Code checks that an Edit target exists before any hook runs: an Edit of a missing
+`world/x` gets the harness's own "File does not exist" and the hook's message never
+shows (the hook, run alone on the same payload, denies). So resolve the prefix yourself
+before a Write or Edit (guard-521@ayoai-mind).
 
 ### Daemon endpoints and long-running Python processes — rationale (g-115-733, 2026-05-13/14 cruft incident)
 

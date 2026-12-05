@@ -26,6 +26,10 @@ Refusal cases (the script EXITS without mutation, prints advisory):
   - Front-matter YAML is malformed
   - last_update_trigger exists in non-dict form (legacy scalar/list)
 
+Skipped index bump (the .md is still synced; one stderr line, exit 0; g-115-5613):
+  - no _tree.yaml node has the virtual path as its `file:` (the match is exact)
+  - _tree.yaml is missing or does not parse
+
 Fail-open on any unexpected error: stderr line, exit 0. Never blocks the edit.
 """
 
@@ -218,19 +222,25 @@ def _read_in_flight_goal(agent):
 
 
 def _find_tree_key(virtual_path):
-    """Scan _tree.yaml for the node whose `file:` matches virtual_path. '' if none."""
+    """Scan _tree.yaml for the node whose `file:` equals virtual_path.
+
+    Returns (key, unreadable). key is '' when no node matched. unreadable is '' when
+    the index was read, else why it could not be: a miss on an index that was read and
+    a miss on one that was not call for opposite remedies, so the caller must be able
+    to tell them apart (g-115-5613).
+    """
     tree_yaml = Path(WORLD_DIR) / "knowledge" / "tree" / "_tree.yaml"
     if not tree_yaml.is_file():
-        return ""
+        return "", "the index file is missing"
     try:
         data = yaml.load(tree_yaml.read_text(encoding="utf-8"), Loader=yaml.CSafeLoader) or {}
-    except (OSError, yaml.YAMLError):
-        return ""
+    except (OSError, yaml.YAMLError) as e:
+        return "", f"the index file could not be read ({type(e).__name__})"
     nodes = data.get("nodes") or {}
     for key, node in nodes.items():
         if isinstance(node, dict) and node.get("file") == virtual_path:
-            return key
-    return ""
+            return key, ""
+    return "", ""
 
 
 def _bump_tree_yaml_last_updated(key, today):
@@ -430,7 +440,24 @@ def main():
             sys.exit(0)
 
     # Bump _tree.yaml node last_updated (independent of .md write success)
-    key = _find_tree_key(args.virtual_path)
+    key, unreadable = _find_tree_key(args.virtual_path)
+    if not key:
+        # : the lookup is an exact string match, so any form but the registered
+        # one (absolute, ./, backslash) found nothing, and the index kept its old
+        # last_updated with no word said. Say which cause it was: an unread index and an
+        # unmatched path have different remedies. Keep this a line of its own:
+        # tree-sync-check.sh drops a line with the summary's "last_updated→" shape as
+        # routine, and would drop this one with it.
+        if unreadable:
+            why = f"{unreadable}, so no node was looked up"
+        else:
+            why = ("no node has this exact path as its file: "
+                   "(registered form: world/knowledge/tree/...)")
+        print(
+            f"FRONT-MATTER-SYNC: {args.virtual_path} — ⚠ _tree.yaml NOT bumped: {why}. "
+            f"The .md front matter was synced; the index was not.",
+            file=sys.stderr,
+        )
     bumped_yaml = _bump_tree_yaml_last_updated(key, today) if key else False
 
     # Advisory: surface what changed and whether trigger.type is unset

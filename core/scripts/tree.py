@@ -920,6 +920,14 @@ def get_active_content(tree, key):
 # so dividing its CURRENT chars by the OLD token count yields a spurious 2.62 —
 # re-measure both halves of a ratio, or not at all.
 #
+# The top of the band is higher than that pair shows (). Readings of
+# ID-dense markdown, quoted from the self-front-matter-hygiene rationale (not
+# re-measured here): 2.48 (99564 B / 40171 tok), 2.51 (77690 B / 30937 tok) and
+# 2.610 (a 62336 B self.md). A tree node of about 62900 B (est 27345, as filed)
+# also came back WHOLE from one Read, confirmed six times, so its ratio is at
+# least 2.52. The band that bounds this constant is therefore 2.31-2.61, and 2.61
+# is its top.
+#
 # Deliberately the LOW end of the measured range: est_tokens = chars / RATIO, so a
 # SMALLER divisor yields a LARGER estimate and the guard fires EARLIER. Erring high
 # is the fail-safe direction (rb-2077: a node past the Read cap returns a TRUNCATED
@@ -935,8 +943,8 @@ CHARS_PER_TOKEN = 2.3
 
 # READ-SITE CAVEAT (, rb-5894 / guard-2006). The bias above is what makes
 # this constant correct as a GUARD, and it is what makes its output wrong as a
-# MEASUREMENT. Because 2.3 is the low end of 2.31-2.43, est_tokens runs high by up
-# to ~5.7%, so a node reported at 100-106% of cap may be UNDER it in reality — the
+# MEASUREMENT. Because 2.3 is the low end of 2.31-2.61, est_tokens runs high by up
+# to ~13.5%, so a node reported at 100-113% of cap may be UNDER it in reality — the
 # verdict flips inside the estimator's own uncertainty band.
 #
 # That is harmless for crit3 (an early distill is a non-destructive rollup, per the
@@ -949,9 +957,9 @@ CHARS_PER_TOKEN = 2.3
 # tokenizer, or restrict itself to the bias-INDEPENDENT range where even the most
 # favourable ratio still exceeds the cap:
 #
-#     chars >= 25000 * 2.43  ->  60_750     (~107% of cap at 2.3)
+#     chars >= 25000 * 2.61  ->  65_250     (~113% of cap at 2.3)
 #
-# Nodes between 25000*2.3 (57_500) and 60_750 chars are UNKNOWN, not over.
+# Nodes between 25000*2.3 (57_500) and 65_250 chars are UNKNOWN, not over.
 
 # A heading is an append-grown section marker when it carries a goal id
 # (`##  — ...`) or an ISO date (`## Refresh 2026-06-21`). Keyed on the
@@ -1383,8 +1391,8 @@ def get_distill_candidates(tree, include_skipped=False, *,
             # NOT assertions that a node exceeds the Read cap. Do not read them
             # as one. A consumer that needs a genuine over-cap claim — anything
             # that turns this into structural surgery — must apply that caveat's
-            # bias-independent floor (chars >= 25000*2.43 = 60_750) or re-measure
-            # with a real tokenizer; between 57_500 and 60_750 chars the verdict
+            # bias-independent floor (chars >= 25000*2.61 = 65_250) or re-measure
+            # with a real tokenizer; between 57_500 and 65_250 chars the verdict
             # is UNKNOWN, not over. `regroup` is deliberately safe under that
             # uncertainty (it moves children, it does not destroy content), which
             # is why the early trigger is the right default here.
@@ -1396,7 +1404,7 @@ def get_distill_candidates(tree, include_skipped=False, *,
             # rollup would destroy it, an unexempt row is a pre-emptive flag. At
             # or above the cap it counts, exempt or not (the exemption speaks to
             # the wrong action, see crit3_readcap above). `<` not `<=`: est runs
-            # high by up to ~5.7% (READ-SITE CAVEAT), so the cap itself and the
+            # high by up to ~13.5% (READ-SITE CAVEAT), so the cap itself and the
             # UNKNOWN band above it stay counted. KNOWN LIMIT: est runs LOW on
             # dense nodes, so an under-cap row can be over the real cap; see
             # core/config/rationale/tree-debt-floor-unowned.md.

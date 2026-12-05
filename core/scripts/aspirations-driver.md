@@ -42,6 +42,13 @@ Every parent turn is a single `task` call ending in a **concrete word** (`spawne
 from on-disk state, so the parent conversation never accumulates cognitive content → **the loop
 scales**, and compaction is rarely even needed.
 
+Each spawn prompt ends with the goal and attempt it is for, e.g. `(goal g-12, attempt 2)`. The
+prompt FILES change per goal, but without that tag the prompt TEXT would not, so every goal and
+every redo would send a byte-identical `task` batch. Zak Code (ADR-0382) answers a batch identical
+to one already run in the same turn with a pointer to the earlier result, and the Stop-hook block
+keeps the turn, so goal 2 onward would never spawn. Pinned by
+`core/scripts/tests/test_aspirations_driver_distinct_batches.py`.
+
 ## The boundary (claude-code ↔ the Mind framework)
 
 - **Substrate (the harness):** emits the hook/tool/lifecycle **contracts** (the seams). It records and

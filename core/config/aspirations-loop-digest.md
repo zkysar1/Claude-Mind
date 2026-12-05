@@ -161,12 +161,12 @@ re-introduces the clobber class g-115-1561 fixed.
                # BOTH, or this HARD gate is permanently open (g-306-276): `in_flight` is
                # REDUCER-OWNED, so a partner running as a WORKER Body shows only in
                # `in_flight_bodies`. Staleness is body_row_reaper's job, not this gate's.
-               # Rationale (WHY the Phase 4 comments below are short): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 4
-              IF goal.id == the first value, OR goal.id == any body row's goal_id,
-              the partner already holds this goal —
+               # Rationale (WHY short): core/config/rationale/aspirations-loop-digest-phase-notes.md § Phase 4
+              IF source is world or cross-agent:<partner> AND (goal.id == the first value or
+              a body row's goal_id), the partner holds it (agent ids repeat per queue) —
               do NOT post a claim, do NOT write team-state, journal the abort
               ("claim-conflict: <partner> in_flight on {goal.id}"),
-              and LOOP_CONTINUE.   # no phase-end — phase-start is written AFTER the claim (below)
+              and LOOP_CONTINUE.   # no phase-end: phase-start follows the claim
                # Same-surface coordination probe (g-305-03): the in_flight gate above does NOT
                # catch a partner who already SHIPPED overlapping work and released. Before
                # claiming, run the advisory check (git log --since=2h over the goal's surface +

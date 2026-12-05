@@ -1055,6 +1055,21 @@ def is_session_scratch_path(rel_path):
     )
 
 
+def changelog_rel_path(base_dir, file_path):
+    """The `file` field of a changelog row: file_path relative to base_dir, with forward slashes.
+
+    base_dir must already be resolved. A path outside base_dir comes back as given. as_posix(), not
+    str(): str() of a relative path on Windows joins with a backslash, so one file read as two names
+    to every consumer that filters or counts by the string (g-115-11675). The daemon twin
+    (mind_api/src/changelog.py) and the presence-tick row (mind_api/src/endpoints/hooks_eval.py)
+    call this instead of restating it (rb-3733: a restated mirror rots).
+    """
+    try:
+        return Path(file_path).resolve().relative_to(base_dir).as_posix()
+    except ValueError:
+        return str(file_path)
+
+
 def append_changelog(base_dir, agent_name, file_path, action, summary="", lines_changed=0):
     """Append an entry to base_dir/changelog.jsonl.
 
@@ -1118,10 +1133,7 @@ def append_changelog(base_dir, agent_name, file_path, action, summary="", lines_
         return
 
     # Make file_path relative to base_dir for readability
-    try:
-        rel_path = str(Path(file_path).resolve().relative_to(base_dir))
-    except ValueError:
-        rel_path = str(file_path)
+    rel_path = changelog_rel_path(base_dir, file_path)
 
     # : session scratch is ephemeral and machine-local — no audit row, and no lock
     # taken for one (is_session_scratch_path above).

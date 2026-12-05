@@ -27,6 +27,11 @@ restart ends it where a note and a plain-words rail did not. So:
     two Bodies sat idle with no wake for 11 h and 8 h. Anything less than all of it is
     still a running turn, and the call-off waits long enough for the gate to see the marker go
     stale.
+(6) worker-rotate.sh says /clear again each time the Body is back at an idle prompt on its
+    closed old session (2026-12-04): a /clear said 5 s after one Body's close started no
+    session, the Body stayed busy on the closed session past the end of the helper's wait, so
+    its one re-say never went out, and the closed Body sat idle with no wake until a fleet
+    check restarted it.
 """
 from __future__ import annotations
 
@@ -225,10 +230,14 @@ def test_arm_rotation_undoes_both_files_when_the_helper_cannot_start(tmp_path, m
 # -- (4) worker-rotate.sh against a fake harness ---------------------------------------
 
 FAKE_ZC = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 st, old, new = os.environ["FAKE_STATUS_DIR"], os.environ["FAKE_OLD"], os.environ["FAKE_NEW"]
 with open(os.environ["FAKE_ZC_LOG"], "a", encoding="utf-8") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
+with open(os.environ["FAKE_ZC_LOG"], encoding="utf-8") as f:
+    clears = sum(1 for x in f if json.loads(x)[0] == "say" and json.loads(x)[-1] == "/clear")
+if sys.argv[1] == "say" and sys.argv[-1] == "/clear" and os.environ.get("FAKE_STOP_ON_CLEAR"):
+    open(os.environ["FAKE_STOP_ON_CLEAR"], "w").close()  # an operator stop lands while it waits
 if sys.argv[1] == "interrupt" and os.environ.get("FAKE_INTERRUPT_WORKS") == "1":
     with open(os.path.join(st, old + ".json"), "w") as f:
         json.dump({"session": old, "state": "idle"}, f)
@@ -244,7 +253,17 @@ if sys.argv[1] == "interrupt" and os.environ.get("FAKE_INTERRUPT_STALES"):
         json.dump({"pid": 4242, "session": old}, f)
     if os.environ["FAKE_INTERRUPT_STALES"] == "old":
         os.utime(busy, (time.time() - 300, time.time() - 300))
-if sys.argv[1] == "say" and sys.argv[-1] == "/clear" and os.environ.get("FAKE_CLEAR_WORKS", "1") == "1":
+if sys.argv[1] == "say" and sys.argv[-1] == "/clear" and clears <= int(os.environ.get("FAKE_CLEAR_TAKEN", "0")):
+    # A turn that starts as the /clear arrives takes it from the inbox and starts no session
+    # (rb-100868): the Body reads busy on its old session, then idle again once that turn ends.
+    sp = os.path.join(st, old + ".json")
+    with open(sp, "w") as f:
+        json.dump({"session": old, "state": "model_call"}, f)
+    subprocess.Popen([sys.executable, "-c", "import json, sys, time; time.sleep(float(sys.argv[2])); "
+                      "json.dump({'session': sys.argv[3], 'state': 'idle'}, open(sys.argv[1], 'w'))",
+                      sp, os.environ.get("FAKE_TURN_SECS", "0.3"), old],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+elif sys.argv[1] == "say" and sys.argv[-1] == "/clear" and os.environ.get("FAKE_CLEAR_WORKS", "1") == "1":
     p = os.path.join(st, new + ".json")
     with open(p, "w") as f:
         json.dump({"session": new, "state": "idle"}, f)
@@ -372,11 +391,44 @@ def test_helper_does_nothing_when_the_session_changed_or_was_stopped(tmp_path, c
 
 def test_helper_halts_when_no_new_session_starts(tmp_path):
     root, sdir, env = _harness(tmp_path)
-    env["FAKE_CLEAR_WORKS"] = "0"
-    env["WORKER_ROTATE_NAP"] = "0.01"
+    env.update(FAKE_CLEAR_WORKS="0", WORKER_ROTATE_NAP="0.01", WORKER_ROTATE_RESAY="0",
+               WORKER_ROTATE_MAXCLEAR="3", WORKER_ROTATE_CLEARWAIT="2")
     assert _rotate(root, sdir, env).returncode == 4
     says = [c[-1] for c in _calls(tmp_path) if c[0] == "say"]
-    assert says == ["/clear", "/clear"]  # said once more after the wait, never the note
+    assert says == ["/clear"] * 3  # said again while the Body idles, up to the cap, never the note
+    assert "HALT no new session 2s after the first /clear (3 said)" in (sdir / "rotate.log").read_text()
+
+
+def test_a_clear_a_turn_took_is_said_again_once_the_body_is_idle(tmp_path):
+    """A /clear that reaches the inbox as a turn starts is taken by that turn and starts no
+    session (rb-100868). Two /clears taken that way: the helper says it again each time the Body
+    is back at its idle prompt, and the third starts the new session. Before 2026-12-04 the helper
+    said it once more only if the Body read idle in the last 3 min of a 5 min wait, then gave up
+    (exit 4)."""
+    root, sdir, env = _harness(tmp_path)
+    env.update(FAKE_CLEAR_TAKEN="2", FAKE_TURN_SECS="0.3", WORKER_ROTATE_RESAY="0",
+               WORKER_ROTATE_CLEARWAIT="60")
+    proc = _rotate(root, sdir, env)
+    log = (sdir / "rotate.log").read_text()
+    assert proc.returncode == 0, proc.stderr + log
+    says = [c[-1] for c in _calls(tmp_path) if c[0] == "say"]
+    assert says[:3] == ["/clear"] * 3 and len(says) == 4 and "start-join-worker.sh" in says[3]
+    assert "said /clear again (3 of 5, state idle)" in log and "DONE" in log
+    assert (sdir.parent / NEW / we.ROTATE_TRIAL_FILENAME).is_file()
+
+
+def test_no_clear_is_said_after_an_operator_stops_the_closed_session(tmp_path):
+    """The wait for the new session can last an hour now, so an operator stop armed for the old
+    session in that time ends it: no further /clear, exit 0, as step 1 does for a stop."""
+    root, sdir, env = _harness(tmp_path)
+    # The stop must land after step 1 (which would see it first): the fake drops it in at /clear.
+    env.update(FAKE_CLEAR_WORKS="0", WORKER_ROTATE_RESAY="0", WORKER_ROTATE_CLEARWAIT="60",
+               FAKE_STOP_ON_CLEAR=str(sdir / "stop-requested"))
+    proc = _rotate(root, sdir, env)
+    log = (sdir / "rotate.log").read_text()
+    assert proc.returncode == 0, proc.stderr + log
+    assert [c[-1] for c in _calls(tmp_path) if c[0] == "say"] == ["/clear"]
+    assert "no more /clear" in log and not (sdir / we.ROTATE_ARMED_FILENAME).exists()
 
 
 # -- (5) idle-stale: a turn cancelled before its first step ------------------------------

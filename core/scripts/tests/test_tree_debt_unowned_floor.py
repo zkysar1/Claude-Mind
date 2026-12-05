@@ -583,7 +583,7 @@ class TestDebtFloorSkipsUnderCapRows:
         assert out["excluded_proactive_under_cap"] == 1
         assert out["excluded_max_est_tokens"] == READ_CAP_EST - 1
         assert out["unowned_actionable"] == 1, (
-            "est == the cap counts: est runs high by up to ~5.7%, so the cap "
+            "est == the cap counts: est runs high by up to ~13.5%, so the cap "
             "itself and the unknown band above it fail toward firing")
 
 

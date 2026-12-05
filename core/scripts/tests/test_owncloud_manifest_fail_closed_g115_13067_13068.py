@@ -451,7 +451,7 @@ def test_every_bulk_pass_loads_through_the_refusing_loader():
               and _calls(fn, "_commit_manifest")}
     assert set(passes) == {"sweep", "pull_continuity", "pull_temp",
                            "materialize_firmware", "pull_bootstrap",
-                           "pull_sweep"}, sorted(passes)
+                           "pull_sweep", "pull_agent_stores"}, sorted(passes)
     for name, fn in passes.items():
         assert _calls(fn, "_load_pass_manifest"), name
         assert not _calls(fn, "_load_manifest"), name

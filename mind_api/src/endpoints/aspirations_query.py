@@ -260,6 +260,19 @@ def _goal_matches(goal: Dict[str, Any], status_filter, field_filter, title_subst
     return True
 
 
+def _answers_identity(sources, status_filter, field_filter, title_substr,
+                      desc_substr) -> bool:
+    """True when find_child()'s lists can answer an id lookup: every store was
+    walked, and one goal in them passes every filter."""
+    if any(rows is None for _, rows in sources):
+        return False
+    return any(
+        _goal_matches(goal, status_filter, field_filter, title_substr, desc_substr)
+        for _, rows in sources
+        for asp in rows
+        for goal in asp.get("goals", []))
+
+
 def _archive_scan(ctx, jc, goal_value, full_mode):
     """(record, aspiration, source_name) for `goal_value` in the
     aspirations-archive.jsonl stores, or (None, None, None).
@@ -403,12 +416,20 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
     identity_lookup = field_key == "id"
 
     jc = cache()
+
+    def load(path):
+        # An id lookup wants one record, so a changed store is not re-parsed
+        # whole to find it (): find_child() walks it one goal at a time.
+        if identity_lookup:
+            return jc.find_child(path, "goals", raw_field_value)
+        return jc.get(path)
+
     sources: List[Tuple[str, List[Dict[str, Any]]]] = []
     probed: List[str] = []
     world_path = ctx.paths.world / "aspirations.jsonl"
     probed.append(str(world_path))
     if world_path.exists():
-        sources.append(("world", jc.get(world_path)))
+        sources.append(("world", load(world_path)))
     # The agent leg may be a PEER's queue read from a box that is structurally
     # behind it ( item 2). Resolved once per request, from a TTL-cached
     # consult of the SAME ownership SSOT the write-side no_claim gate uses — see
@@ -418,7 +439,7 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
         agent_path = ctx.paths.agent / "aspirations.jsonl"
         probed.append(str(agent_path))
         if agent_path.exists():
-            sources.append(("agent", jc.get(agent_path)))
+            sources.append(("agent", load(agent_path)))
             unverified_agent = agent_queue_unverified(agent_path)
 
     # ZERO READABLE STORES IS NOT AN EMPTY RESULT — it is an unanswerable query
@@ -441,6 +462,15 @@ def query(ctx) -> "Response":  # type: ignore[name-defined]
             404, "no_aspiration_store",
             "no aspiration store found — probed: " + ", ".join(probed),
         )
+
+    # find_child() returns only the lines carrying the id: enough for a hit,
+    # wrong for a miss. Unless one goal there passes every filter, read the full
+    # lists, so the unknown-field, archive, tombstone and 409 answers below are
+    # computed exactly as before.
+    if identity_lookup and not _answers_identity(
+            sources, status_filter, field_filter, raw_title, raw_desc):
+        sources = [(name, jc.get(world_path if name == "world" else agent_path))
+                   for name, _ in sources]
 
     results: List[Dict[str, Any]] = []
     # Did the requested field name exist as a key on ANY goal record? One `in`

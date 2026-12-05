@@ -47,33 +47,40 @@ def _norm_path(p):
     return (p or "").replace("\\", "/")
 
 
-def chain_index(stream_path):
+def _add_row(index, e):
+    rid = e.get("revision_id")
+    ts = e.get("ts")
+    if rid and ts:
+        index.setdefault(_norm_path(e.get("file_path")), []).append((ts, rid))
+
+
+def chain_index(stream_path, extra_rows=()):
     """Return dict[file_path] -> list of (ts, revision_id), ascending by ts.
 
     `ts` is the naive `YYYY-MM-DDTHH:MM:SS` written by both writers, so plain
     string ordering is chronological ordering.
+
+    `extra_rows` are rows recorded but not yet in the stream (the machine-local
+    spool, g-115-10832); a stable sort keeps them after same-second stream rows.
     """
     index = {}
     path = Path(stream_path)
-    if not path.exists():
-        return index
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                rid = e.get("revision_id")
-                ts = e.get("ts")
-                if not rid or not ts:
-                    continue
-                index.setdefault(_norm_path(e.get("file_path")), []).append((ts, rid))
-    except OSError:
-        return {}
+    if path.exists():
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        e = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    _add_row(index, e)
+        except OSError:
+            return {}
+    for e in extra_rows:
+        _add_row(index, e)
     for rows in index.values():
         rows.sort(key=lambda tr: tr[0])
     return index

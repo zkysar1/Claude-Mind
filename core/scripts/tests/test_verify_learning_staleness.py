@@ -15,7 +15,12 @@ The three acceptance criteria (from g-115-2196):
       (the arg-tail guard, which also excludes parenthesized prose, is intact)
 """
 import importlib.util
+import json
+import re
+import sys
 from pathlib import Path
+
+import pytest
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "verify-learning-staleness.py"
 _spec = importlib.util.spec_from_file_location("verify_learning_staleness", _SCRIPT)
@@ -319,3 +324,56 @@ def test_e2e_hash_inside_quotes_does_not_truncate():
 def test_strip_trailing_comment_leaves_bare_hash_in_token():
     """Only a `#` at a word boundary starts a comment (`--tag=a#b` is one token)."""
     assert _mod._strip_trailing_comment("--tag=a#b --x") == "--tag=a#b --x"
+
+
+# ── a finding's line counts in the file it names () ───────────────
+# verify-learning's lines come from the check registry, not its thin SKILL.md,
+# so naming SKILL.md printed a file:line pair that cannot exist.
+
+def _dead_ref(stem):
+    # Built at runtime so no static scanner reads a dead path out of this file.
+    return "core/scripts/" + stem + ".sh"
+
+
+def test_all_skills_report_names_the_file_each_line_counts_in(tmp_path, monkeypatch, capsys):
+    in_registry, in_skill = _dead_ref("zz-g9684-registry"), _dead_ref("zz-g9684-skill")
+    registry = tmp_path / "core" / "config" / "verify-learning-checks.jsonl"
+    registry.parent.mkdir(parents=True)
+    corpus = ["# fixture", "", f"   Check: {in_registry} exists"]
+    registry.write_text(
+        "".join(json.dumps({"k": "outside", "raw": row + "\n"}) + "\n" for row in corpus),
+        encoding="utf-8")
+    skills = tmp_path / ".claude" / "skills"
+    for name, text in (("verify-learning", "# thin host\n"),
+                       ("other-skill", f"# other\n\n\n\n   Check: {in_skill} exists\n")):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(_mod, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(_mod, "DEFAULT_SKILL_MD", skills / "verify-learning" / "SKILL.md")
+    monkeypatch.setattr(_mod._verify_corpus, "REGISTRY", registry)
+    monkeypatch.setattr(_mod._verify_corpus, "_cache", None)
+    monkeypatch.setattr(sys, "argv", ["verify-learning-staleness.py", "--all-skills", "--text"])
+
+    assert _mod.main() == 1
+    printed = {ref: (where, int(line)) for where, line, ref in re.findall(
+        r"\[L1_path\] (\S+) line (\d+): (\S+)", capsys.readouterr().out)}
+
+    assert printed[in_registry][0] == "core/config/verify-learning-checks.jsonl"
+    assert printed[in_skill][0] == "other-skill/SKILL.md"
+    for ref, (where, line) in printed.items():
+        named = tmp_path / where if where.startswith("core/") else skills / where
+        assert ref in named.read_text(encoding="utf-8").splitlines()[line - 1], (ref, where, line)
+
+
+def test_live_registry_line_n_holds_corpus_line_n():
+    """Naming the registry is true only while its line N holds corpus line N."""
+    corpus = _mod._verify_corpus
+    if not corpus.REGISTRY.is_file():
+        pytest.skip("registry not present on this box")
+    assert corpus.corpus_source() == "registry"
+    physical = corpus.REGISTRY.read_text(encoding="utf-8").rstrip("\n").split("\n")
+    lines = corpus.corpus_lines()
+    assert len(physical) == len(lines)
+    bad = [n for n, (row, text) in enumerate(zip(physical, lines), 1)
+           if json.loads(row)["raw"].splitlines() != [text]]
+    assert not bad, f"registry line(s) not holding their corpus line: {bad[:5]}"

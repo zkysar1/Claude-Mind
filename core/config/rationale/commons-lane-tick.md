@@ -105,6 +105,36 @@ What this does not establish: the tests run on the local backend. Whether two bo
 same moment are serialized by the own-cloud fence has not been measured, and the local read-back cannot see the
 store, which is why the verb prints the `backend-cat.sh head` line to run after a write.
 
+## Why `add-term` is a second narrow verb, and why it only adds
+
+`arm` never replaces a config, so an armed world holds the names it was armed with. A name can change after that, or be
+learned after it, and a lesson that names it is then not refused: the screen reads the file, and the file does not hold it.
+Letting `arm` replace is the shape it was built against (above). A hand edit is what the convention said until this verb,
+and it serves one operator at one console, not a caller that has the new name in hand on every boot and nobody to ask.
+`add-term` is the third way: one verb that extends the file by one term and can do nothing else.
+
+- **It only adds.** A name once used stays private: a lesson written while the home carried its old name still names it, and
+  a reader of that lesson learns the old name. So the verb has no removal and no replace of a term, and the file's
+  `tick` is not its business either: a world that sends keeps sending and one that does not is not turned on. There is no
+  flag for it, for the reason `arm` has none.
+- **A term already held is a no-op that takes no lock.** A caller that repeats the call on every boot would otherwise
+  rewrite the file on every boot, and on an own-cloud box every rewrite is a new object version. "Held" is decided exactly
+  (the loader's NFKC form, case as typed), so a doubt resolves to one redundant term and never to a spelling the screen
+  would miss: the screen reads case its own way, and a name that only changed its case is added again.
+- **It refuses what it cannot read, and does not quote it.** A config the loader refuses is refused, because a rewrite would
+  carry the fault along. The message says where to read why (`status`) and does not repeat what the loader printed, because a
+  YAML error prints the line it stopped at and that line can be a term, and a redact pattern is a name too.
+- **Its output never carries the term.** The term is text a member typed, on its way into a log. The output counts, and a
+  test looks for a marker in every stream of every path.
+- **The change is composed twice and read back.** Before the lock, so a refusal takes none; inside it, so a term a peer
+  added in between is kept and not overwritten with the copy read before the lock; and the file is loaded again after the
+  write and compared with what was composed (rb-12668).
+- **It re-serializes the file**, through the one sanctioned writer, so a hand-written comment in the file is not kept. The
+  alternative, patching the text in place, is a regex edit of YAML (guard-1092), and the comment is the cheaper loss.
+
+What this does not establish: the tests run on the local backend, as `arm`'s do, so whether the store holds the change on
+an own-cloud box is read with the `backend-cat.sh head` line the verb prints after a write.
+
 ## Cross-references
 
 - rb-8518 — a fail-closed precondition needs a provisioning-side writer AND a backfill

@@ -147,8 +147,13 @@ ALLOWs the turn-end and the sleep paces its full duration. Never pace a mid-goal
 external wait with a bare sleep.
 
 A true hang is bounded by `faulthandler_timeout = 600` +
-`faulthandler_exit_on_timeout = true` in `pytest.ini` (g-115-1496). Any single
-test that runs past 600s dumps all-thread tracebacks and aborts, so it fails loud.
+`faulthandler_exit_on_timeout = true` in `pytest.ini` (g-115-1496), but the abort
+half holds ONLY where the installed pytest declares the second option
+(g-115-6801). Any single test that runs past 600s dumps all-thread tracebacks.
+Where the option is declared (9.1.1 measured) the process then aborts, so it fails
+loud. Where it is not (7.4.4 measured) the process keeps running after the dump and
+nothing ends the run: read the dump, then kill it. `pytest.ini` carries the
+one-line check for a box.
 
 ### Live-Fleet Exception — chunk the run, or the result is garbage (g-115-3085, 2026-07-25)
 

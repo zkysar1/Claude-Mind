@@ -1131,7 +1131,7 @@ Verifies Phase 4 uses LLM-driven retrieval instead of mechanical depth-based ret
 7. `aspirations-execute/SKILL.md` Phase 4 calls `retrieve.sh --supplementary-only` (Step 4)
 8. `aspirations-execute/SKILL.md` Phase 4 increments `retrieval_count` via `tree-update.sh` per node (Step 3)
 9. `aspirations-execute/SKILL.md` has no references to `retrieval-cache.yaml`, `cache_hit`, or `depth_map`
-10. `aspirations/SKILL.md` Phase 2.25 loads tree summary via `load-tree-summary.sh` for goal selection context (convention-style cached, informs Phase 2.5 familiarity/value assessment)
+10. `aspirations/SKILL.md` Phase 2.25 loads tree summary via `load-tree-summary.sh` for goal selection context (convention-style cached, context for Phase 2.5's rules)
 11. `aspirations/SKILL.md` effort_level values are `full`, `standard`, `skip` only (no `light`)
 12. `aspirations/SKILL.md` Phase 6 spark check has no effort_level gate (all goals get sparks)
 13. `aspirations-spark/SKILL.md` Phase 6.5 has no `effort_level == "light"` skip condition

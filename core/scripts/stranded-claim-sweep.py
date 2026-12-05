@@ -1667,9 +1667,10 @@ def _announce_release(goal_id: str, source: str, agent: str,
     could not tell which signal failed it, and the carrier reading reached only
     the caller's captured output (g-353-176, 2026-10-11 15:25:40: its release
     post named no carrier verdict and the reading could not be recovered
-    afterwards). Only a foreign claim released past grace carries
-    `body_carrier`, so an own-session or no-claim post names nothing the sweep
-    never read. The text is built OUTSIDE the try below and the callers do not
+    afterwards). Only a claim whose holder sid the sweep read carries
+    `body_carrier` (a foreign claim past grace, or an own-branch claim with a
+    holder sid, g-115-16995), so a no-sid or no-claim post names nothing the
+    sweep never read. The text is built OUTSIDE the try below and the callers do not
     wrap this function, so these reads are type-guarded: a raise here would
     crash the sweep after the queue writes landed, leaving a goal released
     with no announcement.
@@ -2530,6 +2531,14 @@ def main() -> int:
         "holder_checks": 0,
         "kept_live_holder": 0,
         "kept_own_in_flight": 0,
+        # own_body_hold_checks : claims stamped with a holder sid that reached the
+        #   own-session branch (this run's MIND_SID unset, or equal to the
+        #   holder's) and were not kept by in_flight ().
+        # kept_own_body_hold : the subset kept by the shared body hold: the
+        #   holder's carrier fresh-correct AND its in_flight_bodies row naming
+        #   the goal (gates/body_hold.py, the selector's and claim endpoint's hold).
+        "own_body_hold_checks": 0,
+        "kept_own_body_hold": 0,
         # goal_evidence_checks : times a LIVE holder past the grace reached the
         #   is-it-on-THIS-goal check (claim take-back change 1). It splits, by
         #   construction, into kept_goal_row (its team-state row names the goal)
@@ -3081,6 +3090,42 @@ def main() -> int:
                 summary["kept_own_in_flight"] += 1
                 summary["stranded"].append(record)
                 continue
+            # : a worker Body's live claim reaches this branch too. A
+            # run whose MIND_SID is unset (the injecting hook fails open on a
+            # timeout, _local_sid) sends EVERY claim here, and so does a holder
+            # sid equal to ours (a delegate runs on its parent's sid, rb-102393).
+            # in_flight above holds reducer rows only; a worker writes
+            # in_flight_bodies, so a Body mid-unit read as abandoned: 2026-12-01
+            # 01:52 a zakcode Body's 271-minute claim went back with a release
+            # post naming no liveness check. Apply the hold the goal selector and
+            # the claim endpoint apply (gates/body_hold.py): the holder's own
+            # carrier fresh-correct AND its row naming THIS goal. A dead Body's
+            # carrier goes stale, so this keep cannot freeze a claim (rb-9759).
+            if claimed_by_sid:
+                summary["own_body_hold_checks"] += 1
+                summary["carrier_checks"] += 1
+                carrier_verdict, carrier_ev = _carrier_verdict_memoized(
+                    claimed_by_sid, args.carrier_fresh_minutes
+                )
+                record["body_carrier"] = {"verdict": carrier_verdict, **carrier_ev}
+                if carrier_verdict == "fresh-correct":
+                    ev = _hold_evidence(goal_id, claimed_by_sid, claimed_at_iso)
+                    if ev["kind"] in ("row", "reducer-row"):
+                        record["goal_evidence"] = ev
+                        record["verdict"] = "kept"
+                        record["reason"] = (
+                            f"own-branch body hold: this run could not judge "
+                            f"sid={claimed_by_sid[:8]} as another session (its own "
+                            f"sid is {(local_sid or 'unset')[:8]}), but that Body's "
+                            f"carrier is fresh ({carrier_ev.get('carrier_age_minutes')}m "
+                            f"<= {args.carrier_fresh_minutes}m on host "
+                            f"{carrier_ev.get('carrier_host')}). "
+                            + _evidence_sentence(ev, goal_id, claimed_by_sid)
+                        )
+                        summary["kept"] += 1
+                        summary["kept_own_body_hold"] += 1
+                        summary["stranded"].append(record)
+                        continue
 
         # : bg-pending guard (mirrors stop-hook Gate 2.5). A claim
         # that looks stranded may be legitimately paused awaiting REGISTERED

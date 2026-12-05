@@ -11,7 +11,10 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
                                                nothing came due within MAX_WAIT_S: run next again.
                                                held: each goal its blocked_by holds back, with the
                                                live goals it waits on (empty when none is held;
-                                               at most GOALS_MAX_LINES goals, in queue order)
+                                               at most GOALS_MAX_LINES goals, in queue order).
+                                               Plus "sent": [{"id", "source", "phrase", "at"}, ...]
+                                               when an aspire waits for its proof (sends_in_flight):
+                                               every goal that names no skill waits behind it
             {"next": "stop"}                   a stop signal is raised: run the graceful stop
             {"next": "idle"}                   agent-state is not RUNNING (a Mind that was stopped, or
                                                never started, and was re-entered by a wake-up still held):
@@ -397,6 +400,28 @@ def due_at(goal, now, live_ids, source):
     return due
 
 
+def sends_in_flight(pairs, now):
+    """[(source, goal, (phrase, sent_at))] for each aspire the Mind sent that still waits for its proof, oldest
+    first: no close since (_unproven_send), its PENDING_PROOF_MINUTES not over, and no failed record since. A
+    failed record defers the goal FAILED_RETRY_MINUTES from then, so to at least the wait's end; a deferred_until
+    before that (one older than the send, or ending inside the wait) leaves the send waiting.
+    Only a goal the picker would offer counts (due_at's id and status rule), and a sent_at more than PROOF_SKEW_S
+    ahead of now holds nothing, as due_at reads a claimed_at ahead of now: one bad record never stops the queue."""
+    flights = []
+    for source, goal in pairs:
+        gid = goal.get("id")
+        if not isinstance(gid, str) or not gid or str(goal.get("status") or "").lower() not in OPEN_STATUSES:
+            continue
+        send = _unproven_send(goal)
+        if send is None or _proof_window_end(send) <= now or send[1] > now + timedelta(seconds=PROOF_SKEW_S):
+            continue
+        answered = _when(goal.get("deferred_until"))
+        if answered is not None and answered >= _proof_window_end(send):
+            continue
+        flights.append((source, goal, send))
+    return sorted(flights, key=lambda f: (f[2][1], str(f[1].get("id") or "")))
+
+
 def _rank(goal, due):
     return (PRIORITY_RANK.get(str(goal.get("priority") or "").upper(), 1), due, str(goal.get("id") or ""))
 
@@ -409,8 +434,12 @@ def pick(pairs, now):
     A goal waiting on one that never finishes (a cycle, a prerequisite only someone else can run)
     waits for ever, as on the fleet, whose selector holds it too and whose precheck only reports
     it (dependency-cycle-check.py); this profile runs no precheck, so the wait line reports it.
+    While an aspire waits for its proof (sends_in_flight), every goal that names no skill is due no earlier than
+    the end of that wait: the engine keeps one Mind aspire, a newer one replaces it, and the body log writes no
+    entry for the one replaced. A goal that names a skill is still offered (the check-up reads the body log).
     Order among due goals: HIGH before MEDIUM before LOW, then the oldest due, then the id."""
     live = _live_ids(pairs)
+    hold = max((_proof_window_end(f[2]) for f in sends_in_flight(pairs, now)), default=None)
     ready, future, held = [], [], {}
     for source, goal in pairs:
         due = due_at(goal, now, live, source)
@@ -418,6 +447,8 @@ def pick(pairs, now):
             if len(held) < GOALS_MAX_LINES and due_at(goal, now, frozenset(), source) is not None:
                 held[goal["id"]] = sorted({dep for dep in _blocked_by(goal) if dep in live})
             continue
+        if hold is not None and not goal.get("skill") and due < hold:
+            due = hold
         if due <= now:
             ready.append((_rank(goal, due), source, goal))
         else:
@@ -442,6 +473,13 @@ def goal_view(source, goal):
     if send is not None:
         view["sent"] = {"phrase": send[0], "at": _iso(send[1])}
     return view
+
+
+def _wait_line(line, pairs, now):
+    """The wait line, plus `sent` while an aspire waits for its proof: why goals are held, and what to look for."""
+    sent = [{"id": goal.get("id"), "source": source, "phrase": send[0], "at": _iso(send[1])}
+            for source, goal, send in sends_in_flight(pairs, now)]
+    return emit({**line, "sent": sent} if sent else line)
 
 
 def wait_seconds(next_due, now):
@@ -610,12 +648,13 @@ def _decide(peek):
     problem = _storage_problem()  # after the stop and idle checks: a Mind on a wrong backend can still be stopped
     if problem:
         return error(problem, peek)
-    first, next_due, held = pick(load_goals(), _now())
+    pairs, now = load_goals(), _now()
+    first, next_due, held = pick(pairs, now)
     if first:
         return _offer(first, peek)
     seconds = wait_seconds(next_due, _now())
     if peek:
-        return emit({"next": "wait", "seconds": seconds, "until": _iso(next_due), "held": held})
+        return _wait_line({"next": "wait", "seconds": seconds, "until": _iso(next_due), "held": held}, pairs, now)
     rc = wait(seconds)
     if stop_raised():
         return emit({"next": "stop"})
@@ -625,10 +664,11 @@ def _decide(peek):
         return emit({"next": "woke"})
     if rc != 0:
         return error(f"interruptible-sleep.sh exited {rc}")
-    first, next_due, held = pick(load_goals(), _now())
+    pairs, now = load_goals(), _now()
+    first, next_due, held = pick(pairs, now)
     if first:
         return _offer(first, peek)
-    return emit({"next": "wait", "until": _iso(next_due), "held": held})
+    return _wait_line({"next": "wait", "until": _iso(next_due), "held": held}, pairs, now)
 
 
 # --- the first context ---------------------------------------------------------------------

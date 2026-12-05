@@ -1183,6 +1183,8 @@ def main() -> int:
             sys.stderr.write(
                 "user-blocker-escalation: path resolution failed (%s) — fail-open\n" % exc)
     candidates = []
+    scan_errors = []
+    failed_leg1_sources = set()
     if find_pop is not None:
         for label, path in sources:
             try:
@@ -1191,6 +1193,10 @@ def main() -> int:
                 sys.stderr.write(
                     "user-blocker-escalation: population scan failed for %s (%s) — "
                     "continuing with other sources\n" % (label, exc))
+                scan_errors.append(
+                    {"leg": "user_participant", "source": label,
+                     "error": "%s: %s" % (type(exc).__name__, exc)})
+                failed_leg1_sources.add(label)
     user_participant_count = len(candidates)
 
     # SECOND LEG: goals waiting on a human by DEFER, not by participants
@@ -1208,6 +1214,12 @@ def main() -> int:
     seen_ids = {(c.get("goal") or {}).get("id") for c in candidates}
     if load_jsonl is not None:
         for label, path in sources:
+            # A source whose leg-1 scan FAILED is skipped in leg 2 as well:
+            # leg 2 would re-admit the goals leg 1 lost, un-doing the
+            # failure's effect on the population (guard-2081: a failure of
+            # ANY source voids the aggregate).
+            if label in failed_leg1_sources:
+                continue
             try:
                 for asp in load_jsonl(Path(path)):
                     if asp.get("status") in ("archived", "retired", "completed"):
@@ -1228,6 +1240,9 @@ def main() -> int:
                 sys.stderr.write(
                     "user-blocker-escalation: human_blocked scan failed for %s (%s) — "
                     "continuing with other sources\n" % (label, exc))
+                scan_errors.append(
+                    {"leg": "human_blocked_defer", "source": label,
+                     "error": "%s: %s" % (type(exc).__name__, exc)})
 
     # THE SCHEDULE GATE — the only trigger. Read BEFORE the population loop so
     # the JSON reports it even on a not-due sweep, which is the common case.
@@ -1438,6 +1453,14 @@ def main() -> int:
         },
         "dry_run": not args.apply,
         "predicate_loaded": find_pop is not None,
+        # A scan that FAILED for any source is NOT a clean population: the
+        # aggregate is incomplete, and a consumer that only sees the JSON
+        # (the always-run battery drops stderr) must see the failure.
+        # Top-level, because _findings_for reads TOP-LEVEL keys only
+        # (guard-3531). `population_complete` is False iff scan_errors is
+        # non-empty; the lane registers it in finds.false.
+        "population_complete": not scan_errors,
+        "scan_errors": scan_errors,
         # `scanned` is the deduped UNION of both legs; the leg counts overlap.
         "population": {
             "user_participant": user_participant_count,

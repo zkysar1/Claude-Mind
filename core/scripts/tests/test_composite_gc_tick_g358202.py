@@ -3,14 +3,15 @@
 `composite-gc-tick.sh` is the schedule for `composite_gc_runner.py` (U14), which had no
 caller. The properties that earn their keep here are the ones whose failure is SILENT:
 
-  * the tick's `--apply` alone deletes nothing. It sets no flag of its own, so the runner
-    deletes only on a box whose environment names the delete flag; the tick's argv never
-    depends on the environment. That is pinned two ways: statically (exactly one code line
-    carries `--apply`, and it is the line that starts the runner) and by running the real
-    script against a stub runner that records its argv and the flags it inherited, with the
-    delete flag exported and with it unset.
+  * the tick's `--apply` and `--prune-apply` alone delete nothing. It sets no flag of its own,
+    so the runner deletes orphans only on a box whose environment names the delete flag and
+    removes archive runs only on a box whose environment names the prune flag; the tick's argv
+    never depends on the environment. That is pinned two ways: statically (exactly one code
+    line carries each argument, and it is the line that starts the runner) and by running the
+    real script against a stub runner that records its argv and the flags it inherited, with
+    the flags exported and with them unset.
     The static pin is MEANT to go red on any change to the runner line: the argument list is
-    what decides whether a box with the delete flag deletes, so a change to it is a reviewed,
+    what decides whether a box with a flag removes anything, so a change to it is a reviewed,
     visible step instead of a one-line change.
   * a broken config reads as "off" and a missing block reads as "off", and neither may
     read as "on". A probe that FAILED must also say so on stderr, because the tick
@@ -29,7 +30,9 @@ would run the whole productivity check), and what the real runner does (its own 
 `test_composite_gc_runner_g358202.py`, covers `main([])`, its exit codes and the
 `--apply` default). The integration was measured by hand: the real runner given `--apply`
 on an own-cloud box with both composite flags unset (`env -u` for each) printed
-`verdict: inactive`, `mode: apply`, `attempts: 0`, `deleted: 0`, rc 0 (2026-10-24, cc-02).
+`verdict: inactive`, `mode: apply`, `attempts: 0`, `deleted: 0`, rc 0 (2026-10-24, cc-02); given
+`--apply --prune-apply` with all three flags unset (`env -u` for each) it printed the same, with
+`prune: null` and `anomalies: []`, rc 0 (2026-12-03).
 
 Run: py -3 -m pytest core/scripts/tests/test_composite_gc_tick_g358202.py -v
 """
@@ -72,7 +75,8 @@ import json, os, sys, time
 with open(os.environ["STUB_OUT"] + ".argv", "a", encoding="utf-8") as f:
     f.write(json.dumps({"argv": sys.argv[1:],
                         "gc": os.environ.get("OWNCLOUD_COMPOSITE_GC"),
-                        "stores": os.environ.get("OWNCLOUD_COMPOSITE_STORES")}) + "\\n")
+                        "stores": os.environ.get("OWNCLOUD_COMPOSITE_STORES"),
+                        "prune": os.environ.get("OWNCLOUD_COMPOSITE_GC_PRUNE")}) + "\\n")
 if os.environ.get("STUB_IGNORE_TERM"):
     import signal
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -121,7 +125,7 @@ echo "${POSTER_PRINT-msg-20261004-000000-stub-0001}"
 '''
 
 _SCRUB = (
-    "OWNCLOUD_COMPOSITE_STORES", "OWNCLOUD_COMPOSITE_GC", "STORAGE_S3_ENDPOINT_URL",
+    "OWNCLOUD_COMPOSITE_STORES", "OWNCLOUD_COMPOSITE_GC", "OWNCLOUD_COMPOSITE_GC_PRUNE", "STORAGE_S3_ENDPOINT_URL",
     "COMPOSITE_GC_TICK_RUNNER", "COMPOSITE_GC_TICK_CONFIG", "COMPOSITE_GC_TICK_STATE_DIR",
     "COMPOSITE_GC_TICK_SYNC", "MIND_AGENT", "MIND_AGENT_DIR", "MIND_SID",
     "STUB_RC", "STUB_LINES", "STUB_WAIT_FOR", "STUB_MAX_WAIT", "STUB_VERDICT", "STUB_LAST",
@@ -223,45 +227,48 @@ def _code_lines(path):
             if ln.strip() and not ln.lstrip().startswith("#")]
 
 
-# ---- 1. the tick's --apply alone deletes nothing ------------------------------
+# ---- 1. the tick's --apply and --prune-apply alone delete nothing -------------
 
-def test_exactly_one_code_line_names_apply_and_it_starts_the_runner():
-    hits = [(n, ln) for n, ln in _code_lines(TICK) if "--apply" in ln]
-    assert len(hits) == 1 and '"$RUNNER"' in hits[0][1], (
-        f"composite-gc-tick.sh must carry --apply on exactly the line that starts the runner: {hits}")
+def test_exactly_one_code_line_names_each_apply_argument_and_it_starts_the_runner():
+    for arg in ("--apply", "--prune-apply"):
+        hits = [(n, ln) for n, ln in _code_lines(TICK) if arg in ln]
+        assert len(hits) == 1 and '"$RUNNER"' in hits[0][1], (
+            f"composite-gc-tick.sh must carry {arg} on exactly the line that starts the runner: {hits}")
 
 
-def test_the_runner_is_started_with_apply_and_nothing_else():
-    """Exactly one line starts the runner, under the wall-clock bound, and nothing follows its path but --apply and the stderr merge."""
+def test_the_runner_is_started_with_apply_and_prune_apply_and_nothing_else():
+    """Exactly one line starts the runner, under the wall-clock bound, and nothing follows its path but --apply, --prune-apply and the stderr merge."""
     starts = [(n, ln) for n, ln in _code_lines(TICK) if '"$RUNNER"' in ln]
     assert len(starts) == 1, starts
-    assert re.fullmatch(r'\s*out="\$\(timeout -k "\$KILL_GRACE_S" "\$RUNNER_MAX_S" python3 "\$RUNNER" --apply 2>&1\)"; rc=\$\?',
+    assert re.fullmatch(r'\s*out="\$\(timeout -k "\$KILL_GRACE_S" "\$RUNNER_MAX_S" python3 "\$RUNNER" --apply --prune-apply 2>&1\)"; rc=\$\?',
                         starts[0][1]), (
         f"the runner line changed shape: {starts[0][1]!r}. The argument list decides whether a box that "
-        "names the delete flag deletes, so a change to it is a reviewed step: update this pin with it.")
+        "names a flag removes anything, so a change to it is a reviewed step: update this pin with it.")
 
 
 @pytest.mark.parametrize("flags", [
-    pytest.param({"OWNCLOUD_COMPOSITE_GC": "test-env", "OWNCLOUD_COMPOSITE_STORES": "test-env"}, id="flags-set"),
+    pytest.param({"OWNCLOUD_COMPOSITE_GC": "test-env", "OWNCLOUD_COMPOSITE_STORES": "test-env",
+                  "OWNCLOUD_COMPOSITE_GC_PRUNE": "test-env"}, id="flags-set"),
     pytest.param({}, id="flags-unset"),
 ])
-def test_the_tick_passes_apply_whether_or_not_the_delete_flag_is_set(tmp_path, flags):
-    """The control for the two static pins: the argv is ["--apply"] with the flags inherited AND with them absent."""
+def test_the_tick_passes_both_apply_arguments_whether_or_not_the_flags_are_set(tmp_path, flags):
+    """The control for the two static pins: the argv is ["--apply", "--prune-apply"] with the flags inherited AND with them absent."""
     box = Box(tmp_path)
     r = box.run(**flags)
     assert r.returncode == 0, r.stderr
     calls = box.calls()
     assert len(calls) == 1
-    assert (calls[0]["gc"], calls[0]["stores"]) == (flags.get("OWNCLOUD_COMPOSITE_GC"), flags.get("OWNCLOUD_COMPOSITE_STORES")), (
+    assert (calls[0]["gc"], calls[0]["stores"], calls[0]["prune"]) == (
+        flags.get("OWNCLOUD_COMPOSITE_GC"), flags.get("OWNCLOUD_COMPOSITE_STORES"), flags.get("OWNCLOUD_COMPOSITE_GC_PRUNE")), (
         "the stub did not see the environment the test gave it")
-    assert calls[0]["argv"] == ["--apply"], "the tick's argv must not depend on the environment"
+    assert calls[0]["argv"] == ["--apply", "--prune-apply"], "the tick's argv must not depend on the environment"
 
 
 def test_the_tick_sets_no_flag_of_its_own(tmp_path):
     box = Box(tmp_path)
     assert box.run().returncode == 0
     calls = box.calls()
-    assert len(calls) == 1 and calls[0]["gc"] is None and calls[0]["stores"] is None
+    assert len(calls) == 1 and calls[0]["gc"] is None and calls[0]["stores"] is None and calls[0]["prune"] is None
 
 
 # ---- 2. what it logs, and the fail-open exit ----------------------------------

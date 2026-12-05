@@ -343,3 +343,23 @@ def test_alert_family_log_surfaces_supersessions_and_skips_the_rest(tmp_path):
     assert out["new_mutations"] == 1, out
     m = out["mutations"][0]
     assert (m["goal_id"], m["sweep"]) == ("g-9-1", "alert-family"), m
+
+
+def test_board_post_names_the_owning_queue_of_an_agent_id(monkeypatch):
+    """An agent-queue id repeats across agents (): the post qualifies it."""
+    mod = _load_sms_module()
+    sent = {}
+
+    def fake_run(cmd, **kw):
+        sent["msg"] = kw.get("input", "")
+        return subprocess.CompletedProcess(cmd, 0, stdout="msg-x\n", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert mod._announce_board([
+        {"goal_id": "g-001-187", "sweep": "unblock-parent-status",
+         "source": "agent", "agent": "echo"},
+        {"goal_id": "g-9-1", "sweep": "alert-family",
+         "source": "world", "agent": "alpha"},
+    ], "zeta") == "msg-x"
+    assert "g-001-187@echo→terminal(unblock-parent-status)" in sent["msg"]
+    assert "g-9-1→terminal(alert-family)" in sent["msg"]

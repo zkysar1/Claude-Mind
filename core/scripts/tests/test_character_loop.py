@@ -2040,6 +2040,109 @@ def test_the_picker_offers_a_sent_goal_again_once_its_wait_ends_and_shows_the_se
     assert "sent" not in cl.goal_view("world", _goal())
 
 
+def test_while_an_aspire_waits_for_proof_no_other_goal_that_needs_an_aspire_is_offered():
+    """The engine keeps one Mind aspire and a newer one replaces it, with no entry in the body log for the one
+    replaced: a second goal offered now would have the Mind aspire again and lose the first goal's proof."""
+    sent = ("world", _goal("g-001-01", body_aspire=SENT))
+    other = ("world", _goal("g-001-02", title="Say hello to a neighbour"))
+    survival = ("agent", _goal("g-001-03", title="Eat something", priority="HIGH"))
+    first, next_due, held = cl.pick([sent, other, survival], NOW)
+    assert first is None and held == {}
+    assert next_due == datetime(2026, 11, 14, 12, 25, 0)
+    # The wait ends at the send's: the goals are offered again, by priority, and the sent goal shows its send.
+    first = cl.pick([sent, other, survival], datetime(2026, 11, 14, 12, 25, 0))[0]
+    assert first[1]["id"] == "g-001-03"
+
+
+def test_a_goal_that_names_a_skill_is_still_offered_while_an_aspire_waits():
+    """The check-up runs its skill and reads the body log, which is where the awaited proof is found."""
+    pairs = [("world", _goal("g-001-01", body_aspire=SENT)),
+             ("world", _goal("g-001-02", title="Say hello to a neighbour")),
+             ("agent", _goal("g-001-03", priority="LOW", skill="read-your-body-log", recurring=True))]
+    first, next_due, _ = cl.pick(pairs, NOW)
+    assert first[1]["id"] == "g-001-03"
+    assert next_due == datetime(2026, 11, 14, 12, 25, 0)
+
+
+@pytest.mark.parametrize("answered", [
+    {"deferred_until": "2026-11-14T12:28:00"},  # failed at 11:58: deferred 30 minutes, past the wait's end
+    {"deferred_until": "2026-11-14T12:25:00"},  # failed in the second it was sent: deferred to the wait's end
+    {"recurring": True, "interval_hours": 4, "lastAchievedAt": "2026-11-14T11:58:30"},  # done since the send
+    {"status": "completed"},
+    {"body_aspire": {"phrase": "walk to the river", "sent_at": "2026-11-14T11:25:00"}},  # the wait is over
+], ids=["failed", "failed at once", "done, recurring", "done, one-shot", "the wait over"])
+def test_a_send_that_was_answered_or_whose_wait_ended_holds_no_other_goal(answered):
+    pairs = [("world", _goal("g-001-01", **{"body_aspire": SENT, **answered})),
+             ("world", _goal("g-001-02", title="Say hello to a neighbour", created_at="2026-11-14T07:00:00"))]
+    first = cl.pick(pairs, NOW)[0]
+    assert first is not None and first[1]["id"] == "g-001-02"
+
+
+def test_a_defer_that_ends_inside_the_wait_does_not_answer_the_send():
+    """Only a record of failed defers past the wait's end; a deferred_until older than the send, or ending
+    inside the wait, leaves the aspire waiting for its proof."""
+    for until in ("2026-11-14T11:00:00", "2026-11-14T12:10:00"):
+        pairs = [("world", _goal("g-001-01", body_aspire=SENT, deferred_until=until)),
+                 ("world", _goal("g-001-02", title="Say hello to a neighbour"))]
+        assert cl.pick(pairs, NOW)[0] is None
+
+
+def test_with_several_aspires_waiting_the_latest_wait_end_holds_the_others():
+    """Each send holds the queue to its own wait's end, so the latest end is the one that counts."""
+    pairs = [("world", _goal("g-001-01", body_aspire={"phrase": "sit by the fire", "sent_at": "2026-11-14T11:40:00"})),
+             ("world", _goal("g-001-02", title="Walk to the river", body_aspire=SENT)),
+             ("world", _goal("g-001-03", title="Say hello to a neighbour"))]
+    first, next_due, _ = cl.pick(pairs, NOW)
+    assert first is None and next_due == datetime(2026, 11, 14, 12, 25, 0)
+    assert [f[1]["id"] for f in cl.sends_in_flight(pairs, NOW)] == ["g-001-01", "g-001-02"]
+    # at 12:10 the first wait is over, but the second still holds every goal, the first one's included
+    first, next_due, _ = cl.pick(pairs, datetime(2026, 11, 14, 12, 10, 0))
+    assert first is None and next_due == datetime(2026, 11, 14, 12, 25, 0)
+
+
+@pytest.mark.parametrize("ahead, holds", [
+    ("2026-11-14T12:00:30", True),   # within PROOF_SKEW_S: another clock a little ahead, still a send that waits
+    ("2026-11-14T14:00:00", False),  # two hours ahead: a bad stamp, which never stops the queue
+], ids=["skew", "far ahead"])
+def test_a_send_stamped_ahead_of_now_holds_the_others_only_within_the_skew(ahead, holds):
+    """A stamp ahead of now holds nothing, as the file reads claimed_at and defer_reason_set_at, beyond the
+    PROOF_SKEW_S the body-log proof already allows: else the hold could run past PENDING_PROOF_MINUTES."""
+    pairs = [("world", _goal("g-001-01", body_aspire={"phrase": "walk to the river", "sent_at": ahead})),
+             ("world", _goal("g-001-02", title="Say hello to a neighbour"))]
+    first = cl.pick(pairs, NOW)[0]
+    assert (first is None) is holds
+    if not holds:
+        assert first[1]["id"] == "g-001-02" and cl.sends_in_flight(pairs, NOW) == []
+
+
+@pytest.mark.parametrize("never", [
+    {"recurring": True, "interval_hours": 4, "status": "skipped"},
+    {"recurring": True, "interval_hours": 4, "status": "superseded"},
+    {"id": ""},
+], ids=["skipped", "superseded", "no id"])
+def test_a_send_on_a_goal_the_picker_never_offers_holds_no_other_goal(never):
+    """The hold covers goals the picker would offer (due_at's id and status rule): a recurring goal set aside
+    after its send keeps its body_aspire, but nobody awaits its proof."""
+    pairs = [("world", _goal("g-001-01", **{"body_aspire": SENT, **never})),
+             ("world", _goal("g-001-02", title="Say hello to a neighbour"))]
+    first = cl.pick(pairs, NOW)[0]
+    assert first is not None and first[1]["id"] == "g-001-02"
+    assert cl.sends_in_flight(pairs, NOW) == []
+
+
+def test_the_wait_line_names_the_aspire_that_waits_for_proof(mind, capsys, monkeypatch):
+    path = mind["world"] / "aspirations.jsonl"
+    _queue(path, [_goal("g-001-01", body_aspire=SENT), _goal("g-001-02", title="Say hello to a neighbour")])
+    sent = [{"id": "g-001-01", "source": "world", "phrase": "walk to the river", "at": "2026-11-14T11:55:00"}]
+    rc, doc = _decide(capsys)
+    assert (rc, doc) == (0, {"next": "wait", "seconds": 500, "until": "2026-11-14T12:25:00", "held": {},
+                             "sent": sent})
+    # without --peek the line comes from the pick after the wait, and says the same while the aspire waits
+    monkeypatch.setattr(cl, "wait", lambda s: 0)
+    assert _decide(capsys, peek=False) == (0, {"next": "wait", "until": "2026-11-14T12:25:00", "held": {},
+                                               "sent": sent})
+
+
 # done with no entry cited
 
 def test_a_plain_done_is_refused_while_the_wait_is_open(mind, body, capsys):

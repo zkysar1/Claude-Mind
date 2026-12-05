@@ -10,12 +10,14 @@ learns the same thing. The registry now carries the scope as `path_needles` and 
     paths (Windows and mixed separators, case, suffixes, newlines, non-ASCII) and seeded random compositions, and declines to judge
     what it cannot read (not JSON, no file_path, a path that is not a string, one over PATH_LIMIT, a lone surrogate), which leaves
     the child in.
-  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries declare path needles, and the port reads them.
+  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries and the Read rewrite (`read-path-resolve-hook.sh`, g-115-8127)
+    declare path needles, and the port reads them. The rewrite's needle is a necessary condition of the hook, proved over its own corpus.
   * THE DISPATCHER. A child whose path needles the path lacks is not started, under both harness semantics; the sequential chain
     judges each child on the path the earlier rewrites left; a hook that declares raw needles too is left out when either says so.
   * EQUIVALENCE. Through the real wrapper, the dispatcher answers the same with the path needles as without them and leaves the
     agent's state the same, and the rows that make the fence speak (a node changed under a recorded baseline, once per tool) still speak.
 """
+import importlib.util
 import json
 import os
 import random
@@ -44,6 +46,7 @@ WRAPPER = SCRIPTS / "tree-write-fence.sh"
 REGISTRY = json.loads((ROOT / "core" / "config" / "hook-registry.json").read_text(encoding="utf-8"))
 FENCE_CHECK = "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh check"
 FENCE_TOOLS = ("Write", "Edit", "MultiEdit")
+READ_RESOLVE = "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh"
 
 
 def _entries(event="PreToolUse"):
@@ -178,12 +181,38 @@ def test_a_hook_that_declares_both_kinds_is_left_out_when_either_says_so():
 # --------------------------------------------------------------------------- the registry
 
 
-def test_only_the_pre_tool_use_fence_check_entries_declare_path_needles():
+def test_only_the_known_pre_tool_use_entries_declare_path_needles():
     declared = [(event, m, h["command"]) for event in REGISTRY["hooks"] for m, h in _entries(event) if "path_needles" in h]
-    assert declared == [("PreToolUse", tool, FENCE_CHECK) for tool in FENCE_TOOLS], (
+    assert [d for d in declared if d[2] == FENCE_CHECK] == [("PreToolUse", tool, FENCE_CHECK) for tool in FENCE_TOOLS], (
+        "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
+    assert [d for d in declared if d[2] != FENCE_CHECK] == [("PreToolUse", "Read", READ_RESOLVE)], (
         "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
     lists = {json.dumps(_fence_hook(t)["path_needles"]) for t in FENCE_TOOLS}
     assert lists == {json.dumps(NEEDLES)}
+
+
+# the spellings a Read arrives in (the harness expands a relative path to the project literal before any hook runs, )
+READ_ROOT = "/srv/acme-mind"
+READ_RELS = ["world/x.md", "meta/a/b.yaml", "world//x.md", "world", "meta/", "worldly/x.md", "metadata/x.yaml", "agents/a/world/x.md",
+             "core/scripts/x.py", "world/../x.md", "WORLD/x.md", "knowledge/tree/x.md"]
+READ_SPELLINGS = [lambda rel: rel, lambda rel: "./" + rel, lambda rel: READ_ROOT + "/" + rel, lambda rel: READ_ROOT + "//" + rel,
+                  lambda rel: (READ_ROOT + "/" + rel).replace("/", "\\"), lambda rel: "/other/" + rel]
+
+
+def test_the_read_rewrite_does_nothing_for_a_path_its_needles_lack():
+    """`(^|/)(world|meta)/` is a NECESSARY condition of read-path-resolve-hook.py, not its decision (): wherever the hook would act
+    on a path, the needle admits it, so the dispatcher never leaves out a call the hook would have rewritten. The hook's own `virtual_parts`
+    answers "would it act", over the fence corpus plus the spellings a Read arrives in."""
+    spec = next(r for r in hr.select_children(REGISTRY, "PreToolUse", "Read") if r["command"] == READ_RESOLVE)
+    loaded = importlib.util.spec_from_file_location("read_path_resolve_hook", SCRIPTS / "read-path-resolve-hook.py")
+    hook = importlib.util.module_from_spec(loaded)
+    loaded.loader.exec_module(hook)
+    paths = sorted(set(_paths()) | {spell(rel) for rel in READ_RELS for spell in READ_SPELLINGS})
+    acts = {p for p in paths if hook.virtual_parts(p, READ_ROOT) is not None}
+    admitted = {p for p in paths if hr.can_fire(spec, _file_payload(p, tool="Read"))}
+    assert acts <= admitted, sorted(acts - admitted)[:5]
+    assert len(acts) >= 8, "a corpus the hook never acts on proves nothing"
+    assert acts < admitted and len(paths) - len(admitted) >= 200, "a necessary condition admits more than the hook acts on, and still declines most paths"
 
 
 def test_every_declared_path_needle_list_is_readable_by_the_port():

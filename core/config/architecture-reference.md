@@ -96,7 +96,7 @@ The system tracks its own accuracy over time, identifies patterns in what it rea
 - **Preventive guardrails**: Failure-extracted "check this before acting" rules loaded during evaluation (`world/guardrails.jsonl`, script-accessed via `guardrails-read.sh`)
 - **Belief registry**: Formally separates beliefs from facts, tracks confidence trajectories, detects contradictions (`world/knowledge/beliefs.yaml`, `world/knowledge/transitions.yaml`)
 - **Horizon-gated hypotheses**: `micro` (seconds, in working memory), `session` (hours, lightweight pipeline), `short` (days, standard), `long` (weeks+, full suite). Overhead scales with time horizon.
-- **Self-regulated effort**: Per-goal metacognitive assessment determines effort_level (`full`, `standard`, `skip`). Controls execution thoroughness and spark depth, not retrieval (retrieval is always intelligent and full). Optional user focus directive (`agents/<agent>/profile.yaml` `focus` field) steers value assessment.
+- **Self-regulated effort**: A per-goal rule in Phase 2.5 sets effort_level: `full` on a repeat failure or a stalled aspiration, otherwise `standard`; `skip` comes from a focus mismatch or the blocker gate. It sets only how execute reads tree nodes (whole, or active content first), not retrieval or sparks. Optional user focus directive (`agents/<agent>/profile.yaml` `focus` field) is what the focus check compares against.
 
 The aspiration engine's evolution log (`meta/evolution-log.jsonl`) tracks when and why strategies change.
 

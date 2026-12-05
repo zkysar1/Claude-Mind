@@ -3281,10 +3281,12 @@ aspirations_eviction:
 # core/scripts/composite-gc-tick.sh, called from iteration-close.sh
 # productivity-check beside the eviction tick above, starts
 # core/scripts/composite_gc_runner.py in the background at most once per
-# `interval_minutes` on this box. The tick passes --apply, and that alone deletes
-# nothing: the runner deletes only on a box whose environment also names the
-# delete flag, and this block has no key for either (design record and flip
-# checklist: core/config/rationale/aspirations-store-segmentation.md). While the
+# `interval_minutes` on this box. The tick passes --apply and --prune-apply, and
+# neither alone removes anything: the runner deletes orphans only on a box whose
+# environment also names the delete flag and removes archive runs only on a box whose
+# environment also names the prune flag, and this block has no key for any of them
+# (design record and flip checklist:
+# core/config/rationale/aspirations-store-segmentation.md). While the
 # composite flags are unset the runner makes no store call, so `enabled: true` is
 # the shipped state and `enabled: false` is the kill switch. Only a literal boolean
 # true enables; any other value, a missing block or an unreadable file reads as
@@ -3319,6 +3321,16 @@ candidate_tier:
   promote_cap_per_firing: 10  # owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
+  # Holding lane (groom.py, ): after the repeat-detected owners, a candidate an open goal
+  # waits on, then a non-recurring candidate of an aspiration consolidation-health calls nearly done
+  # with at most closing_tail_max_open open non-recurring goals, leads the bite. Not a promoter: its
+  # promotes are ordinary groom-verdict.sh promotes (--necessity blocker|closing). While intake
+  # pressure holds, a non-HIGH promote whose necessity and cite prove the hold (blocker citing a goal
+  # that waits on it, closing citing its aspiration) also passes the pressure cap; the firing's own cap
+  # still binds. The closing relief also asks the aspiration's own queue what focus_lane_relief below asks of
+  # a lane (starved or shallow passes, full AND deep is held), so it goes off with that relief. 0 turns the
+  # closing-tail kind and its relief off; the waits-on kind has no knob.
+  closing_tail_max_open: 80
   coverage_target_days: 14  # metric (d)
   keep_share_ceiling: 0.176    # ADOPTED 2026-08-31 (bravo) — see 8a
   promote_share_ceiling: 0.182 # ADOPTED 2026-08-31 (bravo) — see 8a

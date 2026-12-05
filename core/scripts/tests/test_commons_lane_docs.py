@@ -93,6 +93,36 @@ def test_the_convention_names_every_reader_in_the_paragraph_that_says_how_a_stor
         assert f"`{lane.READERS[source]} --active`" in paragraph, f"reader of {source} missing from the paragraph"
 
 
+def parser_verbs() -> list:
+    """The subcommands the lane's own parser lists in its usage line, read from `--help` so no private attribute of argparse is touched."""
+    import contextlib
+    import io
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), __import__("pytest").raises(SystemExit):
+        lane.main(["--help"])
+    found = re.search(r"\{([a-z][a-z-]*(?:,[a-z][a-z-]*)*)\}", out.getvalue())
+    assert found, "the lane's usage line lists no subcommands"
+    return found.group(1).split(",")
+
+
+def unnamed(text: str, verbs: list) -> list:
+    """The verbs of `verbs` that `text` never shows after `commons-lane.sh`."""
+    return [v for v in verbs if f"commons-lane.sh {v}" not in text]
+
+
+def test_the_wrapper_header_and_the_convention_name_every_verb_the_lane_accepts():
+    verbs = parser_verbs()
+    assert {"queue", "status", "arm", "add-term"} <= set(verbs)
+    assert unnamed(WRAPPER.read_text(encoding="utf-8"), verbs) == []
+    assert unnamed(DOC.read_text(encoding="utf-8"), verbs) == []
+
+
+def test_the_verb_check_sees_a_verb_a_text_does_not_name():
+    assert unnamed("commons-lane.sh queue and commons-lane.sh arm", ["queue", "arm", "add-term"]) == ["add-term"]
+    assert unnamed("commons-lane.sh queue and commons-lane.sh arm", ["queue", "arm"]) == []
+
+
 def test_the_convention_holds_each_heading_once():
     assert repeated(headings(DOC.read_text(encoding="utf-8"))) == []
 

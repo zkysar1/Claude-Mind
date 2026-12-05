@@ -27,16 +27,29 @@
 # idle-stale (the Body's own .busy over WORKER_ROTATE_STALE s old), the wait takes it as idle, and
 # the call-off waits WORKER_ROTATE_OFFWAIT s after the last interrupt, long enough to see it.
 #
+# A /CLEAR A TURN TOOK (2026-12-04). A /clear that reaches the inbox as a turn starts is taken by
+# that turn and starts no session (rb-100868), and the Body stays on its closed old session until
+# the turn ends. Step 3 used to wait about 5 min and say /clear once more only if the Body read idle
+# in the last 3 min of that wait. On one Body the /clear went in at 03:10:58Z 12-04, 5 s after the
+# close; a turn ran on the closed session until 03:17:04Z; the wait gave up at 03:16:03Z with no
+# second /clear said (say ledger and rotate.log mtimes: that the turn took the /clear is inferred,
+# the log text was not read), and the Body sat idle with no wake until a fleet check restarted it
+# at 04:18Z. Step 3 now says /clear again each time the Body is back at an idle prompt on the old
+# session (at most every WORKER_ROTATE_RESAY s and WORKER_ROTATE_MAXCLEAR times) until
+# WORKER_ROTATE_CLEARWAIT s have passed.
+#
 # Never overwrites a pending say. Every step and refusal is a line in
 # <old session dir>/rotate.log. A refusal BEFORE the old session ended its turn removes the
 # sentinel and the armed marker and writes rotate-failed (no second try in that session), so
 # the session keeps working.
 #
 # Exit: 0 rotated, or the session changed or was stopped on its own; 2 usage;
-#       3 called off before the close (the session keeps working); 4 no new session after
-#       /clear; 5 a say stayed pending; 6 the join note was not said.
+#       3 called off before the close (the session keeps working); 4 no new session
+#       WORKER_ROTATE_CLEARWAIT s after the first /clear; 5 a say stayed pending; 6 the join
+#       note was not said.
 # Env (tests): ZAKCODE_BIN ZAKCODE_STATUS_DIR ZAKCODE_SAY_LEDGER WORKER_ROTATE_NAP
 #              WORKER_ROTATE_GRACE WORKER_ROTATE_REINTERRUPT WORKER_ROTATE_SETTLE WORKER_ROTATE_PY
+#              WORKER_ROTATE_RESAY WORKER_ROTATE_MAXCLEAR WORKER_ROTATE_CLEARWAIT
 set -u
 AGENT=${1:-}; OLD=${2:-}; N=${3:-}; SDIR=${4:-}
 case "$AGENT" in ''|*[!A-Za-z0-9_-]*) echo "usage: worker-rotate.sh <agent> <old sid> <compactions> <old session dir>" >&2; exit 2;; esac
@@ -53,6 +66,9 @@ GRACE=${WORKER_ROTATE_GRACE:-120}
 REINT=${WORKER_ROTATE_REINTERRUPT:-60}
 STALE=${WORKER_ROTATE_STALE:-150}
 OFFWAIT=${WORKER_ROTATE_OFFWAIT:-$((STALE + 30))}
+RESAY=${WORKER_ROTATE_RESAY:-120}
+MAXCLEAR=${WORKER_ROTATE_MAXCLEAR:-5}
+CLEARWAIT=${WORKER_ROTATE_CLEARWAIT:-3600}
 PY=${WORKER_ROTATE_PY:-python3}
 OP="worker-rotate (g-353-13568)"
 
@@ -137,19 +153,29 @@ else
     log "the stop hook closed the session (sentinel consumed)"
 fi
 
-# 3. /clear on the idle Body, then wait for the new session.
+# 3. /clear on the idle Body, then wait for the new session. A /clear a turn took leaves the Body
+# on its closed old session: say it again each time the Body is back at an idle prompt (header).
 for i in $(seq 1 20); do say_free && break; nap "$NAP"; done
 say_free || { log "HALT a say stayed pending; /clear NOT said"; exit 5; }
 zsay /clear; log "said /clear"
-NEW=""; resaid=""
-for i in $(seq 1 100); do
+NEW=""; clears=1; said=$(date +%s); t3=$said
+while :; do
     nap "$NAP"
     read -r s st <<<"$(probe)"
     if [ -n "$s" ] && [ "$s" != none ] && [ "$s" != None ] && [ "$s" != "$OLD" ]; then NEW=$s; break; fi
-    # A /clear taken from the inbox that left the idle Body on its old session: say it once more.
-    if [ -z "$resaid" ] && [ "$i" -ge 40 ] && { [ "$st" = idle ] || [ "$st" = idle-stale ]; } && say_free; then zsay /clear; resaid=1; log "said /clear again"; fi
+    now=$(date +%s)
+    [ $((now - t3)) -ge "$CLEARWAIT" ] && break
+    if [ -e "$SDIR/stop-requested" ]; then
+        log "an operator stop is armed for this session: no more /clear"
+        rm -f "$SDIR/rotate-armed"
+        exit 0
+    fi
+    if [ "$clears" -lt "$MAXCLEAR" ] && [ $((now - said)) -ge "$RESAY" ] \
+            && { [ "$st" = idle ] || [ "$st" = idle-stale ]; } && say_free; then
+        zsay /clear; clears=$((clears + 1)); said=$now; log "said /clear again ($clears of $MAXCLEAR, state $st)"
+    fi
 done
-[ -n "$NEW" ] || { log "HALT no new session after /clear; the old session ${OLD:0:8} is idle and closed: a fleet check must restart this Body"; exit 4; }
+[ -n "$NEW" ] || { log "HALT no new session ${CLEARWAIT}s after the first /clear ($clears said); the old session ${OLD:0:8} is closed: a fleet check must restart this Body"; exit 4; }
 case "$NEW" in *[!A-Za-z0-9-]*) log "HALT the new session id is not one token"; exit 4;; esac
 log "new session ${NEW:0:8}"
 

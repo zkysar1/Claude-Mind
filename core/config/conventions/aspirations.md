@@ -39,6 +39,16 @@ bootstrap ID by convention. Goal IDs similarly share namespace across scopes:
 `g-001-01` in `agents/<agent>/aspirations.jsonl` is "Reflect and journal." The parent
 aspiration's source (`--source world` vs `--source agent`) disambiguates.
 
+**Agent queues also repeat each other's ids (g-115-8567).** Each agent's queue is its
+own id space: the mint takes max+1 over one aspiration in one store, evicted ids
+included (`_allocate_goal_id`, `mind_api/src/endpoints/aspirations_write.py`), and every
+queue starts from the same seed. So one `g-001-NN` names a different goal in each
+agent's queue: on 2026-12-05 the five queues had used 449 distinct ids, 375 of them
+in two or more queues (live rows plus evicted census). Anything that compares or joins
+ids across agents keys on (queue owner, id): in prose write "alpha g-001-07"; in code
+branch on `source`, since only `world` ids are shared. A bare-id join answers
+about another agent's goal without any error.
+
 ### Rules
 
 1. **Always use `--source world` or `--source agent`** when reading or writing
@@ -46,7 +56,8 @@ aspiration's source (`--source world` vs `--source agent`) disambiguates.
    defaults to world, which is correct only when you intend the world queue.
 2. **Qualify scope in narrative contexts** (board posts, journal entries, reports,
    goal descriptions): write "world asp-001" or "`<agent>` asp-001," not bare
-   "asp-001." A bare ID in prose is ambiguous when both scopes exist.
+   "asp-001," and the same for goal ids. A bare ID in prose is ambiguous when more
+   than one queue holds it.
 3. **Goal-selector already handles this**: `goal-selector.py` reads from BOTH
    queues and tags each candidate with `source: "world"` or `source: "agent"`.
    Downstream skills propagate `source` per the Source Routing Protocol below.
@@ -618,6 +629,45 @@ field or the target is wrong). A lane with a `closing_set` but NO
 the check is a no-op and the sweep-time enforcement keeps covering it. Moves
 (`aspirations-move-goals.py`) never route through `add_goal` and are therefore
 never refused by the gate.
+
+## Aspiration-Level `filing_freeze` Field (g-353-13630)
+
+An aspiration MAY carry an optional top-level `filing_freeze` object: a date-bound
+freeze on NEW filings into that lane. Core keys the check on this one generic field
+and names no lane and no origin; which lane is frozen, until when and what stays
+exempt are world decisions recorded on the lane itself.
+
+```yaml
+filing_freeze:
+  until: "YYYY-MM-DD"              # required: the FIRST day the freeze no longer applies
+  exempt_recurring: true           # optional, default false: a recurring goal stays in the lane
+  exempt_origin_heads: ["<head>"]  # optional, default []: a goal whose origin_signal head is listed stays
+```
+
+**Consumption (daemon `add_goal`, g-353-13630):** a filing aimed at a lane whose
+freeze is in force, and which no exemption covers, is RE-HOMED: the goal is created
+in the live aspiration flagged `triage_inbox: true` (found by the flag, never by id;
+the lowest id when several are live), the response is 200 with a loud
+`FILING-FREEZE REROUTE` warning naming both lanes and the end date, and
+`aspirations-add-goal.sh` re-emits it to stderr. The check runs inside the add lock
+after the closing-lane check and before the goal id is allocated, so the id comes
+from the destination lane's sequence. Creation is never refused (intake invariant
+I2) and the goal's status is untouched: the intake gate has already chosen it from
+the origin head, so a detection-lane filing stays `pending` in the inbox. The head
+is the part of `origin_signal` before its first `:`, read AFTER the origin-signal
+gate, which rewrites an unregistered head from the title: list registered heads.
+
+The freeze is inert, and the filing stays in the lane it named, when `until` has
+passed (silent: the freeze is self-expiring, so its last day needs no cleanup), when
+the field is malformed (not an object, `until` missing or not a date because an
+undated freeze would never end, an exemption key of the wrong type), or when no
+live aspiration carries `triage_inbox: true`. The last two are LOUD: a
+`FILING-FREEZE NOT APPLIED` warning names the lane and the fault. Set or clear it
+with `aspirations-update.sh <asp-id> filing_freeze '<json object>'` or `null`.
+
+Two entry points do not route through this check by construction: moves
+(`aspirations-move-goals.py`) are not filings, and the post-decompose routing audit
+appends its Investigate goal directly (`_file_routing_audit_investigate`).
 
 ## Self-Generated Aspirations: `supply_evidence` and the aspiration-supply gate
 

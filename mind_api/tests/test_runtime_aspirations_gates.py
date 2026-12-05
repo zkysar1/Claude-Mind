@@ -835,8 +835,10 @@ def test_residual_candidate_carrier_names_promote_and_files_no_twin(
     so the close stays refused, the refusal detail names the groom promote exit,
     and Layer D files NO twin of the candidate. A free-text marker no longer
     refuses here: a candidate carrier answers it since 589897abb5 (g-115-16777
-    item 2). The control is test_residual_successor_is_routed_like_a_filing
-    [outcome-row]: the same row citing nothing files its successor."""
+    item 2), and test_residual_candidate_carrier_answers_a_free_text_marker
+    below pins that end to end. The control is
+    test_residual_successor_is_routed_like_a_filing[outcome-row]: the same row
+    citing nothing files its successor."""
     project_root, port = running_daemon
     _seed_goal(port)
     _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
@@ -856,6 +858,7 @@ def test_residual_candidate_carrier_names_promote_and_files_no_twin(
     assert code == 400, body
     err = json.loads(body)
     assert err["error"] == "residual_work_blocked"
+    assert err["gate_output"]["marker_in_outcome_row"] is True
     assert err["gate_output"]["candidate_carriers"] == ["g-001-60"]
     assert err["filed_successor_id"] is None
     assert err["successor_filing_status"].startswith("no successor filed"), err
@@ -869,3 +872,30 @@ def test_residual_candidate_carrier_names_promote_and_files_no_twin(
              for g in asp.get("goals", [])
              if g.get("origin_signal") == "residual:g-001-50"]
     assert twins == [], f"a twin of the candidate carrier was filed: {twins}"
+
+
+def test_residual_candidate_carrier_answers_a_free_text_marker(
+        running_daemon, aspirations_write_module, monkeypatch):
+    """ item 2, end to end against the REAL gate: the note above with
+    its marker in free text instead of an OUTCOME row is answered by the
+    candidate carrier, which is parked for grooming, so the close passes. The
+    daemon is the live path (guard-2323); the gate-level twin is
+    core/tests/gates/test_residual_work_candidate_carrier.py."""
+    project_root, port = running_daemon
+    _seed_goal(port)
+    _pass_prior_completion_gates(aspirations_write_module, monkeypatch)
+    code, _ = _add_goal(port, {"id": "g-001-60", "title": "Idea: carrier",
+                               "status": "candidate",
+                               "origin_signal": "idea:g-001-50"},
+                        agent="alpha")
+    assert code == 200
+    code, _ = _update_goal(
+        port, "g-001-50", "outcome_note",
+        "Premises validated; verification criteria written. No product code "
+        "was written this pass. Residual carried by g-001-60.")
+    assert code == 200
+
+    code, body = _update_goal(port, "g-001-50", "status", "completed")
+    assert code == 200, body
+    assert _read_goal_field(project_root, "g-001-50", "status") == "completed"
+    assert _read_goal_field(project_root, "g-001-60", "status") == "candidate"

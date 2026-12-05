@@ -3211,6 +3211,78 @@ def _closing_lane_routing(asp, goal) -> Optional[str]:
     return follow_on
 
 
+def _filing_freeze_routing(asp, goal, items, today) -> Tuple[Optional[str], Optional[str]]:
+    """ filing-time freeze: a lane carrying a ``filing_freeze`` object
+    takes NO new filings until its ``until`` date, and a filing aimed at it is
+    RE-HOMED to the Triage Inbox. Without this a freeze is a directive followed by
+    hand, and every script that picks its own target (the shared escalation
+    resolver's users, a detector that names the lane) keeps filing into the
+    frozen lane, because nothing at the filing seam reads the directive.
+
+    The field is world data on the frozen lane; core names no lane and no origin:
+
+        filing_freeze: {"until": "YYYY-MM-DD",           # first day it no longer applies
+                        "exempt_recurring": true,         # optional: recurring goals stay
+                        "exempt_origin_heads": ["<head>"]}  # optional: these origin heads stay
+
+    The destination is the live aspiration flagged ``triage_inbox: true``, found by
+    the flag and never by id, the way the grooming sweep finds it (the lowest id
+    when several are live). Creation is never refused (intake invariant I2), so
+    when the freeze cannot be applied the filing stays in the lane it named and
+    the second return value says why, for the caller to make loud.
+
+    The freeze is date-bound and self-expiring. It is INERT, silently, once
+    ``until`` has passed: the day it ends needs no cleanup to stop binding. It is
+    inert AND loud when the field is not an object, ``until`` is missing or not a
+    date (an undated freeze would divert filings for ever), or an exemption key is
+    malformed (a half-read freeze is worse than none).
+
+    This is the add seam only. aspirations-move-goals.py re-homes existing goals
+    without add_goal, so a move is never re-homed here, and
+    ``_file_routing_audit_investigate`` appends its Investigate goal directly.
+
+    Pure: reads ``asp``, ``goal`` and ``items``, mutates none of them, and takes
+    the caller's ``today`` (a date) so it carries no clock.
+
+    Returns (inbox_asp_id, None) when the filing must be re-homed, (None, problem)
+    when the lane is frozen on paper but the freeze could not be applied, and
+    (None, None) when the filing may stay in ``asp``.
+    """
+    lane = asp.get("id")
+    freeze = asp.get("filing_freeze")
+    if freeze is None:
+        return None, None
+    if not isinstance(freeze, dict):
+        return None, (f"filing_freeze on {lane} ignored: it must be an object with "
+                      f"an ISO until date, got {type(freeze).__name__}")
+    try:
+        until = datetime.strptime(freeze.get("until"), "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None, (f"filing_freeze on {lane} ignored: until must be a "
+                      f"YYYY-MM-DD date (an undated freeze would never end), "
+                      f"got {freeze.get('until')!r}")
+    if today >= until:
+        return None, None
+    exempt_recurring = freeze.get("exempt_recurring", False)
+    heads = freeze.get("exempt_origin_heads", [])
+    if (not isinstance(exempt_recurring, bool) or not isinstance(heads, list)
+            or not all(isinstance(h, str) for h in heads)):
+        return None, (f"filing_freeze on {lane} ignored: exempt_recurring must be "
+                      f"a boolean and exempt_origin_heads a list of strings")
+    if exempt_recurring and goal.get("recurring"):
+        return None, None
+    if str(goal.get("origin_signal") or "").split(":")[0] in heads:
+        return None, None
+    inboxes = sorted(a["id"] for a in items
+                     if a.get("triage_inbox") is True and a.get("id")
+                     and a.get("status") not in ("completed", "retired")
+                     and not a.get("archived"))
+    if not inboxes:
+        return None, (f"filing_freeze on {lane} not applied: no live aspiration "
+                      f"is flagged triage_inbox: true to re-home the filing to")
+    return (None, None) if inboxes[0] == lane else (inboxes[0], None)
+
+
 # ── add-goal idempotent replay ( outcome 2) ───────────────────────
 # A caller that dies mid-call and re-sends the SAME request must get the goal the
 # first call filed, not a second one. The duplication gate cannot promise that:
@@ -3529,6 +3601,22 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
                 asp_idx, asp = _find_aspiration(items, _follow_on)
                 asp_id = _follow_on
 
+            #  filing-time freeze, evaluated INSIDE the lock for the
+            # same reason, AFTER the closing-lane check (so the lane it reads is
+            # the one the filing would otherwise land in) and BEFORE the id is
+            # allocated (so the id comes from the destination lane's sequence).
+            # Like the closing-lane reroute it REWRITES the target and never
+            # refuses: the goal lands in the Triage Inbox and warnings[] says so.
+            _freeze_origin = None
+            _freeze_until = None
+            _freeze_target, _freeze_problem = _filing_freeze_routing(
+                asp, goal, items, datetime.now().date())
+            if _freeze_target is not None:
+                _freeze_origin = asp_id
+                _freeze_until = asp["filing_freeze"]["until"]
+                asp_idx, asp = _find_aspiration(items, _freeze_target)
+                asp_id = _freeze_target
+
             if "id" not in goal:
                 goal["id"] = _allocate_goal_id(asp)
             # Uniqueness guard (): a caller-supplied id can collide
@@ -3700,6 +3788,22 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
             f"member and carries no rule-2 'WHICH CLOSING-SET OUTCOME "
             f"THIS UNBLOCKS: <goal-id> outcome <n>' line — REROUTED to the "
             f"follow-on lane {asp_id} (not {_closing_lane_origin})")
+    # : a freeze that rerouted, or that could not be applied, MUST be
+    # loud for the same reason the closing-lane reroute is (warnings[] reaches the
+    # caller's stderr through aspirations-add-goal.sh).
+    if _freeze_problem:
+        warnings = list(warnings or [])
+        warnings.append(
+            f"FILING-FREEZE NOT APPLIED (g-353-13630): {_freeze_problem}; "
+            f"the filing stays in {asp_id}")
+    if _freeze_origin is not None:
+        warnings = list(warnings or [])
+        warnings.append(
+            f"FILING-FREEZE REROUTE (g-353-13630): filed into {_freeze_origin}, a "
+            f"lane whose filing_freeze runs until {_freeze_until}; goal "
+            f"{goal.get('id', '<unassigned>')} is not exempt under that field — "
+            f"REROUTED to the Triage Inbox {asp_id} (not {_freeze_origin}). "
+            f"Creation is never refused, only routed")
     if warnings:
         _gid = goal.get("id")
         if _gid:

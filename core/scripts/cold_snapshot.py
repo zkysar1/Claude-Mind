@@ -46,9 +46,12 @@ what file counts suggest. Measured, not assumed (`git ls-files`, `git remote`):
                        window is the ONLY layer that survives losing a box.
     agents/**       -- git-tracked AND pushed to a GitHub remote, so experience
                        (502/503), journal (58/58), health (46/46), self.md and
-                       curriculum.yaml already HAVE an off-box second net.
-                       agents/<agent>/session/ is the exception: 0 of 96
-                       tracked.
+                       curriculum.yaml already HAD an off-box second net AT THIS
+                       MEASUREMENT. agents/<agent>/session/ is the exception: 0
+                       of 96 tracked. The premise ends where the owner takes the
+                       loop-written stores out of git (g-115-16885 step 4): the
+                       store is then their second net, and a machine-local
+                       ledger has no net but this snapshot (sections below).
 
 So agent dirs are the LARGER surface but the BETTER-protected one, and world +
 meta -- a third the file count -- carry nearly all the real exposure. They are
@@ -60,6 +63,74 @@ This paragraph is the corrected version. The first draft asserted the opposite
 split from memory -- that self.md was tracked and experience/journal/health were
 not -- and one `git ls-files` falsified it. The extension is still right; the
 reason written down for it was wrong until it was measured.
+
+AGENT DIRS: THE SECOND NET IS GIT, AND THE LOCAL FILE IS ONLY A CACHE (g-115-16885)
+---------------------------------------------------------------------------------
+The paragraph above holds for a git-tracked agent store and stops holding for
+any loop-written store the owner takes out of git (g-115-16885 step 4). It also
+never said the local copy is a faithful copy of the STORE, and for an agent this
+box does not run it is not. Measured 2026-12-02 against the 2026-12-01T21:48Z
+snapshot (212,691 files, 4,829,275,430 bytes):
+
+    the agent the ticking box runs ..... 5 of 5 stores checked held the newest
+                                         store version
+    echo, foxtrot, zeta ................ 2.3 to 3.3 h behind the store
+    bravo journal, skill-invocations ... 20.7 h behind the store
+    bravo aspirations.jsonl ............ matched none of 169 store versions
+                                         (the length of 10 of them, other bytes)
+    class (ii) store files absent ...... 82 of 31,266 (107,289,553 of
+                                         343,846,983 bytes): 19 by the archive
+                                         marker (107,088,681 B) and 63 other
+                                         (200,872 B), of which 60 were first
+                                         written after the receipt and 3 were
+                                         in the store and not on the disk
+
+So under agents/ the snapshot copies the STORE (_AgentStore: one listing per
+agent dir, the store's bytes for every file whose local copy is not the
+store's), includes the archive files (they are class (ii) stores, and
+~111 MB against a 4.8 GB archive), and puts agents/ FIRST in the archive: a
+restore of two agents' stores streamed 4,755,302,400 of 4,829,275,430
+compressed bytes (98.5 percent, 120 s) to reach them when they came last.
+
+The store also lists keys its own reader will not serve, and holds bodies that
+reader would alter. Measured 2026-12-02: of 8,740 agent keys the store lists that
+are not on this box's disk, 84 are machine-local paths (session signals, objects
+last written between 2026-09-11 and 2026-11-30) whose authoritative read is a
+LOCAL read and so finds nothing. They are named in the receipt (store_skipped,
+why store-unserved) and not archived, because the backend does not treat them as
+store data. And the codec gunzips any body that starts with the gzip magic, so
+that same read returns the CONTENTS of a .gz file (396,346 bytes of text for a
+46,101-byte archive): a .gz name is read raw (_AgentStore._fetch). 19 agent .gz
+keys exist and each equals its local copy, so none is fetched today.
+
+MACHINE-LOCAL FILES ARE PER BOX, SO THEIR SNAPSHOT IS TOO (g-115-16885 F1)
+--------------------------------------------------------------------------
+The sync classes some agent files machine-local (`owncloud_sync._EXCLUDE_NAMES`,
+`_EXCLUDE_DIRS`): they never reach the store. Measured 2026-12-03 on a worker box,
+under the agent dirs and after the `_keep` filter: 61 files, 38,523,974 bytes. The
+per-agent `changelog.jsonl` is 7 of them (35,610,954 B), `session/` is 48 files
+(2,912,232 B), the rest is 6 small files. Until step 4 git carried every changelog to
+every box. Step 4 takes it out of git, and from then on the file exists only on the
+boxes that WRITE it: an agent whose Bodies run on several boxes has one file per box
+under one name, and every other box keeps a FROZEN copy from the untrack day.
+
+So the snapshot treats a machine-local agent file by who writes it:
+
+  - It archives one only for an agent THIS BOX RUNS (`_agents_run_here`: a session dir
+    of that agent was written here within COLD_SNAPSHOT_RUN_HERE_DAYS, default 14;
+    `sessions/` is machine-local, so the local disk is the authority for it). A frozen
+    copy is named in the receipt (`local_only_not_run_here`) and left out: a restore of
+    agent X from a box that does not run X would otherwise hand back an untrack-day
+    ledger with nothing saying so.
+  - It archives them on EVERY box that runs the agent, not only on the box that wins the
+    fleet-wide cadence marker: `--local-only` builds just those files, with no store
+    listing, under `<prefix>/local/<box>/<stamp>/`, and cold-snapshot-tick.py `--lane
+    local` claims it per BOX. The receipt names the box and the agents it ran for. A box
+    that runs no agent archives nothing and says so (`nothing-to-archive`).
+
+The class is the backend's own (`OwnCloudBackend._machine_local`), not "the store lists no
+object for it": the store still holds stale `changelog.jsonl` objects for four agents (425,435
+bytes against 9,660,354 local on one of them), and those files must count as machine-local.
 
 WHY A UNIQUE KEY IS THE FIX
 ---------------------------
@@ -99,6 +170,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import socket
 import sys
 import tarfile
 import time
@@ -107,7 +180,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _paths import META_DIR, WORLD_DIR, agents_root  # noqa: E402
+from _paths import META_DIR, SESSIONS_DIRNAME, WORLD_DIR, agents_root  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -262,11 +335,16 @@ def _roots():
     and every agent's `self.md` identity file. Only one agent dir on that box
     had any `.history` store at all, so for the rest the 14-day noncurrent
     window was the sole recovery layer for the entire learning archive.
+
+    ORDER IS RECOVERY TIME: agent dirs come FIRST, so a restore that stops
+    reading after its last wanted agent member streams the head of the archive,
+    not the 13 GB of world/ that used to precede it (g-115-16885).
     """
-    pairs = [(WORLD_DIR, "world"), (META_DIR, "meta")]
+    pairs = []
     if AGENTS_DIR and AGENTS_DIR.exists():
         for adir in sorted(p for p in AGENTS_DIR.iterdir() if p.is_dir()):
             pairs.append((adir, f"agents/{adir.name}"))
+    pairs += [(WORLD_DIR, "world"), (META_DIR, "meta")]
     return pairs
 
 # Suffixes whose content is regenerable telemetry / already-consumed reports.
@@ -313,25 +391,285 @@ def _is_archive(rel: str) -> bool:
     return any(m in base for m in _ARCHIVE_MARKERS) or ".bak-" in base
 
 
-def _iter_precious(root: Path, include_archives: bool = False):
-    """Yield (abs_path, rel_posix) for files worth archiving under `root`."""
+def _keep(rel_posix: str, include_archives: bool = False) -> bool:
+    """True for a path under a root that the snapshot archives.
+
+    ONE filter for a file on disk and a key in the store, so the two
+    enumerations of an agent dir cannot drift apart."""
+    parts = rel_posix.split("/")
+    if any(seg in _SKIP_DIRS for seg in parts[:-1]):
+        return False
+    if parts[-1].endswith(_SKIP_SUFFIXES):
+        return False
+    return include_archives or not _is_archive(rel_posix)
+
+
+def _iter_precious(root: Path, include_archives: bool = False, extra_rels=()):
+    """Yield (abs_path, rel_posix) for files worth archiving under `root`.
+
+    `extra_rels` are paths the STORE holds that are not on this disk (an agent
+    dir read from the store, `_AgentStore`): they pass the same filter and join
+    the same order."""
     if not root or not root.exists():
         return
-    for path in sorted(root.rglob("*")):
+    found = {}
+    for path in root.rglob("*"):
         if not path.is_file():
             continue
-        rel = path.relative_to(root)
-        if any(seg in _SKIP_DIRS for seg in rel.parts[:-1]):
-            continue
-        if path.name.endswith(_SKIP_SUFFIXES):
-            continue
-        rel_posix = str(rel).replace("\\", "/")
-        if not include_archives and _is_archive(rel_posix):
-            continue
-        yield path, rel_posix
+        rel_posix = str(path.relative_to(root)).replace("\\", "/")
+        if _keep(rel_posix, include_archives):
+            found[rel_posix] = path
+    for rel in extra_rels:
+        if rel not in found and _keep(rel, include_archives):
+            found[rel] = root / rel
+    for rel, path in sorted(found.items(), key=lambda kv: kv[1]):
+        yield path, rel
 
 
-def build_manifest(include_archives: bool = False):
+_GZIP_NAMES = (".gz", ".tgz")  # stored as the file's own bytes; the reader gunzips them (_fetch)
+_S3_ABSENT = ("NoSuchKey", "404", "NotFound")
+
+
+class _AgentStore:
+    """What the STORE holds under one agent dir ( step 2b).
+
+    Under own-cloud the local file of an agent dir is a cache, and for an agent
+    this box does not run it is a cache nothing refreshes (agents/ is outside the
+    eager pull; `_fresh_read.read_text_authoritative`). One listing per agent dir
+    (one request per 1000 objects, with ETag and size) decides, per file, whether
+    the local bytes are the store's, and only a file that is not gets fetched:
+    measured 30,737 of 31,333 mirrored agent files agree, so about 2 percent.
+
+    A backend with no listing (LocalBackend: the files ARE the store) reads the
+    local file exactly as before. A listing that FAILS degrades to the local walk
+    and is reported in `error`, never silently: the snapshot still runs, which
+    beats no snapshot, and the receipt names what it could not ask.
+    """
+
+    def __init__(self, adir: Path):
+        self.entries = None  # {rel: (etag, size)}; None = nothing to ask, or the listing failed
+        self.error = None
+        self.be = None
+        try:
+            from storage_backend import get_backend
+            be = get_backend()
+            if hasattr(be, "list_objects"):
+                self.entries = {rel: (etag, size)
+                                for rel, etag, size in be.list_objects(adir)}
+                self.be = be
+        except Exception as exc:  # noqa: BLE001 -- degrade to the local walk, and say so
+            self.entries, self.be = None, None
+            self.error = f"{type(exc).__name__}: {exc}"
+
+    def store_only(self):
+        """Every rel the store holds; the walk keeps the ones not on disk."""
+        return sorted(self.entries) if self.entries else ()
+
+    def _fetch(self, path: Path) -> bytes:
+        """The store's bytes for `path`, as the FILE holds them.
+
+        `read_authoritative_bytes` gunzips any body that starts with the gzip
+        magic (`_owncloud_codec.decode` is magic-authoritative): right for a hot
+        store the writer gzipped, wrong for a `.gz` file, whose body IS the file.
+        The writer never encodes a `.gz` key, so that name is read raw.
+        """
+        if path.suffix.lower() not in _GZIP_NAMES:
+            return self.be.read_authoritative_bytes(path)
+        try:
+            return self.be.s3.get_object(Bucket=self.be.bucket,
+                                         Key=self.be._s3_key(path))["Body"].read()
+        except Exception as exc:  # noqa: BLE001 -- a vanished key reads like the backend's own absent
+            resp = getattr(exc, "response", None)
+            if isinstance(resp, dict) and (resp.get("Error") or {}).get("Code") in _S3_ABSENT:
+                raise FileNotFoundError(str(path)) from exc
+            raise
+
+    def read(self, path: Path, rel: str):
+        """(bytes, source). Raises OSError when a local file cannot be read and the
+        store has no object for it; returns (None, why) for a store-only key that
+        yields no bytes (below), which the caller names and does not archive.
+
+        source: "local"           no store to ask, or its listing failed
+                "same"            the local bytes are the store's
+                "store"           the store's bytes replaced a different or
+                                  missing local copy
+                "local-ahead"     the local file extends the store's (appends
+                                  not pushed yet), so it is the fuller copy
+                "local-only"      the store holds no object for it (a
+                                  machine-local file)
+                "local-fallback"  the store read failed; the local copy is kept
+        why (bytes is None: nothing local to keep):
+                "store-unserved"  the store lists the key and its reader serves no
+                                  copy: a machine-local path (its authoritative
+                                  read is a LOCAL read) or an object deleted since
+                                  the listing
+                "store-failed"    the store read raised
+        """
+        try:
+            local, local_err = path.read_bytes(), None
+        except OSError as exc:
+            local, local_err = None, exc
+
+        def _from_local(source):
+            if local is None:
+                raise local_err
+            return local, source
+
+        if self.entries is None:
+            return _from_local("local")
+        entry = self.entries.get(rel)
+        if entry is None:
+            return _from_local("local-only")
+        etag, size = entry
+        if (local is not None and size == len(local)
+                and hashlib.md5(local).hexdigest() == etag.strip('"')):
+            return local, "same"
+        try:
+            store = self._fetch(path)
+        except FileNotFoundError:
+            return (local, "local-only") if local is not None else (None, "store-unserved")
+        except Exception:  # noqa: BLE001 -- keep the copy we have; the entry says so
+            return (local, "local-fallback") if local is not None else (None, "store-failed")
+        if local is None:
+            return store, "store"
+        if local == store:
+            return local, "same"
+        if local.startswith(store):
+            return local, "local-ahead"
+        return store, "store"
+
+
+def _agent_store(root: Path, prefix: str, notes):
+    """The store view of an agent root, or None for world/ and meta/."""
+    if not prefix.startswith("agents/"):
+        return None
+    store = _AgentStore(root)
+    if store.error and notes is not None:
+        notes.setdefault("agent_store_errors", {})[prefix] = store.error
+    return store
+
+
+def _agent_source_counts(entries) -> dict:
+    """{source: files} over the agent entries; an entry with no `source` key
+    read the same bytes as the store (or there is no store to differ from)."""
+    out = {}
+    for e in entries:
+        if e["path"].startswith("agents/") and "error" not in e:
+            s = e.get("source", "same")
+            out[s] = out.get(s, 0) + 1
+    return out
+
+
+def _note_skip(notes, arc: str, why: str) -> None:
+    """A store-listed agent key that yielded no bytes: named, never archived."""
+    if notes is not None:
+        notes.setdefault("store_skipped", []).append({"path": arc, "why": why})
+
+
+def _note_frozen(notes, arc: str) -> None:
+    """A machine-local file of an agent this box does not run: named, never archived."""
+    if notes is not None:
+        notes.setdefault("local_only_not_run_here", []).append(arc)
+
+
+RUN_HERE_DAYS_ENV = "COLD_SNAPSHOT_RUN_HERE_DAYS"
+DEFAULT_RUN_HERE_DAYS = 14.0
+LOCAL_LANE_DIR = "local"                 # <prefix>/local/<box>/<stamp>/, the tick's per-box marker beside it
+LOCAL_ARCHIVE_NAME = "machine-local.tar.gz"
+
+
+def box_name() -> str:
+    """This box as a key-safe string: MACHINE_ID (.env.local), else the hostname.
+
+    MACHINE_ID is what the own-cloud backend stamps on a runner claim and a lock
+    holder (`OwnCloudBackend.from_env` refuses to start without it), so it names
+    this box everywhere else too. The hostname covers a box that has none."""
+    raw = (os.environ.get("MACHINE_ID") or "").strip()
+    if not raw or raw.lower() == "unknown":
+        raw = socket.gethostname()
+    return re.sub(r"[^A-Za-z0-9._-]", "-", raw)[:64] or "unknown-box"
+
+
+def _run_here_days() -> float:
+    try:
+        v = float(os.environ.get(RUN_HERE_DAYS_ENV) or DEFAULT_RUN_HERE_DAYS)
+        return v if v > 0 else DEFAULT_RUN_HERE_DAYS
+    except ValueError:
+        return DEFAULT_RUN_HERE_DAYS
+
+
+def _agents_run_here(notes=None, now=None) -> set:
+    """The agents THIS box runs: those with a session dir written here within the last
+    COLD_SNAPSHOT_RUN_HERE_DAYS days.
+
+    An interactive, a reducer and a worker Body each keep their state in
+    agents/<name>/sessions/<sid>/, and an atomic rewrite there moves that dir's mtime.
+    `sessions/` is machine-local and no git or store copy of it reaches another box, so
+    the local disk is the authority for it: a box that never ran X has no session of X,
+    whatever git delivered. A directory's mtime moves on every create, rename and unlink
+    inside it, so the newest of the sessions dir and its direct children is the signal.
+    The names are recorded in `notes["agents_run_here"]` for the receipt."""
+    horizon = (time.time() if now is None else now) - _run_here_days() * 86400
+    out = set()
+    for root, prefix in _roots():
+        if not prefix.startswith("agents/"):
+            continue
+        sdir = root / SESSIONS_DIRNAME
+        try:
+            newest = sdir.stat().st_mtime
+        except OSError:
+            continue
+        try:
+            with os.scandir(sdir) as it:
+                for ent in it:
+                    try:
+                        newest = max(newest, ent.stat().st_mtime)
+                    except OSError:
+                        continue  # an entry that vanished mid-scan says nothing either way
+        except OSError:
+            pass  # the dir's own mtime stands
+        if newest >= horizon:
+            out.add(root.name)
+    if notes is not None:
+        notes["agents_run_here"] = sorted(out)
+    return out
+
+
+def _machine_local_fn():
+    """The backend's own machine-local classifier, or None when it has none.
+
+    `OwnCloudBackend._machine_local(path)` is the sync's exclusion policy applied to one
+    path, so what this module calls machine-local is by construction what the sync never
+    pushes. A backend without it (LocalBackend: the files ARE the store) has no
+    machine-local class here: the fleet lane then archives as before and the local lane
+    has nothing to archive."""
+    try:
+        from storage_backend import get_backend
+        return getattr(get_backend(), "_machine_local", None)
+    except Exception:  # noqa: BLE001 -- no classifier: the fleet lane archives as before
+        return None
+
+
+def _skip_for_lane(root: Path, prefix: str, arc: str, path: Path, ml, run_here,
+                   local_only: bool, notes) -> bool:
+    """True when the machine-local rules leave `path` out of this lane (F1, module docstring).
+
+    fleet lane: a machine-local agent file of an agent this box does not run is a FROZEN
+                copy: named in the notes and never archived. Everything else is archived
+                as before.
+    local lane: only the machine-local files of the agents this box runs."""
+    if not prefix.startswith("agents/") or ml is None:
+        return local_only
+    mine = root.name in run_here
+    if local_only:
+        return not (mine and ml(path))
+    if not mine and ml(path):
+        _note_frozen(notes, arc)
+        return True
+    return False
+
+
+def build_manifest(include_archives: bool = False, notes=None, local_only: bool = False):
     """Enumerate what WOULD be archived, with per-file sha256.
 
     The enumeration is the integrity baseline (archive-before-delete.md step 1),
@@ -339,31 +677,51 @@ def build_manifest(include_archives: bool = False):
     """
     entries = []
     total = 0
+    run_here, ml = _agents_run_here(notes), _machine_local_fn()
     for root, prefix in _roots():
-        for path, rel in _iter_precious(root, include_archives):
-            if _is_archive(rel):
+        if local_only and not (prefix.startswith("agents/") and root.name in run_here):
+            continue  # the local lane reads only the agents this box runs
+        store = None if local_only else _agent_store(root, prefix, notes)
+        # Agent dirs hold class (ii) stores, archives included (module docstring);
+        # the rolled-off tails the marker exists for are world/meta's.
+        inc = include_archives or prefix.startswith("agents/")
+        for path, rel in _iter_precious(root, inc, store.store_only() if store else ()):
+            if _skip_for_lane(root, prefix, f"{prefix}/{rel}", path, ml, run_here,
+                              local_only, notes):
+                continue
+            if (store is None or store.entries is None) and _is_archive(rel) and not local_only:
                 # The eager pull never re-pulls an archive, so snapshot the
                 # store copy, not a stale mirror ().
                 from _fresh_read import refresh_for_read
                 refresh_for_read(path, label="cold-snapshot")
             try:
-                data = path.read_bytes()
+                data, source = (store.read(path, rel) if store
+                                else (path.read_bytes(), "local"))
             except OSError as exc:  # unreadable file is a reported gap, not a crash
                 entries.append({"path": f"{prefix}/{rel}", "error": str(exc)})
                 continue
-            entries.append({
+            if data is None:  # the store lists it and yields no bytes: named, not archived
+                _note_skip(notes, f"{prefix}/{rel}", source)
+                continue
+            entry = {
                 "path": f"{prefix}/{rel}",
                 "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
-            })
+            }
+            if source not in ("same", "local"):
+                entry["source"] = source
+            entries.append(entry)
             total += len(data)
     return entries, total
 
 
-def build_snapshot(include_archives: bool = False):
+def build_snapshot(include_archives: bool = False, notes=None, local_only: bool = False):
     """ONE walk: read each file ONCE, hash those bytes, tar those same bytes.
 
     Returns (entries, total_bytes, tar_gz_blob).
+
+    `local_only` builds the per-box lane (module docstring, F1): only the machine-local
+    files of the agents this box runs, read from the local disk with no store listing.
 
     THE SINGLE WALK IS THE CORRECTNESS PROPERTY, not an optimization. The first
     version of this module hashed in `build_manifest` and then re-read every file
@@ -389,21 +747,38 @@ def build_snapshot(include_archives: bool = False):
     buf = io.BytesIO()
     entries = []
     total = 0
+    run_here, ml = _agents_run_here(notes), _machine_local_fn()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for root, prefix in _roots():
-            for path, rel in _iter_precious(root, include_archives):
+            if local_only and not (prefix.startswith("agents/") and root.name in run_here):
+                continue  # the local lane reads only the agents this box runs
+            store = None if local_only else _agent_store(root, prefix, notes)
+            inc = include_archives or prefix.startswith("agents/")
+            for path, rel in _iter_precious(root, inc, store.store_only() if store else ()):
                 arc = f"{prefix}/{rel}"
+                if _skip_for_lane(root, prefix, arc, path, ml, run_here, local_only, notes):
+                    continue
                 try:
-                    data = path.read_bytes()
-                    mtime = int(path.stat().st_mtime)
+                    data, source = (store.read(path, rel) if store
+                                    else (path.read_bytes(), "local"))
                 except OSError as exc:  # reported gap, not a crash or a silent drop
                     entries.append({"path": arc, "error": str(exc)})
                     continue
-                entries.append({
+                if data is None:  # the store lists it and yields no bytes: named, not archived
+                    _note_skip(notes, arc, source)
+                    continue
+                try:
+                    mtime = int(path.stat().st_mtime)
+                except OSError:  # a file only the store holds has no local mtime
+                    mtime = int(time.time())
+                entry = {
                     "path": arc,
                     "bytes": len(data),
                     "sha256": hashlib.sha256(data).hexdigest(),
-                })
+                }
+                if source not in ("same", "local"):
+                    entry["source"] = source
+                entries.append(entry)
                 total += len(data)
                 info = tarfile.TarInfo(name=arc)
                 info.size = len(data)
@@ -424,6 +799,10 @@ def main() -> int:
     ap.add_argument("--include-archives", action="store_true",
                     help="also archive rolled-off audit tails (~20x the bytes; "
                          "see _ARCHIVE_MARKERS for why they are off by default)")
+    ap.add_argument("--local-only", action="store_true",
+                    help="archive ONLY the machine-local agent files of the agents this "
+                         "box runs, under a per-box key (g-115-16885 F1): no store "
+                         "listing, no world/ or meta/")
     ap.add_argument("--output", choices=("text", "json"), default="text")
     args = ap.parse_args()
 
@@ -472,14 +851,15 @@ def main() -> int:
                               "target": target}, indent=2))
         return 0
 
+    notes = {}  # what the walk could not ask (agent_store_errors); printed and receipted
     if args.dry_run:
         # Enumerate only -- no archive is produced, so there is nothing for the
         # manifest to be consistent WITH and the cheaper hash-only walk is right.
-        entries, total = build_manifest(args.include_archives)
+        entries, total = build_manifest(args.include_archives, notes, args.local_only)
         blob = None
     else:
         started = time.monotonic()
-        entries, total, blob = build_snapshot(args.include_archives)
+        entries, total, blob = build_snapshot(args.include_archives, notes, args.local_only)
         # Phase lines on stderr: a run killed by the tick's time bound prints no
         # JSON, so these are what says which phase it died in ().
         print(f"[cold-snapshot] built {len(entries)} entries, {total} source bytes "
@@ -496,6 +876,35 @@ def main() -> int:
         "dry_run": bool(args.dry_run),
         "target": target,
     }
+    box = box_name()
+    result["lane"] = "machine-local" if args.local_only else "fleet"
+    result["box"] = box
+    result["agents_run_here"] = notes.get("agents_run_here", [])
+    if notes.get("local_only_not_run_here"):
+        result["local_only_not_run_here"] = len(notes["local_only_not_run_here"])
+    agent_sources = _agent_source_counts(entries)
+    if agent_sources:
+        result["agent_sources"] = agent_sources
+    if notes.get("agent_store_errors"):
+        result["agent_store_errors"] = notes["agent_store_errors"]
+    # An agent file archived from a local copy because the store could not be
+    # asked is the silent-staleness this walk exists to remove, so it is loud:
+    # the verdict below stops reading ok, and the tick files an Investigate.
+    skipped = notes.get("store_skipped", [])
+    skip_counts = {}
+    for s in skipped:
+        skip_counts[s["why"]] = skip_counts.get(s["why"], 0) + 1
+    if skip_counts:
+        result["store_skipped"] = skip_counts
+    degraded = (bool(notes.get("agent_store_errors")) or bool(agent_sources.get("local-fallback"))
+                or bool(skip_counts.get("store-failed")))
+    if degraded:
+        print(f"[cold-snapshot] DEGRADED: {len(notes.get('agent_store_errors') or {})} agent "
+              f"listing(s) and {agent_sources.get('local-fallback', 0)} agent read(s) failed, "
+              f"{skip_counts.get('store-failed', 0)} store-only file(s) could not be read; "
+              "a file with a local copy was archived from it, which for an agent this box "
+              "does not run can be hours behind the store, and the rest are missing",
+              file=sys.stderr, flush=True)
 
     if args.dry_run:
         result["verdict"] = "dry-run"
@@ -513,8 +922,24 @@ def main() -> int:
         _emit(result, args.output, entries)
         return 0
 
-    base = f"{backend._customer_prefix()}{backend.env_id}/{args.prefix}/{stamp}"
-    archive_key, receipt_key = f"{base}/world-meta.tar.gz", f"{base}/receipt.json"
+    if args.local_only and not ok and not failed:
+        # A box that runs no agent, or runs one with no machine-local file: there is
+        # nothing to land, and the verdict says so rather than uploading an empty archive.
+        result.pop("archive_bytes", None)
+        result.pop("archive_sha256", None)
+        result["verdict"] = "nothing-to-archive"
+        _emit(result, args.output, entries)
+        return 0
+
+    if args.local_only:
+        # PER BOX: these files exist only on the boxes that write them, so the key names
+        # the box and every box that runs an agent lands its own (module docstring, F1).
+        base = (f"{backend._customer_prefix()}{backend.env_id}/{args.prefix}/"
+                f"{LOCAL_LANE_DIR}/{box}/{stamp}")
+        archive_key, receipt_key = f"{base}/{LOCAL_ARCHIVE_NAME}", f"{base}/receipt.json"
+    else:
+        base = f"{backend._customer_prefix()}{backend.env_id}/{args.prefix}/{stamp}"
+        archive_key, receipt_key = f"{base}/world-meta.tar.gz", f"{base}/receipt.json"
 
     receipt = {
         "created_at": datetime.now().isoformat(timespec="seconds"),
@@ -537,9 +962,19 @@ def main() -> int:
         "file_count": len(ok),
         "source_bytes": total,
         "unreadable": failed,
+        "agent_sources": agent_sources,
+        "agent_store_errors": notes.get("agent_store_errors", {}),
+        "store_skipped": skipped,
+        "lane": result["lane"],
+        "box": box,
+        "agents_run_here": notes.get("agents_run_here", []),
+        "local_only_not_run_here": notes.get("local_only_not_run_here", []),
         "restore": [
             "aws s3 cp s3://<bucket>/<archive_key> ./world-meta.tar.gz",
             "tar -tzf world-meta.tar.gz   # inspect BEFORE extracting",
+            "Members are ordered agents/, then meta/, then world/: a reader that "
+            "stops after its last wanted agent member (tarfile mode r|gz) streams "
+            "only the head of the archive. Do not extract all of it to reach one agent.",
             "Extract to a SCRATCH dir and diff against live before copying back.",
         ],
         "do_not_restore_into": (
@@ -550,6 +985,23 @@ def main() -> int:
         ),
         "manifest": entries,
     }
+    if args.local_only:
+        receipt["why"] = (
+            "agent files the sync classes machine-local (the per-agent changelog above "
+            "all) never reach the store, and once the loop-written stores leave git "
+            "(g-115-16885 step 4) nothing else carries them off the box: this archive is "
+            "their off-box copy, taken on the box that WRITES them, for the agents that "
+            "box runs."
+        )
+        receipt["restore"] = [
+            "aws s3 cp s3://<bucket>/<archive_key> ./machine-local.tar.gz",
+            "tar -tzf machine-local.tar.gz   # inspect BEFORE extracting",
+            "Members are agents/<agent>/<path>, for the agents named in `agents_run_here`, "
+            "taken on the box named in `box`. Another box's file of the same name is a "
+            "different ledger: do not merge them by name.",
+            "Extract to a SCRATCH dir and compare with the live file before copying "
+            "anything back.",
+        ]
 
     # Managed (multipart) upload: a single PutObject is capped at 5 GiB, and the
     # 2026-11-27 archive was already 4,335,499,967 bytes ().
@@ -572,9 +1024,15 @@ def main() -> int:
     result["remote_bytes"] = remote_bytes
     result["verified"] = remote_bytes == len(blob)
     result["verdict"] = "ok" if result["verified"] else "size-mismatch"
+    if degraded and result["verified"]:
+        # Landed, but not the snapshot the receipt promises for agent stores. A
+        # non-ok verdict is what makes the tick file an Investigate, and decide()
+        # does not re-fire on it, so a standing fault costs one finding a day and
+        # not a 4.8 GB upload a tick.
+        result["verdict"] = "degraded-agent-stores"
 
     _emit(result, args.output, entries)
-    return 0 if result["verified"] else 1
+    return 0 if result["verdict"] == "ok" else 1
 
 
 def _emit(result, fmt, entries):
@@ -585,6 +1043,29 @@ def _emit(result, fmt, entries):
         print(target_line(result["target"]))
     print(f"[cold-snapshot] {result['verdict']}: "
           f"{result['files']} files, {result['source_bytes'] / 1024 / 1024:.1f}MB source")
+    if result.get("lane") == "machine-local":
+        print(f"[cold-snapshot] machine-local lane, box {result.get('box')}, agents run here: "
+              + (", ".join(result.get("agents_run_here") or []) or "none"))
+    if result.get("local_only_not_run_here"):
+        print(f"[cold-snapshot] {result['local_only_not_run_here']} machine-local agent file(s) "
+              "of an agent this box does not run left out (frozen copies: the box that runs "
+              "the agent archives its own)")
+    if result.get("agent_sources"):
+        print("[cold-snapshot] agent files by source: "
+              + ", ".join(f"{k}={v}" for k, v in sorted(result["agent_sources"].items())))
+    if result.get("agent_store_errors"):
+        print("[cold-snapshot] WARNING agent store listing failed, local copies "
+              "archived instead: " + "; ".join(
+                  f"{k}: {v}" for k, v in sorted(result["agent_store_errors"].items())))
+    if (result.get("agent_sources") or {}).get("local-fallback"):
+        print(f"[cold-snapshot] WARNING {result['agent_sources']['local-fallback']} "
+              "agent file(s) could not be read from the store; the local copy was archived")
+    if result.get("store_skipped"):
+        print("[cold-snapshot] store-listed agent keys not archived: "
+              + ", ".join(f"{k}={v}" for k, v in sorted(result["store_skipped"].items())))
+        if result["store_skipped"].get("store-failed"):
+            print(f"[cold-snapshot] WARNING {result['store_skipped']['store-failed']} store-only "
+                  "agent file(s) could not be read from the store and are missing from the archive")
     if result.get("error"):
         print(f"[cold-snapshot] REFUSED: {result['error']}")
     if result.get("archive_bytes"):

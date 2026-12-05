@@ -108,6 +108,26 @@ All paths fail-open: any error prints to stderr and returns 0, because this
 runs inside productivity-check and must never abort loop continuation. (`--check`
 is the exception: it is not run inside the close, and its exit code is its answer.)
 
+THE PER-BOX LANE (--lane local, g-115-16885 F1)
+-----------------------------------------------
+Everything above is ONE claim per fleet per interval, which is right for the world, meta
+and agent-store snapshot: any box can take it. It is wrong for the files the sync classes
+machine-local (the per-agent changelog above all). They exist only on the box that writes
+them, so a snapshot taken on whichever box won the marker misses every other box's file and,
+once step 4 takes them out of git, archives frozen copies of them.
+
+`--lane local` is the same tick with a marker PER BOX (`<prefix>/local/<box>/_last-run.json`,
+beside that box's archives) that runs `cold-snapshot.sh --local-only`: the machine-local
+files of the agents THIS box runs, no store listing, no transcripts leg. The fleet lane's
+argv, marker, records and Investigate are unchanged. The local lane files its own
+Investigate per box (`drift_detected:cold-snapshot-tick:local:<box>`), so one lane's open
+goal cannot suppress the other's. A box that runs no agent records `nothing-to-archive`,
+which reads ok.
+
+Callers: iteration-close.sh runs it beside the fleet tick (the reducer's close). A worker box
+has no close, so it needs a world tick job (world-tick-jobs.md) that runs this command: until
+one exists a worker box's own ledgers have no cold copy.
+
 THE DETECTOR (g-115-6406): WHY decide() IS NOT ENOUGH
 -----------------------------------------------------
 decide() answers "should the tick fire now". It cannot answer "is the snapshot
@@ -253,8 +273,15 @@ def _backend():
     return _backend_with_reason()[0]
 
 
-def _marker_key(backend, prefix: str) -> str:
-    return f"{backend._customer_prefix()}{backend.env_id}/{prefix}/_last-run.json"
+def _marker_key(backend, prefix: str, lane: str = "fleet") -> str:
+    """The cadence marker's key. The fleet lane has ONE, beside the snapshots. The local
+    lane (machine-local agent files, g-115-16885 F1) has one PER BOX, beside that box's own
+    archives, because the files it protects exist only on that box."""
+    base = f"{backend._customer_prefix()}{backend.env_id}/{prefix}"
+    if lane == "local":
+        import cold_snapshot as cs
+        return f"{base}/{cs.LOCAL_LANE_DIR}/{cs.box_name()}/_last-run.json"
+    return f"{base}/_last-run.json"
 
 
 def _read_marker(backend, key: str):
@@ -292,6 +319,27 @@ def _write_marker(backend, key: str, payload: dict) -> None:
         Bucket=backend.bucket, Key=key,
         Body=json.dumps(payload, indent=2).encode("utf-8"),
     )
+
+
+def _lane(args) -> str:
+    """`local` for the per-box lane, else `fleet`. A caller that never set the flag is fleet."""
+    return "local" if getattr(args, "lane", "fleet") == "local" else "fleet"
+
+
+def _lane_fields(lane: str) -> dict:
+    """What a local-lane record adds to a fleet-lane one. Nothing for the fleet lane, so
+    its markers, claims and printed lines stay byte-identical."""
+    if lane != "local":
+        return {}
+    import cold_snapshot as cs
+    return {"lane": "local", "box": cs.box_name()}
+
+
+def _investigate_kwargs(lane: str) -> dict:
+    """The extra _file_investigate arguments of the local lane (none for the fleet lane)."""
+    if lane != "local":
+        return {}
+    return {"signal": f"{ORIGIN_SIGNAL}:local:{_lane_fields(lane)['box']}", "lane": "local"}
 
 
 def decide(age_seconds, body, interval_seconds: float, stuck_seconds: float) -> dict:
@@ -384,8 +432,8 @@ def _describe_read_error(exc) -> str:
     return type(exc).__name__ + (f":{code}" if code else "")
 
 
-def _recent_investigate_exists() -> bool:
-    """Suppress a duplicate tick Investigate.
+def _recent_investigate_exists(signal: str = ORIGIN_SIGNAL) -> bool:
+    """Suppress a duplicate tick Investigate (one per `signal`).
 
     Fails CLOSED (returns True) whenever the queues could not actually be READ,
     per guard-487: a swallowed error mapping to "no duplicate found" would
@@ -424,7 +472,7 @@ def _recent_investigate_exists() -> bool:
                     except json.JSONDecodeError:
                         continue    # one bad line is not a gate-disabling error
                     for g in asp.get("goals", []):
-                        if (g.get("origin_signal") or "") != ORIGIN_SIGNAL:
+                        if (g.get("origin_signal") or "") != signal:
                             continue
                         if g.get("status") in ("pending", "in-progress"):
                             return True
@@ -442,13 +490,17 @@ def _recent_investigate_exists() -> bool:
     return False if read_any else True
 
 
-def _file_investigate(reason: str, detail: str, headline: str = "") -> dict:
+def _file_investigate(reason: str, detail: str, headline: str = "",
+                      signal: str = ORIGIN_SIGNAL, lane: str = "fleet") -> dict:
     """File a deduped Investigate under  via aspirations-add-goal.sh.
 
     `headline` replaces the opening sentence for a caller that did not fire the
-    snapshot (the --check detector); the default describes a run that did.
+    snapshot (the --check detector); the default describes a run that did. The per-box
+    lane (g-115-16885 F1) files under its own `signal` and names its box, so one lane's
+    open goal never suppresses the other's.
     """
-    if _recent_investigate_exists():
+    if (_recent_investigate_exists() if signal == ORIGIN_SIGNAL
+            else _recent_investigate_exists(signal)):
         return {"filed": False, "suppressed": "recent-duplicate"}
     filer = os.environ.get("MIND_AGENT") or "<see description>"
     opening = headline or (f"cold-snapshot-tick.py ({filer}) fired the cold snapshot "
@@ -477,7 +529,7 @@ def _file_investigate(reason: str, detail: str, headline: str = "") -> dict:
         "priority": "MEDIUM",
         "participants": ["agent"],
         "category": "infrastructure",
-        "origin_signal": ORIGIN_SIGNAL,
+        "origin_signal": signal,
         "work_class": "framework",
         "intended_agent": "either",
         "tags": ["cold-snapshot", "backup-integrity", "cold-snapshot-tick"],
@@ -494,6 +546,18 @@ def _file_investigate(reason: str, detail: str, headline: str = "") -> dict:
             "exits 0 after a scheduled run has landed since the fix",
         ]},
     }
+    if lane == "local":
+        import cold_snapshot as cs
+        box = cs.box_name()
+        payload["title"] = payload["title"].replace(
+            "cold-snapshot tick", f"cold-snapshot tick (machine-local lane, box {box})", 1)
+        payload["description"] += (
+            f"\n\nLANE: this is the per-box lane for machine-local agent files "
+            f"(g-115-16885 F1), box {box}. It differs from the triage above in four "
+            f"ways: re-run with `bash core/scripts/cold-snapshot.sh --local-only --output "
+            f"json`; the marker is <env>/cold-snapshots/local/{box}/_last-run.json; read it "
+            f"with `py -3 core/scripts/cold-snapshot-tick.py --check --lane local`; and no "
+            f"transcripts leg runs in this lane.")
     try:
         from _runtime_bash import bash_cmd     # Windows-safe bash resolution (guard-580)
         script_path = (SCRIPT_DIR / "aspirations-add-goal.sh").as_posix()
@@ -546,7 +610,8 @@ def do_tick(args) -> int:
     backend = _backend()
     if backend is None:
         return 0                      # LocalBackend / no store — nothing to protect
-    key = _marker_key(backend, args.prefix)
+    lane = _lane(args)
+    key = _marker_key(backend, args.prefix, lane)
     interval = _hours_env("COLD_SNAPSHOT_INTERVAL_HOURS", DEFAULT_INTERVAL_HOURS) * 3600
     stuck = _hours_env("COLD_SNAPSHOT_STUCK_HOURS", DEFAULT_STUCK_HOURS) * 3600
 
@@ -555,7 +620,7 @@ def do_tick(args) -> int:
 
     if args.dry_run:
         print(json.dumps({"op": "cold-snapshot-tick", "marker_key": key,
-                          "dry_run": True, **verdict}))
+                          "dry_run": True, **verdict, **_lane_fields(lane)}))
         return 0
     if not verdict["due"]:
         return 0                      # quiet on the common case (every iteration)
@@ -565,6 +630,7 @@ def do_tick(args) -> int:
             "a stuck claim",
             f"the previous claim was still marked status=running after "
             f"{(age or 0) / 3600:.1f}h, so that run died before recording a verdict",
+            **_investigate_kwargs(lane),
         )
 
     # CLAIM before running — this write is what makes every other box's next
@@ -575,6 +641,7 @@ def do_tick(args) -> int:
         "claimed_by_agent": os.environ.get("MIND_AGENT") or "unknown",
         "claimed_by_env": backend.env_id,
         "reason": verdict["reason"],
+        **_lane_fields(lane),
     })
 
     RUN_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -588,9 +655,10 @@ def do_tick(args) -> int:
         kwargs["start_new_session"] = True
     subprocess.Popen(
         [sys.executable, str(SCRIPT_DIR / "cold-snapshot-tick.py"),
-         "--run", "--prefix", args.prefix], **kwargs)
+         "--run", "--prefix", args.prefix,
+         *(["--lane", "local"] if lane == "local" else [])], **kwargs)
     print(json.dumps({"op": "cold-snapshot-tick", "spawned": True,
-                      "marker_key": key, **verdict}))
+                      "marker_key": key, **verdict, **_lane_fields(lane)}))
     return 0
 
 
@@ -608,6 +676,7 @@ def do_check(args) -> int:
         stuck_h = _hours_env("COLD_SNAPSHOT_STUCK_HOURS", DEFAULT_STUCK_HOURS)
         overdue_h = _hours_env("COLD_SNAPSHOT_OVERDUE_HOURS",
                                interval_h * DEFAULT_OVERDUE_FACTOR)
+        lane = _lane(args)
         backend, why = _backend_with_reason()
         age = body = read_error = None
         if backend is None and why is None:
@@ -619,7 +688,7 @@ def do_check(args) -> int:
                 read_error = why
             else:
                 try:
-                    age, body = _read_marker(backend, _marker_key(backend, args.prefix))
+                    age, body = _read_marker(backend, _marker_key(backend, args.prefix, lane))
                 except Exception as exc:
                     read_error = _describe_read_error(exc)
             verdict = assess(age, body, interval_h * 3600, stuck_h * 3600,
@@ -631,14 +700,17 @@ def do_check(args) -> int:
                "marker_status": (body or {}).get("status"),
                "marker_verdict": (body or {}).get("verdict"),
                "finished_at": (body or {}).get("finished_at"),
-               "claimed_by_agent": (body or {}).get("claimed_by_agent")}
+               "claimed_by_agent": (body or {}).get("claimed_by_agent"),
+               **_lane_fields(lane)}
         if args.file and not verdict["healthy"]:
             filer = os.environ.get("MIND_AGENT") or "unknown"
             out["filed"] = _file_investigate(
                 _STATE_PHRASE[verdict["state"]], verdict["detail"],
-                headline=(f"cold-snapshot-tick.py --check ({filer}) read the shared "
+                headline=(f"cold-snapshot-tick.py --check ({filer}) read the "
+                          f"{'per-box' if lane == 'local' else 'shared'} "
                           f"cadence marker and the cold snapshot is not on cadence "
-                          f"({verdict['state']})."))
+                          f"({verdict['state']})."),
+                **_investigate_kwargs(lane))
         print(json.dumps(out))
         return 0 if verdict["healthy"] else 1
     except Exception as exc:
@@ -699,12 +771,14 @@ def do_run(args) -> int:
     """Execute the snapshot AND the transcripts DR copy, recording both verdicts
     in the shared marker."""
     from _runtime_bash import bash_cmd
+    lane = _lane(args)
     script_path = (SCRIPT_DIR / "cold-snapshot.sh").as_posix()
     started = _now_utc().isoformat(timespec="seconds")
     result_json, verdict, detail = {}, "error", ""
     try:
         proc = subprocess.run(
-            bash_cmd(script_path, "--output", "json"),
+            bash_cmd(script_path, *(["--local-only"] if lane == "local" else []),
+                     "--output", "json"),
             capture_output=True, text=True, timeout=3600, cwd=str(PROJECT_ROOT),
         )
         try:
@@ -725,14 +799,17 @@ def do_run(args) -> int:
 
     # `skipped-local-backend` is a correct no-op, not a failure. Everything else
     # that is not `ok` means the archive may not have landed.
-    ok = verdict in ("ok", "skipped-local-backend")
+    ok = verdict in ("ok", "skipped-local-backend") or (
+        lane == "local" and verdict == "nothing-to-archive")
 
-    tr = _transcripts_leg()
+    # The transcripts copy is the fleet lane's second leg: the per-box lane carries none.
+    tr = (_transcripts_leg() if lane == "fleet" else
+          {"verdict": "not-run", "ok": True, "detail": "", "copied": None, "copied_gib": None})
 
     backend = _backend()
     if backend is not None:
         try:
-            _write_marker(backend, _marker_key(backend, args.prefix), {
+            marker = {
                 "status": "ok" if ok else "failed",
                 "claimed_at": started,
                 "finished_at": _now_utc().isoformat(timespec="seconds"),
@@ -745,7 +822,13 @@ def do_run(args) -> int:
                 "transcripts_verdict": tr["verdict"],
                 "transcripts_copied": tr.get("copied"),
                 "transcripts_gib": tr.get("copied_gib"),
-            })
+            }
+            if lane == "local":
+                for k in ("transcripts_verdict", "transcripts_copied", "transcripts_gib"):
+                    marker.pop(k, None)
+                marker.update(_lane_fields(lane),
+                              agents_run_here=result_json.get("agents_run_here"))
+            _write_marker(backend, _marker_key(backend, args.prefix, lane), marker)
         except Exception as exc:
             print(f"[cold-snapshot-tick] marker write failed: {exc}", file=sys.stderr)
 
@@ -759,12 +842,12 @@ def do_run(args) -> int:
         _file_investigate(
             "; ".join(failed_legs),
             "\n".join(x for x in (detail, tr.get("detail")) if x)
-            or "no detail captured")
+            or "no detail captured", **_investigate_kwargs(lane))
     print(json.dumps({"op": "cold-snapshot-run", "verdict": verdict,
                       "archive_key": result_json.get("archive_key"),
                       "file_count": result_json.get("files"),
                       "transcripts_verdict": tr["verdict"],
-                      "transcripts_copied": tr.get("copied")}))
+                      "transcripts_copied": tr.get("copied"), **_lane_fields(lane)}))
     return 0
 
 
@@ -783,6 +866,9 @@ def main() -> int:
                     help="with --check: file the deduped Investigate when not healthy")
     ap.add_argument("--prefix", default=DEFAULT_PREFIX,
                     help=f"key prefix under the env root (default: {DEFAULT_PREFIX})")
+    ap.add_argument("--lane", choices=("fleet", "local"), default="fleet",
+                    help="fleet: the one fleet-wide snapshot (default). local: this box's "
+                         "machine-local agent files, claimed per box (g-115-16885 F1)")
     args = ap.parse_args()
     if args.check:
         # Outside the fail-open net below: the exit code IS the answer here.

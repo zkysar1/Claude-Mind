@@ -4,6 +4,7 @@
 #
 #   bash core/scripts/lane-trace.sh --goal <id> --verdict <V> --eligible <N> --why "<reason>" [--dry-run]
 #   bash core/scripts/lane-trace.sh --advisory --goal-file -     # claim JSON on stdin; always exits 0
+#   bash core/scripts/lane-trace.sh --hold --goal <id> [--override-reason R]   # exit 10 holds a claim
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null

@@ -133,7 +133,7 @@ total = owned_by_open + excluded_exempt_under_cap
   `est_tokens < distill_token_cap`, not `<=`. A distill exemption speaks to the
   wrong action for a node too big to Read (the crit3 note in
   `get_distill_candidates`), so it is honoured only while below the cap. est
-  runs high by up to ~5.7% (READ-SITE CAVEAT at `CHARS_PER_TOKEN`), so the cap
+  runs high by up to ~13.5% (READ-SITE CAVEAT at `CHARS_PER_TOKEN`), so the cap
   itself and the unknown band above it stay counted.
 - A `large_mediocre` row, whatever its size: it is no read-cap row, and all of
   them sit below the cap, so labelling them would silently remove every one from

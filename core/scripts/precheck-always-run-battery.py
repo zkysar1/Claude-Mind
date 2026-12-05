@@ -191,7 +191,11 @@ def _inbox_alert_age_holding(payload):
 def _user_blocker_holding(payload):
     """`all_clear` is `due and not batch`, so it reads False for the whole of every window
     in which no digest is owed (guard-4620). Holding when the schedule was read, says no
-    digest is due, and no row would escalate or has failed."""
+    digest is due, and no row would escalate or has failed. A scan failure
+    (`population_complete` is False) is a finding needing disposition, so it
+    never counts as a design holding (g-353-103)."""
+    if payload.get("population_complete") is False:
+        return None
     sched = payload.get("schedule")
     if (not isinstance(sched, dict) or sched.get("read_ok") is not True
             or sched.get("due") is not False):
@@ -295,7 +299,7 @@ LANES = (
         # This lane reports health as a POSITIVE flag rather than a count, so the
         # finding is all_clear == False. Reading `eligible` instead would fire on
         # every iteration: eligible counts rows in scope, not rows needing action.
-        "finds": {"counts": (), "lists": (), "false": ("all_clear",)},
+        "finds": {"counts": (), "lists": (), "false": ("all_clear", "population_complete")},
         "holding": _user_blocker_holding,
         # . The verdict stands for a whole digest window, so what the next
         # entry must tell apart is the schedule and the sweep's actions: `fp_view` keeps

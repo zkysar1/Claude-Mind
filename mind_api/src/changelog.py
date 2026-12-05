@@ -7,7 +7,7 @@ Schema (one JSONL line per write to base_dir/changelog.jsonl):
     {
       "timestamp": "<local ISO, second precision>",
       "agent": "<X-Mind-Agent value or 'system'>",
-      "file": "<path relative to base_dir, or absolute if not relative>",
+      "file": "<path relative to base_dir with forward slashes, or absolute if not relative>",
       "action": "create" | "edit" | "delete" | "restore",
       "summary": "<one-line description>",
       "lines_changed": <int>,
@@ -21,9 +21,10 @@ from pathlib import Path
 
 from . import file_locks
 
-# file_locks puts core/scripts on sys.path. _fileops owns the one scratch predicate, so this twin
-# imports it rather than restating it (, rb-3733: a restated mirror rots).
-from _fileops import is_session_scratch_path  # noqa: E402
+# file_locks puts core/scripts on sys.path. _fileops owns the one scratch predicate and the one spelling of a
+# row's file field, so this twin imports them rather than restating them (, , rb-3733: a
+# restated mirror rots).
+from _fileops import changelog_rel_path, is_session_scratch_path  # noqa: E402
 
 
 def append(base_dir: Path, agent_name: str, file_path: Path,
@@ -46,10 +47,7 @@ def append(base_dir: Path, agent_name: str, file_path: Path,
     base_dir = Path(base_dir)
     changelog = base_dir / "changelog.jsonl"
 
-    try:
-        rel_path = str(Path(file_path).resolve().relative_to(base_dir.resolve()))
-    except ValueError:
-        rel_path = str(file_path)
+    rel_path = changelog_rel_path(base_dir.resolve(), file_path)
 
     if is_session_scratch_path(rel_path):
         return

@@ -20,6 +20,12 @@ sandbox world, never a re-implementation:
      not the failures, so a Layer A crash (a traceback, which matches nothing)
      reaches the model too.
   D. THE HOOK STILL NEVER BLOCKS -- rc 0 on every path (guard-141).
+  E. A SKIPPED INDEX BUMP IS ANNOUNCED (g-115-5613) -- Layer A matches the virtual path
+     against each node's `file:` exactly, and a miss used to leave the index row stale
+     with no word said. Run directly (a hand re-run can hand it any path form) it prints
+     one line per cause, because an unmatched path and an unreadable index have different
+     remedies. Through the wrapper, a path its substring gate passes but no `file:` equals
+     must reach the model too.
 
 Whether Claude Code DELIVERS the payload cannot be tested here. It is measured
 by a live probe and recorded on g-115-7867.
@@ -29,6 +35,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -189,3 +197,93 @@ def test_layer_a_crash_traceback_is_surfaced(tmp_path):
     ctx = _context(_hook(node, env))
     assert ctx is not None, "a crashed Layer A reached nobody"
     assert "UnicodeDecodeError" in ctx, ctx
+
+
+# ------------------------------------ E. a skipped index bump is announced
+#
+# Layer A matches the virtual path against each node's `file:` EXACTLY. A miss used to say
+# nothing: the node was synced, the index row kept its old last_updated, and the summary
+# line merely lacked its check mark (). The skip is announced now, once, and the
+# wording says which cause it was.
+
+NOT_BUMPED = "_tree.yaml NOT bumped"        # what the skip line says, whatever the cause
+
+
+def _layer_a(node, env, virtual):
+    """Layer A run directly, as a hand re-run does. The wrapper only ever hands it the
+    registered form, so the other forms are reachable no other way."""
+    return subprocess.run(
+        [sys.executable, str(LAYER_A), "--file", str(node), "--virtual-path", virtual],
+        capture_output=True, encoding="utf-8", errors="replace",
+        env=dict(env, MIND_SID=SID, MIND_AGENT=""), timeout=60)
+
+
+def _skip_lines(stderr):
+    return [ln for ln in stderr.splitlines() if NOT_BUMPED in ln]
+
+
+@pytest.mark.parametrize("form", ["absolute", "dot-slash", "backslash", "tree-relative"])
+def test_index_bump_unmatched_path_form_is_announced(tmp_path, form):
+    node, tree_yaml, env = _world(tmp_path, HEALTHY.encode("utf-8"))
+    virtual = {"absolute": str(node), "dot-slash": "./" + VIRTUAL,
+               "backslash": VIRTUAL.replace("/", "\\"), "tree-relative": NODE_REL}[form]
+    index_before = tree_yaml.read_bytes()
+    r = _layer_a(node, env, virtual)
+    assert r.returncode == 0, r.stderr                       # advisory: never blocks
+    lines = _skip_lines(r.stderr)
+    assert len(lines) == 1, "want one skip line naming %r, stderr was: %r" % (virtual, r.stderr)
+    assert lines[0].startswith("FRONT-MATTER-SYNC: " + virtual + " "), lines[0]
+    assert "no node has this exact path" in lines[0], lines[0]
+    # The wrapper drops a line shaped like the routine summary, so this one must not be.
+    assert "last_updated" + chr(0x2192) not in lines[0], lines[0]
+    # What the line says is true: the node was synced and the index was left alone.
+    assert STALE not in node.read_text(encoding="utf-8")
+    assert tree_yaml.read_bytes() == index_before
+
+
+def test_index_bump_registered_form_is_not_announced(tmp_path):
+    """The control: the same sandbox with the registered form bumps the index, so the skip
+    line is a verdict on the path and not something Layer A always prints."""
+    node, tree_yaml, env = _world(tmp_path, HEALTHY.encode("utf-8"))
+    r = _layer_a(node, env, VIRTUAL)
+    assert r.returncode == 0, r.stderr
+    assert NOT_BUMPED not in r.stderr, r.stderr
+    assert "_tree.yaml[demo-node]" + chr(0x2713) in r.stderr, r.stderr   # the bump ran
+    assert STALE not in tree_yaml.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", ["missing", "unparseable"])
+def test_index_bump_unreadable_index_is_announced_apart(tmp_path, state):
+    """An index that was never read is not an unmatched path. The remedies differ, so the
+    wording must: one message for both would send the reader the wrong way."""
+    node, tree_yaml, env = _world(tmp_path, HEALTHY.encode("utf-8"))
+    if state == "missing":
+        tree_yaml.unlink()
+    else:
+        tree_yaml.write_text("nodes: [unclosed\n", encoding="utf-8")
+    r = _layer_a(node, env, VIRTUAL)
+    assert r.returncode == 0, r.stderr
+    lines = _skip_lines(r.stderr)
+    assert len(lines) == 1, "want one skip line, stderr was: %r" % r.stderr
+    assert lines[0].startswith("FRONT-MATTER-SYNC: " + VIRTUAL + " "), lines[0]
+    assert "no node was looked up" in lines[0], lines[0]
+    assert "no node has this exact path" not in lines[0], lines[0]
+    assert STALE not in node.read_text(encoding="utf-8")      # the node was still synced
+
+
+def test_index_bump_skip_reaches_the_model_through_the_hook(tmp_path):
+    """The wrapper's gate is a substring grep, so a path the index mentions only in a
+    summary passes it and then misses Layer A's exact `file:` match. Before g-115-5613
+    nothing said so at the edit."""
+    node, tree_yaml, env = _world(tmp_path, HEALTHY.encode("utf-8"))
+    tree_yaml.write_text(
+        "last_updated: '%s'\nnodes:\n  demo-node:\n"
+        "    file: world/knowledge/tree/system/moved/demo-node.md\n"
+        "    summary: 'was %s before the regroup'\n"
+        "    last_updated: '%s'\n" % (STALE, VIRTUAL, STALE), encoding="utf-8")
+    index_before = tree_yaml.read_bytes()
+    ctx = _context(_hook(node, env))
+    assert ctx is not None, "a skipped index bump reached nobody -- the silent defect"
+    assert NOT_BUMPED in ctx and VIRTUAL in ctx, ctx
+    assert STALE not in node.read_text(encoding="utf-8")      # the node was synced
+    assert tree_yaml.read_bytes() == index_before             # and the index was not

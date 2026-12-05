@@ -52,6 +52,18 @@ The write side of a scheduler needs a scheduled consumer, a size and rate policy
 Here those are the two callers, the ledger bound with the interval and timeout limits, and the summary line. Fleet-wide
 exclusion, retry and backoff stay out until a job proves it needs them, and each would belong to that job.
 
+## Why one cron line is allowed for a leased job, and nothing wider
+
+The loop callers give the tick the cadence of the loops. Measured over 48 h (g-370-12149), the gap between one box's ticks of a leased job had a median of 29 to 66 minutes
+on three boxes, and the lease holder keeps the job between its own ticks, so no number of ticking boxes brings a step that falls due to a post within 20 minutes.
+Two steady-cadence options sat inside the framework: a resident runner the job spawns for the length of its lease, and a cron line on the tick. The runner hands over at
+the end of its lease and leaves a gap until some loop ticks again, which every step falling due in the gap pays; the cron line costs what guard-7851 names, a scheduler entry
+configured by hand that outlives the agents it serves.
+
+That cost is bounded here: the line starts the registry's tick and no other command, runs as the agent the registry's filter names (so on a box without that agent it
+starts nothing), exists on one box, and leaves the loop callers in place as the fallback, so its loss returns the old cadence and is not an outage. A line for a job that
+holds no lease, or on every box, is not bounded that way and is not covered.
+
 ## Cross-references
 
 - `core/config/rationale/commons-lane-tick.md` — the sibling tick whose shape this follows (stamp first, detached run, fail-open).

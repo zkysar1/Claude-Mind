@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
+import re
 import socket
 import time
 from pathlib import Path
@@ -130,7 +131,7 @@ def write_pid_and_port_atomic(project_root: Path, pid: int, port: int,
     # : the host marker goes BEFORE the pid, like the parent pid: by the time the
     # pid is published (and is_daemon_alive starts returning True) the file saying whose
     # pid it is is already on disk, so no reader sees a pid without its owner.
-    _atomic_write_text(host_file(project_root), f"{local_host_id()}\n")
+    _atomic_write_text(host_file(project_root), f"{local_host_id(project_root)}\n")
     _atomic_write_text(pid_file(project_root), f"{pid}\n")
 
 
@@ -141,9 +142,40 @@ def write_pid_and_port_atomic(project_root: Path, pid: int, port: int,
 HOST_HOLD_SECONDS = 120
 
 
-def local_host_id() -> str:
-    """This host as daemon.host records it: the kernel nodename, lowercased."""
-    return socket.gethostname().strip().lower()
+# A WSL guest answers to the nodename of the Windows host it runs on. daemon.host tells the two
+# apart (local_host_id), but only where they can share a directory: a Windows drive mounted into
+# the guest, /mnt/c/... or /mnt/d/...
+_WINDOWS_DRIVE_MOUNT = re.compile(r"^/mnt/[a-z]/", re.IGNORECASE)
+
+
+def _is_wsl_guest() -> bool:
+    """True inside a WSL guest: its kernel release names Microsoft ("microsoft-standard-WSL2",
+    "Microsoft" on WSL1). os.uname does not exist on native Windows."""
+    uname = getattr(os, "uname", None)
+    return uname is not None and "microsoft" in uname().release.lower()
+
+
+def _on_windows_drive(path: "str | Path") -> bool:
+    """True for a path on a Windows drive mounted into a WSL guest. The path is tested as given, like
+    _dhh_windows_drive_path in core/scripts/_daemon_host_hold.sh, which test_daemon_foreign_host_hold pins to this."""
+    return _WINDOWS_DRIVE_MOUNT.match(str(path).replace("\\", "/")) is not None
+
+
+def local_host_id(project_root: Path) -> str:
+    """This host as daemon.host records it: the kernel nodename, lowercased.
+
+    A WSL guest has its Windows host's nodename but its own pid table and its own loopback: a native
+    daemon's pid names nothing in the guest and its port refuses, so a launcher run in the guest read
+    a live native daemon as dead and removed its files (measured 2026-12-02). The guest therefore
+    counts as ANOTHER host, "<nodename>+wsl" ("+" is never part of a hostname), wherever the runtime
+    dir is on a Windows drive: the one place a native process can be working in the same directory. A
+    guest whose state is on its own filesystem is alone there and keeps the bare name, so a box that
+    lives wholly in WSL is unchanged. _daemon_host_hold.sh computes the same string for the launchers.
+    """
+    name = socket.gethostname().strip().lower()
+    if _is_wsl_guest() and _on_windows_drive(runtime_dir(project_root)):
+        return name + "+wsl"
+    return name
 
 
 def read_host(project_root: Path) -> Optional[str]:
@@ -166,7 +198,7 @@ def foreign_host_hold(project_root: Path, now: Optional[float] = None) -> Option
     extra `stale` state the shell twin gives the launchers.
     """
     recorded = read_host(project_root)
-    if recorded is None or recorded == local_host_id():
+    if recorded is None or recorded == local_host_id(project_root):
         return None
     try:
         age = (time.time() if now is None else now) - host_file(project_root).stat().st_mtime
@@ -360,7 +392,7 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
     if pid is None:
         return None
     recorded = read_host(project_root)
-    if recorded is not None and recorded != local_host_id():
+    if recorded is not None and recorded != local_host_id(project_root):
         return "foreign-host-lapsed" if foreign_host_hold(project_root) is None else None
     if pid == os.getpid():
         return "own-pid"
@@ -692,6 +724,142 @@ def read_parent_pid(project_root: Path) -> Optional[int]:
         return int(p.read_text(encoding="utf-8").strip())
     except (ValueError, OSError):
         return None
+
+
+# --- Pointer self-heal -------------------------------------------------------
+
+# A repair needs this many consecutive idle-loop passes (__main__._SUPERSEDE_CHECK_SECONDS
+# apart) to find the set damaged, and two repairs are at least this many seconds apart. Two
+# passes keep a repair clear of a wrapper's recycle, which removes the files and respawns
+# inside a second, and of this daemon's own orderly exit, where the server thread removes the
+# files and the next pass finds it dead and leaves before a second one runs. The cooldown stops
+# a deleter that fires every few seconds from being raced: at most one repair a minute.
+POINTER_CONFIRM_PASSES = 2
+POINTER_REPAIR_COOLDOWN_SECONDS = 60.0
+
+
+class PointerWatch:
+    """The daemon's watch over its own pointer files: daemon.pid, daemon.port,
+    daemon.parent.pid and daemon.host.
+
+    A wrapper finds a running daemon only through that set. A daemon that keeps serving after
+    the set is gone is invisible: every wrapper reports it unreachable, a replacement spawn is
+    refused against it (guard-7940), and recovery waits for an orphan adoption that cannot run
+    where the process census is blind (find_unreferenced_daemon_pids runs ps -ww -eo and reads
+    /proc/<pid>/cwd; on native Windows ps exits 1 on -w and the cwd is unreadable, measured
+    2026-12-03). That cost a live daemon its files three times in the 42 h to 2026-12-02 on one
+    box, and no deleter logged itself for any of them. The shell deleters
+    (mind-api-start.sh _clean_runtime_files, _runtime.sh rt_daemon_kill) are unguarded by
+    design, so the repair belongs to the one process that
+    knows it is alive.
+
+    tick() is called once per idle-loop pass. It returns None when it repaired nothing, and a
+    record (what was damaged, what the state dir looked like, what was written) when a repair
+    was made or failed. It writes nothing, and returns None, whenever the files are not this
+    process's to rewrite:
+
+      * daemon.host names ANOTHER host: its record, held or lapsed, is never ours (guard-7625);
+      * daemon.pid names a DIFFERENT process, live or dead: a successor owns the pair and the
+        self-supersession check in __main__ decides what becomes of this daemon;
+      * the last repair is inside its cooldown.
+
+    Damaged = daemon.pid absent or unreadable, daemon.port not this daemon's port, daemon.host
+    absent, or (when the launcher pid is known) daemon.parent.pid not that pid.
+    """
+
+    def __init__(self, project_root: Path, pid: int, port: int,
+                 parent_pid: Optional[int] = None, *,
+                 confirm_passes: int = POINTER_CONFIRM_PASSES,
+                 cooldown_seconds: float = POINTER_REPAIR_COOLDOWN_SECONDS,
+                 clock=time.monotonic) -> None:
+        self.project_root = project_root
+        self.pid = pid
+        self.port = port
+        self.parent_pid = parent_pid if parent_pid is not None and parent_pid > 0 else None
+        self.confirm_passes = confirm_passes
+        self.cooldown_seconds = cooldown_seconds
+        self.repairs = 0
+        self._clock = clock
+        self._started = clock()
+        self._damaged_passes = 0
+        self._last_repair: Optional[float] = None
+
+    def damaged(self) -> Optional[list]:
+        """The pointer files that no longer describe this daemon: [] when the set is whole,
+        None when the files are not this process's to rewrite."""
+        host = read_host(self.project_root)
+        if host is not None and host != local_host_id(self.project_root):
+            return None
+        owner = read_pid(self.project_root)
+        if owner is not None and owner != self.pid:
+            return None
+        names = []
+        if owner is None:
+            names.append("pid")
+        if read_port(self.project_root) != self.port:
+            names.append("port")
+        if self.parent_pid is not None and read_parent_pid(self.project_root) != self.parent_pid:
+            names.append("parent-pid")
+        if host is None:
+            names.append("host")
+        return names
+
+    def tick(self) -> Optional[dict]:
+        names = self.damaged()
+        if not names:
+            self._damaged_passes = 0
+            return None
+        self._damaged_passes += 1
+        now = self._clock()
+        if self._damaged_passes < self.confirm_passes:
+            return None
+        if self._last_repair is not None and now - self._last_repair < self.cooldown_seconds:
+            return None
+        self._last_repair = now
+        record = {"damaged": names, "damaged_passes": self._damaged_passes,
+                  "uptime_s": round(now - self._started, 1), **self._evidence()}
+        try:
+            write_pid_and_port_atomic(self.project_root, self.pid, self.port,
+                                      parent_pid=self.parent_pid)
+        except OSError as e:
+            record.update(outcome="write-failed", error=f"{type(e).__name__}: {e}")
+            return record
+        self._damaged_passes = 0
+        self.repairs += 1
+        record.update(outcome="republished", repairs=self.repairs)
+        return record
+
+    def _evidence(self) -> dict:
+        """What the state dir looks like at detection. No deleter of the 2026-12 losses logged
+        itself, so the next loss is read from here: how long ago each pointer file was last
+        written (daemon.host is touched only while daemon.pid names this process, so its age
+        dates the loss), whether the launcher a wrapper's kill path would have taken is still
+        alive, and the last lines the wrappers wrote to spawn.log. Best effort: it never
+        raises, so it cannot stand between the daemon and its repair."""
+        evidence: dict = {}
+        try:
+            root = self.project_root
+            now = time.time()
+            ages = {}
+            for name, path in (("pid", pid_file(root)), ("port", port_file(root)),
+                               ("parent-pid", parent_pid_file(root)), ("host", host_file(root))):
+                try:
+                    ages[name] = round(now - path.stat().st_mtime, 1)
+                except OSError:
+                    ages[name] = None
+            evidence["file_age_s"] = ages
+            if self.parent_pid is not None:
+                evidence["launcher_alive"] = is_pid_alive(self.parent_pid)
+            with contextlib.suppress(OSError):
+                with (runtime_dir(root) / "spawn.log").open("rb") as f:
+                    f.seek(0, os.SEEK_END)
+                    f.seek(max(0, f.tell() - 4096))
+                    tail = f.read().decode("utf-8", errors="replace").replace("\x00", "")
+                evidence["spawn_log_tail"] = [ln.strip()[:160] for ln in tail.splitlines()
+                                              if ln.strip()][-5:]
+        except Exception as e:  # noqa: BLE001 -- evidence is best effort
+            evidence["evidence_error"] = f"{type(e).__name__}: {e}"
+        return evidence
 
 
 # --- Port selection --------------------------------------------------------

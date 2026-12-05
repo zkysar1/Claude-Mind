@@ -17,7 +17,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -252,6 +252,184 @@ def test_journal_fires_only_when_more_lines_left_than_arrived(repo):
 
 
 # --------------------------------------------------------------------------- #
+# retirement: a store that left git on purpose is counted, not fired ()
+# --------------------------------------------------------------------------- #
+IGN = f"{src.AGENTS_PARENT_DIR}/.gitignore"
+# the shape the move of the agent stores prescribes: anchored rules in a nested ignore file
+STEP4_RULES = "/*/experience.jsonl\n/*/experience-archive.jsonl\n/*/journal/\n"
+JDAY = "2026-10-03"
+UNTRACK = "chore: untrack the loop-written stores"
+
+
+def seed_stores(repo: Path) -> str:
+    return commit(repo, {IDX: jsonl(row("a"), row("b"), row("c")), ARC: jsonl(row("z")),
+                         journal(JDAY): "## 01:00\nx\n## 02:00\ny\n"})
+
+
+def untrack_stores(repo: Path, rules: str | None = STEP4_RULES) -> str:
+    files = {IDX: None, ARC: None, journal(JDAY): None}
+    if rules is not None:
+        files[IGN] = rules
+    return commit(repo, files, UNTRACK)
+
+
+def test_untracking_the_stores_under_a_committed_ignore_rule_retires_them_without_firing(repo, capsys):
+    base = seed_stores(repo)
+    untrack_stores(repo)
+    res = run(repo, base)
+    assert res.findings == [] and res.scanned == 1
+    assert res.retired == 2 and res.index_sections == 0 and res.journal_sections == 0
+    assert res.retired_by == {f"{IGN}:1:/*/experience.jsonl": 1, f"{IGN}:3:/*/journal/": 1}
+    text = src.format_text(res)
+    assert "2 watched path(s) were removed from git" in text and "FIRE" not in text
+    assert src.main(["--repo", str(repo), "--base", base]) == 0
+    assert "retired from git, not a regression" in capsys.readouterr().out
+
+
+def test_the_same_untracking_without_an_ignore_rule_still_fires(repo):
+    """CONTROL for the case above: the ignore file is the only difference."""
+    base = seed_stores(repo)
+    untrack_stores(repo, rules=None)
+    res = run(repo, base)
+    assert res.retired == 0 and res.retired_by == {}
+    (fi,) = fired(res)
+    (fj,) = fired(res, "journal")
+    assert fi["lost"] == 3 and fj["lines_removed"] == 4
+
+
+def test_a_stale_copy_committed_before_the_store_was_untracked_still_fires(repo):
+    """Only the commit that REMOVES a path from git is exempt: a stale copy committed while the store
+    was still in git lost rows, whatever became of the store afterwards."""
+    base = commit(repo, {IDX: jsonl(row("a"), row("b"), row("c"))})
+    stale = commit(repo, {IDX: jsonl(row("a"))}, "stale copy")
+    commit(repo, {IDX: None, IGN: STEP4_RULES}, UNTRACK)
+    res = run(repo, base)
+    (f,) = fired(res)
+    assert f["commit"] == stale and f["lost"] == 2
+    assert res.retired == 1                   # the untracking commit is retired, the stale copy before it is not
+
+
+def test_a_store_that_is_back_in_the_tip_tree_is_judged_as_before(repo):
+    base = seed_stores(repo)
+    untracked = untrack_stores(repo)
+    (repo / IDX).parent.mkdir(parents=True, exist_ok=True)
+    (repo / IDX).write_text(jsonl(row("a")), encoding="utf-8")
+    git(repo, "add", "-f", IDX)               # forced back in although the rule ignores it
+    git(repo, "commit", "-q", "-m", "force the index back", env={"GIT_COMMITTER_DATE": DAY, "GIT_AUTHOR_DATE": DAY})
+    res = run(repo, base)
+    (f,) = fired(res)
+    assert f["commit"] == untracked and f["lost"] == 3
+    assert fired(res, "journal") == [] and res.retired == 1       # the journal day never came back
+
+
+@pytest.mark.parametrize("where", ["info-exclude", "uncommitted-gitignore"])
+def test_a_rule_only_this_box_holds_does_not_retire(repo, where):
+    """.git/info/exclude and an uncommitted .gitignore differ per box; a verdict that read them would
+    depend on which box scanned (rb-2749), and a box could silence the alarm for itself. The tip DOES
+    commit an ignore file (one that names no store), so the rules probe runs and answers not ignored."""
+    base = seed_stores(repo)
+    if where == "info-exclude":
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "exclude").write_text(f"{src.AGENTS_PARENT_DIR}/*/experience.jsonl\n", encoding="utf-8")
+    else:
+        local = repo / src.AGENTS_PARENT_DIR / AGENT / ".gitignore"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("experience.jsonl\njournal/\n", encoding="utf-8")
+    live = subprocess.run(["git", "-C", str(repo), "check-ignore", "-q", "--no-index", IDX])
+    assert live.returncode == 0, "premise: git on this box ignores the store, by a rule no commit holds"
+    untrack_stores(repo, rules="*.tmp\n")
+    res = run(repo, base)
+    assert res.retired == 0 and len(fired(res)) == 1 and len(fired(res, "journal")) == 1
+
+
+def test_a_negated_rule_and_an_uncovered_path_keep_firing_beside_a_retired_one(repo):
+    bravo = f"{src.AGENTS_PARENT_DIR}/bravo/experience.jsonl"
+    base = commit(repo, {IDX: jsonl(row("a"), row("b")), bravo: jsonl(row("x")), journal(JDAY): "## 01:00\nx\n"})
+    commit(repo, {IDX: None, bravo: None, journal(JDAY): None,
+                  IGN: "/*/experience.jsonl\n!/alpha/experience.jsonl\n"}, UNTRACK)
+    res = run(repo, base)
+    assert res.retired == 1 and res.retired_by == {f"{IGN}:1:/*/experience.jsonl": 1}
+    assert [f["path"] for f in fired(res)] == [IDX]                          # a negated rule re-includes it
+    assert [f["path"] for f in fired(res, "journal")] == [journal(JDAY)]     # no rule names journals
+
+
+def test_ignore_files_at_the_root_and_below_the_agents_dir_count_too(repo):
+    ap = src.AGENTS_PARENT_DIR
+    bravo = f"{ap}/bravo/experience.jsonl"
+    base = commit(repo, {IDX: jsonl(row("a")), bravo: jsonl(row("x")), journal(JDAY): "## 01:00\nx\n"})
+    commit(repo, {IDX: None, bravo: None, journal(JDAY): None,
+                  ".gitignore": f"{ap}/bravo/experience.jsonl\n",
+                  f"{ap}/{AGENT}/.gitignore": "experience.jsonl\njournal/\n"}, UNTRACK)
+    res = run(repo, base)
+    assert res.findings == [] and res.retired == 3
+    assert sorted(res.retired_by) == sorted([f".gitignore:1:{ap}/bravo/experience.jsonl",
+                                             f"{ap}/{AGENT}/.gitignore:1:experience.jsonl",
+                                             f"{ap}/{AGENT}/.gitignore:2:journal/"])
+
+
+def test_the_retired_line_names_the_busiest_rules_and_counts_the_rest(repo):
+    names = ["a1", "a2", "a3", "a4"]
+    stores = {f"{src.AGENTS_PARENT_DIR}/{n}/experience.jsonl": jsonl(row(n)) for n in names}
+    base = commit(repo, stores)
+    commit(repo, {**{p: None for p in stores}, IGN: "".join(f"/{n}/experience.jsonl\n" for n in names)}, UNTRACK)
+    res = run(repo, base)
+    assert res.retired == 4 and len(res.retired_by) == 4 and res.findings == []
+    assert "+1 more rule(s)" in src.format_text(res)
+
+
+def test_a_probe_that_cannot_run_retires_nothing_and_says_so(repo, monkeypatch):
+    base = seed_stores(repo)
+    untrack_stores(repo)
+
+    def boom(root, paths):
+        raise src.GitError("check-ignore blew up")
+
+    monkeypatch.setattr(src, "_check_ignore", boom)
+    res = run(repo, base)
+    assert res.retired == 0 and len(fired(res)) == 1 and len(fired(res, "journal")) == 1
+    assert any("retirement check could not run" in w for w in res.warnings), res.warnings
+    assert "WARN retirement check could not run" in src.format_text(res)
+
+
+def test_untracking_many_days_costs_a_fixed_number_of_git_calls(repo, monkeypatch):
+    """The commit that untracks every journal day names thousands of paths; a process per path would
+    spend the 25 s budget and leave the commit NOT EXAMINED. 120 paths stand in for them."""
+    days = [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(120)]
+    base = commit(repo, {journal(d): f"## 01:00\n{d}\n" for d in days})
+    commit(repo, {**{journal(d): None for d in days}, IGN: "/*/journal/\n"}, UNTRACK)
+    calls = []
+    real = subprocess.run
+
+    def spy(cmd, *a, **kw):
+        calls.append(cmd)
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    res = run(repo, base)
+    assert res.retired == len(days) and res.findings == []
+    assert len(calls) < 20, f"{len(calls)} git calls for {len(days)} paths"
+
+
+def test_a_git_dir_in_the_environment_does_not_redirect_the_rules_probe(repo, monkeypatch):
+    """Run from a hook, git carries GIT_DIR. The throwaway repo must not read the scanned repo's rules:
+    here the tip commits an ignore file that names no store, and only this box's info/exclude does."""
+    base = seed_stores(repo)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text(f"{src.AGENTS_PARENT_DIR}/*/experience.jsonl\n", encoding="utf-8")
+    untrack_stores(repo, rules="*.tmp\n")
+    monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
+    res = run(repo, base)
+    assert res.retired == 0 and len(fired(res)) == 1
+
+
+def test_absent_at_refuses_a_revision_that_does_not_resolve(repo):
+    commit(repo, {IDX: jsonl(row("a"))})
+    assert src._absent_at(repo, "HEAD", [IDX, "no/such/path"]) == {"no/such/path"}   # CONTROL: present AND absent
+    with pytest.raises(src.GitError):
+        src._absent_at(repo, "0" * 40, [IDX])      # every path would read absent: a probe that read it is no probe
+
+
+# --------------------------------------------------------------------------- #
 # range handling
 # --------------------------------------------------------------------------- #
 def test_a_stale_commit_on_a_side_branch_is_found_and_the_merge_is_not_counted_twice(repo):
@@ -399,7 +577,7 @@ def test_json_output_carries_the_shape_and_the_findings(repo, capsys):
     assert src.main(["--repo", str(repo), "--base", base, "--json"]) == 1
     doc = json.loads(capsys.readouterr().out)
     assert {"base", "tip", "candidates", "scanned", "not_examined", "index_sections", "rows_parsed",
-            "rows_without_id", "findings", "warnings"} <= set(doc)
+            "rows_without_id", "findings", "warnings", "retired", "retired_by"} <= set(doc)
     assert doc["findings"][0]["lost"] == 1 and doc["rows_parsed"] > 0
 
 

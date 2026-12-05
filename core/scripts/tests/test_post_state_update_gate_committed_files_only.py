@@ -127,7 +127,7 @@ def _setup_repo(tmp: Path) -> tuple[Path, str]:
 
 
 def _run_gate(repo: Path, world: Path, meta: Path, commit_sha: str | None,
-              goal_id: str | None = None) -> dict:
+              goal_id: str | None = None, goal_queue: str | None = None) -> dict:
     """Run the REAL gate with cwd=repo; return parsed JSON output."""
     env = dict(os.environ)
     env["MIND_AGENT"] = AGENT            # off-roster test agent — never a live member
@@ -135,6 +135,9 @@ def _run_gate(repo: Path, world: Path, meta: Path, commit_sha: str | None,
     env["MIND_META"] = _to_bash_path(meta)
     env.pop("COMMIT_SHA", None)
     env.pop("GOAL_ID", None)
+    env.pop("GOAL_QUEUE", None)
+    if goal_queue is not None:
+        env["GOAL_QUEUE"] = goal_queue
     if commit_sha is not None:
         env["COMMIT_SHA"] = commit_sha
     if goal_id is not None:
@@ -337,6 +340,85 @@ def test_goal_id_absent_preserves_single_sha_leak_shape():
         assert out["fired"] is False, \
             f"single-sha docs-only commit must not fire (below thresholds): {out}"
         assert out.get("commits_scanned") == 1, f"expected exactly the close sha: {out}"
+
+
+THEIRS = [
+    "core/scripts/cfo-their-a.sh",
+    "core/scripts/cfo-their-b.sh",
+    "core/scripts/cfo-their-new.py",
+]
+SHARED = "core/scripts/cfo-shared-tool.sh"
+MINE = "core/scripts/cfo-mine.sh"
+
+
+def _setup_repo_two_queues(tmp: Path) -> tuple[Path, str]:
+    """Three commits stamped '()', the same agent-queue number in two
+    queues (g-115-8567): another agent's close of ITS g-001-05 (its agent dir
+    plus 3 core files), a framework-only commit (no agent dir), and this
+    agent's close commit. Returns (repo, close_sha)."""
+    repo = tmp / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True)
+    (repo / "core" / "scripts").mkdir(parents=True)
+    (repo / "core" / "scripts" / ".gitkeep").write_text("")
+    for who in ("otheragent", AGENT):
+        (repo / "agents" / who).mkdir(parents=True)
+        (repo / "agents" / who / "journal.md").write_text("init\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+
+    def _commit(subject: str, rels, journal: str | None) -> None:
+        for rel in rels:
+            (repo / rel).write_text(f"# {rel}\n")
+        if journal:
+            (repo / "agents" / journal / "journal.md").write_text(f"{subject}\n")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", subject], cwd=repo, check=True)
+
+    _commit("chore(g-001-05): their close", THEIRS, "otheragent")
+    _commit("fix(g-001-05): shared tool", [SHARED], None)
+    _commit("chore(g-001-05): my close", [MINE], AGENT)
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def test_own_queue_goal_leaves_out_other_agents_same_numbered_commits():
+    """: for a goal in this agent's own queue, a '()' commit
+    that changes only another agent's dir is that agent's own g-001-05; the
+    framework-only commit and the close commit stay in scope."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo, close_sha = _setup_repo_two_queues(tmp)
+        world = tmp / "world"; world.mkdir()
+        meta = tmp / "meta"; meta.mkdir()
+
+        out = _run_gate(repo, world, meta, commit_sha=close_sha,
+                        goal_id="g-001-05", goal_queue="own-agent")
+
+        assert out.get("foreign_goal_commits_skipped") == 1, f"expected 1 skip: {out}"
+        assert out.get("commits_scanned") == 2, f"expected 2 commits kept: {out}"
+        assert out["fired"] is True, f"expected fire on the new own script: {out}"
+        assert set(out.get("files", [])) == {SHARED, MINE}, f"wrong scope: {out}"
+
+
+def test_world_goal_keeps_every_commit_stamped_with_its_id():
+    """A world goal id names one record, so without GOAL_QUEUE every stamped
+    commit stays in scope (earlier holders of the same record included)."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo, close_sha = _setup_repo_two_queues(tmp)
+        world = tmp / "world"; world.mkdir()
+        meta = tmp / "meta"; meta.mkdir()
+
+        out = _run_gate(repo, world, meta, commit_sha=close_sha, goal_id="g-001-05")
+
+        assert "foreign_goal_commits_skipped" not in out, out
+        assert out.get("commits_scanned") == 3, f"expected all 3 commits: {out}"
+        assert set(THEIRS) <= set(out.get("files", [])), f"world scope lost files: {out}"
 
 
 if __name__ == "__main__":

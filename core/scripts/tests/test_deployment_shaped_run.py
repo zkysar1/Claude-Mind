@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -479,7 +480,7 @@ def test_foreign_host_agrees_with_the_runtime_lifecycle(tmp_path, monkeypatch):
     rt = tmp_path / "rt"
     rt.mkdir()
     monkeypatch.setenv("RUNTIME_DIR", str(rt))
-    marker, here = rt / "daemon.host", lifecycle.local_host_id()
+    marker, here = rt / "daemon.host", lifecycle.local_host_id(tmp_path)
     for text, foreign in ((None, False), ("", False), (here, False), ("  %s\n" % here.upper(), False),
                           ("another-host-" + here, True)):
         if text is None:
@@ -490,6 +491,33 @@ def test_foreign_host_agrees_with_the_runtime_lifecycle(tmp_path, monkeypatch):
     long_ago = time.time() - 3600
     os.utime(marker, (long_ago, long_ago))
     assert lifecycle.foreign_host_hold(tmp_path) is None and dsr.foreign_host(rt) == "another-host-" + here
+
+
+def test_local_host_id_agrees_with_the_runtime_lifecycle_for_a_wsl_guest(tmp_path, monkeypatch):
+    """A WSL guest working on a Windows drive is another host to the native daemon (lifecycle.local_host_id). The
+    harness copy must name it the same way, or a guest-side run would judge a live native daemon's files its own
+    and signal the pid they name."""
+    from mind_api.src import lifecycle
+    drive_dir = "/mnt/c/repo/mind_api/state"
+    monkeypatch.setattr(lifecycle, "runtime_dir", lambda root: Path(drive_dir))
+    plain = socket.gethostname().strip().lower()
+    for kernel, expected in (("6.6.87.2-microsoft-standard-WSL2", plain + "+wsl"), ("4.4.0-19041-Microsoft", plain + "+wsl"),
+                             ("6.8.0-137-generic", plain), (None, plain)):
+        if kernel is None:
+            monkeypatch.delattr(os, "uname", raising=False)
+        else:
+            monkeypatch.setattr(os, "uname", lambda k=kernel: types.SimpleNamespace(release=k), raising=False)
+        assert dsr.local_host_id(drive_dir) == lifecycle.local_host_id(tmp_path) == expected, kernel
+        assert dsr.local_host_id(str(tmp_path)) == plain, kernel   # off a Windows drive the name is unchanged
+
+
+def test_foreign_host_judges_a_marker_by_local_host_id(tmp_path, monkeypatch):
+    """foreign_host reads this host through local_host_id: a qualified guest and its bare Windows host differ."""
+    monkeypatch.setattr(dsr, "local_host_id", lambda rt_dir: "this-guest+wsl")
+    marker = tmp_path / "daemon.host"
+    for text, foreign in (("this-guest+wsl\n", None), ("this-guest\n", "this-guest"), ("other-host\n", "other-host")):
+        marker.write_text(text, encoding="utf-8")
+        assert dsr.foreign_host(tmp_path) == foreign, text
 
 
 def test_parse_invisible_reads_the_runner_verdicts():

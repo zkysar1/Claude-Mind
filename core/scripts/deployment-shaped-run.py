@@ -227,6 +227,16 @@ def is_daemon_cmdline(cmdline):
                for a, b in zip(cmdline, cmdline[1:]))
 
 
+def local_host_id(rt_dir):
+    """This host as <rt_dir>/daemon.host records it: the nodename, lowercased, plus "+wsl" for a WSL guest working on
+    a Windows drive. The guest has its own pid table and loopback, so a native daemon's files are not its to judge."""
+    name = socket.gethostname().strip().lower()
+    if (hasattr(os, "uname") and "microsoft" in os.uname().release.lower()
+            and re.match(r"/mnt/[a-z]/", str(rt_dir).replace("\\", "/"), re.IGNORECASE)):
+        return name + "+wsl"
+    return name
+
+
 def foreign_host(rt_dir):
     """The other host named in <rt_dir>/daemon.host, else None (guard-7625).
 
@@ -239,7 +249,7 @@ def foreign_host(rt_dir):
         recorded = (Path(rt_dir) / "daemon.host").read_text(encoding="utf-8").strip().lower()
     except (OSError, UnicodeDecodeError):
         return None
-    return recorded if recorded and recorded != socket.gethostname().strip().lower() else None
+    return recorded if recorded and recorded != local_host_id(rt_dir) else None
 
 
 def own_proc_view():

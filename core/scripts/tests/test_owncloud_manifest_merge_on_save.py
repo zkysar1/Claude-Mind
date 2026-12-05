@@ -401,4 +401,4 @@ def test_no_bulk_writer_saves_the_manifest_wholesale():
         "_append_manifest_changes"}
     assert _callers(SCRIPTS / "owncloud_sync.py", "_commit_manifest") == {
         "sweep", "pull_continuity", "pull_temp", "materialize_firmware",
-        "pull_bootstrap", "pull_sweep"}
+        "pull_bootstrap", "pull_sweep", "pull_agent_stores"}

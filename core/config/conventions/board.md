@@ -417,6 +417,26 @@ dedups; if the sweep fires first, the gate could file a duplicate under
 window also lets an author who files their own goal-via-script pre-empt
 the sweep without producing a duplicate.
 
+**Closing lane (g-353-13636).** The sweep's live tick ends with a self-close
+lane (`--self-close`: on in `insight-trigger-sweep.sh`, off for a direct call
+and on `--dry-run`). An `Apply:` goal this sweep filed closes once the board
+shows its source post taken up: the addressee's reply or HANDLED receipt from a
+session that is not the asker's (a named addressee must be the one that
+disposed; only a goal-holder, seat or reviewer name is satisfied by anyone), the
+`affects:` goal terminal, or, for a `triage-aged-triggers` digest, every
+carried trigger disposed. A verb that asks for work rather than an answer needs
+both the reply and the receipt. The close is the candidate tier's
+`groom-verdict.sh --verdict close-moot` (a pending goal is parked first with
+`groom-demote.sh`), never a status write, with the evidence line in the goal's
+`outcome_note`; each pass writes an archive receipt under
+`audit-reports/apply-self-close/`. A tick closes at most
+`SELF_CLOSE_CAP_PER_RUN` goals and starts none after `SELF_CLOSE_BUDGET_S`
+seconds (a close takes about 15 s). A backlog drains with
+`apply-goal-done.sh --apply --cap N` (a dry run without `--apply`). The lane
+is not a term of the conservation identity, and detection lanes are untouched.
+Rules, per-kind decisions and the verification of each: the docstring of
+`core/scripts/apply_goal_done.py`.
+
 **`out_of_window_unconverted` has an IRREDUCIBLE FLOOR of 2 under current
 policy — it does not drain to 0, and chasing it is wasted work.** Measured
 2026-08-26: `out_of_window=20`, `out_of_window_converted=14`,

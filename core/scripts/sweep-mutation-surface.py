@@ -207,8 +207,13 @@ def _announce_board(mutations, agent):
     their goal. One post per batch (no per-goal spam)."""
     if not mutations:
         return None
+    # An agent-queue id names a different goal in every reader's queue
+    # () and every agent reads this post: name the owning queue.
     items = ", ".join(
-        "%s→%s(%s)" % (m["goal_id"], "terminal", m["sweep"]) for m in mutations[:12]
+        "%s→%s(%s)" % (
+            "%s@%s" % (m["goal_id"], m.get("agent") or "?")
+            if m.get("source") == "agent" else m["goal_id"],
+            "terminal", m["sweep"]) for m in mutations[:12]
     )
     more = "" if len(mutations) <= 12 else " (+%d more)" % (len(mutations) - 12)
     msg = (
@@ -216,7 +221,8 @@ def _announce_board(mutations, agent):
         "status by precheck Phase-0.5b sweeps since last surface — %s%s. A swept "
         "goal leaves BOTH the selector candidate list AND its blocked list "
         "(rb-4149), so if you filed one of these and did not intend it closed, "
-        "re-open it (aspirations-update-goal.sh <id> status pending). Applied by "
+        "re-open it (aspirations-update-goal.sh <id> status pending; an "
+        "id@agent row is a goal in that agent's own queue). Applied by "
         "agent=%s." % (len(mutations), items, more, agent or "?")
     )
     # : was `Path(__file__).resolve().parent.parent / "core/scripts/..."`,

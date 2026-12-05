@@ -16,6 +16,10 @@ Event stream routing (5 files in WORLD_DIR):
   - rule_edit   → world/rule-evolution.jsonl
   - script_edit → world/script-evolution.jsonl
 
+script_edit rows go through a machine-local spool that is flushed outside this
+hook's time budget (g-115-10832, _evolution_spool.py), so they reach their
+stream a little later. The other four are appended here.
+
 SAFETY: fail-open. Any error → silent exit 0. PostToolUse hooks cannot
 block (and shouldn't) — at this point the edit has already applied.
 
@@ -35,6 +39,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
+import _evolution_spool
 from hook_helpers import (
     approve_no_mutation,
     extract_file_path,
@@ -247,11 +252,23 @@ _STREAM_FILENAME = {
 
 
 def write_stub_entry(world_dir, file_kind, entry):
-    """Append one JSONL line to the appropriate event stream. Uses locked_append_jsonl."""
-    from _fileops import locked_append_jsonl
+    """Record one JSONL line for the appropriate event stream.
 
+    script_edit is spooled (machine-local; no network inside the hook budget,
+    g-115-10832). The rest use locked_append_jsonl directly.
+    """
     stream_name = _STREAM_FILENAME[file_kind]
     stream_path = Path(world_dir) / stream_name
+    if file_kind in _evolution_spool.SPOOLED_KINDS:
+        _evolution_spool.append(stream_path, entry)
+        try:
+            _evolution_spool.maybe_flush_in_background(
+                world_dir, stream_path, agent=entry.get("agent"))
+        except Exception:
+            pass  # the row is spooled; a later flush lands it
+        return
+
+    from _fileops import locked_append_jsonl
     locked_append_jsonl(stream_path, entry)
 
 
@@ -531,8 +548,11 @@ def main():
     if entry.get("previous_revision_id") is None:
         try:
             from _evolution_chain import chain_index, latest_rid
+            stream_path = Path(world_dir) / _STREAM_FILENAME[file_kind]
+            # Spooled rows are this file's newest predecessors until they land.
             prev = latest_rid(
-                chain_index(Path(world_dir) / _STREAM_FILENAME[file_kind]),
+                chain_index(stream_path,
+                            extra_rows=_evolution_spool.pending(stream_path)),
                 entry.get("file_path"),
             )
             if prev:

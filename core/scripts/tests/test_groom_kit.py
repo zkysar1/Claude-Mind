@@ -212,6 +212,7 @@ def test_brief_opens_with_the_closed_section_naming_rule_22_and_rb_13275(tmp_pat
     opening = brief.split(headings[1])[0]                # everything before the second section
     assert "Operating rule 22" in opening and "candidate-tier-grooming-operating-rules" in opening
     assert "rb-13275" in opening and "write NOTHING" in opening
+    assert "quotes its deferred_until" in brief          # : a dated keep names its date
 
 
 def test_prep_refuses_a_second_run_a_bad_out_a_duplicate_id_and_an_empty_bite(tmp_path):
@@ -232,6 +233,26 @@ def test_prep_refuses_a_second_run_a_bad_out_a_duplicate_id_and_an_empty_bite(tm
     (tmp_path / "empty.json").write_text("")
     with pytest.raises(gk.KitError, match="missing or empty"):
         gk.cmd_prep(parse(["prep", "--bite", str(tmp_path / "empty.json"), "--out", str(tmp_path / "o3")]), fb)
+
+
+def test_prep_carries_a_rows_holds_into_its_slice_entry_and_the_lane_into_the_header(tmp_path):
+    """: a row that leads the bite because other work waits on it says why, and the delegate's slice
+    entry and the manifest header carry that through unchanged."""
+    bite = make_bite(2)
+    holds = {"waited_on_by": ["g-900-77"], "closing_tail": {"aspiration_ratio": 0.9, "open_goals": 3}}
+    lane = {"room": 20, "waits_on": {"qualified": 1, "leading": 1}, "closing_tail": {"enabled": False, "why": "x"}}
+    bite["bite"][0]["holds"], bite["holding_lane"] = holds, lane
+    (tmp_path / "bite.json").write_text(json.dumps(bite))
+    ids = [r["goal_id"] for r in bite["bite"]]
+    fb = FakeBackend([ledger_row(ids[0], "keep", "an earlier note naming 4 files")],
+                     {g: {"id": g, "status": "candidate", "priority": "MEDIUM", "title": "t " + g} for g in ids})
+    out = tmp_path / "kit"
+    assert gk.COMMANDS["prep"](parse(["prep", "--bite", str(tmp_path / "bite.json"), "--out", str(out)]), fb) == gk.RC_OK
+    manifest = json.loads((out / "manifest.json").read_text())
+    entries = {e["id"]: e for s in manifest["slices"] for e in json.loads(Path(s["file"]).read_text())["entries"]}
+    assert entries[ids[0]]["holds"] == holds and entries[ids[1]]["holds"] is None
+    assert manifest["header"]["holding_lane"] == lane
+    assert "waited_on_by names the open" in Path(manifest["paths"]["brief"]).read_text()
 
 
 def test_prep_reports_an_unread_record_and_still_writes_its_slice_entry(tmp_path):
@@ -474,6 +495,19 @@ def test_apply_reports_engine_refusals_without_retrying(tmp_path, capsys):
     manifest, fb, out, ids = prepped(tmp_path, remaining=2, script={"g-900-02": [5]})
     rc = run_apply(manifest, write_verdicts(tmp_path, [keep_v(ids[0]), promote_v(ids[1]), keep_v(ids[2]), keep_v(ids[3])]), fb)
     assert rc == gk.RC_REFUSED and [s[0] for s in fb.sent].count(ids[1]) == 1
+    assert "the engine refused g-900-02" in capsys.readouterr().out
+
+
+def test_apply_reads_a_deferred_date_refusal_as_a_refusal_not_an_unknown(tmp_path, capsys):
+    """: the engine exits 8 on a future-deferred promote. A code the kit did not map would
+    read UNKNOWN and hold the id for a later resend."""
+    import groom
+    assert gk.ENGINE_DEFERRED == groom.RC_DEFERRED
+    manifest, fb, out, ids = prepped(tmp_path, script={"g-900-02": [gk.ENGINE_DEFERRED]})
+    rc = run_apply(manifest, write_verdicts(tmp_path, [keep_v(ids[0]), promote_v(ids[1]), keep_v(ids[2]), keep_v(ids[3])]), fb)
+    assert rc == gk.RC_REFUSED and [s[0] for s in fb.sent].count(ids[1]) == 1
+    rec = [json.loads(l) for l in (out / "sent.jsonl").read_text().splitlines()][1]
+    assert rec["outcome"] == "DEFERRED"
     assert "the engine refused g-900-02" in capsys.readouterr().out
 
 

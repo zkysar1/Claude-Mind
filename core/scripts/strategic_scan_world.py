@@ -560,6 +560,14 @@ def _n(x: Any) -> str:
     return f"{x:,}" if isinstance(x, int) else str(x)
 
 
+def ledger_heading(stamp: str, agent: str, what: str) -> str:
+    """The dated heading a ledger block opens under: '### <date>T<hh>:<m>x (<agent>, <what>)', the
+    ten-minute bucket the ledger merge orders by. `stamp` is iso() text. merge_readings_ledger unions
+    two concurrent appends only when both tails open at an entry (a heading carrying an ISO date); a
+    bare '- ' bullet reads as an edit inside the previous entry and the pair is refused (g-115-14076)."""
+    return f"### {stamp[:13]}:{stamp[14]}x ({agent or 'unknown'}, {what})"
+
+
 def ledger_block(snap: dict) -> str:
     a, b, c3, c4, c5 = snap["s2a"], snap["s2b"], snap["s3"], snap["s4a"], snap["s4b"]
     ctl = snap["controls"]
@@ -577,12 +585,14 @@ def ledger_block(snap: dict) -> str:
         parts.append(f"S4b {c5['category']} top {c5['top'].get('id')}")
     elif c5.get("error"):
         parts.append(f"S4b {c5.get('category')} unavailable")
-    return (f"- World-scoped phases (S2a/S2b/S3/S4a/S4b), snapshot {snap['snapshot_id']} computed {snap['computed_at']} "
+    return (ledger_heading(snap["computed_at"], snap["computed_by"], "world-scoped phases computed") + "\n"
+            + f"- World-scoped phases (S2a/S2b/S3/S4a/S4b), snapshot {snap['snapshot_id']} computed {snap['computed_at']} "
             f"by {snap['computed_by']}" + (f" on {snap['machine_id']}" if snap.get("machine_id") else "")
             + f" (window {snap['window_hours']:g}h, controls {sum(ctl.values())}/{len(ctl)} PASS): " + "; ".join(parts) + ".")
 
 
-def render_report(outcome: str, snap: dict, *, age: Optional[float], ledger_owner: bool, published: bool) -> str:
+def render_report(outcome: str, snap: dict, *, age: Optional[float], ledger_owner: bool, published: bool,
+                  agent: str = "", now: Optional[dt.datetime] = None) -> str:
     a, b, c3, c4, c5 = snap["s2a"], snap["s2b"], snap["s3"], snap["s4a"], snap["s4b"]
     ctl = snap["controls"]
     lines = []
@@ -635,6 +645,7 @@ def render_report(outcome: str, snap: dict, *, age: Optional[float], ledger_owne
         lines.append(snap["ledger_block"])
     else:
         lines.append("LEDGER LINE:")
+        lines.append(ledger_heading(iso(now or utcnow()), agent, "world-scoped phases reused"))
         lines.append(f"- World-scoped phases: reused snapshot {snap['snapshot_id']} (computed {snap['computed_at']} by "
                      f"{snap['computed_by']}); no recompute.")
     return "\n".join(lines)
@@ -770,7 +781,8 @@ def cmd_ensure(args, deps: Deps) -> int:
     if args.json:
         print(json.dumps(dict(res.doc, _outcome=res.outcome, _ledger_owner=res.ledger_owner), indent=1, sort_keys=True))
     else:
-        print(render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=res.published))
+        print(render_report(res.outcome, res.doc, age=res.age, ledger_owner=res.ledger_owner, published=res.published,
+                            agent=deps.agent, now=deps.now()))
     return 0
 
 

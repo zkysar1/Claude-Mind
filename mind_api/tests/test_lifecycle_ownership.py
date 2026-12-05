@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -234,7 +235,7 @@ def test_publish_records_this_host(project_root):
 
     assert lifecycle.host_file(project_root).read_text(encoding="utf-8").strip() \
         == socket.gethostname().strip().lower()
-    assert lifecycle.read_host(project_root) == lifecycle.local_host_id()
+    assert lifecycle.read_host(project_root) == lifecycle.local_host_id(project_root)
     assert lifecycle.foreign_host_hold(project_root) is None   # our own marker holds nothing
 
 
@@ -315,19 +316,19 @@ def test_an_empty_marker_is_not_a_hold(project_root):
 def test_host_comparison_ignores_case(project_root):
     """Windows hostnames are case-insensitive and the shell twin lowercases both sides."""
     marker = _publish_as(project_root, PEER_HOST)
-    marker.write_text(lifecycle.local_host_id().upper() + "\n", encoding="utf-8")
+    marker.write_text(lifecycle.local_host_id(project_root).upper() + "\n", encoding="utf-8")
 
     assert lifecycle.foreign_host_hold(project_root) is None
 
 
 def test_heartbeat_refreshes_only_while_the_pid_file_names_this_process(project_root):
     """touch_host_marker keeps a live daemon visible and never refreshes a successor's marker."""
-    marker = _publish_as(project_root, lifecycle.local_host_id(), age_seconds=500, pid=os.getpid())
+    marker = _publish_as(project_root, lifecycle.local_host_id(project_root), age_seconds=500, pid=os.getpid())
     lifecycle.touch_host_marker(project_root)
     assert time.time() - marker.stat().st_mtime < 30, "owner's heartbeat did not refresh the marker"
 
     other = os.getpid() + 1          # any pid that is not this process
-    _publish_as(project_root, lifecycle.local_host_id(), age_seconds=500, pid=other)
+    _publish_as(project_root, lifecycle.local_host_id(project_root), age_seconds=500, pid=other)
     before = marker.stat().st_mtime
     lifecycle.touch_host_marker(project_root)
     assert marker.stat().st_mtime == before, "a superseded daemon refreshed its successor's marker"
@@ -342,12 +343,87 @@ def test_real_server_publishes_the_marker_and_clears_it_on_exit(project_root):
     t = threading.Thread(target=srv.start, daemon=True)
     t.start()
     assert _wait_published(project_root), "daemon never published pid/port"
-    assert lifecycle.read_host(project_root) == lifecycle.local_host_id()
+    assert lifecycle.read_host(project_root) == lifecycle.local_host_id(project_root)
 
     srv._http.shutdown()
     t.join(timeout=5.0)
     assert not t.is_alive(), "server thread did not exit"
     assert not lifecycle.host_file(project_root).exists(), "marker outlived its daemon"
+
+
+# ─────────── 2026-12-02: a WSL guest is another host ───────────
+#
+# Defect: a WSL guest answers to its Windows host's nodename but has its own pid table and its own
+# loopback. A launcher run in the guest (a bare `bash` from a native tool resolves to it) read a live
+# native daemon's pid as dead and removed its pid and port files: the daemon kept serving, invisible to
+# every wrapper. For a guest whose runtime dir is on a Windows drive, daemon.host now carries
+# "<nodename>+wsl", so the foreign-host hold above covers the pair. Shell twin and the launcher gates:
+# core/scripts/tests/test_daemon_foreign_host_hold.py.
+
+NATIVE_NAME = socket.gethostname().strip().lower()
+WSL2_KERNEL = "6.6.87.2-microsoft-standard-WSL2"
+
+
+def _be_native(monkeypatch):
+    monkeypatch.delattr(os, "uname", raising=False)
+
+
+def _be_a_wsl_guest(monkeypatch, kernel=WSL2_KERNEL, on_windows_drive=True):
+    """A tmp dir cannot be a /mnt/c path off WSL, so the drive test is stubbed; its pattern is pinned
+    against the shell twin in test_daemon_foreign_host_hold.py."""
+    monkeypatch.setattr(os, "uname", lambda: types.SimpleNamespace(release=kernel), raising=False)
+    monkeypatch.setattr(lifecycle, "_on_windows_drive", lambda path: on_windows_drive)
+
+
+@pytest.mark.parametrize("kernel,on_drive,expected", [
+    (WSL2_KERNEL, True, NATIVE_NAME + "+wsl"),          # a WSL2 guest on a Windows drive
+    ("4.4.0-19041-Microsoft", True, NATIVE_NAME + "+wsl"),  # a WSL1 guest prints a capital M
+    (WSL2_KERNEL, False, NATIVE_NAME),                  # its own filesystem: alone there, name unchanged
+    ("6.8.0-137-generic", True, NATIVE_NAME),           # a kernel that does not name Microsoft is no guest
+    (None, True, NATIVE_NAME),                          # native Windows has no os.uname at all
+], ids=["wsl2-on-drive", "wsl1-on-drive", "wsl-own-filesystem", "linux-not-a-guest", "native"])
+def test_only_a_wsl_guest_on_a_windows_drive_is_qualified(project_root, monkeypatch, kernel, on_drive, expected):
+    if kernel is None:
+        _be_native(monkeypatch)
+    else:
+        _be_a_wsl_guest(monkeypatch, kernel=kernel, on_windows_drive=on_drive)
+    assert lifecycle.local_host_id(project_root) == expected
+
+
+def test_a_wsl_guest_leaves_a_live_native_daemons_files_alone(project_root, monkeypatch):
+    """THE 2026-12 LOSS. A native daemon's marker names the bare nodename. From the guest its pid is dead
+    and its port refuses, which is what clear_runtime_files used to act on."""
+    _publish_as(project_root, NATIVE_NAME, age_seconds=5)
+    _be_a_wsl_guest(monkeypatch)
+
+    assert lifecycle.foreign_host_hold(project_root) == NATIVE_NAME
+    lifecycle.clear_runtime_files(project_root)
+
+    for f in (lifecycle.pid_file(project_root), lifecycle.port_file(project_root), lifecycle.host_file(project_root)):
+        assert f.exists(), f"{f.name} of a live native daemon was removed from the guest"
+
+
+def test_a_native_launcher_leaves_a_wsl_guests_files_alone(project_root, monkeypatch):
+    """The other direction: a guest's daemon is as invisible to a native launcher as a native one is to the guest."""
+    _publish_as(project_root, NATIVE_NAME + "+wsl", age_seconds=5)
+    _be_native(monkeypatch)
+
+    assert lifecycle.foreign_host_hold(project_root) == NATIVE_NAME + "+wsl"
+    lifecycle.clear_runtime_files(project_root)
+
+    for f in (lifecycle.pid_file(project_root), lifecycle.port_file(project_root), lifecycle.host_file(project_root)):
+        assert f.exists(), f"{f.name} of a live guest daemon was removed from the native side"
+
+
+def test_a_wsl_guest_still_owns_its_own_files(project_root, monkeypatch):
+    """No self-lockout: a guest daemon publishes the qualified name and holds nothing against itself."""
+    _be_a_wsl_guest(monkeypatch)
+    lifecycle.write_pid_and_port_atomic(project_root, os.getpid(), 54321)
+
+    assert lifecycle.read_host(project_root) == NATIVE_NAME + "+wsl"
+    assert lifecycle.foreign_host_hold(project_root) is None
+    lifecycle.clear_runtime_files(project_root)
+    assert not lifecycle.pid_file(project_root).exists(), "the guest's own pid file was held against it"
 
 
 # ─────────── : a pair that no daemon will ever clear ───────────

@@ -33,8 +33,7 @@ prefixes** (g-115-1056): `bash-agent-inject.py` only prepends env exports and
 `bash-path-resolution-hook.sh` only denies cruft. So `bash world/scripts/<name>.sh`
 is a literal relative path from cwd, where no `world/` exists — use
 `source core/scripts/_paths.sh && bash "$WORLD_PATH/scripts/<name>.sh" ...` or the
-script's daemon wrapper. Only Read/Write/Edit/MultiEdit `file_path` prefixes are
-hook-resolved.
+script's daemon wrapper. Only a Read's `file_path` is hook-resolved; Write/Edit are not.
 
 ### Daemon endpoints and long-running Python processes
 

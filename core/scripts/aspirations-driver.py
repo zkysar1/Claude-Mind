@@ -76,6 +76,14 @@ def _gate(findings: dict) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _which(goal: dict, retries: int) -> str:
+    """Names the goal and attempt inside each spawn prompt. The prompt FILES change per goal but the
+    prompt TEXT would not, and a harness may treat an identical task batch in one turn as already
+    run: Zak Code (ADR-0382) answers it with a pointer to the earlier result, and the Stop-hook block
+    keeps the turn, so goal 2 onward and every redo would never spawn."""
+    return f"(goal {goal['id']}, attempt {retries + 1})"
+
+
 def _clean(ws: pathlib.Path, n: int) -> None:
     names = ["findings.json", "verdict.json", "critic-prompt.txt", "judge-prompt.txt"]
     names += [f"findings_{k}.json" for k in range(1, n + 1)]
@@ -211,9 +219,10 @@ def main() -> int:
         pending = "execute"
         state.update(cursor=cursor, pending=pending, retries=retries)
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        which = _which(goal, retries)
         task_lines = "\n".join(
             f"  task {k}: prompt = `Read the file prompt_{k}.txt at the workspace root and follow it "
-            f"exactly.`"
+            f"exactly. {which}`"
             for k in range(1, n + 1)
         )
         reason = (
@@ -232,8 +241,8 @@ def main() -> int:
         reason = (
             f"AUTONOMOUS RESEARCH LOOP -- {gpos}, SYNTHESIS. Delegate to an isolated critic. Make ONE "
             f"`task` call with a single task whose `prompt` is EXACTLY: `Read the file critic-prompt.txt "
-            f"at the workspace root and follow it exactly.` Then reply with ONLY the word `synthesized` "
-            f"and STOP -- do not synthesize yourself, call no other tool."
+            f"at the workspace root and follow it exactly. {_which(goal, retries)}` Then reply with "
+            f"ONLY the word `synthesized` and STOP -- do not synthesize yourself, call no other tool."
         )
     else:  # verify
         _write_judge_prompt(ws, goal)
@@ -244,8 +253,8 @@ def main() -> int:
             f"AUTONOMOUS RESEARCH LOOP -- {gpos}, VERIFY. Delegate to an isolated judge (it does not "
             f"see how the findings were produced). Make ONE `task` call with a single task whose "
             f"`prompt` is EXACTLY: `Read the file judge-prompt.txt at the workspace root and follow it "
-            f"exactly.` Then reply with ONLY the word `judged` and STOP -- do not score it yourself, "
-            f"call no other tool."
+            f"exactly. {_which(goal, retries)}` Then reply with ONLY the word `judged` and STOP -- do "
+            f"not score it yourself, call no other tool."
         )
 
     emit({"decision": "block", "reason": reason})

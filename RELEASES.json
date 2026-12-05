@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.12.131",
+    "previous_version": "2.12.130",
+    "date": "2026-12-05",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Qualify bare store id citations in conventions so the promotion preflight accepts the release (v2.12.130 was refused)",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
+    "version": "2.12.130",
+    "previous_version": "2.12.129",
+    "date": "2026-12-05",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "Carrier-ref framework merges: residual_work spec_only and no_code_written gates, groom future-deferred filter, cold snapshot, 67 commits since v2.12.129",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.129",
     "previous_version": "2.12.128",
     "date": "2026-12-03",

@@ -338,6 +338,8 @@ bash core/scripts/history-save.sh <file> <agent> [summary]
 }
 ```
 
+The `file` field is relative to the changelog's base directory and uses forward slashes on every platform (`_fileops.changelog_rel_path`, g-115-11675). A row a Windows box wrote before that change may hold a backslash: `changelog-read.sh --file`, `changelog-stats.sh` and `store-write-amplification.py` fold it onto the slash spelling, a migration shim to drop once no world or meta changelog holds such a row.
+
 ### Read changelog
 ```bash
 bash core/scripts/changelog-read.sh [--since <duration>] [--agent <name>] [--file <substring>] [--last <N>] [--json]

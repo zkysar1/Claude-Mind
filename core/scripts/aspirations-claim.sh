@@ -7,6 +7,7 @@
 # Hot path:
 #   1. Skinny PROJECT_ROOT resolve (no _paths.sh)
 #   2. Positional goal_id + optional agent_name + --cross-lane / --override-lane-pin
+#      (exit 2 before the POST: the scorer, worker-role and lane-trace gates)
 #   3. POST /v1/aspirations/claim?id=<goal_id>&agent=<name>
 #        [&cross_lane=<reason>][&override_lane_pin=<reason>][&sid=..][&source=..]
 #   4. On 200, print goal JSON to stdout
@@ -42,6 +43,7 @@ OVERRIDE_LANE_PIN=""
 VERDICT_FILE=""
 START=""
 ALLOW_EARLY=""
+OVERRIDE_LANE_TRACE=""
 # (PASSTHROUGH array removed : it was written in three places and read
 # in none — a vestigial leftover of the pre-daemon cutover. Its only live effect
 # was the `-*` branch's shift-the-flag-only behavior, which is the defect fixed
@@ -67,6 +69,11 @@ while [[ $# -gt 0 ]]; do
             # The VALUE is the audited justification, not a boolean: it lands in
             # world/override-bypass-ledger.jsonl under gate 'lane-pin-gate'.
             OVERRIDE_LANE_PIN="${2-}"
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-lane-trace)
+            # : claim past the lane-trace hold below. The VALUE is the stated reason, which the
+            # hold records as a gate override. Consumed here: the daemon has no lane-trace semantics.
+            OVERRIDE_LANE_TRACE="${2-}"
             shift $(( $# >= 2 ? 2 : 1 ));;
         --source)
             # FORWARDED as of . Accepted since  for convention
@@ -149,7 +156,7 @@ while [[ $# -gt 0 ]]; do
             # core/config, and world/scripts — no caller passes any flag but
             # --source and --deviation.
             echo "Error: unrecognized flag '$1'." >&2
-            echo "  Accepted: --deviation <code> | --cross-lane <reason> | --source <world|agent> | --goal[-id] <id> | --override-lane-pin <reason> | --allow-early <reason> | --verdict-file <path> | --start" >&2
+            echo "  Accepted: --deviation <code> | --cross-lane <reason> | --source <world|agent> | --goal[-id] <id> | --override-lane-pin <reason> | --allow-early <reason> | --override-lane-trace <reason> | --verdict-file <path> | --start" >&2
             echo "  Usage: aspirations-claim.sh <goal-id> [<agent-name>] [--deviation <code>]" >&2
             exit 1;;
         *)
@@ -290,6 +297,23 @@ if [ -n "${BODY_WM_PATH:-}" ]; then
         fi
     fi
     unset _pre_record _pre_verdict
+fi
+
+# --- Lane-trace hold: a claim outside the lanes waits for its board trace () ---
+# The PM-first rule puts the trace BEFORE the claim. The advisory printed after the write, and the line on the
+# pre-claim probe, left most outside-lane claims untraced (4 of the first 10, measured 2026-12-03). So the claim
+# is held here, before anything is written, and the same claim run again after the post goes through.
+# lane_trace.py arms it for the loop seat of an agent whose self.md has the rule, and fails open on anything it
+# cannot read; a worker is skipped here too and spawns nothing. ONLY rc 10 refuses: a crashed helper or a
+# missing script lets the claim through. exit 2 = refused, like the gates above.
+if [ -z "${BODY_WM_PATH:-}" ] && [ -f "$CORE_ROOT/scripts/lane-trace.sh" ]; then
+    HOLD_RC=0
+    bash "$CORE_ROOT/scripts/lane-trace.sh" --hold --goal "$GOAL_ID" --agent "$AGENT" \
+        "--override-reason=$OVERRIDE_LANE_TRACE" >&2 || HOLD_RC=$?
+    if [ "$HOLD_RC" = "10" ]; then
+        printf '{"error": "pm_first_trace_owed", "goal_id": "%s"}\n' "$GOAL_ID" >&2
+        exit 2
+    fi
 fi
 
 # --- Claim-announce board post () -------------------------------

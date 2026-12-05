@@ -85,6 +85,44 @@ the verdict door refuses as in flight (verdict_refusal: a claim held, a close st
 out and counted in skipped_in_flight: it can never take a stamp, so unread-first would pin it
 to the front of every bite.
 
+CANDIDATES THAT HOLD OTHER WORK LEAD THE BITE (g-353-13625). A candidate holds work no other reader
+can release in two ways, and the focus-first order left both behind every focus-lane candidate: on
+2026-11-29, 86 of the 95 candidates of the four non-focus aspirations consolidation-health calls
+nearly done had no ledger row, and three candidates sat in a live goal's blocked_by, a wait no
+selector ends because no selector sees a candidate. So after the repeat-detected owners, and inside
+the same groom_bite cap, the bite leads with (1) a candidate an open goal waits on (waiters()), then
+(2) a non-recurring candidate of a live aspiration consolidation-health calls nearly done (its own
+threshold and ratio, loaded from that script, never re-typed) that has at most
+closing_tail_max_open open non-recurring goals. Inside each kind unread leads (in kind (2) the
+aspiration with the fewest open goals first), then the one touched longest ago, whatever its
+aspiration, so a kept row comes back in turn instead of the same rows leading every firing. Each
+such row carries `holds` and the bite reports `holding_lane`.
+The order changes, and while intake pressure holds one gate with it: a promote of one still names
+its necessity (blocker, citing a waiter; closing, citing the aspiration) and spends the firing's
+cap, and meets the pressure cap unless the relief below lifts it.
+closing_tail_max_open 0, or a consolidation-health that cannot be loaded (one stderr line), turns
+kind (2) off.
+
+HOLDING-LANE RELIEF (g-353-13625, 2026-11-30). The lane moved a candidate in front of a groomer and
+the pressure cap then held its promote (0 per firing for a non-HIGH goal while intake is pressured),
+so the work the lane exists to release waited on the queue's depth like any other. A non-HIGH promote
+of a candidate the lane flags passes the pressure cap when it names the necessity its hold proves:
+blocker, citing an open goal that waits on it (waiters(), a stricter read than check_necessity's,
+which takes a cite on trust), for a waited_on_by hold; closing, citing the aspiration that holds it,
+for a closing_tail hold. A closing tail passes only while its aspiration's own queue lets it: the
+focus-lane test (relief_verdicts of the holder, whole; intake_pressure.focus_verdicts) relieves it
+while the holder holds fewer than lane_floor executable goals or is under enter_depth_days deep and
+holds it while the holder is full AND deep, so a nearly done aspiration that already queues more than
+it completes is held like any other lane. That half rides focus_lane_relief and goes off with it; the
+waits-on half reads no lane. Any other necessity is held as before. Only the pressure cap is lifted:
+the firing's own cap and the necessity test still bind, a HIGH promote asks for nothing, a focus-lane
+or repeat-detection relief is named first, and a hold or a lane reading that cannot be made leaves
+the pressure cap in force (one stderr line). The bite marks each such row (hold_relief: the
+necessity classes that pass, a closing tail's only where its holder's queue lets it) and counts them
+in promote_budget.pressure.hold_relief_rows; a verdict names the relief in
+promote_budget.holding_lane_relief and ends its progress_note block with "Holding-lane relief
+(...)." on the goal and on the §5 row.
+
 WHERE THE AUDIT BLOCK GOES. A verdict that leaves the goal OPEN (promote, and the
 drain) writes its block to progress_note, appended in the same status write; every
 terminal verdict (merge, close-moot, rb-route) keeps writing outcome_note. The
@@ -100,6 +138,14 @@ that show it. The list has no class for nice-to-have work on purpose: that stays
 promote's progress_note block as one NECESSITY line, so the §5 row's evidence.progress_note
 carries them too and a reader counts promotes by class without a schema change. HIGH is exempt,
 as it is from the cap (owner 2026-10-28: HIGH is never parked).
+
+A FUTURE-DEFERRED CANDIDATE IS NOT PROMOTED (g-353-13519). The selector leaves a goal out while
+now < deferred_until (_deferred_until.has_future_deferred_until), so promoting such a candidate
+spends a promote slot on a pending goal nothing can collect before the date. The verdict door
+refuses it (exit 8) before any cap is counted; --override-deferred "<why>" passes it, and the
+reason rides the promote's progress_note block. Each decision is logged as gate
+groom-promote-deferred. keep, merge, close-moot and rb-route are unaffected. The bite still lists
+the candidate, with deferred_until on its row, and leaves it out of promote_order.
 
 DEMOTE IS THE ONE WAY BACK, AND IT IS LEDGERED. §2's table had no pending -> candidate row and
 the write path ledgers only a transition OUT of candidate, so every earlier move back was
@@ -141,6 +187,8 @@ follow-up leg is distinct from success (guard-946):
               re-home, keep ledger row, a progress_note block an older
               daemon did not store) did not confirm; drain: a
               candidate is still there after the pass
+  8  DEFERRED a promote of a candidate whose deferred_until is later than now;
+              nothing was written
   1  error    daemon unreachable, unreadable config, unexpected failure
 """
 
@@ -161,7 +209,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import _rt  # noqa: E402  canonical Python -> daemon client
+from _deferred_until import has_future_deferred_until  # noqa: E402  (the selector's own predicate)
 from _dt import parse_naive_iso  # noqa: E402
+from _gate_log import log as _gate_log  # noqa: E402
 from _paths import AGENT_NAME, META_DIR, WORLD_DIR  # noqa: E402
 from _sweep_write_guard import PROV_AUTHORITATIVE, PROV_LOCAL_MIRROR, stale_candidate_reason  # noqa: E402
 from gates import candidate_transition as ct  # noqa: E402
@@ -170,7 +220,8 @@ import intake_pressure  # noqa: E402
 import _focus_scope  # noqa: E402  (a scoped focus lane relieves only its covered goals)
 import recheck_marker as rm  # noqa: E402  (the repeat-detection predicate the selector's floor reads)
 
-RC_OK, RC_ERROR, RC_STALE, RC_CAP, RC_INVALID, RC_PARTIAL = 0, 1, 4, 5, 6, 7
+RC_OK, RC_ERROR, RC_STALE, RC_CAP, RC_INVALID, RC_PARTIAL, RC_DEFERRED = 0, 1, 4, 5, 6, 7, 8
+DEFERRED_GATE_ID = "groom-promote-deferred"  # core/config/gates.yaml
 
 #: §6 — the aspiration that involuntarily played inbox. Its NON-recurring goals
 #: drain out move-on-touch; its recurring goals never move.
@@ -199,8 +250,10 @@ DEMOTE_FROM = "pending"
 #: §8 values, used only while the candidate_tier block is absent (B2 adds it).
 #: promote_window_hours has its own default and no fallback to touch_stale_hours:
 #: a fallback would let a change to the re-entry timer move the budget ().
+#: closing_tail_max_open is the holding lane's knob (), not a §8 value.
 SPEC_DEFAULTS = {"groom_bite": 20, "promote_cap_per_firing": 3,
-                 "touch_stale_hours": 20, "promote_window_hours": 20}
+                 "touch_stale_hours": 20, "promote_window_hours": 20,
+                 "closing_tail_max_open": 80}
 CONFIG_PATH = SCRIPT_DIR.parent / "config" / "aspirations.yaml"
 #: the selector's own owned-redetection knobs (aspirations.yaml owned_redetection): what counts
 #: as a repeat-detection is decided once. test_goal_selector_owned_redetection pins this equal
@@ -210,6 +263,10 @@ OWNED_REDETECTION_DEFAULTS = {"enabled": True, "min_agents": rm.DEFAULT_MIN_AGEN
 #: the `kind` of the relief candidate_relief returns for a repeat-detected owner (a focus-lane
 #: verdict's kind is "closing" or "open")
 LIFT_RELIEF = "owned_redetection"
+#: the `kind` of the relief hold_relief returns for a candidate that holds other work, and, for each
+#: kind of hold hold_reasons writes, the one necessity class whose promote that hold proves
+HOLD_RELIEF = "holding_lane"
+HOLD_NECESSITY = {"waited_on_by": "blocker", "closing_tail": "closing"}
 #: §4 starvation fail-safe rows, §9 kill-switch drain rows and the priority-raise
 #: rows (a HIGH priority write on a candidate, ) are not grooming
 #: promotes, so none spends a groomer's cap. Separate stamps, not one: metric (e)
@@ -219,6 +276,10 @@ DRAIN_PROMOTER = "kill-switch-drain"
 UNCAPPED_PROMOTERS = (STARVATION_PROMOTER, DRAIN_PROMOTER, ct.PRIORITY_PROMOTER)
 TERMINAL_GOAL = ("completed", "skipped", "expired", "superseded")
 DEAD_ASP = ("completed", "retired")
+#: an open goal in one of these statuses that names another goal as a wait holds it (I7)
+WAITING_STATUSES = ("pending", "in-progress", "blocked")
+#: a goal in none of these is work its aspiration still owes; a decomposed parent's is its children's
+NOT_OPEN = TERMINAL_GOAL + ("decomposed",)
 #: the ledger reader's page when --limit is not passed: the newest N matching rows
 LEDGER_DEFAULT_LIMIT = 50
 #: GitDriftProbe (agent-watchdog.py) files one snapshot goal per BOX, and only that box's own probe can
@@ -426,11 +487,13 @@ def focus_directive():
     return lanes, scope
 
 
-def relief_verdicts(asps, pressure, now, lanes=None):
+def relief_verdicts(asps, pressure, now, lanes=None, whole=False):
     """{lane: verdict} (intake_pressure.focus_verdicts) for the focus lanes among `asps`,
-    limited to `lanes` when given; {} while the queue is not pressured or relief is off.
-    The one fail-open edge: a focus or a predicate that cannot be read leaves the
-    queue-wide cap in force, which is how it stood before relief existed (I1)."""
+    limited to `lanes` when given; with `whole`, for exactly `lanes` whether or not the
+    directive names them, which is how a holder is judged on its own queue (hold_relief, the
+    bite). {} while the queue is not pressured or relief is off. The one fail-open edge: a
+    focus or a predicate that cannot be read leaves the queue-wide cap in force, which is
+    how it stood before relief existed (I1)."""
     cfg = (pressure or {}).get("cfg") or {}
     if not _pressured(pressure) or not (cfg.get("focus_lane_relief") or {}).get("enabled"):
         return {}
@@ -438,7 +501,7 @@ def relief_verdicts(asps, pressure, now, lanes=None):
         focus, scope = focus_directive()
         wanted = set(focus)
         if lanes is not None:
-            wanted &= set(lanes)
+            wanted = set(lanes) if whole else wanted & set(lanes)
         if not wanted:
             return {}
         ready, active, terminal_dt = intake_pressure.predicates()
@@ -490,22 +553,65 @@ def _lift_why(state, knobs):
     return f"{', '.join(state['agents_in_window'])} re-detected within {knobs['window_days']} d"
 
 
+def lane_relief(asps, holder, goal, verdicts):
+    """The verdict of `holder`'s own queue (relief_verdicts) when it lets `goal` past the pressure
+    cap, else None: the one question the candidate tier and the holding lane's closing half ask of a
+    lane, so the two cannot disagree on a lane the focus-lane test holds."""
+    asp = next((a for a in asps if a.get("id") == holder), None)
+    verdict = verdicts.get(holder)
+    return verdict if asp is not None and intake_pressure.relieves(verdict, asp, goal) else None
+
+
 def candidate_relief(asps, holder, goal, pressure, now):
     """The relief that lifts the pressure cap off this candidate, else None: its focus lane's
     verdict, else {"kind": LIFT_RELIEF, "why"} when its own progress_note carries an
     owned-redetection lift. A HIGH candidate is never capped, so it never asks."""
     if not _pressured(pressure) or str(goal.get("priority") or "").upper() == "HIGH":
         return None
-    verdict = relief_verdicts(asps, pressure, now, lanes=[holder]).get(holder)
-    asp = next((a for a in asps if a.get("id") == holder), None)
-    if asp is not None and intake_pressure.relieves(verdict, asp, goal):
+    verdict = lane_relief(asps, holder, goal, relief_verdicts(asps, pressure, now, lanes=[holder]))
+    if verdict:
         return verdict
     knobs = owned_redetection_knobs()
     state = repeat_detection(goal, now, knobs)
     return {"kind": LIFT_RELIEF, "why": _lift_why(state, knobs)} if state else None
 
 
-def promote_budget(cfg, agent, now, pressure=None, relief=None):
+def hold_relief(asps, holder, goal, pressure, necessity, cites, cfg, now):
+    """The relief that lifts the pressure cap off a promote of a candidate that holds other work
+    (hold_reasons), else None. It asks what the hold proves: an open goal that waits on the candidate
+    passes a promote of necessity blocker that cites that waiter (waiters(): a stricter read than
+    check_necessity's, which takes a cite on trust), and the tail of a nearly done aspiration passes
+    necessity closing citing the aspiration that holds it, while that aspiration's own queue lets it
+    past: the tail proves the aspiration is nearly done, not that it queues little, so the holder is
+    judged as a focus lane is (lane_relief of its whole-lane verdict). Any other necessity meets the
+    pressure cap as before, a HIGH candidate is never capped so it never asks, and a hold or a lane
+    reading that cannot be made leaves the cap in force (one stderr line): relief is the extension,
+    the cap is the base."""
+    if (not _pressured(pressure) or str(goal.get("priority") or "").upper() == "HIGH"
+            or necessity not in HOLD_NECESSITY.values()):
+        return None
+    try:
+        why = hold_reasons(asps, closing_tail_knobs(cfg))[0].get(str(goal.get("id"))) or {}
+        ids = _cite_ids(cites)
+        if necessity == HOLD_NECESSITY["waited_on_by"]:
+            named = [c for c in ids if c in why.get("waited_on_by", ())]
+            if named:
+                return {"kind": HOLD_RELIEF, "why": f"waited on by {', '.join(named)}"}
+        if necessity == HOLD_NECESSITY["closing_tail"] and "closing_tail" in why and holder in ids:
+            lane = lane_relief(asps, holder, goal,
+                               relief_verdicts(asps, pressure, now, lanes=[holder], whole=True))
+            if lane:
+                tail = why["closing_tail"]
+                return {"kind": HOLD_RELIEF,
+                        "why": (f"closing tail of {holder} at ratio {tail['aspiration_ratio']} "
+                                f"with {tail['open_goals']} open; {lane['why']}")}
+    except Exception as e:  # noqa: BLE001 - relief is the extension; the cap is the base
+        print(f"[groom] holding-lane relief unavailable ({type(e).__name__}: {e}): the "
+              f"queue-wide pressure cap holds", file=sys.stderr)
+    return None
+
+
+def promote_budget(cfg, agent, now, pressure=None, relief=None, hold_rows=0):
     rows, malformed = read_ledger()
     since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
     used = promotes_in_window(rows, agent, since)
@@ -524,6 +630,10 @@ def promote_budget(cfg, agent, now, pressure=None, relief=None):
         if relief:
             # a relieved lane's candidates meet `remaining`, the firing's own cap, not `low`
             out["pressure"]["focus_lane_relief"] = relief
+        if hold_rows:
+            # a row carrying hold_relief meets `remaining`, the firing's own cap, too: its promote
+            # must name what the hold proves
+            out["pressure"]["hold_relief_rows"] = hold_rows
     return out
 
 
@@ -533,18 +643,117 @@ def _age(goal):
     return goal.get("created_at") or goal.get("created")
 
 
+def waiters(asps):
+    """{goal id: the sorted ids of the open goals (WAITING_STATUSES) that wait on it}: the one reading
+    of "waits on" for the demote refusal (I7) and the bite's holding lane. A wait can live in four
+    fields (tree node dependency-edge-fields-reader-coverage) and this reads three: blocked_by, a
+    string depends_on entry, and the goal_id of a goal_completed_after precondition (the selector's
+    second sequencing edge, g-115-11884). A depends_on dict passes output and is no wait
+    (guard-4554); an id in defer_reason prose is not parsed."""
+    out = {}
+    for asp in asps:
+        for g in asp.get("goals") or []:
+            if not isinstance(g, dict) or g.get("status") not in WAITING_STATUSES:
+                continue
+            gid = str(g.get("id"))
+            named = []
+            for field in ("blocked_by", "depends_on"):
+                value = g.get(field)
+                named += value if isinstance(value, list) else [value]
+            verification = g.get("verification")
+            rows = verification.get("preconditions") if isinstance(verification, dict) else None
+            named += [r.get("goal_id") for r in (rows if isinstance(rows, list) else ())
+                      if isinstance(r, dict) and r.get("type") == "goal_completed_after"]
+            for target in named:
+                if isinstance(target, str) and target and target != gid:
+                    out.setdefault(target, set()).add(gid)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+_CH = None
+
+
+def _consolidation_health():
+    """consolidation-health.py, loaded once by path (the filename is hyphenated): the bite calls its
+    nearly-done threshold and ratio instead of re-typing them, so the bite and the
+    consolidation_health slot cannot disagree on which aspirations are nearly done."""
+    global _CH
+    if _CH is None:
+        spec = importlib.util.spec_from_file_location(
+            "_consolidation_health", SCRIPT_DIR / "consolidation-health.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CH = mod
+    return _CH
+
+
+def closing_tail_knobs(cfg):
+    """The closing-tail kind of the holding lane: consolidation-health's near_complete threshold and
+    _completion_ratio (the stored progress ratio), and candidate_tier.closing_tail_max_open. Off,
+    with the reason, when that knob is 0 or the predicate cannot be loaded (one stderr line): the
+    order is the extension, the old order the base. The waits-on kind needs neither."""
+    if not cfg["closing_tail_max_open"]:
+        return {"enabled": False, "why": "candidate_tier.closing_tail_max_open is 0"}
+    try:
+        ch = _consolidation_health()
+        return {"enabled": True, "threshold": ch._load_thresholds()[0],
+                "max_open": cfg["closing_tail_max_open"], "ratio": ch._completion_ratio}
+    except Exception as e:  # noqa: BLE001 - the order is the extension; the old order the base
+        print(f"[groom] consolidation-health unavailable ({type(e).__name__}: {e}): the bite's "
+              f"closing-tail lane is off", file=sys.stderr)
+        return {"enabled": False, "why": f"consolidation-health unavailable: {type(e).__name__}"}
+
+
+def hold_reasons(asps, closing=None):
+    """({candidate id: why it holds other work}, [the nearly done aspirations holding a candidate]).
+    `waited_on_by` lists the open goals that wait on the candidate (waiters()); `closing_tail` marks
+    a non-recurring candidate of a live aspiration whose closing["ratio"] reaches closing["threshold"]
+    with at most closing["max_open"] open non-recurring goals. `closing` None or off: no closing_tail."""
+    waits = waiters(asps)
+    on = bool(closing and closing.get("enabled"))
+    out, tails = {}, []
+    for asp in asps:
+        goals = [g for g in asp.get("goals") or [] if isinstance(g, dict)]
+        tail = None
+        if on and asp.get("status") not in DEAD_ASP and not asp.get("archived"):
+            ratio = closing["ratio"](asp)
+            open_goals = sum(1 for g in goals
+                             if not g.get("recurring") and g.get("status") not in NOT_OPEN)
+            if ratio >= closing["threshold"] and open_goals <= closing["max_open"]:
+                tail = {"aspiration_ratio": round(ratio, 3), "open_goals": open_goals}
+        held = 0
+        for g in goals:
+            if g.get("status") != "candidate":
+                continue
+            gid = str(g.get("id"))
+            why = {"waited_on_by": waits[gid]} if waits.get(gid) else {}
+            if tail and not g.get("recurring"):
+                why["closing_tail"] = tail
+                held += 1
+            if why:
+                out[gid] = why
+        if held:
+            tails.append(dict(id=asp.get("id"), candidates=held, **tail))
+    return out, tails
+
+
 def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scope=None,
-               lift=None, pressured=False, touches=None):
+               lift=None, pressured=False, touches=None, closing=None, holder_test=None):
     """`lift` is the owned_redetection knobs (None: no repeat-detection lane); `pressured` is
-    whether intake pressure holds, which decides which lane rows carry `lift_relief`. `touches`
+    whether intake pressure holds, which decides which rows carry hold_relief and which
+    lane rows carry `lift_relief`; `holder_test(asp, goal)` is whether the aspiration's own queue
+    lets a closing-tail candidate past the pressure cap (None: it never does, so no row claims
+    the closing relief). `touches`
     is {goal id: newest keep/demote ledger stamp} (ledger_touches); a goal's touch is the later
-    of that and its legacy groom_touched_at field."""
+    of that and its legacy groom_touched_at field. `closing` is closing_tail_knobs() (None: the
+    holding lane's closing-tail kind is off; its waits-on kind needs no knob)."""
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
     focus = set(focus)
 
     def in_focus(asp, goal):  # a scoped lane (asp-NNN[tag:x]) leads with its covered goals only
         return _focus_scope.covers(asp.get("id"), goal.get("tags"), focus, scope)
     picked, total, visible, touched, in_flight = [], 0, 0, 0, 0
+    touch_of = {}  # goal id -> its touch stamp: the holding lane brings kept rows back oldest first
     for asp in asps:
         for goal in asp.get("goals") or []:
             if not isinstance(goal, dict) or goal.get("status") != "candidate":
@@ -567,6 +776,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
             # "~" sorts after every digit: an undated candidate is never "oldest". A stamp that
             # outlived the fence marks a kept goal, and False sorts first, so unread leads.
             repeat = repeat_detection(goal, now, lift) if lift else None
+            touch_of[str(goal.get("id"))] = touched_at
             picked.append((not in_focus(asp, goal), touched_at is not None, tier,
                            str(_age(goal) or "~"), str(goal.get("id")), asp, goal, repeat))
     # focus lane first, then unread before kept (above tier: below it the key would only break
@@ -578,6 +788,24 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
     # them, most agents first) and displaces none.
     leading = sorted((p for p in picked if p[7]),
                      key=lambda p: (-len(p[7]["agents_in_window"]), p[4]))[:cfg["groom_bite"]]
+    # : then a candidate that holds other work, one an open goal waits on before one in
+    # the tail of a nearly done aspiration. Inside each kind unread leads (the aspiration with the
+    # fewest open goals first), then the row touched longest ago, whatever its aspiration: led by
+    # the aspiration instead, the kept rows of the fewest-open aspiration would take the front of
+    # every firing and starve the rest (rb-12972, rb-8680). These rows share the lift's groom_bite
+    # and displace none.
+    holds, tails = hold_reasons(asps, closing)
+    room = max(0, cfg["groom_bite"] - len(leading))
+    lifted = {p[4] for p in leading}
+
+    def hold_key(p):
+        why = holds[p[4]]
+        kind = 0 if "waited_on_by" in why else 1
+        return (kind, touch_of.get(p[4]) or datetime.datetime.min,
+                why["closing_tail"]["open_goals"] if kind else 0, p[2], p[3], p[4])
+    holding = sorted((p for p in picked if p[4] in holds and p[4] not in lifted),
+                     key=hold_key)[:room]
+    leading = leading + holding
     led = {p[4] for p in leading}
     cut = leading + [p for p in picked[:cfg["groom_bite"]] if p[4] not in led]
     rows = []
@@ -596,6 +824,8 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
             "moves_on_touch": (asp.get("id") == LEGACY_INBOX_ASP
                                and not goal.get("recurring")),
         }
+        if goal.get("deferred_until"):
+            row["deferred_until"] = goal["deferred_until"]
         lane = (relief or {}).get(asp.get("id"))
         if intake_pressure.relieves(lane, asp, goal):
             row["lane_relief"] = lane["why"]  # a non-HIGH promote passes the pressure cap
@@ -605,13 +835,38 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
             if (pressured and "lane_relief" not in row
                     and str(goal.get("priority") or "").upper() != "HIGH"):
                 row["lift_relief"] = _lift_why(repeat, lift)  # the same pass, by repeat-detection
+        if str(goal.get("id")) in holds:
+            row["holds"] = holds[str(goal.get("id"))]
+            if (pressured and "lane_relief" not in row and "lift_relief" not in row
+                    and str(goal.get("priority") or "").upper() != "HIGH"):
+                # the necessity classes a non-HIGH promote of it can name to pass the pressure cap:
+                # a closing tail's only while its aspiration's own queue lets it past (holder_test)
+                needs = [need for kind, need in HOLD_NECESSITY.items() if kind in row["holds"]
+                         and (kind != "closing_tail" or (holder_test and holder_test(asp, goal)))]
+                if needs:
+                    row["hold_relief"] = needs
         rows.append(row)
-    # §5: promote picks product_outcome-bearing candidates first
-    promote_order = ([r["goal_id"] for r in rows if r["product_outcome"]]
-                     + [r["goal_id"] for r in rows if not r["product_outcome"]])
+    # §5: promote picks product_outcome-bearing candidates first. One whose deferred_until is still
+    # ahead is left out, because the verdict door refuses its promote (); it stays in the
+    # bite for a keep or a close.
+    ready = [r for r in rows if not has_future_deferred_until(r, now)]
+    promote_order = ([r["goal_id"] for r in ready if r["product_outcome"]]
+                     + [r["goal_id"] for r in ready if not r["product_outcome"]])
+    qualified = [p[4] for p in picked if p[4] in holds]
+    shown = [p[4] for p in holding]
+
+    def counts(kind):  # a row may hold both ways and then counts in both
+        return {"qualified": sum(kind in holds[g] for g in qualified),
+                "leading": sum(kind in holds[g] for g in shown)}
+    tail_lane = (dict(counts("closing_tail"), enabled=True, threshold=closing["threshold"],
+                      max_open=closing["max_open"], aspirations=tails)
+                 if closing and closing.get("enabled")
+                 else {"enabled": False, "why": (closing or {}).get("why", "not asked")})
     return {"bite": rows, "promote_order": promote_order, "candidates_total": total,
             "visible_to_agent": visible, "skipped_fresh_touch": touched,
-            "skipped_in_flight": in_flight}
+            "skipped_in_flight": in_flight,
+            "holding_lane": {"room": room, "waits_on": counts("waited_on_by"),
+                             "closing_tail": tail_lane}}
 
 
 def cmd_bite(args):
@@ -639,11 +894,20 @@ def cmd_bite(args):
     out["focus_lanes"] = sorted(focus)
     out["focus_scope"] = {k: sorted(v) for k, v in scope.items()}
     lift = owned_redetection_knobs()
+    own = {}  # holder -> its whole-lane verdicts, read once per holder
+
+    def holder_test(asp, goal):
+        lane = asp.get("id")
+        if lane not in own:
+            own[lane] = relief_verdicts(asps, pressure, now, lanes=[lane], whole=True)
+        return lane_relief(asps, lane, goal, own[lane]) is not None
     out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus, scope,
                           lift=lift if lift["enabled"] else None, pressured=_pressured(pressure),
-                          touches=ledger_touches(read_ledger()[0])))
+                          touches=ledger_touches(read_ledger()[0]),
+                          closing=closing_tail_knobs(cfg), holder_test=holder_test))
     out["owned_redetection"] = dict(lift, lane_rows=sum("recheck_lift" in r for r in out["bite"]))
-    out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief)
+    out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief,
+                                           sum("hold_relief" in r for r in out["bite"]))
     print(json.dumps(out, indent=2))
     return RC_OK
 
@@ -1022,6 +1286,11 @@ def promote_lock_path(agent):
     return Path(WORLD_DIR) / f"candidate-grooming-promote-{_agent_part(agent)}.lock"
 
 
+def _cite_ids(cites):
+    """The ids --cites names, in order, blanks dropped."""
+    return [c.strip() for c in (cites or "").split(",") if c.strip()]
+
+
 def check_necessity(goal, necessity, cites, asps):
     """The NECESSITY line a promote carries, or None for a HIGH goal that names no class.
     Raises INVALID when a non-HIGH promote names no class, a class outside the list, no
@@ -1038,7 +1307,7 @@ def check_necessity(goal, necessity, cites, asps):
     if necessity not in NECESSITY_CLASSES:
         raise GroomError(RC_INVALID, f"--necessity {necessity!r} is not one of "
                                      f"{', '.join(NECESSITY_CLASSES)}")
-    ids = [c.strip() for c in (cites or "").split(",") if c.strip()]
+    ids = _cite_ids(cites)
     if not ids:
         raise GroomError(RC_INVALID, f"--cites is required with --necessity {necessity}: name "
                                      f"the goal, aspiration, board message, rb or guard id that "
@@ -1064,6 +1333,30 @@ def check_necessity(goal, necessity, cites, asps):
     return f"NECESSITY {necessity} cites {','.join(ids)}"
 
 
+def deferred_gate(goal, goal_id, override, dry_run, now):
+    """The promote door's date test (). A candidate whose deferred_until is later than
+    `now` is refused with RC_DEFERRED unless `override` gives a reason; returns the sentence that
+    records an override, else None. The predicate is the selector's own, so the door refuses exactly
+    what the selector would not offer (an unparseable or timezone-aware value holds nothing there
+    either). A dry run is judged the same and logs nothing."""
+    until = goal.get("deferred_until")
+    why = (override or "").strip()
+    held = has_future_deferred_until(goal, now)
+    if not dry_run:
+        _gate_log(DEFERRED_GATE_ID, ("override" if why else "block") if held else "noop",
+                  caller="groom.py verdict",
+                  trigger_matched=f"deferred_until {until}" if held else None,
+                  override_reason=why if held and why else None, extra={"goal_id": goal_id})
+    if not held:
+        return None
+    if not why:
+        raise GroomError(RC_DEFERRED,
+                         f"{goal_id}: deferred_until {until} is later than now, so no selector "
+                         f"collects the goal before then: a promote would spend a slot on nothing. "
+                         f'Keep it (the date is its flip), or pass --override-deferred "<why>".')
+    return f"Deferred-date override (deferred_until {until}): {why}."
+
+
 def cmd_verdict(args):
     cfg, cfg_source = load_config()
     agent = _agent()
@@ -1077,6 +1370,8 @@ def cmd_verdict(args):
         raise GroomError(RC_INVALID, "--rb-id is required for rb-route, and only rb-route")
     if verdict != "promote" and (args.necessity or args.cites):
         raise GroomError(RC_INVALID, "--necessity and --cites apply only to promote")
+    if args.override_deferred is not None and (verdict != "promote" or not args.override_deferred.strip()):
+        raise GroomError(RC_INVALID, "--override-deferred applies only to promote and needs a reason")
 
     goal, provenance = reread(source, goal_id)
     if provenance == PROV_LOCAL_MIRROR:  # a plumbing fault, not a stale bite (guard-5093)
@@ -1085,6 +1380,10 @@ def cmd_verdict(args):
     why = verdict_refusal(goal, provenance)
     if why:
         raise GroomError(RC_STALE, f"{goal_id}: {why}")
+    # : below the read guards above (a mirror or stale read proves nothing about the date),
+    # and above every check that counts or writes, so a refused promote spends no slot.
+    deferred_note = (deferred_gate(goal, goal_id, args.override_deferred, args.dry_run, _now())
+                     if verdict == "promote" else None)
 
     if verdict in ("merge", "close-moot", "rb-route"):
         # : a protect_class goal is not closed moot by a groom verdict (only the goal's own
@@ -1129,10 +1428,14 @@ def cmd_verdict(args):
 
     block = note_block(verdict, agent, ts, evidence, args.survivor, args.rb_id)
     if verdict == "promote":
+        if deferred_note:  # the override rides the progress_note and the §5 row's evidence
+            block = f"{block} {deferred_note}"
+            result["deferred_override"] = deferred_note
         result["product_outcome"] = bool(goal.get("product_outcome"))
         pressure = pressure_state(now)
         _promote(cfg, agent, now, goal_id, source, goal, block, move, result, args.dry_run,
-                 pressure, candidate_relief(asps, holder, goal, pressure, now))
+                 pressure, candidate_relief(asps, holder, goal, pressure, now)
+                 or hold_relief(asps, holder, goal, pressure, args.necessity, args.cites, cfg, now))
     elif not args.dry_run:
         _move_then_write(goal_id, source, goal, VERDICT_STATUS[verdict], block, move, verdict, result)
     if args.dry_run:
@@ -1165,13 +1468,28 @@ def _move_then_write(goal_id, source, goal, new_status, block, move, verdict, re
                                            marker=f"groom-{verdict}-{goal_id}"))
 
 
+def _relief_words(relief):
+    """(the promote_budget key, the phrase a refusal names the relief by, the sentence a promote's
+    note ends with) of the relief candidate_relief or hold_relief returned."""
+    why, kind = relief["why"], relief.get("kind")
+    if kind == LIFT_RELIEF:
+        return ("owned_redetection_relief", f"owned-redetection relief ({why})",
+                f"Owned-redetection relief ({why}).")
+    if kind == HOLD_RELIEF:
+        return ("holding_lane_relief", f"holding-lane relief ({why})",
+                f"Holding-lane relief ({why}).")
+    return ("focus_lane_relief", f"focus-lane relief ({relief['lane']}: {why})",
+            f"Focus-lane relief ({relief['lane']}): {why}.")
+
+
 def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_run,
              pressure=None, relief=None):
     """The HARD cap: count, move and write under one per-agent lock, so the
     count a promote is admitted on is the count it is written against. Under
     intake pressure a non-HIGH candidate's cap is promote_cap_under_pressure,
     unless `relief` (candidate_relief: a focus lane's verdict, or an owned-redetection
-    lift) lifts it: then only the firing's own cap binds. A HIGH candidate is never
+    lift; hold_relief: a hold the promote's necessity proves) lifts it: then only the firing's
+    own cap binds. A HIGH candidate is never
     capped (owner 2026-10-28), but its promote still counts against the cap every
     other candidate meets."""
     from _fileops import acquire_lock, release_lock
@@ -1184,7 +1502,7 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         cap = cfg["promote_cap_per_firing"]
         high = str(goal.get("priority") or "").upper() == "HIGH"
         held = _pressured(pressure) and not high and not relief
-        by_lift = bool(relief) and relief.get("kind") == LIFT_RELIEF
+        words = _relief_words(relief) if relief else None
         if held:
             cap = min(cap, pressure["cap"])
         result["promote_budget"] = {"cap": cap, "used_before": used,
@@ -1193,8 +1511,7 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         if held:
             result["promote_budget"]["pressure"] = pressure["reason"]
         if relief:
-            result["promote_budget"]["owned_redetection_relief" if by_lift
-                                     else "focus_lane_relief"] = relief["why"]
+            result["promote_budget"][words[0]] = relief["why"]
         if high:
             result["promote_budget"]["high_uncapped"] = True
         if used >= cap and not high:
@@ -1206,16 +1523,13 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
                 why = (f"; intake pressure ({queued}): a non-HIGH candidate promotes "
                        f"at most {cap} per firing")
             elif relief:
-                what = (f"owned-redetection relief ({relief['why']})" if by_lift
-                        else f"focus-lane relief ({relief['lane']}: {relief['why']})")
-                why = (f"; {what} lifted the intake-pressure cap, so only this firing's own "
+                why = (f"; {words[1]} lifted the intake-pressure cap, so only this firing's own "
                        f"cap binds")
             raise GroomError(RC_CAP, f"promote cap reached: {used}/{cap} promotes by "
                                      f"{agent} since {_stamp(since)} (this firing){why}")
         if not dry_run:
             if relief:  # rides the goal's progress_note AND the §5 row's evidence.progress_note
-                block = (f"{block} Owned-redetection relief ({relief['why']})." if by_lift
-                         else f"{block} Focus-lane relief ({relief['lane']}): {relief['why']}.")
+                block = f"{block} {words[2]}"
             _move_then_write(goal_id, source, goal, "pending", block, move, "promote", result)
     finally:
         release_lock(str(lock))
@@ -1252,12 +1566,7 @@ def demote_refusal(goal, asps, exempt_origins):
         return f"origin {head!r} is a lane the routing gate never parks (I3)"
     if "user" in (goal.get("participants") or []):
         return "it waits on the owner, and an owner's goal is not parked"
-    gid = goal.get("id")
-    waiting = sorted({str(g.get("id")) for a in asps for g in (a.get("goals") or [])
-                      if isinstance(g, dict) and g.get("id") != gid
-                      and g.get("status") in ("pending", "in-progress", "blocked")
-                      and gid in (list(g.get("blocked_by") or [])
-                                  + list(g.get("depends_on") or []))})
+    waiting = waiters(asps).get(str(goal.get("id")))
     if waiting:
         return (f"open goal(s) {', '.join(waiting[:5])} wait on it, and would then wait on a "
                 f"goal no selector can see (I7)")
@@ -1404,6 +1713,9 @@ def build_parser():
                    help="promote: why the goal is needed now (required unless HIGH)")
     v.add_argument("--cites", help="promote: comma-separated goal, aspiration, board-message, "
                                    "rb or guard ids that show the need")
+    v.add_argument("--override-deferred", metavar="WHY",
+                   help="promote: promote a candidate whose deferred_until is still ahead; the "
+                        "reason is recorded on the goal")
     v.add_argument("--source", default="world", choices=("world", "agent"))
     v.add_argument("--dry-run", action="store_true")
 

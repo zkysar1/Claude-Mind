@@ -41,6 +41,7 @@ def _clean_env(monkeypatch):
     """The suite may itself run inside a worker Body: BODY_WM_PATH must never leak into these cases."""
     monkeypatch.delenv("BODY_WM_PATH", raising=False)
     monkeypatch.delenv("MIND_AGENT", raising=False)
+    monkeypatch.delenv("MIND_SID", raising=False)
 
 
 def goal(gid, asp, tags=None, claimed_by="", status="pending", claimed_at=""):
@@ -110,7 +111,7 @@ def claim_file(tmp_path, gid, **extra):
 def holder(tmp_path, monkeypatch):
     """AGENT's own self.md carries the rule; its scorer sidecar sits in a tmp state dir."""
     (tmp_path / AGENT / "session").mkdir(parents=True)
-    (tmp_path / AGENT / "self.md").write_text("# Self\nThe PM-first rule: trace before a claim outside the lane.\n", encoding="utf-8")
+    (tmp_path / AGENT / "self.md").write_text("# Self\n## PM-First Gate\nTrace before a claim outside the lane.\n", encoding="utf-8")
     monkeypatch.setattr(_paths, "agent_dir", lambda name: tmp_path / name)
     monkeypatch.setattr(_paths, "agent_state_dir", lambda name: tmp_path / name / "session")
     return tmp_path
@@ -275,6 +276,7 @@ def test_the_advisory_is_silent_inside_a_lane_with_no_lane_and_when_a_trace_stan
     post(tags=["pm-first-trace", "g-7"], text="PM-FIRST TRACE for g-7"),                       # a trace for another goal
     post(tags=["pm-first-trace", "g-9"], minutes_ago=16),                                      # older than the window
     post(text="progress on g-9 only"),                                                         # names the goal, not a trace
+    post(tags=["pm-first-trace", "g-7"], text="PM-FIRST TRACE for g-7; the scorer's top is g-9"),  # another pick's trace
 ])
 def test_the_advisory_is_not_silenced_by_what_is_not_a_trace_for_this_goal(row):
     assert _adv(goal("g-9", "asp-99"), [row]) is not None
@@ -346,6 +348,8 @@ def test_holds_rule_reads_the_agents_own_self_md(holder, monkeypatch):
     (holder / "agent-c").mkdir()
     (holder / "agent-c" / "self.md").write_text("# Self\nNo such rule here.\n", encoding="utf-8")
     assert lt.holds_rule("agent-c") is False
+    (holder / "agent-c" / "self.md").write_text("# Self\nSee agent-a/self.md 'PM-First Gate Before Coding'.\n", encoding="utf-8")
+    assert lt.holds_rule("agent-c") is False           # a pointer to a peer's section is not the rule
     assert lt.holds_rule("agent-missing") is False
 
 
@@ -484,6 +488,114 @@ def test_the_pickup_hint_runs_every_script_as_the_picking_agent(holder, monkeypa
     assert seen and set(seen) == {AGENT}
 
 
+# ------------------------------------------------------- the pre-claim hold ()
+
+SEAT = "sid-seat"
+
+
+@pytest.fixture
+def seat(holder, monkeypatch):
+    """The caller is AGENT's loop seat: this box's running-session-id names its session."""
+    (holder / AGENT / "session" / "running-session-id").write_text(SEAT + "\n", encoding="utf-8")
+    monkeypatch.setenv("MIND_SID", SEAT)
+    return holder
+
+
+@pytest.fixture
+def fired(monkeypatch):
+    rows = []
+    monkeypatch.setattr(lt, "_log_hold", lambda decision, goal_id, agent, **kw: rows.append((decision, goal_id, kw)))
+    return rows
+
+
+def _hold(fake, gid="g-9", agent=AGENT, override=None):
+    out = []
+    rc = lt.run_hold(argparse.Namespace(goal=gid, override_reason=override), agent, fake, NOW, out=out.append)
+    return rc, "\n".join(out)
+
+
+def _outside(**fake):
+    return Fake(**{"goals": {"g-9": goal("g-9", "asp-99")}, **fake})
+
+
+def test_the_hold_refuses_the_seats_untraced_outside_claim_and_names_the_exact_call(seat, fired):
+    rc, text = _hold(_outside())
+    assert rc == lt.HELD_RC == 10
+    assert text.startswith("[aspirations-claim] HELD, NOT CLAIMED (g-353-13607): g-9 is outside the boosted lanes (asp-10, asp-20)")
+    assert 'bash core/scripts/lane-trace.sh --goal g-9 --verdict <V> --eligible <N> --why "<reason>"' in text
+    assert "Run this same claim again" in text and "do not abort or re-select" in text and "--override-lane-trace" in text
+    assert fired == [("block", "g-9", {})]
+
+
+@pytest.mark.parametrize("gid,row,board", [
+    ("g-1", goal("g-1", "asp-10"), ()),
+    ("g-s", goal("g-s", "asp-20", tags=["core"]), ()),
+    ("g-9", goal("g-9", "asp-99", claimed_by=AGENT, status="in-progress"), ()),
+    ("g-9", goal("g-9", "asp-99", claimed_by="agent-b", status="in-progress"), ()),
+    ("g-9", goal("g-9", "asp-99"), [post(tags=["pm-first-trace", "g-9", AGENT], minutes_ago=110)]),
+], ids=["in-lane", "scoped-lane-by-tag", "own-claim", "partner-claim", "traced-110-min-ago"])
+def test_the_hold_lets_through_what_owes_no_trace(seat, fired, gid, row, board):
+    fake = Fake(goals={gid: row}, board=board)
+    assert _hold(fake, gid=gid) == (0, "")
+    assert fired == [("pass", gid, {})]
+    assert ("board-read.sh" in fake.names()) is bool(board)     # an in-lane or claimed goal never reads it
+
+
+@pytest.mark.parametrize("row", [
+    post(tags=["pm-first-trace", "g-9", AGENT], minutes_ago=130),
+    post(author="agent-b", tags=["pm-first-trace", "g-9"], minutes_ago=2),
+    post(type_="claim", tags=["g-9"], text="PM-first CLAIM g-9", minutes_ago=2),
+    post(tags=["pm-first-trace", "g-7", AGENT], text="PM-FIRST TRACE for g-7. SCORER: the scorer's top is g-9"),
+], ids=["older-than-the-window", "a-partners-trace", "a-claim-announce", "another-picks-trace"])
+def test_the_hold_is_not_lifted_by_what_is_not_this_agents_standing_trace(seat, fired, row):
+    assert _hold(_outside(board=[row]))[0] == lt.HELD_RC
+
+
+def test_an_override_claims_and_is_recorded_and_a_blank_one_is_none(seat, fired):
+    assert _hold(_outside(), override="above the lane floor: 7d 40%") == (0, "")
+    assert _hold(_outside(), override="  ")[0] == lt.HELD_RC
+    assert fired == [("override", "g-9", {"override_reason": "above the lane floor: 7d 40%"}), ("block", "g-9", {})]
+
+
+@pytest.mark.parametrize("broken", [{"board_rc": 1}, {"focus_rc": 1}, {"goals": {}}], ids=["board", "focus", "goal"])
+def test_an_unreadable_source_warns_and_lets_the_claim_through(seat, fired, broken):
+    rc, text = _hold(_outside(**broken))
+    assert rc == 0
+    assert text.startswith("[aspirations-claim] WARN: lane-trace hold skipped, claiming without it (LaneTraceError")
+    assert [(d, g) for d, g, _ in fired] == [("fail_open", "g-9")]
+
+
+def test_the_hold_arms_only_for_the_loop_seat_of_a_rule_holder(holder, fired, monkeypatch):
+    def stands_down(agent=AGENT):
+        fake = _outside()
+        assert _hold(fake, agent=agent) == (0, "") and fake.calls == []
+
+    stands_down()                                                       # no session id
+    monkeypatch.setenv("MIND_SID", SEAT)
+    stands_down()                                                       # no running loop recorded on this box
+    running = holder / AGENT / "session" / "running-session-id"
+    running.write_text("sid-other\n", encoding="utf-8")
+    stands_down()                                                       # an observer or assistant session
+    running.write_text(SEAT, encoding="utf-8")
+    monkeypatch.setenv("BODY_WM_PATH", "/x/working-memory.yaml")
+    stands_down()                                                       # a worker Body
+    monkeypatch.delenv("BODY_WM_PATH")
+    (holder / "agent-c" / "session").mkdir(parents=True)
+    (holder / "agent-c" / "session" / "running-session-id").write_text(SEAT, encoding="utf-8")
+    (holder / "agent-c" / "self.md").write_text("# Self\nSee agent-a/self.md 'PM-First Gate Before Coding'.\n", encoding="utf-8")
+    stands_down(agent="agent-c")                                        # points at the rule, does not hold it
+    assert fired == []
+    assert _hold(_outside())[0] == lt.HELD_RC                           # control: the same seat, armed
+
+
+def test_main_hold_exits_ten_only_for_a_held_claim(seat, fired, capsys):
+    argv = ["--hold", "--goal", "g-9", "--agent", AGENT]
+    assert lt.main(argv + ["--override-reason="], run=_outside()) == lt.HELD_RC
+    assert "HELD, NOT CLAIMED" in capsys.readouterr().out
+    assert lt.main(argv + ["--override-reason=seat above the floor"], run=_outside()) == 0
+    assert capsys.readouterr().out == ""
+
+
 # ------------------------------------------------------------------- the trace
 
 def _trace_args(**over):
@@ -604,7 +716,7 @@ def test_the_claim_wrapper_runs_the_advisory_after_the_banners_and_before_the_cl
     pos = text.index(call)
     assert text.index('board-triage.sh" claim-replies') < pos < text.index(CLAIMED_BY_RETURN)
     guard = 'if [ -z "$' + '{BODY_WM_PATH:-}" ] && [ -f "$CORE_ROOT/scripts/lane-trace.sh" ]; then'
-    assert 0 < pos - text.index(guard) < 400, "the worker guard must sit directly on the advisory call"
+    assert 0 < pos - text.rindex(guard, 0, pos) < 400, "the worker guard must sit directly on the advisory call"
     assert ">&2 || true" in text[pos: text.index("fi\n", pos)]           # stderr, fail-open
     done = subprocess.run([BASH, "-n", (SCRIPTS / "aspirations-claim.sh").as_posix()], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr

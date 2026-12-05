@@ -195,17 +195,31 @@ def owncloud_pull(ctx) -> "Response":  # type: ignore[name-defined]
     # write would destroy it. Absent/empty -> unchanged no-clobber pull.
     adopt_raw = (ctx.query.get("adopt_store") or "").strip()
     adopt_store = {p.strip() for p in adopt_raw.split(",") if p.strip()} or None
+    # `with_stores` / `stores_dry_run` (, step 2a): ALSO materialise the
+    # agent's loop-written stores (experience/, journal/, the *.jsonl stores) that
+    # git does not carry on an own-cloud deployment. Opt-in: the walk lists the
+    # agent's whole store prefix and a fresh box GETs every object, so it is a
+    # bring-up call, never a default. `stores_dry_run` lists and classifies
+    # without writing and implies the stores call. Both absent -> unchanged.
+    stores_dry_run = (ctx.query.get("stores_dry_run") or "").strip().lower() in (
+        "1", "true", "yes")
+    with_stores_raw = (ctx.query.get("with_stores") or "").strip().lower()
+    with_stores = stores_dry_run or with_stores_raw in ("1", "true", "yes")
     try:
         stats = owncloud_sync.pull_continuity(get_backend(), agent, only=only,
                                               include_temp=with_temp,
                                               adopt_store=adopt_store)
+        if with_stores:
+            stats["stores"] = owncloud_sync.pull_agent_stores(
+                get_backend(), agent, dry_run=stores_dry_run)
     except Exception as e:  # noqa: BLE001
         return Response.json(
             {"backend": backend, "ok": False,
              "error": f"pull failed: {e}"}, status=500)
     # pull_continuity sets stats["error"] on a fail-closed no-pull (untrustworthy
-    # manifest / no agents root) — surface that as ok=False without a 500.
-    ok = "error" not in stats
+    # manifest / no agents root) — surface that as ok=False without a 500. The
+    # stores pull fails closed the same way, in its own sub-dict.
+    ok = "error" not in stats and "error" not in stats.get("stores", {})
     return Response.json({"backend": backend, "ok": ok, **stats})
 
 

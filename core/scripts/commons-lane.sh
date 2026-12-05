@@ -11,6 +11,7 @@
 #   commons-lane.sh status [--json]
 #   commons-lane.sh arm --agent NAME (--never-leave-category C | --never-leave-tag T | --private-term W |
 #                       --redact RE | --nothing-private)... [--every-minutes N] [--write]
+#   commons-lane.sh add-term --private-term TERM [--write]
 #
 # `queue` classifies, generalizes and screens this world's reasoning-bank, guardrail and settled
 # pattern-signature entries and appends what changed to <world>/commons-lane-ledger.jsonl. It SENDS
@@ -25,6 +26,9 @@
 # `arm` creates <world>/commons-lane.yaml on an operator's say-so: a dry run unless --write, it makes
 # the caller state what never leaves (a list, or --nothing-private), writes `send: false`, and never
 # replaces a file that exists.
+# `add-term` adds ONE private term to the config `arm` made, keeping every earlier term and every other key (`send` included):
+# a dry run unless --write, a term the config already holds writes nothing, and a world with no config, or one the loader
+# refuses, is refused. It never prints the term.
 # Not daemon-routed, for the same reason grant-use.sh is not: a local append-only ledger with no
 # policy half to keep pure.
 set -euo pipefail

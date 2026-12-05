@@ -21,6 +21,7 @@ the rb-3683 corruption, not a cure.
 """
 from __future__ import annotations
 
+import datetime as dt
 import random
 import sys
 from collections import Counter
@@ -34,9 +35,11 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import coordination_merge as cm  # noqa: E402
 import _readings_ledger_merge as rl  # noqa: E402
+import strategic_scan_world as ssw  # noqa: E402
 import owncloud_sync as _mod  # noqa: E402
 from test_owncloud_sync import _md5, _new_stats  # noqa: E402
 from test_owncloud_sync_merge_lanes import MergeBackend  # noqa: E402
+from test_strategic_scan_world import NOW as SSW_NOW, snap_for  # noqa: E402
 
 HOSTS = {"alpha": "cc-04", "echo": "cc-03", "bravo": "cc-05",
          "zeta": "cc-02", "foxtrot": "laptop-host"}
@@ -441,6 +444,49 @@ def test_readings_ledger_merge_one_side_extending_the_other_is_a_fast_forward():
     assert cm.merge_readings_ledger(b"", longer.encode()) == longer.encode()
     assert cm.merge_readings_ledger(longer.encode(), b"") == longer.encode()
     assert cm.merge_readings_ledger(b"", b"") == b""
+
+
+# ── : the block strategic-scan-world prints opens an entry ───────
+
+def _printed(outcome, snap, **kw):
+    """What an agent appends, as strategic-scan-world prints it: the text after the LEDGER
+    BLOCK / LEDGER LINE marker. Read from the producer, never copied (rb-7394)."""
+    text = ssw.render_report(outcome, snap, age=0.0, ledger_owner=outcome == "COMPUTED", published=True, **kw)
+    marker = "LEDGER BLOCK:\n" if outcome == "COMPUTED" else "LEDGER LINE:\n"
+    return text.split(marker, 1)[1] + "\n"
+
+
+def test_readings_ledger_merge_unions_the_printed_strategic_scan_block_and_line_in_bucket_order(tmp_path):
+    """Producer meets consumer. One agent appends the LEDGER BLOCK and another the LEDGER LINE on two
+    boxes at once; both open at a dated heading, so the union keeps both, the older ten-minute bucket
+    first, whichever box is which (merged() runs both orders)."""
+    snap = snap_for(tmp_path)                                    # computed 04:0x by zeta
+    block = _printed("COMPUTED", snap)
+    line = _printed("REUSED", snap, agent="echo", now=SSW_NOW + dt.timedelta(hours=1, minutes=12))   # 05:1x
+    assert block.startswith("### 2026-10-27T04:0x (zeta, ") and line.startswith("### 2026-10-27T05:1x (echo, ")
+    base = make_base("strategic-scan-readings.md")
+    assert merged(append(base, line), append(base, block)) == append(base, block, line)
+
+
+@pytest.mark.parametrize("opener", [
+    "- ZETA 2026-11-03T03:2x (S1 from the FULL compact)",                  # agent-name bullet: the 11-03 freeze
+    "- 2026-11-20T19:1x strategic-scan fire: world-scoped phases read",   # date-first bullet: the 11-20 freeze
+    None,                                                                 # the printed block without its heading
+])
+def test_readings_ledger_merge_a_bare_bullet_tail_is_refused_beside_a_headed_one(opener, tmp_path):
+    """The documented refusal that  stops the script walking into: a tail whose first line is a
+    '- ' bullet reads as an edit inside the previous entry, so the concurrent pair is declined and the
+    mirror freezes until a reader reconciles it. None is the shape the script printed before the fix,
+    derived from the live printer by dropping its heading line."""
+    name = "strategic-scan-readings.md"
+    base = make_base(name)
+    printed = _printed("COMPUTED", snap_for(tmp_path))
+    bullet = printed.split("\n", 1)[1]
+    bare = bullet if opener is None else opener + "\n" + bullet
+    assert bare.startswith("- ")
+    headed = make_entry(name, "alpha", "2026-10-27", "0510", 3)
+    assert merged(append(base, bare), append(base, headed)) is None
+    assert merged(append(base, bare), append(base, printed)) is None
 
 
 # ── outcome 3: through the sweep's real merge lane ──────────────────────────

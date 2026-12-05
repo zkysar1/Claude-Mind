@@ -644,3 +644,15 @@ def test_the_text_summary_names_holding_rows_and_does_not_call_them_clean(capsys
 def test_a_lane_holding_is_callable_when_present():
     for lane in bat.LANES:
         assert lane.get("holding") is None or callable(lane["holding"]), lane["name"]
+
+
+def test_population_complete_false_is_a_finding_for_the_user_blocker_lane(capsys):
+    """A payload whose user-blocker lane reports population_complete=False is a
+    finding, not clean (g-353-103: the battery drops stderr, so the JSON must
+    carry the scan failure)."""
+    p = _clean_payloads()
+    p["user-blocker-escalation-check.sh"] = {
+        "all_clear": True, "population_complete": False}
+    r = _report(capsys, lane_runner=make_runner(p))
+    got = {f["name"]: f["detail"] for f in r["findings"]}
+    assert got["user-blocker-escalation-check"] == ["population_complete=False"]

@@ -32,6 +32,7 @@ import socket
 import subprocess
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -196,6 +197,87 @@ def test_predicate_classifies_the_recorded_owner(tmp_path, host, age, expected):
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == expected, (host, age, proc.stdout, proc.stderr)
+
+
+# ── a WSL guest is another host (2026-12-02) ─────────────────────────────────
+#
+# A WSL guest answers to its Windows host's hostname but has its own pid table and its own loopback: a
+# launcher run in the guest (a bare `bash` from a native tool resolves to it) read a live native daemon as
+# dead and removed its files. A guest working on a Windows drive now records and expects
+# "<hostname>+wsl". A tmp dir cannot be a /mnt/c path off WSL, so these tests stub the drive test and pin
+# its pattern separately (test_the_drive_path_test_is_the_same_in_shell_and_python).
+
+WSL2_KERNEL = "6.6.87.2-microsoft-standard-WSL2"
+WSL1_KERNEL = "4.4.0-19041-Microsoft"
+
+
+def _classify_as(rt_dir: Path, kernel=None, on_drive=False) -> str:
+    """The predicate's verdict on rt_dir/daemon.host, run as a WSL guest when `kernel` is the release `uname -r`
+    prints there, and with the runtime dir on a Windows drive when `on_drive`."""
+    stubs = ""
+    if kernel is not None:
+        stubs += 'uname() { if [ "${1:-}" = "-n" ]; then command uname -n; else echo "$FAKE_KERNEL"; fi; }; '
+    if on_drive:
+        stubs += "_dhh_windows_drive_path() { return 0; }; "
+    proc = subprocess.run(
+        [BASH, "-c", 'set -euo pipefail; source "$1"; ' + stubs + 'daemon_host_hold "$2"; echo "$_dhh_state"',
+         "x", HOLD_SH.as_posix(), (rt_dir / "daemon.pid").as_posix()],
+        capture_output=True, text=True, timeout=30, env=_env(FAKE_KERNEL=kernel or ""),
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+@pytest.mark.parametrize("kernel,on_drive,marker,age,expected", [
+    (WSL2_KERNEL, True, THIS_HOST, 5, "held"),             # THE REGRESSION: the guest reads a native daemon's marker
+    (WSL1_KERNEL, True, THIS_HOST, 5, "held"),             # WSL1 prints a capital M
+    (WSL2_KERNEL, True, THIS_HOST, 500, "stale"),          # that daemon is gone: its files may go, its pid is still not ours
+    (WSL2_KERNEL, True, THIS_HOST + "+wsl", 5, "local"),   # the guest's own daemon: no self-lockout
+    (WSL2_KERNEL, False, THIS_HOST, 5, "local"),           # state on the guest's own filesystem: alone there, unchanged
+    ("6.8.0-137-generic", True, THIS_HOST, 5, "local"),    # a kernel that does not name Microsoft is no guest
+    (None, False, THIS_HOST + "+wsl", 5, "held"),          # the other direction: a native launcher reads a guest's marker
+    (None, False, THIS_HOST, 5, "local"),                  # control: native reads native
+], ids=["guest-reads-native", "wsl1-guest-reads-native", "guest-reads-lapsed-native", "guest-reads-own",
+        "guest-own-filesystem", "linux-not-a-guest", "native-reads-guest", "native-reads-native"])
+def test_a_wsl_guest_and_its_windows_host_are_different_hosts(tmp_path, kernel, on_drive, marker, age, expected):
+    _publish(tmp_path, marker, age, pid=_dead_pid())
+    assert _classify_as(tmp_path, kernel=kernel, on_drive=on_drive) == expected
+
+
+@pytest.mark.parametrize("kernel,on_drive", [
+    (WSL2_KERNEL, True), (WSL1_KERNEL, True), (WSL2_KERNEL, False), ("6.8.0-137-generic", True), (None, False),
+], ids=["wsl2-on-drive", "wsl1-on-drive", "wsl-own-filesystem", "linux-not-a-guest", "native"])
+def test_the_python_and_shell_twins_name_this_host_alike(tmp_path, monkeypatch, kernel, on_drive):
+    """The marker the daemon writes is the marker the predicate calls its own. Were the two to compute different
+    names, every guest daemon would lock itself out."""
+    from mind_api.src import lifecycle
+    if kernel is None:
+        monkeypatch.delattr(os, "uname", raising=False)
+    else:
+        monkeypatch.setattr(os, "uname", lambda: types.SimpleNamespace(release=kernel), raising=False)
+    monkeypatch.setattr(lifecycle, "_on_windows_drive", lambda path: on_drive)
+    _publish(tmp_path, lifecycle.local_host_id(tmp_path), 5, pid=_dead_pid())
+    assert _classify_as(tmp_path, kernel=kernel, on_drive=on_drive) == "local"
+
+
+DRIVE_PATHS = [
+    ("/mnt/c/repo/mind_api/state", True), ("/mnt/D/x", True), ("/mnt/c/", True),
+    ("/mnt/c", False), ("/mnt/wsl/x", False), ("/mnt/cc/x", False), ("/mnt//x", False),
+    ("/home/u/mnt/c/x", False), ("/c/Users/u/x", False), ("C:/Users/u/x", False), ("mnt/c/x", False), ("", False),
+]
+
+
+def test_the_drive_path_test_is_the_same_in_shell_and_python():
+    """Both twins test the directory string as given, so the same string must get the same answer from each."""
+    from mind_api.src import lifecycle
+    for path, expected in DRIVE_PATHS:
+        proc = subprocess.run(
+            [BASH, "-c", 'source "$1"; _dhh_windows_drive_path "$2"', "x", HOLD_SH.as_posix(), path],
+            capture_output=True, text=True, timeout=30, env=_env(),
+        )
+        assert proc.returncode in (0, 1), f"the shell function did not run (rc {proc.returncode}): {proc.stderr}"
+        assert (proc.returncode == 0) is expected, f"shell, {path!r}"
+        assert lifecycle._on_windows_drive(path) is expected, f"python, {path!r}"
 
 
 # ── mind-api-start.sh ───────────────────────────────────────────────────────

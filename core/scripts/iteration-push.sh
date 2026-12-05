@@ -867,6 +867,152 @@ _ip_setaside_ignored_overwrites() {
   return 0
 }
 
+# --- Untrack-ahead protection (, step 3 of ) ----------------
+# DEFINED HERE, above the tick: the script runs top to bottom and the tick needs all of it.
+# _ip_untrack_upstream_ignored_deletions (, further down) makes a path UPSTREAM deletes AND
+# ignores a deletion on both sides, so the merge leaves its copy on the disk. It gives up in four
+# places, and the merge then ran "as before": git removed every CLEAN tracked candidate from the disk
+# (it refuses a dirty one, all or nothing). The tick's fast-forward never untracked at all.
+#
+# FAILING CLOSED, deferring the merge, was weighed and rejected. Each give-up is a state a box stays in
+# as long as its cause stands (staged entries a session holds, an index lock, a refusing hook), and a
+# merge deferred on it strands the box the way guard-4153 and rb-102215 measured. So the merge runs, and
+# what it removed is put back from the commit it started from: no copy, no backup directory (a fixed
+# one is overwritten, rb-102377), nothing staged. The bytes stay in that commit, so a restore that
+# fails has lost nothing yet: it prints an ESCALATION headline, which worker-loop Phase -0.3 reads
+# (worker-cycle-preamble.sh greps "— ESCALATION REQUIRED (g-").
+# $GITDIR/iteration-push-untrack-protect gets one line per landed merge that had candidates:
+#   <time> why=<give-up> pre=<commit> kept=<on disk before> removed=<gone after> restored=<put back> failed=<not>
+_IP_UC_CANDS=()   # still tracked here: what the merge that follows would remove from the disk
+_IP_UC_WHY=""     # the give-up that left them: staged, update-index, index-held-more, commit-refused, tick
+_IP_UC_PRE=""     # the commit the merge starts from, which the bytes come back from
+_IP_UC_KEPT=()    # of the candidates, the ones on the disk as the merge starts
+_ip_upstream_ignored_subset() {  # NUL-separated paths in -> the subset UPSTREAM's .gitignore files ignore, NUL-separated out; $1 = judge by another ref (HEAD, )
+  local _tmp _up _p _rest _dir
+  local -A _seen=()
+  local -a _paths=()
+  while IFS= read -r -d '' _p; do _paths+=("$_p"); done
+  [ "${#_paths[@]}" -eq 0 ] && return 0
+  # Git Bash rewrites git's argv two ways, and both failures are silent here
+  # (stderr is dropped), so the subset came back empty and untrack-ahead never
+  # ran on Windows ():
+  #  - `origin/main:.gitignore` reads as a POSIX path list and reaches git as
+  #    `origin\main;.gitignore` (guard-3456). A bare SHA before the ':' does not.
+  #  - under MSYS_NO_PATHCONV=1, which _platform.sh exports for the loop's call,
+  #    mktemp's /tmp/... reaches git.exe unconverted and names C:\tmp\..., not
+  #    the directory bash writes to. cygpath -m is one path both read alike.
+  _up="$(git -C "$REPO" rev-parse -q --verify "${1:-$UPSTREAM}" 2>/dev/null)" || return 0
+  _tmp="$(mktemp -d 2>/dev/null)" || return 0
+  command -v cygpath >/dev/null 2>&1 && _tmp="$(cygpath -m "$_tmp")"
+  if git init -q "$_tmp" >/dev/null 2>&1; then
+    : > "$_tmp/.git/info/exclude" 2>/dev/null
+    : > "$_tmp/.no-global-excludes"
+    git -C "$REPO" show "$_up:.gitignore" > "$_tmp/.gitignore" 2>/dev/null || rm -f "$_tmp/.gitignore"
+    for _p in "${_paths[@]}"; do
+      _rest="$_p"; _dir=""
+      while [ "${_rest#*/}" != "$_rest" ]; do
+        _dir="${_dir:+$_dir/}${_rest%%/*}"; _rest="${_rest#*/}"
+        [ -n "${_seen[$_dir]:-}" ] && continue
+        _seen[$_dir]=1
+        mkdir -p "$_tmp/$_dir" 2>/dev/null
+        git -C "$REPO" show "$_up:$_dir/.gitignore" > "$_tmp/$_dir/.gitignore" 2>/dev/null || rm -f "$_tmp/$_dir/.gitignore"
+      done
+    done
+    printf '%s\0' "${_paths[@]}" \
+      | git -C "$_tmp" -c core.excludesFile="$_tmp/.no-global-excludes" check-ignore --no-index -z --stdin 2>/dev/null
+  fi
+  rm -rf "$_tmp"
+  return 0
+}
+
+_ip_untrack_candidates() {  # the paths UPSTREAM deleted AND ignores that HEAD still tracks -> _IP_UC_CANDS; rc 0 only when there are some
+  local _base _p
+  local -A _gone_here=()
+  local -a _deleted=()
+  _IP_UC_CANDS=()
+  _base="$(git -C "$REPO" merge-base HEAD "$UPSTREAM" 2>/dev/null)" || return 1
+  [ -n "$_base" ] || return 1
+  # Deleted upstream and still tracked here: two diffs and a set difference, so no
+  # pathspec list can hit an argv limit. -M on the UPSTREAM side: a path upstream
+  # RENAMED is the merge's to carry, and untracking its old name first would turn
+  # that into a rename/delete conflict that no later run could clear.
+  while IFS= read -r -d '' _p; do _gone_here[$_p]=1; done \
+    < <(git -C "$REPO" diff -z --no-renames --name-only --diff-filter=D "$_base" HEAD 2>/dev/null)
+  while IFS= read -r -d '' _p; do
+    [ -n "${_gone_here[$_p]:-}" ] || _deleted+=("$_p")
+  done < <(git -C "$REPO" diff -z -M --name-only --diff-filter=D "$_base" "$UPSTREAM" 2>/dev/null)
+  [ "${#_deleted[@]}" -eq 0 ] && return 1
+  while IFS= read -r -d '' _p; do _IP_UC_CANDS+=("$_p"); done \
+    < <(printf '%s\0' "${_deleted[@]}" | _ip_upstream_ignored_subset)
+  [ "${#_IP_UC_CANDS[@]}" -gt 0 ]
+}
+
+_ip_untrack_giveup() {  # $1 = which give-up, then the paths it left tracked: the merge that follows puts back what it removes from the disk
+  _IP_UC_WHY="$1"; shift
+  _IP_UC_CANDS=("$@")
+}
+
+_ip_untrack_keep() {  # $1 = the commit a merge starts from: of the candidates, the CLEAN ones on the disk now are the ones it would remove
+  local _p
+  local -A _edited=()
+  _IP_UC_PRE=""; _IP_UC_KEPT=()
+  [ "${#_IP_UC_CANDS[@]}" -gt 0 ] && [ -n "${1:-}" ] || return 0
+  # An edited, staged or deleted candidate is not one a landed merge removes unseen: git refuses to merge over an
+  # edit, and the tick's own copy-aside owns the ones it sets aside.
+  while IFS= read -r -d '' _p; do _edited[$_p]=1; done < <(git --no-optional-locks -C "$REPO" diff -z --name-only "$1" 2>/dev/null)
+  for _p in "${_IP_UC_CANDS[@]}"; do
+    [ -n "${_edited[$_p]:-}" ] && continue
+    if [ -e "$REPO/$_p" ] || [ -L "$REPO/$_p" ]; then _IP_UC_KEPT+=("$_p"); fi
+  done
+  if [ "${#_IP_UC_KEPT[@]}" -gt 0 ]; then _IP_UC_PRE="$1"; fi
+  return 0
+}
+
+_ip_untrack_protect_begin() {  # the tick: nothing here untracks, so its fast-forward removes everything UPSTREAM deletes and ignores
+  _IP_UC_CANDS=(); _IP_UC_WHY=tick; _IP_UC_PRE=""; _IP_UC_KEPT=()
+  _ip_untrack_candidates || return 0
+  _ip_untrack_keep "$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)"
+  return 0
+}
+
+_ip_untrack_restore() {  # $1 = the merge's rc. After a merge that LANDED, put back what it removed from the disk
+  local _pre="$_IP_UC_PRE" _why="${_IP_UC_WHY:-?}" _p _idx _out="" _cf _nk _nd _r=0 _f=0
+  local -a _kept=() _gone=() _lost=()
+  [ "${1:-1}" -eq 0 ] || return 0   # nothing landed: the record stays, for a retry in this run
+  if [ "${#_IP_UC_KEPT[@]}" -gt 0 ]; then _kept=("${_IP_UC_KEPT[@]}"); fi
+  _IP_UC_CANDS=(); _IP_UC_KEPT=(); _IP_UC_PRE=""; _IP_UC_WHY=""
+  if [ -z "$_pre" ] || [ "${#_kept[@]}" -eq 0 ]; then return 0; fi
+  for _p in "${_kept[@]}"; do
+    if [ ! -e "$REPO/$_p" ] && [ ! -L "$REPO/$_p" ]; then _gone+=("$_p"); fi
+  done
+  _nk="${#_kept[@]}"; _nd="${#_gone[@]}"
+  if [ "$_nd" -gt 0 ]; then
+    log "untrack-ahead: protect (g-115-16944, why=${_why}): the merge landed and removed ${_nd} of ${_nk} path(s) from the disk that $UPSTREAM deletes and ignores — putting them back from ${_pre:0:12}"
+    _idx="$GITDIR/iteration-push-untrack-restore-index.$$"
+    rm -f -- "$_idx"
+    # A throwaway index: HEAD and the real index stay as the merge left them, and nothing is staged.
+    # No -f: a file that is there already is left alone.
+    if _out="$(GIT_INDEX_FILE="$_idx" git -C "$REPO" read-tree "$_pre" 2>&1)"; then
+      _out="$(printf '%s\0' "${_gone[@]}" | GIT_INDEX_FILE="$_idx" git -C "$REPO" checkout-index -z --stdin 2>&1)"
+    fi
+    rm -f -- "$_idx"
+    for _p in "${_gone[@]}"; do
+      if [ -e "$REPO/$_p" ] || [ -L "$REPO/$_p" ]; then _r=$((_r + 1)); else _f=$((_f + 1)); _lost+=("$_p"); fi
+    done
+    if [ "$_f" -gt 0 ]; then
+      _cf="$GITDIR/iteration-push-untrack-lost"
+      { printf 'pre=%s\n' "$_pre"; printf '%s\n' "${_lost[@]}"; } >"$_cf" 2>/dev/null || _cf="(not written)"
+      log "═══ UNTRACK-AHEAD RESTORE FAILED — ESCALATION REQUIRED (g-115-16944) ═══"
+      log "The merge landed and removed ${_nd} path(s) from the disk that $UPSTREAM deletes and ignores; ${_f} could not be put back (why=${_why}; git: $(printf '%s' "$_out" | tail -n 1)). Nothing is gone for good: each is in commit ${_pre}, and the paths are listed in ${_cf}. CALLER MUST ESCALATE NOW: (1) from the repo root put each back with git show ${_pre}:<path> > <path>, then delete ${_cf}; (2) post a coordination-board escalation naming this box and the count (${_f}); (3) worker Body: append an sq-013 observation to spark_capture so the reducer files the Unblock. Then continue the cycle."
+    else
+      log "untrack-ahead: protect (g-115-16944, why=${_why}): put back ${_r} of ${_nd} path(s); they are untracked and ignored, on the disk"
+    fi
+  fi
+  printf '%s why=%s pre=%s kept=%s removed=%s restored=%s failed=%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$_why" "${_pre:0:12}" "$_nk" "$_nd" "$_r" "$_f" \
+    >>"$GITDIR/iteration-push-untrack-protect" 2>/dev/null || true
+  return 0
+}
+
 # --- FF-ONLY SYNC TICK (, ) ------------------------------
 # The out-of-loop floor. Syncing was a side effect of the loop, so a box running
 # none (an idle container, an assistant seat) never pulled: measured 2026-09-27
@@ -1014,11 +1160,13 @@ _ip_tick_churn_ff() {
     soft_exit 0
   fi
   _ip_setaside_ignored_overwrites  # : the churn tick, before it copies or checks out anything
+  _ip_untrack_protect_begin        # : nothing here untracks, so the fast-forward below removes what UPSTREAM deletes and ignores
   _from="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')"
   _oldhead="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo '')"
   if [ "${#_touched[@]}" -eq 0 ]; then
     _out="$(git -C "$REPO" merge --ff-only -q "$UPSTREAM" 2>&1)"; _ffrc=$?
     if [ "$_ffrc" -eq 0 ]; then
+      _ip_untrack_restore 0   # : put back what the range removed from the disk
       log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_from}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?'); no loop runs here, and the incoming range touches none of the ${#_dirty[@]} modified agents/* file(s), left in place (g-375-108)"
       soft_exit 0
     fi
@@ -1095,6 +1243,7 @@ _ip_tick_churn_ff() {
     fi
     _i=$((_i + 1))
   done
+  if [ "${_ffrc:-1}" -eq 0 ]; then _ip_untrack_restore 0; fi   # : after the copies are back, so a dirty candidate is not put back twice
   if [ "$_ok" != 1 ]; then
     log "ff-only tick: the ${#_touched[@]} copied agents/* file(s) did NOT all come back intact (checkout rc=${_corc}, merge rc=${_ffrc:-not run}); ${_keep} keeps them with an INDEX, and every tick logs only until a person looks"
     soft_exit 1
@@ -1263,8 +1412,10 @@ if [ "$FF_ONLY" = 1 ]; then
   else
     _FF_FROM="$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')"
     _ip_setaside_ignored_overwrites  # : the clean tick fast-forward
+    _ip_untrack_protect_begin        # : nothing here untracks, so the fast-forward removes what UPSTREAM deletes and ignores
     _FF_OUT="$(git -C "$REPO" merge --ff-only -q "$UPSTREAM" 2>&1)"; _FF_RC=$?
     if [ "$_FF_RC" -eq 0 ]; then
+      _ip_untrack_restore 0   # : put back what the fast-forward removed from the disk
       log "ff-only tick: fast-forwarded ${_FF_BEHIND} commit(s) ${_FF_FROM}..$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?')"
       soft_exit 0
     fi
@@ -1424,6 +1575,7 @@ _ip_merge_upstream() {
   IP_MERGE_CONFLICT=0
   IP_CONFLICT_PATHS=""
   _head="$(git -C "$REPO" rev-parse --verify -q HEAD)"
+  _ip_untrack_keep "$_head"   # : which untrack candidates are on the disk as this merge starts
   # : resolve the UPSTREAM NAME ONCE, into an id, and use that id
   # everywhere below. The old code passed the name origin/$BRANCH to
   # merge-tree and AGAIN to commit-tree: a fetch landing between the two
@@ -1502,6 +1654,7 @@ _ip_merge_upstream() {
     printf '%s\n' "$MERGE_OUT" | sed '/^$/d' | head -n 30 | while IFS= read -r _l; do log "git: | ${_l}"; done
     [ "$_n" -gt 30 ] && log "git: | (+$((_n - 30)) more line(s) not logged)"
   fi
+  _ip_untrack_restore "$MERGE_RC"   # : a merge that landed puts back what it removed from the disk
   return 0
 }
 
@@ -1635,7 +1788,9 @@ _ip_defer_streak_tick() {  # $1 = shape (dirty-defer | conflict-abort), $2 = blo
 #   - agents/<other>/* churn (unstaged tracked-dirty + untracked,
 #     --exclude-standard so ignored scratch is out): CLEAR those paths
 #     (owncloud re-syncs the sibling's authoritative state next cycle; origin
-#     is authoritative).
+#     is authoritative). Each clear logs whether the copy was identical to HEAD
+#     or the upstream tip; one that was not is first copied under
+#     <git-dir>/iteration-push-cleared/, and no copy means no clear.
 #   - agents/<self>/* churn: COMMIT it via an index-clean + explicit-pathspec
 #     + pathspec-limited commit (). Own agent-dir ledgers
 #     (changelog.jsonl re-appends on EVERY write) re-dirty between
@@ -1916,6 +2071,32 @@ _ip_git_mergeable() {
     ''|unspecified|unset|text|binary) return 1 ;;
   esac
   [ -n "$(git -C "$REPO" config --get "merge.$_drv.driver" 2>/dev/null)" ]
+}
+
+# What clearing one cross-agent path costs (user directive 2026-12-03: a harmless
+# clear read as data loss, and an unproven one could not be recovered). Prints the
+# push-log line for the path. A copy not provably identical to HEAD or $UPSTREAM is
+# first copied under $GITDIR/iteration-push-cleared/<blob id>/ and hash-checked, as
+# in the set-aside above (a path re-dirtied with the same bytes every cycle keeps one
+# copy). rc 1 means no checked copy exists, so the caller must not clear.
+_ip_prepare_clear() {   # $1 = tracked|untracked, $2 = repo-relative path
+  local _rel="$2" _verb=restoring _what="uncommitted tracked cross-agent work" _oid _dest
+  if [ "$1" = untracked ]; then _verb=removing; _what="untracked cross-agent file"; fi
+  if [ ! -e "$REPO/$_rel" ] && [ ! -L "$REPO/$_rel" ]; then
+    echo "self-heal: restoring $_rel — deleted here and still in HEAD, nothing lost"
+  elif [ "$1" = tracked ] && [ "$(_ip_semantic_verdict "" "HEAD:" "$_rel")" = identical ]; then
+    echo "self-heal: $_verb $_rel — identical to HEAD, nothing lost"
+  elif [ "$(_ip_semantic_verdict "" "$UPSTREAM:" "$_rel")" = identical ]; then
+    echo "self-heal: $_verb $_rel — identical to $UPSTREAM, nothing lost"
+  else
+    _oid="$(_ip_local_oid "$REPO/$_rel")" && [ -n "$_oid" ] || return 1
+    _dest="$GITDIR/iteration-push-cleared/$_oid/$_rel"
+    if [ ! -e "$_dest" ] && [ ! -L "$_dest" ]; then
+      mkdir -p -- "$(dirname -- "$_dest")" 2>/dev/null && cp -pP -- "$REPO/$_rel" "$_dest" 2>/dev/null
+    fi
+    [ "$(_ip_local_oid "$_dest")" = "$_oid" ] || { rm -f -- "$_dest" 2>/dev/null; return 1; }
+    echo "self-heal: DISCARDING $_what: $_rel — copy kept at $_dest"
+  fi
 }
 
 # The single merge retry both exits of the self-heal share: the end of the heal
@@ -2544,17 +2725,24 @@ _selfheal_cross_agent_churn_remerge() {
     # Emitted as SEPARATE lines, leaving the count line byte-identical, because
     # test_iteration_push.py asserts that phrase as an exact substring at two sites
     # (guard-695 — never change a shape test code asserts against).
-    local _cleared_rel
+    # Every copy is made before anything is cleared, so a copy that fails defers
+    # with the tree untouched (_ip_prepare_clear says what each line means).
+    local _cleared_rel _line _lines=()
     if [ "${#cross_dirty[@]}" -gt 0 ]; then
       for _cleared_rel in "${cross_dirty[@]}"; do
-        log "self-heal: DISCARDING uncommitted tracked cross-agent work: $_cleared_rel"
+        _line="$(_ip_prepare_clear tracked "$_cleared_rel")" \
+          || { log "self-heal: could not keep a copy of $_cleared_rel — defer, nothing cleared"; return 1; }
+        _lines+=("$_line")
       done
     fi
     if [ "${#cross_untracked[@]}" -gt 0 ]; then
       for _cleared_rel in "${cross_untracked[@]}"; do
-        log "self-heal: DISCARDING untracked cross-agent file: $_cleared_rel"
+        _line="$(_ip_prepare_clear untracked "$_cleared_rel")" \
+          || { log "self-heal: could not keep a copy of $_cleared_rel — defer, nothing cleared"; return 1; }
+        _lines+=("$_line")
       done
     fi
+    for _line in "${_lines[@]}"; do log "$_line"; done
     [ "${#cross_dirty[@]}" -gt 0 ]     && { git -C "$REPO" checkout -- "${cross_dirty[@]}" 2>/dev/null || true; }
     [ "${#cross_untracked[@]}" -gt 0 ] && { git -C "$REPO" clean -fdq -- "${cross_untracked[@]}" 2>/dev/null || true; }
   fi
@@ -2664,45 +2852,10 @@ _ip_defer_exit() {
 #     these deletions (guard-741). A pathspec commit is wrong here: its --only
 #     mode re-reads the working tree, so `git rm --cached f && git commit -- f`
 #     re-adds f instead of deleting it (measured on a scratch repo, 2026-09-28).
-# Fail-soft: every refusal logs and returns 0, and the merge then runs exactly
-# as it did before this helper existed.
-_ip_upstream_ignored_subset() {  # NUL-separated paths in -> the subset UPSTREAM's .gitignore files ignore, NUL-separated out; $1 = judge by another ref (HEAD, )
-  local _tmp _up _p _rest _dir
-  local -A _seen=()
-  local -a _paths=()
-  while IFS= read -r -d '' _p; do _paths+=("$_p"); done
-  [ "${#_paths[@]}" -eq 0 ] && return 0
-  # Git Bash rewrites git's argv two ways, and both failures are silent here
-  # (stderr is dropped), so the subset came back empty and untrack-ahead never
-  # ran on Windows ():
-  #  - `origin/main:.gitignore` reads as a POSIX path list and reaches git as
-  #    `origin\main;.gitignore` (guard-3456). A bare SHA before the ':' does not.
-  #  - under MSYS_NO_PATHCONV=1, which _platform.sh exports for the loop's call,
-  #    mktemp's /tmp/... reaches git.exe unconverted and names C:\tmp\..., not
-  #    the directory bash writes to. cygpath -m is one path both read alike.
-  _up="$(git -C "$REPO" rev-parse -q --verify "${1:-$UPSTREAM}" 2>/dev/null)" || return 0
-  _tmp="$(mktemp -d 2>/dev/null)" || return 0
-  command -v cygpath >/dev/null 2>&1 && _tmp="$(cygpath -m "$_tmp")"
-  if git init -q "$_tmp" >/dev/null 2>&1; then
-    : > "$_tmp/.git/info/exclude" 2>/dev/null
-    : > "$_tmp/.no-global-excludes"
-    git -C "$REPO" show "$_up:.gitignore" > "$_tmp/.gitignore" 2>/dev/null || rm -f "$_tmp/.gitignore"
-    for _p in "${_paths[@]}"; do
-      _rest="$_p"; _dir=""
-      while [ "${_rest#*/}" != "$_rest" ]; do
-        _dir="${_dir:+$_dir/}${_rest%%/*}"; _rest="${_rest#*/}"
-        [ -n "${_seen[$_dir]:-}" ] && continue
-        _seen[$_dir]=1
-        mkdir -p "$_tmp/$_dir" 2>/dev/null
-        git -C "$REPO" show "$_up:$_dir/.gitignore" > "$_tmp/$_dir/.gitignore" 2>/dev/null || rm -f "$_tmp/$_dir/.gitignore"
-      done
-    done
-    printf '%s\0' "${_paths[@]}" \
-      | git -C "$_tmp" -c core.excludesFile="$_tmp/.no-global-excludes" check-ignore --no-index -z --stdin 2>/dev/null
-  fi
-  rm -rf "$_tmp"
-  return 0
-}
+# Fail-soft: every refusal logs and returns 0 and the merge then runs, but each of the four
+# first hands the paths it left tracked to _ip_untrack_giveup, so that the merge puts back
+# whatever it removes from the disk (, _ip_untrack_restore above the tick).
+# _ip_upstream_ignored_subset is defined above the tick, which needs it too ().
 
 _ip_exclude_locally() {  # paths as args -> one anchored, glob-escaped line each in this repo's info/exclude
   local _excl _new _add
@@ -2796,9 +2949,9 @@ _ip_unstage_paths() {  # paths as args -> each back to HEAD's index entry, 200 p
 }
 
 _ip_untrack_upstream_ignored_deletions() {
-  local _base _p _out _err _rc _staged_now _want
-  local -A _gone_here=()
-  local -a _deleted=() _cands=() _untracked=() _ign=()
+  local _p _out _err _rc _staged_now _want
+  local -a _cands=() _untracked=() _ign=()
+  _IP_UC_CANDS=(); _IP_UC_WHY=""   # : each give-up below hands its paths to the merge
   [ -f "$GITDIR/MERGE_HEAD" ] && return 0
   # UNTRACKED files UPSTREAM ignores are excluded first (no index write). The churn
   # self-heal commits untracked self-namespace files by the LOCAL rules, which lack
@@ -2817,23 +2970,11 @@ _ip_untrack_upstream_ignored_deletions() {
       done
     fi
   fi
-  _base="$(git -C "$REPO" merge-base HEAD "$UPSTREAM" 2>/dev/null)" || return 0
-  [ -n "$_base" ] || return 0
-  # Deleted upstream and still tracked here: two diffs and a set difference, so no
-  # pathspec list can hit an argv limit. -M on the UPSTREAM side: a path upstream
-  # RENAMED is the merge's to carry, and untracking its old name first would turn
-  # that into a rename/delete conflict that no later run could clear.
-  while IFS= read -r -d '' _p; do _gone_here[$_p]=1; done \
-    < <(git -C "$REPO" diff -z --no-renames --name-only --diff-filter=D "$_base" HEAD 2>/dev/null)
-  while IFS= read -r -d '' _p; do
-    [ -n "${_gone_here[$_p]:-}" ] || _deleted+=("$_p")
-  done < <(git -C "$REPO" diff -z -M --name-only --diff-filter=D "$_base" "$UPSTREAM" 2>/dev/null)
-  [ "${#_deleted[@]}" -eq 0 ] && return 0
-  while IFS= read -r -d '' _p; do _cands+=("$_p"); done \
-    < <(printf '%s\0' "${_deleted[@]}" | _ip_upstream_ignored_subset)
-  [ "${#_cands[@]}" -eq 0 ] && return 0
+  _ip_untrack_candidates || return 0   # deleted upstream, still tracked here, ignored there: defined above the tick ()
+  _cands=("${_IP_UC_CANDS[@]}"); _IP_UC_CANDS=()
   if [ -n "$(git -C "$REPO" diff --cached --name-only 2>/dev/null)" ]; then
-    log "untrack-ahead: ${#_cands[@]} path(s) $UPSTREAM deleted AND ignores are still tracked here, but the index already holds staged entries — not committing over them (guard-741); the merge proceeds as before"
+    _ip_untrack_giveup staged "${_cands[@]}"
+    log "untrack-ahead: ${#_cands[@]} path(s) $UPSTREAM deleted AND ignores are still tracked here, but the index already holds staged entries — not committing over them (guard-741); the merge proceeds and puts back what it removes from the disk (g-115-16944)"
     return 0
   fi
   _ip_exclude_locally "${_cands[@]}"
@@ -2849,10 +2990,12 @@ _ip_untrack_upstream_ignored_deletions() {
   if [ "$_rc" -ne 0 ] || [ "$_staged_now" != "$_want" ]; then
     _ip_unstage_paths "${_cands[@]}"
     if [ "$_rc" -ne 0 ]; then
-      log "untrack-ahead: git update-index --force-remove failed (rc=${_rc}) — restored the index; the merge proceeds as before"
+      _ip_untrack_giveup update-index "${_cands[@]}"
+      log "untrack-ahead: git update-index --force-remove failed (rc=${_rc}) — restored the index; the merge proceeds and puts back what it removes from the disk (g-115-16944)"
       [ -n "$_err" ] && printf '%s\n' "$_err" | while IFS= read -r _p; do log "untrack-ahead:   | ${_p}"; done
     else
-      log "untrack-ahead: the index held more than the untrack — restored it; the merge proceeds as before (guard-741)"
+      _ip_untrack_giveup index-held-more "${_cands[@]}"
+      log "untrack-ahead: the index held more than the untrack — restored it; the merge proceeds and puts back what it removes from the disk (guard-741, g-115-16944)"
     fi
     return 0
   fi
@@ -2860,7 +3003,8 @@ _ip_untrack_upstream_ignored_deletions() {
   _rc=$?
   if [ "$_rc" -ne 0 ]; then
     _ip_unstage_paths "${_cands[@]}"
-    log "untrack-ahead: commit refused (rc=${_rc}) — restored the index; the merge proceeds as before"
+    _ip_untrack_giveup commit-refused "${_cands[@]}"
+    log "untrack-ahead: commit refused (rc=${_rc}) — restored the index; the merge proceeds and puts back what it removes from the disk (g-115-16944)"
     [ -n "$_out" ] && printf '%s\n' "$_out" | while IFS= read -r _p; do log "untrack-ahead:   | ${_p}"; done
     return 0
   fi

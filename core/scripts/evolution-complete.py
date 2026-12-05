@@ -42,6 +42,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from _runtime_bash import bash_cmd  # noqa: E402  # : Windows-safe bash resolution
+import _evolution_spool  # noqa: E402
 
 
 _STREAMS = (
@@ -126,7 +127,8 @@ def rewrite_stream(stream_path, line_idx, new_entry):
     """Replace line line_idx in stream_path with new_entry (atomic via tmp+rename)."""
     from _fileops import acquire_lock, release_lock
 
-    lock = stream_path.with_suffix(stream_path.suffix + ".lock")
+    # The appenders' lock (locked_append_jsonl*): any other name excludes nobody.
+    lock = stream_path.with_suffix(".lock")
     acquire_lock(lock)
     try:
         with open(stream_path, "r", encoding="utf-8") as f:
@@ -607,6 +609,18 @@ def main():
         return 2
 
     stream_path, line_idx, entry = find_stub(world_dir, args.revision_id)
+    if not entry:
+        # : the row may still wait in this box's spool: land it first.
+        if _evolution_spool.is_pending(world_dir, args.revision_id):
+            why = ("--dry-run writes nothing; run core/scripts/evolution-spool-flush.sh"
+                   if args.dry_run else
+                   _evolution_spool.flush_until_landed(world_dir, args.revision_id))
+            if why:
+                print(f"ERROR: {args.revision_id} is still in this box's evolution spool "
+                      f"({why}); retry", file=sys.stderr)
+                return 3
+        # Look again: a flush may have landed it since the first look.
+        stream_path, line_idx, entry = find_stub(world_dir, args.revision_id)
     if not entry:
         print(f"ERROR: no entry found with revision_id={args.revision_id!r} across 4 event streams in {world_dir}", file=sys.stderr)
         return 3

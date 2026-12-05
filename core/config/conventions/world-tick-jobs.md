@@ -74,6 +74,13 @@ therefore ticks every job. A job meant for one agent says so with `agents:`; a j
 holds its own lease, because the tick has no fleet-wide exclusion. Under pytest the tick is inert unless `WJT_ALLOW` is
 set, so a test cannot start a registered job of the real world.
 
+A third caller is allowed where a job's steps must not wait for a loop pass: one root cron line on one box, `MIND_AGENT=<agent> python3 core/scripts/world-jobs-tick.py
+--tick --source cron`, every few minutes. It is the same tick, so the registry stays the one place that names the job, and its interval gate is the box-local state the
+loop callers share. A cron line is hand-installed and outlives the agents it serves (guard-7851@ayoai-mind), so it is the exception: only for a job that holds its own fleet lease, on
+a box the world's census of scheduled lines names, with the loop callers left as the fallback (`core/config/rationale/world-jobs-tick.md`). Choose `interval_minutes` and the
+cron period together: the job starts at the first fire at least `interval_minutes` after its last start, and the stamp lands just after a fire, so an interval that is a
+whole multiple of the period waits one period more.
+
 ## Writing a job
 
 - Exit 0 means ok; anything else means failed. The tick reads nothing else from it.
@@ -85,4 +92,4 @@ set, so a test cannot start a registered job of the real world.
 
 No fleet-wide exclusion, no retry or backoff (a failed run waits its interval), no calendar schedule, no output
 capture. The cadence's resolution is the loop pass: a job starts no more often than a loop on this box reaches the
-preamble or the close, and a box with no running loop runs nothing.
+preamble or the close, and a box with no running loop runs nothing (unless a cron line calls `--tick`: Callers).

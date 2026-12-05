@@ -33,6 +33,21 @@ here — it would drift and put two policies on one store. The ~3h bound
 holds ONLY because every row is born with a carrier (g-306-349); a
 carrier-less row is unreapable at ANY age.
 
+WORLD AND SAME-OWNER CANDIDATES ONLY (g-115-8567). Agent-queue goal ids are
+allocated per queue, so every agent has a g-001-NN of its own: on 2026-12-05
+the five asp-001 queues had used 449 distinct ids, 375 of them in two or more
+queues (live rows plus evicted census). A partner's row names an id and no
+queue, so it can name the same record as a candidate only when that candidate
+is a world goal, or a goal in that partner's own queue routed to you (source
+cross-agent:<partner>). Your own agent-queue candidates (source=agent) live in
+your queue, and another owner's cross-agent candidate lives in a third queue:
+a bare-id match there drops work the partner does not hold. Measured
+2026-11-25 (g-115-11681): zeta in flight on its g-001-05 while alpha's ranked
+pool carried alpha's own g-001-05. rb-12664 (echo, 2026-10-01) measured the
+same on g-001-01 and kept the match for cross-agent candidates; keeping it for
+the owner only keeps that backstop without matching a third agent's
+same-numbered goal.
+
 ## Why the directive-honor rule is a HARD rule [Phase 2.07]
 
 The selector's directive_boost (+3.0, criterion 13b) already ranks a directed goal near

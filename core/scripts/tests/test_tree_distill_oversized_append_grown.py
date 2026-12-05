@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -463,10 +464,17 @@ class TestReadCapArmRouting(unittest.TestCase):
     """
 
     # tree.py READ-SITE CAVEAT (, rb-5894 / guard-2006): the 25000-token
-    # cap times 2.43 — the HIGH end of the measured 2.31-2.43 chars/token band. At
+    # cap times 2.61 — the HIGH end of the measured 2.31-2.61 chars/token band. At
     # or above this many chars a node is over cap at ANY ratio in that band, so it
     # is the only floor a DESTRUCTIVE-shaped consumer may act on.
-    BIAS_INDEPENDENT_CHARS = 60750
+    # : raised from 60750 (2.43) when the band's top moved to 2.61.
+    BIAS_INDEPENDENT_CHARS = 65250
+
+    # The highest chars/token MEASURED for tree-node-class markdown ():
+    # 2.610, a 62336 B self.md (self-front-matter-hygiene.md rationale). A node at
+    # that density reads whole in one Read up to 25000 * 2.61 chars, so a floor
+    # below that routes a readable node into structural surgery (guard-2006).
+    MEASURED_MAX_CHARS_PER_TOKEN = 2.61
 
     def _skill_src(self):
         skill = CORE_SCRIPTS.parent.parent / ".claude" / "skills" / "tree" / "SKILL.md"
@@ -486,6 +494,24 @@ class TestReadCapArmRouting(unittest.TestCase):
             "CHARS_PER_TOKEN=%s); CHARS_PER_TOKEN changed without re-deriving the "
             "SKILL.md literal"
             % (expected, self.BIAS_INDEPENDENT_CHARS, tree_engine.CHARS_PER_TOKEN),
+        )
+
+    def test_split_gate_clears_the_highest_measured_density(self):
+        m = re.search(r"est_tokens >= (\d+)\s+-> over cap for certain",
+                      self._skill_src())
+        self.assertIsNotNone(m, "step 2.a0's over-cap-for-certain line is missing")
+        cap = tree_engine._merged_config().get("pruning", {}).get(
+            "distill_token_cap", 25000)
+        needed = cap * self.MEASURED_MAX_CHARS_PER_TOKEN
+        # +1: the SKILL.md literal is int()-truncated (28369 for an exact 28369.6),
+        # so allow one est_tokens unit of slack when converting it back to chars.
+        floor_chars = (int(m.group(1)) + 1) * tree_engine.CHARS_PER_TOKEN
+        self.assertGreaterEqual(
+            floor_chars, needed,
+            "step 2.a0's over-cap-for-certain floor (est_tokens >= %s) sits below "
+            "%s * %s = %s chars: a node that reads whole in one Read at the highest "
+            "measured density would be routed into split surgery"
+            % (m.group(1), cap, self.MEASURED_MAX_CHARS_PER_TOKEN, needed),
         )
 
     def test_split_gate_is_stricter_than_the_arms_own_trigger(self):

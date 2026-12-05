@@ -78,7 +78,7 @@ TO_STATUS = {"promote": "pending", "merge": "superseded", "rb-route": "skipped",
 NOTE_REQUIRED = ("keep", "merge", "close-moot", "rb-route")  # a promote row may carry no note (249 of 962)
 NECESSITY = ("blocker", "closing", "defect", "detection", "owner")
 RC_OK, RC_ERROR, RC_REMAINING, RC_REFUSED, RC_UNKNOWN = 0, 1, 2, 3, 4
-ENGINE_APPLIED, ENGINE_STALE, ENGINE_CAP, ENGINE_INVALID, ENGINE_PARTIAL = 0, 4, 5, 6, 7
+ENGINE_APPLIED, ENGINE_STALE, ENGINE_CAP, ENGINE_INVALID, ENGINE_PARTIAL, ENGINE_DEFERRED = 0, 4, 5, 6, 7, 8
 HOLD_OUTCOMES = ("UNKNOWN", "PARTIAL")  # a non-keep whose ledger row may still be coming: never resent blind
 OUTSIDE_NAMED = 10  # outside ids named on the readback window line; readback-report.json holds them all
 
@@ -211,7 +211,8 @@ def build_entry(bite_row, record, ledger_rows, keep_last=3):
     entry = {"id": gid, "title": bite_row.get("title") or rec.get("title"),
              "aspiration_id": bite_row.get("aspiration_id"), "tier": bite_row.get("tier"),
              "focus_lane": bite_row.get("focus_lane"), "product_outcome": bite_row.get("product_outcome"),
-             "moves_on_touch": bite_row.get("moves_on_touch"), "bite_created": bite_row.get("created")}
+             "moves_on_touch": bite_row.get("moves_on_touch"), "bite_created": bite_row.get("created"),
+             "holds": bite_row.get("holds")}
     for key in RECORD_FIELDS:
         entry[key] = rec.get(key) if rec else bite_row.get(key)
     entry["record_read"] = bool(rec)
@@ -268,6 +269,9 @@ def render_brief(manifest):
         "   goal's own record is read for this id (rb-101243).",
         "4. Else name the premise you RE-MEASURED, or the dependency that gates it: the exact command, the exact",
         "   file path and the count it printed.",
+        "5. An entry whose holds is set leads the bite because other work waits on it: waited_on_by names the open",
+        "   goals that wait on it, closing_tail the nearly done aspiration it keeps open. A promote of it names",
+        "   necessity blocker (cite a waiter) or closing (cite the aspiration); a keep says why that work waits on.",
         "",
         "## Verdicts you may propose",
         "",
@@ -292,6 +296,8 @@ def render_brief(manifest):
         "  orchestrator's canonical probe wrapper can make it.",
         "- Every keep names the premise you measured AND what would change it (a flip clause). An empty or",
         "  restating note is not a keep.",
+        "- A keep of a future-dated id quotes its deferred_until in the note. The engine refuses a promote of",
+        "  it (exit 8): never propose one.",
         "",
         "## Output (at most 1,400 words)",
         "",
@@ -588,7 +594,7 @@ def pooled_rows(backend, since=None, agent=None):
 
 def outcome_of_rc(rc):
     return {ENGINE_APPLIED: "APPLIED", ENGINE_PARTIAL: "PARTIAL", ENGINE_STALE: "STALE",
-            ENGINE_CAP: "CAP", ENGINE_INVALID: "INVALID"}.get(rc)
+            ENGINE_CAP: "CAP", ENGINE_INVALID: "INVALID", ENGINE_DEFERRED: "DEFERRED"}.get(rc)
 
 
 def probe_landed(backend, since, agent, goal_id):
@@ -716,7 +722,8 @@ def cmd_prep(args, backend=None):
         "kit": "groom-kit", "kit_version": KIT_VERSION, "agent": bite.get("agent"),
         "source": bite.get("source") or "world", "created_at": stamp, "since": stamp, "bite_ids": ids,
         "header": {k: bite.get(k) for k in ("candidates_total", "visible_to_agent", "skipped_fresh_touch",
-                                            "skipped_in_flight", "promote_budget", "config", "config_source", "focus_lanes")},
+                                            "skipped_in_flight", "promote_budget", "config", "config_source", "focus_lanes",
+                                            "holding_lane")},
         "entries": {gid: {"priority": entries[gid].get("priority"), "status": entries[gid].get("status"),
                           "title": entries[gid].get("title"), "ledger_rows_total": entries[gid]["ledger_rows_total"]} for gid in ids},
         "slices": [], "paths": {"world": world, "meta": meta, "out": str(out), "brief": str(out / "brief.md")},
@@ -828,7 +835,7 @@ def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
     unknown = [s["id"] for s in states if s["state"] == "MISSING" and (
         s["id"] in held or any(r["id"] == s["id"] and r["outcome"] in HOLD_OUTCOMES and r["verdict"] != "keep"
                                for r in results))]
-    refused = [r["id"] for r in results if r["outcome"] in ("STALE", "CAP", "INVALID")]
+    refused = [r["id"] for r in results if r["outcome"] in ("STALE", "CAP", "INVALID", "DEFERRED")]
     broken = [s for s in states if s["state"] not in ("OK", "MISSING")]
     print("apply: %d of %d verdicts read back OK by id (%d sent this call, %d left unsent)" % (ok, len(states), sends, unsent))
     for s in broken:
@@ -837,7 +844,7 @@ def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
         print("apply: UNKNOWN %s: a non-keep write timed out or confirmed only partly (rc 7) with no row yet; recheck the "
               "ledger at a later iteration boundary and resend ONLY if still absent (--resend-unknown)" % ", ".join(unknown))
     if refused:
-        print("apply: the engine refused %s (stale, cap or invalid): change the verdicts file" % ", ".join(refused))
+        print("apply: the engine refused %s (stale, cap, invalid or future-deferred): change the verdicts file" % ", ".join(refused))
     if unsent:
         print("apply: RESUME: run the same command again for the %d unsent verdict(s)" % unsent)
     write_json(out / "apply-report.json", {"at": now_stamp(), "states": states, "results": results, "held": held})

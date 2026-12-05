@@ -26,6 +26,7 @@ so the sweep never touches live queues or the daemon.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -351,3 +352,56 @@ def test_break_samples_outrank_the_lifetime_fallback(monkeypatch):
     assert [r["goal_id"] for r in starved] == ["g-999-01"]
     assert starved[0]["basis_reason"] == "recent_actual_p50"
     assert starved[0]["basis_hours"] == 30.0
+
+
+# ── Agent-queue ids repeat across agents () ─────────────────────
+# An agent queue allocates its own ids, so every agent has a g-001-NN of its
+# own. These run the REAL loader over a tmp agents root: injecting `breaks`
+# would skip the pooling that is under test. "zeta" sorts after "alpha", so a
+# pooled 5-sample window is entirely the partner's.
+
+def _two_queues(monkeypatch, tmp_path, samples, agent_goals=(), world_goals=()):
+    """`samples` = {agent: {goal_id: [actual_elapsed_hours, ...]}}; bound agent alpha."""
+    root = tmp_path / "agents"
+    for agent, by_goal in samples.items():
+        session = root / agent / "session"
+        session.mkdir(parents=True)
+        (session / "streak-breaks.jsonl").write_text("".join(
+            json.dumps({"goal_id": gid, "actual_elapsed_hours": h}) + "\n"
+            for gid, hours in by_goal.items() for h in hours), encoding="utf-8")
+    monkeypatch.setattr(rsc._paths, "agents_root", lambda: root)
+    monkeypatch.setenv("MIND_AGENT", "alpha")
+    monkeypatch.setattr(
+        rsc, "_read_active",
+        lambda source: _queue(*(agent_goals if source == "agent" else world_goals)))
+
+
+def test_agent_queue_goal_is_judged_on_its_owners_samples(monkeypatch, tmp_path):
+    """Owner closes every 10 h, partner's same-id goal every 100 h: 40 h is starved."""
+    _two_queues(monkeypatch, tmp_path,
+                {"alpha": {"g-001-10": [10.0] * 5}, "zeta": {"g-001-10": [100.0] * 5}},
+                agent_goals=[_goal(id="g-001-10", interval_hours=2, lastAchievedAt=_ago(40))])
+    starved, _ = rsc.scan(3.0)
+    assert [(r["goal_id"], r["source"]) for r in starved] == [("g-001-10", "agent")]
+    assert starved[0]["basis_reason"] == "recent_actual_p50"
+    assert starved[0]["basis_hours"] == 10.0
+
+
+def test_agent_queue_goal_never_borrows_a_partners_cadence(monkeypatch, tmp_path):
+    """No own samples: the declared interval stands, not the partner's 100 h."""
+    _two_queues(monkeypatch, tmp_path, {"zeta": {"g-001-02": [100.0] * 5}},
+                agent_goals=[_goal(id="g-001-02", interval_hours=6, lastAchievedAt=_ago(40))])
+    starved, _ = rsc.scan(3.0)
+    assert [r["goal_id"] for r in starved] == ["g-001-02"]
+    assert starved[0]["basis_reason"] == "interval"
+    assert starved[0]["basis_measured"] is False
+
+
+def test_world_goal_still_takes_the_fleet_pool(monkeypatch, tmp_path):
+    """Two samples each from two agents: only the pool reaches the 3-sample floor."""
+    _two_queues(monkeypatch, tmp_path,
+                {"alpha": {"g-999-02": [20.0] * 2}, "zeta": {"g-999-02": [20.0] * 2}},
+                world_goals=[_goal(id="g-999-02", interval_hours=2, lastAchievedAt=_ago(40))])
+    starved, stats = rsc.scan(3.0)
+    assert starved == []
+    assert stats["basis_suppressed"] == 1

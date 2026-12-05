@@ -7,7 +7,9 @@ that names the pick, where the scorer ranked it, the lane goal it passed over, t
 the verdict. The order was honor-system, and the board shows it slipping: traces posted after the
 claim, and traces filed without the tag a tag-keyed reader joins on.
 
-THREE ENTRY POINTS, all advisory-first (a refusal at the claim stalls the loop, so measure first):
+FOUR ENTRY POINTS. Three advise; the fourth holds, because measuring the advisory ones showed the loop
+seat still claiming first (2026-12-03: 4 of 10 outside-lane picks traced before the claim; most of its claims
+left no probe row, and the advisory prints after the write):
 
   lane-trace.sh --goal <id> --verdict <V> --eligible <N> --why "<reason>" [--passed-over g-a,g-b] [--dry-run]
       Composes the MECHANICAL half of the trace from machine sources and posts it with the tags a
@@ -28,14 +30,21 @@ THREE ENTRY POINTS, all advisory-first (a refusal at the claim stalls the loop, 
       Prints ONE line when the claimed goal is outside the boosted lanes and this agent has no trace
       naming it on the board in the last 15 minutes. Silent in every other case. Skipped on a worker Body
       (it follows the scorer's pool; the rule is the loop seat's). Scoped to agents whose own self.md
-      carries the rule: advising an agent that does not hold it is a false demand, and arming on a
-      past trace would exempt exactly the agents that never trace. A source it needs and cannot read
+      has a PM-first section: advising an agent that does not hold the rule is a false demand, and arming
+      on a past trace would exempt exactly the agents that never trace. A source it needs and cannot read
       prints one WARN line, because a silently dead advisory is indistinguishable from a quiet one.
       Exit status is always 0.
 
   pickup_hint(goal_id, agent)                      (goal-pickup-coordination-check.py, BEFORE the claim)
       The same line for the same arming, from the probe the loop seat runs on the final pick in its own
       call before the claim, so the trace can still precede it (g-353-13607).
+
+  lane-trace.sh --hold --goal <id> [--override-reason R]   (aspirations-claim.sh, before the claim write)
+      Exits 10 with the owed call when the loop seat of a rule holder claims an unclaimed goal outside the
+      boosted lanes with no trace naming it in the last 120 minutes; the wrapper then claims nothing, and the
+      same claim run again after the post goes through. Exits 0 for every other claimant and pick, with
+      --override-reason (recorded as a gate override), and, with one WARN line, when a source it needs is
+      unreadable: only exit 10 refuses.
 """
 from __future__ import annotations
 
@@ -65,6 +74,13 @@ RECENT_MINUTES = 15
 CALL_TIMEOUT_S = 8
 GOAL_REF = "g-115-12043"
 RULE_RE = re.compile(r"pm-first", re.I)
+# The rule is held by an agent whose self.md gives it a section of its own. A pointer to another agent's section
+# names it without holding it (measured 2026-12-03: one agent's self.md only cross-references a peer's).
+RULE_HEADING_RE = re.compile(r"^#{1,6}[ \t].*pm-first", re.I | re.M)
+HOLD_REF = "g-353-13607"
+HOLD_GATE_ID = "pm-first-claim-hold"
+HOLD_TRACE_MINUTES = 120      # the window the outcome measure counts a trace in before a claim
+HELD_RC = 10                  # the claim wrapper refuses on this code alone: a crash (1) or bad usage (2) claims
 
 
 class LaneTraceError(Exception):
@@ -221,14 +237,28 @@ def read_board(run, since, author):
 
 
 def holds_rule(agent):
-    """True when this agent's own self.md names the PM-first rule. The rule is per-agent, so the
+    """True when this agent's own self.md has a PM-first section. The rule is per-agent, so the
     advisory is too (see the module docstring for why a past trace is not the arming signal)."""
     from _paths import agent_dir
     try:
         text = (Path(agent_dir(agent)) / "self.md").read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return False
-    return RULE_RE.search(text) is not None
+    return RULE_HEADING_RE.search(text) is not None
+
+
+def is_loop_seat(agent, sid):
+    """True when sid is the session this box records as the agent's running loop (/start writes
+    running-session-id). Any other session claims for a person or a task, not off the scorer; no sid or
+    no file reads as not the seat."""
+    if not sid:
+        return False
+    from _paths import agent_state_dir
+    try:
+        running = (Path(agent_state_dir(agent)) / "running-session-id").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    return running.strip() == sid.strip()
 
 
 # ---- pure logic ------------------------------------------------------------------------------
@@ -351,8 +381,11 @@ def _in_window(row, lo, now):
 
 
 def names_goal(row, goal_id):
-    if goal_id in _as_list(row.get("tags")):
-        return True
+    """The post is about the goal: its goal tags when it carries any (a trace for another pick names this goal
+    in its text, as the scorer's top or a lane goal passed over), else a mention in its text (written by hand)."""
+    tagged = [t for t in _as_list(row.get("tags")) if t.startswith("g-")]
+    if tagged:
+        return goal_id in tagged
     return re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(goal_id), str(row.get("text") or "")) is not None
 
 
@@ -366,15 +399,19 @@ def is_trace(row):
     return RULE_RE.search(str(row.get("text") or "")) is not None
 
 
+def traced(rows, goal_id, agent, lo, now):
+    """The agent has a trace on the board that names the goal, posted since lo."""
+    return any(r.get("author") == agent and is_trace(r) and names_goal(r, goal_id) and _in_window(r, lo, now)
+               for r in rows)
+
+
 def advisory_line(goal, lanes, scope, agent, recent_rows, now, step="claim"):
     """-> the one advisory line, or None. Pure. step names where it prints: "claim" (after the claim) or
     "pickup" (the probe that names the pick before the claim)."""
     if not is_outside(goal, lanes, scope):
         return None                       # inside a boosted lane, or no directive: no trace owed
-    lo = now - timedelta(minutes=RECENT_MINUTES)
-    for r in recent_rows:
-        if r.get("author") == agent and is_trace(r) and names_goal(r, goal["id"]) and _in_window(r, lo, now):
-            return None
+    if traced(recent_rows, goal["id"], agent, now - timedelta(minutes=RECENT_MINUTES), now):
+        return None
     head, order = (("[goal-pickup-coord]", "post it BEFORE the claim") if step == "pickup"
                    else ("[aspirations-claim]", "post it now"))
     return ("%s ADVISORY (%s): %s is outside the boosted lanes (%s)%s, and %s has no PM-first trace naming it "
@@ -408,7 +445,80 @@ def owed_line(goal_id, agent, run, now, tags=None, step="claim"):
     return advisory_line(goal, lanes, scope, agent, recent, now, step)
 
 
+def held_message(goal, lanes, scope, agent):
+    """The refusal a held claim prints: what is owed, the call that posts it, and the way past without it."""
+    return ("[aspirations-claim] HELD, NOT CLAIMED (%s): %s is outside the boosted lanes (%s)%s, and %s has no "
+            "PM-first trace naming it on the coordination board in the last %d minutes. The rule puts the trace BEFORE "
+            "the claim (owed while below the lane floor).\n"
+            "This is not a claim conflict: do not abort or re-select.\n"
+            "  1. Post it: bash core/scripts/lane-trace.sh --goal %s --verdict <V> --eligible <N> --why \"<reason>\" "
+            "(add --dry-run to read it first)\n"
+            "  2. Run this same claim again.\n"
+            "  To claim without a trace (for example above the lane floor): add --override-lane-trace \"<reason>\" "
+            "to the claim; it is recorded."
+            % (HOLD_REF, goal["id"], ", ".join(sorted(lanes)), scope_note(goal, lanes, scope), agent,
+               HOLD_TRACE_MINUTES, goal["id"]))
+
+
+def owed_hold(goal_id, agent, run, now):
+    """-> the refusal when the claim of goal_id must wait for its trace, else None; raises LaneTraceError when a
+    source it needs is unreadable. Pure of arming: the caller has checked who is claiming."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_focus = pool.submit(read_focus, run)
+        f_goal = pool.submit(read_goal, goal_id, run)    # full: the compact projection has no claimed_by
+        lanes, scope = f_focus.result()
+        goal = f_goal.result()
+    if not lanes:
+        return None
+    if goal is None:
+        raise LaneTraceError("the goal %s has no readable record" % goal_id)
+    if goal["claimed_by"] or not is_outside(goal, lanes, scope):
+        return None        # a standing claim (a resume, or a conflict the claim itself reports) or an in-lane pick
+    lo = now - timedelta(minutes=HOLD_TRACE_MINUTES)
+    rows = read_board(run, lo, agent)
+    if rows is None:
+        raise LaneTraceError("the coordination board was unreadable")
+    return None if traced(rows, goal_id, agent, lo, now) else held_message(goal, lanes, scope, agent)
+
+
+def _log_hold(decision, goal_id, agent, override_reason=None, gate_error=None):
+    """One gate-telemetry firing per armed claim. Best effort: telemetry never decides."""
+    try:
+        import _gate_log
+        _gate_log.log(HOLD_GATE_ID, decision, caller="aspirations-claim.sh", extra={"goal_id": goal_id},
+                      override_reason=override_reason, gate_error=gate_error, agent_name=agent)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 # ---- commands --------------------------------------------------------------------------------
+
+def run_hold(args, agent, run, now, out=print):
+    """aspirations-claim.sh's pre-claim hold. HELD_RC with the refusal when the claim must wait, else 0.
+    Armed for the loop seat of an agent that holds the rule, never a worker Body. A source it needs and cannot
+    read prints one WARN and lets the claim through: the hold must never stall the loop on a store fault."""
+    try:
+        if not args.goal or not agent or os.environ.get("BODY_WM_PATH") or not holds_rule(agent):
+            return 0
+        if not is_loop_seat(agent, os.environ.get("MIND_SID", "")):
+            return 0
+        message = owed_hold(args.goal, agent, run, now)
+    except Exception as exc:  # noqa: BLE001
+        out("[aspirations-claim] WARN: lane-trace hold skipped, claiming without it (%s: %s)"
+            % (type(exc).__name__, _clip(exc, 160)))
+        _log_hold("fail_open", args.goal, agent, gate_error=_clip(exc, 160))
+        return 0
+    override = (args.override_reason or "").strip()
+    if message is None:
+        _log_hold("pass", args.goal, agent)
+    elif override:
+        _log_hold("override", args.goal, agent, override_reason=override)
+    else:
+        _log_hold("block", args.goal, agent)
+        out(message)
+        return HELD_RC
+    return 0
+
 
 def run_advisory(args, agent, run, now):
     """-> the advisory line or None. Raises LaneTraceError when a source it needs is unreadable.
@@ -520,12 +630,17 @@ def main(argv=None, run=_run):
     ap.add_argument("--dry-run", action="store_true", help="print the trace and its tags, post nothing")
     ap.add_argument("--allow-in-lane", action="store_true", help="post even when the pick is inside a boosted lane")
     ap.add_argument("--advisory", action="store_true", help="claim-step mode: print one line or nothing, exit 0")
+    ap.add_argument("--hold", action="store_true",
+                    help="pre-claim mode: exit %d with the reason when the claim must wait for its trace, else 0" % HELD_RC)
+    ap.add_argument("--override-reason", help="--hold mode: let the claim through and record why")
     ap.add_argument("--goal-file", help="advisory mode: the claim response JSON ('-' or absent = stdin)")
     args = ap.parse_args(argv)
     agent = args.agent or os.environ.get("MIND_AGENT")
     if agent:
         run = functools.partial(run, env=dict(os.environ, MIND_AGENT=agent))   # every script it calls resolves the agent from this
     now = _now()
+    if args.hold:
+        return run_hold(args, agent, run, now)
     if args.advisory:
         try:
             line = run_advisory(args, agent, run, now)

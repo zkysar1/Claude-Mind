@@ -30,6 +30,18 @@ A share-of-rows-dropped rule is not used: at 1% it sees 2 of the 7 real commits 
 fires on all 4 split sweeps (it fired 35 times in the window). Numbers, limits and the
 reproduce commands: core/config/rationale/store-regression-check.md.
 
+RETIRED IS NOT REGRESSED. A commit that untracks a store and ignores it (the move of the
+loop-written agent stores out of git, g-115-16885) removes every row from git, which the rules
+above read as the largest stale copy there could be. A removed watched path is counted apart as
+RETIRED, and not examined, when all three hold: it is absent at the commit, it is absent at the
+tip (a store that is back in the tip tree is judged as before), and an ignore file the TIP
+COMMITS matches it. Only committed rules count: `.git/info/exclude`, a global excludes file and
+an uncommitted .gitignore differ per box, so a verdict that read them would depend on which box
+scanned (rb-2749). The rules are evaluated in a throwaway repo built from the tip's ignore files.
+A step that cannot run retires nothing and says so: a probe whose silence suppresses an alarm
+fails toward the alarm (guard-2443). Whether the store of record holds the rows is not seen
+here; `mirror-health.sh --agent-stores` is that check.
+
 LIMITS, stated so a zero is not read as more than it is:
   * Merge commits are not examined (a loss made inside a merge result is invisible),
     but a stale commit reaches a merge as a side-branch commit and is found there.
@@ -47,9 +59,10 @@ Usage:
   Range: --base wins over the watermark file, which wins over --init-base; with none
   of them there is nothing to scan. A base the repo no longer knows is reported (WARN)
   and the scan starts from the next source. After a completed scan the watermark file
-  holds the tip. Output: nothing when clean and nothing was scanned, else a summary line,
-  then one FIRE line per finding. Exit 0 clean, 1 findings, 2 could not run (callers
-  treat 2 as fail-open and the watermark is not advanced).
+  holds the tip. Output: nothing when clean and nothing was scanned, else a summary line, a
+  `removed from git` line when stores were retired (above), then one FIRE line per finding.
+  Exit 0 clean, 1 findings, 2 could not run (callers treat 2 as fail-open and the watermark is
+  not advanced).
 """
 from __future__ import annotations
 
@@ -59,12 +72,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import AGENTS_PARENT_DIR  # noqa: E402
@@ -283,6 +297,120 @@ def _numstat(repo: Path, commit: str) -> List[tuple]:
     return rows
 
 
+# --------------------------------------------------------------------------- #
+# retirement: a store that left git on purpose ()
+# --------------------------------------------------------------------------- #
+_IGNORE_MODES = ("100644", "100755")
+
+
+def _absent_at(repo: Path, rev: str, paths: List[str]) -> Set[str]:
+    """The paths that do not exist at `rev`, from ONE `cat-file --batch-check` (the commit that untracks
+    every journal day names thousands, and a process per path is minutes). The first name is the root
+    tree of `rev`, which always exists: when it reads missing, `rev` did not resolve and every path
+    would read absent (guard-1420), so the call raises instead of answering."""
+    if not paths:
+        return set()
+    names = [f"{rev}:"] + [f"{rev}:{p}" for p in paths]
+    p = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-check"],
+                       input="".join(n + "\n" for n in names).encode("utf-8"), capture_output=True)
+    lines = p.stdout.decode("utf-8", "replace").split("\n")[:-1]
+    if p.returncode != 0 or len(lines) != len(names) or lines[0].endswith(" missing"):
+        raise GitError(f"git cat-file --batch-check rc={p.returncode}: {len(lines)} answer(s) for "
+                       f"{len(names)} name(s), first {(lines[:1] or [''])[0][:60]!r}")
+    return {x for x, line in zip(paths, lines[1:]) if line.endswith(" missing")}
+
+
+def _tip_ignore_files(repo: Path, tip: str) -> List[Tuple[str, str]]:
+    """(path, blob sha) of every regular ignore file the tip commits at the repo root or under the agents
+    dir, which is where the rules for a watched path live."""
+    out = _git(repo, "ls-tree", "-r", "-z", tip, "--", ".gitignore", _AP)
+    found = []
+    for rec in out.split(b"\0"):
+        meta, _, name = rec.decode("utf-8", "replace").partition("\t")
+        parts = meta.split(" ")
+        if (len(parts) == 3 and parts[0] in _IGNORE_MODES and parts[1] == "blob"
+                and (name == ".gitignore" or name.endswith("/.gitignore"))):
+            found.append((name, parts[2]))
+    return found
+
+
+def _git_in_throwaway(root: Path, *args: str, input_data: bytes = b"") -> "subprocess.CompletedProcess[bytes]":
+    """`git` inside the throwaway repo, with every GIT_* variable left out (a hook's GIT_DIR or
+    GIT_INDEX_FILE would point it at the repo being scanned)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(["git", "-C", str(root), *args], input=input_data, capture_output=True, env=env)
+
+
+def _check_ignore(root: Path, paths: List[str]) -> Dict[str, str]:
+    """path -> `source:line:pattern` for the paths the ignore files under `root` ignore. `-v` also prints a
+    NEGATED rule that matched, which leaves the path NOT ignored, so those rows are dropped."""
+    p = _git_in_throwaway(root, "-c", f"core.excludesFile={root / '.no-excludes'}", "check-ignore",
+                          "--no-index", "-v", "-z", "--stdin",
+                          input_data="".join(x + "\0" for x in paths).encode("utf-8"))
+    if p.returncode not in (0, 1):
+        raise GitError(f"git check-ignore rc={p.returncode}: {p.stderr.decode('utf-8', 'replace').strip()[:200]}")
+    f = [x.decode("utf-8", "replace") for x in p.stdout.split(b"\0")]
+    hits = {}
+    for i in range(0, len(f) - 3, 4):
+        source, line, pattern, path = f[i:i + 4]
+        if not pattern.startswith("!"):
+            hits[path] = f"{source}:{line}:{pattern}"
+    return hits
+
+
+class _Retirement:
+    """Which removed watched paths LEFT GIT ON PURPOSE. A path is retired when it is absent at the commit
+    being scanned AND at the tip, and an ignore file the tip commits matches it (module docstring). A
+    verdict depends on the tip alone, so it is kept per path across commits."""
+
+    def __init__(self, repo: Path, tip: str):
+        self.repo = repo
+        self.tip = tip
+        self.warnings: List[str] = []
+        self._rule: Dict[str, Optional[str]] = {}
+        self._ignore_files: Optional[List[Tuple[str, bytes]]] = None
+
+    def retired(self, commit: str, rows: List[tuple]) -> Dict[str, str]:
+        """path -> the committed rule, for the rows of `commit` that retire a store. A step that cannot run
+        retires nothing, so the scan fires as it did before this existed, and says so."""
+        try:
+            gone = _absent_at(self.repo, commit, [p for _a, _r, p in rows if "\n" not in p])
+            self._judge(sorted(p for p in gone if p not in self._rule))
+        except (GitError, OSError, ValueError) as exc:
+            note = f"retirement check could not run ({exc}); removed stores are judged as regressions"
+            if note not in self.warnings:
+                self.warnings.append(note)
+            return {}
+        return {p: self._rule[p] for p in gone if self._rule.get(p)}
+
+    def _judge(self, paths: List[str]) -> None:
+        if not paths:
+            return
+        absent = _absent_at(self.repo, self.tip, paths)   # a path still in the tip tree is never asked about
+        hits = self._rules_hit(sorted(absent)) if absent else {}
+        for p in paths:
+            self._rule[p] = hits.get(p)
+
+    def _rules_hit(self, paths: List[str]) -> Dict[str, str]:
+        """Built from the tip's own ignore blobs in a throwaway repo, so no per-box source (info/exclude, a
+        global excludes file, an uncommitted edit) is read."""
+        if self._ignore_files is None:
+            self._ignore_files = [(name, _git(self.repo, "cat-file", "blob", sha))
+                                  for name, sha in _tip_ignore_files(self.repo, self.tip)]
+        if not self._ignore_files:
+            return {}
+        with tempfile.TemporaryDirectory(prefix="store-regression-") as tmp:
+            root = Path(tmp)
+            made = _git_in_throwaway(root, "init", "-q", "--template=")
+            if made.returncode != 0:
+                raise GitError(f"git init rc={made.returncode}: {made.stderr.decode('utf-8', 'replace').strip()[:200]}")
+            for name, data in self._ignore_files:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            (root / ".no-excludes").write_bytes(b"")
+            return _check_ignore(root, paths)
+
+
 @dataclass
 class Result:
     base: str
@@ -294,6 +422,8 @@ class Result:
     rows_parsed: int = 0
     rows_without_id: int = 0
     sweep_eligible: int = 0
+    retired: int = 0
+    retired_by: Dict[str, int] = field(default_factory=dict)
     findings: List[dict] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
 
@@ -306,6 +436,7 @@ def scan(repo: Path, base: str, tip: str, *, max_commits: int = 300, time_budget
          since: Optional[str] = None) -> Result:
     res = Result(base=base, tip=tip)
     blobs = _Blobs(repo)
+    retire = _Retirement(repo, tip)
     deadline = time.monotonic() + time_budget
     commits = candidate_commits(repo, base, tip, since)
     res.candidates = len(commits)
@@ -315,7 +446,13 @@ def scan(repo: Path, base: str, tip: str, *, max_commits: int = 300, time_budget
         res.scanned += 1
         commit_date = datetime.fromtimestamp(c.ts, timezone.utc).date()
         commit_day = commit_date.isoformat()
-        for added, removed, path in _numstat(repo, c.sha):
+        rows = _numstat(repo, c.sha)
+        gone = retire.retired(c.sha, rows)
+        for added, removed, path in rows:
+            if path in gone:
+                res.retired += 1
+                res.retired_by[gone[path]] = res.retired_by.get(gone[path], 0) + 1
+                continue
             m = INDEX_PATH_RE.match(path)
             if m:
                 res.index_sections += 1
@@ -356,7 +493,7 @@ def scan(repo: Path, base: str, tip: str, *, max_commits: int = 300, time_budget
                     })
     res.rows_parsed = blobs.rows_parsed
     res.rows_without_id = blobs.rows_without_id
-    res.warnings = blobs.warnings
+    res.warnings = blobs.warnings + retire.warnings
     return res
 
 
@@ -376,6 +513,12 @@ def format_text(res: Result) -> str:
                      f"({SWEEP_FLOOR_DAYS}+ days old, or flagged archived) left a live index without reaching "
                      f"its archive in their own commit (a sweep split across two lines of history); not "
                      f"counted as lost")
+    if res.retired:
+        rules = sorted(res.retired_by.items(), key=lambda kv: (-kv[1], kv[0]))
+        more = f", +{len(rules) - SAMPLE} more rule(s)" if len(rules) > SAMPLE else ""
+        lines.append(f"store-regression: {res.retired} watched path(s) were removed from git and the tip's "
+                     f"committed ignore rules cover them ({', '.join(f'{r} x{n}' for r, n in rules[:SAMPLE])}{more}): "
+                     f"retired from git, not a regression, not examined")
     if res.not_examined:
         lines.append(f"store-regression: NOT EXAMINED: {res.not_examined} older candidate commit(s) "
                      f"(cap or time budget); a zero for them is not a clean result")

@@ -22,8 +22,10 @@ import _git_index_lock as gil  # noqa: E402
 from test_iteration_push import (_clone_pair, _commit_file, _default_flags,  # noqa: E402
                                  _must, _run_push, _tip)
 
-linux_only = pytest.mark.skipif(not os.path.isdir("/proc/self"),
-                                reason="per-repo process scoping reads /proc")
+# The platform test comes first: on Windows the production scan is tasklist (os.name == "nt"), so these tests
+# have nothing to pin there, whatever a directory named proc/self at the root of the current drive says.
+linux_only = pytest.mark.skipif(not (sys.platform.startswith("linux") and os.path.isdir("/proc/self")),
+                                reason="per-repo process scoping reads /proc (Linux only)")
 
 
 @pytest.fixture(autouse=True)
@@ -63,6 +65,23 @@ def _stop(proc: subprocess.Popen) -> None:
     proc.stdout.close()
 
 
+@pytest.fixture(autouse=True)
+def _census_sees_only_this_process(monkeypatch):
+    """The Windows scan is tasklist: it counts every git.exe on the box, whatever repo it works on, so a test of
+    the age, identity or removal rules is red whenever any other git runs. Those tests get a census holding this
+    process and no git. The POSIX scan reads one repo's /proc entries and needs no help, and the tests that pin
+    it are linux_only. A test that wants another census patches scan_processes itself."""
+    if os.name == "nt":
+        monkeypatch.setattr(gil, "scan_processes", lambda _repo: ({os.getpid()}, []))
+
+
+def _skip_if_another_git_was_seen(r) -> None:
+    """A child process takes its own census, which a test cannot patch. Its verdict names the cause: on Windows
+    live-process means the scan counted some git.exe, not that this repo's lock is held."""
+    if os.name == "nt" and "live-process" in r.stderr:
+        pytest.skip("the Windows census counts every git.exe on the box and another git was running")
+
+
 OLD = gil.DEFAULT_MIN_AGE_S + 60
 
 
@@ -78,7 +97,9 @@ def test_old_unheld_lock_is_stale_and_cleared(tmp_path):
     assert lock.exists(), "assess must not remove"
     res = gil.clear(str(repo), recheck_s=0)
     assert res["cleared"] and not lock.exists()
-    assert str(lock) in (repo / ".git" / gil.CLEAR_LOG).read_text(encoding="utf-8")
+    # git spells a path as it is on disk, and a Windows tmp path can differ from that spelling in case
+    logged = (repo / ".git" / gil.CLEAR_LOG).read_text(encoding="utf-8")
+    assert os.path.normcase(str(lock)) in os.path.normcase(logged)
 
 
 def test_young_lock_is_kept(tmp_path):
@@ -324,6 +345,7 @@ def test_push_clears_a_stale_lock_and_syncs(tmp_path):
     origin, a, b = _behind(tmp_path)
     lock = _lock(a, OLD)
     r = _run_push(a, *_default_flags("--strict"))
+    _skip_if_another_git_was_seen(r)
     assert r.returncode == 0, r.stderr
     assert "removed a verifiably stale index.lock" in r.stderr, r.stderr
     assert not lock.exists()
@@ -378,6 +400,8 @@ def test_iteration_commit_recovery(tmp_path, age, cleared):
         [BASH, str(CORE_SCRIPTS / "iteration-commit.sh"), "--goal-id", "g-000-1",
          "--title", "Fix: probe", "--outcome", "deep", "--repo", str(repo)],
         capture_output=True, text=True, timeout=180)
+    if cleared:
+        _skip_if_another_git_was_seen(r)
     assert lock.exists() is (not cleared), r.stderr
     if cleared:
         assert '"commit_sha"' in r.stdout + r.stderr, r.stdout + r.stderr

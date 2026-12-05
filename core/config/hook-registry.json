@@ -29,6 +29,14 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh",
+            "timeout": 30,
+            "path_needles": [
+              "(^|/)(world|meta)/"
+            ]
           }
         ]
       },
@@ -53,6 +61,11 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/idle-sleep-research-gate.sh",
             "timeout": 10
           }
         ]
@@ -255,6 +268,15 @@
             "timeout": 15,
             "needles": [
               "tail.*/dev/null"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/idle-sleep-research-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "sleep",
+              "research-topic"
             ]
           },
           {

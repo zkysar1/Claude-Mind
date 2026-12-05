@@ -666,8 +666,15 @@ def test_a_declined_call_has_a_pinned_409_body_and_a_finalized_sidecar_passes_af
     proc = _run_evolution_script(root, payload, work)
     assert (proc.returncode, proc.stdout) == (0, b""), proc.stderr
     assert not sidecar.exists(), "the script must consume the sidecar it finalized"
-    rows = [json.loads(line) for line in
-            (root / "world" / "script-evolution.jsonl").read_text(encoding="utf-8").splitlines()]
+    stream = root / "world" / "script-evolution.jsonl"
+    # A script_edit row is spooled, not written inside the hook (); the flush lands it.
+    assert not stream.exists(), "the hook must not write the stream itself"
+    flushed = subprocess.run(
+        [sys.executable, str(CORE_SCRIPTS / "_evolution_spool.py"), "flush", str(root / "world")],
+        env={**os.environ, "PROJECT_ROOT": str(root), "STORAGE_BACKEND": "local"},
+        capture_output=True, timeout=120)
+    assert flushed.returncode == 0, flushed.stdout + flushed.stderr
+    rows = [json.loads(line) for line in stream.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1, rows
     assert rows[0]["status"] == "awaiting_completion" and rows[0]["file_kind"] == "script_edit"
     assert rows[0]["agent"] == AGENT and rows[0]["file_path"] == "target.py"

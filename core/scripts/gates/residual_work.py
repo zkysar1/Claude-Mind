@@ -142,6 +142,7 @@ RESIDUAL_MARKERS: List[Tuple[str, re.Pattern]] = [
     ("no_code_written",
      re.compile(r"\bno\s+(?:product\s+|new\s+)?code\s+(?:was\s+)?written\b",
                 re.IGNORECASE)),
+    # Read hit by hit through _spec_only_survives (): "only" can be a restriction.
     ("spec_only",
      re.compile(r"\b(?:spec(?:ification)?|criteria|spec\s*/\s*criteria)\s+only\b",
                 re.IGNORECASE)),
@@ -200,14 +201,19 @@ RESIDUAL_MARKERS: List[Tuple[str, re.Pattern]] = [
 # repairs; the remaining lever is the marker vocabulary, not more machinery.
 _NOUN_MARKERS = ("remainder", "successor")
 
-# A DECLINE to file a carrier, in the three shapes the ledger actually shows:
-# negation before the noun, negation of the filing verb after it, and the
-# subjunctive "filing one would ..." form.
+# A DECLINE to file a carrier, in the four shapes the ledger and the carrier store show:
+# negation before the noun, negation of the filing verb after it, the subjunctive "filing one
+# would ..." form, and a LABEL whose value is none ("SUCCESSOR: none filed.", the whole clause
+# the gate filed  from, the day after the same reading was added for `deferred to none`).
+# The label form needs the colon or equals sign, so prose that merely holds the word none
+# ("none of the remainder was attempted") is not a label and still counts. One note in 1,648 holds the
+# label form (one snapshot, 2026-12-02): 's, which quotes the phrase that filed it.
 _FILING_DECLINE_RE = re.compile(
     r"\b(?:no|not|never)\b[^.;\n]{0,40}?\b(?:successor|remainder)\b"
     r"|\b(?:successor|remainder)\b[^.;\n]{0,40}?"
     r"\b(?:not|never)\s+(?:been\s+)?(?:filed|created|opened|raised)\b"
-    r"|\b(?:filing|file)\b[^.;\n]{0,40}?\bwould\b",
+    r"|\b(?:filing|file)\b[^.;\n]{0,40}?\bwould\b"
+    r"|\b(?:successor|remainder)\b[^.;:=\n]{0,20}?[:=][ \t]*(?:none|nothing|n/a)\b(?!\s+of\b)",
     re.IGNORECASE,
 )
 
@@ -432,6 +438,66 @@ def _noun_marker_survives(text: str, start: int, end: int) -> bool:
     return False
 
 
+# --- spec_only guard () --------------------------------------------------------------
+# "<spec or criteria> only" has two readings. (1) The deliverable is only the spec or the criteria
+# and the build remains: the claim this marker exists for. (2) "only" is an adverb on the words
+# around it: "bid by default with named hard criteria only", "criteria only when the list is long",
+# "the spec only needs the one literal". The regex matches the words and cannot tell them apart, so a
+# completed decision that RESTRICTED by criteria was refused as unfinished work and a carrier nobody
+# needed was filed. A hit is dropped only on a clear reading-(2) cue, and every ambiguity resolves
+# toward DENY (guard-4315, guard-1901): the narrowing must never add a false negative to be rid of a
+# false positive. Two cues, each void when the sentence names a work state (_SPEC_ONLY_WORK_STATE_RE):
+#   after "only":  a condition word on the same line ("criteria only when ...", "spec only if ...").
+#   before "criteria only" (the plain criteria arm: not "spec only", not "spec / criteria only"):  the
+#     nearest of with, by, on, using, against or per (the one that governs the criteria), then up to six
+#     plain words, at least one of them not a determiner, and no punctuation before the hit ("with named
+#     hard criteria only"). "with the criteria only", "Per the owner, criteria only" and "went with
+#     criteria only" stand, and so does a preposition that follows a completion verb ("Closed with draft
+#     criteria only").
+# The hit is found on the copy with quoted text blanked; everything else is read from the note as written,
+# which can only keep a hit (a quote mark between a cue and the hit breaks the cue).
+# NOT cues, because each can follow a work-state claim: "for" ("spec only for now"), "to" ("limited to
+# spec only"), "in", "with" after "only", and any verb after "only" ("criteria only drafted"). A
+# reading-(2) sentence of those shapes still blocks; its refusal (aspirations.py, "BLOCKED: closing
+# ... names undone work") tells the closer to revise the note and retry, or to cite a live carrier,
+# record an owner decline, or pass an audited --override-residual. Measured on 70 hand-labelled
+# sentences, each labelled by reading it before any predicate ran (guard-3845): 43 state the work, 27
+# do not. This guard keeps 43 of 43 and drops 16 of 27; the goal's candidate (a) as worded keeps 28 of
+# 43, and its (b) keeps 11 of 43 and breaks two pinned tests. On 2026-12-04 this world held no stored
+# hit to drop: 0 in 2,425 outcome_notes, 0 in 104 override rows, 0 in 86 auto-filed carriers.
+_SPEC_ONLY_WORK_STATE_RE = re.compile(
+    r"\b(?:wrote|written|drafted|delivered|defined|produced|implemented|implementation|built|code"
+    r"|started|remains?|remaining|pending|acceptance|verification)\b", re.IGNORECASE)
+_SPEC_ONLY_CONDITION_RE = re.compile(
+    r"[ \t]+(?:when|whenever|if|unless|where|after|under)\b", re.IGNORECASE)
+_SPEC_ONLY_RESTRICTION_RE = re.compile(
+    r"\b(?:with|by|on|using|against|per)\s+"
+    r"((?:(?!(?:with|by|on|using|against|per)\b)[\w'’/-]+\s+){0,6})\Z", re.IGNORECASE)
+_SPEC_ONLY_DETERMINERS = frozenset((
+    "the", "a", "an", "these", "those", "this", "that", "its", "their", "our", "all", "each", "any"))
+_SPEC_ONLY_COMPLETION_WORDS = frozenset((
+    "closed", "completed", "done", "finished", "shipped", "landed", "went", "ended", "stopped",
+    "stayed", "settled", "left"))
+
+
+def _spec_only_survives(text: str, start: int, end: int) -> bool:
+    """False when the spec_only hit [start, end) carries a clear reading-(2) cue and its sentence
+    names no work state; True when the hit stands."""
+    clause, offset = _residual_clause_span(text, start)
+    if _SPEC_ONLY_WORK_STATE_RE.search(clause):
+        return True
+    if _SPEC_ONLY_CONDITION_RE.match(text, end):
+        return False
+    if not re.fullmatch(r"criteria\s+only", text[start:end], re.IGNORECASE):
+        return True
+    before = text[offset:start]
+    m = _SPEC_ONLY_RESTRICTION_RE.search(before)
+    if not m or all(w.lower() in _SPEC_ONLY_DETERMINERS for w in m.group(1).split()):
+        return True
+    verb = re.findall(r"[A-Za-z]+", before[:m.start()])[-1:]
+    return bool(verb) and verb[0].lower() in _SPEC_ONLY_COMPLETION_WORDS
+
+
 def _without_superseded_rows(text: str) -> str:
     """The note minus every OUTCOME row that a later "(corrected)" row for the same
     outcome replaces; closure_evidence.parse_rows owns that grammar. Left in, a
@@ -473,6 +539,36 @@ def _in_outcome_row(text: str, pos: int) -> bool:
             return in_row
         offset += len(line)
     return False
+
+
+# --- `no code written` is a fact about the UNIT, not a claim about an outcome () ---
+# Every other phrase marker says a DELIVERABLE is incomplete ("spec only", "drafted, not sent",
+# "deferred to"). "No code written" says only what a unit DID, and a measurement, a decision or an
+# audit unit is meant to write none: a pass-log label ("Unit: observation, no code written."), a
+# decision ("No code was written ... a new test would duplicate guards that are live") and a
+# "none was needed" all trip it. The undone-outcome claim lives in the evidence table: a close that
+# carries one states each outcome's status in its rows, and gates/closure_evidence.py already
+# refuses a NOT MET row that names no live carrier. So in a note WITH a table, an unscoped hit
+# OUTSIDE the rows describes the unit and does not count.
+# WHAT STILL COUNTS, each resolved toward DENY (guard-4315): a note with no table (the prose is the
+# only claim it makes), a hit inside a row (a row's own claim), and an absence scoped to a named
+# part of the deliverable ("no code was written for the retry path"; only "for this unit" and its
+# kin read as the unit). The other five phrase markers are untouched.
+# MEASURED on one snapshot (guard-2201, 2026-12-02, 1,648 outcome_notes): 7 notes hold the phrase. In 5 it
+# sits only outside the rows of a table, and they stop matching it (2 of them still block on `deferred to`);
+# the other 2 have no table and still match. The override ledger holds 14 rows for it, and no justification
+# in them says work was left undone. Over the whole corpus 6 notes change and none gains a marker.
+_NO_CODE_PART_SCOPE_RE = re.compile(
+    r"\s+for\s+(?!(?:this|the\s+current)\s+(?:unit|pass|goal|iteration|cycle|session|turn|run)\b)",
+    re.IGNORECASE,
+)
+
+
+def _no_code_written_survives(text: str, start: int, end: int, has_table: bool) -> bool:
+    """True when a `no_code_written` hit [start, end) of `text` is a claim that work remains."""
+    if not has_table or _in_outcome_row(text, start):
+        return True
+    return bool(_NO_CODE_PART_SCOPE_RE.match(text, end))
 
 
 def _extract_carrier_candidates(text: str) -> List[str]:
@@ -564,6 +660,7 @@ def evaluate(goal_id: str,
         result["skipped_reason"] = "empty_outcome_note"
         return result
     text = _without_superseded_rows(text)
+    has_table = bool(parse_rows(text)["rows"])
     # The markers are LOCATED on a copy whose quoted regions are blanked ().
     # Offsets are identical, and every other read of the note, the work-word check around
     # a located noun included, uses the note as written: a quoted work word still counts
@@ -579,6 +676,13 @@ def evaluate(goal_id: str,
         if name in _NOUN_MARKERS:
             m = next((h for h in rx.finditer(scan_text)
                       if _noun_marker_survives(text, h.start(), h.end())), None)
+        elif name == "spec_only":
+            # Likewise: a restriction hit must not mask a work-state hit later in the note.
+            m = next((h for h in rx.finditer(scan_text)
+                      if _spec_only_survives(text, h.start(), h.end())), None)
+        elif name == "no_code_written":
+            m = next((h for h in rx.finditer(scan_text)
+                      if _no_code_written_survives(text, h.start(), h.end(), has_table)), None)
         else:
             m = rx.search(scan_text)
         if m:

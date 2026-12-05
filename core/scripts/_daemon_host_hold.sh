@@ -20,6 +20,18 @@
 # still serving. A heartbeat rather than a lock: it works however the daemon was
 # started and on every platform this repo supports.
 #
+# THE WSL GUEST IS ANOTHER HOST (measured 2026-12-02). A WSL guest answers to the
+# hostname of the Windows host it runs on, but has its own pid table and its own
+# loopback: a native daemon's pid names nothing there and its port refuses. A launcher
+# run in the guest (a bare `bash` from a native tool resolves to the guest's) therefore
+# read a live native daemon as dead and removed its pid/port files, leaving the daemon
+# serving and invisible to every wrapper. So the guest records and expects the name
+# "<hostname>+wsl" ("+" is never part of a hostname), but only when the runtime dir is
+# on a Windows drive mounted into the guest (/mnt/c/...): the one place a native process
+# can be working in the same directory. A guest whose state is on its own filesystem is
+# alone there and keeps the bare name. Python twin: lifecycle.local_host_id; the pair is
+# pinned by test_daemon_foreign_host_hold.py.
+#
 # daemon_host_hold PID_FILE — sets three variables, prints nothing, returns 0:
 #   _dhh_state  local | held | stale
 #     local  no daemon.host beside the pid file, an empty one, or one naming this
@@ -36,6 +48,20 @@
 # core/scripts/tests/test_daemon_foreign_host_hold.py pins the pair.
 _DHH_HOLD_SECONDS=120
 
+# True inside a WSL guest: its kernel release names Microsoft ("microsoft-standard-WSL2",
+# "Microsoft" on WSL1).
+_dhh_wsl_guest() {
+    case "$(uname -r 2>/dev/null)" in *[Mm]icrosoft*) return 0 ;; esac
+    return 1
+}
+
+# True for a path on a Windows drive mounted into a WSL guest (/mnt/c/..., /mnt/d/...). The
+# twin of lifecycle._on_windows_drive: both test the path as given, so they agree.
+_dhh_windows_drive_path() {
+    case "$1" in /mnt/[a-zA-Z]/*) return 0 ;; esac
+    return 1
+}
+
 daemon_host_hold() {
     local pid_file="$1" marker recorded me mtime now
     _dhh_state=local
@@ -48,6 +74,10 @@ daemon_host_hold() {
     me="$( (hostname 2>/dev/null || uname -n 2>/dev/null) | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" || me=""
     # A host that cannot name itself cannot call another one foreign: do not guess.
     [ -n "$me" ] || return 0
+    # The WSL guest and its Windows host are different hosts to each other (header).
+    if _dhh_wsl_guest && _dhh_windows_drive_path "${marker%/*}"; then
+        me="${me}+wsl"
+    fi
     [ "$recorded" != "$me" ] || return 0
     # Whole seconds on purpose: a 120 s window needs no finer clock. A sub-second version
     # () read the nine-digit fraction as octal and aborted on a zero-padded one,

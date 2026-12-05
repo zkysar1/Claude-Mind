@@ -8,6 +8,8 @@
 # incident this makes visible (30 files frozen 21h, days-stale reads).
 #
 # Usage: mirror-health.sh [--json] [--threshold N] [--max-age-min M]
+#        mirror-health.sh --queues [--heal] [--json]
+#        mirror-health.sh --agent-stores [--agent NAME]... [--json]  ()
 #   text (default): one line "mirror-health: <verdict> — <reason>" + wedged files
 #   --json: full verdict object {verdict, reason, wedged_count, files, age_min}
 # Exit: 0 healthy, 1 wedged (file list printed), 2 unknown (no live signal).

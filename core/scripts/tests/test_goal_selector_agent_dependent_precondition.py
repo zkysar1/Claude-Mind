@@ -68,10 +68,13 @@ def gate(tmp_path, monkeypatch):
     """A gate command that exits 1 for the recused agent and 0 for every other."""
     script = tmp_path / "recusal-gate.sh"
     script.write_text(f'#!/usr/bin/env bash\n[ "${{MIND_AGENT:-}}" = "{RECUSED}" ] && exit 1\nexit 0\n')
-    assert shlex.quote(str(script)) == str(script), "the tmp path must be shell-safe for the allowlist prefix"
+    # as_posix, never str: bash eats the backslashes of a Windows path, so the command and the allowlist
+    # prefix both take the forward-slash form (guard-581, rb-9699)
+    posix = script.as_posix()
+    assert shlex.quote(posix) == posix, "the tmp path must be shell-safe for the allowlist prefix"
     monkeypatch.setattr(predicate, "ALLOWED_COMMAND_PREFIXES",
-                        predicate.ALLOWED_COMMAND_PREFIXES + (f"bash {tmp_path}/",))
-    return f"bash {script}"
+                        predicate.ALLOWED_COMMAND_PREFIXES + (f"bash {tmp_path.as_posix()}/",))
+    return f"bash {posix}"
 
 
 def _as(monkeypatch, agent):
@@ -124,8 +127,8 @@ def test_a_gate_that_cannot_run_hides_the_goal_from_every_agent(monkeypatch, tmp
     """Why a gate must fail OPEN: a missing script is rc 127, which the evaluator reads as a failed check."""
     missing = tmp_path / "no-such-gate.sh"
     monkeypatch.setattr(predicate, "ALLOWED_COMMAND_PREFIXES",
-                        predicate.ALLOWED_COMMAND_PREFIXES + (f"bash {tmp_path}/",))
-    asps = _asps(_gated(f"bash {missing}"))
+                        predicate.ALLOWED_COMMAND_PREFIXES + (f"bash {tmp_path.as_posix()}/",))
+    asps = _asps(_gated(f"bash {missing.as_posix()}"))
     for agent in [RECUSED, *OTHERS]:
         _as(monkeypatch, agent)
         assert "g-gate-01" not in _cand_ids(asps), f"{agent} was offered a goal whose gate could not run"

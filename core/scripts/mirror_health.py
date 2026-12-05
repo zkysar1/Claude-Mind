@@ -46,6 +46,15 @@ grepping spawn.log (which is unbounded, rotation-fragile, and historical):
             `--queues --heal` adopts the store over every queue that is a stale
             copy.
 
+  agent stores (g-115-16885). `--agent-stores [--agent NAME]...` compares every
+            file under agents/<name>/ that the sync ships (session/, temp/ and
+            machine-local files apart) with the store: one listing per agent dir,
+            one stat per file whose ETag is not its local md5, then the same
+            three-way rules. It prints what it covered. agree (exit 0); differs
+            (1: a mirrored file differs from the store); unknown (2: not observed,
+            an empty listing over local files, or nothing mirrored). Reads only;
+            on demand, never part of probe().
+
 Exit codes: 0 healthy, 1 wedged or pull-failing, 2 unknown. Advisory/display-first — the
 REPAIR is the g-115-2548 protocol (/reconcile-owncloud-conflicts); this
 probe only makes the condition visible. Consumers: mirror-health.sh (CLI),
@@ -55,6 +64,7 @@ deduped Investigate goal after N consecutive wedged ticks).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -369,6 +379,164 @@ def _queues_cli(as_json, heal) -> int:
     return 1 if rec["diverged"] else 0
 
 
+# Agent-dir files left to per-box staging by the git untrack ().
+_STAGING_DIRS = ("session", "temp")
+_AGREEING = ("AGREE", "BASELINE-DIFFERS")  # mirror_drift keys: bytes equal the store
+
+
+def _agent_covered(root: Path, path: Path) -> bool:
+    """True for a file under agents/<name>/ that the sync ships to the store,
+    per-box staging apart. The skip rules are the sync's own (guard-4327)."""
+    import owncloud_sync as osy
+    parts = path.relative_to(root).parts
+    if len(parts) > 2 and parts[1] in _STAGING_DIRS:
+        return False
+    if any(osy._is_excluded_dir(d) for d in parts[1:-1]):
+        return False
+    return not osy._is_machine_local(path.name, "agents", full_path=path,
+                                     root_path=root)
+
+
+def _local_agent_files(root: Path, agent: str) -> dict:
+    """{path inside the agent dir: Path} for the covered local files."""
+    import owncloud_sync as osy
+    base = root / agent
+    out = {}
+    for dirpath, dirs, names in os.walk(base):
+        top = Path(dirpath) == base
+        dirs[:] = [d for d in dirs if not osy._is_excluded_dir(d)
+                   and not (top and d in _STAGING_DIRS)]
+        for name in names:
+            p = Path(dirpath) / name
+            if _agent_covered(root, p):
+                out[p.relative_to(base).as_posix()] = p
+    return out
+
+
+def _agent_file_state(backend, manifest, path: Path, etag) -> str:
+    """The mirror_drift state of one local file against its listed ETag (None =
+    the listing holds no object). An ETag equal to the local md5 settles it; any
+    other costs one stat, because an encoded object keeps its plaintext md5 in
+    metadata that a listing does not return."""
+    import mirror_drift as md
+    import owncloud_sync as osy
+    if etag is None:
+        return md.NO_STORE
+    local = hashlib.md5(path.read_bytes()).hexdigest()
+    baseline = osy._manifest_entry(manifest.get(backend._rel(path)))[1]
+    if etag.strip('"') != local:
+        st = backend.stat(path)
+        if st is None:
+            return md.NO_STORE
+        if not osy._content_matches(st, local):
+            if not baseline:
+                return md.NO_BASELINE
+            return md.three_way(local, baseline, False,
+                                osy._content_matches(st, baseline))
+    return md.BASELINE_DIFFERS if baseline and baseline != local else md.AGREE
+
+
+def observe_agent_stores(backend=None, agents=None, root=None) -> dict:
+    """Compare every covered agent-dir file with the store. Reads only, never
+    raises. verdict: agree | differs | unknown (see the module docstring)."""
+    try:
+        import mirror_drift as md
+        import owncloud_sync as osy
+        if backend is None:
+            import storage_backend
+            backend = storage_backend.get_backend()
+        name = getattr(backend, "name", "?")
+        if name != "own-cloud":
+            return {"observed": False, "verdict": "unknown", "reason":
+                    f"backend is {name!r}, not own-cloud: nothing to compare"}
+        if root is None:
+            from _paths import agents_root
+            root = agents_root()
+        root = Path(root)
+        names = (list(agents) if agents
+                 else sorted(d.name for d in root.iterdir() if d.is_dir()))
+        manifest = osy._load_manifest_strict()
+        owned = osy._owned_agents(be=backend)
+    except Exception as e:  # noqa: BLE001 -- fail-open, and say why
+        return {"observed": False, "verdict": "unknown",
+                "reason": f"{type(e).__name__}: {e}"}
+    t0 = time.time()
+    rows, states, kinds, differing, unobserved = {}, {}, {}, {}, {}
+    for agent in names:
+        try:
+            local = _local_agent_files(root, agent)
+            listed = backend.list_objects(root / agent)
+            store = {rel: etag for rel, etag, _size in listed
+                     if _agent_covered(root, root / agent / rel)}
+        except Exception as e:  # noqa: BLE001
+            unobserved[agent] = f"{type(e).__name__}: {e}"
+            continue
+        if local and not listed:
+            # An empty listing over local files is a failed read, not "no store".
+            unobserved[agent] = (f"the store listing is empty while {len(local)}"
+                                 " local file(s) exist")
+            continue
+        row = {"owned": owned is None or agent in owned, "mirrored": len(local),
+               "differ": 0, "store_only": len(set(store) - set(local))}
+        for rel, path in sorted(local.items()):
+            try:
+                state = _agent_file_state(backend, manifest, path, store.get(rel))
+            except Exception as e:  # noqa: BLE001
+                state = md.INDETERMINATE
+                unobserved[f"{agent}/{rel}"] = f"{type(e).__name__}: {e}"
+            states[state] = states.get(state, 0) + 1
+            head, sep, _tail = rel.partition("/")
+            kind = kinds.setdefault(head + sep, {"mirrored": 0, "differ": 0})
+            kind["mirrored"] += 1
+            # An unread file is neither: it is in unobserved, not in differing.
+            if state not in _AGREEING + (md.INDETERMINATE,):
+                kind["differ"] += 1
+                row["differ"] += 1
+                differing[f"{agent}/{rel}"] = state
+        rows[agent] = row
+    mirrored = sum(r["mirrored"] for r in rows.values())
+    verdict = ("differs" if differing
+               else "unknown" if unobserved or not mirrored else "agree")
+    return {"observed": True, "verdict": verdict, "agents": rows,
+            "mirrored": mirrored,
+            "store_only": sum(r["store_only"] for r in rows.values()),
+            "states": states, "kinds": kinds, "differing": differing,
+            "unobserved": unobserved, "elapsed_s": round(time.time() - t0, 1)}
+
+
+def _agent_stores_cli(as_json, agents) -> int:
+    rec = observe_agent_stores(agents=agents or None)
+    if as_json:
+        print(json.dumps(rec, ensure_ascii=False))
+    elif not rec.get("observed"):
+        print(f"mirror-health --agent-stores: NOT observed — {rec.get('reason')}")
+    else:
+        differ = len(rec["differing"])
+        agree = sum(rec["states"].get(k, 0) for k in _AGREEING)
+        held = sum(1 for r in rec["agents"].values()
+                   if r["mirrored"] or r["store_only"])
+        print(f"mirror-health --agent-stores: {rec['verdict']} — covered "
+              f"{held} agent dir(s), {rec['mirrored']} mirrored "
+              f"file(s): {agree} agree with the store, "
+              f"{differ} differ; {rec['store_only']} store object(s) not "
+              f"mirrored here ({rec['elapsed_s']}s; not covered: session/, "
+              "temp/ and machine-local files such as changelog.jsonl)")
+        print("  states: " + ", ".join(
+            f"{k} {n}" for k, n in sorted(rec["states"].items())))
+        for agent, r in sorted(rec["agents"].items()):
+            print(f"  {agent:<10} {'owned' if r['owned'] else 'not owned'}: "
+                  f"{r['mirrored']} mirrored, {r['differ']} differ, "
+                  f"{r['store_only']} store-only")
+        shown = sorted(rec["differing"].items())[:20]
+        for rel, state in shown:
+            print(f"  {state:<16} {rel}")
+        if differ > len(shown):
+            print(f"  ... and {differ - len(shown)} more (--json lists all)")
+        for rel, why in sorted(rec["unobserved"].items()):
+            print(f"  UNOBSERVED       {rel}: {why}")
+    return {"agree": 0, "differs": 1}.get(rec.get("verdict"), 2)
+
+
 def _read_json(p: Path):
     """(parsed dict or None, age in minutes or None). Never raises."""
     try:
@@ -399,6 +567,7 @@ def probe(threshold=DEFAULT_THRESHOLD, max_age_min=DEFAULT_MAX_AGE_MIN) -> dict:
 def main(argv) -> int:
     threshold, max_age, as_json = DEFAULT_THRESHOLD, DEFAULT_MAX_AGE_MIN, False
     want_queues, heal = False, False
+    want_stores, agents = False, []
     it = iter(argv)
     for a in it:
         if a == "--json":
@@ -411,12 +580,21 @@ def main(argv) -> int:
             want_queues = True
         elif a == "--heal":
             heal = True
+        elif a == "--agent-stores":
+            want_stores = True
+        elif a == "--agent":
+            agents.append(next(it, ""))
         elif a in ("-h", "--help"):
             print(__doc__)
             return 0
     if heal and not want_queues:
         print("mirror-health: --heal needs --queues", file=sys.stderr)
         return 2
+    if agents and not want_stores:
+        print("mirror-health: --agent needs --agent-stores", file=sys.stderr)
+        return 2
+    if want_stores:
+        return _agent_stores_cli(as_json, [a for a in agents if a])
     if want_queues:
         return _queues_cli(as_json, heal)
     v = probe(threshold, max_age)

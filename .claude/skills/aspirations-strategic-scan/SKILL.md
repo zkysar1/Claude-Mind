@@ -51,6 +51,9 @@ ELSE:         # rc 2 = a control failed or an input was unreadable (nothing publ
     Run those phase bodies by hand and say in the ledger row that the snapshot was unavailable.
 ```
 
+Append each as printed, under its dated heading: a block opened any other way, such as a bare `- `
+bullet, is refused by the readings-ledger merge handler when a peer appends concurrently (guard-7877).
+
 STILL PER-AGENT every scan: S1, S3b, S4.5, S4.6, S5 including the `last_strategic_scan` stamp. The
 snapshot never gates the stamp (guard-2585) and expires with `strategic_scan.hours_cadence`. Why:
 `core/config/rationale/strategic-scan-world-snapshot.md`.

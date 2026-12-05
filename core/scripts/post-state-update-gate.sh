@@ -56,6 +56,7 @@ emit_json() {
   REVIEW_EXTRA_FILES="${REVIEW_EXTRA_FILES:-}" \
   COMMITS_SCANNED="${COMMITS_SCANNED:-0}" \
   SCOPE_DEGRADED="${SCOPE_DEGRADED:-}" \
+  FOREIGN_SKIPPED="${FOREIGN_SKIPPED:-0}" \
   python3 - <<'PYEOF'
 import json, os
 fired = os.environ.get("FIRED") == "true"
@@ -87,6 +88,11 @@ if scanned:
 # absence of the field keeps meaning "nothing to report" for every consumer.
 if os.environ.get("SCOPE_DEGRADED"):
     out["scope_degraded"] = os.environ["SCOPE_DEGRADED"]
+# : other agents' same-numbered commits left out of an agent-queue
+# goal's scope. Additive, only when nonzero.
+foreign = int(os.environ.get("FOREIGN_SKIPPED", "0") or "0")
+if foreign:
+    out["foreign_goal_commits_skipped"] = foreign
 if fired:
     out["files"] = files
     if ns:
@@ -150,6 +156,7 @@ COMMIT_SHA="${COMMIT_SHA:-}"
 GOAL_ID="${GOAL_ID:-}"
 COMMIT_SHA_VALID=no
 COMMITTED_NEW_SCRIPTS=""
+FOREIGN_SKIPPED=0
 
 # ── Multi-commit committed scope () ────────────────────────────────
 # A deep goal may land MORE than one commit: the sanctioned mid-Phase-4
@@ -191,6 +198,29 @@ if [ -n "$GOAL_ID" ]; then
   GOAL_SHAS=$(git log --fixed-strings --grep "(${GOAL_ID}):" \
                 --format='%ct %H' -n 50 2>/dev/null \
               | awk -v c="$_GATE_CUTOFF" '$1 >= c { print $2 }' || true)
+  # Agent-queue ids repeat in every agent's queue (), so for a goal in
+  # this agent's own queue the grep also returns other agents' closes of THEIR
+  # goal with the same number (rb-6263:  unioned three agents).
+  # GOAL_QUEUE=own-agent, set by iteration-close only for such a goal, drops a
+  # grep hit that is provably another agent's: it changes files under another
+  # agent dir and none under ours (commit_is_foreign_agent_work, ).
+  # Framework-only commits stay (unattributable); COMMIT_SHA is never dropped.
+  if [ "${GOAL_QUEUE:-}" = "own-agent" ] && [ -n "${MIND_AGENT:-}" ] && [ -n "$AGENTS_PARENT_DIR" ]; then
+    _kept=""
+    while IFS= read -r _s; do
+      [ -z "$_s" ] && continue
+      _dirs=$(git diff --name-only "${_s}~1" "${_s}" 2>/dev/null \
+              | sed -n "s#^${AGENTS_PARENT_DIR}/\([^/]*\)/.*#\1#p" | sort -u)
+      if [ -n "$_dirs" ] && ! printf '%s\n' "$_dirs" | grep -qxF -- "$MIND_AGENT"; then
+        [ "$_s" = "$COMMIT_SHA" ] || { FOREIGN_SKIPPED=$((FOREIGN_SKIPPED + 1)); continue; }
+      fi
+      _kept=$(printf '%s\n%s\n' "$_kept" "$_s" | sed '/^$/d')
+    done <<< "$GOAL_SHAS"
+    GOAL_SHAS="$_kept"
+    if [ "$FOREIGN_SKIPPED" -gt 0 ]; then
+      echo "[post-state-update-gate] ${FOREIGN_SKIPPED} commit(s) stamped (${GOAL_ID}) are another agent's own goal of that number; left out of scope (g-115-8567)." >&2
+    fi
+  fi
   SHA_LIST=$(printf '%s\n%s\n' "$SHA_LIST" "$GOAL_SHAS" | sed '/^$/d' | sort -u)
 fi
 
@@ -238,6 +268,7 @@ elif [ -n "$COMMIT_SHA" ] || [ -n "$GOAL_ID" ]; then
   # a later audit can actually count.
   if [ -n "$GOAL_ID" ]; then
     SCOPE_DEGRADED="no commit matched \"(${GOAL_ID}):\" within 48h/50 commits${COMMIT_SHA:+ (COMMIT_SHA=${COMMIT_SHA} also unresolvable)}"
+    [ "$FOREIGN_SKIPPED" -gt 0 ] && SCOPE_DEGRADED="${SCOPE_DEGRADED}; ${FOREIGN_SKIPPED} match(es) were other agents' own goals (g-115-8567)"
   else
     SCOPE_DEGRADED="COMMIT_SHA=${COMMIT_SHA} did not resolve to a commit with a parent"
   fi

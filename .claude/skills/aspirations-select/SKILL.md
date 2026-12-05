@@ -19,7 +19,7 @@ previous_revision_id: null
 # /aspirations-select — Goal Selection + Metacognitive Assessment
 
 Selects the highest-value goal for execution using algorithmic scoring (via script)
-plus metacognitive assessment (model judgment on familiarity, value, cost, infrastructure).
+plus a short per-goal check: infrastructure, an effort rule, and focus.
 
 **Step 0: Load Conventions** — `Bash: load-conventions.sh` with each name from the `conventions:` front matter.
 
@@ -47,9 +47,9 @@ plus metacognitive assessment (model judgment on familiarity, value, cost, infra
 ```
 IF first_action is set (from handoff):
     Look up goal by first_action.goal_id
-    effort_level = first_action.effort_level
     Clear first_action (consumed)
-    # Still run Phase 2.5 for focus context
+    # Phase 2.5 still runs and sets effort_level by its rule; the handoff's copy is
+    # the last session's verdict, kept for the record only.
 ```
 
 ### Algorithmic Scoring
@@ -98,19 +98,20 @@ ranked_goals = parsed_output  # JSON array of scored candidates
 # (Phase 2.55 CROSS-AGENT-ROUTED EXEMPTION). Dropping intended_agent made bravo
 # abstain 13x from its own HIGH-routed g-001-339.
 
-# Partner-claim filter: drop any goal the partner is already in_flight on — a live claim-conflict HINT;
-# the authoritative gate runs in the digest Phase 4, immediately before aspirations-claim.sh.
+# Partner-claim filter: drop a goal a partner is in_flight on — a live claim-conflict HINT;
+# the authoritative gate is digest Phase 4, just before aspirations-claim.sh.
+# Agent ids repeat per queue: world, or that partner's own (g-115-8567).
 # READ BOTH SHAPES: reading only `in_flight` opens this filter completely (g-306-276) — it is
 # REDUCER-OWNED, so a partner running as a WORKER Body appears only in `in_flight_bodies.<sid>`.
-# Staleness is the REAPER's job (body_row_reaper): do NOT add a freshness heuristic here.
-# Rationale (the measurement, the 180-minute reap bound, carrier-less rows): core/config/rationale/aspirations-select-phase-notes.md
+# Staleness is the REAPER's job (body_row_reaper): no freshness check here.
+# Rationale (WHY, measured): core/config/rationale/aspirations-select-phase-notes.md
 Bash: team-state-read.sh --field agent_status.<partner>.in_flight.goal_id --json
 Bash: team-state-read.sh --field agent_status.<partner>.in_flight_bodies --json
-    # `--field` returns the whole nested map, so no new endpoint/helper is needed.
+    # `--field` returns the whole map.
 partner_held_ids = ({first call's value} if it is a non-null string else {})
                  | {b.goal_id for b in second call's values if b is a dict and b.goal_id}
 IF partner_held_ids is non-empty:
-    ranked_goals = [g for g in ranked_goals if g.goal_id not in partner_held_ids]
+    ranked_goals = [g for g in ranked_goals if g.source not in ("world", "cross-agent:<partner>") or g.goal_id not in partner_held_ids]
     IF len(ranked_goals) == 0:
         Output: "▸ Partner holds the only candidate goal(s) ({partner_held_ids}) — yielding"
         RETURN (goal = None, selection_reason = "all_blocked", selection_context = {by_reason: {partner_held: 1}, blocked_count: 1})
@@ -413,7 +414,7 @@ From the returned JSON, surface to Phase 2.5:
     (e.g., "do not run goal X while blocker Y exists", recently-failed
     aspiration patterns)
   - reasoning_bank[] entries describing prior attempts at this goal class
-    that should adjust effort_level or expected value
+    that should adjust effort_level
   - beliefs[] that the goal's outcome would reinforce or contradict
 
 Decision overrides this phase can apply:
@@ -435,33 +436,30 @@ cross_cutting_constraints. Goal selection must not block on retrieval.
 Read agents/<agent>/profile.yaml → focus
 Read decisions_locked from handoff context
 
-For selected goal, assess:
+For selected goal:
 
-1. FAMILIARITY: Check experiential-index, selection_context capability_level
-   MASTER/EXPLOIT → System 1 (fast), EXPLORE/missing → System 2 (deliberate)
-
-2. EXPECTED VALUE: Novel insight/deadline/code deliverable → full
-   Useful but not critical → standard. Routine/marginal → standard or skip
-
-3. COST ESTIMATE: Quick check → standard. Deep exploration → full
-
-4. INFRASTRUCTURE NEEDS: Check if goal needs running services
+1. INFRASTRUCTURE NEEDS: Check if goal needs running services
    IF needed: Bash: infra-health.sh check {component}
    IF provisionable: invoke provision_skill (unless goal IS the provision skill)
 
-5. CONSOLIDATION: Check consolidation_health from working memory.
-   IF near_complete aspirations exist (consolidation_health.near_complete > 0):
-       Consolidation is handled by the scorer — the scorer ranking IS the consolidation
-       assessment (completion_pressure + tail_bonus + depth_bonus + streak_momentum +
-       context_coherence already meter completion pull, ~4.3 weight-points). Do NOT apply
-       additional consolidation pressure as a per-pick veto over the ranking; trust
-       ranked_goals[0]. (The guard-1310 DIRECTIVE-HONOR hard rule in Phase 2.07 still
-       governs directive-targeted picks — that is a directive obligation, not consolidation.)
-   IF selected goal is from a stalled aspiration (consolidation_health.stalled > 0):
-       Consider effort_level = "full" (invest deeply to unstall, not skim) — this governs
-       HOW to execute, not WHICH goal to pick.
+2. EFFORT (a rule, not a judgment):
+   effort_level = "full" IF Phase 2.27 passed RB IDs for a repeat failure
+                         (same goal failed 2+ times this week)
+                  OR the goal's aspiration is stalled: its completion_ratio, read from
+                         the aspiration record, is below stalled_threshold (aspirations.yaml)
+   ELSE effort_level = "standard"
+   # The only later reader is the execute digest's Step 3 tree-read mode: "full" reads
+   # whole nodes, "standard" tries active content first and falls back to the whole node.
+   # The familiarity, value and cost judgments this replaced changed only that
+   # read mode, and no verdict was ever logged.
 
-Apply focus context to value assessment.
+3. CONSOLIDATION: handled by the scorer. The ranking IS the consolidation assessment
+   (completion_pressure + tail_bonus + depth_bonus + streak_momentum + context_coherence);
+   do NOT apply consolidation pressure as a per-pick veto over ranked_goals[0]. (The
+   guard-1310 DIRECTIVE-HONOR hard rule in Phase 2.07 still governs directive-targeted picks.)
+
+4. FOCUS: IF profile.yaml focus is set and the goal plainly does not fit it:
+   effort_level = "skip" (see Determine effort_level).
 ```
 
 ### MR-Search Exploration Mode
@@ -518,12 +516,12 @@ IF goal requires capabilities outside agents/<agent>/self.md "What I Do" section
 
 ### Determine effort_level
 ```
-full:     Thorough execution, full spark check + metacognitive Q
-standard: Normal execution, normal sparks (default)
-skip:     Focus mismatch or zero expected value
+full:     Repeat failure (Phase 2.27) or stalled aspiration: tree nodes read whole
+standard: Every other goal (default): active content first, whole node as fallback
+skip:     Focus mismatch (step 4)
 
 Token cost and wall-clock time are NOT valid skip reasons.
-Valid: focus mismatch, zero expected value, blocker gate, self-abstention.
+Valid: focus mismatch, blocker gate, self-abstention.
 ```
 
 ## Phase 2.5b: Blocker Gate (with verification probe)

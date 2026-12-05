@@ -220,7 +220,10 @@ same words in an edit's body are not a path.
   registry's expression are one predicate three times; `test_hook_dispatch_path_needles.py` compares
   them over 552 paths (the wrapper's hint run as written, in bash), and all 18,685 real Edit and Write
   calls in one box's transcripts agreed. The PostToolUse `record` entries of the same wrapper are not
-  declared: the post side belongs to g-115-14502.
+  declared: the post side belongs to g-115-14502. One more entry declares path needles, on the
+  Read side: `read-path-resolve-hook.sh` (g-115-8127) declares `(^|/)(world|meta)/`. That is a
+  necessary condition and not the decision: the configured world root has a `world/` segment
+  too, and the hook leaves that path alone. A Read of any other path never starts it.
 - What it will not decide. An empty or unreadable list; a payload that is not JSON; no
   `tool_input.file_path`, or one that is not a non-empty string; a path over `PATH_LIMIT` (4096
   characters, which bounds the backtracking of a `.*`); a lone surrogate. The child then runs. A hook

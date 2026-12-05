@@ -6,12 +6,17 @@
 # calls it beside aspirations-evict-tick.sh, and it starts ONE runner process in
 # the background at most once per `interval_minutes` on this box.
 #
-# THE TICK PASSES --apply, AND THAT ALONE DELETES NOTHING. The runner deletes only
-# when it is given --apply AND the backend's own flag (OWNCLOUD_COMPOSITE_GC) names
-# the environment; either one alone deletes nothing. To disarm, drop either: unset
-# that flag, or take --apply off the runner line in `run_pass` below. `enabled: false`
-# in core/config/aspirations.yaml stops the tick itself. Arming was a reviewed edit to
-# `run_pass` plus that flag, in that order (flip checklist:
+# THE TICK PASSES --apply AND --prune-apply, AND NEITHER ALONE DELETES ANYTHING. The
+# runner deletes orphans only when it is given --apply AND the backend's own flag
+# (OWNCLOUD_COMPOSITE_GC) names the environment, and removes archive runs only when it
+# is given --prune-apply AND the backend's own prune flag (OWNCLOUD_COMPOSITE_GC_PRUNE)
+# names the environment; either one of a pair alone removes nothing, and neither flag
+# implies the other. To disarm, drop either of the pair: unset that flag, or take the
+# argument off the runner line in `run_pass` below. With --prune-apply given and the
+# prune flag unset the runner removes nothing and reports an anomaly, so a half-armed
+# box is loud (rb-100679). `enabled: false` in core/config/aspirations.yaml stops the
+# tick itself. Arming was a reviewed edit to `run_pass` plus the flag, in that order,
+# once for each pair (flip checklist:
 # core/config/rationale/aspirations-store-segmentation.md).
 # While both composite flags are unset the runner makes no store call and prints
 # verdict "inactive", so the log line this tick writes each interval is the proof
@@ -264,7 +269,7 @@ PY
 run_pass() {
     local out rc t0 elapsed
     t0=$(date +%s)
-    out="$(timeout -k "$KILL_GRACE_S" "$RUNNER_MAX_S" python3 "$RUNNER" --apply 2>&1)"; rc=$?
+    out="$(timeout -k "$KILL_GRACE_S" "$RUNNER_MAX_S" python3 "$RUNNER" --apply --prune-apply 2>&1)"; rc=$?
     elapsed=$(( $(date +%s) - t0 ))
     echo "--- $(date +%Y-%m-%dT%H:%M:%S) composite-gc tick rc=$rc agent=${MIND_AGENT:-unset} elapsed=${elapsed}s ---"
     printf '%s\n' "$out" | tail -n 5

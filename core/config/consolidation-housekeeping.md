@@ -227,7 +227,8 @@ Write agents/<agent>/session/handoff.yaml:
   hypotheses_pending: {from pipeline-read.sh --counts → active}
   next_focus: "{recommendation}"
   first_action:
-    goal_id, score, effort_level, reason (from goal-selector.sh)
+    goal_id, score, reason (from goal-selector.sh)
+    effort_level (this session's last Phase 2.5 verdict; Phase 2.5 recomputes it on resume)
   decisions_locked:
     # Carry forward unexpired (session delta <= 3), classify kind: strategy|world_claim
     - decision, made_session, reason, kind, evidence_strength

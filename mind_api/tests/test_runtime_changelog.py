@@ -268,3 +268,64 @@ class TestByteCompat:
         # "5x" is unparseable -> period shows "(last 5x)" but NO filtering.
         self._check(self._world(tmp_path), ["stats", "--since", "5x"],
                     {"since": "5x"}, "stats")
+
+
+# ---------------------------------------------------------------------------
+# One file under two spellings ()
+# ---------------------------------------------------------------------------
+
+# A row a Windows box wrote before  names a nested file with a backslash; the rows of the same file
+# from a POSIX box use a forward slash. Six rows, three files, two of them under both spellings. The byte-compat
+# check alone would pass if BOTH readers lost the fold, so each case also pins the rows the live CLI returns.
+_SPLIT = [
+    {"timestamp": "2026-05-21T10:00:00", "agent": "alpha", "file": "presence/alpha.jsonl",
+     "action": "edit", "summary": "", "lines_changed": 1},
+    {"timestamp": "2026-05-21T10:01:00", "agent": "alpha", "file": "presence\\alpha.jsonl",
+     "action": "edit", "summary": "", "lines_changed": 1},
+    {"timestamp": "2026-05-21T10:02:00", "agent": "alpha", "file": "knowledge/tree/_tree.yaml",
+     "action": "edit", "summary": "", "lines_changed": 1},
+    {"timestamp": "2026-05-21T10:03:00", "agent": "alpha", "file": "knowledge\\tree\\_tree.yaml",
+     "action": "edit", "summary": "", "lines_changed": 1},
+    {"timestamp": "2026-05-21T10:04:00", "agent": "alpha", "file": "knowledge\\tree\\_tree.yaml",
+     "action": "edit", "summary": "", "lines_changed": 1},
+    {"timestamp": "2026-05-21T10:05:00", "agent": "alpha", "file": "aspirations.jsonl",
+     "action": "edit", "summary": "", "lines_changed": 1},
+]
+
+
+@pytest.mark.skipif(not CHANGELOG_PY.exists(), reason="core/scripts/changelog.py missing")
+class TestSplitSpellings:
+    def _world(self, tmp_path):
+        world = tmp_path / "world"
+        _seed(world, _SPLIT)
+        return world
+
+    @staticmethod
+    def _times(out):
+        return [json.loads(line)["timestamp"][-8:] for line in out.splitlines()]
+
+    @pytest.mark.parametrize("want", ["presence/alpha.jsonl", "presence\\alpha.jsonl"])
+    def test_file_filter_finds_a_file_under_both_spellings(self, tmp_path, want):
+        from mind_api.src.endpoints import changelog
+        world = self._world(tmp_path)
+        cli_out = _run_cli(world, ["read", "--json", "--file", want])
+        assert self._times(cli_out) == ["10:00:00", "10:01:00"]
+        resp = changelog.read(_FakeCtx(world, {"json": "1", "file": want}))
+        assert resp.body.decode("utf-8") == cli_out
+
+    def test_file_filter_names_a_directory_with_a_forward_slash(self, tmp_path):
+        from mind_api.src.endpoints import changelog
+        world = self._world(tmp_path)
+        cli_out = _run_cli(world, ["read", "--json", "--file", "knowledge/tree"])
+        assert self._times(cli_out) == ["10:02:00", "10:03:00", "10:04:00"]
+        resp = changelog.read(_FakeCtx(world, {"json": "1", "file": "knowledge/tree"}))
+        assert resp.body.decode("utf-8") == cli_out
+
+    def test_stats_counts_one_file_under_one_key(self, tmp_path):
+        from mind_api.src.endpoints import changelog
+        world = self._world(tmp_path)
+        cli_out = _run_cli(world, ["stats"])
+        assert cli_out.split("Top files:\n")[1] == (
+            "  knowledge/tree/_tree.yaml: 3\n  presence/alpha.jsonl: 2\n  aspirations.jsonl: 1\n")
+        resp = changelog.stats(_FakeCtx(world, {}))
+        assert resp.body.decode("utf-8") == cli_out

@@ -1432,6 +1432,24 @@ gates:
     tuning_notes: "Instrumented 2026-09-06 (g-115-8163). Before that the gate was UNREGISTERED and emitted no firings at all: its only record was a best-effort scorer_override row in the per-agent execution diary, written on the SANCTIONED-DEVIATION branch alone. That is the guard-2293 shape — an escape-path-only ledger — so blocks that STOOD and every ordinary pass left no trace and the FP ratio count(override)/(block+override) was unmeasurable. Every branch emits a unique decision_path (guard-502; seven when instrumented, ten since claimed_yielded_goal, g-375-182), each mapped to a _gate_log decision by its observable control-flow effect at aspirations-claim.sh rather than by local intent (guard-1743). The second reason to move off the diary is CARRIER, not coverage: measured 2026-09-06, read_fleet_diaries returned alpha's diary at 57,198 B with ZERO of its 70 scorer_override rows while being FRESHER (08:44:16) than the local copy (08:37:00) — a cross-Body last-writer-wins clobber, not staleness — so 82% of the fleet's abstention signal was invisible to scorer-override-audit.py, its only fleet-wide reader. The gate-firings store aggregates via gate-firings-flush.sh and does not have that failure mode. Do NOT verify a firing by reading the shared store on an own-cloud box: _gate_log routes the hot path to a machine-local spool and the direct read yields a false 'telemetry is dead' (guard-4040). A YIELD BINDS THE CLAIM AS WELL AS THE SKIP (g-375-182): the walk's census lists every HIGH decision under forecasts, and a claim of a goal listed with decision yield is refused as claimed_yielded_goal (block), ahead of the top_pick_match test, so a session whose walk left the top to faster ones cannot take that top itself. Measured in the g-375-152 window-2 census (audit-reports/g-375-152/run-window2-20261016.out): two held claims of a goal the claimer's latest armed walk had yielded, one 14 s after the walk (g-335-1783) and one 33 min after it (g-115-817). The census must be no older than the verdict's window, so the second kind is NOT bound by design: a stale walk names no yield, and the deny of a fresh one says to run the walk again, which re-measures. A coded claim is refused too (a yield is not a capability mismatch); the one exit is --deviation force-override, audited like any override. The refusal sits after the missing, malformed and stale verdict returns, so a broken selector still never wedges claiming."
     retirement_eligible: false
 
+  - id: pm-first-claim-hold
+    script: core/scripts/lane_trace.py
+    embedded: true
+    instrumented: true
+    sites:
+      - { file: "core/scripts/aspirations-claim.sh", phase: "pre-claim, after the scorer and worker-role gates, before the daemon claim POST (lane-trace.sh --hold)" }
+    dominant_risk: FP
+    asymmetry_magnitude: low
+    keyword_bias: strict
+    override_flag: "--override-lane-trace"
+    fp_cost: low
+    fn_cost: low
+    fp_description: "A claim is held although no trace is owed (the rule owes one while the seat is below the lane floor, which the hold does not compute) or the standing trace is older than the 120-minute window. The seat posts a trace or re-runs with --override-lane-trace, losing one round trip."
+    fn_description: "An outside-lane claim lands untraced because the hold stood down (not the loop seat, no session id, an unreadable source, a crashed helper) or the claim reached the daemon without the wrapper."
+    rb_evidence: ["guard-4349", "guard-7977", "rb-102149", "rb-13353"]
+    tuning_notes: "Added 2026-12-03 (g-353-13607). Armed only for the loop seat (MIND_SID equals this box's running-session-id) of an agent whose self.md has a PM-first heading, claiming an unclaimed goal outside the boosted strategic_focus lanes; never a worker Body. Each armed claim fires one row: block, override, pass, or fail_open with the error. The earlier levers only advised: measured 2026-12-03, 4 of the seat's first 10 outside-lane picks were traced before the claim. Only exit 10 refuses. Not count-retirable: its success reads as passes, which a count cannot tell from a hold that never arms."
+    retirement_eligible: false
+
   - id: pace-forecast
     script: core/scripts/pace_forecast.py
     embedded: false
@@ -1581,6 +1599,24 @@ gates:
     fn_description: "Two boxes each mint the next number; the cross-box merge keeps the earlier-created record at the number and re-ids the loser with displaced_from, so every citation of the loser's old id now points at a different record. The standing stores carry the scar: displaced_from is on 15 of 14,438 reasoning-bank records (0.104%) and 30 of 7,437 guardrails (0.403%), measured 2026-11-21 (cumulative shares of standing stores, not the windowed rate in the ask). Blind spots, stated so a quiet gate is not over-read: the gate is OFF wherever the setting is unset or blank, an identity that cannot be resolved allows, goal ids are not covered (a goal carries its own alloc_nonce and filing from several boxes is by design), and a direct file edit or a write that never reaches the daemon endpoint is not seen."
     rb_evidence: ["guard-5502", "rb-9686", "guard-3485", "guard-1000"]
     tuning_notes: "Added 2026-11-21 (g-115-14785, the second designated-minter ask after g-115-12510 item 3). The setting MIND_API_DESIGNATED_MINTER holds the minter's MACHINE_ID; the daemon reads it per request and loads it from .env.local through its explicit allowlist (guard-3485). Unset, empty or blank means the gate is off and behaviour is exactly as before. Every ambiguity fails open: an unset setting, an identity that cannot be resolved, any exception in the verdict. The only refusal is a SET minter that differs from a RESOLVED identity (case-insensitive after strip). The deny text names the route and not the override flag (guard-5502, rb-9686); --help and the convention paragraph name the flag. An override counts only as a non-empty string, lets the write land only where the gate would have refused, and is logged AFTER the commit (one override-bypass-ledger row, shape 2 with slots_filled absent, plus one firing row), so the logged id is the persisted one (guard-1000). Firing rows: block on a refusal, override on a landed override. A pass or noop leaves no row, because the unset path is the common one and must stay free, so a quiet series is not evidence of an inert gate; the proof that it bites is the pair mind_api/tests/test_runtime_store_designated_minter.py and test_wrapper_designated_minter.py, each mutation-checked. Policy class: never count-retire (a deployment with no designated minter fires zero times by design)."
+    retirement_eligible: false
+
+  - id: groom-promote-deferred
+    script: core/scripts/groom.py
+    embedded: true
+    instrumented: true
+    sites:
+      - { file: "core/scripts/groom.py", phase: "cmd_verdict, promote only: after the store-of-record and stale reads, before the promote cap is counted and before any write" }
+    dominant_risk: FN
+    asymmetry_magnitude: medium
+    keyword_bias: null
+    override_flag: "--override-deferred"
+    fp_cost: low
+    fn_cost: medium
+    fp_description: "A promote the groomer wants despite the date is refused (exit 8) and costs one --override-deferred reason."
+    fn_description: "A promote spends a slot of the firing's promote cap and files a pending goal that no selector collects before its date; one bite of 20 held 6 such candidates."
+    rb_evidence: ["g-353-13519"]
+    tuning_notes: "Structural: reads deferred_until through _deferred_until.has_future_deferred_until, the selector's own predicate, so an unparseable or timezone-aware value holds nothing, as in the selector. Logs noop, block and override; a dry run logs nothing. An override is also written into the promote's progress_note block, which the grooming ledger row carries."
     retirement_eligible: false
 
 pending_audit:
