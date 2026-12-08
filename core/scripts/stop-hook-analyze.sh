@@ -24,14 +24,21 @@
 #                agent that received a new warning. Closes the observability-
 #                to-backlog gap in one call. Off by default so the analyzer
 #                stays single-responsibility when used alone.
+#   --dry-run    Write nothing. A warning this run would append prints
+#                "[dry-run] would write warning ..." and a WOULD_WRITE_AGENT:
+#                marker instead, and --and-file hands --dry-run to the filer.
+#                Lets a work-present gate ask whether a run has anything to do
+#                without doing it (recurring-review-20261204, Phase 2).
 
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 
 AND_FILE=false
+DRY_RUN=false
 for arg in "$@"; do
     case "$arg" in
         --and-file) AND_FILE=true ;;
+        --dry-run) DRY_RUN=true ;;
         *) echo "stop-hook-analyze: unknown flag: $arg" >&2; exit 2 ;;
     esac
 done
@@ -61,12 +68,13 @@ fi
 # Capture Python output so --and-file can parse WROTE_AGENT markers afterwards.
 # We print the captured output verbatim after the heredoc so the user-visible
 # stream is identical to pre-flag behavior.
-ANALYZE_OUT=$(AGENTS_PARENT_DIR="$AGENTS_PARENT_DIR" \
+ANALYZE_OUT=$(AGENTS_PARENT_DIR="$AGENTS_PARENT_DIR" SHA_DRY_RUN="$DRY_RUN" \
   python3 - "$LOG_PATH" "$STALL_THRESHOLD" "$STALL_WINDOW_SEC" "$PROJECT_ROOT" "$WORLD_DIR" <<'PY'
 import sys, re, json, os
 from datetime import datetime, timedelta
 
 log_path, thr_s, win_s, proj_root, world_dir = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+dry_run = os.environ.get("SHA_DRY_RUN") == "true"  # --dry-run: report a would-be append, never make it
 # Field tolerance here is load-bearing, not defensive padding. stop-hook.sh has
 # TWO BLOCK writers with DIFFERENT shapes: the main path emits
 # `BLOCK sid=... agent=... runner_token=...` and the worker-net gate (added
@@ -119,8 +127,18 @@ streaks = {}  # agent -> the OPEN streak {sid, count, first_ts, last_ts, gates, 
 # same dict the open streak mutates, so a TTD line that arrives after its BLOCK still reaches it.
 warnings = {}
 
+rows, newest = 0, None  # --dry-run reports both: the input its verdict rests on (see DRY_RUN_INPUT below)
 with open(log_path, "r", errors="replace") as f:
     for line in f:
+        if dry_run:
+            try:
+                ts_any = datetime.fromisoformat(line.split(" ", 1)[0])
+            except ValueError:
+                ts_any = None
+            if ts_any is not None:
+                rows += 1
+                if newest is None or ts_any > newest:
+                    newest = ts_any
         m = pat_block.match(line)
         if m:
             agent, sid, ts_s = m.group("agent"), m.group("sid"), m.group("ts")
@@ -256,6 +274,10 @@ for key, latest in sorted(warnings.items(), key=lambda kv: kv[1]["first_ts"]):
             continue
         except OSError:
             pass
+    if dry_run:
+        print(f"stop-hook-analyze: [dry-run] would write warning for {agent} (count={latest['count']}) -> {out_path}")
+        print(f"WOULD_WRITE_AGENT: {agent}")
+        continue
     with open(out_path, "a") as f:
         f.write(json.dumps(warning) + "\n")
     print(f"stop-hook-analyze: warning written for {agent} (count={latest['count']}) -> {out_path}")
@@ -265,6 +287,12 @@ for key, latest in sorted(warnings.items(), key=lambda kv: kv[1]["first_ts"]):
 
 if not warnings:
     print("stop-hook-analyze: no loop stalls detected")
+if dry_run:
+    # The input this verdict rests on, for 's VACUITY CHECK: a clean pass over a log the stop hook
+    # stopped writing is no pass. Every timestamped line counts, an unbound session's ALLOW too, because any
+    # line proves the hook still writes on this box. newest_age_sec is -1 only when no line has a timestamp.
+    age = max(0, int((datetime.now() - newest).total_seconds())) if newest else -1
+    print(f"DRY_RUN_INPUT: rows={rows} newest_age_sec={age} freshness_sec={freshness_sec}")
 PY
 )
 
@@ -275,11 +303,11 @@ fi
 
 if [ "$AND_FILE" = true ]; then
     # Invoke the filer once per agent that received a NEW warning in this run.
-    # The WROTE_AGENT: prefix is emitted by the Python heredoc for each new
+    # The WROTE_AGENT: prefix (WOULD_WRITE_AGENT: under --dry-run) is emitted by the Python heredoc for each new
     # write (skips dedup-hit entries). Sort -u guards against duplicates if
     # the same agent got multiple warnings in one pass (currently impossible,
     # but cheap insurance).
-    agents=$(printf '%s\n' "$ANALYZE_OUT" | awk '/^WROTE_AGENT: / {print $2}' | sort -u)
+    agents=$(printf '%s\n' "$ANALYZE_OUT" | awk '/^(WROTE|WOULD_WRITE)_AGENT: / {print $2}' | sort -u)
     # REACH FIX (). WROTE_AGENT names only agents that got a NEW
     # warning on THIS run, but the population this sweep exists to drain is
     # every agent holding an UNPROCESSED row. stall-goal-filer.py skips a
@@ -303,11 +331,14 @@ if [ "$AND_FILE" = true ]; then
         echo "stop-hook-analyze: --and-file backlog reach adds: $(printf '%s' "$backlog" | tr '\n' ' ')"
     fi
     agents=$(printf '%s\n%s\n' "$agents" "$backlog" | awk 'NF' | sort -u)
+    # --dry-run reaches the filer too, so the whole --and-file chain stays read-only.
+    FILER_FLAG=""
+    if [ "$DRY_RUN" = true ]; then FILER_FLAG="--dry-run"; fi
     if [ -n "$agents" ]; then
         while IFS= read -r a; do
             [ -z "$a" ] && continue
             echo "stop-hook-analyze: --and-file invoking stall-goal-filer for $a"
-            MIND_AGENT="$a" bash "$CORE_ROOT/scripts/stall-goal-filer.sh" || \
+            MIND_AGENT="$a" bash "$CORE_ROOT/scripts/stall-goal-filer.sh" ${FILER_FLAG:+"$FILER_FLAG"} || \
                 echo "stop-hook-analyze: filer failed for $a (non-fatal)" >&2
         done <<< "$agents"
     fi

@@ -312,6 +312,44 @@ def _pop_list_tail(parent, key, dotpath, expect):
     return parent.pop(key)
 
 
+def _refuse_duplicate_id(arr, item, dotpath):
+    """Raise BEFORE any mutation when `item` carries an `id` that an element of `arr` holds.
+
+    Same contract as refuse_duplicate_id in core/scripts/meta-yaml.py (guard-2159): an
+    id-keyed list has no allocator, and a colliding append used to land silently.
+    Items without an `id`, or with a null one, are not checked.
+    """
+    if not isinstance(item, dict) or item.get("id") is None:
+        return
+    for i, el in enumerate(arr):
+        if isinstance(el, dict) and el.get("id") == item["id"]:
+            raise _MetaYamlError(400, "duplicate_id",
+                                 "'{}' already holds id {!r} at index {}; nothing written. "
+                                 "Take max over every id in the list + 1 (guard-2159)."
+                                 .format(dotpath, item["id"], i))
+
+
+def _refuse_id_overwrite(prev, value, dotpath):
+    """Raise BEFORE any mutation when a positional set would replace a list record that
+    carries one id with a record that carries another.
+
+    Same contract as refuse_id_overwrite in core/scripts/meta-yaml.py (guard-4739): a
+    gaps[<len>] whose <len> is stale lands on another record. A declared repair, which
+    must say what it repairs, may restore a record that a stale write replaced.
+    """
+    if not (isinstance(prev, dict) and isinstance(value, dict)):
+        return
+    old_id, new_id = prev.get("id"), value.get("id")
+    if old_id is None or new_id is None or old_id == new_id:
+        return
+    raise _MetaYamlError(400, "id_mismatch",
+                         "'{}' holds id {!r}; a value with id {!r} would replace it. "
+                         "Nothing written. To add a record, write at the list's true "
+                         "length (guard-4739); to restore a record a stale write "
+                         "replaced, pass --repair with a --reason."
+                         .format(dotpath, old_id, new_id))
+
+
 def _load_bounds(ctx) -> Dict[str, Any]:
     meta_config = ctx.paths.project_root / "core" / "config" / "meta.yaml"
     if not meta_config.exists():
@@ -605,8 +643,11 @@ def set_field(ctx) -> "Response":  # type: ignore[name-defined]
             # is left untouched and the caller gets a 400 ().
             _assert_type_preserved(prev, value, string_flag, dotpath)
             if isinstance(parent, list) and isinstance(key, int) and key == len(parent):
+                _refuse_duplicate_id(parent, value, dotpath)
                 parent.append(value)
             else:
+                if isinstance(parent, list) and not repair:
+                    _refuse_id_overwrite(prev, value, dotpath)
                 parent[key] = value
             _persist_unlocked(ctx, path, data)
             return prev
@@ -678,6 +719,7 @@ def append_item(ctx) -> "Response":  # type: ignore[name-defined]
                 raise _MetaYamlError(400, "not_a_list",
                                      "Field '{}' is {}, not a list".format(
                                          dotpath, type(arr).__name__))
+            _refuse_duplicate_id(arr, item, dotpath)
             arr.append(item)
             _persist_unlocked(ctx, path, data)
 

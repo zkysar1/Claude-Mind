@@ -30,7 +30,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # multi-line '--body-string' fragments alongside the real flags. That direction
 # is OVER-acceptance, which can MASK a genuine unknown flag, so the scan was NOT
 # trusted here; the three flags below come from reading the arg loop.
-_ACCEPTED_FLAGS="--source <world|agent> | --force | --intent-satisfied | --needle-satisfied | --override-supply-close <why> | --confirm-active <why> | --override-all <why>"
+_ACCEPTED_FLAGS="--source <world|agent> | --force | --intent-satisfied | --needle-satisfied | --override-supply-close <why> | --override-outcome-proof <why> | --confirm-active <why> | --override-all <why>"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
@@ -66,6 +66,13 @@ while [[ $# -gt 0 ]]; do
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             HEADERS+=(--header "X-Mind-Override-Supply-Close: ${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-outcome-proof)
+            # Audited bypass of the outcome-ledger close gate: this aspiration
+            # proves an OPEN outcome in world/knowledge/outcomes.yaml. Ledgered to
+            # world/override-bypass-ledger.jsonl (gate outcome-proof-close-gate).
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            HEADERS+=(--header "X-Mind-Override-Outcome-Proof: ${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
         --confirm-active)
             # : audited confirmation that a force-complete of a LIVE
             # aspiration (claimed/in-progress goal, or selected < 2 h ago) is intended.
@@ -73,7 +80,7 @@ while [[ $# -gt 0 ]]; do
             HEADERS+=(--header "X-Mind-Confirm-Active: ${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
         --override-all)
-            # Bulk header; the daemon fans it into the closure slot when unset
+            # Bulk header; the daemon fans it into the closure slots when unset
             # and audits it to world/override-bypass-ledger.jsonl.
             argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
             HEADERS+=(--header "X-Mind-Override-All: ${2-}")

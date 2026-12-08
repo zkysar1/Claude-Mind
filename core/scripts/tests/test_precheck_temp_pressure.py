@@ -568,5 +568,58 @@ def test_footprint_missing_temp_dir_is_zero_not_error(tmp_path):
     assert pe._temp_footprint(None)["files"] == 0
 
 
+def _seed_temp_pairs(tmp_path, n_pairs, n_plain):
+    """tmp_path/temp/ with n_pairs sidecar pairs (finding + marker) and
+    n_plain plain docs, all aged out of the in-flight window."""
+    temp = tmp_path / "temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    for i in range(n_pairs):
+        (temp / f"finding-{i:02d}.md").write_text("finding", encoding="utf-8")
+        (temp / f"finding-{i:02d}.SEND-WITH.md").write_text("marker", encoding="utf-8")
+    for i in range(n_plain):
+        (temp / f"design-2026-06-02T00-00-{i:02d}.md").write_text("doc", encoding="utf-8")
+    for entry in temp.iterdir():
+        _age(entry)
+    return temp
+
+
+def test_temp_pressure_sidecar_pairs_counted_separately(tmp_path, monkeypatch):
+    """N finding+SEND-WITH pairs and M plain docs: pressure_count == M,
+    send_queue_count == N, pairs excluded from thresholds."""
+    temp = _seed_temp_pairs(tmp_path, n_pairs=2, n_plain=3)
+    monkeypatch.setattr(pe, "AGENT_DIR", tmp_path)
+    r = pe.cmd_temp_pressure(_Args(), CONFIG, _compact())
+    assert r["pressure_count"] == 3
+    assert r["census"]["send_queue_count"] == 2
+    assert r["flags"] == []          # pairs alone (2) must not trigger warn (10)
+    assert r["suggested_goal"] is None
+
+
+def test_temp_pressure_no_drain_when_only_pairs(tmp_path, monkeypatch):
+    """temp_drain_needed must not fire when only paired files exceed the
+    drain threshold (pairs are excluded from pressure_count)."""
+    temp = _seed_temp_pairs(tmp_path, n_pairs=25, n_plain=0)
+    monkeypatch.setattr(pe, "AGENT_DIR", tmp_path)
+    r = pe.cmd_temp_pressure(_Args(), CONFIG, _compact())
+    assert r["pressure_count"] == 0
+    assert r["census"]["send_queue_count"] == 25
+    assert r["flags"] == [] and r["suggested_goal"] is None
+
+
+def test_temp_pressure_sidecar_dropped_marker_pair(tmp_path, monkeypatch):
+    """A pair via the .DROPPED.md marker is also recognized."""
+    temp = tmp_path / "temp"
+    temp.mkdir(parents=True)
+    (temp / "payload-01.txt").write_text("payload", encoding="utf-8")
+    (temp / "payload-01.DROPPED.md").write_text("marker", encoding="utf-8")
+    (temp / "design-2026-06-02T00-00-00.md").write_text("doc", encoding="utf-8")
+    for entry in temp.iterdir():
+        _age(entry)
+    monkeypatch.setattr(pe, "AGENT_DIR", tmp_path)
+    r = pe.cmd_temp_pressure(_Args(), CONFIG, _compact())
+    assert r["pressure_count"] == 1
+    assert r["census"]["send_queue_count"] == 1
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

@@ -379,10 +379,10 @@ doubt between framework and domain, pick domain.
             Register new gap: id: gap-{next}, status: registered,
               times_encountered: 1, procedure_name, estimated_value,
               type: <utility|analytical>
-            # `type` is REQUIRED at registration (g-115-3131). Omitting it was the
-            # root cause of 22 of 24 gaps being typeless, which silently handed the
-            # forge gate's type-default authority over the whole corpus. Classify
-            # against core/config/skill-gaps.yaml gap_types:
+            # {next} = max over EVERY id in the PARSED file + 1: never the list length,
+            # never a captured print (guard-2159, guard-7990).
+            # `type` is REQUIRED at registration (g-115-3131). Classify against
+            # core/config/skill-gaps.yaml gap_types:
             #   utility    = mechanizes an ALREADY-DERIVED procedure — deterministic
             #                steps, known inputs->outputs (API calls, data formatting,
             #                retrieval/orchestration workflows). Gates at CALIBRATE.
@@ -405,14 +405,10 @@ doubt between framework and domain, pick domain.
         #   index == current length, which set_field appends:
         #     meta-set.sh skill-gaps.yaml "gaps[<len>]" '{"id":"gap-NNN","status":"registered","times_encountered":1,"type":"utility",...}'
         #
-        # Do NOT reach for a per-field dotpath on a NEW gap: `gaps[<len>].id`
-        # raises navigate_error ("list index N out of range"), because _navigate
-        # bounds-checks INTERMEDIATE segments but not the final key. That dead end
-        # is what pushes a caller toward a whole-array read-modify-write, which is
-        # the operation that caused the g-115-3433 corruption. The whole-element
-        # append needs no RMW at all. (For CONCURRENT writers prefer
-        # _fileops.locked_modify_yaml — meta-set.sh RMW across two daemon calls is
-        # a TOCTOU race; guard-661.)
+        # NEW gap: ONE whole-element call, never a per-field dotpath (`gaps[<len>].id`
+        # raises navigate_error) and never a whole-array rewrite. Where a concurrent
+        # writer is possible, use _fileops.locked_modify_yaml (guard-661).
+        # Rationale (WHY this write shape): core/config/rationale/forge-gap-write.md
         #
         # A malformed payload is now REFUSED rather than silently stored: writing a
         # non-JSON string over a list/dict-valued dotpath exits non-zero with
@@ -421,23 +417,25 @@ doubt between framework and domain, pick domain.
         # the usual cause is a stray line of stdout captured into it.
         Bash: meta-set.sh skill-gaps.yaml "gaps[<i>].<field>" <value>   # existing gap
         Bash: meta-set.sh skill-gaps.yaml "gaps[<len>]" '<full gap JSON object>'  # new gap
-        # WRITE-INTEGRITY READ-BACK (g-115-3177) — assert the write, never assume
-        # it. Was unchecked, so a failed write was SILENT: "gap registered"
-        # journalled while nothing landed. Real: 2026-07-26 it hit write_conflict
-        # 5/5 for zeta (g-335-275) — per-object and per-box (rb-2639/rb-3280),
-        # PERMANENT where it lands, so that box forges nothing. Daemon since
-        # fixed (locked_rmw + force_fresh); do not rely on it.
+        # WRITE-INTEGRITY READ-BACK (g-115-3177) — assert the write, never assume it.
         IF meta-set.sh exit code != 0:
             Log the FULL stderr — do NOT narrate "gap registered".
-            Re-read skill-gaps.yaml; if the gap is genuinely absent, file
-            "Investigate: skill-gaps.yaml write failed — <error code>" (HIGH,
-            participants [agent]) so this box's forge lane cannot go dark
-            unnoticed, then continue (never block the close on it).
+            IF stderr names duplicate_id or id_mismatch AND this is not the retry:
+                Nothing was written: the id or the slot is taken, never proof that
+                your gap landed (rb-3044). Recompute {next} and <len> from the PARSED
+                file and write the whole object ONCE more, through this same check.
+            ELSE:
+                Re-read skill-gaps.yaml; if the gap is genuinely absent, file
+                "Investigate: skill-gaps.yaml write failed — <error code>" (HIGH,
+                participants [agent]) so this box's forge lane cannot go dark
+                unnoticed, then continue (never block the close on it).
         ELSE (rc == 0):
             # GATE THE VERDICT ON rc, NOT THE READ-BACK (g-115-3522) — different
             # questions; conflating them files false HIGH goals and duplicates
             # append-only rows.
-            Bash: meta-read.sh skill-gaps.yaml → gap id present, `type` non-null?
+            Bash: meta-read.sh skill-gaps.yaml, parsed by a script (guard-7990) →
+            exactly one gap carries the id, its procedure_name is yours, `type`
+            non-null? (Id presence alone passes on a colliding record, guard-2159.)
             PRESENT → done. ABSENT → UNKNOWN, never "failed", never the rc!=0
             branch: an rc=0 write is often durable while a read-back misses it
             (~0s/~1min/~8min windows measured, so no fixed wait is safe). Do
@@ -664,12 +662,7 @@ without it, the probe's terminal action is a dead signal and the framework-vs-
 domain self-correction mechanism never fires.
 
 ```
-# CRITICAL: --json mode is load-bearing. The writer in aspirations-select
-# stores a JSON bool (`echo 'true' | wm-set.sh ...`). Non-JSON wm-read.sh
-# would serialize that as Python's `True` (capital T) while --json emits
-# lowercase `true`. Comparing to the string "true" ONLY works in JSON mode.
-# wm-read.sh prints `null` + exit 0 on missing slot — no fallback needed;
-# `"null" != "true"` is the intended pass-through when the probe hasn't fired.
+# --json is load-bearing (why: core/config/rationale/aspirations-spark-phase-notes.md).
 Bash: boost = wm-read.sh boost_generative_sparks --json
 IF boost.strip() == "true":
     Log: "▸ Program-alignment misalignment streak triggered — forcing aspiration_generation spark with product-domain bias"
@@ -783,6 +776,7 @@ Read active spark questions via script instead of using hardcoded spark question
 2. Ask each active question about the just-completed goal
 3. If a spark is generated: record `<id> sparks_generated`
 4. Always: record `<id> times_asked`; after the last question, ONE `bash core/scripts/spark-questions-increment.sh <id> <field> ...` (auto-recomputes yield_rate)
+5. Then set `spark_answers` (`{"asked": [...], "fired": [...]}`) on the goal's experience record, one labelled row per goal
 
 Every `evolution_rules.review_interval_sessions` sessions:
 - Retire questions with yield_rate < retire_threshold AND times_asked >= min_asks_before_retire
@@ -802,6 +796,16 @@ For each question in result:
         pairs += [question.id, "sparks_generated"]
         Execute the spark action (add source, create article, log gap, etc.)
 Bash: spark-questions-increment.sh <all pairs>  # ONE write; recomputes yield_rate
+
+# Keep this goal's answers as one labelled row (the counters above have no goal).
+# Phase 4.25 wrote this goal's experience record (spark runs only on productive goals).
+asked = [ids paired with times_asked]; fired = [ids paired with sparks_generated]
+Bash: experience-read.sh --goal {goal.id}  → exp = the record with the latest `created`
+# A recurring goal's earlier run matches too: keep exp only if its `created` is at or
+# after this iteration's phase_4_started_at; otherwise exp = none.
+IF exp: Bash: experience-update-field.sh {exp.id} spark_answers '{"asked": [...], "fired": [...]}'
+IF no exp, or the write is refused (fail-open, spark carries on):
+    Log: "▸ Spark: answers not kept for {goal.id} ({no current record | write refused})"
 
 If any spark fires → log via:
   echo '{"event":"spark","details":"Goal {id} sparked: {description of change}","date":"<today>"}' | bash core/scripts/evolution-log-append.sh
@@ -1314,16 +1318,9 @@ an explicit assertion in /verify-learning Step 3 BEFORE the next regression hits
 When sq-018 fires after goal completion:
 1. SCOPE FILTER — was THIS goal framework-touching?
 
-   NEVER scope on a reflog-relative range (guard-2001). `HEAD@{1}..HEAD` and
-   `HEAD~1..HEAD` answer "what moved since the previous reflog position", which
-   is not this goal under EITHER of the two conditions that dominate the loop:
-   after iteration-push.sh's `merge --no-edit` the range spans the merge and
-   reports a PARTNER's framework files (a FALSE POSITIVE — it invites a
-   check-goal for code this goal never touched, and severity scales with how far
-   behind the branch was); before this goal's own commit exists it reports the
-   PREVIOUS goal's files. Four independent reproductions across two agents; the
-   two framings were filed separately as g-115-3265 and g-115-3806 and are one
-   defect (g-115-3539).
+   NEVER scope on a reflog-relative range (guard-2001): after a merge it reports
+   a partner's files, before this goal's commit the previous goal's. Why:
+   core/config/rationale/aspirations-spark-phase-notes.md.
 
    Bash:
      GID="<goal.id>"

@@ -46,6 +46,9 @@ FIELDS = {
     "substantive_hits": 3,
     "last_substantive_at": "2026-10-03T12:00:00",
     "pull_signal": None,
+    # : recurring-close.sh stamps the deliverable-verify verdict of
+    # every close here too, so it rides the SAME one rewrite as the counters.
+    "last_deliverable_verdict": "advanced",
 }
 
 # The stamps iteration-close.sh writes after the status commit, one update-goal

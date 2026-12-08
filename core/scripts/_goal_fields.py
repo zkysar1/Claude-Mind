@@ -175,6 +175,17 @@ GOAL_KNOWN_FIELDS = frozenset({
     'experience_ref',                    # 4
     'filed_by_agent',                    # 2683
     'findings',                          # 1
+    # 0 live (new). The single structured gate a recurring goal may carry: one dict,
+    # documented in goal-schemas.md (`fire_when`). READ by goal-selector.py (candidate
+    # filter and collect_blocked), recurring-precondition-sweep.py (the __fire_when__
+    # gate), recurring-starvation-check.py (_structured_gates), the streak-break canary
+    # in aspirations_write.py and gates/paid_probe.py; update_goal also runs the
+    # paid-probe check on a fire_when edit (). It was missing here, so every
+    # write was refused unknown_goal_field at add and at update, that check could not
+    # run, and no goal carried the field (0 in the world store, its archive and every
+    # agent queue, 2026-12-05): readers with no writable field, an inert mechanism
+    # (guard-3625). Rule (b) above; first writer: the owner's recurring-goal review.
+    'fire_when',                         # 0 (new)
     'goal_id',                           # 2791
     'goal_source',                       # 2741
     'groom_touched_at',                  # 0 --  grooming `keep` stamp, LEGACY since
@@ -197,6 +208,10 @@ GOAL_KNOWN_FIELDS = frozenset({
     'key_finding',                       # 275
     'lastAchievedAt',                    # 81
     'last_completed',                    # 6
+    'last_deliverable_verdict',          # 0 (new, ): the deliverable-verify.py
+                                         # verdict (skip/advanced/stale/missing) of the
+                                         # most recent recurring close, stamped by
+                                         # recurring-close.sh's counter-fields write
     'last_modified',                     # 1649
     'last_outcome_origin',               # 79
     'last_run',                          # 1
@@ -570,12 +585,12 @@ def unknown_field_error(field: str) -> str:
 # Goal fields whose stored value is a list or an object (). Types counted
 # over the live queue on 2026-11-28 (2,069 goals): each field below that a live goal
 # carried held a list or a dict, and no goal field held a string opening with a
-# bracket. closure_stands is a documented dict that no live goal carried then.
+# bracket. closure_stands and fire_when are documented dicts that no live goal carried then.
 # Only registered names (GOAL_KNOWN_FIELDS) are listed.
 # A text field is deliberately absent: a note may open with "[appended:...]".
 GOAL_STRUCTURED_FIELDS = frozenset({
     'amended_fields', 'blocked_by', 'blocker_ref', 'closure_stands',
-    'deferred_outcomes', 'depends_on', 'participants', 'preconditions', 'pull_signal', 'release_negatives',
+    'deferred_outcomes', 'depends_on', 'fire_when', 'participants', 'preconditions', 'pull_signal', 'release_negatives',
     'requires_capability', 'tags', 'verification', 'verify_verdict',
 })
 

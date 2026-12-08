@@ -302,6 +302,7 @@ from gates.deferred_outcomes import (  # noqa: E402  ()
     validate_value as _deferred_outcomes_validate,
 )
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402
+from gates.outcome_proof import evaluate_close as _outcome_proof_close_eval  # noqa: E402  (outcome ledger close gate)
 
 
 def _warn_missing_user_leg_scope(goal_id, participants, user_leg_scope):
@@ -1805,6 +1806,21 @@ def cmd_update_asp_field(args):
             sys.exit(1)
         idx = result[0]
         asp = items[idx]
+        if field == "status" and value in ("completed", "retired") and asp.get("status") not in ("completed", "retired"):
+            # Outcome-ledger close gate: this writer is a close path for both
+            # status=completed AND status=retired (), so it calls the one
+            # predicate every path shares (gates/outcome_proof.py). This is the
+            # world queue (LIVE_PATH); no override here; its remedy names the
+            # wrappers that carry one.
+            proof = _outcome_proof_close_eval(asp_id, world_dir=WORLD_DIR, meta_dir=META_DIR,
+                                              caller="aspirations.py:update-asp-field",
+                                              source="world",
+                                              action="retire" if value == "retired" else "complete")
+            if proof["would_block"]:
+                print(f"REFUSED: {proof['message']} {proof['remedy']}", file=sys.stderr)
+                sys.exit(1)
+            for w in proof.get("warnings") or []:
+                print(f"WARNING: {w}", file=sys.stderr)
         if field == "goals":
             # P7: twin of the daemon's whole-aspiration rewrite check, same helper.
             owner_refusal = _guard_goals_rewrite(

@@ -44,7 +44,7 @@ CORE_ROOT = SCRIPT_DIR.parent
 PROJECT_ROOT = CORE_ROOT.parent  # framework repo root
 
 sys.path.insert(0, str(SCRIPT_DIR))
-from _paths import agent_dir as _agent_dir  # noqa: E402
+from _paths import agent_dir as _agent_dir, _absolutize  # noqa: E402
 
 
 def _read_local_paths_conf(agent_name: str) -> dict:
@@ -63,8 +63,17 @@ def _read_local_paths_conf(agent_name: str) -> dict:
 
 
 def _resolve_world_dir():
-    """Resolve WORLD_DIR for override-ledger writes. Returns None when the
-    agent has no local-paths.conf or no WORLD_PATH key."""
+    """Resolve WORLD_DIR for override-ledger writes: the MIND_WORLD env var
+    first, then WORLD_PATH in the agent's local-paths.conf, else None (no
+    ledger write).
+
+    The env var comes first because every other world resolver reads it
+    first (_paths._resolve_tier). Reading only the conf sent the override rows
+    of hermetic tests, which point MIND_WORLD at a tmp world but bind a real
+    agent, into the live ledger: 2,114 such rows by 2026-12-06."""
+    env = os.environ.get("MIND_WORLD", "").strip()
+    if env:
+        return _absolutize(env)
     agent = os.environ.get("MIND_AGENT", "").strip()
     if not agent:
         return None

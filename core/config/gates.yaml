@@ -790,6 +790,25 @@ gates:
     tuning_notes: "Content predicates, not presence: close_min_statement_chars, close_min_shared_tokens (needle∩statement distinctive tokens), artifact must resolve via verify_referent and may not be a goal/aspiration id. Not gated when the record has no supply_evidence.needle (user-directed records untouched). Tune in core/config/aspirations.yaml idle_supply."
     retirement_eligible: false
 
+  - id: outcome-proof-close-gate
+    script: core/scripts/gates/outcome_proof.py
+    embedded: false
+    instrumented: true
+    sites:
+      - { file: "mind_api/src/endpoints/aspirations_write.py", phase: "complete(ctx) and complete_intent(ctx) after the supply close gate; update_aspiration(ctx) when the body sets status=completed" }
+      - { file: "core/scripts/aspirations.py", phase: "cmd_update_asp_field when field=status and value=completed (no override there; the refusal names the wrappers that carry one)" }
+    dominant_risk: FN
+    asymmetry_magnitude: high
+    keyword_bias: balanced
+    override_flag: "--override-outcome-proof"
+    fp_cost: low
+    fn_cost: high
+    fp_description: "An aspiration that proves an OPEN outcome is held at close until its evidence raises the outcome's level in world/knowledge/outcomes.yaml, or the closer passes --override-outcome-proof with a reason (one audited flag, or --override-all)."
+    fn_description: "A proving lane closes on goal COUNT while its outcome is unproven: every goal done, the outcome still below its required level, and nothing left in the queue that can prove it."
+    rb_evidence: []
+    tuning_notes: "Structural, not keyword: the aspiration id's membership in proven_by of an outcome whose level ranks below required_level (unproven < assumed < instructed < organic < sustained). Absent ledger = inert; an unreadable ledger holds only an aspiration its raw text names. Schema and editing rules: core/config/conventions/outcome-ledger.md."
+    retirement_eligible: false
+
   - id: operator-offload-gate
     script: core/scripts/gates/operator_offload.py
     embedded: false

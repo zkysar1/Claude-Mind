@@ -2885,6 +2885,16 @@ print(d.get("address") or "-", d.get("agent") or "-", d.get("env") or "-")
     # that evidence every cycle and make the underlying miss permanently
     # undiagnosable (guard-2260). Fix the bound claim first; keep the residue.
     #
+    # UPDATE 2026-12-07 (zeta, ): the "invoked ONLY for world-source
+    # goals" premise above is HISTORICAL.  made the claim endpoint
+    # honor &source=agent and  dropped the loop digest's
+    # `IF source==world` guard (the LOAD-BEARING line quoted above no longer
+    # exists), so the claim, and the in_flight stamp inside it, lands for
+    # agent-source goals too. The staleness described above still happens when
+    # a claim is SKIPPED:  occurrence 87 ran with no claim after a
+    # post-compaction resume carried the old belief, and no in_flight row was
+    # written for it.
+    #
     # : persist the failure so it is diagnosable from another box.
     #
     # The rc is the ONLY reliable failure signal here — measured, not inferred:

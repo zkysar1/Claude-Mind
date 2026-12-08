@@ -2,10 +2,13 @@
 """character-loop.py -- the plain code of the game-character loop profile.
 
 A Mind whose profile.yaml carries `loop_profile: game-character` runs this loop instead of the
-fleet's /boot + /prime + aspirations loop. Three commands, each reached through a thin wrapper:
+fleet's /boot + /prime + aspirations loop. Four commands, each reached through a thin wrapper:
 
   next    (character-next.sh)           one decision per call, printed as ONE JSON line:
             {"next": "goal", "goal": {...}}    the next due goal: run it, then record it
+            {"next": "learn", "since": <iso>}  keep one line of what the Mind did since then (record --learn),
+                                               or nothing, then run next again. Asked LEARN_FIRST_MINUTES into a
+                                               run, then at most every LEARN_EVERY_MINUTES, before any goal
             {"next": "woke"}                   a wake signal broke the wait: answer what was delivered
             {"next": "wait", "until": <iso>, "held": {<goal id>: [<goal id>, ...]}}
                                                nothing came due within MAX_WAIT_S: run next again.
@@ -27,14 +30,16 @@ fleet's /boot + /prime + aspirations loop. Three commands, each reached through 
           post), so a waiting Mind spends nothing. The caller gives the call a 600 s timeout.
           --peek decides without waiting, pausing or writing a diary line.
   first   (character-next.sh --first)   the small first context of iteration 1, or the same
-          {"next": "idle"} line when agent-state is not RUNNING. A failure in it ends in the same
-          error line, as in next.
+          {"next": "idle"} line when agent-state is not RUNNING. It shows the newest lines the Mind
+          kept. A failure in it ends in the same error line, as in next.
   record  (character-record.sh)         the light record of one goal run: sent, done or failed. sent
           notes the aspire the Mind just sent for the goal, and the goal then waits for the body's proof;
           done closes it, citing the body log's goal entry (--body-entry) when an aspire waits for one.
           One JSON line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written
           but not its diary line, 5 the write sent and its outcome unknown, 6 no proof: a done that the
           body log does not back, nothing written (record() says why).
+  learn   (character-record.sh --learn)  keeps one line in the Mind's own reasoning bank and journal, with
+          the same JSON line and exit codes (learn() says what each means).
 
 The contract (selector, entry, commands, first context, the seams with the vessel and the
 harness) is core/config/conventions/character-loop.md. Why the code looks this way is
@@ -82,7 +87,8 @@ FAILED_RETRY_MINUTES = 30
 # hangs. The diary line, a local script, gets 10 s. Budget: next is 500 s of wait + 15 + ERROR_WAIT_S + 10 =
 # 585 s inside its 600 s call. record is one write and the diary line, 75 + 10 = 85 s, inside even the Mind's
 # default 120 s call; a done that writes its evidence note first is the body-log read, two writes and the diary
-# line, 45 + 75 + 75 + 10 = 205 s, so the skill gives every record call the same 600 s timeout as next.
+# line, 45 + 75 + 75 + 10 = 205 s, so the skill gives every record call the same 600 s timeout as next. A kept line
+# is two writes and the diary line, 75 + 75 + 10 = 160 s.
 DAEMON_CHECK_TIMEOUT_S = 15
 RECORD_CURL_TIMEOUT_S = 45
 WRITE_TIMEOUT_S = RECORD_CURL_TIMEOUT_S + 30
@@ -148,6 +154,38 @@ FRAMEWORK_SEED_FILES = ("world-aspirations-initial.jsonl", "agent-aspirations-in
 SELF_MAX_CHARS = 1200
 GOALS_MAX_LINES = 10
 TITLE_MAX_CHARS = 100
+# The keep step: next asks for one line worth keeping (`learn`), record --learn keeps it, first shows the newest
+# ones (rationale: "Why the loop asks for one line to keep"). Asked once this far into a run, then at most this often,
+# and only when the Mind's diary shows it recorded or did something since it was last asked.
+LEARN_FIRST_MINUTES = 10
+LEARN_EVERY_MINUTES = 20
+# In the agent's session directory: {"run": when this run began, "offered_at": when learn was last handed out,
+# "journal_session": the journal record its kept lines go under}. Another run's file reads as none.
+LEARN_STATE = "character-learn.json"
+# The reasoning-bank tag `first` finds the kept lines by, and the name their journal entries carry where a goal's id
+# would stand (journal-append.sh requires one; /stop passes it encode-session the same way).
+LEARN_TAG = "kept-line"
+LEARN_MAX_CHARS = 200
+KEPT_MAX_LINES = 5
+WORLD_NAME_MAX_CHARS = 40
+# How much of the newest end of a growing file is read: the diary (next), the reasoning bank and the journal index.
+DIARY_TAIL_BYTES = 64 * 1024
+STORE_TAIL_BYTES = 1024 * 1024
+# The diary lines that are not the Mind doing something: this loop's own error lines (character-next.sh writes the
+# same opening; a test pins it) and kept lines, and a perception the Mind chose to ignore.
+ERROR_DIARY_PREFIX = "character-loop error: "
+LEARN_DIARY_PREFIX = "character-record: learn "
+IGNORED_PERCEPTION_RE = re.compile(r"perception-reaction:.*\bdecision=ignore\b", re.DOTALL)
+# Where the vessel records the environment it bound each body of this Mind to: <unit>/binding.json, beside the
+# workspace as BODY_VERB is.
+BODIES_DIR = "../bodies"
+# What the two writers of a kept line say (a test pins each to its source): the reasoning bank refusing a line it
+# already holds, the journal having written its entry, and the entry's index record missing.
+NEAR_DUPLICATE_RE = re.compile(r'"error"\s*:\s*"near_duplicate"')
+NEAREST_ID_RE = re.compile(r'"nearest_id"\s*:\s*"(rb-\d+)"')
+BANK_ID_RE = re.compile(r'"id"\s*:\s*"(rb-\d+)"')
+JOURNAL_OK = "[journal-append] ok"
+JOURNAL_INDEX_MISSED = "journal index add failed"
 # Shown when profile.yaml names no urgent kinds. Display only: which kinds interrupt the Mind
 # is decided by the vessel and the harness, never here (rationale: "One home for urgency").
 DEFAULT_URGENT_KINDS = (
@@ -593,7 +631,7 @@ def error(text, peek=False):
     broke on the loop's own error text (an apostrophe, a Windows path). Peeking pauses and writes nothing."""
     if not peek:
         time.sleep(ERROR_WAIT_S)
-        landed, why = _diary({"entry_type": "observation", "content": f"character-loop error: {text}"})
+        landed, why = _diary({"entry_type": "observation", "content": f"{ERROR_DIARY_PREFIX}{text}"})
         if not landed:
             print(f"character-loop: the error diary line was not written ({why})", file=sys.stderr)
     return emit({"next": "error", "error": text}, rc=1)
@@ -624,6 +662,95 @@ def _offer(first, peek):
     return emit({"next": "goal", "goal": goal_view(*first)})
 
 
+# --- the line to keep: asking for one ---------------------------------------------------------
+
+def _tail(path, size):
+    """The records in the newest `size` bytes of a JSONL file, oldest first; none when it is missing. A line that is
+    not a JSON object is left out, as the first one is when the cut falls inside it."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - size))
+            lines = fh.read().split(b"\n")
+    except FileNotFoundError:
+        return []
+    records = []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
+def _session_file(name):
+    return Path(AGENT_DIR) / "session" / name
+
+
+def _run_started():
+    """When this run began: /start writes agent-state as it begins one, and nothing writes it again before the end."""
+    return datetime.fromtimestamp(int(_session_file("agent-state").stat().st_mtime))
+
+
+def _learn_state(run):
+    """The keep step's state for the run that began at `run`. A file that is missing, unreadable, odd or from another
+    run reads as a run in which nothing was asked or kept yet."""
+    fresh = {"run": _iso(run)}
+    try:
+        state = json.loads(_session_file(LEARN_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fresh
+    return state if isinstance(state, dict) and state.get("run") == fresh["run"] else fresh
+
+
+def _save_learn_state(state):
+    """True when the state landed on disk."""
+    try:
+        _session_file(LEARN_STATE).write_text(json.dumps(state), encoding="utf-8")
+    except OSError as exc:
+        print(f"character-loop: {LEARN_STATE} could not be written ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return False
+    return True
+
+
+def _did_something(since):
+    """True when the newest end of the execution diary holds a line from `since` on that shows the Mind recording or
+    doing something: any line but this loop's own error and kept lines and a perception it chose to ignore."""
+    for entry in _tail(_session_file("execution-diary.jsonl"), DIARY_TAIL_BYTES):
+        at, text = _when(entry.get("timestamp")), str(entry.get("content") or "")
+        if at is None or at < since or text.startswith((ERROR_DIARY_PREFIX, LEARN_DIARY_PREFIX)):
+            continue
+        if not IGNORED_PERCEPTION_RE.search(text):
+            return True
+    return False
+
+
+def _ask_to_keep(now, peek):
+    """Print the `learn` row when one is due and return its exit code; None when none is, and the call goes on to the
+    goals. Due LEARN_FIRST_MINUTES into the run, then LEARN_EVERY_MINUTES after the last one, when the Mind did
+    something since then (_did_something). The row is stamped before it is handed out and not handed out when the
+    stamp did not land, so a Mind that ignores it is left alone for LEARN_EVERY_MINUTES and no call can repeat it.
+    It is optional, so nothing that goes wrong here stops the loop: it is said on stderr and the call goes on to the
+    goals. That holds for a daemon that does not answer too (the line is kept through it): the row is not spent."""
+    try:
+        run = _run_started()
+        state = _learn_state(run)
+        last = _when(state.get("offered_at"))
+        since, minutes = (run, LEARN_FIRST_MINUTES) if last is None else (last, LEARN_EVERY_MINUTES)
+        if now < since + timedelta(minutes=minutes) or not _did_something(since):
+            return None
+        problem = _daemon_problem()
+    except Exception as exc:
+        problem = f"{type(exc).__name__}: {exc}"
+    if problem:
+        print(f"character-loop: skipped asking for a line to keep ({problem})", file=sys.stderr)
+        return None
+    if not peek and not _save_learn_state({**state, "offered_at": _iso(now)}):
+        return None
+    return emit({"next": "learn", "since": _iso(since)})
+
+
 def decide(peek):
     """One decision, printed as one JSON line (the module docstring lists them).
 
@@ -637,8 +764,9 @@ def decide(peek):
 
 
 def _decide(peek):
-    """Stop first, then idle when the agent is not RUNNING, then a due goal, else wait (in the call
-    unless peek) and decide again. The state is read again after the wait: it is up to 500 s long."""
+    """Stop first, then idle when the agent is not RUNNING, then a line to keep when one is due (before
+    the goals, or a busy queue starves it), then a due goal, else wait (in the call unless peek) and
+    decide again. The state is read again after the wait: it is up to 500 s long."""
     if not AGENT_DIR:
         return error("no agent is bound (MIND_AGENT is not set), so no queue or stop signal can be read", peek)
     if stop_raised():
@@ -648,7 +776,11 @@ def _decide(peek):
     problem = _storage_problem()  # after the stop and idle checks: a Mind on a wrong backend can still be stopped
     if problem:
         return error(problem, peek)
-    pairs, now = load_goals(), _now()
+    now = _now()
+    asked = _ask_to_keep(now, peek)
+    if asked is not None:
+        return asked
+    pairs = load_goals()
     first, next_due, held = pick(pairs, now)
     if first:
         return _offer(first, peek)
@@ -758,6 +890,48 @@ def _goal_lines(pairs, now):
     return lines or ["(none)"]
 
 
+def _environment():
+    """The key of the environment this Mind's newest body was bound to, or None when the workspace cannot say: the
+    vessel writes one record per body (BODIES_DIR), with the environment's key and the time it was bound (UTC)."""
+    newest = None
+    try:
+        for path in sorted((Path(PROJECT_ROOT) / BODIES_DIR).glob("*/binding.json")):
+            try:
+                binding = json.loads(path.read_text(encoding="utf-8"))
+                found = (str(binding["boundAt"])[:19], binding["environmentKey"])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if isinstance(found[1], str) and found[1].strip() and (newest is None or found > newest):
+                newest = found
+    except OSError:
+        return None
+    return newest[1].strip() if newest else None
+
+
+def _kept_lines():
+    """The first context's block of the newest lines this Mind kept, newest first, each with its date and the world it
+    came from; empty when none is kept. A reasoning bank that cannot be read shows none: it never stops iteration 1."""
+    try:
+        here, kept = _environment(), []
+        for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES):
+            tags, line = record.get("tags"), record.get("title")
+            if (isinstance(tags, list) and LEARN_TAG in tags and isinstance(line, str)
+                    and record.get("status") != "retired" and record.get("encoded_by") in (None, AGENT_NAME)):
+                kept.append((str(record.get("created") or ""), line, record.get("environment")))
+        kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
+        kept.sort(key=lambda k: k[0], reverse=True)
+        rows = []
+        for created, line, world in kept[:KEPT_MAX_LINES]:
+            where = ""
+            if isinstance(world, str) and world:
+                where = ", in this world" if world == here else f", in world {world[:WORLD_NAME_MAX_CHARS]}"
+            rows.append(f"- {created[:10]}{where}: {' '.join(line.split())[:LEARN_MAX_CHARS]}")
+    except Exception as exc:
+        print(f"character-loop: the kept lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return []
+    return ["WHAT YOU KEPT FROM BEFORE (newest first):", *rows, ""] if rows else []
+
+
 def first_context():
     now = _now()
     try:
@@ -775,6 +949,7 @@ def first_context():
         "YOUR GOALS (due first at the top):",
         *goals,
         "",
+        *_kept_lines(),
         "YOUR BODY: " + _body_line(profile),
         "URGENT (answer before any goal): " + _urgent_line(profile),
         "THE MENU: when a perception listing your reusable plans has arrived, its top lines rank what to do first.",
@@ -1053,6 +1228,105 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     return emit({**row, "diary": True})
 
 
+# --- the line to keep: keeping it -------------------------------------------------------------
+
+def _journal_session(state):
+    """The journal session number this run's kept lines go under: the one its first kept line took, else the next free
+    one. Given none, journal-append.sh adds to the newest record dated today, so a second visit on one day would leave
+    no record of its own."""
+    number = state.get("journal_session")
+    if isinstance(number, int) and number > 0:
+        return number
+    numbers = [r.get("session") for r in _tail(Path(AGENT_DIR) / "journal.jsonl", STORE_TAIL_BYTES)]
+    return 1 + max((n for n in numbers if isinstance(n, int)), default=0)
+
+
+def _bank_wrote(code, out):
+    """What the reasoning-bank write did, in words, or None when it did not report success. A line the bank refuses as
+    one it already holds is kept already: that is not a failure."""
+    if code == 0:
+        found = BANK_ID_RE.search(out)
+        return f"reasoning bank {found.group(1)}" if found else "reasoning bank"
+    if code is not None and NEAR_DUPLICATE_RE.search(out):
+        found = NEAREST_ID_RE.search(out)
+        return f"reasoning bank (already kept{' as ' + found.group(1) if found else ''})"
+    return None
+
+
+def _journal_wrote(code, out):
+    """What the journal write did, in words, or None when it did not report success. It exits 0 over an entry it
+    skipped, and over an index record that did not land, so its words are read too."""
+    return "journal" if code == 0 and JOURNAL_OK in out and JOURNAL_INDEX_MISSED not in out else None
+
+
+def learn(line):
+    """Keep one line: in the Mind's own reasoning bank (reasoning-bank-add.sh, tagged LEARN_TAG, with the environment
+    it happened in when the workspace can say), where `first` finds it and a later visit can retrieve it, and in its
+    journal (journal-append.sh, the writer of the day's page, its index and a host's view of it), then one diary line.
+    The two writes are independent, so one that fails does not stop the other. One JSON line and an exit code:
+
+      0 kept               {"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}; a line the
+                           bank already holds reads "reasoning bank (already kept as rb-N)"
+      3 nothing sent       {"recorded": false, "state": "not-sent", "detail"}: no line, or neither write could start
+      4 diary line missing {"recorded": "learn", "state": "diary-missing", "wrote", "diary": false, "detail"}
+      5 outcome unknown    {"recorded": false, "state": "unknown", "wrote", "detail"}: a write did not report success,
+                           so that half may or may not be kept; `wrote` names the half that landed ("" for neither)
+
+    As with record(), a caller never runs it again for the same line."""
+    line = " ".join(line.encode("utf-8", "replace").decode("utf-8").split())
+    if len(line) > LEARN_MAX_CHARS:
+        line = line[:LEARN_MAX_CHARS - 1].rstrip() + "\u2026"
+    if not line:
+        return emit({"recorded": False, "state": "not-sent",
+                     "detail": "there was no line to keep. Nothing worth keeping is fine: run character-next.sh again"},
+                    rc=RC_NOT_SENT)
+    # source_goal and origin_goal_id are set, to none: left out, the daemon fills them from the goal the agent's
+    # team-state row names, which on this loop can only be a goal of some earlier run.
+    kept = {"title": line, "content": line, "type": "success", "category": LEARN_TAG, "applies_to": "any",
+            "tags": [LEARN_TAG], "source_goal": None, "origin_goal_id": None}
+    world = _environment()
+    if world:
+        kept["environment"] = world
+    try:
+        state = _learn_state(_run_started())
+        session = _journal_session(state)
+    except Exception:  # no agent-state, or an index that cannot be read: the journal's own writer picks the record
+        state, session = {}, None
+    entry = ("--goal", LEARN_TAG, "--outcome-class", "deep", "--summary", line)
+    if session:
+        entry += ("--session", session)
+    window = dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S))
+    wrote, missed, sent = [], [], False
+    for half, script, args, text, read in (
+            ("reasoning-bank", "reasoning-bank-add.sh", (), json.dumps(kept), _bank_wrote),
+            ("journal", "journal-append.sh", entry, None, _journal_wrote)):
+        try:
+            code, out = _run(bash_cmd(SCRIPTS / script, *args), WRITE_TIMEOUT_S, text=text, env=window)
+        except (OSError, ValueError) as exc:  # it did not start, or (win32) bash_cmd refused an argument
+            missed.append(f"the {half} write could not be started: {type(exc).__name__}: {exc}")
+            continue
+        sent = True
+        what = read(code, out)
+        if what:
+            wrote.append(what)
+        else:
+            how = f"did not finish within {WRITE_TIMEOUT_S} s" if code is None else f"exited {code}"
+            missed.append(f"the {half} write {how}, so that half may or may not be kept: "
+                          f"{' '.join(out.split())[-400:]}")
+    if session and "journal" in wrote and state.get("journal_session") != session:
+        _save_learn_state({**state, "journal_session": session})
+    said, detail = ", ".join(wrote), "; ".join(missed)
+    if missed and not sent:
+        return emit({"recorded": False, "state": "not-sent", "detail": detail}, rc=RC_NOT_SENT)
+    if missed:
+        return emit({"recorded": False, "state": "unknown", "wrote": said, "detail": detail}, rc=RC_UNKNOWN)
+    landed, why = _diary({"entry_type": "decision", "content": f"{LEARN_DIARY_PREFIX}({said}): {line}"})
+    if not landed:
+        return emit({"recorded": "learn", "state": "diary-missing", "wrote": said, "diary": False,
+                     "detail": f"the line is kept, its diary line is not ({why})"}, rc=RC_DIARY_MISSING)
+    return emit({"recorded": "learn", "wrote": said, "diary": True})
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="character-loop.py")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1066,6 +1340,7 @@ def main(argv=None):
                      help="on done: the body log's goal entry that proves the aspire sent for the goal")
     rec.add_argument("outcome", choices=("sent", "done", "failed"))
     rec.add_argument("note", nargs="?", default="")
+    sub.add_parser("learn").add_argument("line", nargs="*")
     args = parser.parse_args(argv)
     if args.cmd == "record" and args.body_entry is not None and args.outcome != "done":
         parser.error("--body-entry goes with done only")
@@ -1082,6 +1357,11 @@ def main(argv=None):
             return first_context()
         except Exception as exc:
             return error(f"{type(exc).__name__}: {exc}")
+    if args.cmd == "learn":
+        if not AGENT_DIR:
+            return emit({"recorded": False, "state": "not-sent", "detail": "no agent is bound (MIND_AGENT is not "
+                         "set), so no line can be kept"}, rc=RC_NOT_SENT)
+        return learn(" ".join(args.line))
     if not AGENT_DIR:
         return _not_sent(args.goal_id, "no agent is bound (MIND_AGENT is not set), so no goal can be recorded")
     return record(args.goal_id, args.outcome, " ".join(args.note.split()), args.source, args.body_entry)

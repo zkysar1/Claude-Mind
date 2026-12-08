@@ -1527,6 +1527,12 @@ def _compute_meta(live_items: List[Dict], archive_items: List[Dict]) -> Dict:
     # into "medium" (0.65-0.79) and "low" (<0.65). A high band with a low pct is
     # the overconfidence-drift signal. Records without a numeric confidence are
     # skipped (legacy). Symmetric to by_type / by_strategy / by_depth.
+    #
+    # : each band carries its own confidence INTERVAL ("range") in the
+    # emitted dict, mirroring the CLI copy so the boundary travels with the number
+    # (four agents inverted this dataset by guessing the bands; rb-837). Parity
+    # with pipeline.compute_meta pinned by test_compute_meta_parity.
+    _BAND_RANGE = {"high": ">=0.80", "medium": "0.65-0.80", "low": "<0.65"}
     by_confidence_band: Dict[str, Any] = {}
     for r in resolved_records:
         c = r.get("confidence")
@@ -1534,7 +1540,8 @@ def _compute_meta(live_items: List[Dict], archive_items: List[Dict]) -> Dict:
             continue
         band = "high" if c >= 0.80 else "medium" if c >= 0.65 else "low"
         if band not in by_confidence_band:
-            by_confidence_band[band] = {"confirmed": 0, "total": 0, "pct": 0.0}
+            by_confidence_band[band] = {"confirmed": 0, "total": 0, "pct": 0.0,
+                                        "range": _BAND_RANGE[band]}
         by_confidence_band[band]["total"] += 1
         if r["outcome"] == "CONFIRMED":
             by_confidence_band[band]["confirmed"] += 1

@@ -8,7 +8,7 @@ Reasoning bank entries use JSONL (one JSON object per line) with script-based ac
 ## Record Schema
 Required: `id`, `title`, `type`, `category`, `content`, `applies_to`, `created`
 Defaults: `status` ("active"), `when_to_use` ({"conditions": [], "category": ""}), `utilization` (zeros)
-Optional: `source_goal`, `source_hypothesis`, `tags`, `related_entries`, `experience_ref`, `preventive_guardrail`, `entry_type`, `poignancy`
+Optional: `source_goal`, `source_hypothesis`, `tags`, `related_entries`, `experience_ref`, `preventive_guardrail`, `entry_type`, `poignancy`, `regression_check`
 
 `when_to_use` has ONE shape to write: `{"conditions": ["<the situation that should
 surface this entry>", ...], "category": ""}`, the default `store_registry.py` fills in for
@@ -46,6 +46,21 @@ ID format: `rb-NNN` (regex: `^rb-\d+$`, open-ended per guard-1161@ayoai-mind; ne
 Valid types: `success`, `failure`, `user_provided`
 Valid statuses: `active`, `retired`
 Valid `entry_type`: `procedure` (or null — the default)
+
+### `regression_check` — the lesson admission check (both stores)
+
+Written by the **Lesson Regression Check** (`lesson-regression-check.md`) before a Step 2.5
+lesson is saved: the lesson is judged against up to five recent solved goals of
+its category, narrowed once if it would have broken one, and withheld if it still
+would. Shape: `{"verdict": "pass"|"narrowed"|"no_cases", "checked": N, "cases":
+[...], "narrowed_for": [...]}`. `checked` is the number of past goals judged (0
+only with `no_cases`, more than 0 otherwise); `narrowed_for` is required with
+`narrowed` and lists the experience ids (or `falsification`) that forced the
+narrowing; `cases` is optional; any other key is refused. Absent or null means the
+record was written without the check, which is every record before it existed.
+Allowlisted on guardrails without a default; validated by
+`_validate_regression_check`, kept verbatim in `core/scripts/reasoning-bank.py` and
+`mind_api/src/store_registry.py`. Tests: `core/scripts/tests/test_regression_check_field.py`.
 
 ### `entry_type` — optional reasoning-bank taxonomy (g-306-11)
 
@@ -123,7 +138,7 @@ Guardrails use JSONL (one JSON object per line) with script-based access:
 ## Record Schema
 Required: `id`, `rule`, `category`, `trigger_condition`, `source`, `created`
 Defaults: `status` ("active"), `utilization` ({`times_active`: 0, `times_skipped`: 0, `times_helpful`: 0, `times_noise`: 0, `retrieval_count`: 0, `utilization_score`: 0.0}). Authoritative field list: `core/scripts/reasoning-bank.py` `UTILIZATION_COUNTERS`. No top-level `times_triggered` — that field belongs to `pattern-signatures.jsonl`, not guardrails.
-Optional: `tags`, `title`, `when_to_use`, `severity`, `action_hint`, `phases`, `context_triggers`, `trigger_pattern`, `experience_ref`, `source_reflection_id`, `auto_flagged_for_review`, `next_review_eligible_at`, `valid_from`, `valid_to`, `retirement_date`, `retirement_reason`, `enforced_by`
+Optional: `tags`, `title`, `when_to_use`, `severity`, `action_hint`, `phases`, `context_triggers`, `trigger_pattern`, `experience_ref`, `source_reflection_id`, `auto_flagged_for_review`, `next_review_eligible_at`, `valid_from`, `valid_to`, `retirement_date`, `retirement_reason`, `enforced_by`, `regression_check` (shape: see the reasoning bank's `regression_check` section)
 `when_to_use` takes the reasoning bank's one shape, `{"conditions": [...], "category": ""}` (see its Record Schema above).
 
 `related_patterns` and `violation_history` are **NOT** guardrail fields — `guardrails-add.sh` rejects both with `validation_failed: Unknown field(s)`. They were documented here in error. The authoritative allowlist is `GUARD_KNOWN_FIELDS` in `mind_api/src/store_registry.py` (~L301; its L487 raises the error), mirrored CLI-side in `core/scripts/reasoning-bank.py` (~L195) — extend BOTH in sync or not at all.

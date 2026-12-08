@@ -1243,6 +1243,14 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  - file: recurring-parked-at.json
+    purpose: per-agent log of when recurring-starvation-check last saw a recurring goal parked ON THIS BOX by a failing box_local gate or an absent cadence_signal, the two parks that leave the shared lastAchievedAt clock untouched. The check measures a now-eligible goal's age from the newest logged park instead of from lastAchievedAt, so a goal whose work just appeared is not reported starved for the hours it had none (rb-102227). ephemeral because losing it costs at most one false starved report, after which the next park re-seeds it.
+    writer: recurring-starvation-check.py (scan, via _write_parked)
+    recovery_action: preserve
+    sync_tier: ephemeral
+    required_when_idle: false
+    required_when_running: false
+
   - file: tree-write-conflicts.jsonl
     purpose: append-only diagnostic log of tree-write fence conflicts, paired with the per-node tree-write-baselines directory. ephemeral rather than continuity — it is per-box diagnostic history, and ephemeral makes it auto-resolve eligible (LOCAL-WINS) so a divergence costs some diagnostic history instead of permanently wedging the file. Deliberately NOT given a merge handler despite being append-only (guard-907 — the union of two sessions' fence records is not meaningful).
     writer: tree_write_fence.py

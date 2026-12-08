@@ -717,7 +717,10 @@ def _resolve_run_command(command: str) -> str:
     interpreter instead of bash: bash parses a Python file as shell and exits rc=2 with
     empty stdout, which the extractors then read as an ordinary unmet gate. Only the
     leading ``bash`` word is swapped, so the rest of the line (arguments, pipes,
-    redirections) reaches the shell untouched.
+    redirections) reaches the shell untouched. A ``.py`` target that does not exist stays
+    with bash, which exits 127 for it: a launch failure. Under the interpreter it exited 2
+    ("can't open file"), which read as an ordinary closed gate and was cached (fresh-eyes
+    review, 2026-12-06).
     """
     run_command = command
     if command.startswith("bash world/"):
@@ -731,6 +734,9 @@ def _resolve_run_command(command: str) -> str:
         except ValueError:
             return run_command
         if len(words) >= 2 and words[1].endswith(".py"):
+            target = Path(words[1])
+            if "$" not in words[1] and not (target if target.is_absolute() else PROJECT_ROOT / target).is_file():
+                return run_command
             return shlex.quote(sys.executable) + run_command[len("bash"):]
     return run_command
 
@@ -766,6 +772,22 @@ def _windows_git_bash() -> Optional[str]:
     from _runtime_bash import resolve_bash
     exe = resolve_bash()
     return exe if os.path.isabs(exe) and "system32" not in exe.lower() else None
+
+
+def _bash_run_args(run_command: str):
+    """(args, kwargs) for subprocess.run that hand a stored command to bash, the shell it was
+    written for: /bin/bash (or MIND_SHELL) on POSIX, Git Bash as one `-c` argument on Windows
+    (g-115-11871; why: the comment in _eval_command_succeeds). With no bash it keeps the platform
+    shell rather than raising. metric_threshold runs through it too: it still went to cmd.exe on
+    Windows, which failed every quoted path (fresh-eyes review, 2026-12-06)."""
+    if os.name == "posix":
+        shell_exe = os.environ.get("MIND_SHELL") or "/bin/bash"
+        return run_command, ({"shell": True, "executable": shell_exe} if os.path.exists(shell_exe) else {"shell": True})
+    if os.name == "nt":
+        git_bash = _windows_git_bash()
+        if git_bash:
+            return [git_bash, "-c", run_command], {}
+    return run_command, {"shell": True}
 
 
 def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResult:
@@ -864,15 +886,7 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
     # put on PATH is still there behind Git Bash's own dirs (guard-4445).
     # If bash is absent we fall back to the previous behaviour rather than
     # raising -- a missing interpreter must not be worse than the bug.
-    run_args, run_kwargs = run_command, {"shell": True}
-    if os.name == "posix":
-        _shell_exe = os.environ.get("MIND_SHELL") or "/bin/bash"
-        if os.path.exists(_shell_exe):
-            run_kwargs["executable"] = _shell_exe
-    elif os.name == "nt":
-        _git_bash = _windows_git_bash()
-        if _git_bash:
-            run_args, run_kwargs = [_git_bash, "-c", run_command], {}
+    run_args, run_kwargs = _bash_run_args(run_command)
 
     try:
         out = subprocess.run(
@@ -1068,10 +1082,11 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
                                reason=f"unsupported extract mode '{extract}' (expected stdout_int|json_length|exit_code)")
 
     run_command = _resolve_run_command(command)
+    run_args, run_kwargs = _bash_run_args(run_command)
 
     try:
-        out = subprocess.run(run_command, shell=True, cwd=str(PROJECT_ROOT),
-                             capture_output=True, timeout=timeout_s)
+        out = subprocess.run(run_args, cwd=str(PROJECT_ROOT),
+                             capture_output=True, timeout=timeout_s, **run_kwargs)
     except subprocess.TimeoutExpired:
         return PredicateResult(False, "metric_threshold", pid, reason=f"timeout after {timeout_s}s")
     except OSError as e:

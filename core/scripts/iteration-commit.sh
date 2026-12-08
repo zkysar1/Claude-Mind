@@ -1263,7 +1263,14 @@ PYEOF
     # overlap) matched on the partner side, missed on the committer side, and
     # was dropped from the committer's own commit — the  defect
     # re-opened for directory shapes.
-    if _committer_authored_hit "$path"; then
+    # : under --session-sid the own-log row is NOT first-person proof. The log is
+    # AGENT-keyed and a Bash-scan row carries the sid of whichever session's command was
+    # running when a concurrent writer changed the file, so a partner's edit can arrive
+    # stamped with this session's sid (measured: 10 files this session never edited, one
+    # committed in 9076209ba1). A partner's own record of the same path then decides:
+    # the path falls to the drop branch below and is listed, not committed. Callers with
+    # no --session-sid keep the  exemption unchanged.
+    if [[ $SESSION_SCOPE -eq 0 ]] && _committer_authored_hit "$path"; then
       # : the committer's OWN uncommitted-edits.jsonl ALSO recorded
       # this path — first-person authorship proof overrides the partner-log
       # signal, mirroring the  own-log check in the concurrent-partner

@@ -2685,7 +2685,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 ---
 
-## BO. Dependency Timeout (blocked_by Fail-Open)
+## BO. Dependency Timeout (blocked_by Fail-Open on dead or missing dependencies only)
 
 ### BO1. Config
 1. `core/config/aspirations.yaml` has `dependency_timeout_hours: 48` in `multi_agent:` section
@@ -2693,7 +2693,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 3. `core/config/aspirations.yaml` `_common_fields:` has `blocked_since: null` immediately after `blocked_by: []`
 
 ### BO2. Schema
-4. `core/config/conventions/goal-schemas.md` documents `blocked_since` with fail-open semantics (missing = expires immediately)
+4. `core/config/conventions/goal-schemas.md` documents `blocked_since`, and that a missing stamp keeps the goal blocked (fail-closed since g-115-1344)
 5. `core/config/conventions/goal-schemas.md` `blocked_since` entry mentions `cmd_add`, `cmd_add_goal`, and `cmd_update_goal` as auto-setters
 
 ### BO3. Auto-Management (aspirations.py)
@@ -2707,9 +2707,9 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 
 ### BO4. Timeout Enforcement (goal-selector.py)
 12. `core/scripts/goal-selector.py` `collect_candidates()` signature includes `dependency_timeout_hours=None`
-13. `core/scripts/goal-selector.py` `collect_candidates()` blocked_by check uses `hours_since(goal.get("blocked_since"))` — if `dep_age is not None and dep_age <= dependency_timeout_hours`: skip (blocked); else: fall through (fail-open)
+13. `core/scripts/goal-selector.py` `collect_candidates()` blocked_by check uses `hours_since(goal.get("blocked_since"))` and the live set (g-115-1344) — if `dep_age is None or dep_age <= dependency_timeout_hours or live_unmet`: skip (blocked); else (aged, and every unmet dependency dead or orphaned): fall through (fail-open)
 14. `core/scripts/goal-selector.py` `collect_blocked()` signature includes `dependency_timeout_hours=None`
-15. `core/scripts/goal-selector.py` `collect_blocked()` dependency check — if `dep_age is None or dep_age > dependency_timeout_hours`: pass (not blocked); else: report as dependency-blocked. Logic is the complement of collect_candidates (symmetry requirement)
+15. `core/scripts/goal-selector.py` `collect_blocked()` dependency check — if `dep_age is not None and dep_age > dependency_timeout_hours and not live_unmet`: pass (not blocked); else: report as dependency-blocked. Logic is the exact complement of collect_candidates (symmetry requirement)
 16. `core/scripts/goal-selector.py` `cmd_select()` loads `dependency_timeout_hours` from config and passes to both `collect_candidates()` calls and the `collect_blocked()` call
 17. `core/scripts/goal-selector.py` `cmd_blocked()` loads `dependency_timeout_hours` from config and passes to `collect_blocked()`
 
@@ -2719,7 +2719,7 @@ Verifies the dedicated working memory script layer (`wm-*.sh`) with slot_meta ti
 20. Phase 0.5b.2 differentiates: user-needed root cause → notify user; agent-resolvable → boost priority to HIGH
 
 ### BO6. Runtime
-21. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and `blocked_since` set 49 hours ago should appear in `goal-selector.sh select` output (expired, fail-open)
+21. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and `blocked_since` set 49 hours ago appears in `goal-selector.sh select` output only when `g-XXX-YY` has ended without completing or does not exist (expired, fail-open). While `g-XXX-YY` is still open (pending, in-progress or blocked) the goal stays out of `select` and `collect_blocked()` reports it as dependency-blocked (fail-closed, g-115-1344). Corrected 2026-12-06 (bravo): this item used to say any 49-hour block appears in `select`.
 22. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and `blocked_since` set 10 hours ago should NOT appear in `goal-selector.sh select` output (still blocked)
 23. **Runtime**: A goal with `blocked_by: ["g-XXX-YY"]` and NO `blocked_since` field should appear in `goal-selector.sh select` output (missing timestamp = immediate fail-open)
 24. **Runtime**: After `aspirations-update-goal.sh <goal-id> blocked_by '["g-001-01"]'`, the goal should have a non-null `blocked_since` timestamp

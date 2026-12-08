@@ -1892,6 +1892,34 @@ critical_blocker_surface:
   min_downstream: 3        # ignore bottleneck entries below this downstream_count
   downstream_cap: 10       # normalize boost -- downstream_count >= cap scores 1.0
 
+# --- OUTCOME ALIGNMENT (outcome ledger; core/config/conventions/outcome-ledger.md) ---
+# The machine-read strategy signal. world/knowledge/outcomes.yaml names what the fleet must
+# DEMONSTRATE. While an outcome is OPEN (level < required_level), a goal whose
+# aspiration is in its proven_by gains prove_weight and one in its gates loses
+# gate_penalty (recurring goals and "Unblock:" goals exempt). Both raw values are
+# multiplied by meta weight outcome_alignment (seed 1.0; a live meta without the
+# key is OFF, rb-215). No ledger: 0.0 for every goal.
+#
+# SIZING, prove_weight 5.0 at weight 1.0 = +5.0. The most an otherwise-equal
+# strategic-focus goal can carry: strategic_focus_boost raw 1.0 x directive_boost
+# weight (load_weights clamps it to 3.0) = +3.0, plus the class_balance waiver
+# asymmetry (score_goal 13b-i/ii: raw cbb [-2, +2] x weight 0.8 = up to 1.6 the
+# lane goal keeps and the proving goal loses) = +4.6. 5.0 > 4.6, so the proving
+# goal outranks it on the deterministic score. Exploration noise adds
+# U(0,1) x epsilon x 3.0 per row: with no waiver asymmetry the 2.0 margin holds for
+# any epsilon below 0.667 (an agent at epsilon 0.5077, measured 2026-12-05, has a
+# 1.52 noise width); with the full asymmetry the 0.4 margin holds only below
+# epsilon 0.133. The arithmetic assumes strategic_focus_boost.weight 1.0 (above).
+# gate_penalty 1.5 equals one focus boost at the seed directive weight (1.0 x 1.5),
+# so a gated lane that is also a focus lane nets 0.0 at that weight and +1.5 at 3.0:
+# the penalty slows polish without erasing a directive.
+# The strategic-focus floor yields when the scorer's top eligible pick proves an
+# OPEN outcome (goal-selector.py apply_strategic_focus_floor).
+outcome_alignment:
+  enabled: true            # master switch; false = 0.0 for every goal and no floor yield
+  prove_weight: 5.0        # raw boost for a goal in an OPEN outcome's proven_by lane
+  gate_penalty: 1.5        # raw penalty for a goal in an OPEN outcome's gates lane
+
 # --- UTILITY-SHAPED GOAL SCORER (BRD Gap 8, ) ---
 # Flag-gated SECOND scoring path in goal-selector.py::score_goal(). The additive
 # scorer stays the live default; set use_iaus: true ONLY after the sibling A/B

@@ -381,6 +381,18 @@ def test_the_call_site_hands_honored_by_merit_to_the_policy():
     assert '_sf_floor_status.get("honored_by_merit")' in src[start:start + 400]
 
 
+def test_the_call_site_hands_yielded_to_outcome_proof_to_both_floors():
+    """: the focus floor yields to an outcome-proof pick by returning (None,
+    status), so every LATER floor must read the flag it sets or it hoists over the proving
+    row. The reducer-only call is run end to end in test_outcome_ledger.py; the
+    owned-redetection floor needs live recheck markers to fire, so pin both call sites."""
+    src = (CORE_SCRIPTS / "goal-selector.py").read_text(encoding="utf-8")
+    for opener in ("apply_owned_redetection_floor(\n            scored,",
+                   "apply_reducer_only_floor(\n            scored, AGENT_DIR"):
+        start = src.index(opener)
+        assert '_sf_floor_status.get("yielded_to_outcome_proof")' in src[start:start + 600], opener
+
+
 def test_no_reducer_only_row_in_the_pool_is_inert_not_an_error(monkeypatch):
     rows = _rows(("g-1-1", None, None), ("g-2-2", None, "worker"))
     before = [dict(r) for r in rows]

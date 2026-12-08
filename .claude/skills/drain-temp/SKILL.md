@@ -450,6 +450,7 @@ bounded `find` per decided path — never an `rm` on an interpolated path.
 5. A loop-invoked review (temp_drain_needed / temp_drain_stalled) is
    satisfied once pending is below the drain threshold — the next precheck
    recomputes it.
+Bash: echo "drain-temp phase complete"
 ```
 
 ## Invocation Rules

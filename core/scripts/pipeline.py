@@ -755,6 +755,17 @@ def compute_meta(live_items, archive_items):
     # overconfidence concentrates. Bands: high>=0.80, medium 0.65-0.79, low<0.65.
     # Records lacking a numeric confidence (or a bool, which is not a sensible
     # confidence) are skipped — not bucketed.
+    #
+    # : each band carries its own confidence INTERVAL ("range") in the
+    # emitted dict. Four independent agents read this block WITHOUT its stratum
+    # definition and inverted the dataset by guessing the bands (rb-837; the
+    # natural guess high>=0.7 / medium 0.4-0.7 / low<0.4 puts 'low' at ~0.20-0.30
+    # when low actually means c<0.65, whose members cluster ~0.4-0.6). A label
+    # emitted without its boundary is an invitation to guess, and the guess was
+    # reliably wrong — so the boundary now travels with the number. Mirror of
+    # pipeline_write._compute_meta; parity pinned by
+    # test_pipeline_resolution_evidence.py::test_compute_meta_parity.
+    _BAND_RANGE = {"high": ">=0.80", "medium": "0.65-0.80", "low": "<0.65"}
     by_band = {}
     for r in resolved_records:
         c = r.get("confidence")
@@ -762,7 +773,8 @@ def compute_meta(live_items, archive_items):
             continue
         band = "high" if c >= 0.80 else "medium" if c >= 0.65 else "low"
         if band not in by_band:
-            by_band[band] = {"confirmed": 0, "total": 0, "pct": 0.0}
+            by_band[band] = {"confirmed": 0, "total": 0, "pct": 0.0,
+                             "range": _BAND_RANGE[band]}
         by_band[band]["total"] += 1
         if r["outcome"] == "CONFIRMED":
             by_band[band]["confirmed"] += 1

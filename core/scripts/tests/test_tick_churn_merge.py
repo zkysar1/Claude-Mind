@@ -38,6 +38,7 @@ ATTRIBUTES = (
     "agents/*/experience.jsonl merge=ayoai-ledger\n"
     "agents/*/journal/**/*.md merge=ayoai-journal-md\n"
     "agents/*/union.txt merge=union\n"
+    "agents/*/skill-invocations.jsonl merge=union\n"
     "agents/*/bin.dat -merge\n"
     "agents/*/refuse.jsonl merge=stub-refuse\n"
     "agents/*/empty.jsonl merge=stub-empty\n"
@@ -377,3 +378,46 @@ def test_the_command_line_turns_a_crash_into_skip(repo, tmp_path):
                         "--ours", str(tmp_path / "no-such-file"), "--out", str(tmp_path / "out")],
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 2 and r.stdout.startswith("skip\tFileNotFoundError"), r.stdout + r.stderr
+
+
+# --------------------------------------------------------------------------- #
+# line ends: a Windows checkout writes a text file CRLF while its blobs hold LF
+# --------------------------------------------------------------------------- #
+SKILLS = "agents/alpha/skill-invocations.jsonl"
+SKILL_ROWS = [json.dumps({"ts": f"2026-12-0{i}T00:00:00", "skill": f"skill-{i}"}) + "\n" for i in range(1, 6)]
+
+
+def test_a_crlf_copy_of_an_lf_stored_union_ledger_gets_each_row_once(repo):
+    # Measured 2026-12-05 on an agent's skill-invocations.jsonl (merge=union): the CRLF copy matched no line of
+    # the LF blobs, the whole file was one conflict, --union kept both sides, and every row came back twice.
+    old_head = repo.commit(SKILLS, "".join(SKILL_ROWS[:3]).encode())
+    theirs = repo.commit(SKILLS, "".join(SKILL_ROWS[:4]).encode())                     # upstream adds row 4
+    ours = "".join(SKILL_ROWS[:3]).replace("\n", "\r\n").encode() + SKILL_ROWS[4].encode()  # CRLF checkout + a local row
+    verdict, detail, merged = t.decide(repo.root, SKILLS, old_head, theirs, ours)
+    assert verdict == t.MERGED, detail
+    assert sorted(merged.decode().splitlines(keepends=True)) == sorted(SKILL_ROWS), merged
+    assert b"\r" not in merged, merged
+    assert "+1 -0" in detail, detail
+    # CONTROL: the same copy with LF line ends merges to the same bytes.
+    lf = t.decide(repo.root, SKILLS, old_head, theirs, ours.replace(b"\r\n", b"\n"))
+    assert (lf[0], lf[2]) == (verdict, merged), lf[1]
+
+
+def test_a_crlf_copy_as_new_as_the_incoming_version_is_unchanged(repo):
+    old_head = repo.commit(SKILLS, "".join(SKILL_ROWS[:3]).encode())
+    theirs = repo.commit(SKILLS, "".join(SKILL_ROWS[:4]).encode())
+    ours = "".join(SKILL_ROWS[:4]).replace("\n", "\r\n").encode()
+    verdict, detail, merged = t.decide(repo.root, SKILLS, old_head, theirs, ours)
+    assert (verdict, merged) == (t.UNCHANGED, None), detail
+
+
+def test_a_blob_that_holds_crlf_merges_as_it_is(repo):
+    # Only line ends git would convert are converted: when the stored file holds CRLF, the copy's CRLF is its
+    # content, and the copy merges against the blobs byte for byte.
+    repo.git("config", "core.autocrlf", "false")   # store the CRLF bytes as given, on any box
+    crlf = [r.replace("\n", "\r\n") for r in SKILL_ROWS]
+    old_head = repo.commit(SKILLS, "".join(crlf[:3]).encode())
+    theirs = repo.commit(SKILLS, "".join(crlf[:4]).encode())
+    verdict, detail, merged = t.decide(repo.root, SKILLS, old_head, theirs, "".join(crlf[:3] + crlf[4:]).encode())
+    assert verdict == t.MERGED, detail
+    assert sorted(merged.decode().splitlines(keepends=True)) == sorted(crlf), merged

@@ -146,6 +146,11 @@ JSON output:
     "product_repos_scanned": [str, ...],
     "product_branch_hits": [{"repo", "branch"}],
     "product_pr_hits": [{"repo", "number", "title", "state", "updatedAt"}],
+    # Owner-wide rail entries additionally carry "url", "repository"
+    # (nameWithOwner) and "via": "owner-wide" ().
+    "product_pr_scan_degraded": [      # : owner scans that FAILED
+      {"owner", "reason"}              # — non-empty means the PR rail above
+    ],                                 # is INCOMPLETE, not negative
     "partner_in_flight": {"name","goal_id","title","claimed_at"} | null,
     "recent_partners": [{"name", "last_active_minutes": float|None}],
     "advisory": str,                   # one-line human guidance (or "")
@@ -822,6 +827,11 @@ def classify_board_mentions(goal_id, me, messages, goal_recurring=False,
         hits.append({
             "id": m.get("id") or "",
             "author": author,
+            # session scope, propagated so supersede_released_claims can pair
+            # per BODY, not per author name (: a reducer and its
+            # worker Bodies post under ONE author, and an author-alone pairing
+            # let a worker's release clear the reducer's live claim).
+            "session_id": m.get("session_id") or "",
             "timestamp": m.get("timestamp") or "",
             "kind": kind,
             "text": text[:120],
@@ -829,27 +839,80 @@ def classify_board_mentions(goal_id, me, messages, goal_recurring=False,
     return hits
 
 
+#: Text signature of the stranded-claim sweep's release post
+#: (stranded-claim-sweep.py `_announce_release`). Its AUTHOR is the agent name
+#: and it is posted from the SWEEPING session, but the claim it clears belongs
+#: to the DEAD HOLDER's session — the one shape where a cross-session release
+#: MUST still clear, or a dead Body's claim becomes a permanent board lien
+#: (the  problem this pairing exists to solve). So this identified
+#: shape, plus session-less posts, gets the author-wide pairing domain; a
+#: claim NEVER does. The regex must match within the 120-char hit-text cap:
+#: the signature tail lands at ~109 chars for a 12-char goal id, and every
+#: fleet agent name is short (measured across the live fleet).
+_SWEEP_RELEASE_RE = re.compile(
+    r"stranded-claim sweep running as ([A-Za-z0-9_-]+)")
+
+
+def _is_sweep_release(h):
+    """True only for an IDENTIFIED stranded-sweep release: the text carries
+    the sweep's signature AND names this post's OWN author as the acting
+    agent — a release claiming to run 'as alpha' but authored by bravo gains
+    no cross-session privilege (g-115-15997 outcome 1)."""
+    if h.get("kind") != "release":
+        return False
+    text = h.get("text")
+    if not isinstance(text, str):
+        return False
+    m = _SWEEP_RELEASE_RE.search(text)
+    return bool(m) and m.group(1) == (h.get("author") or "")
+
+
+def _session_of(h):
+    """The post's session scope, or None for a session-LESS post (legacy or
+    foreign producer). An empty or whitespace-only session id is NOT a
+    session — a producer emitting "" must not get strict-session treatment
+    against a real session id."""
+    s = h.get("session_id")
+    if not isinstance(s, str):
+        return None
+    s = s.strip()
+    return s or None
+
+
 def supersede_released_claims(hits):
-    """Pure. Pair claim/release per AUTHOR and let the LATEST event win, so an
-    explicit release CLEARS that author's claim (g-115-3459).
+    """Pure. Pair claim/release and let the LATEST event win, so an explicit
+    release CLEARS the claim of the BODY that posted it (g-115-3459).
 
-    Before this, the probe only ever ACCUMULATED yield signal: it had no notion
-    of a release, so once any claim post existed race_risk was true forever, for
-    every agent, permanently — an abandoned claim became a permanent lien on the
-    goal. Measured cost on g-335-292 (2026-07-27): zeta claimed at 03:59/04:00
-    and RELEASED explicitly at 06:18; alpha and bravo yielded four times across
-    ~3h, and the probe still returned race_risk=true after both the release AND
-    a deadlock-break post had landed.
+    Pairing domain (g-115-15997): a release clears earlier claims by the SAME
+    AUTHOR, scoped to the RELEASING SESSION. A reducer and its worker Bodies
+    all post under ONE author name, and the old author-alone pairing let a
+    worker's release clear the reducer's LIVE claim — measured 2026-11-25 on
+    g-374-2526: msg-...-foxtrot-293 (claim, worker) + msg-...-foxtrot-306
+    (claim, reducer) + msg-...-foxtrot-310 (release, worker) → live=[310],
+    superseded=[293, 306]; the reducer's claim was the wrong casualty.
+    TWO releases keep the author-wide domain, because for them the
+    cross-session clear IS the point:
+      - a session-LESS post (legacy or foreign producer, no session_id);
+      - an IDENTIFIED stranded-claim sweep release (text signature
+        `_SWEEP_RELEASE_RE`, naming this post's own author as the acting
+        agent): the sweep posts from the SWEEPING session but clears the DEAD
+        HOLDER's claim — without this a dead Body's claim would be a permanent
+        board lien, the g-115-3459 problem this pairing exists to solve.
+    CLAIMS are never author-wide: only releases gain cross-session scope. A
+    sessioned release therefore clears only claims of its OWN session (a
+    session-less legacy claim survives a sessioned release — the conservative
+    direction, stated not glossed).
 
-    Only that author's OWN claims are superseded — a release by zeta cannot
-    clear a live claim by bravo. Fail-safe in both directions: an unparseable
-    timestamp on either side KEEPS the claim (a false yield is cheaper than a
-    missed race, the same posture as the g-115-2978 stale-cycle drop), and a
+    Fail-safe in both directions, unchanged: an unparseable timestamp on
+    either side KEEPS the claim (a false yield is cheaper than a missed race),
+    a claim at the SAME instant as the release is kept (strict <), and a
     release with no preceding claim is simply informational.
 
     Returns (live_hits, superseded_hits). Order within live_hits is preserved.
     """
-    latest_release = {}
+    # Release domains: (author, session-or-None, ts). None session ==
+    # author-wide (session-less post or identified sweep release).
+    release_domains = []
     for h in hits or []:
         if h.get("kind") != "release":
             continue
@@ -861,19 +924,32 @@ def supersede_released_claims(hits):
             when = parse_naive_iso(ts)
         except Exception:
             continue  # unparseable release cannot supersede anything
-        if author not in latest_release or when > latest_release[author]:
-            latest_release[author] = when
+        sid = _session_of(h)
+        if sid is None or _is_sweep_release(h):
+            release_domains.append((author, None, when))
+        else:
+            release_domains.append((author, sid, when))
 
     live, superseded = [], []
     for h in hits or []:
-        rel = latest_release.get(h.get("author") or "")
-        if h.get("kind") == "claim" and rel is not None:
-            try:
-                if parse_naive_iso(h.get("timestamp")) < rel:
-                    superseded.append(h)
-                    continue
-            except Exception:
-                pass  # unparseable claim timestamp → keep (conservative)
+        if h.get("kind") == "claim":
+            author = h.get("author") or ""
+            sid = _session_of(h)
+            rel_when = None
+            for (ra, rs, rts) in release_domains:
+                if ra != author:
+                    continue  # a release cannot clear another author's claim
+                if rs is not None and rs != sid:
+                    continue  # sessioned release: own session only
+                if rel_when is None or rts > rel_when:
+                    rel_when = rts
+            if rel_when is not None:
+                try:
+                    if parse_naive_iso(h.get("timestamp")) < rel_when:
+                        superseded.append(h)
+                        continue
+                except Exception:
+                    pass  # unparseable claim timestamp → keep (conservative)
         live.append(h)
     return live, superseded
 
@@ -1637,6 +1713,110 @@ def _gh_pr_hits(repo_dir, goal_id, timeout_s=15):
         return []
 
 
+# ── Owner-wide PR rail () ─────────────────────────────────────────
+# The per-repo `_gh_pr_hits` searches ONLY the repos its [:3] match-order cap
+# selected. A PR naming the goal in ANY other repo of the org is invisible to
+# that loop — the measured  miss: PR 842 (Ayoai-Environment-Server)
+# was open 17 minutes before the claim, never searched, the verdict read
+# GENUINELY-PENDING, and a duplicate PR 843 was built. ONE owner-wide
+# `gh search prs <goal-id> --owner <org>` call per distinct owner of the
+# matched repos closes that hole at org scope.
+
+_GH_OWNER_RE = re.compile(
+    r"(?:https?://|ssh://)?(?:[^@/]+@)?github\.com[/:](?P<owner>[A-Za-z0-9][A-Za-z0-9-]*)/",
+    re.IGNORECASE)
+
+
+def _gh_owner_from_remote(url):
+    """Pure. GitHub owner from a remote URL (https, ssh, or scp-style).
+    None for anything not clearly github.com — a non-GitHub remote simply
+    contributes no owner. Fail-open by construction."""
+    if not url:
+        return None
+    m = _GH_OWNER_RE.match(str(url).strip())
+    return m.group("owner") if m else None
+
+
+def _matched_repo_owners(matched_on_disk, timeout_s=10):
+    """[(name, path)] -> ordered, deduped GitHub owners via LOCAL
+    `git remote get-url origin` (no network). Empty when nothing resolved —
+    the owner rail then simply does not fire, which is the pre-rail behavior.
+    Fail-open per repo: an unresolvable remote contributes nothing."""
+    owners = []
+    for _n, p in matched_on_disk or ():
+        try:
+            out = subprocess.check_output(
+                ["git", "remote", "get-url", "origin"],
+                cwd=str(p), stderr=subprocess.DEVNULL, timeout=timeout_s,
+            ).decode("utf-8", "replace")
+        except Exception:
+            continue
+        owner = _gh_owner_from_remote(out)
+        if owner and owner not in owners:
+            owners.append(owner)
+    return owners
+
+
+def _gh_owner_search(goal_id, owner, timeout_s=25):
+    """(hits, degraded_reason | None) — ONE owner-wide `gh search prs` call.
+
+    Two deliberate strictness choices, both in the conservative direction
+    (fail toward doing the work, not toward stopping it):
+
+      * TITLE-only goal-id match. `gh search prs` matches title AND body, and
+        across a whole org the body match is noisy: goal ids are cited in
+        findings, retros and unrelated PR bodies constantly. An org-wide hit
+        whose TITLE does not carry the id is weak evidence of THIS goal's
+        work; admitting it would turn the rail into a false-race generator.
+        The measured misses (g-374-1236 PR 842/843) all carried the id in
+        the title, which is also the fleet's commit-subject convention.
+      * `--state` is NOT passed: gh search defaults to both open and closed,
+        and merged PRs come back with state normalized ("merged"), so one
+        call covers the whole space the per-repo `--state all` covers.
+
+    A failed, rate-limited, or unparseable search returns a NON-EMPTY
+    degraded_reason — never a silent []. "Ran and failed" must not read
+    byte-identical to "no PR" (guard-5271); the caller records it and the
+    verdict must then be read as INCOMPLETE, not negative."""
+    if not goal_id or not owner:
+        return [], None
+    try:
+        out = subprocess.check_output(
+            ["gh", "search", "prs", goal_id, "--owner", owner,
+             "--limit", "30",
+             "--json", "number,title,state,url,updatedAt,repository"],
+            stderr=subprocess.PIPE, timeout=timeout_s,
+        )
+    except subprocess.CalledProcessError as e:
+        msg = (e.stderr or b"").decode("utf-8", "replace").strip()
+        return [], f"gh search prs for owner '{owner}' failed: {msg[:200]}"
+    except Exception as e:
+        return [], f"gh search prs for owner '{owner}' errored: {e}"
+    try:
+        rows = json.loads(out.decode("utf-8", "replace") or "[]")
+    except Exception as e:
+        return [], (f"gh search prs for owner '{owner}' returned "
+                    f"unparseable JSON: {e}")
+    pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(goal_id)
+                     + r"(?![A-Za-z0-9])")
+    hits = []
+    for r in rows if isinstance(rows, list) else []:
+        title = str((r or {}).get("title") or "")
+        if not pat.search(title):
+            continue  # body-only mention: weak evidence, deliberately dropped
+        repo = (r.get("repository") or {})
+        hits.append({
+            "number": r.get("number"),
+            "title": title,
+            "state": r.get("state"),
+            "url": r.get("url"),
+            "updatedAt": r.get("updatedAt"),
+            "repository": (repo.get("nameWithOwner") if isinstance(repo, dict)
+                           else str(repo) or None),
+        })
+    return hits, None
+
+
 def _scan_product_repos(goal_id, surface_text, affected_paths, keywords,
                         since_hours, min_shared_keywords,
                         goal_recurring=False):
@@ -1652,7 +1832,7 @@ def _scan_product_repos(goal_id, surface_text, affected_paths, keywords,
     claim)."""
     empty = {"surfaces": [], "repos_scanned": [], "commits": [],
              "branch_hits": [], "pr_hits": [], "behind": [],
-             "behind_undeterminable": []}
+             "behind_undeterminable": [], "pr_scan_degraded": []}
     try:
         me = os.environ.get("MIND_AGENT", "")
         wp_entries = []
@@ -1677,7 +1857,12 @@ def _scan_product_repos(goal_id, surface_text, affected_paths, keywords,
             return empty
         result = {"surfaces": sorted(labels), "repos_scanned": [],
                   "commits": [], "branch_hits": [], "pr_hits": [],
-                  "behind": [], "behind_undeterminable": []}
+                  "behind": [], "behind_undeterminable": [],
+                  # : unconditional key on BOTH branches. An absent
+                  # key would make "owner rail ran and failed" read identically
+                  # to "owner rail never fired" (guard-5271) — the exact
+                  # ambiguity the per-repo `behind_undeterminable` fix removed.
+                  "pr_scan_degraded": []}
         # Network budget follows MATCH order (full-name first, then served
         # domain, then token family), not disk order — the live 2026-07-17
         # replay showed a token-family leak spending all 3 slots on
@@ -1757,6 +1942,49 @@ def _scan_product_repos(goal_id, surface_text, affected_paths, keywords,
                         if live:
                             entry["live_pr"] = live
                     result["pr_hits"].append(entry)
+        # Owner-wide PR rail (). The loop above is bounded to the
+        # [:3] match-order cap, so a PR naming the goal in ANY other repo of
+        # the org is invisible to it — the measured  miss (PR 842
+        # open 17 minutes before claim, verdict GENUINELY-PENDING, duplicate
+        # PR 843 built). ONE `gh search prs <goal-id> --owner <org>` call per
+        # DISTINCT owner of the matched repos closes that at org scope; the
+        # owner set comes from LOCAL remote URLs, so goals in repos with no
+        # GitHub remote simply skip the rail (pre-rail behavior). Budget: the
+        # rail adds at most one network call per distinct matched owner
+        # (in practice 1 — the fleet shares one org), on top of the existing
+        # <=3; it fires only when the per-repo rail could have fired.
+        if gh_ok and matched_on_disk:
+            seen_pr_keys = {
+                (e.get("repo"), str(e.get("number")))
+                for e in result["pr_hits"]
+            }
+            for owner in _matched_repo_owners(matched_on_disk):
+                hits, degraded = _gh_owner_search(goal_id, owner)
+                if degraded:
+                    result["pr_scan_degraded"].append(
+                        {"owner": owner, "reason": degraded})
+                    # A degraded owner scan means the pr_hits list may be
+                    # INCOMPLETE — the verdict built from it must not read as
+                    # a negative. Say so where the operator sees it (stderr),
+                    # not only in JSON an auditor might never open.
+                    print(
+                        f"[goal-pickup-coord] ADVISORY: owner-wide PR search "
+                        f"for owner '{owner}' DEGRADED — the PR rail is "
+                        f"INCOMPLETE; a clean product_pr_hits list does NOT "
+                        f"mean 'no PR' for this goal. Reason: {degraded}",
+                        file=sys.stderr,
+                    )
+                    continue
+                for h in hits:
+                    repo_full = h.get("repository") or ""
+                    repo_name = repo_full.split("/", 1)[-1] if repo_full else ""
+                    key = (repo_name, str(h.get("number")))
+                    if key in seen_pr_keys:
+                        continue  # already carried by the per-repo rail
+                    seen_pr_keys.add(key)
+                    result["pr_hits"].append(
+                        {"repo": repo_name or owner, **h,
+                         "via": "owner-wide"})
         for n, p in repos:
             commits = _git_log_commits_at(p, since_hours)
             if commits:
@@ -2169,6 +2397,24 @@ def classify_shipped(own_commits, pr_hits, branch_hits, external_surface,
                 "(live_pr on each hit) — a recorded green is a timestampless "
                 "fact about a moving target (guard-3034). Rebase/merge the PR "
                 "instead of opening a competing one.")
+    # Merged PRs are shipped evidence, exactly like a merged commit (g-115-
+    # 14146): the owner-wide rail sees PRs the per-repo loop never searched,
+    # and a PR that MERGED into any base is the strongest form of the
+    # already-shipped signal. Placed AFTER open_prs — an open PR is the more
+    # actionable stop (rebase instead of re-implement). `gh search prs`
+    # normalizes merged PRs to state "merged" (measured live on PR 842), so
+    # no commit-graph read is needed. CLOSED is deliberately NOT counted: a
+    # closed PR is ambiguous (merged-via-rebase-and-close, or abandoned), and
+    # the fail direction here is toward doing the work, not ending it.
+    merged_prs = [p for p in (pr_hits or [])
+                  if str(p.get("state", "")).upper() == "MERGED"]
+    if merged_prs:
+        return ("DONE-AND-MERGED",
+                "A PR carrying this goal's id MERGED. Read the merged PR "
+                "(and commit(s)) against this goal's verification outcomes "
+                "BEFORE closing: full coverage -> close on evidence, zero "
+                "code; a SUBSET -> leave in-progress and execute the "
+                "remainder.")
     if own_commits or branch_hits:
         return ("WORK-EXISTS-UNMERGED",
                 "Work naming this goal exists but nothing reached origin/main. "
@@ -2638,6 +2884,11 @@ def main():
         "product_repos_scanned": product["repos_scanned"],
         "product_branch_hits": product["branch_hits"],
         "product_pr_hits": product["pr_hits"],
+        # : the owner-wide rail's degraded scans, emitted on EVERY
+        # run ([] = every owner scan that ran completed cleanly, or the rail
+        # never fired). Without it a rate-limited search reads byte-identical
+        # to "no PR found" (guard-5271).
+        "product_pr_scan_degraded": product.get("pr_scan_degraded", []),
         "partner_in_flight": partner_in_flight,
         "recent_partners": partners,
         "advisory": advisory,
@@ -2721,6 +2972,15 @@ def main():
         # below was added to remove.
         print(f"  shipped_verdict={shipped_verdict} "
               f"(own_goal_commits={len(own_commits)}) — {shipped_obliges}")
+        # : a degraded owner-wide PR scan makes product_pr_hits
+        # INCOMPLETE, so the human line says so on EVERY run the rail failed —
+        # silence here would read as "no PR anywhere".
+        _degraded = product.get("pr_scan_degraded") or []
+        if _degraded:
+            print(f"  product_pr_scan DEGRADED for owner(s): "
+                  + ", ".join(d.get("owner", "?") for d in _degraded)
+                  + " — the PR rail is INCOMPLETE, not negative "
+                    "(see product_pr_scan_degraded in JSON)")
         if advisory:
             print("  " + advisory)
     else:

@@ -183,6 +183,9 @@ FIRE = {
     "exported variable": ("export R=acme/widget-service && gh pr merge 5 --repo $R", "merge", "widget-service"),
     "chained assignment": ("A=acme && B=$A/widget-service && gh pr merge 5 -R $B", "merge", "widget-service"),
     "variable in GH_REPO": ("R=acme/widget-service && GH_REPO=$R gh pr merge 5", "merge", "widget-service"),
+    "rest api merge": ("gh api repos/acme/widget-service/pulls/1/merge -X PUT", "merge", "widget-service"),
+    "rest api merge, method first": ("gh api --method=put /repos/acme/widget-service/pulls/1/merge -f merge_method=squash", "merge", "widget-service"),
+    "rest api merge of the checkout": ("gh api -XPUT repos/{owner}/{repo}/pulls/1/merge", "merge", ""),
     "census: slug variable": ('source x.sh && S=scratch/p125 && R=acme/widget-service && B=alpha/g-1 && '
                               'echo "== merging" && gh pr merge 415 --repo $R --squash --match-head-commit $HEAD '
                               '--subject "fix(g-1): x"', "merge", "widget-service"),
@@ -218,7 +221,8 @@ SILENT = [
     ("push delete refspec", "git push origin :main", "push main"),
     ("push tags only", "git push --tags", "push bare"),
     ("push to an unreadable variable (documented gap)", 'git push origin "$BR"', "push to a known variable"),
-    ("rest api merge (documented gap)", "gh api repos/acme/w/pulls/1/merge -X PUT", "plain"),
+    ("rest api question: is it merged", "gh api repos/acme/widget-service/pulls/1/merge", "rest api merge"),
+    ("rest api write that is no merge", "gh api repos/acme/widget-service/pulls/1/reviews -X PUT", "rest api merge"),
     ("unbalanced quote", 'echo "unbalanced gh pr merge 1', "plain"),
 ]
 
@@ -554,11 +558,104 @@ def test_malformed_input_fails_open_silently(tmp_path, label, kwargs):
     assert rc == 0 and out.strip() == "", (label, out[:200])
 
 
-def test_the_gate_never_denies(tmp_path):
+def test_a_hold_never_denies(tmp_path):
     for rc, doc in ((0, CLEAR_JSON), (3, HELD_JSON), (1, CLEAR_JSON)):
         world = make_world(tmp_path / ("w%d" % rc), rc=rc, doc=doc)
         _, out = run_gate("gh pr merge -R acme/widget-service 7", world=world)
         assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "allow"
+
+
+# ------------------------------------------------------------------ the turn check (): the one deny
+
+REFUSED = "refused: PR 7 has no turn.\nPost READY for this PR."
+MERGE = "gh pr merge -R acme/widget-service 7"
+
+
+@pytest.mark.parametrize("command,pr,slug", [
+    ("gh pr merge 12 --squash", "12", ""),
+    ("gh pr merge", "", ""),
+    ("gh pr merge --squash --match-head-commit abc123 12", "12", ""),
+    ("gh pr merge -t 'fix: x' --body 'a b' 12 -R acme/w", "12", "acme/w"),
+    ("GH_REPO=acme/w gh pr merge 12", "12", "acme/w"),
+    ("gh pr merge https://example.com/acme/w/pull/12", "https://example.com/acme/w/pull/12", ""),
+    ("N=12 && gh pr merge $N", "12", ""),
+    ('for N in 1 2; do gh pr merge "$N"; done', None, ""),
+    ("gh api -X PUT repos/acme/w/pulls/12/merge", "12", "acme/w"),
+    ("gh api -X PUT repos/{owner}/{repo}/pulls/12/merge", "12", ""),
+])
+def test_the_pr_and_the_repo_a_merge_names(command, pr, slug):
+    hit = P.find_hits(command, CWD)[0]
+    assert (hit.pr, hit.slug) == (pr, slug)
+
+
+def with_turn_checker(world, rc=1, out=REFUSED, marker=None, body=""):
+    """`world` with a turn checker that records its arguments in `marker`, prints `out` and exits `rc`."""
+    record = "open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % str(marker) if marker else ""
+    (world / "scripts" / "dev-turn-check.py").write_text("import sys, time\n%s%s\nprint(%r)\nsys.exit(%d)\n" % (record, body, out, rc), encoding="utf-8")
+    return world
+
+
+def assert_denied(out):
+    hso = json.loads(out)["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny", hso
+    reason = hso["permissionDecisionReason"]
+    assert reason.startswith("BLOCKED") and REFUSED in reason
+    return reason
+
+
+@pytest.mark.parametrize("with_checker", [True, False], ids=["with a hold checker", "without one"])
+def test_a_merge_whose_turn_has_not_come_is_denied_in_the_checkers_words(tmp_path, with_checker):
+    holds = tmp_path / "holds.txt"
+    world = with_turn_checker(make_world(tmp_path, marker=holds, with_checker=with_checker))
+    rc, out = run_gate(MERGE, world=world)
+    assert rc == 0
+    assert_denied(out)
+    assert not holds.exists(), "a merge that will not run needs no hold check"
+
+
+@pytest.mark.parametrize("label,rc,out", [
+    ("the turn is open", 0, "ok: PR 7 holds a turn"),
+    ("a merge the world does not order", 3, "not a DEV plane"),
+    ("undecided, whatever it prints", 2, REFUSED),
+    ("a crash, which also exits 1", 1, "Traceback"),
+])
+def test_only_a_check_that_ran_and_refused_denies(tmp_path, label, rc, out):
+    asked = tmp_path / "asked.txt"
+    assert_advisory(MERGE, world=with_turn_checker(make_world(tmp_path), rc=rc, out=out, marker=asked))
+    assert asked.exists(), "the silence proves nothing unless the checker ran"
+
+
+def test_a_turn_check_that_overruns_its_budget_is_no_refusal(tmp_path):
+    world = with_turn_checker(make_world(tmp_path), body="time.sleep(5)")
+    hit, started = P.find_hits(MERGE, CWD)[0], time.monotonic()
+    assert P.turn_refusal(str(world), str(PROJECT_ROOT), hit, "widget-service", 0.5) is None
+    assert time.monotonic() - started < 4
+    with_turn_checker(world)
+    assert P.turn_refusal(str(world), str(PROJECT_ROOT), hit, "widget-service", 30) == REFUSED
+
+
+def test_the_turn_checker_is_told_which_merge_this_is(tmp_path):
+    asked = tmp_path / "asked.txt"
+    world = with_turn_checker(make_world(tmp_path), marker=asked)
+    repo = make_repo(tmp_path / "work", origin="git@example.com:acme/Widget-Service.git")
+    run_gate(MERGE, world=world, cwd="/work/repo")
+    run_gate("gh pr merge --squash", world=world, cwd=repo)
+    assert asked.read_text().splitlines() == [
+        "--find-turn --repo widget-service --repo-path /work/repo --pr 7 --gh-repo acme/widget-service",
+        "--find-turn --repo Widget-Service --repo-path %s" % repo]
+
+
+def test_every_merge_in_a_command_is_put_to_the_turn_checker(tmp_path):
+    world = with_turn_checker(make_world(tmp_path), body="if 'first' in sys.argv: sys.exit(0)")
+    assert_denied(run_gate("gh pr merge 1 -R acme/first && gh pr merge 7 -R acme/second", world=world)[1])
+
+
+@pytest.mark.parametrize("command", ["git push origin main", 'gh pr merge "$N" -R acme/widget-service'], ids=["a push", "a PR it cannot read"])
+def test_what_has_no_readable_pr_is_never_denied(tmp_path, command):
+    asked = tmp_path / "asked.txt"
+    world = with_turn_checker(make_world(tmp_path), marker=asked)
+    assert_advisory(command, world=world, cwd=make_repo(tmp_path / "work", origin="git@example.com:acme/widget-service.git"))
+    assert not asked.exists()
 
 
 # ------------------------------------------------------------------ WRAPPER, invocation environment
@@ -594,6 +691,12 @@ def test_wrapper_advises_in_the_harness_environment(tmp_path):
     assert sentinel.exists(), "hook-fire sentinel not written"
 
 
+def test_wrapper_denies_in_the_harness_environment(tmp_path):
+    proc = run_wrapper(MERGE, world=with_turn_checker(make_world(tmp_path)))
+    assert proc.returncode == 0, proc.stderr
+    assert_denied(proc.stdout)
+
+
 def test_wrapper_is_silent_and_quick_on_an_ordinary_command():
     started = time.monotonic()
     proc = run_wrapper("ls -la")
@@ -623,8 +726,8 @@ def test_gate_is_wired_on_the_bash_matcher_with_a_grant_that_outlasts_the_check(
     """A gate that is not registered never runs, and every other test here would still pass."""
     wired = [h for h in _bash_hooks() if "merge-hold-advisory-gate.sh" in h.get("command", "")]
     assert len(wired) == 1, "merge-hold-advisory-gate.sh must be registered exactly once on PreToolUse[Bash]"
-    assert wired[0]["timeout"] >= P.CHECK_BUDGET_S + 5, (
-        "the harness kills a hook at its grant; the check's own budget must end well before that")
+    assert wired[0]["timeout"] >= P.TURN_BUDGET_S + P.CHECK_BUDGET_S + 5, (
+        "the harness kills a hook at its grant; the checks' own budgets must end well before that")
 
 
 def test_the_internal_budget_is_bounded_by_the_largest_the_grant_allows(monkeypatch):

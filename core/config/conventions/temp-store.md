@@ -486,6 +486,18 @@ review forever (guard-5329@ayoai-mind). History: before g-115-1727 the metric sa
 `.md`/`.json`; from then until 2026-10-05 it added ephemera suffixes with no age
 guard, counting files the purge would delete unreviewed.
 
+**Sidecar pairs are a separate count, not pressure.** A sidecar pair is a
+staged finding plus its sidecar marker, where the marker is named
+`<finding-stem>.SEND-WITH.md`, `<finding-stem>.SEND-WITH`,
+`<finding-stem>.DROPPED.md`, or `<finding-stem>.DROPPED` (a finding
+`a.b.md` pairs with `a.b.SEND-WITH.md` / `a.b.DROPPED.md`; a marker
+`a.b.SEND-WITH.md` pairs with the finding `a.b.md`). The pair is
+drainable by being sent, so `temp_decisions.pressure_counts` counts it in
+`send_queue_count` (one per pair) and excludes it from `pending` /
+`pressure_count`, the same treatment as `unclassified_count` and
+`dotfile_doc_count`: it is reported separately and never drives the
+warn / drain thresholds.
+
 The 120-minute in-flight guard protects an actively-written file — a running
 suite's log, a script still being edited — in all three places: it is not
 reviewed, not counted and not purged until it has been quiet for 120 minutes.

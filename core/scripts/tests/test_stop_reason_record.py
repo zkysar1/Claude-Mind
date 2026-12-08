@@ -64,6 +64,33 @@ class _Sender:
         return self.status, self.detail
 
 
+def test_sender_subprocess_carries_the_agent_name(tmp_path, monkeypatch):
+    """A SessionStart hook has no MIND_AGENT, and the transport chain refuses a
+    send without it, so the recorder must pass it to the sender (g-115-16723)."""
+    import types
+
+    import notification_routing_gate as nrg
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "email-send.sh").write_text("exit 0\n", encoding="utf-8")
+    monkeypatch.setattr(srr._paths, "WORLD_DIR", tmp_path)
+    monkeypatch.setattr(nrg, "decide_and_log", lambda *a, **k: ("send", "test", None))
+    monkeypatch.delenv("MIND_AGENT", raising=False)
+    sender_agents = []
+
+    def fake_run(cmd, **kwargs):
+        if "input" in kwargs:
+            env = kwargs.get("env")
+            sender_agents.append((env or {}).get("MIND_AGENT"))
+        return types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(srr.subprocess, "run", fake_run)
+    status, _ = srr._send_notification("testagent", "s", "b", lambda _m: None)
+
+    assert status == "sent"
+    assert sender_agents == ["testagent"]
+
+
 def _read(adir):
     return srr.parse_reason_file(
         (adir / "session" / srr.REASON_FILENAME).read_text(encoding="utf-8"))

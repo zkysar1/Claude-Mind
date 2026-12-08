@@ -126,6 +126,13 @@ from gates.aspiration_supply import (  # noqa: E402
     load_tree_keys as _supply_tree_keys,
     DEFAULT_CONFIG as _SUPPLY_DEFAULT_CONFIG,
 )
+# Outcome-ledger close gate: the ONE predicate every completion path calls
+# (complete, complete_intent, update_aspiration status=completed).
+from gates.outcome_proof import (  # noqa: E402
+    evaluate_close as _outcome_proof_close_eval,
+    GATE_ID as _OUTCOME_PROOF_GATE_ID,
+    OVERRIDE_HEADER as _OUTCOME_PROOF_HEADER,
+)
 from gates.operator_offload import evaluate as _operator_offload_eval  # noqa: E402
 from gates.uncommitted_work import evaluate as _uncommitted_work_eval  # noqa: E402
 from gates.uncommitted_work import refusal_body as _uncommitted_work_refusal  # noqa: E402
@@ -2404,6 +2411,7 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
         override_offload=eff_off,
         meta_dir=ctx.paths.meta,
         agent_name=ctx.paths.agent_name,
+        world_dir=ctx.paths.world,
     )
     if off_result.get("would_block"):
         return Response.json({
@@ -3531,14 +3539,17 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
         goal.setdefault("filed_by_agent", agent)
     # blocked_since auto-stamp on add: parity with add(ctx) (full-aspiration
     # add, ~L3186) and cmd_update_goal's blocked_by cascade. A goal added WITH
-    # blocked_by MUST carry blocked_since — otherwise goal-selector's
-    # dependency-timeout check reads the null timestamp as an EXPIRED
-    # dependency (fail-open) and the blocked goal leaks into the executable
-    # ranked list, where another agent may be handed a goal whose
-    # prerequisites have not run. Single-goal add was the one blocked_by-write
-    # path missing this stamp (observed: HTN decomposition children added with
-    # inline blocked_by surfaced as top-ranked executable while genuinely
-    # blocked). Applied outside the lock with the other no-file-state defaults.
+    # blocked_by MUST carry blocked_since: the stamp starts the dependency
+    # timeout clock. Since  goal-selector reads a null timestamp
+    # as blocked (fail-closed), so an unstamped goal never times out, even
+    # after every dependency has ended without completing. Before
+    #  the null read as an EXPIRED dependency (fail-open) and the
+    # blocked goal leaked into the executable ranked list, where another
+    # agent could be handed a goal whose prerequisites had not run.
+    # Single-goal add was the one blocked_by-write path missing this stamp
+    # (observed then: HTN decomposition children added with inline
+    # blocked_by surfaced as top-ranked executable while genuinely blocked).
+    # Applied outside the lock with the other no-file-state defaults.
     if goal.get("blocked_by") and not goal.get("blocked_since"):
         goal["blocked_since"] = datetime.now().isoformat(timespec="seconds")
 
@@ -6332,6 +6343,11 @@ def complete(ctx) -> "Response":  # type: ignore[name-defined]
     if bulk_override and raw_override_close is None:
         close_bulk_slots.append("override_supply_close")
     override_close = raw_override_close or bulk_override
+    # Outcome-ledger close gate: same precedence (per-gate header wins).
+    raw_override_proof = _header_override(ctx, _OUTCOME_PROOF_HEADER)
+    if bulk_override and raw_override_proof is None:
+        close_bulk_slots.append("override_outcome_proof")
+    override_proof = raw_override_proof or bulk_override
 
     agent = _agent_name(ctx)
     live_path, base_dir = _resolve_paths(ctx, source)
@@ -6481,6 +6497,20 @@ def complete(ctx) -> "Response":  # type: ignore[name-defined]
                 stamped["claimed_at"] = datetime.now().isoformat(timespec="seconds")
                 asp["needle_satisfaction"] = stamped
 
+            # Outcome-ledger close gate: an aspiration in proven_by of an OPEN
+            # outcome (world/knowledge/outcomes.yaml) may not close on goal count. force=true
+            # does NOT bypass; only the audited header or --override-all. The
+            # ledger queue match (): an agent-queue write never gates on
+            # a world-queue lane sharing the same bare asp id.
+            proof_result = _outcome_proof_close_eval(
+                asp_id, world_dir=ctx.paths.world, override=override_proof,
+                agent_name=ctx.paths.agent_name or "", meta_dir=ctx.paths.meta,
+                caller="aspirations_write.py:complete", session_id=_request_sid(ctx),
+                source=source)
+            if proof_result.get("would_block"):
+                return _outcome_unproven_response(proof_result)
+            warnings.extend(_outcome_proof_warnings(proof_result))
+
             # Maturity warning (advisory, not blocking)
             scope = asp.get("scope", "project")
             sessions_active = asp.get("sessions_active", 0)
@@ -6561,6 +6591,29 @@ def complete(ctx) -> "Response":  # type: ignore[name-defined]
         "aspiration": asp,
         "warnings": warnings if warnings else None,
     })
+
+
+def _outcome_unproven_response(proof_result: Dict[str, Any]) -> "Response":  # type: ignore[name-defined]
+    """400 body for an outcome-proof-close-gate refusal (three call sites)."""
+    from ..server import Response
+    return Response.json({
+        "error": "outcome_unproven",
+        "gate": _OUTCOME_PROOF_GATE_ID,
+        "message": proof_result.get("message"),
+        "remedy": proof_result.get("remedy"),
+        "gate_output": proof_result,
+    }, status=400)
+
+
+def _outcome_proof_warnings(proof_result: Dict[str, Any]) -> List[str]:
+    """Warnings a passing outcome-proof evaluation adds to the response."""
+    out = list(proof_result.get("warnings") or [])
+    if proof_result.get("override_applied"):
+        out.append(f"{_OUTCOME_PROOF_GATE_ID}: refusal overridden "
+                   f"({proof_result['override_applied']}) — open outcome(s): "
+                   + ", ".join(o.get("id") or "unreadable ledger"
+                               for o in proof_result.get("outcomes", [])))
+    return out
 
 
 _MAX_RECENT_COMPLETIONS = 50
@@ -6678,6 +6731,18 @@ def complete_intent(ctx) -> "Response":  # type: ignore[name-defined]
                     f"({close_result['override_applied']}) — failures: "
                     + ", ".join(f["check"] for f in close_result.get("failures", []))
                 )
+
+            # Outcome-ledger close gate, the same predicate as complete().
+            proof_result = _outcome_proof_close_eval(
+                asp_id, world_dir=ctx.paths.world,
+                override=(_header_override(ctx, _OUTCOME_PROOF_HEADER)
+                          or _header_override(ctx, "X-Mind-Override-All")),
+                agent_name=ctx.paths.agent_name or "", meta_dir=ctx.paths.meta,
+                caller="aspirations_write.py:complete_intent", session_id=_request_sid(ctx),
+                source=source)
+            if proof_result.get("would_block"):
+                return _outcome_unproven_response(proof_result)
+            warnings.extend(_outcome_proof_warnings(proof_result))
 
             # Stamp and persist
             intent_block = dict(intent_block)
@@ -7081,10 +7146,14 @@ def complete_by(ctx):
                 # pass through so the record's canary classification uses
                 # the same knob as the break test above)
                 if streak_broken:
+                    # A gate is a fire_when DICT, as every evaluator reads it. Clearing one
+                    # writes null (no write path removes a key), and a presence test kept
+                    # that goal's canary muted after its gate was gone.
+                    _fw = goal.get("fire_when")
                     _emit_streak_break_signal_daemon(
                         ctx, goal_id, interval, elapsed, asp.get("id"),
                         streak_mult=streak_mult,
-                        signal_gated=("fire_when" in goal))
+                        signal_gated=isinstance(_fw, dict) and "type" in _fw)
 
                 goal["status"] = "pending"
             else:
@@ -7274,6 +7343,24 @@ def retire(ctx) -> "Response":  # type: ignore[name-defined]
             rehome_err = _rehome_or_refuse(items, asp, asp_id, ctx, warnings, "retire")
             if rehome_err is not None:
                 return rehome_err
+
+            # Outcome-ledger close gate on retire (, finding
+            # alpha-fec-retire-path-bypasses-close-gate): retiring an
+            # aspiration that proves an OPEN outcome lane in this queue is a
+            # way out of the lane, so it is gated exactly like completion.
+            # force=true does NOT bypass; only the audited header or
+            # --override-all. Placed BEFORE the unfinished-goals disposition so
+            # a refused retire mutates nothing.
+            proof_result = _outcome_proof_close_eval(
+                asp_id, world_dir=ctx.paths.world,
+                override=(_header_override(ctx, _OUTCOME_PROOF_HEADER)
+                          or _header_override(ctx, "X-Mind-Override-All")),
+                agent_name=ctx.paths.agent_name or "", meta_dir=ctx.paths.meta,
+                caller="aspirations_write.py:retire", session_id=_request_sid(ctx),
+                source=source, action="retire")
+            if proof_result.get("would_block"):
+                return _outcome_unproven_response(proof_result)
+            warnings.extend(_outcome_proof_warnings(proof_result))
 
             unfinished = _find_unfinished_goals(asp)
             if unfinished:
@@ -11139,6 +11226,7 @@ def add(ctx) -> "Response":  # type: ignore[name-defined]
             override_offload=override_off,
             meta_dir=ctx.paths.meta,
             agent_name=ctx.paths.agent_name,
+            world_dir=ctx.paths.world,
         )
         if off_result.get("would_block"):
             return Response.json({
@@ -11493,6 +11581,7 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
 
     live_path, base_dir = _resolve_paths(ctx, source)
     agent = _agent_name(ctx)
+    proof_warnings: List[str] = []
 
     try:
         with file_locks.locked(live_path):
@@ -11503,6 +11592,25 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
                                       f"Aspiration {asp_id} not found")
 
             idx, asp = found
+
+            # Outcome-ledger close gate: a status=completed OR status=retired
+            # write through this generic writer is a close path too
+            # (gates/outcome_proof.py). Retiring a proving lane is a way out of
+            # the lane as much as completing it is (finding
+            # alpha-fec-retire-path-bypasses-close-gate, ).
+            if body.get("status") in ("completed", "retired") and asp.get("status") not in ("completed", "retired"):
+                proof_result = _outcome_proof_close_eval(
+                    asp_id, world_dir=ctx.paths.world,
+                    override=(_header_override(ctx, _OUTCOME_PROOF_HEADER)
+                              or _header_override(ctx, "X-Mind-Override-All")),
+                    agent_name=ctx.paths.agent_name or "", meta_dir=ctx.paths.meta,
+                    caller="aspirations_write.py:update_aspiration",
+                    session_id=_request_sid(ctx),
+                    source=source,
+                    action="retire" if body.get("status") == "retired" else "complete")
+                if proof_result.get("would_block"):
+                    return _outcome_unproven_response(proof_result)
+                proof_warnings.extend(_outcome_proof_warnings(proof_result))
 
             routed_new: List[str] = []
             if "goals" in body:
@@ -11559,12 +11667,15 @@ def update_aspiration(ctx) -> "Response":  # type: ignore[name-defined]
         return Response.error(500, "write_failed", str(e))
 
     resp: Dict[str, Any] = {"ok": True, "aspiration": asp}
+    _warnings: List[str] = list(proof_warnings)
     if routed_new:
-        resp["warnings"] = [
+        _warnings.append(
             f"update-aspiration: {len(routed_new)} new goal(s) ({', '.join(routed_new)}) "
             f"arrived through a whole-aspiration rewrite; they were routed by the intake "
             f"gate but skipped the origin-signal and duplication gates. File new goals "
-            f"with aspirations-add-goal.sh, the gated single-goal writer."]
+            f"with aspirations-add-goal.sh, the gated single-goal writer.")
+    if _warnings:
+        resp["warnings"] = _warnings
     return Response.json(resp)
 
 
@@ -11694,6 +11805,11 @@ _BATCH_INT_FIELDS = frozenset({
     "consecutive_routine", "consecutive_deep", "substantive_runs", "substantive_hits"})
 _BATCH_STR_FIELDS = frozenset({
     "last_outcome_origin", "last_substantive_at",
+    # The deliverable-verify verdict recurring-close.sh stamps on every close
+    # (). A plain string stamp: no gate and no cascade branch of
+    # update_goal names it, and it carries no dependent field. Registered in
+    # _goal_fields.GOAL_KNOWN_FIELDS alongside the writer.
+    "last_deliverable_verdict",
     # The stamps iteration-close.sh writes after the status commit, one update-goal
     # call (one whole-store rewrite) each today (). Admitted because no
     # gate or cascade branch of update_goal names them; the AST tripwire in

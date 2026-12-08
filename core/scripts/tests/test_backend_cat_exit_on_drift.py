@@ -236,3 +236,16 @@ def test_the_remedy_is_named_at_the_point_of_failure(src):
     assert "do NOT file an infra blocker" in src
     assert "mirror_put" in src
     assert "DESTROY the peer's content" in src
+
+
+def test_local_mirror_reads_go_through_long_path(src):
+    """A deep tree node passes Windows MAX_PATH. Read through its plain spelling,
+    head raised FileNotFoundError and printed "no local mirror file" (rc 4) for a
+    file that exists (measured 2026-12-06 on the desktop box). Every local read
+    takes the extended-length spelling; the store key keeps the plain path."""
+    assert "from _long_path import long_path" in src
+    assert "lst = long_path(resolved).stat()" in src
+    assert "hashlib.md5(long_path(resolved).read_bytes())" in src
+    assert "sys.stdout.buffer.write(long_path(resolved).read_bytes())" in src
+    plain = src.replace("long_path(resolved)", "")
+    assert "resolved.read_bytes()" not in plain and "resolved.stat()" not in plain

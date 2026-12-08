@@ -260,9 +260,12 @@ def _send_notification(agent: str, subject: str, body: str, log) -> tuple[str, s
         return "failed", f"cannot import _runtime_bash: {type(exc).__name__}: {exc}"
 
     try:
+        # The transport re-enters the notify dispatcher, which refuses a send
+        # with no MIND_AGENT; a SessionStart hook carries none ().
         sent = subprocess.run(
             bash_cmd(str(sender)), input=payload,
             capture_output=True, text=True, timeout=60,
+            env={**os.environ, "MIND_AGENT": agent},
         )
     except Exception as exc:  # noqa: BLE001
         return "failed", f"transport raised {type(exc).__name__}: {exc}"

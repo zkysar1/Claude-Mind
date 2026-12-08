@@ -463,6 +463,26 @@ def _post_board(message: str) -> bool:
         return False
 
 
+def _cadence_eval(current, last, cadence):
+    """Classify the cadence from its three inputs; reads nothing, writes nothing.
+
+    Returns (state, diff), state one of "due", "not_due", "failed_measurement"
+    (diff < 0 on a zero count: the count failed, see _count_completed_goals) or
+    "rebaseline" (diff < 0 on a real count: a stale watermark). _cadence_gate ACTS
+    on the state (it re-stamps on rebaseline); --cadence-status only REPORTS it.
+    """
+    if not isinstance(last, dict):
+        diff = min(current, cadence)
+        return ("due" if diff >= cadence else "not_due"), diff
+    last_count = int(last.get("goals_count_at_last_fire", 0) or 0)
+    diff = current - last_count
+    if last_count == 0:
+        diff = min(diff, cadence)
+    if diff < 0:
+        return ("failed_measurement" if current == 0 else "rebaseline"), diff
+    return ("due" if diff >= cadence else "not_due"), diff
+
+
 def _cadence_gate():
     """Return (fire, current, cfg, last). fire=True when the cadence crossed.
 
@@ -488,21 +508,17 @@ def _cadence_gate():
     current = _count_completed_goals()
     last = _wm_read(cfg["wm_slot"])
 
+    state, diff = _cadence_eval(current, last, cfg["goal_cadence"])
     if not isinstance(last, dict):
-        diff = min(current, cfg["goal_cadence"])
-        return diff >= cfg["goal_cadence"], current, cfg, None
+        return state == "due", current, cfg, None
 
     last_count = int(last.get("goals_count_at_last_fire", 0) or 0)
-    diff = current - last_count
-    if last_count == 0:
-        diff = min(diff, cfg["goal_cadence"])
-
-    if diff < 0:
-        if current == 0:
-            print(f"[guardrail-protocol-conflict] negative diff ({diff}) with "
-                  f"current=0 vs last={last_count} — FAILED MEASUREMENT, not a real "
-                  f"basis; noop WITHOUT re-stamp — retries next check", file=sys.stderr)
-            return False, current, cfg, last
+    if state == "failed_measurement":
+        print(f"[guardrail-protocol-conflict] negative diff ({diff}) with "
+              f"current=0 vs last={last_count} — FAILED MEASUREMENT, not a real "
+              f"basis; noop WITHOUT re-stamp — retries next check", file=sys.stderr)
+        return False, current, cfg, last
+    if state == "rebaseline":
         # STALE-WATERMARK HEAL (/ lineage). Without this the
         # gate cannot distinguish "not due" from "never again": a watermark above
         # the live count makes diff permanently negative, so --cadence exits 0
@@ -532,7 +548,7 @@ def _cadence_gate():
               f"to {current} — noop this iter")
         return False, current, cfg, last
 
-    return diff >= cfg["goal_cadence"], current, cfg, last
+    return state == "due", current, cfg, last
 
 
 def main(argv=None) -> int:
@@ -573,11 +589,39 @@ def main(argv=None) -> int:
         ),
     )
     ap.add_argument(
+        "--cadence-status",
+        action="store_true",
+        help=(
+            "print the cadence verdict as one JSON line and exit 0, writing nothing: "
+            "no scan, no board post, no WM re-stamp. A stale watermark is REPORTED as "
+            "state=rebaseline, not healed (only --cadence heals it). Takes precedence "
+            "over every other mode. For a work-present gate on the polling goal."
+        ),
+    )
+    ap.add_argument(
         "--post-board",
         action="store_true",
         help="post a findings-board message when novel conflicts exist",
     )
     args = ap.parse_args(argv)
+
+    if args.cadence_status:
+        cfg = _load_cadence_config()
+        current = _count_completed_goals()
+        last = _wm_read(cfg["wm_slot"])
+        state, diff = _cadence_eval(current, last, cfg["goal_cadence"])
+        print(json.dumps({
+            "state": state,
+            "due": state == "due",
+            "current": current,
+            "last_count": (int(last.get("goals_count_at_last_fire", 0) or 0)
+                           if isinstance(last, dict) else None),
+            "slot_set": isinstance(last, dict),
+            "diff": diff,
+            "goal_cadence": cfg["goal_cadence"],
+            "wm_slot": cfg["wm_slot"],
+        }))
+        return 0
 
     # Cadence gate FIRST — before any scanning work, so a noop costs one WM read
     # rather than a full 4k-guardrail x 93-file scan.

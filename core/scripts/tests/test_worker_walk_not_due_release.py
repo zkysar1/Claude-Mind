@@ -123,6 +123,58 @@ def test_an_entry_that_cannot_be_dated_is_skipped_never_counted():
         assert R.latest_not_due_release_at(bad, NOW) is None
 
 
+def _cmd_wait(after):
+    return {"id": "pc-w", "type": "command_succeeds",
+            "command": "bash core/scripts/board-read.sh --channel coordination --after %s --json | grep -q VERDICT" % after}
+
+
+def test_a_wait_anchored_after_the_release_lifts_the_hold():
+    """: a Body releases not-due and stores a wait for an event AFTER the release (a
+    review verdict, a CI result, a later time). The selector's own precondition check keeps the goal
+    out while that wait fails; once it passes, what the Body waited for has come, so the goal is
+    offered at once. Before the fix the hold ran to release + 12 h whatever the wait said."""
+    negs = [_neg("not-due", 1.0)]
+    for anchor in (_ts(1.0), _ts(0.5)):                    # at and after the release
+        assert R.latest_not_due_release_at(negs, NOW, preconditions=[_cmd_wait(anchor)]) is None, anchor
+        timed = {"id": "pc-t", "type": "after_time", "anchor": anchor, "delay_seconds": 600}
+        assert R.latest_not_due_release_at(negs, NOW, preconditions=[timed]) is None, anchor
+    eq = {"id": "pc-e", "type": "command_succeeds", "command": "x.sh --after=%sZ" % _ts(0.5)}
+    assert R.latest_not_due_release_at(negs, NOW, preconditions=[eq]) is None
+
+
+def test_a_wait_anchored_before_the_release_keeps_the_hold_the_spent_control():
+    """A wait anchored before the release could already pass when the Body found the goal not due,
+    so lifting on it re-admits a spent goal (13 of the 15 pass-now goals in g-378-17146's census).
+    It keeps the hold, as does a goal with no anchored wait (a PR-merge gate) or an unreadable one."""
+    negs = [_neg("not-due", 1.0)]
+    for pcs in ([_cmd_wait(_ts(1.5))],
+                [{"id": "pc-t", "type": "after_time", "anchor": _ts(3), "delay_seconds": 60}],
+                [{"id": "pc-pr", "type": "pr_merged", "repo": "r", "pr": 5}],
+                ["the review is in"],
+                [{"id": "pc-bad", "type": "command_succeeds", "command": "x.sh --after not-a-date"}],
+                [{"id": "pc-bad2", "type": "after_time", "anchor": "never"}],
+                [{"type": "command_succeeds", "command": 7}],
+                [], None, "junk"):
+        assert R.latest_not_due_release_at(negs, NOW, preconditions=pcs) == _ts(1.0), pcs
+
+
+def test_the_anchor_is_compared_with_the_newest_release():
+    """A wait anchored between two not-due releases was written for the older one, and the newer
+    release found the goal not due after it: the hold stays."""
+    negs = [_neg("not-due", 3.0), _neg("not-due", 1.0)]
+    assert R.latest_not_due_release_at(negs, NOW, preconditions=[_cmd_wait(_ts(2.0))]) == _ts(1.0)
+    assert R.latest_not_due_release_at(negs, NOW, preconditions=[_cmd_wait(_ts(0.5))]) is None
+
+
+def test_score_goal_passes_the_stored_waits_to_the_reader():
+    """The selector hands the goal's verification.preconditions to the reader ()."""
+    now = datetime.datetime.now()
+    goal = {"id": "g-x-6", "title": "t", "priority": "HIGH", "release_negatives": [_neg("not-due", 1.0, now=now)]}
+    assert _score(dict(goal))["not_due_release_at"] == _ts(1.0, now)
+    assert _score(dict(goal, verification={"preconditions": [_cmd_wait(_ts(1.5, now))]}))["not_due_release_at"] == _ts(1.0, now)
+    assert "not_due_release_at" not in _score(dict(goal, verification={"preconditions": [_cmd_wait(_ts(0.5, now))]}))
+
+
 # ─── 2. the emitter and the brief ──────────────────────────────────────────
 
 def test_score_goal_emits_not_due_release_at_only_for_a_recent_not_due_release():

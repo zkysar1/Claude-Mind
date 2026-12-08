@@ -74,8 +74,10 @@ argv to carry a flag, so they are bypassed by an ENV VAR and write to the same
 absent (nothing was slot-filled — there is exactly one gate). Reading a record
 with no `slots_filled` as malformed is the mistake to avoid; check `gate` first.
 Current members: `claim-sid-gate` (`MIND_CLAIM_ALLOW_NO_SID`, refuses sid-less
-world-goal claims — g-306-132-b) and `capability-route-gate` (cross-lane claim
-justification, passed as the `cross_lane` query param rather than an env var).
+world-goal claims — g-306-132-b), `capability-route-gate` (cross-lane claim
+justification, passed as the `cross_lane` query param rather than an env var) and
+`outcome-proof-close-gate` (`X-Mind-Override-Outcome-Proof` header from
+`--override-outcome-proof`; outcome-ledger.md).
 A daemon gate SHOULD fail open on its own dependency errors and log a
 distinguishable sentinel justification when it does, so a rash of
 gate-dependency failures is visible in this ledger rather than silent

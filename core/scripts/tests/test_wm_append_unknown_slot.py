@@ -188,6 +188,11 @@ def _scan_append_call_sites() -> dict:
             # rule files and conventions where a `.md` block IS the call site stay scanned.
             if "goal-note-archive" in f.parts:
                 continue
+            # : world audit-reports are agent-written narrative ("wm-append.sh and
+            # ..." in a README read as a call site for a slot named `and`), and every new
+            # report adds more. Scripts and conventions, where a call is real, stay scanned.
+            if "audit-reports" in f.parts:
+                continue
             scanned += 1
             try:
                 txt = f.read_text(encoding="utf-8", errors="replace")

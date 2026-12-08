@@ -656,6 +656,9 @@ IF yes:
        "procedure_name":"...","estimated_value":"...","description":"...",
        "type":"<utility|analytical>","encounter_log":[{...}]}
       EOF
+    # {next} = max over EVERY id in the PARSED file + 1: never the list length, never a
+    # captured print (guard-2159, guard-7990).
+    # Rationale (WHY this write shape): core/config/rationale/forge-gap-write.md
     # THE TRAP IS THE LEAF DOTPATH, NOT meta-set.sh (measured 2026-09-11,
     # g-115-9761). meta-set.sh DOES create a new gap when the index equals the
     # current length AND the value is the whole object (meta-yaml.py:450-455).
@@ -664,10 +667,6 @@ IF yes:
     # leaf calls errored cleanly (nothing partial) on this pass, because the
     # ELSE branch here described the fields to set without showing a command —
     # guard-2466's shape exactly, so both working commands are now written out.
-    # NOTE FOR THE NEXT EDITOR: `aspirations-spark` sq-008 (this lane's mirror,
-    # per the header rule) already carried the correct whole-object form at its
-    # lines 367/384. Read the sibling BEFORE diagnosing the tool — the fix was
-    # already written down one file over.
                       # type: REQUIRED (g-115-3131)
     # `type` gates the forge developmental bar — absent hands that decision to
     # a default instead of you. Per core/config/skill-gaps.yaml gap_types:
@@ -694,14 +693,21 @@ IF yes:
   # guard-4631 spool caveat applies to utilization-sidecar increments only.)
   IF meta-set.sh exit code != 0:
     Log the FULL stderr — do NOT print the FORGE GAP line.
-    Re-read via meta-read.sh; if the gap is genuinely absent, file
-    "Investigate: skill-gaps.yaml write failed — <error>" (HIGH, participants
-    [agent]), then continue (never block the pass on it).
+    IF stderr names duplicate_id or id_mismatch AND this is not the retry:
+      Nothing was written: the id or the slot is taken, never proof that your gap
+      landed (rb-3044). Recompute {next} and <len> from the PARSED file and write
+      the whole object ONCE more, through this same check.
+    ELSE:
+      Re-read via meta-read.sh; if the gap is genuinely absent, file
+      "Investigate: skill-gaps.yaml write failed — <error>" (HIGH, participants
+      [agent]), then continue (never block the pass on it).
   ELSE (rc == 0):
     # GATE THE VERDICT ON rc, NOT THE READ-BACK (g-115-3522). They answer
     # different questions; conflating them files a false HIGH goal on a write
     # that actually succeeded.
-    Bash: meta-read.sh skill-gaps.yaml → gap id present with a non-null `type`?
+    Bash: meta-read.sh skill-gaps.yaml, parsed by a script (guard-7990) → exactly one gap carries the id,
+    its procedure_name is yours, and `type` is non-null? (Id presence alone passes on
+    a colliding record, guard-2159.)
     PRESENT → print the FORGE GAP line. ABSENT → UNKNOWN, never "failed", and
     never the rc!=0 branch: rc=0 IS the write verdict, so print the line marked
     UNCONFIRMED and continue. Do NOT re-run the write — encounter_log is

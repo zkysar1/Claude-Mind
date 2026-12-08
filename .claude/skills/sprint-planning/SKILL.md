@@ -85,6 +85,11 @@ autonomous mode — it writes queue state.
    carries the first, net flow against target; detection latency, the
    owner-directive rank test, grooming coverage and the starvation alarm
    join it as their instruments ship.
+5. World ledger lines: a number this world tracks for itself, one line each
+   (g-370-12172). The hook is optional: no file, no lines.
+   Bash: source core/scripts/_paths.sh && { [ ! -f "$WORLD_PATH/scripts/sprint-ledger.sh" ] || bash "$WORLD_PATH/scripts/sprint-ledger.sh"; }
+   Keep each line VERBATIM for Phase 5 step 2. A line that says NOT READ is
+   published as printed.
 ```
 
 ## Phase 2: Fleet Vantage & Directive Check
@@ -275,8 +280,10 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
 
 2. Decisions board (required outcome of the recurring goal). The post OPENS
    with the FLOW LEDGER line from Phase 1 step 4, verbatim, as its first line
-   (the board's subject), then the dated plan:
+   (the board's subject), then step 5's world ledger lines, if any, then the
+   dated plan:
    Bash: printf '%s' "<the FLOW LEDGER line, verbatim>
+   <each world ledger line, verbatim>
 
    Sprint planning YYYY-MM-DD: <tallies + verdicts>
 
@@ -311,6 +318,7 @@ FOR each proposed change (canonical scripts ONLY — never edit stores):
 6. User-invoked sessions: optionally publish the plan as an artifact
    (utilitarian treatment; stats band, directive verdicts, what-changed,
    per-agent queues, needs-you list, risks, provenance).
+Bash: echo "sprint-planning phase complete"
 ```
 
 ## Phase 6: Self-Review (fresh eyes before signing off)

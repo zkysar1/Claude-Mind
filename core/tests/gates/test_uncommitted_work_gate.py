@@ -22,12 +22,14 @@ def _run_cli(repo: Path, goal_id: str, override: str | None,
              agent: str = "") -> dict:
     """Invoke the CLI wrapper as subprocess, return parsed JSON payload.
 
-    NOTE: world_dir is not parameterizable for the CLI test path — the CLI
-    resolves it via `os.environ["MIND_AGENT"]` + PROJECT_ROOT/<agent>/local-paths.conf,
-    which we can't safely inject without writing into the real PROJECT_ROOT.
-    CLI equivalence tests therefore always run with world_dir=None (no audit
-    log). Audit-log side-effect parity is covered by direct-module tests
-    that pass world_dir explicitly (see test_override_writes_audit_ledger).
+    The CLI resolves world_dir from MIND_WORLD, then from the agent's
+    local-paths.conf. This helper drops MIND_WORLD and the default agent has
+    no conf, so CLI equivalence tests always run with world_dir=None (no audit
+    log), whatever the launching shell exported: a shell that sourced
+    _paths.sh exports the live world, and the override test below would write
+    its row there. The ledger itself is covered by
+    test_override_writes_audit_ledger (module) and
+    test_cli_override_row_lands_in_the_ayoai_world (CLI).
     """
     args = [sys.executable, str(CLI),
             "--goal-id", goal_id,
@@ -36,6 +38,7 @@ def _run_cli(repo: Path, goal_id: str, override: str | None,
     if override is not None:
         args.extend(["--override", override])
     env = os.environ.copy()
+    env.pop("MIND_WORLD", None)
     env["MIND_AGENT"] = agent
     # BODY_ROLE is injected into every Bash call by the PreToolUse hook, so an
     # inherited env carries whatever role THIS box happens to be — which made
@@ -157,9 +160,8 @@ def test_override_real_justification_bypasses(dirty_framework_repo: Path):
 
 
 # ---------------------------------------------------------------------------
-# Override audit-log side effect — direct module call writes to ledger.
-# (CLI side-effect parity is harder to test cleanly because the CLI reads
-# local-paths.conf; we test the module's side effect directly.)
+# Override audit-log side effect — the module writes to the world it is
+# given; the CLI writes to the world MIND_WORLD names.
 # ---------------------------------------------------------------------------
 
 def test_override_writes_audit_ledger(dirty_framework_repo: Path,
@@ -222,6 +224,40 @@ def test_override_no_world_dir_fails_open(dirty_framework_repo: Path, capsys):
     assert payload["would_block"] is False
     captured = capsys.readouterr()
     assert "no WORLD_DIR" in captured.err
+
+
+def test_cli_override_row_lands_in_the_ayoai_world(dirty_framework_repo: Path,
+                                                    tmp_path: Path):
+    """The CLI writes its override row to the world MIND_WORLD names.
+
+    Every other world resolver reads MIND_WORLD first. This CLI read only the
+    agent's local-paths.conf, so a test that pointed MIND_WORLD at a tmp world
+    but bound a real agent wrote its row into the live ledger. The agent here
+    has no conf, so a CLI that ignores MIND_WORLD finds no world at all and
+    writes nothing, live or tmp.
+    """
+    world = tmp_path / "world"
+    world.mkdir()
+    env = os.environ.copy()
+    env.pop("BODY_ROLE", None)
+    env["MIND_WORLD"] = str(world)
+    env["MIND_AGENT"] = "no-such-agent-ledger-test"
+    env["STORAGE_BACKEND"] = "local"  # a tmp write must stay on disk (guard-955)
+    reason = "ledger placement probe"
+    proc = subprocess.run(
+        [sys.executable, str(CLI), "--goal-id", "g-ledger-1",
+         "--repo-path", str(dirty_framework_repo), "--output", "json",
+         "--override", reason],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["override_applied"] == reason
+    ledger = world / "uncommitted-work-overrides.jsonl"
+    assert ledger.is_file(), f"no row in the MIND_WORLD world: {proc.stderr}"
+    rows = [json.loads(l) for l in ledger.read_text(encoding="utf-8").splitlines()
+            if l.strip()]
+    assert [(r["goal_id"], r["justification"]) for r in rows] == [
+        ("g-ledger-1", reason)]
 
 
 # ---------------------------------------------------------------------------

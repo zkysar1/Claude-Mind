@@ -216,6 +216,46 @@ def assert_type_preserved(prev, value, string_flag, dotpath):
         sys.exit(1)
 
 
+def refuse_duplicate_id(arr, item, dotpath):
+    """Exit 1, writing nothing, when `item` carries an `id` that an element of `arr` holds.
+
+    An id-keyed list (skill-gaps.yaml gaps[]) has no allocator: the caller supplies the
+    id. A colliding append used to be accepted silently: on 2026-12-06 it was folded into
+    the existing record (its lists unioned, its scalars kept), and an id-presence
+    read-back passes on the colliding record (guard-2159). Items without an `id`
+    (roi_history rows), or with a null one, are not checked.
+    """
+    if not isinstance(item, dict) or item.get("id") is None:
+        return
+    for i, el in enumerate(arr):
+        if isinstance(el, dict) and el.get("id") == item["id"]:
+            print(f"ERROR: duplicate_id: '{dotpath}' already holds id {item['id']!r} at "
+                  f"index {i}; nothing written. Take max over every id in the list + 1 "
+                  f"(guard-2159).", file=sys.stderr)
+            sys.exit(1)
+
+
+def refuse_id_overwrite(old, value, dotpath):
+    """Exit 1, writing nothing, when a positional set would replace a list record that
+    carries one id with a record that carries another.
+
+    gaps[<len>] appends only while <len> is the list's true length. A <len> read before a
+    peer's append, or counted from a truncated capture, names an index that already holds
+    another record, and the set replaced it whole at rc 0 (guard-4739). A value with the
+    record's own id, or a record or value without an id, is not checked.
+    """
+    if not (isinstance(old, dict) and isinstance(value, dict)):
+        return
+    old_id, new_id = old.get("id"), value.get("id")
+    if old_id is None or new_id is None or old_id == new_id:
+        return
+    print(f"ERROR: id_mismatch: '{dotpath}' holds id {old_id!r}; a value with id "
+          f"{new_id!r} would replace it. Nothing written. To add a record, write at the "
+          f"list's true length (guard-4739); to restore a record a stale write replaced, "
+          f"use meta-set.sh --repair with a --reason.", file=sys.stderr)
+    sys.exit(1)
+
+
 def load_bounds():
     """Load strategy_schemas from core/config/meta.yaml for bounds validation."""
     meta_config = CONFIG_DIR / "meta.yaml"
@@ -460,8 +500,11 @@ def cmd_set(args):
     # `meta-set.sh <file> 'gaps[N]' '<json>'` extend a list (the real
     # list-overlay behavior the orphan-key bug faked), .
     if isinstance(parent, list) and isinstance(key, int) and key == len(parent):
+        refuse_duplicate_id(parent, value, args.dotpath)
         parent.append(value)
     else:
+        if isinstance(parent, list):
+            refuse_id_overwrite(old_value, value, args.dotpath)
         parent[key] = value
     write_yaml(path, data)
 
@@ -488,21 +531,28 @@ def cmd_append(args):
         print("Error: expected JSON on stdin (not a terminal)", file=sys.stderr)
         sys.exit(1)
     path = resolve_path(args.file)
-    data = read_yaml(path)
-
     raw = sys.stdin.read().strip()
     item = json.loads(raw)
 
-    parent, key = navigate(data, args.dotpath)
-    arr = parent.get(key) if isinstance(parent, dict) else parent[key]
-    if arr is None:
-        parent[key] = []
-        arr = parent[key]
-    if not isinstance(arr, list):
-        print(f"ERROR: Field '{args.dotpath}' is {type(arr).__name__}, not a list", file=sys.stderr)
-        sys.exit(1)
-    arr.append(item)
-    write_yaml(path, data)
+    # Read, check and write inside ONE lock. A read_yaml before a write_yaml left a
+    # window in which a peer's append landed and was then overwritten, and the
+    # duplicate check ran on the stale list (2026-12-06 review). Shared meta lists
+    # have many writers.
+    def _append(data):
+        parent, key = navigate(data, args.dotpath)
+        arr = parent.get(key) if isinstance(parent, dict) else parent[key]
+        if arr is None:
+            parent[key] = []
+            arr = parent[key]
+        if not isinstance(arr, list):
+            print(f"ERROR: Field '{args.dotpath}' is {type(arr).__name__}, not a list", file=sys.stderr)
+            sys.exit(1)
+        refuse_duplicate_id(arr, item, args.dotpath)
+        arr.append(item)
+        return data
+
+    from _fileops import locked_modify_yaml
+    locked_modify_yaml(path, _append)
 
 
 def cmd_log(args):

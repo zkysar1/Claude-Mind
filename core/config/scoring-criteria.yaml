@@ -240,5 +240,8 @@ pending_audit:
   - id: directive_boost
     reads: "world/board/coordination.jsonl (cross-agent priority directives)"
 
+  - id: outcome_alignment
+    reads: "world/knowledge/outcomes.yaml (outcome ledger: proven_by / gates lanes of OPEN outcomes), keyed by the goal's aspiration id"
+
   - id: exploration_noise
     reads: "RNG (no field reads)"

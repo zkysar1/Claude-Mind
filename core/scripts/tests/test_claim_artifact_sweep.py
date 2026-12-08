@@ -365,6 +365,18 @@ def test_tree_index_surface_finds_a_stale_index_summary(tmp_world):
     assert gone["verdict"] == "UNREADABLE_SURFACES"
 
 
+def test_an_index_with_no_nodes_mapping_reads_unreadable_not_clean(tmp_world):
+    """2026-12-06: a parseable index whose nodes were empty, null, absent or a list
+    scanned 0 with no error, so a sweep could end CLEAN with the surface unmeasured.
+    Every real tree index carries a nodes mapping, so that read failed."""
+    world, _ = tmp_world
+    index = world / "knowledge" / "tree" / "_tree.yaml"
+    for body in ("nodes: []\n", "nodes: {}\n", "nodes:\n", "tree:\n  sys: {}\n", "nodes: [sys]\n"):
+        index.write_text(body, encoding="utf-8")
+        res = mod.sweep(TOKENS, min_tokens=2)
+        assert "tree_index" in res["unreadable_surfaces"], (body, res["coverage"]["tree_index"])
+
+
 def _tree_verdict(world, body):
     (world / "knowledge" / "tree" / "sys" / "node.md").write_text(body, encoding="utf-8")
     res = mod.sweep(TOKENS, min_tokens=2)

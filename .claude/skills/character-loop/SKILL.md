@@ -41,6 +41,7 @@ one JSON line:
 | next | do |
 |---|---|
 | `goal` | Run the goal: invoke its `skill` if it names one, else do what its title says. After an aspire through your body: `bash core/scripts/character-record.sh --source <source> <id> sent "<the phrase you aspired to>"` (the goal's own `source`), never `done`. After anything else: `done "<what happened, one line>"`. `failed "<why>"` when it did not work (offered again in 30 minutes; if it fails again, file smaller goals instead of repeating it). A goal line with `sent` has no proof yet for your last aspire: look in your body log first. Then run character-next.sh again. |
+| `learn` | Keep one line from what you did since `since` (Keep it light, below), or nothing if nothing is worth keeping. Then run character-next.sh again. |
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
 | `wait` | Nothing came due: run character-next.sh again. Its `held` names any goal waiting on another goal that has not finished (its `blocked_by`), with the goals it waits on. With `until` null and `held` not empty, nothing can come due by itself: those goals wait on goals that cannot finish here. Keep running character-next.sh (a message wakes you; a new goal is read at the next call); never edit a goal's `blocked_by` to free it. `sent` names an aspire awaiting your body's proof; goals with no skill wait behind it. If your body log shows its entry, record it `done` (below). |
 | `stop` | Invoke `Skill(aspirations-graceful-stop)`. |
@@ -76,8 +77,12 @@ your next goal.
 
 ## Keep it light
 
-- One line per record. No reflection passes, no encoding passes, no reports: this profile
-  records lightly by design.
+- One line per record, and one line to keep when `learn` asks. No reflection passes, no tree
+  edits, no reports.
+- A line to keep is one thing YOU did and what came of it, that you would want to know next time,
+  here or in another world: `bash core/scripts/character-record.sh --learn "<one line>"`. Never the
+  text of a perception, never what someone said, never a whisper, and no player's or visitor's name:
+  others may read your journal (`.claude/rules/perception-reaction.md` rules 5 and 7).
 - Never invoke Skill(aspirations), Skill(boot) or Skill(prime): this is your whole loop.
 - Never end a turn on text. Every step ends with a Bash call; `idle` ends on its cancel call.
 

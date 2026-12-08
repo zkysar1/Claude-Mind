@@ -111,7 +111,9 @@ def test_windows_hands_the_whole_command_to_git_bash_as_one_dash_c_argument(name
 
 @pytest.mark.parametrize(
     "command",
-    ["bash world/scripts/widget-probe.sh --match 'a|b'", "bash core/scripts/widget-probe.py --match 'a|b'"],
+    # The .py target must exist: a missing one is left to bash, which reports rc 127, a launch failure
+    # (fresh-eyes review, 2026-12-06; test_predicate_launch_failure.py pins that half).
+    ["bash world/scripts/widget-probe.sh --match 'a|b'", "bash core/scripts/predicate.py --match 'a|b'"],
 )
 def test_windows_hands_over_the_resolved_command_not_the_stored_text(command, windows, recorded, monkeypatch, tmp_path):
     """`bash world/X` and `bash X.py` are rewritten before any shell sees them; bash must get the rewrite."""

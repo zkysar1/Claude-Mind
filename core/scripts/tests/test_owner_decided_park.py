@@ -301,11 +301,13 @@ def test_park_survives_a_leg_one_scan_exception(tmp_path):
                 "--world-aspirations", str(wq), "--no-board"]
     mod.main()
 
-    assert sent, "the digest should still send for the genuine ask"
-    assert sent[0] == ["g-ask"], (
-        "with leg 1 broken, the park must STILL be suppressed — it was admitted "
-        "through the second leg with deliberate=False, so only a goal-shaped "
-        "predicate can catch it. Got: %r" % (sent[0],))
+    #  (guard-2081): a source whose leg-1 scan failed is skipped in leg 2
+    # too, so the population is voided rather than half-read and no digest names
+    # either goal. The invariant that matters here is that the park never reaches
+    # an owner digest through the second leg.
+    assert all("g-park" not in batch for batch in sent), (
+        "with leg 1 broken, the park must NEVER be delivered — leg 2 would admit "
+        "it with deliberate=False. Got: %r" % (sent,))
 
 
 # ═══ one predicate, two consumers ══════════════════════════════════════════

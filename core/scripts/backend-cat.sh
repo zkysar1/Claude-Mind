@@ -102,6 +102,7 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(newline="\n")
 
 from storage_backend import get_backend
+from _long_path import long_path  # guard-507: local file I/O only, never the key
 
 sub = os.environ["BC_SUB"]
 raw = os.environ["BC_PATH"]
@@ -179,7 +180,7 @@ if sub == "cat":
         if fresh:
             sys.stdout.buffer.write(b.read_authoritative_bytes(resolved))
         else:
-            sys.stdout.buffer.write(resolved.read_bytes())
+            sys.stdout.buffer.write(long_path(resolved).read_bytes())
     except FileNotFoundError:
         where = f"{b.name} store" if fresh else "local mirror"
         sys.exit(f"backend-cat: not found in {where}: {resolved}")
@@ -227,8 +228,11 @@ elif sub == "head":
         drift_rc = 0          # drift is unrepresentable here, not merely absent
     else:
         try:
-            lst = resolved.stat()
-            local_md5 = hashlib.md5(resolved.read_bytes()).hexdigest()
+            # long_path: a deep tree node passes Windows MAX_PATH, and the plain
+            # spelling raised FileNotFoundError, printing "no local mirror file"
+            # for a file that exists (desktop box, 2026-12-06).
+            lst = long_path(resolved).stat()
+            local_md5 = hashlib.md5(long_path(resolved).read_bytes()).hexdigest()
             etag = st.version.strip('"')
             #  / : a TRANSPORT-ENCODED object (gzip at rest —
             # _owncloud_codec.DEFAULT_ALLOWLIST) carries an ETag over the

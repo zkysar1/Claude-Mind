@@ -41,6 +41,13 @@ A goal held only by a closed time gate is left untouched and counted `waiting`;
 its other gates are evaluated once the time gate opens. An `after_time` gate the
 evaluator cannot read (bad anchor) is not a known unlock and keeps the shelve.
 
+Launch failures (fresh-eyes review, 2026-12-06): a gate whose command could not
+launch (rc 126/127: a missing script or interpreter) measured nothing. A shelve
+would stamp a fresh lastAchievedAt every interval, so a goal that never runs
+would read as kept. Such a goal is left untouched and counted `unmeasured`, so
+it stays overdue where the starvation checks can see it until the gate is fixed.
+A gate that ran and failed still shelves.
+
 Usage:
     py core/scripts/recurring-precondition-sweep.py [--dry-run]
 
@@ -200,6 +207,7 @@ def main() -> int:
     skipped = 0
     ineligible = 0
     waiting = 0
+    unmeasured = 0
     now_iso = datetime.now().replace(microsecond=0).isoformat()
 
     for source, path in _source_paths():
@@ -276,6 +284,15 @@ def main() -> int:
             if not failed:
                 continue  # all gates pass; let the goal fire normally
             goal_id = g.get("id", "<unknown>")
+            if getattr(failed[0], "launch_failed", False):
+                unmeasured += 1  # nothing was measured: no shelve (module docstring, Launch failures)
+                print(
+                    f"[precondition-sweep] {('DRY-RUN ' if args.dry_run else '')}"
+                    f"unmeasured {goal_id} ({source}): precondition "
+                    f"{failed[0].predicate_id or failed[0].type} could not launch "
+                    f"({failed[0].reason}); not shelved, clock untouched"
+                )
+                continue
             # Distinguish gate type in the log AND in the durable shelve trace
             # below. Resolved by IDENTITY — the FIRE_WHEN_PID sentinel stamped
             # onto the fire_when copy above — NOT by predicate type. The prior
@@ -342,11 +359,12 @@ def main() -> int:
             else:
                 skipped += 1
 
-    if advanced == 0 and skipped == 0 and ineligible == 0 and waiting == 0:
+    if advanced == 0 and skipped == 0 and ineligible == 0 and waiting == 0 and unmeasured == 0:
         print("[precondition-sweep] no recurring goals with failing preconditions past their time gate")
     else:
         extra = f" ineligible={ineligible}" if ineligible else ""
         extra += f" waiting={waiting}" if waiting else ""
+        extra += f" unmeasured={unmeasured}" if unmeasured else ""
         print(f"[precondition-sweep] advanced={advanced} skipped_on_error={skipped}{extra}")
     return 0
 

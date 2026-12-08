@@ -73,7 +73,7 @@ MAKEUP_AXES = (
     "evidence_backing", "context_coherence", "skill_affinity",
     "directive_boost", "handoff_bonus", "per_goal_saturation",
     "user_signal_boost", "cross_aspiration_support", "co_invest_alignment",
-    "deferred_readiness", "recurring_saturation",
+    "deferred_readiness", "recurring_saturation", "outcome_alignment",
 )
 
 # --- Per-axis domain maxima (scale raw input to a known domain before curve) -

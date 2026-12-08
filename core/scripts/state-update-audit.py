@@ -296,6 +296,33 @@ def cmd_velocity(args):
     if args.goal and not close_key:
         impk_flags.append("impk_close_key_underivable")
 
+    # A/A noise check (2026-12-02): feed the same learning_value to any active
+    # meta experiment. Before this, nothing wrote experiment samples, so every
+    # resolve saw zero samples and came back inconclusive with delta 0. Only on
+    # a snapshot that landed (rc 0, not a suppressed duplicate), so one goal
+    # counts once; the endpoint also skips a goal id it has already recorded.
+    # Fail-open and informational, like the flags above: an experiment problem
+    # must never fail a goal close.
+    if (impk_rc == 0 and args.goal
+            and "impk_duplicate_suppressed" not in impk_flags):
+        exp_out, _exp_err, exp_rc = _run([
+            "meta-experiment.sh", "record",
+            "--learning-value", str(lv), "--goal-id", args.goal,
+            # close_key, not the bare goal id: a recurring goal closes many
+            # times and each close is a real sample (see _close_key).
+            "--close-key", close_key or args.goal,
+        ])
+        if exp_rc != 0:
+            impk_flags.append("experiment_record_failed")
+        else:
+            try:
+                rec = json.loads(exp_out or "{}")
+                if rec.get("status") == "recorded" and rec.get("recorded"):
+                    if any("phase" in r for r in rec["recorded"]):
+                        impk_flags.append("experiment_sample_recorded")
+            except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
+                pass
+
     return {
         "subcommand": "velocity",
         "summary": f"velocity: learning_value={lv} (tree={int(args.tree_updated)},"

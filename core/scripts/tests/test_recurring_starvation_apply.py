@@ -114,7 +114,7 @@ def _stub_filer(monkeypatch, fail_ids=()):
 
 def _run(monkeypatch, capsys, rows, argv_extra):
     """Invoke the REAL main() over `rows`; return its parsed JSON verdict."""
-    monkeypatch.setattr(rsc, "scan", lambda mult, breaks=None: (rows, {}))
+    monkeypatch.setattr(rsc, "scan", lambda mult, breaks=None, **kw: (rows, {}))
     monkeypatch.setattr(
         sys, "argv",
         ["recurring-starvation-check.py", "--output", "json"] + argv_extra)

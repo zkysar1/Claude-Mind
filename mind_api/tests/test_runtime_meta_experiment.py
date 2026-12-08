@@ -411,3 +411,268 @@ def test_list_does_not_flag_a_fresh_zero_sample_experiment(running_daemon):
     assert payload["count"] == 1
     assert "stuck" not in payload, payload
     assert "stuck_count" not in payload, payload
+
+
+# ---------------------------------------------------------------------------
+# A/A noise check (2026-12-02): record, noise-aware resolve, create --aa.
+# Every case runs on BOTH twins (CLI core/scripts/meta-experiment.py and the
+# daemon handler) and pins byte-identical stdout and written YAML.
+# ---------------------------------------------------------------------------
+
+# Means 0.5 vs 0.65 (delta +0.15). Sample variances 0.0333 and 0.0567, so the
+# pooled SE is 0.15. With 4 + 4 samples the gap over its SE follows Student's t
+# at about 5.6 Welch degrees of freedom, so the margin is t(0.975, 5.62) * 0.15
+# = 0.373 (1.96 * 0.15 = 0.294 before 2026-12-05). The old fixed 0.05 gate would
+# ADOPT this; the noise-aware gate calls it inconclusive.
+_NOISY = {"baseline": [0.3, 0.7, 0.4, 0.6], "variant": [0.5, 0.9, 0.4, 0.8]}
+
+
+def _exp(metrics, kind=None, phase="baseline", total=0):
+    e = {
+        "id": "exp-meta-001", "created": "2026-05-01T00:00:00",
+        "strategy_file": "goal-selection-strategy.yaml", "field": "weights.novelty_bonus",
+        "baseline_value": 1.0, "variant_value": 1.0 if kind == "aa" else 1.5,
+        "status": "active", "phase": phase, "total_goals": total,
+        "metrics": {"baseline": list(metrics["baseline"]),
+                    "variant": list(metrics["variant"])},
+    }
+    if kind:
+        e["kind"] = kind
+    return e
+
+
+def _both_resolve(tmp_path, exp):
+    from mind_api.src.meta import meta_experiment
+    cli_meta, cli_agent = _setup(tmp_path, "cli")
+    dmn_meta, dmn_agent = _setup(tmp_path, "dmn")
+    _seed_active(cli_meta, [dict(exp)])
+    _seed_active(dmn_meta, [dict(exp)])
+    cli_out = _run_cli(cli_meta, cli_agent, ["resolve", "--id", exp["id"]]).stdout
+    resp = meta_experiment.resolve(_FakeCtx(
+        dmn_meta, dmn_agent, body=json.dumps({"id": exp["id"]}).encode("utf-8")))
+    assert resp.status == 200
+    assert resp.body.decode("utf-8") == cli_out
+    for fname in ("active-experiments.yaml", "completed-experiments.yaml"):
+        cli_y = (cli_meta / "experiments" / fname).read_text(encoding="utf-8")
+        dmn_y = (dmn_meta / "experiments" / fname).read_text(encoding="utf-8")
+        assert _norm(dmn_y) == _norm(cli_y), fname
+    return json.loads(cli_out)
+
+
+@pytest.mark.skipif(not EXP_PY.exists(), reason="core/scripts/meta-experiment.py missing")
+class TestNoiseAwareGate:
+    def test_noisy_gap_is_inconclusive_not_adopted(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp(_NOISY))
+        assert out["delta"] == 0.15
+        assert out["se"] == 0.15
+        assert out["margin"] == pytest.approx(0.3731, abs=1e-4)
+        assert out["outcome"] == "inconclusive"
+        assert "reason" not in out
+
+    def test_clear_gap_is_still_adopted(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp(
+            {"baseline": [0.40, 0.42, 0.38, 0.41], "variant": [0.80, 0.82, 0.79, 0.81]}))
+        assert out["outcome"] == "adopted"
+        assert out["delta"] > out["margin"]
+
+    def test_zero_samples_says_insufficient_data(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp({"baseline": [], "variant": []}))
+        assert out["outcome"] == "inconclusive"
+        assert out["reason"] == "insufficient_data"
+        assert out["se"] is None and out["margin"] == 0.05
+
+    def test_aa_inside_noise_and_old_gate_would_have_adopted(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp(_NOISY, kind="aa"))
+        assert out["outcome"] == "aa_within_noise"
+        assert out["fixed_gate_outcome"] == "adopted"  # the false adoption the A/A run exposes
+
+    def test_aa_gap_past_margin_is_a_false_signal(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp(
+            {"baseline": [0.40, 0.42, 0.38, 0.41], "variant": [0.80, 0.82, 0.79, 0.81]},
+            kind="aa"))
+        assert out["outcome"] == "aa_false_signal"
+
+
+# Five goals per arm, equal spread (sample SD 0.114 each), delta +0.15. The SE is
+# 0.0721; 1.96 * SE = 0.141 would call the gap real, but at 8 degrees of freedom
+# the 2.5% tail is t = 2.306, margin 0.166, so the gap is inside the noise.
+_FIVE_EACH = {"baseline": [0.2, 0.4, 0.3, 0.5, 0.4],
+              "variant": [0.35, 0.55, 0.45, 0.65, 0.55]}
+
+
+def _crit_twins():
+    """Both twins' _noise_crit, loaded without importing the CLI's path module."""
+    import ast
+    import math
+    from mind_api.src.meta import meta_experiment
+    tree = ast.parse(EXP_PY.read_text(encoding="utf-8"))
+    ns = {"math": math}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ("_betainc", "_noise_crit", "_welch_df"):
+            exec(compile(ast.Module([node], []), str(EXP_PY), "exec"), ns)
+    return ns, meta_experiment
+
+
+@pytest.mark.skipif(not EXP_PY.exists(), reason="core/scripts/meta-experiment.py missing")
+class TestSmallSampleMargin:
+    """noise_z names a confidence; with few goals the margin must be Student's t at that tail."""
+
+    def test_crit_matches_the_t_table_in_both_twins(self):
+        cli, dmn = _crit_twins()
+        for df, table in [(1, 12.706), (2, 4.303), (5, 2.571), (8, 2.306), (30, 2.042), (120, 1.980)]:
+            assert cli["_noise_crit"](1.96, df) == pytest.approx(table, abs=2e-3), df
+            assert dmn._noise_crit(1.96, df) == pytest.approx(table, abs=2e-3), df
+        assert cli["_noise_crit"](1.96, None) == 1.96
+        assert dmn._noise_crit(1.96, None) == 1.96
+        assert cli["_noise_crit"](1.96, 1e7) == pytest.approx(1.96, abs=1e-3)
+
+    def test_welch_df_and_flat_arms(self):
+        cli, dmn = _crit_twins()
+        for twin in (cli["_welch_df"], dmn._welch_df):
+            assert twin(0.013, 5, 0.013, 5) == pytest.approx(8.0)
+            assert twin(0.0, 5, 0.0, 5) is None
+
+    def test_five_goal_ab_gap_inside_t_margin_is_not_adopted(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp(_FIVE_EACH))
+        assert out["delta"] == pytest.approx(0.15)
+        assert 1.96 * out["se"] < out["delta"] < out["margin"]
+        assert out["margin"] == pytest.approx(0.1663, abs=1e-4)
+        assert out["outcome"] == "inconclusive"
+
+    def test_five_goal_aa_gap_inside_t_margin_is_within_noise(self, tmp_path):
+        out = _both_resolve(tmp_path, _exp(_FIVE_EACH, kind="aa"))
+        assert out["outcome"] == "aa_within_noise"
+        assert out["fixed_gate_outcome"] == "adopted"
+
+
+@pytest.mark.skipif(not EXP_PY.exists(), reason="core/scripts/meta-experiment.py missing")
+class TestCreateAA:
+    def test_create_aa_byte_compat(self, tmp_path):
+        from mind_api.src.meta import meta_experiment
+        cli_meta, cli_agent = _setup(tmp_path, "cli")
+        dmn_meta, dmn_agent = _setup(tmp_path, "dmn")
+        cli_out = _run_cli(cli_meta, cli_agent, [
+            "create", "--aa", "--strategy", "goal-selection-strategy.yaml",
+            "--field", "weights.priority", "--baseline", "1.0"]).stdout
+        resp = meta_experiment.create(_FakeCtx(dmn_meta, dmn_agent, body=json.dumps({
+            "strategy": "goal-selection-strategy.yaml", "field": "weights.priority",
+            "baseline": 1.0, "aa": True}).encode("utf-8")))
+        assert resp.status == 200
+        assert resp.body.decode("utf-8") == cli_out
+        assert json.loads(cli_out)["kind"] == "aa"
+        cli_y = (cli_meta / "experiments" / "active-experiments.yaml").read_text(encoding="utf-8")
+        dmn_y = (dmn_meta / "experiments" / "active-experiments.yaml").read_text(encoding="utf-8")
+        assert _norm(dmn_y) == _norm(cli_y)
+        rec = yaml.safe_load(cli_y)["experiments"][0]
+        assert rec["variant_value"] == rec["baseline_value"] == 1.0
+
+    def test_create_aa_refuses_a_different_variant(self, tmp_path):
+        from mind_api.src.meta import meta_experiment
+        meta, agent = _setup(tmp_path)
+        proc = _run_cli(meta, agent, [
+            "create", "--aa", "--strategy", "goal-selection-strategy.yaml",
+            "--field", "weights.priority", "--baseline", "1.0", "--variant", "2.0"],
+            check_rc=False)
+        assert proc.returncode == 1
+        resp = meta_experiment.create(_FakeCtx(meta, agent, body=json.dumps({
+            "strategy": "goal-selection-strategy.yaml", "field": "weights.priority",
+            "baseline": 1.0, "variant": 2.0, "aa": True}).encode("utf-8")))
+        assert resp.status == 400
+
+
+@pytest.mark.skipif(not EXP_PY.exists(), reason="core/scripts/meta-experiment.py missing")
+class TestRecord:
+    def _record_both(self, tmp_path, exp, values, live=None):
+        """values: (key, learning_value) pairs. live: value to write into the
+        strategy field before recording (None leaves the seed's 1.0)."""
+        from mind_api.src.meta import meta_experiment
+        cli_meta, cli_agent = _setup(tmp_path, "cli")
+        dmn_meta, dmn_agent = _setup(tmp_path, "dmn")
+        for m in (cli_meta, dmn_meta):
+            if live is not None:
+                (m / "goal-selection-strategy.yaml").write_text(
+                    yaml.dump({"weights": {"novelty_bonus": live, "priority": 1.0}}),
+                    encoding="utf-8")
+        _seed_active(cli_meta, [dict(exp)])
+        _seed_active(dmn_meta, [dict(exp)])
+        outs = []
+        for key, lv in values:
+            cli_out = _run_cli(cli_meta, cli_agent, [
+                "record", "--learning-value", str(lv), "--goal-id", key.split(":")[0],
+                "--close-key", key]).stdout
+            resp = meta_experiment.record(_FakeCtx(dmn_meta, dmn_agent, body=json.dumps(
+                {"learning_value": str(lv), "goal_id": key.split(":")[0],
+                 "close_key": key}).encode("utf-8")))
+            assert resp.status == 200
+            assert resp.body.decode("utf-8") == cli_out
+            outs.append(json.loads(cli_out))
+        cli_y = (cli_meta / "experiments" / "active-experiments.yaml").read_text(encoding="utf-8")
+        dmn_y = (dmn_meta / "experiments" / "active-experiments.yaml").read_text(encoding="utf-8")
+        assert _norm(dmn_y) == _norm(cli_y)
+        return outs, yaml.safe_load(cli_y)["experiments"][0]
+
+    def test_ab_sample_goes_to_the_live_arm_not_a_phase_counter(self, tmp_path):
+        # PR 24 review note 2: the field only moves when evolve runs, so a
+        # phase counter would file many samples under the wrong value.
+        vals = [("g-%d" % i, 0.1 * i) for i in range(1, 7)]
+        outs, rec = self._record_both(tmp_path, _exp({"baseline": [], "variant": []}), vals)
+        assert rec["metrics"]["baseline"] == [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+        assert rec["metrics"]["variant"] == []
+        assert all("phase_changed_to" not in o["recorded"][0] for o in outs)
+        assert all("set_value" not in o["recorded"][0] for o in outs)
+        _outs, rec = self._record_both(
+            tmp_path / "v", _exp({"baseline": [], "variant": []}), [("g-1", 0.7)], live=1.5)
+        assert rec["metrics"] == {"baseline": [], "variant": [0.7]}
+
+    def test_ab_sample_skipped_when_live_value_matches_neither_arm(self, tmp_path):
+        outs, rec = self._record_both(
+            tmp_path, _exp({"baseline": [], "variant": []}), [("g-1", 0.4)], live=9.0)
+        assert outs[0]["recorded"][0]["skipped"] == "live_value_matches_neither_arm"
+        assert rec["metrics"] == {"baseline": [], "variant": []}
+        assert rec["total_goals"] == 0
+
+    def test_aa_alternates_arms_every_five_goals(self, tmp_path):
+        vals = [("g-%d" % i, 0.5) for i in range(1, 7)]
+        outs, rec = self._record_both(
+            tmp_path, _exp({"baseline": [], "variant": []}, kind="aa"), vals)
+        flip = outs[4]["recorded"][0]
+        assert flip["phase_changed_to"] == "variant"
+        assert "set_value" not in flip
+        assert rec["metrics"]["baseline"] == [0.5] * 5 and rec["metrics"]["variant"] == [0.5]
+
+    def test_same_close_counts_once_but_a_recurring_close_counts_again(self, tmp_path):
+        # PR 24 review note 4: dedup by close key, not goal id.
+        outs, rec = self._record_both(
+            tmp_path, _exp({"baseline": [], "variant": []}),
+            [("g-1:t1", 0.4), ("g-1:t1", 0.4), ("g-1:t2", 0.6)])
+        assert outs[1]["duplicate_skipped"] == ["exp-meta-001"]
+        assert rec["metrics"]["baseline"] == [0.4, 0.6] and rec["total_goals"] == 2
+
+    def test_non_finite_learning_value_refused_by_both_twins(self, tmp_path):
+        # PR 24 review note 5.
+        from mind_api.src.meta import meta_experiment
+        meta, agent = _setup(tmp_path)
+        _seed_active(meta, [_exp({"baseline": [], "variant": []}, kind="aa")])
+        for bad in ("nan", "inf"):
+            proc = _run_cli(meta, agent, ["record", "--learning-value", bad], check_rc=False)
+            assert proc.returncode == 1
+            resp = meta_experiment.record(_FakeCtx(meta, agent, body=json.dumps(
+                {"learning_value": bad}).encode("utf-8")))
+            assert resp.status == 400
+
+    def test_no_active_experiment(self, tmp_path):
+        from mind_api.src.meta import meta_experiment
+        meta, agent = _setup(tmp_path)
+        cli_out = _run_cli(meta, agent, ["record", "--learning-value", "0.3"]).stdout
+        resp = meta_experiment.record(_FakeCtx(meta, agent, body=json.dumps(
+            {"learning_value": 0.3}).encode("utf-8")))
+        assert resp.body.decode("utf-8") == cli_out
+        assert json.loads(cli_out) == {"status": "no_active"}
+
+
+def test_record_route_registered(running_daemon):
+    _, port = running_daemon
+    status, out = _http(port, "POST", "/v1/meta/experiment/record",
+                        body=json.dumps({"learning_value": 0.2, "goal_id": "g-route"}))
+    assert status == 200
+    assert json.loads(out)["status"] in ("no_active", "recorded")

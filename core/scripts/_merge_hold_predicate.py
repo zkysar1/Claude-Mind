@@ -11,6 +11,7 @@ is a chokepoint the model cannot skip composing, so the verdict is delivered the
 WHAT FIRES (the scope g-115-7811 set). A Bash command whose simple commands, at command position,
 are one of:
   * `gh pr merge ...` (flags, `-R/--repo`, a PR URL selector and a `GH_REPO=` prefix are read)
+  * `gh api -X PUT repos/<owner>/<name>/pulls/<n>/merge`, the same merge through the REST API (g-370-12180)
   * `git push ...` that targets a default branch (main/master): an explicit refspec naming one,
     `--all`/`--mirror`, or no refspec / `HEAD` while the current branch is one. A push whose
     working tree is the framework repo itself is skipped: those pushes are not deploys.
@@ -27,22 +28,31 @@ clearing signal), CLEAR (with the store read time), NOT CHECKED (the check did n
 rendered as CLEAR) or UNRESOLVED (a merge whose repo could not be named). A world without the
 checker script gets no advisory at all: it has no hold concept to consult.
 
-ADVISORY, NEVER A DENY (the owner's directive): a hard gate would freeze the fleet on a stale
-hold, the disease being cured. The command always runs.
+A HOLD IS ADVICE, NEVER A DENY (the owner's directive): a hard gate would freeze the fleet on a stale
+hold, the disease being cured.
+
+A MERGE OUT OF ITS TURN IS DENIED (g-370-12180). Where the world orders its merges (it has a turn
+checker, TURN_CHECKER_RELPATH), a merge is put to that checker first, and one it refuses does not run:
+the refusal is the checker's own text. Text alone cannot stop a merge, because advice reaches the model
+after the command has run: on 2026-12-08 this hook answered CLEAR to a merge made out of turn, inside a
+freeze. The landing wrappers already refuse on the same checker. Only a check that ran and refused denies.
+One that is absent, broken, slow or undecided lets the merge run, so it cannot freeze the fleet.
+Replayed over the 109 merges of the four days before, it denied the 5 made out of turn and no other.
 
 COST, MEASURED 2026-10-28: the live checker took 6.7 s and 11.5 s on two runs on one box (the
 store read is forced fresh on purpose: a stale CLEAR is the fail-dangerous direction). The hook
 grant in settings.json is 30 s and the check has its own 18 s budget, killed as a process group
-on expiry. Only merge-shaped commands pay it.
+on expiry. The turn check before it has 7 s of its own. Only merge-shaped commands pay them.
 
 NOT COVERED (guard-4255, guard-3448: say so rather than let the hook read as total coverage):
   * a script that merges internally (the landing wrappers contain no merge token in the command);
-  * `gh api` REST/GraphQL merges, a merge made in the web UI or by an app or MCP client;
+  * a GraphQL merge, or one made in the web UI or by an app or MCP client;
+  * the turn of a merge whose PR sits in a variable the hook cannot read (`gh pr merge "$N"` in a loop);
   * `git merge` followed by a push whose refspec does not name a default branch;
   * `xargs`/`find -exec`, command substitution inside double quotes, aliases and functions;
   * a hold that exists only as a coordination-board post or a park comment on an open PR (the
     CLEAR text says so);
-  * the PR's base branch and the merge's own park comments: no `gh` call is made here;
+  * the PR's base branch and the merge's own park comments, for the hold check: it makes no `gh` call;
   * a value held in a variable the hook cannot read (set by an earlier script, a loop or a command
     substitution): a MERGE naming its repo or directory that way is reported UNRESOLVED and never
     guessed, while a PUSH whose destination, remote or directory is such a variable stays silent.
@@ -57,10 +67,13 @@ import os
 import re
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass, field
 
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 CHECKER_RELPATH = os.path.join("scripts", "deploy-hold-check.sh")
+TURN_CHECKER_RELPATH = os.path.join("scripts", "dev-turn-check.py")
+TURN_BUDGET_S = 7.0
 CHECK_BUDGET_S = 18.0
 BUDGET_ENV = "MERGE_HOLD_CHECK_BUDGET_S"
 MAX_TARGETS = 3
@@ -79,6 +92,10 @@ _DECLARERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 _ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
 _HEREDOC_DELIM_RE = re.compile(r"""-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([A-Za-z_][A-Za-z0-9_]*))""")
 _PR_URL_RE = re.compile(r"^https?://[^/\s]+/([^/\s]+)/([^/\s]+)/pull/\d+(?:[/?#].*)?$")
+_API_MERGE_RE = re.compile(r"^/?repos/([^/\s]+)/([^/\s]+)/pulls/(\d+)/merge/?$")
+_MERGE_VALUE_OPTS = frozenset({
+    "-A", "--author-email", "-b", "--body", "-F", "--body-file", "--match-head-commit", "-t", "--subject",
+})
 _GIT_VALUE_OPTS = frozenset({
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix",
 })
@@ -96,6 +113,8 @@ class Hit:
     all_refs: bool = False     # push only: --all / --mirror
     cwd_certain: bool = True   # False once a `cd` / `git -C` the hook could not follow came before it
     repo_unresolved: str = ""  # a repo the command names but the hook could not expand (`--repo $R`)
+    slug: str = ""             # merge only: owner/name, when the command names both ("" = the one `cwd` is a checkout of)
+    pr: str = ""               # merge only: the PR as typed ("" = the current branch's; None = a word the hook could not expand)
 
 
 @dataclass
@@ -307,7 +326,29 @@ def repo_name(value):
     return (parts[-2] if len(parts) > 1 else ""), name
 
 
+def _gh_api_hit(args, here, certain, variables):
+    """A merge through the REST API. Without the PUT, the same path only asks whether the PR is merged."""
+    method, found = "", None
+    for i, a in enumerate(args):
+        if a in ("-X", "--method"):
+            method = args[i + 1] if i + 1 < len(args) else ""
+        elif a.startswith("--method="):
+            method = a[len("--method="):]
+        elif a.startswith("-X"):
+            method = a[2:]
+        else:
+            found = found or _API_MERGE_RE.match(_expand(a, variables) or "")
+    if not found or method.upper() != "PUT":
+        return None
+    owner, name, pr = found.groups()
+    if "{" in owner + name:     # gh fills {owner} and {repo} in from the checkout
+        return Hit(kind="merge", cwd=here, cwd_certain=certain, pr=pr)
+    return Hit(kind="merge", cwd=here, repo=name, cwd_certain=certain, slug=owner + "/" + name, pr=pr)
+
+
 def _gh_hit(args, env, here, certain, variables):
+    if args[:1] == ["api"]:
+        return _gh_api_hit(args[1:], here, certain, variables)
     repo_arg, plain, i = "", [], 0
     while i < len(args):
         a = args[i]
@@ -321,18 +362,21 @@ def _gh_hit(args, env, here, certain, variables):
             repo_arg = a[2:]
         elif a in ("-h", "--help"):
             return None
+        elif a in _MERGE_VALUE_OPTS:
+            i += 1        # the value it takes is not the PR
         elif not a.startswith("-"):
             plain.append(a)
         i += 1
     if len(plain) < 2 or plain[0] != "pr" or plain[1] != "merge":
         return None
-    repo, unresolved = "", ""
+    repo, unresolved, slug = "", "", ""
     named = repo_arg or ("" if any(_PR_URL_RE.match(w) for w in plain[2:]) else env.get("GH_REPO", ""))
     if repo_arg or named:
         value = _expand(named, variables)
         parsed = repo_name(value) if value is not None else None
         if parsed:
             repo = parsed[1]
+            slug = "/".join(parsed) if parsed[0] else ""
         else:
             unresolved = named
     else:
@@ -341,7 +385,8 @@ def _gh_hit(args, env, here, certain, variables):
             if m:
                 repo = m.group(2)
                 break
-    return Hit(kind="merge", cwd=here, repo=repo, cwd_certain=certain, repo_unresolved=unresolved)
+    return Hit(kind="merge", cwd=here, repo=repo, cwd_certain=certain, repo_unresolved=unresolved, slug=slug,
+               pr=_expand(plain[2], variables) if len(plain) > 2 else "")
 
 
 def _git_hit(args, here, certain, variables):
@@ -506,7 +551,7 @@ def resolve_target(hit, project_root):
     return "unresolved", "no repo in the command and no readable `" + remote + "` remote in " + where
 
 
-# ------------------------------------------------------------------ the hold check
+# ------------------------------------------------------------------ the two checks
 
 def check_budget_s():
     try:
@@ -538,19 +583,16 @@ def _clip(value, limit):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
-def check_target(world_dir, project_root, name, budget_s):
-    """Run the world's hold checker for one target. NEVER returns CLEAR unless the checker said so."""
-    checker = os.path.join(world_dir, CHECKER_RELPATH)
+def _run(argv, project_root, budget_s):
+    """(exit code, stdout, stderr) of a world checker, or (None, "", why) when it gave no answer."""
     try:
-        from _runtime_bash import resolve_bash
         env = dict(os.environ, PROJECT_ROOT=project_root)
         proc = subprocess.Popen(
-            [resolve_bash(), checker, "--target-only", name, "--json"],
-            cwd=project_root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            argv, cwd=project_root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
             start_new_session=(os.name != "nt"))
     except Exception as exc:
-        return Verdict("NOT CHECKED", name, reason="the checker could not be started (" + _clip(exc, 100) + ")")
+        return None, "", "the checker could not be started (" + _clip(exc, 100) + ")"
     try:
         out, err = proc.communicate(timeout=budget_s)
     except subprocess.TimeoutExpired:
@@ -559,26 +601,49 @@ def check_target(world_dir, project_root, name, budget_s):
             proc.communicate(timeout=2)
         except Exception:
             pass
-        return Verdict("NOT CHECKED", name, reason="no answer within " + str(int(round(budget_s))) + " s")
+        return None, "", "no answer within " + str(int(round(budget_s))) + " s"
     except Exception as exc:
         _kill_group(proc)
-        return Verdict("NOT CHECKED", name, reason="the checker run failed (" + _clip(exc, 100) + ")")
+        return None, "", "the checker run failed (" + _clip(exc, 100) + ")"
+    return proc.returncode, out, err
+
+
+def turn_refusal(world_dir, project_root, hit, name, budget_s):
+    """The world's reason this merge must wait for its turn, or None: only a check that ran and refused gives one."""
+    checker = os.path.join(world_dir, TURN_CHECKER_RELPATH)
+    if hit.pr is None or not os.path.isfile(checker):
+        return None
+    argv = [sys.executable, checker, "--find-turn", "--repo", name, "--repo-path", hit.cwd]
+    argv += (["--pr", hit.pr] if hit.pr else []) + (["--gh-repo", hit.slug] if hit.slug else [])
+    rc, out, _ = _run(argv, project_root, budget_s)
+    # exit 1 alone is also how a Python that crashed ends: the word is what says the checker decided
+    return out.strip() if rc == 1 and out.startswith("refused: ") else None
+
+
+def check_target(world_dir, project_root, name, budget_s):
+    """Run the world's hold checker for one target. NEVER returns CLEAR unless the checker said so."""
+    from _runtime_bash import resolve_bash
+    checker = os.path.join(world_dir, CHECKER_RELPATH)
+    rc, out, err = _run([resolve_bash(), checker, "--target-only", name, "--json"], project_root, budget_s)
+    if rc is None:
+        return Verdict("NOT CHECKED", name, reason=err)
     try:
         data = json.loads(out)
         verdict = data.get("verdict") if isinstance(data, dict) else None
     except Exception:
         data, verdict = {}, None
-    if (proc.returncode, verdict) == (0, "CLEAR"):
+    if (rc, verdict) == (0, "CLEAR"):
         return Verdict("CLEAR", name, data)
-    if (proc.returncode, verdict) == (3, "HELD"):
+    if (rc, verdict) == (3, "HELD"):
         return Verdict("HELD", name, data)
     first_err = _clip((err or "").strip().splitlines()[0] if (err or "").strip() else "", 120)
-    reason = "checker exit " + str(proc.returncode) + ", verdict " + _clip(verdict, 20)
+    reason = "checker exit " + str(rc) + ", verdict " + _clip(verdict, 20)
     return Verdict("NOT CHECKED", name, reason=reason + ("; " + first_err if first_err else ""))
 
 
 # ------------------------------------------------------------------ advisory text (concatenation only)
 
+TURN_HEAD = "BLOCKED (merge-hold-advisory-gate, g-370-12180): this merge was not run, because its turn has not come.\n"
 HEAD = "deploy-hold advisory (merge-hold-advisory-gate, g-115-7811)"
 NOT_BLOCKED = " The command was NOT blocked."
 

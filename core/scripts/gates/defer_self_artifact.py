@@ -159,6 +159,24 @@ _PRECOND_PREFIX_RE = re.compile(r"\s*precondition_unmet:\s*", re.I)
 _PRECOND_ID_LIST_RE = re.compile(r"[A-Za-z0-9][\w.-]*(?:\s*,\s*[A-Za-z0-9][\w.-]*)*")
 _PR_WAIT_ID_RE = re.compile(r"(?:^|[-_])pr[-_]?(\d{2,6})[-_](?:merged|landed)(?=$|[-_])", re.I)
 _LANDED_RE = re.compile(r"\b(?:merged|landed|deployed|released)\b", re.I)
+# A decomposition successor's origin_signal names the goal it decomposed from
+# ("decomposition:"). A PR opened by that origin carries the ORIGIN's id,
+# so neither ownership lane (which bind a goal's OWN id) sees it — the successor then
+# defers on an artifact nobody is left to land (,  waited 39 h
+# on a merge that was its own step 2). The origin id counts as the goal's own here.
+_ORIGIN_SIGNAL_RE = re.compile(r"\s*decomposition:\s*(g-\d{3}-\d+)\b")
+
+
+def _own_ids(goal_id: str, goal_record: Any) -> List[str]:
+    """The ids whose artifacts are the goal's own: its own id, plus the id it
+    decomposed from when its origin_signal says so (g-115-16230). Deduplicated,
+    own id first; a malformed origin_signal contributes nothing."""
+    ids = [goal_id]
+    if isinstance(goal_record, dict):
+        m = _ORIGIN_SIGNAL_RE.search(str(goal_record.get("origin_signal") or ""))
+        if m and m.group(1) != goal_id:
+            ids.append(m.group(1))
+    return ids
 
 
 def _empty(skip_reason: Optional[str] = None) -> Dict[str, Any]:
@@ -262,30 +280,32 @@ def record_bindings(goal_id: str, refs: Dict[str, List[str]],
     out: List[Dict[str, str]] = []
     seen = set()
     for field, text in _record_text(goal_record):
-        tokens = _token_matches(goal_id, text)
-        if not tokens:
-            continue
-        hits = []
-        for m in _PR_RE.finditer(text):
-            if m.group(1) in prs:
-                hits.append((m.start(), m.end(), "PR #" + m.group(1), m.group(1)))
-        for m in _SHA_RE.finditer(text):
-            val = m.group(0).lower()
-            for s in shas:
-                if val.startswith(s) or s.startswith(val):
-                    hits.append((m.start(), m.end(), "commit " + val, s))
-        for hs, he, label, key in hits:
-            for ts, te, tok in tokens:
-                if ts < he and hs < te:
-                    continue  # overlapping spans are one token, not a binding
-                ok = (_gap_is_one_clause(text, te, hs) if te <= hs
-                      else _gap_is_one_clause(text, he, ts))
-                if not ok or (key, tok) in seen:
-                    continue
-                seen.add((key, tok))
-                lo, hi = min(hs, ts), max(he, te)
-                out.append({"ref": label, "key": key, "token": tok, "field": field,
-                            "clause": " ".join(text[lo:hi].split())[:240]})
+        for oid in _own_ids(goal_id, goal_record):
+            tokens = _token_matches(oid, text)
+            if not tokens:
+                continue
+            hits = []
+            for m in _PR_RE.finditer(text):
+                if m.group(1) in prs:
+                    hits.append((m.start(), m.end(), "PR #" + m.group(1), m.group(1)))
+            for m in _SHA_RE.finditer(text):
+                val = m.group(0).lower()
+                for s in shas:
+                    if val.startswith(s) or s.startswith(val):
+                        hits.append((m.start(), m.end(), "commit " + val, s))
+            for hs, he, label, key in hits:
+                for ts, te, tok in tokens:
+                    if ts < he and hs < te:
+                        continue  # overlapping spans are one token, not a binding
+                    ok = (_gap_is_one_clause(text, te, hs) if te <= hs
+                          else _gap_is_one_clause(text, he, ts))
+                    if not ok or (key, tok) in seen:
+                        continue
+                    seen.add((key, tok))
+                    lo, hi = min(hs, ts), max(he, te)
+                    out.append({"ref": label, "key": key, "token": tok, "field": field,
+                                "clause": " ".join(text[lo:hi].split())[:240],
+                                "owner": oid})
     return out
 
 
@@ -344,11 +364,14 @@ def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, A
         if not isinstance(goal_id, str) or not _GOAL_ID_RE.match(goal_id):
             return _empty("goal id is not g-NNN-NN shaped")
         result = _empty()
-        for s, e, tok in _token_matches(goal_id, body):
-            clause = _clause(body, s, e)
-            if _UNLANDED_RE.search(clause):
-                result["artifacts"].append(
-                    {"token": tok, "clause": " ".join(clause.split())[:240]})
+        own = _own_ids(goal_id, goal_record)
+        for oid in own:
+            for s, e, tok in _token_matches(oid, body):
+                clause = _clause(body, s, e)
+                if _UNLANDED_RE.search(clause):
+                    result["artifacts"].append(
+                        {"token": tok, "clause": " ".join(clause.split())[:240],
+                         "owner": oid})
         if goal_record is None:
             result["skip_reason"] = "no goal record supplied; lane 2 skipped"
         else:

@@ -89,6 +89,9 @@ def _run(tmp_path, log_lines, ledger_rows=None, freshness="0"):
     (root / "core" / "scripts").mkdir(parents=True)
     shutil.copy(ANALYZE_SH, root / "core" / "scripts" / "stop-hook-analyze.sh")
     shutil.copy(SCRIPTS / "_paths.sh", root / "core" / "scripts" / "_paths.sh")
+    shim = SCRIPTS / ".python-shim"
+    if shim.is_dir():  # Windows only: _paths.sh finds python3 through it; the scrubbed PATH below has none ()
+        shutil.copytree(shim, root / "core" / "scripts" / ".python-shim")
     session = root / "agents" / AGENT / "session"
     session.mkdir(parents=True)
     world = tmp_path / "world"

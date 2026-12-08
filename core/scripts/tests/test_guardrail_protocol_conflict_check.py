@@ -427,3 +427,100 @@ def test_scan_narration_still_classifies_without_a_prescription(tmp_path):
     assert hits[0]["likely_compliance"] is True
     assert hits[0]["compliance_reason"] == "narrated"
     assert hits[0]["prescribed_by"] == []
+
+# --------------------------------------------------------------------------
+# cadence: _cadence_eval classifies, _cadence_gate acts, --cadence-status reports
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("current,last,want", [
+    (5, None, ("not_due", 5)),                                    # unset slot, under one cadence
+    (500, None, ("due", 50)),                                     # unset slot: diff capped at one cadence
+    (40, {"goals_count_at_last_fire": 0}, ("not_due", 40)),       # a zero basis caps too
+    (900, {"goals_count_at_last_fire": 0}, ("due", 50)),
+    (149, {"goals_count_at_last_fire": 100}, ("not_due", 49)),
+    (150, {"goals_count_at_last_fire": 100}, ("due", 50)),
+    (0, {"goals_count_at_last_fire": 100}, ("failed_measurement", -100)),
+    (80, {"goals_count_at_last_fire": 100}, ("rebaseline", -20)),
+])
+def test_cadence_eval_classifies_every_branch(current, last, want):
+    assert gpcc._cadence_eval(current, last, 50) == want
+
+
+CFG = {"goal_cadence": 50, "wm_slot": "test_slot", "slate_cap": 10}
+
+
+def _cadence_inputs(monkeypatch, current, last):
+    writes = []
+    monkeypatch.setattr(gpcc, "_load_cadence_config", lambda: dict(CFG))
+    monkeypatch.setattr(gpcc, "_count_completed_goals", lambda: current)
+    monkeypatch.setattr(gpcc, "_wm_read", lambda slot: last)
+    monkeypatch.setattr(gpcc, "_wm_set", lambda slot, value: writes.append((slot, value)))
+    return writes
+
+
+def test_cadence_gate_heals_a_stale_watermark_and_keeps_the_seen_set(monkeypatch):
+    last = {"goals_count_at_last_fire": 100, "timestamp": "2026-09-16T00:00:00",
+            "seen_guardrails": ["guard-1"]}
+    writes = _cadence_inputs(monkeypatch, 80, last)
+    assert gpcc._cadence_gate()[:2] == (False, 80)
+    assert writes == [("test_slot", {"timestamp": "2026-09-16T00:00:00",
+                                     "goals_count_at_last_fire": 80, "rebaselined_from": 100,
+                                     "seen_guardrails": ["guard-1"]})]
+
+
+def test_cadence_gate_does_not_restamp_on_a_failed_count(monkeypatch):
+    writes = _cadence_inputs(monkeypatch, 0, {"goals_count_at_last_fire": 100})
+    assert gpcc._cadence_gate()[0] is False
+    assert writes == []
+
+
+@pytest.mark.parametrize("current,last,want", [
+    (150, {"goals_count_at_last_fire": 100}, True),
+    (149, {"goals_count_at_last_fire": 100}, False),
+    (50, None, True),
+    (49, None, False),
+])
+def test_cadence_gate_fires_exactly_at_the_cadence(monkeypatch, current, last, want):
+    writes = _cadence_inputs(monkeypatch, current, last)
+    assert gpcc._cadence_gate()[0] is want
+    assert writes == []
+
+
+def _status(monkeypatch, capsys, current, last):
+    writes = _cadence_inputs(monkeypatch, current, last)
+
+    def no_scan(*a, **k):
+        raise AssertionError("--cadence-status must not scan or post")
+
+    monkeypatch.setattr(gpcc, "load_guardrails", no_scan)
+    monkeypatch.setattr(gpcc, "_post_board", no_scan)
+    # --cadence and --post-board ride along to prove --cadence-status takes precedence.
+    rc = gpcc.main(["--cadence-status", "--cadence", "--post-board"])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert rc == 0 and len(out) == 1, out
+    return json.loads(out[0]), writes
+
+
+def test_cadence_status_reports_a_stale_watermark_without_healing_it(monkeypatch, capsys):
+    """The one state _cadence_gate WRITES on; --cadence-status must leave the slot alone.
+
+    Mutation: route --cadence-status through _cadence_gate -> writes != [] -> RED.
+    """
+    got, writes = _status(monkeypatch, capsys, 80,
+                          {"goals_count_at_last_fire": 100, "seen_guardrails": ["guard-1"]})
+    assert got == {"state": "rebaseline", "due": False, "current": 80, "last_count": 100,
+                   "slot_set": True, "diff": -20, "goal_cadence": 50, "wm_slot": "test_slot"}
+    assert writes == []
+
+
+@pytest.mark.parametrize("current,last,state,due", [
+    (150, {"goals_count_at_last_fire": 100}, "due", True),
+    (149, {"goals_count_at_last_fire": 100}, "not_due", False),
+    (0, {"goals_count_at_last_fire": 100}, "failed_measurement", False),
+    (10, None, "not_due", False),
+])
+def test_cadence_status_reports_each_state_and_writes_nothing(monkeypatch, capsys, current, last, state, due):
+    got, writes = _status(monkeypatch, capsys, current, last)
+    assert (got["state"], got["due"], got["slot_set"]) == (state, due, last is not None)
+    assert got["last_count"] == (last["goals_count_at_last_fire"] if last else None)
+    assert writes == []

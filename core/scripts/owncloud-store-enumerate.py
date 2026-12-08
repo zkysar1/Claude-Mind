@@ -332,6 +332,27 @@ def cmd_copy(args) -> int:
         return 2
     dst_bucket = args.dest_bucket or src_bucket
 
+    # A copy whose source and destination are the SAME endpoint, bucket and keys
+    # is a zero-move no-op: every object skips (the dest HEAD finds the source
+    # object itself, d_size == size, same is True), the summary reads copied 0 /
+    # skipped N, and the tool exits 0 -- "archive complete" with nothing copied,
+    # the dangerous misreading in the cold-archive lane (; diff --deep
+    # already refuses the sibling case, guard-4592). None and "" resolve alike:
+    # both mean the incumbent store. With --dest-prefix the keys remap, so the
+    # same-bucket archive case (pass neither --source-endpoint nor --dest-endpoint)
+    # stays legal; the restore leg and the DR argv differ in endpoint or bucket.
+    # Checked BEFORE any backend is built: the refusal is about the call shape,
+    # not about what the stores hold.
+    if (not args.dest_prefix and not args.source_endpoint and not args.dest_endpoint
+            and src_bucket == dst_bucket):
+        print("FATAL: source and destination resolve to the same store "
+              f"(endpoint (incumbent), bucket {src_bucket!r}) and no --dest-prefix "
+              "was given: every object would skip and the copy would move "
+              "nothing while reporting success. Pass --dest-endpoint / "
+              "--dest-bucket, or --dest-prefix for a same-bucket archive.",
+              file=sys.stderr)
+        return 2
+
     with _endpoint(args.source_endpoint):
         src = _build_backend(src_bucket, args.region)
     with _endpoint(args.dest_endpoint):

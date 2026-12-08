@@ -254,3 +254,50 @@ def test_run_all_measured_runs_cascade(monkeypatch):
                               artifacts_count=1, findings_count=2))
     assert set(r["results"].keys()) == {"velocity", "backpressure",
                                         "temporal_credit", "relative_advantage"}
+
+
+# ── A/A noise check: velocity feeds active meta experiments (2026-12-02) ─────
+#
+# Before this, nothing wrote experiment samples, so every resolve saw zero
+# samples and returned inconclusive with delta 0.
+
+
+def test_velocity_records_the_sample_into_active_experiments(monkeypatch):
+    calls = []
+    rec = json.dumps({"status": "recorded", "duplicate_skipped": [],
+                      "recorded": [{"id": "exp-meta-001", "phase": "baseline"}]})
+    monkeypatch.setattr(MOD, "_run", _fake_run({
+        ("meta-backpressure.sh", "status"): ("{}", "", 0),
+        ("meta-impk.sh", "snapshot"): ("{}", "", 0),
+        ("meta-experiment.sh", "record"): (rec, "", 0),
+    }, calls))
+    r = MOD.cmd_velocity(_args(tree_updated=True))
+    record = [a for a in calls if a[:2] == ["meta-experiment.sh", "record"]]
+    assert len(record) == 1
+    assert record[0][:6] == ["meta-experiment.sh", "record", "--learning-value", "0.3",
+                             "--goal-id", "g-test"]
+    # Dedup by close key (PR 24 review note 4); the goal id when underivable.
+    assert record[0][6] == "--close-key"
+    assert record[0][7] == (MOD._close_key("g-test") or "g-test")
+    assert "experiment_sample_recorded" in r["flags"]
+
+
+def test_velocity_skips_record_when_the_snapshot_failed(monkeypatch):
+    calls = []
+    monkeypatch.setattr(MOD, "_run", _fake_run({
+        ("meta-backpressure.sh", "status"): ("{}", "", 0),
+        ("meta-impk.sh", "snapshot"): ("", "boom", 1),
+    }, calls))
+    MOD.cmd_velocity(_args(tree_updated=True))
+    assert not any(a[:2] == ["meta-experiment.sh", "record"] for a in calls)
+
+
+def test_velocity_record_failure_never_fails_the_close(monkeypatch):
+    calls = []
+    monkeypatch.setattr(MOD, "_run", _fake_run({
+        ("meta-backpressure.sh", "status"): ("{}", "", 0),
+        ("meta-impk.sh", "snapshot"): ("{}", "", 0),
+    }, calls))  # record unmapped -> rc 1
+    r = MOD.cmd_velocity(_args(tree_updated=True))
+    assert "experiment_record_failed" in r["flags"]
+    assert "experiment_record_failed" not in MOD.HARD_FAIL_FLAGS

@@ -22,6 +22,8 @@ field they must not supply — corrected 2026-07-21, g-115-2847.)
 `content_path` must point to a file that EXISTS ON DISK at add time
 (`experience.py:212-214`) — write the `.md` before calling the script.
 
+Optional `spark_answers`: `{"asked": [question ids], "fired": [question ids]}`, set by the spark step after its increment call, so each productive goal's spark answers are one labelled row.
+
 Default: `goal_id` (null), `hypothesis_id` (null), `tree_nodes_related` ([]), `verbatim_anchors` ([]), `retrieval_stats` (zeros), `archived` (false), `archived_date` (null)
 Set only by `experience-retire.sh`: `retired_reason` (the caller's reason; see "Retiring a Record")
 

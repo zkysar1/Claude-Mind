@@ -318,6 +318,10 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
         _idx["error"], _nodes = f"index missing: {_index}", {}
     except Exception as exc:
         _idx["error"], _nodes = f"index unreadable: {exc}", {}
+    if not _idx["error"] and not (isinstance(_nodes, dict) and _nodes):
+        # Every real index carries a nodes mapping: an empty, null, absent or non-mapping
+        # one measured nothing, so it is a failed read too, never a clean zero.
+        _idx["error"] = f"index has no nodes mapping: {_index}"
     for _key, _node in (_nodes.items() if isinstance(_nodes, dict) else ()):
         _summary = str(_node.get("summary") or "") if isinstance(_node, dict) else ""
         if not _summary:

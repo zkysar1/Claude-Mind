@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.12.133",
+    "previous_version": "2.12.132",
+    "date": "2026-12-08",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "v2.12.133: the contents of v2.12.132 (game-character learning step g-391-40, outcome ledger g-391-10, uncommitted-work gate fixes, worker/reducer coordination fixes) plus one qualified store id in the outcome-ledger convention. v2.12.132 was cut and pushed but its promotion preflight refused on a bare store id citation, so it was never planted. Verification at the tested ref 99f1f2b8b8 plus that one-line doc fix: deployment-shaped run CONTROL 4/4 seeded probes red, 0 red of 2841 tests (3 skipped) in 54 files (every test file changed or added since v2.12.131 plus 3 census tests); the full scoped selection of 842 files was not run because the box sat at load 50, so reds outside those 54 files are unmeasured; plant rehearsal at the cut tip: seed preflight PUBLISHABLE, confidentiality scan CLEAN (0 findings, 4686 files); promotion preflight reads 2 target-ahead files, both superseded or deployment-owned content, not carried.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
+    "version": "2.12.132",
+    "previous_version": "2.12.131",
+    "date": "2026-12-08",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "v2.12.132: game-character learning step (g-391-40), outcome ledger (g-391-10), uncommitted-work gate fixes, worker/reducer coordination fixes. Verification at the tested ref 99f1f2b8b8: deployment-shaped run CONTROL 4/4 seeded probes red, 0 red of 2841 tests (3 skipped) in 54 files (every test file changed or added since v2.12.131 plus 3 census tests); the full scoped selection of 842 files was not run because the box sat at load 50 (about 1 percent in 14 minutes), so reds outside those 54 files are unmeasured; plant rehearsal confidentiality scan CLEAN (0 findings, 4686 files); domain-leak-check clean.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.131",
     "previous_version": "2.12.130",
     "date": "2026-12-05",

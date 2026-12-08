@@ -224,7 +224,7 @@ if [ "$SCHEMA" = "1" ]; then
     "status": "string - pending (default) | in-progress | completed | blocked | skipped | expired",
     "recurring": "boolean",
     "interval_hours": "number - positive; required when recurring=true",
-    "offload_decision": "string - REQUIRED when recurring=true or interval_hours set (operator-offload gate, gh-005): why this stays on the LLM loop vs an operator job. e.g. 'stays-mind: judgement/retrieval-heavy (<what>)' or 'operator-pull: reads <JobName> audit rows'",
+    "offload_decision": "string - REQUIRED when recurring=true or interval_hours set (operator-offload gate, gh-005): why this stays on the LLM loop vs an operator job. e.g. 'stays-mind: judgement/retrieval-heavy (<what>)' , 'operator-pull: reads <JobName> audit rows' or 'timer: <monitor-id>' (an id in world/conventions/detection-monitors.yaml); a box-local-state reason alone also needs 'not timer: <why>'",
     "verification": "object - {outcomes: string[], checks: [{type,target,condition}], preconditions: [string | {type,id,...}]}",
     "handoff_to": "string - target agent for cross-agent handoff",
     "blocked_by": "string[] - goal-ids this goal is blocked on"

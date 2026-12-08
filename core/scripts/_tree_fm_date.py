@@ -22,6 +22,8 @@ import re
 
 import yaml
 
+from _long_path import long_path  # guard-507: file I/O only, never a key
+
 # Front matter is the leading `---\n ... \n---` block of a node .md file.
 FM_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
 
@@ -46,9 +48,14 @@ def fm_last_updated_from_text(raw):
 
 
 def fm_last_updated(md_path):
-    """Return (YYYY-MM-DD str or None, error-or-None) from a node .md file."""
+    """Return (YYYY-MM-DD str or None, error-or-None) from a node .md file.
+
+    Opened through long_path: on Windows a plain open fails once the absolute
+    path passes MAX_PATH (260), and the drift audit read 121 deep nodes as
+    read_error on the desktop box (fresh-eyes review, 2026-12-06).
+    """
     try:
-        raw = md_path.read_bytes().decode("utf-8")
+        raw = long_path(md_path).read_bytes().decode("utf-8")
     except Exception:
         return None, "read_error"
     return fm_last_updated_from_text(raw)

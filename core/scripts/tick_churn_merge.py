@@ -48,6 +48,14 @@ holding them -> the merge returns e1 e2 e3 e6 e7). That reproduces the bug throu
                        upstream holds and an older copy lacks is kept, and a same-heading divergence conflicts.
     anything else      the old HEAD blob, as git would.
 
+THE COPY IS MERGED AS GIT STORES IT. The copy is the bytes on disk and the other two are blobs, and a Windows
+checkout writes a `text=auto` file with CRLF line ends while its blobs hold LF. The text merges compare raw
+lines, so no line of such a copy matched a line of either blob: the whole file was one conflict, and
+`merge=union` keeps both sides of a conflict, so every row came back twice (measured 2026-12-05 on an agent's
+skill-invocations.jsonl: +11876 lines, then +23772 over the file the first merge had doubled). So a copy that
+holds CRLF is merged with LF line ends when neither blob holds a CRLF, the conversion git makes when it stores
+the file, and a `merged` result is written in that form. A blob that holds CRLF itself is left as it is.
+
 "unchanged" IS DECIDED ON CONTENT, NOT ON BYTES. The ledger driver sorts and re-serialises (ensure_ascii), so
 its result for a copy that already holds everything upstream added is often the same rows in another order or
 spelling. Comparing bytes would rewrite the file, and a rewritten file no longer matches the cache's baseline
@@ -199,6 +207,8 @@ def decide(repo, path, base_rev, theirs_rev, ours, timeout=120):
     theirs = blob_at(repo, theirs_rev, path)
     if base is None or theirs is None:
         return SKIP, "not a regular file in both the old HEAD and the incoming version", None
+    if b"\r\n" in ours and b"\r\n" not in base and b"\r\n" not in theirs:
+        ours = ours.replace(b"\r\n", b"\n")  # the copy as git stores it (module docstring)
     if ours == theirs:
         return UNCHANGED, "the local copy equals the incoming version", None
     attr = merge_attr(repo, path)

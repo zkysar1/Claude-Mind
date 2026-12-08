@@ -91,31 +91,42 @@ fi
 # mostly store writes. Mirrors layer 1 and user-prompt-retrieval-inject.sh. Read
 # the mode file DIRECTLY — session-mode-get.sh costs ~700ms on some platforms,
 # which is the whole per-call budget this file's header declares.
+_loop=0
 _mode_file="$(agent_dir "$AGENT_NAME")/session/agent-mode"
 if [ -r "$_mode_file" ]; then
     _mode="$(tr -d ' \t\r\n' < "$_mode_file" 2>/dev/null || true)"
-    [ "$_mode" = "autonomous" ] && exit 0
+    if [ "$_mode" = "autonomous" ]; then _loop=1; fi
 fi
+
+# --- HELD-GOAL NEWS (held_goal_news.py): every mode, at most once in NEWS_EVERY_S per session --------------------
+# A loop session reads the board between goals, so an answer about the goal it HOLDS waits until it lets go of it.
+# This hook already runs on every call with the session resolved, so the news rides here instead of adding a hook.
+# The stamp keeps every other call to a file test and a read, with no interpreter start.
+NEWS_EVERY_S=120
+_news="" _news_due=0 _sess=""
+if [ -n "$session_id" ]; then _sess="$(agent_session_dir "$AGENT_NAME" "$session_id" 2>/dev/null || true)"; fi
+if [ -n "$_sess" ] && [ -f "$_sess/body-claims" ]; then
+    _now=0 _last=0
+    printf -v _now '%(%s)T' -1
+    if [ -r "$_sess/held-goal-news.stamp" ]; then read -r _last < "$_sess/held-goal-news.stamp" || true; fi
+    case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
+    if [ $((_now - _last)) -ge "$NEWS_EVERY_S" ]; then
+        printf '%s\n' "$_now" > "$_sess/held-goal-news.stamp" 2>/dev/null && _news_due=1 || _news_due=0
+    fi
+fi
+if [ "$_loop" = 1 ] && [ "$_news_due" = 0 ]; then exit 0; fi
 
 source "$CORE_ROOT/scripts/_platform.sh" 2>/dev/null || exit 0
 
-sid_arg=""
-[ -n "$session_id" ] && sid_arg="--session-id $session_id"
+if [ "$_news_due" = 1 ]; then
+    _news="$(python3 "$CORE_ROOT/scripts/held_goal_news.py" --agent "$AGENT_NAME" --sid "$session_id" \
+              --session-dir "$_sess" 2>/dev/null || true)"
+fi
 
-# rc 0 = the pulse fired, and stdout carries the advisory. rc 1 = silent.
-# Captured with $(...) so the exit code survives: a pipe would replace it
-# (guard-1150) and every tick would read as "fired".
-set +e
-msg="$(MIND_AGENT="$AGENT_NAME" python3 "$CORE_ROOT/scripts/context-reads.py" \
-        retrieval-pulse $sid_arg 2>/dev/null)"
-pulse_rc=$?
-set -e
-[ "$pulse_rc" -eq 0 ] || exit 0
-[ -n "$msg" ] || exit 0
-
-echo "$msg" >&2
-
-MSG="$msg" python3 -c "
+# One PostToolUse answer per call, so the news and the pulse share it.
+_emit() {
+    [ -n "$1" ] || return 0
+    MSG="$1" python3 -c "
 import json, os
 print(json.dumps({
     'hookSpecificOutput': {
@@ -124,6 +135,25 @@ print(json.dumps({
     }
 }))
 " 2>/dev/null || true
+}
+if [ "$_loop" = 1 ]; then _emit "$_news"; exit 0; fi
+
+sid_arg=""
+[ -n "$session_id" ] && sid_arg="--session-id $session_id"
+
+# rc 0 = the pulse fired, and stdout carries the advisory. rc 1 = silent.
+# Captured with $(...) so the exit code survives: a pipe would replace it
+# (guard-1150) and every tick would read as "fired".
+# The || keeps a silent tick off the ERR trap above, which would end the hook before any news is printed.
+pulse_rc=0
+msg="$(MIND_AGENT="$AGENT_NAME" python3 "$CORE_ROOT/scripts/context-reads.py" \
+        retrieval-pulse $sid_arg 2>/dev/null)" || pulse_rc=$?
+if [ "$pulse_rc" -ne 0 ] || [ -z "$msg" ]; then _emit "$_news"; exit 0; fi
+
+echo "$msg" >&2
+
+_emit "${_news:+$_news
+}$msg"
 
 # Telemetry (outcome 3). Best-effort, AFTER the payload so it can never delay or
 # suppress the advisory this hook exists to deliver.

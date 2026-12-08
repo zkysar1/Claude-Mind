@@ -732,7 +732,7 @@ fi
 # the digest prints the capture whole, as before.
 _ce_show_write_output() {
     [[ -n "$1" ]] || return 0
-    printf '%s\n' "$1" | $PYLAUNCH "$SCRIPT_DIR/record_echo_digest.py" --label "$PREFIX" \
+    printf '%s\n' "$1" | $PYLAUNCH "$_PY_SCRIPT_DIR/record_echo_digest.py" --label "$PREFIX" \
         || printf '%s\n' "$1"
 }
 

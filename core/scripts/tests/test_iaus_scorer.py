@@ -202,6 +202,7 @@ def test_tiers_cover_all_additive_criteria_except_noise():
         "cross_aspiration_support", "evidence_backing", "deferred_readiness",
         "context_coherence", "skill_affinity", "directive_boost",
         "handoff_bonus", "co_invest_alignment", "critical_blocker_surface",
+        "outcome_alignment",
     }
     assert union == expected
     assert "exploration_noise" not in union

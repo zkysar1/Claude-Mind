@@ -98,7 +98,8 @@ SAFETY
     write lands). This is the runtime twin of the unit invariance test.
   - Idempotent: a re-run finds the already-evicted goals gone from the live list
     and the census already reflecting them, so it evicts only newly-aged goals.
-  - DRY-RUN by default. --apply performs the write.
+  - DRY-RUN by default. --apply performs the write, and refuses an age below the
+    configured aspirations_eviction.age_days (_age_floor).
 
 USAGE
   Dry-run (read-only; reports projected eviction):
@@ -671,6 +672,16 @@ def _make_evictor(cutoff):
     return _evict
 
 
+def _age_floor() -> int:
+    """aspirations_eviction.age_days, the youngest age --apply takes. There is no override: the
+    config is the knob. On 2026-12-08 a check meant as a dry run evicted 1,616 goals at age 0, and
+    intake_pressure, which counts the closes inside this age, read a stalled fleet and parked new
+    goals. A config that cannot be read raises, so nothing is written."""
+    import yaml
+    cfg = Path(__file__).resolve().parent.parent / "config" / "aspirations.yaml"
+    return int(yaml.safe_load(cfg.read_text(encoding="utf-8"))["aspirations_eviction"]["age_days"])
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -857,6 +868,14 @@ def main():
               f"snapshot with no goal-id index, so it can roll the file back but "
               f"cannot answer 'what was g-NNN-NN'. See WHERE THE RECORDS GO.")
         return 0
+
+    floor = _age_floor()
+    if args.age_days < floor:
+        print(f"[evict] REFUSED, nothing written: --age-days {args.age_days} is below the configured "
+              f"{floor} (core/config/aspirations.yaml, aspirations_eviction.age_days). Other readers "
+              f"count on every goal closed inside that age. Drop --apply to see the plan.",
+              file=sys.stderr)
+        return 2
 
     # APPLY: locked read-modify-write (DDB lock + If-Match + .history + canary).
     # The modifier asserts every completion metric is invariant or aborts.

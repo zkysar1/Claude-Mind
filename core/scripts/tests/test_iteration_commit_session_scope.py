@@ -696,3 +696,68 @@ def test_bash_recorder_stamps_the_session_whose_command_was_running():
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# --------------------------------------------------------------------------- #
+#  — a partner's record is not overridden by an own-log row
+# --------------------------------------------------------------------------- #
+
+
+def _record_partner(repo: Path, rel: str, agent: str = "zeta") -> None:
+    """Append one edit record to ANOTHER agent's log, as that agent's recorder writes it."""
+    rec = {"file": rel, "mtime": int(time.time()), "edit_ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+           "goal_id": "", "sid": "partner-session"}
+    log = repo / "agents" / agent / "session" / "uncommitted-edits.jsonl"
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+
+
+def _seed_misattributed_partner_file(repo: Path) -> str:
+    """The incident shape (): this session's own log carries its sid for a
+    framework file a partner agent wrote, and the partner's log records it too."""
+    foreign = "core/scripts/foreign-tool.sh"
+    _write(repo, ".claude/rules/mine.md", "# base\nmine\n")
+    _record(repo, ".claude/rules/mine.md", SID_A)
+    _write(repo, foreign, "#!/usr/bin/env bash\n# a partner's uncommitted change\n")
+    _record(repo, foreign, SID_A)          # the mis-stamped own-log row
+    _record_partner(repo, foreign)         # the partner's own record of the same edit
+    return foreign
+
+
+def test_a_partner_recorded_file_is_not_retained_by_an_own_log_row_under_the_session_scope():
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        foreign = _seed_misattributed_partner_file(repo)
+
+        r = _run_commit(shim, _bind(_final5_args(), repo, SID_A))
+
+        assert r.returncode == 0, f"rc={r.returncode}\n{r.stderr}"
+        committed = _committed(repo)
+        assert ".claude/rules/mine.md" in committed, f"own file missing:\n{r.stderr}"
+        assert foreign not in committed, (
+            f"the partner's file rode in on an own-log row: {sorted(committed)}\n{r.stderr}")
+        assert foreign in _dirty(repo), "the partner's change was lost from the tree"
+        assert foreign in r.stderr, f"left out without being listed:\n{r.stderr}"
+
+
+def test_positive_control_the_misattributed_file_is_retained_without_the_scope():
+    """guard-4166: prove the seed reaches the exemption. Without --session-sid the own-log row
+    IS first-person proof (g-115-1620), so the same file is committed."""
+    PROJECT_TMP.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=PROJECT_TMP) as td:
+        tmp = Path(td)
+        repo = _setup_repo(tmp)
+        shim = _shim_iteration_commit(tmp)
+        foreign = _seed_misattributed_partner_file(repo)
+        args = _bind(_final5_args(), repo, SID_A)
+        if "--session-sid" in args:
+            k = args.index("--session-sid")
+            args = args[:k] + args[k + 2:]
+
+        r = _run_commit(shim, args)
+
+        assert r.returncode == 0, r.stderr
+        assert foreign in _committed(repo), f"seed no longer reaches the g-115-1620 exemption:\n{r.stderr}"

@@ -205,6 +205,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import WORLD_DIR  # type: ignore
+from _long_path import long_path  # type: ignore  # guard-507: file I/O only, never a key
 
 # Front matter is small; never read more than this many lines looking for the
 # closing delimiter (a node missing its terminator must not cost a full read).
@@ -321,7 +322,14 @@ def main():
     # the set, not the existence.
     skipped = 0
     found = []
-    for md in tree_dir.rglob("*.md"):
+    # Walk from the extended-length spelling of the root (guard-507, ):
+    # on Windows a plain stat fails past MAX_PATH, and 115 deep nodes (paths of 261
+    # to 348 characters) were skipped here as "unstattable" on the desktop box
+    # (2026-12-06), so encode-readback.sh, which discards this stderr, never read
+    # them. `rel` is taken against the SAME prefixed root, so --list output is
+    # unchanged. No effect off Windows.
+    walk_root = long_path(tree_dir, force=True)
+    for md in walk_root.rglob("*.md"):
         try:
             if md.stat().st_mtime <= cutoff:
                 continue
@@ -335,7 +343,7 @@ def main():
         if sid and not attributable_to_session(md, sid):
             skipped += 1
             continue
-        rel = md.relative_to(tree_dir)
+        rel = md.relative_to(walk_root)
         if list_mode:
             found.append(rel)
             continue

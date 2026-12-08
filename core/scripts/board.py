@@ -79,7 +79,7 @@ def generate_message_id(channel, author, *, items=None):
     return f"msg-{ts}-{author}-{count + 1:03d}"
 
 def parse_duration(duration_str):
-    """Parse a duration string like '1h', '30m', '2d' into a timedelta."""
+    """Parse a duration string like '90s', '30m', '1h', '2d' into a timedelta."""
     if not duration_str:
         return None
     unit = duration_str[-1].lower()
@@ -87,7 +87,9 @@ def parse_duration(duration_str):
         value = int(duration_str[:-1])
     except ValueError:
         return None
-    if unit == "m":
+    if unit == "s":
+        return timedelta(seconds=value)
+    elif unit == "m":
         return timedelta(minutes=value)
     elif unit == "h":
         return timedelta(hours=value)

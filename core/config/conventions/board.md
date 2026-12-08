@@ -160,6 +160,18 @@ row, so the first `--unhandled-only` pass re-acks every such directive still ins
 24h window. Backfill them with `board.py mark-read --kind handled --ids <answered ids>`
 before that pass; the window empties itself after 24h.
 
+### News about the goal you hold
+
+A session reads the board between goals, so an answer posted while it works on one used to wait until it stopped. Now
+`retrieval-pulse-hook.sh` runs `held_goal_news.py` after a tool call, at most once in two minutes per session, in every
+mode. It shows the session each coordination post that it did not write itself (another agent's, another session's of
+its own agent, or the merge job's TURN), that carries the id of a goal this session holds in its tags (the id, or
+`target:<id>`), and that is newer than the claim. Each post is shown once.
+
+To reach a session while it works on a goal, put that goal's id in your post's tags. Never poll with a window shorter
+than the gap between polls, and never filter a poll's error away: `--since` takes `90s`, `30m`, `1h`, `2d` or a
+timestamp and refuses anything else, and a grep turns that refusal into "no news".
+
 ### List channels
 ```bash
 bash core/scripts/board-channels.sh

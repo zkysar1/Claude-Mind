@@ -152,6 +152,15 @@ def test_step_1_75d_call_shape_round_trips(tmp_path):
     assert ids == ["msg-recent"]
 
 
+def test_seconds_since_filters(tmp_path):
+    """A poller asks for "the last 90s". Refused until 2026-12-08: its own filter hid the 400, so it saw no post at all."""
+    world, cutoff = _seed(tmp_path)
+    seconds = int((datetime.now() - cutoff).total_seconds())
+    status, body = _read(world, {"channel": "findings", "since": f"{seconds}s", "json": "1"})
+    assert status == 200
+    assert _ids(body) == ["msg-recent"]
+
+
 # --- Behavioral: refuse-case ------------------------------------------------
 
 @pytest.mark.parametrize("bad", ["5x", "yesterday", "2026-07-29"])

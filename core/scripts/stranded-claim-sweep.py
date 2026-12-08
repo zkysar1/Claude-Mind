@@ -117,8 +117,9 @@ Output (JSON to stdout): {"scanned": K, "scanned_no_claim": J,
 
 Second shape (g-115-1691): the claimed_by==MIND_AGENT query above is
 structurally blind to agent-source goals that went in-progress WITHOUT a
-claim. Agent-source goals skip aspirations-claim.sh (loop digest Phase 4
-claims only IF source==world), and that wrapper is the sole writer of
+claim. [HISTORICAL premise, expired -- see CORRECTION below] Agent-source
+goals skipped aspirations-claim.sh (loop digest Phase 4 claimed only IF
+source==world), and that wrapper is the sole writer of
 claimed_by — so a stranded agent-source in-progress goal carries
 claimed_by=unset and never matches the query. The sweep ALSO scans the
 agent-source active aggregate for status==in-progress goals with no
@@ -131,6 +132,16 @@ nothing to release (no claim) and no team-state in_flight to clear
 (in_flight is written at claim time): the operative action is the
 status->pending flip that returns it to the selectable pool. The flip lands
 only over the status the scan read (g-115-15398, see _flip_pending_no_claim).
+
+CORRECTION 2026-12-07 (zeta, g-001-07): the second shape's premise, that
+agent-source goals skip aspirations-claim.sh, EXPIRED. g-306-238 made the claim
+endpoint honor &source=agent and g-306-249 dropped the loop digest's
+`IF source==world` guard, so the claim, and the claimed_by it writes, lands for
+agent-source goals too. A no-claim in-progress agent-source goal therefore now
+means the claim was SKIPPED or stripped (measured 2026-12-07: g-001-07
+occurrence 87 ran with no claim after a post-compaction resume carried the old
+belief). The scan above is unchanged and still right -- its conclusion
+survives, only its stated reason is retired.
 
 Third shape (g-115-2417): the no-claim scan originally covered ONLY the
 agent source, on the premise "world goals always claim". Falsified

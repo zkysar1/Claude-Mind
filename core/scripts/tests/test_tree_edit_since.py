@@ -279,3 +279,41 @@ def test_list_mode_writes_no_carriage_return_even_on_a_translating_stdout(tmp_pa
     assert res.returncode == 0, (res.stdout, res.stderr)
     assert b"one.md" in res.stdout and b"two.md" in res.stdout, res.stdout
     assert b"\r" not in res.stdout, res.stdout
+
+
+# --- a node past the Windows path limit (guard-507) -------------------------
+# On the desktop box 115 nodes (absolute paths of 261 to 348 characters) were
+# skipped as "unstattable" (2026-12-06): a plain stat fails past MAX_PATH, and
+# encode-readback.sh discards this script's stderr, so its read-back never saw
+# them. The walk now starts from the extended-length spelling of the root.
+
+
+def _long_io(path: Path) -> Path:
+    """The extended-length spelling the TEST needs to create a file past
+    MAX_PATH on Windows. Built here, not imported: COLLECTION-SAFETY above keeps
+    core/scripts off this module's import path."""
+    if os.name == "nt":
+        return Path("\\\\?\\" + os.path.abspath(str(path)))
+    return path
+
+
+def test_node_past_the_windows_path_limit_is_listed(tmp_path):
+    """Off Windows a 280-character path is ordinary and this holds trivially; on
+    Windows it fails when the walk stats nodes through their plain spelling."""
+    tree = _make_tree(tmp_path)
+    base = tree / "system"
+    # Only the FILE path has to pass 260; the directory is kept near 200.
+    deep_dir = base / ("d" * max(1, 200 - len(str(base)) - 1))
+    _long_io(deep_dir).mkdir()
+    deep = deep_dir / ("n" * 80 + ".md")
+    assert len(str(deep)) > 260, len(str(deep))
+    _write(_long_io(deep), SELF_NODE, AFTER)
+    env = os.environ.copy()
+    env["MIND_WORLD"] = str(tmp_path)
+    env["STORAGE_BACKEND"] = "local"
+    env["MIND_SID"] = SELF_SID
+    res = subprocess.run([sys.executable, str(SCRIPT), CUTOFF_ISO, "--list"],
+                         env=env, capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, (res.stdout, res.stderr)
+    assert "unstattable" not in res.stderr, res.stderr
+    assert str(deep.relative_to(tree)) in res.stdout.splitlines(), res.stdout

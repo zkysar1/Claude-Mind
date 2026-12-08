@@ -6,7 +6,8 @@
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/merge-hold-advisory-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
 
 # PreToolUse[Bash] hook — ADVISORY carrying the deploy-hold verdict on a merge-shaped
-# command (`gh pr merge`, a push to a default branch) ().
+# command (`gh pr merge`, a push to a default branch) (). It denies one thing:
+# a merge the world's turn checker refuses ().
 #
 # Thin bash wrapper. The Python body lives in merge-hold-advisory-gate.py
 # because a heredoc on `python -` would consume stdin before json.load runs.

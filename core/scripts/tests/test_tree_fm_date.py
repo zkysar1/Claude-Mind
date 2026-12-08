@@ -14,8 +14,11 @@ them read index-AHEAD, which no backward write can repair (NEWER-wins merge).
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
@@ -87,6 +90,25 @@ def test_reads_a_file(tmp_path):
 
 def test_a_missing_file_is_a_read_error(tmp_path):
     assert fmd.fm_last_updated(tmp_path / "absent.md") == (None, "read_error")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="MAX_PATH exists only on Windows")
+def test_a_node_past_max_path_is_read_on_windows(tmp_path):
+    # The desktop audit read 121 deep nodes (261-378 chars) as read_error, because a plain
+    # open fails past 260 characters (fresh-eyes review, 2026-12-06). The caller hands in
+    # the plain path, as the audit and the registration paths do.
+    from _long_path import long_path
+    deep = tmp_path.joinpath(*(["d" * 40] * 7))
+    md = deep / "node.md"
+    assert len(os.path.abspath(md)) > 260, "the case needs a path past MAX_PATH"
+    long_path(deep, force=True).mkdir(parents=True)
+    long_path(md, force=True).write_text(_fm("last_updated: " + OLD), encoding="utf-8")
+    try:
+        with open(md, "rb"):
+            pytest.skip("this host opens long paths natively; the case cannot be reproduced")
+    except OSError:
+        pass  # the control: the plain path really fails here
+    assert fmd.fm_last_updated(md) == (OLD, None)
 
 
 # --- registration_last_updated: the fix -------------------------------------

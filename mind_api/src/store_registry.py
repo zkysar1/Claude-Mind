@@ -490,8 +490,67 @@ GUARD_KNOWN_FIELDS = (
         # core/scripts/guardrail_enforcement_census.py. Mirror of the CLI
         # allowlist in core/scripts/reasoning-bank.py.
         "enforced_by",
+        # regression_check (lesson admission gate): SOURCE WRITER is
+        # reflect-on-outcome's Lesson regression check, through
+        # guardrails-add.sh. Allowlisted WITHOUT a default, as enforced_by is;
+        # type-checked by _validate_regression_check. Mirror of core/scripts/reasoning-bank.py.
+        "regression_check",
     }
 )
+
+
+# regression_check (lesson admission gate): optional field on guardrails and
+# reasoning-bank entries, written by reflect-on-outcome's Lesson regression check
+# before guardrails-add.sh / reasoning-bank-add.sh. It
+# records that the lesson was tried against past solved goals of its category
+# before it was saved: an object with verdict, checked, and optionally cases and
+# narrowed_for. null / absent = written without the check (every record that
+# predates it). Allowlisted WITHOUT a default, as enforced_by is, so old records
+# stay byte-identical. Kept verbatim in core/scripts/reasoning-bank.py.
+REGRESSION_CHECK_VERDICTS = ("pass", "narrowed", "no_cases")
+_REGRESSION_CHECK_KEYS = {"verdict", "checked", "cases", "narrowed_for"}
+
+
+def _validate_regression_check(rec):
+    rc = rec.get("regression_check")
+    if rc is None:
+        return
+    if not isinstance(rc, dict):
+        raise ValueError(
+            f"Invalid regression_check: {rc!r} (expected null or an object with "
+            f"verdict and checked)")
+    unknown = set(rc) - _REGRESSION_CHECK_KEYS
+    if unknown:
+        raise ValueError(
+            f"Invalid regression_check: unknown key(s) {sorted(unknown)} "
+            f"(allowed: {sorted(_REGRESSION_CHECK_KEYS)})")
+    verdict = rc.get("verdict")
+    if not isinstance(verdict, str) or verdict not in REGRESSION_CHECK_VERDICTS:
+        raise ValueError(
+            f"Invalid regression_check.verdict: {verdict!r} "
+            f"(expected one of {REGRESSION_CHECK_VERDICTS})")
+    checked = rc.get("checked")
+    if isinstance(checked, bool) or not isinstance(checked, int) or checked < 0:
+        raise ValueError(
+            f"Invalid regression_check.checked: {checked!r} "
+            f"(expected a whole number of past goals, 0 or more)")
+    if verdict == "no_cases" and checked != 0:
+        raise ValueError(
+            "Invalid regression_check: verdict no_cases needs checked 0")
+    if verdict != "no_cases" and checked == 0:
+        raise ValueError(
+            f"Invalid regression_check: verdict {verdict} needs checked > 0")
+    for key in ("cases", "narrowed_for"):
+        val = rc.get(key)
+        if val is not None and not (
+                isinstance(val, list) and all(isinstance(v, str) for v in val)):
+            raise ValueError(
+                f"Invalid regression_check.{key}: {val!r} "
+                f"(expected a list of experience ids)")
+    if verdict == "narrowed" and not rc.get("narrowed_for"):
+        raise ValueError(
+            "Invalid regression_check: verdict narrowed needs narrowed_for "
+            "(the past goals that made the lesson narrower)")
 
 UTILIZATION_COUNTERS = {
     "retrieval_count", "times_helpful", "times_noise", "times_active",
@@ -687,6 +746,7 @@ def validate_rb_record(ctx, rec, *, skip_id: bool = False) -> None:
     exp_ref = rec.get("experience_ref")
     if exp_ref is not None and not EXPERIENCE_REF_RE.match(exp_ref):
         raise ValueError(f"Invalid experience_ref format: {exp_ref!r} (expected exp-SLUG)")
+    _validate_regression_check(rec)
     _validate_bitemporal(rec)
     _normalize_tags(rec)
 
@@ -729,6 +789,7 @@ def validate_guard_record(ctx, rec, *, skip_id: bool = False) -> None:
         raise ValueError(
             f"Invalid enforced_by: {enforced_by!r} (expected null, a string naming "
             f"the enforcing gate, or a list of such strings)")
+    _validate_regression_check(rec)
     _validate_bitemporal(rec)
     _normalize_tags(rec)
     # . Placed beside _normalize_tags because this validator ALREADY

@@ -20,6 +20,7 @@ monkeypatched, so nothing touches the live meta/ or world/ directories
 from __future__ import annotations
 
 import importlib.util
+import io
 import sys
 import tempfile
 import types
@@ -141,6 +142,102 @@ def test_cmd_set_list_value_round_trips_as_list():
 def test_cmd_set_string_flag_forces_literal():
     out = _run_cmd_set({}, "note", "[2025, 2026]", string=True)
     assert out["note"] == "[2025, 2026]"  # --string keeps it verbatim
+
+
+# ---------------------------------------------------------------------------
+# duplicate id — no append stores a record whose id the list holds (guard-2159)
+# ---------------------------------------------------------------------------
+
+def _run_cmd_append(initial: dict, dotpath: str, raw: str):
+    """Drive the real cmd_append with the I/O boundary stubbed; return the written dict."""
+    # cmd_append reads, checks and writes inside ONE _fileops.locked_modify_yaml call, so
+    # that call is the boundary: the stub hands the modifier `initial` and records what
+    # it returns. A bare read_yaml or write_yaml (an unlocked read-modify-write, inside
+    # which a peer's append could land and be lost) fails the test.
+    import _fileops
+    captured: dict = {}
+    orig = (_fileops.locked_modify_yaml, _MY.read_yaml, _MY.write_yaml, _MY.resolve_path,
+            sys.stdin)
+    _fileops.locked_modify_yaml = lambda path, fn, *a, **k: captured.update(data=fn(initial))
+    _MY.read_yaml = _MY.write_yaml = _unlocked_io
+    _MY.resolve_path = lambda rel: Path(rel)
+    sys.stdin = io.StringIO(raw)
+    try:
+        _MY.cmd_append(types.SimpleNamespace(file="skill-gaps.yaml", dotpath=dotpath))
+    finally:
+        (_fileops.locked_modify_yaml, _MY.read_yaml, _MY.write_yaml, _MY.resolve_path,
+         sys.stdin) = orig
+    return captured.get("data")
+
+
+def _unlocked_io(*_args, **_kwargs):
+    raise AssertionError("cmd_append must read and write inside one locked_modify_yaml call")
+
+
+def _exit_code(fn):
+    try:
+        fn()
+    except SystemExit as e:
+        return e.code
+    return None
+
+
+def test_cmd_append_refuses_an_id_the_list_holds():
+    initial = {"gaps": [{"id": "gap-242"}, {"id": "gap-243", "procedure_name": "theirs"}]}
+    code = _exit_code(lambda: _run_cmd_append(
+        initial, "gaps", '{"id": "gap-243", "procedure_name": "mine"}'))
+    assert code == 1
+    assert initial["gaps"] == [{"id": "gap-242"}, {"id": "gap-243", "procedure_name": "theirs"}]
+
+
+def test_cmd_append_stores_a_new_id():
+    out = _run_cmd_append({"gaps": [{"id": "gap-001"}]}, "gaps", '{"id": "gap-002"}')
+    assert [g["id"] for g in out["gaps"]] == ["gap-001", "gap-002"]
+
+
+def test_cmd_append_leaves_records_without_id_unchecked():
+    out = _run_cmd_append({"roi_history": [{"date": "2026-12-06", "roi": 1.0}]},
+                          "roi_history", '{"date": "2026-12-06", "roi": 1.0}')
+    assert len(out["roi_history"]) == 2
+
+
+def test_cmd_append_does_not_refuse_a_null_id():
+    out = _run_cmd_append({"gaps": [{"note": "no id here"}]}, "gaps", '{"id": null, "note": "x"}')
+    assert len(out["gaps"]) == 2
+
+
+def test_cmd_set_refuses_an_id_the_list_holds_on_index_append():
+    initial = {"gaps": [{"id": "gap-001"}, {"id": "gap-002"}]}
+    code = _exit_code(lambda: _run_cmd_set(initial, "gaps[2]", '{"id": "gap-001"}'))
+    assert code == 1
+    assert initial["gaps"] == [{"id": "gap-001"}, {"id": "gap-002"}]
+
+
+def test_cmd_set_refuses_a_positional_set_over_another_id():
+    """A gaps[<len>] whose <len> is stale lands below the true length, and it used to
+    replace the record there whole, at rc 0 (guard-4739)."""
+    initial = {"gaps": [{"id": "gap-001"}, {"id": "gap-002"}, {"id": "gap-003"}]}
+    code = _exit_code(lambda: _run_cmd_set(initial, "gaps[2]", '{"id": "gap-099"}'))
+    assert code == 1
+    assert initial["gaps"][2] == {"id": "gap-003"}
+
+
+def test_cmd_set_still_replaces_a_record_with_its_own_id():
+    out = _run_cmd_set({"gaps": [{"id": "gap-001", "status": "registered"}]},
+                       "gaps[0]", '{"id": "gap-001", "status": "forged"}')
+    assert out["gaps"] == [{"id": "gap-001", "status": "forged"}]
+
+
+def test_forge_gap_read_back_checks_content_in_both_skills():
+    """Both forge-gap lanes read a new gap back by content, never by id presence
+    (guard-2159): an id-presence probe passes on a colliding record."""
+    for rel in (".claude/skills/encode-session/SKILL.md", ".claude/skills/aspirations-spark/SKILL.md"):
+        text = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+        assert "exactly one gap carries the id" in text, rel
+        assert "procedure_name is yours" in text, rel
+        # The refusal is handled where the failure lands: inside the rc != 0 branch.
+        branch = text.index("IF meta-set.sh exit code != 0:")
+        assert "duplicate_id or id_mismatch" in text[branch:branch + 400], rel
 
 
 # ---------------------------------------------------------------------------

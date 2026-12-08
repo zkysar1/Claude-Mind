@@ -17,7 +17,7 @@ The LLM reads ranked output and applies Phase 2.5 metacognitive assessment.
    - if deferred_until set: now >= deferred_until
    - if not agent-eligible by participants: skip (user-only OR other-agent goals)
 
-3. SCORE (26 deterministic + 1 stochastic):
+3. SCORE (28 deterministic + 1 stochastic):
    # Canonical criteria list = the `weights:` keys in meta/goal-selection-strategy.yaml
    # (SSOT, loaded by goal-selector.py load_weights()). Keep this enumeration in
    # sync with that file when criteria are added/removed (last resync: g-115-2538).
@@ -42,6 +42,7 @@ The LLM reads ranked output and applies Phase 2.5 metacognitive assessment.
    opportunity_boost:    1.0 discovery_type=opportunity, 0.5 idea-class (weight: 0.5; g-115-2525)
    critical_blocker_surface: surface a high-downstream-unlock bottleneck goal (weight: 1.2; g-305-07)
    compaction_primer_bonus: 1.0 routine / 0.5 short (est <= 300 s) goal while the REDUCER's boundary primer is armed, else 0 (weight: 1.0 seed; absent from a live meta = off; g-353-144)
+   outcome_alignment:    +5.0 proving lane / -1.5 gated lane of an OPEN outcome in world/knowledge/outcomes.yaml; recurring and Unblock: goals exempt from the penalty (weight: 1.0 seed; absent from a live meta = off; conventions/outcome-ledger.md)
    user_signal_boost:    user-signal detection (e.g. silent_48h) boost        (weight: 1.2)
    handoff_bonus:        cross-agent handoff routing (raw value IS the bonus)  (weight: 1.0)
    role_affinity:        per-agent work_class preference                       (weight: 1.0)

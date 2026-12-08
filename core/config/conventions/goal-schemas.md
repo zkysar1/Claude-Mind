@@ -770,7 +770,7 @@ Goals that re-fire on a schedule use these fields:
 
 - `recurring`: `true`/`false` — whether the goal repeats. Set to `false` to permanently stop.
 - `interval_hours`: positive number — hours between executions (e.g., 0.25, 4, 8, 24). Default: 24.
-- `offload_decision`: string — **REQUIRED at add time when `recurring: true` or `interval_hours` is present** (operator-offload gate, gh-005 in `meta/aspiration-generation-strategy.yaml`). One line stating why this work stays on the LLM loop instead of becoming an Ayoai-Operator scheduled job: `"stays-mind: judgement/retrieval-heavy (<what>)"`, `"stays-mind: mind-box-local state (<what>)"`, `"stays-mind: web research"`, or `"operator-pull: reads <JobName> audit rows"`. Enforced at both daemon add sites in `mind_api/src/endpoints/aspirations_write.py`; bypass with `--override-offload "<reason>"`. Rationale: a recurring goal burns a full LLM iteration every cycle — deterministic + clocked + checkable work belongs on the operator (`/build-operator-job`, `world/conventions/operator-ramp.md`, rb-3281@ayoai-mind). Goals predating 2026-07-13 have no field (gate fires only on ADD, never retroactively).
+- `offload_decision`: string — **REQUIRED at add time when `recurring: true` or `interval_hours` is present** (operator-offload gate, gh-005 in `meta/aspiration-generation-strategy.yaml`). One line stating why this work stays on the LLM loop instead of becoming an Ayoai-Operator scheduled job: `"stays-mind: judgement/retrieval-heavy (<what>)"`, `"stays-mind: mind-box-local state (<what>); not timer: <why>"`, `"stays-mind: web research"`, `"operator-pull: reads <JobName> audit rows"`, or `"timer: <monitor-id>"`. The third home (g-390-12) is the wall-clock detection-monitor timer: the id must be listed in `world/conventions/detection-monitors.yaml` (an unknown id is refused; an unreadable registry passes and the gate says it did not check). Box-local state rules out the operator, not the timer, so a box-local reason that gives no other ground (judgement, retrieval, research) is refused without its `not timer:` clause. Enforced at both daemon add sites in `mind_api/src/endpoints/aspirations_write.py`; bypass with `--override-offload "<reason>"`. Rationale: a recurring goal burns a full LLM iteration every cycle — deterministic + clocked + checkable work belongs on the operator (`/build-operator-job`, `world/conventions/operator-ramp.md`, rb-3281@ayoai-mind). Goals predating 2026-07-13 have no field (gate fires only on ADD, never retroactively).
 - `remind_days`: DEPRECATED — converted to `interval_hours * 24` for backward compatibility. Use `interval_hours` for new goals.
 - `lastAchievedAt`: `YYYY-MM-DDTHH:MM:SS` — full ISO 8601 timestamp of last completion. Legacy `YYYY-MM-DD` format is accepted (assumes start of day).
 - `achievedCount`: integer — total times completed
@@ -1269,7 +1269,9 @@ abstention rate in the top model improves overall system quality.
 - `blocked_since`: ISO timestamp or `null` — when the goal's `blocked_by` list was first
   populated with unresolved dependencies. Required for dependency timeout expiry. Set
   automatically by `cmd_add`, `cmd_add_goal`, `cmd_update`, and `cmd_update_goal` when
-  `blocked_by` is non-empty. If missing (legacy), dependency timeout expires immediately (fail-open).
+  `blocked_by` is non-empty. If missing (legacy), the goal stays blocked (fail-closed since
+  g-115-1344); past the timeout a goal stays blocked while any unmet dependency is open, and runs
+  fail-open only once every unmet dependency has ended without completing.
   Cleared to `null` when `blocked_by` becomes empty.
 - Set via: `aspirations-update-goal.sh <goal-id> abstained_by <agent_name>` + `abstained_at <timestamp>`
 - See `aspirations-select/SKILL.md` Phase 2.55 for the abstention check protocol

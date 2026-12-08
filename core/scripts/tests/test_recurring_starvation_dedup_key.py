@@ -130,7 +130,7 @@ def test_both_call_sites_agree(monkeypatch):
 
     monkeypatch.setattr(rsc._rt, "aspirations_add_goal", _fake)
     monkeypatch.setattr(rsc, "_existing_origin_signals", lambda: set())
-    monkeypatch.setattr(rsc, "scan", lambda m, breaks=None: ([row], dict(STATS)))
+    monkeypatch.setattr(rsc, "scan", lambda m, breaks=None, **kw: ([row], dict(STATS)))
     monkeypatch.setattr(sys, "argv",
                         ["recurring-starvation-check.py", "--apply", "--output", "json"])
     assert rsc.main() == 0
@@ -162,7 +162,7 @@ def _run_apply(monkeypatch, row, existing=frozenset(), open_sigs=frozenset()):
                         lambda a, p, source=None: filed.append(p) or {"id": "g-1"})
     monkeypatch.setattr(rsc, "_existing_origin_signals", lambda: set(existing))
     monkeypatch.setattr(rsc, "_open_origin_signals", lambda: set(open_sigs))
-    monkeypatch.setattr(rsc, "scan", lambda m, breaks=None: ([row], dict(STATS)))
+    monkeypatch.setattr(rsc, "scan", lambda m, breaks=None, **kw: ([row], dict(STATS)))
     monkeypatch.setattr(sys, "argv",
                         ["recurring-starvation-check.py", "--apply", "--output", "json"])
     assert rsc.main() == 0
@@ -311,7 +311,7 @@ def test_partner_legacy_key_no_longer_blocks(monkeypatch):
                         lambda a, p, source=None: filed.append(p) or {"id": "g-1"})
     # Partner keys live in the partner's queue, which this agent never reads.
     monkeypatch.setattr(rsc, "_existing_origin_signals", lambda: set())
-    monkeypatch.setattr(rsc, "scan", lambda m, breaks=None: ([row], dict(STATS)))
+    monkeypatch.setattr(rsc, "scan", lambda m, breaks=None, **kw: ([row], dict(STATS)))
     monkeypatch.setattr(sys, "argv",
                         ["recurring-starvation-check.py", "--apply", "--output", "json"])
     assert rsc.main() == 0

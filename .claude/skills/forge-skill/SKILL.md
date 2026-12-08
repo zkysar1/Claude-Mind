@@ -327,7 +327,7 @@ core/config/rationale/forge-skill-gates.md.
      Read it (IDs, titles, categories) and pick the aspiration whose category the skill serves.
    - Bash:
      ```
-     echo '{"title":"Validate forged skill: {skill-name}","priority":"MEDIUM","participants":["agent"],"category":"{category}","description":"Invoke {skill-name} 3 times via its parent skill; each run succeeds and the skill fires from its description alone.","origin_signal":"idea:forge-skill-{skill-name}"}' \
+     Bash: echo '{"title":"Validate forged skill: {skill-name}","priority":"MEDIUM","participants":["agent"],"category":"{category}","description":"Invoke {skill-name} 3 times via its parent skill; each run succeeds and the skill fires from its description alone.","origin_signal":"idea:forge-skill-{skill-name}"}' \
        | bash core/scripts/aspirations-add-goal.sh <asp-id>
      ```
    - (User notification already sent in Step 7 — do not send a second notification here.)

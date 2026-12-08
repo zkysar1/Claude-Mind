@@ -104,7 +104,7 @@ params + tier membership):
 |------|------|----------|
 | 1 VETO | feasibility | `agent_executable` (0 ⇒ unselectable), category-capability veto (the goal-verification "zero capability ⇒ score 0") |
 | 2 PRIMARY | core relevance | `priority`, `completion_pressure`, `recurring_urgency`, `deadline_urgency`, `critical_blocker_surface` |
-| 3 MAKEUP | refinement | `variety_bonus`, `novelty_bonus`, `streak_momentum`, `reward_history`, `depth_bonus`, `tail_bonus`, `role_affinity`, `class_balance_bonus`, `evidence_backing`, `context_coherence`, `skill_affinity`, `directive_boost`, `handoff_bonus`, `per_goal_saturation`, `user_signal_boost`, `cross_aspiration_support`, `co_invest_alignment`, `deferred_readiness`, `recurring_saturation` |
+| 3 MAKEUP | refinement | `variety_bonus`, `novelty_bonus`, `streak_momentum`, `reward_history`, `depth_bonus`, `tail_bonus`, `role_affinity`, `class_balance_bonus`, `evidence_backing`, `context_coherence`, `skill_affinity`, `directive_boost`, `handoff_bonus`, `per_goal_saturation`, `user_signal_boost`, `cross_aspiration_support`, `co_invest_alignment`, `deferred_readiness`, `recurring_saturation`, `outcome_alignment` |
 
 ### 2e. Watermark
 

@@ -1102,8 +1102,12 @@ def run(args) -> dict:
                 "probe": reprobe, "defer_cleared": cok, "detail": cnote})
             continue
 
+        # The selector fails closed on a live dependency (), so this
+        # text must not say the goal runs at the timeout.
         detail = ("Root %s (%s). Route=%s. Threshold %.0fh of %.0fh timeout; "
-                  "at timeout the dependency clears fail-open and the goal runs."
+                  "past the timeout the goal stays blocked while any unmet "
+                  "dependency is still open, and runs fail-open only once every "
+                  "unmet dependency has ended without completing."
                   % (root_id, (root.get("title")[:60] if root else "unknown"),
                      route, threshold, threshold / ESCALATE_AT_FRACTION))
         ok, note = _post_board(gid, root_id, age, detail, args.no_board)
@@ -1128,8 +1132,9 @@ def run(args) -> dict:
                 "message": (
                     "Goal %s (%s) has been blocked for %.0fh waiting on %s: %s\n\n"
                     "That goal requires user action (participants includes 'user').\n\n"
-                    "If not resolved within %.0fh the dependency clears automatically "
-                    "(fail-open) and the blocked goal will attempt execution.\n\n"
+                    "The blocked goal stays blocked while that goal is open, also "
+                    "after the timeout (%.0fh from now); it runs without that goal "
+                    "only if every unmet dependency ends without completing.\n\n"
                     "%s"
                     "The one thing that would help:\n%s"
                     % (gid, c["title"], age, root_id,

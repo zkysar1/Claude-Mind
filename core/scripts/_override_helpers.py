@@ -59,6 +59,7 @@ SLOT_TO_GATE_ID = {
     "override_supply": "aspiration-supply-gate",
     "override_supply_close": "aspiration-supply-close-gate",  # 
     "override_deadline": "deadline-date-gate",  # 
+    "override_outcome_proof": "outcome-proof-close-gate",  # outcome ledger close gate
 }
 
 

@@ -1255,6 +1255,7 @@ IF MODE == "autonomous" AND STATE == "RUNNING":
    that skill's Phase Final clears assistant_turn_count back to 0. See the
    /encode-session SKILL.md Phase Final section — counter reset is the
    tail-end of the encoding pass so the next cadence starts fresh.
+Bash: echo "respond phase complete"
 ```
 
 ### Tuning

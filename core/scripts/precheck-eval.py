@@ -1807,6 +1807,10 @@ def cmd_temp_pressure(args, config, compact):
         ("receipted_dirs", "receipted archive(s)"), ("tracked_skipped", "git-tracked"),
         ("bad_names", "name(s) a review cannot record"), ("symlinks_skipped", "symlink(s)"),
         ("unmanaged_dotfiles", "unmanaged dotfile(s)")) if census.get(k)]
+    # Sidecar pairs (finding + SEND-WITH/.DROPPED marker) are drainable by
+    # being sent: counted separately, never thresholded (goal ).
+    if census.get("send_queue_count"):
+        _side.append(f"{census['send_queue_count']} send queue(s)")
     # Footprint clause built OUTSIDE the branch, because BOTH branches need it.
     # It lived inside the pressure branch for one revision and the Q1.5 checklist
     # caught what that costs: a tree with mass at depth 3 and ZERO depth-1 docs

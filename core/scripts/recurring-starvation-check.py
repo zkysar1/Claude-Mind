@@ -69,6 +69,22 @@ heuristic MUST be paired with an evidence gate before it acts):
      2026-11-09): g-001-10 read 38.31x its declared 4.0h while parked to
      2026-12-11 by the owner-approved triage, and the Unblock filed from it
      asserted "No blocker, no defer, no claim". Counted as `deferred_parked`.
+  5. PARKED-ON-THIS-BOX — two parks leave the SHARED clock untouched: a
+     `box_local` gate that fails here (recurring-precondition-sweep.py marks
+     the goal ineligible and never shelves it, g-115-11190) and an absent
+     `cadence_signal` (reason 3). Reasons 2 and 3 park such a goal only while
+     the park holds at sweep time, so the moment its work appears the goal
+     reads as starved for every hour it had none (rb-102227: an Unblock filed
+     30 minutes after a cadence signal turned on). Each such park this sweep
+     observes is therefore logged per agent in
+     `<agent>/session/recurring-parked-at.json`, and a goal that is not parked
+     now has its age measured from the newest park seen ON THIS BOX when that
+     is later than its anchor: within the threshold it is counted
+     `recently_parked`, past it the row reports `anchor_field: parked_at`. A
+     failing box-local gate is counted `box_local_parked`, not `shelved`:
+     nothing shelved the shared record. `scan()` reads and writes the log only
+     when handed its path, so a caller that passes none keeps the old
+     behaviour.
 
 Deliberately NOT keyed on selector rank: measured across three consecutive runs
 on identical inputs, g-115-817's rank swung 4 -> 56 -> 8, because
@@ -137,6 +153,8 @@ BASIS_MIN_SAMPLES = 3
 # already visibly flagged. A blocked/deferred goal is a KNOWN stall with an
 # owner — reporting it here would double-count what the blocker sweeps own.
 SKIP_STATUSES = {"completed", "skipped", "expired", "blocked", "in-progress"}
+# Reason 5: this agent's log of the parks that leave the shared clock untouched.
+PARKED_STORE_NAME = "recurring-parked-at.json"
 
 
 def _hours_since(iso_ts) -> float | None:
@@ -359,13 +377,17 @@ def _prose_gates(goal: dict) -> list:
             if isinstance(p, str) and p.strip()]
 
 
-def _is_shelved(goal: dict) -> tuple[bool, str | None]:
+def _is_shelved(goal: dict, gates: list | None = None) -> tuple[bool, str | None]:
     """(shelved, failing_gate_type) — a currently-failing gate means parked.
+
+    `gates` defaults to every structured gate; scan() passes a subset so the
+    box-local gates are judged apart from the rest (reason 5).
 
     Fail-open: an evaluator error returns not-shelved, so a broken predicate
     surfaces the goal for a human read rather than silently hiding it.
     """
-    gates = _structured_gates(goal)
+    if gates is None:
+        gates = _structured_gates(goal)
     if not gates:
         return False, None
     try:
@@ -378,6 +400,42 @@ def _is_shelved(goal: dict) -> tuple[bool, str | None]:
     if failed:
         return True, getattr(failed[0], "type", None)
     return False, None
+
+
+def _parked_store_path() -> Path | None:
+    """This agent's park log (reason 5), or None when no agent session dir
+    resolves, which turns the log off rather than writing somewhere wrong."""
+    agent_dir = getattr(_paths, "AGENT_DIR", None)
+    if not agent_dir:
+        return None
+    session = Path(agent_dir) / "session"
+    return session / PARKED_STORE_NAME if session.is_dir() else None
+
+
+def _read_parked(path: Path | None) -> dict:
+    """{"<source>:<goal-id>": iso} from the park log. A missing or unreadable log
+    reads as empty: every anchor then falls back to its own clock, which can only
+    make the sweep report MORE, never hide a goal."""
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_parked(path: Path | None, data: dict) -> None:
+    """Replace the park log whole. One writer: this sweep, on this agent's box."""
+    if path is None:
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"[recurring-starvation] WARN park log not written ({path}): {e}",
+              file=sys.stderr)
 
 
 def _cadence_parked(goal: dict) -> tuple[bool, str | None]:
@@ -451,11 +509,16 @@ def _sources():
         yield "agent"
 
 
-def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
-    """Return (starved_rows, stats). Pure enough to unit-test via `breaks`."""
+def scan(multiplier: float, breaks: dict | None = None,
+         parked_store: Path | None = None) -> tuple[list, dict]:
+    """Return (starved_rows, stats). Pure enough to unit-test via `breaks`.
+
+    `parked_store` is the reason-5 park log. None (the default) neither reads nor
+    writes it, so a caller that passes none keeps the pre-log behaviour.
+    """
     starved: list = []
     stats = {"examined": 0, "shelved": 0, "cadence_parked": 0,
-             "deferred_parked": 0,
+             "deferred_parked": 0, "box_local_parked": 0, "recently_parked": 0,
              "gates_unevaluatable": 0,
              "no_interval": 0, "basis_suppressed": 0, "shelve_anchored": 0,
              "unreadable_anchor": 0, "sources_seen": 0, "sources_unreadable": 0,
@@ -474,6 +537,9 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
         by_agent: dict = {}
         break_actuals = _load_break_actuals(stats=stats, by_agent=by_agent)
         own_actuals = by_agent.get(os.environ.get("MIND_AGENT", "").strip(), {})
+    parked_at = _read_parked(parked_store)
+    parked_dirty = False
+    now_iso = datetime.now().replace(microsecond=0).isoformat()
 
     for source in _sources():
         for asp in _read_active(source):
@@ -576,12 +642,16 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
                         stats["basis_suppressed"] += 1
                     continue
 
+                park_key = f"{source}:{goal.get('id')}"
                 parked, park_reason = _cadence_parked(goal)
                 if parked:
                     # Deliberately parked by the selector's cadence gate, not
                     # starved. Counted so the suppression is visible, never
                     # invisible (same posture as basis_suppressed above).
                     stats["cadence_parked"] += 1
+                    if parked_store is not None:  # reason 5
+                        parked_at[park_key] = now_iso
+                        parked_dirty = True
                     continue
 
                 if has_future_deferred_until(goal):
@@ -593,10 +663,33 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
                     stats["deferred_parked"] += 1
                     continue
 
-                shelved, gate_type = _is_shelved(goal)
+                # Box-local gates first, as recurring-precondition-sweep.py judges
+                # them: one that fails here parks the goal on THIS box without
+                # shelving the shared record (reason 5).
+                gates = _structured_gates(goal)
+                box_gates = [p for p in gates if p.get("box_local") is True]
+                if box_gates and _is_shelved(goal, box_gates)[0]:
+                    stats["box_local_parked"] += 1
+                    if parked_store is not None:
+                        parked_at[park_key] = now_iso
+                        parked_dirty = True
+                    continue
+
+                shelved, gate_type = _is_shelved(
+                    goal, [p for p in gates if p.get("box_local") is not True])
                 if shelved:
                     stats["shelved"] += 1
                     continue
+
+                # Reason 5: not parked now, but a park seen on this box after the
+                # anchor bounds how long the goal has had work to do.
+                park_ts = parked_at.get(park_key)
+                since_park = _hours_since(park_ts) if park_ts else None
+                if since_park is not None and since_park < age_h:
+                    if since_park <= multiplier * basis_h:
+                        stats["recently_parked"] += 1
+                        continue
+                    anchor_field, anchor, age_h = "parked_at", park_ts, since_park
 
                 # This goal is about to be reported STARVED. If it carries a
                 # prose precondition, nothing in this sweep evaluated it, so
@@ -659,6 +752,8 @@ def scan(multiplier: float, breaks: dict | None = None) -> tuple[list, dict]:
                     "intended_agent": goal.get("intended_agent"),
                 })
 
+    if parked_dirty:
+        _write_parked(parked_store, parked_at)
     starved.sort(key=lambda r: -r["ratio"])
     return starved, stats
 
@@ -1045,7 +1140,7 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
-        starved, stats = scan(args.multiplier)
+        starved, stats = scan(args.multiplier, parked_store=_parked_store_path())
     except Exception as e:  # noqa: BLE001
         print(f"[recurring-starvation] WARN sweep failed: {e}", file=sys.stderr)
         return 0
@@ -1175,6 +1270,8 @@ def main() -> int:
             return 0
         print(f"[recurring-starvation] no starved recurring goals "
               f"({stats['examined']} examined, {stats['shelved']} shelved, "
+              f"{stats.get('box_local_parked', 0)} box-local-parked, "
+              f"{stats.get('recently_parked', 0)} recently-parked, "
               f"{stats['basis_suppressed']} basis-suppressed, "
               f"basis_sources={stats.get('sources_seen', 0)}){caveat}")
         return 0
@@ -1182,6 +1279,8 @@ def main() -> int:
     print(f"[recurring-starvation] {len(starved)} starved of {stats['examined']} "
           f"examined (shelved={stats['shelved']} "
           f"cadence_parked={stats.get('cadence_parked', 0)} "
+          f"box_local_parked={stats.get('box_local_parked', 0)} "
+          f"recently_parked={stats.get('recently_parked', 0)} "
           f"deferred_parked={stats.get('deferred_parked', 0)} "
           f"gates_unevaluatable={stats.get('gates_unevaluatable', 0)} "
           f"basis_suppressed={stats['basis_suppressed']} N={args.multiplier} "

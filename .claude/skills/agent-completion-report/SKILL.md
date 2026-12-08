@@ -966,6 +966,7 @@ the agents' forensic record.
    2026-08-22 (zeta, g-001-04): 58 ledger rows, ZERO on the topic against a
    positive control of 21 -- the refusal was correct and the override was too.
    rc 3/5/6 = see /notify-user Step 2; never block on it, the report is on disk.
+Bash: echo "agent-completion-report phase complete"
 ```
 
 Category is `user-digest` (ALWAYS_SEND in `notification_routing_gate.py`) —

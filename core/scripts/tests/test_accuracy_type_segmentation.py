@@ -142,11 +142,11 @@ def test_compute_meta_emits_by_confidence_band():
     meta = pl.compute_meta(items, [])
     bb = meta["accuracy"]["by_confidence_band"]
     # high: 2 records (0.9 confirmed, 0.85 corrected) -> 1/2 = 50%
-    assert bb["high"] == {"confirmed": 1, "total": 2, "pct": 50.0}, bb
+    assert bb["high"] == {"confirmed": 1, "total": 2, "pct": 50.0, "range": ">=0.80"}, bb
     # medium: 1 record (0.7 confirmed) -> 100%
-    assert bb["medium"] == {"confirmed": 1, "total": 1, "pct": 100.0}, bb
+    assert bb["medium"] == {"confirmed": 1, "total": 1, "pct": 100.0, "range": "0.65-0.80"}, bb
     # low: 1 record (0.55 corrected) -> 0%
-    assert bb["low"] == {"confirmed": 0, "total": 1, "pct": 0.0}, bb
+    assert bb["low"] == {"confirmed": 0, "total": 1, "pct": 0.0, "range": "<0.65"}, bb
     # the no-confidence record is excluded from every band
     assert sum(b["total"] for b in bb.values()) == 4, bb
     print("PASS: compute_meta emits accuracy.by_confidence_band")

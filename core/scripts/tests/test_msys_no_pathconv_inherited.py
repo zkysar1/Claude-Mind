@@ -389,6 +389,18 @@ def test_update_goal_signs_a_worker_note_with_the_variable_inherited(tmp_path):
     assert sent == "measured it\n\n" + bodystamp.NOTE_LINE
 
 
+def test_update_goal_hands_a_bracketed_note_to_its_encoder_with_the_variable_inherited(tmp_path):
+    """A value that opens with '[' and is not JSON is the one shape that reaches the
+    encoder's _goal_fields import; 'measured it' above never does. Under MSYS_NO_PATHCONV=1
+    a /c/... MIND_SCRIPTS_DIR failed that import and the write died rc 1 (be220bdb4e)."""
+    value = "[note] measured it"
+    proc, sent = bodystamp._update(
+        tmp_path, ["--source", "world", "g-1-01", "progress_note", value], _LOOP_WORKER_ENV)
+    assert "No module named" not in proc.stderr, proc.stderr
+    assert proc.returncode == 0, proc.stderr
+    assert sent is not None and value in sent, sent
+
+
 def test_add_goal_signs_a_worker_filing_with_the_variable_inherited(tmp_path):
     proc, sent = bodystamp._file(tmp_path, bodystamp.FILING, worker=True,
                                  env_extra={"MSYS_NO_PATHCONV": "1"})

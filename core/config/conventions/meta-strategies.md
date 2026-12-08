@@ -39,7 +39,9 @@ The agent reads these to guide improvement procedures and writes to them during 
 | `meta-impk.sh snapshot --goal-id <id> --learning-value <v>` | Record learning value for a goal | Confirmation |
 | `meta-experiment.sh create --strategy <file> --field <dotpath> --baseline <v> --variant <v>` | Create A/B experiment | JSON |
 | `meta-experiment.sh status [--id <exp-id>]` | Check experiment status | JSON |
-| `meta-experiment.sh resolve --id <exp-id>` | Resolve experiment (adopt/revert) | JSON |
+| `meta-experiment.sh create --aa --strategy <file> --field <dotpath> --baseline <v>` | Create an A/A noise check (variant == baseline) | JSON |
+| `meta-experiment.sh record --learning-value <v> [--goal-id <id>] [--close-key <goal:ts>]` | Add one close's sample to every active experiment, deduped by close key (called by state-update-audit velocity) | JSON |
+| `meta-experiment.sh resolve --id <exp-id>` | Resolve experiment (adopt/revert past the noise margin) | JSON |
 | `meta-transfer.sh export --output <path>` | Export transferable strategies | YAML bundle |
 | `meta-transfer.sh import --input <path> [--dry-run]` | Import strategies from bundle | JSON |
 | `meta-backpressure.sh monitor --change-id <id> --file <f> --field <dp> --old <v> --new <v> --baseline <k>` | Create backpressure monitor | JSON |
@@ -136,9 +138,9 @@ Learning value per goal (computed in Step 8.8):
 
 ## A/B Experiment Lifecycle
 
-1. **Create**: Agent proposes variant during evolution Step 0.7
-2. **Track**: Phase rotation (baseline → variant) every `goals_per_phase` goals
-3. **Resolve**: After `min_duration_goals`, compare imp@k: adopt if > threshold, revert if < -threshold
+1. **Create**: Agent proposes variant during evolution Step 0.7. Until one A/A run has resolved to `aa_within_noise` or `aa_false_signal`, each evaluation that finds no active experiment starts an A/A run (`create --aa`) on `weights.priority`, whatever the imp@k direction; it measures how big a gap noise alone makes. An A/A resolved `inconclusive` measured nothing and does not count. While an A/A runs, Step 0.7 starts no A/B and skips its direct fixes. Other writers (reflect-on-self Step 5, backpressure rollbacks) can still change a weight mid-A/A, which leans the run toward `aa_false_signal`. A stuck A/A (no samples after 48 h, flagged by `list --active`) holds those Step 0.7 changes back until it is resolved.
+2. **Track**: `state-update-audit.py velocity` calls `meta-experiment.sh record` after each measured close, deduped by close key so each recurring close counts once. An A/A run alternates arms every `goals_per_phase` goals. An A/B sample is filed under the arm whose value is live in the strategy file at that close, and skipped if the live value matches neither arm. Nothing sets a variant on a schedule; an A/B that resolves without adopting has its field restored to the baseline if the variant is still live, also during a backpressure cooldown, since the restore is an undo and not a new proposal. Known gap: the restore is a plain `meta-set.sh`, so it arms a backpressure monitor whose rollback target is the variant, and a later dip could put the variant back. `--repair` registers no monitor, but it declares the old value corrupt, and a variant that lost is not corrupt, so the restore does not use it. The gap needs the variant to have been live at the close, so the odds are low.
+3. **Resolve**: After `min_duration_goals`, compare mean learning_value: adopt if the gap is above max(`significance_threshold`, t × pooled standard error), where t is Student's t with `noise_z`'s tail at the Welch degrees of freedom (1.96 at many goals, 2.31 at 5 + 5), revert if below its negative, otherwise inconclusive (reason `insufficient_data` under 2 samples per arm). An A/A run resolves to `aa_within_noise` or `aa_false_signal`, with `fixed_gate_outcome` showing what the old fixed 0.05 gate would have done; `aa_false_signal` means widen `noise_z` or `min_duration_goals`.
 4. **Archive**: Move to `completed-experiments.yaml` with outcome
 
 ## Transfer Protocol

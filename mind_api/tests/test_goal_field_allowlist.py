@@ -172,6 +172,27 @@ def test_worker_retrospective_marker_passes_the_allowlist_gate():
         assert "unknown_goal_field" not in body, body[:300]
 
 
+def test_fire_when_passes_the_allowlist_gate():
+    """fire_when must be writable: goal-schemas.md documents it and five readers act on it.
+
+    goal-selector.py, recurring-precondition-sweep.py, recurring-starvation-check.py,
+    the streak-break canary in aspirations_write.py and gates/paid_probe.py all read a
+    goal's fire_when, and update_goal runs a paid-probe check on a fire_when edit
+    (g-306-572). While the name was unregistered every write was refused, at add and at
+    update alike, so that check could never run and no goal carried the field (0 records
+    in any queue, 2026-12-05). It holds a dict, so it is a structured field too: a
+    malformed JSON value is refused rather than stored as text no reader would act on.
+    test_unknown_field_is_refused_by_the_daemon is the control: with the registration
+    reverted this test fails while that one still passes.
+    """
+    assert _goal_fields.is_known("fire_when"), "'fire_when' is missing from GOAL_KNOWN_FIELDS"
+    assert "fire_when" in _goal_fields.GOAL_STRUCTURED_FIELDS
+    resp = update_goal(_StubCtx("fire_when"))
+    if resp is not None:
+        body = str(getattr(resp, "body", ""))
+        assert "unknown_goal_field" not in body, body[:300]
+
+
 def test_override_header_admits_a_new_field(_stub_world):
     """The escape hatch must actually open, or the gate is a wall.
 

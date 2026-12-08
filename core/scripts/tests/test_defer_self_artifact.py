@@ -187,6 +187,49 @@ def test_a_stored_pr_merged_wait_named_first_is_refused_unless_it_merged():
     assert evaluate("g-374-1863", later, goal_record=rec)["refuse"] is False
 
 
+#  (2026-12-06): a decomposition successor whose defer waits on the
+# merge of its ORIGIN's PR. The origin id (from origin_signal "decomposition:...")
+# counts as the goal's own for both ownership lanes;  waited 39 h on a
+# merge that was its own step 2 before this existed.
+ORIGIN_RECORD = {
+    "origin_signal": "decomposition:g-374-2497",
+    "progress_note": "Draft PR 1234 open, branch alpha/g-374-2497-fold-x, head abc1234.",
+}
+ORIGIN_DEFER = "precondition_unmet: PR 1234 is open and unmerged."
+
+
+def test_a_successor_defer_on_its_origin_unlanded_artifact_is_refused():
+    # lane 2: the successor's record ties the ORIGIN's PR to the ORIGIN's branch
+    r = evaluate("g-115-16230", ORIGIN_DEFER, goal_record=ORIGIN_RECORD)
+    assert r["refuse"] is True
+    b = r["bindings"][0]
+    assert b["key"] == "1234" and b["token"] == "alpha/g-374-2497-fold-x"
+    assert b["owner"] == "g-374-2497"
+    # lane 1: the defer names the origin's branch as unlanded in its own text
+    r = evaluate("g-115-16230", "precondition_unmet: waiting on branch "
+                    "alpha/g-374-2497-fold-x, still open and unmerged.",
+                 goal_record=ORIGIN_RECORD)
+    assert r["refuse"] is True
+    assert r["artifacts"][0]["token"] == "alpha/g-374-2497-fold-x"
+    assert r["artifacts"][0]["owner"] == "g-374-2497"
+    # and the reason names the origin id, not the successor's
+    assert "g-374-2497" in r["reason"] or "g-374-2497" in evaluate(
+        "g-115-16230", ORIGIN_DEFER, goal_record=ORIGIN_RECORD)["reason"]
+
+
+def test_origin_id_binding_does_not_overreach():
+    # without origin_signal the origin's artifacts are external: allowed
+    no_origin = {"progress_note": ORIGIN_RECORD["progress_note"]}
+    assert evaluate("g-115-16230", ORIGIN_DEFER, goal_record=no_origin)["refuse"] is False
+    # a malformed origin_signal contributes nothing, fail open
+    for bad in ("decomposition:not-a-goal", "decomposition:", "decomposition: g-374-9999999"):
+        rec = {"origin_signal": bad, "progress_note": ORIGIN_RECORD["progress_note"]}
+        assert evaluate("g-115-16230", ORIGIN_DEFER, goal_record=rec)["refuse"] is False, bad
+    # the origin's OWN goal record still sees its own artifacts (no regression)
+    assert evaluate("g-373-12", "precondition_unmet: PR #528 ... is open and unmerged ...",
+                    goal_record=CANON_RECORD)["refuse"] is True
+
+
 def test_fail_open_on_bad_input():
     for gid, text, rec in ((None, CANON_DEFER, None), ("not-a-goal", CANON_DEFER, None),
                            ("g-373-12", "", None), ("g-373-12", CANON_DEFER, "garbage")):

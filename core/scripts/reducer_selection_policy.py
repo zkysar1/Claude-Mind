@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import re
 from typing import Optional
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
@@ -401,10 +402,34 @@ def _release_boxes(release_negatives, now, window_hours, kind) -> "list[str]":
 #: close still lands; the hours of a claim that would end not-due go to another goal.
 NOT_DUE_RELEASE_WINDOW_HOURS = 12.0
 
+#: : the time anchor of a stored wait inside a command, as the worker-loop recipe writes it
+#: (`--after 2026-12-07T11:58:03`). Only this flag: it is what the measured waits carried ().
+_AFTER_FLAG = re.compile(r"--after[=\s]+['\"]?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)")
+
+
+def wait_anchors(preconditions) -> list:
+    """The parsed time anchors of a goal's STRUCTURED waits (dicts carrying a `type`): an
+    after_time's `anchor`, and each `--after <ISO>` in a command_succeeds `command`. A wait with
+    no anchor (a PR-merge gate) adds nothing, and an anchor that does not parse is skipped."""
+    out = []
+    if not isinstance(preconditions, list):
+        return out
+    for p in preconditions:
+        if not isinstance(p, dict) or "type" not in p:
+            continue
+        if p.get("type") == "after_time":
+            found = [p.get("anchor")]
+        elif p.get("type") == "command_succeeds" and isinstance(p.get("command"), str):
+            found = [m.group(1) for m in _AFTER_FLAG.finditer(p["command"])]
+        else:
+            continue
+        out.extend(ts for ts in (_parse_ts(v) for v in found) if ts is not None)
+    return out
+
 
 def latest_not_due_release_at(release_negatives, now: datetime.datetime,
                               window_hours: float = NOT_DUE_RELEASE_WINDOW_HOURS, *,
-                              recurring: bool = False, deferred_until=None
+                              recurring: bool = False, deferred_until=None, preconditions=None
                               ) -> Optional[str]:
     """The `at` of the newest `kind: not-due` release inside the window, else None.
 
@@ -424,6 +449,17 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     after the release: that is the releaser's own time gate, which the selector's time
     gate keeps while it is ahead and gives up the moment it passes. A deferred_until
     from before the release is a lapsed gate, not a choice, and does not count.
+
+    Not when a stored wait is anchored at or after the release (g-378-17382, wait_anchors):
+    the releasing Body stored a wait for an event after it (a review verdict, a CI result, a
+    later time), and the selector's own precondition check keeps the goal out while that wait
+    fails. Once it passes, what the Body waited for has come, so the goal is offered at once,
+    not at release + 12 h. A wait anchored BEFORE the release keeps the hold: it could already
+    pass when the Body found the goal not due, which is how 13 of the 15 pass-now goals of
+    g-378-17146's census were spent; the anchored rule read all 15 right. A wait that carries no
+    time keeps the hold too (g-383-112's, a script): nothing says it was failing at the release.
+    One false wake costs one claim, since the next not-due release is newer than the anchor; an
+    exemption with no such bound was reverted on 2026-11-30 (rb-102269).
 
     Only `kind` exactly `not-due` counts. An entry whose `at` does not parse is
     skipped, never counted. guard-487 asks a suppression gate to fail closed, but a
@@ -449,6 +485,8 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
         return None
     chosen = _parse_ts(deferred_until)
     if chosen is not None and chosen >= newest_ts:
+        return None
+    if any(anchor >= newest_ts for anchor in wait_anchors(preconditions)):
         return None
     return newest_at
 

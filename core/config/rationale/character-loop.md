@@ -147,8 +147,8 @@ daemon refuses `status=completed` on a recurring goal, and complete-by advances 
 `lastAchievedAt` and counts instead. A failed run must not be picked straight back, or a goal
 that cannot succeed spins the loop; `deferred_until` 30 minutes out is that pause, and the
 skill tells the Mind to file smaller goals rather than repeat a failure (as-needed
-decomposition, the plan's ADaPT reference). The record does nothing else, by design: the plan
-asks for light records.
+decomposition, the plan's ADaPT reference). The record of a goal does nothing else, by design: the
+plan asks for light records.
 
 ## Why done waits for the body's proof
 
@@ -573,6 +573,61 @@ have landed, and its cause (an entry not yet in the log, a wait not yet ended) c
 writes two things, the note and then the close; when the close fails after the note landed, `unknown`
 names the note, since the goal may or may not be closed.
 
+## Why the loop asks for one line to keep
+
+The profile recorded what became of each goal and kept nothing else, by design, so a character's
+Mind left a visit as it came (g-391-40). A Mind that is meant to live in one world and then another
+cannot show growth that way, or have any. The fleet loop is no answer for a character: a run on it had
+its context summarised four times in 30 minutes, and the one store of the Mind's that changed was its
+journal, by the row its stop writes (g-391-40). So this loop asks for one line, at a pace a visit can
+pay for, and the next first context hands it back.
+
+**Why 10 and 20 minutes.** Starting values, not measured ones. A run of half an hour is asked twice:
+once the Mind has had time to do something, and once more before it ends. Each ask costs one or two
+extra model calls, and a quiet Mind is not asked at all.
+
+**Why before a goal, and why only with a trace in the diary.** A queue with short intervals has a due
+goal at nearly every call, so a row that waited its turn behind the goals would never come. A row with
+no test of its own would ask a Mind that only waited, which has nothing to keep and would make
+something up. The diary is the one trail this loop already leaves of what the Mind did. The lines that
+do not count are the ones that would let the step feed itself, or count a fault or a passing sight as
+an act: the loop's error lines, the kept lines, and a perception the Mind chose to ignore.
+
+**Why the stamp comes first.** The answer "nothing worth keeping" is to run next again, which looks
+exactly like a Mind that ignored the row. So the row cannot wait for an answer to be spent: it is
+spent when it is handed out, and a stamp that cannot be written hands out nothing. Otherwise a full
+disk would turn the one optional step into a row repeated on every call, with the goals behind it.
+
+**Why a run begins at agent-state's own time.** Something has to say when the ten minutes began.
+`--first` runs at the start, but a Mind whose turn end was refused is handed the skill again and may
+run it again, and a start stamped there would keep putting the first ask off. `/start` writes
+`agent-state` once a run, a write this loop already depends on, so its time is the run's. Anything
+that wrote it mid-run would only delay an ask.
+
+**Why two stores.** The reasoning bank is where a later visit finds the line, by tag for the first
+context and by its words for a retrieval. The journal is the record of the day, and the only thing a
+host that shows a resident's journal has to show: on this loop nothing wrote it (g-374-2964).
+
+**Why one journal record per run.** Given no session number, `journal-append.sh` adds to the newest
+record dated today. Two visits on one day would then share one record, and the second would show no
+record of its own; whatever counts a Mind's growth by its journal records would read none.
+
+**Why a line the bank already holds is not a failure.** A character may learn the same small thing
+twice. The bank refuses the second copy, which is right, and the Mind's line is kept, which is what
+it asked for. Calling that "unknown" would tell the Mind its record is unconfirmed when nothing is
+wrong. A journal entry is written all the same: it did happen again.
+
+**Why the environment is read from the body's binding.** The line is worth more with the world it
+came from, and the Mind cannot be relied on to write that down. The vessel writes a binding for every
+body it drives, as a pointer for the Mind, and it names the environment. A workspace without one
+keeps the line without it.
+
+**What it does not do.** It does not ask at the stop: `stop` comes first, and a stop typed into the
+session never shows this loop its row. So what a Mind did after it was last asked is not kept, and a
+run shorter than ten minutes keeps nothing. And it cannot tell a lesson from a quotation: that a line is never a perception's text,
+someone's words or a whisper is the skill's rule, which no code here checks. It matters most for the
+journal, which a host may show to other people.
+
 ## Why every script the loop runs is bounded, with files and not pipes
 
 A hung script ends the call only if something ends it. The record and the diary line had no timeout,
@@ -721,7 +776,8 @@ so the sweep was done. Still on: the heartbeat, ticked by the Bash hook at tool-
 skips compaction and resume (recovery-gate.sh's source gate), so a running Mind is not demoted
 mid-run; the deadman wake-up, carried by the stop hook's block output. Off: iteration-close and
 everything only it calls, among them the iteration push and `agent-watchdog --tick`. The plan
-asks for a light record (S.4). If a character Mind ever needs one of those, call it from
+asks for a light record (S.4); the one line it keeps is "Why the loop asks for one line to keep".
+If a character Mind ever needs one of those, call it from
 character-record.sh, the profile's one record step. On, but not fitted: the loop-exhaustion
 fence reads a still execution diary as a stall, and this profile's waits write no diary line.
 The fleet has the same gap with a queue of time-gated goals, so one goal owns both
@@ -755,6 +811,8 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
   recurring goal's counts advance again on each resend
 - guard-918 — a write's wall-clock cap is its request window plus headroom, never a short fixed cap
 - guard-5430 — an intended failure gets a dedicated exit code, since 1 is a crash and 2 is usage
+- g-391-40, g-374-2964 — a character's Mind kept nothing from a visit, and its journal stayed empty
+- `.claude/rules/perception-reaction.md` rules 5 and 7 — what a kept line must never be
 - g-115-9350 — the loop-exhaustion fence reads waiting as a stall (fleet and character)
 - g-115-3150 — a past deferred_until must not clear a defer_reason (the fleet's rule, copied)
 - guard-5957 — a hold nothing clears is a permanent wedge

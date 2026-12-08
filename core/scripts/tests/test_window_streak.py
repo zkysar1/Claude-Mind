@@ -208,6 +208,46 @@ def test_streak_break_emits_signal():
         assert g["currentStreak"] == 1
 
 
+def _late_break_record(tmp: Path, fire_when) -> dict:
+    """Complete  24 h after its last fire (interval 4 h) with the given
+    fire_when on the goal, and return the one streak-break record it emits."""
+    last = (datetime.now() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%S")
+    world = _make_world(tmp, last_achieved_at=last, current_streak=5,
+                        window_streak=5, longest_window=5, interval_hours=4)
+    path = world / "aspirations.jsonl"
+    asp = json.loads(path.read_text(encoding="utf-8"))
+    asp["goals"][0]["fire_when"] = fire_when
+    path.write_text(json.dumps(asp, ensure_ascii=False) + "\n", encoding="utf-8")
+    with DaemonFixture(world) as df:
+        rc, _, err = _complete_by("g-100-01")
+        assert rc == 0, err
+        log = df.project_root / "agents" / "alpha" / "session" / "streak-breaks.jsonl"
+        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_a_fire_when_gate_makes_the_break_informational():
+    """The control for the next test: a fire_when dict is a gate, so a late fire
+    says nothing about drift and the record carries canary False."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        rec = _late_break_record(Path(tmpd), {"id": "fw-test", "type": "command_succeeds",
+                                              "command": "true"})
+    assert rec["canary"] is False and rec["basis_reason"] == "signal_gated", rec
+
+
+def test_a_cleared_fire_when_does_not_mute_the_canary():
+    """A gate is cleared by writing fire_when null, because no write path removes a
+    key. Every evaluator then reads no gate (they test for a dict), and the canary
+    must too: the old presence test ('"fire_when" in goal') kept the goal's
+    streak-break canary muted after its gate was removed."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        rec = _late_break_record(Path(tmpd), None)
+    assert rec["basis_reason"] != "signal_gated", rec
+    assert rec["canary"] is True, rec
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))

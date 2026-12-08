@@ -2,7 +2,9 @@
 
 The loop a Mind runs when its profile selects `game-character`: urgent first, then its next
 due goal (picked by plain code), a one-line record, then a wait until the next due goal or a
-delivered wake. It replaces the fleet's /boot + /prime + aspirations loop for that Mind only.
+delivered wake. About every 20 minutes of a busy run it asks the Mind for one line to keep, and the
+Mind's next first context shows it the newest. It replaces the fleet's /boot + /prime + aspirations
+loop for that Mind only.
 Built for g-384-14 (plan steps S.4, S.6, T.2 and T.3 of the One Body plan's seeded-Minds and
 birth-skills nodes). Why each piece looks the way it does: `core/config/rationale/character-loop.md`.
 
@@ -35,6 +37,7 @@ One JSON line per call:
 | `next` | Meaning | The skill then |
 |---|---|---|
 | `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4) | runs it, records it |
+| `learn` | one line worth keeping is asked for: `since` = when it was last asked in this run, or when the run began ("The line to keep", below) | keeps one line (section 4) or nothing, runs next again |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
 | `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order; plus `sent` = [{id, source, phrase, at}] while an aspire waits for its proof, oldest first, section 3's hold) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
@@ -53,11 +56,11 @@ the command again at once. The pause is `ERROR_WAIT_S` in the script and in the 
 pins the two together).
 
 **The state gate.** Every call decides in this order: a raised stop signal (`stop`), then
-`agent-state` not `RUNNING` (`idle`), then the goals, which is where the storage-backend and
-daemon checks of the `error` row run: a stopped Mind goes `idle` and never repeats an `error`
-about a backend or a daemon it has no use for. The state is read as `session-state-get.sh`
-reads it: every whitespace character stripped, and an absent file is `UNINITIALIZED`, which is not
-`RUNNING`. It is read again after a wait, which runs up to 500 s. This is the character twin of
+`agent-state` not `RUNNING` (`idle`), then a line to keep when one is due (`learn`), then the goals.
+The storage-backend and daemon checks of the `error` row run only after the first two: a stopped
+Mind goes `idle` and never repeats an `error` about a backend or a daemon it has no use for. The state
+is read as `session-state-get.sh` reads it: every whitespace character stripped, and an absent file is
+`UNINITIALIZED`, not `RUNNING`. It is read again after a wait (up to 500 s). This is the character twin of
 the fleet loop's Phase -1.5 state gate (`.claude/skills/aspirations/SKILL.md`), and it reads
 `agent-state`, not the stop signals, because a finished graceful stop has deleted both of them
 (`stop-requested` at D3, `stop-loop` and `running-session-id` at D6) while `agent-state` stays
@@ -74,6 +77,20 @@ live Mind is the end of its loop. The reasoning is in `core/config/rationale/cha
 on disk tells that Mind from a live run, and the loop runs on. The gate closes the stopped Mind, not a
 stop that never reached its first write. Closing it takes a record `/stop` writes before it can fail,
 which is a change to `/stop` and not part of this gate.
+
+**The line to keep.** `learn` is handed out 10 minutes into a run, then at most every 20 minutes,
+and only when the Mind recorded or did something since it was last handed out (since the run began,
+for the first). A run begins when `/start` writes `agent-state`: the file's own time. The evidence is
+the Mind's execution diary: any line from then on but the loop's own error lines, its kept lines, and
+a perception answered `decision=ignore`. The row comes before any goal, or a busy queue would starve
+it. It is stamped in `agents/<id>/session/character-learn.json` (`run`, `offered_at`,
+`journal_session`) before it is handed out, and not handed out when the stamp does not land: a Mind
+that ignores it is not asked again for 20 minutes, and no call can repeat it. `--peek` names it and
+stamps nothing. The step is optional and never stops the loop: a state file that is missing,
+unreadable, odd or another run's reads as nothing asked yet, and any other failure is named on stderr
+and skips this one. It is handed out only while the daemon answers (below), because the line is kept
+through it: while it does not, the call goes on to the goals and the row is not spent. Nothing worth
+keeping is an answer: the Mind runs next again.
 
 **A goal is offered only while the daemon answers.** Before a `goal` row the call runs
 `mind-api-start.sh` (at most 15 s), the script every wrapper runs on its first refusal: it exits 0
@@ -199,7 +216,8 @@ files, so a storage backend other than local is an `error` (section 8, "Premises
 `--source` is the queue character-next.sh printed with the goal. Without it the id must name a
 goal in one queue only: an id found in both queues is refused, never guessed. `--body-entry` goes
 with `done` only (a usage error with `sent` or `failed`).
-No other field changes: there is no reflection, encoding or report step in this profile.
+No other field changes: there is no reflection, tree or report step in this profile. What it keeps
+beyond its goals is one line at a time ("The kept line", below).
 The record reads the output of every write as UTF-8: a byte that is no text is replaced, never an
 error, since the write has already landed. A note that starts with `/` reaches the write unchanged.
 
@@ -267,6 +285,33 @@ so a stale proof is never graded again.
 (that literal only: a worker Body's `BODY_ROLE=worker` sends nothing), which the record sets on its close; the close counter (`closure-would-block-report.py`) counts those
 closes apart, with how many had no evidence table and how many would block.
 
+**The kept line.** `bash core/scripts/character-record.sh --learn "<one line>"` names no goal. The line
+is put on one line and cut at 200 characters, then written twice, each write sent whatever became of
+the other:
+
+| Store | Write | What it is for |
+|---|---|---|
+| the Mind's reasoning bank | `reasoning-bank-add.sh`: the line as `title` and `content`, `type` success, `category` and tag `kept-line`, `applies_to` any, no source goal, and `environment` when the workspace can say | `--first` shows it (section 5), and a later visit can retrieve it |
+| the Mind's journal | `journal-append.sh --goal kept-line --outcome-class deep --summary "<line>" --session <n>`: the day's page, its index, and the view file a host names | what the Mind did that day, and the one thing a host shows of it |
+
+Then one execution-diary line. `environment` is the `environmentKey` of the newest
+`../bodies/<unit>/binding.json`, the record the vessel writes beside the workspace when it binds a
+body. `<n>` is one journal record per run: the number after the index's highest for the run's first
+kept line, the same one after that. With an index that cannot be read it is left out, and
+`journal-append.sh` adds to the newest record dated today.
+
+The JSON line and the exit codes are the ones above, with no `goal_id` and no `source`: 0 is
+`{"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}`; 3 (`not-sent`) is no
+line, no agent bound, or neither write started; 4 (`diary-missing`) is a line kept with no diary line;
+5 (`unknown`) is a write that did not report success, with `wrote` naming the half that landed. The
+reasoning bank refuses a line it already holds (`near_duplicate`): that is not a failure, and `wrote`
+reads `reasoning bank (already kept as rb-N), journal`. `journal-append.sh` exits 0 over an entry it
+skipped and over an index record that did not land, so its output is read too.
+
+A kept line is the Mind's own act and what came of it. A perception's text, what someone said, a
+whisper and a player's or visitor's name never are (`.claude/rules/perception-reaction.md` rules 5
+and 7): the skill says so, and nothing in the code can check it.
+
 **The note.** Where `bash_cmd` refuses an argument (Windows: a note it would corrupt on the way to
 bash), the `done` write is sent without `--key-finding` and the note stays in the diary line;
 `wrote` says so. The other arguments are ids, the agent's name and a timestamp, the `body_aspire`
@@ -282,7 +327,7 @@ Windows is never. The body-log read gets 45 s (the verb bounds its own request a
 budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s call; `record` is
 75 + 10 = 85 s for `sent`, `failed` and a `done` with no note to write, and 45 + 75 + 75 + 10 = 205 s
 for a `done` that writes its evidence note first, so the skill gives every `record` call the same
-600000 ms timeout as `next`.
+600000 ms timeout as `next`. A kept line is 75 + 75 + 10 = 160 s.
 
 ## 5. The first context: `bash core/scripts/character-next.sh --first`
 
@@ -293,6 +338,7 @@ with the goal phrase it sent (section 4), and goes to the loop. Nothing else loa
 |---|---|---|
 | Who you are | `agents/<id>/self.md`, body after the front matter | 1200 chars |
 | Your goals | the picked goals (section 3), due first; id, priority, title, cadence, skill, source | 10 lines, titles 100 chars |
+| What you kept | the newest lines this agent kept with `--learn` that are not retired, newest first, each with its date and the world it came from ("in this world" for the one the Mind is in); no part at all when there are none, or when the reasoning bank cannot be read | 5 lines of 200 chars |
 | Your body | the `description:` line of the file named by `body_skill:` in profile.yaml (a path relative to the workspace root) | one line |
 | Urgent kinds | `urgent_kinds:` in profile.yaml, else the plan's defaults | one line |
 | The menu | where it arrives (a perception); nothing is read | one line |
@@ -379,7 +425,10 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `core/scripts/loop-profile-get.sh` | the selector's one reader |
 | `core/scripts/character-loop.py` | the picker, the wait, the first context, the record |
 | `core/scripts/character-next.sh` | `next`, `--peek`, `--first`, and the error row when the python process cannot print a decision |
-| `core/scripts/character-record.sh` | `record` |
+| `core/scripts/character-record.sh` | `record`, and `learn` with `--learn` |
+| `core/scripts/reasoning-bank-add.sh`, `core/scripts/journal-append.sh` | the two writers of a kept line (section 4) |
+| `agents/<id>/session/character-learn.json` | when this run was last asked for a line, and the journal record its lines go under (section 3) |
+| `../bodies/<unit>/binding.json` (the vessel's, outside this repo) | the environment a kept line happened in (section 4) |
 | `core/scripts/interruptible-sleep.sh` | the wait's sleep; this loop gives it `WAKE_BLOCKER_ONLY` and `SLEEP_STALE_BEFORE` (section 3) |
 | `../bin/body.sh` (the vessel's, outside this repo) | the body verb whose `log` the proven `done` reads (section 4) |
 | `core/scripts/gates/closure_would_block.py` | the report-only close check the daemon runs on every close, and the record on its evidence row first (section 4) |

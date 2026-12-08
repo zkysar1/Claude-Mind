@@ -1,6 +1,6 @@
 """The game-character loop profile (): picker, wait, first context, record, selector,
 the agent-state gate (idle), stop-hook refusal and wake-up cancel, skill-gate exemption,
-compaction restore and the /start hand-off.
+compaction restore, the /start hand-off and the line to keep (g-391-40).
 
 Contract: core/config/conventions/character-loop.md. Rationale:
 core/config/rationale/character-loop.md. The picker and the record are unit-tested through
@@ -1782,7 +1782,7 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     # done is the body log's word, and a proven done (a read and two writes) needs the long call too
     assert "--body-entry <logId>:<seq> <id> done" in text and "never `done`" in text
     assert "Give every record call a 600000 ms Bash timeout." in text
-    assert len(text.encode("utf-8")) < 6144, "the skill is re-delivered whole at every refused turn end"
+    assert len(text.encode("utf-8")) < 6656, "the skill is re-delivered whole at every refused turn end"
 
 
 def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
@@ -2516,3 +2516,585 @@ def test_only_the_character_role_makes_the_complete_by_wrapper_send_a_role_heade
     assert proc.returncode == 0, proc.stderr
     assert seen["query"], "rt_call never ran, so the empty header sink proves nothing"
     assert "X-Mind-Body-Role" not in seen["headers"], seen
+
+
+# --- the line to keep: next asks for one () -------------------------------------------
+#
+# Ten minutes into a run, then at most every twenty, next asks the Mind for one line worth keeping (`learn`), if its
+# diary shows it recorded or did something since. character-record.sh --learn keeps that line in the Mind's own
+# reasoning bank and journal, and the next first context shows the newest ones (rationale: "Why the loop asks for one
+# line to keep"). The `mind` fixture's agent-state carries the real clock, so a run that began long before NOW is one
+# of these tests' own making, and no other test of this file meets the row.
+
+WALKED = "character-record: done (complete-by): walked to the river"
+
+
+def _began(mind, **ago):
+    """The run began this long before NOW: agent-state's own time."""
+    at = (NOW - timedelta(**ago)).timestamp()
+    os.utime(mind["agent"] / "session" / "agent-state", (at, at))
+
+
+def _did(mind, minutes_ago, content=WALKED):
+    """One line in the Mind's execution diary, this many minutes before NOW."""
+    with (mind["agent"] / "session" / "execution-diary.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"timestamp": cl._iso(NOW - timedelta(minutes=minutes_ago)), "entry_type": "decision",
+                             "content": content}) + "\n")
+
+
+def _asked(mind):
+    """The keep step's state file, None when there is none."""
+    path = mind["agent"] / "session" / cl.LEARN_STATE
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    """A call with nothing to hand out waits up to 500 s in a real script: here that is a failure, at once."""
+    monkeypatch.setattr(cl, "wait", lambda seconds: pytest.fail("the call found nothing to hand out and waited"))
+
+
+@pytest.fixture
+def busy(mind, no_wait, slept):
+    """A Mind half an hour into a run, which did something four minutes ago: a line to keep is due. Neither the wait
+    nor the error pause is real."""
+    _began(mind, minutes=30)
+    _did(mind, 4)
+    return mind
+
+
+def test_next_asks_for_a_line_to_keep_ten_minutes_into_a_run_in_which_the_mind_did_something(mind, no_wait, capsys):
+    _began(mind, minutes=10)
+    _did(mind, 4)
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:50:00"})
+    assert _asked(mind) == {"run": "2026-11-14T11:50:00", "offered_at": "2026-11-14T12:00:00"}
+
+
+def test_no_line_is_asked_for_before_ten_minutes(mind, capsys):
+    _began(mind, minutes=9, seconds=59)
+    _did(mind, 4)
+    assert _decide(capsys)[1]["next"] == "wait"
+
+
+@pytest.mark.parametrize("content, minutes_ago", [
+    (None, None),
+    (WALKED, 31),
+    ("character-loop error: the daemon the goal's record is written through does not answer", 4),
+    ("character-record: learn (reasoning bank rb-7, journal): the mill opens at dusk", 4),
+    ("perception-reaction: unit=g-1 envelope=7 changed=nothing new decision=ignore reason=seen before", 4),
+], ids=["an empty diary", "only before this run", "only the loop's own error", "only its own kept line",
+        "only a perception it ignored"])
+def test_no_line_is_asked_for_of_a_mind_that_did_nothing(mind, capsys, content, minutes_ago):
+    """A Mind that only waited has nothing to keep and would make something up. The control is the same diary with
+    one record more."""
+    _began(mind, minutes=30)
+    if content:
+        _did(mind, minutes_ago, content)
+    assert _decide(capsys)[1]["next"] == "wait"
+    _did(mind, 3)
+    assert _decide(capsys)[1]["next"] == "learn"
+
+
+@pytest.mark.parametrize("content", [
+    "character-record: sent (body_aspire sent_at 2026-11-14T11:30:00): walk to the river",
+    "character-record: failed (deferred_until 2026-11-14T12:00:00): the mill was shut",
+    "perception-reaction: unit=g-1 envelope=7 changed=a stranger came decision=act reason=to greet them",
+    "perception-reaction: unit=g-1 changed=it rains decision=fold reason=the walk waits for it",
+])
+def test_a_record_or_a_perception_acted_on_is_something_done(mind, capsys, content):
+    _began(mind, minutes=30)
+    _did(mind, 30, content)  # in the very second the run began
+    assert _decide(capsys)[1]["next"] == "learn"
+
+
+def test_a_mind_that_ignores_the_row_is_left_alone_for_twenty_minutes(busy, capsys, monkeypatch):
+    """The row is spent when it is handed out, not when it is answered: "nothing worth keeping" and a Mind that never
+    read it look the same from here. So every call for twenty minutes goes on to the goals, whatever the Mind did."""
+    _queue(busy["world"] / "aspirations.jsonl", [_goal()])
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    _did(busy, -1)  # a minute after it was asked
+    for later in (timedelta(0), timedelta(minutes=1), timedelta(minutes=19, seconds=59)):
+        monkeypatch.setattr(cl, "_now", lambda at=NOW + later: at)
+        assert _decide(capsys, peek=False)[1]["next"] == "goal"
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=20))
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T12:00:00"})
+    assert _asked(busy) == {"run": "2026-11-14T11:30:00", "offered_at": "2026-11-14T12:20:00"}
+
+
+def test_what_the_mind_did_before_it_was_asked_does_not_count_again(busy, capsys, monkeypatch):
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(hours=3))
+    assert _decide(capsys)[1]["next"] == "wait"
+    _did(busy, -100)
+    assert _decide(capsys)[1]["next"] == "learn"
+
+
+def test_a_new_run_asks_by_its_own_clock(busy, capsys):
+    """The state file outlives a run. A Mind asked five minutes ago, then stopped and started, is asked ten minutes
+    into the new run, and the journal record of the old run is not carried into it."""
+    (busy["agent"] / "session" / cl.LEARN_STATE).write_text(json.dumps(
+        {"run": "2026-11-14T08:00:00", "offered_at": "2026-11-14T11:55:00", "journal_session": 4}), encoding="utf-8")
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:30:00"})
+    assert _asked(busy) == {"run": "2026-11-14T11:30:00", "offered_at": "2026-11-14T12:00:00"}
+
+
+def test_the_line_is_asked_for_ahead_of_a_due_goal_which_the_next_call_hands_out(busy, capsys):
+    _queue(busy["world"] / "aspirations.jsonl", [_goal(priority="HIGH")])
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 0 and doc["goal"]["id"] == "g-001-01"
+
+
+def test_a_stop_an_idle_state_and_a_wrong_backend_still_come_first(busy, capsys, monkeypatch, slept):
+    stop = busy["agent"] / "session" / "stop-requested"
+    stop.write_text("1", encoding="utf-8")
+    assert _decide(capsys, peek=False) == (0, {"next": "stop"})
+    stop.unlink()
+    for state, row in (("IDLE\n", {"next": "idle"}), ("RUNNING\n", {"next": "learn", "since": "2026-11-14T11:30:00"})):
+        _state(busy, state)
+        _began(busy, minutes=30)  # writing the state moved its time
+        assert _decide(capsys) == (0, row)
+    with monkeypatch.context() as other:
+        other.setattr(storage_backend, "get_backend", lambda: _OwnCloudStub())
+        assert _decide(capsys, peek=False)[1]["next"] == "error"
+    assert _asked(busy) is None  # none of them spent it
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+
+
+def test_the_line_is_asked_for_only_while_the_daemon_answers_and_is_not_spent_while_it_does_not(busy, capsys, slept,
+                                                                                               monkeypatch):
+    """The line is kept through the daemon. With it down the call goes on as if no line were due: a Mind with no goal
+    due waits, as it did before there was a line to keep, and is told of no error."""
+    def broken():
+        raise OSError("no such script")
+
+    monkeypatch.setattr(cl, "wait", lambda seconds: 0)
+    for daemon, said in ((lambda: DAEMON_DOWN, DAEMON_DOWN), (broken, "OSError: no such script")):
+        monkeypatch.setattr(cl, "_daemon_problem", daemon)
+        for peek in (False, True):
+            assert cl.decide(peek) == 0
+            captured = capsys.readouterr()
+            assert json.loads(captured.out)["next"] == "wait"
+            assert f"skipped asking for a line to keep ({said})" in captured.err
+    assert slept == [] and _asked(busy) is None
+    monkeypatch.setattr(cl, "_daemon_problem", lambda: None)
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+
+
+def test_a_peek_names_the_line_and_spends_nothing(busy, capsys):
+    for _ in range(2):
+        assert _decide(capsys, peek=True) == (0, {"next": "learn", "since": "2026-11-14T11:30:00"})
+    assert _asked(busy) is None
+
+
+@pytest.mark.parametrize("state", [
+    b"", b"{broken", b"\xff\xfe", b"[]", b"7", b"null", b'"x"', b'{"offered_at": "2026-11-14T11:59:00"}',
+    b'{"run": "2026-11-14T11:30:00", "offered_at": 5}', b'{"run": "2026-11-14T11:30:00", "offered_at": "soon"}'],
+    ids=repr)
+def test_an_odd_state_file_reads_as_nothing_asked_yet(busy, capsys, state):
+    (busy["agent"] / "session" / cl.LEARN_STATE).write_bytes(state)
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:30:00"})
+    assert _asked(busy) == {"run": "2026-11-14T11:30:00", "offered_at": "2026-11-14T12:00:00"}
+
+
+def _state_is_a_directory(session):
+    (session / cl.LEARN_STATE).mkdir()
+
+
+def _state_is_far_away(session):
+    (session / cl.LEARN_STATE).write_text('{"run": "2026-11-14T11:30:00", "offered_at": "9999-12-31T23:59:59"}',
+                                          encoding="utf-8")
+
+
+def _diary_is_a_directory(session):
+    (session / "execution-diary.jsonl").unlink()
+    (session / "execution-diary.jsonl").mkdir()
+
+
+@pytest.mark.parametrize("break_it, said", [
+    (_state_is_a_directory, "character-learn.json could not be written"),
+    (_state_is_far_away, "skipped asking for a line to keep"),
+    (_diary_is_a_directory, "skipped asking for a line to keep"),
+], ids=["a state file that cannot be read or written", "a stamp with no date after it", "an unreadable diary"])
+def test_a_failure_of_the_keep_step_never_stops_the_loop(busy, capsys, break_it, said):
+    """The step is optional: it is skipped, stderr says why, and the goals go on. A stamp that cannot land (a full
+    disk) hands out nothing, or the row would repeat on every call with every goal behind it."""
+    _queue(busy["world"] / "aspirations.jsonl", [_goal()])
+    break_it(busy["agent"] / "session")
+    for _ in range(2):
+        rc = cl.decide(False)
+        captured = capsys.readouterr()
+        assert rc == 0 and json.loads(captured.out)["goal"]["id"] == "g-001-01"
+        assert said in captured.err
+
+
+def test_only_the_newest_end_of_a_growing_file_is_read(tmp_path):
+    """The diary is read at every call and the reasoning bank at every start, and both only ever grow."""
+    path = tmp_path / "rows"
+    rows = [{"n": n, "pad": "x" * 40} for n in range(1000)]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    one = len(json.dumps(rows[-1])) + 1
+    assert [r["n"] for r in cl._tail(path, 3 * one - 5)] == [998, 999]  # the line the cut falls in is left out
+    assert cl._tail(path, 10 ** 9) == rows
+    path.write_text('{"n": 1}\nnot json\n[2]\n"x"\n\n{"n": 3}\n', encoding="utf-8")
+    assert [r["n"] for r in cl._tail(path, 10 ** 9)] == [1, 3]
+    assert cl._tail(tmp_path / "missing", 10 ** 9) == []
+
+
+# --- the line to keep: character-record.sh --learn --------------------------------------------
+
+LINE = "I knocked at the mill and it was opened"
+BANK_SAID = '{"id": "rb-7", "title": "x"}\n'
+JOURNAL_SAID = "[journal-append] ok: goal=kept-line outcome=deep session=1 file=rowan/journal/2026/11/14.md\n"
+BANK, JOURNAL, DIARY = "reasoning-bank-add.sh", "journal-append.sh", "execution-diary.sh"
+
+
+@pytest.fixture
+def keep(mind, tmp_path, monkeypatch):
+    """The scripts a kept line runs, faked at cl._run: each answers (exit code, output) by name, with None as the code
+    of one killed at its cap, or an exception to raise (one that cannot start). Each call is recorded in `seen`. The
+    workspace is <tmp>/ws, so the bodies a vessel records beside it are <tmp>/bodies."""
+    (tmp_path / "ws").mkdir()
+    monkeypatch.setattr(cl, "PROJECT_ROOT", tmp_path / "ws")
+    state = SimpleNamespace(seen=[], answers={BANK: (0, BANK_SAID), JOURNAL: (0, JOURNAL_SAID), DIARY: (0, "ok")})
+
+    def fake_run(argv, timeout, text=None, env=None):
+        name = Path(argv[1]).name
+        state.seen.append(SimpleNamespace(name=name, args=argv[2:], text=text, timeout=timeout, env=env))
+        answer = state.answers[name]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(cl, "_run", fake_run)
+    return state
+
+
+def _bind(tmp_path, unit, record):
+    """The vessel's record of one body of this Mind, beside the workspace."""
+    (tmp_path / "bodies" / unit).mkdir(parents=True)
+    text = record if isinstance(record, str) else json.dumps(record)
+    (tmp_path / "bodies" / unit / "binding.json").write_text(text, encoding="utf-8")
+
+
+def test_a_kept_line_goes_to_the_reasoning_bank_and_the_journal_then_one_diary_line(mind, keep, capsys, tmp_path):
+    _bind(tmp_path, "rowan-1", {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"})
+    assert cl.main(["learn", "--", "I knocked  at the mill\nand it was opened "]) == 0
+    bank, journal, diary_call = keep.seen
+    assert (bank.name, bank.args) == (BANK, [])
+    assert json.loads(bank.text) == {
+        "title": LINE, "content": LINE, "type": "success", "category": "kept-line", "applies_to": "any",
+        "tags": ["kept-line"], "environment": "glade-7",
+        # set, to none: left out, the daemon fills them from the goal the agent last had in flight
+        "source_goal": None, "origin_goal_id": None}
+    assert (journal.name, journal.text) == (JOURNAL, None)
+    assert journal.args == ["--goal", "kept-line", "--outcome-class", "deep", "--summary", LINE, "--session", "1"]
+    assert (diary_call.name, diary_call.args) == (DIARY, ["append"])
+    assert json.loads(diary_call.text) == {
+        "entry_type": "decision", "content": f"character-record: learn (reasoning bank rb-7, journal): {LINE}"}
+    assert _row(capsys) == {"recorded": "learn", "wrote": "reasoning bank rb-7, journal", "diary": True}
+
+
+def test_every_script_a_kept_line_runs_is_bounded_and_the_budget_is_the_conventions(mind, keep):
+    assert cl.learn(LINE) == 0
+    bank, journal, diary_call = keep.seen
+    for write in (bank, journal):
+        assert write.timeout == cl.WRITE_TIMEOUT_S and int(write.env["RT_CURL_TIMEOUT"]) == cl.RECORD_CURL_TIMEOUT_S
+    assert diary_call.timeout == cl.DIARY_TIMEOUT_S
+    write, line = cl.WRITE_TIMEOUT_S, cl.DIARY_TIMEOUT_S
+    text = (REPO / "core" / "config" / "conventions" / "character-loop.md").read_text(encoding="utf-8")
+    assert f"A kept line is {write} + {write} + {line} = {2 * write + line} s." in text and 2 * write + line <= 600
+
+
+NOT_INDEXED = f"[journal-append] WARN: journal index add failed for session 1: no daemon\n{JOURNAL_SAID}"
+
+
+@pytest.mark.parametrize("answers, wrote, detail", [
+    ({BANK: (1, "boom")}, "journal", "the reasoning-bank write exited 1, so that half may or may not be kept: boom"),
+    ({BANK: (None, "")}, "journal", "the reasoning-bank write did not finish within 75 s"),
+    ({BANK: OSError("no bash")}, "journal", "the reasoning-bank write could not be started: OSError: no bash"),
+    ({BANK: (None, '{"error": "near_duplicate"}')}, "journal", "the reasoning-bank write did not finish within 75 s"),
+    ({JOURNAL: (1, "boom")}, "reasoning bank rb-7", "the journal write exited 1, so that half may or may not be kept"),
+    ({JOURNAL: (None, JOURNAL_SAID)}, "reasoning bank rb-7", "the journal write did not finish within 75 s"),
+    ({JOURNAL: ValueError("no")}, "reasoning bank rb-7", "the journal write could not be started: ValueError: no"),
+    ({JOURNAL: (0, "[journal-append] BODY=worker SKIPPED")}, "reasoning bank rb-7", "the journal write exited 0"),
+    ({JOURNAL: (0, NOT_INDEXED)}, "reasoning bank rb-7", "the journal write exited 0"),
+    ({BANK: (1, "boom"), JOURNAL: (1, "bang")}, "", "kept: boom; the journal write exited 1"),
+    ({BANK: OSError("no bash"), JOURNAL: (1, "bang")}, "", "OSError: no bash; the journal write exited 1"),
+], ids=["bank fails", "bank killed", "bank not started", "bank killed while refusing", "journal fails",
+        "journal killed", "journal not started", "journal skips", "journal not indexed", "both fail",
+        "one fails, one not started"])
+def test_a_half_that_did_not_report_success_is_unknown_and_the_row_names_the_half_that_landed(
+        mind, keep, capsys, answers, wrote, detail):
+    """Each write is sent whatever became of the other. journal-append.sh exits 0 over an entry it skipped and over
+    an index record that did not land, so its exit code alone is not success."""
+    keep.answers.update(answers)
+    assert cl.learn(LINE) == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert set(row) == {"recorded", "state", "wrote", "detail"}
+    assert (row["recorded"], row["state"], row["wrote"]) == (False, "unknown", wrote)
+    assert detail in row["detail"]
+    assert [c.name for c in keep.seen] == [BANK, JOURNAL]  # an unconfirmed line gets no diary line
+
+
+def test_a_line_neither_writer_could_start_on_is_not_sent(mind, keep, capsys):
+    keep.answers.update({BANK: OSError("no bash"), JOURNAL: OSError("no bash")})
+    assert cl.learn(LINE) == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert (row["recorded"], row["state"]) == (False, "not-sent") and row["detail"].count("could not be started") == 2
+    assert DIARY not in [c.name for c in keep.seen]
+
+
+@pytest.mark.parametrize("answer, why", [((1, "no agent"), "exited 1: no agent"), (OSError("no bash"), "no bash")],
+                         ids=["the diary fails", "the diary cannot start"])
+def test_a_kept_line_whose_diary_line_is_missing_says_so(mind, keep, capsys, answer, why):
+    keep.answers[DIARY] = answer
+    assert cl.learn(LINE) == cl.RC_DIARY_MISSING
+    row = _row(capsys)
+    assert why in row.pop("detail")
+    assert row == {"recorded": "learn", "state": "diary-missing", "wrote": "reasoning bank rb-7, journal",
+                   "diary": False}
+
+
+@pytest.mark.parametrize("said, wrote", [
+    ('{"error": "near_duplicate", "nearest_id": "rb-3"}', "reasoning bank (already kept as rb-3), journal"),
+    ('HTTP 409\n{"error":"near_duplicate"}', "reasoning bank (already kept), journal"),
+])
+def test_a_line_the_bank_already_holds_is_kept_already_and_still_goes_in_the_journal(mind, keep, capsys, said, wrote):
+    keep.answers[BANK] = (1, said)
+    assert cl.learn(LINE) == 0
+    assert _row(capsys) == {"recorded": "learn", "wrote": wrote, "diary": True}
+    assert [c.name for c in keep.seen] == [BANK, JOURNAL, DIARY]
+
+
+@pytest.mark.parametrize("argv", [["learn"], ["learn", "--"], ["learn", "--", ""], ["learn", "--", " \n\t"]], ids=repr)
+def test_no_line_sends_nothing(mind, keep, capsys, argv):
+    assert cl.main(argv) == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert (row["recorded"], row["state"]) == (False, "not-sent") and "run character-next.sh again" in row["detail"]
+    assert keep.seen == []
+
+
+def test_with_no_agent_bound_no_line_is_kept(mind, keep, capsys, monkeypatch):
+    monkeypatch.setattr(cl, "AGENT_DIR", None)
+    assert cl.main(["learn", "--", LINE]) == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert row["state"] == "not-sent" and "no agent is bound" in row["detail"] and keep.seen == []
+
+
+@pytest.mark.parametrize("words, kept", [
+    (["word " * 100], "word " * 39 + "word…"),
+    (["w" * 200], "w" * 200),
+    (["w" * 201], "w" * 199 + "…"),
+    (["half a pair \ud83d here"], "half a pair ? here"),
+    (["-1 is", "what", "I", "got"], "-1 is what I got"),
+], ids=["long", "at the cap", "one over", "a lone surrogate", "several words, the first with a dash"])
+def test_the_line_is_one_line_of_at_most_two_hundred_characters(mind, keep, words, kept):
+    assert cl.main(["learn", "--", *words]) == 0
+    bank, journal, _ = keep.seen
+    assert json.loads(bank.text)["title"] == kept and len(kept) <= cl.LEARN_MAX_CHARS
+    assert journal.args[journal.args.index("--summary") + 1] == kept
+
+
+@pytest.mark.parametrize("bodies, environment", [
+    ({}, None),
+    ({"a": {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"},
+      "b": {"environmentKey": "mill-2", "boundAt": "2026-11-14T11:31:00Z"},
+      "c": {"environmentKey": "cove-9", "boundAt": "2026-11-13T23:00:00Z"}}, "mill-2"),
+    ({"a": {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"}, "b": "{broken", "c": "[]",
+      "d": {"boundAt": "2026-11-14T12:00:00Z"}, "e": {"environmentKey": " ", "boundAt": "2026-11-14T12:00:00Z"},
+      "f": {"environmentKey": 7, "boundAt": "2026-11-14T12:00:00Z"}, "g": {"environmentKey": "no-time"}}, "glade-7"),
+], ids=["none", "the newest", "odd records left out"])
+def test_a_kept_line_names_the_environment_of_the_newest_body_when_the_workspace_can_say(mind, keep, tmp_path, bodies,
+                                                                                        environment):
+    for unit, record in bodies.items():
+        _bind(tmp_path, unit, record)
+    assert cl.learn(LINE) == 0
+    assert json.loads(keep.seen[0].text).get("environment") == environment
+
+
+def test_a_runs_kept_lines_share_one_journal_record_and_the_next_run_takes_its_own(mind, keep, no_wait, capsys,
+                                                                                   monkeypatch):
+    """Given no number, journal-append.sh adds to the newest record dated today: a second visit on one day would leave
+    no record of its own."""
+    index = mind["agent"] / "journal.jsonl"
+    index.write_text('{"session": 4}\n{"session": 2}\n', encoding="utf-8")
+    _began(mind, minutes=60)
+    _did(mind, 4)
+
+    def number():
+        keep.seen.clear()
+        cl.learn(LINE)
+        args = keep.seen[1].args
+        return args[args.index("--session") + 1]
+
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"
+    asked = {"run": "2026-11-14T11:00:00", "offered_at": "2026-11-14T12:00:00"}
+    keep.answers[JOURNAL] = (1, "boom")
+    assert number() == "5" and _asked(mind) == asked  # a write that did not land takes no number
+    keep.answers[JOURNAL] = (0, JOURNAL_SAID)
+    assert number() == "5" and _asked(mind) == {**asked, "journal_session": 5}  # keeping a line keeps the stamp
+    index.write_text('{"session": 4}\n{"session": 5}\n', encoding="utf-8")
+    assert number() == "5"
+    _did(mind, -1)
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=20))
+    assert _decide(capsys, peek=False)[1]["next"] == "learn"  # and asking keeps the number
+    assert _asked(mind) == {**asked, "offered_at": "2026-11-14T12:20:00", "journal_session": 5}
+    assert number() == "5"
+    _began(mind, minutes=5)
+    assert number() == "6"
+
+
+def test_a_journal_index_that_cannot_be_read_still_keeps_the_line(mind, keep, capsys):
+    (mind["agent"] / "journal.jsonl").mkdir()
+    assert cl.learn(LINE) == 0
+    assert "--session" not in keep.seen[1].args
+
+
+def test_a_line_reaches_both_writers_unchanged_through_real_bash(mind, tmp_path, monkeypatch, capsys):
+    scripts = tmp_path / "fake-scripts"
+    scripts.mkdir()
+    got = tmp_path / "got"
+    got.mkdir()
+    for name, body in ((BANK, f"cat > '{got.as_posix()}/bank'; echo '{BANK_SAID.strip()}'"),
+                       (JOURNAL, f"printf '%s\\n' \"$@\" > '{got.as_posix()}/journal'; echo '{JOURNAL_SAID.strip()}'"),
+                       (DIARY, f"cat > '{got.as_posix()}/diary'")):
+        (scripts / name).write_bytes(f"#!/usr/bin/env bash\n{body}\n".encode("utf-8"))
+    monkeypatch.setattr(cl, "SCRIPTS", scripts)
+    monkeypatch.setattr(cl, "_run", REAL_RUN)
+    line = "/the mill: it's $HOME & more ☃"
+    assert cl.learn(line) == 0
+    assert _row(capsys)["wrote"] == "reasoning bank rb-7, journal"
+    assert json.loads((got / "bank").read_text(encoding="utf-8"))["title"] == line
+    assert line in (got / "journal").read_text(encoding="utf-8").splitlines()
+    assert json.loads((got / "diary").read_text(encoding="utf-8"))["content"].endswith(f": {line}")
+
+
+def test_learn_hands_python_the_line_untouched_under_an_msys_shell(tmp_path):
+    lines = _run_wrapper(_msys_shell(tmp_path), "character-record.sh", "--learn", "/mill -- it opens", "--source")
+    assert {"TZ=UTC", "PYTHONIOENCODING=utf-8", "MSYS_NO_PATHCONV=1"} <= set(lines)
+    assert [ln for ln in lines if ln.startswith("ARG=")] == ["ARG=learn", "ARG=--", "ARG=/mill -- it opens",
+                                                             "ARG=--source"]
+
+
+# --- the line to keep: the first context shows it -----------------------------------------------
+
+KEPT_HEAD = "WHAT YOU KEPT FROM BEFORE (newest first):"
+
+
+def _bank(mind, *records):
+    """The Mind's reasoning bank, in the order its records were added: kept lines of its own, unless a record says
+    otherwise."""
+    with (mind["world"] / "reasoning-bank.jsonl").open("a", encoding="utf-8") as fh:
+        for record in records:
+            fh.write(json.dumps({"id": "rb-1", "tags": ["kept-line"], "status": "active", "encoded_by": "rowan",
+                                 **record}) + "\n")
+
+
+def _first(capsys):
+    assert cl.first_context() == 0
+    return capsys.readouterr().out
+
+
+def _kept_rows(out):
+    return out.split(KEPT_HEAD + "\n", 1)[1].split("\n\n", 1)[0].splitlines()
+
+
+def test_first_shows_the_five_newest_kept_lines_newest_first_with_their_date_and_world(mind, keep, capsys, tmp_path):
+    _bind(tmp_path, "rowan-1", {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"})
+    _bank(mind, {"title": "sixth", "created": "2026-11-09T10:00:00"},
+          {"title": "third", "created": "2026-11-11T10:00:00", "environment": ""},
+          {"title": "first", "created": "2026-11-13T10:00:00", "environment": "glade-7"},
+          {"title": "fifth", "created": "2026-11-10"},
+          {"title": "fourth", "created": "2026-11-10"},  # the same day, added later: newer
+          {"title": "seventh", "created": "2026-11-01"},
+          {"title": "second", "created": "2026-11-12T10:00:00", "environment": "mill-2"})
+    out = _first(capsys)
+    assert _kept_rows(out) == ["- 2026-11-13, in this world: first", "- 2026-11-12, in world mill-2: second",
+                               "- 2026-11-11: third", "- 2026-11-10: fourth", "- 2026-11-10: fifth"]
+    assert out.index("YOUR GOALS") < out.index(KEPT_HEAD) < out.index("YOUR BODY")
+
+
+def test_the_kept_lines_stay_small_in_the_first_context(mind, keep, capsys):
+    before = len(_first(capsys))
+    _bank(mind, *({"title": f"line {n}\n" + "x" * 5000, "created": f"2026-11-{n:02d}", "environment": "w" * 900}
+                  for n in range(1, 30)))
+    out = _first(capsys)
+    assert len(_kept_rows(out)) == cl.KEPT_MAX_LINES == 5
+    assert all(len(row) <= len("- 2026-11-01, in world : ") + 40 + cl.LEARN_MAX_CHARS for row in _kept_rows(out))
+    assert len(out) - before < 1500
+
+
+@pytest.mark.parametrize("record", [
+    None,
+    {"title": "untagged", "tags": ["other"]},
+    {"title": "no tags", "tags": None},
+    {"title": "tags that are no list", "tags": "kept-line"},
+    {"title": "retired", "status": "retired"},
+    {"title": "another agent's", "encoded_by": "alpha"},
+    {"title": None},
+], ids=lambda r: r and str(r.get("title")))
+def test_first_prints_nothing_new_when_no_line_of_its_own_is_kept(mind, keep, capsys, monkeypatch, record):
+    with monkeypatch.context() as without:
+        without.setattr(cl, "_kept_lines", list)
+        plain = _first(capsys)
+    if record:
+        _bank(mind, record)
+    assert _first(capsys) == plain and KEPT_HEAD not in plain
+    _bank(mind, {"title": "its own", "created": "2026-11-13"})  # the control
+    assert _kept_rows(_first(capsys)) == ["- 2026-11-13: its own"]
+
+
+def test_a_reasoning_bank_that_cannot_be_read_never_stops_iteration_one(mind, keep, capsys, slept):
+    (mind["world"] / "reasoning-bank.jsonl").mkdir()
+    assert cl.main(["first"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("FIRST CONTEXT") and KEPT_HEAD not in captured.out
+    assert "the kept lines could not be read" in captured.err
+
+
+def test_what_learn_writes_is_what_first_shows(mind, keep, capsys, tmp_path):
+    """The two ends of the step agree: the record learn sends, with the daemon's date on it, is a line first shows."""
+    _bind(tmp_path, "rowan-1", {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"})
+    assert cl.learn(LINE) == 0
+    _bank(mind, {**json.loads(keep.seen[0].text), "created": "2026-11-14T12:00:00"})
+    assert _kept_rows(_first(capsys)) == [f"- 2026-11-14, in this world: {LINE}"]
+
+
+# --- the line to keep: what it is pinned to ------------------------------------------------------
+
+def test_the_keep_step_reads_its_writers_in_their_own_words():
+    """The words learn and the diary test of `learn` go by, each in the file that says it."""
+    journal = (SCRIPT_DIR / JOURNAL).read_text(encoding="utf-8")
+    assert f'echo "{cl.JOURNAL_OK}: goal=' in journal and cl.JOURNAL_INDEX_MISSED in journal
+    store = (REPO / "mind_api" / "src" / "endpoints" / "store.py").read_text(encoding="utf-8")
+    assert '"error": "near_duplicate"' in store and '"nearest_id": near_id' in store
+    refusal = json.dumps({"error": "near_duplicate", "nearest_id": "rb-3"})
+    assert cl.NEAR_DUPLICATE_RE.search(refusal) and cl.NEAREST_ID_RE.search(refusal).group(1) == "rb-3"
+    assert f'"content":"{cl.ERROR_DIARY_PREFIX}%s"' in NEXT_SH.read_text(encoding="utf-8")
+
+
+def test_the_skill_asks_for_one_kept_line_and_never_for_someone_elses_words():
+    text = (REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8")
+    row = next(ln for ln in text.splitlines() if ln.startswith("| `learn` |"))
+    assert "or nothing if nothing is worth keeping" in row and row.endswith("Then run character-next.sh again. |")
+    light = " ".join(text.split("## Keep it light", 1)[1].split("## ", 1)[0].split())
+    assert 'bash core/scripts/character-record.sh --learn "<one line>"' in light
+    assert "one thing YOU did and what came of it, that you would want to know next time" in light
+    assert ("Never the text of a perception, never what someone said, never a whisper, and no player's or visitor's "
+            "name: others may read your journal") in light
+    assert "`.claude/rules/perception-reaction.md` rules 5 and 7" in light
+    assert "encoding passes" not in light  # what it said before, which the line to keep contradicts
+
+
+def test_the_convention_and_the_rationale_give_the_learn_row_its_times_and_its_reasons():
+    text = (REPO / "core" / "config" / "conventions" / "character-loop.md").read_text(encoding="utf-8")
+    assert any(ln.startswith("| `learn` |") for ln in text.splitlines())
+    assert "**The line to keep.**" in text and "**The kept line.**" in text
+    assert (f"`learn` is handed out {cl.LEARN_FIRST_MINUTES} minutes into a run, then at most every "
+            f"{cl.LEARN_EVERY_MINUTES} minutes") in text
+    assert f"| {cl.KEPT_MAX_LINES} lines of {cl.LEARN_MAX_CHARS} chars |" in text and cl.LEARN_STATE in text
+    rationale = (REPO / "core" / "config" / "rationale" / "character-loop.md").read_text(encoding="utf-8")
+    heading = re.search(r'rationale: "(Why the loop asks for[^"]*)"',
+                        (SCRIPT_DIR / "character-loop.py").read_text(encoding="utf-8")).group(1)
+    assert f"\n## {heading}\n" in rationale

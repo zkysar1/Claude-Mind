@@ -984,6 +984,7 @@ Bash: {quiescence_sleep_env or dry_sleep_env:-} bash core/scripts/interruptible-
 RETURN   # yield contract (guard-153): the bg sleep IS the terminal tool call; the harness
          # re-invokes on completion/wake — no ScheduleWakeup arm, no synchronous Skill
          # re-entry (that re-entry is the dry spin this step exists to stop — g-115-2084).
+Bash: echo "aspirations-all-blocked phase complete"
 ```
 
 > **RETURN-PROTOCOL TRAP — read before you write anything after the Bash call (g-115-770, zeta session 74).**

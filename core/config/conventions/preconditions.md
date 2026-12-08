@@ -131,15 +131,19 @@ it by that fixed path.
 interpreter that runs the evaluator; the rest of the line reaches the shell
 unchanged. Bash would parse a Python file as shell, exit rc=2 with empty stdout, and
 the gate would read as an ordinary unmet reading. Write the allowlisted form; there
-is no write-time refusal.
+is no write-time refusal. A `.py` target that does not exist keeps its `bash`, which
+exits 127 naming the file, so it reads as a launch failure (below) rather than as the
+interpreter's rc 2, an ordinary unmet reading that gets cached (fresh-eyes review,
+2026-12-06). A target written with `$` is not checked.
 
 **On Windows `command_succeeds` runs the command under Git Bash, not cmd.exe (g-115-11871).**
 The whole resolved command reaches the Git Bash that `_runtime_bash.resolve_bash` finds as one
 `-c` argument, so `source`, a `VAR=value` prefix and a `|` inside a single-quoted argument mean
 what they mean on Linux; `shell=True` on Windows is cmd.exe, which reads all three differently. The
 System32 WSL launcher is never used, and with no absolute Git Bash the previous `shell=True` route
-is kept. `metric_threshold` still runs through `shell=True` and keeps the old reading until it gets
-the same hand-off.
+is kept. `metric_threshold` gets the same hand-off since 2026-12-06 (fresh-eyes review): under
+cmd.exe it failed every quoted interpreter path. On POSIX both run under `/bin/bash` (or
+`MIND_SHELL`); `metric_threshold` used to get `/bin/sh` there.
 
 **A command the shell could not start is not a reading.** Exit 126 or 127 returns
 `passed=false` with `launch_failed=true`, `observed_value=<rc>` and the reason
@@ -148,6 +152,10 @@ the same hand-off.
 `evaluable=true`, because a missing script can appear after a pull, so it is not a
 PERMANENT gate. A `metric_threshold` command that exits non-zero and prints no integer
 reports `command exited rc=<n> and printed no integer via '<extract>': <first stderr line>`.
+`recurring-precondition-sweep.py` never shelves on a launch failure (fresh-eyes review,
+2026-12-06): it prints the goal as `unmeasured`, leaves the record untouched and counts it in
+its summary line (`unmeasured=N`). A shelve would stamp a fresh `lastAchievedAt` every interval
+over a gate that never ran, so the goal would read as kept while it starved.
 
 `selector_skip: true` tells the selector filter to ignore this predicate
 (still re-evaluated at the pre-claim re-check). Use when the command is slow

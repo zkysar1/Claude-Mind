@@ -94,6 +94,19 @@ def test_config_declares_the_owner_mandated_allowlist():
         "the field that was reverted twice (mc-951, mc-965) is not protected")
 
 
+def test_outcome_alignment_weight_is_owner_mandated():
+    """mc-4820 set weights.outcome_alignment on the owner directive of 2026-12-05.
+
+    Unprotected, its monitor (baseline 0.33, window 5) reverts it to null after
+    five low imp@k samples, which turns the outcome-alignment criterion off
+    fleet-wide while an outcome is still open. Fresh-eyes finding:
+    msg-20261206-150024-alpha-2848
+    """
+    assert "weights.outcome_alignment" in _owner_allowlist().get(
+        "goal-selection-strategy.yaml", []), (
+        "the owner-set outcome_alignment weight (mc-4820) is not protected from a revert")
+
+
 def test_the_two_allowlists_stay_disjoint_in_meaning():
     """directive_boost must NOT be smuggled into audit_only_fields.
 

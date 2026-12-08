@@ -94,7 +94,7 @@ def _filer(monkeypatch, refuse_suffixes=()):
 
 def _run(monkeypatch, capsys, rows, argv_extra):
     """Invoke the REAL main(); return (stdout, stderr)."""
-    monkeypatch.setattr(rsc, "scan", lambda mult, breaks=None: (rows, dict(STATS)))
+    monkeypatch.setattr(rsc, "scan", lambda mult, breaks=None, **kw: (rows, dict(STATS)))
     monkeypatch.setattr(sys, "argv", ["recurring-starvation-check.py"] + argv_extra)
     rc = rsc.main()
     assert rc == 0, "main() must stay fail-open (exit 0) — see module docstring"

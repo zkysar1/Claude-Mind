@@ -200,29 +200,19 @@ Trigger evolution check — the system evaluates its own strategy and generates 
    Bash: meta-read.sh encoding-strategy.yaml
    Bash: meta-cat.sh improvement-instructions.md
    Bash: meta-read.sh improvement-velocity.yaml  # last 20 entries
-   # ONE call — the store holds a single per-goal learning_value series; the
-   # old two-metric form (--metric pipeline_accuracy / goal_completion_rate)
-   # returned identical output because --metric was decorative (g-115-2441).
-   # NOISE CAVEAT: entries before 2026-07-17 include false 0.0s from unflagged
-   # deep closes (the producer now SKIPS unmeasured closes instead of writing
-   # 0.0) — a "declining" direction whose window spans that era is suspect
-   # until ~20 measured closes flush it.
-   Bash: meta-impk.sh compute --window 10
+   Bash: meta-impk.sh compute --window 10  # one learning_value series (g-115-2441)
 
    # AutoContext-inspired pre-evaluation checks
    # 1. Backpressure cooldown check — don't modify recently-rolled-back fields
    Bash: meta-backpressure.sh cooldown-check --window 20
    cooldown_fields = parse result.in_cooldown
-   # Fields in cooldown will be skipped when proposing changes below
 
    # 2. Dead end check — don't propose known-bad approaches
    Bash: meta-dead-ends.sh read --active
    active_dead_ends = parse result as JSON array
-   # Dead ends will block specific value ranges when proposing changes below
 
    # 3. Credit assignment context — prioritize modifying low-attribution parameters
    Bash: meta-read.sh credit-assignment.yaml
-   # High-attribution parameters should be preserved; low-attribution modified first
 
    # 4. Strategy generation history — what configurations performed best
    Bash: meta-generations.sh status
@@ -235,6 +225,12 @@ Trigger evolution check — the system evaluates its own strategy and generates 
        high_weaknesses = filter weaknesses where severity == "HIGH" and status == "active"
        # Active HIGH weaknesses should inform meta-strategy changes
 
+   # A/A first; no value changes while it runs (meta-strategies.md)
+   Bash: meta-experiment.sh list --active && meta-experiment.sh list --completed
+   IF no active experiment AND no completed kind "aa" with outcome aa_within_noise|aa_false_signal:
+       Bash: meta-experiment.sh create --aa --strategy goal-selection-strategy.yaml \
+           --field weights.priority --baseline {current weights.priority}
+
    # Evaluate: Are current meta-strategies working?
    IF imp@k is declining (direction == "declining") on the learning_value series:
        Log: "META ALERT: improvement velocity declining — review needed"
@@ -243,13 +239,12 @@ Trigger evolution check — the system evaluates its own strategy and generates 
        Bash: meta-cat.sh meta-log.jsonl  # review last 20 entries
        Cluster signals by strategy_file to identify problematic area.
 
-       # Propose change or A/B experiment
-       Bash: meta-experiment.sh list --active
+       # Propose change or A/B experiment (an A/A above counts as active)
        IF no active experiment AND a specific change is proposed:
            Bash: meta-experiment.sh create \
                --strategy {target_file} --field {target_field} \
                --baseline {current_value} --variant {proposed_value}
-       ELIF specific fix is clear (high confidence):
+       ELIF specific fix is clear (high confidence) AND no A/A is active:
            # AutoContext guards: check cooldown, dead ends, and credit before setting
            IF {dotpath} in cooldown_fields:
                Log: "META SKIP: {dotpath} in backpressure cooldown — skipping"
@@ -268,7 +263,10 @@ Trigger evolution check — the system evaluates its own strategy and generates 
        Bash: meta-experiment.sh status --id {exp_id}
        IF sufficient data for resolution:
            Bash: meta-experiment.sh resolve --id {exp_id}
-           # Result: adopted (variant wins), reverted (baseline wins), or inconclusive
+           IF kind != "aa" AND outcome != "adopted" AND live {field} == variant_value:
+               Bash: meta-set.sh {strategy_file} {field} {baseline_value} --reason "A/B {exp_id} {outcome}: restore baseline"
+           IF outcome == "aa_false_signal":
+               Log: "META ALERT: A/A {exp_id} crossed the noise margin; widen noise_z or min_duration_goals"
 
    # Update master meta-state
    Bash: meta-set.sh meta.yaml last_evaluation "$(date +%Y-%m-%d)" && meta-set.sh meta.yaml evaluation_count {+1}

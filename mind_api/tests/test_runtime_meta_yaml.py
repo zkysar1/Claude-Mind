@@ -258,6 +258,74 @@ class TestByteCompat:
         loaded = yaml.safe_load((dm / "arr.yaml").read_text("utf-8"))
         assert loaded["items"] == [{"x": 1, "y": "z"}]
 
+    def test_append_refuses_an_id_the_list_holds(self, tmp_path):
+        # guard-2159: an id-keyed list has no allocator, so a colliding append must
+        # be refused by both writers, with nothing written.
+        from mind_api.src.meta import meta_yaml
+        seed = "gaps:\n- id: gap-001\n  procedure_name: theirs\n"
+        cm = self._meta(tmp_path, "cdu")
+        dm = self._meta(tmp_path, "ddu")
+        for m in (cm, dm):
+            (m / "skill-gaps.yaml").write_text(seed, encoding="utf-8")
+        item = {"id": "gap-001", "procedure_name": "mine"}
+        proc = _run_cli(cm, ["append", "skill-gaps.yaml", "gaps"], stdin=json.dumps(item),
+                        check_rc=False)
+        assert proc.returncode == 1 and "duplicate_id" in proc.stderr
+        resp = meta_yaml.append_item(_FakeCtx(dm, body=json.dumps({
+            "file": "skill-gaps.yaml", "dotpath": "gaps", "item": item}).encode("utf-8")))
+        assert resp.status == 400 and b"duplicate_id" in resp.body
+        for m in (cm, dm):
+            assert (m / "skill-gaps.yaml").read_text("utf-8") == seed
+
+    def test_set_index_append_refuses_an_id_the_list_holds(self, tmp_path):
+        from mind_api.src.meta import meta_yaml
+        seed = "gaps:\n- id: gap-001\n"
+        cm = self._meta(tmp_path, "csu")
+        dm = self._meta(tmp_path, "dsu")
+        for m in (cm, dm):
+            (m / "skill-gaps.yaml").write_text(seed, encoding="utf-8")
+        value = '{"id": "gap-001", "procedure_name": "mine"}'
+        proc = _run_cli(cm, ["set", "skill-gaps.yaml", "gaps[1]", value], check_rc=False)
+        assert proc.returncode == 1 and "duplicate_id" in proc.stderr
+        resp = meta_yaml.set_field(_FakeCtx(dm, body=json.dumps({
+            "file": "skill-gaps.yaml", "dotpath": "gaps[1]", "value": value}).encode("utf-8")))
+        assert resp.status == 400 and b"duplicate_id" in resp.body
+        for m in (cm, dm):
+            assert (m / "skill-gaps.yaml").read_text("utf-8") == seed
+            assert not (m / "meta-log.jsonl").exists()
+
+    def test_set_positional_refuses_a_record_with_another_id(self, tmp_path):
+        """A stale gaps[<len>] lands below the true length: it used to replace the
+        record there whole, at rc 0 (guard-4739)."""
+        from mind_api.src.meta import meta_yaml
+        seed = "gaps:\n- id: gap-001\n- id: gap-002\n"
+        cm = self._meta(tmp_path, "cpo")
+        dm = self._meta(tmp_path, "dpo")
+        for m in (cm, dm):
+            (m / "skill-gaps.yaml").write_text(seed, encoding="utf-8")
+        value = '{"id": "gap-099", "procedure_name": "mine"}'
+        proc = _run_cli(cm, ["set", "skill-gaps.yaml", "gaps[1]", value], check_rc=False)
+        assert proc.returncode == 1 and "id_mismatch" in proc.stderr
+        resp = meta_yaml.set_field(_FakeCtx(dm, body=json.dumps({
+            "file": "skill-gaps.yaml", "dotpath": "gaps[1]", "value": value}).encode("utf-8")))
+        assert resp.status == 400 and b"id_mismatch" in resp.body
+        for m in (cm, dm):
+            assert (m / "skill-gaps.yaml").read_text("utf-8") == seed
+            assert not (m / "meta-log.jsonl").exists()
+
+    def test_set_positional_repair_restores_a_replaced_record(self, tmp_path):
+        from mind_api.src.meta import meta_yaml
+        dm = self._meta(tmp_path, "dpr")
+        (dm / "skill-gaps.yaml").write_text("gaps:\n- id: gap-001\n- id: gap-099\n",
+                                            encoding="utf-8")
+        resp = meta_yaml.set_field(_FakeCtx(dm, body=json.dumps({
+            "file": "skill-gaps.yaml", "dotpath": "gaps[1]", "value": '{"id": "gap-002"}',
+            "repair": True, "reason": "restore gap-002 over a stale positional write",
+        }).encode("utf-8")))
+        assert resp.status == 200, resp.body
+        text = (dm / "skill-gaps.yaml").read_text("utf-8")
+        assert "gap-002" in text and "gap-099" not in text
+
     def test_log_verbatim(self, tmp_path):
         from mind_api.src.meta import meta_yaml
         cm = self._meta(tmp_path, "clg")

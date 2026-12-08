@@ -1,7 +1,8 @@
 """test_operator_offload_gate.py -- unit coverage for the operator-offload
 gate (gates/operator_offload.py), the Layer-B backstop for gh-005.
 
-Contract under test: evaluate() is a pure decision function.
+Contract under test: evaluate() decides from the goal body and, for a
+`timer:` decision only, the monitor registry under world_dir.
   - Non-recurring goals NEVER fire (would_block=False, fired=False) -- the
     no-op hot path for every ordinary goal add.
   - Recurring goals (recurring:true OR interval_hours present) BLOCK unless
@@ -133,6 +134,67 @@ def test_non_dict_input_is_safe():
         r = evaluate(bad)  # type: ignore[arg-type]
         assert r["would_block"] is False
         assert r["fired"] is False
+
+
+# ─── The third home: the detection-monitor timer () ──────────────
+
+def _world(tmp_path, body="monitors:\n  - id: lock-hold-watch\n  - id: crisis-floor\n"):
+    (tmp_path / "conventions").mkdir()
+    (tmp_path / "conventions" / "detection-monitors.yaml").write_text(
+        body, encoding="utf-8")
+    return tmp_path
+
+
+def _recurring(decision):
+    return {"title": "x", "recurring": True, "interval_hours": 6,
+            "offload_decision": decision}
+
+
+def test_timer_with_listed_id_passes(tmp_path):
+    r = evaluate(_recurring("timer: crisis-floor (the goal reads its verdict)"),
+                 world_dir=_world(tmp_path))
+    assert r["would_block"] is False
+    assert r["reason"] == "offload-decision-recorded"
+
+
+def test_timer_with_unknown_id_blocks(tmp_path):
+    r = evaluate(_recurring("timer: crisis-flor"), world_dir=_world(tmp_path))
+    assert r["would_block"] is True
+    assert "crisis-flor" in r["reason"]
+
+
+def test_timer_without_id_blocks(tmp_path):
+    r = evaluate(_recurring("timer: "), world_dir=_world(tmp_path))
+    assert r["would_block"] is True
+
+
+def test_timer_unreadable_registry_passes_and_says_so(tmp_path):
+    for world in (None, tmp_path, _world(tmp_path, body=": not yaml: [")):
+        r = evaluate(_recurring("timer: anything"), world_dir=world)
+        assert r["would_block"] is False
+        assert r["reason"] == "offload-decision-recorded-timer-unchecked"
+
+
+def test_box_local_alone_blocks():
+    for decision in ("stays-mind: mind-box-local state (reads own transcripts)",
+                     "stays-mind: box-local state"):
+        r = evaluate(_recurring(decision))
+        assert r["would_block"] is True, decision
+        assert "not timer:" in r["reason"]
+
+
+def test_box_local_with_another_ground_passes():
+    for decision in (
+            "stays-mind: mind-box-local state; not timer: it needs the session's own context",
+            "stays-mind: mind-box-local state plus judgment -- rates each classifier",
+            "stays-mind: judgement/retrieval-heavy AND mind-box-local state"):
+        assert evaluate(_recurring(decision))["would_block"] is False, decision
+
+
+def test_override_passes_an_unknown_timer(tmp_path):
+    r = evaluate(_recurring("timer: nope"), world_dir=_world(tmp_path),
+                 override_offload="monitor lands in the same change")
+    assert r["would_block"] is False
 
 
 if __name__ == "__main__":

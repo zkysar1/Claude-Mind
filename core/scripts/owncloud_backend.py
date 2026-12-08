@@ -461,6 +461,151 @@ def _last_modified_epoch(resp) -> Optional[float]:
     return stamp.timestamp() if hasattr(stamp, "timestamp") else None
 
 
+# g-353-13621: the pull sweep's LIST pages were ~86% botocore MODELED parse
+# (measured: 32.7s of a 38.1s cProfile wall on 213,033 objects / 248 pages;
+# _parse_shape called 1,280,484 times) — the daemon burned ~13s of CPU per
+# pull listing turning XML into dicts it then threw away. The fast path below
+# parses the same pages with the stdlib C ElementTree (entity-decoding, the one
+# thing a regex shortcut gets wrong: ETags come back as `&#34;..&#34;` unless
+# the XML entities are decoded — measured and rejected) and hands botocore a
+# minimal stub body, so its modeled parse becomes dead work on ~0 bytes instead
+# of the whole page. Rows are byte-identical to the modeled parse (test
+# test_owncloud_fast_list_parse_g35313621.py asserts equality against
+# botocore's own RestXMLParser as oracle). Botocore keeps signing, retries and
+# error translation; this hook only ever sees SUCCESS bodies (status >= 300 is
+# left to botocore's error parse, unchanged).
+_LIST_TAG = "{http://s3.amazonaws.com/doc/2006-03-01/}"
+
+
+def _parse_owner(owner_el):
+    """Owner sub-element -> dict matching botocore's modeled parse: only the
+    members actually present ({'ID': ..., 'DisplayName': ...}), values as text."""
+    owner = {}
+    for member in ("ID", "DisplayName"):
+        m_el = owner_el.find(_LIST_TAG + member)
+        if m_el is not None:
+            owner[member] = m_el.text or ""
+    return owner
+
+
+# g-353-13621 (measured): the pull listing's dominant CPU was NOT the modeled
+# parse but parse_timestamp -> dateutil.parser.parse — 213,058 calls, 24.3s
+# cumulative, 68% of a 35.6s profile. dateutil is pure Python and ~9x slower
+# than the C strptime (measured: 5.97s vs 0.66s for 213k stamps). Every S3
+# LastModified is the canonical ISO-8601 form `%Y-%m-%dT%H:%M:%S.%fZ`, so we
+# parse it with strptime and attach botocore's OWN tzinfo option (tzlocal, the
+# single element of get_tzinfo_options()) so the result is byte-identical to
+# botocore's parse_timestamp (verified: == , .timestamp() and .isoformat() all
+# equal). Any non-canonical stamp falls back to botocore's parse_timestamp — the
+# fast path must never produce a different value than the modeled parse.
+_LIST_TS_FMT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def _fast_parse_ts(text):
+    """LastModified text -> tz-aware datetime, byte-identical to botocore's
+    parse_timestamp for the canonical S3 form, with a dateutil fallback for
+    anything else (which must never differ from the modeled parse)."""
+    import datetime as _dt
+    try:
+        dt = _dt.datetime.strptime(text, _LIST_TS_FMT)
+    except ValueError:
+        from botocore.utils import parse_timestamp as _parse_ts
+        return _parse_ts(text)
+    from botocore.utils import get_tzinfo_options
+    tz = get_tzinfo_options()[0]
+    return dt.replace(tzinfo=tz())
+
+
+def _fast_list_parsed(response_dict, operation_model, customized_response_dict, **kwargs) -> None:
+    """before-parse.s3.ListObjectsV2 handler: parse the raw page with ET, fill
+    customized_response_dict (botocore merges it OVER the modeled parse —
+    endpoint.py `_do_get_response`), and swap the body for a minimal stub so
+    botocore's own parse of the remaining bytes is negligible.
+
+    **kwargs is REQUIRED: botocore verifies at registration that a handler
+    accepts keyword arguments (hooks.py _verify_accept_kwargs) and raises
+    ValueError otherwise — the g-353-13621 first cut shipped without it, the
+    registration error was swallowed, and the fast path silently never wired
+    (measured: CPU unchanged). Never raises on a PAGE: any surprise (unexpected
+    shape, empty body) leaves the body untouched and the response exactly as
+    the modeled parse would have produced it. The one field that must keep its
+    type is LastModified (datetime, consumers call .timestamp()/.isoformat() on
+    it), parsed with the same botocore util the modeled parser uses."""
+    try:
+        status = response_dict.get("status_code")
+        if status is not None and status >= 300:
+            return  # errors: botocore's modeled error parse, untouched
+        body = response_dict.get("body") or b""
+        if not isinstance(body, (bytes, bytearray)):
+            return  # a stream we must not consume here; modeled parse handles it
+        # NOTE: this store's pages ALWAYS carry <EncodingType>url</EncodingType>
+        # (botocore auto-sets EncodingType=url on the request, handlers.py
+        # set_list_objects_encoding_type_url). The modeled parse does NOT decode
+        # the keys — it leaves them url-encoded and runs a separate after-call
+        # decoder (decode_list_object_v2). So the fast path emits the raw
+        # encoded text (byte-identical to the modeled parse) and lets botocore's
+        # after-call decode run; it must NOT decline these pages, or it declines
+        # every page and the cut is a no-op (measured: fired 222x, swapped 0).
+        import xml.etree.ElementTree as _ET
+        root = _ET.fromstring(bytes(body))
+        tag = _LIST_TAG
+        parsed = {}
+        for member_name in ("Name", "Prefix", "Delimiter", "ContinuationToken",
+                            "NextContinuationToken", "StartAfter", "RequestCharged"):
+            el = root.find(tag + member_name)
+            if el is not None:
+                parsed[member_name] = el.text or ""
+        el = root.find(tag + "EncodingType")
+        if el is not None:
+            parsed["EncodingType"] = el.text or ""
+        for member_name in ("MaxKeys", "KeyCount"):
+            el = root.find(tag + member_name)
+            if el is not None and (el.text or "").strip():
+                parsed[member_name] = int(el.text.strip())
+        el = root.find(tag + "IsTruncated")
+        if el is not None:
+            parsed["IsTruncated"] = (el.text or "").strip().lower() == "true"
+        contents = []
+        for cont in root.findall(tag + "Contents"):
+            entry = {}
+            for field in ("Key", "ETag", "StorageClass"):
+                f_el = cont.find(tag + field)
+                if f_el is not None:
+                    entry[field] = f_el.text or ""
+            size_el = cont.find(tag + "Size")
+            if size_el is not None and (size_el.text or "").strip():
+                entry["Size"] = int(size_el.text.strip())
+            lm_el = cont.find(tag + "LastModified")
+            if lm_el is not None and (lm_el.text or "").strip():
+                entry["LastModified"] = _fast_parse_ts(lm_el.text.strip())
+            owner_el = cont.find(tag + "Owner")
+            if owner_el is not None:
+                entry["Owner"] = _parse_owner(owner_el)
+            contents.append(entry)
+        if contents:
+            parsed["Contents"] = contents
+        prefixes = []
+        for cp in root.findall(tag + "CommonPrefixes"):
+            p_el = cp.find(tag + "Prefix")
+            if p_el is not None:
+                prefixes.append({"Prefix": p_el.text or ""})
+        if prefixes:
+            parsed["CommonPrefixes"] = prefixes
+        if not parsed:
+            return  # nothing parsed (empty page): leave the modeled parse to do its thing
+        customized_response_dict.update(parsed)
+        # Minimal stub body: botocore still parses it (ResponseMetadata, and any
+        # modeled fields we did not fill come from the merge above), but on ~0
+        # bytes instead of the whole page. status stays < 300 so no error path.
+        response_dict["body"] = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            b"</ListBucketResult>"
+        )
+    except Exception:  # noqa: BLE001 — the fast path must NEVER break a listing
+        return
+
+
 def runner_token_fingerprint(token: Optional[str]) -> Optional[str]:
     """Non-reversible change-detection digest of a ``runner_token``.
 
@@ -722,6 +867,33 @@ class OwnCloudBackend:
                 svc, region_name=region, config=_cfg,
                 **(_s3_kw if svc == "s3" else {}))
         self.s3 = s3 if s3 is not None else _mk("s3")
+        # g-353-13621: the LIST fast path. Registered on the REAL s3 client only —
+        # an injected fake (unit tests) has no .meta.events, so the guarded
+        # register leaves it untouched and its tests keep exercising the modeled
+        # parse. The handler parses ListObjectsV2 success pages with ET and swaps
+        # the body for a stub; see _fast_list_parsed.
+        try:
+            self.s3.meta.events.register(
+                "before-parse.s3.ListObjectsV2", _fast_list_parsed)
+            self._fast_list_wired = True
+        except AttributeError:
+            # An injected fake (unit tests) has no .meta.events — no fast path,
+            # no harm, and NOT a failure worth a log line.
+            self._fast_list_wired = False
+        except Exception as _e:  # noqa: BLE001 — a REAL client failing to wire is a defect
+            # The g-353-13621 first cut swallowed this with `pass`: a handler
+            # without **kwargs raised ValueError at registration, the error was
+            # eaten, and the fast path silently never wired (measured: CPU
+            # unchanged). Never swallow a real-client wiring failure again.
+            self._fast_list_wired = False
+            try:
+                import sys as _sys
+                print(f"[owncloud_backend] WARNING: ListObjectsV2 fast-path "
+                      f"registration FAILED ({type(_e).__name__}: {_e}); "
+                      f"falling back to the modeled parse. This is a defect.",
+                      file=_sys.stderr)
+            except Exception:  # noqa: BLE001 — logging must never break construction
+                pass
         self.ddb = ddb if ddb is not None else _mk("dynamodb")
         # ETag observed at the most recent read of each key — the If-Match fence
         # token (fix #3). Per-process; the DDB lock serializes RMW on a key, so

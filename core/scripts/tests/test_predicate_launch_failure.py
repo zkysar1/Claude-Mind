@@ -100,5 +100,22 @@ def test_non_py_commands_are_not_rewritten():
     shaped = 'source core/scripts/_paths.sh && bash "$WORLD_PATH/scripts/x.sh"'
     assert P._resolve_run_command(shaped) == shaped
     assert P._resolve_run_command("bash core/scripts/x.sh --a") == "bash core/scripts/x.sh --a"
-    assert P._resolve_run_command("bash core/scripts/x.py --a").endswith(" core/scripts/x.py --a")
-    assert not P._resolve_run_command("bash core/scripts/x.py --a").startswith("bash ")
+    assert P._resolve_run_command("bash core/scripts/predicate.py --a").endswith(" core/scripts/predicate.py --a")
+    assert not P._resolve_run_command("bash core/scripts/predicate.py --a").startswith("bash ")
+    # a .py target that does not exist stays with bash, which reports it as rc 127 (a launch failure)
+    assert P._resolve_run_command("bash core/scripts/x.py --a") == "bash core/scripts/x.py --a"
+
+def test_command_succeeds_missing_py_target_is_a_launch_failure(world):
+    # Under the interpreter a missing script exited 2 ("can't open file"): an ordinary closed gate,
+    # cached as a HOLD. bash reports it as rc 127, a launch failure (fresh-eyes review, 2026-12-06).
+    r = P.evaluate({"type": "command_succeeds", "id": "c5", "command": "bash world/scripts/missing-gate.py --flag"})
+    assert r.passed is False and r.launch_failed is True
+    assert r.observed_value == 127
+    assert "missing-gate.py" in r.reason
+
+
+def test_a_missing_py_target_is_left_to_bash_and_a_present_one_is_not(world):
+    _write(world, "here.py", "print(1)\n")
+    assert P._resolve_run_command("bash world/scripts/missing-gate.py").startswith("bash ")
+    assert not P._resolve_run_command("bash world/scripts/here.py").startswith("bash ")
+

@@ -838,6 +838,7 @@ _TERMINATOR = {
     "aspirations-add-goal.sh": "--schema",
     "aspirations-add.sh": "--schema",
     "aspirations-complete.sh": "--help",
+    "aspirations-complete-intent.sh": "--help",
     "aspirations-update-goal.sh": "--help",
 }
 HEADER_BOUND = [
@@ -851,7 +852,10 @@ HEADER_BOUND = [
         "--override-all")
 ] + [
     ("aspirations-complete.sh", f)
-    for f in ("--override-supply-close", "--confirm-active", "--override-all")
+    for f in ("--override-supply-close", "--override-outcome-proof", "--confirm-active",
+              "--override-all")
+] + [
+    ("aspirations-complete-intent.sh", f) for f in ("--override-outcome-proof", "--override-all")
 ] + [
     ("aspirations-update-goal.sh", f) for f in (
         "--force-defer", "--override-uncommitted", "--cross-lane",
@@ -953,7 +957,7 @@ def test_every_header_bound_flag_is_refused_and_listed(wrapper):
 
 
 def test_no_unlisted_wrapper_ships_a_value_as_a_header():
-    """The four wrappers above must be the WHOLE population.
+    """The wrappers above must be the WHOLE population.
 
     The pin above walks only the wrappers it is parametrized over, so a FIFTH
     wrapper that interpolates a value into `--header "X-Mind-..."` would be

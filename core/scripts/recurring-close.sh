@@ -260,6 +260,53 @@ case "$DELIV_VERDICT" in
         echo "[recurring-close] ⚠ DELIVERABLE MISSING: $GOAL_ID names a deliverable_file that does not exist on disk — the deliverable was likely never produced. Close proceeding — FLAG only (g-115-2036)." >&2
         ;;
 esac
+# : on stale/missing, record the verdict DURABLY. The stderr warning
+# above is the only signal today and it dies with the close's stdout: measured on
+# ZDS (omni, ), after a deliverable_file was added 4 of the next 13
+# fires skipped it anyway (30.8% vs 9.4%) and the warning string appeared 0
+# times in execution-diary.jsonl. A recurring goal that silently stops producing
+# its deliverable is now detectable from the record (owner directive
+# 2026-08-11: detection outranks attribution). FLAG-ONLY preserved: the diary
+# append and the stamp are best-effort (|| true) and never block the close.
+# The stamp itself rides the counter-fields daemon write below (one write per
+# close, ) via DELIV_VERDICT in its environment.
+if [ "$DELIV_VERDICT" = "stale" ] || [ "$DELIV_VERDICT" = "missing" ]; then
+    GID="$GOAL_ID" SF="$SRC_FILE" AG="$MIND_AGENT" PR="$PROJECT_ROOT" VD="$DELIV_VERDICT" python3 - <<'PYEOF' 2>/dev/null | bash "$SCRIPT_DIR/execution-diary.sh" append || true
+import datetime, json, os
+gid = os.environ.get("GID", "")
+sf = os.environ.get("SF", "")
+ag = os.environ.get("AG", "")
+pr = os.environ.get("PR", "")
+vd = os.environ.get("VD", "")
+path = ""
+mtime = ""
+try:
+    with open(sf, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            asp = json.loads(line)
+            for g in asp.get("goals", []):
+                if g.get("id") == gid:
+                    d = g.get("deliverable_file") or ""
+                    path = d.replace("{agent}", ag)
+                    if not os.path.isabs(path):
+                        path = os.path.join(pr, path)
+                    if os.path.exists(path):
+                        mtime = datetime.datetime.fromtimestamp(
+                            os.path.getmtime(path)).isoformat()
+                    break
+            if path:
+                break
+except Exception:
+    pass  # fail-open: a path/mtime read failure must not break the close
+content = (f"deliverable-verify verdict={vd} goal={gid} "
+           f"path={path or '(unresolved)'} mtime={mtime or '(n/a)'}")
+print(json.dumps({"entry_type": "observation", "goal_id": gid,
+                  "content": content}))
+PYEOF
+fi
 
 # ─────────────────────────── loop_state mutation (Block A/B/C/D) ───────────────────────────
 # Magic Wand #1 (alpha session-60 reflection, 2026-05-07). Single-writer for
@@ -647,7 +694,7 @@ _cff="$(mktemp)" || _cff=""
 if [ -n "$_cff" ] && [ "${MSYSTEM:-}" != "" ] && command -v cygpath &>/dev/null; then
     _cff="$(cygpath -m "$_cff")"
 fi
-GID="$GOAL_ID" SF="$SRC_FILE" OUTCOME="$OUTCOME" OUTCOME_ORIGIN="$OUTCOME_ORIGIN" SRC_FLAG="$SOURCE" SD="$SCRIPT_DIR" NOW="$NOW" INTERVAL_REVIEW_FILE="$_irf" COUNTER_FAILURE_FILE="$_cff" python3 - <<'PYEOF'
+GID="$GOAL_ID" SF="$SRC_FILE" OUTCOME="$OUTCOME" OUTCOME_ORIGIN="$OUTCOME_ORIGIN" SRC_FLAG="$SOURCE" SD="$SCRIPT_DIR" NOW="$NOW" INTERVAL_REVIEW_FILE="$_irf" COUNTER_FAILURE_FILE="$_cff" DELIV_VERDICT="${DELIV_VERDICT:-}" python3 - <<'PYEOF'
 import json, os, subprocess, sys
 from pathlib import Path
 import yaml
@@ -757,6 +804,17 @@ fields = {"consecutive_routine": new_val, "consecutive_deep": new_deep}
 # "genuine" (the natural state — no flip happened, the LLM's routine claim
 # was honored).
 fields["last_outcome_origin"] = outcome_origin
+
+# : persist the deliverable-verify verdict of THIS close so a
+# stale/missing deliverable is readable from the goal record itself, not just
+# from the diary the block above appends. Stamped on EVERY close with a real
+# verdict (skip/advanced/stale/missing) — the counter of skip-closes is the
+# chronic-drift signal. Verdict is empty only when deliverable-verify.py was
+# unreachable (fail-open path echoed "skip" there, so that is also a real
+# verdict); the field is never written as empty.
+_deliv_verdict = os.environ.get("DELIV_VERDICT", "")
+if _deliv_verdict:
+    fields["last_deliverable_verdict"] = _deliv_verdict
 
 # : persist the lifetime substantive-hit tally — the WRITER half of the
 # chronic-low detector (reader is cargo-cult-detector.py _score_recurring /
@@ -1362,9 +1420,27 @@ PYEOF
 # Investigate goals on the parent aspiration. Fail-silent — a reflector
 # error must not propagate to MAX_RC because the recurring close itself
 # succeeded. Origin: LifingPolls plan item 1 (2026-05-08).
+#
+# : "fail-silent" must not mean "fail-invisible". The rc used to be
+# swallowed by `|| true`, so a reflector that crashed every close left no trace
+# anywhere. The rc is now captured and, when non-zero, appended to the
+# execution diary as one observation. Still flag-only: the close proceeds, the
+# diary append is best-effort (|| true), MAX_RC is untouched.
 SBR_OUT=$(mktemp)
+SBR_RC=0
 python3 "$SCRIPT_DIR/streak-break-reflector.py" --agent "$MIND_AGENT" \
-    >"$SBR_OUT" 2>&1 || true
+    >"$SBR_OUT" 2>&1 || SBR_RC=$?
+if [ "$SBR_RC" -ne 0 ]; then
+    # : the heredoc is expanded by the OUTER shell (it travels as the
+    # stdin feed, not as the child's environment), so the values must be visible
+    # HERE. A `VAR=.. bash` prefix only sets them for the child process; it does
+    # NOT export them to the heredoc body. Export first, then interpolate.
+    export SBR_GID="$GOAL_ID" SBR_R="$SBR_RC" SBR_AG="$MIND_AGENT"
+    bash "$SCRIPT_DIR/execution-diary.sh" append \
+        <<EOF || true
+{"entry_type": "observation", "goal_id": "$SBR_GID", "content": "streak-break reflector failed step=streak-break-reflector.py agent=$SBR_AG rc=$SBR_R — signals from complete_by were not converted (g-115-11006)"}
+EOF
+fi
 if [ -s "$SBR_OUT" ]; then
     cat "$SBR_OUT"
 fi

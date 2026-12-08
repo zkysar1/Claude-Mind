@@ -935,6 +935,60 @@ def cmd_show(temp_dir, args):
     return 0
 
 
+def sidecar_marker_names():
+    """The suffix forms a sidecar marker file can carry."""
+    return (".SEND-WITH.md", ".SEND-WITH", ".DROPPED.md", ".DROPPED")
+
+
+def sidecar_stem_of(name):
+    """The stem of a sidecar marker file: "a.b.SEND-WITH.md" -> "a.b"."""
+    base = Path(name).name
+    for suf in sidecar_marker_names():
+        if base.endswith(suf):
+            return base[: -len(suf)]
+    return None
+
+
+def is_sidecar_marker(name):
+    """True when `name` itself is a SEND-WITH / .DROPPED marker file."""
+    return sidecar_stem_of(name) is not None
+
+
+def sidecar_pair_stem(name):
+    """The stem of the finding half of a pair containing `name`, or None.
+
+    A finding "a.b.md" pairs with the marker "a.b.SEND-WITH.md" (or
+    ".DROPPED.md"); a marker "a.b.SEND-WITH.md" pairs with the finding
+    "a.b.md" (or "a.b" with no extension)."""
+    base = Path(name).name
+    stem = sidecar_stem_of(name)
+    if stem is not None:
+        return stem
+    # strip the extension: "a.b.md" -> "a.b"
+    if "." in base:
+        stem = base[: base.rfind(".")]
+    return stem
+
+
+def is_sidecar_pair(name, kind, path):
+    """True when `name` is one half of a sidecar pair: a file that is itself
+    a SEND-WITH / .DROPPED marker, or a file that has such a marker as a
+    sibling in the same directory (stem + marker suffix). A pair is a
+    staged finding plus its sidecar, both drainable by being sent, so they
+    are counted as a send queue, not as pressure (goal g-115-11007)."""
+    if kind != "file":
+        return False
+    base = Path(name).name
+    parent = Path(path).parent
+    stem = sidecar_pair_stem(name)
+    if stem is None:
+        return False
+    for suf in (".SEND-WITH.md", ".SEND-WITH", ".DROPPED.md", ".DROPPED"):
+        if (parent / (stem + suf)).exists():
+            return True
+    return False
+
+
 def pressure_counts(temp_dir, age_min=DEFAULT_AGE_MIN):
     """Cheap counts for the precheck metric: name-based, no hashing, no
     citation lookup, so it can run every iteration. The same population as the
@@ -950,6 +1004,7 @@ def pressure_counts(temp_dir, age_min=DEFAULT_AGE_MIN):
     out = {"pending": 0, "by_class": {}, "fresh": 0, "kept": 0, "awaiting_purge": 0,
            "receipted_dirs": 0, "tracked_skipped": 0, "bad_names": 0,
            "symlinks_skipped": links, "unmanaged_dotfiles": 0,
+           "send_queue_count": 0,
            "ledger_rows": len(rows), "ledger_bad_lines": bad}
     # Outside the review and never deleted (the purge's Lane 0 reports them),
     # so counted for visibility only.
@@ -963,6 +1018,14 @@ def pressure_counts(temp_dir, age_min=DEFAULT_AGE_MIN):
     for name, kind, path in entries:
         if not valid_item_name(name):
             out["bad_names"] += 1
+            continue
+        if is_sidecar_pair(name, kind, path):
+            # A sidecar pair (finding + SEND-WITH/.DROPPED marker) is
+            # drainable by being sent, so it is not review pressure.
+            # Count each pair once: the marker half is skipped, the finding
+            # half counts it.
+            if not is_sidecar_marker(name):
+                out["send_queue_count"] += 1
             continue
         if kind == "dir" and is_receipted_dir(path):
             out["receipted_dirs"] += 1

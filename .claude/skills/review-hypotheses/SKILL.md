@@ -938,7 +938,8 @@ When calling /reflect for each unlearned resolution:
 - After /reflect completes, verify that:
   - A reasoning bank entry was created via `reasoning-bank-read.sh --id rb-NNN`
   - For corrected outcomes: a guardrail was added via `guardrails-read.sh --id guard-NNN`
-- If /reflect did not create expected entries, create them directly:
+- If /reflect did not create expected entries, create them directly. A lesson the
+  Lesson Regression Check withheld is an expected absence: do not create it.
   - Reasoning bank entry: pipe JSON to `reasoning-bank-add.sh` (stdin).
     Required JSON fields: `title`, `content`, `category`, `type`, `when_to_use`,
     `tags`, **`applies_to`** (one of `any|framework|domain|specific`).

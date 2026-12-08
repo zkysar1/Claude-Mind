@@ -136,10 +136,21 @@ def test_stamp_uses_the_request_header_not_a_constant(running_daemon):
     only here. The whole point of the field is telling writers APART.
     """
     project_root, port = running_daemon
-    _post(port, "/v1/store/append", {"store": "reasoning-bank"},
-          json.dumps(_rb_rec(id="rb-902")).encode("utf-8"), agent="alpha")
-    _post(port, "/v1/store/append", {"store": "reasoning-bank"},
-          json.dumps(_rb_rec(id="rb-903")).encode("utf-8"), agent="bravo")
+    # The two records must differ in CONTENT, not only in id: the store refuses a
+    # near-duplicate (correctly, 409), which dropped the second write and read as a
+    # stamping failure ().
+    status_a, body_a = _post(
+        port, "/v1/store/append", {"store": "reasoning-bank"},
+        json.dumps(_rb_rec(id="rb-902", title="alpha writes about the zorblax manifold",
+                           content="alpha saw the zorblax gauge drift after the bleed"
+                           )).encode("utf-8"), agent="alpha")
+    status_b, body_b = _post(
+        port, "/v1/store/append", {"store": "reasoning-bank"},
+        json.dumps(_rb_rec(id="rb-903", title="bravo logs a quindle run on the wumpus line",
+                           content="bravo skipped the wumpus bleed and the quindle stalled"
+                           )).encode("utf-8"), agent="bravo")
+    assert status_a == 200, body_a
+    assert status_b == 200, body_b
     rb = _world(project_root, "reasoning-bank.jsonl")
     assert _by_id(rb, "rb-902")["encoded_by"] == "alpha"
     assert _by_id(rb, "rb-903")["encoded_by"] == "bravo"

@@ -505,15 +505,16 @@ def _cli_update(world: Path, sid: str | None,
     with core/scripts/aspirations.py dirty, `completed` exits rc=1 with and
     without the blanket override; `skipped` exits rc=0 either way).
 
-    The override's audit line does NOT reach the live world, and the reason is
-    NOT MIND_WORLD -- `uncommitted-work-gate.py::_resolve_world_dir` ignores
-    that var and resolves WORLD_PATH from `agent_dir(MIND_AGENT)/
-    local-paths.conf`, returning None when there is none. `delta` is a fixture
-    name with no agent dir in PROJECT_ROOT, so the ledger write is skipped
-    entirely (verified 2026-08-03: the live ledger's mtime and 1902-line count
-    were unchanged across these runs, with zero rows naming g-101-01). KEEP THE
-    FIXTURE AGENT A NON-AGENT. Renaming it to a real agent would start appending
-    audit rows to that agent's PRODUCTION world on every run of this test.
+    The override's audit line lands in the tmp `world`, because
+    `uncommitted-work-gate.py::_resolve_world_dir` reads MIND_WORLD before
+    `agent_dir(MIND_AGENT)/local-paths.conf`. Until 2026-12-06 it read only
+    the conf, and `delta` (a fixture name with no agent dir in PROJECT_ROOT)
+    was what kept the row out of the live world: the write was skipped
+    (verified 2026-08-03: the live ledger's mtime and 1902-line count were
+    unchanged across these runs, with zero rows naming g-101-01). KEEP THE
+    FIXTURE AGENT A NON-AGENT all the same. If this env ever stops setting
+    MIND_WORLD, a non-agent still writes nothing, while a real agent would
+    append audit rows to its PRODUCTION world on every run of this test.
     """
     env = os.environ.copy()
     env["STORAGE_BACKEND"] = "local"

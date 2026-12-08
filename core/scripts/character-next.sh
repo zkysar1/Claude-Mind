@@ -7,7 +7,7 @@
 #   bash core/scripts/character-next.sh --peek    decide without waiting
 #   bash core/scripts/character-next.sh --first   print the small first context of iteration 1
 #
-# Prints one JSON line: next = goal | woke | wait | stop | idle | error (--first prints text, or the idle
+# Prints one JSON line: next = goal | learn | woke | wait | stop | idle | error (--first prints text, or the idle
 # line when agent-state is not RUNNING, ).
 # The line is certain. character-loop.py prints it, errors included. When that process cannot (an import
 # error, no python3, a path the shell mangled) there is no `next` to read, and the Mind would run this

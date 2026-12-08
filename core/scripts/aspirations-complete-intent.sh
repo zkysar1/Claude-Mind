@@ -6,6 +6,8 @@
 #
 # Close an aspiration via the intent-satisfaction pathway. Requires JSON
 # on stdin: {evidence_goal_ids, rationale, superseded_goal_ids}.
+# --override-outcome-proof "<why>": audited bypass of the outcome-ledger close
+# gate (the aspiration proves an OPEN outcome in world/knowledge/outcomes.yaml).
 #
 # Hot path:
 #   1. Skinny PROJECT_ROOT resolve (no _paths.sh)
@@ -21,10 +23,16 @@ _RUNTIME_SELF="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$_RUNTIME_SELF/../.." && pwd)"
 CORE_ROOT="$PROJECT_ROOT/core"
 
+# Shared argv helpers, sourced BEFORE _runtime.sh so a refusal exits before any
+# daemon client exists.
+# shellcheck disable=SC1091
+source "$CORE_ROOT/scripts/_argv_strict.sh"
+
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
 declare -a POSITIONAL=()
 declare -a PASSTHROUGH_SOURCE=()
+declare -a HEADERS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -32,6 +40,22 @@ while [[ $# -gt 0 ]]; do
             SOURCE_VAL="${2-}"
             PASSTHROUGH_SOURCE=(--source "${2-}")
             shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-outcome-proof)
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            HEADERS+=(--header "X-Mind-Override-Outcome-Proof: ${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        --override-all)
+            # Bulk header, as on aspirations-complete.sh: the daemon fills each unset
+            # closure slot from it and audits it (gate-overrides.md).
+            argv_strict_refuse_multiline_value "$(basename "$0")" "$1" "${2-}"
+            HEADERS+=(--header "X-Mind-Override-All: ${2-}")
+            shift $(( $# >= 2 ? 2 : 1 ));;
+        -h|--help)
+            # Exits 0 before stdin is read or the daemon is touched. Not
+            # argv_strict_help: that text promises an unknown-flag refusal this
+            # wrapper does not make (other tokens stay positional).
+            echo "Usage: $(basename "$0") <asp-id> [--source <world|agent>] [--override-outcome-proof <why>] [--override-all <why>]  (intent JSON on stdin)"
+            exit 0;;
         *)
             POSITIONAL+=("$1"); shift;;
     esac
@@ -74,7 +98,8 @@ QUERY="asp_id=$(rt_url_encode "$ASP_ID")&source=$(rt_url_encode "$SOURCE_VAL")"
 rc=0
 RESPONSE="$(rt_call POST /v1/aspirations/complete-intent \
     --query "$QUERY" \
-    --body-string "$BODY")" || rc=$?
+    --body-string "$BODY" \
+    "${HEADERS[@]+"${HEADERS[@]}"}")" || rc=$?
 
 case $rc in
     0)
@@ -99,7 +124,8 @@ else:
             rc=0
             RESPONSE="$(rt_call POST /v1/aspirations/complete-intent \
                 --query "$QUERY" \
-                --body-string "$BODY")" || rc=$?
+                --body-string "$BODY" \
+                "${HEADERS[@]+"${HEADERS[@]}"}")" || rc=$?
             if [ "$rc" = "0" ]; then
                 # shellcheck disable=SC2086
                 printf '%s' "$RESPONSE" | $(rt_python_launcher) -c "

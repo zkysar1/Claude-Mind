@@ -193,6 +193,12 @@ strategy_schemas:
         # change's recorded owner-approval would catch the next field too, and is
         # not built here.
         - weights.recurring_urgency
+        # weights.outcome_alignment (alpha fresh-eyes review, 2026-12-06). PROVENANCE: the
+        # owner directive of 2026-12-05 to prioritize work by the outcome it proves; mc-4820
+        # set it 1.0 and its reason records that directive. Its monitor (baseline 0.33,
+        # window 5) would revert it to null on five low imp@k samples, turning the criterion
+        # OFF fleet-wide while an outcome is still open.
+        - weights.outcome_alignment
       # gh-002 (echo, , 2026-09-28). PROVENANCE: the user directive of
       # 2026-08-29 (Program edit #10, section "Production Is Live") falsified the
       # original "pre-launch products (zero users) ... Breaking changes are free"
@@ -266,8 +272,18 @@ experiments:
   max_concurrent: 1
   min_duration_goals: 10
   max_duration_goals: 30
-  significance_threshold: 0.05
-  phase_rotation: "alternating"   # baseline → variant → baseline → variant
+  significance_threshold: 0.05     # floor of the adoption margin (see noise_z)
+  phase_rotation: "alternating"   # A/A only: baseline → variant → baseline (A/B samples go by the live value)
+  # Noise-aware gate (2026-12-02, paper note p19). resolve adopts or
+  # reverts only when |variant_avg - baseline_avg| > max(significance_threshold,
+  # t * pooled standard error), t being Student's t with noise_z's tail at the
+  # Welch degrees of freedom (2.31 at 5 + 5 goals, 1.96 at many; 2026-12-05);
+  # fewer than 2 samples in either arm is
+  # inconclusive (reason insufficient_data). `create --aa` runs an A/A check
+  # (variant == baseline) to measure how big a gap pure noise makes.
+  noise_z: 1.96
+  goals_per_phase: 5              # A/A only: record alternates arms after this many goals.
+                                  # A/B samples go to the arm whose value is live.
 
 # Transfer mechanism — export/import domain-agnostic meta-knowledge.
 transfer:
@@ -330,6 +346,7 @@ initial_state:
       co_invest_alignment: 0.0       # retired (g-375-129): raw is always 0.0; kept because live metas weight it
       critical_blocker_surface: 1.2  # surface goals that unblock high-downstream critical blockers
       compaction_primer_bonus: 1.0   # reducer-only soft bonus for routine/short goals while the boundary primer is armed (g-353-144); a live meta without this key is OFF, size it with scorer-criterion-contribution-probe before setting it (guard-5601)
+      outcome_alignment: 1.0         # outcome ledger (world/knowledge/outcomes.yaml): proving lane of an OPEN outcome +prove_weight, gated lane -gate_penalty (aspirations.yaml outcome_alignment); a live meta without this key is OFF (rb-215)
     custom_criteria: []
     selection_heuristics: []
 

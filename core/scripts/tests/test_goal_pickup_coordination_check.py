@@ -1021,7 +1021,12 @@ def test_scan_absent_conf_is_silent(monkeypatch):
                       # : unconditional key. An absent key would be
                       # a second way to say "nothing undeterminable", which is
                       # the very ambiguity this field removes.
-                      "behind_undeterminable": []}
+                      "behind_undeterminable": [],
+                      # : same discipline for the owner-wide rail —
+                      # [] means "every owner scan that ran was clean, or the
+                      # rail never fired", which must differ byte-wise from a
+                      # key that appears only when a scan degraded.
+                      "pr_scan_degraded": []}
 
 
 def _behind_fixture(tmp_path, n_behind):
@@ -1347,7 +1352,165 @@ def test_unparseable_timestamp_keeps_the_claim():
     assert any(h["kind"] == "claim" for h in live)
 
 
-def test_corroborate_downgrades_claim_when_partner_is_demonstrably_elsewhere():
+# ── : session-scoped claim/release pairing ────────────────────────
+#
+# The defect these pin: pairing BY AUTHOR ALONE let a worker Body's release
+# clear its same-agent reducer's LIVE claim. Measured 2026-11-25 on
+# : msg-...-foxtrot-293 (claim, worker), msg-...-foxtrot-306
+# (claim, reducer), msg-...-foxtrot-310 (release, worker) → live=[310],
+# superseded=[293, 306]. The reducer's claim was the wrong casualty, and
+# until a later claim post landed partners' pickup checks read the goal as
+# UNCLAIMED on the board surface.
+
+def _bmsgx(mid, author, ts, mtype, text, tags=None, sid=None):
+    msg = _bmsg(mid, author, ts, mtype, text, tags)
+    if sid is not None:
+        msg["session_id"] = sid
+    return msg
+
+
+def test_incident_shape_worker_release_keeps_reducer_claim_live():
+    """The  incident, replayed. Claim by worker W, claim by
+    reducer R, later release by worker W — all under ONE author name, three
+    distinct session ids. After the fix: ONLY W's claim is superseded and
+    R's claim stays LIVE."""
+    hits = [
+        {"id": "m293", "author": "foxtrot", "session_id": "sid-worker",
+         "timestamp": "2026-11-25T05:01:35", "kind": "claim", "text": "x"},
+        {"id": "m306", "author": "foxtrot", "session_id": "sid-reducer",
+         "timestamp": "2026-11-25T05:14:40", "kind": "claim", "text": "x"},
+        {"id": "m310", "author": "foxtrot", "session_id": "sid-worker",
+         "timestamp": "2026-11-25T05:15:56", "kind": "release", "text": "y"},
+    ]
+    live, superseded = M.supersede_released_claims(hits)
+    assert [h["id"] for h in superseded] == ["m293"], superseded
+    live_ids = [h["id"] for h in live]
+    assert "m306" in live_ids and "m310" in live_ids
+
+
+def test_incident_shape_through_classifier_propagates_session_id():
+    """Same incident, built through classify_board_mentions so the session_id
+    propagation into hits is exercised too (the pure function is blind
+    without it)."""
+    msgs = [
+        _bmsgx("m293", "foxtrot", "2026-11-25T05:01:35", "claim",
+               "Claiming g-115-99: worker claim", ["g-115-99"], sid="sid-worker"),
+        _bmsgx("m306", "foxtrot", "2026-11-25T05:14:40", "claim",
+               "Claiming g-115-99: reducer claim", ["g-115-99"], sid="sid-reducer"),
+        _bmsgx("m310", "foxtrot", "2026-11-25T05:15:56", "release",
+               "RELEASING g-115-99", ["g-115-99"], sid="sid-worker"),
+    ]
+    hits = M.classify_board_mentions("g-115-99", "alpha", msgs)
+    assert all("session_id" in h for h in hits)
+    live, superseded = M.supersede_released_claims(hits)
+    assert [h["id"] for h in superseded] == ["m293"], superseded
+    assert any(h["id"] == "m306" and h["kind"] == "claim" for h in live)
+
+
+def test_sweep_release_clears_dead_holders_claim_from_another_session():
+    """The stranded-claim-sweep shape: release authored as the agent but
+    posted from the SWEEPING session; the claim belongs to the DEAD HOLDER's
+    session. The identified sweep release must still clear it — otherwise a
+    dead Body's claim is a permanent board lien (g-115-3459)."""
+    hits = [
+        {"id": "dead-claim", "author": "alpha", "session_id": "sid-dead",
+         "timestamp": "2026-11-25T04:00:00", "kind": "claim", "text": "x"},
+        {"id": "sweep-rel", "author": "alpha", "session_id": "sid-sweep",
+         "timestamp": "2026-11-25T22:00:00", "kind": "release", "text":
+         "RELEASING g-115-99 -- returned to the world queue as pending by the "
+         "automated stranded-claim sweep running as alpha."},
+    ]
+    assert M._is_sweep_release(hits[1]) is True
+    live, superseded = M.supersede_released_claims(hits)
+    assert [h["id"] for h in superseded] == ["dead-claim"], superseded
+
+
+def test_sweep_signature_requires_author_consistency():
+    """A release whose text names 'alpha' but is AUTHORED by bravo gains no
+    cross-session privilege (spoof check): it must not clear alpha's claim."""
+    hits = [
+        {"id": "a-claim", "author": "alpha", "session_id": "sid-a",
+         "timestamp": "2026-11-25T04:00:00", "kind": "claim", "text": "x"},
+        {"id": "spoof-rel", "author": "bravo", "session_id": "sid-b",
+         "timestamp": "2026-11-25T22:00:00", "kind": "release", "text":
+         "RELEASING g-115-99 -- returned to the world queue as pending by the "
+         "automated stranded-claim sweep running as alpha."},
+    ]
+    assert M._is_sweep_release(hits[1]) is False
+    live, superseded = M.supersede_released_claims(hits)
+    assert superseded == []
+    assert any(h["id"] == "a-claim" for h in live)
+
+
+def test_near_miss_sweep_text_gets_no_cross_session_privilege():
+    """Altered sweep phrasing is NOT the sweep: strict-session pairing only —
+    the same-session claim clears, a different-session same-author claim is
+    untouched."""
+    near = "RELEASING g-115-99 -- returned to the world queue by the worker as alpha."
+    hits = [
+        {"id": "other-claim", "author": "alpha", "session_id": "sid-x",
+         "timestamp": "2026-11-25T04:00:00", "kind": "claim", "text": "x"},
+        {"id": "own-claim", "author": "alpha", "session_id": "sid-y",
+         "timestamp": "2026-11-25T05:00:00", "kind": "claim", "text": "x"},
+        {"id": "near-rel", "author": "alpha", "session_id": "sid-y",
+         "timestamp": "2026-11-25T22:00:00", "kind": "release", "text": near},
+    ]
+    assert M._is_sweep_release(hits[2]) is False
+    live, superseded = M.supersede_released_claims(hits)
+    assert [h["id"] for h in superseded] == ["own-claim"], superseded
+    assert any(h["id"] == "other-claim" for h in live)
+
+
+def test_sessionless_posts_keep_author_alone_pairing():
+    """Legacy/foreign producers carry no session_id: author-alone pairing, as
+    before the fix. Empty and whitespace-only session ids are NOT sessions."""
+    for sid in (None, "", "   "):
+        hits = [
+            {"id": "c1", "author": "zeta", "session_id": sid,
+             "timestamp": "2026-07-27T03:59:00", "kind": "claim", "text": "x"},
+            {"id": "c2", "author": "zeta", "session_id": sid,
+             "timestamp": "2026-07-27T04:00:00", "kind": "claim", "text": "x"},
+            {"id": "r1", "author": "zeta", "session_id": sid,
+             "timestamp": "2026-07-27T06:18:00", "kind": "release", "text": "y"},
+        ]
+        live, superseded = M.supersede_released_claims(hits)
+        assert [h["id"] for h in superseded] == ["c1", "c2"], (sid, superseded)
+        assert not any(h["kind"] == "claim" for h in live)
+
+
+def test_sessioned_release_keeps_a_sessionless_legacy_claim():
+    """Conservative direction, stated not glossed: a sessioned release is an
+    assertion about its OWN session; a legacy session-less claim survives it
+    (a producer-side supersedes declaration is the long-term fix, not a
+    pairing guess)."""
+    hits = [
+        {"id": "legacy", "author": "zeta", "session_id": "",
+         "timestamp": "2026-07-27T03:59:00", "kind": "claim", "text": "x"},
+        {"id": "r1", "author": "zeta", "session_id": "sid-new",
+         "timestamp": "2026-07-27T06:18:00", "kind": "release", "text": "y"},
+    ]
+    live, superseded = M.supersede_released_claims(hits)
+    assert superseded == []
+    assert any(h["id"] == "legacy" for h in live)
+
+
+def test_sessioned_release_keeps_another_sessions_claim_live():
+    """The core pairing rule beyond the incident: W's release clears W's own
+    claim but never the reducer R's, and never a third session's."""
+    hits = [
+        {"id": "w-claim", "author": "alpha", "session_id": "sid-w",
+         "timestamp": "2026-11-25T05:01:35", "kind": "claim", "text": "x"},
+        {"id": "r-claim", "author": "alpha", "session_id": "sid-r",
+         "timestamp": "2026-11-25T05:14:40", "kind": "claim", "text": "x"},
+        {"id": "x-claim", "author": "alpha", "session_id": "sid-x",
+         "timestamp": "2026-11-25T05:10:00", "kind": "claim", "text": "x"},
+        {"id": "w-rel", "author": "alpha", "session_id": "sid-w",
+         "timestamp": "2026-11-25T05:15:56", "kind": "release", "text": "y"},
+    ]
+    live, superseded = M.supersede_released_claims(hits)
+    assert [h["id"] for h in superseded] == ["w-claim"], superseded
+    live_ids = [h["id"] for h in live]
+    assert "r-claim" in live_ids and "x-claim" in live_ids
     hits = [{"id": "m1", "author": "zeta", "timestamp": "2026-07-27T04:00:00",
              "kind": "claim", "text": "x"}]
     live, stale = M.corroborate_claims("g-115-99", hits, {
@@ -2061,3 +2224,221 @@ def test_unreadable_record_is_never_terminal():
         assert M.classify_referenced_record("pipeline", bad)["terminal"] is False
     assert M.classify_referenced_record(
         "nonsense-kind", {"status": "completed"})["terminal"] is False
+
+
+# ── Owner-wide PR rail () ────────────────────────────────────────
+# The per-repo `_gh_pr_hits` loop is bounded to the [:3] match-order cap, so a
+# PR naming the goal in ANY other repo of the org was invisible to it — the
+# measured  miss (PR 842 open 17 minutes before claim, verdict
+# GENUINELY-PENDING, duplicate PR 843 built). These tests pin the three new
+# pieces: owner derivation (pure), the owner-wide search seam (fake gh on
+# PATH, so the real subprocess wiring is exercised), and the rail's wiring
+# inside `_scan_product_repos` — including the failure direction that must
+# stay visible: a rate-limited search DEGRADES, it never reads as "no PR".
+
+
+def _fake_gh(tmp_path, monkeypatch, response_json, fail=False):
+    """Put a fake `gh` first on PATH: it answers every subcommand with
+    response_json, or (fail=True) exits 1 with a rate-limit message on
+    stderr — the shape the rail's CalledProcessError branch must degrade on."""
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir(exist_ok=True)
+    gh = bin_dir / "gh"
+    if fail:
+        body = "#!/bin/sh\n"
+        body += 'echo "gh: HTTP 403: secondary rate limit exceeded" >&2\n'
+        body += "exit 1\n"
+    else:
+        body = "#!/bin/sh\ncat <<'GHEOF'\n" + response_json + "\nGHEOF\n"
+    gh.write_text(body, encoding="utf-8")
+    gh.chmod(0o755)
+    import os as _os
+    monkeypatch.setenv(
+        "PATH", str(bin_dir) + ":" + _os.environ.get("PATH", ""))
+
+
+def _rows_json(rows):
+    import json as _json
+    return _json.dumps(rows)
+
+
+def test_gh_owner_from_remote_forms():
+    # Pure: https, ssh and scp-style remotes all yield the owner; a
+    # non-GitHub remote or junk yields None (contributes no owner).
+    assert M._gh_owner_from_remote(
+        "https://github.com/acme-owner/Widget-Service.git") == "acme-owner"
+    assert M._gh_owner_from_remote(
+        "git@github.com:acme-owner/Gadget-App.git") == "acme-owner"
+    assert M._gh_owner_from_remote(
+        "ssh://git@github.com/acme-owner/repo") == "acme-owner"
+    assert M._gh_owner_from_remote("https://gitlab.com/some/repo") is None
+    assert M._gh_owner_from_remote("") is None
+    assert M._gh_owner_from_remote(None) is None
+
+
+def test_matched_repo_owners_reads_local_remote(tmp_path):
+    # Real git, real `git remote get-url origin` — no network. Two repos of
+    # the same org dedupe to ONE owner; a repo with no remote contributes
+    # nothing.
+    a = tmp_path / "repo-a"
+    b = tmp_path / "repo-b"
+    c = tmp_path / "repo-c"
+    for p, url in ((a, "https://github.com/fleet-org/widget-service.git"),
+                   (b, "https://github.com/fleet-org/other-service.git"),
+                   (c, None)):
+        p.mkdir()
+        _run_git(["-c", "init.defaultBranch=main", "init", "-q"], p)
+        if url:
+            _run_git(["remote", "add", "origin", url], p)
+    got = M._matched_repo_owners([("repo-a", a), ("repo-b", b),
+                                  ("repo-c", c)])
+    assert got == ["fleet-org"]
+
+
+def test_gh_owner_search_title_filter_and_failure_modes(tmp_path, monkeypatch):
+    """(hits, degraded) contract: title-carries-id filter, and a failed
+    search returns a NON-EMPTY degraded reason — never a silent []."""
+    rows = [
+        {"number": 842, "title": "fix(g-374-1236): the vessel honours",
+         "state": "MERGED", "url": "u842", "updatedAt": "t",
+         "repository": {"nameWithOwner": "acme-owner/Widget-Service"}},
+        # Body-only mention: gh search matched it on the BODY, but the title
+        # carries no goal id — weak evidence, must be filtered out.
+        {"number": 999, "title": "unrelated work that cites the id in its body",
+         "state": "OPEN", "url": "u999", "updatedAt": "t",
+         "repository": {"nameWithOwner": "acme-owner/Some-Other-Repo"}},
+        {"number": 843, "title": "feat(g-374-1236): duplicate",
+         "state": "CLOSED", "url": "u843", "updatedAt": "t",
+         "repository": {"nameWithOwner": "acme-owner/Widget-Service"}},
+    ]
+    _fake_gh(tmp_path, monkeypatch, _rows_json(rows))
+    hits, degraded = M._gh_owner_search("g-374-1236", "acme-owner")
+    assert degraded is None
+    # Only TITLE-carried ids survive: 842 (merged) and 843 (closed), NOT 999
+    # (its title lacks the id — a body-only mention is weak evidence).
+    assert [h["number"] for h in hits] == [842, 843]
+    assert hits[0]["state"] == "MERGED"
+    assert hits[0]["repository"] == "acme-owner/Widget-Service"
+
+    # Rate-limited / failed search: visible degradation, no hits, no raise.
+    _fake_gh(tmp_path, monkeypatch, "[]", fail=True)
+    hits, degraded = M._gh_owner_search("g-374-1236", "acme-owner")
+    assert hits == []
+    assert degraded and "rate limit" in degraded.lower()
+
+    # No goal id or no owner: the rail simply does not fire.
+    assert M._gh_owner_search("", "acme-owner") == ([], None)
+    assert M._gh_owner_search("g-374-1236", "") == ([], None)
+
+
+def _owner_rail_scan(tmp_path, monkeypatch, pr_hits_rows, fail=False,
+                     per_repo_hits=None, goal_id="g-115-2156"):
+    """Shared scan fixture: one synthetic product repo with a GitHub remote,
+    gh authed, fetch stubbed (the remote is fictional). Returns the scan
+    result for prose naming widget-service."""
+    container = tmp_path / "work"
+    repo = container / "widget-service"
+    repo.mkdir(parents=True)
+    _run_git(["-c", "init.defaultBranch=main", "init", "-q"], repo)
+    _run_git(["config", "user.email", "t@t"], repo)
+    _run_git(["config", "user.name", "t"], repo)
+    (repo / "f.txt").write_text("x")
+    _run_git(["add", "."], repo)
+    _run_git(["commit", "-qm", "chore: base"], repo)
+    _run_git(["remote", "add", "origin",
+              "https://github.com/fleet-org/widget-service.git"], repo)
+
+    _isolate_scan(monkeypatch, [str(container)])
+    # Pin the network seams that would otherwise touch GitHub.
+    monkeypatch.setattr(M, "_gh_available", lambda **kw: True)
+    monkeypatch.setattr(M, "_git_fetch_remote", lambda cwd=None, **kw: None)
+    monkeypatch.setattr(
+        M, "_gh_pr_hits",
+        lambda d, gid, **kw: list(per_repo_hits or []))
+    _fake_gh(tmp_path, monkeypatch, _rows_json(pr_hits_rows), fail=fail)
+
+    text = "Ship the start-session endpoint in widget-service gateway"
+    return M._scan_product_repos(
+        goal_id, text, set(), M.extract_keywords(text), 48.0, 2)
+
+
+def test_scan_owner_rail_wires_hits_and_dedupes(tmp_path, monkeypatch):
+    """Wiring: with gh authed and a matched repo carrying a GitHub remote,
+    the owner-wide search fires; its hit is tagged via=owner-wide; a PR the
+    per-repo rail already carried is NOT duplicated."""
+    rows = [
+        {"number": 842, "title": "fix(g-115-2156): same PR per-repo found",
+         "state": "OPEN", "url": "u", "updatedAt": "t",
+         "repository": {"nameWithOwner": "fleet-org/widget-service"}},
+        {"number": 843, "title": "feat(g-115-2156): the org-wide catch",
+         "state": "MERGED", "url": "u", "updatedAt": "t",
+         "repository": {"nameWithOwner": "fleet-org/never-cloned-repo"}},
+    ]
+    result = _owner_rail_scan(
+        tmp_path, monkeypatch, rows,
+        per_repo_hits=[{"number": 842, "title": "dup", "state": "OPEN",
+                        "updatedAt": "t"}])
+    assert result["pr_scan_degraded"] == []
+    keys = [(h["repo"], str(h["number"])) for h in result["pr_hits"]]
+    assert ("widget-service", "842") in keys          # per-repo entry survives
+    assert ("never-cloned-repo", "843") in keys       # the org-wide catch
+    # 842 appears exactly ONCE (dedupe on repo+number).
+    assert keys.count(("widget-service", "842")) == 1
+    owner_hits = [h for h in result["pr_hits"] if h.get("via") == "owner-wide"]
+    assert [str(h["number"]) for h in owner_hits] == ["843"]
+    assert owner_hits[0]["state"] == "MERGED"
+
+
+def test_scan_owner_rail_degrades_visibly_on_failure(tmp_path, monkeypatch):
+    """The verification outcome that separates this fix from a silent no-op:
+    a failed owner-wide search records WHY in pr_scan_degraded, and the
+    empty pr_hits list must not read as a negative."""
+    result = _owner_rail_scan(tmp_path, monkeypatch, [], fail=True)
+    assert result["pr_hits"] == []
+    assert len(result["pr_scan_degraded"]) == 1
+    assert result["pr_scan_degraded"][0]["owner"] == "fleet-org"
+    assert "rate limit" in result["pr_scan_degraded"][0]["reason"].lower()
+
+
+def test_scan_owner_rail_negative_control(tmp_path, monkeypatch):
+    """An id with no PR anywhere: the rail runs, finds nothing, and reports
+    neither hits nor degradation — a CLEAN negative, distinct from a failed
+    scan (the two must not render alike)."""
+    rows = [
+        {"number": 1, "title": "totally unrelated", "state": "OPEN",
+         "url": "u", "updatedAt": "t",
+         "repository": {"nameWithOwner": "fleet-org/widget-service"}},
+    ]
+    result = _owner_rail_scan(tmp_path, monkeypatch, rows,
+                              goal_id="g-999-99999")
+    assert result["pr_hits"] == []
+    assert result["pr_scan_degraded"] == []
+
+
+# classify_shipped: merged PRs are shipped evidence () -----------
+
+def test_classify_shipped_merged_pr_is_done():
+    verdict, obliges = M.classify_shipped(
+        [], [{"repo": "r", "number": 842, "state": "MERGED", "title": "t"}],
+        [], False)
+    assert verdict == "DONE-AND-MERGED"
+    assert "MERGED" in obliges
+
+
+def test_classify_shipped_closed_pr_alone_is_not_shipped():
+    """CLOSED is ambiguous (rebase-and-close vs abandoned) — the fail
+    direction is toward doing the work, so it must not read as shipped."""
+    verdict, _ = M.classify_shipped(
+        [], [{"repo": "r", "number": 843, "state": "CLOSED", "title": "t"}],
+        [], False)
+    assert verdict == "GENUINELY-PENDING"
+
+
+def test_classify_shipped_open_pr_beats_merged_pr():
+    """An OPEN PR is the more actionable stop: rebase instead of
+    re-implement. Merged evidence does not outrank it."""
+    verdict, _ = M.classify_shipped(
+        [], [{"repo": "r", "number": 842, "state": "MERGED", "title": "t"},
+             {"repo": "r", "number": 900, "state": "OPEN", "title": "t"}],
+        [], False)
+    assert verdict == "OPEN-PR-STALE"

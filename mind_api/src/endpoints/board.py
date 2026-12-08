@@ -330,6 +330,8 @@ def _parse_duration(s: str):
         value = int(s[:-1])
     except ValueError:
         return None
+    if unit == "s":  # a poller asks for "the last 90s"; refused, its own filter hid the error and it saw nothing (2026-12-08)
+        return timedelta(seconds=value)
     if unit == "m":
         return timedelta(minutes=value)
     if unit == "h":
@@ -343,7 +345,7 @@ def _parse_since(s: str, now=None):
     """Resolve a `since` query value to an absolute cutoff datetime.
 
     Two accepted shapes:
-      - relative duration  ``<int><m|h|d>``            e.g. ``24h``, ``30m``, ``7d``
+      - relative duration  ``<int><s|m|h|d>``          e.g. ``24h``, ``30m``, ``90s``
       - absolute timestamp ``YYYY-MM-DDTHH:MM:SS``     the naive form every
         framework caller mints via ``date +%Y-%m-%dT%H:%M:%S``
 
@@ -487,7 +489,7 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
         if cutoff is None:
             return Response.error(
                 400, "invalid_param",
-                "query parameter 'since' must be a duration (<int><m|h|d>, "
+                "query parameter 'since' must be a duration (<int><s|m|h|d>, "
                 "e.g. '24h') or a timestamp (YYYY-MM-DDTHH:MM:SS); "
                 f"got {since!r}")
 

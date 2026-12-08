@@ -134,6 +134,7 @@ import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT
 from _dependency_graph import supersession_satisfied_ids  # noqa: E402  ( SSOT, guard-547)
 from _board_paths import channel_paths, read_paths  # noqa: E402  ( reader seam)
 import _focus_scope  # noqa: E402  (strategic_focus lane scope, asp-NNN[tag:x]; one parser for every consumer)
+import _outcome_ledger  # noqa: E402  (world/knowledge/outcomes.yaml; the one reader, shared with the close gate)
 SKIP_STATUSES = TERMINAL_GOAL_STATUSES | {"in-progress"}              # not selectable
 ABANDONED_STATUSES = TERMINAL_GOAL_STATUSES - {"completed"}            # terminal but not "done"
 
@@ -1028,7 +1029,7 @@ KNOWN_CRITERIA = frozenset({
     "cross_aspiration_support", "evidence_backing", "deferred_readiness",
     "context_coherence", "skill_affinity", "directive_boost",
     "handoff_bonus", "co_invest_alignment", "critical_blocker_surface",
-    "opportunity_boost", "compaction_primer_bonus",
+    "opportunity_boost", "compaction_primer_bonus", "outcome_alignment",
 })
 
 
@@ -2095,6 +2096,174 @@ def compute_critical_blocker_surface(goal_id, critical_blockers, min_downstream,
 
 
 CRITICAL_BLOCKER_SURFACE_CONFIG = load_critical_blocker_surface_config()
+
+
+def load_outcome_alignment_config():
+    """outcome_alignment from aspirations.yaml, through the same overlay path
+    load_recurring_config uses (meta/config-overrides.yaml can tune it).
+
+    The outcome ledger (world/knowledge/outcomes.yaml, read only through _outcome_ledger) is
+    the machine-read form of strategy: a goal whose aspiration is in an OPEN
+    outcome's `proven_by` gains prove_weight, one in its `gates` loses
+    gate_penalty (recurring and "Unblock:" goals exempt). The sizing arithmetic is
+    stated beside the block in aspirations.yaml. The defaults dict is the
+    allowlist; a non-numeric or negative value keeps its default. Without a
+    ledger the criterion is 0.0 for every goal.
+    """
+    defaults = {"enabled": True, "prove_weight": 5.0, "gate_penalty": 1.5}
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_config_overlay", Path(__file__).parent / "_config_overlay.py"
+        )
+        overlay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(overlay)
+        block = overlay.merged_config("aspirations.yaml").get("outcome_alignment") or {}
+        if isinstance(block.get("enabled"), bool):
+            defaults["enabled"] = block["enabled"]
+        for key in ("prove_weight", "gate_penalty"):
+            v = block.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+                defaults[key] = float(v)
+    except Exception:
+        pass
+    return defaults
+
+
+OUTCOME_ALIGNMENT_CONFIG = load_outcome_alignment_config()
+
+# Run cache for the outcome ledger; None = not read yet this run. Tests reset it
+# after pointing WORLD_DIR at a fixture world.
+_OUTCOME_LEDGER_STATE = None
+
+
+def load_outcome_ledger_state():
+    """The OPEN outcomes' lane maps, read once per run from WORLD_DIR/knowledge/outcomes.yaml.
+
+    Returns {"present", "error", "prove": {asp: [oc ids]}, "gate": {asp: [oc ids]},
+    "open": [outcomes]}. The authoritative copy is pulled first (best-effort; under
+    own-cloud the local tree is a read-through cache). Fail-open: an unreadable
+    ledger yields empty maps plus its error, which emit_outcome_alignment_banner
+    reports in one line; nothing here raises into score_goal.
+    """
+    global _OUTCOME_LEDGER_STATE
+    if _OUTCOME_LEDGER_STATE is not None:
+        return _OUTCOME_LEDGER_STATE
+    state = {"present": False, "error": None, "prove": {}, "gate": {}, "open": [],
+             "empty_advisory": None}
+    if WORLD_DIR is not None:
+        path = _outcome_ledger.ledger_path(WORLD_DIR)
+        try:
+            import storage_backend
+            storage_backend.get_backend().refresh(path)
+        except Exception as exc:  # absent or unreachable: the local copy decides
+            try:
+                storage_backend.note_swallowed_backend_error("refresh", path, exc)
+            except Exception:
+                pass
+        led = _outcome_ledger.load(path)
+        state["present"] = led["present"]
+        state["error"] = led["error"]
+        if not led["error"]:
+            state.update(_outcome_ledger.lane_maps(led["outcomes"]))
+            state["open"] = _outcome_ledger.open_outcomes(led["outcomes"])
+            # : a present ledger with zero outcomes is advisory, not silence.
+            state["empty_advisory"] = _outcome_ledger.empty_ledger_advisory(led)
+    _OUTCOME_LEDGER_STATE = state
+    return state
+
+
+def outcome_alignment_raw(goal, asp_id, state=None, config=None):
+    """(raw value, reason) of outcome_alignment for one goal; pure given state.
+
+    +prove_weight when the goal's aspiration is in proven_by of an OPEN outcome;
+    -gate_penalty when it is in gates of one, unless the goal is recurring or
+    titled "Unblock:" (upkeep and unblocking are not premature polish). Both
+    apply when an aspiration sits in lanes of two different outcomes. The reason
+    names the outcome ids, e.g. "proves oc-001 (+5)".
+    """
+    cfg = config if config is not None else OUTCOME_ALIGNMENT_CONFIG
+    if not cfg.get("enabled") or not asp_id:
+        return 0.0, None
+    st = state if state is not None else load_outcome_ledger_state()
+    value = 0.0
+    parts = []
+    prove = st.get("prove", {}).get(asp_id)
+    if prove:
+        value += cfg["prove_weight"]
+        parts.append(f"proves {', '.join(prove)} (+{cfg['prove_weight']:g})")
+    gated = st.get("gate", {}).get(asp_id)
+    if (gated and not goal.get("recurring")
+            and not str(goal.get("title") or "").startswith("Unblock:")):
+        value -= cfg["gate_penalty"]
+        parts.append(f"gated by {', '.join(gated)} (-{cfg['gate_penalty']:g})")
+    return value, ("; ".join(parts) or None)
+
+
+def outcome_alignment_active():
+    """True when the criterion can move a ranking: enabled AND weighted (rb-215:
+    a weight absent from the live meta is OFF)."""
+    return bool(OUTCOME_ALIGNMENT_CONFIG.get("enabled")) and WEIGHTS.get("outcome_alignment", 0.0) > 0
+
+
+def emit_outcome_alignment_banner(aspirations, floor_status=None, scored_rows=None):
+    """Outcome-ledger advisories, one stderr line each; returns them for the
+    scorer-verdict sidecar. Fail-open by construction (reads the run cache).
+
+    (1) the ledger is unreadable: outcome_alignment contributed 0.0 this run;
+    (2) open outcomes exist but the criterion is OFF (disabled, or no positive
+        meta weight -- rb-215: absent = off);
+    (3) ORPHANED: an OPEN outcome whose proven_by lanes hold ZERO live
+        (pending/in-progress) goals in the queues this run loaded (world + own),
+        so nothing selectable can prove it (outcome-ledger.sh status counts every
+        queue);
+    (3b) STARVED: an OPEN outcome whose proving lanes hold live goals, yet the
+        scorer returned none of them for this runner this run (each blocked,
+        deferred, not yet due, claimed elsewhere or another lane's). Needs `scored_rows`, the
+        scorer's output: a caller that has not scored passes None and gets no
+        (3b) line, so an unscored run never reports a lane as starved (g-391-24);
+    (4) the strategic-focus floor yielded to a proving pick.
+    """
+    st = load_outcome_ledger_state()
+    lines = []
+    if st.get("empty_advisory"):
+        lines.append(f"OUTCOME-ALIGNMENT: {st['empty_advisory']}")
+    if st.get("error"):
+        lines.append(f"OUTCOME-ALIGNMENT: outcome ledger unreadable ({st['error']}); "
+                     f"outcome_alignment contributed 0.0 this run. Check: bash "
+                     f"core/scripts/outcome-ledger.sh validate")
+    elif st.get("open"):
+        if not outcome_alignment_active():
+            lines.append(f"OUTCOME-ALIGNMENT: criterion OFF (aspirations.yaml outcome_alignment."
+                         f"enabled, or no positive outcome_alignment weight in the meta "
+                         f"goal-selection-strategy; absent = off) -- {len(st['open'])} open "
+                         f"outcome(s) are not steering selection.")
+        live = {}
+        for a in aspirations or []:
+            if isinstance(a, dict) and a.get("id"):
+                live[a["id"]] = live.get(a["id"], 0) + _outcome_ledger.live_goal_count(a)
+        for o in st["open"]:
+            n_live = sum(live.get(a, 0) for a in o["proven_by"])
+            lanes = ", ".join(o["proven_by"]) or "no proven_by lane"
+            if n_live == 0:
+                lines.append(f"OUTCOME-ALIGNMENT: {o['id']} is OPEN with ZERO live goals in its "
+                             f"proving lane(s) ({lanes}) in the queues this run loaded -- "
+                             f"nothing selectable can prove it.")
+            elif (scored_rows is not None
+                  and not any(r.get("aspiration_id") in o["proven_by"] for r in scored_rows)):
+                lines.append(f"OUTCOME-ALIGNMENT: {o['id']} is OPEN with {n_live} live goal(s) in "
+                             f"its proving lane(s) ({lanes}) but 0 selectable for {AGENT_NAME} "
+                             f"this run (blocked, deferred, not yet due, claimed elsewhere or "
+                             f"another lane's; `goal-selector.sh blocked` lists the blocked and "
+                             f"deferred ones) -- nothing "
+                             f"{AGENT_NAME} can pick proves it.")
+    if (floor_status or {}).get("yielded_to_outcome_proof"):
+        lines.append(f"OUTCOME-ALIGNMENT: the strategic-focus floor yielded -- the scorer's top "
+                     f"eligible pick {floor_status.get('outcome_proof_goal')} proves an open "
+                     f"outcome, so the directive lane was not hoisted over it.")
+    for line in lines:
+        print(f"[goal-selector] {line}", file=sys.stderr)
+    return lines
 
 
 # Sentinel for the team-state read cache. None = not yet read this run.
@@ -6386,6 +6555,15 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # sized against the live saturation penalties on routine goals before it is set (guard-5601).
     raw["compaction_primer_bonus"] = compaction_primer_raw(goal, _COMPACTION_PRIMER)
 
+    # 13h. outcome_alignment (outcome ledger, world/knowledge/outcomes.yaml): an OPEN
+    # outcome's proving lane is raised and its gated lane lowered (recurring and
+    # "Unblock:" goals exempt). Sizing against strategic_focus: aspirations.yaml
+    # outcome_alignment. 0.0 for every goal without a ledger.
+    _oa_value, _oa_reason = outcome_alignment_raw(goal, asp.get("id", ""))
+    raw["outcome_alignment"] = _oa_value
+    if WEIGHTS.get("outcome_alignment", 0.0) <= 0:
+        _oa_reason = None  # weight absent = criterion off (rb-215): no reason to show
+
     # 14. exploration_noise (random value scaled by developmental epsilon)
     raw["exploration_noise"] = random.random()
 
@@ -6424,7 +6602,8 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     _not_due_release_at = reducer_selection_policy.latest_not_due_release_at(
         goal.get("release_negatives"), datetime.now(),
         recurring=bool(goal.get("recurring")),
-        deferred_until=goal.get("deferred_until"))
+        deferred_until=goal.get("deferred_until"),
+        preconditions=(goal.get("verification") or {}).get("preconditions"))
     # The boxes that released this goal with kind=other inside the hour, so the
     # releasing box's next walk moves on while every other box may take it. Sparse too.
     _other_release_boxes = reducer_selection_policy.other_release_boxes(
@@ -6471,6 +6650,8 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         **({"locus_release_boxes": _locus_release_boxes} if _locus_release_boxes else {}),
         **({"not_due_release_at": _not_due_release_at} if _not_due_release_at else {}),
         **({"other_release_boxes": _other_release_boxes} if _other_release_boxes else {}),
+        # Outcome ledger: which OPEN outcome this row proves or is gated by. Sparse.
+        **({"outcome_alignment_reason": _oa_reason} if _oa_reason else {}),
         # : sparse. Present only while the goal's OWN deadline is inside the
         # floor window (0 <= days <= window_days) and the floor is enabled; the
         # post-scoring apply_deadline_floor is its sole reader.
@@ -7895,6 +8076,7 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     status = {"lanes": [], "pool_lane_rows": 0, "claimable": 0,
               "picked": None, "yielded_to_drain_lane": False,
               "yielded_to_deadline_floor": False,
+              "yielded_to_outcome_proof": False,
               "honored_by_merit": False,
               "role_excluded_reducer_only": 0, "role_excluded_role_released": 0,
               "scoped_out": {}}
@@ -7955,6 +8137,17 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
         # sits in a lane's aspiration does not stand in for the directive
         # ().
         status["honored_by_merit"] = any(mine[0] is n for n in nominees)
+        return None, status
+
+    # YIELDS TO AN OUTCOME-PROOF PICK: the scorer's top eligible row proves an
+    # OPEN outcome in the outcome ledger, the machine-read strategy this prose
+    # directive approximates. Hoisting the lane over it would undo the sizing
+    # that makes a proving goal outrank a focus-boosted one (aspirations.yaml
+    # outcome_alignment). Only while the criterion is active.
+    if (mine and outcome_alignment_active()
+            and mine[0].get("aspiration_id") in load_outcome_ledger_state().get("prove", {})):
+        status["yielded_to_outcome_proof"] = True
+        status["outcome_proof_goal"] = mine[0].get("goal_id")
         return None, status
 
     # Highest PRIORITY nominee, score breaking ties (). This was
@@ -9152,7 +9345,9 @@ def cmd_select(args):
         _od_pick, _od_status = apply_owned_redetection_floor(
             scored,
             prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None
-                               or _dl_held),
+                               or _dl_held
+                               # the focus floor yielded to a proving pick ()
+                               or bool(_sf_floor_status.get("yielded_to_outcome_proof"))),
             agent_dir=AGENT_DIR)
         _od_banner = emit_owned_redetection_banner(_od_pick, _od_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
@@ -9196,12 +9391,16 @@ def cmd_select(args):
     # precedence above is about the directive holding the slot, not about how it
     # got there (). `_sf_floor_status` is pre-bound `{}`, so a floor
     # error still means "no hoist".
+    # The same holds for a focus floor that YIELDED to an outcome-proof pick: it
+    # returns no pick either, so `yielded_to_outcome_proof` is passed on and the
+    # policy leaves the proving row at index 0 ().
     try:
         _ro_pick, _ro_status = apply_reducer_only_floor(
             scored, AGENT_DIR,
             prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None
                                or _od_pick is not None or _dl_held
-                               or bool(_sf_floor_status.get("honored_by_merit"))))
+                               or bool(_sf_floor_status.get("honored_by_merit"))
+                               or bool(_sf_floor_status.get("yielded_to_outcome_proof"))))
         emit_reducer_only_floor_banner(_ro_pick, _ro_status)
     except Exception as e:  # pragma: no cover - defensive; policy must never block
         print(f"[goal-selector] reducer-only floor error "
@@ -9240,7 +9439,8 @@ def cmd_select(args):
     # also reports only to stderr, so without it an exception would be
     # indistinguishable from "ran and had nothing to say".
     banners = {"directive_honor": [], "strategic_focus": [],
-               "owned_redetection": [], "lane_pin": [], "errors": []}
+               "owned_redetection": [], "lane_pin": [], "outcome_alignment": [],
+               "errors": []}
 
     try:
         banners["directive_honor"] = emit_directive_honor_banner(scored, AGENT_NAME) or []
@@ -9287,6 +9487,18 @@ def cmd_select(args):
     # (a second call would print the banner twice).
     if _sf_inert_warnings:
         banners["strategic_focus"] = list(banners["strategic_focus"]) + _sf_inert_warnings
+
+    # OUTCOME-ALIGNMENT banner: ledger unreadable / criterion off / an OPEN
+    # outcome with no live proving goal / an OPEN outcome whose live proving goals
+    # the scorer returned none of (`scored`, ) / the focus floor yielding
+    # to proof work.
+    try:
+        banners["outcome_alignment"] = emit_outcome_alignment_banner(
+            all_aspirations, _sf_floor_status, scored_rows=scored) or []
+    except Exception as e:  # pragma: no cover - defensive; banner must never block
+        banners["errors"].append(f"outcome_alignment: {type(e).__name__}: {e}")
+        print(f"[goal-selector] outcome-alignment banner error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
 
     # The OWNED-REDETECTION floor banner () belongs here too: it is a
     # floor emission (stderr-only), and without a sidecar record a reader of
