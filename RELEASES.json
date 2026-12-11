@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.135",
+    "previous_version": "2.12.134",
+    "date": "2026-12-11",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "test-only: the one new plant-side red of the previous release (test_worker_ref_consume_sh_bash_site_carries_justification asserted a goal id that the seed transform strips) now anchors on comment words. Delta since v2.12.134: 1 framework file, 3 lines added and 2 removed. The rehearsed plant (the v2.12.134 plant plus this tree) differs from the v2.12.134 plant by exactly that file; at the rehearsed plant the file passes 36 of 36 and its v2.12.134 text reads red there as the control; seed preflight PUBLISHABLE 7 of 7; confidentiality scan CLEAN, 0 findings in 4726 files.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.134",
     "previous_version": "2.12.133",
     "date": "2026-12-11",

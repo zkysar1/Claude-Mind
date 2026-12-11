@@ -264,8 +264,9 @@ def test_worker_ref_consume_sh_bash_site_carries_justification():
     JSON-sanitisation guard only.
     """
     text = (SCRIPTS / "worker-ref-consume.sh").read_text(encoding="utf-8")
-    assert "g-353-215" in text, "bash site lost its g-353-215 justification comment"
-    assert "bash cannot import goal_id_patterns.py" in text
+    # Anchor on the comment's words, never on a goal id: the seed transform strips
+    # ids from comments, so an id assertion passes at the source and fails at the plant.
+    assert "bash cannot import goal_id_patterns.py" in text, "bash site lost its justification comment"
     assert "worker_ref_carries.py" in text
 
 
