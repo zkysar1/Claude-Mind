@@ -4,7 +4,9 @@
 #   bash core/scripts/character-record.sh [--source world|agent] <goal-id> sent "<the aspire's goal phrase>"
 #   bash core/scripts/character-record.sh [--source world|agent] [--body-entry <logId>:<seq>] <goal-id> done "<one line>"
 #   bash core/scripts/character-record.sh [--source world|agent] <goal-id> failed "<one line>"
-#   bash core/scripts/character-record.sh --learn "<one line>"
+#   bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line about an act>"
+#   bash core/scripts/character-record.sh --learn --not-an-act "<one line that is not about an act>"
+#   bash core/scripts/character-record.sh --promote <rb-id> [<rb-id> ...]
 #
 # Give the call a 600000 ms Bash timeout, as for character-next.sh: a done that cites the body log reads it
 # and writes twice (at most 205 s; the default is 120 s).
@@ -18,7 +20,11 @@
 #         while an aspire's 30-minute wait is open (exit 6), and otherwise closes with no proof.
 # failed: deferred_until 30 minutes out, so the loop does not pick the goal straight back.
 # --learn: keeps the line in the Mind's own reasoning bank and journal, with no goal (character-next.sh asks for
-#         one with its learn row). --learn comes first.
+#         one with its learn row). --learn comes first, then one of its two flags. A line about an act cites the
+#         body-log goal entry that measured it (--body-entry, read and checked as for done; the citation is kept at
+#         the end of the line); a line that is not about an act says --not-an-act. Neither: exit 6, nothing kept.
+# --promote: keeps the named kept lines for good, one knowledge-tree node each, where the recall step reads them
+#         (character-next.sh offers them with its consolidate row). Only a line that cites its body-log entry.
 # All:    one execution-diary line. Prints one JSON line, and the exit code is the same fact:
 #         0 recorded | 3 nothing sent | 4 written, diary line missing | 5 write sent, outcome unknown
 #         | 6 no proof: the body log does not back this done, nothing written
@@ -37,6 +43,19 @@ source "$(cd "$(dirname "$0")" && pwd)/_platform.sh"
 export TZ=UTC
 if [ "${1:-}" = "--learn" ]; then
   shift
-  exec python3 "$CORE_ROOT/scripts/character-loop.py" learn -- "$@"
+  # The flags are read here, before the "--" that keeps the line's own text from being read as flags.
+  flags=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --body-entry) flags+=("$1"); shift; if [ $# -gt 0 ]; then flags+=("$1"); shift; fi ;;
+      --not-an-act) flags+=("$1"); shift ;;
+      *) break ;;
+    esac
+  done
+  exec python3 "$CORE_ROOT/scripts/character-loop.py" learn ${flags[@]+"${flags[@]}"} -- "$@"
+fi
+if [ "${1:-}" = "--promote" ]; then
+  shift
+  exec python3 "$CORE_ROOT/scripts/character-loop.py" promote -- "$@"
 fi
 exec python3 "$CORE_ROOT/scripts/character-loop.py" record "$@"

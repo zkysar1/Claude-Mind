@@ -183,6 +183,67 @@ def test_no_target_is_reducer_only_and_says_so(target):
     assert "no target" in v.reason
 
 
+
+# --------------------------- repository files () ---------------------------
+
+@pytest.mark.parametrize("target", [
+    "core/scripts/widget_census.py",
+    "core/scripts/tests/test_widget_census.py",
+    ".claude/skills/widget-skill/SKILL.md",
+    "core/config/conventions/widget-protocol.md",
+    "mind_api/src/widget_endpoint.py",
+    "CLAUDE.md",
+    "world/scripts/widget_census.py",
+    "world/scripts/widget-check.sh",
+    "world/audit-reports/g-900-01/scripts/probe.py",
+    "widget-service/src/app/page.tsx",
+    "/srv/product/widget-service/src/widget.ts",
+    str(we.PROJECT_ROOT / "core" / "scripts" / "widget_census.py"),
+])
+def test_a_repository_file_is_the_goals_work_whatever_the_outcomes_name(target):
+    """A Body asking about a code file got reducer-only and released whole code goals with
+    --reason-kind role, each hidden from every worker for 24 h (g-378-17707)."""
+    for outcomes in ([], OUTCOMES, None):
+        v = _v(outcomes, target)
+        assert v.deliverable is True, (target, outcomes, v.reason)
+        assert "g-378-17707" in v.reason
+
+
+@pytest.mark.parametrize("target", [
+    "world/conventions/widget-monitors.yaml",
+    "world/readings/widget-flow.json",
+    "agents/alpha/temp/widget_probe.py",
+    "meta/scripts/widget_tuner.py",
+])
+def test_a_store_file_with_a_code_like_name_still_takes_the_field_test(target):
+    v = _v(OUTCOMES + [f"{target} updated"], target)
+    assert v.deliverable is False
+    assert "not a .md store file" in v.reason
+
+
+@pytest.mark.parametrize("target", [
+    ".claude/settings.local.json",
+    "core/scripts/settings-structural-validator.py",
+    "core/scripts/settings-structural-validator.sh",
+])
+def test_a_constitutional_anchor_is_refused_with_its_own_reason(target):
+    v = _v(OUTCOMES + [f"{target} updated"], target)
+    assert v.deliverable is False
+    assert "constitutional anchor" in v.reason
+
+
+def test_absolute_store_paths_are_store_files_not_outside_files(monkeypatch):
+    monkeypatch.setattr(we, "WORLD_DIR", Path("/srv/mind-data/world"))
+    monkeypatch.setattr(we, "META_DIR", Path("/srv/mind-data/meta"))
+    node = "/srv/mind-data/world/knowledge/tree/area/widget-latency-report.md"
+    assert _v(OUTCOMES, "/srv/mind-data/world/widget-ledger.jsonl").deliverable is False
+    assert _v(OUTCOMES, "/srv/mind-data/meta/widget-strategy.yaml").deliverable is False
+    assert _v([], node).deliverable is False
+    assert _v(OUTCOMES, node).deliverable is True
+    assert _v([], "/srv/mind-data/world/scripts/widget_census.py").deliverable is True
+    state = we.PROJECT_ROOT / "agents" / "alpha" / "temp" / "widget-state.yaml"
+    assert _v(OUTCOMES, str(state)).deliverable is False
+
 # --------------------------- the reader ---------------------------
 
 def _fake_query(tmp_path, body):
@@ -289,6 +350,17 @@ def test_cli_undeclared_write_prints_reducer_only_and_exits_1(capsys, monkeypatc
                         "--target", "world/knowledge/tree/area/some-other-node.md")
     assert (rc, out) == (1, "reducer-only")
     assert "undeclared" in err
+
+
+def test_cli_a_repository_file_is_answered_without_reading_the_goal(capsys, monkeypatch):
+    def _no_read(goal_id, source=None):
+        raise AssertionError("the goal was read for a repository file")
+    monkeypatch.setattr(we, "goal_outcomes", _no_read)
+    rc = we._main(["deliverable-write", "--goal", "g-900-01",
+                   "--target", "core/scripts/widget_census.py"])
+    out, err = capsys.readouterr()
+    assert (rc, out.strip()) == (0, "deliverable")
+    assert "g-378-17707" in err
 
 
 def test_cli_an_unreadable_goal_is_reducer_only_for_now_and_never_a_permit(capsys, monkeypatch):

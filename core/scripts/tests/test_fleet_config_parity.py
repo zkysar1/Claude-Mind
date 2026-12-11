@@ -1973,5 +1973,136 @@ def test_box_drift_dedup_probe_failure_does_not_file(monkeypatch):
         "aspirations-add-goal.sh: %r" % (seen,))
 
 
+# ──  PART A: the daemon declaration must survive the spawn.log cap ──
+#
+# The declaration is printed to stderr -> spawn.log, and cap_log_file keeps only the
+# last 2000 lines / 10 MiB. A busy node (measured: zeta/cc-02, 95% of a 9.8 MB
+# spawn.log was sync tripwire WARNs, ~12 lines/min) drops the declaration below the
+# cap, and the collector's log grep reads NOTHING -> resolved-nolog -> a FALSE drift
+# goal against a correctly-configured daemon. The fix persists the three keys in
+# mind_api/state/daemon-declaration.env, which cap_log_file never touches; the
+# collector reads that file FIRST and falls back to the log tail only when it is
+# absent (pre-fix daemons). These tests pin both arms of that priority AND the
+# absent case, so a collector that regresses to log-only fails here.
+
+
+def _render_collector(root, shape_spec=""):
+    """Materialise the collector template for `root`, exactly as the checker does."""
+    import shlex
+    script = fcp._COLLECTOR % {"root": shlex.quote(str(root)),
+                               "shape_spec": shape_spec}
+    from _runtime_bash import BASH
+    return BASH, script
+
+
+def test_collector_reads_the_persisted_declaration_statefile():
+    """PRIMARY arm. The state file exists and carries the three keys; the collector
+    must read them from it and say declaration_source=statefile, WITHOUT needing a
+    daemon log at all. This is the regression that g-378-17874 fixes: the logline is
+    below the cap, so a log-only collector reads nothing here."""
+    import tempfile
+    from _bash_helpers import BASH
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "mind_api" / "state").mkdir(parents=True)
+        (root / "mind_api" / "state" / "daemon-declaration.env").write_text(
+            "# daemon-declaration.env — written by mind_api daemon start\n"
+            "DECLARED_AT=2026-12-09T07:32:38\n"
+            "STORAGE_BACKEND=own-cloud\n"
+            "ENVIRONMENT_ID=ayoai-mind\n"
+            "MACHINE_ID=zeta-box\n", encoding="utf-8")
+        _, script = _render_collector(root)
+        p = subprocess.run([BASH, "-s"], input=script, capture_output=True,
+                           text=True, timeout=60)
+        fields = fcp._parse_collector(p.stdout)
+        assert fields.get("declaration_source") == "statefile", (
+            "the state file must be the PRIMARY declaration source: %r" % (fields,))
+        assert fields.get("daemon_logline_readable") == "yes"
+        assert fields.get("logline_STORAGE_BACKEND") == "own-cloud"
+        assert fields.get("logline_ENVIRONMENT_ID") == "ayoai-mind"
+        assert fields.get("logline_MACHINE_ID") == "zeta-box"
+        # The verdict lane must now take the logline arm, not resolved-nolog.
+        got, arm = fcp._daemon_lane(fields, "STORAGE_BACKEND")
+        assert (got, arm) == ("own-cloud", "logline")
+
+
+def test_collector_falls_back_to_the_logline_when_no_statefile():
+    """BACKWARD-COMPAT arm. A daemon that started BEFORE the emitter landed has no
+    state file; the collector must still read the startup declaration from the log
+    tail and say declaration_source=logline. This keeps the checker upgradeable
+    without restarting every node."""
+    import tempfile
+    from _bash_helpers import BASH
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "mind_api" / "state").mkdir(parents=True)
+        # No daemon-declaration.env — only a spawn.log carrying the logline.
+        (root / "mind_api" / "state" / "spawn.log").write_text(
+            "[runtime] resolved STORAGE_BACKEND=own-cloud "
+            "ENVIRONMENT_ID=ayoai-mind MACHINE_ID=zeta-box\n", encoding="utf-8")
+        _, script = _render_collector(root)
+        p = subprocess.run([BASH, "-s"], input=script, capture_output=True,
+                           text=True, timeout=60)
+        fields = fcp._parse_collector(p.stdout)
+        assert fields.get("declaration_source") == "logline", (
+            "with no state file the collector must fall back to the log tail: %r"
+            % (fields,))
+        assert fields.get("daemon_logline_readable") == "yes"
+        assert fields.get("logline_STORAGE_BACKEND") == "own-cloud"
+        assert fields.get("logline_ENVIRONMENT_ID") == "ayoai-mind"
+
+
+def test_collector_reports_absent_when_neither_source_available():
+    """ABSENT arm. No state file AND no readable log tail: the collector must say
+    declaration_source=absent and leave daemon_logline_readable unset, so the
+    Python side falls to resolved-nolog rather than fabricating a value. This is the
+    pre-fix-daemon-on-a-node-with-no-readable-log case — the one that SHOULD read
+    absent, not a false value."""
+    import tempfile
+    from _bash_helpers import BASH
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "mind_api" / "state").mkdir(parents=True)
+        # Neither daemon-declaration.env nor any *.log exists.
+        _, script = _render_collector(root)
+        p = subprocess.run([BASH, "-s"], input=script, capture_output=True,
+                           text=True, timeout=60)
+        fields = fcp._parse_collector(p.stdout)
+        assert fields.get("declaration_source") is None or \
+            fields.get("declaration_source") == "absent", (
+            "with no state file and no log the collector must not claim a source: %r"
+            % (fields,))
+        assert fields.get("daemon_logline_readable") != "yes", (
+            "a node with no declaration source must not report the logline readable")
+
+
+def test_declaration_source_is_published_in_the_json_report():
+    """The observability half: declaration_source is emitted by the collector AND
+    consumed by run() so the --json report says WHERE the value came from. Assert
+    the wiring exists (a structural check, since driving run() end-to-end needs a
+    whole fleet fixture) so a future refactor that drops the field fails here."""
+    src = (CORE_SCRIPTS / "fleet_config_parity.py").read_text(encoding="utf-8")
+    assert '"declaration_source": fields.get("declaration_source") or "absent",' in src, (
+        "run() must publish declaration_source (statefile|logline|absent) in the "
+        "--json report, not merely collect it")
+
+
+def test_statefile_arm_precedes_logline_in_collector():
+    """STRUCTURAL: the state-file read must come BEFORE the log grep, so a node that
+    has BOTH still reports declaration_source=statefile (the persisted file is the
+    authority; the log tail is the fallback). A reordered collector that greps the
+    log first would report logline even when the state file is present."""
+    src = (CORE_SCRIPTS / "fleet_config_parity.py").read_text(encoding="utf-8")
+    collector = src.split('_COLLECTOR = r"""', 1)[1].split('"""', 1)[0]
+    # Anchor on the ACTUAL grep command, not the phrase "resolved STORAGE_BACKEND="
+    # which also appears in explanatory comments ABOVE the statefile line (and would
+    # invert the comparison for the wrong reason). The grep is the log-tail arm.
+    i_statefile = collector.find("DECL=")
+    i_loggrep = collector.find("resolved STORAGE_BACKEND=' \"$R\"")
+    assert 0 <= i_statefile < i_loggrep, (
+        "the state-file read must precede the log grep in the collector "
+        "(statefile at %d, loggrep at %d)" % (i_statefile, i_loggrep))
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

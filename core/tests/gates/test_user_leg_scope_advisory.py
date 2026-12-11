@@ -127,4 +127,13 @@ def test_canonical_scope_set_unchanged():
         # sets — measured) and this pin was the third site, missed. Restated
         # per guard-4223: added=['human-window'], dropped=[] at restate time.
         "human-window",
+        # Added 2026-12-08 (alpha, ): nine human legs no value above
+        # named. aspirations.py and the class table (NON_DECISION_SCOPE_CLASS,
+        # pinned by core/scripts/tests/test_user_leg_scope_classification.py)
+        # were synced in the same change. Restated per guard-4223: added=these
+        # nine, dropped=[] (measured: printed the before and after sets, diffed).
+        "pricing-decision", "product-positioning-decision",
+        "strategic-direction", "submission-approval",
+        "third-party-console-login", "workstation-and-network-configuration",
+        "user-account-edit", "repo-write-approval", "standing-stand-down",
     })

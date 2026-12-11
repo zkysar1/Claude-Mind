@@ -62,6 +62,11 @@ triggers:
 
 global:
   max_evolutions_per_session: 2
+  # Trailing-window cap (): the per-session cap counts evolution
+  # passes over a TRAILING window of pass times instead of the loop session, so
+  # a perpetual-loop session whose stamp is stale re-arms instead of starving.
+  # Hours; 0 disables the window and reverts to the session cap (fail-closed).
+  evolution_pass_window_hours: 24
   evolution_log_path: "meta/evolution-log.jsonl"
 
 modifiable:

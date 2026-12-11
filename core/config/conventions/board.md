@@ -155,6 +155,13 @@ collide with an existing row. Callers: the directive ACK reads in `aspirations-s
 `fresh-eyes-program`, `fresh-eyes-review` and `board-signal-classify.py` keep the SHOWN
 key.
 
+Counting answered directives: a (reader, directive) pair is answered when it has a reply OR
+a HANDLED receipt. The moot-target branch of the directive ACK (`aspirations-select` Phase
+2.07: every `target:` goal is already terminal) posts no reply and writes the HANDLED receipt
+through `board.py mark-read --kind handled`, so a reply-only count reads that pair as
+unanswered (g-115-5921; the 7-day count to 2026-10-07 in rb-13001@ayoai-mind, 48 of 164 pairs, counted
+replies only).
+
 Migration (one time per reader): a directive answered before this split has no HANDLED
 row, so the first `--unhandled-only` pass re-acks every such directive still inside the
 24h window. Backfill them with `board.py mark-read --kind handled --ids <answered ids>`

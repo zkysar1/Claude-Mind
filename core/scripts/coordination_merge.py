@@ -5956,6 +5956,24 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     "replay-instrument-readings.md": merge_readings_ledger,
     "run-full-suite-baselines.md": merge_readings_ledger,
     "strategic-scan-readings.md": merge_readings_ledger,
+    # mismatch trail stores (): both are APPEND-ONLY durable trails of
+    # mismatch events, verified append-only by reading BOTH writers (rb-245) —
+    # iteration-close.sh appends retrieval-manifest-mismatches.jsonl with a plain
+    # open(p,"a") json.dumps+\\n (), shipped-claim-store-check.py appends
+    # shipped-claim-mismatches.jsonl via _fileops.locked_append_jsonl. Neither writer
+    # has a remove path (no prune/trim/rotate/rewrite/evict/delete on either row), and
+    # both carry a ts field, so the commutative line-union is correct and the
+    # chronology stays valid for any downstream rate measurement. Registering them
+    # BEFORE the writer emits a concurrent append: unregistered they are write-class
+    # (b), where a stale fence is a PERMANENT wedge, not a retry (measured wedged 95
+    # consecutive sweeps on laptop-host, repaired by hand).
+    "retrieval-manifest-mismatches.jsonl": merge_append_only_jsonl,
+    "shipped-claim-mismatches.jsonl": merge_append_only_jsonl,
+    # domain-suite override ledger (): append-only, ONE writer
+    # (domain-suite-gate.py _log_override, open(ledger, "a")), no prune, rotate or
+    # rewrite path, and every row carries `timestamp`. Each box's close gate appends
+    # to it, so unregistered two concurrent appends both-diverge it for good.
+    "domain-suite-overrides.jsonl": merge_append_only_jsonl,
 }
 
 

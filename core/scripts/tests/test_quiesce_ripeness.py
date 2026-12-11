@@ -1208,6 +1208,28 @@ def test_a_crash_in_the_check_is_exit_2_not_a_hold(tmp_path, capsys):
     assert conv.read_bytes() == before
 
 
+def test_an_evicted_goal_is_finished_work_not_ready_work(tmp_path, capsys):
+    # The goal store answers an evicted goal with a tombstone that has no `status`,
+    # only the status it ended with (). Read as still open, a finished row
+    # counted as ready and called a window for work already done ().
+    from quiesce_ripeness import main
+
+    conv = tmp_path / "c.md"
+    conv.write_text(_conv(row("Q1", "**g-1-1** x", "~45 min", "**YES**")), encoding="utf-8")
+
+    def evicted_store(args):
+        if args[0] == "--goal-field":
+            return 0, json.dumps([{"disposition": "evicted", "goal_id": args[2], "asp_id": "asp-1",
+                                   "terminal_status": "completed",
+                                   "source": "world:archived_census"}])
+        return 0, json.dumps([{"goal_id": "g-9-1", "status": args[1], "defer_reason": None}])
+
+    rc = main(["--conv", str(conv), "--json"], query=evicted_store)
+    res = json.loads(capsys.readouterr().out)
+    assert rc == 1 and res["verdict"] == "HOLD", res
+    assert res["counts"]["stale_row"] == 1 and res["counts"]["ready"] == 0, res
+
+
 STAMP_BASE = "# doc\n\n" + STAMP_SENTINEL + "\n**Last evaluated: (never)**\n\ntail\n"
 
 

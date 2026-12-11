@@ -63,7 +63,15 @@ from _paths import META_DIR
 from _fileops import locked_append_jsonl
 
 _SCHEMA_VERSION = 1
-_VALID_DECISIONS = ("noop", "pass", "block", "override", "fail_open")
+# : `declined_bad_input` is a DECLINE, not a fault. A gate that
+# refuses input it was never able to act on (malformed stdin, non-dict JSON,
+# unresolvable world dir) records this and gate-retirement-eval does NOT route
+# it to `investigate` — the routing keys on `decision == "fail_open"`, so the
+# two cases no longer share a label. `fail_open` keeps its literal meaning:
+# the gate raised an unexpected exception. Empty stdin is NOT a decline either:
+# store_dupe_warn suppresses that case entirely () — the gate was
+# never asked anything — so no enum member was added for it.
+_VALID_DECISIONS = ("noop", "pass", "block", "override", "fail_open", "declined_bad_input")
 
 # Set by signal-liveness-canary.py on its probe subprocesses (see the docstring).
 LIVENESS_PROBE_ENV = "GATE_LOG_LIVENESS_PROBE"
@@ -332,7 +340,10 @@ def log(
       decision: one of _VALID_DECISIONS. Invalid values are coerced to
                 "fail_open" with a marker in `extra._invalid_decision_received`
                 so the bad call surfaces in the log itself rather than crashing
-                the caller.
+                the caller. `declined_bad_input` is the DISTINCT decline label
+                for input the gate refused to act on (g-115-4180) — NOT the
+                coercion target; coercion still lands on fail_open, which keeps
+                its literal "the gate raised an unexpected exception" meaning.
       meta_dir: optional override for the META_DIR destination. The daemon
                 process imports this module once at startup, so the module-level
                 META_DIR is frozen to whichever agent's local-paths.conf the

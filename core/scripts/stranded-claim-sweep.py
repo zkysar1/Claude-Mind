@@ -220,6 +220,8 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import _rt  # canonical Python -> daemon client  # noqa: E402
 from _paths import agent_dir  # type: ignore  # noqa: E402
+from _goal_wait_waits import encode_command as _encode_command  # noqa: E402  ()
+from _goal_wait_waits import find_named_waits as _find_named_waits  # noqa: E402  ()
 from gates.body_hold import (  # noqa: E402  ()
     BLOCKED_KIND as _BLOCKED_KIND,
     BLOCKED_UNTIL as _BLOCKED_UNTIL,
@@ -227,6 +229,12 @@ from gates.body_hold import (  # noqa: E402  ()
 )
 
 DEFAULT_STALE_MINUTES = 5
+# : how long the no-claim branch holds a chat-goal lane goal before
+# treating it as orphaned. The lane files the goal in-progress with no claim and
+# its interactive session works it without diary rows, so the 5-minute rule
+# alone returned it to the pool mid-work. Measured from last_modified, so any
+# write to the goal renews the hold.
+INTERACTIVE_HOLD_MINUTES = 24 * 60
 # Grace window for a claim held by a DIFFERENT session of this same agent
 # (). 120m = 24x DEFAULT_STALE_MINUTES: long enough to cover a deep
 # multi-hour goal on a peer box whose diary this box cannot read, short enough
@@ -545,6 +553,11 @@ _PIPELINE_RESOLUTION_FIELDS = (
 # walk `_read_goal_claim_fields` already pays on the claimed path.
 _NOTE_MAP_CACHE: Dict[str, Dict[str, Dict[str, Any]]] = {}
 _RESOLVED_GOALS_CACHE: Optional[set] = None
+#  leg 1: one board window read per process, shared by the goal-evidence
+# pass AND the repeat-release counter, so the "ONE board read per run" contract
+# (test_stranded_claim_sweep_goal_evidence) keeps holding after leg 1. Keyed by
+# window so a caller asking a different window is not silently served a stale one.
+_BOARD_WINDOW_CACHE: Dict[float, "tuple[List[Dict[str, Any]], Optional[str]]"] = {}
 
 
 def _is_recurring_goal(g: Dict[str, Any]) -> bool:
@@ -1352,11 +1365,20 @@ def _read_board_window(hours: float) -> "tuple[List[Dict[str, Any]], Optional[st
     that NO post tags a goal, so it can keep a claim but never release one.
     """
     minutes = max(1, int(math.ceil(float(hours) * 60.0)))
+    #  leg 1: one board window read per process, shared by the
+    # goal-evidence pass AND the repeat-release counter, so the "ONE board read
+    # per run" contract keeps holding. The evidence pass already reads this same
+    # window; without the cache leg 1 would add a second read per released goal.
+    cached = _BOARD_WINDOW_CACHE.get(minutes)
+    if cached is not None:
+        return cached
     try:
         raw = _rt.rt_call("GET", "/v1/board/read", query={
             "channel": "coordination", "since": f"{minutes}m", "json": "1"})
     except Exception as exc:  # noqa: BLE001 — RtError or transport: unreadable
-        return [], f"board read failed: {type(exc).__name__}: {exc}"[:200]
+        result = ([], f"board read failed: {type(exc).__name__}: {exc}"[:200])
+        _BOARD_WINDOW_CACHE[minutes] = result
+        return result
     posts: List[Dict[str, Any]] = []
     bad = 0
     # LF only (guard-7881): the reply is ensure_ascii=False, and splitlines() would
@@ -1375,12 +1397,15 @@ def _read_board_window(hours: float) -> "tuple[List[Dict[str, Any]], Optional[st
         else:
             bad += 1
     if bad:
-        return posts, (f"{bad} line(s) of the board reply were not post records, "
-                       f"so the window was not fully read")
-    if not posts:
-        return posts, (f"the board read returned no posts for the last {hours:g}h, "
-                       f"which a blind read also returns")
-    return posts, None
+        result = (posts, (f"{bad} line(s) of the board reply were not post records, "
+                          f"so the window was not fully read"))
+    elif not posts:
+        result = (posts, (f"the board read returned no posts for the last {hours:g}h, "
+                          f"which a blind read also returns"))
+    else:
+        result = (posts, None)
+    _BOARD_WINDOW_CACHE[minutes] = result
+    return result
 
 
 def _row_evidence(shard: Optional[Dict[str, Any]], provenance: str, sid: str,
@@ -1622,6 +1647,13 @@ def _release_goal(goal_id: str, source: str,
     }
 
 
+# The words of a sweep release post that say WHO released it. _announce_release writes
+# them and leg 1's counter (_count_prior_releases) matches them, so the two cannot drift
+# apart (): a worker's own release writes no such post, so matching them counts
+# the SWEEP's releases and nothing else.
+_SWEEP_RELEASE_MARK = "by the automated stranded-claim sweep"
+
+
 def _announce_release(goal_id: str, source: str, agent: str,
                       record: Dict[str, Any]) -> Dict[str, Any]:
     """Post the matching release to the coordination board (guard-1610).
@@ -1698,8 +1730,8 @@ def _announce_release(goal_id: str, source: str, agent: str,
                                            "no partner can select it"}
 
     parts = [
-        f"RELEASING {goal_id} -- returned to the world queue as pending by the "
-        f"automated stranded-claim sweep running as {agent}."
+        f"RELEASING {goal_id} -- returned to the world queue as pending "
+        f"{_SWEEP_RELEASE_MARK} running as {agent}."
     ]
     reason = record.get("reason")
     if reason:
@@ -1770,6 +1802,171 @@ def _announce_release(goal_id: str, source: str, agent: str,
     except Exception as e:  # noqa: BLE001 — fail-open by contract, see docstring
         return {"posted": False, "error": str(e)[:300]}
     return {"posted": True, "channel": "coordination", "type": "release"}
+
+
+# ---  leg 1: the repeat-release finding ---------------------------
+# WHY THIS EXISTS. A goal whose progress_note says it WAITS on another goal, but
+# whose blocked_by never recorded that edge, reads READY to the selector. The
+# sweep then keeps releasing it (the holder parks the claim instead of encoding
+# the wait, rb-12760) and nothing in the loop notices the repetition. Measured
+# on  (2026-12-06, bravo owner-seat heartbeat): 3 claims and 2 releases
+# in 24 h with nothing done, the note naming waits on  /  that
+# blocked_by lacked (releases msg-20261206-164429-bravo-824 and
+# msg-20261206-204505-bravo-1171). guard-458 asks for the edge when a goal is
+# FILED; nothing asks when a LATER note names a wait, and nothing notices a goal
+# the sweep keeps releasing. This leg notices the repetition.
+#
+# SCOPE — advisory only. It never writes blocked_by and never refuses the
+# release: a prose match is fuzzy and freezing a goal on a wrong match is the
+# worse error (the goal's own words). Releasing live claims ACROSS boxes is a
+# separate mechanism owned by ; do NOT fix that here.
+#
+# WHERE IT RUNS. Both release paths (a claimed goal and a no-claim flip), for
+# every holder shape. Both  releases were a foreign session past its
+# grace whose carrier was long stale: the dead-holder path, which reads neither
+# the shard nor the board to DECIDE. The count reads the board AFTER the release
+# has landed, so no read can hold a release up, and a goal-evidence read made in
+# the same run is reused (_BOARD_WINDOW_CACHE), so a run still makes one.
+
+# First words of the finding. They open its headline (the insight-trigger sweep
+# splices that line into the goal it files) and are the marker the counter looks
+# for, so a goal gets one finding per 24 h however many times it is released.
+_REPEAT_FINDING_HEAD = "REPEAT RELEASE: "
+
+
+def _count_prior_releases(goal_id: str, source: str) -> "tuple[int, List[str], bool]":
+    """(prior sweep releases of this goal, their times oldest first, whether a
+    repeat-release finding for it is already posted) over the last 24 h of the
+    coordination board.
+
+    A prior release is a post of type release that carries this goal's id as a
+    whole tag and _SWEEP_RELEASE_MARK in its text: the post _announce_release
+    writes. A claim post, a worker's own release, a post that merely names the
+    goal, and the release of a goal whose id begins with this one's are none of
+    them a sweep release of THIS goal, and none is counted.
+
+    CALL IT BEFORE _announce_release. A read made after the announce sees this
+    run's own post, so a goal released for the first time would count as released
+    twice.
+
+    (-1, [], True) means "not counted": an agent-source goal (no board post is
+    ever made for one), or a window that was not fully read. The caller then posts
+    no finding: fail-closed on the POST, never on the release, because a false
+    "this is a repeat" on a board that could not be read is worse than silence."""
+    if source != "world":
+        return -1, [], True
+    posts, why = _read_board_window(24.0)
+    if why:
+        return -1, [], True
+    times: List[str] = []
+    finding_posted = False
+    finding_head = f"{_REPEAT_FINDING_HEAD}{goal_id} "
+    for p in posts:
+        if not isinstance(p, dict):
+            continue
+        ptype = str(p.get("type") or "").strip().lower()
+        text = str(p.get("text") or "")
+        if ptype == "finding" and text.startswith(finding_head):
+            finding_posted = True
+        elif (ptype == "release" and _SWEEP_RELEASE_MARK in text
+              and goal_id in (t.strip() for t in _post_tags(p))):
+            times.append(str(p.get("timestamp") or "?"))
+    return len(times), sorted(times), finding_posted
+
+
+def _post_repeat_release_finding(goal_id: str, source: str, agent: str,
+                                 record: Dict[str, Any],
+                                 prior_times: List[str]) -> Dict[str, Any]:
+    """Post ONE coordination finding that this goal was released more than once
+    in 24 h: the release times, and the goal ids its latest progress_note names as
+    waits that blocked_by does not record, with the command that records them.
+
+    It goes to the goal's intended_agent, else to the sweeping agent (on the
+    claimed path that is the claim's holder: _query_claimed_goals returns only
+    this agent's claims; an aspiration carries no lane-owner field to use). It
+    carries an action_type, so the insight-trigger sweep files it as a goal
+    (g-115-11989: a requires_action_by with no action_type is dropped), and an
+    affects tag, so a goal that closes in the meantime is not chased (that sweep
+    re-probes the target) and the filed goal inherits the goal's priority.
+
+    FAIL-OPEN: the release has ALREADY landed; a board failure here must never
+    be reported as a failed release. The failure is returned on the record."""
+    # The scan record carries no progress_note, blocked_by or intended_agent (the
+    # query projection omits them), so read the active aggregate once, the route
+    # _read_goal_claim_fields uses. An unreadable record still posts the
+    # repetition, without the waits detail: the repetition is the finding.
+    note, blocked_by, intended = "", None, ""
+    try:
+        raw = _rt.aspirations_read(source=source, active=True)
+        decoded = _rt.tolerant_decode_aggregate("active", raw)
+        asps = decoded.get("aspirations", []) if isinstance(decoded, dict) else decoded
+        for asp in asps or []:
+            if record.get("asp_id") and asp.get("id") != record.get("asp_id"):
+                continue
+            goal = next((g for g in asp.get("goals", []) if g.get("id") == goal_id), None)
+            if goal:
+                note = str(goal.get("progress_note") or "")
+                blocked_by = goal.get("blocked_by")
+                intended = str(goal.get("intended_agent") or "").strip()
+                break
+    except Exception:  # noqa: BLE001 — fail-open, see above
+        pass
+    target = agent if intended.lower() in ("", "either") else intended
+    unrecorded = _find_named_waits(note, blocked_by, self_id=goal_id)[1]
+    now_iso = dt.datetime.now().replace(microsecond=0).isoformat()
+    lines = [
+        f"{_REPEAT_FINDING_HEAD}{goal_id} was released by the stranded-claim sweep "
+        f"{len(prior_times) + 1} times in the last 24 h.",
+        f"Released at {', '.join(prior_times + [now_iso])}.",
+    ]
+    if unrecorded:
+        lines.append(
+            f"Its latest progress_note names {', '.join(unrecorded)} as a wait that "
+            f"{goal_id}.blocked_by does not record, so the selector reads the goal "
+            f"READY and each holder parks the claim instead of encoding the wait "
+            f"(rb-12760). To encode the edge: "
+            f"{_encode_command(goal_id, source, blocked_by, unrecorded)}")
+    else:
+        lines.append(
+            "Its latest progress_note names no wait that blocked_by lacks, so the "
+            "repetition has another cause: a live holder this box cannot see "
+            "(releasing live claims across boxes is g-115-16995's), or work claimed "
+            "again and again without being done.")
+    verb = "encode-blocked-by" if unrecorded else "investigate"
+    try:
+        _rt.rt_call(
+            "POST",
+            "/v1/board/post",
+            query={
+                "channel": "coordination",
+                "type": "finding",
+                "author": agent,
+                "tags": (f"{goal_id},{agent},affects:{goal_id},"
+                         f"requires_action_by:{target},action_type:{verb}"),
+            },
+            body="\n".join(lines),
+        )
+    except Exception as e:  # noqa: BLE001 — fail-open by contract
+        return {"posted": False, "error": str(e)[:300]}
+    return {"posted": True, "channel": "coordination", "type": "finding",
+            "target": target, "action_type": verb, "unrecorded_waits": unrecorded}
+
+
+def _report_repeat_release(goal_id: str, source: str, agent: str,
+                           record: Dict[str, Any],
+                           prior: "tuple[int, List[str], bool]") -> None:
+    """Leg 1's tail for both release paths: put the count on the record and, on a
+    repeat with no finding posted yet, post the finding. `prior` is what
+    _count_prior_releases answered BEFORE this release was announced."""
+    prior_n, prior_times, finding_posted = prior
+    record["prior_release_count_24h"] = prior_n
+    if prior_n < 1 or finding_posted:
+        return
+    finding = _post_repeat_release_finding(goal_id, source, agent, record, prior_times)
+    record["repeat_release_finding"] = finding
+    if finding.get("error"):
+        print(f"[stranded-claim-sweep] REPEAT-FINDING-FAILED {goal_id}: "
+              f"{finding['error']}", file=sys.stderr)
 
 
 def _clear_team_in_flight(agent: str, goal_id: str) -> Dict[str, Any]:
@@ -1878,6 +2075,8 @@ def _query_inprogress_no_claim(agent: str, source: str = "agent") -> List[Dict[s
                 "last_modified": g.get("last_modified"),
                 # The status this scan read; the flip asserts it ().
                 "status": g.get("status"),
+                # : the chat-goal lane's goals are unclaimed by design.
+                "chat_goal": str(g.get("origin_signal") or "").startswith("chat-goal:"),
             })
     return out
 
@@ -2497,6 +2696,10 @@ def main() -> int:
 
     agent = _agent_name()
     now = dt.datetime.now().replace(microsecond=0)
+    #  leg 1: the board-window cache is process-global, so a second
+    # main() in the same process (the test rig runs one per test) must not see
+    # the first run's window. Clear it so each run reads a fresh board.
+    _BOARD_WINDOW_CACHE.clear()
     stale_threshold = dt.timedelta(minutes=args.stale_minutes)
     foreign_grace = dt.timedelta(minutes=args.foreign_sid_grace_minutes)
     local_sid = _local_sid()
@@ -3251,6 +3454,10 @@ def main() -> int:
             if rel.get("ok"):
                 clear = _clear_team_in_flight(agent, goal_id)
                 record["team_state_clear"] = clear
+                #  leg 1: count this goal's earlier sweep releases BEFORE this one
+                # is announced: a board read made after the announce counts the post just
+                # made. The release has landed, so the read decides nothing about it.
+                prior = _count_prior_releases(goal_id, source)
                 # guard-1610: the release is not complete until the fleet can
                 # SEE it. Fires after the queue writes land, so a board failure
                 # can never leave a goal released-but-still-claimed.
@@ -3261,6 +3468,10 @@ def main() -> int:
                           f"{ann['error']} — the goal IS released; the board "
                           f"post is not. Post it by hand (guard-1610).",
                           file=sys.stderr)
+                #  leg 1: ONE finding (not one per release) when this goal
+                # was already released in the last 24 h. `prior` was counted above,
+                # before the announce. Fail-open: nothing here can undo the release.
+                _report_repeat_release(goal_id, source, agent, record, prior)
                 summary["released"] += 1
                 record["verdict"] = "released"
             elif rel.get("status_changed"):
@@ -3343,6 +3554,21 @@ def main() -> int:
             "reason": "in-progress with no claimed_by, no diary entry after "
                       "last_modified AND age >= stale threshold",
         }
+
+        # : chat-goal lane hold. An interactive session files its goal
+        # in-progress with no claim (chat-goal-protocol-digest.md leg 1) and works
+        # it from the chat, so this shape is expected for the life of the session.
+        # Kept for INTERACTIVE_HOLD_MINUTES from last_modified; past that, a
+        # session that died without closing has its goal released as before.
+        if entry.get("chat_goal") and age < dt.timedelta(minutes=INTERACTIVE_HOLD_MINUTES):
+            record["verdict"] = "kept"
+            record["reason"] = ("chat-goal lane: filed in-progress by an interactive "
+                                "session that works it without a claim; held "
+                                f"{INTERACTIVE_HOLD_MINUTES} min from last_modified "
+                                "(g-353-13674)")
+            summary["kept"] += 1
+            summary["stranded"].append(record)
+            continue
 
         # : shared-queue guard — a world goal a peer is live on
         # (in_flight names it) is kept even though its claim record is gone;
@@ -3428,6 +3654,8 @@ def main() -> int:
             res = _flip_pending_no_claim(goal_id, source, entry.get("status"))
             record["flip_result"] = res
             if res.get("ok"):
+                #  leg 1: counted BEFORE the announce, as on the claimed path.
+                prior = _count_prior_releases(goal_id, source)
                 # guard-1610 — same obligation, weaker pairing. The claim
                 # record is gone, so this post is informational rather than
                 # lien-clearing (see _announce_release "PAIRING"); the
@@ -3439,6 +3667,9 @@ def main() -> int:
                           f"{ann['error']} — the goal IS flipped to pending; "
                           f"the board post is not. Post it by hand "
                           f"(guard-1610).", file=sys.stderr)
+                #  leg 1: repeat-release finding, same as the claimed path
+                # (a no-claim flip is still a release of the goal).
+                _report_repeat_release(goal_id, source, agent, record, prior)
                 summary["released"] += 1
                 record["verdict"] = "released"
             elif res.get("status_changed"):

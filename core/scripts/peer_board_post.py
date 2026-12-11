@@ -231,6 +231,30 @@ def delivery_fields(backend: str) -> dict:
     }
 
 
+def _self_env_id() -> "str | None":
+    """This world's env id, or None when no source names it ().
+
+    Mirrors peer_retrieve._self_env_id(): the SSOT is `_paths.ENVIRONMENT_ID`
+    (env var > .env.local, exact-key parse). The env var is read FIRST so an
+    override set after `_paths` was imported keeps winning. `_paths` is imported
+    LAZILY so the usage refusals stay hermetic and nothing binds a storage
+    backend before `_force_peer_backend` runs (the module's one non-negotiable
+    job). This replaced an undocumented FOURTH hand-copy of the .env.local
+    parser that matched any key STARTING WITH "ENVIRONMENT_ID" and cut inline
+    comments differently from the canonical copies — see the goal for the
+    measured divergence (ENVIRONMENT_ID_PREV=world-b beat ENVIRONMENT_ID=world-a).
+    Only READS the value; never exports into os.environ (guard-4096).
+    """
+    env = os.environ.get("ENVIRONMENT_ID", "").strip()
+    if env:
+        return env
+    try:
+        import _paths  # noqa: PLC0415 -- lazy so the pin invariant holds
+    except ImportError:
+        return None
+    return str(_paths.ENVIRONMENT_ID or "").strip() or None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         prog="peer-board-post",
@@ -256,22 +280,20 @@ def main(argv=None) -> int:
              f"  value containing '..' or a separator would write OUTSIDE the peer's\n"
              f"  board -- refusing rather than sanitizing.")
 
-    # env first, then .env.local (same precedence as iteration-push's
-    # _ip_storage_backend). .env.local is not auto-sourced into tool shells,
-    # and an EMPTY self-env is not merely cosmetic (author renders as
-    # agent@unknown-env, breaking the parseable <agent>@<env-id> contract) —
-    # it also DISARMS the peer==self refusal just below. Measured 2026-08-01:
-    # two live posts landed as alpha@unknown-env with ENVIRONMENT_ID present
-    # in .env.local the whole time.
-    self_env = os.environ.get("ENVIRONMENT_ID", "").strip()
-    if not self_env:
-        try:
-            for ln in (PROJECT_ROOT / ".env.local").read_text(encoding="utf-8").splitlines():
-                ln = ln.strip()
-                if ln.startswith("ENVIRONMENT_ID") and "=" in ln and not ln.startswith("#"):
-                    self_env = ln.split("=", 1)[1].split("#", 1)[0].strip().strip("'\"")
-        except OSError:
-            pass
+    # Self env id from the CANONICAL resolver (): the env var first,
+    # then _paths.ENVIRONMENT_ID, imported lazily. This replaces an undocumented
+    # FOURTH hand-copy of the .env.local parser that matched any key STARTING
+    # WITH "ENVIRONMENT_ID" (so ENVIRONMENT_ID_PREV=world-b beat
+    # ENVIRONMENT_ID=world-a, last-wins) and cut inline comments differently
+    # from the three canonical copies (core/scripts/env.py,
+    # storage_backend.py, _paths.py). The resolver only READS the value and
+    # never exports it into os.environ (guard-4096: a force-exporting dotenv
+    # loader would defeat the _force_peer_backend pin below). An EMPTY self-env
+    # is not merely cosmetic (author renders as agent@unknown-env, breaking the
+    # parseable <agent>@<env-id> contract) — it also DISARMS the peer==self
+    # refusal just below (measured 2026-08-01: two live posts landed as
+    # alpha@unknown-env with ENVIRONMENT_ID present in .env.local the whole time).
+    self_env = _self_env_id() or ""
     if args.peer == self_env:
         _die(EXIT_REFUSED,
              f"--peer {args.peer!r} is THIS world -- use board-post.sh for local posts.")

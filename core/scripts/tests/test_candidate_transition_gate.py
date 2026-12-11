@@ -1214,6 +1214,17 @@ def test_the_gates_vocabulary_is_the_groomers():
     assert ct.promote_check(high, {}, block, False) == ({}, None), block
 
 
+def test_every_necessity_class_the_groomer_names_passes_the_gate():
+    """alpha-1435 (2026-12-09): groom.py gained the supply class (b512b5f95e) and the gate's copy did
+    not, so the daemon refused every supply promote. Every class the groomer can write must pass."""
+    import groom
+    goal = {"id": "g-995-61", "priority": "MEDIUM", "status": "candidate"}
+    for name in groom.NECESSITY_CLASSES:
+        block = groom.note_block("promote", "alpha", "2026-12-09T21:00:00",
+                                 f"NECESSITY {name} cites g-995-62. why now")
+        assert ct.promote_check(goal, {}, block, False) == ({}, None), (name, block)
+
+
 def test_every_production_promoter_stamp_is_recognised():
     """A stamp outside STATUS_PROMOTERS is refused, so a renamed stamp would stop
     the fail-safe and the kill switch. Each writer's own constant is read."""

@@ -73,6 +73,28 @@ def _pinned_roster(monkeypatch):
     monkeypatch.setattr(capability_route, "get_active_agents", lambda: (AGENT, FOREIGN))
 
 
+@pytest.fixture(autouse=True)
+def _pinned_routing_tables(monkeypatch):
+    """Pin the routing tables the router stamps from ().
+
+    `gates.capability_route` resolves TITLE_PREFIX_ROUTES, CATEGORY_ROUTES and
+    DESCRIPTION_HEURISTICS once, at its first import in the process, from whichever
+    world is pinned at that moment. When a file that ran earlier started a
+    DaemonFixture before anything had imported the module (test_auto_contract,
+    test_interval_anchor_persist and test_recurring_close_interval_review each do),
+    that import happened under the fixture world, which carries no
+    capability-routing overlay: the tables stayed empty for the rest of the process,
+    the router stamped nobody and the control below answered 200. Re-resolve them
+    here, where no fixture world is pinned, and patch them on the same module object
+    as the roster above.
+    """
+    import gates.capability_route as capability_route
+    title_prefix, category, description = capability_route._load_routing_tables()
+    monkeypatch.setattr(capability_route, "TITLE_PREFIX_ROUTES", title_prefix)
+    monkeypatch.setattr(capability_route, "CATEGORY_ROUTES", category)
+    monkeypatch.setattr(capability_route, "DESCRIPTION_HEURISTICS", description)
+
+
 def _row(source: str = "agent", **over) -> dict:
     """One starved row in the shape scan() emits, with the measured live title:
     a per-agent tree-maintenance template whose content reads as the steward's."""

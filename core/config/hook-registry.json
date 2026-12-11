@@ -606,6 +606,12 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh",
+            "timeout": 30,
+            "path_needles": ["(^|/)world/", "(^|/)meta/"]
           }
         ]
       },
@@ -616,6 +622,12 @@
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh",
+            "timeout": 30,
+            "path_needles": ["(^|/)world/", "(^|/)meta/"]
           }
         ]
       }

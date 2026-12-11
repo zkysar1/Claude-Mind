@@ -8854,31 +8854,32 @@
 {"k": "why", "raw": "   # evidence gate (guard-870/guard-1126) roughly halved the original ~53%, but it scans its\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # own chain (outcome_detail, outcome_notes, rationale, verification, links), passes on\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # `rationale` alone, and never touches the six keys above. The gap was read-side only.\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # COMMENTS ARE STRIPPED AND THAT IS LOAD-BEARING (guard-1099, 5th instance in this lane).\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # Measured 2026-07-31: `resolution_summary` occurs 3x in replay/SKILL.md -- L145 is the real\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # chain, L128 and L150 are COMMENTS (a measurement table and a projection warning). Both\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # mutants were run and the bare grep survives BOTH: deleting the chain ANCHOR line still\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # counts 3, and narrowing the chain body back to outcome_detail alone still counts 2. So the\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # unanchored form cannot fail in either direction. Anchoring on the chain line and stripping\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # \"#\" from the 5-line window matches exactly the code.\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # RE-ANCHORED 2026-12-09 (g-393-22). 53f20dbfe7 (2026-08-04, g-115-4656) moved the chain\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # out of the skill into `pipeline-read.sh --narrative`, so the old literal anchor vanished and\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # this check FAILED on a Step 2 that is stronger than the one it pinned (guard-2084). The key\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # order now lives in mind_api/src/world/pipeline.py NARRATIVE_CHAIN and is pinned by\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # core/scripts/tests/test_pipeline_narrative.py. What no test pins is the WIRING: Step 2 must\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # take outcome_text from that call. So, in the Step 2 section only: it names the call, and every\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # non-comment `outcome_text =` line reads the narrative and never `outcome_detail`.\n", "s": 0, "x": "SQH"}
 {"k": "bash_named", "raw": "   Bash (replay-outcome-fallback-chain): py -3 -c 'import sys\n", "s": 0, "x": "SQH", "i": "replay-outcome-fallback-chain"}
 {"k": "body", "raw": "from pathlib import Path\n", "s": 0, "x": "SQH"}
 {"k": "body", "raw": "F=Path(\".claude/skills/replay/SKILL.md\")\n", "s": 0, "x": "SQH"}
 {"k": "body", "raw": "if not F.exists():\n", "s": 0, "x": "SQH"}
-{"k": "prose", "raw": "    print(\"FAIL: .claude/skills/replay/SKILL.md is missing -- the Step 2 outcome-narrative fallback chain cannot be evaluated, which is itself the regression surface (g-115-4149 round 11)\")\n", "s": 0, "x": "SQH"}
+{"k": "prose", "raw": "    print(\"FAIL: .claude/skills/replay/SKILL.md is missing -- how Step 2 reads the outcome narrative cannot be evaluated, which is itself the regression surface (g-115-4149 round 11)\")\n", "s": 0, "x": "SQH"}
 {"k": "prose", "raw": "    sys.exit(0)\n", "s": 0, "x": "SQH"}
 {"k": "body", "raw": "lines=F.read_text(encoding=\"utf-8\").splitlines()\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "anchor=[i for i,l in enumerate(lines) if l.split(\"#\")[0].strip().startswith(\"outcome_text = first non-empty of:\")]\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "if not anchor:\n", "s": 0, "x": "SQH"}
-{"k": "prose", "raw": "    print(\"FAIL: replay/SKILL.md Step 2 no longer carries the `outcome_text = first non-empty of:` fallback chain -- Step 2 has reverted to a single-key read, so every record whose narrative lives under resolution_note/resolution/resolution_summary/etc renders as a BLANK outcome line and ~61 lessons per full sweep are dropped silently (the replay still runs and still reports; it just stops carrying the lessons). Restore the chain (g-115-4149 round 11)\")\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "start=[i for i,l in enumerate(lines) if l.startswith(\"## Step 2: Compressed Replay\")]\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "end=[i for i,l in enumerate(lines) if l.startswith(\"## Step 3: Cross-Hypothesis Pattern Mining\")]\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "if not start or not end or end[0] <= start[0]:\n", "s": 0, "x": "SQH"}
+{"k": "prose", "raw": "    print(\"FAIL: cannot locate the replay Step 2 section (heading `## Step 2: Compressed Replay` through `## Step 3: Cross-Hypothesis Pattern Mining`) -- how it reads the outcome narrative cannot be verified (g-115-4149 round 11)\")\n", "s": 0, "x": "SQH"}
 {"k": "prose", "raw": "    sys.exit(0)\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "i=anchor[0]\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "body=\"\\n\".join(l.split(\"#\")[0] for l in lines[i:i+5])\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "missing=[k for k in (\"resolution_note\",\"resolution_summary\") if k not in body]\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "if missing:\n", "s": 0, "x": "SQH"}
-{"k": "prose", "raw": "    print(\"FAIL: the replay Step 2 fallback chain at line \" + str(i+1) + \" no longer names \" + \", \".join(missing) + \" -- the chain was narrowed, so records carrying the narrative under the dropped key(s) now render as a blank OUTCOME line, indistinguishable from never-recorded (g-115-4149 round 11)\")\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "sec=lines[start[0]:end[0]]\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "call=any(\"pipeline-read.sh --narrative\" in l for l in sec)\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "reads=[l.strip() for l in sec if l.strip().startswith(\"outcome_text =\")]\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "if call and reads and all(\"narrative\" in r and \"outcome_detail\" not in r for r in reads):\n", "s": 0, "x": "SQH"}
+{"k": "prose", "raw": "    print(\"PASS: replay/SKILL.md Step 2 takes outcome_text from `pipeline-read.sh --narrative`, the one fallback chain\")\n", "s": 0, "x": "SQH"}
 {"k": "body", "raw": "else:\n", "s": 0, "x": "SQH"}
-{"k": "prose", "raw": "    print(\"PASS: replay/SKILL.md Step 2 fallback chain at line \" + str(i+1) + \" still names resolution_note and resolution_summary (comment-stripped window, so the 2 commentary occurrences cannot satisfy it)\")'\n", "s": 0, "x": "SQH"}
+{"k": "prose", "raw": "    print(\"FAIL: replay/SKILL.md Step 2 no longer takes outcome_text from `pipeline-read.sh --narrative` (names the call=\" + str(call) + \", outcome_text lines=\" + str(reads) + \") -- a single-key read renders every record whose narrative lives under another key as a blank OUTCOME line, the same as a lesson never recorded (g-115-4656)\")'\n", "s": 0, "x": "SQH"}
 {"k": "prose", "raw": "\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # SQ18-D38 (g-115-4149 round 11, echo — drained from the bravo/g-001-02 addendum)\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # A date-only `resolves_by` means END of that day. Parsing it with a naive datetime read\n", "s": 0, "x": "SQH"}
@@ -9009,14 +9010,13 @@
 {"k": "why", "raw": "   # retracted before encoding. guard-2129 records it, but fresh-eyes-review states the general\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # form -- \"a guardrail cannot outvote the instrument it guards\" -- which is why the caveat\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # had to land in the instrument and why this check pins it there.\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # SECTION-SCOPED, NOT WHOLE-FILE, AND THAT IS LOAD-BEARING. `replay_priority_order` also\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # appears at L60 in Step 1, where the batch is actually selected. A whole-file grep for it\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # would therefore PASS on the Step 1 occurrence alone, after the Step 3 caveat had been\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # deleted -- certifying the exact state this check exists to detect. Scoping the search to\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # the Step 3 heading through the Step 3.5 heading makes the assertion mean what it says.\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # That is the SIXTH distinct instance in this lane of an unanchored predicate being\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # satisfied by something other than the thing under test (rounds 7 and 9, plus D37, D39,\n", "s": 0, "x": "SQH"}
-{"k": "why", "raw": "   # D41 and this one) -- the recurring defect is not comments specifically, it is scope.\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # SECTION-SCOPED, NOT WHOLE-FILE, AND THAT IS LOAD-BEARING: Step 1 describes the same\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # selection order, so a whole-file search could pass after the Step 3 caveat was deleted.\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # RE-ANCHORED 2026-12-09 (g-393-22): d47447a04b (2026-09-15) reworded the caveat, dropping the\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # literal marker and the name replay_priority_order, and the check FAILED on a caveat that\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # still says the same thing (guard-2084). It now asserts the two halves of the obligation --\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # the batch is selected violation-first, and so is unrepresentative of the CORPUS -- with\n", "s": 0, "x": "SQH"}
+{"k": "why", "raw": "   # whitespace collapsed, so re-wrapping the paragraph cannot fail it.\n", "s": 0, "x": "SQH"}
 {"k": "bash_named", "raw": "   Bash (replay-step3-batch-not-corpus): py -3 -c 'import sys\n", "s": 0, "x": "SQH", "i": "replay-step3-batch-not-corpus"}
 {"k": "body", "raw": "from pathlib import Path\n", "s": 0, "x": "SQH"}
 {"k": "body", "raw": "F=Path(\".claude/skills/replay/SKILL.md\")\n", "s": 0, "x": "SQH"}
@@ -9029,13 +9029,13 @@
 {"k": "body", "raw": "if not start or not end or end[0] <= start[0]:\n", "s": 0, "x": "SQH"}
 {"k": "prose", "raw": "    print(\"FAIL: cannot locate the replay Step 3 section (heading `## Step 3: Cross-Hypothesis Pattern Mining` through `## Step 3.5`) -- the section was renamed or removed, so the batch-is-not-corpus caveat has no home and its scope cannot be verified (g-115-4149 round 11)\")\n", "s": 0, "x": "SQH"}
 {"k": "prose", "raw": "    sys.exit(0)\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "sec=\"\\n\".join(lines[start[0]:end[0]])\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "has_caveat=\"BATCH IS NOT CORPUS\" in sec\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "has_named=\"replay_priority_order\" in sec\n", "s": 0, "x": "SQH"}
-{"k": "body", "raw": "if has_caveat and has_named:\n", "s": 0, "x": "SQH"}
-{"k": "prose", "raw": "    print(\"PASS: replay Step 3 carries the batch-is-not-corpus caveat naming replay_priority_order, scoped to the Step 3 section (the Step 1 occurrence at ~L60 cannot satisfy this)\")\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "sec=\" \".join(\" \".join(lines[start[0]:end[0]]).split())\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "selected=\"batch is violation-first\" in sec\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "caveat=\"unrepresentative of the CORPUS\" in sec\n", "s": 0, "x": "SQH"}
+{"k": "body", "raw": "if selected and caveat:\n", "s": 0, "x": "SQH"}
+{"k": "prose", "raw": "    print(\"PASS: replay Step 3 says its violation-first batch is unrepresentative of the CORPUS (searched in the Step 3 section only)\")\n", "s": 0, "x": "SQH"}
 {"k": "body", "raw": "else:\n", "s": 0, "x": "SQH"}
-{"k": "prose", "raw": "    print(\"FAIL: the replay Step 3 batch-is-not-corpus caveat has drifted -- caveat marker present=\" + str(has_caveat) + \", names replay_priority_order=\" + str(has_named) + \". Without it Step 3 reads as though batch rates are corpus rates, and its \\\">10pp from historical average\\\" flag reports the violation-first SELECTION as a strategy signal. A whole-file grep would not catch this: replay_priority_order also appears in Step 1 where the batch is selected (guard-2129, g-115-4149 round 11)\")'\n", "s": 0, "x": "SQH"}
+{"k": "prose", "raw": "    print(\"FAIL: the replay Step 3 batch-is-not-corpus caveat has drifted -- says the batch is violation-first=\" + str(selected) + \", says it is unrepresentative of the CORPUS=\" + str(caveat) + \". Without it Step 3 reads as though batch rates are corpus rates (guard-2129, g-115-4149 round 11)\")'\n", "s": 0, "x": "SQH"}
 {"k": "prose", "raw": "\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # SQ18-D43 (g-115-6337, alpha assistant session cc-09, 2026-08-16) — THE COMPLETION\n", "s": 0, "x": "SQH"}
 {"k": "why", "raw": "   # PIPELINE'S FIRST CHECKS. This skill carried ZERO checks on the goal-completion path\n", "s": 0, "x": "SQH"}
@@ -10974,6 +10974,12 @@
 {"k": "bash_named", "raw": "   Bash (inverted-window-ratchet): n=$(bash core/scripts/inverted-window-check.sh --output json | py -3 -c \"import sys,json; print(json.load(sys.stdin)[\\\"inverted_count\\\"])\"); [ -n \"$n\" ] && [ \"$n\" -le 9 ] && echo \"PASS: $n inverted resolution window(s), at or under the 2026-09-10 baseline of 9 (g-335-1550)\" || echo \"FAIL: inverted_count=$n over the baseline 9 — a goal has deferred_until copied from resolves_by (guard-3208), freezing it for its entire resolution window; run bash core/scripts/inverted-window-check.sh --output human, re-gate the new rows to resolves_no_earlier_than, then LOWER this baseline\"\n", "s": 1, "x": "CG", "i": "inverted-window-ratchet"}
 {"k": "why", "raw": "   # outbound_data_class.py (added 2026-10-05) had no registry line; the classifier is registered as outbound-data-class-gate and called from three outbound paths, and a path that stops calling it refuses nothing and reports nothing\n", "s": 1, "x": "CG"}
 {"k": "bash_named", "raw": "   Bash (outbound-data-class-gate-wired): miss=\"\"; [ -f core/scripts/outbound_data_class.py ] || miss=\"$miss no-outbound_data_class.py\"; grep -q \"id: outbound-data-class-gate\" core/config/gates.yaml 2>/dev/null || miss=\"$miss no-gates.yaml-registry-id\"; grep -v \"^[[:space:]]*#\" core/scripts/board-post.sh 2>/dev/null | grep -q \"outbound_data_class.py\" || miss=\"$miss board-post.sh-does-not-invoke-the-gate\"; for c in core/scripts/notify_dispatch.py core/scripts/peer_board_post.py; do grep -q -E \"^[[:space:]]*(import|from) outbound_data_class\" \"$c\" 2>/dev/null || miss=\"$miss $(basename $c)-does-not-import-the-gate\"; done; if [ -n \"$miss\" ]; then echo \"FAIL: outbound data-class gate wiring drifted —$miss (a classifier that an outbound path stops calling refuses nothing, and nothing reports it)\"; else echo \"PASS: outbound_data_class.py is registered in gates.yaml, invoked by board-post.sh and imported by notify_dispatch.py and peer_board_post.py\"; fi\n", "s": 1, "x": "CG", "i": "outbound-data-class-gate-wired"}
+{"k": "why", "raw": "   # felt-sense 2026-12-11 Phase 5a: world-core-ref-check.py was added 2026-12-09 and no verify-learning check named it; its only caller is the gate named here\n", "s": 1, "x": "CG"}
+{"k": "check", "raw": "   Check: `core/scripts/domain-suite-gate.py` runs `core/scripts/world-core-ref-check.py` over the world scripts a close wrote (g-391-54, consuming g-391-52, shipped 6fb26ad03d on 2026-12-09), so the advisory check for a world script that calls a core/scripts name origin/main lacks has a live consumer; a detector with no caller reports clean forever\n", "s": 1, "x": "CG"}
+{"k": "bash_bare", "raw": "   Bash: grep -c \"world-core-ref-check\" core/scripts/domain-suite-gate.py → verify >= 1\n", "s": 1, "x": "CG"}
+{"k": "why", "raw": "   # felt-sense 2026-12-11 Phase 5a: groom-tiers.sh was added 2026-12-09 and no verify-learning check named it; no registry section covers candidate grooming, so it sits in CG beside the other wiring checks\n", "s": 1, "x": "CG"}
+{"k": "check", "raw": "   Check: `core/scripts/groom-tiers.sh` (the three candidate tiers and the shelve verdict, 7df0a83b47, 2026-12-09) has a live caller: `.claude/skills/sprint-planning/SKILL.md` names it in its candidate-tier lane and `core/config/aspirations.yaml` carries its config, so the tier census is read by the sprint-planning pass and not only by hand; a census nobody calls reports clean forever\n", "s": 1, "x": "CG"}
+{"k": "bash_bare", "raw": "   Bash: grep -c \"groom-tiers\" .claude/skills/sprint-planning/SKILL.md → verify >= 1\n", "s": 1, "x": "CG"}
 {"k": "step_header", "raw": "## Chaining\n", "S": "Chaining"}
 {"k": "outside", "raw": "- Calls: nothing\n", "S": "Chaining"}
 {"k": "outside", "raw": "- Called by: User only. NEVER by Claude.\n", "S": "Chaining"}

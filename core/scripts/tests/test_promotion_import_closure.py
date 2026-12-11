@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import promotion_import_closure as pic  # noqa: E402
 
@@ -97,3 +99,79 @@ def test_a_candidate_on_another_search_path_satisfies_the_import(tmp_path):
     _w(s, "mind_api/src/world/read.py", "from tree import get_node\n")
     r = pic.check_import_closure(s, t, [D + "tree.py", "mind_api/src/world/tree.py", "mind_api/src/world/read.py"])
     assert r["ok"], r
+
+
+def test_unparseable_taken_file_is_a_finding_not_a_pass(tmp_path):
+    # a taken file that does not parse used to be dropped without a row, so the
+    # check read ok=True over input it never judged
+    s, t = _trees(tmp_path, {"d.py": "def (:\n", "fine.py": "import os\n"}, {})
+    r = pic.check_import_closure(s, t, [D + "d.py", D + "fine.py"])
+    assert not r["ok"], r
+    (row,) = r["unparseable_files"]
+    assert (row["file"], row["line"]) == (D + "d.py", 1)
+    assert "does not parse" in row["reason"]
+    assert r["unresolved_imports"] == [] and r["taken_count"] == 2
+
+
+def test_undecodable_and_missing_taken_files_are_findings_too(tmp_path):
+    s, t = _trees(tmp_path, {}, {})
+    (s / D).mkdir(parents=True)
+    (s / D / "bin.py").write_bytes(b"x = '\xff'\n")  # not valid UTF-8
+    r = pic.check_import_closure(s, t, [D + "bin.py", D + "gone.py"])
+    got = {row["file"]: row["reason"] for row in r["unparseable_files"]}
+    assert not r["ok"] and set(got) == {D + "bin.py", D + "gone.py"}, r
+    assert "decode" in got[D + "bin.py"] and "unreadable" in got[D + "gone.py"]
+
+
+def test_cli_fails_on_an_unparseable_taken_file_and_names_it(tmp_path):
+    s, t = _trees(tmp_path, {"d.py": "def (:\n"}, {})
+    base = [sys.executable, str(SCRIPT), "--source", str(s), "--target", str(t)]
+    r = subprocess.run(base + ["--json"], capture_output=True, text=True)
+    assert r.returncode == 1, r.stdout
+    assert json.loads(r.stdout)["unparseable_files"][0]["file"] == D + "d.py"
+    r = subprocess.run(base, capture_output=True, text=True)
+    assert r.returncode == 1 and D + "d.py" in r.stdout and "does not parse" in r.stdout
+
+
+@pytest.mark.parametrize("with_init", [False, True], ids=["no-init", "with-init"])
+def test_relative_import_of_a_sibling_the_copy_lacks_is_flagged(tmp_path, with_init):
+    # "from . import sib" has an empty module name, so the submodule lookup was skipped
+    # and the import fell to "stdlib or third-party"; sib.py is in the source dir only
+    files = {"a.py": "from . import sib\n", "sib.py": "x = 1\n"}
+    if with_init:
+        files["__init__.py"] = ""
+    s, t = _trees(tmp_path, files, {})
+    r = pic.check_import_closure(s, t, [D + "a.py"])
+    assert not r["ok"], r
+    (row,) = r["unresolved_imports"]
+    assert (row["file"], row["line"]) == (D + "a.py", 1)
+    if not with_init:
+        assert row["provider"] == D + "sib.py"
+
+
+@pytest.mark.parametrize("with_init", [False, True], ids=["no-init", "with-init"])
+@pytest.mark.parametrize("sib_at", ["taken", "target"])
+def test_relative_import_of_a_sibling_the_copy_satisfies_is_clean(tmp_path, with_init, sib_at):
+    # control for the two tests above: the same import resolves when sib.py is taken
+    # too, or already sits at the target, so the fix does not flag every "from . import"
+    files = {"a.py": "from . import sib\n", "sib.py": "x = 1\n"}
+    at_target = {}
+    if with_init:
+        files["__init__.py"] = ""
+        at_target["__init__.py"] = ""
+    if sib_at == "target":
+        at_target["sib.py"] = "x = 0\n"
+    s, t = _trees(tmp_path, files, at_target)
+    taken = [D + "a.py"] + ([D + "sib.py"] if sib_at == "taken" else [])
+    assert pic.check_import_closure(s, t, taken)["ok"]
+
+
+def test_default_scope_ignores_a_tests_directory_above_the_source_root(tmp_path):
+    # the repo itself sits under a directory named tests: only the repo-relative path decides scope
+    root = tmp_path / "tests" / "work"
+    root.mkdir(parents=True)
+    s, t = _trees(root, {"a.py": "from sib import thing\n", "sib.py": "thing = 1\n"}, {"sib.py": "other = 2\n"})
+    r = subprocess.run([sys.executable, str(SCRIPT), "--source", str(s), "--target", str(t),
+                        "--kept", D + "sib.py", "--json"], capture_output=True, text=True)
+    assert r.returncode == 1, r.stdout
+    assert json.loads(r.stdout)["taken_count"] == 1

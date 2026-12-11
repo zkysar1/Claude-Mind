@@ -177,6 +177,16 @@ def _ctx(**over):
     return ctx
 
 
+def trace_post(lane_id="g-lane", minutes_ago=180, rank=1, claimed_by="", author=AGENT, tags=None):
+    """A trace already on the board whose one lane goal line is lane_id. compose() writes its body, so the fixture
+    cannot drift from the format the flag and the repeat check read back."""
+    entry = dict(lt._norm_goal(goal(lane_id, "asp-10", claimed_by=claimed_by, status="in-progress" if claimed_by else "pending")),
+                 rank=rank, score=9.5)
+    body, trace_tags = lt.compose(_ctx(named=[entry], agent=author, now=NOW - timedelta(minutes=minutes_ago),
+                                       eligible="1", verdict_text="V", why="w"))
+    return post(author=author, tags=trace_tags if tags is None else tags, text=body, minutes_ago=minutes_ago)
+
+
 def test_compose_names_every_part_and_carries_the_three_tags():
     verdict = {"top_goal_id": "g-top", "top_score": 12.5, "ts": "2026-11-24T11:50:00",
                "top_5": [{"goal_id": "g-top", "score": 12.5}, {"goal_id": "g-pick", "score": 9.0}], "banners": {}}
@@ -238,6 +248,105 @@ def test_compose_says_the_top_five_is_not_a_census_when_no_lane_goal_shows():
                "banners": {}}
     body, _ = lt.compose(_ctx(verdict=verdict))
     assert "none of the scorer's top 1 is in a boosted lane (the verdict carries five ranks only" in body
+
+
+def test_newest_note_is_the_last_sentinel_marker_and_says_when_text_follows_it_or_none_has_one():
+    assert lt.newest_note("first\n[appended:m-1]\n\nsecond\n[appended:m-2]") == ("m-2", False)
+    assert lt.newest_note("first\n[appended:m-1]\nstray text after it") == ("m-1", True)
+    assert lt.newest_note("a note written before the append helper") == ("", True)
+    assert lt.newest_note("see [appended:m-3] mid-line, which is not a block end") == ("", True)
+    assert lt.newest_note("") == ("", False) and lt.newest_note(None) == ("", False)
+    row = dict(goal("g-1", "asp-10"), progress_note="x\n[appended:m-9]", last_modified="2026-11-24T11:00:00")
+    g = lt._norm_goal(row)
+    assert (g["marker"], g["note_tail"], g["modified"]) == ("m-9", False, "2026-11-24T11:00:00")
+
+
+def test_compose_prints_the_newest_note_marker_and_record_time_under_each_lane_goal():
+    """: the pass-over of  rested on a premise its newest note had refuted, and nothing in the trace
+    showed the note. The record keeps no time per note, so the time is its last_modified, labelled as that."""
+    noted = dict(goal("g-lane", "asp-10"), progress_note="a\n[appended:ruling-1124]", last_modified="2026-11-24T10:55:00")
+    tail = dict(goal("g-tail", "asp-10"), progress_note="a\n[appended:m-1]\nraw text", last_modified="2026-11-24T11:30:00")
+    raw = dict(goal("g-raw", "asp-10"), progress_note="written before the helper")
+    named = [dict(lt._norm_goal(noted), rank=1, score=12.5), dict(lt._norm_goal(tail), rank=2, score=11.0),
+             dict(lt._norm_goal(raw), rank=None, score=None), dict(lt._norm_goal(goal("g-bare", "asp-10")), rank=None, score=None)]
+    body, _ = lt.compose(_ctx(named=named))
+    assert ('- g-lane "Title of g-lane" (asp-10, scorer rank 1, score 12.5, unclaimed (pending))\n'
+            "    newest note: [appended:ruling-1124]; record last modified 2026-11-24T10:55:00 (65 min before this trace)") in body
+    assert "    newest note: [appended:m-1] then unmarked text; record last modified 2026-11-24T11:30:00 (30 min before" in body
+    assert "    newest note: none (progress_note has unmarked text); record last modified unknown" in body
+    assert "    newest note: none (progress_note empty); record last modified unknown" in body
+
+
+def test_only_the_scorers_top_unclaimed_lane_goal_is_a_decline():
+    assert lt.is_decline(1, "unclaimed (pending)") and lt.is_decline(1, "unclaimed (status unknown)")
+    assert not lt.is_decline(1, "held by agent-b") and not lt.is_decline(1, "held by this agent")
+    assert not lt.is_decline(2, "unclaimed (pending)") and not lt.is_decline(None, "unclaimed (pending)")
+
+
+def test_parse_trace_reads_back_what_compose_prints():
+    """One producer, one parser (guard-3038): the fixture is compose()'s own output, with a title that holds quotes,
+    brackets and a comma, a goal a partner holds, and one the caller named."""
+    top = dict(lt._norm_goal(dict(goal("g-top", "asp-10"), progress_note="n\n[appended:top-1]")), rank=1, score=9.5)
+    odd = dict(lt._norm_goal(dict(goal("g-odd", "asp-10"), title='A "quoted" (bracketed) title, with a comma')), rank=2, score=8.0)
+    held = dict(lt._norm_goal(goal("g-held", "asp-10", claimed_by="agent-b", status="in-progress")), rank=3, score=7.0)
+    named = dict(lt._norm_goal(goal("g-named", "asp-10")), rank=None, score=None)
+    body, _ = lt.compose(_ctx(named=[top, odd, held, named]))
+    parsed = lt.parse_trace(body)
+    assert [(e["id"], e["asp"], e["rank"], e["hold"], e["marker"]) for e in parsed["passed"]] == [
+        ("g-top", "asp-10", 1, "unclaimed (pending)", "top-1"), ("g-odd", "asp-10", 2, "unclaimed (pending)", ""),
+        ("g-held", "asp-10", 3, "held by agent-b", ""), ("g-named", "asp-10", None, "unclaimed (pending)", "")]
+    assert parsed["passed"][1]["title"] == 'A "quoted" (bracketed) title, with a comma'
+    assert parsed["unparsed"] == [] and parsed["rederived"] == ""
+    assert lt.decline_of(parsed)["id"] == "g-top"
+    held_top = dict(held, rank=1)
+    assert lt.decline_of(lt.parse_trace(lt.compose(_ctx(named=[held_top, odd]))[0])) is None   # rank 1 is held, rank 2 is not top
+
+
+def test_parse_trace_reports_a_lane_goal_line_it_cannot_read_instead_of_dropping_it():
+    """A parser that skips a line it cannot match turns a format change into a clean zero (guard-2298)."""
+    body, _ = lt.compose(_ctx(named=[dict(lt._norm_goal(goal("g-top", "asp-10")), rank=1, score=9.5)]))
+    broken = body.replace('- g-top "Title of g-top" (asp-10, scorer rank 1, score 9.5, unclaimed (pending))',
+                          "- g-top Title of g-top, scorer rank 1, nobody holds it")
+    assert broken != body
+    parsed = lt.parse_trace(broken)
+    assert parsed["passed"] == [] and parsed["unparsed"] == ["- g-top Title of g-top, scorer rank 1, nobody holds it"]
+    assert lt.parse_trace("") == {"passed": [], "unparsed": [], "rederived": ""}
+    assert lt.parse_trace(None)["passed"] == []
+
+
+def test_parse_trace_stops_at_the_end_of_the_lane_goal_section():
+    """A line of the WHY text that happens to start with '- g-' is not a lane goal line."""
+    entry = dict(lt._norm_goal(goal("g-top", "asp-10")), rank=1, score=9.5)
+    body, _ = lt.compose(_ctx(named=[entry], why='first line\n- g-other "Fake" (asp-10, scorer rank 1, score 1, unclaimed (pending))'))
+    assert [e["id"] for e in lt.parse_trace(body)["passed"]] == ["g-top"]
+
+
+def test_prior_declines_counts_only_this_agents_tagged_declines_of_this_goal_in_the_window():
+    rows = [trace_post("g-lane", 180),                                         # counts
+            trace_post("g-lane", 60 * 30),                                     # older than 24 h
+            trace_post("g-lane", 170, author="agent-b"),                       # another agent's trace
+            trace_post("g-lane", 160, rank=2),                                 # passed over, not as the scorer's top
+            trace_post("g-lane", 150, claimed_by="agent-b"),                   # held: it could not have been taken
+            trace_post("g-other", 140),                                        # another goal
+            trace_post("g-lane", 130, tags=["other"])]                         # the same text, without the trace tag
+    assert lt.prior_declines(rows, "g-lane", AGENT, NOW) == [("msg-agent-a-180", NOW - timedelta(minutes=180))]
+    assert lt.prior_declines([], "g-lane", AGENT, NOW) == []
+    two = [trace_post("g-lane", 60), trace_post("g-lane", 200)]
+    assert [pid for pid, _ in lt.prior_declines(two, "g-lane", AGENT, NOW)] == ["msg-agent-a-200", "msg-agent-a-60"]   # oldest first
+
+
+def test_a_repeat_names_the_earlier_traces_and_carries_the_premise_line():
+    entry = dict(lt._norm_goal(goal("g-lane", "asp-10")), rank=1, score=9.5)
+    prior = [("msg-a-1", NOW - timedelta(minutes=300)), ("msg-a-2", NOW - timedelta(minutes=200)),
+             ("msg-a-3", NOW - timedelta(minutes=100)), ("msg-a-4", NOW - timedelta(minutes=50))]
+    body, _ = lt.compose(_ctx(named=[entry], declined=entry, prior=prior, rederived="the note says the work left is a read"))
+    assert ("REPEAT PASS-OVER: g-lane is the scorer's top unclaimed lane goal and this is pass-over number 5 of it by agent-a "
+            "in the last 24 h (earlier: msg-a-2 (11-24 08:40Z), msg-a-3 (11-24 10:20Z), msg-a-4 (11-24 11:10Z), and 1 more)") in body
+    assert "split off its zero-mutation half (rb-10835) or route it with a note" in body
+    parsed = lt.parse_trace(body)
+    assert parsed["rederived"] == "the note says the work left is a read"
+    first, _ = lt.compose(_ctx(named=[entry], declined=entry, prior=[]))
+    assert "REPEAT" not in first and "PREMISE" not in first                      # a first pass-over carries neither
 
 
 @pytest.mark.parametrize("row,expected", [
@@ -331,6 +440,15 @@ def test_read_board_tells_an_empty_read_from_an_unreadable_one():
     assert lt.read_board(Fake(board_out="garbage, not rows"), since, AGENT) is None
     rows = lt.read_board(Fake(board=[post(tags=["a"])]), since, AGENT)
     assert len(rows) == 1 and rows[0]["author"] == AGENT
+
+
+def test_read_board_filters_by_tag_only_when_asked():
+    fake = Fake(board=[])
+    lt.read_board(fake, NOW - timedelta(hours=24), AGENT, "pm-first-trace")
+    lt.read_board(fake, NOW - timedelta(minutes=15), AGENT)
+    tagged, plain = fake.calls[0][1], fake.calls[1][1]
+    assert tagged[tagged.index("--tag") + 1] == "pm-first-trace" and tagged[tagged.index("--since") + 1] == "2026-11-23T12:00:00"
+    assert "--tag" not in plain and plain[-1] == "--json"
 
 
 def test_read_goal_asks_for_the_cheap_projection_unless_told_otherwise():
@@ -600,7 +718,7 @@ def test_main_hold_exits_ten_only_for_a_held_claim(seat, fired, capsys):
 
 def _trace_args(**over):
     base = dict(goal="g-pick", verdict="", eligible="", why="", why_file=None, passed_over=None, dry_run=False,
-                allow_in_lane=False)
+                allow_in_lane=False, rederived=None)
     base.update(over)
     return argparse.Namespace(**base)
 
@@ -705,6 +823,102 @@ def test_a_trace_needs_a_goal_and_an_agent(holder):
     out, err, o, e = _lines()
     assert lt.run_trace(_trace_args(goal=None), AGENT, Fake(), NOW, out=o, err=e) == 2
     assert lt.run_trace(_trace_args(), None, Fake(), NOW, out=o, err=e) == 2
+
+
+# ---------------------------------------------------------------- the repeat pass-over ()
+
+def _repeat_fake(board, **extra):
+    lane = dict(goal("g-lane", "asp-10"), progress_note="n\n[appended:ruling-1124]", last_modified="2026-11-24T10:55:00")
+    return Fake(goals={"g-pick": goal("g-pick", "asp-99"), "g-lane": lane}, board=board, **extra)
+
+
+def test_a_repeat_pass_over_is_named_and_a_real_post_is_refused_without_a_rederived_premise(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(dry_run=True), AGENT, fake, NOW, out=o, err=e) == 0
+    text = "\n".join(out)
+    assert ("REPEAT PASS-OVER: g-lane is the scorer's top unclaimed lane goal and this is pass-over number 2 of it by agent-a "
+            "in the last 24 h (earlier: msg-agent-a-180 (11-24 09:00Z))") in text
+    assert "PREMISE RE-DERIVED (guard-4942): <required to post: --rederived>" in text
+    assert "a real post still needs: --verdict, --eligible, --why, --rederived" in text
+    out2, err2, o2, e2 = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, fake, NOW, out=o2, err=e2) == 2
+    assert len(err2) == 1 and "pass-over number 2" in err2[0] and "--rederived" in err2[0]
+    assert "newest note: [appended:ruling-1124]; record last modified 2026-11-24T10:55:00" in err2[0]
+    assert out2 == [] and "board-post.sh" not in fake.names()
+
+
+def test_a_repeat_with_its_premise_posts_the_premise_in_the_trace(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    args = _trace_args(verdict="V", eligible="1", why="w", rederived="  the note says the work left is a read; re-read the deposit  ")
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 0 and out == ["POSTED msg-new-1"]
+    stdin = [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
+    assert "REPEAT PASS-OVER: g-lane" in stdin
+    assert "PREMISE RE-DERIVED (guard-4942): the note says the work left is a read; re-read the deposit\n" in stdin
+    assert lt.parse_trace(stdin)["rederived"] == "the note says the work left is a read; re-read the deposit"
+
+
+def test_the_repeat_check_asks_the_board_for_this_agents_traces_of_the_last_24_hours(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([])
+    lt.run_trace(_trace_args(dry_run=True), AGENT, fake, NOW, out=_lines()[2], err=_lines()[3])
+    reads = [c[1] for c in fake.calls if c[0] == "board-read.sh"]
+    assert len(reads) == 1
+    cmd = reads[0]
+    assert cmd[cmd.index("--tag") + 1] == "pm-first-trace" and cmd[cmd.index("--author") + 1] == AGENT
+    assert cmd[cmd.index("--since") + 1] == "2026-11-23T12:00:00"
+
+
+def test_a_first_pass_over_needs_no_premise_and_a_third_still_needs_one(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    first = _repeat_fake([trace_post("g-lane", 60 * 30), trace_post("g-lane", 100, author="agent-b")])  # neither counts
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, first, NOW, out=o, err=e) == 0
+    stdin = [c for c in first.calls if c[0] == "board-post.sh"][0][2]
+    assert "REPEAT" not in stdin and "PREMISE" not in stdin
+    third = _repeat_fake([trace_post("g-lane", 200), trace_post("g-lane", 100)])
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, third, NOW, out=o, err=e) == 2
+    assert "pass-over number 3" in err[0] and "board-post.sh" not in third.names()
+
+
+def test_a_pass_over_that_is_not_a_decline_costs_no_board_read_and_asks_for_no_premise(holder):
+    write_verdict(holder, ["g-pick", "g-lane"])                                  # the lane goal is rank 2, not the scorer's top
+    fake = _repeat_fake([trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, fake, NOW, out=o, err=e) == 0
+    assert "board-read.sh" not in fake.names() and "REPEAT" not in [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
+    write_verdict(holder, ["g-lane", "g-pick"])
+    held = Fake(goals={"g-pick": goal("g-pick", "asp-99"), "g-lane": goal("g-lane", "asp-10", claimed_by="agent-b", status="in-progress")},
+                board=[trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, held, NOW, out=o, err=e) == 0
+    assert "board-read.sh" not in held.names()                                   # held by a partner: nothing was declined
+
+
+def test_the_repeat_check_never_blocks_the_post_and_says_when_it_did_not_run(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([], board_rc=1)
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, fake, NOW, out=o, err=e) == 0
+    stdin = [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
+    assert "REPEAT CHECK: not run (the coordination board read failed), so whether this is a repeat pass-over of g-lane is not known from here." in stdin
+    assert "PREMISE" not in stdin
+
+
+def test_an_unexpected_error_in_the_repeat_check_never_blocks_the_post(holder, monkeypatch):
+    write_verdict(holder, ["g-lane", "g-pick"])
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(lt, "prior_declines", boom)
+    fake = _repeat_fake([])
+    out, err, o, e = _lines()
+    assert lt.run_trace(_trace_args(verdict="V", eligible="1", why="w"), AGENT, fake, NOW, out=o, err=e) == 0
+    assert "REPEAT CHECK: not run (RuntimeError: boom)" in [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
 
 
 # --------------------------------------------------------------------- wiring

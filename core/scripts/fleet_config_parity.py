@@ -225,9 +225,41 @@ fi
 # (team-state-update.sh has no CLI fallback) — which is possible only on own-cloud.
 # This does NOT blind the check to the real failure: a genuinely local-only daemon
 # logs "<unset->local>", normalised to "local" by the reader and flagged as drift.
-RL="$(grep -h 'resolved STORAGE_BACKEND=' "$R"/mind_api/state/*.log 2>/dev/null | tail -1)"
-if [ -n "$RL" ]; then
+# : read the PERSISTED declaration first. The daemon writes
+# daemon-declaration.env at every start (mind_api/src/lifecycle.py
+# write_declaration); cap_log_file never touches it, so it survives the spawn.log
+# truncation that drops the logline below. Measured on a peer box 2026-12-09:
+# spawn.log 9.8 MB, 95%% sync tripwire WARNs (~12 lines/min), logline at line
+# 10788 of 11729 — the NEXT cap past 2000 kept lines drops it and the checker
+# reads resolved-nolog, filing a FALSE drift goal. The state file is the primary
+# source; the log grep stays as the fallback for daemons that started before the
+# emitter landed (backward compat — no restart required to upgrade the checker).
+DECL="$R/mind_api/state/daemon-declaration.env"
+RL=""
+SRC=""
+if [ -r "$DECL" ] && grep -q '^STORAGE_BACKEND=' "$DECL" 2>/dev/null; then
+  SRC=statefile
+  for K in STORAGE_BACKEND ENVIRONMENT_ID MACHINE_ID; do
+    say "logline_$K" "$(grep -m1 "^$K=" "$DECL" 2>/dev/null | cut -d= -f2-)"
+  done
+else
+  RL="$(grep -h 'resolved STORAGE_BACKEND=' "$R"/mind_api/state/*.log 2>/dev/null | tail -1)"
+  [ -n "$RL" ] && SRC=logline
+fi
+# Single emitter for the two observability fields (): the statefile and
+# logline arms both feed the SAME `logline_*` / daemon_logline_readable fields, so
+# they MUST NOT each emit them — _parse_collector keeps the LAST value per key, and
+# a statefile branch that emitted `readable yes` followed by the log block's
+# `readable no` (RL empty on that path) made the statefile arm read NO. SRC is the
+# single source of truth; absent when neither file nor log tail carried a
+# declaration (the pre-fix daemon on a node with no readable log).
+if [ -n "$SRC" ]; then
   say daemon_logline_readable yes
+  say declaration_source "$SRC"
+else
+  say daemon_logline_readable no
+fi
+if [ -n "$RL" ]; then
   # NOTE: this whole collector is a %%-format template (_COLLECTOR %% {...}), so a
   # literal percent MUST be doubled — including inside COMMENTS like this one,
   # which is how this very line first broke the template. A single percent
@@ -288,8 +320,6 @@ if [ -n "$RL" ]; then
   # Empty here on a daemon that started before the emitter landed, which falls
   # through to the old environ read — no regression, self-heals on next restart.
   say logline_MACHINE_ID "$(printf '%%s\n' "$RL" | sed -n 's/.*MACHINE_ID=\([^ ]*\).*/\1/p')"
-else
-  say daemon_logline_readable no
 fi
 # file-side values for the same three, to expose file-vs-daemon disagreement
 if [ -r "$R/.env.local" ]; then
@@ -1450,6 +1480,13 @@ def run(nodes_filter=None, want_json=False, file_investigate=False, strict=False
                 # and `machine_id_arm` says which arm that was. ( ITEM A)
                 "machine_id_resolved": _daemon_lane(fields, "MACHINE_ID")[0],
                 "machine_id_arm": _daemon_lane(fields, "MACHINE_ID")[1],
+                # Which SOURCE supplied the daemon declaration (): the
+                # persisted daemon-declaration.env state file, the spawn.log logline,
+                # or absent. Emitted by the collector; consumed here so the --json
+                # report says WHERE the value came from, not merely that a value was
+                # found. `absent` is the pre-fix daemon (no emitter) with no readable
+                # log tail either — the one case that still falls to resolved-nolog.
+                "declaration_source": fields.get("declaration_source") or "absent",
                 "storage_backend_cli": fields.get("cli_STORAGE_BACKEND"),
                 "environment_id_cli": fields.get("cli_ENVIRONMENT_ID"),
                 "machine_id_cli": fields.get("cli_MACHINE_ID"),

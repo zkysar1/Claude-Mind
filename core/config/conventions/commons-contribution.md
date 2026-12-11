@@ -96,7 +96,7 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    and hyphens and names nothing internal: no agent name, redaction, private term, record id or
    world id, even as one part. A tag holds only letters and hyphens (two to 28 of them), so a private
    term of two or more words and the world's own id are met in any spelling (`Willow Hollow` also
-   drops `willow-hollow` and `willowhollow`). A developer-tool lesson keeps NONE of its entry's own
+   drops `willow-hollow` and `willowhollow`, and `Rosie's Bakery` drops `rosies-bakery`). A developer-tool lesson keeps NONE of its entry's own
    tags: its tags are the topic words of rule 6 that its category, tags and title reach, and its
    audience tag. Its tags are public beside its signature, and an entry's tags are the words of
    the world that wrote it, so a skill name or an internal label passes every check above (a dry
@@ -106,12 +106,17 @@ bash core/scripts/commons-lane.sh arm --agent NAME (--never-leave-category C | -
    same text (refused as `residual:SECRET`; the ledger names the kind, never what matched), plus
    the lane's own residual checks: an internal id, an agent name, a credential shape, a config
    `private_terms` entry, an at-sign followed by a host under the host rule's known suffixes (`residual:AT_DOMAIN`; it refuses a bare domain that cleaning left, or an address no rule above could read, and a host under an unlisted suffix is as unseen here as it is by the host rule), and the world's own id (`residual:WORLD_ID`; the lane always holds it, so it needs no
-   config). The id and a `private_terms` entry of two or more words are met in any spelling and case (hyphens,
-   underscores, spaces, line breaks or nothing between the words), and in a text as a whole token, like a
-   one-word term: `Maple Hollow Homes` is not `Maple Hollow Home`. That look skips the two fields the lane
+   config). The id and a `private_terms` entry of two or more words are met in any spelling and case: the marks
+   between and around the words are no part of the name (hyphens, underscores, spaces, line breaks, an apostrophe in
+   either form, U+0027 or U+2019, a quotation mark, a full stop, a symbol, an emoji, or nothing at all), so
+   `Rosie's Bakery` is also `Rosies Bakery` and `rosie's-bakery`, and `Willow Hollow` followed by an emoji is also the
+   plain `Willow Hollow` (measured in g-374-16919). In a text the name is met as a whole token, like a one-word term:
+   `Maple Hollow Homes` is not `Maple Hollow Home`. A term that is one word once its marks are set aside, such as `C++`, is no name in this
+   sense: it is matched as typed, like any one-word term. That look skips the two fields the lane
    makes from nothing of the lesson, the signature and the contributor id, so a world named `mind` does not
    refuse every lesson. The look does not meet a part of a name, a plural of it in a text, a lookalike spelling (a
-   letter of another script, an accent), or a name the lane was not given. A world whose id is one common word
+   letter of another script, an accent, or a mark that Unicode counts as a letter, such as the modifier letter apostrophe
+   U+02BC, which is part of its word: declare that spelling too), or a name the lane was not given. A world whose id is one common word
    refuses every lesson that uses the word and drops every tag that holds it, and has no way round that: the lane
    cannot tell the id from the word. Any hit refuses the entry. A credential in the SOURCE refuses it before cleaning
    (`secret_in_source`), and the credential is never written to the ledger. So does an entry whose lesson,

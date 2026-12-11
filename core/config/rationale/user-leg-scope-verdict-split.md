@@ -93,6 +93,94 @@ the marker, stays an ordinary goal. `question` is outside `_ACTIONABLE_VERDICTS`
 never a finding, and an older hand-recorded refusal row on a question goal is inert. Reclaiming a
 question is lane Q, not this lane.
 
+## The vocabulary extension (g-115-13450, 2026-12-08)
+
+`VALID_USER_LEG_SCOPES` grew from 9 to 18 values. Why these nine, the candidates
+left out, and what the change was measured not to move.
+
+**What the census read.** The live queue (1,578 non-terminal goals in the world and
+agent queues, read whole with `aspirations-query.sh --goal-status <s> --full` for each
+non-terminal status: pending 544, in-progress 24, blocked 0, candidate 1,009,
+decomposed 1; a first pass read only the first three and missed `candidate` and
+`decomposed`, which the query's own refusal lists among the valid statuses) held 18
+goals carrying `user`, all pending; the two statuses added held none. Eight declare a
+scope, all inside the old nine values. Across every status 13 goals carry a
+`user_leg_scope` at all: twelve non-terminal ones inside the old nine (the eight, plus
+g-363-140, g-374-1194, g-374-1256 and g-350-433, none of which carries `user`) and one
+completed goal, g-385-04, whose value is a sentence ("turn the DEV sequencer seat off
+for the trial window and back on after it"), not a kind of leg. No non-terminal goal
+carries a scope outside the old nine (`scope-unrecognized` 0). Ten carry no
+`user_leg_scope` field at all (`audit-user-to-agent.py --output
+json` drop lane: deliberate 4, keep 3, question 1, undeclared 10). The ten are the
+same defect seen from the writer's side: the write path refuses a word outside the
+set (guard-6104), so a leg that no value names is left blank instead of declared.
+By my reading of each description, seven of the ten name a leg that one of the new
+values names and no old value does: g-353-13653, g-363-403 and g-374-16903 (the
+owner's direction, floor or choice of owner), g-363-400 (a per-send yes), g-374-2936
+(an admin flag only the owner sets), g-115-16734 and g-378-17628 (an act on the
+owner's own machine). Three I could not place without a judgment that belongs to the
+goal's owner (g-363-404, g-374-2908, g-374-2942). None was backfilled here: keying a
+goal is its owner's act, and a leg flattened to the nearest word was once recommended
+for DROP of the user (g-115-4817: a permission gate keyed `commit`).
+
+**Where the nine come from.** The production deployment's 2026-09-17 census, copied
+into g-115-13450's description, listed ten consultancy-style scopes on 13 live goals
+with a proposed class for each. It is twelve weeks old and was NOT re-measured: no
+read path reaches that deployment's goal store from here (peer retrieval reads
+knowledge, not queues). Four of the nine are corroborated by this world's queue today
+(`strategic-direction`, `submission-approval`, `user-account-edit`,
+`workstation-and-network-configuration`); five rest on the dated census alone
+(`pricing-decision`, `product-positioning-decision`, `third-party-console-login`,
+`repo-write-approval`, `standing-stand-down`) and are the first to question if a later
+census finds no goal carrying them. The class of each is the one the description
+proposed; the old nine keep the class they always had (not in DECISION_LIKE_SCOPES
+meant not decision-like), now written down.
+
+| value | class | why |
+|---|---|---|
+| `pricing-decision` | decision-like | a price or credit the principal sets: judgment is the deliverable |
+| `product-positioning-decision` | decision-like | what the product claims to be: judgment |
+| `strategic-direction` | decision-like | the principal's direction or floor; the name holds no decision, approval or grant, so only the explicit membership surfaces it |
+| `submission-approval` | decision-like | a yes before an outbound artifact leaves |
+| `third-party-console-login` | mechanical | hands in someone else's console |
+| `workstation-and-network-configuration` | mechanical | an act on the principal's own machine or network |
+| `user-account-edit` | mechanical | an edit to an account that only the principal may make |
+| `repo-write-approval` | mechanical | a permission on a repository: hands, though the name says approval, so `is_decision_like` reads the class first for a recognized value |
+| `standing-stand-down` | posture | an owner stance already decided; listing it as a question re-asks a settled one |
+
+Posture has no routing consumer yet: /open-questions renders it like any non-decision
+scope. The class is recorded so a router can be written against data.
+
+**Left out, with the reason.** `principal-judgment-and-external-registration` (decision-like
+in the description) is two acts joined by "and". Its registration half is
+`principal-identity` (a filing made under the principal's identity), already in the set and
+already decision-like; its judgment half names no act, because every decision-like value
+is a judgment. A closed vocabulary lists kinds of human leg, and a goal that needs two
+kinds is two legs. If the carrying goal is still open at the production deployment, its
+owner can re-key it to `principal-identity` or split it; a later census naming one act
+for the judgment half can add that token. `outreach-send-approval` (proposed 2026-09-16,
+no carrier at the census) is not added: it is the same act as `submission-approval`, a yes
+before an outbound artifact leaves, and a second spelling would split one kind across two
+grant keys. Not covered either: approving a foreign-world goal before it runs (the injection
+stamp, tree node `user-leg-scope-unfittable-populations`); 0 `g-xw-*` goals are open
+today, so no live goal is waiting on it.
+
+**What reads the set, and what moved.** (1) The write gates (`_validate_goal`, the CLI and
+daemon update paths) now accept the nine and still refuse every other word; the daemon imports
+the gate module's copy at module load, so a running daemon holds the old set until it
+restarts. (2) `DEFER_SCOPES` and the `user-leg` and `grant` lanes of `gates/defer_scope.py`
+import the set and grew 19 to 28 and 9 to 18; `classify` returns a token only through its
+recognition patterns, none of the nine has one, so no free text classifies differently.
+(3) `audit-user-to-agent.py` keys a grant when its head carries a vocabulary token as a whole
+word: run before and after on the live queue and grants table, the keyed scopes, the 33
+unkeyed grants and the promote lane read identically, and no verdict changed (the drop
+lane read 18 goals then 17 because g-374-2908 moved from pending to in-progress between
+the two runs). (4) `is_decision_like` now reads the class first: a recognized value is
+never promoted by the free-text substring heuristic, which applies to values outside the
+vocabulary only. A 48-case table (16 scopes by 3 titles) read the same before and after
+except `strategic-direction` with a non-decision title, which flipped to decision-like, as
+intended.
+
 ## Cross-references
 
 - `guard-295` — a gate/monitor decision label is a claim a consumer acts on literally
@@ -102,3 +190,5 @@ question is lane Q, not this lane.
 - `core/scripts/gates/user_leg_scope.py` — `VALID_USER_LEG_SCOPES` + its SYNC OBLIGATION
 - `guard-6943` — a new branch in a verdict chain has exactly one correct slot (the `question` verdict's)
 - `core/scripts/tests/test_audit_user_to_agent_drop_lane.py` — the two pinning tests
+- `core/scripts/tests/test_user_leg_scope_classification.py` — one class per recognized value, and the name-versus-class case
+- `g-115-4817` — the skipped design Idea whose note measured a flattened key recommending a wrong DROP

@@ -2582,6 +2582,30 @@ def load_experiences(categories, depth, read_only=False, goal_match=None):
     if not EXP_PATH:
         return []
     records = read_jsonl(EXP_PATH)
+
+    #  (shape (b) of ): widen the READ to the archive as
+    # a READ-ONLY tail-fill. The archive path is DERIVED from EXP_PATH at CALL
+    # time (guard-130): the daemon twin re-binds _r.EXP_PATH per request and
+    # calls this function, so a derived path follows the re-bind for free and
+    # cannot read the wrong agent's archive; a second module-level constant
+    # would need its own re-bind line. Every archive record carries
+    # archived:true (measured 2026-12-07: 1623/1623 in alpha's archive), so
+    # they are matched in a SECOND loop below with the archived check
+    # exempted for archive-sourced records ONLY — the check still guards the
+    # live file against mid-sweep archived records. Retired records are
+    # SKIPPED ( contract, experience.md § Retiring a Record): a
+    # record carrying retired_reason was taken out of service by
+    # experience-retire.sh, and serving it as tail-fill would undo the retire.
+    # Read-only in every sense: the bump below is _locked_bump_jsonl(EXP_PATH,
+    # ...) — a hardcoded LIVE path that no-ops on ids absent from it — so an
+    # archive record can never be written (shape (c) was rejected: never
+    # re-arm the one-way door, guard-731).
+    archive_path = EXP_PATH.with_name("experience-archive.jsonl")
+    archive_records = []
+    if archive_path.is_file():
+        archive_records = [r for r in read_jsonl(archive_path)
+                           if not r.get("retired_reason")]
+
     limit = EXP_LIMITS.get(depth, 5)
 
     # Filter by any category match + not archived.
@@ -2625,6 +2649,29 @@ def load_experiences(categories, depth, read_only=False, goal_match=None):
         reverse=True,
     )
 
+    # : TAIL-FILL from the archive. The sort above is stable and
+    # archive records carry retrieval_count==0 (measured 273/283 at decision
+    # time; the sort key is the live count either way), so archive records
+    # land BELOW every live record that matched and can never displace a
+    # proven one — they only fill the remainder when matching is thin. The
+    # archived check is exempted for archive-sourced records ONLY (they all
+    # carry archived:true — the file IS the archive); the check above still
+    # guards the live file. retired_reason records were already dropped at
+    # read (). Ids already taken from the live file are skipped so
+    # a record that exists in both files is returned exactly once.
+    if archive_records:
+        taken = {r.get("id") for r in matching}
+        archive_matching = [r for r in archive_records
+                            if r.get("id") not in taken
+                            and _entry_matches(r, categories)]
+        archive_matching.sort(
+            key=lambda r: safe_num(
+                (r.get("retrieval_stats") or {}).get("retrieval_count", 0), 0.0,
+                rid=r.get("id", ""), field="retrieval_stats.retrieval_count"),
+            reverse=True,
+        )
+        matching = matching + archive_matching
+
     selected = matching[:limit]
 
     # : a recurring goal's runs are categorized by each run's topic,
@@ -2637,10 +2684,18 @@ def load_experiences(categories, depth, read_only=False, goal_match=None):
     # returned. `created` is script-stamped ISO text, so it sorts as text.
     if goal_match is not None:
         taken = {r.get("id") for r in selected}
+        # : the own-records union reaches the archive too — the
+        # goal's OWN history is exactly what this lane exists for, whatever
+        # age its records have. The live `archived` check stays for the live
+        # file; archive_records already carries no retired_reason records
+        # (dropped at read) and its records are all archive-sourced.
         own = [r for r in records
                if not r.get("archived", False)
                and r.get("id") not in taken
                and goal_match(r)]
+        own += [r for r in archive_records
+                if r.get("id") not in taken
+                and goal_match(r)]
         own.sort(key=lambda r: str(r.get("created") or ""), reverse=True)
         selected = own[:limit] + selected
 

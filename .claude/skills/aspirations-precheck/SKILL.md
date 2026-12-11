@@ -138,6 +138,7 @@ Every row is DISPATCHED by `iteration-open.sh`; Invocation is its FALLBACK for a
 | 0.5b.21 | hardcoded-scope-audit | deferrable | `source core/scripts/_paths.sh && py -3 core/scripts/hardcoded-scope-audit.py --json` (the `source` is load-bearing) |
 | 0.5b.22 | closed-against-own-note-check | deferrable | `bash core/scripts/closed-against-own-note-check.sh --min-confidence high` (report-only BY DESIGN — no --apply path exists and none may be added: a wrong auto-close is not cheap. HIGH tier only — medium precision is ~50% because "reopened" fires on ordinary prose. `--json`, NOT `--output json`) |
 | 0.5b.23 | abandoned-claim-check | deferrable | `bash core/scripts/abandoned-claim-check.sh --apply` (`.sh` REQUIRED, guard-3864: only it reads AUTHORITATIVELY. RELEASABLE rows only) |
+| 0.5b.24 | detector-audit-resolution-sweep | deferrable | `bash core/scripts/detector-audit-resolution-sweep.sh --apply --output json` (not yet dispatched by iteration-open) |
 | 0.5c | recurring-precondition-sweep | deferrable | `py -3 core/scripts/recurring-precondition-sweep.py` (.py ONLY — no .sh wrapper exists) |
 | 0.5c.1 | recurring-starvation-check | medium | `bash core/scripts/recurring-starvation-check.sh --apply --max-file 1` |
 | 0.5e | fresh-eyes-cadence | deferrable | checked inside `bash core/scripts/precheck-cadence-battery.sh` (Phase 0.5e Cadence Battery) — do NOT meter-check or invoke separately |

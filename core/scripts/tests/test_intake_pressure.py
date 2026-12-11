@@ -383,6 +383,12 @@ def test_current_state_never_raises(tmp_path, monkeypatch):
         "state": "normal", "reason": "pressure read raised RuntimeError"}
 
 
+def test_a_valid_reading_hands_its_completion_rate_to_the_consumer(tmp_path):
+    """groom.flow_cap sizes the promote budget from this rate (owner 2026-12-09)."""
+    _put(tmp_path, _reading(state="normal", completions_per_day=70.0))
+    assert ip.current_state(tmp_path, CFG, NOW)["completions_per_day"] == 70.0
+
+
 def test_a_failed_refresh_still_reads_the_local_copy_and_says_so(tmp_path, monkeypatch):
     """The copy's own computed_at still bounds how old a reading can be obeyed."""
     import storage_backend

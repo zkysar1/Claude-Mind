@@ -400,6 +400,8 @@ def cmd_copy(args) -> int:
         whose cost is OBJECT COUNT. That is a 20x error, and it lands inside a
         cutover window with the fleet stopped. Concurrency is what reconciles
         them: at 32 workers the same copy is ~7 min.
+        [UNVERIFIED -- predates the citation convention (2026-11); the source
+        snapshot is not in the repo. Tagged during the g-374-1877 verify pass.]
 
         botocore clients are thread-safe, so both sides share one client."""
         key, size = obj["Key"], int(obj["Size"])
@@ -570,7 +572,9 @@ def _deep_md5(backend, bucket: str, key: str) -> tuple[str, str]:
     manifest row by the caller: on a LIVE store an object can change between the
     enumeration and this read, and then the md5 describes a version the manifest
     never listed -- that is churn, not a mismatch (measured 2026-09-11: a
-    transcript grew 65.25 -> 68.48 MB between the snapshot and the read)."""
+    transcript grew 65.25 -> 68.48 MB between the snapshot and the read).
+    [UNVERIFIED -- predates the citation convention (2026-11); the source
+    snapshot is not in the repo. Tagged during the g-374-1877 verify pass.]"""
     h = hashlib.md5()
     resp = backend.s3.get_object(Bucket=bucket, Key=key)
     body = resp["Body"]

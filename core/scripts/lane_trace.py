@@ -45,6 +45,15 @@ left no probe row, and the advisory prints after the write):
       same claim run again after the post goes through. Exits 0 for every other claimant and pick, with
       --override-reason (recorded as a gate override), and, with one WARN line, when a source it needs is
       unreadable: only exit 10 refuses.
+
+REPEAT PASS-OVER (g-391-46). Each lane goal the trace passes over carries the marker of its newest progress-note block
+and when its record last changed, so a reader can set the premise of a pass-over against the goal's own newest note
+(g-391-46: a loop passed one lane goal over six times while its newest note had refuted the premise). A DECLINE is
+the scorer's top lane goal passed over while nobody held it. A decline of a goal this agent already declined in a trace of
+the last 24 h is a REPEAT: the trace says so, names the earlier traces and carries the premise re-derived (guard-4942),
+and a real post REFUSES without --rederived. Then the goal is taken, its zero-mutation half split off (rb-10835) or it is
+routed with a note. parse_trace() is the one reader of the lines compose() prints: heartbeat-flags.py (flag C) counts the
+declines per goal with it.
 """
 from __future__ import annotations
 
@@ -81,6 +90,18 @@ HOLD_REF = "g-353-13607"
 HOLD_GATE_ID = "pm-first-claim-hold"
 HOLD_TRACE_MINUTES = 120      # the window the outcome measure counts a trace in before a claim
 HELD_RC = 10                  # the claim wrapper refuses on this code alone: a crash (1) or bad usage (2) claims
+DECLINE_WINDOW_H = 24         # the window in which a second pass-over of one goal is a repeat ()
+REPEAT_REF = "g-391-46"
+REDERIVED_LABEL = "PREMISE RE-DERIVED (guard-4942): "
+# The grammar goal-field-append.py writes: every note block ends with a line [appended:<marker>] (goal-note-tail.py reads it too).
+NOTE_MARKER_RE = re.compile(r"^\[appended:([^\]\n]+)\]\s*$", re.M)
+# The two lines compose() prints for a passed-over lane goal. The title is clipped text that may hold quotes and brackets,
+# so the first line is matched from its tail group.
+PASSED_RE = re.compile(
+    r'^- (?P<id>g-[\w-]+) "(?P<title>.*)" \((?P<asp>[^(),]*), '
+    r'(?:scorer rank (?P<rank>\d+), score (?P<score>[^,()]*)|named by the caller), '
+    r'(?P<hold>unclaimed \([^)]*\)|held by [^)]+)\)\s*$')
+NOTE_LINE_RE = re.compile(r"^ {4}newest note: (?:\[appended:(?P<marker>[^\]\n]+)\]|none)")
 
 
 class LaneTraceError(Exception):
@@ -154,12 +175,25 @@ def read_focus(run=_run):
     return _focus_scope.parse(text)
 
 
+def newest_note(text):
+    """-> (marker, tail) of a goal note: the marker of its newest [appended:<marker>] block ('' when it has none) and
+    whether text follows that marker, or, with no marker, whether the note has any text at all."""
+    text = str(text or "")
+    last = None
+    for last in NOTE_MARKER_RE.finditer(text):
+        pass
+    if last is None:
+        return "", bool(text.strip())
+    return last.group(1), bool(text[last.end():].strip())
+
+
 def _norm_goal(row):
     if not isinstance(row, dict):
         return None
     gid = row.get("id") or row.get("goal_id")
     if not gid:
         return None
+    marker, tail = newest_note(row.get("progress_note"))
     return {
         "id": str(gid),
         "title": str(row.get("title") or ""),
@@ -169,6 +203,9 @@ def _norm_goal(row):
         "status": str(row.get("status") or ""),
         "claimed_by": str(row.get("claimed_by") or ""),
         "claimed_at": str(row.get("claimed_at") or ""),
+        "marker": marker,
+        "note_tail": tail,
+        "modified": str(row.get("last_modified") or ""),
     }
 
 
@@ -217,11 +254,14 @@ def inert_pool(verdict):
                for t in texts or [])
 
 
-def read_board(run, since, author):
-    """-> the author's coordination-board rows since 'since', or None when the read FAILED.
-    An empty read is rc 0 with no output; output that parses to no row is unreadable, not empty."""
-    rc, out, _ = run(bash_cmd(_script("board-read.sh"), "--channel", CHANNEL,
-                              "--since", since.strftime("%Y-%m-%dT%H:%M:%S"), "--author", author, "--json"))
+def read_board(run, since, author, tag=None):
+    """-> the author's coordination-board rows since 'since' (only those carrying 'tag' when given), or None when the
+    read FAILED. An empty read is rc 0 with no output; output that parses to no row is unreadable, not empty."""
+    cmd = bash_cmd(_script("board-read.sh"), "--channel", CHANNEL,
+                   "--since", since.strftime("%Y-%m-%dT%H:%M:%S"), "--author", author)
+    if tag:
+        cmd += ["--tag", tag]
+    rc, out, _ = run(cmd + ["--json"])
     if rc != 0:
         return None
     rows = []
@@ -282,6 +322,88 @@ def holder_text(g, agent):
     if g["claimed_by"] and g["status"] == "in-progress":
         return "held by this agent" if g["claimed_by"] == agent else "held by %s" % g["claimed_by"]
     return "unclaimed (%s)" % (g["status"] or "status unknown")
+
+
+def is_decline(rank, holder):
+    """A lane goal line of a trace is a DECLINE when it is the scorer's top (rank 1) and nobody holds it ().
+    The lower ranks are listed in nearly every trace (measured on 183 traces of 2026-12-06 to 12-09: three lane goals sat
+    at ranks 2 to 4 in all of them), and a goal a partner holds could not have been taken."""
+    return rank == 1 and str(holder).startswith("unclaimed")
+
+
+def parse_trace(text):
+    """-> {"passed": [...], "unparsed": [...], "rederived": str} read back from a trace body: one dict per lane goal line
+    (id, title, asp, rank or None, score, hold, marker), the '- ' lines of that section that matched no format, and the
+    premise of a repeat. compose() prints these lines and this is their one reader, shared with heartbeat-flags.py."""
+    passed, unparsed, rederived, inside = [], [], "", False
+    for line in str(text or "").splitlines():
+        if line.startswith(REDERIVED_LABEL):
+            rederived = line[len(REDERIVED_LABEL):].strip()
+        if line.startswith("LANE GOALS PASSED OVER"):
+            inside = True
+            continue
+        if not inside:
+            continue
+        m, n = PASSED_RE.match(line), NOTE_LINE_RE.match(line)
+        if m:
+            passed.append(dict(m.groupdict(), rank=int(m.group("rank")) if m.group("rank") else None, marker=""))
+        elif n and passed:
+            passed[-1]["marker"] = n.group("marker") or ""
+        elif line.startswith("- "):
+            unparsed.append(line)
+        elif line.strip() and not line.startswith(" "):
+            inside = False
+    return {"passed": passed, "unparsed": unparsed, "rederived": rederived}
+
+
+def decline_of(parsed):
+    """The lane goal line of a parse_trace() result that is a DECLINE, or None."""
+    return next((e for e in parsed["passed"] if is_decline(e["rank"], e["hold"])), None)
+
+
+def prior_declines(rows, goal_id, agent, now):
+    """-> [(post id, time)] of this agent's traces from the last DECLINE_WINDOW_H hours that declined goal_id, oldest first."""
+    lo, out = now - timedelta(hours=DECLINE_WINDOW_H), []
+    for r in rows:
+        if r.get("author") != agent or TRACE_TAG not in _as_list(r.get("tags")) or not _in_window(r, lo, now):
+            continue
+        hit = decline_of(parse_trace(r.get("text")))
+        if hit and hit["id"] == goal_id:
+            out.append((str(r.get("id") or "?"), _parse_ts(r.get("timestamp"))))
+    return sorted(out, key=lambda t: t[1])
+
+
+def note_line(g, now):
+    """The line under a passed-over lane goal: the marker of its newest progress-note block and when its record last
+    changed. The record keeps no time per note, so the time is the record's own last_modified, named as that."""
+    marker, tail = g.get("marker") or "", g.get("note_tail")
+    if marker:
+        note = "[appended:%s]%s" % (marker, " then unmarked text" if tail else "")
+    else:
+        note = "none (progress_note has unmarked text)" if tail else "none (progress_note empty)"
+    changed = _parse_ts(g.get("modified"))
+    when = ("record last modified %s (%d min before this trace)"
+            % (g["modified"], max(0, int((now - changed).total_seconds() // 60))) if changed
+            else "record last modified unknown")
+    return "    newest note: %s; %s" % (note, when)
+
+
+def repeat_lines(g, prior, agent, rederived, note):
+    """-> the lines about the scorer's top lane goal g that a trace passes over unclaimed: none for a first pass-over,
+    the repeat statement and the premise line for a repeat, one line saying so when the repeat check did not run."""
+    if note:
+        return ["REPEAT CHECK: not run (%s), so whether this is a repeat pass-over of %s is not known from here."
+                % (note, g["id"])]
+    if not prior:
+        return []
+    earlier = ", ".join("%s (%s)" % (pid, ts.strftime("%m-%d %H:%MZ")) for pid, ts in prior[-3:])
+    more = ", and %d more" % (len(prior) - 3) if len(prior) > 3 else ""
+    return [
+        "REPEAT PASS-OVER: %s is the scorer's top unclaimed lane goal and this is pass-over number %d of it by %s in the "
+        "last %d h (earlier: %s%s). The rule (%s): re-derive the premise (guard-4942), then take the goal, split off its "
+        "zero-mutation half (rb-10835) or route it with a note; heartbeat-flags.py flags a third pass-over."
+        % (g["id"], len(prior) + 1, agent, DECLINE_WINDOW_H, earlier, more, REPEAT_REF),
+        REDERIVED_LABEL + (rederived or "<required to post: --rederived>")]
 
 
 def passed_over(pick_id, verdict, details, lanes, scope, named_ids=()):
@@ -351,6 +473,7 @@ def compose(ctx):
         for g in named:
             where = ("scorer rank %s, score %s" % (g["rank"], g["score"])) if g["rank"] else "named by the caller"
             lines.append('- %s "%s" (%s, %s, %s)' % (g["id"], _clip(g["title"], 90), g["asp"], where, holder_text(g, agent)))
+            lines.append(note_line(g, now))
     elif verdict is None:
         lines.append("LANE GOALS PASSED OVER: none named (no scorer verdict, and the caller named none).")
     else:
@@ -361,6 +484,9 @@ def compose(ctx):
         lines.append("NOT READ (record unreadable, lane membership unknown): %s." % ", ".join(unread))
     if not_lane:
         lines.append("NAMED BY THE CALLER BUT NOT IN A BOOSTED LANE: %s." % ", ".join(not_lane))
+    if ctx.get("declined") is not None:
+        lines.extend(repeat_lines(ctx["declined"], ctx.get("prior") or [], agent, ctx.get("rederived") or "",
+                                  ctx.get("repeat_note") or ""))
     banners = (verdict or {}).get("banners") or {}
     for key, label in (("lane_pin", "LANE PIN"), ("strategic_focus", "STRATEGIC-FOCUS BANNER")):
         texts = banners.get(key) if isinstance(banners, dict) else None
@@ -576,6 +702,18 @@ def run_trace(args, agent, run, now, out=print, err=None):
             for gid, g in zip(ids, pool.map(lambda i: read_goal(i, run), ids)):
                 details[gid] = g
     named, unread, not_lane = passed_over(args.goal, verdict, details, lanes, scope, named_ids)
+    declined = next((g for g in named if is_decline(g["rank"], holder_text(g, agent))), None)
+    prior, repeat_note = [], ""
+    if declined is not None:
+        try:
+            rows = read_board(run, now - timedelta(hours=DECLINE_WINDOW_H), agent, TRACE_TAG)
+            if rows is None:
+                repeat_note = "the coordination board read failed"
+            else:
+                prior = prior_declines(rows, declined["id"], agent, now)
+        except Exception as exc:  # noqa: BLE001 - the repeat check informs the post and must never block it
+            repeat_note = "%s: %s" % (type(exc).__name__, _clip(exc, 120))
+    rederived = (args.rederived or "").strip()
     eligible = (args.eligible or "").strip()
     if eligible:
         eligible += " (stated by the caller; this call does not count lane goals)"
@@ -585,9 +723,12 @@ def run_trace(args, agent, run, now, out=print, err=None):
     outside = is_outside(pick, lanes, scope)
     ctx = {"pick": pick, "agent": agent, "now": now, "verdict": verdict, "verdict_path": vpath, "lanes": lanes,
            "scope": scope, "outside": outside, "named": named, "unread": unread, "not_lane": not_lane, "eligible": eligible,
-           "verdict_text": (args.verdict or "").strip(), "why": why}
+           "verdict_text": (args.verdict or "").strip(), "why": why,
+           "declined": declined, "prior": prior, "repeat_note": repeat_note, "rederived": rederived}
     body, tags = compose(ctx)
     missing = [flag for flag, val in (("--verdict", ctx["verdict_text"]), ("--eligible", eligible), ("--why", why)) if not val]
+    if prior and not rederived:
+        missing.append("--rederived")
     why_not = ("no strategic_focus lane is named" if not lanes else "%s is inside the boosted lanes" % args.goal)
     if args.dry_run:
         out("[lane-trace] DRY RUN: nothing posted.")
@@ -601,8 +742,16 @@ def run_trace(args, agent, run, now, out=print, err=None):
             out("[lane-trace] %s, so no trace is owed; a real post needs --allow-in-lane" % why_not)
         return 0
     if missing:
-        err("[lane-trace] REFUSED: the rule asks the post to name the verdict, the eligible count and the reason; "
-            "missing: %s (run with --dry-run to read the rest first)" % ", ".join(missing))
+        base = [m for m in missing if m != "--rederived"]
+        if base:
+            err("[lane-trace] REFUSED: the rule asks the post to name the verdict, the eligible count and the reason; "
+                "missing: %s (run with --dry-run to read the rest first)" % ", ".join(base))
+        if "--rederived" in missing:
+            err("[lane-trace] REFUSED: %s is the scorer's top unclaimed lane goal and this trace would be its pass-over "
+                "number %d by %s in the last %d h. A repeat names the premise re-derived (guard-4942): what the goal's "
+                "newest note says now and what was re-measured since (%s). Pass --rederived \"<premise>\", then take the "
+                "goal, split off its zero-mutation half (rb-10835) or route it with a note (goal-field-append.sh)."
+                % (declined["id"], len(prior) + 1, agent, DECLINE_WINDOW_H, note_line(declined, now).strip()))
         return 2
     if not outside and not args.allow_in_lane:
         err("[lane-trace] REFUSED: %s, so no trace is owed (--allow-in-lane posts one anyway)" % why_not)
@@ -626,6 +775,8 @@ def main(argv=None, run=_run):
     ap.add_argument("--eligible", help="the eligible lane goal count, as measured by the caller")
     ap.add_argument("--why", help="why this unit goes first")
     ap.add_argument("--why-file", help="read --why from a file")
+    ap.add_argument("--rederived", help="a repeat pass-over of the scorer's top lane goal: the premise re-derived (guard-4942), "
+                    "what the goal's newest note says now and what was re-measured since")
     ap.add_argument("--passed-over", help="comma-separated lane goal ids the caller passed over that the scorer's top 5 does not show")
     ap.add_argument("--dry-run", action="store_true", help="print the trace and its tags, post nothing")
     ap.add_argument("--allow-in-lane", action="store_true", help="post even when the pick is inside a boosted lane")

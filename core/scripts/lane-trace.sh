@@ -2,7 +2,7 @@
 # lane-trace.sh - the PM-first lane trace in one call, and the claim-step advisory ().
 # Engine: lane_trace.py (pure compose and advisory logic; tests in tests/test_lane_trace.py).
 #
-#   bash core/scripts/lane-trace.sh --goal <id> --verdict <V> --eligible <N> --why "<reason>" [--dry-run]
+#   bash core/scripts/lane-trace.sh --goal <id> --verdict <V> --eligible <N> --why "<reason>" [--rederived "<premise>"] [--dry-run]
 #   bash core/scripts/lane-trace.sh --advisory --goal-file -     # claim JSON on stdin; always exits 0
 #   bash core/scripts/lane-trace.sh --hold --goal <id> [--override-reason R]   # exit 10 holds a claim
 set -euo pipefail

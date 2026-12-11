@@ -515,6 +515,27 @@ def test_a_collection_error_override_records_no_blocking_units(tmp_path):
     assert row["baseline_recorded_at"] is None
 
 
+def test_a_ledger_row_survives_the_store_merge_whatever_the_reason_holds(tmp_path, monkeypatch):
+    """Two boxes' copies of the ledger are merged line by line with
+    str.splitlines(), which also breaks on U+2028 and U+0085. Written raw, one of
+    those inside a reason splits its row into two unparseable halves and the
+    merge drops the row, so the writer must escape them (g-378-17982).
+    """
+    import importlib.util
+
+    monkeypatch.syspath_prepend(str(CORE_SCRIPTS))
+    import coordination_merge as cm
+
+    spec = importlib.util.spec_from_file_location("domain_suite_gate", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    row = {"timestamp": "2026-12-09T00:00:00", "reason": "one\u2028two\u0085three"}
+    gate._log_override(tmp_path, row)
+    merge = cm.merge_handler_for("world/domain-suite-overrides.jsonl")
+    ledger = (tmp_path / "domain-suite-overrides.jsonl").read_bytes()
+    assert [json.loads(ln) for ln in merge(ledger, b"").splitlines()] == [row]
+
+
 # ─── the runner hook ──────────────────────────────────────────────────────
 
 def test_the_world_runner_hook_takes_precedence_over_pytest(tmp_path):

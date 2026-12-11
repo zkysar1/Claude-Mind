@@ -28,6 +28,8 @@ When the pre-filtered list is non-empty, evaluate via predicate.evaluate_all
 in-process (not a subprocess). In-process avoids the CLI-exit-code-0-on-empty
 collision.
 
+NOT_MACHINE_CHECKABLE (g-378-18123): passes by design, so its goal is never cleared.
+
 UNCOVERED-GATE GUARD (g-115-10231). Passing every structured predicate is
 necessary but NOT sufficient to clear. This sweep SELECTS on the defer TEXT
 and TESTS `verification.preconditions`, and those are two different things:
@@ -566,6 +568,26 @@ def main():
                      "reason": r.reason}
                     for r in failed
                 ],
+                **aside,
+            })
+            continue
+
+        # A not_machine_checkable predicate passes by design and checked nothing
+        # (predicate.py), so its "pass" cannot license a clear ().
+        unverifiable = [r.predicate_id for r in pc_results
+                        if r.type == "not_machine_checkable"]
+        if unverifiable:
+            details.append({
+                "goal_id": g["id"],
+                "source": g["_source"],
+                "age_hours": round(age_h, 1),
+                "action": "skipped",
+                "reason": ("not_machine_checkable predicate(s) %s checked nothing, "
+                           "so the defer stays (g-378-18123)"
+                           % ", ".join("<no id>" if i is None else str(i)
+                                       for i in unverifiable)),
+                "struct_pc_count": len(struct_pcs),
+                "unverifiable_predicate_ids": unverifiable,
                 **aside,
             })
             continue

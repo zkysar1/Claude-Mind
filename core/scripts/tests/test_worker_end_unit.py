@@ -13,8 +13,9 @@ THE CONTRACT PINNED HERE: end-unit is that release in one call.
   1. A note too short to say what was done and what is next, or still holding the template's
      `<what you did`, is refused (rc 2) before anything is read or written.
   2. A fresh read must show this session holding the goal in-progress (rc 3 otherwise).
-  3. On a session below large-context the goal is routed to large-context BEFORE the release,
-     as a hand-back routes it; a large-window session routes nothing.
+  3. No window routes the goal (2026-12-09): a unit ended with its progress written down
+     moved the goal, so a session below large-context leaves it open to every window. Only a
+     held-progress hand-back routes to large-context (test_worker_select_walk.py pins that).
   4. The release is the canonical partial-unit close, iteration-close.sh --phase verify
      --status released, with a summary file whose first line names the unit's end and whose
      body is the note; a failure there is rc 1 and leaves the ledger alone.
@@ -150,16 +151,13 @@ def test_the_unit_ends_through_the_released_close_with_the_note_and_the_box_ledg
     assert f"ENDED {GOAL}" in out and "NOT YOURS ANY MORE" in out and "claim-top" in out
 
 
-def test_a_small_window_session_routes_the_goal_to_large_context_before_the_release(
-        unit, monkeypatch, capsys):
+def test_a_small_window_session_leaves_the_goal_open_to_every_window(unit, monkeypatch, capsys):
     monkeypatch.setattr(we, "_small_window_session", lambda: True)
     assert unit["run"]() == 0
-    assert unit["calls"]() == ["update", "close"], "routed first, as a hand-back is"
-    argv = (unit["tmp"] / "update-args").read_text(encoding="utf-8").splitlines()
-    assert argv[-3:-1] == [GOAL, "requires_capability"]
-    assert "large-context" in json.loads((unit["tmp"] / "update-stdin").read_text(encoding="utf-8"))
-    assert "now requires large-context" in (unit["tmp"] / "summary-seen").read_text(encoding="utf-8")
-    assert "now requiring large-context" in capsys.readouterr().out
+    assert unit["calls"]() == ["close"], "no requires_capability write before the release"
+    assert not (unit["tmp"] / "update-args").exists()
+    assert "large-context" not in (unit["tmp"] / "summary-seen").read_text(encoding="utf-8")
+    assert "large-context" not in capsys.readouterr().out
 
 
 def test_a_failed_release_is_rc_1_and_leaves_the_ledger_alone(unit, capsys):

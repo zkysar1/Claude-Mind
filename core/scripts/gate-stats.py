@@ -25,7 +25,9 @@ Usage:
 
 Section glossary (human output):
   Overview               window stats + unique gate/agent counts
-  Per-gate decisions     all 5 decisions (noop/pass/block/override/fail_open) per gate
+  Per-gate decisions     all 6 decisions (noop/pass/block/override/fail_open/
+                         declined_bad_input) per gate — declined_bad_input is a
+                         DECLINE (input refused, g-115-4180), never a fault
   Override rates         override / (block+override) per gate with non-zero denominators
   Trigger histogram      top-K most-matched trigger strings across all gates
   Bulk-override audit    correlate world/override-bypass-ledger.jsonl tokens to

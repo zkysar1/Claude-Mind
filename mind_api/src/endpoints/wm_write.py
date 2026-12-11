@@ -685,23 +685,48 @@ def _write_wm(path: Path, data: dict) -> None:
         dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     tmp = Path(tmp_name)
     _tmp_hygiene.record_create(tmp, "wm_write._write_wm")
+    done_recorded = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-            # : fsync before rename — a bare tmp.replace survives a crash
-            # in metadata only (NTFS all-0x00 signature). Local durability concern;
-            # the raw-local-write rationale above is unaffected.
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, mode)
-        outcome = replace_with_retry(tmp, path, retry_on=(PermissionError,))
-        if not outcome.ok:
-            raise outcome.last_err
+        try:
+            f = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            #  DEFECT 2: if fdopen itself raises, the raw mkstemp fd
+            # is never reclaimed — the handler below unlinks the path but cannot
+            # reclaim the descriptor. Reclaim the fd first, then re-raise into
+            # the handler (which unlinks the temp and records the done row).
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        try:
+            with f:
+                yaml.dump(data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+                # : fsync before rename — a bare tmp.replace survives a crash
+                # in metadata only (NTFS all-0x00 signature). Local durability concern;
+                # the raw-local-write rationale above is unaffected.
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, mode)
+            outcome = replace_with_retry(tmp, path, retry_on=(PermissionError,))
+            if not outcome.ok:
+                raise outcome.last_err
+        except BaseException:
+            # Never leak a per-writer temp: unlike the old shared name, a leaked one
+            # is not reused and would accumulate one orphan per failed write.
+            tmp.unlink(missing_ok=True)
+            _tmp_hygiene.record_done(tmp, "unlinked")
+            done_recorded = True
+            raise
     except BaseException:
-        # Never leak a per-writer temp: unlike the old shared name, a leaked one
-        # is not reused and would accumulate one orphan per failed write.
+        # Safety net for anything raised outside the inner handler (e.g. the
+        # fdopen branch's own re-raise after closing the fd): the temp must not
+        # survive a failed write under any exception class. The flag keeps the
+        # creator log at exactly one done row per temp — the inner handler's
+        # re-raise must not produce a second record_done ( suite).
         tmp.unlink(missing_ok=True)
-        _tmp_hygiene.record_done(tmp, "unlinked")
+        if not done_recorded:
+            _tmp_hygiene.record_done(tmp, "unlinked")
         raise
     else:
         _tmp_hygiene.record_done(tmp, "renamed")

@@ -599,6 +599,40 @@ def _apply_refusals(verdicts: list, refusals: dict) -> int:
     return n
 
 
+def _apply_promote_refusals(candidates: list, refusals: dict) -> list:
+    """Split already-refused promote candidates out of the lane. Returns (kept,
+    suppressed) with each suppressed candidate's verdict rewritten in place.
+
+    The promote lane had no memory (g-115-13454): a candidate correctly refused
+    with --record-refusal still re-presented on every run, byte-for-byte, the
+    same cold-re-presentation defect g-115-5499 fixed for the drop lane. The
+    gate runs fresh each time, so a previously-refused [user]-only goal that
+    still trips a capability keyword re-surfaces as a promote opportunity and
+    reads to the reader as a fresh one.
+
+    Lane-scoped by verdict: a promotion refusal records verdict "promote"
+    (see the --record-refusal default below), never a drop-lane verdict, so a
+    drop-lane "keep" row on the same goal_id cannot suppress its promotion and
+    vice versa. Deliberate provenance is never written -- the candidate stays
+    in the queue, it is only not re-presented.
+    """
+    kept, suppressed = [], []
+    for c in candidates:
+        prior = refusals.get(c["goal"]["id"])
+        if not prior or prior.get("verdict") != "promote":
+            kept.append(c)
+            continue
+        c["verdict"] = "previously-refused"
+        c["prior"] = {k: prior.get(k)
+                      for k in ("run_date", "verdict", "reason")}
+        c["reason"] = (
+            f"already determined on {prior.get('run_date') or '(no date)'}: "
+            f"{prior.get('reason') or '(no reason recorded)'}"
+        )
+        suppressed.append(c)
+    return kept, suppressed
+
+
 def _assess_user_leg(cand: dict, grants: dict) -> dict:
     """Lane P drop-check for an ['agent', 'user'] goal.
 
@@ -737,9 +771,10 @@ def main(argv=None):
     ap.add_argument("--output", choices=("text", "json"), default="text",
                     help="text (default) or json for programmatic consumers.")
     ap.add_argument("--record-refusal", metavar="GOAL_ID", default=None,
-                    help="Record that this goal's drop-lane candidacy was considered "
-                         "and REFUSED, so future runs suppress it instead of "
-                         "re-presenting it cold. Requires --refusal-reason. Writes "
+                    help="Record that this goal's candidacy was considered and "
+                         "REFUSED (lane given by --refusal-verdict, default 'promote'), "
+                         "so future runs suppress it instead of re-presenting it cold. "
+                         "Requires --refusal-reason. Writes "
                          f"world/{_REFUSAL_LEDGER} and exits without running the audit.")
     ap.add_argument("--refusal-reason", metavar="TEXT", default=None,
                     help="WHY the user leg is still real. REQUIRED with "
@@ -747,8 +782,11 @@ def main(argv=None):
                          "stored without a reason gets re-derived from scratch, which "
                          "is the defect the ledger exists to fix, and one stored with a "
                          "WRONG reason is worse than none.")
-    ap.add_argument("--refusal-verdict", default="keep",
-                    help="Determination recorded (default: keep).")
+    ap.add_argument("--refusal-verdict", default="promote",
+                    help="Determination recorded (default: 'promote' — the "
+                         "promote-lane refusal the next run suppresses on. "
+                         "Pass a drop-lane verdict such as 'keep' only when "
+                         "recording a user-leg keep).")
     ap.add_argument("--record-drop", metavar="GOAL_ID", default=None,
                     help="Receipt a user-leg drop ALREADY APPLIED under a standing grant: "
                          "writes one grant-use row per covering grant (grant_use.py) and "
@@ -823,6 +861,10 @@ def main(argv=None):
     suppressed = _apply_refusals(leg_verdicts, refusals)
     candidates = [c for c in all_user_goals
                   if c["shape"] == "user-only" and not c["deliberate"]]
+    # : the promote lane now honours the refusal ledger too. Before
+    # this, only the drop lane was joined against it, so a [user]-only goal
+    # correctly refused on a prior run re-presented cold on every later run.
+    candidates, promote_suppressed = _apply_promote_refusals(candidates, refusals)
     deliberate_user_only = [c for c in all_user_goals
                             if c["shape"] == "user-only" and c["deliberate"]]
 
@@ -938,6 +980,10 @@ def main(argv=None):
                 "reclassified": reclassified,
                 "unchanged": [c["goal"]["id"] for c in unchanged],
                 "deliberate_skipped": [c["goal"]["id"] for c in deliberate_user_only],
+                "suppressed_previously_refused": [
+                    {"goal_id": c["goal"]["id"], "reason": c["reason"],
+                     "prior": c["prior"]}
+                    for c in promote_suppressed],
                 "errors": errors,
             },
             "drop_lane": {
@@ -972,6 +1018,10 @@ def main(argv=None):
     print(f"\nUnchanged (no match): {len(unchanged)}")
     if unchanged:
         print(_summarize(unchanged))
+    if promote_suppressed:
+        print(f"\nPreviously refused (promote lane), not re-asked: {len(promote_suppressed)}")
+        for c in promote_suppressed:
+            print(f"  {c['goal']['id']:<16} {c['reason']}")
     if deliberate_user_only:
         print(f"\nDeliberate user routing, left alone: {len(deliberate_user_only)}")
         print(_summarize(deliberate_user_only))
@@ -1034,8 +1084,8 @@ def main(argv=None):
     if actionable_now:
         print("\nTo stop a candidate re-surfacing cold on every run, record the "
               "determination:")
-        print("  py -3 core/scripts/audit-user-to-agent.py --record-refusal <goal-id> \\")
-        print("      --refusal-reason \"<why the user leg is still real>\"")
+        print("  py -3 core/scripts/audit-user-to-agent.py --record-refusal <goal-id> \\\n"
+              "      --refusal-verdict keep --refusal-reason \"<why the user leg is still real>\"")
         print("\nOnce the user leg of a grant-covered goal has been dropped, receipt the grant use:")
         print("  py -3 core/scripts/audit-user-to-agent.py --record-drop <goal-id>")
 

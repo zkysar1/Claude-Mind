@@ -128,3 +128,83 @@ def test_tool_calls_are_not_assistant_text(tmp_path):
     out = json.loads(r.stdout)
     assert out["assistant_text_blocks_scanned"] == 0
     assert out["handoffs_found"] == 0
+
+# ── : the byte prefilter and the saved offsets ────────────────────
+
+def _handed_row(cmd="sudo systemctl restart foo"):
+    return {"type": "assistant", "timestamp": "2026-12-09T02:00:00",
+            "message": {"content": [{"type": "text",
+                                     "text": "You'll need to run this on your machine:\n```bash\n" + cmd + "\n```"}]}}
+
+
+def _run_dir(tmp_path, state, *extra):
+    import subprocess
+    r = subprocess.run([sys.executable, str(SCRIPT), "--project-dir", str(tmp_path / "proj"),
+                        "--state-file", str(state), "--json", *extra],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def _lines(*rows):
+    return "".join(json.dumps(r) + "\n" for r in rows)
+
+
+def test_incremental_run_finds_a_handed_block_then_reads_only_new_bytes(tmp_path):
+    (tmp_path / "proj").mkdir()
+    t = tmp_path / "proj" / "s.jsonl"
+    t.write_text(_lines(_handed_row()), encoding="utf-8")
+    state = tmp_path / "state.json"
+    first = _run_dir(tmp_path, state)
+    assert first["handoffs_found"] == 1  # positive control: the handed block is still found
+    second = _run_dir(tmp_path, state)
+    assert second["handoffs_found"] == 0 and second["bytes_scanned"] == 0
+    assert second["interpretable"] is True  # a zero that names what it did not read
+    with t.open("a", encoding="utf-8") as f:
+        f.write(_lines(_handed_row("sudo reboot")))
+    third = _run_dir(tmp_path, state)
+    assert third["handoffs_found"] == 1 and third["bytes_scanned"] > 0
+
+
+def test_a_block_straddling_the_saved_offset_is_reported_exactly_once(tmp_path):
+    (tmp_path / "proj").mkdir()
+    t = tmp_path / "proj" / "s.jsonl"
+    full = _lines(_handed_row("sudo rm -rf /var/x"))
+    cut = len(full) // 2
+    t.write_text(full[:cut], encoding="utf-8")  # a half-written final line
+    state = tmp_path / "state.json"
+    a = _run_dir(tmp_path, state)
+    assert a["handoffs_found"] == 0  # not decoded, not counted, not lost
+    with t.open("a", encoding="utf-8") as f:
+        f.write(full[cut:])
+    b = _run_dir(tmp_path, state)
+    assert b["handoffs_found"] == 1  # found whole, once
+    assert _run_dir(tmp_path, state)["handoffs_found"] == 0  # never twice
+
+
+def test_a_shrunk_transcript_is_read_again_from_the_start(tmp_path):
+    (tmp_path / "proj").mkdir()
+    t = tmp_path / "proj" / "s.jsonl"
+    t.write_text(_lines(_handed_row(), _handed_row("sudo reboot")), encoding="utf-8")
+    state = tmp_path / "state.json"
+    assert _run_dir(tmp_path, state)["handoffs_found"] == 2
+    t.write_text(_lines(_handed_row("sudo halt")), encoding="utf-8")  # shorter than the saved offset
+    assert _run_dir(tmp_path, state)["handoffs_found"] == 1
+
+
+def test_full_ignores_and_leaves_the_saved_offsets(tmp_path):
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "s.jsonl").write_text(_lines(_handed_row()), encoding="utf-8")
+    state = tmp_path / "state.json"
+    assert _run_dir(tmp_path, state, "--full")["handoffs_found"] == 1
+    assert not state.exists()
+    assert _run_dir(tmp_path, state, "--full")["handoffs_found"] == 1
+
+
+def test_prefilter_skips_lines_that_cannot_be_assistant_records(tmp_path):
+    mod = _load()
+    p = tmp_path / "t.jsonl"
+    p.write_text(_lines({"type": "user", "message": {"content": "hi"}}, _handed_row()), encoding="utf-8")
+    blocks, end = mod.scan_assistant_text(p, 0)
+    assert len(blocks) == 1 and end == p.stat().st_size
+

@@ -454,8 +454,8 @@ def encode_parallel(event, merged):
     return doc
 
 
-def run_parallel(event, payload_bytes, children, project_dir, env, default_timeout):
-    children = [spec for spec in children if hook_registry.can_fire(spec, payload_bytes)]  # every child reads the original payload
+def run_parallel(event, payload_bytes, children, project_dir, env, default_timeout, tool_name=None):
+    children = [spec for spec in children if hook_registry.can_fire(spec, payload_bytes, tool_name=tool_name)]  # every child reads the original payload
     results = [None] * len(children)
 
     def work(i, spec):
@@ -517,7 +517,7 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launch
     default_timeout = DEFAULT_TIMEOUT[semantics]
     del _STARTED[:]
     if semantics == "parallel":
-        merged, anomalies, stderr = run_parallel(event, payload_bytes, children, project_dir, env, default_timeout)
+        merged, anomalies, stderr = run_parallel(event, payload_bytes, children, project_dir, env, default_timeout, tool_name=tool_name)
         doc = encode_parallel(event, merged)
     else:
         decision, messages, rewritten, extras, anomalies = run_sequential(

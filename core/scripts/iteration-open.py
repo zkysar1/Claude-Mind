@@ -134,6 +134,11 @@ must never block the loop entry -- an entry gate that can refuse entry is worse
 than the drift it corrects.
 
 Invocation: `bash core/scripts/iteration-open.sh [--apply] [--json] [--dry-run]`.
+
+Read-only side mode (g-378-16816): `py -3 core/scripts/iteration-open.py --medium-rows` prints the
+medium-tier rows of the budget meter's state, the run start first, and runs no stage. Run it on
+the .py, never on the wrapper: the wrapper saves whatever it prints as THE report of the entry,
+so it would replace the very report these rows are read against.
 """
 
 from __future__ import annotations
@@ -155,10 +160,12 @@ TIER_TABLE_MD = (
     PROJECT_ROOT / ".claude" / "skills" / "aspirations-precheck" / "SKILL.md"
 )
 
-# The always-run battery's own slowest lane scanned 2,616 records in 7.9s; the
-# sentinel battery and selector are comparable. 180s per STAGE leaves headroom
-# for a cold daemon without letting one wedged stage hold loop entry open.
-_STAGE_TIMEOUT_S = 180
+# Measured 2026-12-07 on this box: goal-selector.sh 18.7 s / 123 candidates;
+# foxtrot 2026-10-02: 201.8 s / 2,971 candidates (rb-11729, ).
+# The selector is 10-25x the always-run battery's slowest lane (7.9 s), NOT
+# comparable. 360 s per STAGE gives the selector headroom on a 3,000-candidate
+# queue without letting one wedged stage hold loop entry open indefinitely.
+_STAGE_TIMEOUT_S = 360
 
 
 def _crumb(msg):
@@ -387,6 +394,7 @@ STAGES = (
             "human-blocked-defer-join", "dependency-cycle-check", "hypothesis-terminal-goal-check",
             "locus-sweep", "self-blocked-defer-sweep", "phantom-goal-audit",
             "hardcoded-scope-audit", "closed-against-own-note-check", "abandoned-claim-check",
+            "detector-audit-resolution-sweep",
             "recurring-precondition-sweep", "health-regression-cadence", "check-stderr-json-merge",
             "check-uncommitted-edits-log-freshness", "role-multiplier-coverage-audit",
             "verify-rb-type-parity", "hand-command-audit", "check-agents-parent-dir-sync",
@@ -584,6 +592,25 @@ def medium_lane_split(state, lanes):
     return out
 
 
+def medium_meter_rows(state):
+    """The medium-tier rows of a meter state as printable lines, in the order the meter wrote
+    them (that is not lane order: lanes interleave). The first line is the run start and both
+    row counts, so an empty list reads "the meter held N rows, none of them medium" and never
+    "could not look". A row prints as `<lane> <decision> <elapsed>`, with `-` where the row has
+    no elapsed time (an `executed` row never has one)."""
+    rows = [r for r in state.get("sweeps") or [] if isinstance(r, dict)]
+    medium = [r for r in rows if r.get("tier") == "medium"]
+    start_ms = int(state["start_ms"])
+    started = _dt.datetime.fromtimestamp(start_ms / 1000, _dt.timezone.utc)
+    lines = ["meter run start %s (start_ms %d): %d rows, %d medium-tier"
+             % (started.strftime("%Y-%m-%dT%H:%M:%S"), start_ms, len(rows), len(medium))]
+    for r in medium:
+        elapsed = r.get("elapsed_ms")
+        lines.append("%s %s %s" % (r.get("sweep"), r.get("decision"),
+                                  "-" if elapsed is None else "%sms" % elapsed))
+    return lines
+
+
 def _medium_kill_split(meter_start, run_start_ms):
     """The lane split of a medium stage killed at its cap, or why it is unknown.
     Only this run's meter state counts: a worker Body writes none, and an older
@@ -612,11 +639,18 @@ def _medium_kill_leg(blind):
         return (head + f"its lane state is unknown ({row['lanes_unknown']}), so read "
                 "precheck-budget-state.json before running any medium lane by hand. ")
     todo = [lane["lane"] for lane in row["lanes"] if lane["status"] != "lane-completed"]
+    # Named only where the lane split was READ (): the unknown variants above have no
+    # state of this run to read these rows against, and already send the reader to the file.
+    rows_leg = ("The meter's own medium-tier rows are printed by "
+                "`py -3 core/scripts/iteration-open.py --medium-rows`: the run start, then "
+                "lane, decision and elapsed ms per row, in the order the meter wrote them. "
+                "Read it straight after this print and compare only with that read, because "
+                "rows can still arrive later. ")
     if not todo:
-        return head + "every medium lane completed, so run none of them again. "
+        return head + "every medium lane completed, so run none of them again. " + rows_leg
     return (head + f"run by hand ONLY the lanes it did not complete ({', '.join(todo)}), "
             "re-reading precheck-budget-state.json first because the killed battery "
-            "may still be running them. ")
+            "may still be running them. " + rows_leg)
 
 
 def _findings_from(stage_key, payload):
@@ -1257,7 +1291,7 @@ def _selection(runner):
     # and its remedy line, where the sibling battery's 300 would keep only one.
     if rc not in (0, None):
         tail = (sel_stderr or "").strip()[-800:]
-        reason = f"goal-selector.sh exited rc={rc}"
+        reason = f"goal-selector.sh exited rc={rc} (stage cap {_STAGE_TIMEOUT_S}s)"
         if tail:
             reason += f" | selector stderr: {tail}"
         return {"count": None, "top": None, "error": reason}
@@ -1561,6 +1595,24 @@ def dispose_cli(specs):
         return 2
 
 
+def medium_rows_cli():
+    """--medium-rows (): print the medium-tier rows of the meter state and nothing
+    else. It reads one file and runs no stage, so it is safe beside a live entry. rc 0 with the
+    rows; rc 1 with ONE `meter rows unknown:` line when the state cannot be read or the meter is
+    disabled, so a failed look never reads as an empty list. Both go to stdout, the stream a
+    caller keeps: a zero-byte rc 1 would read as nothing found."""
+    try:
+        state = json.loads(_meter_state_path().read_text(encoding="utf-8"))
+        if state.get("disabled"):
+            print("meter rows unknown: the meter is disabled")
+            return 1
+        print("\n".join(medium_meter_rows(state)))
+        return 0
+    except Exception as exc:
+        print(f"meter rows unknown: meter state unreadable ({exc.__class__.__name__})")
+        return 1
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--json", action="store_true", help="emit one JSON object")
@@ -1575,10 +1627,16 @@ def main() -> int:
                    help="record a no-op disposition for a finding the LAST entry printed; "
                         "the next entry shows it as one UNCHANGED line while its content "
                         "holds (g-115-12270). Repeatable. Runs nothing else.")
+    p.add_argument("--medium-rows", action="store_true",
+                   help="print the medium-tier rows of the budget meter's state, the run start "
+                        "first, and nothing else (g-378-16816). Read-only; run it on this "
+                        "script, not on the wrapper.")
     args = p.parse_args()
 
     if args.dispose:
         return dispose_cli(args.dispose)
+    if args.medium_rows:
+        return medium_rows_cli()
     if args.dry_run:
         return dry_run(as_json=args.json, md_path=args.tier_table)
     try:

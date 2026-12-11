@@ -431,6 +431,11 @@ LANES = (
     # (claim take-back change 2: a dead holder's claim comes back from ANY agent).
     _lane("abandoned-claim-check", "0.5b.23", "abandoned-claim-check.sh",
           apply_args=("--apply",)),
+    _lane("detector-audit-resolution-sweep", "0.5b.24",
+          "detector-audit-resolution-sweep.sh", "--output", "json", group="A",
+          apply_args=("--apply",),
+          hold="held: not yet dispatched by iteration-open (g-115-13452); the table "
+               "Invocation is the manual path"),
     _lane("recurring-precondition-sweep", "0.5c", "recurring-precondition-sweep.py",
           timeout=120, est_s=25, dry_args=("--dry-run",)),
     _lane("health-regression-cadence", "0.5h", "health-regression-check.sh", "--json"),

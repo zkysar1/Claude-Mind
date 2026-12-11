@@ -338,6 +338,69 @@ def preview_commit(repo, tree, base, tip):
     return (sha, "") if rc == 0 and OID_RE.match(sha) else (None, err or "git commit-tree rc=%d" % rc)
 
 
+CHORE_RE = re.compile(r"^chore(?:\([^)]*\))?!?:")
+LEDGER_RE = re.compile(r"^agents/.+\.jsonl$")
+QUEUE_RE = re.compile(r"^agents/[^/]+/aspirations\.jsonl$")
+PREFIX_CAP = 40
+
+
+def tip_commits(repo, base, tip):
+    """Non-merge commits of base..tip, newest first, as [(sha, is_goal)]; None on a git failure.
+    A chore commit (`chore(...):` subject) is housekeeping, never a landing point of its own."""
+    rc, out, _ = git(repo, "log", "--no-merges", "--format=%H%x09%s", "%s..%s" % (base, tip))
+    if rc != 0:
+        return None
+    rows = []
+    for line in out.decode("utf-8", "replace").splitlines():
+        sha, _, subj = line.partition("\t")
+        if OID_RE.match(sha):
+            rows.append((sha, not CHORE_RE.match(subj)))
+    return rows
+
+
+def prefix_row(repo, t, base, specs, specs_why, dirty, audit_py, cap=PREFIX_CAP):
+    """For a tip that STOPs on conflict or dirty-overlap: walk its goal commits newest first, one
+    merge-tree each, to the first that merges clean AND (once ledger paths are held) overlaps no
+    uncommitted file. READ-ONLY. Past `cap` candidates the row is UNMEASURED, never skipped.
+    A merge at a sha brings its ancestry, so the row counts the chores below the prefix too."""
+    row = {"ref": t["ref"], "tip": t["tip"], "prefix": None, "status": "none", "cap": cap,
+           "walked": 0, "goals": 0, "chores": 0, "paths_outside_agents": [], "ledger_paths": [],
+           "hold_paths": [], "verdict": None, "reasons": [], "ready": ""}
+    commits = tip_commits(repo, base, t["tip"])
+    if commits is None:
+        row.update(status="UNMEASURED", why="git log of the tip failed")
+        return row
+    goal_shas = [s for s, is_goal in commits if is_goal]
+    for sha in goal_shas[:cap]:
+        row["walked"] += 1
+        rc, out, _ = git(repo, "merge-tree", "--write-tree", "--name-only", "-z", base, sha)
+        status, _tree, _conf = parse_merge_tree_z(rc, out)
+        if status != "clean":
+            continue
+        m = measure_tip(repo, base, sha, specs, audit_py)
+        if m["status"] != "clean":
+            continue
+        ledgers = sorted(p for p in m["paths"] if LEDGER_RE.match(p))
+        held = {p for p in ledgers}
+        overlap = None if dirty is None else sorted((set(m["paths"]) & dirty) - held)
+        if overlap:
+            continue  # an uncommitted non-ledger file: a shorter prefix may clear it
+        verdict, reasons = decide(m, t["retrack"], overlap, specs_why)
+        hold_paths = [p for p in ledgers if not QUEUE_RE.match(p)]
+        ready = "bash core/scripts/worker-ref-consume.sh --merge %s --tip %s" % (t["ref"], sha)
+        if ledgers:
+            ready += " --hold" + "".join(" --hold-path %s" % p for p in hold_paths)
+        n = [is_goal for s, is_goal in (tip_commits(repo, base, sha) or [])]
+        row.update(prefix=sha, status="found", goals=sum(n), chores=len(n) - sum(n),
+                   paths_outside_agents=sorted(p for p in m["paths"] if not p.startswith("agents/")),
+                   ledger_paths=ledgers, hold_paths=hold_paths, verdict=verdict,
+                   reasons=reasons, ready=ready)
+        return row
+    if len(goal_shas) > cap:
+        row.update(status="UNMEASURED", why="no clean prefix in the newest %d of %d goal commits" % (cap, len(goal_shas)))
+    return row
+
+
 def pin_of(repo):
     """The worker-ref store as one digest: a later terminating re-read compares it."""
     rc, out, err = git(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/workers/")
@@ -497,7 +560,8 @@ def build_plan(repo, refs_doc, audit_py, now=None, retire_gate=None, tested_tree
     head = rev_commit(repo, "HEAD")
     tips, held, unreadable, others = partition(repo, refs_doc)
     plan = {"head": head, "base": base_state(repo, now), "pin": pin_of(repo), "tips": [],
-            "held": held, "unreadable": unreadable, "retire_candidates": [], "warnings": []}
+            "held": held, "unreadable": unreadable, "retire_candidates": [], "warnings": [],
+            "prefixes": []}
     specs, specs_why = surface_specs()
     dirty, dirty_why = dirty_paths(repo)
     if dirty is None:
@@ -513,6 +577,8 @@ def build_plan(repo, refs_doc, audit_py, now=None, retire_gate=None, tested_tree
         t.update(verdict=verdict, reasons=reasons, preview=m, shared=shared,
                  landed_upstream=bool(stale and om and _is_ancestor(repo, t["tip"], om)))
         plan["tips"].append(t)
+        if verdict == "STOP" and {r["code"] for r in reasons} & {"conflict", "dirty-overlap"}:
+            plan["prefixes"].append(prefix_row(repo, t, base_rev, specs, specs_why, dirty, audit_py))
         if verdict in ("MERGE", "MERGE-VERIFY-FIRST"):
             sha, why = preview_commit(repo, m["tree"], base_rev, t["tip"])
             if sha:
@@ -581,6 +647,17 @@ def render(plan):
             out.append("       carries work naming: %s" % t["goal_ids"])
         for r in t["reasons"]:
             out.append("       - %s: %s" % (r["code"], r["text"]))
+    for pr in plan["prefixes"]:
+        if pr["status"] == "found":
+            out.append("  prefix %s: %s lands clean at %s (%d goal commit(s), %d chore(s)); verdict %s; "
+                       "outside agents/: %s; ledgers: %s\n       ready: %s" % (
+                           pr["ref"], "its newest clean goal commit", pr["prefix"][:12], pr["goals"], pr["chores"],
+                           pr["verdict"], _names(pr["paths_outside_agents"]) if pr["paths_outside_agents"] else "none",
+                           _names(pr["ledger_paths"]) if pr["ledger_paths"] else "none", pr["ready"]))
+        elif pr["status"] == "UNMEASURED":
+            out.append("  prefix %s: UNMEASURED (%s; walked %d, cap %d)" % (pr["ref"], pr.get("why", "?"), pr["walked"], pr["cap"]))
+        else:
+            out.append("  prefix %s: no goal commit of the tip merges clean (walked %d)" % (pr["ref"], pr["walked"]))
     for h in plan["held"]:
         out.append("held on their exact tip (not previewed): %s tip=%s owner=%s" % (h["ref"], h["tip"][:12], h["owner_goal"] or "-"))
     for u in plan["unreadable"]:
@@ -761,6 +838,32 @@ def _save_json(doc, path):
         return str(e)
 
 
+def write_receipt(plan, root, now=None):
+    """Keep a saved plan where a later reader can find it ( slice 3): <root>/<UTC stamp>/plan.json
+    plus summary.txt (each tip's verdict, reasons and dirty paths, then the prefix rows). -> (dir, "") or ("", why)."""
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() if now is None else now))
+    d = os.path.join(root, stamp)
+    try:
+        os.makedirs(d, exist_ok=False)
+    except OSError as e:
+        return "", str(e)
+    lines = ["carrier drain plan receipt %s (HEAD %s)" % (stamp, (plan.get("head") or "unresolved")[:12])]
+    for t in plan["tips"]:
+        lines.append("%s %s tip=%s" % (t["verdict"], t["ref"], t["tip"][:12]))
+        for r in t["reasons"]:
+            lines.append("  - %s [%s]: %s" % (r["code"], r["verdict"], r["text"]))
+    rendered = render(plan)
+    lines += [l for l in rendered if l.lstrip().startswith("prefix ")] + [rendered[-1]]
+    err = _save_json(plan, os.path.join(d, "plan.json"))
+    if not err:
+        try:
+            with open(os.path.join(d, "summary.txt"), "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+        except OSError as e:
+            err = str(e)
+    return (d, "") if not err else ("", err)
+
+
 def main(argv=None):
     try:
         return _main(argv)
@@ -795,6 +898,7 @@ def _main(argv):
     p.add_argument("--json", action="store_true")
     p.add_argument("--tested-tree")
     p.add_argument("--save")
+    p.add_argument("--receipt-root")
     lp = sub.add_parser("landed")
     lp.add_argument("--repo", required=True)
     lp.add_argument("--plan", required=True)
@@ -837,6 +941,13 @@ def _main(argv):
     save_err = _save_json(plan, args.save) if args.save else ""
     if args.save and not save_err:
         plan["saved_to"] = os.path.abspath(args.save)
+        if args.receipt_root:
+            rdir, rerr = write_receipt(plan, args.receipt_root)
+            if rerr:
+                print("drain plan receipt NOT KEPT under %s (%s): the saved plan itself is fine" % (args.receipt_root, rerr),
+                      file=sys.stderr)
+            else:
+                print("drain plan receipt kept: %s" % rdir, file=sys.stderr)
     print(json.dumps(plan, sort_keys=True) if args.json else "\n".join(render(plan)))
     if save_err:
         print("drain plan NOT SAVED to %s (%s): the landing check has nothing to read" % (args.save, save_err),

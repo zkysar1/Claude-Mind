@@ -90,18 +90,42 @@ def _looks_like_shell(lang: str, body: str) -> bool:
     return bool(_SHELLISH.search(body))
 
 
-def _iter_assistant_text(path: Path):
-    """Yield each assistant TEXT block. Tool calls are not text and are skipped."""
+def scan_assistant_text(path: Path, offset: int = 0):
+    """Return (blocks, new_offset): each assistant TEXT block from byte `offset` on, plus the offset
+    to resume from. Tool calls are not text and are skipped.
+
+    Two cuts keep a multi-GB live transcript cheap (g-115-16984; measured on one 4.27 GB file: 70.5 s
+    parsing every line, 17.5 s with the byte prefilter): a line that does not carry the token
+    "assistant" cannot be an assistant record, so it is never json-decoded; and the caller keeps the
+    returned offset, so the next run reads only the bytes since. A final line with no newline that does
+    not parse as JSON is a half-written record: new_offset stops before it, so it is read whole next
+    time, never cut and never counted twice. (One that does parse is a whole record and is taken.)
+    """
+    blocks = []
     try:
-        fh = path.open(encoding="utf-8", errors="replace")
+        fh = path.open("rb")
     except OSError:
-        return
+        return blocks, offset
     with fh:
-        for line in fh:
+        size = os.fstat(fh.fileno()).st_size
+        if offset > size:  # the file shrank: it is not the file the offset was taken on
+            offset = 0
+        fh.seek(offset)
+        pos = offset
+        for raw in fh:
+            complete = raw.endswith(b"\n")
+            if b'"assistant"' not in raw:
+                if complete:
+                    pos += len(raw)
+                    continue
             try:
-                rec = json.loads(line)
+                rec = json.loads(raw.decode("utf-8", errors="replace"))
             except Exception:
+                if not complete:
+                    break  # half-written last line: leave it for the next run
+                pos += len(raw)
                 continue
+            pos += len(raw)
             if rec.get("type") != "assistant":
                 continue
             content = (rec.get("message") or {}).get("content")
@@ -111,7 +135,30 @@ def _iter_assistant_text(path: Path):
                 if isinstance(chunk, dict) and chunk.get("type") == "text":
                     text = chunk.get("text") or ""
                     if text.strip():
-                        yield rec.get("timestamp") or "", text
+                        blocks.append((rec.get("timestamp") or "", text))
+    return blocks, pos
+
+
+def _iter_assistant_text(path: Path):
+    """Yield each assistant TEXT block of the whole file (the non-incremental read)."""
+    yield from scan_assistant_text(path, 0)[0]
+
+
+def _load_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(path, state):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    os.replace(tmp, path)
 
 
 def _preceding_window(text: str, start: int, chars: int = 400) -> str:
@@ -162,6 +209,8 @@ def main() -> int:
     ap.add_argument("--project-dir", default="")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--exit-on-hits", action="store_true")
+    ap.add_argument("--state-file", default="", help="where the per-transcript offsets live (default: the agent state dir)")
+    ap.add_argument("--full", action="store_true", help="read every transcript whole; ignore and do not update the saved offsets")
     args = ap.parse_args()
 
     root = Path(__file__).resolve().parent.parent.parent
@@ -179,9 +228,38 @@ def main() -> int:
             key=lambda p: p.stat().st_mtime, reverse=True,
         ) if base.exists() else []
 
+    # Incremental by default over the project transcript dir, when the agent is known: the offsets
+    # live in the agent's cross-session state dir (machine-local, like the transcripts). --transcript
+    # and --full always read the whole file. The state is saved only after the scan finished, so a
+    # crash re-reads (at-least-once) and never skips.
+    state_path, state, new_state = "", {}, {}
+    agent = os.environ.get("MIND_AGENT", "")
+    if not args.transcript and not args.full and (agent or args.state_file):
+        if args.state_file:
+            state_path = args.state_file
+        else:
+            sys.path.insert(0, str(root / "core" / "scripts"))
+            import _paths  # noqa: E402
+            state_path = str(_paths.agent_state_dir(agent) / "hand-command-audit-offsets.json")
+        state = _load_state(state_path)
+    incremental = bool(state_path)
+    first_sight = 0
+    bytes_read = 0
     hits, scanned_blocks = [], 0
     for f in files:
-        for ts, text in _iter_assistant_text(f):
+        start = 0
+        if incremental:
+            st = f.stat()
+            prev = state.get(f.name) or {}
+            if prev.get("inode") == st.st_ino and isinstance(prev.get("offset"), int):
+                start = prev["offset"]
+            else:
+                first_sight += 1
+        blocks, end = scan_assistant_text(f, start)
+        bytes_read += max(0, end - start)
+        if incremental:
+            new_state[f.name] = {"inode": f.stat().st_ino, "offset": end}
+        for ts, text in blocks:
             scanned_blocks += 1
             for h in find_handoffs(text):
                 verdict = _gate(h["command"], root)
@@ -196,8 +274,14 @@ def main() -> int:
               "assistant_text_blocks_scanned": scanned_blocks,
               "handoffs_found": len(hits),
               "agent_capable_handoffs": sum(1 for h in hits if h.get("agent_capable")),
-              "interpretable": scanned_blocks > 0,
+              "incremental": incremental, "bytes_scanned": bytes_read, "transcripts_first_seen": first_sight,
+              # a zero is readable when it looked at something: blocks, or (incremental) a transcript whose
+              # saved offset it resumed from, which names the bytes it did and did not read
+              "interpretable": scanned_blocks > 0 or (incremental and len(files) > first_sight),
               "hits": hits}
+
+    if incremental:
+        _save_state(state_path, {**state, **new_state})
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -205,7 +289,8 @@ def main() -> int:
         if not files:
             print("hand-command-audit: NO transcripts in window — "
                   "this is CANNOT-CHECK, not a clean result.", file=sys.stderr)
-        print(f"scanned {len(files)} transcript(s), {scanned_blocks} assistant text block(s)")
+        print(f"scanned {len(files)} transcript(s), {scanned_blocks} assistant text block(s)"
+              + (f" ({bytes_read} new bytes; {first_sight} transcript(s) read whole for the first time)" if incremental else ""))
         print(f"command blocks handed to the user: {len(hits)}")
         for h in hits:
             flag = "AGENT-CAPABLE" if h.get("agent_capable") else "not gate-matched"

@@ -152,6 +152,10 @@ def hermetic_env(snap):
     env["STORAGE_BACKEND"] = "local"        # guard-955: mandatory for any test runner on an own-cloud box
     env["PYTHONUNBUFFERED"] = "1"
     env["PROJECT_ROOT"] = snap              # a script that honours the exported root must read the snapshot
+    # pytest cuts each short-summary line to the terminal width and drops the REASON first, so a long node id lost
+    # the "contains N failed subtests" wording parse_run keys on; the 2026-12-08 verify ended UNMEASURED again with
+    # 13 reds against 11 listed (). Width is a property of the environment, so set it where it is built.
+    env["COLUMNS"] = "1000"
     return env
 
 
@@ -244,11 +248,17 @@ def parse_run(text):
     # test can print a look-alike; with none, no red is listed and a count of reds stays unreconciled.
     heads = [i for i, line in enumerate(lines) if _SHORT_SUMMARY_RE.match(line)]
     reds, failed_nodes, error_lines, sub_parents, unparsed = [], set(), 0, set(), 0
+    sub_counted = False
     for line in (lines[heads[-1] + 1:] if heads else []):
         if line.startswith("FAILED "):
             rid = line.split(" - ", 1)[0].strip()
             reds.append(rid)
             failed_nodes.add(rid.split(" ", 1)[1])
+            # pytest 9's built-in subtests print the parent as "FAILED node - contains N failed subtests" and
+            # count EVERY failed subtest in the summary's failed total, beside the parent. The older plugin
+            # counted the parent once. The parent line's own wording tells the two apart ().
+            if " - contains " in line and "failed subtest" in line:
+                sub_counted = True
         elif line.startswith("ERROR "):
             reds.append(line.split(" - ", 1)[0].strip())
             error_lines += 1
@@ -260,6 +270,17 @@ def parse_run(text):
             else:
                 unparsed += 1
     listed = len(failed_nodes) + error_lines + len(sub_parents - failed_nodes)
+    if not sub_counted and failed_nodes & sub_parents:
+        # a FAILED line for a node that also has SUBFAILED lines is a pytest 9 subtest parent whatever its wording:
+        # a long id cuts the " - contains N failed subtests" reason away, and the verify read 13 reds as 11.
+        sub_counted = True
+    if sub_counted:
+        # each SUBFAILED line is a red the summary counted on its own: 13 id lines read as 11 listed, and a
+        # 17-minute verify ended UNMEASURED red-ids-unreconciled on 2026-12-08, once a test had 2+ failed subtests.
+        # The older plugin counted the parent once, and the lines alone cannot say which one ran: take the reading
+        # the summary confirms, and leave a count neither reading explains unreconciled.
+        if len(set(reds)) == counts["failed"] + counts["errors"]:
+            listed = len(set(reds))
     return {"summary": summary, "passed": counts["passed"], "failed": counts["failed"], "errors": counts["errors"],
             "skipped": counts["skipped"], "reds": sorted(set(reds)), "listed": listed,
             "unreconciled": bool(unparsed) or listed != counts["failed"] + counts["errors"]}

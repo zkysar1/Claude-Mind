@@ -60,6 +60,7 @@ _FRAMEWORK_ENV_PREFIXES = (
 def _gate(monkeypatch, tmp_path):
     """A fresh import of the gate with its telemetry stubbed and its retained-log dir in tmp."""
     monkeypatch.setenv("DOMAIN_SUITE_LOG_DIR", str(tmp_path / "retained"))
+    monkeypatch.setenv("DOMAIN_SUITE_SCOPED", "0")  # these tests read a whole run; scoped is the default ()
     spec = importlib.util.spec_from_file_location("domain_suite_gate_under_test", GATE)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

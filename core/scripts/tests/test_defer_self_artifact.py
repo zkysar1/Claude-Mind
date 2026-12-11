@@ -237,6 +237,217 @@ def test_fail_open_on_bad_input():
         assert r["refuse"] is False
 
 
+# ── The stored-wait twin () ────────────────────────────────────────
+#  (2026-12-08) stored a pr_merged wait on its OWN pull request, so when the merge
+# turn opened no Body could claim the goal and the turn passed unstarted. The record half is
+# the clause of its progress_note that tied the PR to its branch, as it stood.
+import pytest  # noqa: E402
+
+from gates.defer_self_artifact import (  # noqa: E402
+    PRECONDITION_REFUSAL_PREFIX, evaluate_precondition, landing_prs, record_bindings)
+
+G2064_RECORD = {
+    "progress_note": (
+        "Fixes applied and committed (branch alpha/g-374-2064-unreadable-model-and-record, "
+        "PR #1222 open, mergeable). Remaining criterion: PR merge to dev after a seat that "
+        "did not write the code approves its head."),
+}
+WAIT_1222 = {"id": "pc-2064-pr1222-merged", "type": "pr_merged",
+             "repo": "example-owner/example-repo", "pr": 1222}
+SEAT_TURN = {
+    "id": "pc-374-2064-seat-turn", "type": "command_succeeds", "timeout_seconds": 120,
+    "cache_ttl_minutes": 5,
+    "command": ('source core/scripts/_paths.sh && bash "$WORLD_PATH/scripts/dev-sequencer-waits-gate.sh" '
+                "check --goal g-374-2064 --after 2026-12-08T08:30:00 --safety-after 2026-12-09T08:30:00"),
+    "description": ("WAIT FOR THE SEAT'S TURN FOR g-374-2064: PR 1222 (branch "
+                    "alpha/g-374-2064-unreadable-model-and-record) merges at it."),
+}
+OR_CHAIN = {
+    "id": "pc-x", "type": "command_succeeds",
+    "command": ('source core/scripts/_paths.sh && bash "$WORLD_PATH/tools/pr-merged-or-safety.sh" '
+                "--repo example-owner/example-repo --pr 1222 --safety-after 2026-12-09T00:00:00 "
+                '|| bash "$WORLD_PATH/tools/opening-probe.sh" --text-cue TURN'),
+}
+LONE_PROBE = {
+    "id": "pc-x", "type": "command_succeeds",
+    "command": ('source core/scripts/_paths.sh && bash "$WORLD_PATH/tools/pr-merged-or-safety.sh" '
+                "--repo example-owner/example-repo --pr 1222 --safety-after 2026-12-09T00:00:00"),
+}
+STACKED_RECORD = {
+    "progress_note": ("U1: opened draft PR 58 (branch alpha/g-378-17611-own, "
+                      "base alpha/g-387-64-foundation (PR 56))."),
+}
+
+
+def test_a_pr_merged_wait_on_the_goals_own_pr_is_refused():
+    r = evaluate_precondition("g-374-2064", WAIT_1222, goal_record=G2064_RECORD)
+    assert r["refuse"] is True
+    b = r["bindings"][0]
+    assert b["ref"] == "PR #1222" and b["token"] == "alpha/g-374-2064-unreadable-model-and-record"
+    assert b["wait"] == "pc-2064-pr1222-merged" and b["field"] == "progress_note"
+    # the message names the wait, the artifact, what to store instead and the one override
+    assert r["reason"].startswith(PRECONDITION_REFUSAL_PREFIX + " g-374-2064")
+    assert "pc-2064-pr1222-merged" in r["reason"] and "PR #1222" in r["reason"]
+    assert "dev-sequencer-waits-gate.sh" in r["reason"] and "check --goal g-374-2064" in r["reason"]
+    assert "--force-defer" in r["reason"]
+
+
+def test_the_g_374_2365_wait_and_a_pr_ready_wait_on_an_own_pr_are_refused():
+    own = {"type": "pr_merged", "id": "pr1014-merged", "repo": "example-owner/example-repo", "pr": 1014}
+    assert evaluate_precondition("g-374-2365", own, goal_record=SELF_WAIT_RECORD)["refuse"] is True
+    ready = dict(own, type="pr_ready", id="pr1014-ready")
+    assert evaluate_precondition("g-374-2365", ready, goal_record=SELF_WAIT_RECORD)["refuse"] is True
+
+
+def test_a_wait_on_a_foundation_pr_is_allowed_and_the_goals_own_pr_is_not():
+    # pr_merged exists to gate a stacked goal on its foundation PR (): the nearest
+    # artifact in the clause carries the foundation's id, so PR 56 is not this goal's.
+    assert evaluate_precondition("g-378-17611", dict(WAIT_1222, pr=56),
+                                 goal_record=STACKED_RECORD)["refuse"] is False
+    assert evaluate_precondition("g-378-17611", dict(WAIT_1222, pr=58),
+                                 goal_record=STACKED_RECORD)["refuse"] is True
+    # the defer gate's own binder is unchanged: it still ties PR 56 to the nearer own token
+    assert [b["key"] for b in record_bindings(
+        "g-378-17611", {"prs": ["56"], "shas": []}, STACKED_RECORD)] == ["56"]
+
+
+def test_a_wait_on_another_goals_pr_or_with_no_record_is_allowed():
+    assert evaluate_precondition("g-374-2064", dict(WAIT_1222, pr=940),
+                                 goal_record=G2064_RECORD)["refuse"] is False
+    r = evaluate_precondition("g-374-2064", WAIT_1222)  # no record: lane 2 is skipped, never guessed
+    assert r["refuse"] is False and "lane 2 skipped" in (r["skip_reason"] or "")
+
+
+def test_the_waits_own_words_can_bind_the_pr_without_the_record():
+    entry = dict(WAIT_1222, description="PR 1222 (branch alpha/g-374-2064-unreadable-model-and-record) must merge")
+    r = evaluate_precondition("g-374-2064", entry, goal_record={})
+    assert r["refuse"] is True and r["bindings"][0]["field"] == "wait text"
+    assert "the wait's own text" in r["reason"]
+
+
+def test_a_marker_id_or_a_bare_goal_id_is_not_ownership():
+    entry = dict(WAIT_1222, id="pc-g-374-2064-pr1222-merged", description="g-374-2064 waits for PR 1222")
+    sibling = {"progress_note": "PR #1222 is a sibling's work."}
+    assert evaluate_precondition("g-374-2064", entry, goal_record=sibling)["refuse"] is False
+
+
+def test_the_seat_turn_wait_the_refusal_points_to_is_allowed():
+    # it names the goal's own PR and branch in its description, and still waits on the TURN
+    assert evaluate_precondition("g-374-2064", SEAT_TURN, goal_record=G2064_RECORD)["refuse"] is False
+    # the fleet's alternation idiom (a merge probe OR a TURN cue) clears another way
+    assert evaluate_precondition("g-374-2064", OR_CHAIN, goal_record=G2064_RECORD)["refuse"] is False
+
+
+def test_a_lone_merge_probe_command_on_the_goals_own_pr_is_refused():
+    r = evaluate_precondition("g-374-2064", LONE_PROBE, goal_record=G2064_RECORD)
+    assert r["refuse"] is True and r["bindings"][0]["key"] == "1222"
+
+
+@pytest.mark.parametrize("entry, want", [
+    (WAIT_1222, ["1222"]),
+    (dict(WAIT_1222, type="pr_ready"), ["1222"]),
+    (dict(WAIT_1222, pr="1222"), ["1222"]),
+    (dict(WAIT_1222, pr=7), []),       # a one-digit number is a list rank, not a PR
+    (dict(WAIT_1222, pr=True), []),
+    (dict(WAIT_1222, type="after_time"), []),
+    (LONE_PROBE, ["1222"]),
+    (OR_CHAIN, []),
+    (SEAT_TURN, []),
+    ({"id": "x", "type": "command_succeeds", "command": "bash -c 'gh pr view 1253 --json mergeCommit'"}, []),
+    ({"id": "x", "type": "command_succeeds",
+      "command": LONE_PROBE["command"] + "\nbash other.sh"}, []),
+    ("not a dict", []),
+])
+def test_landing_prs_names_only_waits_that_end_on_a_landing(entry, want):
+    assert landing_prs(entry) == want
+
+
+def test_a_successors_wait_on_its_origins_pr_is_refused():
+    wait = {"id": "pc-x", "type": "pr_merged", "repo": "example-owner/example-repo", "pr": 1234}
+    r = evaluate_precondition("g-115-16230", wait, goal_record=ORIGIN_RECORD)
+    assert r["refuse"] is True and r["bindings"][0]["owner"] == "g-374-2497"
+    no_origin = {"progress_note": ORIGIN_RECORD["progress_note"]}
+    assert evaluate_precondition("g-115-16230", wait, goal_record=no_origin)["refuse"] is False
+
+
+def test_the_wait_check_fails_open_on_bad_input():
+    for gid, entry, rec in ((None, WAIT_1222, G2064_RECORD), ("not-a-goal", WAIT_1222, G2064_RECORD),
+                            ("g-374-2064", "garbage", G2064_RECORD), ("g-374-2064", {}, G2064_RECORD),
+                            ("g-374-2064", WAIT_1222, "garbage")):
+        assert evaluate_precondition(gid, entry, goal_record=rec)["refuse"] is False
+
+
+def test_the_daemon_and_the_cli_run_the_one_test():
+    src = ENDPOINT.read_text(encoding="utf-8")
+    i_gate = src.find("evaluate_precondition as _wait_eval")
+    i_narr = src.find("if _is_narrative_defer(field, value):")
+    assert 0 < i_gate < i_narr, "Layer 0e runs on the field, ahead of the narrative-defer branch"
+    block = src[src.rfind('if field == "verification"', 0, i_gate):i_narr]
+    assert '"X-Mind-Force-Defer"' in block, "the one shared override, no private bypass"
+    assert '"error": "precondition_self_artifact"' in block
+    cli = (ROOT / "core" / "scripts" / "goal-precondition-set.py").read_text(encoding="utf-8")
+    assert "from gates.defer_self_artifact import evaluate_precondition" in cli
+
+
+# ── Lane 3: what the code host says about the PR () ───────────────
+# A Body records a PR against its head commit as often as against its branch, so the goal's own
+# words bind 2 of the 11 own-PR waits in the live store (measured 2026-12-08); the PR's own head
+# branch binds all 11. The CLI reads it with gh; the daemon never does.
+
+SHA_ONLY_RECORD = {"progress_note": "PR 1222 (head 7203bc4bccfa280fed754d4e4a002c77a644a563, 3 files) is an "
+                                    "open draft, mergeable and CLEAN."}
+HOST_2064 = {"1222": {"headRefName": "alpha/g-374-2064-unreadable-model-and-record",
+                      "title": "fix(g-374-2064): an unreadable model path leaves the chat intent alone"}}
+
+
+def test_the_code_host_binds_a_pr_the_goals_own_words_do_not():
+    blind = evaluate_precondition("g-374-2064", WAIT_1222, goal_record=SHA_ONLY_RECORD)
+    assert blind["refuse"] is False, "the record names a head commit and no branch: lane 2 binds nothing"
+    r = evaluate_precondition("g-374-2064", WAIT_1222, goal_record=SHA_ONLY_RECORD, pr_facts=HOST_2064)
+    assert r["refuse"] is True
+    b = r["bindings"][0]
+    assert (b["field"], b["token"], b["owner"], b["ref"]) == (
+        "PR head branch", "alpha/g-374-2064-unreadable-model-and-record", "g-374-2064", "PR #1222")
+    assert "the code host's record of that PR (its head branch)" in r["reason"]
+
+
+def test_the_pr_title_decides_when_the_head_branch_names_no_goal():
+    facts = {"1222": {"headRefName": "fix/handle-probe", "title": "fix(g-374-2064): the probe"}}
+    r = evaluate_precondition("g-374-2064", WAIT_1222, goal_record=SHA_ONLY_RECORD, pr_facts=facts)
+    assert r["refuse"] is True and r["bindings"][0]["field"] == "PR title"
+    assert "(its title)" in r["reason"]
+
+
+def test_a_head_branch_that_names_another_goal_is_that_goals_pr():
+    # the foundation of a stacked goal: its head carries the foundation's id, whatever the title says
+    facts = {"1222": {"headRefName": "alpha/g-374-2842-training-start", "title": "feat(g-374-2064): stacked on it"}}
+    assert evaluate_precondition("g-374-2064", WAIT_1222, goal_record=SHA_ONLY_RECORD,
+                                 pr_facts=facts)["refuse"] is False
+
+
+@pytest.mark.parametrize("facts", [
+    None, {}, "garbage", {"1222": "garbage"}, {"1222": {}}, {"999": HOST_2064["1222"]},
+    {"1222": {"headRefName": "alpha/g-374-20640-other-goal", "title": "x"}},
+    {"1222": {"headRefName": None, "title": None}},
+], ids=["none", "empty", "string", "string-facts", "empty-facts", "other-pr", "longer-id", "nulls"])
+def test_the_code_host_lane_allows_what_it_cannot_tie_to_the_goal(facts):
+    assert evaluate_precondition("g-374-2064", WAIT_1222, goal_record=SHA_ONLY_RECORD,
+                                 pr_facts=facts)["refuse"] is False
+
+
+def test_the_code_host_binds_a_decomposition_origins_pr():
+    facts = {"1234": {"headRefName": "alpha/g-374-2497-fold-x", "title": "fold x"}}
+    wait = {"id": "pc-x", "type": "pr_merged", "repo": "example-owner/example-repo", "pr": 1234}
+    r = evaluate_precondition("g-115-16230", wait, goal_record={"origin_signal": "decomposition:g-374-2497"},
+                              pr_facts=facts)
+    assert r["refuse"] is True and r["bindings"][0]["owner"] == "g-374-2497"
+
+
+def test_the_goals_own_words_are_named_first_when_both_lanes_bind():
+    r = evaluate_precondition("g-374-2064", WAIT_1222, goal_record=G2064_RECORD, pr_facts=HOST_2064)
+    assert len(r["bindings"]) == 1 and r["bindings"][0]["field"] == "progress_note"
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-v"]))

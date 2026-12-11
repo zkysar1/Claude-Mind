@@ -125,9 +125,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
 from _goal_census import (  # noqa: E402
     ABANDONED_STATUSES, TERMINAL_STATUSES, CENSUS_KEY, CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY,
+    ORIGIN_SIGNAL_KEY,
     effective_counts,
     census_completed, census_by_status, census_evicted_ids, all_evicted_ids,
 )
+from goal_id_patterns import GOAL_ID_ANCHORED, SEQUENCE  # noqa: E402  #  relay
 
 # The exact denominators the live consumers use — recomputed before/after each
 # eviction to prove metric-neutrality. (exclude_statuses, include_recurring, label)
@@ -166,7 +168,12 @@ def _terminal_dt(goal: dict):
 # a terminal goal executes nothing. An id written AFTER the field ("the outcome_note of
 # <id>") is not caught.
 _NOTE_FIELD_RE = re.compile(r"outcome_note|progress_note")
-_GOAL_ID_IN_TEXT_RE = re.compile(r"\bg-\d+-\d+(?:-[a-z]\b)?")  # _GOAL_SEQ_RE's grammar, unanchored
+# : composed from the shared SEQUENCE fragment (was a hand-typed
+# literal). Both axes stay OPEN — this site's acceptance set was unbounded
+# (\d+ on both), so no ASP_WIDE bound is applied here (that would narrow);
+# the optional -[a-z] decomposition-child branch is kept non-capturing so
+# findall() still returns whole ids, not suffix fragments.
+_GOAL_ID_IN_TEXT_RE = re.compile(rf"\bg-{SEQUENCE}-{SEQUENCE}(?:-[a-z]\b)?")
 _NOTE_POINTER_WINDOW = 60  # chars before the field name that are searched for ids
 
 
@@ -425,6 +432,33 @@ def _bump_superseded_by(asp: dict, goal: dict) -> None:
             _census_add(asp, SUPERSEDED_BY_KEY, t.strip(), goal.get("id"))
 
 
+_ORIGIN_SIGNAL_RE = re.compile(
+    r'^(?:insight_trigger|board_post|review_request|alert-email|user_directive):')
+_ORIGIN_AGE_DAYS = 14
+
+
+def _bump_origin_signal(asp: dict, goal: dict, now: datetime | None = None) -> None:
+    """Keep the origin_signal of an evicted goal in
+    archived_census.evicted_origin_signals[signal] (g-378-17686). Eviction removes
+    the record and with it the only place origin_signal lived; sweeps that dedup on
+    origin_signal (insight-trigger-sweep, alert-sweep) then read a converted ask as
+    dropped once its goal is gone. Set-add, so it merges by union and re-evicting
+    is a no-op. Only signals matching the sweep-recognition prefixes are kept, and
+    only for goals whose terminal date is within _ORIGIN_AGE_DAYS days, so the
+    file stays bounded. `now` is injectable for tests; defaults to utcnow()."""
+    origin = goal.get("origin_signal")
+    if not isinstance(origin, str) or not _ORIGIN_SIGNAL_RE.match(origin):
+        return
+    dt = _terminal_dt(goal)
+    if dt is None:
+        return
+    ref = now if now is not None else datetime.utcnow()
+    cutoff = ref - timedelta(days=_ORIGIN_AGE_DAYS)
+    if dt < cutoff:
+        return
+    _census_add(asp, ORIGIN_SIGNAL_KEY, origin.strip(), goal.get("id"))
+
+
 def _census_add(asp: dict, key: str, bucket_name: str, goal_id) -> None:
     """Set-add goal_id to archived_census[key][bucket_name], kept sorted."""
     census = asp.setdefault(CENSUS_KEY, {})
@@ -631,10 +665,11 @@ def _plan(items, cutoff):
     return report, grand_n, grand_bytes, violations
 
 
-def _make_evictor(cutoff):
+def _make_evictor(cutoff, now=None):
     """Build the locked_modify_jsonl modifier_fn (pure in-memory). Moves eligible
     goals out of `goals` into the per-status census and asserts every completion
-    metric is invariant before returning; mismatch raises and aborts the write."""
+    metric is invariant before returning; mismatch raises and aborts the write.
+    `now` is injectable for tests (defaults to utcnow inside _bump_origin_signal)."""
     def _evict(items):
         before = {asp.get("id", f"#{i}"): _metric_fingerprint(asp)
                   for i, asp in enumerate(items)}
@@ -655,6 +690,7 @@ def _make_evictor(cutoff):
                     _bump_census(asp, g.get("status"), g.get("id"))
                     _bump_closer_role(asp, g)
                     _bump_superseded_by(asp, g)
+                    _bump_origin_signal(asp, g, now=now)
                 else:
                     kept.append(g)
             asp["goals"] = kept
@@ -759,8 +795,11 @@ def main():
     if args.restore_superseded_by:
         import re
         target, *ids = args.restore_superseded_by
-        if not (re.match(r"^g-\d+-\d+$", target)
-                and ids and all(re.match(r"^g-\d+-\d+$", i) for i in ids)):
+        # : shared anchored pattern (was two inline re.match(r"^g-\d+-\d+$")).
+        # GOAL_ID_ANCHORED accepts everything the literal did (open sequence) plus the
+        # canonical xw- and -[a-z] branches — a widening, never a narrowing.
+        if not (GOAL_ID_ANCHORED.match(target)
+                and ids and all(GOAL_ID_ANCHORED.match(i) for i in ids)):
             print("[restore] expected: TARGET ID [ID ...], each g-NNN-NN", file=sys.stderr)
             return 2
         holders = {i: [str(a.get("id")) for a in items if i in all_evicted_ids(a)]

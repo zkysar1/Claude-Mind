@@ -1,12 +1,28 @@
 """test_inferred_unknown_autoflag.py — C.3 unknown-counter + auto-flag.
 
+g-115-16430 rewrote this file's premise. It used to assert that
+--all-unknown bumped utilization.times_inferred_unknown for every
+supplementary item and auto-flagged at unknown_threshold — the behaviour
+that contradicted four statements saying --all-unknown is a no-op on
+counters (the --all-unknown help text, the all_unknown branch comment,
+the correction comment above SUPERSEDABLE_METHODS, and
+execute-protocol-digest.md Phase 4.26) and that cost 98 per-item
+set-field writes / 749 s in one measured run, plus GB-scale flag-write
+version churn. The C.3 condition is now infer-only, matching
+memory-pipeline.yaml's curation.unknown_threshold ("consecutive
+--infer-unknowns before auto-flag").
+
 Verifies that:
-  * --all-unknown bumps utilization.times_inferred_unknown for every
-    supplementary item (not just legacy --all-noise → times_noise pollution).
+  * --infer bumps utilization.times_inferred_unknown for every
+    supplementary item in the unknown bucket (not just legacy
+    --all-noise → times_noise pollution).
   * Once times_inferred_unknown reaches unknown_threshold, the record's
     top-level auto_flagged_for_review flips to true.
   * B.1's utilization-stats.py picks up auto_flagged records as candidates
     regardless of their evidence/age.
+  * --all-unknown bumps NOTHING: no counter moves, no record is flagged,
+    while utilization_method=all_unknown is still recorded and
+    utilization_pending cleared (the documented no-op).
 
 Self-contained: tmpdir world + agent + memory-pipeline.yaml override.
 """
@@ -67,11 +83,20 @@ def _seed_guard(world, gid):
     return g
 
 
-def _seed_session(agent, goal_id, supp_items):
-    """retrieval-session.json with supp_items in tokens that won't match
-    anything (force into noise → unknown after threshold check)."""
+def _seed_session(agent, goal_id, supp_items, schema_version=3,
+                  distinctive_tokens=None):
+    """retrieval-session.json with the given supplementary items.
+
+    schema_version defaults to 3: since g-115-3144 the --infer path REFUSES
+    v2 sessions (exit 4, inference_disabled), so the infer test must seed 3.
+
+    distinctive_tokens: per-item token lists for the infer classifier. With
+    --confidence conservative (min_distinctive=2), EXACTLY one structural
+    token shared with the goal text routes an item to the `unknown` bucket
+    (0 → noise, >=2 → helpful); the C.3 test needs that bucket.
+    """
     session = {
-        "schema_version": 2,
+        "schema_version": schema_version,
         "goal_id": goal_id,
         "timestamp": "2026-05-09T12:00:00",
         "categories": ["test"],
@@ -80,7 +105,8 @@ def _seed_session(agent, goal_id, supp_items):
         "supplementary_items": supp_items,
         "supplementary_detail": [
             {"id": s["id"], "type": s["type"],
-             "summary": "test", "distinctive_tokens": [],
+             "summary": "test",
+             "distinctive_tokens": (distinctive_tokens or {}).get(s["id"], []),
              "times_active_at_retrieve": 0}
             for s in supp_items
         ],
@@ -93,7 +119,19 @@ def _seed_session(agent, goal_id, supp_items):
     )
 
 
-def test_all_unknown_increments_inferred_unknown_and_autoflags_at_threshold():
+def _read_guard(world, gid):
+    with open(world / "guardrails.jsonl", "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            rec = json.loads(line)
+            if rec.get("id") == gid:
+                return rec
+    raise AssertionError(f"{gid} not found in guardrails.jsonl")
+
+
+def test_infer_increments_inferred_unknown_and_autoflags_at_threshold():
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         world = tmp / "world"
@@ -135,15 +173,26 @@ def test_all_unknown_increments_inferred_unknown_and_autoflags_at_threshold():
             # every increment (the daemon 400'd, feedback fail-softs, iu stuck at 0).
             env["MIND_AGENT"] = "alpha"
 
-            # Threshold defaults to 5; run --all-unknown 5 times to cross.
+            # Threshold defaults to 5; run --infer 5 times to cross. The item
+            # carries exactly ONE structural distinctive token (the goal text
+            # mentions "alpha-7777-token", which does NOT contain the item id
+            # "guard-9001" — an id appearing in combined text routes to
+            # helpful) — below conservative's min_distinctive=2 that routes
+            # the item to the `unknown` bucket, the only bucket C.3 bumps.
+            # The C.2 active backstop cannot promote it (times_active stays
+            # at its retrieve-time baseline of 0).
             for i in range(5):
                 goal_id = f"g-test-c3-{i:03d}"
+                (world / "aspirations.jsonl").write_text(
+                    json.dumps({"goals": [{"id": goal_id,
+                                           "title": "test of alpha-7777-token"}]})
+                    + "\n", encoding="utf-8")
                 _seed_session(agent, goal_id, [
                     {"id": "guard-9001", "type": "guardrail"}
-                ])
+                ], distinctive_tokens={"guard-9001": ["alpha-7777-token"]})
                 proc = subprocess.run(
                     [sys.executable, str(SCRIPT_FEEDBACK),
-                     "--goal", goal_id, "--all-unknown"],
+                     "--goal", goal_id, "--infer"],
                     env=env, capture_output=True, text=True, encoding="utf-8",
                 )
                 assert proc.returncode == 0, (
@@ -152,8 +201,7 @@ def test_all_unknown_increments_inferred_unknown_and_autoflags_at_threshold():
 
             # Live record should now have times_inferred_unknown=5 AND
             # auto_flagged_for_review=true.
-            with open(world / "guardrails.jsonl", "r", encoding="utf-8") as f:
-                rec = json.loads(f.readline())
+            rec = _read_guard(world, "guard-9001")
 
             iu = rec["utilization"].get("times_inferred_unknown", 0)
             flagged = rec.get("auto_flagged_for_review", False)
@@ -179,6 +227,77 @@ def test_all_unknown_increments_inferred_unknown_and_autoflags_at_threshold():
             )
 
 
+def test_all_unknown_bumps_no_counters_and_flags_nothing():
+    """: --all-unknown is a no-op on counters — no
+    times_inferred_unknown bump, no auto_flagged_for_review — while
+    utilization_method=all_unknown is still recorded and
+    utilization_pending cleared. One call, one guardrail, threshold 5:
+    before the fix this same call already bumped iu and flagged at 5."""
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        world = tmp / "world"
+        agent = tmp / "alpha"
+        world.mkdir()
+        agent.mkdir()
+        (agent / "aspirations.jsonl").write_text("", encoding="utf-8")
+
+        guard = _seed_guard(world, "guard-9002")
+        with open(world / "guardrails.jsonl", "w", encoding="utf-8") as f:
+            f.write(json.dumps(guard) + "\n")
+        (world / "reasoning-bank.jsonl").write_text("", encoding="utf-8")
+        (world / "aspirations.jsonl").write_text("", encoding="utf-8")
+
+        with _spool_off(), DaemonFixture(world, agent_dir=agent) as df:
+            env = {
+                **os.environ,
+                "MIND_WORLD": str(world),
+                "MIND_AGENT_DIR": str(agent),
+                "MIND_AGENT": "alpha",
+            }
+            goal_id = "g-test-au-noop-001"
+            (world / "aspirations.jsonl").write_text(
+                json.dumps({"goals": [{"id": goal_id, "title": "test"}]})
+                + "\n", encoding="utf-8")
+            _seed_session(agent, goal_id, [
+                {"id": "guard-9002", "type": "guardrail"}
+            ])
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_FEEDBACK),
+                 "--goal", goal_id, "--all-unknown"],
+                env=env, capture_output=True, text=True, encoding="utf-8",
+            )
+            assert proc.returncode == 0, (
+                f"--all-unknown failed: {proc.stdout}\n{proc.stderr}"
+            )
+            out = json.loads(proc.stdout)
+            assert out.get("utilization_method") == "all_unknown", (
+                f"method should be all_unknown: {out}"
+            )
+            assert out["supplementary"]["inferred_unknown"] == 0, (
+                f"--all-unknown must not bump times_inferred_unknown: {out}"
+            )
+            assert out["supplementary"]["auto_flagged"] == 0, (
+                f"--all-unknown must not flag entries: {out}"
+            )
+
+            # Session state: recorded + cleared, as documented.
+            sess = json.loads((agent / "session" / "retrieval-session.json")
+                              .read_text(encoding="utf-8"))
+            assert sess.get("utilization_pending") is False
+            assert sess.get("utilization_method") == "all_unknown"
+
+            # Record state: nothing moved, nothing flagged.
+            rec = _read_guard(world, "guard-9002")
+            iu = rec["utilization"].get("times_inferred_unknown", 0)
+            flagged = rec.get("auto_flagged_for_review", False)
+            assert iu == 0, f"times_inferred_unknown must stay 0, got {iu}"
+            assert flagged is False or flagged != "true", (
+                f"auto_flagged_for_review must not be set, got {flagged!r}"
+            )
+
+
 if __name__ == "__main__":
-    test_all_unknown_increments_inferred_unknown_and_autoflags_at_threshold()
-    print("PASS: --all-unknown bumps times_inferred_unknown and auto-flags at threshold")
+    test_infer_increments_inferred_unknown_and_autoflags_at_threshold()
+    test_all_unknown_bumps_no_counters_and_flags_nothing()
+    print("PASS: --infer bumps times_inferred_unknown and auto-flags at threshold; "
+          "--all-unknown bumps nothing and flags nothing")

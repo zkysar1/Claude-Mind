@@ -60,6 +60,12 @@ file selects a test file when any of these holds:
         wrapper name (foo.py <-> foo.sh, with _ / - normalised both ways)
     (b) the test imports the module stem (`import foo` / `from foo import ...`)
     (c) the test is named test_<stem>.py or test_<stem>_*.py
+    (d) the test loads the file by name: `import_module("<stem>")` or
+        `__import__("<stem>")`, or, for a hyphen name, the bare name as one
+        whole quoted string, which a helper such as `_load("foo-bar")` turns
+        into a path. A hyphen name has no import statement, so until (d) a test
+        loading it this way was silently left out (g-391-34: 13 files for
+        goal-selector.py alone, in a selection that read as complete)
 
 Measured selectivity over those same 14 commits, against a 1,442-file corpus:
 median 0.3%, min 0.0%, max 10.0%. The 10.0% case was a 3-file change touching
@@ -196,6 +202,17 @@ def _variants(changed: str) -> tuple[set[str], str]:
     return names, alt
 
 
+def _by_name_re(changed: str) -> "re.Pattern[str]":
+    """Rule (d), a load by name. For a hyphen name the quoted bare name is enough,
+    since the name is what the loading helper is handed. An underscore name is
+    matched only inside the load call: its bare string is too common a word."""
+    stem = Path(changed).stem
+    pattern = rf"(?:import_module|__import__)\(\s*['\"]{re.escape(stem.replace('-', '_'))}['\"]"
+    if "-" in stem:
+        pattern += rf"|['\"]{re.escape(stem)}['\"]"
+    return re.compile(pattern)
+
+
 def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, set[Path]], list[str]]:
     """Map each changed file to the test files that reference it.
 
@@ -207,12 +224,13 @@ def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, se
     for changed in changed_files:
         names, alt = _variants(changed)
         import_re = re.compile(rf"^\s*(?:from|import)\s+{re.escape(alt)}\b", re.M)
+        by_name_re = _by_name_re(changed)
         hits: set[Path] = set()
         for t, txt in idx.items():
             if any(n in txt for n in names):
                 hits.add(t)
                 continue
-            if import_re.search(txt):
+            if import_re.search(txt) or by_name_re.search(txt):
                 hits.add(t)
                 continue
             if t.name == f"test_{alt}.py" or t.name.startswith(f"test_{alt}_"):

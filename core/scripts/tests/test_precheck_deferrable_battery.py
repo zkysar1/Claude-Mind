@@ -190,8 +190,10 @@ def test_only_the_cadence_battery_is_unmetered():
 
 def test_every_lane_has_a_spec_unless_it_is_judged_specially_or_held():
     unspecced = {l["name"] for l in db.LANES if l["name"] not in db._FINDS}
-    assert unspecced == {"cadence-battery", "repo-hygiene-sweep"}
-    assert BY_NAME["repo-hygiene-sweep"]["hold"], "its only exemption is an explicit hold"
+    assert unspecced == {"cadence-battery", "repo-hygiene-sweep",
+                         "detector-audit-resolution-sweep"}
+    for held in ("repo-hygiene-sweep", "detector-audit-resolution-sweep"):
+        assert BY_NAME[held]["hold"], f"{held}: its only exemption is an explicit hold"
 
 
 def test_the_stalled_goal_ratchet_is_held_because_its_tick_reads_it(capsys):

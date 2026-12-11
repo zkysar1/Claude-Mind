@@ -92,6 +92,16 @@ ignore. Measured on the same 110 with the shipped predicate: it advises on 11
 (10%); the ownership-only draft advised on 9 (g-353-109 sweeps). The
 probe-citation vocabulary is imported from gates.defer_routing_target, so the
 two gates cannot disagree about what counts as a probe.
+
+THE STORED-WAIT TWIN (g-370-12187). A defer is one door to a wait nobody can clear;
+verification.preconditions is the other, and evaluate_precondition() is this module's
+test applied to it. g-374-2064 stored a pr_merged wait on its OWN pull request: the
+selector withholds a goal whose stored wait is unmet, so when the seat opened the merge
+turn no Body could claim the goal, and the turn ended unstarted (2026-12-08T08:27Z).
+Same ownership lanes, same fail-open; no UNLANDED clause, because a pr_merged or
+pr_ready wait IS the statement that the PR has not landed. Two writers call it, so
+the daemon and the CLI cannot disagree: Layer 0e of the daemon update_goal (a
+verification write) and goal-precondition-set.py.
 """
 from __future__ import annotations
 
@@ -102,17 +112,21 @@ import goal_id_patterns  # : single source for the goal-id grammar (ONE SEQUENCE
 
 __all__ = [
     "evaluate",
+    "evaluate_precondition",
+    "landing_prs",
     "own_artifact_tokens",
     "external_refs",
     "record_bindings",
     "REFUSAL_PREFIX",
     "ADVISORY_PREFIX",
+    "PRECONDITION_REFUSAL_PREFIX",
     "NARRATIVE_FIELDS",
     "BIND_WINDOW",
 ]
 
 REFUSAL_PREFIX = "[defer-self-artifact] REFUSED"
 ADVISORY_PREFIX = "[defer-self-artifact] ADVISORY"
+PRECONDITION_REFUSAL_PREFIX = "[precondition-self-artifact] REFUSED"
 
 # The goal's own account of its work. Enumerated, not "every string field":
 # verification criteria and titles describe what SHOULD exist, not what did.
@@ -269,18 +283,41 @@ def _gap_is_one_clause(text: str, a_end: int, b_start: int) -> bool:
     return len(gap) <= BIND_WINDOW and not _CLAUSE_BREAK_RE.search(gap)
 
 
+def _span_gap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
+    """Characters between two spans; 0 when they touch or overlap."""
+    return max(b_start - a_end, a_start - b_end, 0)
+
+
+def _rival_tokens(text: str, own: List[str]) -> List[tuple]:
+    """(start, end, token) for every artifact token in `text` that carries ANOTHER goal's id."""
+    found: List[tuple] = []
+    seen = set(own)
+    for m in goal_id_patterns.GOAL_ID_IN_TEXT.finditer(text):
+        if m.group(0) not in seen:
+            seen.add(m.group(0))
+            found.extend(_token_matches(m.group(0), text))
+    return found
+
+
 def record_bindings(goal_id: str, refs: Dict[str, List[str]],
-                    goal_record: Any) -> List[Dict[str, str]]:
+                    goal_record: Any, *, exclusive: bool = False) -> List[Dict[str, str]]:
     """Refs the goal's own record binds, inside one clause, to one of its own
-    artifact tokens: the goal saying "that PR / commit is mine"."""
+    artifact tokens: the goal saying "that PR / commit is mine".
+
+    `exclusive` (the stored-wait twin, g-370-12187): a ref whose NEAREST artifact token in
+    the clause carries another goal's id is that goal's. A stacked goal's note reads "branch
+    alpha/<own>, base alpha/<foundation> (PR 56)": PR 56 is the foundation's, and waiting
+    for it is what pr_merged is for."""
     prs = set(refs.get("prs") or [])
     shas = [s.lower() for s in (refs.get("shas") or [])]
     if not prs and not shas:
         return []
     out: List[Dict[str, str]] = []
     seen = set()
+    own = _own_ids(goal_id, goal_record)
     for field, text in _record_text(goal_record):
-        for oid in _own_ids(goal_id, goal_record):
+        rivals = _rival_tokens(text, own) if exclusive else []
+        for oid in own:
             tokens = _token_matches(oid, text)
             if not tokens:
                 continue
@@ -301,6 +338,12 @@ def record_bindings(goal_id: str, refs: Dict[str, List[str]],
                           else _gap_is_one_clause(text, he, ts))
                     if not ok or (key, tok) in seen:
                         continue
+                    if any(_span_gap(hs, he, rs, re_) < _span_gap(hs, he, ts, te)
+                           and not (rs < he and hs < re_)
+                           and (_gap_is_one_clause(text, re_, hs) if re_ <= hs
+                                else _gap_is_one_clause(text, he, rs))
+                           for rs, re_, _t in rivals):
+                        continue  # a nearer artifact of ANOTHER goal owns this ref
                     seen.add((key, tok))
                     lo, hi = min(hs, ts), max(he, te)
                     out.append({"ref": label, "key": key, "token": tok, "field": field,
@@ -452,4 +495,169 @@ def evaluate(goal_id: str, text: Any, *, goal_record: Any = None) -> Dict[str, A
                 "refused — the defer still applies.")
     except Exception:
         pass
+    return result
+
+
+# --- The stored-wait twin () ---------------------------------------------
+# What a stored wait can be waiting on: a PR's merge or ready flip by its structured type,
+# or a command that names a PR and says merge or landed in its own text.
+_PR_WAIT_TYPES = ("pr_merged", "pr_ready")
+# A command wait counts only when the WHOLE command is one merge probe:
+#   [source core/scripts/_paths.sh &&] bash <dir>/pr-merged-probe.sh --repo R --pr 420 [--safety-after T]
+# ("-or-safety" ends at a net time as well). Anything longer is an alternation of signals, the
+# fleet's own idiom (a seat's TURN post, a head move, a net time) and it clears another way;
+# refusing it would refuse the very seat-turn wait this gate points the writer to.
+_CMD_MERGE_PROBE_RE = re.compile(
+    r'^\s*(?:source\s+\S+_paths\.sh\s*&&\s*)?bash\s+"?[^\s"]*?'
+    r'(?:pr[-_]merged|merged[-_]pr|pr[-_]landed)[-\w]*\.sh"?(?P<args>[^|;&<>\n]*)$', re.I)
+_CMD_PR_FLAG_RE = re.compile(r"--pr\b[\s=]+(?:[\w.-]+/[\w.-]+:)?#?(\d{2,6})\b", re.I)
+_PR_NUMBER_RE = re.compile(r"\d{2,6}")
+
+
+def _normalized(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The entry in predicate.py's vocabulary (a type alias resolved), or as given."""
+    try:
+        from predicate import normalize_check
+        out = normalize_check(entry)
+        return out if isinstance(out, dict) else entry
+    except Exception:
+        return entry
+
+
+def landing_prs(entry: Any) -> List[str]:
+    """The PR numbers a stored wait ends on, or [] when it is not a wait on a landing.
+
+    pr_merged and pr_ready name the PR in their `pr` field. A command_succeeds wait counts
+    only when the whole command is one merge probe with a --pr flag (see _CMD_MERGE_PROBE_RE).
+    A one-digit number is not counted, as in external_refs (a list rank is not a PR)."""
+    if not isinstance(entry, dict):
+        return []
+    entry = _normalized(entry)
+    kind = str(entry.get("type") or "")
+    found: List[str] = []
+    if kind in _PR_WAIT_TYPES:
+        pr = entry.get("pr")
+        if isinstance(pr, int) and not isinstance(pr, bool):
+            found = [str(pr)]
+        elif isinstance(pr, str):
+            found = [pr.strip()]
+    elif kind == "command_succeeds":
+        probe = _CMD_MERGE_PROBE_RE.match(str(entry.get("command") or ""))
+        if probe:
+            found = [m.group(1) for m in _CMD_PR_FLAG_RE.finditer(probe.group("args"))]
+    return sorted({n for n in found if _PR_NUMBER_RE.fullmatch(n)}, key=int)
+
+
+_HOST_FIELDS = ("PR head branch", "PR title")
+
+
+def _fact_bindings(goal_id: str, prs: List[str], pr_facts: Any, goal_record: Any) -> List[Dict[str, str]]:
+    """Refs the CODE HOST ties to the goal (lane 3): the PR's own head branch, or failing that
+    its title, carries one of the goal's ids. `pr_facts` is {pr number: {"headRefName",
+    "title"}}, as `gh pr view --json headRefName,title` answers it. The CLI reads it; the
+    daemon never does (no network in a write path), and a ref with no facts binds nothing.
+
+    The first field that names ANY goal decides: a head branch carrying another goal's id is
+    that goal's PR whatever the title says, so a stacked goal's wait on its foundation PR
+    stands. Lane 2 reads the goal's own words, and a Body records a PR against its head
+    commit as often as against its branch (measured 2026-12-08, g-370-12187: 2 of the 11 own-PR
+    waits in the live store were found from the record alone, all 11 from the code host)."""
+    out: List[Dict[str, str]] = []
+    if not isinstance(pr_facts, dict):
+        return out
+    own = _own_ids(goal_id, goal_record)
+    for n in prs:
+        facts = pr_facts.get(n)
+        if not isinstance(facts, dict):
+            continue
+        title = str(facts.get("title") or "")
+        for field, text in (("PR head branch", str(facts.get("headRefName") or "")), ("PR title", title)):
+            named = {m.group(0) for m in goal_id_patterns.GOAL_ID_IN_TEXT.finditer(text)}
+            if not named:
+                continue
+            mine = [i for i in own if i in named]
+            if mine:
+                out.append({"ref": "PR #" + n, "key": n, "token": text.strip()[:120], "field": field,
+                            "clause": " ".join(title.split())[:240], "owner": mine[0]})
+            break
+    return out
+
+
+def evaluate_precondition(goal_id: str, entry: Any, *, goal_record: Any = None,
+                         pr_facts: Any = None) -> Dict[str, Any]:
+    """Refuse a stored wait whose clearing event is the goal's OWN pull request landing.
+
+    The twin of evaluate() for one verification.preconditions entry, with the same return
+    shape and the same ownership test: a PR the wait names is the goal's own when the goal's
+    record (lane 2), or the wait's own words (lane 1), bind that PR number within one clause
+    to an artifact token carrying the goal's id, or its decomposition origin's. Lane 3, when
+    the caller supplies `pr_facts`: the code host says the PR's head branch (or title) carries it.
+
+    ALWAYS returns the same shape; every failure path is a no-op ALLOW. `goal_record` is the
+    goal's stored record; without it only the wait's own words can bind.
+    """
+    try:
+        if not isinstance(entry, dict):
+            return _empty("the wait is not an object")
+        if not isinstance(goal_id, str) or not _GOAL_ID_RE.match(goal_id):
+            return _empty("goal id is not g-NNN-NN shaped")
+        prs = landing_prs(entry)
+        if not prs:
+            return _empty()
+        result = _empty()
+        refs = {"prs": prs, "shas": []}
+        wait_id = str(entry.get("id") or entry.get("type") or "wait")
+        own_words = {
+            "description": "\n\n".join(v for v in entry.values() if isinstance(v, str) and v.strip()),
+            "origin_signal": goal_record.get("origin_signal") if isinstance(goal_record, dict) else None,
+        }
+        found = [dict(b, field="wait text")
+                 for b in record_bindings(goal_id, refs, own_words, exclusive=True)]
+        if isinstance(goal_record, dict):
+            found += record_bindings(goal_id, refs, goal_record, exclusive=True)
+        else:
+            result["skip_reason"] = "no goal record supplied; lane 2 skipped"
+        found += _fact_bindings(goal_id, prs, pr_facts, goal_record)
+        seen = set()
+        for b in found:
+            if b["key"] not in seen:
+                seen.add(b["key"])
+                result["bindings"].append(dict(b, wait=wait_id))
+        # Decision first, prose second (guard-3803).
+        result["refuse"] = bool(result["bindings"])
+    except Exception:
+        return _empty("self-artifact wait check failed internally; allowed")
+
+    if result["refuse"]:
+        try:
+            lines = [PRECONDITION_REFUSAL_PREFIX + " " + goal_id + ": the stored wait "
+                     + str(result["bindings"][0]["wait"]) + " ends only when the goal's OWN "
+                     "pull request lands, and landing it is this goal's own work. The selector "
+                     "withholds a goal whose stored wait is unmet, so no Body can claim the "
+                     "goal when its merge turn opens, and the turn passes unstarted "
+                     "(g-374-2064 and PR 1222, 2026-12-08T08:27Z, g-370-12187)."]
+            for b in result["bindings"]:
+                if b["field"] == "wait text":
+                    who = "the wait's own text"
+                elif b["field"] in _HOST_FIELDS:
+                    who = "the code host's record of that PR (its " + b["field"][3:] + ")"
+                else:
+                    who = "this goal's own " + b["field"]
+                lines.append("  - the wait names " + b["ref"] + ", and " + who + " ties it to "
+                             + b["token"] + ": \"" + b["clause"] + "\"")
+            lines.append(
+                "Store the wait the goal really has instead: a seat-turn wait, which ends when "
+                "the DEV sequencer seat posts the TURN naming this goal, so the goal is "
+                "claimable the moment its turn opens. From a seat WAITS line: "
+                "dev-sequencer-waits-gate.sh write --draft-text FILE --post-id ID --posted-at TS. "
+                "For one goal: a command_succeeds entry whose command is 'source "
+                "core/scripts/_paths.sh && bash \"$WORLD_PATH/scripts/dev-sequencer-waits-gate.sh\" "
+                "check --goal " + goal_id + " --after <time of your READY post> "
+                "--safety-after <net>'. If the PR can land now, land it. If no Body of this goal "
+                "has to run the merge (the seat's batch or the owner lands it), say who: re-send "
+                "with --force-defer \"<who lands it and why>\", the one override the defer gates use.")
+            result["reason"] = "\n".join(lines)
+        except Exception:
+            result["reason"] = (PRECONDITION_REFUSAL_PREFIX + " " + goal_id
+                                + ": the stored wait ends on the goal's own pull request landing.")
     return result

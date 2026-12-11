@@ -2658,6 +2658,9 @@ def test_held_lock_still_publishes_worker_carrier_ref(tmp_path):
     # give origin a commit `a` lacks, so an integrate WOULD move HEAD if it ran
     _commit_file(b, "upstream.txt", "up\n", "upstream commit")
     _must(b, "push", "-q", "origin", "main")
+    # : a carrier with no commit off origin/main outside agents/ is skipped, so give `a`
+    # one. This test is about the held lock, not about that skip.
+    _commit_file(a, "local-work.txt", "work\n", "local work outside agents/")
 
     before = _tip(a)
     assert _lock_as_peer(a).returncode == 0

@@ -622,9 +622,10 @@ DONE.
 0.4. **Write Body manifest** (FORK-BODY, Phase 1B — g-306-62) — reader/assistant
    modes ONLY here. These observer-class sessions are recorded now with
    `--role observer` (never forks; INERT for routing). For **autonomous** mode
-   the Body manifest is written LATER with `--role worker`, AFTER the
-   running-session-id claim (Step 3 below) — so the reducer-aware fork decision
-   reads the freshly-claimed running-session-id. Writing it here for autonomous
+   the reducer body manifest is written INSIDE the Step 2
+   `start-state-writes.sh` call (between the acquire verdict and the RUNNING
+   flip) — so the reducer-aware fork decision reads the freshly-claimed
+   running-session-id. Writing it here for autonomous
    would read a stale/empty running-session-id and could wrongly fork the
    reducer, so autonomous is intentionally skipped at this site. Fail-open.
    - IF target-mode is `reader` or `assistant`:
@@ -637,19 +638,69 @@ DONE.
    Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
 
 
-2. Set mode: Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-mode-set.sh <target-mode>`
+2. Land the mode, claim, and state writes in ONE script (g-374-2960): Bash: `MIND_AGENT=<agent-name> bash core/scripts/start-state-writes.sh --agent "<agent-name>" --mode "<target-mode>"` (add ` --reducer-only` if Step 0.5 set `reducer_only`)
 
-   **HALT ON NON-ZERO EXIT (g-115-1032, 2026-05-21)** — if `session-mode-set.sh`
-   exits non-zero, STOP. Do NOT proceed to step 2.5 / mode-specific branches.
-   Mode signal write failed; disk default (absence of `agent-mode`) is reader
-   per CLAUDE.md "Mode System". Without this halt, an assistant-mode `/start`
-   that silently failed the mode-set would land the agent in reader mode (the
-   disk default), and the mode-specific branch below would emit a misleading
-   "Assistant mode active" output while the agent's persona/loop/write
-   capabilities silently mismatch the user's stated intent. Display:
-   > Cannot transition agent `<agent-name>` to mode `<target-mode>`
-   > (session-mode-set.sh exited non-zero). Investigate stderr above and
-   > retry `/start <agent-name> --mode <target-mode>`.
+   The script performs, in /start's order with a read-back after every write and a
+   loud `FAILED: <step> — <why>` exit without cascading on any mismatch: agent-mode;
+   persona-active (observer modes only); for autonomous only the runner-claim
+   triple-write (`running-session-id`, `latest-session-id`, `runner-token`), the
+   acquire verdict word (`proceed` / `halt` / `join-as-worker` / `refuse`, mapped
+   from the acquire rc by `runner-claim-acquire-verdict.sh`), the
+   fail-open intermediates (team-state clears, reducer body manifest, checkpoint
+   removal, loop-active clear, session_start seed, first heartbeat), and the
+   agent-state RUNNING flip LAST (rb-323/guard-403). It exits: 0 all landed; 1 bad
+   usage/unknown mode; 2 agent-mode FAILED; 3 persona-active FAILED; 4 runner-claim
+   FAILED; 5 halt-or-unrecognized verdict (never writes RUNNING); 6 RUNNING flip
+   FAILED; 10 join-as-worker; 11 refuse.
+
+   **HALT ON NON-ZERO EXIT** — act on the code, not the integer alone:
+   - 2 → the mode write failed. STOP. Do NOT proceed to step 2.5 / mode-specific
+     branches. Mode signal write failed; disk default (absence of `agent-mode`) is
+     reader per CLAUDE.md "Mode System". Without this halt, an assistant-mode
+     `/start` that silently failed the mode-set would land the agent in reader mode,
+     and the mode-specific branch below would emit a misleading "Assistant mode
+     active" output while the agent's persona/loop/write capabilities silently
+     mismatch the user's stated intent. Display:
+     > Cannot transition agent `<agent-name>` to mode `<target-mode>`
+     > (start-state-writes.sh exit 2 — agent-mode). Investigate stderr above and
+     > retry `/start <agent-name> --mode <target-mode>`.
+   - 3 → the persona write failed (observer modes). STOP; investigate stderr, retry.
+   - 4 → the runner-claim triple-write failed. If stderr names
+     `RUNNER_TOKEN_GEN_FAILED`, both `py -3` and `python3` failed to generate a
+     UUID. Display:
+     > Cannot start agent `<agent-name>`: the framework-owned runner-token could not
+     > be generated (Python unavailable). Check that `py -3` or `python3` works;
+     > the runner-token is required for SID-collision detection.
+   - 5 → the acquire never reached the backend, or its verdict was unrecognized —
+     fail-safe: nothing confirmed, and RUNNING was never written. Do what the
+     script's stderr line says; never write RUNNING. Display the script's stderr.
+   - 6 → the RUNNING flip failed. STOP. Do NOT proceed to `/boot`. State remains
+     IDLE; the observer-paired signals seeded above are harmless (fresh heartbeat at
+     IDLE means nothing to observers). Display:
+     > Cannot transition agent `<agent-name>` to RUNNING (start-state-writes.sh
+     > exit 6). The agent stays IDLE; investigate stderr above and retry
+     > `/start <agent-name>`. Without this halt, `/boot` would read state=IDLE and
+     > abort with "Agent is stopped" — confusing failure mode.
+   - 10 → `join-as-worker` (a live reducer runs on another machine) → run CW-pre..CW3
+     below (see the autonomous branch). This is NOT a refusal; do not stop to offer
+     options.
+   - 11 → `refuse` (only with `--reducer-only`) → HALT; get the holder from
+     `runner-claim.sh status --agent <agent-name>` and display:
+
+     > Cannot start `<agent-name>` in autonomous mode — another machine holds a live
+     > runner claim (DDB session-lock).
+     > Holder: <machine_id>, heartbeat <age>s old (threshold <stale_after>s).
+     > `--recover --force` will NOT help from this box: `agent-state` is
+     > machine-local, so it reads IDLE here and recovery finds nothing to recover.
+     > The three real options:
+     >   /start <agent-name> — a bare re-issue auto-joins as a SECOND body from this
+     >   box (it executes goals; the reducer keeps encode/reflect/consolidate)
+     >   /stop <agent-name> on <machine_id> — then re-issue /start here to move the
+     >   reducer to this box
+     >   wait out OWNERSHIP_STALE_SECONDS (~65 min) and re-issue /start, which then
+     >   reclaims the stale claim via the acquire's §5 stale-lock-break.
+
+   - 0 → every write that applies to `<target-mode>` landed and read back. Continue.
 
 
 2.5. Clear stale stop signals (runs for ALL modes — this is the single cleanup
@@ -676,7 +727,6 @@ DONE.
    **Reader mode:**
    - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
      (Ensure runtime daemon is up. Fail-open — same rationale as autonomous mode above.)
-   - Set persona: Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-persona-set.sh true`
    - Seed session_start: Bash: `date +%Y-%m-%dT%H:%M:%S | MIND_AGENT=<agent-name> bash core/scripts/wm-set.sh session_start`
      (Populates the WM top-level `session_start` key declared in wm.py:41.
      Consumed by `session-artifacts-count.sh` to bound "created-since-session-start"
@@ -692,7 +742,6 @@ DONE.
    **Assistant mode:**
    - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
      (Ensure runtime daemon is up. Fail-open — same rationale as autonomous mode above.)
-   - Set persona: Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-persona-set.sh true`
    - Seed session_start: Bash: `date +%Y-%m-%dT%H:%M:%S | MIND_AGENT=<agent-name> bash core/scripts/wm-set.sh session_start`
      (Same rationale as reader mode above — populates the WM top-level
      `session_start` key consumed by `session-artifacts-count.sh`.)
@@ -720,38 +769,6 @@ DONE.
      - On exit 3 (override accepted): proceed; the gate logged an audit entry
        to `world/output-style-overrides.jsonl`.
      - On exit 0: proceed normally.
-   - (The first `heartbeat-tick.sh` is deliberately DEFERRED to after the DDB
-     acquire below — g-328-31.)
-     # Rationale (WHY the first heartbeat waits for the acquire): core/config/rationale/start-runner-claim-and-body-fork.md
-   - Bash: `if [ -z "$MIND_SID" ]; then echo "ERROR:EMPTY_MIND_SID"; exit 1; fi; RUNNER_TOKEN=$(py -3 -c "import uuid;print(uuid.uuid4())" 2>/dev/null || python3 -c "import uuid;print(uuid.uuid4())" 2>/dev/null); [ -n "$RUNNER_TOKEN" ] || { echo "ERROR:RUNNER_TOKEN_GEN_FAILED"; exit 3; }; AGENT_STATE_DIR="agents/<agent-name>/session"; mkdir -p "$AGENT_STATE_DIR" && echo "$MIND_SID" > "$AGENT_STATE_DIR/running-session-id.tmp" && mv "$AGENT_STATE_DIR/running-session-id.tmp" "$AGENT_STATE_DIR/running-session-id" && echo "$MIND_SID" > "$AGENT_STATE_DIR/latest-session-id.tmp" && mv "$AGENT_STATE_DIR/latest-session-id.tmp" "$AGENT_STATE_DIR/latest-session-id" && echo "$RUNNER_TOKEN" > "$AGENT_STATE_DIR/runner-token.tmp" && mv "$AGENT_STATE_DIR/runner-token.tmp" "$AGENT_STATE_DIR/runner-token" && echo "RUNNER_TOKEN=$RUNNER_TOKEN"`
-     (Canonical runner-claim: writes THREE files atomically — `running-session-id`, `latest-session-id`, and a framework-owned `runner-token` UUID4 — into `agents/<agent-name>/session/`; the `agents/` prefix MUST stay in the path. DO NOT split these writes into separate Bash commands — the triple-write is the atomic unit. DO NOT remove the `RUNNER_TOKEN_GEN_FAILED` halt. Per rb-323/guard-403 it MUST precede the state-set RUNNING below.)
-     # Rationale (WHY three files, the token and the ordering): core/config/rationale/start-runner-claim-and-body-fork.md
-
-     **HALT ON RUNNER_TOKEN_GEN_FAILED** — if output contains `ERROR:RUNNER_TOKEN_GEN_FAILED`, STOP. Both `py -3` and `python3` failed to generate a UUID. Display to the user:
-     > Cannot start agent `<agent-name>`: the framework-owned runner-token could not be generated (Python unavailable). Check that `py -3` or `python3` works; the runner-token is required for SID-collision detection.
-
-# Rationale: core/config/rationale/start-runner-claim-and-body-fork.md — - DDB runner-claim acquire (single-runner lifecycl
-     Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh acquire --agent <agent-name>; RC=$?; echo "ACQUIRE_RC=$RC"; bash core/scripts/runner-claim-acquire-verdict.sh "$RC"` (add ` --reducer-only` if Step 0.5 set `reducer_only`)
-
-     **Act on the verdict word, not the integer:**
-     - **`proceed`** (acquired, or a daemon error: fail-open) → skip CW-pre..CW3; continue at `current_focus` below.
-     - **`halt`** (rc=2: the acquire never reached the backend) → do what its stderr line says; never write RUNNING.
-     - **`join-as-worker`** (live reducer elsewhere) → run CW-pre..CW3: this box joins as a SECOND BODY. It is NOT a refusal; do not stop to offer options.
-     - **`refuse`** (only with `--reducer-only`) → HALT; get the holder from `runner-claim.sh status --agent <agent-name>` and display:
-
-     > Cannot start `<agent-name>` in autonomous mode — another machine holds a live
-     > runner claim (DDB session-lock).
-     > Holder: <machine_id>, heartbeat <age>s old (threshold <stale_after>s).
-     > `--recover --force` will NOT help from this box: `agent-state` is
-     > machine-local, so it reads IDLE here and recovery finds nothing to recover.
-     > The three real options:
-     >   /start <agent-name> — a bare re-issue auto-joins as a SECOND body from this
-     >   box (it executes goals; the reducer keeps encode/reflect/consolidate)
-     >   /stop <agent-name> on <machine_id> — then re-issue /start here to move the
-     >   reducer to this box
-     >   wait out OWNERSHIP_STALE_SECONDS (~65 min) and re-issue /start, which then
-     >   reclaims the stale claim via the acquire's §5 stale-lock-break.
-
      **CW-pre..CW2 — join as a worker in ONE call** (g-375-223: a turn that ended
      between these steps left the session without `binding.yaml` or
      `body-manifest.yaml`, and the stop hook holds a session only when both exist).
@@ -777,81 +794,6 @@ DONE.
      `running-session-id`/`runner-token`, do NOT touch the runner claim, and do NOT
      run `/boot`. State after CW3: `agent-state` IDLE, no reducer-shaped files here.
 
-   - Bash: `MIND_AGENT=<agent-name> bash core/scripts/team-state-update.sh --field "agent_status.<agent-name>.current_focus" --value "\"\"" || true`
-     (Clear the previous session's stale current_focus; `""` is the convention-aligned
-     "no completion yet this session". Fail-open with `|| true`; stderr is NOT
-     suppressed. ORDERING (g-115-4653): this is the FIRST shared/synced write in the
-     sequence and MUST stay below the DDB acquire above.)
-     # Rationale (WHY clear it, and WHY below the acquire): core/config/rationale/start-runner-claim-and-body-fork.md
-   - Bash: `MIND_AGENT=<agent-name> bash core/scripts/team-state-update.sh --field "agent_status.<agent-name>.session_ended" --value "false" || true`
-     (Clear stale session_ended from the previous /stop — g-240-72. Without this,
-     a partner reading team-state.yaml sees session_ended=true for a live agent
-     and may make wrong concurrency assumptions. /stop sets session_ended=true on
-     graceful exit; the field then persists until the next /start. We clear here
-     instead of removing the field so the absence-vs-false distinction stays
-     unambiguous to partner readers. Same fail-open semantics as current_focus
-     above — write failure must not block the RUNNING transition. Same g-115-4653
-     ordering constraint: shared/synced, so it MUST stay below the acquire.)
-
-   - **Write Body manifest** (FORK-BODY reducer, Phase 1B — g-306-62 / g-330-03): record this
-     autonomous session as the Reducer Body, AFTER the running-session-id claim above
-     so the reducer-aware fork decision reads the just-claimed running-session-id.
-     This is the CLAIM-REDUCER / FORK-BODY split: the triple-write above is
-     CLAIM-REDUCER (the existing single-runner claim — running-session-id ==
-     $MIND_SID now), and this is FORK-BODY (always writes the manifest). Because
-     this session IS the reducer (`role: reducer`), FORK-BODY does NOT fork the
-     WM (`forked_wm_hash: null`, no body-WM-file) — Phase 1A routing stays
-     agent-wide, byte-identical to pre-Phase-1B behavior. Only a future 2nd+
-     worker (a Body started while a DIFFERENT reducer holds running-session-id)
-     forks. `reducer_sid` is null in the manifest (this IS the reducer; workers
-     and observers populate it from running-session-id). The manifest `role` is
-     consumed Mind-side ONLY — it coordinates which terminal owns encode/reflect
-     on the shared tree; no external service reads it. Safe before the state flip
-     (per-session file write, touches no
-     observer-paired signal — keeps the RUNNING→/boot critical section empty per
-     the F4 rationale below). Fail-open — a manifest write must never block the
-     RUNNING transition.
-     Bash: `bash core/scripts/body-manifest.sh write --sid "$MIND_SID" --agent "<agent-name>" --role reducer >/dev/null || echo "[start] body-manifest write failed (non-fatal, Phase 1B inert)" >&2`
-
-   - Bash: `rm -f agents/<agent-name>/session/iteration-checkpoint.json agents/<agent-name>/session/compact-pending agents/<agent-name>/session/compact-checkpoint.yaml`
-# Rationale: core/config/rationale/start-runner-claim-and-body-fork.md — (F4 reorder, 2026-05-20: moved BEFORE the state-se
-   - Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-signal-clear.sh loop-active`
-     (F4 reorder: same rationale — moved before the state flip.)
-   - Seed session_start: Bash: `date +%Y-%m-%dT%H:%M:%S | MIND_AGENT=<agent-name> bash core/scripts/wm-set.sh session_start`
-     (F4 reorder: moved before the state flip — wm-set is a pure-Bash write
-     of a top-level WM key, safe to run at IDLE. Populates the WM top-level
-     `session_start` key declared in wm.py:41. Consumed by
-     `session-artifacts-count.sh` to bound artifact counts for the
-     productivity-stop-gate encoding_ratio. Seeded HERE on /start IDLE→autonomous;
-     /boot does NOT re-seed on autocompact restart because
-     `wm.py::SESSION_IDENTITY_FIELDS` makes cmd_reset preserve session_start
-     across the consolidate→wm-reset→/boot chain — the value survives the
-     autocompact boundary without a re-seed. /stop clears it explicitly
-     via `wm-clear-identity.sh` in graceful-stop D4.5 — the ONE authorized
-     clear site.)
-   - Bash: `MIND_AGENT=<agent-name> bash core/scripts/heartbeat-tick.sh --bypass-state`
-     (FIRST heartbeat — runs AFTER the DDB acquire above and BEFORE the RUNNING
-     flip below. `--bypass-state` is REQUIRED because state is still IDLE here.
-     DO NOT add a separate `team-state-update.sh ... last_active` line; it
-     duplicates the write heartbeat-tick just performed.)
-     # Rationale (WHY this position, between the acquire and the flip): core/config/rationale/start-runner-claim-and-body-fork.md
-   - Bash: `MIND_AGENT=<agent-name> bash core/scripts/session-state-set.sh RUNNING`
-     (State flip. MUST be the last write in the RUNNING-claim sequence (rb-323/guard-403). `session.py` REFUSES `RUNNING` (`REJECTED: … running-session-id`, rb-9643) when `running-session-id` is missing or names another session: go back and run the triple-write, never hand-write `agent-state`. Rationale: core/config/rationale/start-runner-claim-and-body-fork.md)
-
-     **HALT ON NON-ZERO EXIT (F1, 2026-05-20)** — if the script exits non-zero
-     (write permission error, _paths.sh resolution failure, daemon endpoint
-     error, etc.), STOP. Do NOT proceed to `/boot`. State remains IDLE; the
-     observer-paired signals seeded above are harmless (fresh heartbeat at
-     IDLE means nothing to observers). Display:
-     > Cannot transition agent `<agent-name>` to RUNNING (session-state-set.sh
-     > exited non-zero). The agent stays IDLE; investigate stderr above and
-     > retry `/start <agent-name>`. Without this halt, `/boot` would read
-     > state=IDLE and abort with "Agent is stopped" — confusing failure mode.
-   - Bash: `printf '%s' '{"entry_type":"state_update","content":"loop start: /start flipped IDLE->RUNNING (loop-exhaustion-fence streak baseline)","phase":"start"}' | MIND_AGENT=<agent-name> bash core/scripts/execution-diary.sh append || echo "WARN: diary baseline append failed (non-fatal)"`
-     (Fence streak baseline: `/stop`+`/start` in one terminal keep the SID, so
-     without this entry a restart inherits the pre-stop turn-end streak. After
-     the halt; non-fatal. Rationale (WHY a diary entry at /start):
-     core/config/rationale/start-diary-baseline.md)
    - (Watchdog setup is no longer needed at /start. The agent-watchdog runs
      as a periodic probe from `iteration-close.sh` productivity-check phase —
      `agent-watchdog.py --tick`. State persists across iterations via

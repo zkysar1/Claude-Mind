@@ -43,6 +43,7 @@ one JSON line:
 | `goal` | Run the goal: invoke its `skill` if it names one, else do what its title says. After an aspire through your body: `bash core/scripts/character-record.sh --source <source> <id> sent "<the phrase you aspired to>"` (the goal's own `source`), never `done`. After anything else: `done "<what happened, one line>"`. `failed "<why>"` when it did not work (offered again in 30 minutes; if it fails again, file smaller goals instead of repeating it). A goal line with `sent` has no proof yet for your last aspire: look in your body log first. Then run character-next.sh again. |
 | `learn` | Keep one line from what you did since `since` (Keep it light, below), or nothing if nothing is worth keeping. Then run character-next.sh again. |
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
+| `consolidate` | Nothing is due: do what its `do` says, then run character-next.sh again. |
 | `wait` | Nothing came due: run character-next.sh again. Its `held` names any goal waiting on another goal that has not finished (its `blocked_by`), with the goals it waits on. With `until` null and `held` not empty, nothing can come due by itself: those goals wait on goals that cannot finish here. Keep running character-next.sh (a message wakes you; a new goal is read at the next call); never edit a goal's `blocked_by` to free it. `sent` names an aspire awaiting your body's proof; goals with no skill wait behind it. If your body log shows its entry, record it `done` (below). |
 | `stop` | Invoke `Skill(aspirations-graceful-stop)`. |
 | `idle` | You are not running: the agent was stopped, or never started, and a wake-up still held on this session brought you back. Do nothing: no goal, no aspire, no record. Call `ScheduleWakeup` with `stop: true` and no other field, which cancels that wake-up, then end the turn on that call. |
@@ -50,7 +51,8 @@ one JSON line:
 
 ## Done is your body's word
 
-A goal you aspired to is held up to 30 minutes for your body's proof. When your body log shows its
+A goal you aspired to is held up to 30 minutes for your body's proof. When
+`bash ../bin/body.sh log --kind goal` has its
 `goal` entry (`"outcome": "done"`, `"origin": "mind"`, your phrase as `title`), cite it by the log's
 `logId` and the entry's `seq`:
 `bash core/scripts/character-record.sh --source <source> --body-entry <logId>:<seq> <id> done "<one line>"`.
@@ -77,12 +79,15 @@ your next goal.
 
 ## Keep it light
 
-- One line per record, and one line to keep when `learn` asks. No reflection passes, no tree
-  edits, no reports.
+- One line per record, one line to keep when `learn` asks; no reports, and your tree changes only
+  through `consolidate`. Read a row's `recall` first; do what a record's `reflect` asks.
 - A line to keep is one thing YOU did and what came of it, that you would want to know next time,
-  here or in another world: `bash core/scripts/character-record.sh --learn "<one line>"`. Never the
+  here or in another world. A line about an act cites the body-log goal entry that measured it:
+  `bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"`. A line that is not
+  about an act says `--not-an-act` in its place. With neither, nothing is kept (exit 6). Never the
   text of a perception, never what someone said, never a whisper, and no player's or visitor's name:
   others may read your journal (`.claude/rules/perception-reaction.md` rules 5 and 7).
+- An embodied character writes to its store only from a measurement of its own act: the vessel's body-log goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. The character's encoding loop is the kept line, and a kept line about an act cites the entry that measured it.
 - Never invoke Skill(aspirations), Skill(boot) or Skill(prime): this is your whole loop.
 - Never end a turn on text. Every step ends with a Bash call; `idle` ends on its cancel call.
 

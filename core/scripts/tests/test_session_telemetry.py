@@ -624,53 +624,11 @@ def test_backlog_total_always_equals_its_two_components(tmp_path):
     assert sum(summary["backlog_by_machine"].values()) == summary["backlog_total"]
 
 
-def _run_reap_wrapper(world):
-    """Invoke the real session-telemetry-reap.sh against `world`.
-
-    STORAGE_BACKEND=local is MANDATORY (guard-955): without it a tmp-world write
-    on an own-cloud box derives the S3 key from customer_prefix+env_id+filename,
-    NOT from the MIND_WORLD override, and collides on the PRODUCTION store."""
-    import subprocess
-    from _runtime_bash import bash_cmd   # core/scripts is already on sys.path
-
-    env = dict(os.environ, STORAGE_BACKEND="local", MIND_WORLD=str(world))
-    # parents: [0]=tests [1]=scripts [2]=core [3]=PROJECT_ROOT
-    root = Path(__file__).resolve().parents[3]
-    script = root / "core" / "scripts" / "session-telemetry-reap.sh"
-    # bash_cmd(), never ["bash", str(path)]: a bare "bash" argv[0] resolves to
-    # the WSL launcher on win32 (CreateProcess searches System32 before PATH)
-    # and hangs forever on a dead LxssManager, and str(WindowsPath) loses its
-    # backslashes to bash (guard-580 / guard-581).
-    return subprocess.run(bash_cmd(script.as_posix()),
-                          capture_output=True, text=True, env=env,
-                          cwd=root.as_posix())
-
-
-def test_reap_wrapper_exits_3_and_says_so_when_a_backlog_exists(tmp_path):
-    """guard-963's closing clause: the verdict must move the EXIT CODE, because
-    'a human-readable warning beside an unchanged rc=0 is a false clean wearing
-    a caveat'. The summary already carried skipped_other_machine and nobody read
-    it as a backlog."""
-    _seed_record(tmp_path, "zeta", "sid-remote", machine_id="machine-ZZZ")
-    proc = _run_reap_wrapper(tmp_path)
-    assert proc.returncode == 3, proc.stderr
-    assert "BACKLOG:" in proc.stderr
-    assert "machine-ZZZ" in proc.stderr          # names the box to chase
-    payload = json.loads(proc.stdout)            # stdout stays PURE json
-    assert payload["backlog_total"] == 1
-    assert payload["reaped"] == 0
-
-
-def test_reap_wrapper_exits_0_when_there_is_no_backlog(tmp_path):
-    """THE POSITIVE CONTROL for the exit code. Without this, rc=3 above is
-    indistinguishable from a wrapper that always exits 3 (guard-4166: a fix
-    whose effect is that something appears needs a control showing it NOT
-    appearing)."""
-    (tmp_path / "telemetry" / "session-records").mkdir(parents=True)
-    proc = _run_reap_wrapper(tmp_path)
-    assert proc.returncode == 0, proc.stderr
-    assert "BACKLOG:" not in proc.stderr
-    assert json.loads(proc.stdout)["backlog_total"] == 0
+# : the session-telemetry-reap.sh wrapper was RETIRED (its asp-115
+# caller was superseded 2026-10-31, no crontab installed, no other caller).
+# The two wrapper-exit-code tests and the _run_reap_wrapper helper went with it;
+# the module-level reap_stale_active tests above remain and still pin the
+# library the reaper used to call.
 
 
 # ──  unit 9: the graceful stop's OWN wall clock ──────────────────

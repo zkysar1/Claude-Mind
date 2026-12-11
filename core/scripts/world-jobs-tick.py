@@ -35,8 +35,12 @@ FILES. core/logs/ is gitignored and outside every governed root, so all of it is
 
 CLI
   --tick [--source TAG]  decide, claim (stamp BEFORE the spawn), spawn each due job's run detached, exit 0
+  --tick --job NAME      a narrowed tick: only NAME is decided and started, through every gate (for a cron line
+                         that serves one job); a name with no usable entry is one stderr line and starts nothing
   --run --job NAME       execute one job synchronously (spawned by --tick) and record its verdict;
                          --show-output also prints the job's own stdout and stderr (never logged)
+  --validate             dry-parse every registered job's script args under a parse-only sentinel (no side effects)
+                         and exit non-zero on a refusal; run it BEFORE a registry edit lands
   --force                with --tick: skip the interval gate (every other gate stays)
   --dry-run              with --tick: print the decisions; stamp and spawn nothing
   --status [--json]      this box's state per job
@@ -337,6 +341,10 @@ def do_tick(args) -> int:
     now = _now()
     agent = os.environ.get("MIND_AGENT") or ""
     jobs, problems = load_jobs()
+    if args.job:                             # a narrowed tick: one job, through every gate (a cron line that serves
+        jobs = [j for j in jobs if j.name == args.job]                 # one job must not start the others)
+        if not jobs:
+            print(f"[world-jobs-tick] WARN: --job {args.job}: no usable registry entry has that name", file=sys.stderr)
     states = {j.name: load_state(_state_file(j.name)) for j in jobs}
     decisions = [(j, *decide(j, states[j.name], agent, now, args.force)) for j in jobs]
     if args.dry_run:                         # writes NOTHING: not a stamp, not the once-only warning below
@@ -468,6 +476,61 @@ def do_run(job_name: str, source: str, show_output: bool = False) -> dict:
     return record
 
 
+def _job_script_exists(job: Job) -> bool:
+    """True when the job's resolved script is a regular file (the registry may name one that was removed)."""
+    return job.script.is_file()
+
+
+def do_validate(args) -> int:
+    """--validate: dry-parse every registered job's script argument parser BEFORE a registry edit lands.
+
+    A registry edit reaches every box's tick runner within about two minutes, so a refused argv would otherwise
+    be discovered only by a failed run on each box. This mode runs each registered job's script with the registry's
+    argv under a parse-only sentinel (WJT_VALIDATE=1) and a short timeout, so the script's own argparse layer
+    refuses a bad flag pair (e.g. --batch-merge + --batch-plan in dev_sequencer_job.py) without executing side
+    effects. Exit 0 when every entry parses; exit 1 with one line per refusal when any entry is refused.
+    """
+    jobs, problems = load_jobs()
+    if problems:
+        for p in problems:
+            print(f"[world-jobs-tick] VALIDATE PROBLEM: {p}", file=sys.stderr)
+        return 1
+    if not jobs:
+        print("[world-jobs-tick] VALIDATE: no jobs registered (world/config/tick-jobs.yaml is absent or empty)")
+        return 0
+    refused = []
+    for job in jobs:
+        if not _job_script_exists(job):
+            refused.append(f"{job.name}: script {job.script.name} does not exist")
+            continue
+        # Build the command exactly as do_run would, but under the parse-only sentinel.
+        cmd = command_for(job)
+        env = os.environ.copy()
+        env["WJT_VALIDATE"] = "1"
+        # A parse-only dry-run is fast; 30 s is generous for argparse and leaves no room for a hang.
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env,
+                                  stdin=subprocess.DEVNULL, cwd=str(PROJECT_ROOT))
+        except subprocess.TimeoutExpired:
+            refused.append(f"{job.name}: parse did not finish within 30 s (possible side effect or hang)")
+            continue
+        except Exception as exc:
+            refused.append(f"{job.name}: could not run the script ({type(exc).__name__}: {exc})")
+            continue
+        if proc.returncode != 0:
+            # argparse errors exit 2; a job may exit any non-zero code on a refusal. The usage banner is the
+            # first line; the meaningful `error: ...` message is the LAST line of stderr.
+            err_lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
+            first_err = err_lines[-1] if err_lines else "(no stderr)"
+            refused.append(f"{job.name}: argv refused (rc {proc.returncode}): {first_err}")
+    if refused:
+        for r in refused:
+            print(f"[world-jobs-tick] VALIDATE REFUSED: {r}", file=sys.stderr)
+        return 1
+    print(f"[world-jobs-tick] VALIDATE: all {len(jobs)} registered job(s) parse OK")
+    return 0
+
+
 def do_status(as_json: bool) -> int:
     jobs, problems = load_jobs()
     rows = []
@@ -497,8 +560,11 @@ def do_status(as_json: bool) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tick", action="store_true", help="decide, claim, spawn each due job's run detached")
+    ap.add_argument("--validate", action="store_true",
+                    help="dry-parse every registered job's script args (sentinel WJT_VALIDATE=1, no side effects) "
+                         "before a registry edit lands; exit 0 when all parse, 1 with one line per refusal")
     ap.add_argument("--run", action="store_true", help="execute one job synchronously (spawned by --tick)")
-    ap.add_argument("--job", help="with --run: the registered job to execute")
+    ap.add_argument("--job", help="with --run: the registered job to execute; with --tick: decide only this job")
     ap.add_argument("--show-output", action="store_true", help="with --run: print the job's own stdout/stderr (never logged)")
     ap.add_argument("--force", action="store_true", help="with --tick: skip the interval gate")
     ap.add_argument("--dry-run", action="store_true", help="with --tick: print the decisions; stamp and spawn nothing")
@@ -507,6 +573,8 @@ def main() -> int:
     ap.add_argument("--source", default="manual", help="caller tag recorded in the state and the log")
     args = ap.parse_args()
     try:
+        if args.validate:
+            return do_validate(args)
         if args.status:
             return do_status(args.json)
         if args.run:

@@ -712,7 +712,7 @@ this section is the mechanism behind the rule and the checker that reads for it
 | `agents/omni/reports/tri-system-merge-architecture-spec.md` Section 6 | The portability contract (exec-script / read-file / listen-signal) that maps to the three perception kinds |
 | `agents/omni/reports/tri-system-merge-architecture-spec.md` Section 9 M-1 | The build milestone this convention satisfies |
 | `agents/omni/reports/tri-system-merge-architecture-spec.md` Section 9 M-10 | The perception bus implementation that builds against this convention |
-| `agents/omni/reports/tri-system-merge-architecture-spec.md` Section 9 M-11 | Signal perception modules (BoardSignalModule, EmailSignalModule) that implement this interface |
+| `agents/omni/reports/tri-system-merge-architecture-spec.md` Section 9 M-11 | Signal perception modules (BoardSignalModule, EmailSignalModule) that implemented this interface. Retired 2026-12-09 (g-393-13): the bus they were written for has no host in any repo, and § 6.2 maps the same signals onto the consumed `_wake_signals.py` and `interruptible-sleep.sh`. Archive and restore steps: `world/audit-reports/g-393-13/archive/RECEIPT.md` |
 | `agents/omni/reports/tri-system-merge-architecture-spec.md` Section 9 M-12 | Spatial perception adapter that wraps `SpatialPerceptionVerticle` as a PerceptionModule |
 | `core/config/conventions/session-state.md` | Session signal files consumed by `mind-signal` pack modules |
 | `core/config/conventions/coordination.md` | Board channels that produce `board-activity` signals |

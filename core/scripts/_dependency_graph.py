@@ -17,7 +17,17 @@ copy of this normalizer would invite. It is deliberately NOT re-derived here:
 the body below is the one from `blocked-signal-resolution-check.py`, moved.
 """
 
+import os
 import re
+import sys
+
+# : the goal-id grammar has ONE source (goal_id_patterns.py). This
+# module hand-typed it once (`re.compile(r"\bg-\d{1,4}-\d+\b")`); it now imports
+# the shared wide-asp in-text scan instead. Pure module: set its own sys.path
+# entry the way goal-resolve.py does, rather than importing _paths.
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from goal_id_patterns import GOAL_ID_IN_TEXT_WIDE as _GOAL_ID_RE  # noqa: E402  
 
 # --- edge normalization ----------------------------------------------------
 
@@ -160,11 +170,12 @@ def find_cycles(edges):
 
 # --- supersession-aware dependency resolution ------------------------------
 
-# A goal id: g-NNN-NN. The SEQUENCE half is open-ended (guard-1161) — it is a
-# growing counter and every bound on it has expired twice already (
-# 2026-05-19,  2026-09-15). The aspiration half stays bounded: it is
-# a different axis and nowhere near a ceiling.
-_GOAL_ID_RE = re.compile(r"\bg-\d{1,4}-\d+\b")
+# `_GOAL_ID_RE` (g-NNN-NN) is imported from goal_id_patterns.py at the top of
+# this file (: ONE source for the goal-id grammar). The SEQUENCE half
+# is open-ended (guard-1161) — a growing counter, every bound on it has expired
+# twice already ( 2026-05-19,  2026-09-15). The aspiration
+# half stays bounded at \d{1,4} by GOAL_ID_IN_TEXT_WIDE: a different axis, and
+# the widest bound this site carried before the conversion.
 
 # The migration fallback's marker. Rows closed BEFORE `superseded_by` existed
 # (the ..80 shape) carry their supersession only as prose in

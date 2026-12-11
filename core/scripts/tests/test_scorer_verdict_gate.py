@@ -43,6 +43,15 @@ gs = _load("goal_selector_svg", "goal-selector.py")
 
 NOW = datetime(2026, 7, 21, 10, 0, 0)
 
+_REAL_HELD_CHECK = svg._held_by_this_session  # kept before the autouse stub below
+
+
+@pytest.fixture(autouse=True)
+def _no_live_claim_read(monkeypatch):
+    """main() asks whether the caller holds the goal before it refuses; no test here may read a
+    live queue to answer that."""
+    monkeypatch.setattr(svg, "_held_by_this_session", lambda goal_id, source: False)
+
 
 def _verdict(top, ts=None, top5=None):
     return {
@@ -274,7 +283,9 @@ def test_decision_by_path_covers_every_branch_and_uses_valid_decisions():
     make `block` and `pass` indistinguishable in the log."""
     import importlib
     gate_log = importlib.import_module("_gate_log")
-    reachable = {c[0] for c in _branch_cases()} | {"path_resolution_failed"}
+    # resume_held_claim needs the `held` callable, which _branch_cases does not pass; the
+    #  tests below reach it.
+    reachable = {c[0] for c in _branch_cases()} | {"path_resolution_failed", "resume_held_claim"}
     assert reachable == set(svg.DECISION_BY_PATH), (
         "DECISION_BY_PATH must cover exactly the reachable branch labels")
     for path, decision in svg.DECISION_BY_PATH.items():
@@ -293,6 +304,7 @@ def test_decisions_match_caller_control_flow_effect():
     assert d["walk_yielded_top"] == "override"       # the same census, a pace yield
     assert d["claimed_yielded_goal"] == "block"      # caller exits 2: a yield binds the claim
     assert d["top_pick_match"] == "pass"             # validated, claim proceeds
+    assert d["resume_held_claim"] == "pass"          # already held, claim proceeds
     for path in ("no_verdict", "malformed_verdict", "stale_verdict",
                  "path_resolution_failed"):
         assert d[path] == "fail_open", path
@@ -812,3 +824,116 @@ def test_the_diary_row_the_gate_writes_is_the_row_the_audit_reads(code, monkeypa
     assert row["entry_type"] == "scorer_override" and row["goal_id"] == "g-2"
     m = audit._OVERRIDE_RE.search(row["content"])
     assert m is not None and m.groups() == ("g-2", "g-1", code)
+
+
+# ── a claim the caller already holds is a resume, not a selection () ──
+#
+# A Mind compacted mid-job claimed its own in-progress goal again while the scorer's top was a
+# recurring report. The gate refused, and the Mind dropped the job.
+
+def _asked(answer):
+    calls = []
+
+    def ask():
+        calls.append(1)
+        return answer
+
+    return ask, calls
+
+
+def test_a_held_goal_is_claimed_again_with_no_code():
+    ask, calls = _asked(True)
+    assert svg._classify(_verdict("g-1"), "g-2", "", NOW, held=ask) == ("resume_held_claim", 0, "", None)
+    assert calls == [1]
+    assert svg.evaluate(_verdict("g-1"), "g-2", "", NOW, held=lambda: True) == (0, "", None)
+
+
+def test_a_goal_not_held_is_refused_as_before():
+    ask, calls = _asked(False)
+    path, rc, msg, ev = svg._classify(_verdict("g-1"), "g-2", "", NOW, held=ask)
+    assert (path, rc, ev) == ("unsanctioned_deviation", 2, None)
+    assert "g-1" in msg and "g-2" in msg and calls == [1]
+
+
+@pytest.mark.parametrize("verdict, claimed, code", [
+    (_verdict("g-1"), "g-1", ""),                                     # the top pick
+    (_verdict("g-1"), "g-2", "partner-claim"),                        # a sanctioned code
+    (_verdict("g-1", ts=NOW - timedelta(minutes=11)), "g-2", ""),     # stale: fail-open
+    (None, "g-2", ""),                                                # no verdict: fail-open
+])
+def test_the_held_check_is_asked_only_before_a_refusal(verdict, claimed, code):
+    ask, calls = _asked(True)
+    assert svg._classify(verdict, claimed, code, NOW, held=ask)[1] == 0
+    assert calls == []
+
+
+@pytest.mark.parametrize("held, want_path, want_rc", [
+    (True, "resume_held_claim", 0),
+    (False, "claimed_yielded_goal", 2),   # positive control: the yield still binds a new claim
+])
+def test_a_yield_does_not_bind_a_goal_already_held(held, want_path, want_rc):
+    path, rc, _, _ = svg._classify(_verdict("g-1"), "g-1", "", NOW, census=_yielded_census(),
+                                   census_now=NOW, held=lambda: held)
+    assert (path, rc) == (want_path, want_rc)
+
+
+@pytest.mark.parametrize("held, want_rc, want_path", [
+    (True, 0, "resume_held_claim"),
+    (False, 2, "unsanctioned_deviation"),
+])
+def test_main_asks_about_the_claimed_goal_in_its_source(tmp_path, monkeypatch, held, want_rc,
+                                                        want_path):
+    asked, firings = [], []
+    monkeypatch.setattr(svg, "_held_by_this_session",
+                        lambda goal_id, source: asked.append((goal_id, source)) or held)
+    monkeypatch.setattr(svg, "_log_gate_firing", lambda *a: firings.append(a))
+    monkeypatch.setattr(svg, "_log_override", lambda ev, agent: pytest.fail("a resume is no override"))
+    monkeypatch.delenv("MIND_SID", raising=False)
+    vf = tmp_path / "scorer-verdict.json"
+    vf.write_text(json.dumps(_verdict("g-1", ts=datetime.now())), encoding="utf-8")
+    rc = svg.main(["--agent", "alpha", "--goal-id", "g-2", "--source", "agent",
+                   "--verdict-file", str(vf)])
+    assert (rc, firings[0][0]) == (want_rc, want_path)
+    assert asked == [("g-2", "agent")]
+
+
+@pytest.mark.parametrize("stdout, want", [
+    ('{"goal": "g-2", "verdict": "held", "branch": "continue"}\n', True),
+    ('{"goal": "g-2", "verdict": "cleared", "branch": "re-assert"}\n', False),
+    ('{"goal": "g-2", "verdict": "taken", "branch": "salvage"}\n', False),
+    ('{"goal": "g-2", "verdict": "unknown", "branch": "continue"}\n', False),
+    ("", False),
+    ("Traceback (most recent call last):\n", False),
+])
+def test_only_the_resolver_s_held_answer_counts(monkeypatch, stdout, want):
+    monkeypatch.setenv("MIND_SID", "sid-2838")
+    sent = []
+
+    def run(cmd, **kw):
+        sent.append(cmd)
+        return types.SimpleNamespace(stdout=stdout, returncode=1)
+
+    monkeypatch.setattr(svg.subprocess, "run", run)
+    assert _REAL_HELD_CHECK("g-2", "agent") is want
+    cmd = sent[0]
+    assert cmd[1].endswith("goal-store-resolve.py") and "--still-mine" in cmd
+    assert cmd[cmd.index("--goal") + 1] == "g-2"
+    assert cmd[cmd.index("--sid") + 1] == "sid-2838"
+    assert cmd[cmd.index("--source") + 1] == "agent"
+
+
+def test_with_no_session_id_nothing_is_read(monkeypatch):
+    monkeypatch.delenv("MIND_SID", raising=False)
+    monkeypatch.setattr(svg.subprocess, "run",
+                        lambda *a, **k: pytest.fail("read the queue with no session id"))
+    assert _REAL_HELD_CHECK("g-2", "world") is False
+
+
+def test_a_resolver_that_cannot_run_is_not_held(monkeypatch):
+    monkeypatch.setenv("MIND_SID", "sid-2838")
+
+    def run(cmd, **kw):
+        raise OSError("no interpreter")
+
+    monkeypatch.setattr(svg.subprocess, "run", run)
+    assert _REAL_HELD_CHECK("g-2", "world") is False

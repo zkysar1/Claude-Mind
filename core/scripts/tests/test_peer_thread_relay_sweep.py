@@ -52,9 +52,9 @@ def _relay(msg_id, goal_ids, target="omni@zds-mind"):
 def test_status_keyed_predicate_goes_red():
     """A status-keyed predicate finds NOTHING in a genuinely stranded queue."""
     goals = [
-        _goal("g-1-1", "Directive: Re: [Omni] VA solicitation"),
-        _goal("g-1-2", "Directive: Re: [Omni] DoDEA no-bid"),
-        _goal("g-1-3", "Directive: Re: [Omni] GSA mostly closed"),
+        _goal("g-001-1", "Directive: Re: [Omni] VA solicitation"),
+        _goal("g-001-2", "Directive: Re: [Omni] DoDEA no-bid"),
+        _goal("g-001-3", "Directive: Re: [Omni] GSA mostly closed"),
     ]
     delivery_keyed = sweep(goals, [], REGISTRY, SELF, ROSTER)
     assert len(delivery_keyed["undelivered"]) == 3, "delivery-keying must see all 3"
@@ -78,16 +78,16 @@ def test_in_progress_is_not_terminal():
 # --------------------------------------------------------------------------
 
 def test_relay_post_marks_goal_relayed():
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
-    out = sweep(goals, [_relay("msg-a", ["g-1-1"])], REGISTRY, SELF, ROSTER)
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
+    out = sweep(goals, [_relay("msg-a", ["g-001-1"])], REGISTRY, SELF, ROSTER)
     assert not out["undelivered"]
     assert out["relayed"][0]["relayed_via"] == ["msg-a"]
 
 
 def test_relay_to_a_different_peer_is_not_delivery():
     """Failing toward 'undelivered' is deliberate — see sweep()'s docstring."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
-    rows = [_relay("msg-a", ["g-1-1"], target="someone@claude-mind")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
+    rows = [_relay("msg-a", ["g-001-1"], target="someone@claude-mind")]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert len(out["undelivered"]) == 1
     assert "forward to" in out["undelivered"][0]["reason"]
@@ -95,21 +95,21 @@ def test_relay_to_a_different_peer_is_not_delivery():
 
 def test_untargeted_relay_tag_still_counts():
     """A bare `relay` tag with no forward-to still evidences a relay."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
-    rows = [{"id": "msg-a", "tags": ["relay", "g-1-1"]}]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
+    rows = [{"id": "msg-a", "tags": ["relay", "g-001-1"]}]
     assert not sweep(goals, rows, REGISTRY, SELF, ROSTER)["undelivered"]
 
 
 def test_non_relay_post_carrying_the_goal_id_is_not_delivery():
     """An ordinary board post citing the goal id must not read as a relay."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
-    rows = [{"id": "msg-a", "tags": ["insight_trigger", "g-1-1"]}]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
+    rows = [{"id": "msg-a", "tags": ["insight_trigger", "g-001-1"]}]
     assert len(sweep(goals, rows, REGISTRY, SELF, ROSTER)["undelivered"]) == 1
 
 
 def test_delivery_index_ignores_non_goal_tags():
-    idx = build_delivery_index([_relay("msg-a", ["g-1-1", "time-critical", "va"])])
-    assert set(idx) == {"g-1-1"}
+    idx = build_delivery_index([_relay("msg-a", ["g-001-1", "time-critical", "va"])])
+    assert set(idx) == {"g-001-1"}
 
 
 # --------------------------------------------------------------------------
@@ -132,8 +132,8 @@ def test_production_relay_shape_routes_to_nobody():
     board 2026-08-15: msg-20260812-151741-bravo-5459, tags ['relay',
     'forward-to:omni@zds-mind', 'g-115-6066', 'g-115-6067', 'peer-thread'].
     """
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
-    out = sweep(goals, [_relay("msg-a", ["g-1-1"])], REGISTRY, SELF, ROSTER)
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
+    out = sweep(goals, [_relay("msg-a", ["g-001-1"])], REGISTRY, SELF, ROSTER)
     assert not out["undelivered"], "the verdict must NOT move — report, do not tighten"
     assert out["relayed"][0]["routes_to"] == []
     assert out["relayed_unrouted"] == 1
@@ -141,8 +141,8 @@ def test_production_relay_shape_routes_to_nobody():
 
 
 def test_requires_action_by_is_the_prefix_that_routes():
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
-    rows = [{"id": "msg-a", "tags": ["relay", "requires_action_by:zeta", "g-1-1"]}]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
+    rows = [{"id": "msg-a", "tags": ["relay", "requires_action_by:zeta", "g-001-1"]}]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert out["relayed"][0]["routes_to"] == ["zeta"]
     assert out["relayed_unrouted"] == 0
@@ -152,9 +152,9 @@ def test_requires_action_by_is_the_prefix_that_routes():
 def test_a_peer_agent_is_routable_not_only_the_local_roster():
     """`omni` is not local — it is declared by zds-mind's known_agents. A relay
     to a peer agent routes perfectly well and must not read as unrouted."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] VA solicitation")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] VA solicitation")]
     rows = [{"id": "msg-a",
-             "tags": ["relay", "requires_action_by:omni@zds-mind", "g-1-1"]}]
+             "tags": ["relay", "requires_action_by:omni@zds-mind", "g-001-1"]}]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert out["relayed"][0]["routes_to"] == ["omni"]
     assert out["relayed_unrouted"] == 0
@@ -188,14 +188,14 @@ def test_empty_roster_reports_nothing_routed_not_everything():
 
 
 def test_goal_id_tags_never_count_as_routing_targets():
-    assert routed_agents(["g-115-6067", "g-1-1"], KNOWN | {"g-1-1"}) == []
+    assert routed_agents(["g-115-6067", "g-001-1"], KNOWN | {"g-001-1"}) == []
 
 
 def test_unrouted_relay_never_becomes_undelivered():
     """guard-3628 pin: the bare-relay acceptance is DOCUMENTED breadth, so the
     reported gap must not silently re-flag 8 days of historical posts."""
-    goals = [_goal("g-1-%d" % i, "Directive: Re: [Omni] item %d" % i) for i in range(1, 4)]
-    rows = [{"id": "msg-%d" % i, "tags": ["relay", "g-1-%d" % i]} for i in range(1, 4)]
+    goals = [_goal("g-101-%d" % i, "Directive: Re: [Omni] item %d" % i) for i in range(1, 4)]
+    rows = [{"id": "msg-%d" % i, "tags": ["relay", "g-101-%d" % i]} for i in range(1, 4)]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert out["undelivered"] == []
     assert len(out["relayed"]) == 3
@@ -208,7 +208,7 @@ def test_unrouted_relay_never_becomes_undelivered():
 
 def test_ambiguous_name_is_not_routed_to_the_peer():
     """`zeta` is BOTH a local agent and in zds-mind's known_agents."""
-    goals = [_goal("g-1-1", "Directive: Re: [Zeta] something")]
+    goals = [_goal("g-001-1", "Directive: Re: [Zeta] something")]
     out = sweep(goals, [], REGISTRY, SELF, ROSTER)
     assert not out["undelivered"], "an ambiguous name must not be relayed at a peer"
     assert len(out["ambiguous"]) == 1
@@ -216,20 +216,20 @@ def test_ambiguous_name_is_not_routed_to_the_peer():
 
 
 def test_local_agent_thread_is_ignored():
-    assert sweep([_goal("g-1-1", "Directive: Re: [Alpha] x")], [],
+    assert sweep([_goal("g-001-1", "Directive: Re: [Alpha] x")], [],
                  REGISTRY, SELF, ROSTER)["scanned"] == 0
 
 
 def test_unknown_bracket_token_is_ignored():
     """Bracket tokens are free text — `[bash]` appears live and is not an agent."""
-    assert sweep([_goal("g-1-1", "Directive: Re: [bash] x")], [],
+    assert sweep([_goal("g-001-1", "Directive: Re: [bash] x")], [],
                  REGISTRY, SELF, ROSTER)["scanned"] == 0
 
 
 def test_display_case_token_matches_lowercase_known_agents():
     """Subject lines say `[Omni]`; known_agents says `omni`. Comparing raw
     matches nothing and reports a permanently clean queue."""
-    assert sweep([_goal("g-1-1", "Re: [Omni] x")], [],
+    assert sweep([_goal("g-001-1", "Re: [Omni] x")], [],
                  REGISTRY, SELF, ROSTER)["scanned"] == 1
 
 
@@ -244,7 +244,7 @@ def test_all_three_inbound_prefixes_match():
 
 
 def test_agent_filed_goal_is_not_swept():
-    goals = [_goal("g-1-1", "Re: [Omni] x", sig="investigate:something")]
+    goals = [_goal("g-001-1", "Re: [Omni] x", sig="investigate:something")]
     assert sweep(goals, [], REGISTRY, SELF, ROSTER)["scanned"] == 0
 
 
@@ -288,7 +288,7 @@ def test_machine_authored_alert_naming_a_shared_agent_is_not_ambiguous():
     """'s shape: a fleet mail whose `[Zeta]` is the alerting agent's own
     prefix. `zeta` is both a local agent and in zds-mind's known_agents, so the
     token alone reads `ambiguous` — with no poster to ask for `zeta@<env-id>`."""
-    goals = [_goal("g-1-1", "Investigate: [Zeta] g-9-9 has waited 631 hours",
+    goals = [_goal("g-001-1", "Investigate: [Zeta] g-009-9 has waited 631 hours",
                    subclass="generic-failure")]
     out = sweep(goals, [], REGISTRY, SELF, ROSTER)
     assert out["ambiguous"] == [] and out["undelivered"] == []
@@ -300,8 +300,8 @@ def test_machine_authored_skips_are_counted_not_scanned():
     that reach the lane are covered — an ambiguous name and a peer-only one — and
     one label embeds an environment id, the shape the live budget family has."""
     goals = [
-        _goal("g-1-1", "Investigate: [Zeta] job failed", subclass="generic-failure"),
-        _goal("g-1-2", "Investigate: [Omni] budget burning", subclass="budget-critical:acme-env"),
+        _goal("g-001-1", "Investigate: [Zeta] job failed", subclass="generic-failure"),
+        _goal("g-001-2", "Investigate: [Omni] budget burning", subclass="budget-critical:acme-env"),
     ]
     out = sweep(goals, [], REGISTRY, SELF, ROSTER)
     assert out["machine_authored_skipped"] == 2
@@ -314,9 +314,9 @@ def test_person_or_unplaced_mail_stays_in_the_lane(subclass):
     not take its real population with it. A person's reply or direct mail, and mail
     from a sender the classifier could not place, are NOT established machine
     authors — so the same `[Zeta]` that is set aside above is still ambiguous."""
-    out = sweep([_goal("g-1-1", "Re: [Zeta] something", subclass=subclass)], [],
+    out = sweep([_goal("g-001-1", "Re: [Zeta] something", subclass=subclass)], [],
                 REGISTRY, SELF, ROSTER)
-    assert [r["goal_id"] for r in out["ambiguous"]] == ["g-1-1"]
+    assert [r["goal_id"] for r in out["ambiguous"]] == ["g-001-1"]
     assert out["machine_authored_skipped"] == 0
 
 
@@ -327,9 +327,9 @@ def test_goal_with_no_subclass_stays_swept(extra):
     or by another lane, carries none — as an absent key, a null or an empty string
     — and "no evidence" must not read as "machine". Every older fixture here is
     the absent shape."""
-    goal = dict(_goal("g-1-1", "Re: [Omni] x"), **extra)
+    goal = dict(_goal("g-001-1", "Re: [Omni] x"), **extra)
     out = sweep([goal], [], REGISTRY, SELF, ROSTER)
-    assert [r["goal_id"] for r in out["undelivered"]] == ["g-1-1"]
+    assert [r["goal_id"] for r in out["undelivered"]] == ["g-001-1"]
     assert out["machine_authored_skipped"] == 0
 
 
@@ -338,9 +338,9 @@ def test_user_directed_origin_is_never_set_aside(sig):
     """A directive a person gave is not a fleet notification whatever `subclass`
     says: the exclusion is scoped to the origin that carries the classifier's
     stamp. Pinned with a machine-looking label so the origin check is what holds."""
-    out = sweep([_goal("g-1-1", "Re: [Omni] x", sig=sig, subclass="generic-failure")], [],
+    out = sweep([_goal("g-001-1", "Re: [Omni] x", sig=sig, subclass="generic-failure")], [],
                 REGISTRY, SELF, ROSTER)
-    assert [r["goal_id"] for r in out["undelivered"]] == ["g-1-1"]
+    assert [r["goal_id"] for r in out["undelivered"]] == ["g-001-1"]
     assert out["machine_authored_skipped"] == 0
 
 
@@ -349,8 +349,8 @@ def test_status_keyed_control_counts_the_population_the_sweep_sweeps():
     control (status_keyed_control's own docstring). Two `pending` goals that differ
     only in authorship: the control must see the person's and not the machine's,
     exactly as sweep() does."""
-    person = _goal("g-1-1", "Re: [Omni] x", status="pending", subclass="user-reply")
-    machine = _goal("g-1-2", "Re: [Omni] y", status="pending", subclass="generic-failure")
+    person = _goal("g-001-1", "Re: [Omni] x", status="pending", subclass="user-reply")
+    machine = _goal("g-001-2", "Re: [Omni] y", status="pending", subclass="generic-failure")
     assert sweep([person, machine], [], REGISTRY, SELF, ROSTER)["scanned"] == 1
     assert status_keyed_control([person, machine], REGISTRY, SELF, ROSTER) == 1
 
@@ -411,10 +411,10 @@ def test_peer_authored_post_citing_id_in_text_is_an_ack_and_supersedes():
     """The live shape: omni cites the id in prose, no relay tag anywhere. The
     goal must land in peer_acked and NOWHERE else — a peer's own citation is
     stronger than any relay tag this side wrote, and stronger than 'no relay'."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] Navy proposal slipped")]
-    rows = [_peer_post("msg-omni-1", "RECEIPT CONFIRMED — g-1-1 check 2 is satisfied.")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] Navy proposal slipped")]
+    rows = [_peer_post("msg-omni-1", "RECEIPT CONFIRMED — g-001-1 check 2 is satisfied.")]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
-    assert [r["goal_id"] for r in out["peer_acked"]] == ["g-1-1"]
+    assert [r["goal_id"] for r in out["peer_acked"]] == ["g-001-1"]
     assert out["peer_acked"][0]["peer_acked_via"] == ["msg-omni-1"]
     assert out["peer_acked"][0]["peer_ack_authors"] == ["omni"]
     assert out["undelivered"] == [] and out["relayed"] == []
@@ -422,16 +422,16 @@ def test_peer_authored_post_citing_id_in_text_is_an_ack_and_supersedes():
 
 
 def test_qualified_peer_author_form_is_accepted():
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    rows = [_peer_post("m", "done: g-1-1", author="omni@zds-mind")]
-    assert [r["goal_id"] for r in sweep(goals, rows, REGISTRY, SELF, ROSTER)["peer_acked"]] == ["g-1-1"]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    rows = [_peer_post("m", "done: g-001-1", author="omni@zds-mind")]
+    assert [r["goal_id"] for r in sweep(goals, rows, REGISTRY, SELF, ROSTER)["peer_acked"]] == ["g-001-1"]
 
 
 def test_qualified_author_naming_the_wrong_env_is_refused():
     """`omni@ayoai-mind` is nonsense — omni is zds-mind's. A mismatched suffix
     must not be laundered into a peer ack by dropping the suffix."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    rows = [_peer_post("m", "done: g-1-1", author="omni@ayoai-mind")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    rows = [_peer_post("m", "done: g-001-1", author="omni@ayoai-mind")]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert out["peer_acked"] == [] and len(out["undelivered"]) == 1
 
@@ -441,16 +441,16 @@ def test_ambiguous_author_never_acks():
     is a local agent talking — reading it as peer receipt is exactly the
     laundered all-clear the module refuses. classify says `ambiguous`; the
     ack index must refuse anything but `peer`."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    rows = [_peer_post("m", "relayed g-1-1 to omni", author="zeta")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    rows = [_peer_post("m", "relayed g-001-1 to omni", author="zeta")]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert out["peer_acked"] == [] and len(out["undelivered"]) == 1
     assert out["peer_ack_posts_scanned"] == 0
 
 
 def test_local_author_never_acks():
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    rows = [_peer_post("m", "I relayed g-1-1", author="alpha")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    rows = [_peer_post("m", "I relayed g-001-1", author="alpha")]
     out = sweep(goals, rows, REGISTRY, SELF, ROSTER)
     assert out["peer_acked"] == [] and len(out["undelivered"]) == 1
 
@@ -460,12 +460,12 @@ def test_ack_must_come_from_the_threads_own_peer_env():
     second peer deployment and have ITS agent cite an [Omni] goal: not an ack."""
     reg = dict(REGISTRY)
     reg["other-mind"] = {"environment_id": "other-mind", "known_agents": ["quill"]}
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    rows = [_peer_post("m", "seen g-1-1", author="quill")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    rows = [_peer_post("m", "seen g-001-1", author="quill")]
     out = sweep(goals, rows, reg, SELF, ROSTER)
     assert out["peer_acked"] == [] and len(out["undelivered"]) == 1
     # positive control on the same call shape: the RIGHT peer's agent does ack
-    rows = [_peer_post("m", "seen g-1-1", author="omni")]
+    rows = [_peer_post("m", "seen g-001-1", author="omni")]
     assert len(sweep(goals, rows, reg, SELF, ROSTER)["peer_acked"]) == 1
 
 
@@ -474,40 +474,40 @@ def test_citation_deep_in_a_long_disposition_is_found():
     CONSTRUCTION. The predicate is a regex over the FULL text; a prefix slice
     of the size a hand reader would print (~200 chars) does not contain it."""
     filler = "HEADLINE, and it is good news for your queue. " * 12   # ~560 chars
-    text = filler + "\n  g-1-1 -> DONE: closed on this side."
-    assert "g-1-1" not in text[:200], "fixture must put the id past a hand-slice"
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
+    text = filler + "\n  g-001-1 -> DONE: closed on this side."
+    assert "g-001-1" not in text[:200], "fixture must put the id past a hand-slice"
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
     out = sweep(goals, [_peer_post("m", text)], REGISTRY, SELF, ROSTER)
-    assert [r["goal_id"] for r in out["peer_acked"]] == ["g-1-1"]
+    assert [r["goal_id"] for r in out["peer_acked"]] == ["g-001-1"]
 
 
 def test_goal_id_in_tags_of_a_peer_post_is_an_ack():
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    out = sweep(goals, [_peer_post("m", "ack", tags=["g-1-1"])], REGISTRY, SELF, ROSTER)
-    assert [r["goal_id"] for r in out["peer_acked"]] == ["g-1-1"]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    out = sweep(goals, [_peer_post("m", "ack", tags=["g-001-1"])], REGISTRY, SELF, ROSTER)
+    assert [r["goal_id"] for r in out["peer_acked"]] == ["g-001-1"]
 
 
 def test_ack_of_a_different_goal_does_not_bleed():
-    """g-1-10 contains the substring g-1-1 and must not ack g-1-1. Pinned by
+    """ contains the substring  and must not ack . Pinned by
     greedy `\\d+` in GOAL_ID_ANYWHERE_RE, NOT by its `\\b` anchors — measured by
     mutation 2026-08-17: removing `\\b` leaves this test green, because the
-    greedy run consumes '10' whole and 'g-1-1' is never a match. The anchors stay
+    greedy run consumes '10' whole and 'g-001-1' is never a match. The anchors stay
     as cheap defence against an id glued to letters, but do not read this test
     as proof they work (guard-3860)."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
-    out = sweep(goals, [_peer_post("m", "done g-1-10 and g-1-12")], REGISTRY, SELF, ROSTER)
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
+    out = sweep(goals, [_peer_post("m", "done g-001-10 and g-001-12")], REGISTRY, SELF, ROSTER)
     assert out["peer_acked"] == [] and len(out["undelivered"]) == 1
 
 
 def test_terminal_goals_are_not_acked_or_swept():
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x", status="completed")]
-    out = sweep(goals, [_peer_post("m", "g-1-1")], REGISTRY, SELF, ROSTER)
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x", status="completed")]
+    out = sweep(goals, [_peer_post("m", "g-001-1")], REGISTRY, SELF, ROSTER)
     assert out["scanned"] == 0 and out["peer_acked"] == []
 
 
 def test_status_keyed_control_unchanged_by_acks():
     """Adding a bucket must not move the falsifying control  requires."""
-    goals = [_goal("g-1-1", "Directive: Re: [Omni] x")]
+    goals = [_goal("g-001-1", "Directive: Re: [Omni] x")]
     assert status_keyed_control(goals, REGISTRY, SELF, ROSTER) == 0
 
 
@@ -534,18 +534,18 @@ def test_close_acked_appends_note_then_completes_and_preserves_prior_note():
     def fake_run(script, *args, timeout=90):
         calls.append((script,) + args)
         return ("ok", 0)
-    acked = [{"goal_id": "g-1-1", "peer_acked_via": ["msg-omni-1"],
+    acked = [{"goal_id": "g-001-1", "peer_acked_via": ["msg-omni-1"],
               "peer_ack_authors": ["omni"], "peer_env": "zds-mind"}]
-    goals_by_id = {"g-1-1": {"id": "g-1-1", "progress_note": "PRIOR RELAY EVIDENCE"}}
+    goals_by_id = {"g-001-1": {"id": "g-001-1", "progress_note": "PRIOR RELAY EVIDENCE"}}
     out = mod.close_acked(acked, goals_by_id, run=fake_run)
-    assert out["closed"] == [{"goal_id": "g-1-1", "via": ["msg-omni-1"]}]
+    assert out["closed"] == [{"goal_id": "g-001-1", "via": ["msg-omni-1"]}]
     assert out["failed"] == []
     assert len(calls) == 2
-    assert calls[0][:3] == ("core/scripts/aspirations-update-goal.sh", "g-1-1", "progress_note")
+    assert calls[0][:3] == ("core/scripts/aspirations-update-goal.sh", "g-001-1", "progress_note")
     note = calls[0][3]
     assert note.startswith("PRIOR RELAY EVIDENCE"), "prior note must be carried forward first"
     assert "msg-omni-1" in note and "omni" in note and "guard-3824" in note
-    assert calls[1][:4] == ("core/scripts/aspirations-update-goal.sh", "g-1-1", "status", "completed")
+    assert calls[1][:4] == ("core/scripts/aspirations-update-goal.sh", "g-001-1", "status", "completed")
 
 
 def test_close_acked_does_not_complete_when_note_write_fails():
@@ -556,9 +556,9 @@ def test_close_acked_does_not_complete_when_note_write_fails():
     def fake_run(script, *args, timeout=90):
         calls.append(args)
         return ("daemon refused", 1)
-    out = mod.close_acked([{"goal_id": "g-1-1", "peer_acked_via": ["m"]}], {}, run=fake_run)
+    out = mod.close_acked([{"goal_id": "g-001-1", "peer_acked_via": ["m"]}], {}, run=fake_run)
     assert out["closed"] == []
-    assert out["failed"][0]["goal_id"] == "g-1-1" and out["failed"][0]["step"] == "progress_note"
+    assert out["failed"][0]["goal_id"] == "g-001-1" and out["failed"][0]["step"] == "progress_note"
     assert len(calls) == 1, "status must NOT be written after a failed note write"
 
 
@@ -568,13 +568,13 @@ def test_close_acked_is_fail_soft_per_goal():
     mod = _load_wrapper()
     def fake_run(script, *args, timeout=90):
         gid = args[0]
-        if gid == "g-1-2" and args[1] == "status":
+        if gid == "g-001-2" and args[1] == "status":
             return ("refused", 1)
         return ("ok", 0)
-    acked = [{"goal_id": g, "peer_acked_via": ["m"]} for g in ("g-1-1", "g-1-2", "g-1-3")]
+    acked = [{"goal_id": g, "peer_acked_via": ["m"]} for g in ("g-001-1", "g-001-2", "g-001-3")]
     out = mod.close_acked(acked, {}, run=fake_run)
-    assert [c["goal_id"] for c in out["closed"]] == ["g-1-1", "g-1-3"]
-    assert [f["goal_id"] for f in out["failed"]] == ["g-1-2"]
+    assert [c["goal_id"] for c in out["closed"]] == ["g-001-1", "g-001-3"]
+    assert [f["goal_id"] for f in out["failed"]] == ["g-001-2"]
     assert out["failed"][0]["step"] == "status"
 
 
@@ -583,7 +583,7 @@ def test_close_acked_with_no_prior_note_writes_only_ours():
     calls = []
     def fake_run(script, *args, timeout=90):
         calls.append(args); return ("ok", 0)
-    mod.close_acked([{"goal_id": "g-1-1", "peer_acked_via": ["m"]}], {"g-1-1": {}}, run=fake_run)
+    mod.close_acked([{"goal_id": "g-001-1", "peer_acked_via": ["m"]}], {"g-001-1": {}}, run=fake_run)
     assert calls[0][2].startswith("[peer-thread-relay-sweep --close-acked]")
 
 
@@ -639,9 +639,9 @@ def test_run_never_returns_stderr_on_success(monkeypatch):
     rather than merely confuse a log line. A wrapper that warns on stderr while
     succeeding is ordinary; its warning must not reach the parser."""
     mod = _load_wrapper()
-    _patch_subprocess(mod, monkeypatch, _FakeProc('[{"id": "g-1-1"}]', "WARN: slow", 0))
+    _patch_subprocess(mod, monkeypatch, _FakeProc('[{"id": "g-001-1"}]', "WARN: slow", 0))
     out, rc = mod._run("core/scripts/aspirations-read.sh")
-    assert (out, rc) == ('[{"id": "g-1-1"}]', 0)
+    assert (out, rc) == ('[{"id": "g-001-1"}]', 0)
     assert "WARN" not in out
 
 
@@ -666,7 +666,7 @@ def _wrapper_output(monkeypatch, capsys, goals):
 
 
 def test_wrapper_prints_the_set_aside_count(monkeypatch, capsys):
-    machine = _goal("g-1-1", "Investigate: [Zeta] job failed", subclass="generic-failure")
+    machine = _goal("g-001-1", "Investigate: [Zeta] job failed", subclass="generic-failure")
     rc, out = _wrapper_output(monkeypatch, capsys, [machine])
     assert rc == 0, "a set-aside machine alert must not read as a strand"
     assert "1 machine-authored alert goal(s) set aside" in out
@@ -675,7 +675,7 @@ def test_wrapper_prints_the_set_aside_count(monkeypatch, capsys):
 def test_wrapper_is_silent_about_set_aside_when_nothing_was(monkeypatch, capsys):
     """The positive control for the line above: a person's `[Zeta]` is still
     ambiguous (rc 1) and the set-aside line must NOT print for a zero count."""
-    person = _goal("g-1-1", "Re: [Zeta] something", subclass="user-reply")
+    person = _goal("g-001-1", "Re: [Zeta] something", subclass="user-reply")
     rc, out = _wrapper_output(monkeypatch, capsys, [person])
     assert rc == 1
     assert "AMBIGUOUS" in out

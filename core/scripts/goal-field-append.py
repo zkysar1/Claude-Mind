@@ -128,6 +128,8 @@ from _body_stamp import stamp_line  # noqa: E402  (a worker Body's note is signe
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580/581: never bare "bash")
 from aspirations import VALID_GOAL_STATUSES  # noqa: E402  (the owner of the status set)
 from gates.closure_evidence import template_blank_rows  # noqa: E402  (the blanks the gate prints, )
+from _goal_wait_waits import advisory_line as _wait_advisory_line  # noqa: E402  ( leg 2)
+from _goal_wait_waits import find_named_waits as _find_named_waits  # noqa: E402  ( leg 2)
 
 SCRIPTS = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPTS.parent.parent
@@ -193,8 +195,14 @@ def _signed_env():
     signed. Here it always is, or deliberately is not: a worker's block carries its
     line inside the block (main), and a description append and a rotation carry
     none. Without the marker a worker's block would get a second line after its
-    sentinel."""
-    return {**os.environ, "MIND_NOTE_SIGNED": "1"}
+    sentinel.
+
+    GFA_ADVISORY_HANDLED=1 (g-353-13660 leg 2) tells the wrapper's own progress_note
+    wait advisory to stay quiet: THIS script prints the advisory for delegated
+    progress_note writes (main(), after a successful write), so without the marker
+    one delegated write would print two ADVISORY lines. Direct .sh writers (no
+    marker) still get the wrapper's advisory — one source per write path."""
+    return {**os.environ, "MIND_NOTE_SIGNED": "1", "GFA_ADVISORY_HANDLED": "1"}
 
 
 def _parse_json_tail(raw: str):
@@ -1042,6 +1050,19 @@ def main(argv=None) -> int:
         "pre_len": len(pre), "post_len": len(post), "delta": len(post) - len(pre),
         "store": store_file, "confirm_read": confirm,
     }
+    #  leg 2: ADVISORY only. A progress_note that NAMES a goal it
+    # waits on ('waits on', 'waiting on/for', 'blocked on/by', 'held until') but
+    # whose blocked_by never recorded that edge reads READY to the selector, and
+    # the stranded-claim sweep then keeps releasing it (rb-12760). Print ONE line
+    # naming each unrecorded wait plus the exact command that would encode it.
+    # Never refuses, never writes blocked_by: a prose match is fuzzy and freezing
+    # a goal on a wrong match is the worse error (the goal's own words). Only the
+    # progress_note field; the appended text is the whole signal.
+    if args.field == "progress_note":
+        _unrecorded = _find_named_waits(text, row.get("blocked_by"), self_id=args.goal_id)[1]
+        if _unrecorded:
+            print(_wait_advisory_line(args.goal_id, args.source, row.get("blocked_by"),
+                                      _unrecorded), file=sys.stderr)
     # Announce the rotation to the CALLER, not only to the field. The notice
     # written into the value is for whoever READS the goal later; this key is for
     # whoever just WROTE it and is about to reconcile lengths. Present only when a

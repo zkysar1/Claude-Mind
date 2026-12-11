@@ -53,6 +53,7 @@ EVO_TRIGGERS_PATH = _paths.CONFIG_DIR / "evolution-triggers.yaml"
 
 DEFAULT_HOURS_CADENCE = 12
 DEFAULT_MAX_EVOLUTIONS = 2
+DEFAULT_WINDOW_HOURS = 24  # trailing-window cap hours (); 0 = off
 
 
 def _warn(msg: str) -> None:
@@ -105,16 +106,52 @@ def _parse_iso_epoch(iso):
         return None
 
 
-def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch):
+def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch,
+           window_ages=None, window_hours=24.0):
     """Pure decision (unit-tested). Returns (exit_code, stdout_msg, stderr_warn).
 
-    exit_code 0 = fire, 1 = noop. The per-session cap is checked BEFORE the
-    cadence (a capped session never fires regardless of staleness). last_epoch
-    is the parsed epoch of last_iso, or None when last_iso is unset/unparseable;
-    the two args are distinguished so an UNSET stamp fires (evolution never ran)
-    while an unparseable (non-empty) stamp fails open to NOOP + a loud warn."""
-    if evolutions >= max_evo:
-        return (1, f"noop: session cap reached (evolutions={evolutions} >= max={max_evo})", None)
+    exit_code 0 = fire, 1 = noop. The cap counts evolution passes over a
+    TRAILING window (g-378-17919): window_ages is the list of ages (hours ago)
+    of evolution_pass rows from the evolution log (meta/evolution-log.jsonl,
+    the fleet-wide pass history); a pass counts toward the cap only when its
+    age is < window_hours. With a list, the cap is "max_evo passes in the last
+    window_hours" — a stale stamp re-arms as passes age out, so a perpetual-loop
+    session no longer starves (observed defect: session cap 2/2, stamp 15 days
+    old, log's last evolution_pass row 2026-11-24). window_ages None means the
+    log is UNAVAILABLE (missing or unreadable): fall CLOSED to the old
+    per-session cap, with a loud warn — a fresh deployment or a broken log never
+    spuriously fires. last_epoch is the parsed epoch of last_iso, or None when
+    last_iso is unset/unparseable; the two args are distinguished so an UNSET
+    stamp fires (evolution never ran) while an unparseable (non-empty) stamp
+    fails open to NOOP + a loud warn. stderr_warn is the warn string to print
+    (guard-424: loud, never silent); main() prints it, tests assert on it."""
+    warn = None
+    if window_ages is not None:
+        capped = len([a for a in window_ages if a < window_hours]) >= max_evo
+    else:
+        capped = evolutions >= max_evo
+    if capped and last_epoch is not None:
+        age_hours = (now_epoch - last_epoch) / 3600.0
+        # Capped-and-stale is the starvation shape: name it so the canary (and a
+        # reader) can tell "cap holds a fresh pass" from "cap holds a stale
+        # pass" ( outcome 3). Computed BEFORE the capped early-return
+        # so it fires on the very check that starves.
+        if age_hours >= hours_cadence:
+            if window_ages is not None:
+                n_recent = len([a for a in window_ages if a < window_hours])
+                warn = (
+                    "capped-and-stale: cap reached and stamp stale — "
+                    f"last={last_iso} {age_hours:.1f}h old, {n_recent}/{max_evo} "
+                    f"passes in trailing {window_hours:.0f}h window; this pass re-arms it"
+                )
+            else:
+                warn = (
+                    "capped-and-stale: session cap reached and stamp stale — "
+                    f"last={last_iso} {age_hours:.1f}h old, evolutions={evolutions}/{max_evo} "
+                    f"(evolution log unavailable — session cap fallback; a fresh pass re-arms it)"
+                )
+    if capped:
+        return (1, f"noop: evolution cap reached ({max_evo} passes in trailing {window_hours:.0f}h window)", warn)
     if not last_iso:
         return (0, "fire: last_evolution_at_time is unset — evolution never stamped", None)
     if last_epoch is None:
@@ -139,6 +176,48 @@ def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch):
     )
 
 
+def _pass_ages_from_log(window_hours: float):
+    """Ages (hours ago) of evolution_pass rows from meta/evolution-log.jsonl,
+    within the trailing window (g-378-17919). The log's pass rows carry a
+    date-only "date" field (YYYY-MM-DD): a same-day row is age 0, an older day
+    is hours-since-midnight (conservative — never under-counts a pass). Returns
+    the FULL list of ages (decide() applies the window filter), or None when
+    the log is missing/unreadable/has no parseable evolution_pass rows — the
+    signal for decide() to fall CLOSED to the old per-session cap."""
+    try:
+        path = _paths.META_DIR / "evolution-log.jsonl"
+        if not path.exists():
+            return None
+        now = datetime.now()
+        now_epoch = now.timestamp()
+        ages = []
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("event") != "evolution_pass":
+                continue
+            d = rec.get("date") or rec.get("timestamp")
+            if not d or not isinstance(d, str):
+                continue
+            try:
+                row_dt = datetime.strptime(d[:10], "%Y-%m-%d")
+            except (ValueError, TypeError):
+                continue
+            # Date-only rows: midnight-of-that-day is the earliest possible
+            # time the pass happened, so the age is a lower bound — conservative
+            # against under-counting the cap.
+            ages.append((now_epoch - row_dt.timestamp()) / 3600.0)
+        return ages if ages else None
+    except Exception as e:
+        _warn(f"evolution log read failed: {e}")
+        return None
+
+
 def main() -> int:
     # --- config (SSOT; fail-open to documented defaults on any read error) ---
     asp = _load_yaml(CONFIG_PATH)
@@ -153,14 +232,21 @@ def main() -> int:
 
     evo = _load_yaml(EVO_TRIGGERS_PATH)
     max_evo = DEFAULT_MAX_EVOLUTIONS
+    window_hours = float(DEFAULT_WINDOW_HOURS)
     if isinstance(evo, dict):
-        max_evo = (evo.get("global") or {}).get(
-            "max_evolutions_per_session", DEFAULT_MAX_EVOLUTIONS
+        glob = evo.get("global") or {}
+        max_evo = glob.get("max_evolutions_per_session", DEFAULT_MAX_EVOLUTIONS)
+        window_hours = glob.get(
+            "evolution_pass_window_hours", DEFAULT_WINDOW_HOURS
         )
     try:
         max_evo = int(max_evo)
     except (TypeError, ValueError):
         max_evo = DEFAULT_MAX_EVOLUTIONS
+    try:
+        window_hours = float(window_hours)
+    except (TypeError, ValueError):
+        window_hours = float(DEFAULT_WINDOW_HOURS)
 
     # --- gather WM state (I/O), then delegate to the pure decide() ---
     loop_state = _wm_slot("loop_state") or {}
@@ -176,6 +262,22 @@ def main() -> int:
         last_iso = last_iso.get("timestamp")
     last_epoch = _parse_iso_epoch(last_iso) if last_iso else None
 
+    # --- trailing-window cap (): read the evolution log's
+    # evolution_pass rows (meta/evolution-log.jsonl, the fleet-wide pass
+    # history — the same source health-regression-check._evolution_change_in_
+    # window reads). The cap becomes "max_evo passes in the trailing window".
+    # Log unavailable (missing/unreadable/zero rows) -> window_ages None ->
+    # decide() falls CLOSED to the old per-session cap, so a fresh deployment
+    # or a broken log never spuriously fires. ---
+    window_ages = None
+    if window_hours > 0:
+        window_ages = _pass_ages_from_log(window_hours)
+        if window_ages is None:
+            _warn(
+                "evolution log unavailable or has no evolution_pass rows — "
+                "falling back to the session cap (fail-closed)"
+            )
+
     code, msg, warn = decide(
         last_iso,
         last_epoch,
@@ -183,6 +285,8 @@ def main() -> int:
         evolutions,
         max_evo,
         datetime.now().timestamp(),
+        window_ages=window_ages,
+        window_hours=window_hours,
     )
     if warn:
         _warn(warn)

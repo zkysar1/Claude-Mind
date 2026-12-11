@@ -491,7 +491,8 @@ def current_state(world_dir, cfg, now=None):
         if verdict != "VALID":
             return {"state": NORMAL, "reason": f"reading {verdict.lower()}: {why}"}
         return {"state": doc["state"], "reason": why + (f"; {problem}" if problem else ""),
-                "depth_days": doc.get("depth_days"), "computed_at": doc.get("computed_at")}
+                "depth_days": doc.get("depth_days"), "computed_at": doc.get("computed_at"),
+                "completions_per_day": doc.get("completions_per_day")}
     except Exception as e:  # noqa: BLE001 - a consumer must never fail on this (I1)
         return {"state": NORMAL, "reason": f"pressure read raised {type(e).__name__}"}
 

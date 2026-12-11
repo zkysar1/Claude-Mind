@@ -372,15 +372,25 @@ def test_the_shard_and_the_board_are_read_once_per_run(tmp_agent, monkeypatch, c
 # --- what change 1 leaves alone ----------------------------------------------------
 
 
-def test_a_dead_holder_is_released_without_reading_either_store(
+def test_a_dead_holder_is_released_without_consulting_either_store_for_evidence(
         tmp_agent, monkeypatch, capsys):
+    """The release DECISION reads neither store: the shard and the board are the
+    evidence a LIVE holder needs, and a dead one goes back without them. Leg 1 of
+    g-353-13660 adds ONE board read after the release has landed, the 24 h window
+    its repeat-release count needs; it decides nothing about the release, and the
+    evidence pass reads no store of its own here."""
     mod, fake = _setup(monkeypatch, tmp_agent, carrier_age=90.0)   # stale vs 15m
     _row_names(fake, PEER, GOAL)   # would keep, if the dead path consulted it
 
     summary = _run_main(mod, APPLY, capsys)
 
     assert summary["released"] == 1 and summary["goal_evidence_checks"] == 0
-    assert (fake.shard_reads, _board_reads(fake)) == (0, [])
+    assert not any(summary["evidence_reads"].values()), "the evidence pass read nothing"
+    assert fake.shard_reads == 0
+    assert len(_board_reads(fake)) == 1, "the repeat-release count is the only board read"
+    paths = [c["path"] for c in fake.calls]
+    assert paths.index("/v1/board/read") > paths.index("/v1/aspirations/release"), (
+        "the board read must come after the release it cannot hold up")
     assert "holder_alive_not_on_goal" not in summary["stranded"][0]
 
 

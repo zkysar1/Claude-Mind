@@ -68,9 +68,14 @@ that the work is done is a claim — the close note says "handoff confirmed", no
 never a prefix slice (guard-3712).
 """
 import re
+import sys
 from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
+from goal_id_patterns import GOAL_ID_ANCHORED, GOAL_ID_IN_TEXT  #  relay
 
 # Mirrors insight-trigger-sweep.TERMINAL_GOAL_STATES, itself synced to the SSOT
 # aspirations.TERMINAL_GOAL_STATUSES (). A goal in any of these is done
@@ -80,14 +85,17 @@ TERMINAL_GOAL_STATES = {"completed", "skipped", "expired", "decomposed", "supers
 # First bracketed token in a subject line: `Re: [Omni] DoDEA is a no-bid` -> Omni.
 BRACKET_RE = re.compile(r"\[([A-Za-z][A-Za-z0-9_-]*)\]")
 
-GOAL_ID_RE = re.compile(r"^g-\d+-\d+$")
+# : import from goal_id_patterns instead of hand-copying. GOAL_ID_ANCHORED
+# accepts g-<asp>-<seq>[-a] (incl. the xw- cross-world branch); the site's prior
+# literal was ^g-\d+-\d+$, an open-sequence shape the SSOT keeps (guard-1161).
+GOAL_ID_RE = GOAL_ID_ANCHORED
 
 # Goal ids ANYWHERE in a post's text or tags. guard-3712: a containment question
 # ("does this peer post cite this goal") is answered by a regex over the FULL
 # text, never a prefix slice — per-id dispositions put their answers in later
 # sections BY CONSTRUCTION, so the more thorough the peer was, the further past
-# any slice the citation sits.
-GOAL_ID_ANYWHERE_RE = re.compile(r"\bg-\d+-\d+\b")
+# any slice the citation sits. : shared in-text scan from goal_id_patterns.
+GOAL_ID_ANYWHERE_RE = GOAL_ID_IN_TEXT
 
 # Inbound-email origin_signal prefixes. THREE forms carry keys live, measured
 # 2026-08-12 over the world queue while building email_goal_dedup ():

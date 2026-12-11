@@ -593,6 +593,63 @@ def test_record_refusal_writes_a_row_the_next_run_can_join_on(tmp_path, monkeypa
     assert MOD._apply_refusals(verdicts, led) == 1
 
 
+# ──  -- the PROMOTE lane must honour the refusal ledger too. ──
+# The drop lane remembered refusals since , but the promote lane had
+# no memory: a [user]-only goal correctly refused on a prior run still
+# re-presented on every later run, byte-for-byte, the same cold re-presentation
+# defect. The refusal is lane-scoped by verdict value ("promote"), so the two
+# lanes cannot suppress each other through one shared goal_id row.
+
+def test_promote_refusal_suppresses_its_candidate(tmp_path):
+    _ledger(tmp_path, [{"goal_id": "g-20", "run_date": "2026-12-07T00:00:00",
+                        "verdict": "promote", "reason": "user leg stands"}])
+    kept, suppressed = MOD._apply_promote_refusals(
+        [_cand(_goal("g-20", ["user"]), shape="user-only")],
+        MOD._load_refusal_ledger(tmp_path))
+    assert kept == []
+    assert len(suppressed) == 1
+    c = suppressed[0]
+    assert c["verdict"] == "previously-refused"
+    assert c["prior"]["reason"] == "user leg stands"
+    assert "user leg stands" in c["reason"]
+    assert "2026-12-07" in c["reason"]
+
+
+def test_a_drop_lane_keep_row_does_not_suppress_promotion(tmp_path):
+    """The lane-scoping guard: a drop-lane 'keep' on the SAME goal_id must not
+    retire the promote candidate. Without the verdict=='promote' check the two
+    lanes share one ledger and one suppression leaks across lanes."""
+    _ledger(tmp_path, [{"goal_id": "g-21", "run_date": "d", "verdict": "keep",
+                        "reason": "user leg real"}])
+    kept, suppressed = MOD._apply_promote_refusals(
+        [_cand(_goal("g-21", ["user"]), shape="user-only")],
+        MOD._load_refusal_ledger(tmp_path))
+    assert suppressed == []
+    assert len(kept) == 1
+
+
+def test_absent_ledger_suppresses_nothing_in_the_promote_lane(tmp_path):
+    kept, suppressed = MOD._apply_promote_refusals(
+        [_cand(_goal("g-22", ["user"]), shape="user-only")], {})
+    assert suppressed == []
+    assert len(kept) == 1
+
+
+def test_record_refusal_defaults_to_the_promote_lane_and_round_trips(tmp_path, monkeypatch):
+    monkeypatch.setattr(MOD, "_world_dir_for", lambda a: tmp_path)
+    monkeypatch.setattr(MOD, "_discover_agents", lambda: ["alpha"])
+    rc = MOD.main(["--record-refusal", "g-23",
+                   "--refusal-reason", "the user leg is a live decision"])
+    assert rc == 0
+    led = MOD._load_refusal_ledger(tmp_path)
+    assert led["g-23"]["verdict"] == "promote"
+    # Round-trip: the row the default wrote must actually suppress on re-run.
+    kept, suppressed = MOD._apply_promote_refusals(
+        [_cand(_goal("g-23", ["user"]), shape="user-only")], led)
+    assert kept == []
+    assert len(suppressed) == 1
+
+
 # ── _retired_scopes: the explicit "Retires ... user_leg_scope tokens" clause ──
 # . `_scope_head` cuts a grant's scope cell at the first period, so a
 # grant that names the tokens it retires -- the machine-findable form

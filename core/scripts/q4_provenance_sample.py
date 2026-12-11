@@ -823,13 +823,35 @@ def run(goal_id: str, artifacts, n: int = DEFAULT_SAMPLE_N,
         # unrecordable citation stops blocking closes without ever being called
         # verified ().
         result["verdict"] = "skipped"
+        # WHICH citations, and what clears them, belong IN this line: a caller that
+        # relays only the reason (a deposit wrapper, a post gate) never shows the
+        # findings, so "read the findings for which tokens" sent the reader to
+        # output they were not given (). The remedy is the measured one
+        # (test_CONTROL_the_remedy_the_skip_reason_gives_is_the_one_that_clears_it):
+        # the slash-joined path is what cannot be recorded, an id beside it does not
+        # excuse it, and a bare file name is no source token, so it needs an id to
+        # stand on. The id must be the one that HOLDS the claim, not any id: the lint
+        # takes an id unfetched, so a bare "cite an id" would teach turning a skipped
+        # citation into a decorative pass (guard-6180).
+        named = []
+        for f in sorted(unadjudicable, key=lambda f: (f["artifact"], f["start_line"]))[:6]:
+            tok = re.search(r"provenance manifest: (.+?)\. The manifest structurally",
+                            f.get("detail") or "")
+            named.append("%s L%s-%s%s" % (
+                Path(f["artifact"]).name, f["start_line"], f["end_line"],
+                " (%s)" % tok.group(1) if tok else ""))
+        if len(unadjudicable) > 6:
+            named.append("%d more" % (len(unadjudicable) - 6))
         result["skip_reason"] = (
             "%d of the sampled citation(s) are NOT ADJUDICABLE from the "
             "provenance manifest -- the manifest structurally cannot record that "
             "citation class, so the decorative test could not run on them. This is "
             "NOT a pass (guard-1760) and NOT evidence any source went unread. "
-            "Read the unadjudicable-citation finding(s) for which tokens."
-            % len(unadjudicable))
+            "They are: %s. Reading what they cite will not clear this, and a goal "
+            "id beside a path does not excuse it: replace each slash-joined path "
+            "with the goal id or board message id of the record that holds the "
+            "claim, and name a file by its bare name, with no slash."
+            % (len(unadjudicable), "; ".join(named)))
     else:
         result["verdict"] = "pass"
     return result

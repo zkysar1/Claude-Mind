@@ -2,14 +2,19 @@
 """character-loop.py -- the plain code of the game-character loop profile.
 
 A Mind whose profile.yaml carries `loop_profile: game-character` runs this loop instead of the
-fleet's /boot + /prime + aspirations loop. Four commands, each reached through a thin wrapper:
+fleet's /boot + /prime + aspirations loop. Five commands, each reached through a thin wrapper:
 
   next    (character-next.sh)           one decision per call, printed as ONE JSON line:
-            {"next": "goal", "goal": {...}}    the next due goal: run it, then record it
+            {"next": "goal", "goal": {...}}    the next due goal: run it, then record it. Plus "recall": the kept
+                                               lines and kept-for-good lessons that fit it, when any do
             {"next": "learn", "since": <iso>}  keep one line of what the Mind did since then (record --learn),
                                                or nothing, then run next again. Asked LEARN_FIRST_MINUTES into a
                                                run, then at most every LEARN_EVERY_MINUTES, before any goal
-            {"next": "woke"}                   a wake signal broke the wait: answer what was delivered
+            {"next": "woke"}                   a wake signal broke the wait: answer what was delivered. Plus
+                                               "recall": the newest kept lines
+            {"next": "consolidate", "lines": [{"id", "at", "line"}], "do": <text>}
+                                               nothing is due: once a run, the lessons never offered before, to be
+                                               kept for good (record --promote)
             {"next": "wait", "until": <iso>, "held": {<goal id>: [<goal id>, ...]}}
                                                nothing came due within MAX_WAIT_S: run next again.
                                                held: each goal its blocked_by holds back, with the
@@ -40,6 +45,8 @@ fleet's /boot + /prime + aspirations loop. Four commands, each reached through a
           body log does not back, nothing written (record() says why).
   learn   (character-record.sh --learn)  keeps one line in the Mind's own reasoning bank and journal, with
           the same JSON line and exit codes (learn() says what each means).
+  promote (character-record.sh --promote) keeps named kept lines for good, one knowledge-tree node each
+          (promote() says what each exit code means).
 
 The contract (selector, entry, commands, first context, the seams with the vessel and the
 harness) is core/config/conventions/character-loop.md. Why the code looks this way is
@@ -167,6 +174,23 @@ LEARN_STATE = "character-learn.json"
 LEARN_TAG = "kept-line"
 LEARN_MAX_CHARS = 200
 KEPT_MAX_LINES = 5
+# The recall step (, audit rank 5): at each goal pick and each wake the row carries the kept
+# lines that fit the moment -- for a goal, scored by token overlap with its title and id (relevance, not
+# date); for a wake, the newest ones, the call not seeing what was delivered. Bounded, and the row prints
+# with no `recall` field when there is nothing to show or the bank cannot be read (fail-open).
+RECALL_MAX_LINES = 3
+# The consolidate step (): when nothing is due, once a run, the lessons never offered before (kept
+# lines that cite the body-log entry that measured them) are offered to be kept for good. A promoted line
+# becomes one node under LESSONS_NODE in the Mind's knowledge tree, where the recall step reads it; the rest
+# fade: they stay in the reasoning bank and are not offered again.
+CONSOLIDATE_MAX_LINES = 5
+CONSOLIDATE_STATE = "character-consolidate.json"
+CONSOLIDATE_OFFERED_MAX = 500
+LESSONS_PARENT = "execution"
+LESSONS_NODE = "lived-lessons"
+CITED_LINE_RE = re.compile(r"\[[A-Za-z0-9._:-]+:\d+\]$")
+CONSOLIDATE_DO = ("Keep for good only what you would still want weeks from now: bash core/scripts/character-record.sh "
+                  "--promote <id> [<id> ...]. Promote nothing if nothing is. Then run character-next.sh again.")
 WORLD_NAME_MAX_CHARS = 40
 # How much of the newest end of a growing file is read: the diary (next), the reasoning bank and the journal index.
 DIARY_TAIL_BYTES = 64 * 1024
@@ -175,6 +199,7 @@ STORE_TAIL_BYTES = 1024 * 1024
 # same opening; a test pins it) and kept lines, and a perception the Mind chose to ignore.
 ERROR_DIARY_PREFIX = "character-loop error: "
 LEARN_DIARY_PREFIX = "character-record: learn "
+PROMOTE_DIARY_PREFIX = "character-record: promote "
 IGNORED_PERCEPTION_RE = re.compile(r"perception-reaction:.*\bdecision=ignore\b", re.DOTALL)
 # Where the vessel records the environment it bound each body of this Mind to: <unit>/binding.json, beside the
 # workspace as BODY_VERB is.
@@ -655,11 +680,16 @@ def _daemon_problem():
 
 
 def _offer(first, peek):
-    """The decision for the goal the picker chose: the goal, unless its record could not be written."""
+    """The decision for the goal the picker chose: the goal, with the kept lines that fit it when there are
+    any, unless its record could not be written."""
     problem = _daemon_problem()
     if problem:
         return error(problem, peek)
-    return emit({"next": "goal", "goal": goal_view(*first)})
+    row = {"next": "goal", "goal": goal_view(*first)}
+    recall = _recall_for(first[1])
+    if recall:
+        row["recall"] = recall
+    return emit(row)
 
 
 # --- the line to keep: asking for one ---------------------------------------------------------
@@ -719,7 +749,7 @@ def _did_something(since):
     doing something: any line but this loop's own error and kept lines and a perception it chose to ignore."""
     for entry in _tail(_session_file("execution-diary.jsonl"), DIARY_TAIL_BYTES):
         at, text = _when(entry.get("timestamp")), str(entry.get("content") or "")
-        if at is None or at < since or text.startswith((ERROR_DIARY_PREFIX, LEARN_DIARY_PREFIX)):
+        if at is None or at < since or text.startswith((ERROR_DIARY_PREFIX, LEARN_DIARY_PREFIX, PROMOTE_DIARY_PREFIX)):
             continue
         if not IGNORED_PERCEPTION_RE.search(text):
             return True
@@ -765,8 +795,9 @@ def decide(peek):
 
 def _decide(peek):
     """Stop first, then idle when the agent is not RUNNING, then a line to keep when one is due (before
-    the goals, or a busy queue starves it), then a due goal, else wait (in the call unless peek) and
-    decide again. The state is read again after the wait: it is up to 500 s long."""
+    the goals, or a busy queue starves it), then a due goal, then, once a run, the lessons to keep for
+    good, else wait (in the call unless peek) and decide again. The state is read again after the wait:
+    it is up to 500 s long."""
     if not AGENT_DIR:
         return error("no agent is bound (MIND_AGENT is not set), so no queue or stop signal can be read", peek)
     if stop_raised():
@@ -784,6 +815,9 @@ def _decide(peek):
     first, next_due, held = pick(pairs, now)
     if first:
         return _offer(first, peek)
+    asked = _ask_to_consolidate(peek)
+    if asked is not None:
+        return asked
     seconds = wait_seconds(next_due, _now())
     if peek:
         return _wait_line({"next": "wait", "seconds": seconds, "until": _iso(next_due), "held": held}, pairs, now)
@@ -793,7 +827,11 @@ def _decide(peek):
     if not agent_running():
         return emit({"next": "idle"})
     if rc == 2:
-        return emit({"next": "woke"})
+        row = {"next": "woke"}
+        recall = _recall_newest()
+        if recall:
+            row["recall"] = recall
+        return emit(row)
     if rc != 0:
         return error(f"interruptible-sleep.sh exited {rc}")
     pairs, now = load_goals(), _now()
@@ -908,20 +946,28 @@ def _environment():
     return newest[1].strip() if newest else None
 
 
+def _kept_records():
+    """[(created, line, world, id)] of the lines this Mind kept with --learn and has not retired, newest first: the
+    SAME filter `first` shows them by (LEARN_TAG, not retired, encoded_by none or this agent), read the same
+    way. Empty when there is no bank; any other read error reaches the caller, which says so on stderr."""
+    here, kept = _environment(), []
+    for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES):
+        tags, line = record.get("tags"), record.get("title")
+        if (isinstance(tags, list) and LEARN_TAG in tags and isinstance(line, str)
+                and record.get("status") != "retired" and record.get("encoded_by") in (None, AGENT_NAME)):
+            kept.append((str(record.get("created") or ""), line, record.get("environment"), record.get("id")))
+    kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
+    kept.sort(key=lambda k: k[0], reverse=True)
+    return kept
+
+
 def _kept_lines():
     """The first context's block of the newest lines this Mind kept, newest first, each with its date and the world it
     came from; empty when none is kept. A reasoning bank that cannot be read shows none: it never stops iteration 1."""
     try:
-        here, kept = _environment(), []
-        for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES):
-            tags, line = record.get("tags"), record.get("title")
-            if (isinstance(tags, list) and LEARN_TAG in tags and isinstance(line, str)
-                    and record.get("status") != "retired" and record.get("encoded_by") in (None, AGENT_NAME)):
-                kept.append((str(record.get("created") or ""), line, record.get("environment")))
-        kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
-        kept.sort(key=lambda k: k[0], reverse=True)
+        here, kept = _environment(), _kept_records()
         rows = []
-        for created, line, world in kept[:KEPT_MAX_LINES]:
+        for created, line, world, _ in kept[:KEPT_MAX_LINES]:
             where = ""
             if isinstance(world, str) and world:
                 where = ", in this world" if world == here else f", in world {world[:WORLD_NAME_MAX_CHARS]}"
@@ -930,6 +976,212 @@ def _kept_lines():
         print(f"character-loop: the kept lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
         return []
     return ["WHAT YOU KEPT FROM BEFORE (newest first):", *rows, ""] if rows else []
+
+
+# --- the recall step: kept lines that fit the moment -----------------------------------------
+
+_RECALL_TOKEN_RE = re.compile(r"[a-z0-9]+")
+# Tokens too common in goal titles to carry meaning: the overlap score ignores them, so a line about the
+# channel's own mechanics does not recall itself onto every goal.
+_RECALL_STOP = frozenset("""a an and are as at be by for from has have in is it its of on or that the this to was
+were will with your you my me i""".split())
+
+
+def _recall_tokens(text):
+    """The meaningful tokens of a text: lowercase word characters, stop words and one-character tokens out."""
+    return {t for t in _RECALL_TOKEN_RE.findall(str(text).lower()) if t not in _RECALL_STOP and len(t) > 1}
+
+
+def _recall_view(goal, kept, lessons=()):
+    """The kept lines and kept-for-good lessons that fit a goal, relevance-first: each scored by how many of the
+    goal's tokens it shares (title and id), ties broken newest first, at most RECALL_MAX_LINES. Each is {at, line,
+    world, score}, plus `node` when the knowledge tree holds it; world is the environment key or None. A lesson
+    both kept and in the tree shows once. Empty when nothing shares a token: a goal recalls nothing rather than
+    everything, and the row prints with no `recall` field then."""
+    tokens = _recall_tokens(goal.get("title")) | _recall_tokens(goal.get("id"))
+    if not tokens:
+        return []
+    found = {}  # the line's text -> (created, entry)
+    for created, line, world, _ in kept:
+        found.setdefault(" ".join(line.split()), (created, _recall_row(created, line, world)))
+    for key, node in lessons:
+        text = " ".join(str(node.get("summary") or "").split())
+        if text:
+            at = str(node.get("last_updated") or "")
+            created, row = found.get(text) or (at, _recall_row(at, text, None))
+            found[text] = (created, {**row, "node": key})
+    scored = []
+    for text, (created, row) in found.items():
+        score = len(_recall_tokens(text) & tokens)
+        if score:
+            scored.append((score, created, {**row, "score": score}))
+    scored.sort(key=lambda s: s[:2], reverse=True)  # the best fit first, then the newest
+    return [row for _, _, row in scored[:RECALL_MAX_LINES]]
+
+
+def _recall_row(created, line, world):
+    """One kept line as a `recall` entry."""
+    return {"at": created[:10], "line": " ".join(line.split())[:LEARN_MAX_CHARS], "world": world or None}
+
+
+def _recall_for(goal):
+    """The `recall` field for a goal row, or None when there is nothing to show or the bank cannot be read
+    (the failure is said on stderr and the row prints without the field: recall never stops the loop)."""
+    try:
+        recall = _recall_view(goal, _kept_records(), _lessons())
+    except Exception as exc:
+        print(f"character-loop: the recall lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    return recall or None
+
+
+def _recall_newest():
+    """The `recall` field for a wake row: the newest kept lines (the call cannot see what was delivered, so the
+    Mind picks what fits), at most RECALL_MAX_LINES, or None when there are none or the bank cannot be read."""
+    try:
+        kept = _kept_records()[:RECALL_MAX_LINES]
+    except Exception as exc:
+        print(f"character-loop: the recall lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+    return [_recall_row(*k[:3]) for k in kept] or None
+
+
+# --- consolidating: the lessons worth keeping for good ----------------------------------------
+
+def _tree_nodes():
+    """The Mind's knowledge-tree nodes by key; {} when it has no tree."""
+    import yaml  # lazy: only the recall and consolidate steps pay for it
+    try:
+        text = (Path(WORLD_DIR) / "knowledge" / "tree" / "_tree.yaml").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    data = yaml.safe_load(text)
+    nodes = data.get("nodes") if isinstance(data, dict) else None
+    return {k: n for k, n in nodes.items() if isinstance(n, dict)} if isinstance(nodes, dict) else {}
+
+
+def _lessons():
+    """[(key, node)] of the lessons kept for good, the children of LESSONS_NODE; [] when the tree cannot be read,
+    which is said on stderr: the recall still shows the kept lines."""
+    try:
+        return [(k, n) for k, n in _tree_nodes().items() if n.get("parent") == LESSONS_NODE]
+    except Exception as exc:
+        print(f"character-loop: the lessons in the tree could not be read ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return []
+
+
+def _consolidate_state():
+    """{"run", "offered"} of the consolidate step; a file that is missing, unreadable or odd reads as nothing offered."""
+    try:
+        state = json.loads(_session_file(CONSOLIDATE_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    state = state if isinstance(state, dict) else {}
+    offered = state.get("offered")
+    return {"run": state.get("run"), "offered": offered if isinstance(offered, list) else []}
+
+
+def _ask_to_consolidate(peek):
+    """Print the `consolidate` row and return its exit code, or None and the call goes on to the wait. Asked when
+    nothing is due, once a run, and only about lessons never offered before: kept lines that cite the body-log entry
+    that measured them. Offered means offered, promoted or not. Like `learn` it is optional, so nothing that goes
+    wrong here stops the loop, and it is stamped before it is handed out so no call can repeat it."""
+    try:
+        run = _iso(_run_started())
+        state = _consolidate_state()
+        if state["run"] == run:
+            return None
+        offered = set(state["offered"])
+        fresh = [(c, line, i) for c, line, _, i in _kept_records()
+                 if i and i not in offered and CITED_LINE_RE.search(line)][:CONSOLIDATE_MAX_LINES]
+        if not fresh:
+            return None
+        problem = _daemon_problem()  # the promotion is written through it
+    except Exception as exc:
+        problem = f"{type(exc).__name__}: {exc}"
+    if problem:
+        print(f"character-loop: skipped asking to consolidate ({problem})", file=sys.stderr)
+        return None
+    if not peek:
+        ids = (state["offered"] + [i for _, _, i in fresh])[-CONSOLIDATE_OFFERED_MAX:]
+        try:
+            _session_file(CONSOLIDATE_STATE).write_text(json.dumps({"run": run, "offered": ids}), encoding="utf-8")
+        except OSError as exc:
+            print(f"character-loop: {CONSOLIDATE_STATE} could not be written ({type(exc).__name__}: {exc})",
+                  file=sys.stderr)
+            return None
+    return emit({"next": "consolidate", "lines": [{"id": i, "at": c[:10], "line": line} for c, line, i in fresh],
+                 "do": CONSOLIDATE_DO})
+
+
+def _add_node(parent, key, summary, content):
+    """One knowledge-tree child node, through tree-add-child-node.sh: None when it landed, else why not."""
+    argv = bash_cmd(SCRIPTS / "tree-add-child-node.sh", "--parent", parent, "--key", key, "--summary", summary,
+                    "--poignancy", "6", "--no-dedup", "--reason", "kept for good by the consolidate step")
+    window = dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S))
+    code, out = _run(argv, WRITE_TIMEOUT_S, text=content, env=window)
+    if code == 0:
+        return None
+    how = f"did not finish within {WRITE_TIMEOUT_S} s" if code is None else f"exited {code}"
+    return f"tree-add-child-node.sh for {key} {how}: {' '.join(out.split())[-300:]}"
+
+
+def promote(ids):
+    """Keep the named kept lines for good: each becomes one node under LESSONS_NODE in the Mind's knowledge tree
+    (LESSONS_NODE itself added under LESSONS_PARENT the first time), where the recall step reads it. Only a kept line
+    that cites the body-log entry that measured it can be kept for good. One JSON line and an exit code:
+
+      0 kept for good      {"recorded": "promote", "promoted": [{"id", "node", "file"}], "diary": true}, plus
+                           "refused": [{"id", "why"}] for any id that could not be
+      3 nothing sent       {"recorded": false, "state": "not-sent", "refused" or "detail"}
+      4 diary line missing the nodes are written, the diary line is not
+      5 outcome unknown    a write did not report success: {"state": "unknown", "promoted": [...], "detail"}
+    """
+    try:
+        kept = {i: (c, line, w) for c, line, w, i in _kept_records() if i}
+        nodes = _tree_nodes()
+    except Exception as exc:
+        return emit({"recorded": False, "state": "not-sent",
+                     "detail": f"the kept lines or the tree could not be read: {type(exc).__name__}: {exc}"},
+                    rc=RC_NOT_SENT)
+    promoted, refused = [], []
+    for rb_id in dict.fromkeys(ids):
+        found = kept.get(rb_id)
+        if found is None or not CITED_LINE_RE.search(found[1]):
+            refused.append({"id": rb_id, "why": "not a kept line of yours that cites the entry that measured it"})
+            continue
+        key = f"lesson-{rb_id}"
+        if key not in nodes:
+            created, line, world = found
+            try:
+                failure = None
+                if LESSONS_NODE not in nodes:
+                    failure = _add_node(LESSONS_PARENT, LESSONS_NODE,
+                                        "Lessons this character learned from what its body measured",
+                                        "One lesson per child node: a kept line that cites the body-log entry "
+                                        "that measured it.\n")
+                where = f" in world {world}" if world else ""
+                failure = failure or _add_node(LESSONS_NODE, key, " ".join(line.split()),
+                                               f"- Kept {created[:10]}{where}, reasoning bank {rb_id}.\n")
+                nodes = _tree_nodes()
+            except Exception as exc:
+                failure = f"{type(exc).__name__}: {exc}"
+            if failure:
+                return emit({"recorded": False, "state": "unknown", "promoted": promoted, "detail": failure},
+                            rc=RC_UNKNOWN)
+        promoted.append({"id": rb_id, "node": key, "file": (nodes.get(key) or {}).get("file")})
+    if not promoted:
+        return emit({"recorded": False, "state": "not-sent", "refused": refused}, rc=RC_NOT_SENT)
+    row = {"recorded": "promote", "promoted": promoted}
+    if refused:
+        row["refused"] = refused
+    said = ", ".join(f"{p['id']} as {p['node']}" for p in promoted)
+    landed, why = _diary({"entry_type": "decision", "content": f"{PROMOTE_DIARY_PREFIX}({said})"})
+    if not landed:
+        return emit({**row, "state": "diary-missing", "diary": False,
+                     "detail": f"the lessons are kept, the diary line is not ({why})"}, rc=RC_DIARY_MISSING)
+    return emit({**row, "diary": True})
 
 
 def first_context():
@@ -1100,6 +1352,19 @@ def _no_proof(goal_id, source, detail):
                  "detail": f"{detail}. Nothing was written."}, rc=RC_NO_PROOF)
 
 
+def _reflect_ask(outcome, proof):
+    """What a record asks the Mind to do with a measured outcome of its own act (): compare it with what it
+    expected and keep what that taught. None for a sent, or a done no body entry backs: nothing was measured."""
+    if outcome == "done" and proof:
+        return ("Your body measured this. If it differs from what you expected, or taught you something you would "
+                f"want next time, keep it: bash core/scripts/character-record.sh --learn --body-entry {proof} "
+                "\"<one line>\"")
+    if outcome == "failed":
+        return ("It did not work. If your body log shows why, keep what you learned: bash "
+                "core/scripts/character-record.sh --learn --body-entry <logId>:<seq> \"<one line>\"")
+    return None
+
+
 def record(goal_id, outcome, note, source=None, body_entry=None):
     """sent: the aspire the Mind just sent for the goal, `note` being its phrase, as the goal's body_aspire
     {phrase, sent_at}; the picker then holds the goal PENDING_PROOF_MINUTES while the body's proof is awaited.
@@ -1222,6 +1487,9 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     row = {"recorded": outcome, "goal_id": goal_id, "source": source, "wrote": wrote}
     if proof:
         row["proof"] = proof
+    reflect = _reflect_ask(outcome, proof)
+    if reflect:
+        row["reflect"] = reflect
     if not landed_diary:
         return emit({**row, "state": "diary-missing", "diary": False,
                      "detail": f"the goal write landed, the diary line did not ({why})"}, rc=RC_DIARY_MISSING)
@@ -1259,7 +1527,7 @@ def _journal_wrote(code, out):
     return "journal" if code == 0 and JOURNAL_OK in out and JOURNAL_INDEX_MISSED not in out else None
 
 
-def learn(line):
+def learn(line, body_entry=None, not_an_act=False):
     """Keep one line: in the Mind's own reasoning bank (reasoning-bank-add.sh, tagged LEARN_TAG, with the environment
     it happened in when the workspace can say), where `first` finds it and a later visit can retrieve it, and in its
     journal (journal-append.sh, the writer of the day's page, its index and a host's view of it), then one diary line.
@@ -1272,14 +1540,40 @@ def learn(line):
       5 outcome unknown    {"recorded": false, "state": "unknown", "wrote", "detail"}: a write did not report success,
                            so that half may or may not be kept; `wrote` names the half that landed ("" for neither)
 
+      6 no proof           {"recorded": false, "state": "no-proof", "detail"}: the line says neither which body-log entry
+                           measured the act it is about (body_entry) nor that it is not about an act (not_an_act), or
+                           the entry cited is not a goal entry of the Mind's own; nothing is written
+
+    A line about an act cites the body-log goal entry that measured it (g-391-71): the entry is read as record() reads
+    one, must be a goal entry with origin mind, and its `<logId>:<seq>` is kept at the end of the line. A line that is
+    not about an act (how the channel behaves, what a wake means) says so with not_an_act and cites nothing. A frame is
+    never the source of either (.claude/rules/perception-reaction.md rule 5).
+
     As with record(), a caller never runs it again for the same line."""
     line = " ".join(line.encode("utf-8", "replace").decode("utf-8").split())
-    if len(line) > LEARN_MAX_CHARS:
-        line = line[:LEARN_MAX_CHARS - 1].rstrip() + "\u2026"
     if not line:
         return emit({"recorded": False, "state": "not-sent",
                      "detail": "there was no line to keep. Nothing worth keeping is fine: run character-next.sh again"},
                     rc=RC_NOT_SENT)
+    cite = ""
+    if body_entry is None and not not_an_act:
+        return emit({"recorded": False, "state": "no-proof",
+                     "detail": "a line about an act needs --body-entry <logId>:<seq>, the body-log goal entry that "
+                               "measured it; a line that is not about an act (how the channel behaves) needs "
+                               "--not-an-act. Nothing was kept"}, rc=RC_NO_PROOF)
+    if body_entry is not None:
+        try:
+            log_id, seq = _entry_ref(body_entry)
+            entry = _read_entry(log_id, seq)
+            if entry.get("kind") != "goal" or entry.get("origin") != "mind":
+                raise _NoProof(f"entry {log_id}:{seq} is a {entry.get('kind')!r} entry with origin "
+                               f"{entry.get('origin')!r}: only a goal entry of the Mind's own measures its act")
+        except _NoProof as exc:
+            return emit({"recorded": False, "state": "no-proof", "detail": str(exc)}, rc=RC_NO_PROOF)
+        cite = f" [{log_id}:{seq}]"
+    if len(line) + len(cite) > LEARN_MAX_CHARS:
+        line = line[:LEARN_MAX_CHARS - len(cite) - 1].rstrip() + "\u2026"
+    line += cite
     # source_goal and origin_goal_id are set, to none: left out, the daemon fills them from the goal the agent's
     # team-state row names, which on this loop can only be a goal of some earlier run.
     kept = {"title": line, "content": line, "type": "success", "category": LEARN_TAG, "applies_to": "any",
@@ -1340,7 +1634,13 @@ def main(argv=None):
                      help="on done: the body log's goal entry that proves the aspire sent for the goal")
     rec.add_argument("outcome", choices=("sent", "done", "failed"))
     rec.add_argument("note", nargs="?", default="")
-    sub.add_parser("learn").add_argument("line", nargs="*")
+    lrn = sub.add_parser("learn")
+    lrn.add_argument("--body-entry", default=None, metavar="<logId>:<seq>",
+                     help="the body-log goal entry that measured the act the line is about")
+    lrn.add_argument("--not-an-act", action="store_true", help="the line is not about an act, so it cites no entry")
+    lrn.add_argument("line", nargs="*")
+    pro = sub.add_parser("promote")
+    pro.add_argument("ids", nargs="+", metavar="rb-N", help="kept lines to keep for good")
     args = parser.parse_args(argv)
     if args.cmd == "record" and args.body_entry is not None and args.outcome != "done":
         parser.error("--body-entry goes with done only")
@@ -1361,7 +1661,14 @@ def main(argv=None):
         if not AGENT_DIR:
             return emit({"recorded": False, "state": "not-sent", "detail": "no agent is bound (MIND_AGENT is not "
                          "set), so no line can be kept"}, rc=RC_NOT_SENT)
-        return learn(" ".join(args.line))
+        if args.body_entry is not None and args.not_an_act:
+            parser.error("--body-entry and --not-an-act exclude each other")
+        return learn(" ".join(args.line), args.body_entry, args.not_an_act)
+    if args.cmd == "promote":
+        if not AGENT_DIR:
+            return emit({"recorded": False, "state": "not-sent", "detail": "no agent is bound (MIND_AGENT is not "
+                         "set), so nothing can be kept for good"}, rc=RC_NOT_SENT)
+        return promote(args.ids)
     if not AGENT_DIR:
         return _not_sent(args.goal_id, "no agent is bound (MIND_AGENT is not set), so no goal can be recorded")
     return record(args.goal_id, args.outcome, " ".join(args.note.split()), args.source, args.body_entry)

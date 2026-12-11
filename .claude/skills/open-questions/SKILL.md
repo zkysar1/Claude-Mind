@@ -93,14 +93,14 @@ questions visible, matching a direct authoritative-store read exactly
 
    BUCKET A — "Decisions Needed" (NEVER compressible):
      is_decision_like(user_leg_scope, title) is True — i.e. scope in
-     DECISION_LIKE_SCOPES (architecture-decision, deployment-approval,
-     credential-grant), OR a free-text scope containing decision/approval/
-     grant, OR a title starting with a DECISION_TITLE_PREFIXES marker
+     DECISION_LIKE_SCOPES (read the set in that module; it is not copied
+     here), OR a free-text scope OUTSIDE the vocabulary containing decision/
+     approval/grant, OR a title starting with a DECISION_TITLE_PREFIXES marker
      ("Decide:", "USER DIRECTIVE:", "USER:", "PARKED tracker:").
 
    BUCKET B — "Actions Needed":
-     Not bucket A, AND (user_leg_scope is set (action-like: commit, push,
-     data-provision, new-resource, or other non-decision free text)
+     Not bucket A, AND (user_leg_scope is set (action-like: any recognized
+     value in NON_DECISION_SCOPE_CLASS, or other non-decision free text)
      OR participants == ["user"] (user-only with no agent leg)).
 
    BUCKET C — "Reviewer / Improvement Work":

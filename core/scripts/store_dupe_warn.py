@@ -90,6 +90,14 @@ import traceback
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+# The distinct decline decision for input this gate refused to act on
+# (): malformed stdin, non-dict JSON, unresolvable WORLD_DIR, an
+# unusable comparison module. `fail_open` is reserved for genuinely unexpected
+# exceptions so gate-retirement-eval's investigate routing keys on a label that
+# means "the gate raised" — a decline is not a fault and must not manufacture a
+# phantom investigation.
+_DECLINED = "declined_bad_input"
+
 _SELF = Path(__file__).resolve().parent
 if str(_SELF) not in sys.path:
     sys.path.insert(0, str(_SELF))
@@ -386,7 +394,9 @@ def check(record: dict, store: str, corpus: Optional[List[Tuple[str, str]]] = No
     try:
         import mdl_gate
     except ImportError:
-        _mark("fail_open", reason="mdl_gate unavailable")
+        # Comparison module unavailable: the gate cannot run its scan. A
+        # refusal of circumstance, not a fault in this gate ().
+        _mark(_DECLINED, reason="mdl_gate unavailable")
         return None
     if corpus is None:
         if world_dir is None:
@@ -549,17 +559,31 @@ def main(argv: Optional[List[str]] = None) -> int:
             # redundant, and as fail_open it is actively wrong — it reports the
             # GATE as having failed when the gate was never asked anything.
             #
-            # Deliberately NOT a new "skip" decision: _VALID_DECISIONS has no
-            # such member, and adding one would change the schema under
-            # gate-retirement-eval, gate-stats, and every other consumer for a
-            # case that is better described as "did not happen".
-            # NON-empty malformed JSON still falls through to fail_open below —
-            # that IS a real gate failure and must stay visible.
+            # Deliberately NOT a new "skip" decision: a case that is better
+            # described as "did not happen" deserves no decision at all, not a
+            # schema member (). The DISTINCT decline label added for
+            #  (`declined_bad_input`) is for the OPPOSITE case: input
+            # the gate WAS asked to act on and refused (malformed stdin below).
+            # Empty stdin is "the gate was never asked anything" — suppression,
+            # not a decision value.
+            # NON-empty malformed JSON is a real refusal and lands on
+            # declined_bad_input below — visible, but NOT investigated.
             _suppress = True
             return 0
-        record = json.loads(body)
+        # Malformed or non-dict stdin is a DECLINE, not a crash ():
+        # the gate refused input it was never able to act on, exactly as
+        # designed. Recording it as fail_open manufactured phantom
+        # investigations — gate-retirement-eval routes ANY fail_open to
+        # `investigate`, so a caller whose heredoc generated garbage produced a
+        # spurious HIGH-priority gate investigation. `declined_bad_input` is
+        # the distinct label; the reader does not investigate it.
+        try:
+            record = json.loads(body)
+        except json.JSONDecodeError:
+            detail = {"decision": _DECLINED, "reason": "JSONDecodeError"}
+            return 0
         if not isinstance(record, dict):
-            detail = {"decision": "fail_open", "reason": "stdin is not a JSON object"}
+            detail = {"decision": _DECLINED, "reason": "stdin is not a JSON object"}
             return 0
 
         world_dir = args.world_dir
@@ -568,7 +592,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 from _paths import WORLD_DIR
                 world_dir = WORLD_DIR
             except Exception:
-                detail = {"decision": "fail_open", "reason": "WORLD_DIR unresolvable"}
+                # The gate cannot act without a store root — a refusal of
+                # circumstance, not a code fault (). Decline, don't
+                # investigate.
+                detail = {"decision": _DECLINED, "reason": "WORLD_DIR unresolvable"}
                 return 0
 
         warning = check(record, args.store, world_dir=Path(world_dir), detail=detail)

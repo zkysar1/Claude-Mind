@@ -1977,36 +1977,54 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
     if dry_run:
         stats["version_adopt_would"] = stats.get("version_adopt_would", 0) + 1
         return None
+    matched_at = time.strftime("%Y-%m-%dT%H:%M:%S",
+                               time.gmtime(match["last_modified"]))
+    return _adopt_over_mirror(
+        be, full, local_md5=local_md5, baseline_md5=baseline_md5,
+        store_etag=store_etag, stats=stats, na=_na, lane="version",
+        route="s3-adopt (version identity, g-115-6827)",
+        proof={"matched_version_id": match["version_id"],
+               "matched_version_last_modified": matched_at},
+        path_detail={"matched_version": match["version_id"], "matched_at": matched_at},
+        why=f"local == store version {match['version_id']} of {matched_at}Z")
+
+
+def _adopt_over_mirror(be, full: Path, *, local_md5: str, baseline_md5: str,
+                       store_etag, stats: dict, na, lane: str, route: str,
+                       proof: dict, path_detail: dict, why: str):
+    """The write half the adopt lanes share, run only after a lane has proved
+    that the mirror holds nothing the store lacks: archive the mirror's bytes and
+    verify the copy, re-stamp the baseline, take the ordinary pull, write the
+    receipt. `na` records the lane's refusal; `lane` names its counters and log
+    lines. Returns _ADOPT_NA, None (not finished) or the adopted md5."""
     try:
         from owncloud_backend import _coordination_merge_handler
         handler = _coordination_merge_handler(full)
     except Exception:  # noqa: BLE001 — the class is for the log only
         handler = None
     cls = getattr(handler, "__name__", None) if handler is not None else None
-    matched_at = time.strftime("%Y-%m-%dT%H:%M:%S",
-                               time.gmtime(match["last_modified"]))
     io_path = long_path(full)
     rel = be._rel(full)
     try:
         local_bytes = io_path.read_bytes()
         if hashlib.md5(local_bytes).hexdigest() != local_md5:
-            return _na("local changed since this pass read it")
+            return na("local changed since this pass read it")
         blob = _archive_preimage(local_bytes, local_md5)
     except OSError as e:
-        return _na(f"pre-image archive failed: {e}"[:200])
+        return na(f"pre-image archive failed: {e}"[:200])
     try:
         with _manifest_lock():
             cur = _load_manifest_strict()
             if _manifest_entry(cur.get(rel))[1] != baseline_md5:
-                return _na("the baseline changed since this pass read it")
+                return na("the baseline changed since this pass read it")
             if hashlib.md5(io_path.read_bytes()).hexdigest() != local_md5:
-                return _na("local changed since this pass read it")
+                return na("local changed since this pass read it")
             entry = {"mtime": io_path.stat().st_mtime_ns, "md5": local_md5}
             _append_manifest_changes({rel: entry})
             if _load_manifest_strict().get(rel) != entry:
-                return _na("the baseline re-stamp did not land")
+                return na("the baseline re-stamp did not land")
     except (OSError, ValueError) as e:
-        return _na(f"baseline re-stamp failed: {e}"[:200])
+        return na(f"baseline re-stamp failed: {e}"[:200])
     now_md5 = None
     try:
         #  F5: a fence token left by an earlier failed push equals the store's ETag, and
@@ -2025,10 +2043,9 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
         outcome = f"incomplete: pull failed: {type(e).__name__}: {e}"[:200]
     receipt = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "path": rel, "file": str(full),
-        "route": "s3-adopt (version identity, g-115-6827)", "class": cls,
+        "route": route, "class": cls,
         "outcome": outcome, "local_md5": local_md5, "size": len(local_bytes),
-        "archive": blob.name, "matched_version_id": match["version_id"],
-        "matched_version_last_modified": matched_at,
+        "archive": blob.name, **proof,
         "store_etag_at_classify": str(store_etag).strip('"'),
         "baseline_md5_before": baseline_md5,
         "adopted_md5": now_md5 if adopted else None,
@@ -2044,19 +2061,111 @@ def _version_identity_adopt(be, full: Path, *, local_md5: str, baseline_md5: str
         _sync_print(f"[sync] WARN: adopt receipt not written ({e}): {full}",
                     file=sys.stderr)
     if not adopted:
-        stats["version_adopt_incomplete"] = \
-            stats.get("version_adopt_incomplete", 0) + 1
-        _sync_print(f"[sync] version-adopt unfinished ({outcome}): {full}",
+        stats[f"{lane}_adopt_incomplete"] = \
+            stats.get(f"{lane}_adopt_incomplete", 0) + 1
+        _sync_print(f"[sync] {lane}-adopt unfinished ({outcome}): {full}",
                     file=sys.stderr)
         return None
-    stats["version_adopted"] = stats.get("version_adopted", 0) + 1
-    stats.setdefault("version_adopted_paths", []).append(
-        {"file": str(full), "class": cls, "matched_version": match["version_id"],
-         "matched_at": matched_at, "archive": str(blob)})
-    _sync_print(f"[sync] version-adopt (local == store version "
-                f"{match['version_id']} of {matched_at}Z, class={cls or 'none'}; "
+    stats[f"{lane}_adopted"] = stats.get(f"{lane}_adopted", 0) + 1
+    stats.setdefault(f"{lane}_adopted_paths", []).append(
+        {"file": str(full), "class": cls, **path_detail, "archive": str(blob)})
+    _sync_print(f"[sync] {lane}-adopt ({why}, class={cls or 'none'}; "
                 f"local archived to {blob}): {full}", file=sys.stderr)
     return now_md5
+
+
+def _queue_records(blob: bytes):
+    """An aspirations queue as {aspiration id: (its other fields, {goal id:
+    goal}, the goal ids its census has evicted)}, the records as canonical JSON,
+    so key order and the order of lines and goals do not count. None when it does
+    not parse or an id repeats: a repeat would hide a record from the
+    comparison."""
+    def canon(v):
+        return json.dumps(v, sort_keys=True, ensure_ascii=False)
+
+    out = {}
+    try:
+        for line in blob.decode("utf-8").split("\n"):
+            if not line.strip():
+                continue
+            asp = json.loads(line)
+            goals = {g["id"]: canon(g) for g in asp.get("goals") or []}
+            if len(goals) != len(asp.get("goals") or []) or asp["id"] in out:
+                return None
+            evicted = (asp.get("archived_census") or {}).get("evicted_ids") or {}
+            out[asp["id"]] = (canon({k: v for k, v in asp.items() if k != "goals"}),
+                              goals,
+                              frozenset(i for ids in evicted.values() for i in ids))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return out
+
+
+def _subsumed_queue_adopt(be, full: Path, *, local_md5: str, baseline_md5: str,
+                          store_etag, stats: dict, dry_run: bool):
+    """Adopt the store's bytes over an agent queue mirror whose every record the
+    store already holds (g-306-692).
+
+    The case version identity cannot see: git is a second writer of
+    agents/<name>/aspirations.jsonl, and its merge driver writes bytes no store
+    version holds (another key order, older values). The queue's own merge
+    handler decides: when merging the two copies, in either order, gives exactly
+    the records the store holds, the mirror has nothing to contribute and
+    adopting the store loses nothing.
+
+    Only for a queue whose runner claim this machine does NOT hold, read from the
+    live claim table: there the mirror is a cache this box cannot push. On the
+    holding machine it can be a write in progress, and a union merge cannot see a
+    record that such a write removed. Same return contract as
+    _version_identity_adopt.
+    """
+    def _na(reason):
+        stats["last_subsumed_adopt_na_reason"] = reason
+        return _ADOPT_NA
+
+    get_raw = getattr(be, "_get_remote_raw", None)
+    if get_raw is None or not hasattr(be, "_rel"):
+        return _na("backend has no raw store read")
+    parts = be._rel(full).split("/")
+    if len(parts) != 3 or parts[0] != "agents" or parts[2] != "aspirations.jsonl":
+        return _na("not an agent aspirations queue")
+    owned, provenance = _owned_agents_with_provenance(be=be)
+    if provenance != "live-claims" or owned is None:
+        return _na(f"runner claims not read ({provenance})")
+    if parts[1] in owned:
+        return _na("this machine holds the agent's runner claim")
+    from owncloud_backend import _coordination_merge_handler
+    handler = _coordination_merge_handler(full)
+    if handler is None:
+        return _na("the queue has no merge handler")
+    local = long_path(full).read_bytes()
+    if hashlib.md5(local).hexdigest() != local_md5:
+        return _na("local changed since this pass read it")
+    store, etag = get_raw(be._s3_key(full))
+    if not etag or hashlib.md5(store).hexdigest() != str(etag).strip('"'):
+        return _na("the store read is not a plain object whose md5 is its ETag")
+    want, mine = _queue_records(store), _queue_records(local)
+    if want is None or mine is None:
+        return _na("a copy does not parse as a queue, or repeats an id")
+    # Every local id must be in the store, or be one the store evicted. The merge
+    # test below cannot check this alone: the handler folds two goals with one
+    # allocation identity together, whatever their ids.
+    for asp_id, (_, goals, _) in mine.items():
+        theirs = want.get(asp_id)
+        if theirs is None or set(goals) - set(theirs[1]) - theirs[2]:
+            return _na("the local copy holds something the store lacks")
+    for a, b in ((local, store), (store, local)):
+        if _queue_records(handler(a, b)) != want:
+            return _na("the local copy holds something the store lacks")
+    if dry_run:
+        stats["subsumed_adopt_would"] = stats.get("subsumed_adopt_would", 0) + 1
+        return None
+    return _adopt_over_mirror(
+        be, full, local_md5=local_md5, baseline_md5=baseline_md5,
+        store_etag=store_etag, stats=stats, na=_na, lane="subsumed",
+        route="s3-adopt (the store holds every record of the queue, g-306-692)",
+        proof={}, path_detail={},
+        why="the store holds every record of the local queue")
 
 
 # --- the deletion record (tree-conservation plan, Phase 3 item 3) -----------
@@ -2638,7 +2747,12 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
         stats["conflicts"] += 1
         return None
     except Exception as e:  # noqa: BLE001
-        _sync_print(f"[sync] WARN: PUT failed for {full}: {e}", file=sys.stderr)
+        #  Part B: throttle the per-path WARN line so a repeat
+        # refusal does not re-land in spawn.log every sweep (~12 lines/min
+        # measured on a peer box). The durable error_paths record below still runs
+        # EVERY occurrence, so the count and identity list stay honest; only
+        # the stderr line is deduped per path per window.
+        _warn_refused_path(full, stats=stats, exc=e)
         _record_error(stats, full, e, phase="put")
         return None
 
@@ -2929,6 +3043,79 @@ _SWEEP_LOG_KEEP_BYTES = 1_000_000
 _ERROR_PATHS_CAP = 40
 # : same bound, same rationale, for the push lane.
 _PUSH_PATHS_CAP = 40
+
+
+# --- per-path WARN dedup window ( Part B) -----------------------
+# A refused path (the  test-isolation tripwire, or any repeat PUT
+# failure) re-raises EVERY sweep, and the WARN line the sweep prints for it
+# re-lands in spawn.log every pass. Measured 2026-12-09 on a peer box: 11,162 of
+# spawn.log's 11,729 lines (95%) were the SAME 53 tripwire-refused paths under
+# a 3-day-old scratch tree, ~210 lines each, ~12/min — enough to push the cap
+# marker past the startup declaration and re-file a fleet-config-drift HIGH at
+# the next-but-one cap ('s cause, not its symptom).
+#
+# Dedup the WARN LINE only, per path, per window: the first refusal prints as
+# before, and repeats inside the window print NOTHING (still counted and
+# still recorded in error_paths — the durable identity list is untouched, so
+# guard-1623's counter-vs-identity contract holds). The window is in-memory
+# and per-process, so a daemon restart re-arms it; the durable record is the
+# source of truth, this only stops the log flood.
+#
+# WHY THIS SEAM AND NOT THE TRIPWIRE'S RAISE SITE: the tripwire (owncloud_
+# backend._assert_not_tempdir_put) is a universal net reached from many runners;
+# deduping its raise would need a channel back to the sweep's stats. The sweep's
+# OWN WARN print is the one line that actually lands in spawn.log, so that is
+# the line to throttle. It is also the seam the brief names ("the sync sweep
+# re-logs a path the tripwire refuses").
+_REFUSED_WARN_WINDOW_S = 3600.0
+_REFUSED_WARN_KEYS_CAP = 512
+_refused_warn_lock = threading.Lock()
+# {str(path): last_warn_monotonic}. Process-lifetime; the daemon is one
+# process, so a restart re-arms the window (accepted: the durable record, not
+# this map, is what a reader trusts).
+_refused_warn_last: dict = {}
+
+
+def _warn_refused_path(path, *, stats: dict, exc) -> None:
+    """Print the sweep's per-path WARN at most once per _REFUSED_WARN_WINDOW_S.
+
+    Called from the single `except Exception` in _sync_one that prints
+    "[sync] WARN: PUT failed for <path>". Records the error in the durable
+    error_paths list EVERY time (via _record_error, which the caller still
+    calls), so the count and the identity list stay honest; only the stderr
+    LINE is throttled. Fail-open: a bookkeeping error here must never stop a
+    sweep — it falls back to printing the WARN unthrottled.
+
+    Returns True when the WARN was printed, False when it was suppressed.
+    """
+    now = time.monotonic()
+    key = str(path)
+    with _refused_warn_lock:
+        last = _refused_warn_last.get(key)
+        if last is not None and now - last < _REFUSED_WARN_WINDOW_S:
+            return False
+        # Bound the map: a pathological run must not grow it unbounded. The
+        # tripwire's refusal set is finite and small (measured: 53 paths); the
+        # cap is a backstop, and eviction drops the OLDEST stamp so a path that
+        # has been quiet longest re-arms first (it is the one most likely to
+        # have genuinely resolved).
+        if len(_refused_warn_last) >= _REFUSED_WARN_KEYS_CAP:
+            oldest = min(_refused_warn_last, key=_refused_warn_last.get)
+            _refused_warn_last.pop(oldest, None)
+        _refused_warn_last[key] = now
+    _sync_print(f"[sync] WARN: PUT failed for {path}: {exc}", file=sys.stderr)
+    return True
+
+
+def _reset_refused_warn_window() -> None:
+    """TEST-ONLY: clear the per-path WARN dedup window.
+
+    The window is process-lifetime, so a test that runs repeated sweeps of one
+    refused path must reset it to observe the throttle arming and re-arming.
+    Production never calls this.
+    """
+    with _refused_warn_lock:
+        _refused_warn_last.clear()
 
 
 def _record_error(stats: dict, path, exc, *, phase: str) -> None:

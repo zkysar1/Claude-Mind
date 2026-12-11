@@ -64,6 +64,15 @@ That cost is bounded here: the line starts the registry's tick and no other comm
 starts nothing), exists on one box, and leaves the loop callers in place as the fallback, so its loss returns the old cadence and is not an outage. A line for a job that
 holds no lease, or on every box, is not bounded that way and is not covered.
 
+## Why a narrowed line is allowed for a job tied to one box, and what bounds it instead
+
+A job whose inputs live on one box's own disk can run only on that box. Everywhere else it stands down, so the loop callers there are no fallback, and a box that runs
+no loop has no caller at all. A full tick from a line on that box would also start every other job of that agent there, which widens what the line does past the one job
+that needed it; `--tick --job NAME` keeps the line to that job, through the same gates. What the narrowed line gives up is the fallback: its loss is an outage of the job,
+not a slower cadence. So the bound moves from "the loops carry on" to "the outage is reported": the job must tell an agent when a step has been due too long (a precondition
+or a monitor that wakes one), and the rest of the bound above still holds (one job, a lease, one box, the registry's agent filter, a line the census of scheduled lines
+names). A job that can publish its inputs where every box reads them does not need this variant: the loop callers become its fallback and the line above covers it.
+
 ## Cross-references
 
 - `core/config/rationale/commons-lane-tick.md` — the sibling tick whose shape this follows (stamp first, detached run, fail-open).

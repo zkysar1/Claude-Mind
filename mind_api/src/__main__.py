@@ -1116,6 +1116,18 @@ def main(argv=None) -> int:
         f" MACHINE_ID={os.environ.get('MACHINE_ID') or '<unset>'}",
         file=sys.stderr,
     )
+    # : persist the same three values OUTSIDE spawn.log, so the log
+    # cap (cap_log_file: 10 MiB / last 2000 lines) cannot drop the declaration
+    # fleet-config-parity's collector reads. The print above stays — spawn.log is
+    # still the human-readable transcript — but the checker now reads this file
+    # first and falls back to the log tail only when it is absent (pre-fix daemons).
+    # write_declaration never raises; a failed persistence costs nothing here.
+    lifecycle.write_declaration(
+        project_root,
+        STORAGE_BACKEND=os.environ.get("STORAGE_BACKEND") or "<unset->local>",
+        ENVIRONMENT_ID=os.environ.get("ENVIRONMENT_ID") or "<unset>",
+        MACHINE_ID=os.environ.get("MACHINE_ID") or "<unset>",
+    )
 
     # Acquire spawn lock BEFORE the alive-check so concurrent rt_spawn calls
     # serialize. The second caller sees the live daemon written by the first

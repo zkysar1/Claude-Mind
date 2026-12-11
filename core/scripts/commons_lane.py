@@ -101,7 +101,9 @@ CONFIG_NAME = "commons-lane.yaml"
 # kinds of source file. The send stage skips a row whose regenerated content hash differs, so the queue is screened again.
 # It is 6 since the generalizer began replacing an address whose local part is a template (`name+<id>@domain`, `<user>@domain`), which the
 # screen's email pattern cannot read, and since a lesson that still holds an `@` before a host after cleaning is refused (2026-11-17).
-RULES_VERSION = 6
+# It is 7 since a declared name of two or more words is met in any spelling even with marks in it, such as an apostrophe in either
+# form or an emoji (2026-12-09): a lesson that spelled such a name another way was admitted, and is refused now.
+RULES_VERSION = 7
 SOURCES = ("reasoning-bank", "guardrail", "pattern-signature")
 READERS = {"reasoning-bank": "reasoning-bank-read.sh", "guardrail": "guardrails-read.sh",
            "pattern-signature": "pattern-signatures-read.sh"}
@@ -950,7 +952,6 @@ def _cut(text: str, limit: int) -> tuple:
 
 _TAG_OK = re.compile(r"[a-z][a-z-]{0,26}[a-z]")        # two to 28 characters: `ci`, a topic word, is two
 _FRAMEWORK_ENUMS = {"framework", "domain", "specific", "any"}
-_MULTIWORD = re.compile(r"[^\W_]+(?:[\s_-]+[^\W_]+)+")          # a name of two or more words, joined by spaces, hyphens or underscores, and nothing else
 
 
 def _lane_residuals(text: str, cfg: dict, agent_re) -> list:
@@ -992,17 +993,18 @@ def generalize(cand: dict, audience: str, cfg: dict, *, env_id: str, now: str = 
     redactions = _redactions(cfg["redact"])
     notes = set()
     # Names that must not reach a reader in any spelling: the world's own id, which the lane always holds and so needs no
-    # config, and each private term of two or more words. The words of a name are one name when joined by a hyphen, an
-    # underscore, a space, a line break or nothing, in any case. That matters for a tag, which holds only letters and
-    # hyphens: the literal `Willow Hollow` of a config could never see the tag `willow-hollow`. The boundaries are those
-    # of a single-word private term: in a text the name is met as a whole token, in a tag (public beside the signature)
-    # even as one part of a longer tag. A single word, or a term with other marks such as `C++`, is matched as typed by
-    # `_lane_residuals`. A name the lane cannot know, such as a display name for the place the world lives in, is the
-    # world's to declare under `private_terms`.
+    # config, and each private term of two or more words. A name is its words, and whatever stands between them is not part
+    # of it: a hyphen, an underscore, a space, a line break, an apostrophe in either form, an emoji or nothing, in any case
+    # (`Rosie's Bakery` is also `Rosies Bakery` and `rosie's-bakery`, and `Willow Hollow` followed by an emoji is also the plain
+    # `Willow Hollow`). That matters for a tag, which holds only letters and hyphens: the literal `Willow Hollow` of a config
+    # could never see the tag `willow-hollow`. The boundaries are those of a single-word private term: in a text the name is
+    # met as a whole token, in a tag (public beside the signature) even as one part of a longer tag. A term of one word, even
+    # with marks such as `C++`, is matched as typed by `_lane_residuals`. A name the lane cannot know, such as a display name
+    # for the place the world lives in, is the world's to declare under `private_terms`.
     names = []
-    for kind, name in [("WORLD_ID", env_id)] + [("PRIVATE_TERM", t) for t in cfg["private_terms"] if _MULTIWORD.fullmatch(t)]:
+    for kind, name in [("WORLD_ID", env_id)] + [("PRIVATE_TERM", t) for t in cfg["private_terms"]]:
         parts = [w for w in re.split(r"[\W_]+", unicodedata.normalize("NFKC", name).lower()) if w]
-        if parts:
+        if parts and (kind == "WORLD_ID" or len(parts) >= 2):
             spelled = r"[\W_]*".join(map(re.escape, parts))
             names.append((kind, re.compile(r"(?<![^\W_])" + spelled + r"(?![^\W_])", re.I), re.compile(spelled, re.I)))
 

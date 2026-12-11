@@ -496,6 +496,137 @@ def test_sync_one_conflict_counted_not_raised(tmp_path):
     assert stats["conflicts"] == 1 and stats["pushed"] == 0
 
 
+# ---  Part B: per-path WARN dedup -------------------------------
+
+class _RefusingBackend(FakeBackend):
+    """mirror_put always raises a non-ConflictError — the shape the 
+    tripwire's RuntimeError reaches _sync_one's `except Exception` in."""
+    def mirror_put(self, path, content, *, expected_version=None,
+                   local_is_source=False):
+        raise RuntimeError(
+            "own-cloud PUT REFUSED (g-115-1875 test-isolation tripwire): "
+            f"path {path} resolves under a tempfile/pytest temp dir.")
+
+
+@pytest.fixture(autouse=True)
+def _clean_refused_warn_window():
+    """The dedup window is process-lifetime; each test starts from a cleared
+    window so one test's armed stamp cannot suppress another's first WARN."""
+    _mod._reset_refused_warn_window()
+    yield
+    _mod._reset_refused_warn_window()
+
+
+def test_repeated_sweep_of_one_refused_path_logs_one_warn(capsys, tmp_path):
+    """THE fix. A path refused on every sweep must print its WARN once per
+    window, not once per sweep. Measured on cc-02 the tripwire refused 53
+    paths ~210 times each, filling 95% of spawn.log; the fix makes that 53
+    lines instead of ~11,000."""
+    be = _RefusingBackend([(tmp_path, "world")])
+    f = tmp_path / "pytest-of-root" / "pytest-78" / "seed.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b'{"x":1}\n')
+    for _ in range(5):
+        stats = _new_stats()
+        _mod._sync_one(be, f, dry_run=False, stats=stats)
+    err = capsys.readouterr().err
+    warn_lines = [ln for ln in err.splitlines()
+                  if "PUT failed for" in ln and "pytest-of-root" in ln]
+    assert len(warn_lines) == 1, (
+        f"expected exactly 1 WARN over 5 sweeps, got {len(warn_lines)}: {err!r}")
+    assert "pytest-of-root" in warn_lines[0]
+
+
+def test_refused_path_still_counted_and_recorded_every_sweep(capsys, tmp_path):
+    """Dedup must NOT touch the durable telemetry: the error COUNT and the
+    error_paths IDENTITY list still record EVERY occurrence, so guard-1623's
+    counter-vs-identity contract holds. Only the stderr LINE is throttled."""
+    be = _RefusingBackend([(tmp_path, "world")])
+    f = tmp_path / "pytest-of-root" / "pytest-78" / "seed.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b'{"x":1}\n')
+    stats = _new_stats()
+    for _ in range(4):
+        _mod._sync_one(be, f, dry_run=False, stats=stats)
+    # The count and the identity list must reflect all 4 refusals, even though
+    # only 1 WARN line printed (asserted by the test above).
+    assert stats["errors"] == 4, (
+        f"the durable count must still tally every refusal: {stats!r}")
+    assert len(stats["error_paths"]) == 4, (
+        f"the durable identity list must still record every refusal: {stats!r}")
+    assert all(e["phase"] == "put" for e in stats["error_paths"]), stats
+
+
+def test_distinct_refused_paths_each_log_their_own_warn(capsys, tmp_path):
+    """Dedup is PER PATH: two different refused paths must each print, not be
+    collapsed into one. A per-path key that accidentally keyed on the exception
+    or a shared bucket would fail here."""
+    be = _RefusingBackend([(tmp_path, "world")])
+    f1 = tmp_path / "pytest-of-root" / "a.jsonl"
+    f2 = tmp_path / "pytest-of-root" / "b.jsonl"
+    for f in (f1, f2):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b'{"x":1}\n')
+    stats = _new_stats()
+    _mod._sync_one(be, f1, dry_run=False, stats=stats)
+    _mod._sync_one(be, f2, dry_run=False, stats=stats)
+    err = capsys.readouterr().err
+    assert "a.jsonl" in err and "b.jsonl" in err, (
+        f"each distinct refused path must log its own WARN: {err!r}")
+
+
+def test_window_expiry_rearms_the_warn(capsys, tmp_path, monkeypatch):
+    """After the window elapses the path warns again — the throttle is a WINDOW,
+    not a permanent mute. Simulated by rolling the recorded stamp back past the
+    window bound."""
+    be = _RefusingBackend([(tmp_path, "world")])
+    f = tmp_path / "pytest-of-root" / "pytest-78" / "seed.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b'{"x":1}\n')
+    stats = _new_stats()
+    _mod._sync_one(be, f, dry_run=False, stats=stats)   # 1st: warns
+    key = str(f)
+    # Roll the stamp back beyond the window so the next sweep is "outside".
+    with _mod._refused_warn_lock:
+        _mod._refused_warn_last[key] = (
+            _mod._refused_warn_last[key] - _mod._REFUSED_WARN_WINDOW_S - 1)
+    _mod._sync_one(be, f, dry_run=False, stats=stats)   # 2nd: warns again
+    err = capsys.readouterr().err
+    warn_lines = [ln for ln in err.splitlines()
+                  if "PUT failed for" in ln and "pytest-of-root" in ln]
+    assert len(warn_lines) == 2, (
+        f"a path outside the window must warn again: {err!r}")
+
+
+def test_dedup_map_stays_bounded(tmp_path):
+    """A pathological run must not grow the dedup map unbounded: the key cap
+    evicts the oldest stamp when crossed."""
+    _mod._reset_refused_warn_window()
+    try:
+        for i in range(_mod._REFUSED_WARN_KEYS_CAP + 25):
+            _mod._warn_refused_path(
+                f"/w/pytest-of-root/f{i}.jsonl", stats=_new_stats(),
+                exc=RuntimeError("refused"))
+        assert len(_mod._refused_warn_last) <= _mod._REFUSED_WARN_KEYS_CAP, (
+            f"dedup map grew past the cap: {len(_mod._refused_warn_last)}")
+    finally:
+        _mod._reset_refused_warn_window()
+
+
+def test_warn_refused_path_returns_printed_flag(tmp_path):
+    """The helper reports whether it printed, so a caller (or test) can assert
+    the throttle fired without scraping stderr."""
+    _mod._reset_refused_warn_window()
+    try:
+        stats = _new_stats()
+        exc = RuntimeError("refused")
+        assert _mod._warn_refused_path("/w/x.md", stats=stats, exc=exc) is True
+        assert _mod._warn_refused_path("/w/x.md", stats=stats, exc=exc) is False
+        assert _mod._warn_refused_path("/w/y.md", stats=stats, exc=exc) is True
+    finally:
+        _mod._reset_refused_warn_window()
+
+
 def _new_stats():
     return {"scanned": 0, "in_sync": 0, "pushed": 0, "would_push": 0,
             "conflicts": 0, "errors": 0, "skipped_unchanged": 0,

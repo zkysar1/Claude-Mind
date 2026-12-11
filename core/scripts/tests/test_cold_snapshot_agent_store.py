@@ -503,3 +503,56 @@ def test_a_gz_object_deleted_after_the_listing_reads_as_absent(fleet, monkeypatc
     assert [s["why"] for s in notes["store_skipped"]] == ["store-unserved"]
     path.write_bytes(b"local")
     assert _entry(cs.build_manifest()[0], "agents/alpha/a.gz")["source"] == "local-only"
+
+
+# --- : the walk never enters skipped dirs and names what it cannot list ---
+
+def _walk_that_cannot_list(monkeypatch, top_name, bad):
+    import os
+    real = os.walk
+
+    def fake(top, onerror=None, **kw):
+        if onerror and Path(top).name == top_name:
+            onerror(OSError(36, "File name too long", str(bad)))
+        yield from real(top, onerror=onerror, **kw)
+    monkeypatch.setattr(cs.os, "walk", fake)
+
+
+def test_the_walk_never_enters_a_skipped_directory(fleet, monkeypatch):
+    import os
+    alpha, _ = fleet
+    (alpha / "temp" / "deep").mkdir(parents=True)
+    (alpha / "temp" / "deep" / "x.md").write_bytes(b"x")
+    (alpha / "self.md").write_bytes(b"s\n")
+    seen = []
+    real = os.walk
+
+    def spy(top, **kw):
+        for dirpath, dirnames, files in real(top, **kw):
+            seen.append(dirpath)
+            yield dirpath, dirnames, files
+    monkeypatch.setattr(cs.os, "walk", spy)
+    rels = [rel for _, rel in cs._iter_precious(alpha, True)]
+    assert rels == ["self.md"] and not any("temp" in d for d in seen)
+
+
+def test_an_unlistable_directory_is_named_and_without_a_gap_list_it_raises(fleet, monkeypatch):
+    alpha, _ = fleet
+    (alpha / "self.md").write_bytes(b"s\n")
+    _walk_that_cannot_list(monkeypatch, alpha.name, alpha / "zz" / "dd")
+    gaps = []
+    assert [r for _, r in cs._iter_precious(alpha, True, gaps=gaps)] == ["self.md"]
+    assert gaps == [{"path": "zz/dd", "why": "OSError"}]
+    with pytest.raises(OSError):
+        list(cs._iter_precious(alpha, True))
+
+
+def test_an_unlistable_directory_lands_the_archive_and_reads_degraded(fleet, monkeypatch, capsys):
+    alpha, _ = fleet
+    (alpha / "self.md").write_bytes(b"s\n")
+    _serve(monkeypatch, _StoreBackend())
+    _walk_that_cannot_list(monkeypatch, alpha.name, alpha / "zz" / "dd")
+    rc, result, err, puts = _run_main(monkeypatch, capsys)
+    assert rc == 1 and result["verdict"] == "degraded-unlisted-dirs"
+    assert result["verified"] is True and result["unlisted_dirs"] == ["zz/dd"]
+    assert "receipt.json" in puts

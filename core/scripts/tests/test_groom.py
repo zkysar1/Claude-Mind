@@ -293,6 +293,58 @@ def test_without_pressure_the_firings_cap_is_unchanged(daemon, monkeypatch, stat
     assert [_promote(f"g-200-0{i}") for i in range(1, 5)] == [0, 0, 0, groom.RC_CAP]
 
 
+# --- (a2b) the cap follows the goal flow (owner 2026-12-09) -------------------------
+
+#: 6 completions a day over the 20 h window is a flow budget of 5, above the floor of 3
+FLOW = {"state": "normal", "cap": 0, "depth_days": 4.2, "reason": "age 1.0h < 24h",
+        "completions_per_day": 6.0}
+
+
+def _goals(n, **kw):
+    return [{"id": "asp-200", "status": "active",
+             "goals": [_goal(f"g-200-0{i}", **kw) for i in range(1, n + 1)]}]
+
+
+def test_the_cap_rises_to_the_fleets_completions_over_the_window(daemon, monkeypatch):
+    _pressure(monkeypatch, FLOW)
+    daemon(_goals(7, priority="MEDIUM"))
+    assert [_promote(f"g-200-0{i}") for i in range(1, 8)] == [0] * 5 + [groom.RC_CAP] * 2
+
+
+def test_other_agents_promotes_spend_the_shared_flow_budget_down_to_the_floor():
+    since = NOW - datetime.timedelta(hours=20)
+    cfg = dict(groom.SPEC_DEFAULTS)
+    flow = dict(FLOW, completions_per_day=12.0)  # a flow budget of 10
+    other = [{"verdict": "promote", "agent": "agent-b", "ts": "2026-10-01T11:00:00"}] * 4
+    mine = [{"verdict": "promote", "agent": AGENT, "ts": "2026-10-01T11:00:00"}] * 2
+    assert groom.flow_cap(cfg, flow, other + mine, AGENT, since) == (
+        6, {"completions_per_day": 12.0, "flow_budget": 10, "others_used": 4})
+    assert groom.flow_cap(cfg, flow, other * 3, AGENT, since)[0] == 3  # the floor holds
+
+
+@pytest.mark.parametrize("rate", [None, True, 0, -4.0, "70", float("nan"), float("inf")])
+def test_without_a_usable_completion_rate_the_floor_is_the_cap(rate):
+    since = NOW - datetime.timedelta(hours=20)
+    cfg = dict(groom.SPEC_DEFAULTS)
+    assert groom.flow_cap(cfg, dict(FLOW, completions_per_day=rate), [], AGENT, since) == (3, None)
+    assert groom.flow_cap(cfg, None, [], AGENT, since) == (3, None)
+
+
+def test_pressure_still_holds_a_non_high_promote_whatever_the_flow(daemon, monkeypatch):
+    _pressure(monkeypatch, dict(PRESSURED, completions_per_day=500.0))
+    daemon(_five(priority="MEDIUM"))
+    assert _promote("g-200-01") == groom.RC_CAP
+
+
+def test_the_bite_reports_the_flow_budget(daemon, monkeypatch, capsys):
+    _pressure(monkeypatch, FLOW)
+    daemon(_five())
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    budget = json.loads(capsys.readouterr().out)["promote_budget"]
+    assert (budget["cap"], budget["remaining"]) == (5, 5)
+    assert budget["flow"] == {"completions_per_day": 6.0, "flow_budget": 5, "others_used": 0}
+
+
 def test_pressure_holds_promotes_only(daemon, monkeypatch):
     _pressure(monkeypatch, PRESSURED)
     d = daemon(_five(priority="MEDIUM"))
@@ -2746,3 +2798,136 @@ def test_the_necessity_table_covers_exactly_the_holds_the_lane_writes():
     holds, _tails = groom.hold_reasons(_held_world(blocked_by=["g-200-05", "g-250-01"]), closing)
     assert set().union(*holds.values()) == set(groom.HOLD_NECESSITY)
     assert set(groom.HOLD_NECESSITY.values()) <= set(groom.NECESSITY_CLASSES)
+
+
+# --- the supply class: worker Bodies parked for want of work (owner 2026-12-09) ----------
+
+_NOW = datetime.datetime(2026, 12, 9, 14, 0, 0)
+_PARK = "msg-20261209-125710-agent-a-1529"   # 1 h 3 min before _NOW, posted by agent-a
+
+
+def _supply(goal, cites, now=_NOW):
+    return groom.check_necessity(goal, "supply", cites, [], now=now)
+
+
+def test_a_supply_promote_cites_a_fresh_park_post_and_names_it():
+    assert _supply({"id": "g-200-01", "priority": "MEDIUM"}, _PARK) == f"NECESSITY supply cites {_PARK}"
+
+
+@pytest.mark.parametrize("cites", [
+    "msg-20261209-075959-agent-a-1",     # 6 h 0 min 1 s old
+    "msg-20261209-150000-agent-a-1",     # in the future
+    "g-200-02,rb-77",                    # no board message at all
+])
+def test_a_supply_promote_without_a_fresh_park_cite_is_refused(cites):
+    with pytest.raises(groom.GroomError) as e:
+        _supply({"id": "g-200-01"}, cites)
+    assert e.value.rc == groom.RC_INVALID and "park post" in str(e.value)
+
+
+def test_a_supply_promote_of_a_reducer_only_goal_is_refused():
+    with pytest.raises(groom.GroomError) as e:
+        _supply({"id": "g-200-01", "executable_by_role": "reducer"}, _PARK)
+    assert "executable_by_role=reducer" in str(e.value)
+
+
+def test_a_routed_supply_promote_needs_a_park_post_by_that_agent():
+    assert _supply({"id": "g-200-01", "intended_agent": "agent-a"}, _PARK)
+    assert _supply({"id": "g-200-01", "intended_agent": "either"}, _PARK)
+    with pytest.raises(groom.GroomError) as e:
+        _supply({"id": "g-200-01", "intended_agent": "agent-b"}, _PARK)
+    assert "routed to agent-b" in str(e.value)
+
+
+def test_the_kit_lints_the_same_necessity_classes_the_engine_accepts():
+    kit = importlib.util.spec_from_file_location("groom_kit", Path(groom.__file__).with_name("groom_kit.py"))
+    mod = importlib.util.module_from_spec(kit)
+    kit.loader.exec_module(mod)
+    assert set(mod.NECESSITY) == set(groom.NECESSITY_CLASSES)
+
+
+# --- (s) shelve and the three tiers (owner 2026-12-09) ------------------------
+
+def test_a_shelve_writes_only_its_ledger_row_and_needs_a_reason(daemon):
+    """A shelve moves a candidate to tier 3 by its ledger row alone: the goal stays a candidate and
+    gains no field, and a shelve with no reason is refused (owner 2026-12-09, guard-7567)."""
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "shelve") == groom.RC_INVALID
+    assert groom.read_ledger()[0] == []
+    assert verdict("--goal", "g-200-01", "--verdict", "shelve", "--evidence",
+                   "asks for a dashboard nobody reads yet; back when a reader asks") == 0
+    rows, _ = groom.read_ledger()
+    assert [(r["goal_id"], r["verdict"]) for r in rows] == [("g-200-01", "shelve")]
+    assert rows[0]["evidence"]["groom_touched_at"] == STAMP
+    assert rows[0]["evidence"]["note"].startswith("asks for a dashboard")
+    goal = d.asps[0]["goals"][0]
+    assert goal["status"] == "candidate" and "groom_touched_at" not in goal
+
+
+def test_a_high_candidate_is_never_shelved(daemon):
+    daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01", priority="HIGH")]}])
+    assert verdict("--goal", "g-200-01", "--verdict", "shelve", "--evidence",
+                   "an idea with no near-term need; back when someone asks for it") == groom.RC_INVALID
+    assert groom.read_ledger()[0] == []
+
+
+def test_the_bite_offers_a_shelved_candidate_after_every_unread_and_kept_one(daemon, capsys, monkeypatch):
+    """Tier 3 is read last (owner 2026-12-09): a candidate whose newest groom row is a shelve comes
+    after an unread and a kept candidate, even from the focus lane, and a later keep takes it off
+    the shelf."""
+    monkeypatch.setattr(groom, "focus_directive", lambda: (["asp-300"], {}))
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+                _goal("g-200-01", intended_agent=AGENT, created="2026-08-01"),      # unread, no lane
+                _goal("g-200-02", intended_agent=AGENT, created="2026-08-03")]},    # kept, no lane
+            {"id": "asp-300", "status": "active", "goals": [
+                _goal("g-300-01", intended_agent=AGENT, created="2026-08-02")]}])   # shelved, in the lane
+    _ledger_rows(("g-200-02", "keep", _stamp_at(26)),
+                 ("g-300-01", "keep", _stamp_at(40)),
+                 ("g-300-01", "shelve", _stamp_at(30)))
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-200-01", "g-200-02", "g-300-01"]
+    assert [r.get("shelved", False) for r in out["bite"]] == [False, False, True]
+    # control: a later keep takes  off the shelf, and the focus lane leads again
+    _ledger_rows(("g-300-01", "keep", _stamp_at(25)))
+    assert groom.main(["bite", "--roster", ROSTER]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["goal_id"] for r in out["bite"]] == ["g-300-01", "g-200-01", "g-200-02"]
+    assert not any(r.get("shelved") for r in out["bite"])
+
+
+def test_the_tier_census_counts_each_tier_by_its_newest_groom_row(daemon, capsys, monkeypatch, tmp_path):
+    """Tier 1 is the committed open work (a recurring goal is in no tier), tier 2 a candidate whose
+    newest keep, shelve or demote row is a keep (or that carries only the legacy stamp), tier 3 one
+    whose newest such row is a shelve, and unread the rest. No age decides a tier."""
+    cfg = tmp_path / "tiers-config.yaml"
+    cfg.write_text("candidate_tier:\n  tier2_budget: 1\n", encoding="utf-8")
+    monkeypatch.setattr(groom, "CONFIG_PATH", str(cfg))
+    daemon([{"id": "asp-200", "status": "active", "goals": [
+        _goal("g-200-01"),                                                 # unread
+        _goal("g-200-02"),                                                 # keep: tier 2
+        _goal("g-200-03", groom_touched_at="2026-09-01T00:00:00"),         # legacy stamp: tier 2
+        _goal("g-200-04"),                                                 # keep, then shelve: tier 3
+        _goal("g-200-05"),                                                 # shelve, then keep: tier 2
+        dict(_goal("g-200-06"), status="pending"),                         # tier 1
+        dict(_goal("g-200-07"), status="pending", recurring=True),         # recurring: no tier
+        dict(_goal("g-200-08"), status="completed")]}])                    # terminal: no tier
+    _ledger_rows(("g-200-02", "keep", _stamp_at(30)),
+                 ("g-200-04", "keep", _stamp_at(40)), ("g-200-04", "shelve", _stamp_at(30)),
+                 ("g-200-05", "shelve", _stamp_at(40)), ("g-200-05", "keep", _stamp_at(30)))
+    with open(groom.ledger_path(), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": "2026-10-01T06:00:00", "agent": AGENT, "goal_id": "g-200-09",
+                            "verdict": "close-moot", "evidence": {}}) + "\n")
+    assert groom.main(["tiers", "--list", "tier3"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out["tier1_committed_open"], out["tier2_kept"], out["tier3_shelved"], out["unread"]) == (1, 3, 1, 1)
+    assert out["candidates_total"] == 5
+    assert out["tier2_budget"] == 1 and out["tier2_over_budget_by"] == 2
+    assert [r["goal_id"] for r in out["list"]["rows"]] == ["g-200-04"]
+    # the fixture's other rows carry a ts after NOW, so only the 06:00 row is in a window
+    assert out["verdicts"] == {"24h": {"close-moot": 1}, "7d": {"close-moot": 1}}
+
+
+def test_the_tier_census_refuses_an_empty_store_read(daemon):
+    daemon([])
+    assert groom.main(["tiers"]) == groom.RC_ERROR

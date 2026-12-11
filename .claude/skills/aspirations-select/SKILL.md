@@ -45,7 +45,7 @@ plus a short per-goal check: infrastructure, an effort rule, and focus.
 
 ### First-Action Override (first iteration only)
 ```
-IF first_action is set (from handoff):
+IF first_action.goal_id (handoff) set:
     Look up goal by first_action.goal_id
     Clear first_action (consumed)
     # Phase 2.5 still runs and sets effort_level by its rule; the handoff's copy is
@@ -118,11 +118,11 @@ IF partner_held_ids is non-empty:
 ```
 
 ### Phase 2.03: Always-Run Lane (g-353-137)
-A recurring goal that must not ride the scorer draw opts in with
-`dispatch_lane: always-run[:<agent>]` (guard-1895 corollary: remove it from the
+A recurring goal that must not ride the scorer draw opts in via
+`dispatch_lane: always-run[:<agent>]` (guard-1895 corollary: drop it from the
 competition, never tune it to win). The lane replaces the SCORE, never a GATE: it pins
-only a goal the selector already lists. It yields after 3 consecutive pins over a HIGH
-reducer-only top.
+only goals the selector lists. It yields after 3 pins in a row over a HIGH
+reducer-only or focus-lane top.
 ```
 Bash: lane = bash core/scripts/always-run-lane.sh --top <ranked_goals[0].goal_id> --advance   # exit 0 always; JSON
 IF lane.pin AND lane.pin in {g.goal_id for g in ranked_goals}:

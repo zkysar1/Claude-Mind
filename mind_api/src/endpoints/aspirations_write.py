@@ -2782,13 +2782,26 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
     # No second override exists by design: a gate with its own private bypass
     # teaches the caller to reach for whichever one is nearest.
     if field == "defer_reason" and value not in (None, ""):
+        _rt_error = None
         try:
             from gates.defer_routing_target import evaluate as _routing_eval
             _rt = _routing_eval(goal_id, value, world_dir=ctx.paths.world)
-        except Exception:
+        except Exception as _exc:
             _rt = None  # fail OPEN — a gate that cannot run must not block
-        if _rt and _rt.get("refuse") and not _header_override(
-                ctx, "X-Mind-Force-Defer"):
+            _rt_error = _exc
+        _rt_force = _header_override(ctx, "X-Mind-Force-Defer")
+        # : this gate logged nothing on the live path. ONE firing row per
+        # evaluation, written HERE where the decision is taken: evaluate() runs again
+        # below for the advisories, so a log inside it would count every write twice.
+        try:
+            from gates.defer_routing_target import log_decision as _routing_log
+            _routing_log(goal_id, _rt, override=_rt_force, error=_rt_error,
+                         caller="aspirations_write.py:update_goal",
+                         meta_dir=getattr(ctx.paths, "meta", None),
+                         agent_name=getattr(ctx.paths, "agent_name", None) or None)
+        except Exception:
+            pass  # telemetry must never break a write
+        if _rt and _rt.get("refuse") and not _rt_force:
             return Response.json({
                 "error": "defer_routing_target_invalid",
                 "gate": "defer-routing-target",
@@ -2845,6 +2858,38 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "gate_output": _sb,
             }, status=400), None, None
 
+    # Layer 0d: self-holder (, rb-102207) — follows the self-budget
+    # lane; the protected-close lane below keeps its own 0d label. A
+    # precondition_unmet defer
+    # that names THIS goal's own (or an unnamed) holder as the actor of the awaited
+    # step, on a goal nobody claims, is a deadlock by construction: the defer hides
+    # the goal from every selector, so no holder can ever exist to act. Same
+    # trigger (the FIELD), the same single override and fail-open as Layers 0/0b/0c.
+    # The goal record is read from the cache: the claim state decides whether the
+    # holder can exist, and a read failure only skips the check (no-op ALLOW).
+    if field == "defer_reason" and value not in (None, ""):
+        try:
+            from gates.defer_self_holder import evaluate as _holder_eval
+            _sh = None
+            try:
+                _shsrc = (ctx.query.get("source") or "world").lower()
+                _shfound = _find_goal(
+                    _jsonl_cache().get(_resolve_paths(ctx, _shsrc)[0]), goal_id)
+                if _shfound is not None:
+                    _sh = _shfound[2]["goals"][_shfound[1]]
+            except Exception:
+                _sh = None
+            _shout = _holder_eval(goal_id, value, goal_record=_sh)
+        except Exception:
+            _shout = None  # fail OPEN — a gate that cannot run must not block
+        if _shout and _shout.get("refuse") and not _header_override(
+                ctx, "X-Mind-Force-Defer"):
+            return Response.json({
+                "error": "defer_self_holder",
+                "gate": "defer-self-holder",
+                "gate_output": _shout,
+            }, status=400), None, None
+
     # Layer 0d: protected close (). A goal tagged protect_class is not closed moot
     # (skipped / superseded / expired) by anyone but its own claim holder: the bulk and class
     # closes of the cleanup (groom-verdict, a field-keyed class script) reach the goal through
@@ -2870,6 +2915,50 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "error": "protected_goal_close_refused",
                 "gate": "protected-close",
                 "gate_output": _pc,
+            }, status=400), None, None
+
+    # Layer 0e: self-artifact wait (). The structured twin of Layer 0b: a
+    # verification.preconditions entry whose clearing event is the goal's OWN pull request
+    # landing. The selector withholds a goal whose stored wait is unmet, so when its merge
+    # turn opened no Body could claim  and the turn passed unstarted. Triggers on
+    # the FIELD, and tests only the entries THIS write introduces (the rule of the
+    # structured-check schema gate in update_goal: a goal that already carries one can still
+    # have its outcomes edited), against the goal record read from the cache. The same single
+    # override as Layers 0b and 0c, and fail-open for the same reason.
+    if field == "verification" and isinstance(value, dict):
+        _wait_refusals: List[Dict[str, Any]] = []
+        try:
+            from gates.defer_self_artifact import (
+                evaluate_precondition as _wait_eval, landing_prs as _landing_prs)
+            _new_waits = [e for e in (value.get("preconditions") or [])
+                          if isinstance(e, dict) and _landing_prs(e)]
+            if _new_waits:
+                _wown = None
+                try:
+                    _wsrc = (ctx.query.get("source") or "world").lower()
+                    _wfound = _find_goal(
+                        _jsonl_cache().get(_resolve_paths(ctx, _wsrc)[0]), goal_id)
+                    if _wfound is not None:
+                        _wown = _wfound[2]["goals"][_wfound[1]]
+                except Exception:
+                    _wown = None
+                _stored_waits = ((_wown or {}).get("verification") or {}).get("preconditions")
+                if not isinstance(_stored_waits, list):
+                    _stored_waits = []
+                for _w in _new_waits:
+                    if _w in _stored_waits:
+                        continue  # already stored as given: this write introduces nothing
+                    _wr = _wait_eval(goal_id, _w, goal_record=_wown)
+                    if _wr.get("refuse"):
+                        _wait_refusals.append(_wr)
+        except Exception:
+            _wait_refusals = []  # fail OPEN — a gate that cannot run must not block
+        if _wait_refusals and not _header_override(ctx, "X-Mind-Force-Defer"):
+            return Response.json({
+                "error": "precondition_self_artifact",
+                "gate": "precondition-self-artifact",
+                "gate_output": _wait_refusals[0],
+                "refused_waits": [r["bindings"][0]["wait"] for r in _wait_refusals],
             }, status=400), None, None
 
     # Capability gate fires ONLY on NARRATIVE defer_reason writes. Structured

@@ -39,6 +39,7 @@ One JSON line per call:
 | `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4) | runs it, records it |
 | `learn` | one line worth keeping is asked for: `since` = when it was last asked in this run, or when the run began ("The line to keep", below) | keeps one line (section 4) or nothing, runs next again |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
+| `consolidate` | nothing is due, and some kept lines that cite their body-log entry were never offered: `lines` = up to 5 {id, at, line}, newest first, and `do` = the command. Once a run ("Consolidating", section 4) | keeps for good the ones worth it (`--promote`), or none, runs next again |
 | `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order; plus `sent` = [{id, source, phrase, at}] while an aspire waits for its proof, oldest first, section 3's hold) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
 | `idle` | `agent-state` is not `RUNNING`: the agent was stopped, or never started, and a wake-up still held on the session brought the Mind back. No goal is offered and nothing waits | cancels the held wake-up (`ScheduleWakeup` with `stop: true`), then ends the turn |
@@ -216,8 +217,33 @@ files, so a storage backend other than local is an `error` (section 8, "Premises
 `--source` is the queue character-next.sh printed with the goal. Without it the id must name a
 goal in one queue only: an id found in both queues is refused, never guessed. `--body-entry` goes
 with `done` only (a usage error with `sent` or `failed`).
-No other field changes: there is no reflection, tree or report step in this profile. What it keeps
-beyond its goals is one line at a time ("The kept line", below).
+No other goal field changes. What the Mind keeps beyond its goals is one line at a time ("The kept
+line", below) and the lessons it keeps for good ("Consolidating", below).
+
+**The recall step.** A `goal` row and a `woke` row each carry a `recall` field: up to 3 lines of what
+the Mind learned that fit the moment. For a `goal` row they are its kept lines (`--learn`) and the
+lessons kept for good in its knowledge tree (the children of `lived-lessons`, named by `node`),
+scored by token overlap with the goal's title and id (stop words and one-character tokens ignored),
+best first, ties newest first; a line both kept and in the tree shows once. For a `woke` row they are
+the newest kept lines (the call cannot see what was delivered, so the Mind picks what fits). The
+`recall` field is absent when nothing fits or nothing is kept. A bank or tree that cannot be read is
+named on stderr and the row prints without what it would have added: recall never stops the loop.
+The scoring is plain code: no model call, no daemon call.
+
+**Reflecting on a measured outcome.** A record of a proven `done`, or of a `failed`, carries
+`reflect`: the ask to compare the outcome with what was expected and to keep what it taught with
+`--learn --body-entry`. A `sent`, or a `done` no body entry backs, asks nothing: nothing was
+measured. It is a request in the output, never a gate.
+
+**Consolidating.** When nothing is due, once a run, the `consolidate` row offers the kept lines that
+cite a body-log entry and were never offered before
+(`agents/<id>/session/character-consolidate.json` records what was). The Mind keeps for good the
+ones it would still want weeks from now: `bash core/scripts/character-record.sh --promote <rb-id>
+[<rb-id> ...]` writes each as one node, `lesson-<rb-id>`, under `lived-lessons` (added under
+`execution` the first time) with `tree-add-child-node.sh`, and names each node's file. Only a line
+that cites its entry can be kept for good. What is not chosen stays in the reasoning bank and is not
+offered again. The step costs at most one model step a run and the promote call.
+
 The record reads the output of every write as UTF-8: a byte that is no text is replaced, never an
 error, since the write has already landed. A note that starts with `/` reaches the write unchanged.
 
@@ -226,7 +252,7 @@ and 2 a usage error, so each of these is told from a malfunction):
 
 | Exit | `state` | Meaning |
 |---|---|---|
-| 0 | none | recorded: `{"recorded": "sent", "done" or "failed", "goal_id", "source", "wrote", "diary": true}`, and `"proof": "<logId>:<seq>"` on a proven `done` |
+| 0 | none | recorded: `{"recorded": "sent", "done" or "failed", "goal_id", "source", "wrote", "diary": true}`, and `"proof": "<logId>:<seq>"` on a proven `done`; `"reflect"` on a proven `done` or a `failed` |
 | 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, a `sent` names no phrase, or the write script could not start |
 | 4 | `diary-missing` | the goal write landed and its diary line did not (`recorded` still names the outcome) |
 | 5 | `unknown` | a write was sent and did not report success, by a non-zero exit or by not ending within 75 s: the goal may or may not be written; a write that landed before it is named |
@@ -285,7 +311,14 @@ so a stale proof is never graded again.
 (that literal only: a worker Body's `BODY_ROLE=worker` sends nothing), which the record sets on its close; the close counter (`closure-would-block-report.py`) counts those
 closes apart, with how many had no evidence table and how many would block.
 
-**The kept line.** `bash core/scripts/character-record.sh --learn "<one line>"` names no goal. The line
+**The kept line.** `bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"`
+(or `--not-an-act` in place of the entry) names no goal. The rule (g-391-71, from g-391-65): An embodied character writes to its store only from a measurement of its own act: the vessel's body-log goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. The character's encoding loop is the kept line, and a kept line about an act cites the entry that measured it.
+A line about an act is kept only with the entry that measured it: the entry is read as `done` reads one
+and must be a goal entry with origin `mind` (any outcome: done, failed, stuck or unmet is a measurement), and
+its `<logId>:<seq>` is kept at the end of the line, inside the 200 characters (the line is cut before it).
+Neither flag, a malformed or unreadable citation, or an entry of another kind or origin is exit 6 (`no-proof`)
+and nothing is written. `--not-an-act` is for a line about how the channel behaves, never about something done,
+and the code cannot check which it is: it checks only that one of the two was said. The line
 is put on one line and cut at 200 characters, then written twice, each write sent whatever became of
 the other:
 
@@ -327,7 +360,7 @@ Windows is never. The body-log read gets 45 s (the verb bounds its own request a
 budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s call; `record` is
 75 + 10 = 85 s for `sent`, `failed` and a `done` with no note to write, and 45 + 75 + 75 + 10 = 205 s
 for a `done` that writes its evidence note first, so the skill gives every `record` call the same
-600000 ms timeout as `next`. A kept line is 75 + 75 + 10 = 160 s.
+600000 ms timeout as `next`. A kept line is 75 + 75 + 10 = 160 s. One that cites an entry reads it first, 45 s more.
 
 ## 5. The first context: `bash core/scripts/character-next.sh --first`
 

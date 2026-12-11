@@ -95,7 +95,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-GOAL_ID_RE = re.compile(r"^g-\d+-\d+$")
+from goal_id_patterns import GOAL_ID_ANCHORED  # 
+
+GOAL_ID_RE = GOAL_ID_ANCHORED  # : was a hand-typed anchored literal; same acceptance set
 
 
 def _load_jsonl(path: Path):

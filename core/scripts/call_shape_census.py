@@ -43,11 +43,26 @@ window, a nearest-preceding literal, or a same-paragraph heuristic, because a
 census that associates structure with a call site by line proximity mis-joins
 silently. The cost is an UNCLASSIFIED bucket, which is reported rather than
 guessed into a neighbour.
+
+THE IDENTIFIER'S OWN DEFINITION IS NOT A CALL (g-115-14746). A line that DECLARES
+the identifier ('function f', 'def f', 'class F', 'fn f', 'const f =', or a member
+header led by a modifier such as 'public ... f(') classifies 'declaration', so a
+symbol that is only defined reads LATENT; and the JS/TS test conventions
+('__tests__/', '*.test.*', '*.spec.*') classify 'test'. The definition shapes are
+NARROW on purpose: a rule that is too wide turns a real call into a declaration,
+which silently turns a LIVE verdict into LATENT (the direction that hides a
+caller). A shape no rule names stays 'live', an over-report that names itself,
+and a line that mentions the identifier twice is never read as a pure
+definition. Known limits, each pinned by a test: a bare method shorthand
+('f(x) {'), a shell function ('f() {') and a typed header with no modifier or
+keyword ('bool f(int x) {') stay live; so do an import and a re-export, which a
+rename would break.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -74,6 +89,56 @@ USAGE_MARKERS = re.compile(
 DECLARATION_MARKERS = re.compile(
     r"(add_argument|add_option|parser\.add|\.option\(|argparse|getopts|OPTIONS=)"
 )
+
+# The identifier's own DEFINITION is not a call (). Each shape reads
+# only the hit's own line (guard-2340) and is NARROW on purpose: a rule that is
+# too wide classifies a real call as a declaration, and that silently turns a
+# LIVE verdict into LATENT (guard-1723). A shape no rule names stays "live".
+_DEFINITION_KEYWORDS = r"(?:def|class|interface|enum|struct|trait|fn|fun|func)"
+# Modifiers that can only open a member definition. "async", "export", "default"
+# and "open" are absent on purpose: each also opens a CALL ("async with f(x):",
+# "export default f(Component);", "open f(path)").
+_DEFINITION_MODIFIERS = (
+    r"(?:public|private|protected|internal|static|final|abstract|virtual"
+    r"|override|synchronized|native|readonly)"
+)
+
+
+@functools.lru_cache(maxsize=256)
+def _definition_patterns(identifier: str) -> tuple[re.Pattern[str], tuple[re.Pattern[str], ...]]:
+    """(the identifier as a whole word, the line shapes that DEFINE it)."""
+    word = re.compile(r"(?<![\w$])" + re.escape(identifier) + r"(?![\w$])")
+    name = word.pattern
+    shapes = (
+        # function f / def f / class F / fn f ..., with an optional qualifier
+        # ("def self.f", "function M:f", "fun Type.f") and "function* f".
+        re.compile(
+            r"(?<![\w$.])(?:function(?:\s*\*\s*|\s+)|" + _DEFINITION_KEYWORDS + r"\s+)"
+            r"(?:[\w$]+[.:])*" + name
+        ),
+        # const f = / let f / var f / local f: the variable being declared. A
+        # require or import binding is a consumer of the symbol, not its definition.
+        re.compile(
+            r"^\s*(?:export\s+)?(?:declare\s+)?(?:const|let|var|local)\s+" + name
+            + r"(?!\s*=\s*(?:await\s+)?(?:require|import)\b)"
+        ),
+        # a member header: [@Annotation] <modifier>+ [<type>] f( | f< | f= | f: | f;
+        re.compile(
+            r"^\s*(?:@[\w$.]+(?:\([^)]*\))?\s+)*(?:" + _DEFINITION_MODIFIERS + r"\s+)+"
+            r"(?:[\w$<>\[\],.?&*\s]*?\s)?" + name + r"\s*[(<=:;]"
+        ),
+    )
+    return word, shapes
+
+
+def _defines_identifier(line: str, identifier: str) -> bool:
+    """True when the line DECLARES the identifier and does not also use it.
+
+    The identifier appearing a second time on the line ("function f() {} f();")
+    means the line may carry a call, so it is never read as a pure definition.
+    """
+    word, shapes = _definition_patterns(identifier)
+    return any(s.search(line) for s in shapes) and len(word.findall(line)) == 1
 
 
 class GitGrepFatal(RuntimeError):
@@ -106,13 +171,20 @@ def _run_git_grep(identifier: str, repo: Path, excludes: list[str]) -> tuple[lis
     return lines, proc.stderr
 
 
+# JS/TS test files: thing.test.ts, thing.spec.tsx (any extension after the infix);
+# a file under a __tests__ directory is a test whatever it is called ().
+_JS_TEST_NAME = re.compile(r"\.(?:test|spec)\.[^./]+$")
+
+
 def _is_test_path(path: str) -> bool:
     p = PurePosix(path)
     base = p.name
     return (
         base.startswith("test_")
         or base.endswith("_test.py")
+        or _JS_TEST_NAME.search(base) is not None
         or "/tests/" in f"/{path}"
+        or "/__tests__/" in f"/{path}"
         or path.startswith("tests/")
     )
 
@@ -152,6 +224,8 @@ def classify(path: str, line: str, identifier: str) -> str:
         if not stripped.startswith(identifier):
             return "comment"
     if DECLARATION_MARKERS.search(line):
+        return "declaration"
+    if _defines_identifier(line, identifier):
         return "declaration"
     if USAGE_MARKERS.search(line):
         return "usage_string"

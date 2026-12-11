@@ -212,6 +212,24 @@ L6 ZOMBIE ASPIRATIONS: completion_ratio ≥ 0.8 with only blocked/stale
    satisfaction), or propose retire with goal transplant for genuinely-live
    stragglers. Single-goal wrapper aspirations whose twin is resolved →
    retire.
+
+L7 CANDIDATE TIERS (owner 2026-12-09: tier 1 is the committed work, harshly
+   selected, and does not grow; tier 2 is the candidates kept for the near
+   term, larger but stable; tier 3 is the shelved ideas, unbounded and easy
+   to recreate). `bash core/scripts/groom-tiers.sh` prints the four counts
+   (tier 1 committed open, tier 2 kept, tier 3 shelved, never groomed), the
+   ledger's verdicts by class over 24 h and 7 d, and
+   candidate_tier.tier2_budget (core/config/aspirations.yaml). A tier is a
+   groomer's verdict, never an age (guard-7567): no proposal here closes or
+   shelves a candidate for being old. Tier 2 over budget → run
+   `groom-tiers.sh --list tier2` and propose a fresh verdict for each kept
+   candidate it names, as a verdicts file sent with groom-verdict.sh
+   --dry-run first (rb-13343). A keep must say what it waits for and why it
+   outranks the shelf; the rest are promoted, merged, closed with evidence or
+   shelved. Never-groomed count rising while the 24 h verdicts stay under the
+   day's parked inflow (goal-flow-report: added.as_candidate) → say so in
+   the plan and propose an ordinary bite through run-grooming-bite-kit.
+   Record the four counts in the plan so the next sprint reads a trend.
 ```
 
 **--ultra variant**: when (and only when) the user invoked with `--ultra`,

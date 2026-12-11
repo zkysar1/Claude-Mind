@@ -221,13 +221,20 @@ def correction_shape(surface):
     return "edit-in-place"
 
 
+# One source for the product-repo text surface (). A glob list is a hidden premise:
+# it once omitted .tsx/.jsx/.mjs/.cjs/.sh, so a claim falsified there was never read while the
+# coverage table still counted the surface as scanned. The coverage table now prints these.
+PRODUCT_REPO_GLOBS = ["**/*.md", "**/*.java", "**/*.py", "**/*.ts", "**/*.tsx", "**/*.js",
+                      "**/*.jsx", "**/*.mjs", "**/*.cjs", "**/*.lua", "**/*.sh"]
+
+
 def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4000):
     surfaces = {}
 
     def add_text_surface(name, root, patterns, label_root=None):
         files, truncated = _iter_text_files(root, patterns, limit=per_surface_limit)
         rec = {"scanned": len(files), "unit": "files", "hits": [], "error": None,
-               "truncated": truncated}
+               "truncated": truncated, "patterns": list(patterns)}
         if not root.exists():
             # Only a MISSING root is vacuous. A root that exists and holds
             # nothing is an informative zero — see `unreadable` below.
@@ -376,8 +383,7 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
 
     if product_repo:
         pr = Path(product_repo)
-        add_text_surface("product_repo", pr, ["**/*.md", "**/*.java", "**/*.py",
-                                              "**/*.ts", "**/*.js", "**/*.lua"], pr)
+        add_text_surface("product_repo", pr, PRODUCT_REPO_GLOBS, pr)
 
     all_hits = [h for s in surfaces.values() for h in s["hits"]]
     asserts = [h for h in all_hits if h["verdict"] == "ASSERTS"]
@@ -395,7 +401,8 @@ def sweep(tokens, min_tokens=2, radius=2, product_repo=None, per_surface_limit=4
         "min_tokens_to_assert": min_tokens,
         "surfaces_scanned": len(surfaces),
         "coverage": {n: {"scanned": s["scanned"], "unit": s["unit"], "error": s["error"],
-                         "truncated": s.get("truncated", False)}
+                         "truncated": s.get("truncated", False),
+                         "patterns": s.get("patterns")}
                      for n, s in surfaces.items()},
         "truncated_surfaces": truncated,
         "unreadable_surfaces": unreadable,
@@ -462,7 +469,8 @@ def main():
             else:
                 flag = ""
             err = f" err={cov['error']}" if cov["error"] else ""
-            print(f"    {n:<20} {cov['scanned']:>6} {cov['unit']}{err}{flag}")
+            pats = f" globs={' '.join(cov['patterns'])}" if cov.get("patterns") else ""
+            print(f"    {n:<20} {cov['scanned']:>6} {cov['unit']}{err}{flag}{pats}")
         if res["asserts"]:
             print(f"  --- ASSERTS (correct ALL of these in ONE change, guard-1710) ---")
             for h in res["asserts"][:args.show]:

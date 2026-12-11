@@ -447,22 +447,23 @@ def handle(ctx) -> "Response":  # type: ignore[name-defined]
             _r.GUARD_PATH = world / "guardrails.jsonl"
             _r.SIGS_PATH = world / "pattern-signatures.jsonl"
             _r.BELIEFS_PATH = world / "knowledge" / "beliefs.yaml"
-            # LIVE-ONLY here too. DO NOT INLINE-CHANGE without its twin at
-            # core/scripts/retrieve.py's EXP_PATH assignment, which carries the
-            # full evidence (guard-130). Short version: the live-only scope is an
-            # UNINTENDED reachability gap over 1,722 archived records, not active
-            # forgetting — the archive sweep's utility_ratio criterion degenerates
-            # to an age cap and its high-value protection is unreachable
-            # (, measured 2026-08-04). Widening one side alone fixes
-            # nothing: this re-bind points at the same live file per request.
-            # DECIDED 2026-08-12 (): widen READ-ONLY, unconditionally.
-            # Measured cheap (+0.5% of a warm call) and the archive CANNOT be
-            # written to — the bump target is a hardcoded EXP_PATH. When landing
-            # it (), derive the archive path from EXP_PATH at CALL time
-            # inside _r.load_experiences; do NOT add a second constant HERE. A
-            # derived path follows this re-bind for free, a second constant would
-            # need its own re-bind line and would silently read the wrong agent's
-            # archive if anyone forgot it. Full evidence in the twin.
+            # LIVE-ONLY here, by design. DO NOT INLINE-CHANGE without its twin
+            # at core/scripts/retrieve.py's EXP_PATH assignment, which carries
+            # the full evidence (guard-130). Short version: the live-only scope
+            # was an UNINTENDED reachability gap over 1,722 archived records,
+            # not active forgetting (, measured 2026-08-04). The gap
+            # is now CLOSED read-side:  (landed 2026-12-07) widened
+            # _r.load_experiences to read experience-archive.jsonl as a
+            # READ-ONLY tail-fill — the archive path is DERIVED from EXP_PATH at
+            # CALL time inside load_experiences, so this re-bind needs NO line
+            # of its own: the derived path follows _r.EXP_PATH per request and
+            # cannot read the wrong agent's archive. Do NOT add a second
+            # module-level archive constant HERE (guard-130): it would need its
+            # own re-bind line and would silently read the wrong agent's
+            # archive if anyone forgot it. The bump stays hardcoded to this
+            # live EXP_PATH, so the archive is never written (shape (c) of
+            #  was rejected: never re-arm the one-way door,
+            # guard-731). Full evidence in the twin's EXP_PATH comment.
             _r.EXP_PATH = (agent_dir / "experience.jsonl") if agent_dir else None
             _r.EI_PATH = (agent_dir / "experiential-index.yaml") if agent_dir else None
             _r.FRAMEWORK_WORLD_CONVENTIONS_DIR = world / "conventions"

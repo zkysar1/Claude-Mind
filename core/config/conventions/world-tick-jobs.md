@@ -61,6 +61,7 @@ caller; a job that needs a log writes its own.
 | `world-jobs-tick.py --tick [--source TAG]` | Decide, claim, spawn each due run detached; print ONE JSON line only when it spawned, found a job failing, or found a problem. |
 | `--tick --dry-run` | Print the decisions and problems. Writes nothing: no stamp, no state, no warning consumed. |
 | `--tick --force` | Skip the interval gate only. |
+| `--tick --job NAME` | A narrowed tick: decide and start NAME only, through every gate. A name with no usable entry is one stderr line and starts nothing. For a cron line that serves one job (Callers). |
 | `--run --job NAME [--show-output]` | Run one job now, synchronously, and record its verdict. |
 | `--status [--json]` | This box's state per job, and the registry's problems. |
 
@@ -80,6 +81,11 @@ loop callers share. A cron line is hand-installed and outlives the agents it ser
 a box the world's census of scheduled lines names, with the loop callers left as the fallback (`core/config/rationale/world-jobs-tick.md`). Choose `interval_minutes` and the
 cron period together: the job starts at the first fire at least `interval_minutes` after its last start, and the stamp lands just after a fire, so an interval that is a
 whole multiple of the period waits one period more.
+
+One more line is allowed for a job the loop callers cannot run at all: a job that keeps its inputs on one box's own disk and stands down on every other box, when that box
+runs no loop. The line goes on that box and calls `--tick --job NAME --source cron`, so it starts that job and no other, and it meets the conditions above (a job that holds
+its own fleet lease, on a box the census of scheduled lines names). Its loss stops the job instead of returning the loop cadence, so the job must also report an overdue
+step to an agent: a missing clock then surfaces as a finding, never as silence (`core/config/rationale/world-jobs-tick.md`).
 
 ## Writing a job
 

@@ -69,13 +69,16 @@ def test_fire_when_unset():
 
 
 def test_cap_beats_staleness():
-    """Cap is checked BEFORE cadence: a capped session never fires even when stale."""
+    """Cap is checked BEFORE cadence: a capped session never fires even when stale.
+    With no window arg (window_ages None) the cap is the per-session counter; the
+    capped-and-stale warn (g-378-17919) still fires because staleness is the
+    starvation shape."""
     m = _import()
     last = "2026-07-15T00:00:00"  # 13h stale
     code, msg, warn = m.decide(last, _epoch(last), CADENCE, MAX_EVO, MAX_EVO, NOW_EPOCH)
     assert code == 1
-    assert "session cap reached" in msg
-    assert warn is None
+    assert "evolution cap reached" in msg
+    assert warn is not None and "capped-and-stale" in warn
 
 
 def test_unparseable_stamp_fails_open_to_noop_with_warn():

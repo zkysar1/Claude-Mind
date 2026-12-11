@@ -885,6 +885,13 @@ def evaluate_close(asp: Dict[str, Any], *, satisfaction: Optional[Dict[str, Any]
     needle_by = se.get("needle_by")
 
     if not cfg.get("enabled", True) or not needle:
+        # : the branch EVERY needle-less completion takes wrote no firing row,
+        # so the gate's whole live traffic read as a dead gate (rb-782, guard-502). The
+        # noop is the denominator, as in evaluate() above.
+        _gate_log(GATE_ID_CLOSE, "noop", payload=f"{asp_id} {title}"[:120],
+                  agent_name=agent_name or None, meta_dir=meta_dir,
+                  extra={"gated": False,
+                         "decision_path": "disabled" if not cfg.get("enabled", True) else "no_needle"})
         return {"would_block": False, "gated": False,
                 "reason": "not gated (no supply_evidence.needle)",
                 "failures": [], "checks": {}, "remedy": None}

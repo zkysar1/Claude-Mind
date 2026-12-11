@@ -193,9 +193,9 @@ def test_resolution_matches_paths_resolve_file_path(project):
         assert Path(got["file_path"]) == want, (virtual, got, want)
 
 
-def _read_children():
+def _read_children(matcher="Read"):
     reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
-    blocks = [b for b in reg["hooks"]["PreToolUse"] if b.get("matcher") == "Read"]
+    blocks = [b for b in reg["hooks"]["PreToolUse"] if b.get("matcher") == matcher]
     assert len(blocks) == 1
     return blocks[0]["hooks"]
 
@@ -208,16 +208,50 @@ def test_registered_last_on_read_with_path_needles_as_a_necessary_condition():
     assert (CORE_SCRIPTS / "read-path-resolve-hook.sh").is_file() and HOOK_PY.is_file()
     assert mine[0]["timeout"] >= 15
 
-    def fires(path):
-        return hook_registry.can_fire(mine[0], json.dumps({"tool_name": "Read", "tool_input": {"file_path": path}}).encode())
+    def fires(path, tool="Read"):
+        return hook_registry.can_fire(mine[0], json.dumps({"tool_name": tool, "tool_input": {"file_path": path if tool == "Read" else None, "path": path if tool != "Read" else None}}).encode())
 
     # a necessary condition, not the decision: the expanded literal AND the real configured root both carry a
     # world/ or meta/ segment, so both start the process, and the hook itself leaves the second alone
     for path in ("world/x.md", "meta/x.yaml", "/opt/p/world/x.md", "/opt/p/meta/a/b.md", "C:\\p\\meta\\x.md",
                  "/opt/p/.data/world/a/b.md"):
-        assert fires(path), path
+        assert fires(path, "Read"), path
     for path in ("agents/alpha/self.md", "/opt/p/core/scripts/x.py", "worldly/x.md", "/opt/p/metadata/x",
                  "/opt/p/worldview/x.md", "meta", "world"):
+        assert not fires(path, "Read"), path
+
+
+def test_registered_last_on_grep_with_path_needles_as_a_necessary_condition():
+    import hook_registry
+    kids = _read_children(matcher="Grep")
+    mine = [k for k in kids if k["command"].endswith("core/scripts/read-path-resolve-hook.sh")]
+    assert len(mine) == 1 and kids[-1] is mine[0], "gates first, the rewriter last (rb-12604)"
+    assert (CORE_SCRIPTS / "read-path-resolve-hook.sh").is_file() and HOOK_PY.is_file()
+    assert mine[0]["timeout"] >= 15
+
+    def fires(path):
+        return hook_registry.can_fire(mine[0], json.dumps({"tool_name": "Grep", "tool_input": {"path": path}}).encode(), tool_name="Grep")
+
+    for path in ("world/", "meta/a/b/", "/opt/p/world/conventions", "world/conventions/"):
+        assert fires(path), path
+    for path in ("agents/alpha/", "/opt/p/core/scripts/", "worldly/", "metadata/"):
+        assert not fires(path), path
+
+
+def test_registered_last_on_glob_with_path_needles_as_a_necessary_condition():
+    import hook_registry
+    kids = _read_children(matcher="Glob")
+    mine = [k for k in kids if k["command"].endswith("core/scripts/read-path-resolve-hook.sh")]
+    assert len(mine) == 1 and kids[-1] is mine[0], "gates first, the rewriter last (rb-12604)"
+    assert (CORE_SCRIPTS / "read-path-resolve-hook.sh").is_file() and HOOK_PY.is_file()
+    assert mine[0]["timeout"] >= 15
+
+    def fires(path):
+        return hook_registry.can_fire(mine[0], json.dumps({"tool_name": "Glob", "tool_input": {"path": path}}).encode(), tool_name="Glob")
+
+    for path in ("world/", "meta/", "/opt/p/world/knowledge", "world/**"):
+        assert fires(path), path
+    for path in ("agents/alpha/", "/opt/p/core/", "notworld/", "metadata/"):
         assert not fires(path), path
 
 

@@ -1782,7 +1782,9 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     # done is the body log's word, and a proven done (a read and two writes) needs the long call too
     assert "--body-entry <logId>:<seq> <id> done" in text and "never `done`" in text
     assert "Give every record call a 600000 ms Bash timeout." in text
-    assert len(text.encode("utf-8")) < 6656, "the skill is re-delivered whole at every refused turn end"
+    # 6656 until , which added the kept-line rule (~0.5 KB, one more sentence per refused turn end);
+    # 7168 until , which added the consolidate row and the recall and reflect asks (~0.2 KB)
+    assert len(text.encode("utf-8")) < 7424, "the skill is re-delivered whole at every refused turn end"
 
 
 def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
@@ -2220,7 +2222,7 @@ def test_a_proven_done_reads_the_entry_writes_the_evidence_then_closes(mind, bod
         "character-record: done (outcome_note (proof rowan-1.a:7), complete-by): reached the river")
     assert _row(capsys) == {"recorded": "done", "goal_id": "g-001-01", "source": "world",
                             "wrote": "outcome_note (proof rowan-1.a:7), complete-by", "proof": "rowan-1.a:7",
-                            "diary": True}
+                            "reflect": cl._reflect_ask("done", "rowan-1.a:7"), "diary": True}
 
 
 def test_the_evidence_row_passes_the_counter_and_the_real_gate(mind, body):
@@ -2779,7 +2781,7 @@ def _bind(tmp_path, unit, record):
 
 def test_a_kept_line_goes_to_the_reasoning_bank_and_the_journal_then_one_diary_line(mind, keep, capsys, tmp_path):
     _bind(tmp_path, "rowan-1", {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"})
-    assert cl.main(["learn", "--", "I knocked  at the mill\nand it was opened "]) == 0
+    assert cl.main(["learn", "--not-an-act", "--", "I knocked  at the mill\nand it was opened "]) == 0
     bank, journal, diary_call = keep.seen
     assert (bank.name, bank.args) == (BANK, [])
     assert json.loads(bank.text) == {
@@ -2796,7 +2798,7 @@ def test_a_kept_line_goes_to_the_reasoning_bank_and_the_journal_then_one_diary_l
 
 
 def test_every_script_a_kept_line_runs_is_bounded_and_the_budget_is_the_conventions(mind, keep):
-    assert cl.learn(LINE) == 0
+    assert cl.learn(LINE, not_an_act=True) == 0
     bank, journal, diary_call = keep.seen
     for write in (bank, journal):
         assert write.timeout == cl.WRITE_TIMEOUT_S and int(write.env["RT_CURL_TIMEOUT"]) == cl.RECORD_CURL_TIMEOUT_S
@@ -2804,6 +2806,71 @@ def test_every_script_a_kept_line_runs_is_bounded_and_the_budget_is_the_conventi
     write, line = cl.WRITE_TIMEOUT_S, cl.DIARY_TIMEOUT_S
     text = (REPO / "core" / "config" / "conventions" / "character-loop.md").read_text(encoding="utf-8")
     assert f"A kept line is {write} + {write} + {line} = {2 * write + line} s." in text and 2 * write + line <= 600
+
+
+# a kept line about an act cites the body-log entry that measured it ()
+
+def _entry_read(monkeypatch, answer):
+    """cl._read_entry faked: it returns `answer`, or raises it when it is an exception."""
+    def fake(log_id, seq):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(cl, "_read_entry", fake)
+
+
+def test_a_line_about_an_act_with_no_citation_and_no_not_an_act_is_refused_and_nothing_is_kept(mind, keep, capsys):
+    assert cl.learn(LINE) == cl.RC_NO_PROOF
+    row = _row(capsys)
+    assert (row["recorded"], row["state"]) == (False, "no-proof")
+    assert "--body-entry" in row["detail"] and "--not-an-act" in row["detail"]
+    assert keep.seen == []
+
+
+def test_a_line_that_cites_the_goal_entry_that_measured_the_act_is_kept_with_the_citation(mind, keep, monkeypatch):
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7") == 0
+    assert json.loads(keep.seen[0].text)["content"] == f"{LINE} [rowan-1.a:7]"
+    assert json.loads(keep.seen[0].text)["title"] == f"{LINE} [rowan-1.a:7]"
+
+
+@pytest.mark.parametrize("entry, why", [
+    (dict(ENTRY, kind="rung"), "'rung' entry"),
+    (dict(ENTRY, origin="operator"), "origin 'operator'"),
+    ({k: v for k, v in ENTRY.items() if k != "origin"}, "origin None"),
+    (cl._NoProof("seq 7 is no longer in the body log rowan-1.a"), "no longer in the body log"),
+], ids=["not a goal entry", "not the Mind's own", "no origin", "evicted"])
+def test_a_citation_that_is_not_a_goal_entry_of_the_minds_own_keeps_nothing(mind, keep, monkeypatch, capsys, entry, why):
+    _entry_read(monkeypatch, entry)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    assert why in _row(capsys)["detail"]
+    assert keep.seen == []
+
+
+def test_a_malformed_citation_keeps_nothing(mind, keep, capsys):
+    assert cl.learn(LINE, body_entry="seven") == cl.RC_NO_PROOF
+    assert "is not <logId>:<seq>" in _row(capsys)["detail"]
+    assert keep.seen == []
+
+
+def test_the_citation_fits_the_line_budget_and_the_line_is_cut_before_it(mind, keep, monkeypatch):
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn("x" * 500, body_entry="rowan-1.a:7") == 0
+    kept = json.loads(keep.seen[0].text)["content"]
+    assert len(kept) == cl.LEARN_MAX_CHARS and kept.endswith("\u2026 [rowan-1.a:7]")
+
+
+def test_the_two_flags_exclude_each_other(mind, keep):
+    with pytest.raises(SystemExit):
+        cl.main(["learn", "--body-entry", "rowan-1.a:7", "--not-an-act", "--", LINE])
+    assert keep.seen == []
+
+
+def test_the_wrapper_reads_the_learn_flags_before_the_line(tmp_path):
+    lines = _run_wrapper(_msys_shell(tmp_path), "character-record.sh", "--learn", "--body-entry", "rowan-1.a:7",
+                         "/mill -- it opens")
+    assert [ln for ln in lines if ln.startswith("ARG=")] == [
+        "ARG=learn", "ARG=--body-entry", "ARG=rowan-1.a:7", "ARG=--", "ARG=/mill -- it opens"]
 
 
 NOT_INDEXED = f"[journal-append] WARN: journal index add failed for session 1: no daemon\n{JOURNAL_SAID}"
@@ -2829,7 +2896,7 @@ def test_a_half_that_did_not_report_success_is_unknown_and_the_row_names_the_hal
     """Each write is sent whatever became of the other. journal-append.sh exits 0 over an entry it skipped and over
     an index record that did not land, so its exit code alone is not success."""
     keep.answers.update(answers)
-    assert cl.learn(LINE) == cl.RC_UNKNOWN
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_UNKNOWN
     row = _row(capsys)
     assert set(row) == {"recorded", "state", "wrote", "detail"}
     assert (row["recorded"], row["state"], row["wrote"]) == (False, "unknown", wrote)
@@ -2839,7 +2906,7 @@ def test_a_half_that_did_not_report_success_is_unknown_and_the_row_names_the_hal
 
 def test_a_line_neither_writer_could_start_on_is_not_sent(mind, keep, capsys):
     keep.answers.update({BANK: OSError("no bash"), JOURNAL: OSError("no bash")})
-    assert cl.learn(LINE) == cl.RC_NOT_SENT
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_NOT_SENT
     row = _row(capsys)
     assert (row["recorded"], row["state"]) == (False, "not-sent") and row["detail"].count("could not be started") == 2
     assert DIARY not in [c.name for c in keep.seen]
@@ -2849,7 +2916,7 @@ def test_a_line_neither_writer_could_start_on_is_not_sent(mind, keep, capsys):
                          ids=["the diary fails", "the diary cannot start"])
 def test_a_kept_line_whose_diary_line_is_missing_says_so(mind, keep, capsys, answer, why):
     keep.answers[DIARY] = answer
-    assert cl.learn(LINE) == cl.RC_DIARY_MISSING
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_DIARY_MISSING
     row = _row(capsys)
     assert why in row.pop("detail")
     assert row == {"recorded": "learn", "state": "diary-missing", "wrote": "reasoning bank rb-7, journal",
@@ -2862,7 +2929,7 @@ def test_a_kept_line_whose_diary_line_is_missing_says_so(mind, keep, capsys, ans
 ])
 def test_a_line_the_bank_already_holds_is_kept_already_and_still_goes_in_the_journal(mind, keep, capsys, said, wrote):
     keep.answers[BANK] = (1, said)
-    assert cl.learn(LINE) == 0
+    assert cl.learn(LINE, not_an_act=True) == 0
     assert _row(capsys) == {"recorded": "learn", "wrote": wrote, "diary": True}
     assert [c.name for c in keep.seen] == [BANK, JOURNAL, DIARY]
 
@@ -2877,7 +2944,7 @@ def test_no_line_sends_nothing(mind, keep, capsys, argv):
 
 def test_with_no_agent_bound_no_line_is_kept(mind, keep, capsys, monkeypatch):
     monkeypatch.setattr(cl, "AGENT_DIR", None)
-    assert cl.main(["learn", "--", LINE]) == cl.RC_NOT_SENT
+    assert cl.main(["learn", "--not-an-act", "--", LINE]) == cl.RC_NOT_SENT
     row = _row(capsys)
     assert row["state"] == "not-sent" and "no agent is bound" in row["detail"] and keep.seen == []
 
@@ -2890,7 +2957,7 @@ def test_with_no_agent_bound_no_line_is_kept(mind, keep, capsys, monkeypatch):
     (["-1 is", "what", "I", "got"], "-1 is what I got"),
 ], ids=["long", "at the cap", "one over", "a lone surrogate", "several words, the first with a dash"])
 def test_the_line_is_one_line_of_at_most_two_hundred_characters(mind, keep, words, kept):
-    assert cl.main(["learn", "--", *words]) == 0
+    assert cl.main(["learn", "--not-an-act", "--", *words]) == 0
     bank, journal, _ = keep.seen
     assert json.loads(bank.text)["title"] == kept and len(kept) <= cl.LEARN_MAX_CHARS
     assert journal.args[journal.args.index("--summary") + 1] == kept
@@ -2909,7 +2976,7 @@ def test_a_kept_line_names_the_environment_of_the_newest_body_when_the_workspace
                                                                                         environment):
     for unit, record in bodies.items():
         _bind(tmp_path, unit, record)
-    assert cl.learn(LINE) == 0
+    assert cl.learn(LINE, not_an_act=True) == 0
     assert json.loads(keep.seen[0].text).get("environment") == environment
 
 
@@ -2924,7 +2991,7 @@ def test_a_runs_kept_lines_share_one_journal_record_and_the_next_run_takes_its_o
 
     def number():
         keep.seen.clear()
-        cl.learn(LINE)
+        cl.learn(LINE, not_an_act=True)
         args = keep.seen[1].args
         return args[args.index("--session") + 1]
 
@@ -2947,7 +3014,7 @@ def test_a_runs_kept_lines_share_one_journal_record_and_the_next_run_takes_its_o
 
 def test_a_journal_index_that_cannot_be_read_still_keeps_the_line(mind, keep, capsys):
     (mind["agent"] / "journal.jsonl").mkdir()
-    assert cl.learn(LINE) == 0
+    assert cl.learn(LINE, not_an_act=True) == 0
     assert "--session" not in keep.seen[1].args
 
 
@@ -2963,7 +3030,7 @@ def test_a_line_reaches_both_writers_unchanged_through_real_bash(mind, tmp_path,
     monkeypatch.setattr(cl, "SCRIPTS", scripts)
     monkeypatch.setattr(cl, "_run", REAL_RUN)
     line = "/the mill: it's $HOME & more ☃"
-    assert cl.learn(line) == 0
+    assert cl.learn(line, not_an_act=True) == 0
     assert _row(capsys)["wrote"] == "reasoning bank rb-7, journal"
     assert json.loads((got / "bank").read_text(encoding="utf-8"))["title"] == line
     assert line in (got / "journal").read_text(encoding="utf-8").splitlines()
@@ -3056,7 +3123,7 @@ def test_a_reasoning_bank_that_cannot_be_read_never_stops_iteration_one(mind, ke
 def test_what_learn_writes_is_what_first_shows(mind, keep, capsys, tmp_path):
     """The two ends of the step agree: the record learn sends, with the daemon's date on it, is a line first shows."""
     _bind(tmp_path, "rowan-1", {"environmentKey": "glade-7", "boundAt": "2026-11-14T11:30:00Z"})
-    assert cl.learn(LINE) == 0
+    assert cl.learn(LINE, not_an_act=True) == 0
     _bank(mind, {**json.loads(keep.seen[0].text), "created": "2026-11-14T12:00:00"})
     assert _kept_rows(_first(capsys)) == [f"- 2026-11-14, in this world: {LINE}"]
 
@@ -3079,12 +3146,23 @@ def test_the_skill_asks_for_one_kept_line_and_never_for_someone_elses_words():
     row = next(ln for ln in text.splitlines() if ln.startswith("| `learn` |"))
     assert "or nothing if nothing is worth keeping" in row and row.endswith("Then run character-next.sh again. |")
     light = " ".join(text.split("## Keep it light", 1)[1].split("## ", 1)[0].split())
-    assert 'bash core/scripts/character-record.sh --learn "<one line>"' in light
+    assert 'bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"' in light
+    assert "A line that is not about an act says `--not-an-act` in its place" in light
     assert "one thing YOU did and what came of it, that you would want to know next time" in light
     assert ("Never the text of a perception, never what someone said, never a whisper, and no player's or visitor's "
             "name: others may read your journal") in light
     assert "`.claude/rules/perception-reaction.md` rules 5 and 7" in light
     assert "encoding passes" not in light  # what it said before, which the line to keep contradicts
+
+
+def test_the_rule_is_in_the_skill_and_in_the_convention_as_g_391_65_words_it():
+    rule = ("An embodied character writes to its store only from a measurement of its own act: the vessel's body-log "
+            "goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. "
+            "The character's encoding loop is the kept line, and a kept line about an act cites the entry that "
+            "measured it.")
+    for path in ((".claude", "skills", "character-loop", "SKILL.md"), ("core", "config", "conventions",
+                                                                        "character-loop.md")):
+        assert rule in " ".join((REPO.joinpath(*path)).read_text(encoding="utf-8").split())
 
 
 def test_the_convention_and_the_rationale_give_the_learn_row_its_times_and_its_reasons():
@@ -3098,3 +3176,229 @@ def test_the_convention_and_the_rationale_give_the_learn_row_its_times_and_its_r
     heading = re.search(r'rationale: "(Why the loop asks for[^"]*)"',
                         (SCRIPT_DIR / "character-loop.py").read_text(encoding="utf-8")).group(1)
     assert f"\n## {heading}\n" in rationale
+
+
+# --- the recall step: kept lines that fit the moment () ----------------------------------
+
+def _woke(capsys, monkeypatch):
+    """decide() with nothing due, so the wait runs and the fake sleep reports rc 2 (woke)."""
+    monkeypatch.setattr(cl.subprocess, "run", lambda argv, env=None, **kw: subprocess.CompletedProcess(argv, 2))
+    rc = cl.decide(False)
+    return rc, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def test_the_goal_row_carries_the_kept_lines_that_fit_its_title(mind, capsys, tmp_path):
+    """The row a goal pick answers with carries the kept lines that share a token with the goal's title or id,
+    relevance first, at most RECALL_MAX_LINES; a goal that fits nothing recalls nothing (no `recall` key)."""
+    _queue(mind["world"] / "aspirations.jsonl",
+           [_goal("g-001-01", title="Water the glade pump before the next leg"),
+            _goal("g-002-02", title="Read the owner's letter")])
+    _bank(mind, {"title": "the pump jams when the glade is dry", "created": "2026-11-10"},
+          {"title": "the owner's letter names the credit ceiling", "created": "2026-11-11"},
+          {"title": "a line about nothing that fits", "created": "2026-11-12"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    recall = doc["recall"]
+    assert [r["line"] for r in recall] == ["the pump jams when the glade is dry"]
+    assert recall[0]["at"] == "2026-11-10" and recall[0]["score"] >= 2
+
+
+def test_the_goal_row_carries_no_recall_when_the_goal_fits_nothing(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="Water the glade pump")])
+    _bank(mind, {"title": "the owner's letter names the credit ceiling", "created": "2026-11-11"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal" and "recall" not in doc
+
+
+def test_the_goal_row_carries_at_most_three_lines_newest_first_on_a_tie(mind, capsys):
+    """Three lines share the goal's tokens equally: the cap is RECALL_MAX_LINES and the tie breaks newest first."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="pump glade dry")])
+    _bank(mind, {"title": "pump one", "created": "2026-11-10"},
+          {"title": "pump two", "created": "2026-11-11"},
+          {"title": "pump three", "created": "2026-11-12"},
+          {"title": "pump four", "created": "2026-11-13"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and len(doc["recall"]) == cl.RECALL_MAX_LINES
+    assert [r["line"] for r in doc["recall"]] == ["pump four", "pump three", "pump two"]
+
+
+def test_the_goal_row_puts_the_best_fit_first_however_old_it_is(mind, capsys):
+    """Relevance, not date: the line sharing the most tokens comes first even when it is the oldest, and the cap
+    drops the weakest fits, never the best one."""
+    _queue(mind["world"] / "aspirations.jsonl",
+           [_goal("g-001-01", title="Water the glade pump before the next leg")])
+    _bank(mind, {"title": "water the glade pump before dawn", "created": "2026-11-01"},
+          {"title": "the glade pump sticks", "created": "2026-11-02"},
+          {"title": "pump noise", "created": "2026-11-03"},
+          {"title": "leg warmup", "created": "2026-11-04"})
+    rc, doc = _decide(capsys)
+    assert rc == 0
+    assert [(r["line"], r["score"]) for r in doc["recall"]] == [
+        ("water the glade pump before dawn", 4), ("the glade pump sticks", 2), ("leg warmup", 1)]
+
+
+def test_the_woke_row_carries_the_newest_kept_lines(mind, capsys, monkeypatch):
+    """A wake carries the newest kept lines (the call cannot see what was delivered, so the Mind picks)."""
+    _bank(mind, {"title": "older line", "created": "2026-11-10"},
+          {"title": "newest line", "created": "2026-11-13"},
+          {"title": "middle line", "created": "2026-11-12"})
+    rc, doc = _woke(capsys, monkeypatch)
+    assert rc == 0 and doc["next"] == "woke"
+    assert [r["line"] for r in doc["recall"]] == ["newest line", "middle line", "older line"]
+
+
+def test_the_woke_row_carries_no_recall_when_no_line_is_kept(mind, capsys, monkeypatch):
+    _bank(mind, {"title": "retired", "status": "retired", "created": "2026-11-10"})
+    rc, doc = _woke(capsys, monkeypatch)
+    assert rc == 0 and doc["next"] == "woke" and "recall" not in doc
+
+
+def test_a_recall_that_cannot_be_read_never_stops_the_row(mind, capsys, monkeypatch):
+    """A bank that cannot be read is said on stderr; the row prints without the `recall` field and the loop
+    continues (fail-open: recall is a service to the row, never a gate on it)."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="Water the glade pump")])
+    def broken():
+        raise ValueError("the bank is broken")
+    monkeypatch.setattr(cl, "_kept_records", broken)
+    rc = cl.decide(True)
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out.strip().splitlines()[-1])
+    assert rc == 0 and doc["next"] == "goal" and "recall" not in doc
+    assert "the recall lines could not be read" in captured.err
+
+
+def test_recall_tokens_drop_stop_words_and_one_character_tokens():
+    """The token scorer ignores common English words and single characters, so a line about the channel's own
+    mechanics does not recall itself onto every goal."""
+    tokens = cl._recall_tokens("The pump is in the glade, and the owner will read it.")
+    assert tokens == {"pump", "glade", "owner", "read"}
+    assert cl._recall_tokens("a b c x") == set()  # all one-character or stop
+
+
+# --- reflecting on what the body measured, and keeping lessons for good () ----------------
+
+CITED = "the lever at the mill opens the sluice [rowan-1.a:7]"
+
+
+def _tree(mind, **nodes):
+    """The Mind's knowledge tree, its nodes by key (JSON is YAML)."""
+    path = mind["world"] / "knowledge" / "tree" / "_tree.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"nodes": nodes}), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def tree_writes(mind, monkeypatch):
+    """cl._run faked: tree-add-child-node.sh adds its node to the tmp tree, and the diary line lands."""
+    seen = []
+    tree = _tree(mind, root={"parent": None}, execution={"parent": "root", "file": "world/knowledge/tree/execution.md"})
+
+    def fake(argv, timeout, text=None, env=None, cwd=None):
+        seen.append((argv, text))
+        if Path(argv[1]).name == "tree-add-child-node.sh":
+            value = lambda flag: argv[argv.index(flag) + 1]
+            data = json.loads(tree.read_text(encoding="utf-8"))
+            data["nodes"][value("--key")] = {"parent": value("--parent"), "summary": value("--summary"),
+                                             "file": f"world/knowledge/tree/{value('--key')}.md"}
+            tree.write_text(json.dumps(data), encoding="utf-8")
+        return 0, "ok"
+
+    monkeypatch.setattr(cl, "_run", fake)
+    return seen
+
+
+def _adds(seen):
+    return [(a[a.index("--parent") + 1], a[a.index("--key") + 1], a[a.index("--summary") + 1], text)
+            for a, text in seen if Path(a[1]).name == "tree-add-child-node.sh"]
+
+
+def test_a_measured_outcome_asks_the_mind_to_reflect_and_nothing_else_does():
+    assert "--learn --body-entry rowan-1.a:7 " in cl._reflect_ask("done", "rowan-1.a:7")
+    assert "--learn --body-entry <logId>:<seq> " in cl._reflect_ask("failed", None)
+    assert cl._reflect_ask("sent", None) is None
+    assert cl._reflect_ask("done", None) is None  # a done no body entry backs measured nothing
+
+
+def test_an_idle_loop_offers_the_cited_lines_once_a_run_and_never_twice(mind, capsys):
+    """Nothing due: the lines that cite the entry that measured them are offered to be kept for good, once a run,
+    and an offered line is not offered again in a later run (the rest fade)."""
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"},
+          {"id": "rb-2", "title": "how a wake arrives", "created": "2026-11-11"})
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 0 and doc["next"] == "consolidate"
+    assert doc["lines"] == [{"id": "rb-1", "at": "2026-11-10", "line": CITED}]
+    assert "character-record.sh --promote <id>" in doc["do"]
+    assert _decide(capsys)[1]["next"] == "wait"
+    state = mind["agent"] / "session" / "agent-state"
+    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 3600))  # the next run
+    assert _decide(capsys)[1]["next"] == "wait"
+    _bank(mind, {"id": "rb-3", "title": "the ford floods at dusk [rowan-2.a:4]", "created": "2026-11-12"})
+    assert [line["id"] for line in _decide(capsys)[1]["lines"]] == ["rb-3"]
+
+
+def test_a_due_goal_comes_before_consolidating(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01")])
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    assert _decide(capsys)[1]["next"] == "goal"
+
+
+def test_promote_keeps_each_cited_line_as_one_lesson_node(mind, tree_writes, capsys):
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "environment": "env-a"})
+    assert cl.promote(["rb-1", "rb-1"]) == 0
+    assert _row(capsys) == {"recorded": "promote", "diary": True, "promoted": [
+        {"id": "rb-1", "node": "lesson-rb-1", "file": "world/knowledge/tree/lesson-rb-1.md"}]}
+    first, second = _adds(tree_writes)
+    assert first[:2] == ("execution", "lived-lessons")
+    assert second[:3] == ("lived-lessons", "lesson-rb-1", CITED) and "env-a" in second[3]
+    assert cl.promote(["rb-1"]) == 0  # already kept for good: nothing is written twice
+    assert len(_adds(tree_writes)) == 2
+
+
+def test_promote_refuses_a_line_that_cites_no_entry_and_writes_nothing(mind, tree_writes, capsys):
+    _bank(mind, {"id": "rb-2", "title": "how a wake arrives", "created": "2026-11-11"})
+    assert cl.promote(["rb-2", "rb-9"]) == cl.RC_NOT_SENT
+    row = _row(capsys)
+    assert row["state"] == "not-sent" and [r["id"] for r in row["refused"]] == ["rb-2", "rb-9"]
+    assert tree_writes == []
+
+
+def test_promote_that_cannot_write_the_node_says_unknown(mind, capsys, monkeypatch):
+    _tree(mind, execution={"parent": "root"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None: (1, "parent locked"))
+    assert cl.promote(["rb-1"]) == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert row["state"] == "unknown" and "parent locked" in row["detail"]
+
+
+def test_the_goal_row_recalls_a_lesson_from_the_tree_once(mind, capsys):
+    """Tree knowledge that fits comes back with the kept lines: a lesson both kept and in the tree shows once, named
+    by its node, and a node outside the lessons branch is not recalled."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="opens the mill sluice")])
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    frost = "the sluice sticks in frost [rowan-0.a:3]"
+    _tree(mind, **{"lived-lessons": {"parent": "execution"},
+                   "lesson-rb-1": {"parent": "lived-lessons", "summary": CITED},
+                   "lesson-rb-0": {"parent": "lived-lessons", "summary": frost, "last_updated": "2026-11-01"},
+                   "elsewhere": {"parent": "execution", "summary": "opens the mill sluice"}})
+    rc, doc = _decide(capsys)
+    assert rc == 0
+    assert [(r["line"], r.get("node"), r["score"]) for r in doc["recall"]] == [
+        (CITED, "lesson-rb-1", 3), (frost, "lesson-rb-0", 1)]
+
+
+def test_a_tree_that_cannot_be_read_still_recalls_the_kept_lines(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="opens the mill sluice")])
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    _tree(mind).write_text("nodes: [", encoding="utf-8")
+    assert cl.decide(True) == 0
+    out = capsys.readouterr()
+    assert [r["line"] for r in json.loads(out.out.strip().splitlines()[-1])["recall"]] == [CITED]
+    assert "the lessons in the tree could not be read" in out.err
+
+
+def test_the_skill_and_the_convention_give_the_consolidate_row():
+    for path in (REPO / ".claude" / "skills" / "character-loop" / "SKILL.md",
+                 REPO / "core" / "config" / "conventions" / "character-loop.md"):
+        assert any(ln.startswith("| `consolidate` |") for ln in path.read_text(encoding="utf-8").splitlines()), path

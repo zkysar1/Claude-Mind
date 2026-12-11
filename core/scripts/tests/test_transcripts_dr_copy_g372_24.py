@@ -184,6 +184,14 @@ def test_report_always_names_the_mode(copier, monkeypatch):
 
 # --- the DR lane -------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_transcript_store(monkeypatch):
+    """run() reads TRANSCRIPT_S3_* from the process env (); a box that
+    sets them must not steer the tests that do not ask for them."""
+    monkeypatch.delenv("TRANSCRIPT_S3_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("TRANSCRIPT_S3_BUCKET", raising=False)
+
+
 @pytest.fixture(scope="module")
 def dr():
     if str(SCRIPT_DIR) not in sys.path:
@@ -258,6 +266,66 @@ def test_pinned_run_pins_the_size_mode_and_the_regional_dest(dr, monkeypatch):
     assert argv[argv.index("--prefix") + 1] == "ayoai-mind/transcripts/"
 
 
+_PINNED = {**_BASE, "mode": "pinned", "endpoint": "aws-regional", "bucket": "dr-bucket",
+           "reason": "r"}
+_TX = {"TRANSCRIPT_S3_ENDPOINT_URL": "http://100.64.0.8:9100",
+       "TRANSCRIPT_S3_BUCKET": "tx-bucket"}
+
+
+def _pin_live(monkeypatch, extra):
+    monkeypatch.setenv("STORAGE_S3_ENDPOINT_URL", "http://100.64.0.8:9000")
+    monkeypatch.setenv("STORAGE_S3_BUCKET", "live-bucket")
+    for k, v in extra.items():
+        monkeypatch.setenv(k, v)
+
+
+def test_a_transcript_store_of_its_own_is_the_copy_source(dr, monkeypatch):
+    """Once the archive has a store of its own the live bucket stops growing, so a
+    copy that kept reading it would find nothing new and still say ok."""
+    import cold_snapshot
+    monkeypatch.setattr(cold_snapshot, "resolve_cold_target", lambda _e: dict(_PINNED))
+    _pin_live(monkeypatch, _TX)
+    monkeypatch.setattr(dr, "_resolve_prefix", lambda: "ayoai-mind/transcripts/")
+    seen = {}
+
+    def _fake_run(argv, **_kw):
+        seen["argv"] = argv
+        return types.SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(
+            {"copied": 1, "skipped_already_present": 0, "failed": 0, "scanned": 1}))
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    out = dr.run(False, 4, 60)
+    assert out["verdict"] == "ok" and out["source"]["mode"] == "dedicated"
+    argv = seen["argv"]
+    assert argv[argv.index("--bucket") + 1] == "tx-bucket"
+    assert argv[argv.index("--source-endpoint") + 1] == "http://100.64.0.8:9100"
+    assert argv[argv.index("--dest-bucket") + 1] == "dr-bucket"
+    assert argv[argv.index("--dest-endpoint") + 1] == ""
+    assert argv[argv.index("--multipart-compare") + 1] == "size"
+
+
+@pytest.mark.parametrize("target,extra,expected", [
+    (_PINNED, {"TRANSCRIPT_S3_BUCKET": "tx-bucket"}, "refused-transcript-store"),
+    (_PINNED, {"TRANSCRIPT_S3_ENDPOINT_URL": "http://100.64.0.8:9100"},
+     "refused-transcript-store"),
+    (_PINNED, {"TRANSCRIPT_S3_ENDPOINT_URL": "http://100.64.0.8:9000",
+               "TRANSCRIPT_S3_BUCKET": "live-bucket"}, "refused-transcript-store"),
+    ({**_BASE, "mode": "live", "endpoint": "aws-regional", "bucket": "b", "reason": "r"},
+     _TX, "refused-no-dr-target"),
+    ({**_PINNED, "endpoint": "http://100.64.0.8:9100"}, _TX, "refused-colocated"),
+])
+def test_a_transcript_store_the_lane_cannot_use_never_transfers(dr, monkeypatch, target,
+                                                              extra, expected):
+    import cold_snapshot
+    monkeypatch.setattr(cold_snapshot, "resolve_cold_target", lambda _e: dict(target))
+    _pin_live(monkeypatch, extra)
+
+    def _boom(*_a, **_k):
+        raise AssertionError("the copier must not run")
+    monkeypatch.setattr(subprocess, "run", _boom)
+    assert dr.run(False, 4, 60)["verdict"] == expected
+
+
 def test_a_failed_copy_is_a_failed_verdict(dr, monkeypatch):
     import cold_snapshot
     monkeypatch.setattr(cold_snapshot, "resolve_cold_target", lambda _e: {
@@ -285,6 +353,7 @@ def test_the_transcripts_leg_never_raises(tick, monkeypatch):
 @pytest.mark.parametrize("verdict,ok", [
     ("ok", True), ("skipped-local-backend", True), ("skipped-live-is-dr", True),
     ("failed", False), ("refused-colocated", False),
+    ("refused-transcript-store", False), ("refused-no-dr-target", False),
 ])
 def test_leg_ok_classification(tick, monkeypatch, verdict, ok):
     monkeypatch.setattr(tick.subprocess, "run", lambda *a, **k: types.SimpleNamespace(

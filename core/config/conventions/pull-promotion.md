@@ -90,6 +90,22 @@ downstream's installed gate flagged 12 of the 50.
   `bash core/scripts/promotion-plan-triage.sh` and record a decision in the
   registry (§a). Never adopt past an unresolved exit 2.
 
+**Import closure (g-393-20).** The plan also asks whether the copy would break a file at import, which a
+file-by-file diff cannot see: a copied `.py` that imports, at module level, a module or name the target
+will not hold after the copy dies when any consumer loads it. The check is the preflight's
+`--import-closure` option (`core/scripts/promotion_import_closure.py`). `framework_pull.py --plan` passes
+it on every preflight call and reports it as the plan step `import-closure`: an unresolved import, a copied
+`.py` that does not parse, or a preflight that returns no result puts `import-closure` in the plan's
+`blockers`. A by-hand preflight run adds `--import-closure` to the command above and exits 2 on a failure.
+
+Its `kept_paths` input is the `--kept REL` list: the paths of the registry's `keep-prod-ahead` rows (§a)
+that the adopt will re-graft, which the check reads at the TARGET's version. A row for a path the preflight
+did not flag is not re-grafted, so the plan runs the check again with the grafts alone. A failure names the
+file, the line and the provider (`[kept by a keep-prod-ahead row]` marks a provider the target keeps). The
+remedy is to take the provider in the same copy, or to reconcile the kept file so it carries the name the
+importer needs. Imports inside a function or a `try` block (`advisory_lazy_imports` in `--json`) degrade by
+design and never fail the check.
+
 Deployment divergence is **PERMANENT by design, not transitional** — downstream
 Minds legitimately carry their own gates, env names, and a domain-adapted
 `CLAUDE.md`. "Target is ahead" is therefore an expected steady state, not a

@@ -241,6 +241,45 @@ def test_protected_top_fails_open_to_no_yield(capsys):
     assert "protected_top unreadable" in capsys.readouterr().err
 
 
+# --- a HIGH goal in a strategic_focus lane also stops the streak () ---------
+FOCUS = ({"asp-901", "asp-902"}, {"asp-902": {"critical"}})
+
+
+def focus_goal(**kw):
+    base = {"id": "g-901-05", "asp_id": "asp-901", "priority": "HIGH",
+            "executable_by_role": None, "intended_agent": "bravo"}
+    base.update(kw)
+    return base
+
+
+def test_protected_top_qualifies_a_high_goal_the_focus_directive_covers(monkeypatch):
+    monkeypatch.setattr(arl, "_read_focus", lambda: FOCUS, raising=False)
+
+    def prot(rec, away=never_routed):
+        return arl.protected_top(rec, "bravo", routes_away=away)
+    assert prot(focus_goal()) and prot(focus_goal(asp_id="asp-902", tags=["critical"]))
+    assert not prot(focus_goal(asp_id="asp-902", tags=["follow-on"]))  # scoped lane, no scope tag
+    assert not prot(focus_goal(asp_id="asp-903"))                      # not a focus lane
+    assert not prot(focus_goal(asp_id=None))
+    assert not prot(focus_goal(priority="MEDIUM"))
+    assert not prot(focus_goal(), away=lambda intended, agent: True)   # routed to a peer
+
+
+def test_no_focus_directive_leaves_the_reducer_only_rule(monkeypatch):
+    monkeypatch.setattr(arl, "_read_focus", lambda: (set(), {}), raising=False)
+    assert not arl.protected_top(focus_goal(), "bravo", routes_away=never_routed)
+    assert arl.protected_top(reducer_goal(), "alpha", routes_away=never_routed)
+
+
+def test_an_unreadable_focus_directive_falls_back_to_no_yield(monkeypatch, capsys):
+    def boom():
+        raise RuntimeError("team state unreadable")
+    monkeypatch.setattr(arl, "_read_focus", boom, raising=False)
+    assert arl.protected_top(reducer_goal(), "alpha", routes_away=never_routed)
+    assert arl.protected_top(focus_goal(), "bravo", routes_away=never_routed) is False
+    assert "protected_top unreadable" in capsys.readouterr().err
+
+
 def test_state_round_trip_and_resident_guard(tmp_path, capsys):
     agent_root = tmp_path / "alpha"
     path = agent_root / "session" / arl.STATE_FILE
@@ -275,6 +314,7 @@ def wire_main(monkeypatch, tmp_path, top_record, lane_goals=(LANE_GOAL,)):
 
     monkeypatch.setattr(arl, "_query", fake_query)
     monkeypatch.setattr(arl, "_state_path", lambda agent: state)
+    monkeypatch.setattr(arl, "_read_focus", lambda: (set(), {}), raising=False)  # no live team state
     return state
 
 
@@ -351,6 +391,20 @@ def test_a_committed_yield_logs_one_diary_row_and_a_banner(monkeypatch, tmp_path
     assert (row["entry_type"], row["goal_id"]) == ("decision", "g-900-99")
     assert f"displaced {K} selections" in row["content"] and "g-900-01 stays due" in row["content"]
     assert "always-run lane yield" in err and "g-900-99" in err
+
+
+def test_measured_focus_lane_sequence_yields_at_selection_k_plus_one(monkeypatch, tmp_path,
+                                                                     capsys):
+    """2026-12-09: pins at 23:27, 00:37, 00:38 and 00:46 each displaced a HIGH focus-lane goal
+    the scorer ranked first, and only a reducer-only top could stop the streak. With the
+    focus clause the selection after the third pin yields."""
+    wire_main(monkeypatch, tmp_path, focus_goal(id="g-900-99", intended_agent="either"))
+    monkeypatch.setattr(arl, "_read_focus", lambda: FOCUS, raising=False)
+    calls = capture_diary(monkeypatch)
+    outs = [run_main(capsys, "--top", "g-900-99", "--advance") for _ in range(K + 1)]
+    assert [o["pin"] for o in outs] == ["g-900-01"] * K + [None]
+    assert outs[-1]["yield"] is True and outs[-1]["yield_to"] == "g-900-99"
+    assert len(calls) == 1 and "focus lane" in json.loads(calls[0][1])["content"]
 
 
 def test_a_plain_call_never_logs_or_writes_even_when_a_yield_is_due(monkeypatch, tmp_path,

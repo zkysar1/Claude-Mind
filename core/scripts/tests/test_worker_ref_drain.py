@@ -140,6 +140,12 @@ def _carrier_by_sid(tmp_path, table, default="fresh-correct"):
 
 
 @pytest.fixture(autouse=True)
+def _hermetic_world(tmp_path_factory, monkeypatch):
+    """--drain --save keeps a receipt under the world store (): never the live one."""
+    monkeypatch.setenv("MIND_WORLD", str(tmp_path_factory.mktemp("hermetic-world")))
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_carrier_read(tmp_path_factory, monkeypatch):
     """Every retire candidate is now asked what the retire gate says, and the gate reads the
     heartbeat carrier from the store of record. No test here may read that store: every Body is
@@ -1175,3 +1181,129 @@ def test_a_missing_helper_is_a_fault_in_both_modes_not_pythons_exit_2(fx, tmp_pa
     shutil.copy(DRAIN_PY, stage / "worker_ref_drain.py")            # the control: with the helper beside it, it is reached
     r = _run([BASH, consume, "--repo", str(fx.work), "--landed", "--plan", plan])
     assert r.returncode == 2 and "REFUSED" in r.stderr
+
+
+# ---- prefix rows ( slice 1): the clean prefix of a STOP tip ---------------------------------
+
+def _chain(fx, sid, commits, when=DAY1):
+    """One ref carrying several commits, oldest first: [(subject, {path: text})] -> [sha]."""
+    env = {"GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when}
+    _git(fx.work, "checkout", "-q", "-b", "tmp-" + sid, "main")
+    shas = []
+    for subject, files in commits:
+        for rel, text in files.items():
+            p = Path(fx.work) / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+        _git(fx.work, "add", "-A")
+        _git(fx.work, "commit", "-q", "-m", subject, env=env)
+        shas.append(_git(fx.work, "rev-parse", "HEAD"))
+    _git(fx.work, "push", "-q", "origin", f"{shas[-1]}:refs/workers/alpha/{sid}")
+    _git(fx.work, "checkout", "-q", "main")
+    _git(fx.work, "branch", "-q", "-D", "tmp-" + sid)
+    return shas
+
+
+def _conflicting_chain(fx):
+    shas = _chain(fx, "sid-pre", [("g-1-1 clean work", {"docs/a.md": "a\n"}),
+                                  ("chore(alpha): churn", {"docs/churn.md": "c\n"}),
+                                  ("g-1-2 conflicting work", {"f.txt": "a\nTIP\nc\n"})])
+    fx.commit_main({"f.txt": "a\nMAIN\nc\n"})
+    return shas
+
+
+def test_stop_tip_on_conflict_gets_a_prefix_row_at_the_newest_clean_goal_commit(fx):
+    c1, _chore, _c3 = _conflicting_chain(fx)
+    plan = fx.plan()
+    t = _by_sid(plan)["sid-pre"]
+    assert t["verdict"] == "STOP" and _codes(t) == ["conflict"]   # the whole tip keeps its STOP
+    (row,) = plan["prefixes"]
+    assert row["status"] == "found" and row["prefix"] == c1 and row["goals"] == 1 and row["chores"] == 0
+    assert row["ready"].endswith("--merge %s --tip %s" % (t["ref"], c1)) and row["verdict"] == "MERGE"
+    assert row["paths_outside_agents"] == ["docs/a.md"] and row["ledger_paths"] == []
+
+
+def test_a_tip_that_already_merges_clean_has_no_prefix_row(fx):
+    fx.tip("sid-ok", {"docs/ok.md": "ok\n"})
+    plan = fx.plan()
+    assert _by_sid(plan)["sid-ok"]["verdict"] == "MERGE" and plan["prefixes"] == []
+
+
+def test_prefix_row_counts_the_chores_below_it(fx):
+    shas = _chain(fx, "sid-ch", [("chore(alpha): churn", {"docs/churn.md": "c\n"}),
+                                 ("g-2-1 clean work", {"docs/b.md": "b\n"}),
+                                 ("g-2-2 conflicting", {"f.txt": "a\nTIP\nc\n"})])
+    fx.commit_main({"f.txt": "a\nMAIN\nc\n"})
+    (row,) = fx.plan()["prefixes"]
+    assert row["prefix"] == shas[1] and row["goals"] == 1 and row["chores"] == 1
+
+
+def test_dirty_ledger_overlap_prefix_names_the_hold_route_and_each_non_queue_ledger(fx):
+    (sha,) = _chain(fx, "sid-led", [("g-3-1 ledger work", {"agents/alpha/changelog.jsonl": "{}\n",
+                                                           "agents/alpha/aspirations.jsonl": "{}\n",
+                                                           "docs/x.md": "x\n"})])
+    fx.commit_main({"agents/alpha/changelog.jsonl": "", "agents/alpha/aspirations.jsonl": ""}, "main ledgers")
+    _git(fx.work, "push", "-q", "origin", "main")
+    sha2 = _chain(fx, "sid-led2", [("g-3-2 ledger work", {"agents/alpha/changelog.jsonl": "{}\n",
+                                                          "agents/alpha/aspirations.jsonl": "{}\n",
+                                                          "docs/y.md": "y\n"})])[0]
+    (Path(fx.work) / "agents/alpha/changelog.jsonl").write_text("dirty\n")
+    plan = fx.plan()
+    t = _by_sid(plan)["sid-led2"]
+    assert t["verdict"] == "STOP" and "dirty-overlap" in _codes(t)
+    row = [r for r in plan["prefixes"] if r["ref"] == t["ref"]][0]
+    assert row["status"] == "found" and row["prefix"] == sha2
+    assert row["ledger_paths"] == ["agents/alpha/aspirations.jsonl", "agents/alpha/changelog.jsonl"]
+    assert row["hold_paths"] == ["agents/alpha/changelog.jsonl"]
+    assert row["ready"].endswith("--tip %s --hold --hold-path agents/alpha/changelog.jsonl" % sha2)
+    assert sha != sha2
+
+
+def test_prefix_row_turns_off_when_the_probe_is_broken(fx, monkeypatch):
+    _conflicting_chain(fx)
+    fx.fetch_workers()
+    t = {"ref": "refs/workers/alpha/sid-pre", "tip": _git(fx.work, "rev-parse", "refs/workers/alpha/sid-pre"), "retrack": 0}
+    ok = wrd.prefix_row(str(fx.work), t, "HEAD", [], "", set(), str(AUDIT_PY))
+    assert ok["status"] == "found"
+    monkeypatch.setattr(wrd, "parse_merge_tree_z", lambda rc, out: ("conflict", None, ["x"]))
+    broken = wrd.prefix_row(str(fx.work), t, "HEAD", [], "", set(), str(AUDIT_PY))
+    assert broken["status"] == "none" and broken["prefix"] is None
+
+
+def test_prefix_walk_past_the_cap_reads_unmeasured_never_skipped(fx):
+    _chain(fx, "sid-cap", [("g-4-1 clean", {"docs/a.md": "a\n"}),
+                           ("g-4-2 conflict", {"f.txt": "a\nTIP\nc\n"}),
+                           ("g-4-3 conflict again", {"f.txt": "a\nTIP2\nc\n"})])
+    fx.commit_main({"f.txt": "a\nMAIN\nc\n"})
+    fx.fetch_workers()
+    sha = _git(fx.work, "rev-parse", "refs/workers/alpha/sid-cap")
+    t = {"ref": "refs/workers/alpha/sid-cap", "tip": sha, "retrack": 0}
+    row = wrd.prefix_row(str(fx.work), t, "HEAD", [], "", set(), str(AUDIT_PY), cap=1)
+    assert row["status"] == "UNMEASURED" and row["walked"] == 1 and row["prefix"] is None
+
+
+def test_save_keeps_a_receipt_folder_with_the_plan_and_a_summary_naming_verdicts_and_reasons(fx, tmp_path):
+    _conflicting_chain(fx)
+    saved, world = tmp_path / "plan.json", tmp_path / "world"
+    r = _run([BASH, CONSUME.as_posix(), "--repo", str(fx.work), "--drain", "--save", str(saved)],
+             env={"MIND_WORLD": str(world)})
+    assert r.returncode == 0, r.stderr
+    assert "receipt kept:" in r.stderr
+    (stamp,) = (world / "audit-reports" / "carrier-drain").iterdir()
+    assert re.fullmatch(r"\d{8}T\d{6}Z", stamp.name)
+    kept = json.loads((stamp / "plan.json").read_text())
+    assert kept["tips"][0]["verdict"] == "STOP" and kept["prefixes"][0]["status"] == "found"
+    summary = (stamp / "summary.txt").read_text()
+    assert "STOP refs/workers/alpha/sid-pre" in summary and "conflict [STOP]" in summary and "prefix refs/workers/alpha/sid-pre" in summary
+
+
+def test_no_save_means_no_receipt_and_an_unwritable_root_does_not_fail_the_plan(fx, tmp_path):
+    fx.tip("sid-ok", {"docs/ok.md": "ok\n"})
+    world = tmp_path / "world"
+    r = _run([BASH, CONSUME.as_posix(), "--repo", str(fx.work), "--drain"], env={"MIND_WORLD": str(world)})
+    assert r.returncode == 0 and not (world / "audit-reports").exists()
+    blocker = tmp_path / "blocked"
+    blocker.write_text("a file where a folder must go\n")
+    r = _run([BASH, CONSUME.as_posix(), "--repo", str(fx.work), "--drain", "--save", str(tmp_path / "p.json")],
+             env={"MIND_WORLD": str(blocker)})
+    assert r.returncode == 0 and "receipt NOT KEPT" in r.stderr and (tmp_path / "p.json").exists()

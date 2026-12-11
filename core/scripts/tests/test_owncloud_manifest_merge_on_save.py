@@ -388,13 +388,16 @@ def _callers(path: Path, name: str) -> set:
 def test_no_bulk_writer_saves_the_manifest_wholesale():
     """A writer that saves the whole manifest erases every entry written since
     it loaded. No production path calls _save_manifest: the merge, the per-write
-    stamp and the version-identity adopt's re-stamp append the entries they
-    change to the journal, under the lock; only an append folds the journal into
-    the base; and every bulk writer goes through _commit_manifest."""
+    stamp and the adopt lanes' re-stamp append the entries they change to the
+    journal, under the lock; only an append folds the journal into the base; and
+    every bulk writer goes through _commit_manifest. The adopt re-stamp is
+    reached only from a lane that has proved the mirror holds nothing new."""
     for script in ("owncloud_sync.py", "owncloud_backend.py"):
         assert _callers(SCRIPTS / script, "_save_manifest") == set(), script
     assert _callers(SCRIPTS / "owncloud_sync.py", "_append_manifest_changes") == {
-        "_commit_manifest", "_version_identity_adopt"}
+        "_commit_manifest", "_adopt_over_mirror"}
+    assert _callers(SCRIPTS / "owncloud_sync.py", "_adopt_over_mirror") == {
+        "_version_identity_adopt", "_subsumed_queue_adopt"}
     assert _callers(SCRIPTS / "owncloud_backend.py", "_append_manifest_changes") == {
         "_stamp_manifest_baseline"}
     assert _callers(SCRIPTS / "owncloud_sync.py", "_fold_manifest_journal") == {

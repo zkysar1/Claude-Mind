@@ -406,6 +406,97 @@ def test_build_plan_blocks_on_dirty_incoming_intersection(repo_pair):
     assert report["proceed"] is False
 
 
+# ------------------------------------------- import closure in the plan ()
+
+def _commit_at(repo: Path, rel: str, body: str, msg: str, date: str):
+    f = repo / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(body, encoding="utf-8")
+    env = {**os.environ, "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "--no-verify", "-m", msg],
+                   capture_output=True, check=True, env=env)
+
+
+def _closure_pair(root: Path, target_sib):
+    """Source v1.1.0 adds sib.py (defines thing) and a.py (imports thing from it). The target holds a
+    NEWER commit of an older sib.py that lacks the name (target_sib), or no sib.py at all (None)."""
+    source = _init_repo(root / "source")
+    _commit_at(source, "CLAUDE.md", "v1\n", "init", "2025-01-01T00:00:00")
+    _git(source, "tag", "-a", "v1.0.0", "-m", "r1")
+    _commit_at(source, "core/scripts/sib.py", "thing = 1\n", "add sib", "2025-01-02T00:00:00")
+    _commit_at(source, "core/scripts/a.py", "from sib import thing\n", "add a", "2025-01-03T00:00:00")
+    _git(source, "tag", "-a", "v1.1.0", "-m", "r2")
+    target = _init_repo(root / "target")
+    _commit_at(target, "CLAUDE.md", "v1\n", "init", "2025-01-01T00:00:00")
+    if target_sib is not None:
+        _commit_at(target, "core/scripts/sib.py", target_sib, "prod sib", "2025-06-01T00:00:00")
+    world = target / "world"
+    world.mkdir()
+    (world / "installed-release.yaml").write_text(
+        fp.render_installed_release({"installed_tag": "v1.0.0"}), encoding="utf-8")
+    return source, target, world
+
+
+def _keep_row(world: Path, rel: str):
+    (world / "promotion-decisions.yaml").write_text(
+        f"decisions:\n  - path: {rel}\n    class: keep-prod-ahead\n    reason: prod-ahead\n", encoding="utf-8")
+
+
+def _plan(source, target, world):
+    return fp.build_plan(project_root=target, source_repo=source, agent="t",
+                         script_dir=SCRIPTS, world_dir=world, skip_quiesce=True)
+
+
+def _closure_step(report):
+    return next(s for s in report["steps"] if s["step"] == "import-closure")
+
+
+def test_build_plan_blocks_when_a_kept_provider_cannot_satisfy_a_copied_import(tmp_path):
+    source, target, world = _closure_pair(tmp_path, "other = 2\n")
+    _keep_row(world, "core/scripts/sib.py")
+    report = _plan(source, target, world)
+    assert report["proceed"] is False
+    assert "import-closure" in report["blockers"] and "unregistered-drift" not in report["blockers"]
+    row = _closure_step(report)
+    assert row["ok"] is False
+    assert any("core/scripts/a.py:1" in u and "core/scripts/sib.py" in u for u in row["unresolved"]), row
+
+
+def test_build_plan_reads_the_provider_from_the_source_when_no_row_keeps_it(tmp_path):
+    # the same pair with no registry row: sib.py is copied, so a.py's import resolves and the
+    # only blocker is the unregistered drift. The check's verdict follows the kept rows.
+    source, target, world = _closure_pair(tmp_path, "other = 2\n")
+    report = _plan(source, target, world)
+    assert report["blockers"] == ["unregistered-drift"]
+    assert _closure_step(report)["ok"] is True
+
+
+def test_build_plan_is_clear_when_the_copy_takes_every_provider(tmp_path):
+    source, target, world = _closure_pair(tmp_path, None)
+    report = _plan(source, target, world)
+    assert report["blockers"] == [] and report["proceed"] is True
+    row = _closure_step(report)
+    assert row["ok"] is True and row["taken"] == 2
+
+
+def test_build_plan_ignores_a_keep_row_the_adopt_will_not_regraft(tmp_path):
+    # nothing on the target leads on sib.py, so the adopt copies the source's sib.py over it
+    # and a row naming it keeps nothing: the closure must not read a version that never stays
+    source, target, world = _closure_pair(tmp_path, None)
+    _keep_row(world, "core/scripts/sib.py")
+    report = _plan(source, target, world)
+    assert report["blockers"] == [] and report["proceed"] is True, report["steps"]
+
+
+def test_build_plan_blocks_when_the_preflight_returns_no_closure_result(tmp_path, monkeypatch):
+    source, target, world = _closure_pair(tmp_path, None)
+    monkeypatch.setattr(fp, "run_preflight", lambda *a, **k: (0, {"verdict": "CLEAN"}))
+    report = _plan(source, target, world)
+    assert "import-closure" in report["blockers"] and report["proceed"] is False
+    assert "did not run" in _closure_step(report)["detail"]
+
+
 # ------------------------------------------------------------ ROLLBACK path
 
 def test_rollback_restores_the_tree_and_recycles(repo_pair):

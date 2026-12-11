@@ -197,6 +197,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -226,8 +227,15 @@ DEFERRED_GATE_ID = "groom-promote-deferred"  # core/config/gates.yaml
 #: §6 — the aspiration that involuntarily played inbox. Its NON-recurring goals
 #: drain out move-on-touch; its recurring goals never move.
 LEGACY_INBOX_ASP = "asp-115"
-VERDICTS = ("promote", "merge", "rb-route", "close-moot", "keep")
-#: verdict -> the status update-goal writes (keep writes no status)
+VERDICTS = ("promote", "merge", "rb-route", "close-moot", "keep", "shelve")
+#: the verdicts that write only their ledger row and leave the goal a candidate: a keep holds it in
+#: tier 2, a shelve puts it in tier 3. Owner 2026-12-09: tier 1 (the committed work) is harshly
+#: selected and does not grow, tier 2 (the work right behind it) is bigger but stable, and tier 3
+#: "can almost be like infinite", because those ideas "are easy to recreate". A shelve closes
+#: nothing (guard-7567: a goal's age is never a reason to close it); the bite offers a shelved
+#: candidate after every unread and kept one, and a later keep or demote takes it off the shelf.
+LEDGER_ONLY = ("keep", "shelve")
+#: verdict -> the status update-goal writes (keep and shelve write no status)
 VERDICT_STATUS = {"promote": "pending", "merge": "superseded",
                   "rb-route": "skipped", "close-moot": "skipped"}
 #: statuses a verdict writes that leave the goal OPEN; their block goes to
@@ -241,7 +249,16 @@ NECESSITY_CLASSES = {
     "defect": "a measured defect that reaches users, money, security, safety or data",
     "closing": "remaining work of an aspiration being closed (cite the aspiration)",
     "detection": "restores or adds detection of a failure we cannot see today",
+    "supply": "worker Bodies parked for want of work in the last 6 h and a worker may take "
+              "this goal (cite the park post)",
 }
+#: SUPPLY (owner 2026-12-09: promote earlier when workers run out). Measured that day: the fleet
+#: completed about 100 goals a day while automatic grooming promoted about 10, because good work
+#: that fits none of the other classes is kept, and workers parked beside a full candidate tier.
+#: A supply promote cites a board message (msg ids carry their UTC time and author) no older
+#: than this, so the class switches itself off once the parks stop.
+SUPPLY_PARK_MAX_AGE_HOURS = 6
+_MSG_AT_RE = re.compile(r"msg-(\d{8})-(\d{6})-([a-z][a-z0-9-]*)-\d+\Z")
 #: what --cites accepts: goal, aspiration, board-message, rb and guard ids
 CITE_RE = re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
                      r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")
@@ -448,7 +465,8 @@ def affinity_tier(goal, agent, mults, roster):
 
 def pressure_state(now):
     """The intake-pressure state this firing obeys (intake_pressure.py; spec §3a):
-    None while pressure is off, else {"state", "cap", "depth_days", "reason", "cfg"}. While
+    None while pressure is off, else {"state", "cap", "depth_days", "reason", "cfg",
+    "completions_per_day"}. While
     `pressured`, a non-HIGH promote is capped at `cap`
     (promote_cap_under_pressure); a HIGH one is never capped, and neither is a
     candidate of a relieved focus lane (`cfg` carries the relief knobs)."""
@@ -457,7 +475,8 @@ def pressure_state(now):
         return None
     st = intake_pressure.current_state(WORLD_DIR, pcfg, now)
     return {"state": st["state"], "cap": pcfg["promote_cap_under_pressure"],
-            "depth_days": st.get("depth_days"), "reason": st.get("reason"), "cfg": pcfg}
+            "depth_days": st.get("depth_days"), "reason": st.get("reason"), "cfg": pcfg,
+            "completions_per_day": st.get("completions_per_day")}
 
 
 def _pressured(pressure):
@@ -611,16 +630,37 @@ def hold_relief(asps, holder, goal, pressure, necessity, cites, cfg, now):
     return None
 
 
+def flow_cap(cfg, pressure, rows, agent, since):
+    """(cap, flow) for this agent's firing. promote_cap_per_firing is the floor, raised to the
+    fleet's completions over the window less what other agents promoted in it (owner
+    2026-12-09: the limit follows the goal flow, so it grows with the fleet). The rate is the
+    intake-pressure reading's completions_per_day; no usable rate leaves the floor and flow
+    None, so an unknown rate fails toward fewer promotes (guard-3024). Each agent counts under
+    its own lock, so two agents promoting at once can each overrun the shared budget by the
+    promote in flight."""
+    floor = cfg["promote_cap_per_firing"]
+    rate = (pressure or {}).get("completions_per_day")
+    if (isinstance(rate, bool) or not isinstance(rate, (int, float))
+            or not math.isfinite(rate) or rate <= 0):
+        return floor, None
+    budget = math.ceil(rate * cfg["promote_window_hours"] / 24)
+    others = promotes_in_window(rows, None, since) - promotes_in_window(rows, agent, since)
+    return max(floor, budget - others), {"completions_per_day": rate, "flow_budget": budget,
+                                         "others_used": others}
+
+
 def promote_budget(cfg, agent, now, pressure=None, relief=None, hold_rows=0):
     rows, malformed = read_ledger()
     since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
     used = promotes_in_window(rows, agent, since)
-    cap = cfg["promote_cap_per_firing"]
+    cap, flow = flow_cap(cfg, pressure, rows, agent, since)
     # A HIGH candidate promotes whatever `remaining` reads (owner 2026-10-28: HIGH is
     # never hidden for budget); its promotes still count in `used`.
     out = {"cap": cap, "used": used, "remaining": max(0, cap - used),
            "window_hours": cfg["promote_window_hours"], "since": _stamp(since),
            "high_uncapped": True, "ledger_malformed_rows": malformed}
+    if flow:
+        out["flow"] = flow
     if _pressured(pressure):
         # every non-HIGH candidate gets the lower cap
         low = min(cap, pressure["cap"])
@@ -738,7 +778,8 @@ def hold_reasons(asps, closing=None):
 
 
 def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scope=None,
-               lift=None, pressured=False, touches=None, closing=None, holder_test=None):
+               lift=None, pressured=False, touches=None, closing=None, holder_test=None,
+               shelved=None):
     """`lift` is the owned_redetection knobs (None: no repeat-detection lane); `pressured` is
     whether intake pressure holds, which decides which rows carry hold_relief and which
     lane rows carry `lift_relief`; `holder_test(asp, goal)` is whether the aspiration's own queue
@@ -746,7 +787,9 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
     the closing relief). `touches`
     is {goal id: newest keep/demote ledger stamp} (ledger_touches); a goal's touch is the later
     of that and its legacy groom_touched_at field. `closing` is closing_tail_knobs() (None: the
-    holding lane's closing-tail kind is off; its waits-on kind needs no knob)."""
+    holding lane's closing-tail kind is off; its waits-on kind needs no knob). `shelved` is
+    {goal id: shelve stamp} (ledger_shelved): a goal shelved at or after its newest touch is tier 3
+    and is offered after every unread and kept candidate, the focus lane's included."""
     stale_before = now - datetime.timedelta(hours=cfg["touch_stale_hours"])
     focus = set(focus)
 
@@ -774,13 +817,16 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
                 in_flight += 1  # the verdict door exits 4 and stamps nothing: it would lead every bite
                 continue
             # "~" sorts after every digit: an undated candidate is never "oldest". A stamp that
-            # outlived the fence marks a kept goal, and False sorts first, so unread leads.
+            # outlived the fence marks a kept goal, and False sorts first, so unread leads. A goal
+            # shelved at or after its newest touch is tier 3: rank 2 puts it after every other row.
             repeat = repeat_detection(goal, now, lift) if lift else None
             touch_of[str(goal.get("id"))] = touched_at
-            picked.append((not in_focus(asp, goal), touched_at is not None, tier,
+            shelved_at = (shelved or {}).get(goal.get("id"))
+            on_shelf = shelved_at is not None and (touched_at is None or shelved_at >= touched_at)
+            picked.append((2 if on_shelf else int(not in_focus(asp, goal)), touched_at is not None, tier,
                            str(_age(goal) or "~"), str(goal.get("id")), asp, goal, repeat))
     # focus lane first, then unread before kept (above tier: below it the key would only break
-    # ties inside one tier), then tier, age, id
+    # ties inside one tier), then tier, age, id; a shelved candidate after all of them
     picked.sort(key=itemgetter(0, 1, 2, 3, 4))
     # : a candidate whose own progress_note carries an owned-redetection lift leads the
     # bite, whatever that order leaves behind the cut: the selector's floor never sees a candidate
@@ -809,7 +855,7 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
     led = {p[4] for p in leading}
     cut = leading + [p for p in picked[:cfg["groom_bite"]] if p[4] not in led]
     rows = []
-    for _rest, _kept, tier, _created, _gid, asp, goal, repeat in cut:
+    for rank, _kept, tier, _created, _gid, asp, goal, repeat in cut:
         row = {
             "goal_id": goal.get("id"),
             "aspiration_id": asp.get("id"),
@@ -826,6 +872,8 @@ def build_bite(asps, agent, roster, mults, cfg, now, relief=None, focus=(), scop
         }
         if goal.get("deferred_until"):
             row["deferred_until"] = goal["deferred_until"]
+        if rank == 2:
+            row["shelved"] = True  # tier 3: offered only when nothing unread or kept is left
         lane = (relief or {}).get(asp.get("id"))
         if intake_pressure.relieves(lane, asp, goal):
             row["lane_relief"] = lane["why"]  # a non-HIGH promote passes the pressure cap
@@ -901,9 +949,10 @@ def cmd_bite(args):
         if lane not in own:
             own[lane] = relief_verdicts(asps, pressure, now, lanes=[lane], whole=True)
         return lane_relief(asps, lane, goal, own[lane]) is not None
+    ledger_rows = read_ledger()[0]
     out.update(build_bite(asps, agent, roster, mults, cfg, now, relief, focus, scope,
                           lift=lift if lift["enabled"] else None, pressured=_pressured(pressure),
-                          touches=ledger_touches(read_ledger()[0]),
+                          touches=ledger_touches(ledger_rows), shelved=ledger_shelved(ledger_rows),
                           closing=closing_tail_knobs(cfg), holder_test=holder_test))
     out["owned_redetection"] = dict(lift, lane_rows=sum("recheck_lift" in r for r in out["bite"]))
     out["promote_budget"] = promote_budget(cfg, agent, now, pressure, relief,
@@ -942,11 +991,11 @@ def read_ledger():
 
 
 def ledger_touches(rows):
-    """{goal id: newest touch} from keep and demote rows, which carry the stamp that the goal's
+    """{goal id: newest touch} from keep, shelve and demote rows, which carry the stamp that the goal's
     groom_touched_at field used to hold (g-115-12913); the row's own ts when the stamp is absent."""
     touches = {}
     for row in rows:
-        if row.get("verdict") not in ("keep", "demote"):
+        if row.get("verdict") not in LEDGER_ONLY + ("demote",):
             continue
         at = parse_naive_iso((row.get("evidence") or {}).get("groom_touched_at") or row.get("ts"))
         gid = row.get("goal_id")
@@ -955,12 +1004,27 @@ def ledger_touches(rows):
     return touches
 
 
+def ledger_shelved(rows):
+    """{goal id: shelve stamp} for each goal whose newest keep, shelve or demote row is a shelve: tier 3
+    (owner 2026-12-09). Of two rows with one stamp the later in the file wins."""
+    newest = {}
+    for row in rows:
+        if row.get("verdict") not in LEDGER_ONLY + ("demote",):
+            continue
+        at = parse_naive_iso((row.get("evidence") or {}).get("groom_touched_at") or row.get("ts"))
+        gid = row.get("goal_id")
+        if at is not None and gid and (gid not in newest or at >= newest[gid][0]):
+            newest[gid] = (at, row.get("verdict"))
+    return {gid: at for gid, (at, verdict) in newest.items() if verdict == "shelve"}
+
+
 def promotes_in_window(rows, agent, since):
-    """This agent's grooming promotes at or after `since`. A row whose ts does
-    not parse COUNTS — the cap fails closed, never open."""
+    """This agent's grooming promotes at or after `since` (every agent's when `agent` is
+    None). A row whose ts does not parse COUNTS — the cap fails closed, never open."""
     used = 0
     for row in rows:
-        if row.get("verdict") != "promote" or _agent_part(row.get("agent")) != _agent_part(agent):
+        if row.get("verdict") != "promote" or (
+                agent is not None and _agent_part(row.get("agent")) != _agent_part(agent)):
             continue
         evidence = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
         if evidence.get("promoted_by") in UNCAPPED_PROMOTERS:
@@ -1138,13 +1202,14 @@ def validate_rb(rb_id):
 
 def plan_rehome(asps, holder, goal, verdict, rehome_to):
     """None when nothing moves; else {"to": asp-id, "lane": how} or
-    {"deferred": why}. Move-on-touch (I6) is for a NON-keep verdict on a
-    NON-recurring goal currently in the legacy inbox — nothing else moves."""
-    movable = (verdict != "keep" and holder == LEGACY_INBOX_ASP
+    {"deferred": why}. Move-on-touch (I6) is for a verdict that writes the goal
+    (not keep or shelve) on a NON-recurring goal currently in the legacy inbox —
+    nothing else moves."""
+    movable = (verdict not in LEDGER_ONLY and holder == LEGACY_INBOX_ASP
                and not goal.get("recurring"))
     if not movable:
         if rehome_to:
-            raise GroomError(RC_INVALID, f"--rehome-to applies only to a non-keep verdict "
+            raise GroomError(RC_INVALID, f"--rehome-to applies only to a verdict that writes the goal "
                                          f"on a non-recurring {LEGACY_INBOX_ASP} goal "
                                          f"(this one: {holder}, verdict {verdict})")
         return None
@@ -1291,11 +1356,13 @@ def _cite_ids(cites):
     return [c.strip() for c in (cites or "").split(",") if c.strip()]
 
 
-def check_necessity(goal, necessity, cites, asps):
+def check_necessity(goal, necessity, cites, asps, now=None):
     """The NECESSITY line a promote carries, or None for a HIGH goal that names no class.
     Raises INVALID when a non-HIGH promote names no class, a class outside the list, no
     cite or a malformed one, or cites the goal itself; a blocker must cite a live open
-    goal, and a closing promote a live aspiration."""
+    goal, and a closing promote a live aspiration. A supply promote cites a park post no
+    older than SUPPLY_PARK_MAX_AGE_HOURS, its goal is not reducer-only, and a goal routed
+    to an agent needs a park post by that agent."""
     if not necessity:
         if str(goal.get("priority") or "").upper() == "HIGH":
             return None
@@ -1330,6 +1397,27 @@ def check_necessity(goal, necessity, cites, asps):
         if not any(c in live for c in ids):
             raise GroomError(RC_INVALID, "--necessity closing cites the live aspiration "
                                          "being closed")
+    if necessity == "supply":
+        now = now or _now()
+        window = datetime.timedelta(hours=SUPPLY_PARK_MAX_AGE_HOURS)
+        parked = set()
+        for c in ids:
+            m = _MSG_AT_RE.match(c)
+            if m:
+                at = datetime.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+                if datetime.timedelta(0) <= now - at <= window:
+                    parked.add(m.group(3))
+        if not parked:
+            raise GroomError(RC_INVALID, f"--necessity supply cites a worker Body's park post "
+                                         f"(a board message id) from the last "
+                                         f"{SUPPLY_PARK_MAX_AGE_HOURS} h")
+        if str(goal.get("executable_by_role") or "").strip().lower() == "reducer":
+            raise GroomError(RC_INVALID, "--necessity supply: the goal declares "
+                                         "executable_by_role=reducer, so no parked worker can take it")
+        routed = str(goal.get("intended_agent") or "").strip().lower()
+        if routed not in ("", "either", "any") and routed not in parked:
+            raise GroomError(RC_INVALID, f"--necessity supply: the goal is routed to {routed} "
+                                         f"and no cited park post is that agent's")
     return f"NECESSITY {necessity} cites {','.join(ids)}"
 
 
@@ -1380,6 +1468,10 @@ def cmd_verdict(args):
     why = verdict_refusal(goal, provenance)
     if why:
         raise GroomError(RC_STALE, f"{goal_id}: {why}")
+    if verdict == "shelve" and str(goal.get("priority") or "").upper() == "HIGH":
+        raise GroomError(RC_INVALID, f"{goal_id}: a HIGH candidate is never shelved (tier 3 is the "
+                                     f"work with no near-term need); promote it, merge it or close "
+                                     f"it with evidence")
     # : below the read guards above (a mirror or stale read proves nothing about the date),
     # and above every check that counts or writes, so a refused promote spends no slot.
     deferred_note = (deferred_gate(goal, goal_id, args.override_deferred, args.dry_run, _now())
@@ -1414,15 +1506,15 @@ def cmd_verdict(args):
     if necessity:
         result["necessity"] = necessity
 
-    if verdict == "keep":
-        # A keep changes nothing on the goal, so it writes no goal field: its ledger row carries
-        # the touch stamp the bite reads (). The goal-field stamp was a whole-store
+    if verdict in LEDGER_ONLY:
+        # A keep or a shelve changes nothing on the goal, so it writes no goal field: its ledger row
+        # carries the touch stamp the bite reads (). The goal-field stamp was a whole-store
         # rewrite under the fleet-wide store lock, and a 20-verdict sweep held that lock about
         # half the time (2026-11-22, 15 of its 20 verdicts were keeps).
         if not args.dry_run and not ct.append_ledger(
                 Path(WORLD_DIR), goal_id=goal_id, new_status="candidate", agent=agent,
-                verdict="keep", evidence={"groom_touched_at": ts, "note": evidence}):
-            raise GroomError(RC_ERROR, f"{goal_id}: the keep's ledger row was not appended, so "
+                verdict=verdict, evidence={"groom_touched_at": ts, "note": evidence}):
+            raise GroomError(RC_ERROR, f"{goal_id}: the {verdict}'s ledger row was not appended, so "
                                        f"no touch is recorded; run the verdict again")
         return _finish(result)
 
@@ -1499,7 +1591,7 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         rows, _malformed = read_ledger()
         since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
         used = promotes_in_window(rows, agent, since)
-        cap = cfg["promote_cap_per_firing"]
+        cap, flow = flow_cap(cfg, pressure, rows, agent, since)
         high = str(goal.get("priority") or "").upper() == "HIGH"
         held = _pressured(pressure) and not high and not relief
         words = _relief_words(relief) if relief else None
@@ -1508,6 +1600,8 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
         result["promote_budget"] = {"cap": cap, "used_before": used,
                                     "window_hours": cfg["promote_window_hours"],
                                     "since": _stamp(since)}
+        if flow:
+            result["promote_budget"]["flow"] = flow
         if held:
             result["promote_budget"]["pressure"] = pressure["reason"]
         if relief:
@@ -1571,6 +1665,96 @@ def demote_refusal(goal, asps, exempt_origins):
         return (f"open goal(s) {', '.join(waiting[:5])} wait on it, and would then wait on a "
                 f"goal no selector can see (I7)")
     return None
+
+
+# --- the three tiers (owner 2026-12-09) ---------------------------------------
+
+#: the statuses of tier 1, the committed open work (a recurring goal is a standing duty, in no tier)
+COMMITTED_OPEN = ("pending", "in-progress", "blocked")
+#: --list name -> the census key it lists
+TIER_LISTS = {"tier2": "tier2_kept", "tier3": "tier3_shelved", "unread": "unread"}
+
+
+def tier_census(asps, rows, now):
+    """(counts, members) over one store's live goals. Tier 1 is the committed open work, tier 2 a
+    candidate whose newest keep, shelve or demote row is a keep or a demote (or that carries only the
+    legacy groom_touched_at stamp), tier 3 one whose newest such row is a shelve, and unread a
+    candidate no groomer has touched. A tier is a groomer's verdict and never an age (guard-7567).
+    Beside them, the ledger's verdicts of the last 24 h and 7 d by class."""
+    shelved, touches = ledger_shelved(rows), ledger_touches(rows)
+    counts = {"tier1_committed_open": 0, "tier2_kept": 0, "tier3_shelved": 0, "unread": 0,
+              "candidates_total": 0}
+    members = {key: [] for key in TIER_LISTS.values()}
+    for asp in asps:
+        for goal in asp.get("goals") or []:
+            if not isinstance(goal, dict):
+                continue
+            status = goal.get("status")
+            if status in COMMITTED_OPEN and not goal.get("recurring"):
+                counts["tier1_committed_open"] += 1
+                continue
+            if status != "candidate":
+                continue
+            counts["candidates_total"] += 1
+            gid = str(goal.get("id"))
+            legacy = parse_naive_iso(goal.get("groom_touched_at"))
+            at = shelved.get(gid)
+            if at is not None and (legacy is None or at >= legacy):
+                key = "tier3_shelved"
+            elif legacy is not None or gid in touches:
+                key = "tier2_kept"
+            else:
+                key = "unread"
+            counts[key] += 1
+            members[key].append({"goal_id": gid, "aspiration_id": asp.get("id"),
+                                 "priority": goal.get("priority"),
+                                 "title": str(goal.get("title") or "")[:120]})
+    flows = {"24h": {}, "7d": {}}
+    undated = 0
+    for row in rows:
+        ts = parse_naive_iso(row.get("ts"))
+        if ts is None:
+            undated += 1
+            continue
+        for name, hours in (("24h", 24), ("7d", 168)):
+            if now - datetime.timedelta(hours=hours) <= ts <= now:
+                kind = str(row.get("verdict") or "?")
+                flows[name][kind] = flows[name].get(kind, 0) + 1
+    counts["verdicts"] = flows
+    counts["ledger_rows_undated"] = undated
+    return counts, members
+
+
+def cmd_tiers(args):
+    """Read-only. The sprint-planning tier lane reads it (owner 2026-12-09)."""
+    try:
+        import yaml
+        with open(CONFIG_PATH, encoding="utf-8") as f:
+            block = (yaml.safe_load(f) or {}).get("candidate_tier")
+    except Exception as e:  # noqa: BLE001 - an unreadable config is loud
+        raise GroomError(RC_ERROR, f"cannot read {CONFIG_PATH}: {e}")
+    budget = block.get("tier2_budget") if isinstance(block, dict) else None
+    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0):
+        raise GroomError(RC_ERROR, f"candidate_tier.tier2_budget must be a positive integer, got {budget!r}")
+    asps = read_aspirations(args.source)
+    if not asps:
+        raise GroomError(RC_ERROR, f"the {args.source} store read returned no aspiration: an empty "
+                                   f"read is not an empty tier")
+    now = _now()
+    rows, malformed = read_ledger()
+    out, members = tier_census(asps, rows, now)
+    out.update({"source": args.source, "now": _stamp(now), "ledger_rows": len(rows),
+                "ledger_malformed": malformed, "tier2_budget": budget,
+                "tier2_over_budget_by": (max(0, out["tier2_kept"] - budget) if budget else None)})
+    if args.list:
+        rank = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+        rows_ = sorted(members[TIER_LISTS[args.list]],
+                       key=lambda r: (rank.get(str(r["priority"] or "").upper(), 3),
+                                      str(r["aspiration_id"]), r["goal_id"]))
+        out["list"] = {"tier": args.list, "shown": min(len(rows_), args.limit), "of": len(rows_),
+                       "rows": rows_[:args.limit]}
+    print(json.dumps(out, indent=2))
+    return RC_OK
 
 
 def cmd_demote(args):
@@ -1704,7 +1888,8 @@ def build_parser():
     v = sub.add_parser("verdict", help="apply ONE ledgered verdict to ONE candidate")
     v.add_argument("--goal", required=True)
     v.add_argument("--verdict", required=True, choices=VERDICTS)
-    v.add_argument("--evidence", help="required for every verdict except keep")
+    v.add_argument("--evidence", help="required for every verdict except keep; a shelve's says what "
+                                      "the goal asks for and what need would bring it back")
     v.add_argument("--survivor", help="merge: the live goal this candidate folds into")
     v.add_argument("--rb-id", dest="rb_id", help="rb-route: the reasoning-bank entry")
     v.add_argument("--rehome-to", dest="rehome_to",
@@ -1718,6 +1903,12 @@ def build_parser():
                         "reason is recorded on the goal")
     v.add_argument("--source", default="world", choices=("world", "agent"))
     v.add_argument("--dry-run", action="store_true")
+
+    tr = sub.add_parser("tiers", help="read-only: the committed work, the kept, shelved and unread "
+                                      "candidates, and the ledger's verdicts by class (owner 2026-12-09)")
+    tr.add_argument("--source", default="world", choices=("world", "agent"))
+    tr.add_argument("--list", choices=sorted(TIER_LISTS), help="also list one tier's goals")
+    tr.add_argument("--limit", type=int, default=20, help="--list: the most goals shown")
 
     dm = sub.add_parser("demote", help="park ONE pending goal back in the candidate tier")
     dm.add_argument("--goal", required=True)
@@ -1753,7 +1944,7 @@ def build_parser():
 def main(argv=None):
     args = build_parser().parse_args(argv)
     handler = {"bite": cmd_bite, "verdict": cmd_verdict, "ledger": cmd_ledger,
-               "drain": cmd_drain, "demote": cmd_demote}[args.cmd]
+               "drain": cmd_drain, "demote": cmd_demote, "tiers": cmd_tiers}[args.cmd]
     try:
         return handler(args)
     except GroomError as e:

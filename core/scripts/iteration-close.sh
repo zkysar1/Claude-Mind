@@ -2038,6 +2038,37 @@ do_verify() {
             AUTO_OVERRIDE_UNCOMMITTED="auto: iteration-commit.sh scheduled in state-update (g-280-03 wiring)"
         fi
     fi
+    # : a WORKER close about to skip the uncommitted-work gate on an auto reason
+    # CHECKS the reason's premise first. Three of ten sampled worker closes (2026-12-05)
+    # landed completed with the change uncommitted on the Body's disk. rc 3: a framework
+    # file this unit wrote since its claim is uncommitted, so the close is refused, unless a
+    # co-resident Body holds the tree lock (tree-lock.sh rc 1, the one case where worker-loop
+    # Phase 3.8 leaves the files uncommitted on purpose). Any other rc is the check's own
+    # fault: WARN and keep the reason. A drained close runs it too, told so, as the
+    # domain-suite gate is (the unit's sessions are then the claim's, not the closer's), so
+    # --drain is no way around it. A recurring goal is not checked, as in _prepass_cheap_gates.
+    if [[ "${BODY_ROLE:-}" == "worker" && -n "$AUTO_OVERRIDE_UNCOMMITTED" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
+          && "$(_probe_is_recurring)" != "true" ]]; then
+        local _wog_rc=0
+        local -a _wog_args=(--goal-id "$GOAL_ID" --source "$SOURCE" --worker-own)
+        [[ -n "$DRAIN" ]] && _wog_args+=(--drain)
+        python3 "$(_winpath "$SCRIPT_DIR/uncommitted-work-gate.py")" "${_wog_args[@]}" \
+            </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _wog_rc=$?
+        if [[ $_wog_rc -eq 3 ]]; then
+            local _tl_rc=0
+            if [[ -f "$SCRIPT_DIR/tree-lock.sh" ]]; then
+                bash "$SCRIPT_DIR/tree-lock.sh" check --project-root "$PROJECT_ROOT" >/dev/null 2>&1 || _tl_rc=$?
+            fi
+            if [[ $_tl_rc -ne 1 ]]; then
+                echo "[iteration-close] ✖ REFUSED — UNCOMMITTED WORK (g-115-17097): goal $GOAL_ID stays open. Commit the files named above, push the carrier, then re-run this close." >&2
+                _GATE_REFUSED="uncommitted-work-gate"
+                return 1
+            fi
+            AUTO_OVERRIDE_UNCOMMITTED+="; a co-resident Body holds the tree lock, so worker-loop Phase 3.8 left this unit's files uncommitted (g-115-17097)"
+        elif [[ $_wog_rc -ne 0 ]]; then
+            echo "[iteration-close] WARN uncommitted-work-gate --worker-own rc=$_wog_rc (gate fault, fail-open) — uncommitted work was NOT checked for $GOAL_ID" >&2
+        fi
+    fi
 
     # ── Domain-suite gate () ─────────────────────────────────────────
     # Refuse status=completed while the world's domain test suite
@@ -4911,7 +4942,36 @@ except Exception:
         # Emitted BEFORE the write so a crash mid-write still leaves the
         # discriminator in the log. Diagnostic only — no behavior change.
         if [[ -n "$current_file_goal" && "$current_file_goal" != "$GOAL_ID" ]]; then
-            echo "[iteration-close] retrieval-manifest MISMATCH: on-disk manifest belongs to goal '$current_file_goal', this close is '$GOAL_ID' (kind=$current_file_stub) — overwriting with a no-retrieval stub. A mismatch is NOT evidence the agent skipped its consult; cross-check world/retrieval-trace.jsonl for goal-tied rows before reading performed=false as a miss (g-115-5887)." >&2
+            echo "[iteration-close] retrieval-manifest MISMATCH: on-disk manifest belongs to goal '$current_file_goal', this close is '$GOAL_ID' (kind=$current_file_stub) — overwriting with a no-retrieval stub. A mismatch is NOT evidence the agent skipped its consult: cross-check the LIVE trace store (world/retrieval-trace-YYYY-MM-DD.jsonl date segments — enumerate via core/scripts/_retrieval_trace.trace_paths; the legacy world/retrieval-trace.jsonl has been frozen since 2026-10-05) matching on agent + the goal's execution window, NOT on goal-tied rows (the mandated consultation lane writes goal_id null — a goal-tied predicate misreads compliant consults as silence). Logged to world/retrieval-manifest-mismatches.jsonl (g-115-6108)." >&2
+            # : the mismatch was stderr-only — measured 2026-12-07 the
+            # rate of these events was unmeasurable from any durable store (the
+            # 4 documented cases survive only in 's progress_note,
+            # appended by hand). Mirror the SHIPPED-CLAIM MISMATCH pattern
+            # (world/shipped-claim-mismatches.jsonl): append one durable row so
+            # the next rate measurement is a read, not a testimony. Fail-open:
+            # a store write failure never wedges the close (same discipline as
+            # the stub write below). Env-var passing per F-002 ().
+            MISMATCH_GOAL="$current_file_goal" CLOSE_GOAL="$GOAL_ID" STUB_KIND="$current_file_stub" \
+                python3 -c '
+import json, os, sys, datetime
+try:
+    sys.path.insert(0, os.path.join(os.environ.get("CORE_ROOT", "core"), "scripts"))
+    import _paths
+    world = _paths.WORLD_DIR
+    rec = {
+        "ts": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        "agent": os.environ.get("MIND_AGENT", "unknown"),
+        "goal_id": os.environ["CLOSE_GOAL"],
+        "manifest_goal_id": os.environ["MISMATCH_GOAL"],
+        "stub_kind": os.environ.get("STUB_KIND", "stub"),
+        "source": "iteration-close retrieval-manifest mismatch (g-115-6108)",
+    }
+    p = os.path.join(world, "retrieval-manifest-mismatches.jsonl")
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=True) + "\n")
+except Exception:
+    pass
+' 2>/dev/null || true
         fi
         # Missing or stale file — write no-retrieval stub so this iteration is
         # detectable in retrospective analysis. utilization_pending=false means

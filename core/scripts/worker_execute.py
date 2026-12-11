@@ -58,7 +58,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # _paths is the SSOT for the agent-dir layout constants. Importing them (rather
@@ -76,9 +76,15 @@ from _paths import (  # noqa: E402
     AGENTS_PARENT_DIR,
     SESSIONS_DIRNAME,
     SESSION_DIRNAME,
+    META_DIR,
+    WORLD_DIR,
     agent_session_dir,
     agent_state_dir,
 )
+# : the goal-id grammar has ONE source (goal_id_patterns.py). This
+# module hand-typed it in TWO places (the anchored scan here and the inline
+# fullmatch in landed_commits); both now import GOAL_ID_ANCHORED_WIDE.
+from goal_id_patterns import GOAL_ID_ANCHORED_WIDE  # noqa: E402
 
 # --------------------------- phase contract ---------------------------
 
@@ -208,13 +214,7 @@ DISPOSITION_KINDS = frozenset({
     SHARED_COMPONENT, SCOPED_CALL, WORKER_ONLY, REDUCER_ONLY_BY_DESIGN,
 })
 
-# Goal-id shape per CLAUDE.md § ID Formats: g-NNN-NN with 2-4 trailing digits.
-# \Z, NOT $ (guard-1283): in Python `$` also matches immediately BEFORE a
-# trailing newline, so "\n" satisfied a `$`-anchored .match() and was
-# accepted as a valid goal id. \Z anchors at true end-of-string. Probed on both
-# tables that share this regex, so a stray newline from a captured command
-# substitution can no longer enter either as a well-formed id.
-_GOAL_ID_RE = re.compile(r"^g-\d{1,4}-\d+[a-z]?(-[a-z])?\Z")  # seq open-ended: guard-1161
+_GOAL_ID_RE = GOAL_ID_ANCHORED_WIDE  # : ONE source (goal_id_patterns.py)
 
 
 # DELIBERATELY namedtuple, NOT @dataclass. This module is loaded by
@@ -1122,6 +1122,80 @@ def _store_path(path: str) -> str:
     return posixpath.normpath(path.strip().strip("`'\"").replace("\\", "/"))
 
 
+# REPOSITORY FILES (). The field test answers one question: is a STORE write
+# the goal's deliverable or encoding? A code, test or doc file in a repository is neither:
+# it is the goal's work, and OUTPUT_CLASS_CARRIERS below already names its carrier (the
+# Body's worker ref for a framework edit, a product repository's own origin, the shared
+# store for code under world/scripts). Answering reducer-only for such a file made Bodies
+# release whole code goals with --reason-kind role, each then hidden from every worker for
+# 24 h: 57 of the 71 role releases on open goals in 7 days cited a code write (measured
+# 2026-12-09). So a repository file is answered from its path alone, before the field
+# test, and every store file still takes the field test.
+_CONSTITUTIONAL_ANCHORS = frozenset({
+    ".claude/settings.local.json",
+    "core/scripts/settings-structural-validator.py",
+    "core/scripts/settings-structural-validator.sh",
+})
+_FRAMEWORK_ROOTS = ("core/", ".claude/", "mind_api/")
+_FRAMEWORK_ROOT_FILES = frozenset({"CLAUDE.md"})
+# Code and tests only. .jsonl, .yaml and .json stay out on purpose: the governed stores,
+# working memory and the tree index are written in them.
+_SOURCE_SUFFIXES = frozenset({
+    ".py", ".sh", ".ps1", ".bat", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".java",
+    ".kt", ".kts", ".gradle", ".lua", ".luau", ".go", ".rs", ".rb", ".c", ".h", ".cc",
+    ".cpp", ".hpp", ".cs", ".swift", ".sql", ".css", ".scss", ".html", ".vue", ".svelte",
+})
+
+
+def _mind_relative(tgt: str) -> str:
+    """`tgt` with an absolute WORLD_DIR, META_DIR or PROJECT_ROOT prefix turned into its
+    virtual form (`world/...`, `meta/...`, repo-relative); any other path comes back as is."""
+    if tgt.startswith("/") or re.match(r"^[A-Za-z]:/", tgt):
+        for root, virtual in ((WORLD_DIR, "world/"), (META_DIR, "meta/"), (PROJECT_ROOT, "")):
+            if root is None:
+                continue
+            base = _store_path(str(root)).rstrip("/")
+            if tgt == base or tgt.startswith(base + "/"):
+                return virtual + tgt[len(base) + 1:]
+    return tgt
+
+
+def repository_file_verdict(target) -> "_DeliverableVerdict | None":
+    """The verdict for a target the field test does not judge, or None when it does.
+
+    A constitutional anchor is refused. A repository file is the goal's work: a framework
+    path, code under world/scripts, or a source suffix outside the stores (a product
+    repository's code). Anything else returns None, so deliverable_write_verdict's field
+    test decides it: a store file, and any non-code file outside the known roots, since
+    a world root may sit at any path. Reads nothing but the path.
+    """
+    tgt = _store_path(str(target or ""))
+    if tgt in ("", "."):
+        return None
+    rel = _mind_relative(tgt)
+    if rel in _CONSTITUTIONAL_ANCHORS:
+        return _DeliverableVerdict(
+            False, f"{rel!r} is a constitutional anchor: no agent edits it, worker or "
+                   f"reducer; a change needs a user-authorized maintenance path "
+                   f"(constitutional-rings.md). (g-378-17707)")
+    base = posixpath.basename(rel)
+    suffix = posixpath.splitext(base)[1].lower()
+    if rel.startswith(_FRAMEWORK_ROOTS) or rel in _FRAMEWORK_ROOT_FILES:
+        where = "a framework file, carried by this Body's worker ref"
+    elif rel.startswith(("world/", "meta/", f"{AGENTS_PARENT_DIR or 'agents'}/")):
+        if not (rel.startswith("world/") and "/scripts/" in rel and suffix in _SOURCE_SUFFIXES):
+            return None
+        where = "code under the world store's scripts, carried by the shared store"
+    elif suffix in _SOURCE_SUFFIXES:
+        where = "a source file, carried by its repository (a product one by its own origin)"
+    else:
+        return None
+    return _DeliverableVerdict(
+        True, f"{base!r} is {where}: code, tests and repository files are the goal's work, "
+              f"not encoding, so a worker writes it whatever the outcomes name. The field "
+              f"test judges store files only. (g-378-17707)")
+
+
 def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
     """Whether a WORKER performs a store write: True iff `target` is NAMED in `outcomes`.
 
@@ -1131,8 +1205,10 @@ def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
     component-aligned suffix of the target's path, and a leading `world/` or `meta/` (the
     virtual store prefixes, whose real roots carry other names) is also tried without
     it. Comparison is exact and case-sensitive, so `x.md.bak`, `my-x.md` and a
-    same-named file in another directory are NOT named. Only `.md` targets take this
-    route; anything else is reducer-only whatever the outcomes name.
+    same-named file in another directory are NOT named. A repository file and a
+    constitutional anchor are answered first, by repository_file_verdict; among store
+    files only `.md` targets take this route, and any other is reducer-only whatever
+    the outcomes name.
 
     Never raises on a bad value: a non-list `outcomes` and non-string entries read as
     nothing declared, which is reducer-only.
@@ -1141,11 +1217,14 @@ def deliverable_write_verdict(outcomes, target) -> _DeliverableVerdict:
     if tgt in ("", "."):
         return _DeliverableVerdict(
             False, "no target path was given, so nothing can be matched: reducer-only.")
+    repo = repository_file_verdict(tgt)
+    if repo is not None:
+        return repo
     base = posixpath.basename(tgt)
     if not base.lower().endswith(".md"):
         return _DeliverableVerdict(
             False, f"{base!r} is not a .md store file. The governed JSONL stores, working "
-                   f"memory and every other non-.md file are never a worker's deliverable "
+                   f"memory and every other non-.md store file are never a worker's deliverable "
                    f"by this route, whatever the outcomes name: reducer-only. (g-115-5582)"
                    + _ONE_WRITE_NOT_THE_GOAL)
     declared = ([o for o in outcomes if isinstance(o, str)]
@@ -2250,7 +2329,11 @@ def landed_commits(goal_id, project_root=None):
     subject names `goal_id` (not a longer id, not a lettered sub-goal) and opens with fix, feat,
     perf or refactor. Empty when there are none, when `goal_id` is not a goal id, or when git
     cannot answer: the claim never waits on this."""
-    if not re.fullmatch(r"g-\d+-\d+", str(goal_id or "")):
+    # : the same grammar as _GOAL_ID_RE above, imported from
+    # goal_id_patterns.py. The anchored form (wide asp, 1-4 digits) is a SUPERSET
+    # of this site's pre-conversion `g-\d+-\d+` acceptance set, and it keeps the
+    # guard-1283 \Z anchor (a trailing newline must not pass as a valid id).
+    if not GOAL_ID_ANCHORED_WIDE.fullmatch(str(goal_id or "")):
         return []
     try:
         proc = subprocess.run(
@@ -2283,6 +2366,61 @@ def landed_hint(goal_id, project_root=None) -> str:
             f"{goal_id} in their subject: {shown}{more}. Read them before you work it (git show "
             f"--stat <sha>): the goal may be done with only its close left, or only a part of it "
             f"may be left, as its progress_note may say.")
+
+
+def _turn_open_hint(goal_id) -> str:
+    """The line claim-top prints before HELD when a merge TURN is open for a goal this
+    session holds (g-370-12190), or "".
+
+    A held goal whose turn opened while its Body was parked or away never learned it:
+    the sequencer's wake of the TURN's goal (dev_sequencer_job._wake -> handoff-watch
+    wake) leaves a CLAIMED goal alone ("X holds it"), and no other mechanism pages the
+    holder -- so the turn lapsed untouched (measured 2026-12-08: TURN alpha-1155 for
+    g-378-17621 opened 10:58Z, lapsed 11:28Z, no TURN STARTED, its holder gone). The
+    holder learns things only on its own box, at re-entry -- this is that moment.
+
+    Best-effort by contract: a board read that fails returns "" and never breaks
+    claim-top (a wake-signal miss costs one sleep cycle; a turn-hint miss must not
+    cost a claim).
+    """
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    script = Path(__file__).resolve().parent / "board-read.sh"
+    try:
+        proc = subprocess.run(bash_cmd(str(script), "--channel", "coordination",
+                                       "--since", (datetime.now(timezone.utc) - timedelta(hours=26)
+                                                   ).strftime("%Y-%m-%dT%H:%M:%S"),
+                                       "--tag", "target:%s" % goal_id, "--json"),
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    try:
+        posts = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+    except ValueError:
+        return ""
+    turn = next((p for p in reversed(posts)
+                 if (p.get("text") or "").lstrip().startswith("TURN:")
+                 and goal_id in (p.get("text") or "")), None)
+    if turn is None:
+        return ""
+    if any((p.get("text") or "").lstrip().startswith("TURN STARTED")
+           and p.get("reply_to") == turn.get("id") for p in posts):
+        return ""   # the turn is already started: nothing to surface
+    expires = ""
+    for tag in turn.get("tags") or []:
+        if str(tag).startswith("expires:"):
+            expires = str(tag)[len("expires:"):]
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    if expires and expires < now:
+        return (f"[select-walk] TURN LAPSED for {goal_id}: its TURN {turn.get('id')} (opened "
+                f"{(turn.get('timestamp') or '')[:19]}) ended unstarted (post-execution rule b). "
+                f"Re-post READY for its PR to keep its place in the order (rule g); a holder that "
+                f"cannot start gives the turn up.")
+    return (f"[select-walk] TURN OPEN for {goal_id}: {turn.get('id')} opened "
+            f"{(turn.get('timestamp') or '')[:19]}, start-by {expires or '30 minutes after it'}. "
+            f"Your turn has come: start it now with a TURN STARTED reply to that post "
+            f"(post-execution rule a/b), or give the turn up before its start-by (rule b).")
 
 
 def _print_field_span(record, field, span):
@@ -2458,14 +2596,20 @@ def end_unit(gid, source, note, sid, agent):
 
     In order: (1) refuse a note too short to say what was done and what is next, or one that
     still holds the template's `<what you did` (rc 2, nothing written); (2) a fresh read must
-    show this session holding the goal (rc 3; guard-5423, as at a hand-back); (3) a session
-    below large-context routes the goal to large-context, as a hand-back does; (4) the
+    show this session holding the goal (rc 3; guard-5423, as at a hand-back); (3) the
     canonical partial-unit close, iteration-close.sh --phase verify --status released
     (guard-7898, rb-102011), appends the note to outcome_note, releases the claim with the
     note's first line as its reason, reads the record back and writes the diary line (rc 1 on a
-    failure: re-run, or claim-top hands the goal back without the note); (5) this box's
+    failure: re-run, or claim-top hands the goal back without the note); (4) this box's
     hand-back ledger keeps its walk off the goal for held_progress.COOLDOWN_HOURS, where a
-    kind-other release by this box alone keeps it off for one hour."""
+    kind-other release by this box alone keeps it off for one hour.
+
+    Unlike a held-progress hand-back, it does not route the goal to large-context (2026-12-09):
+    a unit that ended with its progress written down moved the goal, so it is no evidence the
+    goal needs a larger window. Claims that sessions below large-context made on the goals
+    end-unit had routed, 2026-12-06..08: 50, of which 4 were closes that held, 46 neutral
+    releases and none a bad ending; the routing then took every later claim of each goal away
+    from those sessions."""
     import held_progress
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     note = (note or "").strip()
@@ -2491,12 +2635,10 @@ def end_unit(gid, source, note, sid, agent):
     except OSError:
         n = None
     hours = held_progress.hours_since(rec.get("claimed_at"), now)
-    routed = _small_window_session() and _route_to_large_context(rec, gid, source)
     span = (f"after {n} compaction(s) and {hours:.1f} h of its claim"
             if n is not None and hours is not None else "before the end of its claim")
-    head = (f"{END_UNIT_REASON_PREFIX} {span}, with its progress written down below"
-            + (" (a session below large-context: the goal now requires large-context)"
-               if routed else "") + ". Next holder: start from this note.")
+    head = (f"{END_UNIT_REASON_PREFIX} {span}, with its progress written down below. "
+            f"Next holder: start from this note.")
     path = agent_session_dir(agent, sid) / "end-unit" / f"{gid}.txt"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2529,8 +2671,7 @@ def end_unit(gid, source, note, sid, agent):
         print(f"end-unit: the hand-back ledger write failed ({exc}): this box may be offered "
               f"{gid} again; do not claim it", file=sys.stderr)
     print(f"[end-unit] ENDED {gid}: your note is on its outcome_note and the goal is back in the "
-          f"pool" + (", now requiring large-context" if routed else "")
-          + f"; this box leaves it out for {held_progress.COOLDOWN_HOURS:g} h. "
+          f"pool; this box leaves it out for {held_progress.COOLDOWN_HOURS:g} h. "
           + held_progress.not_yours({gid: now})
           + " Next: py -3 core/scripts/worker_execute.py claim-top --top 10 (foreground, "
             "timeout 600000).")
@@ -2845,9 +2986,13 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
     if held:
         print(out.strip())
         for r in held:
-            hint = "" if r.get("recurring") else landed_hint(str(r.get("goal_id")))
+            gid = str(r.get("goal_id"))
+            hint = "" if r.get("recurring") else landed_hint(gid)
             if hint:
                 print(hint)
+            turn_hint = _turn_open_hint(gid)
+            if turn_hint:
+                print(turn_hint)
         if not dry_run:
             _resume_if_parked(agent, sid)
         print("HELD " + ",".join(str(r.get("goal_id")) for r in held))
@@ -3317,6 +3462,13 @@ def _main(argv=None) -> int:
             print(f"usage error: --goal takes a goal id like g-115-5582, not {args.goal!r}",
                   file=sys.stderr)
             return 2
+        repo = repository_file_verdict(args.target)
+        if repo is not None:
+            # A repository file or an anchor: the answer never depends on the outcomes, so
+            # the goal is not read and an unreadable store cannot refuse code ().
+            print("deliverable" if repo.deliverable else "reducer-only")
+            print(repo.reason, file=sys.stderr)
+            return 0 if repo.deliverable else 1
         outcomes, why = goal_outcomes(args.goal, args.source)
         if outcomes is None:
             # FAIL CLOSED, the opposite of claim-role-recheck below: an unreadable goal

@@ -13,6 +13,7 @@ import importlib.util
 import json
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -273,6 +274,84 @@ def test_resolve_refuses_when_own_cloud_selected_but_unavailable(tmp_path, monke
     monkeypatch.setitem(sys.modules, "storage_backend", None)
     with pytest.raises(SystemExit):
         TA.resolve(tmp_path / "repo")
+
+
+# ── a transcript store of its own (TRANSCRIPT_S3_*, ) ──────────
+
+_LIVE = {"STORAGE_S3_ENDPOINT_URL": "http://live:9000", "STORAGE_S3_BUCKET": "live-bucket"}
+_TX = {"TRANSCRIPT_S3_ENDPOINT_URL": "http://tx:9100", "TRANSCRIPT_S3_BUCKET": "tx-bucket"}
+
+
+@pytest.mark.parametrize("extra,mode", [
+    ({}, "live"),
+    ({"TRANSCRIPT_S3_ENDPOINT_URL": " ", "TRANSCRIPT_S3_BUCKET": ""}, "live"),
+    (_TX, "dedicated"),
+    # the same bucket NAME on another store is another store
+    ({**_TX, "TRANSCRIPT_S3_BUCKET": "live-bucket"}, "dedicated"),
+    ({"TRANSCRIPT_S3_ENDPOINT_URL": "http://tx:9100"}, "refused"),
+    ({"TRANSCRIPT_S3_BUCKET": "tx-bucket"}, "refused"),
+    ({"TRANSCRIPT_S3_ENDPOINT_URL": "http://live:9000/",
+      "TRANSCRIPT_S3_BUCKET": "live-bucket"}, "refused"),
+])
+def test_transcript_store_is_all_or_nothing_and_never_the_live_store(extra, mode):
+    store = TA.resolve_transcript_store({**_LIVE, **extra})
+    assert store["mode"] == mode
+    if mode == "refused":
+        assert store["reason"]
+    if mode == "dedicated":
+        assert store["endpoint"] == "http://tx:9100"
+
+
+def _own_cloud(monkeypatch, tx_env):
+    """get_backend() selects own-cloud, and OwnCloudBackend.from_env records each
+    env it is handed. The live env is pinned so a box's own values cannot steer it."""
+    built = []
+    live = types.SimpleNamespace(name="own-cloud", machine_id="BOX", s3="live-client",
+                                 bucket="live-bucket", env_id="env")
+    monkeypatch.setitem(sys.modules, "storage_backend",
+                        types.SimpleNamespace(get_backend=lambda: live))
+
+    def _from_env(env=None):
+        built.append(dict(env))
+        return types.SimpleNamespace(s3="tx-client", bucket=env["STORAGE_S3_BUCKET"],
+                                     env_id="env")
+    monkeypatch.setitem(sys.modules, "owncloud_backend", types.SimpleNamespace(
+        OwnCloudBackend=types.SimpleNamespace(from_env=_from_env)))
+    for k, v in _LIVE.items():
+        monkeypatch.setenv(k, v)
+    for k in _TX:
+        monkeypatch.delenv(k, raising=False)
+    for k, v in tx_env.items():
+        monkeypatch.setenv(k, v)
+    return built
+
+
+def test_resolve_keeps_the_live_store_when_no_transcript_store_is_set(tmp_path, monkeypatch):
+    built = _own_cloud(monkeypatch, {})
+    d, machine = TA.resolve(tmp_path / "repo")
+    assert (d.name, d.bucket, d.s3, machine) == ("own-cloud", "live-bucket", "live-client", "BOX")
+    assert built == []
+
+
+def test_resolve_writes_to_the_transcript_store_when_both_vars_are_set(tmp_path, monkeypatch):
+    built = _own_cloud(monkeypatch, _TX)
+    d, machine = TA.resolve(tmp_path / "repo")
+    assert (d.bucket, d.s3, machine) == ("tx-bucket", "tx-client", "BOX")
+    assert d.describe() == f"s3://{d.bucket}/env/transcripts"
+    assert (built[0]["STORAGE_S3_ENDPOINT_URL"], built[0]["STORAGE_S3_BUCKET"]) == \
+        ("http://tx:9100", "tx-bucket")
+    # an overlaid COPY: the process env the live backend was built from is untouched
+    assert (os.environ["STORAGE_S3_ENDPOINT_URL"], os.environ["STORAGE_S3_BUCKET"]) == \
+        ("http://live:9000", "live-bucket")
+
+
+@pytest.mark.parametrize("half", [{"TRANSCRIPT_S3_ENDPOINT_URL": "http://tx:9100"},
+                                  {"TRANSCRIPT_S3_BUCKET": "tx-bucket"}])
+def test_resolve_refuses_half_a_transcript_store(tmp_path, monkeypatch, half):
+    built = _own_cloud(monkeypatch, half)
+    with pytest.raises(SystemExit, match="set both"):
+        TA.resolve(tmp_path / "repo")
+    assert built == []
 
 
 def test_receipt_is_written_beside_the_archive(dest, live, tmp_path, capsys):

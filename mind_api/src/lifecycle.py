@@ -87,6 +87,40 @@ def access_log(project_root: Path) -> Path:
     return runtime_dir(project_root) / "access.log"
 
 
+def declaration_file(project_root: Path) -> Path:
+    """The daemon's resolved-config declaration, PERSISTED outside any log cap.
+
+    g-378-17874: the startup declaration (``[runtime] resolved STORAGE_BACKEND=...``)
+    is printed to stderr, which lands in spawn.log — and spawn.log is capped by
+    cap_log_file (10 MiB / last-2000-lines). fleet-config-parity's collector greps
+    the log tail for that line, so a busy node whose log fills past the declaration
+    reads `resolved-nolog` and files a FALSE drift goal (measured on a peer box
+    2026-12-09: 95% of spawn.log was sync tripwire WARNs, ~12 lines/min). This
+    file holds the same three keys as KEY=value lines, written atomically at every
+    daemon start. cap_log_file NEVER touches it (it caps only the paths its callers
+    pass: spawn.log, sessionstart logs), so the declaration survives every log
+    truncation until the next restart.
+    """
+    return runtime_dir(project_root) / "daemon-declaration.env"
+
+
+def write_declaration(project_root: Path, **fields: object) -> None:
+    """Persist the resolved STORAGE_BACKEND/ENVIRONMENT_ID/MACHINE_ID declaration.
+
+    Same never-raises posture as log_event: a declaration write must not be able
+    to kill a daemon start. Atomic via _atomic_write_text so a concurrent reader
+    (the parity collector over ssh) never sees a half-written file.
+    """
+    try:
+        lines = ["# daemon-declaration.env — written by mind_api daemon start (g-378-17874)",
+                 "DECLARED_AT=%s" % time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())]
+        for k in ("STORAGE_BACKEND", "ENVIRONMENT_ID", "MACHINE_ID"):
+            lines.append("%s=%s" % (k, fields.get(k, "<unset>")))
+        _atomic_write_text(declaration_file(project_root), "\n".join(lines) + "\n")
+    except Exception:  # noqa: BLE001 — never-raises contract, same as log_event
+        pass
+
+
 # --- Atomic writes ---------------------------------------------------------
 
 def _atomic_write_text(target: Path, content: str) -> None:

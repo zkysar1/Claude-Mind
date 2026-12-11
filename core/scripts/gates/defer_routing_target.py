@@ -108,6 +108,8 @@ __all__ = [
     "extract_owner_phrases",
     "REFUSAL_PREFIX",
     "ADVISORY_PREFIX",
+    "GATE_ID",
+    "log_decision",
 ]
 
 REFUSAL_PREFIX = "[defer-routing-target] REFUSED"
@@ -445,3 +447,72 @@ def evaluate(goal_id: str, text: Any, *,
             result["reason"] = "%s %s: routing target contradicted by the registry." % (
                 REFUSAL_PREFIX, goal_id)
     return result
+
+
+GATE_ID = "defer-routing-target"  # this gate's `id` in core/config/gates.yaml
+
+
+def log_decision(goal_id: str, result: Any, *, override: Optional[str] = None,
+                 error: Optional[BaseException] = None, caller: Optional[str] = None,
+                 meta_dir=None, agent_name: Optional[str] = None) -> None:
+    """Write ONE gate-firings row for the evaluation a call site just made ().
+
+    Until g-393-16 this gate refused, advised and passed on the live path and left no
+    trace: 146 defers in 30 days and no row, which a reader of the firing counts cannot
+    tell from a dead gate (rb-782, guard-502). `evaluate()` stays pure and the daemon
+    calls it TWICE per write (the refusal before the lock, the advisories after it), so
+    the row is written by the call that DECIDES, never inside `evaluate()`, which would
+    count every write twice.
+
+    `result` is what `evaluate()` returned, or None when it raised (`error` is that
+    exception). `override` is the --force-defer justification the writer passed, if any.
+    Decisions are `_gate_log._VALID_DECISIONS` only, since an unknown value is coerced to
+    fail_open: the gate raised -> fail_open; refused and overridden -> override; refused ->
+    block; no agent, grant or owner claim to check -> noop; claims present and none
+    refused -> pass, with `extra.advisories` counting the soft notes it carried. The path
+    of a pass with no advisory says "allowed", not "held": a cited grant also passes
+    when the registry could not be read (_known_grant_ids returns None).
+
+    Never raises and never touches the caller's decision: any error here, a malformed
+    `result` included, is swallowed, and such a result writes no row.
+    """
+    try:
+        from _gate_log import log as _log
+        if not isinstance(result, dict):
+            _log(GATE_ID, "fail_open", caller=caller, payload=str(goal_id),
+                 gate_error=("%s: %s" % (type(error).__name__, error) if error is not None
+                             else "evaluate returned no result"),
+                 agent_name=agent_name, meta_dir=meta_dir,
+                 extra={"decision_path": "evaluate_failed"})
+            return
+        targets = result.get("agent_targets") or []
+        grants = result.get("grant_citations") or []
+        phrases = result.get("owner_phrases") or []
+        advisories = result.get("advisories") or []
+        extra: Dict[str, Any] = {
+            "checked": bool(result.get("checked")),
+            "agent_targets": len(targets), "grant_citations": len(grants),
+            "owner_phrases": len(phrases), "advisories": len(advisories),
+        }
+        if result.get("skip_reason"):
+            extra["skip_reason"] = str(result["skip_reason"])[:120]
+        trigger = None
+        if result.get("refuse"):
+            trigger = ("grant_unknown" if any(g.get("known") is False for g in grants)
+                       else "agent_out_of_lane")
+            decision = "override" if override else "block"
+            extra["decision_path"] = "refused_overridden" if override else "refused"
+        elif not (targets or grants or phrases):
+            decision = "noop"
+            extra["decision_path"] = "no_claims" if result.get("checked") else "skipped"
+        else:
+            decision = "pass"
+            extra["decision_path"] = "advisory" if advisories else "claims_allowed"
+            if advisories:
+                trigger = ("pin_ambiguous" if any(t.get("verdict") == "ambiguous" for t in targets)
+                           else "owner_phrase")
+        _log(GATE_ID, decision, caller=caller, trigger_matched=trigger, payload=str(goal_id),
+             override_reason=override if decision == "override" else None,
+             agent_name=agent_name, meta_dir=meta_dir, extra=extra)
+    except Exception:
+        return

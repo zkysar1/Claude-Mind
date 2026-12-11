@@ -101,10 +101,12 @@ def _created(rec: dict):
 
     id-keyed stores split on the field name: guardrails/reasoning-bank/pattern
     signatures carry `created`; nested goal records in aspirations.jsonl carry
-    `created_at` (g-115-8934). The clone determination compares STAMPS across
-    stores, so it must read both.
+    `created_at` (g-115-8934); a board post carries `timestamp`, the moment it was
+    posted, and no `created` (g-374-2825: every board row measured has the one and
+    lacks the other). The clone determination compares STAMPS across stores, so it
+    must read all three.
     """
-    for k in ("created", "created_at"):
+    for k in ("created", "created_at", "timestamp"):
         v = rec.get(k)
         if isinstance(v, str) and v:
             return v
@@ -124,7 +126,7 @@ def _created(rec: dict):
 # A citation then classifies, with C the citing line's creation stamp and T the
 # creation stamp of what holds the citing text (a nested goal's own, else C):
 #   T >= D  -> POST-displacement (only when the moved record carries D)
-#   C <  L  -> PRE-displacement (legitimate when written)
+#   C <  L and not T >= L -> PRE-displacement (legitimate when written)
 #   else    -> ambiguous
 #   C missing -> undated
 #
@@ -135,9 +137,13 @@ def _created(rec: dict):
 # a creation in [L, D) ambiguous even with D known: the mention may have been
 # appended after the move. An aspirations line holds many goals, and a goal move
 # copies a goal's old text into another aspiration, so only the goal bounds its
-# text (_dated_parts). `pre` still reads C, so a later-appended mention, or a
-# goal younger than its aspiration, can read pre: a limit older than D. A D
-# earlier than L is impossible, so it is ignored.
+# text (_dated_parts), for `pre` as well as `post`: a goal filed at or after L
+# inside a lane older than L was written while both records existed, so it reads
+# ambiguous, never pre (). A goal with no stamp of its own keeps its
+# line's, and `pre` still reads C, so a mention appended LATER to a record created
+# before L can read pre: a limit older than D that no field closes, because
+# nothing records when a mention was written. A D earlier than L is impossible,
+# so it is ignored.
 # Older events have no D and split on L alone, so they never read post: the
 # tempting proxy, the earliest dated record citing the NEW id, is UNSOUND for
 # the same mutability reason, and forcing such citations into `post` would
@@ -187,13 +193,36 @@ def _strings(v):
             yield from _strings(x)
 
 
+def _decode_line(line, big, loose):
+    """(rec, Counter) for one record-file line: the ids it cites, counted in its
+    DECODED strings (guard-2180), and its dict (None for a torn or non-object line).
+
+    A regex over the raw JSON misses an id that follows an escape: in `a\\ng-1`, `n`
+    and `g` are both word characters, so `\\b` finds no boundary there, while the
+    decoded text holds a real newline (g-374-2825: 7 such citations on the live
+    stores). A line that does not parse keeps its raw count, so its citations stay
+    counted. `loose`, `big` without its word boundaries, lets a line that cannot
+    hold an id skip the decode. An id with an escape INSIDE it would be skipped
+    too; none is (g-374-2825: of 103,312 skipped live lines, 3 carry an escaped
+    ASCII character and none decodes to an id).
+    """
+    if not loose.search(line):
+        return None, Counter()
+    try:
+        obj = json.loads(line)
+    except Exception:
+        return None, Counter(big.findall(line))
+    return (obj if isinstance(obj, dict) else None), Counter(
+        o for s in _strings(obj) for o in big.findall(s))
+
+
 def _dated_parts(rec, stamp, oc, big):
     """[(text_stamp, counts)] for one record line, summing to `oc` ().
 
     A goal's text is dated by the goal's own creation; text outside the goals
-    keeps the line's `stamp`. An id the goals hold more often than the raw line
-    shows (a JSON escape hid one from the raw count) gets no text stamp, so it
-    cannot read post.
+    keeps the line's `stamp`. `oc` counts the line's DECODED strings (_decode_line),
+    as the goals' counts here do, so the goals never hold more of an id than the
+    line does and the parts sum to `oc`.
     """
     goals = rec.get("goals") if rec is not None else None
     if not isinstance(goals, list):
@@ -205,11 +234,7 @@ def _dated_parts(rec, stamp, oc, big):
             if c:
                 held.append((_stamp_key(_created(g)), c))
     total = sum((c for _, c in held), Counter())
-    over = {t for t in total if total[t] > oc[t]}
-    parts = [(s, Counter({t: n for t, n in c.items() if t not in over}))
-             for s, c in held]
-    parts.append((None, Counter({t: oc[t] for t in over})))
-    parts.append((stamp, oc - total))      # positive counts only
+    parts = [*held, (stamp, oc - total)]      # positive counts only
     return [(s, c) for s, c in parts if c]
 
 
@@ -220,13 +245,22 @@ def _classify(cite_stamp, lower, moment, text_stamp):
     (each normalised, or None). `cite_stamp` is the citing line's creation and
     `text_stamp` that of what holds the citing text (_dated_parts). text_stamp
     >= D is `post`; otherwise a missing cite_stamp is `undated`, cite_stamp <
-    lower is `pre` and the rest is `ambiguous`. Without D nothing is `post`.
+    lower is `pre` unless the text is itself no older than lower (a goal filed
+    after both records existed, inside an older lane), and the rest is
+    `ambiguous`. Without D nothing is `post`.
     """
     if moment is not None and text_stamp is not None and text_stamp >= moment:
         return "post"
+    # : the citing line may carry no creation stamp (an aspiration
+    # row without created/created_at), but the text it holds is stamped by what
+    # holds it (_dated_parts: a goal's own created_at, else the line stamp).
+    # That text stamp dates the citation when the line's is missing, so the
+    # citation splits pre/ambiguous on it instead of falling to undated.
+    cite_stamp = cite_stamp if cite_stamp is not None else text_stamp
     if cite_stamp is None:
         return "undated"
-    if lower is not None and cite_stamp < lower:
+    if (lower is not None and cite_stamp < lower
+            and not (text_stamp is not None and text_stamp >= lower)):
         return "pre"
     return "ambiguous"
 
@@ -528,7 +562,7 @@ def surfaces(world, repo, agents=None):
             yield "records", bp, bp.name
 
 
-def cite_file(text, big, by_old, label, rel):
+def cite_file(text, big, by_old, label, rel, counts=None):
     """Count the control + cite the sites in one file's text ().
 
     Returns the control-id hits found (main() sums them). A site is cited by
@@ -537,9 +571,13 @@ def cite_file(text, big, by_old, label, rel):
     where entry and under-reported the citations total. With a distinct rel,
     two same-named files in different directories are two where entries, and
     the sum of the per-entry counts equals `citations` for the id.
+
+    `counts` stands in for the raw count of `text` when the caller counted its ids
+    another way: a record file is counted per DECODED line (_decode_line,
+    g-374-2825).
     """
     ctrl = 0
-    for tok, n in Counter(big.findall(text)).items():
+    for tok, n in (Counter(big.findall(text)) if counts is None else counts).items():
         if tok == CONTROL_ID:
             ctrl += n
             continue
@@ -585,7 +623,9 @@ def main() -> int:
         print("displaced-id-audit: no displacement events found.")
         return 0
 
-    big = re.compile(r"\b(" + _trie_alternation([*by_old, CONTROL_ID]) + r")\b")
+    ids_rx = _trie_alternation([*by_old, CONTROL_ID])
+    big = re.compile(r"\b(" + ids_rx + r")\b")
+    loose = re.compile(ids_rx)   # no word boundary: what a line must hold to be decoded
 
     ctrl = nfiles = nbytes = 0
     rec_files = []        # record-surface files: the only lines with a stamp
@@ -596,9 +636,15 @@ def main() -> int:
             continue
         nfiles += 1
         nbytes += len(t)
-        ctrl += cite_file(t, big, by_old, label, rel)
+        counts = None
         if label == "records":
             rec_files.append((rel, p))
+            # ids are counted in DECODED lines here and in the split below, so the
+            # two agree by construction (guard-2180, )
+            counts = Counter()
+            for ln in t.splitlines():
+                counts.update(_decode_line(ln, big, loose)[1])
+        ctrl += cite_file(t, big, by_old, label, rel, counts)
     for r in real:
         r["where"] = sorted(set(r["where"]))
 
@@ -618,34 +664,25 @@ def main() -> int:
             r["split"]["hinge"]["moment"] = moment
     lines = []                     # (stamp, text_stamp, old_counts)
     line_total = Counter()         # (rel, old_id) -> citations seen line-by-line
-    stamped = {r["old"] for r in real if r["split"]["hinge"].get("moment")}
     for rel, p in rec_files:
         try:
             t = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         for line in t.splitlines():
-            olds = big.findall(line)
-            if not olds:
-                continue           # no candidate id in this line at all
-            rec = None
-            try:
-                obj = json.loads(line)
-                if isinstance(obj, dict):
-                    rec = obj
-            except Exception:
-                rec = None         # torn line: its citations are undated
-            stamp = _stamp_key(_created(rec)) if rec is not None else None
-            oc = Counter(o for o in olds if o != CONTROL_ID)
+            rec, counted = _decode_line(line, big, loose)   # torn line: rec None, undated
+            oc = Counter({o: n for o, n in counted.items() if o != CONTROL_ID})
             if not oc:
-                continue           # only the control id hit
+                continue           # no candidate id in this line, or only the control id
+            stamp = _stamp_key(_created(rec)) if rec is not None else None
             for tok in oc:
                 line_total[(rel, tok)] += oc[tok]
-            if stamped & oc.keys():   # only D can make a citation post
-                lines.extend((stamp, ts, part) for ts, part
-                             in _dated_parts(rec, stamp, oc, big))
-            else:
-                lines.append((stamp, stamp, oc))
+            # : _dated_parts dates goal-held citations by the goal's
+            # own created_at even when the event carries no moment D (the old
+            # `stamped` gate only mattered for post detection; pre/ambiguous
+            # dating by goal stamp must not depend on it).
+            lines.extend((stamp, ts, part) for ts, part
+                         in _dated_parts(rec, stamp, oc, big))
     for stamp, text_stamp, oc in lines:
         for tok, n in oc.items():
             for r in by_old.get(tok, ()):

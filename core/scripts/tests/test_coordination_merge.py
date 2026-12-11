@@ -2089,6 +2089,56 @@ def test_handler_registry_by_basename():
     assert cm.merge_handler_for("random.txt") is None
 
 
+def test_mismatch_trail_stores_registered_and_union_lossless():
+    """: both mismatch trail stores resolve to the append-only line
+    union, and two diverged copies union with NO ROW LOST.
+
+    Each store is a durable, append-only mismatch trail (iteration-close.sh
+    appends retrieval-manifest-mismatches.jsonl with a plain open(p,"a");
+    shipped-claim-store-check.py appends shipped-claim-mismatches.jsonl via
+    _fileops.locked_append_jsonl). Unregistered they are write-class (b) and a
+    concurrent append from two boxes both-diverges them into a permanent wedge.
+    The union must keep every event from both sides and stay byte-identical
+    regardless of arg order (commutativity), so both boxes converge.
+    """
+    for base in ("retrieval-manifest-mismatches.jsonl",
+                 "shipped-claim-mismatches.jsonl"):
+        assert cm.merge_handler_for(f"world/{base}") is cm.merge_append_only_jsonl, base
+
+    # Two diverged copies: a shared synced baseline + each side's OWN new append.
+    # The union keeps the baseline ONCE plus both new events — no row lost.
+    shared = [_log("2026-12-09T00:00:00", goal_id="g0", agent="alpha"),
+              _log("2026-12-09T00:01:00", goal_id="g1", agent="bravo")]
+    a = _rb(shared + [_log("2026-12-09T01:00:00", goal_id="gA", agent="alpha")])
+    b = _rb(shared + [_log("2026-12-09T01:05:00", goal_id="gB", agent="bravo")])
+    ab, ba = cm.merge_append_only_jsonl(a, b), cm.merge_append_only_jsonl(b, a)
+    assert ab == ba                                          # byte-identical
+    assert [r["goal_id"] for r in _recs(ab)] == ["g0", "g1", "gA", "gB"]
+
+
+def test_domain_suite_override_ledger_registered_and_union_lossless():
+    """: the domain-suite override ledger resolves to the append-only
+    line union, and two diverged copies union with NO ROW LOST.
+
+    Every box's close gate appends to it, so unregistered, two concurrent appends
+    both-diverge it into a permanent wedge. Rows already written hold raw UTF-8
+    and a copy that has been through the union holds them escaped: the two
+    spellings of one row must collapse to ONE.
+    """
+    merge = cm.merge_handler_for("world/domain-suite-overrides.jsonl")
+    assert merge is cm.merge_append_only_jsonl
+
+    shared = {"timestamp": "2026-12-09T00:00:00", "goal_id": "g0", "reason": "not mine \u2014 tracked"}
+    mine = {"timestamp": "2026-12-09T01:00:00", "goal_id": "gA", "reason": "a"}
+    theirs = {"timestamp": "2026-12-09T00:30:00", "goal_id": "gB", "reason": "b"}
+    raw = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in (shared, mine)).encode("utf-8")
+    escaped = _rb([shared, theirs])
+    assert raw.split(b"\n")[0] != escaped.split(b"\n")[0]        # two spellings
+    ab, ba = merge(raw, escaped), merge(escaped, raw)
+    assert ab == ba                                              # byte-identical
+    assert [r["goal_id"] for r in _recs(ab)] == ["g0", "gB", "gA"]
+
+
 def test_handler_registry_append_only_basenames():
     # Lock every append-only line-union registration () — an accidental
     # removal re-opens that store's both-diverged write-freeze.

@@ -1029,8 +1029,10 @@ def _has_recent_reports(asp_id, recent_goals, age_days, source=None):
 _CONDITION_REPORT_TITLES = re.compile("|".join((
     # agent-watchdog GitDriftProbe.  2026-11-27T11:47:  + .
     r"Investigate: git/capacity drift on ",
-    # agent-watchdog Body-hold probe.  2026-11-24 window (recheck on ).
-    r"Investigate: Body \S+ has held \S+ for \d+ h with a live carrier",
+    # agent-watchdog Body-hold probe.  2026-11-24 window (recheck on ). Its title
+    # became one goal per holder Body in 34b89b6c10 (, 2026-12-07); a box still on the
+    # older template files the first shape, so the row keeps both.
+    r"Investigate: Body \S+ (?:has held \S+ for \d+ h|holds \d+ goal\(s\) past the \S+ h cap) with a live carrier",
     # completed-not-committed-sweep tier 2.  2026-11-27T10:55:  + .
     r"Investigate: g-[\w-]+ closed completed but its commit is stranded on an unmerged branch",
 )))

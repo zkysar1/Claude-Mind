@@ -39,6 +39,7 @@ except ImportError:
     yaml = None
 
 import _paths  # noqa: E402
+from goal_id_patterns import GOAL_ID_ANCHORED_WIDE, ASP_WIDE, SEQUENCE  # noqa: E402  #  relay
 
 
 def find_agent_dirs():
@@ -130,8 +131,19 @@ COMPLETED_STATUSES = {'completed', 'decomposed'}
 # so letting it open a window splits the executing goal's window and mints a never-closed
 # phantom window for the other goal ().
 WINDOW_OPENING_ENTRY_TYPES = {'phase_start', 'phase_end', 'scorer_override'}
-_GOAL_ID_RE = re.compile(r'^g-[0-9]+-[0-9]+$')
-_GOAL_LINE_RE = re.compile(r'Goal:\s*\(?(g-[0-9]+-[0-9]+)\)?')
+# : was re.compile(r'^g-[0-9]+-[0-9]+$'). GOAL_ID_ANCHORED_WIDE accepts
+# every id the literal did (1-4 digit asp, open sequence) plus the -[a-z]
+# decomposition-child suffix the relay measured 103 of; GOAL_ID_ANCHORED proper
+# (ASP=\d{3}) would NARROW this site — its own tests pin g-1-1/g-2-1 as valid.
+_GOAL_ID_RE = GOAL_ID_ANCHORED_WIDE
+# Capture variant: `Goal: g-NNN-NN` (optional parens) inside journal text. No
+# composed capture exists in goal_id_patterns for this shape, so it is composed
+# here from the shared fragments (the sanctioned composition pattern: fragments
+# are shared, composition is local). ASP_WIDE (1-4) covers the ids this site's
+# own tests pin (g-1-1, g-2-1); SEQUENCE stays open (guard-1161); the optional
+# -[a-z] suffix captures the decomposition children the sq-013 relay measured
+# (103 of them), which the unsuffixed literal silently truncated.
+_GOAL_LINE_RE = re.compile(rf'Goal:\s*\(?(g-{ASP_WIDE}-{SEQUENCE}(?:-[a-z])?)\)?')
 _OUTCOME_LINE_RE = re.compile(r'Outcome:\s*(\w+)')
 
 

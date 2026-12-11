@@ -113,7 +113,18 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCRIPTS = os.path.join(REPO, "core", "scripts")
 TIMEOUT = 120
 
-GOAL_ID_RE = re.compile(r"\bg-\d{1,3}-\d+\b")  # seq is open-ended: guard-1161
+# : the goal-id grammar has ONE source (goal_id_patterns.py). This
+# script had TWO hand-copies of it, both narrower than the store's real ids
+# (1-3 digit asp; real 1-2 digit ids exist, e.g. g-74-1543). GOAL_ID_IN_TEXT_WIDE
+# is the word-boundary scan; GOAL_ID_FM_CAPTURE is the `^goal_id:` front-matter
+# capture (the group still holds the bare id). The wide-asp forms carry this
+# site's OWN acceptance set plus the ids it was silently dropping.
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+from goal_id_patterns import (  # noqa: E402  
+    GOAL_ID_FM_CAPTURE as _FM_GOAL_ID_RE,
+    GOAL_ID_IN_TEXT_WIDE as GOAL_ID_RE,
+)
 
 # Message-scratch filename shapes (). These files' DURABLE artifact is
 # a sent message -- a submitted PR, a row in world/board/*.jsonl, an outbound
@@ -133,7 +144,8 @@ _MESSAGE_SCRATCH_RE = re.compile(
 # by echo (2026-08-21, ): every first-token id named a goal the
 # file was merely referencing, and all 4 files had in fact landed. So prefer the
 # FILENAME, then front-matter `goal_id:`, and treat a body-only id as weak.
-_FM_GOAL_ID_RE = re.compile(r"^goal_id:[ \t]*[\"']?(g-\d{1,3}-\d+)", re.M)  # seq open-ended: guard-1161
+# : `_FM_GOAL_ID_RE` is imported above from goal_id_patterns.py
+# (GOAL_ID_FM_CAPTURE); its capture group still holds the bare id.
 
 
 def _front_matter(body):

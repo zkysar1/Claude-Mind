@@ -407,3 +407,31 @@ def test_a_marker_beyond_the_counted_span_still_reads_asserts(tmp_world):
     hit = _tree_verdict(world, body)
     assert hit["verdict"] == "ASSERTS"
     assert hit["span_lines"] == "1-9"
+
+
+@pytest.mark.parametrize("ext", [".tsx", ".jsx", ".mjs", ".cjs", ".sh"])
+def test_product_repo_reads_the_extensions_a_web_or_shell_claim_lives_in(tmp_world, tmp_path, ext):
+    """: a claim falsified only in a .tsx/.jsx/.mjs/.cjs/.sh file was invisible to
+    --product-repo while the coverage table counted the surface as scanned. The .ts control
+    proves the token is findable at all; the extension case must report the same token."""
+    pr = tmp_path / "product"
+    (pr / "app").mkdir(parents=True)
+    (pr / "app" / "control.ts").write_text("// WidgetWatch has no delimiter so processed keys count\n",
+                                           encoding="utf-8")
+    only = pr / "app" / f"only{ext}"
+    only.write_text("// WidgetWatch has no delimiter so processed keys count\n", encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2, product_repo=str(pr))
+    paths = [h["path"] for h in res["all_hits"] if h["surface"] == "product_repo"]
+    assert any(p.endswith("control.ts") for p in paths), paths
+    assert any(p.endswith(f"only{ext}") for p in paths), paths
+
+
+def test_product_repo_coverage_lists_the_globs_it_scanned(tmp_world, tmp_path):
+    """The glob list is a hidden premise unless the coverage table prints it."""
+    pr = tmp_path / "product"
+    pr.mkdir()
+    (pr / "a.md").write_text("quiet\n", encoding="utf-8")
+    res = mod.sweep(TOKENS, min_tokens=2, product_repo=str(pr))
+    pats = res["coverage"]["product_repo"]["patterns"]
+    assert "**/*.tsx" in pats and "**/*.sh" in pats
+    assert pats == mod.PRODUCT_REPO_GLOBS

@@ -510,6 +510,45 @@ def test_parse_run_reconciles_subfailed_lines_a_grep_for_failed_misses():
     assert wrong["unreconciled"] is True                          # a count the ids do not account for
 
 
+def test_parse_run_reconciles_pytest9_subtests_that_count_each_failed_subtest(tmp_path):
+    """: pytest 9's built-in subtests print the parent as 'FAILED node - contains N failed subtests' and the
+    summary's failed total counts every failed subtest beside it. Real output of two failing subtests plus one plain
+    failure reads '4 failed'; the parent-once rule listed 2 and the verify read UNMEASURED red-ids-unreconciled."""
+    out = _short("SUBFAILED(i=1) t.py::test_two - assert 1 == 0", "SUBFAILED(i=2) t.py::test_two - assert 2 == 0",
+                 "FAILED t.py::test_two - contains 2 failed subtests", "FAILED t.py::test_plain - assert False",
+                 "4 failed, 1 subtests passed in 2.42s")
+    p = vf.parse_run(out)
+    assert p["failed"] == 4 and p["listed"] == 4 and p["unreconciled"] is False
+    # control: the same lines with a count the ids do not account for stay unreconciled
+    assert vf.parse_run(out.replace("4 failed", "5 failed"))["unreconciled"] is True
+    # control: without the parent's 'contains N failed subtests' wording the older parent-once rule still decides
+    old = _short("FAILED a.py::t1 - assert False", "SUBFAILED(i=0) a.py::t2 - x", "SUBFAILED(i=1) a.py::t2 - x",
+                 "2 failed, 3 passed in 0.50s")
+    assert vf.parse_run(old)["listed"] == 2 and vf.parse_run(old)["unreconciled"] is False
+    # a parent line CUT to the terminal width keeps no reason, yet a FAILED node that also has SUBFAILED lines is a
+    # pytest 9 subtest parent: 13 reds vs 11 nodes on 2026-12-08 was this shape. A miscount stays unreconciled.
+    cut = _short("SUBFAILED(i=0) t.py::test_two", "SUBFAILED(i=1) t.py::test_two", "FAILED t.py::test_two",
+                 "FAILED t.py::test_plain", "4 failed in 1.00s")
+    assert vf.parse_run(cut)["listed"] == 4 and vf.parse_run(cut)["unreconciled"] is False
+    assert vf.parse_run(cut.replace("4 failed", "5 failed"))["unreconciled"] is True
+
+
+def test_run_pytest_reconciles_subtest_reds_under_a_long_node_id(tmp_path):
+    """: pytest cuts a short-summary line to the terminal width and drops the REASON first, so with a long node
+    id the parent line lost its "contains N failed subtests" wording and the run read UNMEASURED (13 reds, 11 listed)
+    on 2026-12-08. hermetic_env sets the width wide; a real run over a long module name must reconcile."""
+    if tuple(int(x) for x in pytest.__version__.split(".")[:2]) < (9, 0):
+        pytest.skip("built-in subtests need pytest 9")
+    long_name = "test_" + "a_long_module_name_for_truncation_" * 3 + ".py"
+    (tmp_path / long_name).write_text(
+        "def test_" + "long_named_test_with_subtests_" * 3 + "x(subtests):\n"
+        "    for i in range(3):\n"
+        "        with subtests.test(i=i):\n"
+        "            assert i == 0\n")
+    run = vf.run_pytest(str(tmp_path), [long_name], vf.hermetic_env(str(tmp_path)), 120)
+    assert run["failed"] == 3 and run["listed"] == 3 and run["unreconciled"] is False, run
+
+
 def test_parse_run_counts_a_failure_and_its_teardown_error_separately():
     out = _short("FAILED a.py::t - x", "ERROR a.py::t - teardown", "1 failed, 1 error in 0.10s")
     assert vf.parse_run(out)["unreconciled"] is False

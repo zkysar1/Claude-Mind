@@ -121,7 +121,7 @@ def parsed(world, **over):
 
 
 def tick_args(**over):
-    ns = dict(tick=True, run=False, job=None, force=False, dry_run=False, status=False, json=False,
+    ns = dict(tick=True, run=False, validate=False, job=None, force=False, dry_run=False, status=False, json=False,
               source="test", show_output=False)
     ns.update(over)
     return argparse.Namespace(**ns)
@@ -350,6 +350,20 @@ def test_only_due_jobs_spawn(world, spawns):
     assert spawns == [("due-one", "test")]
     assert state_of("not-due") == {"last_start": ago(1)}            # a job that did not run is not re-stamped
     assert state_of("off") == {}
+
+
+def test_a_narrowed_tick_starts_only_its_job_and_every_gate_still_applies(world, spawns, capsys):
+    put_script(world)
+    put_registry(world, [job(name="named"), job(name="other"), job(name="off", enabled=False)])
+    assert TICK.do_tick(tick_args(job="named")) == 0
+    assert spawns == [("named", "test")] and state_of("other") == {}  # the other due job is neither started nor stamped
+    assert TICK.do_tick(tick_args(job="named")) == 0                  # the claim and the interval gate still hold
+    assert TICK.do_tick(tick_args(job="off")) == 0                    # and so does the enabled gate
+    assert spawns == [("named", "test")]
+    capsys.readouterr()
+    assert TICK.do_tick(tick_args(job="no-such", dry_run=True)) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["decisions"] == [] and "--job no-such: no usable registry entry" in out.err
 
 
 def test_a_failed_spawn_clears_the_claim_and_counts_a_failure(world, monkeypatch):
@@ -745,3 +759,100 @@ def test_the_convention_names_every_registry_key():
     text = (REPO / "core" / "config" / "conventions" / "world-tick-jobs.md").read_text(encoding="utf-8")
     missing = [key for key in sorted(TICK.JOB_KEYS) if f"{key}:" not in text]
     assert not missing, f"the convention's registry example no longer shows {missing}"
+
+
+# ------------------------------------------------------------------------------------------------ validate --
+# --validate dry-parses every registered job's script args under a parse-only sentinel (WJT_VALIDATE=1) before a
+# registry edit lands. The sentinel is the job's contract: a script that honors it parses its argv and exits without
+# its side effects; a script that ignores it runs for real, so the sentinel is opt-in per job. These tests pin the
+# three shapes the tick must get right: all-parse -> rc 0, any-refusal -> rc 1 with one line per refusal, and a
+# missing script -> a refusal naming the missing file.
+
+
+def test_validate_of_an_all_parse_registry_exits_zero(world, capsys):
+    """Every registered job's argv parses under the sentinel: exit 0, one summary line on stdout."""
+    # A job script that honors WJT_VALIDATE: parses argv, prints a marker, exits 0 without side effects.
+    put_script(world, "job.py",
+               "import os, sys\n"
+               "if os.environ.get('WJT_VALIDATE') == '1':\n"
+               "    print('parse-only marker')\n"
+               "    sys.exit(0)\n"
+               "sys.exit(0)\n")
+    put_registry(world, [job()])
+    assert TICK.do_validate(tick_args(validate=True)) == 0
+    out = capsys.readouterr().out
+    assert "VALIDATE: all 1 registered job(s) parse OK" in out
+
+
+def test_validate_refuses_a_bad_flag_pair_and_names_the_job(world, capsys):
+    """A job whose argv is refused (argparse error, rc 2) makes --validate exit 1 and name the job + the error line."""
+    # A job script that refuses a mutually-exclusive flag pair under argparse (the dev-sequencer --batch-merge + --batch-plan shape).
+    put_script(world, "job.py",
+               "import argparse, os, sys\n"
+               "ap = argparse.ArgumentParser()\n"
+               "g = ap.add_mutually_exclusive_group()\n"
+               "g.add_argument('--batch-merge', action='store_true')\n"
+               "g.add_argument('--batch-plan', action='store_true')\n"
+               "a = ap.parse_args()\n"
+               "if a.batch_merge and a.batch_plan:\n"
+               "    ap.error('--batch-merge plans by itself: --batch-plan is for a tick that merges nothing')\n"
+               "sys.exit(0)\n")
+    put_registry(world, [job(args=["tick", "--batch-merge", "--batch-plan"])])
+    assert TICK.do_validate(tick_args(validate=True)) == 1
+    err = capsys.readouterr().err
+    assert "VALIDATE REFUSED: widget-sync: argv refused" in err
+    # argparse's own refusal line (the last stderr line) names the refused argument, not the ap.error message.
+    assert "not allowed with argument --batch-merge" in err
+
+
+def test_validate_names_a_missing_script_as_a_problem(world, capsys):
+    """A registry entry whose script file was removed is named by the parser as a PROBLEM (exit 1), not a silent skip."""
+    # No script file written: the registry names job.py but it does not exist. The parser's _resolve_script
+    # names it as a problem, so do_validate reports it as a VALIDATE PROBLEM, not a VALIDATE REFUSED.
+    put_registry(world, [job(script="job.py")])
+    assert TICK.do_validate(tick_args(validate=True)) == 1
+    err = capsys.readouterr().err
+    assert "VALIDATE PROBLEM:" in err
+    assert "script job.py does not exist" in err
+
+
+def test_validate_of_an_empty_registry_exits_zero_with_a_note(world, capsys):
+    """An absent or empty registry is inert: exit 0 with a note, not a refusal."""
+    put_registry(world, text="jobs: []\n")
+    assert TICK.do_validate(tick_args(validate=True)) == 0
+    out = capsys.readouterr().out
+    assert "VALIDATE: no jobs registered" in out
+
+
+def test_validate_names_a_registry_problem(world, capsys):
+    """A registry the loader cannot use (a YAML error) is a VALIDATE PROBLEM, exit 1."""
+    put_registry(world, text="jobs: [unclosed\n")
+    assert TICK.do_validate(tick_args(validate=True)) == 1
+    err = capsys.readouterr().err
+    assert "VALIDATE PROBLEM:" in err
+
+
+def test_validate_runs_each_job_under_the_sentinel(world, monkeypatch):
+    """The sentinel WJT_VALIDATE=1 is set in the child's env, so a job that honors it parses without side effects."""
+    # A job script that writes a marker file ONLY when the sentinel is absent (proving the sentinel was set).
+    marker = world / "side-effect-marker"
+    put_script(world, "job.py",
+               "import os, sys\n"
+               "if os.environ.get('WJT_VALIDATE') != '1':\n"
+               "    open('" + str(marker) + "', 'w').write('side effect ran')\n"
+               "sys.exit(0)\n")
+    put_registry(world, [job()])
+    assert TICK.do_validate(tick_args(validate=True)) == 0
+    assert not marker.exists(), "the sentinel was not set: the job ran for real"
+
+
+def test_validate_wires_before_tick_in_main():
+    """The CLI wiring check: --validate is checked before --status/--run/--tick, so a registry edit is validated first."""
+    text = (SCRIPTS / "world-jobs-tick.py").read_text(encoding="utf-8")
+    # The main() body must check args.validate before args.status, args.run, and args.tick.
+    main_body = text[text.index("def main()"):]
+    validate_pos = main_body.index("if args.validate:")
+    status_pos = main_body.index("if args.status:")
+    run_pos = main_body.index("if args.run:")
+    tick_pos = main_body.index("if args.tick:")
+    assert validate_pos < status_pos < run_pos < tick_pos, "--validate must be wired before the other modes"

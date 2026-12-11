@@ -28,15 +28,24 @@ Scope (v1): framework repo only. Cross-repo orphans are NOT detected;
     suite whether the status write's gate would refuse this close. It prints
     the refusal on stderr and exits 3 if so, else exits 0 printing nothing.
     It never exits 1, which a crash also returns (guard-5430).
+
+--worker-own (g-115-17097): iteration-close do_verify asks, for a WORKER Body's
+    close that is about to skip the status write's gate on an auto reason (a
+    completed deep close, or a drained one with --drain), whether the unit left
+    uncommitted the framework files it wrote since its claim. Exit 3 with the
+    refusal on stderr; else 0, silent on a clean pass, with one NOTE line when it
+    could not check.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
+from datetime import timezone
 from pathlib import Path
 
-from gates.uncommitted_work import evaluate, refusal_body
+from gates.uncommitted_work import evaluate, refusal_body, worker_unit_dirty
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -45,6 +54,10 @@ PROJECT_ROOT = CORE_ROOT.parent  # framework repo root
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from _paths import agent_dir as _agent_dir, _absolutize  # noqa: E402
+from _gate_log import log as _gate_log  # noqa: E402
+
+WORKER_OWN_GATE_ID = "worker-close-uncommitted-gate"
+WORKER_OWN_CALLER = "iteration-close.sh do_verify (worker close)"
 
 
 def _read_local_paths_conf(agent_name: str) -> dict:
@@ -82,6 +95,84 @@ def _resolve_world_dir():
     return Path(wp) if wp else None
 
 
+def _load_domain_suite_gate():
+    """domain-suite-gate.py, whose claim-record and session readers this mode shares."""
+    spec = importlib.util.spec_from_file_location("_dsg_for_uncommitted_gate",
+                                                  SCRIPT_DIR / "domain-suite-gate.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _not_checked(goal_id: str, why: str) -> int:
+    print("uncommitted-work-gate: NOTE: " + goal_id + " worker close NOT checked for uncommitted "
+          "work: " + why + " (fail-open)", file=sys.stderr)
+    _gate_log(WORKER_OWN_GATE_ID, "fail_open", caller=WORKER_OWN_CALLER, gate_error=why,
+              extra={"goal_id": goal_id})
+    return 0
+
+
+def _worker_own(args) -> int:
+    """--worker-own (): did this WORKER unit leave framework files uncommitted?
+
+    The window opens at the goal's current claim (`claimed_at`, read as UTC), not at the earlier
+    of `started` and `claimed_at` as the domain-suite gate's does. That gate runs a suite when
+    its window is wide; this one REFUSES, and a window reaching back before this claim charges an
+    earlier unit's leftovers on this Body's disk to this close (guard-4349). A record with no
+    `claimed_at` (an agent-queue goal never claims, rb-10907) is not checked, and says so. With
+    --drain (a close by the completed-not-closed drain, g-375-146) the unit's sessions are the
+    claim's alone, as in the domain-suite gate: the closer ran none of the unit, so its own writes
+    are a peer's. Only a refusal and a check that could not run log a firing: one append can cost
+    seconds.
+    """
+    goal = args.goal_id
+    try:
+        dsg = _load_domain_suite_gate()
+        rec = None if args.since else dsg.claim_record(goal, args.source)
+        since = dsg._parse_iso(args.since or (rec or {}).get("claimed_at"))
+        if since is None:
+            return _not_checked(goal, "no claim time could be read for it")
+        since = since.replace(tzinfo=timezone.utc)
+        sids = dsg.unit_sessions(rec, drained=args.drain) | {s.strip() for s in (args.sid or []) if s.strip()}
+        res = worker_unit_dirty(Path(args.repo_path), since.timestamp(), sids,
+                                dsg.edits_ledger(os.environ.get("MIND_AGENT", "").strip()))
+    except Exception as e:  # noqa: BLE001 — the check could not run; the close keeps its old reason
+        return _not_checked(goal, type(e).__name__ + ": " + str(e)[:200])
+    stamp = since.strftime("%Y-%m-%dT%H:%M:%S")
+    own, peer = res["own"], res["peer"]
+    if peer:
+        print("uncommitted-work-gate: NOTE: " + goal + ": " + str(len(peer)) + " framework file(s) "
+              "written since its claim were last written by another session, so they are not "
+              "counted as this unit's: " + ", ".join(peer[:10]), file=sys.stderr)
+    if not own:
+        return 0
+    # Composed outside the fail-open handler, by concatenation; a failure while composing it
+    # still refuses (guard-3803).
+    try:
+        lines = ["uncommitted-work-gate: REFUSED: " + goal + " is a worker close"
+                 + (" (a drained close: the unit's sessions are the claim's, not the closer's)"
+                    if args.drain else "")
+                 + ", and " + str(len(own)) + " framework file(s) written since its claim ("
+                 + stamp + "Z) are not committed:"]
+        lines += ["  " + f for f in own[:20]]
+        if len(own) > 20:
+            lines.append("  ... and " + str(len(own) - 20) + " more")
+        lines += ["A worker close assumes worker-loop Phase 3.8 committed this unit's files and "
+                  "pushed its carrier ref; it did not.",
+                  "Remedy: commit them (git add <the files>; git commit), push the carrier "
+                  "(bash core/scripts/iteration-push.sh --push-worker-ref), then re-run this close.",
+                  "If a file is another session's work in this tree, close with "
+                  "--override-uncommitted naming whose files they are (guard-7750)."]
+    except Exception as e:  # noqa: BLE001 — the message failed, never the refusal
+        lines = ["uncommitted-work-gate: REFUSED: " + goal + " (" + str(len(own))
+                 + " uncommitted framework file(s); message failed: " + repr(e) + ")"]
+    print("\n".join(lines), file=sys.stderr)
+    _gate_log(WORKER_OWN_GATE_ID, "block", caller=WORKER_OWN_CALLER, trigger_matched=", ".join(own),
+              extra={"goal_id": goal, "own": len(own), "peer": len(peer), "older": len(res["older"]),
+                     "since": stamp})
+    return 3
+
+
 def main() -> int:
     p = argparse.ArgumentParser(
         description="Pre-completion gate: refuses goal close when framework "
@@ -111,7 +202,26 @@ def main() -> int:
                         "(g-115-14780). Default: the budget a close gets inside "
                         "the daemon, so a pre-pass predicts the daemon's verdict. "
                         "0 = unbounded, for a full census.")
+    p.add_argument("--worker-own", action="store_true",
+                   help="iteration-close's check for a WORKER Body's close that skips the "
+                        "status write's gate on an auto reason (g-115-17097): exit 3 with the "
+                        "refusal on stderr when framework files this unit wrote since its claim "
+                        "are uncommitted, else 0.")
+    p.add_argument("--drain", action="store_true",
+                   help="With --worker-own: a close by the completed-not-closed drain, whose "
+                        "closer ran none of the unit; the unit's sessions are the claim's alone.")
+    p.add_argument("--source", choices=["world", "agent"], default="world",
+                   help="With --worker-own: the queue holding the goal (default world).")
+    p.add_argument("--since", default=None,
+                   help="With --worker-own: ISO UTC time to open the window at, instead of "
+                        "the goal's claimed_at (for tests).")
+    p.add_argument("--sid", action="append", default=None,
+                   help="With --worker-own: a session id to count as this unit's, beside "
+                        "the closing session and the claim's (repeatable; for tests).")
     args = p.parse_args()
+
+    if args.worker_own:
+        return _worker_own(args)
 
     # Only an explicit flag overrides the gate's own default budget.
     budget = {} if args.scan_budget_s is None else {"scan_budget_s": args.scan_budget_s}

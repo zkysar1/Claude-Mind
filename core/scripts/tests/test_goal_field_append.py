@@ -1489,3 +1489,104 @@ def test_a_confirmed_precondition_prints_no_warning(monkeypatch, capsys):
     _cas_store(monkeypatch, pre="ORIGINAL", peers=[])
     GFA.main(["g-1", "outcome_note", "mA", "MY-TEXT-A"])
     assert "NOT confirmed" not in capsys.readouterr().err
+
+
+# ── 6.  leg 2: the progress_note wait advisory ──────────────────
+# A progress_note that NAMES a goal it waits on ('waits on', 'waiting on/for',
+# 'blocked on/by', 'held until') but whose blocked_by never recorded that edge
+# reads READY to the selector, and the stranded-claim sweep then keeps releasing
+# it (rb-12760). The write path prints ONE ADVISORY line naming each unrecorded
+# wait plus the exact command that would encode it. It NEVER refuses and never
+# writes blocked_by: a prose match is fuzzy and freezing a goal on a wrong match
+# is the worse error (the goal's own words).
+
+def _wait_advisory_store(monkeypatch, *, pre, blocked_by, field="progress_note"):
+    """An uncontended store whose read carries `blocked_by`, for the advisory.
+    The write lands and the field grows; the advisory reads blocked_by from the
+    SAME read the append uses."""
+    store = {"goal_id": "g-391-12", "priority": "MEDIUM", field: pre,
+             "blocked_by": blocked_by}
+    state = {"queries": 0, "writes": []}
+
+    def fake_run(argv, **kw):
+        joined = " ".join(str(a) for a in argv)
+        if "aspirations-query.sh" in joined:
+            state["queries"] += 1
+            return _Res(stdout=json.dumps([dict(store)]))
+        if "aspirations-update-goal.sh" in joined:
+            assert "--value-stdin" in argv, "the write must declare --value-stdin"
+            written = kw.get("input")
+            assert written is not None, "the composed value must arrive on stdin"
+            state["writes"].append(written)
+            store[field] = written
+            return _Res(stdout=json.dumps(dict(store)))
+        raise AssertionError(f"unexpected subprocess: {joined}")
+
+    monkeypatch.setattr(GFA, "_run", fake_run)
+    return store, state
+
+
+def test_a_wait_named_in_a_progress_note_fires_the_advisory(monkeypatch, capsys):
+    """'s hand-off wait sentence (its shape, the domain words dropped): the
+    note names waits on g-391-06 and g-391-07 that blocked_by lacks, so the ADVISORY
+    line prints, naming both and giving the exact command to encode the edge. The
+    value is a JSON list, because the wrapper stores any other value as one text
+    (rb-102517)."""
+    _wait_advisory_store(monkeypatch, pre="earlier", blocked_by=[])
+    note = "last read waits on the first leg (g-391-06) or the second leg (g-391-07)"
+    assert GFA.main(["g-391-12", "progress_note", "m-wait", note]) == GFA.RC_OK
+    err = capsys.readouterr().err
+    assert "ADVISORY [g-353-13660]" in err
+    assert "g-391-06" in err and "g-391-07" in err
+    assert ("bash core/scripts/aspirations-update-goal.sh --source world g-391-12 "
+            "blocked_by '[\"g-391-06\",\"g-391-07\"]'") in err
+
+
+def test_the_advisory_command_keeps_the_edges_blocked_by_already_holds(monkeypatch, capsys):
+    """The wrapper REPLACES the field, so a command naming only the new wait would
+    drop the edge the goal already has."""
+    _wait_advisory_store(monkeypatch, pre="earlier", blocked_by=["g-391-09"])
+    assert GFA.main(["g-391-12", "progress_note", "m-keep", "waits on g-391-06"]) == GFA.RC_OK
+    assert "blocked_by '[\"g-391-09\",\"g-391-06\"]'" in capsys.readouterr().err
+
+
+def test_a_delegated_write_marks_its_subprocess_so_the_wrapper_stays_quiet():
+    """This script prints the advisory for the writes it delegates, so the wrapper it
+    calls must be told to stay quiet: the marker below is the one the wrapper reads
+    (test_aspirations_update_goal_wait_advisory pins the other half), and without it
+    one delegated write prints two ADVISORY lines."""
+    assert GFA._signed_env().get("GFA_ADVISORY_HANDLED") == "1"
+
+
+def test_a_note_that_names_its_own_goal_as_a_wait_prints_no_advisory(monkeypatch, capsys):
+    """An edge from a goal to itself would freeze it, so its own id is no wait."""
+    _wait_advisory_store(monkeypatch, pre="earlier", blocked_by=[])
+    assert GFA.main(["g-391-12", "progress_note", "m-self",
+                     "waits on g-391-12's own review"]) == GFA.RC_OK
+    assert "ADVISORY [g-353-13660]" not in capsys.readouterr().err
+
+
+def test_a_note_with_no_wait_prints_no_advisory(monkeypatch, capsys):
+    """A progress_note with no wait phrase names no wait, so nothing prints."""
+    _wait_advisory_store(monkeypatch, pre="earlier", blocked_by=[])
+    assert GFA.main(["g-391-12", "progress_note", "m-nowait",
+                     "made progress on the leg; no dependency"]) == GFA.RC_OK
+    assert "ADVISORY [g-353-13660]" not in capsys.readouterr().err
+
+
+def test_a_wait_already_in_blocked_by_prints_no_advisory(monkeypatch, capsys):
+    """A named wait that blocked_by ALREADY records is not unrecorded: no line."""
+    _wait_advisory_store(monkeypatch, pre="earlier", blocked_by=["g-391-06"])
+    assert GFA.main(["g-391-12", "progress_note", "m-recorded",
+                     "waits on g-391-06 to land"]) == GFA.RC_OK
+    assert "ADVISORY [g-353-13660]" not in capsys.readouterr().err
+
+
+def test_an_outcome_note_write_prints_no_advisory(monkeypatch, capsys):
+    """The advisory is scoped to progress_note only; an outcome_note that names a
+    wait prints nothing (it is not the field the selector reads for readiness)."""
+    _wait_advisory_store(monkeypatch, pre="earlier", blocked_by=[],
+                         field="outcome_note")
+    assert GFA.main(["g-391-12", "outcome_note", "m-out",
+                     "waits on g-391-06 to land"]) == GFA.RC_OK
+    assert "ADVISORY [g-353-13660]" not in capsys.readouterr().err

@@ -436,3 +436,78 @@ def test_a_checker_that_cannot_run_fails_open_and_loud(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         mod._data_class_gate("text", "")
     assert exc.value.code == mod.EXIT_REFUSED
+
+
+# ── self env id comes from the CANONICAL resolver, not a 4th hand parser () ──
+# The module used to hand-parse .env.local with rules the canonical parser does not
+# share: it matched any key STARTING WITH "ENVIRONMENT_ID" (so ENVIRONMENT_ID_PREV
+# beat ENVIRONMENT_ID, last-wins) and cut inline comments differently. These tests pin
+# the divergence case the goal names, in an ISOLATED project root, so the real repo's
+# .env.local cannot leak in and the module's own PROJECT_ROOT (derived from __file__)
+# points at the temp tree. _paths is imported lazily by _self_env_id, so it reads the
+# temp .env.local and freezes ENVIRONMENT_ID from it — the exact property under test.
+
+def _make_isolated_root(tmp_path):
+    """Copy the module + its stdlib-only siblings into a temp project root and write
+    the divergence .env.local. Returns (root, scripts_dir)."""
+    root = tmp_path / "iso"
+    scripts = root / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    import shutil
+    for name in ("peer_board_post.py", "_grants.py", "outbound_data_class.py", "_paths.py"):
+        shutil.copy(SCRIPTS / name, scripts / name)
+    # Divergence shape: ENVIRONMENT_ID=world-a FIRST, then ENVIRONMENT_ID_PREV=world-b.
+    # A prefix-match / last-wins parser returns world-b; the canonical exact-key parser
+    # returns world-a. No ENVIRONMENT_ID is set in the environment for these runs.
+    (root / ".env.local").write_text(
+        "ENVIRONMENT_ID=world-a\nENVIRONMENT_ID_PREV=world-b\n", encoding="utf-8")
+    return root, scripts
+
+
+def _run_isolated(scripts, args, stdin="msg", extra_env=None):
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("PEER_WORLD_") and k != "ENVIRONMENT_ID"}
+    env.update(extra_env or {})
+    return subprocess.run([sys.executable, str(scripts / "peer_board_post.py"), *args],
+                          input=stdin, capture_output=True, text=True, env=env, timeout=90)
+
+
+def test_self_env_id_uses_canonical_exact_key_not_prefix_last_wins(tmp_path):
+    """The peer==self refusal fires on world-a (canonical), NOT world-b (prefix last-wins).
+
+    --peer world-a with no ENVIRONMENT_ID in the environment: the canonical resolver
+    reads .env.local's exact ENVIRONMENT_ID=world-a, so the module refuses 'world-a is
+    THIS world'. The old prefix parser would have resolved world-b, matched nothing, and
+    fallen through to an unreachable-peer error instead of the self-refusal.
+    """
+    root, scripts = _make_isolated_root(tmp_path)
+    r = _run_isolated(scripts, ["--peer", "world-a", "--channel", "coordination"])
+    assert r.returncode == EXIT_REFUSED, (
+        f"expected self-refusal on world-a (canonical), got rc={r.returncode}: {r.stderr}")
+    assert "THIS world" in r.stderr, r.stderr
+
+
+def test_default_author_uses_the_canonical_env_id(tmp_path):
+    """The default author renders <agent>@world-a, proving self_env resolved to world-a.
+
+    A dry-run to a peer that IS reachable in this isolated root (world-b, declared in a
+    registry entry with a peer_world_path) never runs — instead we assert the author
+    directly via the self-refusal's sibling path: with --peer world-b (NOT self), the
+    module proceeds to build the record, and the dry-run output carries author
+    foxtrot@world-a. world-b is reachable because we point PEER_WORLD_WORLD_B at a real
+    dir and give it a registry entry.
+    """
+    root, scripts = _make_isolated_root(tmp_path)
+    # Registry entry for world-b (peer) with a reachable local path.
+    reg_dir = root / "core" / "config" / "environments"
+    reg_dir.mkdir(parents=True)
+    peerworld = tmp_path / "peerworld-b"
+    (peerworld / "board").mkdir(parents=True)
+    (reg_dir / "world-b.yaml").write_text(
+        "backend: local\npeer_world_path: %s\n" % peerworld, encoding="utf-8")
+    r = _run_isolated(scripts, ["--peer", "world-b", "--channel", "coordination", "--dry-run"],
+                      extra_env={"PEER_WORLD_WORLD_B": str(peerworld), "MIND_AGENT": "foxtrot"})
+    assert r.returncode == EXIT_OK, r.stderr
+    author = json.loads(r.stdout)["record"]["author"]
+    assert author == "foxtrot@world-a", (
+        f"default author must use the canonical env id world-a, got {author!r}")

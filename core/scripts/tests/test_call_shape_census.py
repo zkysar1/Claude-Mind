@@ -10,6 +10,10 @@ test that fails if the defense is removed:
 Plus the defect this tool shipped with and was caught by its own acceptance
 check: the primary input is a CLI FLAG, so a dash-leading identifier must
 survive BOTH git's option parser and argparse's.
+
+Plus, since g-115-14746: the identifier's own DEFINITION must not read as a call (a
+symbol that is only defined is LATENT), no definition rule may be wide enough to
+swallow a real call (the positive controls), and JS/TS test files are tests.
 """
 
 from __future__ import annotations
@@ -200,3 +204,238 @@ def test_exported_symbol_split_reproduces_encounter_two(tmp_path, capsys):
     # thing the encounter had to reason about, so pin it rather than hide it
     assert plain["live_calls"] > verified["live_calls"]
     assert plain["counts_by_shape"].get("doc") == 1
+
+
+# ── : the identifier's own DEFINITION is not a call ──────────────
+#
+# classify() answered "live" for every hit no earlier rule claimed, so a symbol
+# that was only DEFINED read LIVE and a JS/TS test file counted as a caller.
+# Every fixture below goes through the production classify(), never a copy of
+# its patterns (guard-4323).
+
+DEFINITION_LINES = [
+    # TypeScript / JavaScript
+    ("src/api.ts", "export async function frobnicate(x: string): Promise<void> {", "frobnicate"),
+    ("src/api.ts", "export function frobnicate(x: string) {", "frobnicate"),
+    ("src/api.ts", "export default function frobnicate() {", "frobnicate"),
+    ("src/api.ts", "function* frobnicate() {", "frobnicate"),
+    ("src/api.ts", "export const frobnicate = async (x: string) => {", "frobnicate"),
+    ("src/api.ts", "const frobnicate: Handler = (x) => x;", "frobnicate"),
+    ("src/api.js", "let frobnicate;", "frobnicate"),
+    ("src/store.ts", "export const $store = createStore();", "$store"),
+    ("src/svc.ts", "  public async frobnicate(x: string): Promise<void> {", "frobnicate"),
+    ("src/svc.ts", "  private readonly frobnicate = () => {};", "frobnicate"),
+    # Python
+    ("lib/util.py", "def frobnicate(x):", "frobnicate"),
+    ("lib/util.py", "    def frobnicate(self, x):", "frobnicate"),
+    ("lib/util.py", "async def frobnicate(x):", "frobnicate"),
+    ("lib/util.py", "class Widget:", "Widget"),
+    # a longer or prefixed name on the same line is a different word, not a second use
+    ("lib/util.py", "def frobnicate(x): return my_frobnicate(x)", "frobnicate"),
+    ("lib/util.py", "def frobnicate(x): return frobnicate_all(x)", "frobnicate"),
+    # Java
+    ("src/Svc.java", "    public boolean frobnicate(String s) {", "frobnicate"),
+    ("src/Svc.java", "    @Override public boolean frobnicate(String s) {", "frobnicate"),
+    ("src/Svc.java", "    private static <T> List<T> frobnicate(T x) {", "frobnicate"),
+    ("src/Svc.java", "    public Widget(String name) {", "Widget"),
+    ("src/Svc.java", "    public static final int frobnicate = 5;", "frobnicate"),
+    # Ruby, Lua, Rust, Go, Kotlin
+    ("lib/util.rb", "  def self.frobnicate(x)", "frobnicate"),
+    ("lib/mod.lua", "local function frobnicate(x)", "frobnicate"),
+    ("lib/mod.lua", "function M.frobnicate(x)", "frobnicate"),
+    ("lib/mod.lua", "function M:frobnicate(x)", "frobnicate"),
+    ("lib/mod.lua", "function Foo.bar(x)", "Foo.bar"),
+    ("lib/mod.lua", "local frobnicate = function(x)", "frobnicate"),
+    ("src/lib.rs", "pub fn frobnicate(x: u32) -> u32 {", "frobnicate"),
+    ("src/lib.go", "func frobnicate(x int) int {", "frobnicate"),
+    ("src/lib.kt", "fun frobnicate(x: Int): Int {", "frobnicate"),
+]
+
+
+@pytest.mark.parametrize("path,line,identifier", DEFINITION_LINES)
+def test_the_identifiers_own_definition_is_a_declaration(path, line, identifier):
+    assert csc.classify(path, line, identifier) == "declaration"
+
+
+# The positive control for the rules above. A rule wide enough to swallow a real
+# call turns a LIVE verdict into LATENT without a sound, and that is the
+# direction that hides a caller (guard-1723). Each near-miss is a line a looser
+# rule would have called a definition.
+CALL_LINES = [
+    ("src/api.ts", "const x = await frobnicate(arg);", "frobnicate"),
+    ("src/api.ts", "  return frobnicate(x);", "frobnicate"),
+    ("src/api.ts", "await frobnicate(x);", "frobnicate"),
+    ("src/api.ts", "frobnicate(x);", "frobnicate"),
+    ("src/api.ts", "if (frobnicate(x)) {", "frobnicate"),
+    # 'export default' also opens a call, so it is not a definition modifier
+    ("src/api.ts", "export default frobnicate(Component);", "frobnicate"),
+    # an import or a re-export is wiring a rename would break: it stays live
+    ("src/api.ts", "import { frobnicate } from './x';", "frobnicate"),
+    ("src/api.ts", "export { frobnicate } from './x';", "frobnicate"),
+    # a require or import binding consumes the symbol, it does not define it
+    ("src/api.js", "const frobnicate = require('./impl');", "frobnicate"),
+    ("src/api.js", "const frobnicate = await import('./impl.js');", "frobnicate"),
+    ("lib/util.py", "x = frobnicate(arg)", "frobnicate"),
+    ("lib/util.py", "    result = self.frobnicate(x)", "frobnicate"),
+    # 'async' is not a definition modifier: it opens 'async with f(x):' too
+    ("lib/util.py", "async with frobnicate(x) as y:", "frobnicate"),
+    ("lib/util.py", "def other(x=frobnicate(1)):", "frobnicate"),
+    ("lib/util.py", "class Other(frobnicate):", "frobnicate"),
+    ("lib/util.rb", "puts frobnicate(x)", "frobnicate"),
+    ("src/Svc.java", "    boolean ok = frobnicate(x);", "frobnicate"),
+    ("src/Svc.java", "    final int v = frobnicate(x);", "frobnicate"),
+    ("src/Svc.java", "    private final Widget w = frobnicate(x);", "frobnicate"),
+    ("src/Svc.java", "    public static void main(String[] a) { frobnicate(a); }", "frobnicate"),
+    ("src/api.ts", "function other() { return frobnicate(1); }", "frobnicate"),
+    ("lib/mod.lua", "local y = frobnicate(x)", "frobnicate"),
+    ("lib/mod.lua", "function M.other(x) return frobnicate(x) end", "frobnicate"),
+    # the definition and a call on ONE line: the call must not be hidden
+    ("src/api.ts", "function frobnicate() {} frobnicate();", "frobnicate"),
+    # a longer or prefixed name is not the identifier's definition
+    ("lib/util.py", "def frobnicate_all(x):", "frobnicate"),
+    ("lib/util.py", "def my_frobnicate(x):", "frobnicate"),
+]
+
+
+@pytest.mark.parametrize("path,line,identifier", CALL_LINES)
+def test_real_calls_and_near_misses_stay_live(path, line, identifier):
+    assert csc.classify(path, line, identifier) == "live"
+
+
+# Shapes no rule names stay live by design: an over-report that names itself, never
+# a hidden caller. Pinned so the limit in the module docstring cannot drift.
+UNRECOGNISED_DEFINITION_SHAPES = [
+    ("src/svc.ts", "  frobnicate(x: string): void {", "frobnicate"),
+    ("core/scripts/x.sh", "frobnicate() {", "frobnicate"),
+    ("src/Svc.java", "    boolean frobnicate(String s) {", "frobnicate"),
+    ("src/svc.ts", "  async frobnicate(x: string) {", "frobnicate"),
+]
+
+
+@pytest.mark.parametrize("path,line,identifier", UNRECOGNISED_DEFINITION_SHAPES)
+def test_unrecognised_definition_shapes_stay_live_by_design(path, line, identifier):
+    assert csc.classify(path, line, identifier) == "live"
+
+
+def test_file_class_and_comments_still_outrank_the_definition_rule():
+    # the file class is decided first, then comments, then the definition shapes
+    assert csc.classify("README.md", "def frobnicate(x):", "frobnicate") == "doc"
+    assert csc.classify("src/__tests__/api.test.ts", "export function frobnicate() {}", "frobnicate") == "test"
+    assert csc.classify("src/api.ts", "// export function frobnicate(x) {", "frobnicate") == "comment"
+    assert csc.classify("lib/util.py", "# def frobnicate(x):", "frobnicate") == "comment"
+
+
+# Each of these is an INVALID regular expression if read as a pattern.
+@pytest.mark.parametrize("identifier", ["a(b", "a)b", "[x", "x**", "x\\"])
+def test_an_identifier_that_is_not_a_valid_regex_never_raises(identifier):
+    # a census identifier is arbitrary text: it must never raise
+    assert csc.classify("x.sh", "echo " + identifier, identifier) == "live"
+
+
+@pytest.mark.parametrize(
+    "identifier,decoy",
+    [
+        ("a.b", "def axb(x):"),
+        ("a+b", "def aab(x):"),
+        ("a|b", "def a(x):"),
+        ("[x]", "def x(y):"),
+    ],
+)
+def test_regex_metacharacters_in_the_identifier_match_literally(identifier, decoy):
+    # the decoy is a definition ONLY if the identifier were read as a pattern
+    assert csc.classify("x.py", decoy, identifier) == "live"
+
+
+# ── JS/TS test paths ────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "a/__tests__/b.ts",
+        "__tests__/b.ts",
+        "src/lib/thing.test.ts",
+        "thing.spec.tsx",
+        "src/thing.test.js",
+        "web/x.spec.mjs",
+    ],
+)
+def test_js_ts_test_conventions_are_test_paths(path):
+    assert csc._is_test_path(path), path
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/lib/thing.ts",
+        "src/attestation.ts",
+        "src/spectrum.ts",
+        "src/__tests__helper.ts",
+        "src/latest.test",
+        "src/thing.spec",
+        "src/testing/thing.ts",
+    ],
+)
+def test_near_miss_names_are_not_test_paths(path):
+    assert not csc._is_test_path(path), path
+
+
+def test_js_ts_test_hits_are_tests_and_the_python_control_still_holds():
+    assert csc.classify("a/__tests__/b.test.ts", "frobnicate(1);", "frobnicate") == "test"
+    assert csc.classify("src/thing.spec.tsx", "frobnicate(1);", "frobnicate") == "test"
+    # the existing positive control: the Python test convention still reads test
+    assert csc.classify("tests/test_x.py", "frobnicate(1)", "frobnicate") == "test"
+    # and the non-test sibling of a test file is still a caller
+    assert csc.classify("src/thing.ts", "frobnicate(1);", "frobnicate") == "live"
+
+
+# ── the CLI on a fixture repo: defined-only is LATENT, one call is LIVE ─────
+
+DEFINED_ONLY = {
+    "src/api.ts": "export async function frobnicate(x: string): Promise<void> {\n}\n",
+    "src/__tests__/api.test.ts": "import { frobnicate } from '../api';\nfrobnicate('a');\n",
+    "py/util.py": "def frobnicate(x):\n    return x\n",
+    "java/Svc.java": (
+        "public class Svc {\n"
+        "    public boolean frobnicate(String s) {\n"
+        "        return true;\n"
+        "    }\n"
+        "}\n"
+    ),
+}
+
+
+def _named_repo(tmp_path, name, files):
+    root = tmp_path / name
+    root.mkdir()
+    return _repo(root, files)
+
+
+def test_a_symbol_that_is_only_defined_reads_latent_from_the_cli(tmp_path, capsys):
+    repo = _named_repo(tmp_path, "defined-only", DEFINED_ONLY)
+
+    rc = csc.main(["frobnicate", "--repo", str(repo)])
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines()[0] == "frobnicate: LATENT"
+
+    rc = csc.main(["frobnicate", "--repo", str(repo), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == "LATENT"
+    assert out["live_calls"] == 0
+    assert out["counts_by_shape"] == {"declaration": 3, "test": 2}
+    # the control ran and read every occurrence: LATENT, not ABSENT
+    assert out["positive_control_total"] == out["total_occurrences"] == 5
+
+
+def test_one_real_call_makes_the_same_repo_live_from_the_cli(tmp_path, capsys):
+    files = dict(DEFINED_ONLY)
+    files["src/use.ts"] = "const x = await frobnicate(arg);\n"
+    repo = _named_repo(tmp_path, "one-call", files)
+
+    rc = csc.main(["frobnicate", "--repo", str(repo), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == "LIVE"
+    assert out["live_calls"] == 1
+    assert out["counts_by_shape"] == {"declaration": 3, "test": 2, "live": 1}
+    assert [h["path"] for h in out["hits"] if h["shape"] == "live"] == ["src/use.ts"]

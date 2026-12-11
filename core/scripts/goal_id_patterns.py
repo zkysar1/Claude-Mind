@@ -69,3 +69,22 @@ GOAL_ID_IN_EXP_ID = re.compile(rf"^exp-(g-{_GOAL_ID_BODY_NC})(?:-|$)")
 # The CLI-side allocator mint parse lives at two call sites in aspirations.py;
 # they share this one object instead of two literals.
 MINT_SEQ_RE = GOAL_ID_MINT
+
+# -- WIDE-ASP composed patterns () -----------------------------------
+# The canonical ASP above is \d{3} — a different axis from the SEQUENCE counter
+# and nowhere near a ceiling. But the four in-text/anchored consumer sites this
+# goal converts (_dependency_graph, quiesce_ripeness, drain-encode-probe,
+# worker_execute) each accepted a 1-4 digit asp group, and  outcome 1
+# forbids narrowing any of them: composing those sites on ASP would refuse ids
+# the store's own history carries (e.g. g-74-1543). So the wide fragment is the
+# one those sites actually use. SEQUENCE stays open (guard-1161); only the ASP
+# axis is widened here, and \d{1,4} is the WIDEST bound any of the four carried,
+# so this also lifts drain-encode-probe's 1-to-3-digit wall, which the goal
+# names as a defect. The existing bound sweep (test_goal_id_five_digit_seq.py)
+# only governs the SEQUENCE quantifier and pins `\bg-\d{1,4}-\d+\b` as an
+# open-SEQUENCE shape that may stay quiet, so ASP_WIDE is guard-1161-clean.
+ASP_WIDE = r"\d{1,4}"
+GOAL_ID_BODY_WIDE = rf"g-{ASP_WIDE}-{SEQUENCE}"  # string fragment for capture composition
+GOAL_ID_IN_TEXT_WIDE = re.compile(rf"\bg-{ASP_WIDE}-{SEQUENCE}\b")
+GOAL_ID_ANCHORED_WIDE = re.compile(rf"^g-{ASP_WIDE}-{SEQUENCE}[a-z]?(-[a-z])?\Z")
+GOAL_ID_FM_CAPTURE = re.compile(rf"^goal_id:[ \t]*[\"']?({GOAL_ID_BODY_WIDE})", re.M)

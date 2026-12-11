@@ -759,7 +759,8 @@ def test_post_dates_goal_text_by_the_goal_not_the_line(tmp_path, monkeypatch,
                                                        capsys):
     """A goal filed after D in a lane older than L is post; a goal moved into a
     lane newer than D keeps its old creation and is not. Text outside the goals
-    keeps the line's stamp, and an event without D splits by line as before."""
+    keeps the line's stamp, and an event without D dates a goal the same way: one
+    filed after its lower bound is ambiguous, never pre (g-374-2825)."""
     mod = _stamped_world(tmp_path, monkeypatch)
     _write(tmp_path / "world" / "aspirations.jsonl", "".join(
         json.dumps(r) + "\n" for r in (
@@ -780,26 +781,126 @@ def test_post_dates_goal_text_by_the_goal_not_the_line(tmp_path, monkeypatch,
     # ambiguous: g-2's self-site, , . undated: node.md.
     assert _buckets(s) == (3, 2, 3, 1)
     assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
-    # g-5 has no D:  reads by its line (older than L), never post.
-    assert _buckets(ev["g-5"]["split"]) == (2, 0, 2, 0)
+    # g-5 has no D, so nothing reads post.  (filed 2026-01-06, after g-5's
+    # L of 2026-01-02, in a lane from 2025-12-15) was written while both records
+    # existed: ambiguous, where its line's stamp alone read it pre.
+    assert _buckets(ev["g-5"]["split"]) == (1, 0, 3, 0)
 
 
-def test_an_escape_hidden_goal_cite_cannot_make_post(tmp_path, monkeypatch,
-                                                     capsys):
-    """Raw `\\ng-1` has no word boundary, so the line count misses it while the
-    goal's decoded text holds it. The line's g-1 counts then get no text stamp:
-    they still sum to the file count and none reads post, even beside a goal
-    filed after D."""
+# ---- : the three dating gaps  left -----------------------
+# Each skews a bucket without breaking a sum: `pre` read the citing LINE's stamp
+# where `post` read the goal's; a board post carries `timestamp` and no `created`,
+# so every board citation read undated; and a count over the raw text missed an
+# id right after a JSON escape (guard-2180).
+
+def test_a_goal_filed_in_the_window_inside_an_older_lane_is_not_pre(
+        tmp_path, monkeypatch, capsys):
+    """`pre` means written before the displacement, but it read the LINE's stamp:
+    a goal filed after the lower bound inside an older aspiration read pre though
+    both records existed when it was written. The goal's own stamp counts too: a
+    goal filed in [L, D) is ambiguous, one filed before L stays pre, and the
+    lane's own title keeps the line's stamp."""
+    mod = _stamped_world(tmp_path, monkeypatch)
+    _write(tmp_path / "world" / "aspirations.jsonl", json.dumps(
+        {"id": "asp-1", "title": "old lane citing g-1",
+         "created_at": "2025-12-15T00:00:00", "goals": [
+             {"id": "g-100-01", "title": "filed in the window, cites g-1",
+              "created_at": "2026-01-03T00:00:00"},
+             {"id": "g-100-02", "title": "filed long ago, cites g-1",
+              "created_at": "2025-12-20T00:00:00"}]}) + "\n")
+    s = _events_by_old(mod, monkeypatch, capsys)["g-1"]["split"]
+    # pre: g-1's own id, p-1, the lane's title, . ambiguous: g-2's
+    # self-site (2026-01-02) and  (2026-01-03). undated: node.md.
+    assert _buckets(s) == (4, 0, 2, 1)
+    assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
+
+
+def test_a_board_post_is_dated_by_its_timestamp(tmp_path, monkeypatch, capsys):
+    """A board post carries `timestamp` and no `created`, so every board citation
+    read undated and `post` never filled from the board. The stamp dates it like
+    any record line: at or after D is post, in [L, D) ambiguous, before L pre, and
+    a post with no stamp stays undated. `created` still outranks `timestamp` on a
+    row that holds both."""
+    mod = _stamped_world(tmp_path, monkeypatch)
+    board = tmp_path / "world" / "board"
+    _write(board / "coordination-2026-01-05.jsonl", "".join(
+        json.dumps(r) + "\n" for r in (
+            {"id": "m-1", "timestamp": "2026-01-05T10:00:00",
+             "body": "g-1 after the move"},
+            {"id": "m-2", "timestamp": "2026-01-03T10:00:00",
+             "body": "g-1 in the window"},
+            {"id": "m-3", "timestamp": "2025-12-01T10:00:00",
+             "body": "g-1 long before"},
+            {"id": "m-4", "body": "g-1 with no stamp"})))
+    _write(board / "findings.jsonl", json.dumps(
+        {"id": "m-5", "timestamp": "2026-01-06T00:00:00",
+         "created": "2025-11-01T00:00:00", "body": "g-1 on a row with both"})
+        + "\n")
+    ev = _events_by_old(mod, monkeypatch, capsys)["g-1"]
+    s = ev["split"]
+    # _stamped_world alone reads g-1 (2, 2, 2, 3). The board adds post m-1,
+    # ambiguous m-2, pre m-3 and m-5 (its `created`, not its later `timestamp`),
+    # and undated m-4.
+    assert _buckets(s) == (4, 3, 3, 4)
+    assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
+    assert ev["citations"] == 14
+    assert "records:coordination-2026-01-05.jsonl(4)" in ev["where"]
+    assert sum(_where_counts(ev["where"])) == ev["citations"]
+
+
+def test_an_id_after_a_json_escape_is_counted_in_its_goal(tmp_path, monkeypatch,
+                                                         capsys):
+    """An id right after a JSON newline escape has no word boundary in the raw
+    text (`n` and `g` are both word characters), though the decoded string holds
+    a newline and then the id (guard-2180). Record lines are counted in their
+    decoded strings, so that citation is counted, dated by the goal that holds it,
+    and the file-level total agrees with the split. An ESCAPED BACKSLASH before
+    `ng-1` decodes to a backslash and the word `ng-1`, which is not a citation:
+    a count that scans the raw text for escape pairs would take it for one."""
     mod = _stamped_world(tmp_path, monkeypatch)
     _write(tmp_path / "world" / "aspirations.jsonl", json.dumps(
         {"id": "asp-1", "title": "new lane",
          "created_at": "2026-01-07T00:00:00", "goals": [
              {"id": "g-100-01", "title": "see:\ng-1 here",
               "created_at": "2026-01-06T00:00:00"},
-             {"id": "g-100-02", "title": "undated goal citing g-1"}]}) + "\n")
+             {"id": "g-100-02", "title": "undated goal citing g-1"},
+             {"id": "g-100-03", "title": "backslash then ng-1: \\ng-1",
+              "created_at": "2026-01-06T00:00:00"}]}) + "\n")
+    ev = _events_by_old(mod, monkeypatch, capsys)["g-1"]
+    s = ev["split"]
+    assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
+    # pre: g-1's own id, p-1. post: , the hidden cite, filed after D.
+    # ambiguous: g-2's self-site, . undated: node.md.  is no cite.
+    assert _buckets(s) == (2, 1, 2, 1)
+    assert ev["citations"] == 6
+    assert sum(_where_counts(ev["where"])) == 6
+
+def test_an_unstamped_lane_dates_by_the_goal_not_the_line(tmp_path, monkeypatch,
+                                                          capsys):
+    """: an aspiration line with no created/created_at no longer
+    forces every citation inside it to undated. _dated_parts stamps the text by
+    the goal's own created_at, so a goal filed before the lower bound reads pre
+    and one filed after it reads ambiguous: the split the goal's own stamp
+    proves, instead of the line's absence. The baseline (_split_world, no D)
+    reads (2, 0, 2, 3); the appended unstamped lane adds one pre and one
+    ambiguous, never post (the event has no moment)."""
+    mod = _split_world(tmp_path, monkeypatch)
+    p = tmp_path / "world" / "aspirations.jsonl"
+    # g-1 is the displaced ID. Lower bound L = 01-02. Two goals in an unstamped
+    # aspiration line (no created/created_at), each with a TITLE citing g-1 (so
+    # the line regex sees it): one filed 01-01 (< L, reads pre), one filed
+    # 01-05 (> L, reads ambiguous). Baseline g-1: (2, 0, 2, 3); lane adds one
+    # pre and one ambiguous, total (3, 0, 3, 3).
+    p.write_text(p.read_text(encoding="utf-8") + json.dumps(
+        {"id": "asp-9", "title": "unstamped lane", "goals": [
+            {"id": "g-900-01", "title": "goal filed before cites g-1",
+             "created_at": "2026-01-01T00:00:00"},
+            {"id": "g-900-02", "title": "goal filed after cites g-1",
+             "created_at": "2026-01-05T00:00:00"}]}) + "\n",
+        encoding="utf-8")
     s = _events_by_old(mod, monkeypatch, capsys)["g-1"]["split"]
     assert "line_total_mismatch" not in s and "bucket_sum_mismatch" not in s
-    assert _buckets(s) == (2, 0, 2, 1)
+    assert _buckets(s) == (3, 0, 3, 3)
 
 
 # ---- : the trie alternation is the flat one, faster --------------

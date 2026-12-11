@@ -139,7 +139,14 @@ Bash: MIND_AGENT=<agent> bash core/scripts/stop-checkpoint.sh write --target-mod
 Output: "▸ GRACEFUL STOP: stop requested — checking for in-flight obligations..."
 
 ```
-IF agents/<agent>/session/iteration-checkpoint.json EXISTS:
+Bash: MIND_AGENT=<agent> bash core/scripts/stop-bounded.sh check
+IF it printed BOUNDED (a host-served run that compacted during this stop, g-374-17021):
+    # Load no skill here. A checkpointed goal with no completion evidence
+    # (goal-completion-evidence.sh) goes back to pending and in_flight is cleared,
+    # as in the stale branch below; rm the checkpoint. Then run the ownership
+    # revert of the ELSE branch, and go to Phase GS-2.
+
+ELIF agents/<agent>/session/iteration-checkpoint.json EXISTS:
     Read agents/<agent>/session/iteration-checkpoint.json
     # Staleness uses last_updated (refreshed every phase). Falls back to
     # started_at only for pre-migration checkpoints that predate the
@@ -277,6 +284,11 @@ IF rc != 0: Output: "[runner-claim] WARN: stop-time lease renewal failed (rc=<rc
 # (core/config/conventions/booked-run.md). No booking = no-op. FAIL-OPEN.
 Bash: MIND_AGENT=<agent> bash core/scripts/booked-run.sh tick --apply --final --json
 # D4: Consolidation
+# A host-served run that compacted during this stop defers it (g-374-17021): this
+# call then writes the handoff itself. Load no consolidate, tree or curriculum
+# skill after a BOUNDED answer.
+Bash: MIND_AGENT=<agent> bash core/scripts/stop-bounded.sh handoff
+IF it printed BOUNDED: go to D4.1.
 Bash: MIND_AGENT=<agent> bash core/scripts/consolidation-precheck.sh
 IF verdict == "FULL": invoke /aspirations-consolidate with: stop_mode = true
 ELIF verdict == "FAST":
@@ -342,34 +354,10 @@ Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/d
 # pass through ENV VARS, python source single-quoted — never interpolated.
 # Fire-and-forget (|| true): telemetry must never block the graceful stop.
 Bash: SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); TMODE=$(cat agents/<agent>/session/stop-target-mode 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && TSID="$SID" TAGENT="<agent>" TMODE="$TMODE" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="graceful-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true
-# D6.65 (g-115-4134): Unconditional git push flush. iteration-push.sh is
-# deliberately RATE-LIMITED in the per-iteration path (g-115-1734, USER DIRECTIVE
-# user 2026-07-02): it pushes only when ahead >= ITERATION_PUSH_MIN_COMMITS (5)
-# OR oldest-unpushed >= ITERATION_PUSH_MAX_AGE_MIN (20). That batching is correct
-# mid-loop and WRONG at shutdown — a session whose final commits sit under BOTH
-# thresholds leaves them stranded with no later iteration to flush them. Observed
-# on ZDS: omni's last run made 4 commits over 11 minutes (under 5, under
-# 20m), stopped, and 7 commits sat unpushed ~12h. Forcing all three thresholds to
-# zero converts the batch decision into "push whatever is ahead, now".
-# --fetch-interval-min 0 defeats the 10m fetch throttle so the merge/push decides
-# against a FRESH origin ref rather than a cached one — at shutdown there is no
-# next iteration to correct a stale read.
-#
-# ORDERING IS LOAD-BEARING — this runs BEFORE the D6.7 S3 flush, not after.
-# iteration-push does fetch+MERGE, which mutates git-tracked files under
-# agents/<agent>/ (journal.jsonl, experience.jsonl, changelog.jsonl are all
-# tracked; only session/ and sessions/ are gitignored). Those paths are inside
-# the owned-set D6.7 pushes to S3, so a merge landing AFTER the flush would leave
-# local newer than S3 — precisely the machine-move stranding D6.7 exists to
-# prevent. Merge-then-flush keeps the two durability channels consistent. Safe by
-# construction: on a merge conflict iteration-push runs `git merge --abort` and
-# defers, so it never hands D6.7 a conflicted tree.
-#
-# FAIL-SOFT BY CONSTRUCTION, NOT because of `|| true`: without --strict,
-# soft_exit() returns 0 on EVERY path including genuine push/merge failure, so an
-# rc-gated branch here would be DEAD CODE (guard-775). Do NOT add --strict — a
-# transient network failure would then abort the stop. stderr is the real
-# visibility channel; `|| true` mirrors iteration-close.sh as belt-and-suspenders.
+# D6.65 (g-115-4134): the push line below sends every unpushed commit now (batch
+# limits at zero): no later iteration will. Keep it BEFORE the D6.7 store flush (its
+# merge rewrites tracked agent files). Do NOT add --strict.
+# Rationale (WHY): core/config/rationale/graceful-stop-session-teardown.md
 # D6.62 (g-115-4145): commit BEFORE D6.65's push+merge, else D4's git-tracked
 # writes sit uncommitted. All 4 flags REQUIRED and `source` is load-bearing:
 # $PROJECT_ROOT is UNSET in a bare Bash call, so --repo passes EMPTY and exits 1
@@ -471,14 +459,14 @@ Bash: MIND_AGENT=<agent> bash -c '
 # signs the stop off for a waiting vessel sidecar while any earlier exit keeps
 # it for --resume; `|| true` only keeps the verdict printing.
 Bash: MIND_AGENT=<agent> bash core/scripts/stop-handoff-check.sh && MIND_AGENT=<agent> bash core/scripts/session-mode-set.sh "{target_mode}" && rm -f agents/<agent>/session/stop-target-mode && { MIND_AGENT=<agent> bash core/scripts/stop-checkpoint.sh clear >/dev/null || true; } && _STATE=$(MIND_AGENT=<agent> bash core/scripts/session-state-get.sh 2>/dev/null || echo "?") && _MODE=$(MIND_AGENT=<agent> bash core/scripts/session-mode-get.sh 2>/dev/null || echo "?") && _RESID=$(ls agents/<agent>/session/running-session-id agents/<agent>/session/aspirations-compact.json agents/<agent>/session/iteration-checkpoint.json agents/<agent>/session/loop-active 2>/dev/null | wc -l | tr -d ' ') && if [ "{target_mode}" = "assistant" ]; then cat <<'EOF'
-Agent stopped. Session consolidated — encoding and journal saved.
+Agent stopped.
 Mode set to assistant (reconciliation-ready). You can mark goals complete, edit tree
 nodes, or add guardrails without a mode-switch ceremony. Full access to accumulated
 knowledge — ask me anything.
 Type `/start <agent-name>` to resume autonomous mode; `/stop <agent-name> --reader` for walk-away safety next time.
 EOF
 else cat <<'EOF'
-Agent stopped. Session consolidated — encoding and journal saved.
+Agent stopped.
 Mode set to reader (read-only). Chat and query knowledge freely — no writes allowed.
 Type `/start --mode assistant` for user-directed edits, or `/start` to resume autonomous.
 EOF
@@ -516,6 +504,6 @@ which produces no user-visible output when the file exists).
 ## Chaining
 
 - **Called by**: `/aspirations` orchestrator Phase -1.4 (fresh stop, when `stop-requested` exists); `/start`'s hand-off; the stop-pending Bash hook; the Session Start Protocol IDLE branch with `--resume` (FW-11, when a `stop-checkpoint.json` is detected after an autocompact-interrupted stop)
-- **Calls**: `aspirations-verify`, `aspirations-state-update` (for in-flight obligation completion); `aspirations-consolidate` OR `load-consolidation-housekeeping.sh` (D4); `stop-checkpoint.sh` (write at GS-0 / clear at D7, re-clear at D7.1); many scripts for D1-D7
+- **Calls**: `stop-bounded.sh` (GS-1 and D4); `aspirations-verify`, `aspirations-state-update` (for in-flight obligation completion); `aspirations-consolidate` OR `load-consolidation-housekeeping.sh` (D4); `stop-checkpoint.sh` (write at GS-0 / clear at D7, re-clear at D7.1); many scripts for D1-D7
 - **Reads**: iteration-checkpoint.json, stop-checkpoint.json, stop-target-mode, handoff context
 - **Writes**: agent-state (IDLE), agent-mode (target), stop-checkpoint.json (write/clear), various session signals

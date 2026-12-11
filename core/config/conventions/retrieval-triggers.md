@@ -381,20 +381,40 @@ of the 20-cap. (The one partial overlap was two genuinely adjacent mechanisms,
 both "editing a bash wrapper", which is the control behaving correctly.)
 
 **Enforcement reality (guard-302@ayoai-mind — name the real mechanism, not an inferred
-one):** no gate counts queries. `pre-apply-consult-gate.py` fires per-goal on
-framework-file prose, and `pre-apply-consult-drift-gate.py` keys the Phase
-0-pre6 sentinel on `retrieval-summary: performed=false` — a boolean. Running one
-query satisfies both gates exactly as running two does. The second query is
-honor-system, like the rest of step 4; it is written down because it was
-measured, not because anything will refuse you for skipping it.
+one; corrected 2026-12-07 by g-115-6108 after measurement):** no gate counts queries.
+`pre-apply-consult-gate.py` fires per-goal on framework-file prose, and
+`pre-apply-consult-drift-gate.py` keys the Phase 0-pre6 sentinel on
+`retrieval-summary: performed=false` — but `performed` is NOT derived from the number
+of queries, and not from whether you consulted. It is derived from ONE file:
+`agents/<agent>/session/retrieval-session.json` (a worker Body's forked
+`sessions/<sid>/body-retrieval-session.json`), a single-slot, last-writer-wins manifest
+that any later retrieve overwrites. The gate observes whether THAT file, goal-stamped
+for this goal, survived to close; measured 2026-08-13 (alpha): TWO correctly-shaped
+goal-tied queries on g-115-5216 produced `performed=false`, because a later retrieval
+clobbered the stamp. Running one query satisfies the gate exactly as running two does —
+but two queries do not satisfy it either, if anything overwrote the slot. Consequences:
+(a) the second query is honor-system, like the rest of step 4; it is written down because
+it was measured, not because anything will refuse you for skipping it; (b) a
+`retrieval-manifest MISMATCH` at close (manifest goal_id != closing goal_id) is NOT
+evidence of a skipped consult — the mandated consultation lane (free-text `--category`,
+no `--goal`) writes `goal_id: null` trace rows, so cross-check the LIVE trace store on
+agent + execution window, never on goal-tied rows alone; (c) for AUDITING whether a
+consult happened, the authoritative store is the append-only retrieval trace
+(`world/retrieval-trace-YYYY-MM-DD.jsonl` date segments, enumerated via
+`core/scripts/_retrieval_trace.trace_paths`), not the clobberable session manifest —
+the manifest remains the close-time enforcement input, the trace is the record.
 
 Baseline for whoever checks whether this rule changed anything (measured
-2026-08-02 from `world/retrieval-trace.jsonl`, all 9,309 rows): of 2,125 goals
-with at least one goal-tied, non-read-only consult, **508 — 23.9% — issued 2+
-distinct queries; 76.1% issued exactly one.** Recent windows run higher (39.9%
-over 7d, 32.4% over 14d, 25.0% over 30d), so re-measure the window rather than
-diffing against the all-time figure. Caveat that biases this number DOWNWARD:
-only goal-tied rows can be attributed, so a second query issued without
+2026-08-02 from the then-current `world/retrieval-trace.jsonl`, all 9,309 rows):
+of 2,125 goals with at least one goal-tied, non-read-only consult, **508 — 23.9% —
+issued 2+ distinct queries; 76.1% issued exactly one.** Recent windows run higher
+(39.9% over 7d, 32.4% over 14d, 25.0% over 30d), so re-measure the window rather
+than diffing against the all-time figure. Store caveat (g-115-6108, 2026-12-07):
+that legacy file froze at 2026-10-05T23:52:56 (30,409,846 B); rows since land in
+date segments `retrieval-trace-YYYY-MM-DD.jsonl` — enumerate both with
+`core/scripts/_retrieval_trace.trace_paths(world_dir)` and re-measure across the
+whole store, or the baseline reads a frozen file. Caveat that biases this number
+DOWNWARD: only goal-tied rows can be attributed, so a second query issued without
 `--goal` is invisible here — treat 23.9% as a floor, not a point estimate. The
 comparison that survives the bias is before/after on the same window width,
 since the undercount applies equally to both.

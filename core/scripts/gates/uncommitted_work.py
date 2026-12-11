@@ -42,6 +42,7 @@ Daemon safety:
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 import subprocess
 import sys
@@ -123,6 +124,56 @@ def get_dirty_framework_files(repo_path: Path) -> List[str]:
         if path and _is_framework_code(path):
             dirty.append(path)
     return sorted(set(dirty))
+
+
+def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
+                      ledger: Optional[Path], slack_s: float = 60.0) -> Dict[str, List[str]]:
+    """The dirty framework files a WORKER unit left uncommitted ().
+
+    A worker's completed deep close skipped this gate on the premise that worker-loop Phase 3.8
+    had committed the unit's files, and nothing checked it: three of ten sampled worker closes
+    (2026-12-05) landed with their change uncommitted on the Body's disk. Of
+    get_dirty_framework_files (untracked files included), one last written at or after the claim
+    (less `slack_s`) is the unit's `own`, unless the newest edit-log row since then names a
+    session outside `sids`: that is a co-resident session's work, set aside as `peer`
+    (guard-7750). A file written before the claim is another unit's leftover (`older`), and a
+    deleted file has no mtime to place (`unknown_age`); neither is ever `own`. A missing or
+    unreadable edit log sets nothing aside, so the mtime alone decides.
+    """
+    cut = since_epoch - slack_s
+    out: Dict[str, List[str]] = {"own": [], "peer": [], "older": [], "unknown_age": []}
+    fresh: List[str] = []
+    for rel in get_dirty_framework_files(repo_path):
+        try:
+            mtime = (repo_path / rel).lstat().st_mtime
+        except OSError:
+            out["unknown_age"].append(rel)
+            continue
+        (fresh if mtime >= cut else out["older"]).append(rel)
+    latest: Dict[str, tuple] = {}   # file -> (mtime, sid) of its newest row since the cut
+    if fresh and ledger is not None:
+        wanted = set(fresh)
+        try:
+            with open(ledger, "rb") as fh:
+                for raw in fh:
+                    try:
+                        row = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    f, mt, sid = row.get("file"), row.get("mtime"), row.get("sid")
+                    if not isinstance(f, str) or isinstance(mt, bool) or not isinstance(mt, (int, float)):
+                        continue
+                    f = f.replace("\\", "/")
+                    if f in wanted and mt >= cut and mt >= latest.get(f, (cut, ""))[0]:
+                        latest[f] = (mt, sid.strip() if isinstance(sid, str) else "")
+        except OSError:
+            latest = {}
+    for rel in fresh:
+        sid = latest.get(rel, (cut, ""))[1]
+        out["peer" if sid and sid not in sids else "own"].append(rel)
+    return out
 
 
 def get_undelivered_framework_files(repo_path: Path) -> List[str]:

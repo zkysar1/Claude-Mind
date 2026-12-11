@@ -89,6 +89,30 @@ an unresolvable default branch or an unreachable forge degrades to clean plus a
 stderr warning, never to a flag. Tier 1's all-clear is the loop's trust anchor,
 so a wrong tier-2 flag would cost more than a missed one.
 
+TIER 3 — WORKER-REF-STRANDED GOAL COMMITS (g-391-55). A commit delivered on
+refs/workers/** satisfies every tier 1-2 question ("pushed somewhere", "on a
+remote branch") while never having reached the repo's LANDING ref, and the
+lane that owns worker-ref -> landing-ref is the reducer's recurring carrier
+drain (g-306-284, interval ~7.8h). Nothing aged a tip a drain passed over or a
+STOP it refused: measured 2026-12-09 14:58Z on a peer box, five goal commits sat on
+refs/workers/** off origin/main while a fleet-wide run read "flagged 0 of
+2128" — so "flagged 0" is NOT "all on main". Tier 3 is INVERTED relative to
+tiers 1-2: it enumerates REFS, not goals, so it sees commits of PENDING goals
+(whose completed_at window tiers 1-2 never reach) and costs one rev-list per
+carrier ref. A commit counts only when its SUBJECT names a goal id via the
+iteration-commit scope marker (composition filter rb-13031/rb-10749: chore and
+content-free sync commits are counted in worker_ref_content_free_skipped,
+never reported as stranded work) and its OWN clock is past the stated age
+ceiling (--worker-ref-ceiling-hours, default 24h ~ 3 drain intervals). Each
+row carries the commit's last drain disposition from
+core/logs/worker-ref-retirements.jsonl — absent on worker boxes BY DESIGN
+(guard-3059), which the row states as "unmeasured", never as "no disposition".
+The report's worker_ref_stranded_count > 0 routes a pull_signal onto the
+configured carrier-consumer goal (pull_boost.carrier_consumer_goal in
+core/config/aspirations.yaml) via pull-signal-set.sh, so the drain becomes
+claimable NOW instead of waiting out its interval — detection without routing
+is incomplete (rb-7741); --no-worker-ref-route detects without routing.
+
 --apply files ONE dedup'd Investigate per flagged goal, routed to the aspiration
 _escalation_target.resolve() picks (framework hygiene) — asp-115 upstream, whatever
 exists locally elsewhere. Do NOT re-hardcode the id here: this docstring said
@@ -153,6 +177,11 @@ from _split_repo import split_repo_names as _shared_split_repo_names  # noqa: E4
 from _owner_qualified_signal import (  # noqa: E402  (guard-2107, )
     qualified_signal, signal_candidates)
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
+
+try:
+    import yaml  # : carrier-consumer id read from core/config/aspirations.yaml
+except Exception:  # pragma: no cover - yaml is a hard dep; fail-safe to None
+    yaml = None
 
 # : never hardcode the escalation aspiration —  is the UPSTREAM
 # deployment's queue and does not exist elsewhere, so a literal files nothing.
@@ -261,13 +290,56 @@ def _walk_strings(obj):
             yield from _walk_strings(v)
 
 
+# What `_file_investigate` writes into an Investigate's description, read back:
+# the quoted entries of its stranded / local-only sha list, and "PR head sha: <sha>".
+_FILED_ABOUT_SHA_RE = re.compile(
+    r"(?:'|PR head sha: )([0-9a-f]{7,40})\b", re.IGNORECASE)
+
+
+def _filed_about_shas(goal):
+    """Lower-cased shas a sweep-filed Investigate was filed ABOUT, else []. PURE.
+    g-378-17617, g-115-16130, guard-4055.
+
+    THE CHAIN THIS CLOSES. The Investigate this sweep files names the flagged
+    goal's commit and the pull request's head sha in its own description, and the
+    Body that closes it quotes them again in its note. extract_commit_shas then
+    credits the Investigate with that commit as ITS deliverable, so once it
+    completes it is flagged for a commit it never authored and gets an
+    Investigate of its own, which completes and is flagged in turn for as long as
+    the pull request stays open. Measured on Zak-Code PR 990 (head 46fdcedb72be):
+    six goals across two chains each extracted that one head
+    (g-378-17415 -> g-378-17527 -> g-378-17554 -> g-378-17615, and
+    g-378-17173 -> g-378-17555 -> g-378-17617).
+
+    own_shas cannot stop it: it needs a commit message that names a DIFFERENT
+    goal, and a pull request's tip often names none (46fdcedb72be reads "docs:
+    record the cockpit exception ..."). The held-head lease cannot either: it is
+    keyed on the flagged goal id, which is new at every link.
+
+    An ELIGIBILITY exclusion, not a dedup (guard-4055; a lease with no release is
+    guard-3419): it corrects what the Investigate is credited with, so nothing
+    goes quiet. Only a goal the sweep itself filed is read (its origin_signal
+    prefix), and only the shas ITS OWN description names are excluded, so an
+    Investigate that also cites a commit it authored keeps that commit.
+    """
+    signal = goal.get("origin_signal")
+    desc = goal.get("description")
+    if not (isinstance(signal, str) and isinstance(desc, str)):
+        return []
+    if not signal.startswith((STRANDED_SIGNAL_PREFIX,
+                              "investigate:completed-not-committed-")):
+        return []
+    return [m.group(1).lower() for m in _FILED_ABOUT_SHA_RE.finditer(desc)]
+
+
 def extract_commit_shas(goal):
     """Return a de-duplicated list of commit-SHA-shaped tokens found in the
     goal's evidence. PURE. Prefers the named evidence fields, then falls back
     to a full-record walk. The tokens are CANDIDATES — main() validates each
     against real repos before treating it as a commit (a random hex token
     that is not a real commit resolves to status None and is ignored unless
-    the goal actually claims a commit; see classify_goal).
+    the goal actually claims a commit; see classify_goal). A sha a sweep-filed
+    Investigate was filed ABOUT is not one of its tokens (_filed_about_shas).
     """
     seen = []
     seen_set = set()
@@ -317,6 +389,12 @@ def extract_commit_shas(goal):
     # itself a miss by the sweep — check those two before reading a gap as one.
     for s in _walk_strings(goal):
         _collect(s)
+    about = _filed_about_shas(goal)
+    if about:
+        # A prefix either way: the closing note quotes the sha short or whole.
+        seen = [t for t in seen
+                if not any(t.lower().startswith(a) or a.startswith(t.lower())
+                           for a in about)]
     return seen
 
 
@@ -326,6 +404,17 @@ def extract_commit_shas(goal):
 # this needle in the FORWARD direction (goal-id -> shas); this is the INVERSE
 # (sha -> the goal-ids its own message names).
 _COMMIT_GOALID_RE = re.compile(r"\((g-[a-z0-9]+-\d+)\)")
+
+# Tier-3 companion (): bare "<goal-id>:" subject prefix. Measured
+# 2026-12-09: 2 of the 5 commits bravo stranded off origin/main carried the
+# BARE prefix (": defer clear inside a not-due release's window",
+# ": repeat PM-FIRST pass-over") — the parenthesized-only regex filed
+# both under content_free_skipped and the sweep stayed quiet on real work.
+# Anchor to the subject START only, so the composition filter's promise holds:
+# a goal id anywhere else in prose is a citation, not this commit's goal.
+# Only used by the worker-ref lane; tiers 1-2 keep the parenthesized needle
+# (their false-positive classes were measured against it — do not widen them).
+_COMMIT_GOALID_PREFIX_RE = re.compile(r"^(g-[a-z0-9]+-\d+)\s*[:!]?")
 
 
 def own_shas(goal_id, shas, sha_goalid_owners):
@@ -1373,6 +1462,388 @@ def build_sha_status(goals, candidate_repos):
             if sha not in status:
                 status[sha] = probe_sha_origin(sha, candidate_repos)
     return status
+
+
+# ─────────────── Tier 3: worker-ref-stranded goal commits () ───────────────
+
+# The age ceiling past which a worker-ref-only goal commit is reported, in hours.
+# Default 24.0 ~= 3x the  carrier-drain interval (7.81 h): a commit a
+# drain has now passed over three times, or one no drain has seen for a full day,
+# is past any legitimate in-flight window. Overridable via
+# --worker-ref-ceiling-hours (the ceiling is STATED, per  outcome 1).
+WORKER_REF_CEILING_HOURS_DEFAULT = 24.0
+
+
+def _read_carrier_consumer_goal():
+    """pull_boost.carrier_consumer_goal from core/config/aspirations.yaml, or
+    None when unreadable. ONE home for the carrier-drain goal id
+    (communication-clarity rule 5): the same key route_worker_ref_stranded's
+    producer stamps and the scorer reads, so the drain arm below and the route
+    above can never disagree about WHICH goal is the drain. Fail-safe: a read
+    failure lands on None (no drain time), never a raise — a visibility
+    instrument must not break the sweep that carries it. Impure (config file)."""
+    try:
+        cfg_path = CORE_ROOT / "config" / "aspirations.yaml"
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        goal_id = (cfg.get("pull_boost") or {}).get("carrier_consumer_goal")
+        return str(goal_id) if goal_id else None
+    except Exception:
+        return None
+
+
+def _resolve_drain_time(consumer_goal_id, goals_all, receipts):
+    """The carrier drain's last-run time, naive UTC, or None (UNMEASURED).
+
+    Two sources, per g-391-60: (1) the consumer goal's OWN `lastAchievedAt` in
+    the world/agent store (goals_all) — readable on any box, the durable record
+    of when the g-306-284 drain last ran; (2) a retire receipt on this box whose
+    `retired_at` is NEWER than the store time, so a receipt the drain just
+    wrote wins. None means UNMEASURED — never read as "no drain has run"
+    (g-391-60 outcome 3). Pure over its inputs."""
+    store_dt = None
+    for g in (goals_all or []):
+        if str(g.get("id") or "") != consumer_goal_id:
+            continue
+        ts = g.get("lastAchievedAt") or g.get("last_achieved_at")
+        dt = _parse_iso(ts)
+        if dt is not None and (store_dt is None or dt > store_dt):
+            store_dt = dt
+    receipt_dt = None
+    for rec in (receipts or {}).values():
+        for key in ("retired_at", "at"):
+            dt = _parse_iso(rec.get(key))
+            if dt is not None and (receipt_dt is None or dt > receipt_dt):
+                receipt_dt = dt
+    if store_dt is None:
+        return receipt_dt
+    if receipt_dt is None:
+        return store_dt
+    return max(store_dt, receipt_dt)
+
+
+def _drain_arm_names(commit_dt, drain_dt, receipts, sha12):
+    """(names, why) the DRAIN arm for one commit — PURE ().
+
+    A goal commit on a carrier ref is named by the drain arm once a carrier
+    drain has RUN AFTER the commit's own time without landing it, EVEN WHEN the
+    commit is younger than the age ceiling. "Without landing it" is carried by
+    the lane itself: every commit here is already off the landing ref (the
+    rev-list range landing..ref), so a drain that ran after the commit's time
+    necessarily passed over it. Returns:
+      (True, "drain-at <iso>")  a drain ran after the commit (age ceiling moot)
+      (False, "unmeasured...")  drain time unreadable — NEVER "no drain"
+      (False, "no-drain-since  a drain has not run since this commit")
+    A retire receipt whose tip is this sha is a drain that ran AT/OVER the
+    commit: it counts as named (the drain reached it), why="retire-receipt".
+    """
+    if receipts is not None and sha12:
+        rec = receipts.get(sha12)
+        if rec is not None:
+            return True, f"retire-receipt: {rec.get('outcome') or 'UNKNOWN'}"
+    if drain_dt is None or commit_dt is None:
+        return False, ("drain-unmeasured: carrier drain time unreadable "
+                       "(no consumer lastAchievedAt and no retire receipt)")
+    if drain_dt >= commit_dt:
+        return True, f"drain-at {drain_dt.isoformat(timespec='seconds')}"
+    return False, f"no-drain-since {commit_dt.isoformat(timespec='seconds')}"
+
+
+def _read_retire_receipts(repo_root):
+    """{tip_sha12: receipt-record} from core/logs/worker-ref-retirements.jsonl.
+    Returns None when the file is absent or unreadable — an ABSENT file is NOT
+    "no disposition": the receipts are machine-local BY DESIGN (guard-3059,
+    worker-ref-consume.sh header), so a worker box holds none and the drain's
+    dispositions are simply unmeasured HERE. Impure (file)."""
+    path = Path(repo_root) / "core" / "logs" / "worker-ref-retirements.jsonl"
+    if not path.is_file():
+        return None
+    out = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a torn line is not a verdict (guard-2298: never a healthy zero)
+        tip = str(rec.get("tip_sha") or "")
+        if tip:
+            out[tip[:12]] = rec
+    return out
+
+
+def classify_worker_ref_commits(commits, goals_all, ref_agent, now,
+                                ceiling_hours, receipts,
+                                drain_at=None, consumer_goal_id=None):
+    """PURE tier-3 classifier (git output + goals + receipts injected).
+
+    `commits` is a list of {"sha": full-40, "epoch": int, "subject": str} as
+    parsed from `git rev-list --no-merges --format=%H%x1f%ct%x1f%s
+    <landing>..<ref>` — the goal commits on this carrier ref that the repo's
+    landing ref does NOT contain. Returns (rows, content_free_skipped):
+
+      rows: one dict per commit whose subject names a goal id — the
+            parenthesized scope marker (_COMMIT_GOALID_RE) OR the bare
+            "<goal-id>:" subject prefix (_COMMIT_GOALID_PREFIX_RE, g-391-55:
+            2 of bravo's 5 measured stranded commits carried the bare form).
+            The COMPOSITION filter is rb-13031 / rb-10749: a chore or
+            content-free sync commit names no goal and is not a goal commit —
+            it is COUNTED in content_free_skipped, never dropped silently and
+            never reported as stranded work.
+      A commit naming a goal id whose record is absent from goals_all still
+      gets a row (the id is evidence in its own right; title/source stay empty
+      with a `goal_record_found: False` marker) — an unresolvable id is not a
+      reason to go quiet.
+
+    TWO ARMS name a commit (g-391-60, outcome 1). Each row carries `named_by`
+    (which arm named it) and `named_why` (the evidence):
+      * DRAIN arm: a carrier drain ran AFTER the commit's own time without
+        landing it — true of every commit here (the rev-list range is
+        landing..ref), so the drain passed it over. Fires EVEN WHEN the commit
+        is younger than the age ceiling; `drain_at` is the consumer goal's
+        lastAchievedAt or a newer retire receipt, None when UNMEASURED.
+      * AGE arm: the commit is at least `ceiling_hours` old.
+    A commit is named when EITHER arm fires. `named_by` is "drain", "age", or
+    "drain+age"; a commit neither arm names is skipped and its reason is stated
+    in `quiet_reasons` (outcome 2: the report says why each stays quiet).
+    An UNMEASURED drain time is never read as "no drain": a fresh commit with no
+    drain time is quiet with reason "drain-unmeasured" (g-391-60 outcome 3).
+
+    `goals_all` is the FULL goal list (both queues); on a cross-queue id
+    collision the record whose `intended_agent` matches the REF's agent segment
+    (refs/workers/<agent>/<sid>) wins, else the first — so a lookup never hides
+    a collision behind a dict's first-wins.
+    `receipts` is _read_retire_receipts()'s map or None (see its docstring for
+    what None means). `drain_at` is _resolve_drain_time()'s naive-UTC datetime
+    or None. `consumer_goal_id` is pull_boost.carrier_consumer_goal or None.
+    """
+    rows = []
+    quiet_reasons = []
+    content_free = 0
+    sha12_of = lambda c: (c.get("sha") or "")[:12]
+    for c in commits:
+        subject = c.get("subject") or ""
+        ids = _COMMIT_GOALID_RE.findall(subject)
+        if not ids:
+            # Bare "<goal-id>:" subject prefix (): 2 of the 5 measured
+            # stranded commits used it; the parenthesized needle alone filed
+            # real work under content_free_skipped.
+            ids = _COMMIT_GOALID_PREFIX_RE.findall(subject)
+        if not ids:
+            content_free += 1
+            continue
+        goal_id = ids[0]
+        commit_dt = None
+        age_hours = 0.0
+        try:
+            then = dt.datetime.fromtimestamp(int(c["epoch"]), dt.timezone.utc)
+            commit_dt = then.replace(tzinfo=None)
+            age_hours = (now - commit_dt).total_seconds() / 3600.0
+        except (TypeError, ValueError, OverflowError, OSError):
+            commit_dt = None
+            age_hours = None  # unparseable clock: cannot judge either arm
+        # DRAIN arm (): a drain ran after this commit's own time.
+        drain_names, drain_why = _drain_arm_names(commit_dt, drain_at,
+                                                  receipts, sha12_of(c))
+        # AGE arm: the commit is at least the ceiling old.
+        age_names = (age_hours is not None and age_hours >= ceiling_hours)
+        if not drain_names and not age_names:
+            # Neither arm fires. State WHY it stays quiet (outcome 2) rather
+            # than dropping it silently — the reason carries the drain arm's
+            # own verdict (unmeasured / no-drain-since) plus the ceiling.
+            ceiling_part = (f"inside-ceiling ({age_hours}h < "
+                            f"{ceiling_hours}h)"
+                            if age_hours is not None else
+                            "clock unparseable")
+            quiet_reasons.append({
+                "goal_id": goal_id, "sha12": sha12_of(c),
+                "reason": f"{drain_why}; {ceiling_part}"})
+            continue
+        named_by = ("drain+age" if (drain_names and age_names)
+                    else "drain" if drain_names else "age")
+        named_why = drain_why if drain_names else (
+            f"age {round(age_hours, 1)}h >= ceiling {ceiling_hours}h")
+        candidates = [g for g in (goals_all or []) if g.get("id") == goal_id]
+        goal = None
+        if candidates:
+            goal = candidates[0]
+            if ref_agent:
+                for cand in candidates:
+                    if str(cand.get("intended_agent") or "") == ref_agent:
+                        goal = cand
+                        break
+        if receipts is None:
+            disposition = ("unmeasured: no retire-receipt file on this box "
+                           "(machine-local by design, guard-3059)")
+        else:
+            rec = receipts.get(sha12_of(c))
+            disposition = (f"retire-receipt: {rec.get('outcome') or 'UNKNOWN'}"
+                           if rec else "no-receipt")
+        rows.append({
+            "goal_id": goal_id,
+            "source": (goal or {}).get("_source"),
+            "goal_record_found": goal is not None,
+            "ref": c.get("ref"),
+            "sha": c.get("sha"),
+            "sha12": sha12_of(c),
+            "age_hours": (round(age_hours, 1) if age_hours is not None else None),
+            "commit_subject": (c.get("subject") or "")[:120],
+            "named_by": named_by,
+            "named_why": named_why,
+            "drain_at": (drain_at.isoformat(timespec="seconds")
+                         if drain_at is not None else None),
+            "last_drain_disposition": disposition,
+            "title": ((goal or {}).get("title") or "")[:80],
+        })
+    return rows, content_free, quiet_reasons
+
+
+def build_worker_ref_stranded(candidate_repos, default_refs, goals_all,
+                              now, ceiling_hours=WORKER_REF_CEILING_HOURS_DEFAULT):
+    """TIER 3 (): name every goal whose commit sits on a
+    refs/workers/** carrier ref and is NOT an ancestor of the repo's landing
+    ref, past the age ceiling. Impure (git + receipt file).
+
+    WHY THIS IS A SEPARATE LANE, NOT A FIX TO probe_sha_origin. probe_sha_origin
+    answers "was this commit pushed SOMEWHERE" and the g-115-5931 for-each-ref
+    branch correctly says True for a commit delivered on refs/workers/**. That
+    is right for its question and silent on THIS one: the owner of worker-ref ->
+    landing-ref is the reducer's recurring g-306-284 drain (interval 7.81 h),
+    and nothing aged a tip a drain passed over or a STOP it refused. Measured
+    (bravo, a peer box, 2026-12-09 14:58Z): five goal commits sat on refs/workers/**
+    off origin/main while the fleet-wide sweep read "flagged 0 of 2128". The
+    lane is INVERTED relative to tiers 1-2 — it enumerates REFS, not goals —
+    so it costs one rev-list per carrier ref (a handful per repo) instead of a
+    git log --grep per goal, and it sees commits of PENDING goals that
+    build_goalid_status's completed_at window would never reach (two of the
+    five measured commits belonged to pending goals).
+
+    Composition filter: only commits whose subject names a goal id via
+    _COMMIT_GOALID_RE are goal commits (rb-13031 / rb-10749); content-free sync
+    and chore commits are counted in `content_free_skipped` and never reported.
+    Age is the COMMIT's own clock, not completed_at. Fail-open per ref: an
+    unreadable rev-list warns on stderr and skips that ref — a read that failed
+    is never a clean read, and it is never a stranded row either.
+
+    DRAIN ARM (g-391-60): the carrier drain's last-run time is resolved ONCE
+    (consumer goal id from config, lastAchievedAt from the store, retire receipts
+    where readable) and passed to classify_worker_ref_commits, so a commit a
+    drain passed over is named even inside the age ceiling."""
+    receipts = _read_retire_receipts(CORE_ROOT)
+    consumer_goal_id = _read_carrier_consumer_goal()
+    drain_at = _resolve_drain_time(consumer_goal_id, goals_all, receipts)
+    entries = []
+    quiet_reasons = []
+    seen_sha = set()
+    content_free_total = 0
+    unreadable = []
+    for repo in candidate_repos:
+        landing = default_refs.get(str(repo))
+        if not landing:
+            continue
+        rc, refs_out = _git(repo, "for-each-ref", "--format=%(refname)",
+                            "refs/workers/")
+        if rc != 0 or not (refs_out or "").strip():
+            continue
+        for ref in refs_out.splitlines():
+            ref = ref.strip()
+            if not ref:
+                continue
+            # refs/workers/<agent>/<sid>: the agent segment disambiguates a
+            # cross-queue goal-id collision (see classify_worker_ref_commits).
+            segs = ref.split("/")
+            ref_agent = segs[2] if len(segs) >= 3 else ""
+            rc, out = _git(repo, "log", "--no-merges",
+                           "--format=%H%x1f%ct%x1f%s", f"{landing}..{ref}")
+            if rc != 0:
+                unreadable.append(f"{repo}:{ref}")
+                print(f"[completed-not-committed-sweep] WARN: rev-list "
+                      f"{landing}..{ref} failed in {repo} (rc={rc}) — that ref "
+                      f"is NOT evaluated this run (a failed read is never a "
+                      f"clean read, g-391-55).", file=sys.stderr)
+                continue
+            commits = []
+            for line in (out or "").splitlines():
+                parts = line.split("\x1f")
+                if len(parts) != 3:
+                    continue
+                sha, epoch, subject = parts
+                if sha in seen_sha:
+                    continue
+                seen_sha.add(sha)
+                commits.append({"sha": sha, "epoch": epoch, "subject": subject,
+                                "ref": ref})
+            rows, content_free, quiet = classify_worker_ref_commits(
+                commits, goals_all, ref_agent, now, ceiling_hours, receipts,
+                drain_at=drain_at, consumer_goal_id=consumer_goal_id)
+            for r in rows:
+                r["repo"] = str(repo)
+            entries.extend(rows)
+            content_free_total += content_free
+            quiet_reasons.extend(quiet)
+    entries.sort(key=lambda e: e.get("age_hours") or 0.0, reverse=True)
+    return entries, content_free_total, unreadable, quiet_reasons, drain_at
+
+
+def route_worker_ref_stranded(entries, candidate_repos, default_refs):
+    """The CONSUMER half (rb-7741: detection without routing is incomplete).
+    Stamps the pull_signal on the configured carrier-consumer goal
+    (pull_boost.carrier_consumer_goal in core/config/aspirations.yaml — g-306-284,
+    the recurring worker-ref -> main drain) via the ONE producer,
+    pull-signal-set.sh, so the drain's hour gate yields to the event
+    (_recurring_due.not_due_yet's live-signal bypass) and the drain becomes
+    claimable now instead of waiting out its interval.
+
+    No --goal: the script reads the consumer id from the SAME config the
+    scorer reads (one home for the id, communication-clarity rule 5).
+    Idempotent by construction: the producer SKIP-LIVEs while a signal lives.
+    FAIL-SOFT: any failure returns a verdict string and never raises — a
+    visibility instrument must not break the sweep that carries it.
+    Returns the verdict's first token, or None when there was nothing to route."""
+    if not entries:
+        return None
+    n = len(entries)
+    e0 = entries[0]
+    reason = (f"worker-ref-stranded: {n} goal commit(s) on refs/workers/** off "
+              f"the landing ref past the ceiling; oldest {e0.get('sha12')} "
+              f"({e0.get('goal_id')}) {e0.get('age_hours')}h — see the sweep "
+              f"report's worker_ref_stranded lane (g-391-55)")
+    # --base records what was measured against (guard-5797): the repo holding
+    # the oldest stranded commit, its local HEAD vs its landing ref.
+    base = ""
+    repo = e0.get("repo")
+    if repo:
+        rc_head, head = _git(repo, "rev-parse", "--short=12", "HEAD")
+        rc_land, land = _git(repo, "rev-parse", "--short=12",
+                             default_refs.get(repo) or "origin/main")
+        if rc_head == 0 and rc_land == 0:
+            base = f"head={head.strip()} origin={land.strip()}"
+    try:
+        from _runtime_bash import bash_cmd  # guard-580: never a bare "bash"
+        cmd = bash_cmd(SCRIPT_DIR / "pull-signal-set.sh")
+        args = cmd + ["--reason", reason]
+        if base:
+            args += ["--base", base]
+        p = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        first = (p.stdout or "").strip().splitlines()
+        verdict = first[0].split(" ")[0] if first else ""
+        if not verdict:
+            verdict = "route-failed"
+            print(f"[completed-not-committed-sweep] WARN: pull-signal-set.sh "
+                  f"produced no verdict (rc={p.returncode}): "
+                  f"{' '.join((p.stdout + p.stderr).split())[:200]}",
+                  file=sys.stderr)
+        return verdict
+    except Exception as exc:
+        print(f"[completed-not-committed-sweep] WARN: worker-ref-stranded "
+              f"routing failed ({type(exc).__name__}: {exc}) — the report "
+              f"stands, the drain waits for its interval.", file=sys.stderr)
+        return "route-failed"
 
 
 def split_repo_names(world_path=None):
@@ -2497,6 +2968,21 @@ def main():
                          "false positive (a commit landed elsewhere reads as "
                          "local-only). Measured cost of the fetch: "
                          "~24s across 57 repos, unaffected by --goal.")
+    ap.add_argument("--worker-ref-ceiling-hours", type=float,
+                    default=WORKER_REF_CEILING_HOURS_DEFAULT,
+                    help="Tier 3 only: report a goal commit sitting on "
+                         "refs/workers/** off the repo's landing ref when the "
+                         "COMMIT is at least this old, so a commit a drain has "
+                         "now passed over several times or one no drain has "
+                         "seen for a full day is named, not left silent "
+                         f"(default {WORKER_REF_CEILING_HOURS_DEFAULT}). The "
+                         "ceiling is STATED in every run's report (g-391-55).")
+    ap.add_argument("--no-worker-ref-route", action="store_true",
+                    help="Tier 3 only: detect and report worker-ref-stranded "
+                         "goal commits but do NOT stamp the carrier-consumer "
+                         "goal's pull_signal. For dry runs and tests — the "
+                         "default fleet run routes, because detection without "
+                         "routing is incomplete (rb-7741).")
     args = ap.parse_args()
 
     now = dt.datetime.now()
@@ -2706,6 +3192,24 @@ def main():
               f"never turn a clean sweep into a flagged one, g-115-3471).",
               file=sys.stderr)
 
+    # ── Tier 3 (): worker-ref-stranded goal commits ──────────────────
+    # INVERTED lane: it enumerates refs/workers/** carrier tips, not goals, so
+    # it runs even under --goal scoping (a scoped run asks "is THIS goal's work
+    # stranded?" — the ref lane answers that for pending goals too, whose
+    # completed_at window tiers 1-2 never reach). queue_goals, NOT all_goals:
+    # --goal narrows all_goals, but tier 3's question is about commits that
+    # EXIST on refs, whatever state their goal record is in.
+    # The routing consumer (rb-7741) stamps the carrier-consumer goal's
+    # pull_signal so the reducer's  drain becomes claimable NOW.
+    # --no-worker-ref-route detects without routing (dry runs, tests).
+    (worker_ref_entries, worker_ref_content_free, worker_ref_unreadable,
+     worker_ref_quiet, worker_ref_drain_at) = build_worker_ref_stranded(
+        candidate_repos, default_refs, queue_goals,
+        now, args.worker_ref_ceiling_hours)
+    route_verdict = (None if args.no_worker_ref_route
+                     else route_worker_ref_stranded(
+                         worker_ref_entries, candidate_repos, default_refs))
+
     investigate_created = []
     investigate_suppressed = []
     # : the two dispositions this report used to leave out. A goal
@@ -2821,6 +3325,28 @@ def main():
         "benign_merged_pr_count": len(merged_pr),
         "benign_merged_pr": merged_pr,
         "pr_probe_unavailable": pr_probe_unavailable,
+        # Tier 3 (): worker-ref-stranded goal commits. "flagged 0" is
+        # NOT "all on main" — a commit delivered on refs/workers/** satisfies
+        # every tier 1-2 question and this lane is the only one that asks
+        # whether it reached the landing ref. count>0 routes the carrier-drain
+        # consumer (verdict in route_verdict); content_free_skipped counts the
+        # chore/sync commits the composition filter (rb-13031/rb-10749) kept
+        # out of the stranded count; unreadable_refs lists refs this run could
+        # NOT evaluate (a failed read is never a clean read).
+        "worker_ref_stranded_count": len(worker_ref_entries),
+        "worker_ref_stranded": worker_ref_entries,
+        "worker_ref_content_free_skipped": worker_ref_content_free,
+        "worker_ref_unreadable_refs": worker_ref_unreadable,
+        "worker_ref_route_verdict": route_verdict,
+        "worker_ref_ceiling_hours": args.worker_ref_ceiling_hours,
+        # : the DRAIN arm. drain_at is the carrier drain's resolved
+        # last-run time (consumer lastAchievedAt or a newer retire receipt), or
+        # None when UNMEASURED — never read as "no drain". quiet_commits states
+        # WHY each goal commit neither arm named (outcome 2), so a quiet report
+        # is distinguishable from a blind one.
+        "worker_ref_drain_at": (worker_ref_drain_at.isoformat(
+            timespec="seconds") if worker_ref_drain_at else None),
+        "worker_ref_quiet_commits": worker_ref_quiet,
         "investigate_created": investigate_created,
         "investigate_suppressed": investigate_suppressed,
         "investigate_owner_open": investigate_owner_open,
@@ -2843,6 +3369,8 @@ def main():
               f"stranded_deploy_held={len(deploy_held)} "
               f"misrouted_reachability={len(misrouted)} "
               f"benign_merged_pr={len(merged_pr)} "
+              f"worker_ref_stranded={len(worker_ref_entries)} "
+              f"(ceiling {args.worker_ref_ceiling_hours}h, route={route_verdict}) "
               f"repos={len(candidate_repos)} applied={bool(args.apply)}"
               f"{_dispositions}")
         for e in real_flagged:
@@ -2893,6 +3421,27 @@ def main():
                   f"({e['source']}): PR #{pr.get('number')} merged; work is on "
                   f"the default branch under the rewritten merge commit | "
                   f"off-default={e['shas_off_default']} | {e['title']}")
+        for e in worker_ref_entries:
+            print(f"  [worker_ref_stranded] {e['goal_id']} "
+                  f"({e.get('source') or 'unknown'}): commit {e['sha12']} on "
+                  f"{e['ref']} off the landing ref {e['age_hours']}h "
+                  f"(ceiling {args.worker_ref_ceiling_hours}h) | "
+                  f"named_by={e.get('named_by')} ({e.get('named_why')}) | "
+                  f"drain_at={e.get('drain_at') or 'UNMEASURED'} | "
+                  f"drain: {e['last_drain_disposition']} | "
+                  f"{e['title'] or e['commit_subject'][:60]}")
+        if worker_ref_quiet:
+            print(f"  [worker_ref_quiet] {len(worker_ref_quiet)} goal commit(s) "
+                  f"on refs/workers/** neither arm named (drain_at="
+                  f"{worker_ref_drain_at.isoformat(timespec='seconds') if worker_ref_drain_at else 'UNMEASURED'}):")
+            for q in worker_ref_quiet[:5]:
+                print(f"    {q['goal_id']} {q['sha12']}: {q['reason']}")
+        if worker_ref_unreadable:
+            print(f"  [worker_ref_unreadable] {len(worker_ref_unreadable)} "
+                  f"carrier ref(s) NOT evaluated this run: "
+                  f"{', '.join(worker_ref_unreadable[:5])}"
+                  f"{' …' if len(worker_ref_unreadable) > 5 else ''} — a "
+                  f"failed read is never a clean read (g-391-55)")
         for s in investigate_suppressed:
             _what = "a held draft" if s["draft"] else "an open pull request"
             print(f"  [investigate_suppressed] {s['goal_id']}: PR "

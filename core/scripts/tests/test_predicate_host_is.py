@@ -4,8 +4,12 @@
 box-local goal was claimed and held for hours by Bodies whose box could not run
 the remedy. `host_is` passes only on the named box. Identity is the fleet SSOT
 `_session_telemetry._machine_id()`; every test below patches THAT function (or
-its env inputs), never a copy of it.
+its env inputs), never a copy of it. The pin also passes on the process hostname
+(`socket.gethostname`), so a test that sets the box's identity sets both signals:
+leaving the real hostname in play would make a pin naming a real box pass on
+that box alone (rb-7949).
 """
+import socket
 import sys
 from pathlib import Path
 
@@ -20,7 +24,13 @@ PIN = {"id": "pc-host-zc-05", "type": "host_is", "host": "zc-05", "box_local": T
 
 
 def _on_box(monkeypatch, name):
-    monkeypatch.setattr(_session_telemetry, "_machine_id", lambda: name)
+    _signals(monkeypatch, name, name)
+
+
+def _signals(monkeypatch, machine_id, hostname):
+    """The two identities one process can read for its box, set apart."""
+    monkeypatch.setattr(_session_telemetry, "_machine_id", lambda: machine_id)
+    monkeypatch.setattr(socket, "gethostname", lambda: hostname)
 
 
 def test_passes_on_the_pinned_box(monkeypatch):
@@ -89,6 +99,47 @@ def test_machine_id_env_is_what_the_pin_compares_against(monkeypatch):
     monkeypatch.setenv("MACHINE_ID", "Pinned-Box-9")
     assert predicate.evaluate({"type": "host_is", "host": "pinned-box-9"}).passed is True
     assert predicate.evaluate({"type": "host_is", "host": "other-box"}).passed is False
+
+
+def test_a_pin_naming_the_hostname_passes_where_machine_id_names_the_box_otherwise(
+        monkeypatch):
+    """One box, two processes: the filer ran without MACHINE_ID and pinned the
+    hostname, and the selector runs with MACHINE_ID set to the box's configured
+    name. Compared on MACHINE_ID alone, that goal was hidden on every box, its own
+    included (guard-5057)."""
+    _signals(monkeypatch, "box-alias", "HOST-1")
+    r = predicate.evaluate({"id": "pc-host-host-1", "type": "host_is", "host": "host-1"})
+    assert r.passed is True and r.evaluable is True
+    assert r.observed_value == "HOST-1"
+    assert r.reason.startswith("ok: the pin names this box's hostname")
+    assert "'box-alias'" in r.reason
+
+
+def test_a_pin_naming_the_configured_name_passes_beside_a_different_hostname(monkeypatch):
+    _signals(monkeypatch, "box-alias", "HOST-1")
+    r = predicate.evaluate({"type": "host_is", "host": "BOX-ALIAS"})
+    assert r.passed is True and r.observed_value == "box-alias" and r.reason == "ok"
+
+
+def test_a_pin_matching_neither_signal_fails_and_names_both(monkeypatch):
+    _signals(monkeypatch, "box-alias", "HOST-1")
+    r = predicate.evaluate(dict(PIN))
+    assert r.passed is False and r.evaluable is True
+    assert r.observed_value == "box-alias"
+    for name in ("'box-alias'", "'HOST-1'", "'zc-05'"):
+        assert name in r.reason, (name, r.reason)
+
+
+def test_an_unreadable_hostname_leaves_the_machine_id_compare_standing(monkeypatch):
+    """The hostname is a second chance to match, never a new way to fail."""
+    def boom():
+        raise OSError("no hostname")
+    monkeypatch.setattr(_session_telemetry, "_machine_id", lambda: "zc-05")
+    monkeypatch.setattr(socket, "gethostname", boom)
+    assert predicate.evaluate(dict(PIN)).passed is True
+    r = predicate.evaluate({"type": "host_is", "host": "zc-06"})
+    assert r.passed is False and r.evaluable is True
+    assert "(hostname '')" in r.reason
 
 
 def test_the_type_is_dispatched_and_listed():

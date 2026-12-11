@@ -345,3 +345,237 @@ def test_population_rows_carry_what_the_classifier_needs(mod):
         pytest.skip("no deferred goals on this box — nothing to characterise")
     assert all("defer_reason" in r for r in pop)
     assert all("goal_id" in r for r in pop)
+
+
+# ── the named-clearer report () ───────────────────────────────────
+#
+# Every test below drives the REAL loader and the REAL index over a tmp store, so
+# the expectation comes from the sweep reading files, never from the test writing
+# the answer into a fixture the sweep echoes back (guard-1220). The ids are asp-900
+# fixtures; none is a goal of this deployment.
+
+_DEFER_AT = "2026-11-01T10:00:00"
+
+
+def _g(gid, status="pending", defer=None, lm=None):
+    g = {"id": gid, "title": f"title of {gid}", "status": status}
+    if defer is not None:
+        g["defer_reason"] = defer
+        g["defer_reason_set_at"] = _DEFER_AT
+    if lm is not None:
+        g["last_modified"] = lm
+    return g
+
+
+def _jsonl(*asps):
+    return "".join(json.dumps(a) + "\n" for a in asps)
+
+
+def _verdict_stores(monkeypatch, tmp_path):
+    """One world queue (with an eviction census), one archive, two agent queues:
+    one deferred row of every verdict the report can give."""
+    world = _jsonl({
+        "id": "asp-900",
+        "archived_census": {"evicted_ids": {"completed": ["g-900-120"]}},
+        "goals": [
+            # THE MOTIVATING CASE: the defer names a goal that has since landed what
+            # it waited for, and nothing else joins the two records.
+            _g("g-900-26", defer="precondition_unmet: Clears when g-900-109 lands a "
+                                 "source for 8686 that a fleet host holds."),
+            _g("g-900-109", status="completed", lm="2026-11-02T09:00:00"),
+            # the named goal has not been touched since before the defer
+            _g("g-900-30", defer="precondition_unmet: waiting on g-900-110"),
+            _g("g-900-110", lm="2026-10-30T00:00:00"),
+            # the named goal is live and was modified after the defer: the weak signal
+            _g("g-900-31", defer="precondition_unmet: waiting on g-900-111"),
+            _g("g-900-111", status="in-progress", lm="2026-11-03T00:00:00"),
+            # the named goal was evicted: only the census knows it ended, and it
+            # carries no timestamp
+            _g("g-900-32", defer="precondition_unmet: waiting on g-900-120"),
+            # the named goal left with its archived aspiration
+            _g("g-900-35", defer="precondition_unmet: waiting on g-900-130"),
+            # no store holds the named goal
+            _g("g-900-33", defer="precondition_unmet: waiting on g-900-999"),
+            # cites only its own id
+            _g("g-900-34", defer="precondition_unmet: g-900-34 itself is unbuilt"),
+            # the named id sits in two agent queues
+            _g("g-900-36", defer="precondition_unmet: waiting on g-900-50"),
+            # the named goal carries no last_modified, so nothing can be compared
+            _g("g-900-37", defer="precondition_unmet: waiting on g-900-112"),
+            _g("g-900-112"),
+        ]})
+    _point_loader_at(monkeypatch, tmp_path, world)
+    (tmp_path / "world" / "aspirations-archive.jsonl").write_text(_jsonl({
+        "id": "asp-899", "goals": [_g("g-900-130", status="completed",
+                                      lm="2026-09-18T15:57:00")]}), encoding="utf-8")
+    for name, goals in (
+            ("alpha", [_g("g-900-50", lm="2026-10-01T00:00:00")]),
+            # an AGENT-queue row naming a goal that only the world queue holds
+            ("bravo", [_g("g-900-50", lm="2026-10-01T00:00:00"),
+                       _g("g-901-1", defer="precondition_unmet: after g-900-109")])):
+        (tmp_path / "agents" / name).mkdir()
+        (tmp_path / "agents" / name / "aspirations.jsonl").write_text(
+            _jsonl({"id": "asp-901", "goals": goals}), encoding="utf-8")
+
+
+def _report(mod, capsys):
+    rc = mod.main(["--json"])
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    return json.loads(out.out)["named_goal_clearers"]
+
+
+def test_the_motivating_case_is_reported_and_every_other_verdict_is_counted(
+        mod, monkeypatch, tmp_path, capsys):
+    """A defer naming a goal that has since landed what it waited for appears.
+
+    One row of each verdict, so the report is shown to separate them rather than to
+    flag everything: the reported rows are exactly the ones whose named goal ended
+    or changed, and the rows it declines to judge are COUNTED, never read as clean.
+    """
+    _verdict_stores(monkeypatch, tmp_path)
+    r = _report(mod, capsys)
+    # strongest tier first (a named goal that completed), the weak signal last
+    assert [x["goal_id"] for x in r["reported"]] == [
+        "g-900-26", "g-900-32", "g-900-35", "g-901-1", "g-900-31"]
+    assert r["rows_reported"] == 5
+    assert r["verdicts"] == {"terminal": 4, "changed_since_defer": 1, "unchanged": 1,
+                             "undated": 1, "unresolved": 1, "ambiguous": 1}
+    assert r["terminal_by_status"] == {"completed": 4}
+    assert r["rows_naming_a_goal"] == 9      # every deferred row but the self-citing one
+    assert r["self_citations_dropped"] == 1
+    assert r["named_ids_distinct"] == 8
+
+    by = {x["goal_id"]: x for x in r["reported"]}
+    live = by["g-900-26"]["named"][0]
+    assert (live["id"], live["verdict"], live["status"]) == ("g-900-109", "terminal", "completed")
+    assert (live["store"], live["disposition"]) == ("world", "live")
+    ev = by["g-900-32"]["named"][0]
+    assert (ev["verdict"], ev["disposition"], ev["last_modified"]) == ("terminal", "evicted", None)
+    arch = by["g-900-35"]["named"][0]
+    assert (arch["verdict"], arch["disposition"]) == ("terminal", "archived")
+    # an agent-queue row resolves a goal that only the world queue holds
+    assert by["g-901-1"]["agent"] == "bravo"
+    assert by["g-901-1"]["named"][0]["store"] == "world"
+    weak = by["g-900-31"]["named"][0]
+    assert (weak["verdict"], weak["status"]) == ("changed_since_defer", "in-progress")
+
+
+def test_a_goal_found_in_two_queues_is_ambiguous_not_guessed(
+        mod, monkeypatch, tmp_path, capsys):
+    """Agent-queue goal ids repeat across agents, so a bare id has no single referent."""
+    _verdict_stores(monkeypatch, tmp_path)
+    r = _report(mod, capsys)
+    assert "g-900-36" not in [x["goal_id"] for x in r["reported"]]
+    assert r["verdicts"]["ambiguous"] == 1, "the two-queue id was resolved by a guess"
+    audit = mod._audit_module()
+    index, _cov = mod.index_named_goals(mod._goal_stores(audit), {"g-900-50"})
+    assert sorted(c["store"] for c in index["g-900-50"]) == ["alpha", "bravo"]
+
+
+def test_the_index_reads_the_archive_and_the_census_not_only_live_records(
+        mod, monkeypatch, tmp_path):
+    """Without both, the two most valuable rows read as unresolved: a goal that ended
+    and aged out of the live queue exists ONLY in the census or the archive (g-353-108)."""
+    _verdict_stores(monkeypatch, tmp_path)
+    audit = mod._audit_module()
+    stores = mod._goal_stores(audit)
+    index, cov = mod.index_named_goals(stores, {"g-900-120", "g-900-130", "g-900-109"})
+    assert [(c["disposition"], c["status"]) for c in index["g-900-120"]] == [("evicted", "completed")]
+    assert [(c["disposition"], c["status"]) for c in index["g-900-130"]] == [("archived", "completed")]
+    assert [c["disposition"] for c in index["g-900-109"]] == ["live"]
+    assert cov["stores_read"] == 4 and cov["goals_scanned"] > 0 and cov["parse_skipped"] == 0
+
+
+def test_the_sweep_never_edits_a_store_while_reporting(
+        mod, monkeypatch, tmp_path, capsys):
+    """The report proposes and never acts: no store file changes, none is created."""
+    _verdict_stores(monkeypatch, tmp_path)
+    snap = lambda: {str(p): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    before = snap()
+    assert mod.main(["--json"]) == 0
+    capsys.readouterr()
+    assert mod.main([]) == 0
+    capsys.readouterr()
+    assert snap() == before, "the sweep wrote to a store while reporting"
+
+
+def test_the_human_report_names_the_row_the_named_goal_and_the_caveat(
+        mod, monkeypatch, tmp_path, capsys):
+    _verdict_stores(monkeypatch, tmp_path)
+    assert mod.main([]) == 0
+    out = capsys.readouterr().out
+    assert "NAMED-CLEARER REPORT" in out
+    assert "--- g-900-26  [world]" in out
+    assert "NAMES : g-900-109 -> terminal (world/live status=completed" in out
+    assert "overstates real goal-waits" in out
+    assert "REPORTED ROWS: 5" in out
+
+
+def test_an_index_that_cannot_find_the_deferred_rows_own_goals_is_refused(
+        mod, monkeypatch, tmp_path, capsys):
+    """Control: every deferred row's OWN goal must be found in its own queue store.
+
+    If the stores were enumerated or read differently from the population, every
+    id would read unresolved and the report would look like a clean sweep. It
+    refuses instead (guard-4093: a zero with a blind lane is unreachable, not empty).
+    """
+    _verdict_stores(monkeypatch, tmp_path)
+    monkeypatch.setattr(mod, "_goal_stores", lambda _audit: [])
+    rc = mod.main(["--json"])
+    out = capsys.readouterr()
+    assert rc == 2
+    assert "REFUSING" in out.err and "OWN goals" in out.err
+    assert out.out == ""
+
+
+def test_the_named_clearer_report_is_empty_and_clean_over_an_empty_population(
+        mod, monkeypatch, tmp_path, capsys):
+    _point_loader_at(monkeypatch, tmp_path, _queue({"id": "g-1", "status": "pending"}))
+    r = _report(mod, capsys)
+    assert r["rows_naming_a_goal"] == 0 and r["reported"] == []
+    assert r["index_coverage"]["stores_read"] == 0   # nothing to look up, nothing read
+
+
+@pytest.mark.parametrize("status,lm,defer_at,want", [
+    ("completed", "2026-11-02T09:00:00", _DEFER_AT, "terminal"),
+    ("skipped", None, None, "terminal"),            # terminal needs no timestamp
+    ("superseded", None, _DEFER_AT, "terminal"),
+    ("retired", None, _DEFER_AT, "terminal"),       # the deferred-goal loader's own set
+    ("pending", "2026-11-01T10:00:01", _DEFER_AT, "changed_since_defer"),
+    ("pending", "2026-11-01T10:00:00", _DEFER_AT, "unchanged"),   # equal is not later
+    ("pending", "2026-10-01T00:00:00", _DEFER_AT, "unchanged"),
+    ("pending", None, _DEFER_AT, "undated"),
+    ("pending", "2026-11-02T00:00:00", None, "undated"),
+    ("pending", "not a timestamp", _DEFER_AT, "undated"),
+    ("in-progress", "2026-11-02T00:00:00Z", _DEFER_AT, "changed_since_defer"),
+])
+def test_a_named_goal_is_judged_against_the_defer_that_names_it(
+        mod, status, lm, defer_at, want):
+    terminal = mod._audit_module().TERMINAL_STATUSES
+    cand = {"status": status, "last_modified": lm}
+    assert mod.judge_named(cand, defer_at, terminal) == want
+
+
+def test_named_goal_ids_read_the_shared_grammar(mod):
+    """The id grammar has ONE owner (goal_id_patterns), and the other-goal band is built
+    from it, so a row names a goal in the report exactly when the band says it does."""
+    from goal_id_patterns import GOAL_ID_ANYWHERE
+    assert dict(mod.CLEARERS)["other-goal"].startswith(GOAL_ID_ANYWHERE.pattern)
+    corpus = [
+        "Clears when g-373-109 lands a source",                    # the motivating shape
+        "precondition_unmet: g-115-13453 then g-115-13453 again",  # a five-digit sequence
+        "after g-115-12-a and g-115-12 both close",                # a decomposition child
+        "on branch alpha/g-387-64-phase-2-3-merge",                # an id inside a branch name
+        "needs the g-xw-20261001T120000-01 goal",                  # a cross-world id: not in-text grammar
+        "PR #13 is merged and the host is up",                     # no goal id at all
+        "g-12-5 is not an id and neither is xg-115-12",
+        "",
+        None,
+    ]
+    for text in corpus:
+        assert bool(mod.named_goal_ids(text)) == bool(GOAL_ID_ANYWHERE.search(str(text or ""))), text
+    assert mod.named_goal_ids("g-115-12-a and g-115-12 and g-115-12-a") == [
+        "g-115-12-a", "g-115-12"]
+    assert mod.named_goal_ids("g-115-13453 then g-115-13453") == ["g-115-13453"]
+    assert mod.named_goal_ids(None) == []

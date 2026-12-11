@@ -434,19 +434,20 @@ def test_exactly_one_firing_per_invocation(seeded):
     assert len(_firings(meta)) == 3
 
 
-def test_malformed_stdin_records_fail_open_not_silence(seeded):
-    """A crash must be VISIBLE as fail_open, not indistinguishable from silence.
-
-    fail_open and noop both produce no stderr and rc=0. If a broken helper
-    logged `noop`, a permanently-crashing gate would read as a healthy quiet
-    one — exactly the blind spot this goal closes, reintroduced one layer down.
+def test_malformed_stdin_records_decline_not_silence(seeded):
+    """A malformed-input refusal must be VISIBLE — but as a DECLINE, not fail_open
+    (g-115-4180). fail_open and noop both produce no stderr and rc=0. If a broken
+    helper logged `noop`, a permanently-crashing gate would read as a healthy
+    quiet one. The split keeps both properties: a refusal is visible as
+    `declined_bad_input` (the reader does NOT investigate a decline), while the
+    generic handler below still records genuine exceptions as fail_open.
     """
     world, meta = seeded
     r = _run_logged(None, "guardrails", world, meta, raw_stdin="}{ not json")
     assert r.returncode == 0
     rows = _firings(meta)
     assert len(rows) == 1
-    assert rows[0]["decision"] == "fail_open"
+    assert rows[0]["decision"] == "declined_bad_input"
     assert rows[0]["extra"]["reason"] == "JSONDecodeError"
 
 
@@ -578,22 +579,52 @@ def test_blank_stdin_emits_no_firing(seeded, payload, label):
     assert _firings(meta) == [], f"{label} emitted a firing: {_firings(meta)}"
 
 
-def test_nonempty_malformed_stdin_still_fail_opens(seeded):
+def test_nonempty_malformed_stdin_records_declined_bad_input(seeded):
     """The discrimination proof — and the reason this pair exists.
 
     Same shape as the bad---store test above: without this, the blank-stdin fix
     could be 'implemented' by widening the skip to swallow every parse failure,
     trading a phantom signal for a blind spot. A caller that pipes genuinely
     corrupt JSON HAS asked the gate a question the gate could not answer, and
-    that must stay visible as fail_open.
+    that must stay visible. g-115-4180 split the label: the refusal is now a
+    DECLINE (`declined_bad_input`), not a fault — the reader must still see it,
+    but must NOT route it to investigate the way a genuine exception is routed.
     """
     world, meta = seeded
     r = _run_logged(None, "guardrails", world, meta, raw_stdin="{not json")
     assert r.returncode == 0            # still never breaks the add
     rows = _firings(meta)
     assert len(rows) == 1, rows
-    assert rows[0]["decision"] == "fail_open"
+    assert rows[0]["decision"] == "declined_bad_input"
     assert rows[0]["extra"]["reason"] == "JSONDecodeError"
+
+
+def test_non_dict_json_records_declined_bad_input(seeded):
+    """A valid JSON array is not a record the gate can act on ().
+
+    The gate was ASKED something (the parse succeeded) and declined it: a
+    refusal, not a crash. Distinct decision, visible, not investigated.
+    """
+    world, meta = seeded
+    r = _run_logged(None, "guardrails", world, meta, raw_stdin="[1, 2, 3]")
+    assert r.returncode == 0
+    rows = _firings(meta)
+    assert len(rows) == 1, rows
+    assert rows[0]["decision"] == "declined_bad_input"
+    assert rows[0]["extra"]["reason"] == "stdin is not a JSON object"
+
+
+def test_declined_decision_is_a_valid_member(seeded):
+    """The new decision must be a first-class member of the shared vocabulary
+    (g-115-4180): every reader that validates against _VALID_DECISIONS accepts
+    the row instead of WARN-skipping it as schema drift.
+    """
+    import _gate_log
+    assert "declined_bad_input" in _gate_log._VALID_DECISIONS
+    world, meta = seeded
+    r = _run_logged(None, "guardrails", world, meta, raw_stdin="[1, 2, 3]")
+    rows = _firings(meta)
+    assert rows[0]["decision"] in _gate_log._VALID_DECISIONS
 
 
 def test_valid_record_still_lands_a_firing(seeded):

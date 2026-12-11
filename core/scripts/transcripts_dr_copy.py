@@ -25,6 +25,15 @@ never widen the weekly tarball to carry transcripts (~20 GiB of already-archived
 objects re-tarred forever) and never stand up a second basement mirror (one
 building is one site, runbook §12 risk 3).
 
+THE SOURCE FOLLOWS THE ARCHIVE (g-353-13579)
+--------------------------------------------
+When `TRANSCRIPT_S3_ENDPOINT_URL` + `TRANSCRIPT_S3_BUCKET` give the archive a
+store of its own, this lane copies FROM that store. The source comes from
+`transcript_archive.resolve_transcript_store`, the function the writer reads,
+so the two cannot point at different stores. Its refusals stop this lane too,
+and a DR target on that store's own endpoint is refused as colocated, as one on
+the live store's endpoint is.
+
 WHAT IT REUSES, AND WHY THAT MATTERS
 ------------------------------------
 * `cold_snapshot.resolve_cold_target` decides the destination. That function is
@@ -81,19 +90,33 @@ def _resolve_prefix() -> str:
 
 def run(dry_run: bool, workers: int, timeout_s: int) -> dict:
     from cold_snapshot import AWS_REGIONAL, resolve_cold_target, target_line
+    from transcript_archive import resolve_transcript_store
 
     target = resolve_cold_target(os.environ)
+    store = resolve_transcript_store(os.environ)
     # guard-5551 parity: the destination-selecting values are the FIRST thing a
-    # reader (or a pre-flip check) sees, on every run, before any work.
+    # reader (or a pre-flip check) sees, on every run, before any work. The
+    # source is selectable too, so it gets the same treatment.
     print(target_line(target), file=sys.stderr)
+    print("[source] transcript_store=%s endpoint=%s bucket=%s"
+          % (store["mode"], store.get("endpoint", "-"), store.get("bucket", "-")),
+          file=sys.stderr)
 
-    base = {"op": "transcripts-dr-copy", "target": target}
+    base = {"op": "transcripts-dr-copy", "target": target, "source": store}
 
     if target["mode"] == "refused":
         return {**base, "verdict": target["verdict"], "reason": target["reason"]}
     if target["mode"] == "local":
         return {**base, "verdict": "skipped-local-backend", "reason": target["reason"]}
+    if store["mode"] == "refused":
+        return {**base, "verdict": "refused-transcript-store", "reason": store["reason"]}
     if target["mode"] == "live":
+        if store["mode"] == "dedicated":
+            # The skip below rests on the archive being IN the live AWS bucket.
+            return {**base, "verdict": "refused-no-dr-target",
+                    "reason": "the archive is on a store of its own, not in the "
+                              "live AWS bucket, and no COLD_SNAPSHOT_* target is "
+                              "set to copy it to"}
         # The live store IS AWS, so `transcript_archive.py` is already writing
         # off-site and source and destination are the same bucket. Copying would
         # be a no-op against itself.
@@ -102,12 +125,22 @@ def run(dry_run: bool, workers: int, timeout_s: int) -> dict:
                           "already written off-site by transcript_archive.py"}
 
     dest_endpoint = "" if target["endpoint"] == AWS_REGIONAL else target["endpoint"]
+    if store["mode"] == "dedicated":
+        if dest_endpoint.rstrip("/") == store["endpoint"].rstrip("/"):
+            return {**base, "verdict": "refused-colocated",
+                    "reason": "COLD_SNAPSHOT_S3_ENDPOINT_URL names the transcript "
+                              "store's own endpoint: same hardware is not outside "
+                              "the blast radius, whatever the bucket"}
+        src_bucket, src_endpoint = store["bucket"], store["endpoint"]
+    else:
+        src_bucket = target["live_bucket"]
+        src_endpoint = os.environ.get("STORAGE_S3_ENDPOINT_URL", "")
     argv = [
         sys.executable, str(COPIER), "copy",
         "--prefix", _resolve_prefix(),
-        "--bucket", target["live_bucket"],
+        "--bucket", src_bucket,
         "--dest-bucket", target["bucket"],
-        "--source-endpoint", os.environ.get("STORAGE_S3_ENDPOINT_URL", ""),
+        "--source-endpoint", src_endpoint,
         "--dest-endpoint", dest_endpoint,
         "--multipart-compare", "size",
         "--workers", str(workers),

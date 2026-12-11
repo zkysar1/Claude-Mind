@@ -60,6 +60,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from goal_id_patterns import GOAL_ID_ANCHORED  # 
+
 LEDGER_BASENAME = "worker-ref-carries.jsonl"
 LEDGER_ENV = "WORKER_REF_CARRY_LEDGER"  # test seam: production never sets it
 DEFAULT_TTL_H = 72
@@ -68,7 +70,7 @@ MAX_REASON = 500
 
 _REF_RE = re.compile(r"^refs/workers/[^\s/]+/[^\s/]+$")
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-_GOAL_RE = re.compile(r"^g-\d+-\d+$")
+_GOAL_RE = GOAL_ID_ANCHORED  # : was a hand-typed anchored literal; same acceptance set
 _TS_FMT = "%Y-%m-%dT%H:%M:%S"
 
 

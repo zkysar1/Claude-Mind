@@ -785,6 +785,7 @@ if [ "$DO_DRAIN" = 1 ]; then
   drain_args=(); [ "$AS_JSON" = 1 ] && drain_args+=(--json)
   [ -n "$TESTED_TREE" ] && drain_args+=(--tested-tree "$TESTED_TREE")
   [ -n "$SAVE_FILE" ] && drain_args+=(--save "$SAVE_FILE")
+  [ -n "$SAVE_FILE" ] && [ -n "${WORLD_PATH:-}" ] && drain_args+=(--receipt-root "$WORLD_PATH/audit-reports/carrier-drain")
   drain_report="$("${BASH:-bash}" "${BASH_SOURCE[0]}" --no-fetch --json --repo "$REPO")" || {
     log "drain plan REFUSED: the --json report it is built from failed; nothing was planned" >&2
     exit 1
@@ -1238,6 +1239,11 @@ for ref in ${REF_LIST[@]+"${REF_LIST[@]}"}; do
       [ -z "$pull_first_ref" ] && pull_first_ref="$ref"
     fi
   fi
+  # : bash cannot import goal_id_patterns.py. The authoritative goal-id
+  # validation lives in worker_ref_carries.py (GOAL_ID_ANCHORED, converted); this
+  # is a local JSON-sanitisation guard only — it rejects non-goal strings before
+  # they enter carry_owner_json. The pattern is intentionally open-ended (no digit
+  # cap) and matches the SSOT's acceptance set for the g-NNN-NN shape.
   carry_owner_json=""; [[ "$carry_owner" =~ ^g-[0-9]+-[0-9]+$ ]] && carry_owner_json="$carry_owner"
   # Threshold evaluation — TIPS only (an ancestor's depth is contained in its
   # tip's), and evaluate BOTH axes rather than stopping at the first breach

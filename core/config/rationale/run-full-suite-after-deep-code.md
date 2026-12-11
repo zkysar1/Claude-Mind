@@ -527,6 +527,15 @@ done
   a static SKILL.md edit. g-115-7706: a bulk pass relocated front matter, 8
   blockquotes and 10 bold directives in start/SKILL.md, while 94 targeted tests,
   domain-leak-check AND the pre-completion re-read were all green.
+- External-domain row: the close gate runs the domain suite SCOPED by default (g-378-17242; a per-box trial under
+  g-115-16152 before): the test files that name a changed file plus the tests that sweep the live tree. A whole run
+  no longer fits the gate's 1500 s bound (zeta measured 2792 s on 2026-12-06 and 3660 s on 2026-12-08; of the 582 firings in the 30 days to
+  2026-12-08 that did not end as a noop, 481 failed open: the 288 since 2026-11-24 all record the timeout as the cause
+  and the 193 before it record none), so a green close certifies the named tests
+  and the sweeps, not the whole suite, and the gate says which changed files no test names. The baseline is refreshed
+  only by a whole run, so on a box whose baseline predates a red sweep (one box: baseline 2026-11-12, the two bare-bash
+  lints) a scoped close blocks until the red is fixed or overridden with a named cause; 10 of the 13 overrides since
+  2026-11-26 name those lints. `DOMAIN_SUITE_SCOPED=0` asks for the whole suite.
 
 ## Why the recommender is advisory
 

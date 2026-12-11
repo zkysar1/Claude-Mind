@@ -105,6 +105,28 @@ board-read.sh --channel coordination --type blocker-alert --since 12h --json
 For each actionable item: create an investigation or follow-up goal if one doesn't
 already exist. Dedup against existing goals by title similarity.
 
+### Routing Posts with Fallbacks — A Fallback Names the Time It Fires (g-353-13666)
+
+A routing post that carries a fallback — "if <agent> does not take this, <someone
+else> does" — names the TIME the fallback fires, next to the fallback clause in
+the post body: the deadline by which the named agent must have either claimed the
+goal or answered. The time is chosen from the routed work's urgency.
+
+Why: silence never reads as a refusal. A fallback keyed on an explicit "no" alone
+is defective and silently so — an agent that never answers is not refusing, and
+the fallback never fires. The ask-age reports do not cover this gap: they list an
+unhandled ask only at 4 h and call it takeable at 8 h, so a fallback with no time
+can leave the routed work unheld for hours with no signal anywhere.
+
+Measured incident (2026-12-07): the seat's routing directive alpha-258 (03:59Z)
+told echo to claim g-391-03 (the binding leg L3 needs) and added "If echo says
+no here, an alpha worker Body takes it." echo's loop read alive but never
+answered; its silence meant the fallback never fired, and g-391-03 sat unheld for
+almost 3 h with its gate passed and its stored wait open. bravo added a time to
+that fallback in msg-20261207-064533-bravo-436; the convention rule landed here
+via g-353-13666 (reopened after bravo-480 measured that the first close's
+coordination.md edit had reached no origin ref).
+
 ## Circuit Breaker (Escalation)
 
 After 3 consecutive failures on the same goal within a session:

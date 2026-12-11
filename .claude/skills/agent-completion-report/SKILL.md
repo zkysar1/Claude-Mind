@@ -466,11 +466,13 @@ All data comes from framework scripts — no direct JSONL reads.
             outcome_prior = {}  # first report — deltas appear as "initial"
             baseline_age_note = None
         # Compute per-source deltas. Each source contributes exactly these
-        # four keys (consumer contract — do not omit any):
+        # four keys (consumer contract — do not omit any); the script below
+        # prints all but the third:
         #   available:   bool   — was the source present in outcome_now?
         #   moved:       bool   — did any observable field change value vs prior?
         #   substantive: bool   — is that move a real event rather than a
-        #                         COLLECTION ARTIFACT? (guard-2306)
+        #                         COLLECTION ARTIFACT? (guard-2306) Never true
+        #                         unless moved is.
         #   delta_summary: str  — one-line human description for the report
         # `substantive` exists because "it moved" has two indistinguishable
         # causes: something genuinely happened, or the measured population
@@ -519,17 +521,14 @@ All data comes from framework scripts — no direct JSONL reads.
         # is how this defect stayed invisible for three reproductions.
         # Never error if a key is missing from outcome_prior or outcome_now —
         # the source shape is domain-specific and may change.
-        # Sources nest under the top-level `sources:` key in outcome-metrics.yaml
-        # (header written by outcome-metrics-collect.sh). A top-level .get("git")
-        # returns {} for BOTH sides, every source reads moved=false, and the
-        # divergence warning fires FALSELY on any >=5-goal window (observed
-        # 2026-07-16 g-001-04 run — caught by reading the raw file before trusting
-        # the empty delta).
-        prior_src = outcome_prior.get("sources", {}) or {}
-        now_src   = outcome_now.get("sources", {}) or {}
-        git_delta       = compute_source_delta(prior_src.get("git", {}),      now_src.get("git", {}))
-        ci_delta        = compute_source_delta(prior_src.get("ci", {}),       now_src.get("ci", {}))
-        operator_delta  = compute_source_delta(prior_src.get("operator", {}), now_src.get("operator", {}))
+        # moved comes from a script (the helper once called here was defined nowhere, rb-1976);
+        # what it leaves out of moved: its docstring.
+        Bash: source core/scripts/_paths.sh && py -3 core/scripts/outcome_source_delta.py --now "$WORLD_DIR/outcome-metrics.yaml" [--prior agents/<agent>/session/last-outcome-snapshot.yaml]
+        # --prior only when the snapshot above exists. Exit 2 prints no JSON: delta = {"sources": {}, "notes": [<its stderr line>]}.
+        delta = the JSON it printed
+        git_delta       = delta["sources"].get("git", {})
+        ci_delta        = delta["sources"].get("ci", {})
+        operator_delta  = delta["sources"].get("operator", {})
         # Process-vs-outcome divergence flag:
         # IF goals_completed_count >= 5 AND no source moved → divergence.
         # This is the exact signal that caught "77 goals done and nothing
@@ -669,6 +668,7 @@ Since: {since_timestamp} ({hours}h {min}m ago)
     Git:      {git_delta.delta_summary}
     CI:       {ci_delta.delta_summary}
     Service:  {operator_delta.delta_summary}
+    {For each delta["notes"]:} Note: {line}
     {IF divergence is true:}
       ⚠ Process-vs-outcome divergence: {goals_completed_count} goals
       completed this window but no observed outcome signal moved. Either

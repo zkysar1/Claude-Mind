@@ -57,6 +57,15 @@ VALID_USER_LEG_SCOPES = frozenset({
     # ALREADY carried for this exact shape rather than minting a synonym; see
     # the SSOT copy in aspirations.py for the full rationale and blast radius.
     "human-window",
+    # Human legs of a business-operations world that none of the values above
+    # names. Added 2026-12-08 (alpha, ). Each value's class is set
+    # below (DECISION_LIKE_SCOPES / NON_DECISION_SCOPE_CLASS); the evidence, and
+    # the one candidate rejected, are in
+    # core/config/rationale/user-leg-scope-verdict-split.md.
+    "pricing-decision", "product-positioning-decision",
+    "strategic-direction", "submission-approval",
+    "third-party-console-login", "workstation-and-network-configuration",
+    "user-account-edit", "repo-write-approval", "standing-stand-down",
 })
 
 # Scopes where the user's JUDGMENT is the deliverable (approval, architectural
@@ -89,7 +98,31 @@ DECISION_LIKE_SCOPES = frozenset({
     # ("decision"/"approval"/"grant"), so this membership is load-bearing.
     # Reversible in one line if /open-questions proves noisier for it.
     "human-window",
+    # SYNC OBLIGATION discharged for the 2026-12-08 extension (): the
+    # principal's own judgment is the deliverable for these four, so each
+    # surfaces individually. "strategic-direction" matches none of
+    # _DECISION_SCOPE_SUBSTRINGS, so its membership here is load-bearing.
+    "pricing-decision", "product-positioning-decision",
+    "strategic-direction", "submission-approval",
 })
+
+# The other half of the SYNC OBLIGATION: every recognized scope NOT above, with
+# the reason it is not decision-like. "mechanical" = human hands, no judgment
+# (a login, a restart, an account edit): it must NOT inflate "Decisions Needed".
+# "posture" = an owner stance already decided, so surfacing it re-asks a settled
+# question. tests/test_user_leg_scope_classification.py fails unless
+# DECISION_LIKE_SCOPES and these keys partition VALID_USER_LEG_SCOPES exactly,
+# so a value cannot land without this call. Reasons per value:
+# core/config/rationale/user-leg-scope-verdict-split.md.
+NON_DECISION_SCOPE_CLASS = {
+    "commit": "mechanical", "push": "mechanical",
+    "data-provision": "mechanical", "new-resource": "mechanical",
+    "third-party-console-login": "mechanical",
+    "workstation-and-network-configuration": "mechanical",
+    "user-account-edit": "mechanical",
+    "repo-write-approval": "mechanical",
+    "standing-stand-down": "posture",
+}
 
 # Title prefixes that imply a decision even when user_leg_scope is unset —
 # fallback classification for the unscoped majority (21 of 39 open
@@ -121,9 +154,14 @@ def is_decision_like(*, user_leg_scope=None, title: str = "") -> bool:
     if user_leg_scope:
         if user_leg_scope in DECISION_LIKE_SCOPES:
             return True
-        low = str(user_leg_scope).lower()
-        if any(s in low for s in _DECISION_SCOPE_SUBSTRINGS):
-            return True
+        # A recognized value was classified explicitly (NON_DECISION_SCOPE_CLASS),
+        # so the free-text heuristic is for values OUTSIDE the vocabulary only:
+        # without this the mechanical "repo-write-approval" reads as a decision
+        # on the word "approval".
+        if user_leg_scope not in VALID_USER_LEG_SCOPES:
+            low = str(user_leg_scope).lower()
+            if any(s in low for s in _DECISION_SCOPE_SUBSTRINGS):
+                return True
     return any(title.startswith(p) for p in DECISION_TITLE_PREFIXES)
 
 

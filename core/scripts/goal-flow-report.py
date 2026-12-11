@@ -335,6 +335,8 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
                 moves["candidate_closed"] += 1
             elif v == "keep":
                 moves["kept"] += 1
+            elif v == "shelve":  # tier 3 (owner 2026-12-09): a ledger-only verdict, like a keep
+                moves["shelved"] += 1
 
     done = Counter()
     for gid, (asp, g) in goals.items():
@@ -370,7 +372,7 @@ def window_flow(goals, ledger, lanes, cfg, start, end, terminal_dt, scope):
         "promoted": moves["promoted"], "promoted_by": dict(by_promoter),
         "promoted_necessity": dict(by_need),
         "demoted": moves["demoted"], "candidate_merged": moves["candidate_merged"],
-        "candidate_closed": moves["candidate_closed"], "kept": moves["kept"],
+        "candidate_closed": moves["candidate_closed"], "kept": moves["kept"], "shelved": moves["shelved"],
         "completed": done["completed"], "recurring_runs": done["recurring_runs"],
         "committed_dropped": done["committed_dropped"],
         "committed_inflow": {"total": total_inflow,

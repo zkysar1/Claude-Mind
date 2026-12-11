@@ -367,6 +367,8 @@ NECESSITY_CLASSES = {
     "defect": "a measured defect that reaches users, money, security, safety or data",
     "closing": "remaining work of an aspiration being closed (cite the aspiration)",
     "detection": "restores or adds detection of a failure we cannot see today",
+    "supply": "worker Bodies parked for want of work in the last 6 h and a worker may take "
+              "this goal (cite the park post)",
 }
 CITE_RE = _re.compile(r"(g-\d+-\d+(?:-[a-z0-9]+)*|asp-\d+"
                       r"|msg-\d{8}-\d{6}-[a-z][a-z0-9-]*-\d+|rb-\d+|guard-\d+)\Z")

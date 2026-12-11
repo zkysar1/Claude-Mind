@@ -62,7 +62,15 @@ CLOSER_ROLE_KEY = "evicted_by_closer_role"
 # aspiration's archive time, so superseded_by survives nowhere else.
 SUPERSEDED_BY_KEY = "evicted_superseded_by"
 
-CENSUS_ID_SET_KEYS = ("evicted_ids", CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY)
+# : the origin_signal of an evicted goal, {origin_signal: [goal-ids]}.
+# Eviction removes the record and with it the only place origin_signal lived;
+# sweeps (insight-trigger-sweep, alert-sweep) that dedup on origin_signal then
+# read a converted ask as dropped once its goal is gone. Keeping the signal in
+# the census lets load_converted_ids find it after eviction. Bounded to 14 days
+# at the bump site so the file stays bounded.
+ORIGIN_SIGNAL_KEY = "evicted_origin_signals"
+
+CENSUS_ID_SET_KEYS = ("evicted_ids", CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY, ORIGIN_SIGNAL_KEY)
 
 
 def _census_id_sets(asp, key):

@@ -148,8 +148,11 @@ VALID_PRIORITIES = {"HIGH", "MEDIUM", "LOW"}
 # participants include `user`. Closed vocabulary — the selector and guard-349
 # compare against this string (not prose) to decide whether a standing grant
 # in world/conventions/capability-routing.md covers the goal.
-# Extend ONLY when a new standing-grant scope is added to that file; the two
-# vocabularies must stay in lockstep.
+# Extend when a new KIND of human leg is measured that no value names (a live
+# goal that cannot declare a scope because none fits); a matching standing grant
+# may follow but is not the precondition, and every scope a grant lists must
+# exist here. Each addition needs an explicit class in gates/user_leg_scope.py
+# (decision-like, mechanical or posture); a test enforces that.
 VALID_USER_LEG_SCOPES = {
     "commit", "push", "deployment-approval",
     "architecture-decision", "credential-grant",
@@ -178,6 +181,15 @@ VALID_USER_LEG_SCOPES = {
     # DEFER_SCOPES BYTE-IDENTICAL and widens only LANE_SCOPES' user-leg/grant
     # lanes. The live carrier is  (fleet quiet window).
     "human-window",
+    # Human legs of a business-operations world that none of the values above
+    # names. Added 2026-12-08 (alpha, ). SSOT — gates/user_leg_scope.py
+    # mirrors this set and classifies each value (decision-like, mechanical or
+    # posture); the evidence, and the one candidate rejected, are in
+    # core/config/rationale/user-leg-scope-verdict-split.md.
+    "pricing-decision", "product-positioning-decision",
+    "strategic-direction", "submission-approval",
+    "third-party-console-login", "workstation-and-network-configuration",
+    "user-account-edit", "repo-write-approval", "standing-stand-down",
 }
 
 # `intended_agent` is the optional routing hint produced by
@@ -2681,12 +2693,23 @@ def cmd_update_goal(args):
         # Override is --force-defer, the SAME flag the capability gate honours;
         # no second override exists by design.
         if field == "defer_reason" and value not in (None, ""):
+            _rt_error = None
             try:
                 from gates.defer_routing_target import evaluate as _routing_eval
                 _rt = _routing_eval(goal_id, str(value), world_dir=WORLD_DIR)
-            except Exception:
+            except Exception as _exc:
                 _rt = None  # fail OPEN — a gate that cannot run must not block
-            if _rt and _rt.get("refuse") and not getattr(args, "force_defer", None):
+                _rt_error = _exc
+            _rt_force = getattr(args, "force_defer", None)
+            # : ONE firing row per evaluation, written where the decision is taken
+            # (the advisory recompute below must not log: evaluate() runs twice per write).
+            try:
+                from gates.defer_routing_target import log_decision as _routing_log
+                _routing_log(goal_id, _rt, override=_rt_force, error=_rt_error,
+                             caller="aspirations.py:cmd_update_goal")
+            except Exception:
+                pass  # telemetry must never break a write
+            if _rt and _rt.get("refuse") and not _rt_force:
                 print(_rt["reason"], file=sys.stderr)
                 sys.exit(1)
 

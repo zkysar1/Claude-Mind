@@ -521,9 +521,14 @@ Bodies on many boxes (g-115-14043: four cross-box holds in one day, the longest
 ```
 
 **Identity** is the fleet SSOT `_session_telemetry._machine_id()` (`MACHINE_ID`
-env, else the hostname). A filer stamps that same function's value (the
-watchdog's `_box_id()` delegates to it), so a pin compares equal on the box that
-wrote it. A box whose identity cannot be resolved (`unknown`) names no box: the
+env, else the hostname), and a filer stamps that function's value (the
+watchdog's `_box_id()` delegates to it). The pin passes when `host` matches
+EITHER that value OR the evaluating process's hostname. `MACHINE_ID` is an env
+var, and one box runs processes with and without it (the daemon spawn scrubs
+it), so a pin filed where it was unset names the hostname while a selector where
+it is set reads the configured name; one signal alone would hide the goal on its
+own box. `platform-check.sh --machine` matches the same two signals for the same
+reason. A box whose identity cannot be resolved (`unknown`) names no box: the
 filer leaves the goal unpinned rather than pin it to nobody.
 
 **Verdicts:** the named box passes. Any other box fails with `host mismatch` and
@@ -618,7 +623,10 @@ preconditions: [entry]}`; any other non-object is refused with rc 4 (g-115-16247
 
 **Writing the defer without freezing the goal.** `aspirations-update-goal.sh <goal>
 defer_reason "precondition_unmet: ..."` also reads any date in that text and stores it as
-`deferred_until` (guard-4474@ayoai-mind). `precondition-defer-recheck` skips a goal whose
+`deferred_until` (guard-4474@ayoai-mind) when none is stored or the stored one has lapsed; a
+`deferred_until` still in the future is kept (caller-supplied wins, g-115-5131), so moving a wait
+LATER needs its own `deferred_until` write (measured 2026-12-10 on g-353-13669).
+`precondition-defer-recheck` skips a goal whose
 `deferred_until` is still in the future, so the stored precondition could pass and never
 clear the defer. The write prints nothing about it, and the due-by guard of the date
 reader misses the field-name form `resolves_by <date>` (measured 2026-11-21 on g-382-323:

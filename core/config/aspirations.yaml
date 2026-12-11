@@ -3346,9 +3346,16 @@ candidate_tier:
                    user-directed, chat-goal, pending_question, review_request]
   auto_promote_batch: 5     # starvation fail-safe promotion size
   groom_bite: 20            # candidates per grooming firing
-  promote_cap_per_firing: 10  # owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
+  promote_cap_per_firing: 10  # the FLOOR: groom.py flow_cap raises it to the fleet's completions over the window less other agents' promotes (owner 2026-12-09 in chat: base the limit on the goal flow and the active agents). Before that, owner 2026-11-22 in chat, "we need to increase this promotion limit": raised from 5 (lowered from 10 on 2026-11-13, "make it harder to move things from candidates into goals"; raised from 3 on 2026-11-07 to promote faster); a non-HIGH promote still names a necessity class (groom.py)
   promote_window_hours: 20  # one firing's span for the cap; keep it below the sweep interval (g-353-199)
   touch_stale_hours: 20     # cross-agent bite-collision guard
+  # Three tiers (owner in chat 2026-12-09): tier 1 the committed work, harshly selected, does not
+  # grow; tier 2 the candidates a groomer kept, "higher, but it's stable"; tier 3 the shelved ones,
+  # unbounded and "easy to recreate". groom-tiers.sh reads this budget, and sprint planning's L7
+  # lane re-grooms kept candidates while tier 2 is over it. Set to tier 2's size at the first census
+  # (2026-12-09T21:22Z, world store: 267 kept of 1,074 candidates). A tier is a groomer's verdict,
+  # never an age (guard-7567).
+  tier2_budget: 267
   # Holding lane (groom.py, ): after the repeat-detected owners, a candidate an open goal
   # waits on, then a non-recurring candidate of an aspiration consolidation-health calls nearly done
   # with at most closing_tail_max_open open non-recurring goals, leads the bite. Not a promoter: its

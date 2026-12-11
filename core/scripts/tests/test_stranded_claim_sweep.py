@@ -996,6 +996,65 @@ def test_world_no_claim_fresh_kept(tmp_agent, monkeypatch, capsys):
     assert summary["kept"] == 1
 
 
+def _chat_goal(goal_id, last_modified, signal=True):
+    """A chat-goal lane goal: an interactive session filed it in-progress, unclaimed."""
+    g = _no_claim_goal(goal_id, last_modified, title="Chat goal")
+    g["owner_ask_provenance"] = {"kind": "interactive", "session_mode": "assistant"}
+    if signal:
+        g["origin_signal"] = "chat-goal:laptop-setup"
+    return g
+
+
+def _run_world_no_claim(monkeypatch, capsys, tmp_agent, goal):
+    agent_name, agent_dir, diary = tmp_agent
+    mod, fake = _import_and_patch_rt(monkeypatch)
+    _patch_agent_dir(monkeypatch, mod, agent_dir)
+    _patch_no_bg(monkeypatch, mod)
+    fake.set_query_response([])
+    fake.set_active_aspirations([{"id": "asp-353", "goals": [goal]}], source="world")
+    fake.set_all_agent_status({})
+    summary = _run_main(mod, ["--apply", "--stale-minutes", "5"], capsys)
+    rec = [r for r in summary["stranded"] if r.get("shape") == "no-claim"]
+    updates = [c for c in fake.calls if c["path"] == "/v1/aspirations/update-goal"]
+    return summary, rec, updates
+
+
+def test_world_chat_goal_no_claim_kept_inside_hold(tmp_agent, monkeypatch, capsys):
+    """: a chat-goal lane goal is in-progress with no claim and no diary
+    rows BY DESIGN (its interactive session works it). 30 min old it is KEPT, with
+    its reason in the summary, and nothing writes the queue. Before the fix the
+    5-minute no-claim rule released it (measured live at 7.47 min)."""
+    lm = (dt.datetime.now() - dt.timedelta(minutes=30)).replace(microsecond=0)
+    summary, rec, updates = _run_world_no_claim(
+        monkeypatch, capsys, tmp_agent, _chat_goal("g-353-c1", lm.isoformat()))
+    assert summary["scanned_no_claim"] == 1
+    assert summary["released"] == 0
+    assert rec and rec[0]["verdict"] == "kept"
+    assert "chat-goal lane" in rec[0]["reason"]
+    assert updates == []
+
+
+def test_world_chat_goal_no_claim_released_past_hold(tmp_agent, monkeypatch, capsys):
+    """The hold is bounded: the same goal untouched for 25 h (its session died
+    without closing) is returned to the pool like any no-claim orphan."""
+    lm = (dt.datetime.now() - dt.timedelta(hours=25)).replace(microsecond=0)
+    summary, rec, updates = _run_world_no_claim(
+        monkeypatch, capsys, tmp_agent, _chat_goal("g-353-c2", lm.isoformat()))
+    assert summary["released"] == 1
+    assert rec and rec[0]["verdict"] == "released"
+    assert len(updates) == 1
+
+
+def test_world_interactive_provenance_alone_is_not_held(tmp_agent, monkeypatch, capsys):
+    """Precision control: interactive provenance WITHOUT the chat-goal: signal (a
+    fleet goal filed from chat, later orphaned by a broken flow) is not held."""
+    lm = (dt.datetime.now() - dt.timedelta(minutes=30)).replace(microsecond=0)
+    summary, rec, updates = _run_world_no_claim(
+        monkeypatch, capsys, tmp_agent, _chat_goal("g-353-c3", lm.isoformat(), signal=False))
+    assert summary["released"] == 1
+    assert rec and rec[0]["verdict"] == "released"
+
+
 # ---------------------------------------------------------------------------
 #  — foreign-session guard
 #

@@ -13,9 +13,11 @@ had just decided (g-115-11202 closed 2026-10-28T09:28; g-115-13488 was filed
 What changed, and what each test below pins:
 1. recurring-close.sh has no dedup of its own. It runs --audit-all whenever
    batch mode is on and resets the goal's streak on exit 0.
-2. _recent_audit_all_batch returns (goal_id, why) or None. It suppresses while
-   a batch is open (any status outside BATCH_CLOSED_STATUSES) at any age, or
-   was created (g-248-74) or closed within the window.
+2. _recent_audit_all_batch returns (goal_id, why, source, asp_id) or None. It
+   suppresses while a batch is open (any status outside BATCH_CLOSED_STATUSES)
+   at any age, or was created (g-248-74) or closed within the window. The source
+   and asp_id locate the batch's own queue so cmd_audit_all can refresh an OPEN
+   batch in place (g-353-69); a created/closed hit is suppress-only.
 3. A stamp more than CLOCK_SKEW_TOLERANCE_HOURS in the future is not fresh
    (guard-7500), so a bad clock cannot hold the batch back indefinitely.
 4. A dry run is not stopped by the dedup. An agent executing the open batch
@@ -82,20 +84,25 @@ def _queues(monkeypatch, mod, tmp_path, world_goals, agent_goals=()):
 def test_an_open_batch_suppresses_past_the_window(monkeypatch, tmp_path):
     mod = _load_module()
     _queues(monkeypatch, mod, tmp_path, [_batch(mod, "g-old-open", "pending", 80)])
-    assert mod._recent_audit_all_batch(WINDOW) == ("g-old-open", "open (pending)")
+    # : the hit now carries the batch's queue (source) and aspiration so
+    # cmd_audit_all can refresh an OPEN batch in place.
+    assert mod._recent_audit_all_batch(WINDOW) == (
+        "g-old-open", "open (pending)", "world", "asp-001")
 
 
 def test_a_parked_candidate_batch_suppresses_at_any_age(monkeypatch, tmp_path):
     mod = _load_module()
     _queues(monkeypatch, mod, tmp_path, [_batch(mod, "g-parked", "candidate", 200)])
-    assert mod._recent_audit_all_batch(WINDOW) == ("g-parked", "open (candidate)")
+    assert mod._recent_audit_all_batch(WINDOW) == (
+        "g-parked", "open (candidate)", "world", "asp-001")
 
 
 def test_an_open_batch_in_an_agent_queue_suppresses(monkeypatch, tmp_path):
     mod = _load_module()
     _queues(monkeypatch, mod, tmp_path, [],
             agent_goals=[_batch(mod, "g-agent-open", "in-progress", 90)])
-    assert mod._recent_audit_all_batch(WINDOW) == ("g-agent-open", "open (in-progress)")
+    assert mod._recent_audit_all_batch(WINDOW) == (
+        "g-agent-open", "open (in-progress)", "agent", "asp-001")
 
 
 def test_a_batch_closed_inside_the_window_suppresses(monkeypatch, tmp_path):
@@ -177,16 +184,49 @@ def _run_audit(monkeypatch, mod, dry_run=False):
     return rc, filed, gate
 
 
-def test_audit_files_nothing_while_an_old_batch_is_open(monkeypatch, tmp_path, capsys):
+def test_audit_refreshes_an_open_batch_instead_of_filing_another(monkeypatch, tmp_path, capsys):
+    # : an OPEN batch no longer keeps its stale table forever. The dedup
+    # finds it open, so cmd_audit_all REFRESHES it in place (append the current
+    # ranking) instead of filing a duplicate. The refresh writer is the same
+    # goal-field-append path the rebase batch uses, mocked here.
     mod = _load_module()
     _queues(monkeypatch, mod, tmp_path, [_batch(mod, "g-old-open", "pending", 80)])
+    appended = []
+    monkeypatch.setattr(
+        mod, "_append_to_rebase_batch",
+        lambda batch_id, source, marker, text: appended.append(
+            (batch_id, source, marker, text)) or True)
     rc, filed, gate = _run_audit(monkeypatch, mod)
     assert rc == 0
     assert filed == [], "a second batch was filed on top of an open one"
-    assert "batch g-old-open is open (pending)" in capsys.readouterr().out
+    assert len(appended) == 1, "the open batch was not refreshed in place"
+    batch_id, source, marker, text = appended[0]
+    assert batch_id == "g-old-open", batch_id
+    assert source == "world", source
+    assert marker.startswith("audit-all-refresh-"), marker
+    assert "Current ranking of" in text, text
+    out = capsys.readouterr().out
+    assert "refreshed open batch g-old-open" in out, out
     extra = gate[-1]["extra"]
+    assert extra["decision_path"] == "audit-all-batch-refreshed", extra
     assert extra["batch_goal_id"] == "g-old-open", extra
-    assert extra["suppressed_because"] == "open (pending)", extra
+
+
+def test_audit_refresh_is_a_noop_when_the_ranking_is_unchanged(monkeypatch, tmp_path, capsys):
+    # The refresh marker is a digest of the ranking, so a re-run with an
+    # identical ranking appends nothing (goal-field-append idempotency).
+    mod = _load_module()
+    _queues(monkeypatch, mod, tmp_path, [_batch(mod, "g-old-open", "pending", 80)])
+    monkeypatch.setattr(
+        mod, "_append_to_rebase_batch",
+        lambda batch_id, source, marker, text: False)  # marker already present
+    rc, filed, gate = _run_audit(monkeypatch, mod)
+    assert rc == 0
+    assert filed == []
+    out = capsys.readouterr().out
+    assert "current ranking already listed" in out, out
+    extra = gate[-1]["extra"]
+    assert extra["decision_path"] == "audit-all-refresh-noop", extra
 
 
 def test_a_dry_run_still_ranks_while_a_batch_is_open(monkeypatch, tmp_path, capsys):

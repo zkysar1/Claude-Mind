@@ -628,6 +628,29 @@ run shorter than ten minutes keeps nothing. And it cannot tell a lesson from a q
 someone's words or a whisper is the skill's rule, which no code here checks. It matters most for the
 journal, which a host may show to other people.
 
+## Why the character recalls, reflects and consolidates
+
+The profile kept one line at a time and showed the newest ones once, at the next start. So a lesson
+reached the Mind only if it happened to be recent, and never at the moment it bore on (g-391-72, the
+owner's word: the stripped default was a distraction). Three steps close that, each at the pace the
+profile can pay for.
+
+**Why recall is plain code at the pick.** The pick is the moment a lesson is worth something, and the
+call that makes it already reads the bank. Scoring by shared words costs nothing and is bounded at
+three lines; a model-side search at every goal would cost a call each.
+
+**Why the ask to reflect rides the record.** The record of a measured outcome is the one moment the
+outcome, what was expected and the entry that proves it are all in hand, whether the outcome arrived
+as a wake or was found in the body log. An ask in that output needs no extra call and no schedule.
+
+**Why consolidating waits for idle, once a run.** It must never come before a due goal, and a run
+that asks once pays for one model step. Offered lines are not offered again, so a line the Mind passes
+over fades instead of coming back every run; nothing is deleted.
+
+**Why only lines that cite their entry, one node each.** A lesson kept for good should be one the
+body measured, which is what the citation says (g-391-71). One node per lesson keeps every write an
+add: no node is ever rewritten, and the recall reads the summaries.
+
 ## Why every script the loop runs is bounded, with files and not pipes
 
 A hung script ends the call only if something ends it. The record and the diary line had no timeout,

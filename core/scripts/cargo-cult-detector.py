@@ -26,6 +26,7 @@ Exits 0 on success (extended / filed / dedup hit / dry-run), 1 on failure.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -517,17 +518,182 @@ def _recent_actual_cadence(goal_id: str, window: int, min_samples: int,
 # also honor a pending one of these so the two escalation shapes never stack
 # on the same goal.
 FLOOR_HIT_TITLE_FMT = "Idea: Rebase original interval for {goal_id}"
+# The per-target title this detector filed before . It is no longer
+# filed; a pending one still gates its target (see _file_rebase_up_idea).
 REBASE_UP_TITLE_FMT = "Idea: Rebase interval UP for {goal_id} (selection-gated)"
+# The ONE rolling batch every contraction-suppressed target is listed in
+# (). Same "Batch:" family as BATCH_AUDIT_TITLE.
+BATCH_REBASE_UP_TITLE = "Batch: Rebase interval UP candidates (selection-gated)"
+# guard-7369: an own-shard median of actual/expected elapsed hours inside this
+# half-open band is the drain lane's admission multiple (age >= 6x the declared
+# interval), not an independent cadence. The median covers the newest
+# ADMISSION_WINDOW records BY TIMESTAMP and needs ADMISSION_MIN_SAMPLES of them.
+ADMISSION_BAND = (5.5, 6.6)
+ADMISSION_WINDOW = 5
+ADMISSION_MIN_SAMPLES = 3
+ADMISSION_BAND_TEXT = f"[{ADMISSION_BAND[0]:g}, {ADMISSION_BAND[1]:g})x"
+
+# Block 0 of a new batch: the procedure for the reader. goal-field-append.py
+# never evicts block 0 when it rotates an oversize description.
+REBASE_BATCH_STATEMENT = (
+    "Auto-filed by cargo-cult-detector contract-suppression. Each target "
+    "listed below is a recurring goal whose deep streak reached the contract "
+    "threshold while its ACTUAL firing cadence, measured on one agent's own "
+    "streak-breaks shard, far exceeds its interval_hours: the selection-gated "
+    "shape (rb-1558/rb-2475), where the selector decides when the goal fires, "
+    "so contracting the interval cannot raise the rate. The detector skipped "
+    "the contraction and listed the goal here.\n\n"
+    "ONE rolling batch (g-353-69). It replaces the per-target 'Idea: Rebase "
+    "interval UP for <id> (selection-gated)' filings, whose proposal (rebase "
+    "UP toward the actual cadence) contradicts rules 1 and 2 below. A target "
+    "is appended to this goal once while it is pending; a claimed or closed "
+    "batch takes no more, and the next target files a fresh one.\n\n"
+    "DECIDE EVERY TARGET IN ONE PASS from the facts on its entry. They were "
+    "computed on the shard of the agent the entry names; no other box can "
+    "read that shard, so do not re-derive them from yours.\n"
+    "  1. Default: NO REBASE. For a selection-gated goal the stable setting is "
+    "an interval below the entry's suppressor bound, usually the declared one. "
+    "Rebasing to the measured cadence sets overdue_ratio to zero, which nulls "
+    "the urgency term, and excludes the goal from the candidate list until the "
+    "new interval elapses (guard-4845, guard-3426). A target at or above the "
+    "bound switches the suppressor off, so the next deep streak contracts the "
+    "interval again (guard-4845 clause 4).\n"
+    f"  2. Admission band: when the entry's ratio median sits inside "
+    f"{ADMISSION_BAND_TEXT}, the measured cadence is the drain lane's "
+    "admission multiple and moves with the declared interval, so a rebase "
+    "multiplies the real cadence instead of converging on it. Do not rebase; "
+    "the lever is lane policy or the goal's score, never its interval "
+    "(guard-7369).\n"
+    "  3. Rebase only when a target below the bound still fixes something. "
+    "Re-read the trigger live first (consecutive_deep and lastAchievedAt are "
+    "volatile). Judge 'already rebased once' by comparing the clamp point to "
+    "the observed cadence, not original_interval_hours to interval_hours: a "
+    "rebase can consume the anchor, so an equal pair proves nothing "
+    "(guard-4845 clause 3 and its amendments). Per guard-1015, any "
+    "interval_hours write outside cargo-cult-detector's "
+    "update_interval_hours() MUST persist original_interval_hours in the same "
+    "write when absent.\n"
+    "  4. Close the batch with one line per target: NO REBASE, REBASED to <h>, "
+    "or OTHER, each with its evidence. The decision rules are in tree node "
+    "recurring-cadence-mechanics-decision-rules-through-2026-08."
+)
+
+
+def _newest_ratio_median(goal_id: str, log_path: Path | None = None
+                         ) -> tuple[float | None, int]:
+    """Median of actual_elapsed_hours / expected_interval_hours over the newest
+    ADMISSION_WINDOW streak-break records of goal_id BY TIMESTAMP, read from the
+    running agent's own <agent>/session/streak-breaks.jsonl (guard-7369), as
+    (median, records used).
+
+    Not _recent_actual_cadence, on purpose: that one windows in file order on the
+    raw hours and decides the suppression. This one orders by timestamp and
+    divides each record by its OWN expected interval, so an interval changed
+    inside the window is not read against its successor; it only labels an entry.
+    median None = fewer than ADMISSION_MIN_SAMPLES usable records, or the shard
+    could not be read (the entry says so; corrupt lines were already reported by
+    _recent_actual_cadence). log_path is a test-only override.
+    """
+    import statistics
+
+    if log_path is None:
+        if _paths.AGENT_DIR is None:
+            return None, 0
+        log_path = _paths.AGENT_DIR / "session" / "streak-breaks.jsonl"
+    rows: list[tuple[str, float]] = []
+    try:
+        with open(log_path, "r", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict) or rec.get("goal_id") != goal_id:
+                    continue
+                actual = rec.get("actual_elapsed_hours")
+                expected = rec.get("expected_interval_hours")
+                if (isinstance(actual, (int, float)) and actual > 0
+                        and isinstance(expected, (int, float)) and expected > 0):
+                    rows.append((str(rec.get("timestamp") or ""), actual / expected))
+    except OSError:
+        return None, 0
+    newest = [r for _, r in sorted(rows, key=lambda t: t[0])[-ADMISSION_WINDOW:]]
+    if len(newest) < ADMISSION_MIN_SAMPLES:
+        return None, len(newest)
+    return statistics.median(newest), len(newest)
+
+
+def _pending_rebase_batch(source: str) -> tuple[str, str] | None:
+    """(asp_id, goal_id) of the PENDING rolling rebase batch in source's queue, or None.
+
+    Pending only: a Body that claimed the batch decides on the entries it already
+    read, so a target appended to it could close unread. That target files a fresh
+    batch instead (g-353-69). A read failure is no match (fail-open, like
+    _recent_audit_all_batch): the worst case is one extra batch.
+    """
+    try:
+        lines = source_path(source).read_text(encoding="utf-8").splitlines()
+    except (SourceUnavailable, OSError):
+        return None
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            asp = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        for g in asp.get("goals", []):
+            if g.get("title") == BATCH_REBASE_UP_TITLE and g.get("status") == "pending":
+                return asp.get("id"), g.get("id")
+    return None
+
+
+def _append_to_rebase_batch(batch_id: str, source: str, marker: str,
+                            text: str) -> bool | None:
+    """Append one target's entry to the batch goal's description.
+
+    True = written, False = this marker is already on the batch (the target is
+    listed), None = the append failed. goal-field-append.py owns the
+    read-modify-write: a compare against a concurrent append, the marker as the
+    idempotency key, and a description rotation that never evicts block 0.
+    """
+    cmd = [
+        sys.executable, str(HERE / "goal-field-append.py"),
+        "--source", source, batch_id, "description", marker, text,
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        sys.stderr.write(
+            f"cargo-cult-detector: batch append failed (rc={r.returncode}): "
+            f"{(r.stderr or r.stdout).strip()[:400]}\n"
+        )
+        return None
+    try:
+        return bool(json.loads(r.stdout).get("changed", True))
+    except (ValueError, AttributeError):
+        return True
 
 
 def _file_rebase_up_idea(asp: dict, asp_id: str, source: str, goal_id: str,
                          title: str, interval_hours: float,
                          actual_median: float, samples: int,
                          consecutive_deep: int, streak_mult: float,
-                         dry_run: bool) -> int:
-    """File/refresh ONE deduped rebase-UP Idea for a suppression-suppressed
-    contraction (regime-c selection-gated goal). Dedups against BOTH the
-    rebase-UP title and the pre-existing floor-hit title.
+                         dry_run: bool,
+                         original_interval_hours: float | None = None) -> int:
+    """List ONE contraction-suppressed goal (regime-c selection-gated) in the
+    rolling rebase batch: append it to the pending batch, or file a new one.
+
+    Before g-353-69 this filed one Idea per target. The owner closed those as work
+    the fleet no longer needs (2026-12-04), each close re-armed the filer for the
+    next deep streak, and the Idea's proposal (rebase UP toward the actual
+    cadence) contradicted guard-4845 clause 4 and guard-7369. The entry now
+    carries the own-shard facts those two rules make the reader compute, measured
+    here because only this box can read the shard.
+
+    Still dedups against a pending per-target rebase-UP Idea (filed before the
+    batch existed) and the floor-hit Idea, so the escalation shapes never stack
+    on one goal.
     """
     dedup_title = REBASE_UP_TITLE_FMT.format(goal_id=goal_id)
     floor_title = FLOOR_HIT_TITLE_FMT.format(goal_id=goal_id)
@@ -539,66 +705,105 @@ def _file_rebase_up_idea(asp: dict, asp_id: str, source: str, goal_id: str,
         )
         return 0
 
+    # The batch lives where --audit-all files its batch: the deployment's
+    # escalation home, or this target's own aspiration when none resolves.
+    home_asp, home_source = ESCALATION_ASP, ESCALATION_SOURCE
+    if _ASP_VIA == "fallback:none-exist":
+        home_asp, home_source = asp_id, source
+
+    # An agent-queue id repeats across agents (guard-2107), so the entry's key and
+    # its idempotency marker carry the owner, as the origin_signal does.
+    key = qualified_signal("", goal_id, source)
+    marker = f"rebase-up-{key}"
+    ratio_median, ratio_n = _newest_ratio_median(goal_id)
+    now = datetime.now().replace(microsecond=0)
+    agent = os.environ.get("MIND_AGENT", "").strip() or "running agent"
+    original = ("unset" if original_interval_hours is None
+                else f"{float(original_interval_hours):g}h")
+    lo, hi = ADMISSION_BAND
+    if ratio_median is None:
+        band = (f"not computed ({ratio_n} usable record(s) on the shard, "
+                f"{ADMISSION_MIN_SAMPLES} needed)")
+    elif lo <= ratio_median < hi:
+        band = (f"{ratio_median:.2f}x over the newest {ratio_n} by timestamp, "
+                f"INSIDE {ADMISSION_BAND_TEXT}: the drain lane's admission "
+                f"multiple, so do not rebase (guard-7369)")
+    else:
+        band = (f"{ratio_median:.2f}x over the newest {ratio_n} by timestamp, "
+                f"outside {ADMISSION_BAND_TEXT}: guard-7369 does not bar a rebase")
+    entry = (
+        f"TARGET {key}: {title}\n"
+        f"  queue {source}, aspiration {asp_id}; measured {now.isoformat()} on "
+        f"the {agent} shard\n"
+        f"  declared interval_hours {float(interval_hours):g}h, "
+        f"original_interval_hours {original}; consecutive_deep "
+        f"{consecutive_deep} at trigger\n"
+        f"  actual cadence: median {actual_median:.2f}h over the last "
+        f"{samples} breaks (file order) = "
+        f"{actual_median / float(interval_hours):.1f}x declared\n"
+        f"  suppressor bound {actual_median / streak_mult:.2f}h (that median / "
+        f"streak_mult {streak_mult:g}): contraction stays suppressed only while "
+        f"interval_hours is below it (guard-4845 clause 4)\n"
+        f"  admission band: {band}"
+    )
+
+    batch = _pending_rebase_batch(home_source)
+    if dry_run:
+        where = (f"append to pending batch {batch[1]}" if batch
+                 else f"file a new batch on {home_asp}")
+        print(f"[cargo-cult-contract] DRY-RUN — would {where}:")
+        print(entry)
+        return 0
+
+    if batch:
+        batch_asp, batch_id = batch
+        written = _append_to_rebase_batch(batch_id, home_source, marker, entry)
+        if written is None:
+            return 1
+        if not written:
+            print(
+                f"[cargo-cult-contract] dedup hit — {goal_id} already listed in "
+                f"pending batch {batch_id}; skipping"
+            )
+            return 0
+        print(
+            f"[cargo-cult-contract] appended {goal_id} to pending batch "
+            f"{batch_id} on {batch_asp} (actual median {actual_median:.2f}h vs "
+            f"interval {interval_hours}h)"
+        )
+        return 0
+
     idea = {
-        "title": dedup_title,
+        "title": BATCH_REBASE_UP_TITLE,
         "status": "pending",
         "priority": DEFAULT_PRIORITY,
         "skill": None,
         "participants": ["agent"],
         "category": DEFAULT_CATEGORY,
-        "description": (
-            f"Auto-filed by cargo-cult-detector contract-suppression: recurring "
-            f"goal {goal_id} ({title}) reached the deep-streak contract "
-            f"threshold (consecutive_deep={consecutive_deep}), but its recent "
-            f"ACTUAL firing cadence (median {actual_median:.2f}h over the last "
-            f"{samples} recorded streak-breaks) far exceeds interval_hours "
-            f"({interval_hours}h x streak_mult {streak_mult:g} = "
-            f"{streak_mult * float(interval_hours):.2f}h boundary). This is the "
-            f"regime-c selection-gated shape (rb-1558/rb-2475): the goal fires "
-            f"when the selector serves it, not when the timer elapses, so "
-            f"CONTRACTING the interval cannot raise the firing rate — it only "
-            f"manufactures streak-break noise and floor-hit escalations.\n\n"
-            f"Proposal: rebase interval_hours (and original_interval_hours) UP "
-            f"toward the actual cadence (~{actual_median:.1f}h), then reset the "
-            f"streak state. Per guard-1015, any interval_hours write outside "
-            f"cargo-cult-detector's update_interval_hours() MUST persist "
-            f"original_interval_hours in the same write when absent. "
-            f"Discriminator context: the Decision Rules in tree node "
-            f"recurring-cadence-mechanics-decision-rules-through-2026-08, moved "
-            f"there from recurring-cadence-mechanics on 2026-11-21 (three "
-            f"floor-hit regimes; this is regime c: actual>>interval + genuine "
-            f"deeps -> rebase UP). The rule that opens 'IF resolving an "
-            f"auto-filed Idea: Rebase interval UP' governs this goal."
-        ),
+        # The last line is the sentinel goal-field-append.py writes after an
+        # appended block. It makes a later append of this marker a no-op, so the
+        # target listed here is never listed twice (pinned by a contract test).
+        "description": f"{REBASE_BATCH_STATEMENT}\n\n{entry}\n[appended:{marker}]",
         "verification": {
             "outcomes": [
-                "interval_hours (+ original_interval_hours anchor) rebased "
-                "toward actual cadence, or a decision recorded not to",
+                "Every listed target has a recorded decision (no rebase, "
+                "rebased to a stated interval, or other) with its evidence",
             ],
             "checks": [], "preconditions": [],
         },
         "blocked_by": [],
-        # guard-2107 /  — same reasoning as build_idea's `idea:` key.
-        # `source` is already a parameter of this function, so the owner comes
-        # from the caller's routing rather than from ambient state.
-        "origin_signal": qualified_signal(
-            "investigate:contract-suppressed:", goal_id, source),
-        "tags": ["cargo-cult", "auto-filed", "regime-c",
-                 f"source-goal:{goal_id}"],
-        "created_at": datetime.now().replace(microsecond=0).isoformat(),
+        # guard-2107: no goal id in the signal, the batch spans goals and queues.
+        "origin_signal": "idea:cargo-cult-rebase-up-batch",
+        "tags": ["cargo-cult", "auto-filed", "regime-c", "batch"],
+        "created_at": now.isoformat(),
     }
-
-    if dry_run:
-        print(f"[cargo-cult-contract] DRY-RUN — would file rebase-UP Idea on {asp_id}:")
-        print(json.dumps(idea, indent=2))
-        return 0
-
-    new_id = file_idea(asp_id, source, idea)
+    new_id = file_idea(home_asp, home_source, idea)
     if not new_id:
         return 1
     print(
-        f"[cargo-cult-contract] filed {new_id} on {asp_id}: '{dedup_title}' "
-        f"(actual median {actual_median:.2f}h vs interval {interval_hours}h)"
+        f"[cargo-cult-contract] filed {new_id} on {home_asp}: "
+        f"'{BATCH_REBASE_UP_TITLE}' listing {goal_id} (actual median "
+        f"{actual_median:.2f}h vs interval {interval_hours}h)"
     )
     return 0
 
@@ -923,8 +1128,18 @@ def _propose_new_interval(goal: dict, cfg: dict) -> float | None:
     return proposed
 
 
-def _recent_audit_all_batch(hours: float) -> tuple[str, str] | None:
-    """The batch goal that stops --audit-all filing another, as (goal_id, why), or None.
+def _recent_audit_all_batch(hours: float) -> tuple[str, str, str, str] | None:
+    """The batch goal that stops --audit-all filing another, or None.
+
+    Returns (goal_id, why, source, asp_id), where source is "world" or "agent",
+    asp_id is the aspiration holding the batch (for an agent-queue batch), and
+    why is one of:
+      "open (<status>)"   — the batch is OPEN (pending/candidate/in-progress).
+      "created <stamp>"   — CLOSED but created within the window.
+      "closed <stamp>"    — CLOSED but completed within the window.
+    An OPEN batch is the one cmd_audit_all REFRESHES in place (g-353-69); the
+    created/closed clauses suppress a fresh filing (a new batch must not propose
+    against what the last one decided at its close).
 
     The one dedup for the batch (g-115-12694). Scan world + agent queues for a
     goal titled BATCH_AUDIT_TITLE that is OPEN at any age, or was CREATED
@@ -981,12 +1196,20 @@ def _recent_audit_all_batch(hours: float) -> tuple[str, str] | None:
                     if g.get("title") != BATCH_AUDIT_TITLE:
                         continue
                     status = g.get("status")
+                    # : carry the owning queue (source) and aspiration
+                    # (asp_id) so cmd_audit_all can REFRESH an open batch in its
+                    # own queue. The open clause returns the batch location; the
+                    # created/closed clauses are suppress-only, so their source
+                    # is informational (cmd_audit_all does not refresh them).
                     if status not in BATCH_CLOSED_STATUSES:
-                        return g.get("id"), f"open ({status})"
+                        return (g.get("id"), f"open ({status})",
+                                source, asp.get("id"))
                     if _within(g.get("created_at")):
-                        return g.get("id"), f"created {g.get('created_at')}"
+                        return (g.get("id"), f"created {g.get('created_at')}",
+                                source, asp.get("id"))
                     if _within(g.get("completed_at")):
-                        return g.get("id"), f"closed {g.get('completed_at')}"
+                        return (g.get("id"), f"closed {g.get('completed_at')}",
+                                source, asp.get("id"))
         except OSError:
             # Read failure on one source should not crash the detector;
             # let the other source decide. Fail-open: treat as no-match.
@@ -1030,26 +1253,41 @@ def cmd_audit_all(args, cfg) -> int:
     # suppresses at any age, and an agent executing that batch re-runs the dry
     # run for current rows (the bravo  note), so returning here would
     # blind it for the batch's whole life. The dry-run branch reports the hit.
-    if hit and not args.dry_run:
-        batch_id, why = hit
-        print(
-            f"[cargo-cult audit-all] self-dedup HIT — batch {batch_id} is {why} "
-            f"(window {self_dedup_hours:g}h); skipping emission"
-        )
-        # gate_id MUST match core/config/gates.yaml id.
-        _gate_log(
-            "cargo-cult-detector",
-            "block",
-            trigger_matched="audit_all_self_dedup",
-            extra={
-                "would_block": True,
-                "decision_path": "audit-all-self-dedup",
-                "self_dedup_hours": self_dedup_hours,
-                "batch_goal_id": batch_id,
-                "suppressed_because": why,
-            },
-        )
-        return 0
+    #
+    # : an OPEN batch no longer keeps its stale table forever. When the
+    # dedup finds a batch that is OPEN (why starts with "open ("), this path
+    # REFRESHES it in place (append the current ranking as a new description
+    # block) instead of filing a duplicate. A batch that was merely CREATED or
+    # CLOSED inside the window (why "created "/"closed ") still suppresses — a
+    # new batch must not propose against what the last one decided at its close.
+    # The refresh happens after the ranking is built (see the refresh call below),
+    # so the candidates/top computation runs once for both the fresh-file and the
+    # refresh paths; only the "file a new batch" emission is gated on a closed hit.
+    refresh_batch: tuple[str, str, str] | None = None
+    if hit:
+        batch_id, why, batch_source, batch_asp = hit
+        if why.startswith("open (") and not args.dry_run:
+            # Open batch: refresh in place after the ranking is built.
+            refresh_batch = (batch_id, batch_source, batch_asp)
+        elif not args.dry_run:
+            print(
+                f"[cargo-cult audit-all] self-dedup HIT — batch {batch_id} is {why} "
+                f"(window {self_dedup_hours:g}h); skipping emission"
+            )
+            # gate_id MUST match core/config/gates.yaml id.
+            _gate_log(
+                "cargo-cult-detector",
+                "block",
+                trigger_matched="audit_all_self_dedup",
+                extra={
+                    "would_block": True,
+                    "decision_path": "audit-all-self-dedup",
+                    "self_dedup_hours": self_dedup_hours,
+                    "batch_goal_id": batch_id,
+                    "suppressed_because": why,
+                },
+            )
+            return 0
 
     now = datetime.now()
     candidates = []
@@ -1267,6 +1505,81 @@ def cmd_audit_all(args, cfg) -> int:
     ]
     description = "\n".join(lines)
 
+    # : REFRESH an OPEN batch in place. The dedup found a batch that is
+    # still open, so instead of filing a duplicate (the old suppress-only path
+    # left the batch's table stale for its whole life) append the CURRENT ranking
+    # as a new description block. goal-field-append.py owns the read-modify-write
+    # (marker idempotency, description rotation that never evicts block 0), so a
+    # re-run with an unchanged ranking is a no-op and the block-0 procedure text
+    # of the original filing survives. The refresh is content-addressed: the
+    # marker is a digest of the ranking, so an identical ranking never appends a
+    # second copy, while a changed ranking appends exactly one new block.
+    if refresh_batch:
+        batch_id, batch_source, batch_asp = refresh_batch
+        # A marker that changes only when the ranking changes (not the clock):
+        # digest of the candidate rows that make up the table.
+        ranking_digest = hashlib.sha256(
+            "\n".join(
+                f"{c['goal_id']}|{c['interval_cell']}|{c['score']}|"
+                f"{c['achievedCount']}|{c['consecutive_routine']}|{c['signal_ratio']}"
+                for c in top
+            ).encode("utf-8")
+        ).hexdigest()[:16]
+        marker = f"audit-all-refresh-{ranking_digest}"
+        refresh_block = (
+            f"[refreshed {now.replace(microsecond=0).isoformat()}] "
+            f"Current ranking of {len(top)} candidate recurring goals "
+            f"(replaces the table above for calibration):\n\n{description}"
+        )
+        written = _append_to_rebase_batch(
+            batch_id, batch_source, marker, refresh_block)
+        if written is None:
+            _gate_log(
+                "cargo-cult-detector",
+                "noop",
+                extra={
+                    "would_block": False,
+                    "decision_path": "audit-all-refresh-failed",
+                    "batch_goal_id": batch_id,
+                    "candidates_count": len(top),
+                },
+            )
+            return 1
+        if not written:
+            # Marker already present: this exact ranking is already on the batch.
+            print(
+                f"[cargo-cult audit-all] batch {batch_id} is open ({batch_source}); "
+                f"current ranking already listed — no refresh needed"
+            )
+            _gate_log(
+                "cargo-cult-detector",
+                "noop",
+                extra={
+                    "would_block": False,
+                    "decision_path": "audit-all-refresh-noop",
+                    "batch_goal_id": batch_id,
+                    "candidates_count": len(top),
+                },
+            )
+            return 0
+        print(
+            f"[cargo-cult audit-all] refreshed open batch {batch_id} "
+            f"({batch_source}) in place with current ranking of {len(top)} "
+            f"candidates"
+        )
+        _gate_log(
+            "cargo-cult-detector",
+            "pass",
+            extra={
+                "would_block": False,
+                "decision_path": "audit-all-batch-refreshed",
+                "batch_goal_id": batch_id,
+                "batch_asp_id": batch_asp,
+                "candidates_count": len(top),
+            },
+        )
+        return 0
+
     dedup_title = BATCH_AUDIT_TITLE
     idea = {
         "title": dedup_title,
@@ -1466,10 +1779,10 @@ def cmd_contract_per_goal(args, cfg: dict, contract_cfg: dict) -> int:
     # noise + floor-hit "rebase original" treadmills (: 25/25 fires
     # "broke"; 15+ rebase Ideas fleet-wide). Before contracting, compare the
     # recent actual cadence against streak_mult x interval; when actual far
-    # exceeds interval, SKIP contraction and file/refresh ONE deduped
-    # rebase-UP Idea instead. Runs BEFORE the floor branch on purpose: a
-    # floor-pinned selection-gated goal must get the rebase-UP framing, not
-    # the floor-hit "rebase original DOWN / retire" framing.
+    # exceeds interval, SKIP contraction and list the goal in the ONE rolling
+    # rebase-UP batch instead (). Runs BEFORE the floor branch on
+    # purpose: a floor-pinned selection-gated goal must get the rebase-UP
+    # framing, not the floor-hit "rebase original DOWN / retire" framing.
     streak_mult = _load_streak_mult()
     actual_median, cadence_status, cadence_samples = _recent_actual_cadence(
         args.goal_id,
@@ -1495,14 +1808,15 @@ def cmd_contract_per_goal(args, cfg: dict, contract_cfg: dict) -> int:
         )
         if args.dry_run:
             print(
-                f"[cargo-cult-contract] DRY-RUN — would file rebase-UP Idea "
-                f"for {args.goal_id} and reset consecutive_deep"
+                f"[cargo-cult-contract] DRY-RUN — would list {args.goal_id} "
+                f"in the rebase-UP batch and reset consecutive_deep"
             )
             return 0
         rc = _file_rebase_up_idea(
             asp, asp_id, args.source, args.goal_id, title,
             float(interval_hours), actual_median, cadence_samples,
             consecutive_deep, streak_mult, args.dry_run,
+            original_interval_hours=orig_stored,
         )
         # Reset regardless of filing outcome mirrors the floor-hit dedup
         # path: leaving the counter >= threshold would re-trigger this

@@ -18,7 +18,7 @@ Implements `core/config/conventions/pull-promotion.md` (C1-C7 + addenda a-d)
 end to end:
 
     fetch-tags -> tag-compare -> quiesce -> preflight -> decision-registry gate
-    -> seed-delta -> copy -> verify -> adopt   (or rollback)
+    -> import-closure -> seed-delta -> copy -> verify -> adopt   (or rollback)
 
 Staging->downstream is a PULL: the adopting Mind decides *when*, inside its own
 idle window, and no upstream actor touches its disk. This script is that Mind's
@@ -38,7 +38,8 @@ has no reason to own.
 Exit codes:
   0  OK        -- plan produced, or adoption completed and verified
   2  BLOCKED   -- an unresolved gate (drift with unregistered files, KERNEL
-                  escalation, dirty/incoming intersection, auth failure).
+                  escalation, dirty/incoming intersection, a copied file that
+                  would fail at import, auth failure).
                   The Mind keeps running its installed tag, which is a
                   correct and safe state (C6 fail-closed).
   3  ROLLED_BACK -- adoption ran, verify went red, rollback executed
@@ -351,13 +352,17 @@ def show_file(repo, ref: str, path: str) -> str:
     return out if rc == 0 else ""
 
 
-def run_preflight(source, target, script_dir: Path):
-    """Scoped CALL to the shared drift gate. Returns (rc, parsed_json_or_None)."""
+def run_preflight(source, target, script_dir: Path, kept=()):
+    """Scoped CALL to the shared drift gate. Returns (rc, parsed_json_or_None).
+
+    The import-closure check rides every call (g-393-20). `kept` names the paths the
+    adopt re-grafts, which the check reads at the target's version."""
+    cmd = [sys.executable, str(script_dir / "promotion-preflight.py"),
+           "--source", str(source), "--target", str(target), "--json", "--import-closure"]
+    for rel in kept:
+        cmd += ["--kept", rel]
     try:
-        p = subprocess.run(
-            [sys.executable, str(script_dir / "promotion-preflight.py"),
-             "--source", str(source), "--target", str(target), "--json"],
-            capture_output=True, text=True, timeout=900)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     except Exception as exc:  # pragma: no cover
         return 1, {"error": str(exc)}
     try:
@@ -1317,23 +1322,44 @@ def build_plan(*, project_root: Path, source_repo: Path, agent: str | None,
                     "`dormant`; never conclude from a stale last_active alone")
 
     # C2 -- the drift gate, delegated to the shared reconciler.
-    pf_rc, preflight = run_preflight(source_repo, project_root, script_dir)
+    decisions_path = world_dir / "promotion-decisions.yaml"
+    decisions = parse_decisions(
+        decisions_path.read_text(encoding="utf-8", errors="replace")
+        if decisions_path.exists() else "")
+    # g-393-20: the import-closure check reads every keep-prod-ahead row at the TARGET's version
+    kept = sorted({str(r["path"]) for r in decisions if r.get("class") == CLASS_KEEP_PROD_AHEAD})
+    pf_rc, preflight = run_preflight(source_repo, project_root, script_dir, kept=kept)
     if preflight is None:
         step("preflight", False, rc=pf_rc, detail="preflight emitted no parseable JSON")
         report["blockers"].append("preflight-unreadable")
         return report
     step("preflight", pf_rc in (0, 2), rc=pf_rc, verdict=preflight.get("verdict"))
 
-    decisions_path = world_dir / "promotion-decisions.yaml"
-    decisions = parse_decisions(
-        decisions_path.read_text(encoding="utf-8", errors="replace")
-        if decisions_path.exists() else "")
     gate = gate_drift(preflight, decisions)
     report["gate"] = gate
     step("decision-registry", gate["proceed"],
          registry_rows=len(decisions), **{k: gate[k] for k in
          ("flagged", "unregistered", "kernel_escalate", "grafts", "back_ported")})
     report["blockers"].extend(gate["blockers"])
+
+    # g-393-20 -- import closure: a copied .py must not die at import on the target. A keep row
+    # keeps only what the adopt re-grafts (a flagged path with a row); any other row is copied like
+    # a path with none, so when a row is not a graft the result above read the wrong version of it
+    # and the check runs again with the grafts alone. A missing result blocks: it did not run.
+    closure_src = preflight
+    if set(kept) - set(gate["grafts"]):
+        _, closure_src = run_preflight(source_repo, project_root, script_dir, kept=gate["grafts"])
+    ic = (closure_src or {}).get("import_closure")
+    ic_ok = isinstance(ic, dict) and ic.get("ok") is True
+    ic = ic if isinstance(ic, dict) else {}
+    step("import-closure", ic_ok, taken=ic.get("taken_count"),
+         unresolved=[f"{r['file']}:{r['line']} needs {r['provider']}"
+                     + (" (kept by a keep-prod-ahead row)" if r.get("keep_row") else "")
+                     for r in ic.get("unresolved_imports", [])][:20],
+         unparseable=[f"{r['file']}: {r['reason']}" for r in ic.get("unparseable_files", [])][:20],
+         **({} if ic else {"detail": "the preflight returned no import_closure result: the check did not run"}))
+    if not ic_ok:
+        report["blockers"].append("import-closure")
 
     # addendum b -- seed delta.
     if installed:

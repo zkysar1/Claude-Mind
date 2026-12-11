@@ -20,12 +20,16 @@ Exit codes:
               a differing file whose TARGET half carries functional lines the
               source lacks (LINE-level clobber risk, g-115-4155 -- always
               checked, not gated by --strict), or (with --strict) framework
-              files differ; reconcile/back-port first
+              files differ; reconcile/back-port first, or (with --import-closure,
+              g-393-20) a copied .py imports at module level what the target will
+              not hold after the copy, or cannot be parsed
   1  ERROR  -- bad invocation
 
 Usage:
   promotion-preflight.py --source <incoming_repo> --target <repo_to_overwrite>
   promotion-preflight.py --source ../staging-repo --target . --strict --json
+  promotion-preflight.py --source <incoming_repo> --target <repo_to_overwrite> \
+      --import-closure [--kept REL ...]
 """
 from __future__ import annotations
 
@@ -1147,7 +1151,16 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true",
                     help="also BLOCK on differing framework files (not just orphan risk)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--import-closure", action="store_true",
+                    help="also BLOCK when a copied .py imports, at module level, a module or name the "
+                         "target will not hold after the copy (promotion_import_closure.py, g-393-20)")
+    ap.add_argument("--kept", action="append", default=[], metavar="REL",
+                    help="with --import-closure: a repo-relative path the target KEEPS (a keep-prod-ahead "
+                         "row); repeatable. The check reads the target's version of it, not the source's")
     args = ap.parse_args()
+    if args.kept and not args.import_closure:
+        print("ERROR: --kept is read only by --import-closure", file=sys.stderr)
+        return 1
 
     src, tgt = Path(args.source).resolve(), Path(args.target).resolve()
     if not src.is_dir() or not tgt.is_dir():
@@ -1383,10 +1396,24 @@ def main() -> int:
     # downstream goal-id scrub now goes CLEAN. VALUE/UNPARSEABLE parametric diffs
     # and all orphan/structural blocks are conservatively retained.
     blocking, comment_only_excused = excuse_comment_only_blocks(blocking, content_divergence)
+    # : the import-closure check over the copy planned above. Every source-only or
+    # differing .py is TAKEN (its source version lands); a --kept path stays at the target's
+    # version. Opt-in, and it fails loud when it cannot run: a check that passes because it
+    # was absent or could not read its input is worse than none.
+    ic = None
+    if args.import_closure:
+        try:
+            import promotion_import_closure as _pic
+        except ImportError as exc:
+            print(f"ERROR: --import-closure needs promotion_import_closure.py beside this script ({exc})",
+                  file=sys.stderr)
+            return 1
+        ic = _pic.check_import_closure(
+            src, tgt, [k for k in sorted(set(source_only) | set(differing)) if _pic.in_scope(k)], args.kept)
     # : a mode STRIP is drift on its own. It carries no content
     # divergence by definition, so it cannot ride in `blocking` (see the mode
     # block above) and is joined at the verdict instead — same shape as wc_drift.
-    drift = len(blocking) > 0 or wc_drift or bool(mode_strip_risk)
+    drift = len(blocking) > 0 or wc_drift or bool(mode_strip_risk) or (ic is not None and not ic["ok"])
 
     # Phase 3b (): partition the target-ahead blocking set by promotion
     # zone so the STRUCTURAL-WITH-REVIEW gate is EXPLICIT. This is pure LABELING —
@@ -1476,6 +1503,9 @@ def main() -> int:
             "mode_only_differing": mode_only_differing,
             "mode_strip_risk": mode_strip_risk,
             "mode_target_stripped": mode_target_stripped,
+            # : the import-closure result (promotion_import_closure.py), or null when
+            # --import-closure was not given: null means the check did not run, never that it passed.
+            "import_closure": ic,
             "verdict": "DRIFT" if drift else "CLEAN", "exit": 2 if drift else 0,
         }, indent=2))
         return 2 if drift else 0
@@ -1637,6 +1667,22 @@ def main() -> int:
         print("   (heuristic path-based; Phase 2 g-115-2865 replaces with a tested diff-classifier)")
         print()
 
+    # Import closure (). A clean run still says it ran and how much it judged.
+    if ic is not None:
+        print(f"import closure: {ic['taken_count']} copied .py checked, {len(ic['unresolved_imports'])} unresolved, "
+              f"{len(ic['unparseable_files'])} unparseable, {len(ic['advisory_lazy_imports'])} advisory "
+              "(lazy imports degrade by design; rows in --json)")
+        if not ic["ok"]:
+            print("IMPORT CLOSURE -- BLOCKING: a copied .py would die at import on the target.")
+            print("   Take the provider in the same copy, or reconcile the kept file so it carries what the")
+            print("   importer needs (a keep-prod-ahead row keeps the TARGET's version of the file):")
+            for r in ic["unresolved_imports"]:
+                print(f"     {r['file']}:{r['line']}  {r['reason']}"
+                      + ("  [provider kept by a keep-prod-ahead row]" if r["keep_row"] else ""))
+            for r in ic["unparseable_files"]:
+                print(f"     {r['file']}{':' + str(r['line']) if r['line'] else ''}  {r['reason']}")
+        print()
+
     # Restate the staleness WARN immediately above the verdict ():
     # readers routinely `| tail -3` this output and never see the header block,
     # which is exactly how the  misread happened.
@@ -1650,6 +1696,8 @@ def main() -> int:
               + (f" + {len(line_level_prod_ahead)} line-level prod-ahead" if line_level_prod_ahead else "")
               + (f" + weights-contract orphans (seed:{len(wc_blocking)}, target-metas:{len(wc_target_orphans)})" if wc_drift else "")
               + (f" + {len(mode_strip_risk)} MODE-STRIP" if mode_strip_risk else "")
+              + (f" + {len(ic['unresolved_imports'])} unresolved import(s)" if ic and ic["unresolved_imports"] else "")
+              + (f" + {len(ic['unparseable_files'])} unparseable file(s)" if ic and ic["unparseable_files"] else "")
               + (f" ({len(comment_only_excused)} comment-only excused)" if comment_only_excused else "")
               + " framework file(s).")
         # Name the mode cause separately: it is NOT lost content, it is a lost
@@ -1657,6 +1705,9 @@ def main() -> int:
         # would send a reader hunting a content diff that does not exist.
         if mode_strip_risk:
             print(f"         {len(mode_strip_risk)} file(s) would LOSE their execute bit -- see MODE STRIP RISK above.")
+        if ic is not None and not ic["ok"]:
+            print(f"         {len(ic['unresolved_imports']) + len(ic['unparseable_files'])} copied file(s) would "
+                  "fail at import -- see IMPORT CLOSURE above.")
         # : name this cause separately. The generic sentence sends a
         # reader to the FILE-level buckets, and these files are NOT in them --
         # the direction heuristic cleared them, so a reader who trusts the

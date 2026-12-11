@@ -318,27 +318,33 @@ def _lacks_needle(needles, payload):
     return not any(pattern.search(text) for pattern in patterns)
 
 
-def _lacks_path_needle(path_needles, payload):
-    """True only when ``payload`` is a JSON document whose ``tool_input.file_path`` is a non-empty string of at most PATH_LIMIT
-    characters that, with every backslash read as a slash, matches none of ``path_needles``. The path is decoded as the hooks'
-    own python line decodes it and matched as the bytes bash would hold (UTF-8, read as latin-1), as the raw needles are."""
+def _lacks_path_needle(path_needles, payload, tool_name=None):
+    """True only when ``payload`` is a JSON document whose ``tool_input`` path field is a non-empty string of at most PATH_LIMIT
+    characters that, with every backslash read as a slash, matches none of ``path_needles``. The path field is ``file_path`` for
+    most tools and ``path`` for Grep/Glob (measured 2026-12-09, g-378-17410). The path is decoded as the hooks' own python line
+    decodes it and matched as the bytes bash would hold (UTF-8, read as latin-1), as the raw needles are."""
     patterns = compile_needles(path_needles)
     if patterns is None or not isinstance(payload, (bytes, bytearray)) or not payload:
         return False
     document = json.loads(payload)
     tool_input = document.get("tool_input") if isinstance(document, dict) else None
-    path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
+    if tool_name == "Grep":
+        path = tool_input.get("path") if isinstance(tool_input, dict) else None
+    elif tool_name == "Glob":
+        path = tool_input.get("path") if isinstance(tool_input, dict) else None
+    else:
+        path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
     if not isinstance(path, str) or not path or len(path) > PATH_LIMIT:
         return False
     text = path.replace("\\", "/").encode("utf-8").decode("latin-1")
     return not any(pattern.search(text) for pattern in patterns)
 
 
-def can_fire(spec, payload):
+def can_fire(spec, payload, tool_name=None):
     """False only when ``spec`` (a ``select_children`` row) declares needles or path_needles and ``payload`` (the bytes its child
     would read on stdin) cannot make the hook act. Needles: the payload is not empty, is no longer than NEEDLE_PAYLOAD_LIMIT, holds
     no backslash-u (a ``\\uXXXX`` escape can spell any character, so the text is not the command) and matches none of them.
-    Path needles: the payload's ``tool_input.file_path`` is a plain path (see ``_lacks_path_needle``) that matches none of them.
+    Path needles: the payload's ``tool_input`` path field is a plain path (see ``_lacks_path_needle``) that matches none of them.
     A hook that declares both is left out when either says it cannot act. Anything this cannot decide, including an error, says
     True: the child runs."""
     needles = spec.get("needles") if isinstance(spec, dict) else None
@@ -348,7 +354,7 @@ def can_fire(spec, payload):
     try:
         if needles is not None and _lacks_needle(needles, payload):
             return False
-        if path_needles is not None and _lacks_path_needle(path_needles, payload):
+        if path_needles is not None and _lacks_path_needle(path_needles, payload, tool_name=tool_name):
             return False
         return True
     except Exception:  # noqa: BLE001 -- a failure to decide runs the child

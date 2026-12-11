@@ -23,6 +23,16 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      replaced in place, or the entry is appended. Nothing else changes. A goal that
      holds none (null or absent) starts from {outcomes: [], checks: [],
      preconditions: []} (g-115-16247).
+  4b. Refuses an entry whose clearing event is the goal's OWN pull request landing (a
+     pr_merged or pr_ready wait, or a lone merge-probe command, on a PR this goal's record
+     or the entry's own text ties to its branch, or whose head branch the code host reports
+     as this goal's): the selector withholds a goal whose wait is unmet, so no Body can claim
+     it when its merge turn opens (g-370-12187, g-374-2064 and PR 1222). The test is
+     gates.defer_self_artifact.evaluate_precondition, the one the daemon's update-goal runs
+     as Layer 0e; here it also gets the code host's word. The refusal names what to store
+     instead, a seat-turn wait (dev-sequencer-waits-gate.sh). The one override is
+     --force-defer "<who lands the PR and why>", passed on to the daemon. An unchanged
+     entry is never refused: it introduces nothing.
   5. Re-reads just before the write and refuses if verification moved. The daemon's
      field-sha256 compare covers text fields only, so this re-read is the guard here;
      a writer landing in the gap between it and the write is not caught.
@@ -48,6 +58,7 @@ import argparse
 import copy
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -158,10 +169,55 @@ def _verification_of(goal_id: str, source: str):
     return v
 
 
-def _write(goal_id: str, source: str, verification: dict):
-    return _gfa._run(bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
+def _write(goal_id: str, source: str, verification: dict, force_defer: "str | None" = None):
+    override = ["--force-defer", force_defer] if force_defer else []
+    return _gfa._run(bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, *override,
                               goal_id, "verification", "--value-stdin"),
                      input=json.dumps(verification, ensure_ascii=False))
+
+
+def _pr_facts(entry: dict) -> dict:
+    """{pr number: {headRefName, title}} the code host reports for each pull request the wait
+    ends on, or {} for any it cannot read (a gate that cannot run allows, guard-142).
+
+    Lane 3 of evaluate_precondition: a Body records a PR against its head commit as often as
+    against its branch, so the goal's own words miss most waits on its own PR, and the PR's own
+    head branch does not (g-370-12187). The daemon never makes this call: no network in a write path."""
+    facts: dict = {}
+    try:
+        from gates.defer_self_artifact import landing_prs
+        repo = entry.get("repo")
+        if not (isinstance(repo, str) and repo.strip()):
+            m = re.search(r"--repo[\s=]+([\w.-]+/[\w.-]+)", str(entry.get("command") or ""))
+            repo = m.group(1) if m else None
+        for n in landing_prs(entry) if repo else []:
+            res = _gfa._run(["gh", "pr", "view", n, "--repo", repo.strip(), "--json", "headRefName,title"],
+                            timeout=20)
+            got = json.loads(res.stdout) if res.returncode == 0 else None
+            if isinstance(got, dict):
+                facts[n] = got
+    except Exception:
+        pass
+    return facts
+
+
+def own_pr_wait_refusal(goal_id: str, source: str, entry: dict) -> "str | None":
+    """Why this wait is refused as the goal's OWN pull request landing, or None ().
+
+    The test is the daemon's Layer 0e, gates.defer_self_artifact.evaluate_precondition. It runs
+    here as well because a daemon that predates the layer answers 200 (rb-3051) and a refusal
+    before the write costs no store round trip, and because only this side can ask the code host
+    which goal a PR's head branch names (_pr_facts). The goal's record and the host are read
+    only for an entry that waits on a landing. A gate that cannot run allows (guard-142)."""
+    try:
+        from gates.defer_self_artifact import evaluate_precondition, landing_prs
+        if not landing_prs(entry):
+            return None
+        verdict = evaluate_precondition(goal_id, entry, goal_record=_gfa.read_goal(goal_id, source),
+                                        pr_facts=_pr_facts(entry))
+    except Exception:
+        return None
+    return verdict["reason"] if verdict.get("refuse") else None
 
 
 def _evaluate(entry: dict) -> dict:
@@ -178,7 +234,12 @@ def main(argv=None) -> int:
     src.add_argument("--entry-file")
     src.add_argument("--entry-stdin", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force-defer", metavar="WHO_AND_WHY",
+                    help="override the own-pull-request refusal: one line saying who lands the PR "
+                         "and why no Body of this goal has to run the merge")
     a = ap.parse_args(argv)
+    if a.force_defer is not None and (not a.force_defer.strip() or "\n" in a.force_defer):
+        _die(RC_USAGE, "--force-defer needs one line saying who lands the pull request and why")
 
     try:
         raw = sys.stdin.read() if a.entry_stdin else Path(a.entry_file).read_text(encoding="utf-8")
@@ -200,6 +261,11 @@ def main(argv=None) -> int:
     pre = _verification_of(a.goal_id, a.source)
     base = NO_VERIFICATION if pre is None else pre
     new, action = merge_entry(base, entry)
+    if action != "unchanged" and a.force_defer is None:
+        why = own_pr_wait_refusal(a.goal_id, a.source, entry)
+        if why:
+            print(why, file=sys.stderr)
+            _die(RC_USAGE, f"{a.goal_id}: the wait is on the goal's own pull request. NOTHING WAS WRITTEN.")
     out = {"ok": True, "goal": a.goal_id, "entry_id": entry["id"], "action": action,
            "holds_now": not ev["passed"], "evaluation": ev, "written": False}
     if ev["passed"]:
@@ -214,7 +280,7 @@ def main(argv=None) -> int:
     if _verification_of(a.goal_id, a.source) != pre:
         _die(RC_CONCURRENT_MODIFICATION, f"verification on {a.goal_id} changed since it was read. "
                                          "NOTHING WAS WRITTEN; re-run to rebuild from the new value.")
-    res = _write(a.goal_id, a.source, new)
+    res = _write(a.goal_id, a.source, new, a.force_defer)
     if res.returncode != 0:
         _die(RC_WRITE_FAILED, f"aspirations-update-goal.sh rc={res.returncode}: "
                               f"{(res.stderr or res.stdout or '').strip()[:600]}")

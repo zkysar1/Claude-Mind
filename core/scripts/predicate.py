@@ -32,6 +32,7 @@ import glob
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1180,10 +1181,15 @@ def _eval_host_is(p: dict) -> PredicateResult:
     `intended_agent` cannot do this: it names the AGENT, and one agent runs Bodies
     on many boxes.
 
-    Box identity is the fleet SSOT `_session_telemetry._machine_id()`, the same
-    resolution the watchdog's `_box_id()` stamps into a box-scoped filing, so a
-    pin written on the filing box compares equal to the verdict taken there.
-    Case is ignored: hostnames are case-insensitive.
+    Box identity is the fleet SSOT `_session_telemetry._machine_id()` (MACHINE_ID,
+    else the hostname), which the watchdog's `_box_id()` stamps into a box-scoped
+    filing. The pin ALSO passes on this process's hostname, because MACHINE_ID is
+    an env var and one box runs processes with and without it (the daemon spawn
+    scrubs it, _daemon_env_scrub.sh). A pin filed where it was unset names the
+    hostname, a selector where it is set reads the configured name, and a
+    one-signal compare would then hide the goal on every box, its own included
+    (guard-5057). platform-check.sh --machine matches either signal for the same
+    reason. Case is ignored: hostnames are case-insensitive.
 
     A mismatch is a MEASUREMENT of this box (`evaluable` stays True): the same
     predicate passes on the pinned box, so it is not a permanent gate fleet-wide.
@@ -1194,12 +1200,22 @@ def _eval_host_is(p: dict) -> PredicateResult:
         return _unevaluable("host_is", pid, reason="missing required field: host")
     from _session_telemetry import _machine_id
     here = _machine_id().strip()
-    if here.lower() == host.strip().lower():
+    want = host.strip().lower()
+    if here.lower() == want:
         return PredicateResult(passed=True, type="host_is", predicate_id=pid,
                                observed_value=here, reason="ok")
+    try:  # the same call _machine_id() falls back to, handled the same way
+        node = socket.gethostname().strip()
+    except Exception:
+        node = ""
+    if node.lower() == want:
+        return PredicateResult(passed=True, type="host_is", predicate_id=pid,
+                               observed_value=node,
+                               reason=f"ok: the pin names this box's hostname; MACHINE_ID reads {here!r}")
     return PredicateResult(passed=False, type="host_is", predicate_id=pid,
                            observed_value=here,
-                           reason=f"host mismatch: this box is {here!r}, pin names {host.strip()!r}")
+                           reason=(f"host mismatch: this box is {here!r} (hostname {node!r}), "
+                                   f"pin names {host.strip()!r}"))
 
 
 def _eval_vcs_commits_since(p: dict) -> PredicateResult:

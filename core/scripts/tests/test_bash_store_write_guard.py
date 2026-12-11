@@ -469,6 +469,73 @@ def test_a_write_idiom_outside_the_program_does_not_count():
     assert direct_store_writes(cmd) == []
 
 
+# ---- the argv shape (): a store HANDED to an inline program as an argument is parsed as
+# surely as one named in it. Measured 2026-11-15: a heredoc program run as "python3 - <day file>"
+# that read sys.argv[1] went unrefused, and a hand parse keyed on ts returned a false zero.
+# One id per shape, so a mutation run can pick the shape it means to redden.
+ARGV_PARSE_SHAPES = {
+    # the heredoc shape the goal names: the store is an argument before the operator
+    "heredoc-store-arg": "python3 - agents/alpha/aspirations.jsonl <<'PY'\nimport sys, json\nfor line in open(sys.argv[1]):\n    print(json.loads(line)['id'])\nPY",
+    # an expanded path variable, double-quoted
+    "heredoc-expanded-var": 'python3 - "$WORLD_PATH/pipeline.jsonl" <<\'PY\'\nimport sys\nprint(sum(1 for _ in open(sys.argv[1])))\nPY',
+    # the store after the tag, on the heredoc's own line
+    "heredoc-tail": "python3 - <<'PY' agents/alpha/aspirations.jsonl\nimport sys\nprint(open(sys.argv[1]).read())\nPY",
+    # the store beside a second argument
+    "second-argument": "python3 - /tmp/out.json agents/alpha/aspirations.jsonl <<'PY'\nimport sys\nprint(open(sys.argv[2]).read())\nPY",
+    # the -c shape: a single-quoted program, the store after it
+    "c-single-quoted": "python3 -c 'import sys; print(len(open(sys.argv[1]).readlines()))' agents/alpha/aspirations.jsonl",
+    # the Windows launcher and a double-quoted program
+    "windows-launcher-c": "py -3 -c \"import sys, yaml; print(yaml.safe_load(open(sys.argv[1])))\" agents/alpha/session/working-memory.yaml",
+    # the worker's own env prefix in front: the prefix is not what is refused, the argument is
+    "worker-prefix": WORKER_PREFIX + "python3 - agents/alpha/aspirations.jsonl <<'PY'\nimport sys\nprint(open(sys.argv[1]).read())\nPY",
+}
+
+
+@pytest.mark.parametrize("command", list(ARGV_PARSE_SHAPES.values()), ids=list(ARGV_PARSE_SHAPES))
+def test_a_store_handed_to_an_inline_program_as_an_argument_is_a_refused_parse(command):
+    hits = _mod.direct_store_parses(command)
+    assert hits and hits[0][0] == "inline Python parsing a store passed as an argument:", command
+    decision, reason = run(command)
+    assert decision == "deny", command
+    assert "direct store parse refused" in reason
+    assert "passed as an argument" in reason
+    assert "STORE_WRITE_GUARD_OVERRIDE" not in reason
+
+
+def test_the_argument_parse_deny_names_the_single_goal_reader():
+    _, reason = run(ARGV_PARSE_SHAPES["heredoc-store-arg"])
+    assert "aspirations-query.sh --goal-field id <goal-id> --full" in reason
+
+
+# What keeps the argument scan tight: every shape below hands a program an argument, and none
+# of them is a hand parse of a store.
+ARGV_KEPT_SHAPES = {
+    # the worker's env prefix names the Body's working-memory file; the argument is a fixture
+    "worker-prefix-heredoc-fixture": WORKER_PREFIX + "python3 - tests/fixtures/x.json <<'PY'\nimport sys, json\nprint(json.load(open(sys.argv[1])))\nPY",
+    "worker-prefix-c-fixture": WORKER_PREFIX + "python3 -c 'import sys, json; print(json.load(open(sys.argv[1])))' tests/fixtures/x.json",
+    # the same store named by an inline assignment in front of the interpreter
+    "inline-assignment-heredoc-fixture": "BODY_WM_PATH=/opt/mind/agents/alpha/sessions/cb47721d/working-memory.yaml python3 - tests/fixtures/x.json <<'PY'\nimport sys\nprint(open(sys.argv[1]).read())\nPY",
+    # a temp copy of a store is not a store
+    "temp-copy": "python3 - agents/alpha/temp/scratch/s1/aspirations.jsonl <<'PY'\nimport sys\nprint(open(sys.argv[1]).read())\nPY",
+    # an owner-proof file has no reader wrapper: reading it is never a refused parse
+    "owner-proof-booking": "python3 - booking/booking.json <<'PY'\nimport sys, json\nprint(json.load(open(sys.argv[1])))\nPY",
+    # the store is an argument but the program only prints its name: nothing is opened
+    "argv-printed-not-opened": "python3 - agents/alpha/aspirations.jsonl <<'PY'\nimport sys\nprint(sys.argv[1])\nPY",
+    # the program opens a file but never reads its arguments: the store is not what it opens
+    "opens-other-file": "python3 - agents/alpha/aspirations.jsonl <<'PY'\nprint(open('/tmp/a.txt').read())\nPY",
+    # the store sits after the program's own pipe or statement end: it is another command's operand
+    "store-after-pipe": "python3 -c 'import sys; print(open(sys.argv[1]).read())' /tmp/x.json | grep -c id agents/alpha/aspirations.jsonl",
+    "store-after-and": "python3 -c 'import sys; print(open(sys.argv[1]).read())' /tmp/x.json && grep -c id agents/alpha/aspirations.jsonl",
+    "store-after-semicolon": "python3 -c 'import sys; print(open(sys.argv[1]).read())' /tmp/x.json; grep -c id agents/alpha/aspirations.jsonl",
+}
+
+
+@pytest.mark.parametrize("command", list(ARGV_KEPT_SHAPES.values()), ids=list(ARGV_KEPT_SHAPES))
+def test_an_argument_that_is_no_store_read_is_not_a_parse(command):
+    assert _mod.direct_store_parses(command) == [], command
+    assert run(command)[0] == "allow", command
+
+
 def test_the_log_drops_the_framework_env_prefix_so_the_write_is_visible(tmp_path):
     cmd = WORKER_PREFIX + "cat >> agents/alpha/sessions/cb47721d/execution-diary.jsonl << 'DIARY'\n{}\nDIARY"
     payload = {"tool_name": "Bash", "tool_input": {"command": cmd}}

@@ -4,7 +4,8 @@ The whole world suite took 1,436 to 1,502 s and hit the gate's 1,500 s bound on 
 most closes that changed a world script waited 25 min for no verdict. A scoped close runs only the test files that name
 a changed file (run-scoped-suite.py's rule) through the runner hook's DOMAIN_TESTS_ONLY. These tests pin what it runs,
 that a new red still refuses, that the per-box baseline is never rewritten by a subset, and when it falls back to the
-whole suite. In-process: a fresh import of the gate with its telemetry captured, a tmp world, and a stub runner hook
+whole suite. It is the default since g-378-17242: the switch set to anything but 1 asks for the whole suite.
+In-process: a fresh import of the gate with its telemetry captured, a tmp world, and a stub runner hook
 that records the selection it was handed. No store, no daemon.
 """
 from __future__ import annotations
@@ -209,11 +210,12 @@ def test_a_change_that_shapes_every_unit_runs_the_whole_suite(tmp_path, monkeypa
     assert not doc["reason"].startswith("scoped")
 
 
-def test_a_box_with_no_baseline_runs_the_whole_suite_and_seeds_it(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("switch", ["1", None])
+def test_a_box_with_no_baseline_runs_the_whole_suite_and_seeds_it(tmp_path, monkeypatch, capsys, switch):
     mod = _gate(monkeypatch, tmp_path)
     world = _world(tmp_path)
     _change(world, "foo.sh")
-    rc, doc = _close(mod, world, capsys, monkeypatch)
+    rc, doc = _close(mod, world, capsys, monkeypatch, scoped=switch)
     assert rc == 0 and doc["decision"] == "pass"
     assert _seen(tmp_path) == ["UNSET"]
     assert (world / "domain-suite-baseline.json").is_file()
@@ -233,32 +235,56 @@ def test_a_runner_that_ignores_the_selection_is_judged_as_the_whole_run_it_was(t
     assert (world / "domain-suite-baseline.json").read_bytes() != before, "a whole run ratchets the baseline"
 
 
-def test_off_unless_switched_on_and_an_inherited_selection_never_narrows_a_whole_run(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("switch", [None, "", "1"])
+def test_scoped_is_the_default_when_the_switch_is_unset(tmp_path, monkeypatch, capsys, switch):
+    """: every other test sets the switch, so the default production takes (unset) is pinned here."""
+    mod = _gate(monkeypatch, tmp_path)
+    world = _world(tmp_path)
+    before = _baseline(world, [])
+    _change(world, "foo.sh")
+    if switch is None:
+        monkeypatch.delenv(mod.SCOPE_SWITCH, raising=False)
+    else:
+        monkeypatch.setenv(mod.SCOPE_SWITCH, switch)
+    since = datetime.now() - timedelta(hours=1)
+    rc = mod.evaluate("g-999-01", "world", since, None, 120, world, ledger=world / "no-edit-log.jsonl")
+    cap = capsys.readouterr()
+    doc = json.loads([ln for ln in cap.out.splitlines() if ln.strip()][-1])
+    assert rc == 0 and doc["decision"] == "pass"
+    assert doc["reason"].startswith("scoped to 1 of 3 test files"), doc["reason"]
+    assert _seen(tmp_path) == ["test_foo.sh"], "the default run is the scoped one"
+    assert (world / "domain-suite-baseline.json").read_bytes() == before
+    assert "no domain test names" not in cap.err, "every changed file is named by a test here"
+
+
+@pytest.mark.parametrize("off", ["0", "false", "off"])
+def test_the_switch_set_to_anything_but_1_runs_the_whole_suite_and_an_inherited_selection_never_narrows_it(
+        tmp_path, monkeypatch, capsys, off):
     mod = _gate(monkeypatch, tmp_path)
     world = _world(tmp_path)
     _baseline(world, [])
     _change(world, "foo.sh")
-    monkeypatch.setenv("MIND_AGENT", "testagent")
-    monkeypatch.setattr(mod, "agent_state_dir", lambda agent: tmp_path / "agent-session")
     monkeypatch.setenv("DOMAIN_TESTS_ONLY", "test_other.py")  # leaked from the caller's environment
-    rc, doc = _close(mod, world, capsys, monkeypatch, scoped=None)
+    rc, doc = _close(mod, world, capsys, monkeypatch, scoped=off)
     assert rc == 0 and doc["decision"] == "pass"
     assert _seen(tmp_path) == ["UNSET"]
+    assert not doc["reason"].startswith("scoped")
 
 
-def test_the_trial_marker_turns_it_on_and_the_switch_overrides_the_marker(tmp_path, monkeypatch, capsys):
+def test_a_scoped_close_says_which_changed_files_no_test_names(tmp_path, monkeypatch, capsys):
+    """A scoped close names the changed files no test covers, so its green cannot read as a whole-suite green."""
     mod = _gate(monkeypatch, tmp_path)
     world = _world(tmp_path)
     _baseline(world, [])
     _change(world, "foo.sh")
-    session = tmp_path / "agent-session"
-    session.mkdir()
-    (session / mod.SCOPE_MARKER).write_text("", encoding="utf-8")
-    monkeypatch.setenv("MIND_AGENT", "testagent")
-    monkeypatch.setattr(mod, "agent_state_dir", lambda agent: session)
-    _close(mod, world, capsys, monkeypatch, scoped=None)
-    _close(mod, world, capsys, monkeypatch, scoped="0")
-    assert _seen(tmp_path) == ["test_foo.sh", "UNSET"]
+    _change(world, "lonely.py")  # named by no test
+    monkeypatch.delenv(mod.SCOPE_SWITCH, raising=False)
+    since = datetime.now() - timedelta(hours=1)
+    rc = mod.evaluate("g-999-01", "world", since, None, 120, world, ledger=world / "no-edit-log.jsonl")
+    cap = capsys.readouterr()
+    assert rc == 0
+    assert "no domain test names 1 of them (lonely.py)" in cap.err, cap.err
+    assert _seen(tmp_path) == ["test_foo.sh"]
 
 
 def test_the_pre_suite_exit_runs_nothing_and_says_whether_the_suite_is_scoped(tmp_path, monkeypatch, capsys):

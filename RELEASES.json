@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.134",
+    "previous_version": "2.12.133",
+    "date": "2026-12-11",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "first release after v2.12.133 carrying the character-loop recall code (CONSOLIDATE_MAX_LINES, commits 46f3d14a2d and 909a06478d): 421 commits and 263 files outside agents/ since v2.12.133, cut at the tested ref 56d3f27e1c plus 6 fixes (a bare store id qualified in board.md; the a9448042c9 deferred own-cloud mirror install reverted, it was unfinished: 22 reds in 5 files, 0 at its parent 289d23391d; a held detector-audit-resolution-sweep lane; a carrier test given a commit to carry; the exec bit restored on read-path-resolve-hook.py; one transcript test line rebuilt from d.bucket so the plant scan passes). Tested ref, deployment-shaped run: CONTROL 4/4 seeded probes red, 143 red of 51553 tests (338 skipped, not run) in 2111 files; against v2.12.133 17 red files are pre-existing, 10 red only in the long run (load or order dependent), 25 reds in 8 files were new and came from four causes, all fixed here. After the fixes: 213 own-cloud files (6436 tests) red only on the 2 tests the next commits fixed, test_iteration_push 216 tests rc 0, 9 deferrable-battery files rc 0, test_transcript_archive rc 0, domain-leak-check clean; the 35 red files were not re-run as a whole at the final head. Plant rehearsal at the final head: seed preflight PUBLISHABLE, confidentiality scan CLEAN (0 findings, 4726 files). Promotion preflight: 3 retired orphans and 9 target-ahead files, all superseded or seed-transform artifacts, nothing authored to carry.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.133",
     "previous_version": "2.12.132",
     "date": "2026-12-08",

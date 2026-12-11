@@ -323,6 +323,16 @@ def _field_op_mutate_factory(op, payload=None):
             # last_evolution_at_time WM slot) but kept consistent for callers
             # that restore last_evolution_goal_count from loop_state.
             loop_state["last_evolution_at"] = _to_int(loop_state.get("goals_completed", 0))
+            # : trailing-window cap history. Append this pass's epoch
+            # time to slots.evolution_pass_times (the cadence check counts passes
+            # over a trailing 24h window from this slot instead of the session
+            # counter). Trim to the newest 50 so the slot never grows unbounded.
+            import time as _time
+            pass_times = slots.get("evolution_pass_times")
+            if not isinstance(pass_times, list):
+                pass_times = []
+            pass_times.append(_time.time())
+            slots["evolution_pass_times"] = pass_times[-50:]
         elif op == "all-blocked-marker":
             # : SCRIPT-WRITTEN record that the previous iteration routed
             # to all_blocked. Written by goal-selector's all_blocked branch, read

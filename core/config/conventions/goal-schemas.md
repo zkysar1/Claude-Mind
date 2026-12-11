@@ -954,9 +954,14 @@ and `guard-349@ayoai-mind` match this string against standing grants in
 authorizes the goal (in which case it routes as pure-agent).
 
 **Valid values** (single source of truth: `VALID_USER_LEG_SCOPES` in
-`core/scripts/aspirations.py`):
-`commit`, `push`, `deployment-approval`, `architecture-decision`,
-`credential-grant`, `data-provision`, `new-resource`.
+`core/scripts/aspirations.py`; read the set there, this file does not copy it).
+Every value carries one explicit class in `core/scripts/gates/user_leg_scope.py`,
+and `core/scripts/tests/test_user_leg_scope_classification.py` fails when one has
+none: decision-like (`DECISION_LIKE_SCOPES`: the user's judgment is the
+deliverable, listed individually under /open-questions "Decisions Needed"),
+mechanical (human hands, no judgment) or posture (an owner stance already
+decided). Each value's class and reason, and the candidates left out:
+`core/config/rationale/user-leg-scope-verdict-split.md`.
 
 Extend when a new *kind* of user approval is recognized as a category (whether
 or not a matching grant exists yet). Keep vocabulary closed to prevent sprawl:
@@ -1029,8 +1034,11 @@ own hold without clearing it. The check downgrades HELD -> CLEAR when
 `DHC_PUSH_TARGET` names a released branch, and refuses to otherwise: a release
 whose `released_by` is not the ref's `owner` is IGNORED by the reader and REFUSED
 by this gate, and `main`/`master` can never be released at all because that branch
-IS the deploy surface the hold protects. It is a map keyed by BRANCH rather than a
-list of PRs deliberately — a branch is a PREDICATE ("anything targeting dev"), so an
+IS the deploy surface the hold protects. **Any text-scan hit on an active hold
+voids `released_branches`**, even a hit on the goal that carries the reservation:
+the verdict stays HELD, and the check's report gives the reason on an `owner
+branch release NOT applied` line (g-374-1336). It is a map keyed by BRANCH rather
+than a list of PRs deliberately — a branch is a PREDICATE ("anything targeting dev"), so an
 artifact created after the release still inherits it, which is the enumeration trap
 guard-3491@ayoai-mind exists to prevent.
 

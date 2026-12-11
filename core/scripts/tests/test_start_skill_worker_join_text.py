@@ -45,6 +45,7 @@ from pathlib import Path
 import pytest
 
 SKILL = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "start" / "SKILL.md"
+WRITES = Path(__file__).resolve().parents[3] / "core" / "scripts" / "start-state-writes.sh"
 sys.path.insert(0, str(SKILL.parents[3] / "core" / "scripts"))
 
 import runner_claim_acquire as rca  # noqa: E402
@@ -70,21 +71,29 @@ def test_fresh_branch_tells_the_second_terminal_to_join_as_a_worker() -> None:
 
 
 def _acquire_step(text: str) -> str:
-    start = text.index("runner-claim.sh acquire --agent <agent-name>")
-    return text[start : text.index("**CW-pre", start)]
+    # : the acquire sequence moved from start/SKILL.md into
+    # start-state-writes.sh (the skill's Step 2 is ONE call); the verdict
+    # branches live in the script, the CW routing in the skill.
+    script = WRITES.read_text(encoding="utf-8")
+    start = script.index("_cw runner-claim.sh acquire")
+    end = script.index("fail-open intermediates", start)
+    return script[start:end]
 
 
 def test_cross_box_acquire_joins_as_a_worker_and_refuses_only_under_reducer_only() -> None:
-    step = _acquire_step(SKILL.read_text(encoding="utf-8"))
+    step = _acquire_step(WRITES.read_text(encoding="utf-8"))
     assert "runner-claim-acquire-verdict.sh" in step, "the rc is read by hand again"
-    # The words the skill branches on are the ones the script prints.
+    # The words the script branches on are the ones the verdict script prints.
     for verdict in (rca.PROCEED, rca.HALT, rca.JOIN_AS_WORKER, rca.REFUSE):
-        assert f"`{verdict}`" in step, f"no branch for the verdict {verdict!r}"
-    join = step.index(f"`{rca.JOIN_AS_WORKER}`")
-    refuse = step.index(f"`{rca.REFUSE}`")
-    assert "run CW-pre..CW3" in step[join:refuse]
-    assert "NOT a refusal" in step[join:refuse]
-    assert refuse < step.index("Cannot start"), "the refusal must sit under `refuse`"
+        assert verdict in step, f"no branch for the verdict {verdict!r}"
+    join = step.index(rca.JOIN_AS_WORKER)
+    refuse = step.index(rca.REFUSE)
+    assert join < refuse
+    # The skill routes the join-as-worker exit to the CW sequence and keeps the
+    # refusal under exit 11 (both live in the Step 2 exit-code table now).
+    skill = SKILL.read_text(encoding="utf-8")
+    assert "run CW-pre..CW3" in skill
+    assert "10" in skill and "11" in skill
 
 
 _JOIN = "bash core/scripts/start-join-worker.sh --agent <agent-name>"

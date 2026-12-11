@@ -5,8 +5,8 @@ Two layers:
      read-back, co-invoke, discover, validation -> 400.
   2. Byte-compat (direct handler vs the REAL CLI skill-relations.py): response
      body == CLI stdout; written world/skill-relations.yaml (DEFAULT yaml.Dumper,
-     raw tmp+os.replace, no history/changelog) matches the CLI's, with co-invoke's
-     now()-stamped date normalised.
+     raw tmp+os.replace, no history/changelog) matches the CLI's, with the two
+     now()-stamped values normalised: co-invoke's date and add's amended_at.
 
 Both CLI and daemon read the REAL core/config/skill-relations.yaml (base
 relations + config) — CLI via CONFIG_DIR (cwd=REPO_ROOT), daemon via
@@ -82,6 +82,16 @@ _DATE_LINE = re.compile(r"^(\s*date:\s*).*$", re.MULTILINE)
 
 def _norm_world_text(world: Path) -> str:
     return _DATE_LINE.sub(r"\1<TS>", (world / "skill-relations.yaml").read_text(encoding="utf-8"))
+
+
+# add stamps the new relation's amended_at (the tier-0 merge stamp) with now() to the
+# second, once in the CLI's process and once in the daemon's, so the two values differ
+# whenever the two writes straddle a second. This matches the EXACT shape the dumper
+# writes (a quoted second-resolution stamp), not any value: a writer whose stamp drifts
+# in format (a trailing Z, microseconds, a space for the T) is then neither masked nor
+# counted, and test_add_appends sees it in the count and in the byte compare.
+_AMENDED_AT_LINE = re.compile(
+    rb"^([ ]*(?:- )?amended_at: )'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}'(?=\r?$)", re.MULTILINE)
 
 
 def _http(port, method, path, query=None, body=None):
@@ -220,9 +230,17 @@ class TestByteCompat:
         resp = skill_relations.add(_FakeCtx(dmn_w, body=json.dumps(rel).encode("utf-8")))
         assert resp.body.decode("utf-8") == cli_out
         assert cli_out == "Added relation: test-skill-a --compose_with--> test-skill-b\n"
-        # No timestamp in add -> world file byte-identical (default Dumper both).
-        assert (dmn_w / "skill-relations.yaml").read_bytes() == \
-               (cli_w / "skill-relations.yaml").read_bytes()
+        # add stamps amended_at with now() to the second, in two processes, so the two
+        # stamps differ whenever the writes straddle a second. Mask exactly that one
+        # value on the raw bytes and compare every other byte (default Dumper both);
+        # each file must carry one well-formed stamp, on the new relation.
+        cli_bytes = (cli_w / "skill-relations.yaml").read_bytes()
+        dmn_bytes = (dmn_w / "skill-relations.yaml").read_bytes()
+        for raw in (cli_bytes, dmn_bytes):
+            assert len(_AMENDED_AT_LINE.findall(raw)) == 1
+            assert "amended_at" in yaml.safe_load(raw)["forged_relations"][-1]
+        assert _AMENDED_AT_LINE.sub(rb"\1<TS>", dmn_bytes) == \
+               _AMENDED_AT_LINE.sub(rb"\1<TS>", cli_bytes)
         # No history/changelog side-effects on either.
         assert not (dmn_w / ".history").exists()
         assert not (dmn_w / "changelog.jsonl").exists()

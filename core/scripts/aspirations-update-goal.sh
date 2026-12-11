@@ -537,6 +537,68 @@ if _n or _le or _lv:
 sys.stdout.write(json.dumps(r))
 ')
 
+#  leg 2: ADVISORY only, on a DIRECT progress_note write. A note that
+# NAMES a goal it waits on ('waits on', 'waiting on/for', 'blocked on/by', 'held
+# until') but whose blocked_by never recorded that edge reads READY to the selector,
+# and the stranded-claim sweep then keeps releasing it (rb-12760). Print ONE line
+# naming each unrecorded wait plus the exact command that would encode it. Never
+# refuses, never writes blocked_by: a prose match is fuzzy and freezing a goal on
+# a wrong match is the worse error (the goal's own words). This wrapper REPLACES
+# the field, so the written VALUE is the whole signal; the prior blocked_by is
+# read from the goal's own record. Best-effort: a failure prints nothing and the
+# write still stands (an advisory never blocks the write).
+_wait_advisory() {
+    [ "${FIELD:-}" = "progress_note" ] || return 0
+    # goal-field-append.py prints the advisory itself for the writes it delegates
+    # here and marks its subprocess env GFA_ADVISORY_HANDLED=1, so one delegated
+    # write prints one ADVISORY line, not two. Direct .sh writers carry no marker.
+    [ -n "${GFA_ADVISORY_HANDLED:-}" ] && return 0
+    local resp advisory
+    # The query endpoint's filter params are goal_field_name/goal_field_value +
+    # full=true (aspirations-query.sh's --goal-field id X --full shape); `id`,
+    # `source` and `fields` are NOT params it reads. full=true is load-bearing:
+    # the default projection drops blocked_by, so a projected row would always
+    # read as "no recorded wait" and the advisory would fire on every wait note.
+    resp="$(rt_call GET /v1/aspirations/query --query "goal_field_name=id&goal_field_value=${GOAL_ID}&full=true" 2>/dev/null)" || return 0
+    # ONE stream on stdin: the goal's JSON row, a delimiter line, then the note.
+    # Neither rides argv or the environment: the note can be the whole progress_note
+    # and the row a whole goal record, and both are capped (guard-5634). A raw line
+    # break cannot occur inside JSON text, so the first delimiter line is the one
+    # printed here. MIND_SCRIPTS_DIR must be set HERE: without it the import falls
+    # back to "." (cwd), the module is not found, and 2>/dev/null + `|| return 0`
+    # would swallow the crash into a silent no-advisory (measured 2026-12-07: the
+    # first fixture run printed nothing for exactly that).
+    advisory="$({ printf '%s\n@@@NOTE@@@\n' "$resp"; printf '%s' "$VALUE"; } | MIND_SCRIPTS_DIR="$CORE_ROOT/scripts" $(rt_python_launcher) -c '
+import json, os, sys
+sys.path.insert(0, os.environ.get("MIND_SCRIPTS_DIR", "."))
+from _goal_wait_waits import advisory_line, find_named_waits
+head, sep, note = sys.stdin.read().partition("\n@@@NOTE@@@\n")
+if not sep:
+    sys.exit(0)
+try:
+    resp = json.JSONDecoder().raw_decode(head.lstrip())[0]
+except ValueError:
+    sys.exit(0)
+# The endpoint returns a bare JSON ARRAY of goal rows (measured 2026-12-07); a
+# dict-wrapped {"goals": ...} / {"results": ...} shape is tolerated too. The list
+# case MUST be handled before any .get(): resp.get on a list raises AttributeError,
+# which 2>/dev/null + `|| return 0` would swallow into a silent no-advisory.
+if isinstance(resp, dict):
+    resp = resp.get("goals") or resp.get("results") or []
+goal_id, source = sys.argv[1], sys.argv[2]
+row = next((g for g in resp if isinstance(g, dict)
+            and goal_id in (g.get("id"), g.get("goal_id"))), None) if isinstance(resp, list) else None
+if row is None:
+    sys.exit(0)  # without the record there is no blocked_by to compare against
+blocked = row.get("blocked_by")
+unrecorded = find_named_waits(note, blocked, self_id=goal_id)[1]
+if unrecorded:
+    print(advisory_line(goal_id, source, blocked, unrecorded))
+' "$GOAL_ID" "$SOURCE_VAL" 2>/dev/null)" || return 0
+    [ -n "$advisory" ] || return 0
+    printf '%s\n' "$advisory" >&2
+}
+
 QUERY="id=${GOAL_ID}&field=${FIELD}&source=${SOURCE_VAL}"
 # Session identity () — mirrors aspirations-complete-by.sh. This is the
 # MOST-TRAVELLED terminal door (status->completed/skipped/expired lands here), so
@@ -634,6 +696,7 @@ if goal is None:
 else:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
+        _wait_advisory
         exit 0;;
     2)
         # 4xx/5xx: terminal refusal — the daemon already handled side-effects
@@ -694,6 +757,7 @@ if goal is None:
 else:
     print(json.dumps(goal, indent=2, ensure_ascii=False))
 "
+                _wait_advisory
                 exit 0
             fi
         fi

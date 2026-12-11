@@ -77,6 +77,15 @@ adoption census below querying a key that was never stored, vacuous forever.
 Scope-route the goal the same way any other goal is routed: framework/product
 work to `world`, agent-private work to `agent`.
 
+**The stranded-claim sweep holds the goal for 24 h, not 5 minutes.** A goal filed
+this way is in-progress with no `claimed_by`, which is the orphan shape the
+sweep's no-claim branch returns to the pool once it is 5 minutes old. When the
+lane fired on 2026-12-09 (g-353-13674), the goal was released at 7.5 minutes and
+claimed by two worker Bodies in turn. The branch now keeps any goal whose
+`origin_signal` starts with `chat-goal:` for `INTERACTIVE_HOLD_MINUTES` (24 h)
+from its `last_modified`; every write to the goal renews that window. Close it
+(leg 3) inside the window, or the next sweep after it treats the goal as orphaned.
+
 **Verification criteria are stated BEFORE execution, not after.** This is the
 whole difference between a goal record and a receipt. Criteria written after the
 work are a description of what happened; criteria written first can fail.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""mirror_drift -- the three-way state of a governed mirror, and the one repair
-that is provably lossless, for files the sync sweeps never walk.
+"""mirror_drift -- the three-way state of a governed mirror, and the repairs
+that are provably lossless, for files the sync sweeps never walk.
 
 THE BLIND SPOT THIS CLOSES (user directive 2026-12-01; g-115-9927, g-115-9276).
 The own-cloud sync sweeps walk only the `world` and `meta` roots
@@ -29,15 +29,18 @@ as a stated reason, never as silence (guard-5126).
         with the sync's OWN manifest and content-match functions. A monitor
         that re-implements the code path it certifies fails silently while
         reporting green (guard-4327), so nothing here re-derives them.
-  heal_stale_copy(backend, path)   a both-diverged file whose local bytes equal
-        a retained, older store version is a stale copy. This calls the sweep's
-        own lossless lane for exactly that case,
-        owncloud_sync._version_identity_adopt (g-115-6827, rb-100146): it
-        archives the local bytes, re-stamps the baseline under the manifest
-        lock, then takes the ordinary pull. It never pushes, so a reader can
-        call it. Any other both-diverged file (a real local edit, a denied
-        version listing, a delete marker, a revert) is left untouched and the
-        verdict says why.
+  heal_stale_copy(backend, path)   a both-diverged file that is a stale copy.
+        Two proofs, tried in order. (1) The local bytes equal a retained, older
+        store version: the sweep's own lane for that case,
+        owncloud_sync._version_identity_adopt (g-115-6827, rb-100146). (2) The
+        bytes match no store version, but the file is an agent queue whose
+        runner claim another machine holds and the store holds every record of
+        it: owncloud_sync._subsumed_queue_adopt (g-306-692), for the third byte
+        string git's merge driver writes. Both archive the local bytes, re-stamp
+        the baseline under the manifest lock, then take the ordinary pull. They
+        never push, so a reader can call this. Any other both-diverged file (a
+        real local edit, a denied version listing, a delete marker, a revert)
+        is left untouched and the verdict says why.
   scan(backend, paths)   inspect_file over a list, for the health probe.
 
 The five three-way states are the ones `backend-cat.sh head` prints; the table
@@ -140,37 +143,47 @@ def heal_stale_copy(backend, path, *, dry_run=False) -> dict:
             res["verdict"] = ERROR
         return res
     stats = {}
+    lane = "version"
+    what = "the local bytes were a retained, older store version"
     try:
         import owncloud_sync as osy
-        got = osy._version_identity_adopt(
-            backend, Path(info["path"]), local_md5=info["local_md5"],
-            baseline_md5=info["baseline_md5"], store_etag=info["store_version"],
-            stats=stats, dry_run=dry_run)
+        lane_args = dict(
+            local_md5=info["local_md5"], baseline_md5=info["baseline_md5"],
+            store_etag=info["store_version"], stats=stats, dry_run=dry_run)
+        got = osy._version_identity_adopt(backend, Path(info["path"]), **lane_args)
+        # Only the "matches no version" refusal goes on to the second proof: a
+        # revert, for one, is a retained version and stays refused.
+        if got is osy._ADOPT_NA and str(
+                stats.get("last_version_adopt_na_reason")).startswith(
+                "local bytes match no retained"):
+            lane = "subsumed"
+            what = "the store holds every record of the local queue"
+            got = osy._subsumed_queue_adopt(backend, Path(info["path"]), **lane_args)
         na = got is osy._ADOPT_NA
     except Exception as e:  # noqa: BLE001
         res.update(verdict=ERROR, reason=f"{type(e).__name__}: {e}")
         return res
     if na:
-        res["reason"] = (stats.get("last_version_adopt_na_reason")
-                         or "the adopt lane does not apply")
+        res["reason"] = "; ".join(
+            r for r in (stats.get("last_version_adopt_na_reason"),
+                        stats.get("last_subsumed_adopt_na_reason")) if r
+        ) or "the adopt lane does not apply"
         return res
-    if dry_run and got is None and stats.get("version_adopt_would"):
+    if dry_run and got is None and stats.get(f"{lane}_adopt_would"):
         res.update(verdict=WOULD_HEAL,
-                   reason="the local bytes are a retained, older store version: "
-                          "the adopt lane would take the store's bytes")
+                   reason=f"{what}: the adopt lane would take the store's bytes")
         return res
     if got is None:
         res.update(verdict=ERROR,
                    reason="the adopt lane started and did not finish "
-                          "(version_adopt_incomplete); the file is unchanged "
+                          f"({lane}_adopt_incomplete); the file is unchanged "
                           "or half-repaired, re-inspect it")
         return res
     after = inspect_file(backend, path)
     if after["state"] in _UNWEDGED:
         res.update(verdict=HEALED, state=after["state"],
-                   reason="the local bytes were a retained, older store version; "
-                          "the store's bytes were adopted and the pre-image "
-                          f"archived as {info['local_md5']}.bin under "
+                   reason=f"{what}; the store's bytes were adopted and the "
+                          f"pre-image archived as {info['local_md5']}.bin under "
                           "mind_api/state/owncloud-adopt-archive")
     else:
         res.update(verdict=ERROR, state=after["state"],

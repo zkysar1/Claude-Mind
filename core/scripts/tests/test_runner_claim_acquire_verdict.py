@@ -50,6 +50,7 @@ from runner_claim_acquire import (  # noqa: E402
 )
 
 START_SKILL = PROJECT_ROOT / ".claude" / "skills" / "start" / "SKILL.md"
+WRITES_SCRIPT = SCRIPTS / "start-state-writes.sh"
 VERDICT_SCRIPT = "runner-claim-acquire-verdict.sh"
 
 
@@ -203,10 +204,18 @@ def test_cli_exit_status_carries_no_signal(capsys):
 
 
 def _acquire_region(body):
-    """The slice of start/SKILL.md that handles the acquire exit code."""
-    start = body.find("runner-claim.sh acquire")
-    assert start != -1, "start/SKILL.md no longer runs a runner-claim acquire"
-    return body[start : start + 1600]
+    """The slice of the /start write flow that handles the acquire verdict.
+
+    Since g-374-2960 the acquire moved out of start/SKILL.md into
+    start-state-writes.sh (the skill's Step 2 is ONE call); the region is
+    located in the script, with the skill's exit-code table as a second slice.
+    """
+    script = WRITES_SCRIPT.read_text(encoding="utf-8")
+    start = script.find("_cw runner-claim.sh acquire")
+    assert start != -1, "start-state-writes.sh no longer runs a runner-claim acquire"
+    end = script.find("_cw team-state-update.sh", start)
+    assert end != -1, "no fail-open intermediates after the acquire region"
+    return script[start:end]
 
 
 def test_start_skill_accounts_for_non_refusing_exit_codes():
@@ -222,15 +231,15 @@ def test_start_skill_accounts_for_non_refusing_exit_codes():
     fail-open rule inline. Deliberately not an exact-string match — the point
     is that the branch is reachable by a reader, not that it is phrased one way.
     """
-    body = START_SKILL.read_text(encoding="utf-8")
-    region = _acquire_region(body)
+    region = _acquire_region(WRITES_SCRIPT.read_text(encoding="utf-8"))
     delegates = VERDICT_SCRIPT in region
     states_rule = re.search(r"fail[- ]open", region, re.IGNORECASE) is not None
     assert delegates or states_rule, (
-        "start/SKILL.md's acquire step documents only the rc=4 branches. An "
-        "agent meeting ACQUIRE_RC=1 (daemon unreachable) has no sanctioned "
-        "action and will halt, idling a paying member's agent for the whole "
-        f"run. Delegate to {VERDICT_SCRIPT} or state the fail-open rule inline."
+        "start-state-writes.sh's acquire region documents only the rc=4 "
+        "branches. An agent meeting ACQUIRE_RC=1 (daemon unreachable) has no "
+        "sanctioned action and will halt, idling a paying member's agent for "
+        "the whole run. Delegate to "
+        f"{VERDICT_SCRIPT} or state the fail-open rule inline."
     )
 
 

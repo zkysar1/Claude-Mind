@@ -319,7 +319,8 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     _runner_capabilities.py; guard-7022), plus intended_agent if a world convention names the holder.
 #     And if Phase 3.7 returned rc 1 (STRANDED): leave the goal in-progress and SKIP 4a.
 #     --outcome: routine for a presence-check / cadence unit, deep for anything
-#     that changed code, framework or knowledge.
+#     that changed code, framework or knowledge, or that diagnosed, measured or
+#     decided something new (a finding the next reader needs, even if no file changed).
 #     --summary is one line for the board post + diary breadcrumb; the full
 #     narrative rides the status write via --narrative-file; do_verify's own
 #     one-line note write passes --no-supersede on this path and declines.

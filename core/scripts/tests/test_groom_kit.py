@@ -698,3 +698,22 @@ def test_wrapper_runs_selftest_and_forwards_arguments():
 def test_main_maps_a_kit_error_to_its_exit_code(tmp_path, capsys):
     assert gk.main(["check", "--manifest", str(tmp_path / "none.json"), "--verdicts", str(tmp_path / "v.json")]) == gk.RC_ERROR
     assert "cannot read manifest" in capsys.readouterr().err
+
+
+def test_the_kits_verdicts_are_the_engines():
+    """The kit lints and sends the engine's verdicts: one the engine gains and the kit lacks is
+    refused at check, the twin of the supply class the gate's copy lacked (alpha-1435)."""
+    import groom
+    assert set(gk.VERDICTS) == set(groom.VERDICTS)
+    assert set(gk.LEDGER_ONLY) == set(groom.LEDGER_ONLY)
+
+
+@pytest.mark.parametrize("note,code", [("", "NEEDS_EVIDENCE"), ("an idea, later", "SHELVE_NOTE_THIN")])
+def test_lint_refuses_a_shelve_with_no_or_a_thin_reason(tmp_path, note, code):
+    ids = ["g-900-%02d" % i for i in range(1, 5)]
+    shelve = {"id": ids[0], "verdict": "shelve", "evidence": note}
+    report, _ = lint(tmp_path, [shelve] + [keep_v(g) for g in ids[1:]])
+    assert codes(report) == [code]
+    fine = dict(shelve, evidence="asks for a second dashboard view; back when a reader asks for it")
+    report, _ = lint(tmp_path, [fine] + [keep_v(g) for g in ids[1:]])
+    assert report["ok"] and report["counts"] == {"shelve": 1, "keep": 3}

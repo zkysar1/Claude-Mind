@@ -89,11 +89,19 @@ def _widest_seq_accepted(rx: "re.Pattern[str]", *, asp: str = "115",
 
 
 def _compile_literal(file_name: str, target: str, flags: int = 0) -> "re.Pattern[str]":
-    """Compile the string literal passed to re.compile(...) in `target = re.compile(...)`.
+    """Return the pattern `target` in `file_name` actually compiles to.
 
     Read with ast rather than imported: loop-state-save.py reconfigures stdio at
     import time, and drain-encode-probe.py is a CLI. A literal read cannot run
     either one.
+
+    g-353-215: when the site imports its grammar from goal_id_patterns.py instead
+    of hand-copying a literal, follow the import (`from goal_id_patterns import
+    GOAL_ID_FM_CAPTURE as _FM_GOAL_ID_RE`) and return the SSOT pattern. That
+    module is pure regex and safe to import; the no-import rule above is about
+    the SITE modules, not the shared grammar. The test's contract is unchanged:
+    pin what the site matches. Any flags the caller passes must already be baked
+    into the SSOT pattern (GOAL_ID_FM_CAPTURE carries re.M itself).
     """
     tree = ast.parse((CORE_SCRIPTS / file_name).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
@@ -102,7 +110,15 @@ def _compile_literal(file_name: str, target: str, flags: int = 0) -> "re.Pattern
                 and isinstance(node.value, ast.Call) and node.value.args
                 and isinstance(node.value.args[0], ast.Constant)):
             return re.compile(node.value.args[0].value, flags)
-    raise AssertionError(f"{file_name}: no `{target} = re.compile(<literal>)` found")
+        if isinstance(node, ast.ImportFrom) and node.module == "goal_id_patterns":
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if local == target:
+                    import goal_id_patterns
+                    return getattr(goal_id_patterns, alias.name)
+    raise AssertionError(
+        f"{file_name}: no `{target} = re.compile(<literal>)` or "
+        f"`from goal_id_patterns import ... as {target}` found")
 
 
 # -- 1. REFUSED: the validators ------------------------------------------------

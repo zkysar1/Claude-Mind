@@ -25,7 +25,7 @@ writer the engine bounds (I4); the delegates are never handed it (rb-13275).
 
 MEASURED FACTS THE CODE RESTS ON (rb-7673: a companion script's header is a store retrieval never reaches,
 so the facts live here; each from the g-353-202 record or a read taken 2026-11-24 on 5,194 ledger rows):
-  1. A ledger row is {ts, agent, goal_id, verdict, evidence} and evidence is a DICT. keep and demote carry
+  1. A ledger row is {ts, agent, goal_id, verdict, evidence} and evidence is a DICT. keep, shelve and demote carry
      evidence.note; merge, close-moot and rb-route carry evidence.outcome_note; promote carries
      evidence.progress_note on 468 rows, a non-null outcome_note on 245 and NO note on 249 of 962. A comparer
      that reads len(evidence) reads the number of keys (gap-442, bravo it514).
@@ -72,11 +72,12 @@ from _runtime_bash import bash_cmd  # noqa: E402  guard-580: never a bare "bash"
 
 KIT_VERSION = 1
 KIT_CMD = "bash core/scripts/groom-kit.sh"
-VERDICTS = ("promote", "merge", "rb-route", "close-moot", "keep")
+VERDICTS = ("promote", "merge", "rb-route", "close-moot", "keep", "shelve")
+LEDGER_ONLY = ("keep", "shelve")  # write only their ledger row, so a missing row is safe to resend once
 TO_STATUS = {"promote": "pending", "merge": "superseded", "rb-route": "skipped",
-             "close-moot": "skipped", "keep": "candidate", "demote": "candidate"}
-NOTE_REQUIRED = ("keep", "merge", "close-moot", "rb-route")  # a promote row may carry no note (249 of 962)
-NECESSITY = ("blocker", "closing", "defect", "detection", "owner")
+             "close-moot": "skipped", "keep": "candidate", "shelve": "candidate", "demote": "candidate"}
+NOTE_REQUIRED = ("keep", "shelve", "merge", "close-moot", "rb-route")  # a promote row may carry no note (249 of 962)
+NECESSITY = ("blocker", "closing", "defect", "detection", "owner", "supply")
 RC_OK, RC_ERROR, RC_REMAINING, RC_REFUSED, RC_UNKNOWN = 0, 1, 2, 3, 4
 ENGINE_APPLIED, ENGINE_STALE, ENGINE_CAP, ENGINE_INVALID, ENGINE_PARTIAL, ENGINE_DEFERRED = 0, 4, 5, 6, 7, 8
 HOLD_OUTCOMES = ("UNKNOWN", "PARTIAL")  # a non-keep whose ledger row may still be coming: never resent blind
@@ -157,7 +158,7 @@ def note_of(row):
     if not isinstance(ev, dict):
         return ""
     verdict = row.get("verdict")
-    if verdict in ("keep", "demote"):
+    if verdict in LEDGER_ONLY + ("demote",):
         keys = ("note",)
     elif verdict == "promote":
         keys = ("progress_note", "outcome_note")
@@ -275,7 +276,11 @@ def render_brief(manifest):
         "",
         "## Verdicts you may propose",
         "",
-        "keep | promote | merge (needs a live survivor id) | close-moot | rb-route (needs an rb id).",
+        "keep | promote | merge (needs a live survivor id) | close-moot | rb-route (needs an rb id) | shelve.",
+        "shelve means a live idea with no near-term need: it stays a candidate in tier 3, is read last, and comes",
+        "back by itself when other work waits on it. Its note says what the goal asks for and what need would",
+        "bring it back. Keep only what you expect to promote soon: tier 2 is the work right behind the committed",
+        "work, and the owner wants it stable (2026-12-09). Age is never the reason for a shelve (guard-7567).",
         "promote means complete, ungated, premise still true and executable NOW, and you must name its necessity",
         "class: %s, and cite the goal, aspiration, board, rb or guard ids that show the need. A read-only" % " | ".join(NECESSITY),
         "delegate over-proposes promotes: apply the necessity test before you write one (rb-101866). Flag the",
@@ -362,6 +367,9 @@ def lint_verdicts(manifest, verdicts, allow_partial=False, keep_min_chars=40):
         ev = v["evidence"]
         if kind != "keep" and not ev:
             bad("NEEDS_EVIDENCE", gid, "%s needs evidence (I5)" % kind)
+        if kind == "shelve" and ev and len(ev) < keep_min_chars:
+            bad("SHELVE_NOTE_THIN", gid, "%d chars: a shelve note says what the goal asks for and what need "
+                "would bring it back (floor %d)" % (len(ev), keep_min_chars))
         if kind == "keep":
             if not ev:
                 bad("KEEP_NOTE_EMPTY", gid, "a keep with no note is the failure rb-13275 records")
@@ -435,14 +443,14 @@ def classify(expected, pooled, goal_status=None):
                 res.update(state="MISMATCH_VERDICT", detail="ledger %s, verdicts file %s" % (got, want))
             elif got in NOTE_REQUIRED and not note.strip():
                 res.update(state="EMPTY_NOTE", detail="the %s row carries no note" % got)
-            elif v and got == "keep" and note.strip() != str(v.get("evidence") or "").strip():
-                res.update(state="MISMATCH_NOTE", detail="keep note is %d chars, the verdicts file's evidence %d" % (
-                    len(note.strip()), len(str(v.get("evidence") or "").strip())))
-            elif v and got != "keep" and note.strip() and v.get("evidence") and not evidence_in_note(v.get("evidence"), note):
+            elif v and got in LEDGER_ONLY and note.strip() != str(v.get("evidence") or "").strip():
+                res.update(state="MISMATCH_NOTE", detail="%s note is %d chars, the verdicts file's evidence %d" % (
+                    got, len(note.strip()), len(str(v.get("evidence") or "").strip())))
+            elif v and got not in LEDGER_ONLY and note.strip() and v.get("evidence") and not evidence_in_note(v.get("evidence"), note):
                 res.update(state="MISMATCH_NOTE", detail="the %s row's note does not contain the verdicts file's evidence" % got)
             elif got in TO_STATUS and ev_to is not None and ev_to != TO_STATUS[got]:
                 res.update(state="MISMATCH_STATUS", detail="row to=%s, expected %s" % (ev_to, TO_STATUS[got]))
-            elif goal_status is not None and (want or got) not in ("keep", "demote"):
+            elif goal_status is not None and (want or got) not in LEDGER_ONLY + ("demote",):
                 status = goal_status(gid)
                 kind = want or got
                 moved = (status != "candidate") if kind == "promote" else (status == TO_STATUS.get(kind))
@@ -458,7 +466,7 @@ def run_controls(classify_fn=None):
     fn = classify_fn or classify
 
     def row(verdict, note, goal_id="g-ctl-1", ts="2026-01-01T00:00:00"):
-        key = "note" if verdict == "keep" else "outcome_note"
+        key = "note" if verdict in LEDGER_ONLY else "outcome_note"
         return {"ts": ts, "agent": "ctl", "goal_id": goal_id, "verdict": verdict,
                 "evidence": {"from": "candidate", "to": TO_STATUS[verdict], key: note}}
 
@@ -604,7 +612,7 @@ def probe_landed(backend, since, agent, goal_id):
 
 
 def send_with_policy(backend, v, source, dry_run, landed_probe, retries=1, sleep=time.sleep):
-    """One id. A keep with no row is resent (retries times) after a fresh ledger read; any other verdict is
+    """One id. A keep or shelve with no row is resent (retries times) after a fresh ledger read; any other verdict is
     NEVER resent after a timeout or rc 1 - the daemon appends its row at commit, minutes later (rule 32)."""
     attempts, outcome = [], None
     for attempt in range(1, retries + 2):
@@ -621,7 +629,7 @@ def send_with_policy(backend, v, source, dry_run, landed_probe, retries=1, sleep
         if landed_probe(v["id"]):
             outcome = "LANDED_LATE"
             break
-        if v["verdict"] != "keep":
+        if v["verdict"] not in LEDGER_ONLY:
             outcome = "UNKNOWN"
             break
         outcome = "ERROR"
@@ -639,7 +647,7 @@ def plan_apply(verdicts, landed_ids, history, resend_unknown, dry_run):
             skipped.append(gid)
             continue
         last = history.get(gid)
-        if (not dry_run and last and last.get("outcome") in HOLD_OUTCOMES and v["verdict"] != "keep"
+        if (not dry_run and last and last.get("outcome") in HOLD_OUTCOMES and v["verdict"] not in LEDGER_ONLY
                 and not resend_unknown):
             held.append(gid)
             continue
@@ -833,7 +841,7 @@ def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
     states = classify({normalize_verdict(v)["id"]: normalize_verdict(v) for v in verdicts}, pooled)
     ok = sum(1 for s in states if s["state"] == "OK")
     unknown = [s["id"] for s in states if s["state"] == "MISSING" and (
-        s["id"] in held or any(r["id"] == s["id"] and r["outcome"] in HOLD_OUTCOMES and r["verdict"] != "keep"
+        s["id"] in held or any(r["id"] == s["id"] and r["outcome"] in HOLD_OUTCOMES and r["verdict"] not in LEDGER_ONLY
                                for r in results))]
     refused = [r["id"] for r in results if r["outcome"] in ("STALE", "CAP", "INVALID", "DEFERRED")]
     broken = [s for s in states if s["state"] not in ("OK", "MISSING")]

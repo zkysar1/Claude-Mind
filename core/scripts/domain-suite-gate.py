@@ -63,6 +63,13 @@ WHAT IT DOES, in order (each step is cheap until the last):
      starts, naming the gate, the changed files and how long to expect: the
      bound, and the last run's length on this box, kept in the baseline file
      (g-375-02 — Bodies that were not told killed it and wrote status by hand).
+  3a. SCOPED BY DEFAULT (a trial under g-115-16152, the default since g-378-17242): the run is the world test files that
+     name a changed file (run-scoped-suite.py's rule: its file name, a .py or .sh variant of its stem, or an import of
+     its module) plus every test that sweeps the live tree, handed to the runner hook as DOMAIN_TESTS_ONLY. A changed
+     file no test names is said so on the run line and is not verified by name. The whole suite runs instead when
+     DOMAIN_SUITE_SCOPED is set to anything but 1, the runner hook is missing, this box has no baseline yet, or a file
+     that shapes every unit changed (conftest.py, pytest.ini, the runner hook). A whole run no longer fits the bound
+     (the figures are at SCOPE_SWITCH below), so it ends in the fail-open WARN of step 4 and is no verdict.
   3b. Credential tripwire (g-353-79): the credential-NAMED files directly under
      the world, its parent and the project root (.env* / *token* / *secret* /
      *credential* / *.pem / *.key / *.p12 / id_*) are snapshotted by size+mtime
@@ -132,7 +139,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _paths import PROJECT_ROOT, WORLD_DIR, agent_dir, agent_state_dir  # noqa: E402
+from _paths import PROJECT_ROOT, WORLD_DIR, agent_dir  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580/581: never a bare "bash", never str(Path)
 
@@ -140,8 +147,9 @@ GATE_ID = "domain-suite-gate"  # MUST match the id in core/config/gates.yaml
 RUNNER_HOOK = "run-domain-tests.sh"
 # A SCOPED close run (): only the world test files that name a file this unit changed. The whole suite took
 # 1,436 to 1,502 s and hit DEFAULT_TIMEOUT on 38 of 53 closes (2026-11-24..26), so most closes waited 25 min for no
-# verdict. Trial-gated: SCOPE_MARKER in agents/<agent>/session/ turns it on for that box; SCOPE_SWITCH (1 or 0) wins.
-SCOPE_MARKER = "domain-suite-scoped-trial"
+# verdict. A per-box trial until  made it the default: the suite kept growing (zeta measured a whole run at
+# 2,792 s on 2026-12-06 and 3,660 s on 2026-12-08, 223 to 235 units, and all 10 December gate logs on its box ended INCOMPLETE),
+# so a whole run is now a fail-open WARN and no verdict. SCOPE_SWITCH set to anything but 1 runs the whole suite.
 SCOPE_SWITCH = "DOMAIN_SUITE_SCOPED"
 SCOPE_ENV = "DOMAIN_TESTS_ONLY"  # the runner hook runs only the test files it names
 SCOPE_LINE = "domain-tests: SCOPED"  # the runner hook's word that it honoured SCOPE_ENV
@@ -434,13 +442,11 @@ def scoped_selection(scripts_dir: Path, changed: list[str]) -> tuple[list[str], 
 def scope_plan(scripts_dir: Path, world_dir: Path | None, touched: list[tuple[str, str]]):
     """(scoped, test file names, unmapped changed files, test files on disk, why the whole suite runs instead).
 
-    Scoped only when switched on (SCOPE_SWITCH, else this box's SCOPE_MARKER), the world runner hook exists (it
-    reads SCOPE_ENV), this box has a baseline to judge new reds against, and no changed file shapes every unit."""
-    want = os.environ.get(SCOPE_SWITCH)
-    if want is None:
-        agent = os.environ.get("MIND_AGENT")
-        want = "1" if agent and (agent_state_dir(agent) / SCOPE_MARKER).is_file() else "0"
-    if want != "1":
+    Scoped unless SCOPE_SWITCH asks for the whole suite (set to anything but 1), and only while the world runner hook
+    exists (it reads SCOPE_ENV), this box has a baseline to judge new reds against, and no changed file shapes every
+    unit."""
+    want = (os.environ.get(SCOPE_SWITCH) or "").strip()
+    if want and want != "1":
         return False, [], [], 0, ""
     if not (scripts_dir / RUNNER_HOOK).is_file():
         return False, [], [], 0, "no world runner hook to scope"
@@ -1374,7 +1380,9 @@ def _log_override(world_dir: Path, payload: dict) -> None:
     try:
         ledger.parent.mkdir(parents=True, exist_ok=True)
         with open(ledger, "a", encoding="utf-8") as f:
-            f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+            # ensure_ascii: the merge handler for this ledger splits it with
+            # str.splitlines(), which a raw U+2028 or U+0085 inside a reason breaks.
+            f.write(json.dumps(payload, ensure_ascii=True) + "\n")
     except OSError as e:
         print(f"domain-suite-gate: override ledger write failed: {e}", file=sys.stderr)
 
@@ -1407,6 +1415,59 @@ def _emit(decision: str, goal_id: str, override: str | None, **fields) -> dict:
         pass
     print(json.dumps(doc, ensure_ascii=False))
     return doc
+
+
+def _world_core_ref_advisory(goal_id: str, scripts_dir: Path, touched: list,
+                             mine: set[str] | None, *, project_root: Path,
+                             pre_suite_exit: bool = False) -> None:
+    """: run world-core-ref-check.py () over the world scripts this close's
+    unit wrote — the same population the suite gate just narrowed to (g-115-9084), or the whole
+    changed set when the own-writes narrowing is blind (mine is None, the wide trigger).
+
+    WHY HERE: the goal's reading item (2) needs firing counts from real closes — how often a
+    world script saved while its core commit is off origin/main names a name origin/main lacks,
+    and whether it named the right function. The close step is where the unit's own writes are
+    known, and this gate is the one place both roles (worker Phase 4a and the reducer's verify)
+    close through. ADVISORY in every branch: findings print to stderr and count in the verdict's
+    extra (wcr_files/wcr_findings); the decision is NEVER changed. --strict stays unwired until
+    the firing reading decides (g-391-54 item 3). Fail-open on its own errors, and silent when
+    the checker is absent (a harness that copies a subset of core/scripts).
+    """
+    try:
+        checker = SCRIPT_DIR / "world-core-ref-check.py"
+        if not checker.is_file():
+            return
+        rels = sorted(mine) if mine is not None else [t[0] for t in touched]
+        if not rels:
+            return
+        files = [str(scripts_dir / rel) for rel in rels]
+        proc = subprocess.run(
+            [sys.executable, checker.as_posix(), *files, "--root", project_root.as_posix()],
+            capture_output=True, text=True, timeout=120, check=False)
+        out = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        # The checker's own summary line ("[world-core-ref-check] files=... findings=...")
+        # is not a finding; every other line is (a missing-name finding or an unparsed note).
+        finding_lines = [ln for ln in out if not ln.startswith("[world-core-ref-check]")]
+        if not pre_suite_exit:
+            # The pre-suite call () prints and logs no verdict and may be followed
+            # by the full call, which re-runs this; keep its stderr quiet so the lines are not
+            # doubled, and let the full call's extra ride the verdict it emits.
+            # The count rides EVERY verdict's extra (wcr_files/wcr_findings), clean runs
+            # included, so the firing log can tell "ran, nothing found" from "never ran";
+            # stderr only speaks when there is a finding to show.
+            _FIRING_EXTRA.update(wcr_files=len(files), wcr_findings=len(finding_lines))
+            for ln in finding_lines:
+                print(f"[domain-suite-gate] world-core-ref-check advisory: {ln}",
+                      file=sys.stderr, flush=True)
+    except Exception as e:  # noqa: BLE001 — an advisory must never break the gate
+        print(f"[domain-suite-gate] WARN world-core-ref-check could not run ({e}) — advisory skipped",
+              file=sys.stderr, flush=True)
+
+
+# Module-level alias, so a test can swap the advisory for a no-op (monkeypatch this name) and
+# pin the exact extra keys a verdict carries without invoking the real checker. evaluate() calls
+# it through this name, never the def above.
+_world_core_ref_advisory_call = _world_core_ref_advisory
 
 
 # ─── main ─────────────────────────────────────────────────────────────────
@@ -1474,6 +1535,13 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     mine, unscoped_why = own_writes(scripts_dir, since, unit_sessions(rec, drained=drained), edit_log,
                                     project_root or PROJECT_ROOT, goal_id=goal_id, claim_start=claim_start,
                                     diary=edit_log.parent / EXEC_DIARY if edit_log else None)
+    # : the advisory world-core-ref check over the unit's own world scripts, in BOTH
+    # branches — narrowed (mine is a set) or the wide trigger (mine is None). Never refuses.
+    # Module-level alias so tests can swap the whole advisory for a no-op and pin the exact
+    # extra keys a verdict carries (guard-1082: a call, not an inferred one).
+    _world_core_ref_advisory_call(goal_id, scripts_dir, touched, mine,
+                                  project_root=project_root or PROJECT_ROOT,
+                                  pre_suite_exit=pre_suite_exit)
     scope_note = ""
     drained_note = " (a drained close: the unit's sessions are the claim's, not the closer's)" if drained else ""
     if mine is None:
@@ -1508,6 +1576,10 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
                   f"{len(touched)} domain script(s) changed since the claim ({names}){scope_note}{drained_note}. "
                   "A test that names the file would make the next close check it.", file=sys.stderr, flush=True)
             return 0
+        if unmapped:  # the part of this close that is NOT verified: say so, a scoped green is not a whole-suite green
+            more = " ..." if len(unmapped) > 3 else ""
+            scope_note += (f" [no domain test names {len(unmapped)} of them ({', '.join(unmapped[:3])}{more}), so only "
+                           "the tests that sweep the live tree cover those]")
     elif whole_why:
         scope_note += f" [the whole suite: {whole_why}]"
 

@@ -404,21 +404,45 @@ def _keep(rel_posix: str, include_archives: bool = False) -> bool:
     return include_archives or not _is_archive(rel_posix)
 
 
-def _iter_precious(root: Path, include_archives: bool = False, extra_rels=()):
+def _gap_list(notes):
+    """Where _iter_precious names a directory it cannot list; None (raise) without notes."""
+    return notes.setdefault("unlisted_dirs", []) if notes is not None else None
+
+
+def _iter_precious(root: Path, include_archives: bool = False, extra_rels=(), gaps=None):
     """Yield (abs_path, rel_posix) for files worth archiving under `root`.
 
     `extra_rels` are paths the STORE holds that are not on this disk (an agent
     dir read from the store, `_AgentStore`): they pass the same filter and join
-    the same order."""
+    the same order.
+
+    The walk never enters a _SKIP_DIRS directory (g-378-17433: a directory chain past
+    PATH_MAX under temp/ raised ENAMETOOLONG and the run died before its JSON). Any
+    other directory it cannot list goes in `gaps` as {path, why}; with no `gaps`
+    list it raises, so nothing is dropped in silence."""
     if not root or not root.exists():
         return
     found = {}
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        rel_posix = str(path.relative_to(root)).replace("\\", "/")
-        if _keep(rel_posix, include_archives):
-            found[rel_posix] = path
+
+    def _unlistable(exc):
+        if gaps is None:
+            raise exc
+        name = str(getattr(exc, "filename", None) or root)
+        try:
+            name = str(Path(name).relative_to(root))
+        except ValueError:
+            pass
+        gaps.append({"path": name.replace("\\", "/")[:300], "why": type(exc).__name__})
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_unlistable):
+        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        for fname in filenames:
+            path = Path(dirpath) / fname
+            if not os.path.isfile(path):
+                continue
+            rel_posix = str(path.relative_to(root)).replace("\\", "/")
+            if _keep(rel_posix, include_archives):
+                found[rel_posix] = path
     for rel in extra_rels:
         if rel not in found and _keep(rel, include_archives):
             found[rel] = root / rel
@@ -685,7 +709,8 @@ def build_manifest(include_archives: bool = False, notes=None, local_only: bool 
         # Agent dirs hold class (ii) stores, archives included (module docstring);
         # the rolled-off tails the marker exists for are world/meta's.
         inc = include_archives or prefix.startswith("agents/")
-        for path, rel in _iter_precious(root, inc, store.store_only() if store else ()):
+        for path, rel in _iter_precious(root, inc, store.store_only() if store else (),
+                                        gaps=_gap_list(notes)):
             if _skip_for_lane(root, prefix, f"{prefix}/{rel}", path, ml, run_here,
                               local_only, notes):
                 continue
@@ -754,7 +779,8 @@ def build_snapshot(include_archives: bool = False, notes=None, local_only: bool 
                 continue  # the local lane reads only the agents this box runs
             store = None if local_only else _agent_store(root, prefix, notes)
             inc = include_archives or prefix.startswith("agents/")
-            for path, rel in _iter_precious(root, inc, store.store_only() if store else ()):
+            for path, rel in _iter_precious(root, inc, store.store_only() if store else (),
+                                            gaps=_gap_list(notes)):
                 arc = f"{prefix}/{rel}"
                 if _skip_for_lane(root, prefix, arc, path, ml, run_here, local_only, notes):
                     continue
@@ -896,6 +922,9 @@ def main() -> int:
         skip_counts[s["why"]] = skip_counts.get(s["why"], 0) + 1
     if skip_counts:
         result["store_skipped"] = skip_counts
+    unlisted = sorted({g["path"] for g in notes.get("unlisted_dirs", [])})
+    if unlisted:
+        result["unlisted_dirs"] = unlisted
     degraded = (bool(notes.get("agent_store_errors")) or bool(agent_sources.get("local-fallback"))
                 or bool(skip_counts.get("store-failed")))
     if degraded:
@@ -965,6 +994,7 @@ def main() -> int:
         "agent_sources": agent_sources,
         "agent_store_errors": notes.get("agent_store_errors", {}),
         "store_skipped": skipped,
+        "unlisted_dirs": unlisted,
         "lane": result["lane"],
         "box": box,
         "agents_run_here": notes.get("agents_run_here", []),
@@ -1030,6 +1060,10 @@ def main() -> int:
         # does not re-fire on it, so a standing fault costs one finding a day and
         # not a 4.8 GB upload a tick.
         result["verdict"] = "degraded-agent-stores"
+    if unlisted and result["verdict"] == "ok":
+        # Landed, but a directory could not be listed: the receipt names it, and a
+        # non-ok verdict makes the tick file an Investigate that says which to remove.
+        result["verdict"] = "degraded-unlisted-dirs"
 
     _emit(result, args.output, entries)
     return 0 if result["verdict"] == "ok" else 1
@@ -1066,6 +1100,9 @@ def _emit(result, fmt, entries):
         if result["store_skipped"].get("store-failed"):
             print(f"[cold-snapshot] WARNING {result['store_skipped']['store-failed']} store-only "
                   "agent file(s) could not be read from the store and are missing from the archive")
+    if result.get("unlisted_dirs"):
+        print(f"[cold-snapshot] WARNING {len(result['unlisted_dirs'])} directory(ies) could not be "
+              "listed and are missing from the archive: " + "; ".join(result["unlisted_dirs"][:5]))
     if result.get("error"):
         print(f"[cold-snapshot] REFUSED: {result['error']}")
     if result.get("archive_bytes"):

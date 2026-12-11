@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -54,7 +55,10 @@ def _asps(*goals):
 
 
 def _on_box(monkeypatch, name):
+    """Both identities a pin may match (predicate._eval_host_is), so a pin naming
+    a real box cannot pass here just because the test runs on that box."""
     monkeypatch.setattr(_session_telemetry, "_machine_id", lambda: name)
+    monkeypatch.setattr(socket, "gethostname", lambda: name)
 
 
 def _cand_ids(asps):

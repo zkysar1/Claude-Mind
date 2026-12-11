@@ -2533,8 +2533,10 @@ def refresh_aspiration_caches(paths=None):
     the day before). mirror_drift.heal_stale_copy runs the sweep's own lossless
     lane for exactly that case -- it archives the old bytes, re-stamps the
     baseline and takes the ordinary pull, and it never pushes -- and the read
-    is then repeated. Every OTHER both-diverged file still DECLINES: there the
-    local bytes may be the only copy of a write.
+    is then repeated. It does the same for a peer-held agent queue whose every
+    record the store holds (git's merge driver writes bytes no version holds;
+    g-306-692). Every OTHER both-diverged file still DECLINES: there the local
+    bytes may be the only copy of a write.
 
     FAIL-OPEN, and DELIBERATELY the opposite of unit_claim's REFUSE. There a
     stale cache reports "the unit is free" and produces a duplicate build, so
@@ -2595,9 +2597,8 @@ def refresh_aspiration_caches(paths=None):
                     backend.read_text(str(p), force_fresh=True)
                     if not _refresh_declined(backend, p):
                         print(f"[goal-selector] aspiration cache refresh HEALED "
-                              f"for {p} -- the local file was a stale copy of an "
-                              f"older store version, not unpushed work: "
-                              f"{heal['reason']} (g-115-9927).",
+                              f"for {p} -- the local file was a stale copy, not "
+                              f"unpushed work: {heal['reason']} (g-115-9927).",
                               file=sys.stderr)
                         continue
                     heal = {"verdict": "error", "reason":

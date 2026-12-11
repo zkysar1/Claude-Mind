@@ -13,6 +13,9 @@ Pinned, each against its control:
      keeps the wide trigger.
   3. Telemetry: every firing of a drained evaluate carries extra.drained, and a firing after a
      run carries extra.seconds, both in clear for the cost measurement. Reset per evaluate.
+     The g-391-54 advisory is a no-op here, so the pins stay exact: with it wired in, a run
+     firing also carries extra.wcr_files/wcr_findings (pinned in
+     test_domain_suite_gate_world_core_ref.py).
   4. main() forwards --drain.
 
 Skips and runs are observed through the runner hook's marker, not inferred from rc
@@ -133,6 +136,11 @@ def test_drained_and_seconds_ride_every_firing_and_reset_per_evaluate(monkeypatc
     monkeypatch.setenv("MIND_SID", SID)
     marker = tmp_path / "ran.marker"
     g = _gate(monkeypatch, tmp_path)
+    #  wired the world-core-ref advisory into every close; this file pins the
+    # telemetry CONTRACT of the drained close, so swap the advisory for a no-op and keep
+    # the exact-key pins below exact. Its own keys are pinned in
+    # test_domain_suite_gate_world_core_ref.py.
+    monkeypatch.setattr(g, "_world_core_ref_advisory_call", lambda *a, **k: None)
     root, world, _scripts = _tree(tmp_path, marker)
     _claimed(g)
     own = _ledger(tmp_path / "own.jsonl", [_row("pkg/config.py", SID_CLAIM, time.time() - 600)])

@@ -280,7 +280,9 @@ def _hold():
 
 def _filing(tmp_path, monkeypatch, *, dedup=False, rc=0, out='{"id": "g-115-90003"}'):
     pf = importlib.import_module("pointer_freshness")
-    monkeypatch.setattr(pf, "open_goal_exists", lambda *a, **k: dedup)
+    monkeypatch.setattr(
+        pf, "open_goal_records",
+        lambda *a, **k: ([{"id": "g-115-90003", "status": "pending"}] if dedup else []))
     calls = []
     monkeypatch.setattr(WD.subprocess, "run",
                         lambda argv, **k: calls.append((argv, k)) or _Proc(rc, out, "boom"))
@@ -289,7 +291,7 @@ def _filing(tmp_path, monkeypatch, *, dedup=False, rc=0, out='{"id": "g-115-9000
     return p, calls
 
 
-def test_the_filed_goal_names_the_hold_and_dedups_per_hold(tmp_path, monkeypatch):
+def test_the_filed_goal_names_the_hold_and_dedups_per_holder_body(tmp_path, monkeypatch):
     p, calls = _filing(tmp_path, monkeypatch)
     got = p._file_goal(_hold())
     assert got == {"filed": True, "goal_id": "g-115-90003", "error": None}
@@ -297,18 +299,26 @@ def test_the_filed_goal_names_the_hold_and_dedups_per_hold(tmp_path, monkeypatch
     assert "core/scripts/aspirations-add-goal.sh" in argv and "--override-duplication" in argv
     body = json.loads(kw["input"])
     assert body["title"].startswith("Investigate: ")
-    assert SID[:8] in body["title"] and GOAL in body["title"] and "55 h" in body["title"]
-    assert body["origin_signal"] == f"drift_detected:body-hold-cap:{GOAL}:{SID}"
+    assert SID[:8] in body["title"] and "55 h" in body["title"]
+    #  outcome 1: the goal is keyed per holder Body, not per hold.
+    assert body["origin_signal"] == f"drift_detected:body-hold-cap:holder:{SID}"
     assert body["participants"] == ["agent"] and body["priority"] == "MEDIUM"
     desc = body["description"]
-    assert SID in desc and "55.2 h" in desc and "aspirations-release.sh" in desc
+    assert SID in desc and "55.2 h" in desc
     assert "BodyHoldCapProbe" in desc and "g-115-12671" in desc
+    # The corrected procedure, not the forbidden one ().
+    assert "body-claims-release.py" in desc and "--dry-run" in desc
+    assert "THE DECISION IS PER BODY" in desc
+    assert "guard-7486" in desc
+    assert "backend-cat.sh cat world/body-diaries/" in desc
+    assert "--reason-kind other" not in desc, "the bare non-holder release is forbidden"
 
 
-def test_an_open_goal_for_the_same_hold_dedups_and_files_nothing(tmp_path, monkeypatch):
+def test_an_open_goal_for_the_same_holder_dedups_and_returns_its_id(tmp_path, monkeypatch):
     p, calls = _filing(tmp_path, monkeypatch, dedup=True)
     got = p._file_goal(_hold())
     assert got["dedup"] is True and got["filed"] is False and calls == []
+    assert got["goal_id"] == "g-115-90003", "the event names the goal that already covers it"
 
 
 def test_a_filing_failure_is_reported_not_raised(tmp_path, monkeypatch):
@@ -320,3 +330,73 @@ def test_a_filing_failure_is_reported_not_raised(tmp_path, monkeypatch):
 def test_writes_are_refused_under_pytest_by_default(tmp_path):
     got = WD.BodyHoldCapProbe(_Ctx(tmp_path))._file_goal(_hold())
     assert got["filed"] is False and "pytest" in got["error"]
+
+
+# --- close-on-clear ( outcome 2) ----------------------------------------
+
+def test_the_cleared_arm_retires_the_holder_goal_only_when_no_hold_remains(tmp_path):
+    two = {"in-progress": [_claimed(), _claimed(goal_id="g-369-370")]}
+    p = _probe(tmp_path, two, {SID: _carrier()})
+    p.closed = []
+    p._close_holder_probe_goal = lambda sid, ids, now: (
+        p.closed.append((sid, sorted(ids)))
+        or {"attempted": True, "closed": ["g-115-90009"], "held": []})
+    assert len(p.check()) == 2, "the alert is still per hold: both holds event"
+    # One of the two clears: the Body still holds a past-cap goal, so its goal stays.
+    p.world = {"in-progress": [_claimed()]}
+    cleared = _again(p)
+    assert [e.event for e in cleared] == ["body_hold_cap_cleared"]
+    assert p.closed == [], "a holder with a hold still standing keeps its goal"
+    # The last hold clears: the holder's goal is retired, and the retirement events.
+    p.world = {}
+    cleared = _again(p)
+    assert [e.event for e in cleared] == ["body_hold_cap_cleared",
+                                          "body_hold_cap_goal_closed"]
+    assert p.closed == [(SID, ["g-369-369"])], (
+        "prev is refreshed each poll, so the last clear names the hold that was "
+        "STILL standing then; 'every past-cap hold has cleared' is the claim that "
+        "matters, and the still-standing hold is the last to go")
+
+
+def test_a_holder_goal_someone_claims_is_held_not_yanked(tmp_path, monkeypatch):
+    pf = importlib.import_module("pointer_freshness")
+    claimed = {"id": "g-115-90004", "status": "in-progress",
+               "claimed_by": "testagent", "_source": "world"}
+    monkeypatch.setattr(pf, "open_goal_records", lambda *a, **k: [claimed])
+    calls = []
+    monkeypatch.setattr(WD.subprocess, "run",
+                        lambda argv, **k: calls.append(argv) or _Proc(0, "{}", ""))
+    p = WD.BodyHoldCapProbe(_Ctx(tmp_path))
+    p.REFUSE_WRITES_UNDER_PYTEST = False
+    got = p._close_holder_probe_goal(SID, [GOAL], datetime.now())
+    assert got["closed"] == [] and got["held"] == ["g-115-90004:in-progress/claimed"]
+    assert calls == [], "guard-1007: work someone has started is never yanked"
+
+
+def test_the_retirement_writes_the_note_before_the_status(tmp_path, monkeypatch):
+    pf = importlib.import_module("pointer_freshness")
+    open_goal = {"id": "g-115-90005", "status": "pending", "_source": "world"}
+    monkeypatch.setattr(pf, "open_goal_records", lambda *a, **k: [open_goal])
+    calls = []
+    monkeypatch.setattr(WD.subprocess, "run",
+                        lambda argv, **k: calls.append(argv) or _Proc(0, "{}", ""))
+    p = WD.BodyHoldCapProbe(_Ctx(tmp_path))
+    p.REFUSE_WRITES_UNDER_PYTEST = False
+    now = datetime(2026, 12, 7, 10, 30, 0)
+    got = p._close_holder_probe_goal(SID, [GOAL], now)
+    assert got["closed"] == ["g-115-90005"] and got["held"] == []
+    assert len(calls) == 2
+    assert calls[0][calls[0].index("outcome_note") - 1:calls[0].index("outcome_note") + 1] \
+        == ["g-115-90005", "outcome_note"], "the note is written FIRST"
+    assert calls[1][calls[1].index("status") - 1:calls[1].index("status") + 1] \
+        == ["g-115-90005", "status"] and calls[1][calls[1].index("status") + 1] == "skipped"
+    note_argv = calls[0]
+    assert "core/scripts/aspirations-update-goal.sh" in note_argv
+    assert "2026-12-07T10:30:00" in note_argv[note_argv.index("outcome_note") + 1]
+    assert GOAL in note_argv[note_argv.index("outcome_note") + 1], "the clear time is in it"
+
+
+def test_the_retirement_is_refused_under_pytest_by_default(tmp_path):
+    got = WD.BodyHoldCapProbe(_Ctx(tmp_path))._close_holder_probe_goal(
+        SID, [GOAL], datetime.now())
+    assert got["attempted"] is False and "pytest" in got["detail"]

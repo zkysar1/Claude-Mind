@@ -607,13 +607,62 @@ def test_a_declared_name_of_two_words_drops_its_tag_in_any_spelling():
     assert {"willow-hollow", "willowhollow", "willow-hollow-notes"} <= set(gen(entry)["record"]["pattern"]["tags"])    # the control
 
 
-def test_a_declared_term_that_is_one_word_or_has_other_marks_is_still_matched_as_typed():
+def test_a_declared_term_that_is_one_word_with_or_without_marks_is_still_matched_as_typed():
     for term, text in (("Zebra", "The Zebra plan"), ("C++", "Fixed it in C++ today")):
         entry = ops_rb(content=f"After the deploy {text} the file on disk was stale. Read it back before reporting.")
         with pytest.raises(lane.Refused) as exc:
             gen(entry, cfg=cfg_for(private_terms=[term]))
         assert exc.value.reason == "residual:PRIVATE_TERM"
         assert gen(entry)["record"]
+
+
+# ------------------------------------ a declared name with marks in it: an apostrophe, a symbol, an emoji --
+# A name is its words, and the marks between and around them are not part of it: "Rosie's Bakery" is met as "Rosies Bakery",
+# as "Rosie" + a curly apostrophe + "s Bakery", and as "rosie's-bakery", and "Willow Hollow" with an emoji after it is met as the
+# plain "Willow Hollow". A term of one word keeps its marks as typed: they are not a second word. The forms are built from code
+# points so that no tool can re-normalize this file from under the tests.
+
+STRAIGHT, CURLY, TREE = "'", chr(0x2019), chr(0x1F333)
+
+
+@pytest.mark.parametrize("term, spelling", [
+    (f"Rosie{STRAIGHT}s Bakery", f"Rosie{CURLY}s Bakery"),               # the other apostrophe
+    (f"Rosie{STRAIGHT}s Bakery", "Rosies Bakery"),                       # no apostrophe
+    (f"Rosie{STRAIGHT}s Bakery", f"Rosie{STRAIGHT}s-Bakery"),            # a hyphen for the space
+    (f"Rosie{STRAIGHT}s Bakery", "ROSIES_BAKERY"),                       # case, and an underscore
+    (f"Rosie{CURLY}s Bakery", f"Rosie{STRAIGHT}s Bakery"),               # the term typed with the curly one
+    (f"Willow Hollow {TREE}", "Willow Hollow"),                          # the emoji left off
+    (f"Willow Hollow {TREE}", "willow-hollow"),
+    (f"{TREE} Willow Hollow", "Willow Hollow"),                          # an emoji in front
+    ('Acme: "Project X"', "Acme Project X"),                             # quotes and a colon
+])
+def test_a_declared_name_with_marks_is_met_in_any_spelling_in_a_text(term, spelling):
+    cfg = lane.parse_config({"private_terms": [term]})
+    entry = ops_rb(content=f"After the deploy at {spelling} the file on disk was stale. Read it back before reporting "
+                           "that the write landed.")
+    with pytest.raises(lane.Refused) as exc:
+        gen(entry, cfg=cfg)
+    assert exc.value.reason == "residual:PRIVATE_TERM"
+    assert gen(entry)["record"]                                        # the control: with nothing declared the same text passes
+
+
+def test_a_declared_name_with_marks_drops_its_tag_in_any_spelling():
+    entry = ops_rb(tags=["verification", "good-tag", "rosies-bakery", "rosiesbakery", "rosies-bakery-notes"])
+    tags = gen(entry, cfg=lane.parse_config({"private_terms": [f"Rosie{STRAIGHT}s Bakery"]}))["record"]["pattern"]["tags"]
+    assert {"verification", "good-tag"} <= set(tags) and not [t for t in tags if "rosie" in t]
+    assert {"rosies-bakery", "rosiesbakery", "rosies-bakery-notes"} <= set(gen(entry)["record"]["pattern"]["tags"])    # the control
+
+
+@pytest.mark.parametrize("term, text", [
+    (f"Rosie{STRAIGHT}s Bakery", "the Rosie listing and the bakery listing"),     # words of the name, not the name
+    (f"Rosie{STRAIGHT}s Bakery", "the Rosies Bakeries listing"),                   # a plural of the whole name
+    (f"Willow Hollow {TREE}", "the Willow Hollows listing"),
+    (f"Rosie{STRAIGHT}s Bakery", "the Mrosies Bakery listing"),                    # the name at the end of a longer word
+    ("C++", "a plain C library"),                                                  # one word and marks: the marks are no second word
+])
+def test_a_declared_name_with_marks_is_met_as_a_whole_and_a_word_with_marks_is_not_widened(term, text):
+    entry = ops_rb(content=f"After the deploy, {text} on disk was stale. Read it back before reporting that the write landed.")
+    assert gen(entry, cfg=lane.parse_config({"private_terms": [term]}))["record"]
 
 
 def test_the_rules_version_is_one_of_the_inputs_of_the_rules_hash(monkeypatch):
@@ -689,6 +738,13 @@ def test_the_rules_version_is_past_the_one_that_let_a_template_address_through()
     # A row screened under version 5 holds a content hash made with text that still carried the address (or was refused only because
     # its domain held a listed name). The send stage refuses such a row as stale, and only a new version has the queue stage screen it again.
     assert lane.RULES_VERSION >= 6
+
+
+def test_the_rules_version_is_past_the_one_that_met_a_name_with_marks_only_as_typed():
+    # A row screened under version 6 may hold a lesson that spells a declared name with marks another way (the other apostrophe,
+    # no apostrophe, no emoji). The send stage refuses such a row as stale, and only a new version has the queue stage screen it
+    # again.
+    assert lane.RULES_VERSION >= 7
 
 
 def test_every_topic_word_fits_the_tag_shape_so_a_record_that_carries_one_is_not_refused_for_it():

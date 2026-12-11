@@ -51,7 +51,12 @@ DESTINATION IS SELECTED BY THE STORAGE BACKEND — one code path, two
 destinations, never two forks:
   * ``own-cloud`` -> ``s3://<bucket>/<env-id>/transcripts/<machine>/...``
     reusing the live backend's client, bucket and env-id so credentials are
-    resolved exactly once, in the place that already does it.
+    resolved exactly once, in the place that already does it. When
+    ``TRANSCRIPT_S3_ENDPOINT_URL`` and ``TRANSCRIPT_S3_BUCKET`` are both set
+    (g-353-13579), the same keys go to that store instead, through a backend
+    built from an overlaid copy of the env: the same credentials, env-id and
+    machine, another endpoint and bucket. ``resolve_transcript_store`` decides
+    it, and the DR copy reads the same function.
   * ``local``     -> a directory OUTSIDE the repo working tree (default
     ``~/.mind-transcript-archive``), asserted not to be under PROJECT_ROOT.
 
@@ -337,12 +342,50 @@ class S3Destination(Destination):
         return "s3://%s/%s/%s" % (self.bucket, self.env_id, ARCHIVE_PREFIX)
 
 
+def resolve_transcript_store(env) -> dict:
+    """Pure: which object store holds the archive, from an env MAPPING (never IO).
+
+    ``mode`` is one of:
+      * ``live``      -- neither var set: the live store, exactly as before
+                         these vars existed;
+      * ``dedicated`` -- both set: a store of its own (``endpoint``,
+                         ``bucket``), reached with the live store's
+                         credentials and env-id;
+      * ``refused``   -- one set without the other, or both naming the live
+                         store itself (``reason``). Unset both to mean the
+                         live store.
+
+    A refusal never falls back to the live store: a box that kept writing there
+    unnoticed would regrow the store the archive was moved off. The DR copy
+    reads this same function, so the writer and the copier cannot disagree on
+    where the archive is.
+    """
+    def _get(k):
+        return (env.get(k) or "").strip()
+
+    endpoint = _get("TRANSCRIPT_S3_ENDPOINT_URL")
+    bucket = _get("TRANSCRIPT_S3_BUCKET")
+    if not endpoint and not bucket:
+        return {"mode": "live"}
+    if not (endpoint and bucket):
+        missing = "TRANSCRIPT_S3_BUCKET" if endpoint else "TRANSCRIPT_S3_ENDPOINT_URL"
+        return {"mode": "refused",
+                "reason": missing + " is unset: set both TRANSCRIPT_S3_* or neither"}
+    if (endpoint.rstrip("/") == _get("STORAGE_S3_ENDPOINT_URL").rstrip("/")
+            and bucket == _get("STORAGE_S3_BUCKET")):
+        return {"mode": "refused",
+                "reason": "TRANSCRIPT_S3_* name the live store itself: unset both to use it"}
+    return {"mode": "dedicated", "endpoint": endpoint, "bucket": bucket}
+
+
 def resolve(project_root: Optional[Path] = None) -> Tuple[Destination, str]:
     """Pick the destination from the SAME backend selection everything else uses.
 
     Returns (destination, machine_id). Never re-derives credentials or the
     bucket — that resolution already exists in storage_backend/owncloud_backend
-    and duplicating it is how two sources of truth start.
+    and duplicating it is how two sources of truth start. A transcript store of
+    its own (``resolve_transcript_store``) is built by that same factory, with
+    only its endpoint and bucket overlaid.
     """
     machine = (os.environ.get("MACHINE_ID") or "").strip() or socket.gethostname()
     try:
@@ -354,6 +397,19 @@ def resolve(project_root: Optional[Path] = None) -> Tuple[Destination, str]:
             raise SystemExit("own-cloud selected but backend unavailable: %r" % (exc,))
     if backend is not None and getattr(backend, "name", "local") == "own-cloud":
         machine = (getattr(backend, "machine_id", "") or machine)
+        # Read after get_backend(): its bootstrap loads the box's .env.local,
+        # where these vars are set.
+        store = resolve_transcript_store(os.environ)
+        if store["mode"] == "refused":
+            raise SystemExit("transcript store refused: " + store["reason"])
+        if store["mode"] == "dedicated":
+            # An overlaid COPY of the env, never os.environ itself, which would
+            # also repoint get_backend()'s cached live backend.
+            from owncloud_backend import OwnCloudBackend
+            env = dict(os.environ)
+            env["STORAGE_S3_ENDPOINT_URL"] = store["endpoint"]
+            env["STORAGE_S3_BUCKET"] = store["bucket"]
+            backend = OwnCloudBackend.from_env(env=env)
         return S3Destination(backend), machine
     override = (os.environ.get("TRANSCRIPT_ARCHIVE_DIR") or "").strip()
     root = Path(override) if override else (_home() / DEFAULT_LOCAL_DIRNAME)

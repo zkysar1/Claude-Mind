@@ -76,9 +76,14 @@ fi
 # helper crash cannot trip `set -e` and fail the append. Runs BEFORE the append
 # so the warning can name the EXISTING entry — the new record's id is assigned
 # server-side inside the lock and is not known here.
-# shellcheck disable=SC2086
-printf '%s' "$BODY" | $(rt_python_launcher) "$CORE_ROOT/scripts/store_dupe_warn.py" \
-    --store pattern-signatures || true
+# Empty BODY skips the gate entirely (): an empty add is already an
+# error the store reports downstream, so piping nothing to an advisory gate can
+# only produce noise.
+if [ -n "$BODY" ]; then
+    # shellcheck disable=SC2086
+    printf '%s' "$BODY" | $(rt_python_launcher) "$CORE_ROOT/scripts/store_dupe_warn.py" \
+        --store pattern-signatures || true
+fi
 
 _print_record() {
     # shellcheck disable=SC2086

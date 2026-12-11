@@ -73,6 +73,41 @@ def test_select_maps_by_test_filename_convention(mod):
     assert per_file["core/scripts/foo-bar.py"] == {Path("t/test_foo_bar.py")}
 
 
+@pytest.mark.parametrize("text", [
+    pytest.param('gs = importlib.import_module("foo-bar")', id="import_module"),
+    pytest.param("gs = importlib.import_module(\n    'foo-bar'\n)", id="split-call"),
+    pytest.param('gs = __import__("foo-bar")', id="dunder-import"),
+    pytest.param('lane = _load("foo-bar", env)', id="helper"),
+    pytest.param('for name in ("other", "foo-bar"):\n    _wrapper(name)', id="name-list"),
+])
+def test_select_maps_a_hyphen_module_loaded_by_name(mod, text):
+    # : no import statement can name a hyphen module, so a test that loads
+    # it by name matched none of rules (a) to (c) and was silently left out.
+    idx = {Path("t/test_x.py"): text, Path("t/test_y.py"): "unrelated"}
+    per_file, unmapped = mod.select(["core/scripts/foo-bar.py"], idx)
+    assert per_file["core/scripts/foo-bar.py"] == {Path("t/test_x.py")}
+    assert unmapped == []
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param('assert out == "foo-bar-baz"', id="longer-name"),
+    pytest.param('"""see the foo-bar notes"""', id="in-prose"),
+    pytest.param('importlib.import_module("foo-barista")', id="other-module"),
+])
+def test_select_by_name_needs_the_whole_name(mod, text):
+    idx = {Path("t/test_x.py"): text}
+    per_file, unmapped = mod.select(["core/scripts/foo-bar.py"], idx)
+    assert per_file["core/scripts/foo-bar.py"] == set()
+    assert unmapped == ["core/scripts/foo-bar.py"]
+
+
+def test_select_matches_an_underscore_module_by_name_only_in_a_load_call(mod):
+    idx = {Path("t/test_x.py"): 'm = importlib.import_module("foo_bar")',
+           Path("t/test_y.py"): 'record = {"kind": "foo_bar"}'}
+    per_file, _ = mod.select(["core/scripts/foo_bar.py"], idx)
+    assert per_file["core/scripts/foo_bar.py"] == {Path("t/test_x.py")}
+
+
 def test_select_reports_unmapped_when_nothing_references_the_file(mod):
     """The load-bearing case: an unreferenced file must surface, not vanish."""
     idx = {Path("t/test_alpha.py"): "totally unrelated"}

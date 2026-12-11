@@ -704,10 +704,44 @@ class LocalBackend:
             dir=str(target.parent), prefix=target.name + ".", suffix=".tmp")
         tmp = Path(tmp_name)
         try:
-            with os.fdopen(fd, mode, **open_kw) as f:
-                write_to_handle(f)
-            os.chmod(tmp, file_mode)
-        except Exception:
+            try:
+                f = os.fdopen(fd, mode, **open_kw)
+            except BaseException:
+                #  DEFECT 2: if fdopen itself raises, the raw mkstemp
+                # fd is never reclaimed — reachable because `encoding` is a
+                # public parameter (an unknown codec makes fdopen raise
+                # LookupError), and in the long-lived ThreadingHTTPServer daemon
+                # that is a descriptor leak, not merely a file leak. Reclaim the
+                # descriptor, then re-raise into the handler below (unlinks the
+                # path; the fd is already closed so unlink is all that remains).
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            try:
+                with f:
+                    write_to_handle(f)
+                os.chmod(tmp, file_mode)
+            except BaseException:
+                # Never leak a per-writer temp ( DEFECT 1): the
+                # sibling port in the same change — wm_write._write_wm — already
+                # catches BaseException for this identical cleanup, and its
+                # written rationale is the right one: a leaked per-writer temp
+                # is not reused and would accumulate one orphan per failed
+                # write. KeyboardInterrupt and SystemExit derive from
+                # BaseException, not Exception, so `except Exception` here let a
+                # Ctrl-C or sys.exit() mid-write leak the temp permanently.
+                # Every governed store funnels through this function.
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
+        except BaseException:
+            # Safety net for anything raised outside the inner handler (e.g.
+            # the fdopen branch's own re-raise after closing the fd): the temp
+            # must not survive a failed write under any exception class.
             try:
                 tmp.unlink()
             except OSError:

@@ -46,6 +46,7 @@ import logging
 import os
 import random
 import re
+import stat
 import tempfile
 import threading
 import time
@@ -307,6 +308,18 @@ def _atomic_write_local(local: Path, body: bytes, only_over=_ANY_MIRROR) -> bool
     fd, tmp_name = tempfile.mkstemp(prefix=local.name + ".", suffix=".tmp",
                                     dir=str(local.parent))
     try:
+        # g-378-17622: mkstemp creates 0600, which a later store pull published
+        # over mirror files made unreadable to Windows (Access denied on kit .ps1
+        # helpers, world audit-reports/g-387-82/run-20261207/README.md). Set the
+        # mode the same way storage_backend._atomic_write does (rb-4790): keep an
+        # existing target's mode, else the umask default.
+        try:
+            publish_mode = stat.S_IMODE(os.stat(local).st_mode)
+        except OSError:
+            current_umask = os.umask(0)
+            os.umask(current_umask)
+            publish_mode = 0o666 & ~current_umask
+        os.chmod(tmp_name, publish_mode)
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
             fh.flush()

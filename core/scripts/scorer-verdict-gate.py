@@ -49,6 +49,13 @@ hold a claim behind a queue the walk no longer describes. The one way past is `f
 The deny names the walk and the row it kept instead, never "claim the top", which is what sent
 the Bodies of g-375-133 chasing a goal they could not take.
 
+A CLAIM THE CALLER ALREADY HOLDS IS A RESUME, NOT A SELECTION (g-374-2838). A Mind compacted
+mid-job claimed its own in-progress goal again while the scorer's top was a recurring report, this
+gate refused, and the Mind dropped the job. So before either refusal above the gate asks whether
+the goal's record shows THIS session's claim, in progress (goal-store-resolve.py --still-mine
+answers "held"), and passes it when it does. Any other answer, or a failed read, leaves the
+refusal standing.
+
 Verdict schema (written by goal-selector.write_scorer_verdict):
   {"top_goal_id": str, "top_score": float, "ts": "YYYY-MM-DDTHH:MM:SS",
    "top_5": [{"goal_id": str, "score": float}, ...]}
@@ -129,6 +136,7 @@ DECISION_BY_PATH = {
     "walk_dropped_top":       "override",   # the walk's census is the named bypass
     "walk_yielded_top":       "override",   # the same census, its pace-forecast yield
     "claimed_yielded_goal":   "block",      # a claim of a goal that census yielded ()
+    "resume_held_claim":      "pass",       # a goal this session already holds ()
 }
 
 
@@ -242,7 +250,8 @@ def _yield_deny_message(claimed, entry, census):
 
 
 def _classify(verdict, claimed_goal_id, deviation_code, now,
-              freshness_minutes=FRESHNESS_MINUTES, census=None, census_now=None):
+              freshness_minutes=FRESHNESS_MINUTES, census=None, census_now=None,
+              held=None):
     """Pure branch classifier (no I/O) — the SINGLE source of branch truth.
 
     Returns (decision_path, exit_code, message, override_event):
@@ -265,6 +274,10 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
     did before the census existed: the census is never aged on `now`, the
     verdict's local clock. A fresh census that lists the claimed goal with
     decision yield refuses the claim BEFORE the top_pick_match test (g-375-182).
+
+    `held` is a zero-argument callable answering whether the caller already
+    holds the claimed goal (g-374-2838). It is asked only where the gate would
+    otherwise refuse, so an allowed claim costs no read.
 
     `evaluate` below is a 3-tuple facade over this function; the branch logic
     lives here ONCE so the telemetry label and the decision cannot drift apart.
@@ -290,6 +303,8 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
         if code == YIELD_OVERRIDE_CODE:
             return ("sanctioned_deviation", 0, "",
                     {"claimed": claimed, "scorer_top": top, "code": code})
+        if held is not None and held():
+            return "resume_held_claim", 0, "", None
         return "claimed_yielded_goal", 2, _yield_deny_message(claimed, yielded, census), None
 
     if claimed == top:
@@ -311,6 +326,8 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
         return ("walk_yielded_top", 0, "",
                 {"claimed": claimed, "scorer_top": top, "code": WALK_YIELDED_CODE})
     if not code or code not in VALID_DEVIATION_CODES:
+        if held is not None and held():
+            return "resume_held_claim", 0, "", None
         return "unsanctioned_deviation", 2, _deny_message(claimed, top, code), None
 
     # Sanctioned divergence — allow, and hand back the event to record for the
@@ -320,7 +337,8 @@ def _classify(verdict, claimed_goal_id, deviation_code, now,
 
 
 def evaluate(verdict, claimed_goal_id, deviation_code, now,
-             freshness_minutes=FRESHNESS_MINUTES, census=None, census_now=None):
+             freshness_minutes=FRESHNESS_MINUTES, census=None, census_now=None,
+             held=None):
     """Pure decision core (no I/O) — 3-tuple facade over `_classify`.
 
     Returns (exit_code, message, override_event). Kept at three elements
@@ -330,7 +348,7 @@ def evaluate(verdict, claimed_goal_id, deviation_code, now,
     """
     _path, exit_code, message, override_event = _classify(
         verdict, claimed_goal_id, deviation_code, now, freshness_minutes,
-        census=census, census_now=census_now)
+        census=census, census_now=census_now, held=held)
     return exit_code, message, override_event
 
 
@@ -365,6 +383,26 @@ def _load_census(explicit_path, agent):
         return doc if isinstance(doc, dict) else None
     except Exception:
         return None
+
+
+def _held_by_this_session(goal_id, source):
+    """True when the goal's record shows THIS session's claim, in progress.
+
+    Asks goal-store-resolve.py --still-mine, the one reader of that fact, and
+    only its "held" answer counts. No session id, a failed read or any other
+    verdict is False, so the gate refuses as it did before (g-374-2838)."""
+    sid = os.environ.get("MIND_SID", "").strip()
+    if not sid:
+        return False
+    cmd = [sys.executable, str(Path(__file__).resolve().parent / "goal-store-resolve.py"),
+           "--goal", goal_id, "--sid", sid, "--still-mine"]
+    if source:
+        cmd += ["--source", source]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=90).stdout
+        return json.loads(out.strip().splitlines()[-1]).get("verdict") == "held"
+    except Exception:
+        return False
 
 
 def _log_override(event, agent):
@@ -444,6 +482,8 @@ def main(argv=None):
     ap.add_argument("--census-file", default="",
                     help="explicit select census path (tests); default resolves "
                          "this session's via _paths and MIND_SID")
+    ap.add_argument("--source", default="",
+                    help="the claim's --source (world|agent): the store the held check reads")
     args = ap.parse_args(argv)
 
     # Resolve the verdict sidecar. --agent is authoritative for path resolution:
@@ -468,7 +508,8 @@ def main(argv=None):
     decision_path, exit_code, message, override_event = _classify(
         verdict, args.goal_id, args.deviation, datetime.now(),
         census=_load_census(args.census_file, args.agent),
-        census_now=datetime.now(timezone.utc).replace(tzinfo=None))
+        census_now=datetime.now(timezone.utc).replace(tzinfo=None),
+        held=lambda: _held_by_this_session(args.goal_id, args.source))
 
     # The code actually used: the walk branch names one the caller never passed.
     _log_gate_firing(

@@ -211,6 +211,13 @@ proceed inline through learning-gate + productivity-check, let the commit land
 async - zero orphaning, zero stop-hook re-entry. Same applies to
 `recurring-close.sh` deep closes (same commit path).
 
+The same holds for `--phase verify` when it prints `[domain-suite-gate] ... Expect up to
+25 min ... It is not hung`: launch it with `run_in_background` and NO `timeout`, and
+read its log for the `EXIT=` line. The gate's window opens at the earlier of the goal's
+`started` and `claimed_at`, so a REOPENED goal owes the domain suite for files its first
+claim wrote. Measured 2026-12-09 (g-385-03): `timeout 540` killed the close mid-suite
+("Terminated", the status write never ran); the re-run went to the background.
+
 ---
 
 ## § LEARNING-GATE (Phase 12 — after `iteration-close.sh --phase learning-gate`)

@@ -950,7 +950,11 @@ def main():
     # CORRECTION, not a double-count. The three non-positive methods each
     # leave times_helpful untouched: `--infer` increments
     # times_inferred_helpful, `--all-noise` increments times_noise, and
-    # `--all-unknown` increments nothing at all. So the explicit pass adds
+    # `--all-unknown` increments nothing at all (true since :
+    # C.3 used to bump times_inferred_unknown under all_unknown despite
+    # this sentence and three other no-op statements — the contradiction
+    # that goal removed; the help text, the branch comment and the digest
+    # were right and the C.3 condition was wrong). So the explicit pass adds
     # signal on a counter the prior pass never wrote. Explicit-positive over
     # explicit-positive (manual / all_helpful) stays refused — THAT would be a
     # genuine double-count of times_helpful.
@@ -1034,7 +1038,11 @@ def main():
         # No-op on counters. Items keep their existing times_helpful /
         # times_inferred_helpful / times_noise. retrieval_count was already
         # bumped at retrieve time. unknown_ids is populated for audit symmetry
-        # with --infer's unknown bucket.
+        # with --infer's unknown bucket; it feeds ONLY the dry-run/result
+        # report ( removed the C.3 run that used to consume it
+        # under all_unknown — four statements say this mode changes nothing,
+        # and memory-pipeline.yaml's unknown_threshold is defined over
+        # "--infer-unknowns").
         utilization_method = "all_unknown"
         unknown_ids = sorted(list(all_tree_set | all_supp_set))
     else:  # --helpful "key1,key2"
@@ -1171,13 +1179,27 @@ def main():
     _flush_experience_spool()
 
     # C.3: bump times_inferred_unknown for supplementary items still in the
-    # unknown bucket (or all of them on --all-unknown). After bump, check if
-    # the live count crossed unknown_threshold — if yes, set
-    # auto_flagged_for_review=true on the record so B.1's candidate filter
-    # picks it up regardless of evidence.
+    # --infer unknown bucket. After bump, check if the live count crossed
+    # unknown_threshold — if yes, set auto_flagged_for_review=true on the
+    # record so B.1's candidate filter picks it up regardless of evidence.
+    #
+    # : --all-unknown was REMOVED from this condition. It used to
+    # run here (the branch below it once read in ("infer", "all_unknown")),
+    # contradicting four statements that say --all-unknown is a no-op on
+    # counters (the --all-unknown help text, this file's comment at the
+    # all_unknown branch, the correction comment above SUPERSEDABLE_METHODS,
+    # and execute-protocol-digest.md Phase 4.26). The flags it raised from a
+    # retrieval that informed nothing were not evidence about the entries: one
+    # measured run flagged 98 guardrail/rb entries at ~6 s per per-item
+    # set-field (749 s of a 777 s span) and the flag-write version churn
+    # reached 13.4 GB (guardrails) + 20.1 GB (reasoning bank) of local store
+    # history. memory-pipeline.yaml's curation.unknown_threshold comment says
+    # "consecutive --infer-unknowns" — the infer-only reading is the designed
+    # one. unknown_ids still carries every id under all_unknown for audit
+    # symmetry (it only feeds the dry-run/result report now).
     supp_iu = 0
     auto_flagged = 0
-    if utilization_method in ("infer", "all_unknown"):
+    if utilization_method == "infer":
         threshold = _load_unknown_threshold()
         # Build {id: type} from supp_items so we can route per-id.
         supp_type_by_id = {s["id"]: s["type"] for s in supp_items}

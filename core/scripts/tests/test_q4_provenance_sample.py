@@ -623,6 +623,51 @@ def test_a_run_whose_citations_are_ALL_unadjudicable_is_SKIPPED_not_failed(
     assert "NOT ADJUDICABLE" in result["skip_reason"]
 
 
+def test_the_unadjudicable_skip_names_the_tokens_and_the_remedy(tmp_path, monkeypatch):
+    """. A wrapper that relays only this SKIPPED reason ended it on "Read the
+    unadjudicable-citation finding(s) for which tokens", with the findings out of the
+    reader's reach, so nobody could tell what to change. The reason now names each
+    cited token with its lines and carries the remedy that was MEASURED to clear it
+    (the CONTROL below). The pins are the shortest distinctive prefix of each clause
+    (guard-3981): a rewording that keeps the instruction passes, one that drops a
+    clause fails."""
+    art = _write(tmp_path, "art.md", _UNRECORDABLE + "\n")
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate",
+                        lambda sid: (lambda k, v: False))
+    monkeypatch.setattr("q4_provenance_sample.expressible_predicate",
+                        lambda sid: (lambda k, v: False))
+    reason = run("g-387-83", [str(art)], n=5, session_id="x")["skip_reason"]
+    assert "art.md L1-1 (core/githooks/commit-msg)" in reason, reason
+    assert "will not clear this" in reason, reason
+    assert "a goal id beside a path does not excuse it" in reason, reason
+    assert "replace each slash-joined path with the goal id or board message id of the record that holds the claim" in reason, reason
+    assert "bare name, with no slash" in reason, reason
+
+
+def test_CONTROL_the_remedy_the_skip_reason_gives_is_the_one_that_clears_it(tmp_path, monkeypatch):
+    """The remedy in the reason is a claim about this module, so it is measured here
+    and not argued (guard-5593: name only the cures that can be true). Against the real
+    predicate, with a sibling file that exists: the slash-joined path is the trigger; a
+    goal id beside it does not excuse it; the id as the source with the file named bare
+    clears it; and a bare name alone is no source token (guard-4166: the control that
+    does NOT flip)."""
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "summary.json").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr("q4_provenance_sample.retrieved_predicate",
+                        lambda sid: (lambda k, v: k != "node-key"))
+
+    def verdict(cite):
+        art = _write(tmp_path, "art.md",
+                     "Acme Corporation reported revenue of 4.2 billion in 2024,\n"
+                     "per %s.\n" % cite)
+        return run("g-387-83", [str(art)], n=5, session_id="x")["verdict"]
+
+    assert verdict("logs/summary.json") == "skipped"
+    assert verdict("logs/summary.json and g-387-58") == "skipped"
+    assert verdict("summary.json and g-387-58") == "pass"
+    assert verdict("summary.json") == "fail"
+
+
 def test_a_BLOCKING_finding_still_fails_beside_an_unadjudicable_one(
         tmp_path, monkeypatch):
     """The demotion is per-citation, never per-run: one genuine decorative

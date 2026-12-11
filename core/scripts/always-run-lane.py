@@ -43,6 +43,14 @@ session/always-run-lane-state.json, machine_local. ONLY `--advance` writes it an
 logs a yield (stderr plus one execution-diary row): a plain call is a pure read, so a
 diagnostic probe cannot consume the yield (guard-2331).
 
+IT ALSO YIELDS TO A HIGH GOAL IN A FOCUS LANE (g-391-07). A top the standing
+strategic_focus directive covers counts for the streak too, read by lane_trace.read_focus,
+the reader that matches goal-selector, so the lane and the scorer's focus floor agree on
+which goals those are. Measured 2026-12-09: pins at 23:27, 00:37, 00:38 and 00:46 each
+displaced a HIGH focus-lane goal the scorer ranked first (about 1 h 20 m), and only a
+reducer-only top could stop the streak. A directive that cannot be read leaves the
+reducer-only rule.
+
 A goal may also carry `dispatch_when: <script-name>` (core/scripts or $WORLD_PATH/scripts):
 a domain predicate run with a DISPATCH_WHEN_TIMEOUT_S bound, exit 1 = due now. It makes an
 otherwise not-yet-due goal due at 1.0x; every other outcome (exit 0, error, timeout, missing
@@ -214,12 +222,21 @@ def apply_yield(result: dict, top_id, top_qualifies: bool, state,
     return out, {"consecutive": prev + 1, "last": "pin", "last_top": top_id}
 
 
+def _read_focus():
+    """(lanes, scope) of the strategic_focus directive, by lane_trace.read_focus: the way
+    goal-selector.load_strategic_focus reads it (primary + secondary, one _focus_scope.parse).
+    Raises when unreadable, which protected_top turns into no yield."""
+    from lane_trace import read_focus
+    return read_focus()
+
+
 def protected_top(record, agent: str, routes_away=None) -> bool:
-    """Is `record` a top the lane must not keep displacing: priority HIGH, work only
+    """Is `record` a top the lane must not keep displacing: priority HIGH; work only
     the reducer can do (reducer_selection_policy's own predicate, so there is one
-    definition of it) and claimable by `agent` (the claim path's own routing test,
-    so a top routed to a peer never costs a slot). Unreadable is False, which is
-    the pre-yield behavior: no yield."""
+    definition of it) or a goal the strategic_focus directive covers (_focus_scope.covers
+    over _read_focus, the selector's reading); and claimable by `agent` (the claim path's
+    own routing test, so a top routed to a peer never costs a slot). Unreadable is False,
+    which is the pre-yield behavior: no yield."""
     try:
         if not isinstance(record, dict):
             return False
@@ -227,7 +244,11 @@ def protected_top(record, agent: str, routes_away=None) -> bool:
             return False
         from reducer_selection_policy import is_reducer_only_row
         if not is_reducer_only_row(record):
-            return False
+            import _focus_scope
+            asp = record.get("asp_id") or record.get("aspiration_id")
+            lanes, scope = _read_focus() if asp else (set(), {})
+            if not _focus_scope.covers(asp, record.get("tags"), lanes, scope):
+                return False
         if routes_away is None:
             from aspirations import routes_away_from as routes_away
         return not routes_away(record.get("intended_agent"), agent)
@@ -320,7 +341,7 @@ def _announce_yield(out: dict) -> None:
     yield, and the diary is the only history a later replay can read (the selector
     logs its own floor the same way). Fail-open: it never blocks the selection."""
     top = out.get("yield_to")
-    note = (f"always-run lane yield: {top} (HIGH, reducer-only) was displaced "
+    note = (f"always-run lane yield: {top} (HIGH, reducer-only or in a focus lane) was displaced "
             f"{out.get('consecutive')} selections in a row; {out.get('yielded_pin')} "
             f"stays due")
     print(f"[always-run-lane] {note} -- scorer order stands; claim {top} with no "

@@ -188,7 +188,7 @@ def _main(monkeypatch, capsys, store, entry, *flags, passed=False, evaluable=Tru
                         lambda e: {"passed": passed, "evaluable": evaluable, "reason": "stubbed"})
     monkeypatch.setattr(sys, "stdin", __import__("io").StringIO(json.dumps(entry)))
     try:
-        rc = PCS.main(["--source", "world", "g-1-01", "--entry-stdin", *flags])
+        rc = PCS.main(["--source", "world", store.goal["id"], "--entry-stdin", *flags])
     except SystemExit as exc:
         rc = exc.code
     out, err = capsys.readouterr()
@@ -371,3 +371,204 @@ def test_the_read_back_stays_strict_on_a_goal_that_had_none(monkeypatch, capsys)
     store = _bare_store(drop_on_write="checks")
     rc, _, err = _main(monkeypatch, capsys, store, NEW)
     assert rc == PCS.RC_VERIFY_FAILED and json.loads(err)["pre_verification"] is None
+
+
+# ── 7. a wait on the goal's own pull request () ───────────────────
+#  stored a pr_merged wait on its OWN pull request, so when the merge turn opened
+# no Body could claim the goal and the turn passed unstarted. This writer refuses that wait
+# the way the daemon's Layer 0e does, before any write, and says what to store instead.
+
+OWN_PR_NOTE = ("Fixes applied and committed (branch alpha/g-001-01-fix-reader, PR #1222 open, "
+               "mergeable). Remaining: the merge after an independent read.")
+OWN_PR_WAIT = {"type": "pr_merged", "id": "pc-own-pr", "repo": "example-owner/example-repo", "pr": 1222}
+OWN_PR_PROBE = {"type": "command_succeeds", "id": "pc-own-probe", "timeout_seconds": 120,
+                "command": ('source core/scripts/_paths.sh && bash "$WORLD_PATH/tools/pr-merged-or-safety.sh" '
+                            "--repo example-owner/example-repo --pr 1222")}
+OTHER_PR_WAIT = dict(OWN_PR_WAIT, id="pc-other-pr", pr=940)
+WHY = "the seat's batch lands PR 1222 at its turn; no Body of g-001-01 runs the merge"
+
+
+class _OwnPrStore(_Store):
+    """A goal whose progress_note binds PR 1222 to its own branch; keeps each update's argv."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.goal["id"] = "g-001-01"  # a real goal id has three digits in its aspiration part
+        self.goal["progress_note"] = OWN_PR_NOTE
+        self.update_argv = []
+
+    def run(self, argv, input=None, **kw):
+        if "aspirations-update-goal.sh" in " ".join(str(a) for a in argv):
+            self.update_argv.append([str(a) for a in argv])
+        return super().run(argv, input=input, **kw)
+
+
+@pytest.mark.parametrize("entry", [OWN_PR_WAIT, dict(OWN_PR_WAIT, type="pr_ready", id="pc-own-ready"), OWN_PR_PROBE],
+                         ids=["pr_merged", "pr_ready", "lone-merge-probe"])
+def test_a_wait_on_the_goals_own_pr_is_refused_and_nothing_is_written(monkeypatch, capsys, entry):
+    store = _OwnPrStore()
+    rc, out, err = _main(monkeypatch, capsys, store, entry)
+    assert rc == PCS.RC_USAGE and "NOTHING WAS WRITTEN" in err
+    assert "[precondition-self-artifact] REFUSED g-001-01" in err and "PR #1222" in err
+    assert "dev-sequencer-waits-gate.sh" in err and "--force-defer" in err
+    assert store.writes == [] and store.update_argv == [] and out == ""
+
+
+def test_the_refusal_covers_dry_run_too(monkeypatch, capsys):
+    store = _OwnPrStore()
+    rc, _, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT, "--dry-run")
+    assert rc == PCS.RC_USAGE and "[precondition-self-artifact] REFUSED" in err
+    assert store.writes == []
+
+
+def test_force_defer_writes_the_wait_and_hands_the_justification_to_the_daemon(monkeypatch, capsys):
+    store = _OwnPrStore()
+    rc, out, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT, "--force-defer", WHY)
+    assert rc == 0, err
+    assert [p["id"] for p in store.writes[0]["preconditions"]] == ["pc-slot", "pc-host", "pc-own-pr"]
+    (argv,) = store.update_argv
+    i = argv.index("--force-defer")
+    assert argv[i + 1] == WHY and i < argv.index("g-001-01"), "the override rides before the goal id"
+    assert argv[-2:] == ["verification", "--value-stdin"]
+    assert json.loads(out)["written"] is True
+
+
+def test_a_write_with_no_override_sends_none(monkeypatch, capsys):
+    store = _OwnPrStore()
+    rc, _, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == 0, err
+    assert "--force-defer" not in store.update_argv[0]
+
+
+def test_a_wait_on_another_pull_request_is_written(monkeypatch, capsys):
+    store = _OwnPrStore()
+    rc, _, err = _main(monkeypatch, capsys, store, OTHER_PR_WAIT)
+    assert rc == 0, err
+    assert [p["id"] for p in store.writes[0]["preconditions"]][-1] == "pc-other-pr"
+
+
+def test_the_record_is_read_again_only_for_a_wait_that_ends_on_a_landing(monkeypatch, capsys):
+    plain, not_landing, landing = _Store(), _OwnPrStore(), _OwnPrStore()
+    assert _main(monkeypatch, capsys, plain, NEW)[0] == 0
+    assert _main(monkeypatch, capsys, not_landing, NEW)[0] == 0
+    assert _main(monkeypatch, capsys, landing, OTHER_PR_WAIT)[0] == 0
+    assert not_landing.reads == plain.reads, "a wait that ends on no landing costs no extra read"
+    assert landing.reads == plain.reads + 1, "a landing wait reads the record once for the test"
+
+
+def test_an_unchanged_wait_is_not_refused(monkeypatch, capsys):
+    store = _OwnPrStore()
+    store.goal["verification"]["preconditions"].append(copy.deepcopy(OWN_PR_WAIT))
+    rc, out, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT)
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "unchanged" and store.writes == []
+
+
+@pytest.mark.parametrize("why", ["", "   ", "who\nwhy"], ids=["empty", "blank", "two-lines"])
+def test_a_blank_or_two_line_justification_is_a_usage_error(monkeypatch, capsys, why):
+    store = _OwnPrStore()
+    rc, _, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT, "--force-defer", why)
+    assert rc == PCS.RC_USAGE and "--force-defer needs one line" in err
+    assert store.writes == []
+
+
+def test_the_refusal_helper_names_the_wait_for_a_bound_pr(monkeypatch):
+    monkeypatch.setattr(PCS._gfa, "read_goal", lambda goal_id, source: {"progress_note": OWN_PR_NOTE})
+    why = PCS.own_pr_wait_refusal("g-001-01", "world", OWN_PR_WAIT)
+    assert why and "pc-own-pr" in why and "PR #1222" in why
+    assert PCS.own_pr_wait_refusal("g-001-01", "world", NEW) is None
+
+
+def test_the_refusal_helper_fails_open_when_the_record_cannot_be_read(monkeypatch):
+    def boom(goal_id, source):
+        raise RuntimeError("store down")
+    monkeypatch.setattr(PCS._gfa, "read_goal", boom)
+    assert PCS.own_pr_wait_refusal("g-001-01", "world", OWN_PR_WAIT) is None
+
+
+# ── 8. what the code host says about the PR () ────────────────────
+
+_REAL_PR_FACTS = PCS._pr_facts
+SHA_ONLY_NOTE = ("PR 1222 (head 7203bc4bccfa280fed754d4e4a002c77a644a563, 3 files) is an open draft, "
+                 "mergeable and CLEAN.")
+HOST_OWN = {"1222": {"headRefName": "alpha/g-001-01-fix-reader", "title": "fix(g-001-01): the reader"}}
+
+
+@pytest.fixture(autouse=True)
+def _code_host_is_not_asked(monkeypatch):
+    """No test here reaches the code host: the lookup answers {} unless a test sets it."""
+    monkeypatch.setattr(PCS, "_pr_facts", lambda entry: {})
+
+
+def _sha_only_store():
+    store = _OwnPrStore()
+    store.goal["progress_note"] = SHA_ONLY_NOTE
+    return store
+
+
+def test_the_code_host_ties_a_pr_to_the_goal_when_its_record_does_not(monkeypatch, capsys):
+    rc, _, err = _main(monkeypatch, capsys, (blind := _sha_only_store()), OWN_PR_WAIT)
+    assert rc == 0 and len(blind.writes) == 1, err
+    monkeypatch.setattr(PCS, "_pr_facts", lambda entry: HOST_OWN)
+    store = _sha_only_store()
+    rc, _, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT)
+    assert rc == PCS.RC_USAGE and "NOTHING WAS WRITTEN" in err
+    assert "the code host's record of that PR (its head branch)" in err and "alpha/g-001-01-fix-reader" in err
+    assert store.writes == []
+
+
+def test_the_override_still_writes_what_the_code_host_ties_to_the_goal(monkeypatch, capsys):
+    monkeypatch.setattr(PCS, "_pr_facts", lambda entry: HOST_OWN)
+    store = _sha_only_store()
+    rc, _, err = _main(monkeypatch, capsys, store, OWN_PR_WAIT, "--force-defer", WHY)
+    assert rc == 0 and len(store.writes) == 1, err
+
+
+def test_the_code_host_is_asked_only_for_a_wait_that_ends_on_a_landing(monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(PCS, "_pr_facts", lambda entry: asked.append(entry["id"]) or {})
+    assert _main(monkeypatch, capsys, _OwnPrStore(), NEW)[0] == 0
+    assert asked == []
+    assert _main(monkeypatch, capsys, _OwnPrStore(), OTHER_PR_WAIT)[0] == 0
+    assert asked == ["pc-other-pr"]
+    assert _main(monkeypatch, capsys, _OwnPrStore(), OWN_PR_WAIT, "--force-defer", WHY)[0] == 0
+    assert asked == ["pc-other-pr"], "an override skips the test, and so the call"
+
+
+def test_pr_facts_reads_the_head_branch_and_title_from_the_code_host(monkeypatch):
+    calls = []
+    answer = {"headRefName": "alpha/g-001-01-fix-reader", "title": "t"}
+
+    def fake(argv, **kw):
+        calls.append((list(argv), kw))
+        return _Res(json.dumps(answer))
+
+    monkeypatch.setattr(PCS._gfa, "_run", fake)
+    assert _REAL_PR_FACTS(OWN_PR_WAIT) == {"1222": answer}
+    assert calls[0] == (["gh", "pr", "view", "1222", "--repo", "example-owner/example-repo",
+                         "--json", "headRefName,title"], {"timeout": 20})
+    calls.clear()
+    assert _REAL_PR_FACTS(OWN_PR_PROBE) == {"1222": answer}, "a lone probe carries its repo in --repo"
+    assert calls[0][0][5] == "example-owner/example-repo"
+
+
+@pytest.mark.parametrize("answer", ["fail", "garbage", "raise"])
+def test_pr_facts_fails_open(monkeypatch, answer):
+    asked = []
+
+    def fake(argv, **kw):
+        asked.append(argv)
+        if answer == "raise":
+            raise FileNotFoundError("gh")
+        return _Res("" if answer == "fail" else "not json", returncode=1 if answer == "fail" else 0)
+
+    monkeypatch.setattr(PCS._gfa, "_run", fake)
+    assert _REAL_PR_FACTS(OWN_PR_WAIT) == {}
+    assert len(asked) == 1
+
+
+def test_pr_facts_asks_nothing_of_a_wait_with_no_repo(monkeypatch):
+    asked = []
+    monkeypatch.setattr(PCS._gfa, "_run", lambda argv, **kw: asked.append(argv) or _Res("{}"))
+    assert _REAL_PR_FACTS({"type": "pr_merged", "id": "pc-x", "pr": 1222}) == {}
+    assert asked == []

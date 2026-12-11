@@ -1675,6 +1675,32 @@ def test_a_selector_that_succeeds_is_untouched_by_the_rc_branch(table, capsys):
     assert "error" not in d["candidates"] or not d["candidates"]["error"]
 
 
+def test_the_selection_stage_cap_is_pinned_and_named_in_its_error(table, capsys):
+    """: the selector is 10-25x the always-run battery's slowest lane.
+
+    The old 180 s cap was sized off a comment calling the selector 'comparable' to
+    a 7.9 s lane. Measured 2026-10-02 on foxtrot: 201.8 s at 2,971 candidates.
+    The cap is now 360 s and the error line names it, so a cap miss reads as a
+    timeout against a known bound rather than a hang with no context.
+    """
+    assert io_mod._STAGE_TIMEOUT_S == 360, (
+        "the selection cap must stay at 360 s; changing it without re-measuring "
+        "the selector on a 3,000-candidate queue re-opens g-115-11877")
+
+    def runner(argv, timeout):
+        if argv[0] == "goal-selector.sh":
+            assert timeout == 360, f"selection stage must use the 360 s cap, got {timeout}"
+            return 124, "", 360000, None, ""
+        return 0, json.dumps({"findings": [], "blind": []}), 5, None, ""
+
+    io_mod.run(as_json=True, runner=runner, md_path=table)
+    d = json.loads(capsys.readouterr().out)
+    err = d["candidates"]["error"]
+    assert "stage cap 360s" in err, (
+        "the error line must name the cap so a timeout reads differently from a hang")
+    assert "rc=124" in err
+
+
 def test_the_real_runner_carries_the_real_selectors_remedy(tmp_path, monkeypatch):
     """THE SEAM ITSELF, no doubles: the real _run_bash, the real wrapper, the real
     selector, pointed at a meta dir that was never initialized. This is the path

@@ -9,6 +9,7 @@
 #
 # Usage:
 #   bash core/scripts/promotion-preflight.sh --source <incoming_repo> --target <repo_to_overwrite> [--strict] [--json]
+#       [--import-closure [--kept REL ...]]   # also fail when a copied .py imports what the target will not hold
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$DIR/promotion-preflight.py"

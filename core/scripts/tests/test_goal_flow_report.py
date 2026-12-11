@@ -452,3 +452,14 @@ def test_a_groom_note_without_a_class_is_the_groomer_and_only_a_bare_write_is_ba
     assert gfr.promoter(row("a", "promote", 1)) == "bare"
     assert gfr.promoter(row("a", "promote", 1, promoted_by="kill-switch-drain")) == "drain"
     assert gfr.promoter(row("a", "promote", 1, promoted_by="owner-directive")) == "claimed"
+
+
+def test_a_shelve_is_counted_beside_the_keeps_and_moves_no_goal():
+    """A shelve (owner 2026-12-09) writes only its ledger row: the window counts it beside the keeps,
+    and it moves nothing into or out of the committed work (guard-6771: a new verdict joins the
+    partition, or the flow silently drops it)."""
+    goals = [g("g-1", status="candidate"), g("g-2", status="candidate")]
+    rows = [row("g-1", "shelve", 1), row("g-2", "keep", 2)]
+    w = build(goals, rows)["windows"]["24h"]["current"]["world"]
+    assert (w["shelved"], w["kept"]) == (1, 1)
+    assert (w["promoted"], w["demoted"], w["candidate_closed"], w["candidate_merged"]) == (0, 0, 0, 0)

@@ -2051,6 +2051,17 @@ class MirrorWedgeProbe(Probe):
             surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
             if surface:
                 body["work_surface"] = surface
+            # GitDriftProbe's host pin (), for the same reason:
+            # `intended_agent` names the AGENT, one agent runs Bodies on many
+            # boxes, and only this box can run the repair. Bodies on other boxes
+            # claimed these goals and released them unmoved: 93 of 111 claims of
+            # wedge goals in the 2026-12-06..08 census window came from other
+            # boxes (). The pin offers the goal only on this box. An
+            # unresolved identity names no box: file unpinned, as before.
+            if box != "unknown":
+                body["verification"] = {"preconditions": [
+                    {"id": f"pc-host-{box}", "type": "host_is", "host": box,
+                     "box_local": True}]}
             from _runtime_bash import BASH as _bash
             # --override-duplication (): this probe ALREADY owns exact
             # box-scoped dedup via open_goal_exists(origin_signal) above (at most
@@ -2562,6 +2573,12 @@ class LockStaleBreakProbe(Probe):
             surface = _lane_pin_box_local_surface(self.ctx.agent_name, WORLD_DIR)
             if surface:
                 body["work_surface"] = surface
+            # The wedge filer's host pin, for the same reason (): only
+            # this box can run the remedy, so the goal is offered only here.
+            if box != "unknown":
+                body["verification"] = {"preconditions": [
+                    {"id": f"pc-host-{box}", "type": "host_is", "host": box,
+                     "box_local": True}]}
             from _runtime_bash import BASH as _bash
             # This probe owns exact box-scoped dedup via open_goal_exists above; the
             # goal-dup-gate's fuzzy keyword check would otherwise block the filing
@@ -6060,9 +6077,9 @@ class BodyHoldCapProbe(Probe):
     that is stuck but still heartbeating keeps its goal until SOMEONE ACTS. This probe is
     how someone finds out, and it is both halves of that contract -- the alert (a critical
     event naming the goal, the holder sid and the hold age) and the consumer that decides
-    on it (one Investigate goal per hold, which the selector puts in front of an agent).
-    An event alone reaches only core/logs/watchdog-<agent>.jsonl, which is box-local and
-    read by nobody (StoreOvercapProbe's lesson, g-115-11717).
+    on it (ONE Investigate goal per holder Body, which the selector puts in front of an
+    agent; g-353-254). An event alone reaches only core/logs/watchdog-<agent>.jsonl,
+    which is box-local and read by nobody (StoreOvercapProbe's lesson, g-115-11717).
 
     GOAL-KEYED, NOT ROW-KEYED. The question is whether a claim is being honoured past the
     cap, and the goal record answers it with or without an `in_flight_bodies` row (the
@@ -6073,11 +6090,29 @@ class BodyHoldCapProbe(Probe):
     is `body_hold.evaluate_carrier`, the one carrier verdict every door shares (g-375-50).
     A hold whose carrier is dead is not this probe's: the stranded-claim sweep owns it.
 
-    ONCE PER HOLD. Edge-triggered on (goal, holder sid): a hold alerts and files its goal
-    when it first appears past the cap, and a persistent hold does not re-file, so an
-    investigator who closes the goal as "still progressing" is not overruled half an hour
-    later. `unfiled` carries a FAILED filing to the next poll. A hold whose carrier could
-    not be read this poll keeps its previous state rather than flapping.
+    ONCE PER HOLD, ONE GOAL PER HOLDER. Edge-triggered on (goal, holder sid): a hold
+    alerts when it first appears past the cap, and a persistent hold does not re-alert, so
+    an investigator who closes the goal as "still progressing" is not overruled half an
+    hour later. Filing is per holder Body, not per hold (g-353-254): a Body holding
+    several goals past the cap at once is ONE question ("is this Body wedged?"), and the
+    2026-10-27 measurement was 18 pending probe goals for 8 Bodies, one decision on a
+    Body having mooted its siblings' goals. So the first past-cap hold of a holder sid
+    files ONE Investigate goal listing every past-cap hold of that Body; a later hold by
+    the SAME holder still alerts (the event is per hold) but does NOT file again while
+    the holder's goal is open. If the holder's goal is gone or already closed, the
+    decision it carried is stale, so a new hold files a fresh goal. `unfiled` carries a
+    FAILED filing to the next poll. A hold whose carrier could not be read this poll
+    keeps its previous state rather than flapping.
+
+    CLOSE-ON-CLEAR. When a holder's LAST past-cap hold clears, the probe retires that
+    holder's open probe goal -- skipped, never completed, because no investigation
+    happened -- through the shared predicate pointer_freshness.is_retirable (pending or
+    candidate, unclaimed; guard-1007), with the clear time in the outcome_note written
+    BEFORE the status, so a partial failure leaves an OPEN goal carrying a true sentence.
+    A holder mid-investigation keeps its goal to close by its own hand. Emitted before
+    g-353-254: the cleared arm only emitted the info event and never closed the alert
+    goal (measured again at HEAD 2026-12-07), so cleared holds left their goals open for
+    a worker to close by hand (g-115-14989, g-115-15187).
 
     REDUCER-ONLY, so NOT in WORKER_SAFE_PROBES: each reducer reads the Bodies of its own
     mind, which together cover the fleet, and a worker is not the observer of its own
@@ -6223,23 +6258,49 @@ class BodyHoldCapProbe(Probe):
                              hold["holder_sid"], hold["goal_id"], hold["hold_hours"],
                              hold["cap_hours"], hold["carrier_age_minutes"],
                              hold["holder_host"], delivery))))
+        cleared_by_holder: dict[str, list] = {}
         for key in sorted(prev - set(by_key) - unjudged):
             unfiled.discard(key)
             goal_id, _, sid = key.partition("|")
+            cleared_by_holder.setdefault(sid, []).append(goal_id)
             events.append(Event(
                 probe=self.name, event="body_hold_cap_cleared", severity="info",
                 payload={"goal_id": goal_id, "holder_sid": sid},
                 summary="body-hold-cap cleared: %s no longer held past the cap by %s"
                         % (goal_id, sid)))
+        # Close-on-clear (): when a holder's LAST past-cap hold clears, retire
+        # that holder's open probe goal. A holder with a hold still standing keeps its
+        # goal to close by its own hand.
+        for sid in sorted(cleared_by_holder):
+            still_held = any(k.partition("|")[2] == sid for k in by_key)
+            if still_held:
+                continue
+            closed = self._close_holder_probe_goal(
+                sid, cleared_by_holder[sid], datetime.now())
+            for gid in closed.get("closed", []):
+                events.append(Event(
+                    probe=self.name, event="body_hold_cap_goal_closed", severity="info",
+                    payload={"goal_id": gid, "holder_sid": sid},
+                    summary="body-hold-cap probe goal %s retired (skipped): every "
+                            "past-cap hold of %s cleared" % (gid, sid)))
+            if closed.get("held"):
+                sys.stderr.write("[watchdog] body-hold-cap: probe goal for %s NOT "
+                                 "retired (%s)\n" % (sid[:8], closed["held"]))
         # A hold we could not judge keeps its previous state instead of flapping.
         self.prev = sorted(set(by_key) | (prev & unjudged))
         self.unfiled = sorted(unfiled & set(self.prev))
         return events
 
     def _file_goal(self, hold: dict) -> dict:
-        """File ONE Investigate goal for this hold. Fail-open ({filed: False, error})."""
-        origin_signal = "drift_detected:body-hold-cap:%s:%s" % (
-            hold["goal_id"], hold["holder_sid"])
+        """File ONE Investigate goal for the holder Body this hold belongs to.
+
+        The goal is keyed by holder, not by (goal, holder): one Body is one question,
+        so one Body holding several goals past the cap at once must not file several
+        goals asking it (g-353-254; 2026-10-27: 18 pending probes for 8 Bodies). A
+        second past-cap hold by the same holder dedups against the holder's OPEN goal;
+        if the holder's goal is gone or already closed, the decision it carried is
+        stale and a new hold files a fresh goal. Fail-open ({filed: False, error})."""
+        origin_signal = "drift_detected:body-hold-cap:holder:%s" % hold["holder_sid"]
         if self.REFUSE_WRITES_UNDER_PYTEST and os.environ.get("PYTEST_CURRENT_TEST"):
             return {"filed": False, "goal_id": None,
                     "error": "refused: running under pytest (guard-1094)"}
@@ -6247,44 +6308,74 @@ class BodyHoldCapProbe(Probe):
             from _paths import WORLD_DIR
             import importlib
             pf = importlib.import_module("pointer_freshness")
-            if pf.open_goal_exists(origin_signal, WORLD_DIR, self.ctx.agent_dir):
-                return {"filed": False, "dedup": True, "goal_id": None,
+            holder_open = pf.open_goal_records(origin_signal, WORLD_DIR, self.ctx.agent_dir)
+            if holder_open:
+                open_id = (holder_open[0].get("id") if isinstance(holder_open[0], dict)
+                           else None)
+                return {"filed": False, "dedup": True, "goal_id": open_id,
                         "error": "open goal exists (dedup)"}
             goal_id, sid = hold["goal_id"], hold["holder_sid"]
             body = {
-                "title": ("Investigate: Body %s has held %s for %.0f h with a live carrier "
-                          "(alert threshold %s h)" % (
-                              sid[:8], goal_id, hold["hold_hours"], hold["cap_hours"])),
+                "title": ("Investigate: Body %s holds %d goal(s) past the %s h cap with a "
+                          "live carrier (oldest held %.0f h)" % (
+                              sid[:8], hold.get("holder_hold_count") or 1,
+                              hold["cap_hours"], hold["hold_hours"])),
                 "priority": "MEDIUM",
                 "participants": ["agent"],
                 "description": (
                     f"agent-watchdog BodyHoldCapProbe on {self.ctx.agent_name}'s box: "
-                    f"Body {sid} (host {hold['holder_host']}) has held {goal_id} "
+                    f"Body {sid} (host {hold['holder_host']}) holds "
+                    f"{hold.get('holder_hold_count') or 1} goal(s) past the "
+                    f"{hold['cap_hours']} h alert threshold, and its body-heartbeat "
+                    f"carrier is LIVE ({hold['carrier_age_minutes']} min old). "
+                    f"Holds at filing time: {goal_id} "
                     f"({hold['title']!r}) for {hold['hold_hours']} h since "
-                    f"{hold['claimed_at']}, past the {hold['cap_hours']} h alert "
-                    f"threshold, and its body-heartbeat carrier is LIVE "
-                    f"({hold['carrier_age_minutes']} min old). "
+                    f"{hold['claimed_at']}"
+                    + ("; plus %d more goal(s) past the cap held by this Body -- see the "
+                       "body-hold-cap events for them" % (
+                           (hold.get("holder_hold_count") or 1) - 1)
+                       if (hold.get("holder_hold_count") or 1) > 1 else "")
+                    + ". "
                     f"WHAT THAT MEANS: gates/body_hold.py keeps a goal with a holder whose "
                     f"carrier is live, however old the claim (g-115-12671: the age cap used "
                     f"to take it back, and on 2026-10-16 took g-369-369 from a Body that "
-                    f"completed it 44 minutes later). So no sibling will take {goal_id}. The "
-                    f"holder's own stranded-claim sweep releases a live holder's claim past "
-                    f"its 120-min grace unless the holder's in_flight_bodies row names this "
-                    f"goal or a coordination post in the last 24 h tags it (claim take-back "
-                    f"change 1, 2026-11-17), so a hold still standing has that evidence: a "
-                    f"Body that heartbeats but never finishes while its row names the goal "
-                    f"holds it until someone acts. You are that someone. "
-                    f"DECIDE FROM EVIDENCE, NOT FROM THE AGE. (1) Is the holder progressing? "
-                    f"Read the goal's progress_note and its execution-diary entries since "
-                    f"{hold['claimed_at']}. (2) Progressing: leave the claim, and close this "
-                    f"goal as skipped with the evidence you read. (3) Stuck (a wedged loop "
-                    f"still laps its cycles and keeps the carrier fresh): release the claim "
-                    f"so the goal returns to the pool -- `bash core/scripts/"
-                    f"aspirations-release.sh {goal_id} --source {hold['source']} --reason "
-                    f"\"<why>\" --reason-kind other` -- then VERIFY the record reads "
-                    f"status=pending and claimed_by empty. Filed ONCE per hold (goal + "
-                    f"holder sid): the probe does not re-file while the hold persists, even "
-                    f"after this goal closes. Auto-filed by BodyHoldCapProbe (g-115-12671)."
+                    f"completed it 44 minutes later). So no sibling will take these goals. "
+                    f"The holder's own stranded-claim sweep releases a live holder's claim "
+                    f"past its 120-min grace unless the holder's in_flight_bodies row names "
+                    f"the goal or a coordination post in the last 24 h tags it (claim "
+                    f"take-back change 1, 2026-11-17), so holds still standing have that "
+                    f"evidence: a Body that heartbeats but never finishes while its row "
+                    f"names the goal holds it until someone acts. You are that someone. "
+                    f"THE DECISION IS PER BODY, NOT PER GOAL: this goal covers every "
+                    f"hold past the cap by {sid} at filing time; one verdict on the "
+                    f"Body decides all of them. "
+                    f"DECIDE FROM EVIDENCE, NOT FROM THE AGE. "
+                    f"(1) Is the holder progressing? Read the goal's progress_note, the "
+                    f"holder's rows in its Body diary carrier "
+                    f"(`backend-cat.sh cat world/body-diaries/{self.ctx.agent_name}/"
+                    f"{sid}.jsonl` -- `execution-diary.sh read --goal` reads only the "
+                    f"LOCAL agent diary and returns 0 rows across boxes), the holder's "
+                    f"board posts since its first claim, the worker ref tip, and PRs on "
+                    f"the held goal ids. (2) Progressing: leave the claims, and close "
+                    f"this goal as skipped with the evidence you read. (3) Stuck (a "
+                    f"wedged loop still laps its cycles and keeps the carrier fresh): "
+                    f"release through the holder-scoped path -- "
+                    f"`py -3 core/scripts/body-claims-release.py --agent "
+                    f"{self.ctx.agent_name} --sid {sid} --dry-run`, then the same "
+                    f"command without --dry-run. Do NOT run `aspirations-release.sh` "
+                    f"with --reason yourself: the picker is not the holder, a bare "
+                    f"non-holder release clears a claim another Body may have taken in "
+                    f"between (guard-7486), and a release reason records a failure of "
+                    f"THIS box against a goal that never ran here. "
+                    f"body-claims-release.py selects by claimed_by_sid at query time, "
+                    f"clears the holder's in_flight_bodies row, and reads back clean. "
+                    f"After the release, re-read the claim store and the carrier ~30 "
+                    f"minutes later before predicting what the Body does next. Filed "
+                    f"once per holder Body while the goal is open (a later hold by the "
+                    f"same Body still alerts, without re-filing); when every past-cap "
+                    f"hold of the holder clears, the probe retires this goal as skipped "
+                    f"with the clear time in the note. Auto-filed by BodyHoldCapProbe "
+                    f"(g-115-12671, procedure corrected by g-353-254)."
                 ),
                 "category": "coordination",
                 "origin_signal": origin_signal,
@@ -6292,11 +6383,11 @@ class BodyHoldCapProbe(Probe):
             }
             from _runtime_bash import BASH as _bash
             _override_reason = (
-                "BodyHoldCapProbe owns exact per-hold dedup via open_goal_exists"
-                "(origin_signal); the prose-overlap dup gate would refuse this goal "
-                "against the goal it is about, whose vocabulary it shares, and an "
-                "unattended filer has no reader to surface that refusal (guard-1173, "
-                "g-115-12671).")
+                "BodyHoldCapProbe owns exact per-holder dedup via open_goal_exists"
+                "(holder-scoped origin_signal); the prose-overlap dup gate would "
+                "refuse this goal against the goal it is about, whose vocabulary it "
+                "shares, and an unattended filer has no reader to surface that "
+                "refusal (guard-1173, g-115-12671, g-353-254).")
             proc = subprocess.run(
                 [_bash, "core/scripts/aspirations-add-goal.sh", ESCALATION_ASP,
                  "--source", ESCALATION_SOURCE,
@@ -6315,6 +6406,73 @@ class BodyHoldCapProbe(Probe):
             return {"filed": True, "goal_id": filed_id, "error": None}
         except Exception as e:  # noqa: BLE001 — filing must not kill the event
             return {"filed": False, "goal_id": None, "error": f"{type(e).__name__}: {e}"}
+
+    def _close_holder_probe_goal(self, sid: str, cleared_goal_ids: list,
+                                 now: datetime) -> dict:
+        """Retire the holder's open probe goal once every one of its past-cap holds
+        has cleared (g-353-254).
+
+        The StoreOvercapProbe._close_overcap_goal pattern with holder-scoped equality:
+        the goal family's own predicate pointer_freshness.is_retirable (pending or
+        candidate, unclaimed — guard-1007), the outcome_note written BEFORE the status
+        so a partial failure leaves an OPEN goal carrying a true sentence, and
+        `skipped`, never `completed`, because no investigation happened. A goal someone
+        has claimed is theirs to close; it is listed in `held`, not yanked."""
+        origin_signal = "drift_detected:body-hold-cap:holder:%s" % sid
+        if self.REFUSE_WRITES_UNDER_PYTEST and os.environ.get("PYTEST_CURRENT_TEST"):
+            return {"attempted": False, "closed": [], "held": [],
+                    "detail": "refused: running under pytest (guard-1094)"}
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            open_goals = pf.open_goal_records(origin_signal, WORLD_DIR, self.ctx.agent_dir)
+            if not open_goals:
+                return {"attempted": False, "closed": [], "held": [], "detail": None}
+            closed, held = [], []
+            from _runtime_bash import BASH as _bash
+            note = ("agent-watchdog BodyHoldCapProbe re-measured the claim store at %s: "
+                    "every past-cap hold of Body %s has cleared (%s), so the hold this "
+                    "goal was filed for no longer exists. No investigation was performed "
+                    "-- the condition resolved. The probe is retiring this goal as "
+                    "`skipped`; if the status still reads open, that write did not land "
+                    "and the goal is safe to close by hand. A fresh body-hold-cap alert "
+                    "for this Body files a NEW goal rather than reopening this one "
+                    "(g-353-254)."
+                    % (now.strftime("%Y-%m-%dT%H:%M:%S"), sid,
+                       ",".join(cleared_goal_ids) or "(none recorded)"))
+            for g in open_goals:
+                gid = g.get("id")
+                if not gid:
+                    continue
+                if not pf.is_retirable(g):
+                    held.append(f"{gid}:{g.get('status')}"
+                                f"{'/claimed' if g.get('claimed_by') else ''}")
+                    continue
+                ok = True
+                for field, value in (("outcome_note", note), ("status", "skipped")):
+                    proc = subprocess.run(
+                        [_bash, "core/scripts/aspirations-update-goal.sh", gid,
+                         field, value, "--source", g.get("_source", "world")],
+                        capture_output=True, text=True,
+                        cwd=str(self.ctx.project_root_path), timeout=60,
+                    )
+                    if proc.returncode != 0:
+                        held.append(f"{gid}:close-failed")
+                        ok = False
+                        break
+                if ok:
+                    closed.append(gid)
+            parts = []
+            if closed:
+                parts.append("closed " + ",".join(closed))
+            if held:
+                parts.append("held " + ",".join(held))
+            return {"attempted": True, "closed": closed, "held": held,
+                    "detail": "; ".join(parts) or None}
+        except Exception as e:  # noqa: BLE001 — a close failure must not kill the tick
+            return {"attempted": True, "closed": [], "held": [],
+                    "detail": f"error: {type(e).__name__}: {e}"}
 
     def to_dict(self) -> dict:
         return {"last_polled": self.last_polled, "prev": list(self.prev),

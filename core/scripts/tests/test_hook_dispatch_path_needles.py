@@ -185,7 +185,11 @@ def test_only_the_known_pre_tool_use_entries_declare_path_needles():
     declared = [(event, m, h["command"]) for event in REGISTRY["hooks"] for m, h in _entries(event) if "path_needles" in h]
     assert [d for d in declared if d[2] == FENCE_CHECK] == [("PreToolUse", tool, FENCE_CHECK) for tool in FENCE_TOOLS], (
         "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
-    assert [d for d in declared if d[2] != FENCE_CHECK] == [("PreToolUse", "Read", READ_RESOLVE)], (
+    assert [d for d in declared if d[2] != FENCE_CHECK] == [
+        ("PreToolUse", "Read", READ_RESOLVE),
+        ("PreToolUse", "Grep", READ_RESOLVE),
+        ("PreToolUse", "Glob", READ_RESOLVE)
+    ], (
         "a new declaration needs its own proof that the gate does nothing for a path outside its needles; add it here with the proof")
     lists = {json.dumps(_fence_hook(t)["path_needles"]) for t in FENCE_TOOLS}
     assert lists == {json.dumps(NEEDLES)}

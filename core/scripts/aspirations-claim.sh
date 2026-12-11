@@ -255,6 +255,10 @@ fi
 # "claim-refused, pick again" meaning as, the daemon conflict exit 2 below).
 GATE_RC=0
 GATE_ARGS=(--agent "$AGENT" --goal-id "$GOAL_ID" --deviation "$DEVIATION")
+if [ -n "${SOURCE:-}" ]; then
+    # The store the gate reads to tell a re-claim of a held goal from a new pick.
+    GATE_ARGS+=(--source "$SOURCE")
+fi
 if [ -n "$VERDICT_FILE" ]; then
     # Absent in every production call, so the gate's behaviour for production
     # callers is byte-identical to before this flag existed.

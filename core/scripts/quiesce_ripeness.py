@@ -39,12 +39,23 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
 import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+# : the goal-id grammar has ONE source (goal_id_patterns.py). This
+# module is stdlib-only, so it sets its own sys.path entry the same way
+# goal-resolve.py does, rather than importing _paths.
+if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from goal_id_patterns import (  # noqa: E402  
+    GOAL_ID_BODY_WIDE as _GOAL_ID_BODY,
+    GOAL_ID_IN_TEXT_WIDE as _GOAL_ID_RE,
+)
 
 # Terminal goal statuses — a row pointing at one of these has already run. This is
 # the engine's own set (aspirations.TERMINAL_GOAL_STATUSES), kept as a LITERAL
@@ -117,8 +128,11 @@ def is_quiesce_frozen_defer(defer_reason: Optional[str]) -> bool:
 
 # One goal-id grammar for both readers of the convention -- the manifest's goal
 # cells and the master marker below -- so the two cannot drift apart (rb-13175).
-_GOAL_ID_BODY = r"g-\d{1,4}-\d+"  # seq is open-ended: guard-1161
-_GOAL_ID_RE = re.compile(r"\b" + _GOAL_ID_BODY + r"\b")
+# : BOTH halves now come from goal_id_patterns.py (the single source).
+# _GOAL_ID_BODY is the wide-asp body fragment (1-4 digit asp -- this site's
+# pre-conversion acceptance set, unchanged); _GOAL_ID_RE is the word-boundary
+# scan composed from it. The master marker below still composes on the BODY
+# fragment for its capture group.
 # The first cell of a manifest row: Q<N>, however an author decorated it (bold,
 # code, italics) and with a suffix for a split item (Q5a). A row whose id was bold
 # or suffixed used to be dropped without a word, and a dropped READY row is
@@ -534,8 +548,8 @@ def evaluate(
     (g-115-7268). Such a row can never be caught as stale -- the failure this
     module exists for -- so counting it would let finished or never-filed work
     call a window. It is named rather than dropped, so a failed lookup never
-    reads as a real zero (rb-245). A goal the live queue has evicted also lands
-    here; an eviction-aware lookup (g-115-7310) would let it resolve instead.
+    reads as a real zero (rb-245). A goal the live queue has evicted still
+    resolves: the lookup answers with the status it ended with (g-115-7310).
 
     `quiesce_deferred` is the list of goal ids frozen on
     `precondition_unmet:fleet_quiesced_window`, which the convention names as an
@@ -813,7 +827,10 @@ def gather_goal_state(goal_ids: List[str], query: Query) -> Dict[str, Any]:
         elif arr:
             g = arr[0]
             if isinstance(g, dict) and g.get("goal_id"):
-                status[g["goal_id"]] = {"status": g.get("status"), "priority": g.get("priority")}
+                # An evicted goal comes back as a tombstone with no `status`, only the
+                # status it ended with (). Without that the row reads as open.
+                status[g["goal_id"]] = {"status": g.get("status") or g.get("terminal_status"),
+                                        "priority": g.get("priority")}
             else:
                 fail(f"goal lookup {gid}: unreadable record")
     # SUBSTRING scan over every non-terminal goal, not an exact-match query and not

@@ -385,7 +385,7 @@ _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 #
 # Returns 0 when pushed / dry-run / not requested; 1 on unresolved identity or push failure.
 _ip_push_worker_ref() {
-  local _ip_wref_head _ip_pull_own _ip_pull_this
+  local _ip_wref_head _ip_pull_own _ip_pull_this _ip_nonagents
   [ "$PUSH_WORKER_REF" = 1 ] || return 0
   # Idempotence guard: the deferral seam and the seam block below are mutually
   # exclusive today, but a future seam must not be able to double-push.
@@ -406,6 +406,26 @@ _ip_push_worker_ref() {
   # broke — single-writer, or a reset — and it should be LOUD rather than
   # silently overwritten. The sha is resolved once, so the marker below names the commit pushed.
   _ip_wref_head="$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)" || _ip_wref_head=""
+
+  # : skip pushing when every commit off origin/main touches only agents/ paths.
+  # Rationale: the close path _ip_seat_publish worker already counts only commits changing a
+  # path outside agents/ (line ~567, ); when _new==0 it returns 0 without publishing.
+  # The carrier push here was unconditional, so a HEAD that consists purely of chore ledger
+  # commits (agents/*/aspirations.jsonl, changelog.jsonl) would create a phantom carrier ref.
+  # Those commits deliver nothing the stores lack: agents/ IS an own-cloud sync root
+  # (owncloud_backend.py:1086 agents_root->"agents"), experience/ is NOT excluded from sync,
+  # and the ledger JSONL files are store-synced. Measured 2026-12-10: 3 chore-only refs, 19
+  # commits, all agents/ ledger JSONL; positive control cf385a466d touches 3 paths outside agents/.
+  #
+  # Fail-OPEN: if the count is non-numeric/empty, push anyway — a skip that silently strands
+  # framework edits is the failure mode guard-1145/ was written against.
+  _ip_nonagents="$(git -C "$REPO" rev-list --count --no-merges --full-history HEAD --not --remotes=origin -- . ':(exclude)agents' 2>/dev/null)" || _ip_nonagents=""
+  if [ -n "$_ip_nonagents" ] && [ "$_ip_nonagents" -eq 0 ] 2>/dev/null; then
+    log "--push-worker-ref: SKIP — no commit off origin/main changes a path outside agents/; the stores already carry this Body's agents/ content (own-cloud agents root)."
+    log "  WREF $WREF not pushed. A future commit touching a non-agents/ path will push normally."
+    _IP_WREF_RC=0; return 0
+  fi
+
   if $IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" >/dev/null 2>&1; then
     log "--push-worker-ref: pushed HEAD ($(git -C "$REPO" rev-parse --short "${_ip_wref_head:-HEAD}" 2>/dev/null)) -> REMOTE $WREF"
     log "  verify with 'git ls-remote origin $WREF', NOT 'git rev-parse $WREF'. This push writes the REMOTE ref only."

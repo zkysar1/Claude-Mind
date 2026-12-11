@@ -25,8 +25,8 @@ DENY, NOT ADVISORY -- the same trade silent-zero-gate documents: an `allow`
 payload short-circuits the sibling deny gates on the Bash matcher.
 
 Scope: every direct WRITE, plus one READ shape -- a HAND PARSER over the raw
-file (inline Python that opens a store, or a shell read of a store piped into
-inline Python / jq). Plain shell reads stay allowed: skills legitimately
+file (inline Python that opens a store -- named in its program or handed to it as an
+argument -- or a shell read of a store piped into inline Python / jq). Plain shell reads stay allowed: skills legitimately
 `grep -c <id> agents/<a>/experience.jsonl` to confirm a write landed, and
 `wc -l` / `tail -1` / `grep ... > /tmp/x` are presence checks, not parsers.
 The parser is refused because it is what fails: measured 2026-08-29 on an
@@ -293,8 +293,14 @@ _HEREDOC_TAG_RE = re.compile(r"^-?\s*[\"']?(\w+)[\"']?")
 _C_ARG_RE = re.compile(r"^\s*(?:\"((?:[^\"\\]|\\.)*)\"|'([^']*)'|(\S+))", re.S)
 
 
-def _python_bodies(cmd: str):
-    """The Python SOURCE of every inline invocation in `cmd` -- and nothing else.
+# The interpreter as a COMMAND word -- not `.py` ending a path, not `.python-shim` in a PATH export.
+_PY_COMMAND_RE = re.compile(r"(?:^|[\s/])(?:python3?|py)(?:\.\d+)?(?=\s)")
+# Where an inline program's argument words end: a pipe, a statement end, a redirect.
+_ARGV_END_RE = re.compile(r"[|;&<>\n]")
+
+
+def _python_invocations(cmd: str):
+    """[(program source, argument text)] of every inline invocation in `cmd`.
 
     The inline-Python rule must read the program, not the shell around it. A
     worker Body's every command is prefixed by the framework's own env exports
@@ -303,8 +309,13 @@ def _python_bodies(cmd: str):
     FILE (measured 2026-08-29 02:56, a downstream worker Body) -- the store name
     came from the prefix, the write from the program, and the two were never
     the same statement.
+
+    The argument text is what the shell hands the program as sys.argv: the words between the
+    interpreter and a heredoc's `<<`, the words after the heredoc tag, or the words after a `-c`
+    program, each up to the next pipe, `;`, `&` or redirect. It starts at the interpreter, so the
+    same env prefix is never in it (g-115-15057).
     """
-    bodies = []
+    found = []
     for m in _INLINE_PY_RE.finditer(cmd):
         marker = m.group(0)
         rest = cmd[m.end():]
@@ -315,12 +326,22 @@ def _python_bodies(cmd: str):
                 continue
             body = rest[nl + 1 :]
             end = re.search(r"(?m)^\s*" + re.escape(tag.group(1)) + r"\s*$", body)
-            bodies.append(body[: end.start()] if end else body)
+            head = marker[: marker.rfind("<<")]
+            interp = list(_PY_COMMAND_RE.finditer(head))
+            before = head[interp[-1].end():] if interp else ""
+            argv = before + " " + _ARGV_END_RE.split(rest[tag.end():nl])[0]
+            found.append((body[: end.start()] if end else body, argv))
         elif "-c" in marker:
             arg = _C_ARG_RE.match(rest)
             if arg:
-                bodies.append(next(g for g in arg.groups() if g is not None))
-    return bodies
+                program = next(g for g in arg.groups() if g is not None)
+                found.append((program, _ARGV_END_RE.split(rest[arg.end():])[0]))
+    return found
+
+
+def _python_bodies(cmd: str):
+    """The Python SOURCE of every inline invocation in `cmd` -- and nothing else."""
+    return [body for body, _ in _python_invocations(cmd)]
 
 
 def _is_temp_path(token: str) -> bool:
@@ -420,22 +441,27 @@ _PY_READ_RE = re.compile(
     r"\bopen\(|\.read_text\(|\.read_bytes\(|\.open\(|\.readlines\(|"
     r"json\.load\(|yaml\.(?:safe_)?load\(|\bfileinput\b"
 )
+# A program that reads its ARGUMENTS: the store may be HANDED to it instead of named in it.
+_PY_ARGV_RE = re.compile(r"\bsys\.argv\b")
 
 
 def direct_store_parses(cmd: str):
     """Return [(idiom, path)] for every HAND PARSE of a governed store.
 
-    Two shapes, both measured on a downstream Body fleet 2026-08-29:
+    Three shapes, the first two measured on a downstream Body fleet 2026-08-29:
       * inline Python whose PROGRAM mentions a store path -- `json.load(open(
         'world/aspirations.jsonl'))`, a heredoc looping over its lines;
       * a shell read of the store piped into inline Python / jq --
-        `grep '"id": "g-N-N"' .../aspirations.jsonl | head -1 | python3 -c ...`.
+        `grep '"id": "g-N-N"' .../aspirations.jsonl | head -1 | python3 -c ...`;
+      * inline Python that reads `sys.argv` and is HANDED a store path as an argument --
+        `python3 - <store> <<'PY' ... open(sys.argv[1])`, `python3 -c '...' <store>` (g-115-15057,
+        measured 2026-11-15: a hand parse keyed on `ts` over a day file returned a false zero).
     Reads the program, not the shell around it (the same rule as the write
     branch: a worker's env prefix names its working-memory.yaml). A plain
     `grep -c` / `wc -l` / `tail -1` / redirect to a temp file is not a parse.
     """
     hits = []
-    for body in _python_bodies(cmd):
+    for body, argv in _python_invocations(cmd):
         if _PY_WRITE_RE.search(body):
             continue  # the write branch owns it
         if not _PY_READ_RE.search(body):
@@ -445,6 +471,12 @@ def direct_store_parses(cmd: str):
             if _parse_governed(tok):
                 hits.append(("inline Python parsing", tok))
                 break
+        else:  # no store named in the program: is one handed to it?
+            handed = _PY_ARGV_RE.search(body) and next(
+                (m.group(0) for m in _MENTION_RE.finditer(argv) if _parse_governed(m.group(0))), None
+            )
+            if handed:
+                hits.append(("inline Python parsing a store passed as an argument:", handed))
     for stmt in _STATEMENT_SPLIT.split(cmd):
         segs = stmt.split("|")
         for i, seg in enumerate(segs[:-1]):

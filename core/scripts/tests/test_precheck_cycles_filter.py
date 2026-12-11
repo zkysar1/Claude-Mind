@@ -853,6 +853,9 @@ def test_credit_pending_goal_ids_name_goals_the_projection_keeps():
 # The titles are the producers' real ones (live asp-115 goals, 2026-11-24..27).
 _DRIFT_TITLE = "Investigate: git/capacity drift on alpha's box [cc-07] - behind=58 (>50); live-carrier-unconsumed=102 (>100)"
 _BODY_HELD_TITLE = "Investigate: Body 8913fdff has held g-115-13484 for 49 h with a live carrier (alert threshold 48 h)"
+# The Body-hold probe's title since 34b89b6c10 (, 2026-12-07): one goal per holder Body.
+# Rendered from its template with the gate's 48 h cap; no goal of this shape was in the store on 2026-12-09.
+_BODY_HOLDS_TITLE = "Investigate: Body 65bae53a holds 2 goal(s) past the 48 h cap with a live carrier (oldest held 49 h)"
 _STRANDED_TITLE = "Investigate: g-115-16023 closed completed but its commit is stranded on an unmerged branch (PR #138)"
 
 
@@ -893,6 +896,7 @@ def test_condition_report_skips_no_cycle():
     cases = {
         "git-drift pair": [_DRIFT_TITLE, _DRIFT_TITLE.replace("cc-07", "cc-15")],
         "body-held pair": [_BODY_HELD_TITLE, _BODY_HELD_TITLE.replace("8913fdff", "65bae53a")],
+        "body-holds pair": [_BODY_HOLDS_TITLE, _BODY_HOLDS_TITLE.replace("65bae53a", "8913fdff")],
         "stranded-commit pair": [_STRANDED_TITLE, _STRANDED_TITLE.replace("16023", "16257")],
         "one of each": [_DRIFT_TITLE, _STRANDED_TITLE],
     }
@@ -956,11 +960,11 @@ def test_condition_report_titles_name_their_producers():
     watchdog = (SCRIPT_DIR / "agent-watchdog.py").read_text(encoding="utf-8")
     sweep = (SCRIPT_DIR / "completed-not-committed-sweep.py").read_text(encoding="utf-8")
     assert "Investigate: git/capacity drift on " in watchdog, "GitDriftProbe title template moved"
-    assert "Investigate: Body %s has held %s for %.0f h with a live carrier" in watchdog, (
-        "Body-hold probe title template moved")
+    assert ("Investigate: Body %s holds %d goal(s) past the %s h cap with a " in watchdog
+            and "live carrier (oldest held %.0f h)" in watchdog), "Body-hold probe title template moved"
     assert "closed completed but its commit is " in sweep and "stranded on an unmerged branch (PR #" in sweep, (
         "completed-not-committed-sweep tier 2 title template moved")
-    for title in (_DRIFT_TITLE, _BODY_HELD_TITLE, _STRANDED_TITLE):
+    for title in (_DRIFT_TITLE, _BODY_HELD_TITLE, _BODY_HOLDS_TITLE, _STRANDED_TITLE):
         assert pe._CONDITION_REPORT_TITLES.match(title), f"table row lost its real title: {title!r}"
     print("PASS: every condition-report row is pinned to its producer's title template (g-115-14131)")
 

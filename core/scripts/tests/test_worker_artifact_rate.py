@@ -83,11 +83,11 @@ def test_worker_population_counts_only_stamped_non_routine_goals(tmp_path):
     w = _world(
         tmp_path,
         goals=[
-            ("id", "g-1-01", "worker", "deep"),      # counted
-            ("id", "g-1-02", "worker", "routine"),   # excluded: routine
-            ("id", "g-1-03", "", "deep"),            # excluded: unstamped
+            ("id", "g-001-01", "worker", "deep"),      # counted
+            ("id", "g-001-02", "worker", "routine"),   # excluded: routine
+            ("id", "g-001-03", "", "deep"),            # excluded: unstamped
         ],
-        rb=["g-1-01"],
+        rb=["g-001-01"],
     )
     m = war.measure(w)
     assert m["worker_population"] == 1, m
@@ -101,8 +101,8 @@ def test_both_id_key_shapes_are_accepted(tmp_path):
     silent zero — so both must resolve.
     """
     for key in ("id", "goal_id"):
-        w = _world(tmp_path / key, goals=[(key, "g-2-01", "worker", "deep")],
-                   guards=["g-2-01"])
+        w = _world(tmp_path / key, goals=[(key, "g-002-01", "worker", "deep")],
+                   guards=["g-002-01"])
         m = war.measure(w)
         assert m["worker_population"] == 1, f"{key}: {m}"
         assert m["worker_with_artifact"] == 1, (
@@ -111,8 +111,8 @@ def test_both_id_key_shapes_are_accepted(tmp_path):
 
 
 def test_insufficient_data_below_min_sample(tmp_path, capsys, monkeypatch):
-    w = _world(tmp_path, goals=[("id", "g-3-01", "worker", "deep")],
-               rb=["g-3-01"])
+    w = _world(tmp_path, goals=[("id", "g-003-01", "worker", "deep")],
+               rb=["g-003-01"])
     rc = _run(war, w, monkeypatch, ["--min-sample", "10"])
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -133,10 +133,10 @@ def test_pass_and_fail_straddle_the_threshold(tmp_path, capsys, monkeypatch):
     """
     # 3 of 4 worker goals have an artifact -> 75%.
     days = ["2026-09-01", "2026-09-07", "2026-09-14", "2026-09-21"]
-    goals = [("id", f"g-4-0{i}", "worker", "deep", days[i - 1])
+    goals = [("id", f"g-004-0{i}", "worker", "deep", days[i - 1])
              for i in range(1, 5)]
-    w = _world(tmp_path, goals=goals, rb=["g-4-01", "g-4-02"],
-               guards=["g-4-03"])
+    w = _world(tmp_path, goals=goals, rb=["g-004-01", "g-004-02"],
+               guards=["g-004-03"])
 
     rc = _run(war, w, monkeypatch, ["--min-sample", "4", "--threshold", "0.60"])
     out = capsys.readouterr().out
@@ -153,8 +153,8 @@ def test_broken_join_is_refused_not_reported_as_zero(tmp_path, capsys,
     rc=2 and a stderr explanation, NEVER a confident 0%.
     """
     w = _world(tmp_path,
-               goals=[("id", f"g-5-0{i}", "", "deep") for i in range(1, 4)],
-               rb=["g-99-01", "g-99-02"])      # index non-empty, disjoint
+               goals=[("id", f"g-005-0{i}", "", "deep") for i in range(1, 4)],
+               rb=["g-099-01", "g-099-02"])      # index non-empty, disjoint
     rc = _run(war, w, monkeypatch, ["--min-sample", "1"])
     cap = capsys.readouterr()
     assert rc == 2, f"expected refusal, got rc={rc} out={cap.out!r}"
@@ -192,10 +192,10 @@ def test_window_guard_withholds_a_verdict_on_a_short_span(tmp_path, capsys,
                                                           monkeypatch):
     """A large population spanning too few days is INSUFFICIENT DATA, not FAIL."""
     days = ["2026-09-01", "2026-09-02", "2026-09-03", "2026-09-04"]
-    goals = [("id", f"g-6-0{i}", "worker", "deep", days[i - 1])
+    goals = [("id", f"g-006-0{i}", "worker", "deep", days[i - 1])
              for i in range(1, 5)]
     # 0 of 4 carry an artifact -> the rate is 0%, which WOULD read FAIL.
-    w = _world(tmp_path, goals=goals, rb=["g-99-01"], guards=["g-6-01"])
+    w = _world(tmp_path, goals=goals, rb=["g-099-01"], guards=["g-006-01"])
     rc = _run(war, w, monkeypatch, ["--min-sample", "4", "--min-window-days", "14"])
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -216,9 +216,9 @@ def test_CONTROL_the_same_short_span_DOES_fail_with_the_guard_disabled(
     reason and would keep passing after the guard was removed.
     """
     days = ["2026-09-01", "2026-09-02", "2026-09-03", "2026-09-04"]
-    goals = [("id", f"g-6-0{i}", "worker", "deep", days[i - 1])
+    goals = [("id", f"g-006-0{i}", "worker", "deep", days[i - 1])
              for i in range(1, 5)]
-    w = _world(tmp_path, goals=goals, rb=["g-99-01"], guards=["g-6-01"])
+    w = _world(tmp_path, goals=goals, rb=["g-099-01"], guards=["g-006-01"])
     rc = _run(war, w, monkeypatch, ["--min-sample", "4", "--min-window-days", "0"])
     out = capsys.readouterr().out
     assert rc == 1, out
@@ -233,8 +233,8 @@ def test_an_unmeasurable_window_withholds_rather_than_passes(tmp_path, capsys,
     either way, and withholding says "not measured yet", which is true; passing
     would assert the bridge is healthy on evidence that cannot support it.
     """
-    goals = [("id", f"g-7-0{i}", "worker", "deep") for i in range(1, 5)]
-    w = _world(tmp_path, goals=goals, rb=["g-7-01"], guards=["g-7-02"])
+    goals = [("id", f"g-007-0{i}", "worker", "deep") for i in range(1, 5)]
+    w = _world(tmp_path, goals=goals, rb=["g-007-01"], guards=["g-007-02"])
     rc = _run(war, w, monkeypatch, ["--min-sample", "4", "--min-window-days", "14"])
     out = capsys.readouterr().out
     assert rc == 0, out
@@ -250,8 +250,8 @@ def test_population_shortfall_outranks_window_shortfall_in_the_json_reason(
     the wrong answer if a 1-goal population reports "window" -- more elapsed
     time will never fix a population of one.
     """
-    w = _world(tmp_path, goals=[("id", "g-8-01", "worker", "deep", "2026-09-01")],
-               rb=["g-8-01"])
+    w = _world(tmp_path, goals=[("id", "g-008-01", "worker", "deep", "2026-09-01")],
+               rb=["g-008-01"])
     rc = _run(war, w, monkeypatch,
               ["--min-sample", "10", "--min-window-days", "14", "--json"])
     payload = json.loads(capsys.readouterr().out)
@@ -262,10 +262,10 @@ def test_population_shortfall_outranks_window_shortfall_in_the_json_reason(
 
 def test_window_fields_are_measured_not_assumed(tmp_path):
     """measure() reports the real span and both endpoints."""
-    goals = [("id", "g-9-01", "worker", "deep", "2026-08-20"),
-             ("id", "g-9-02", "worker", "deep", "2026-09-04"),
-             ("id", "g-9-03", "", "deep", "2026-01-01")]   # unstamped: excluded
-    m = war.measure(_world(tmp_path, goals=goals, rb=["g-9-01"]))
+    goals = [("id", "g-009-01", "worker", "deep", "2026-08-20"),
+             ("id", "g-009-02", "worker", "deep", "2026-09-04"),
+             ("id", "g-009-03", "", "deep", "2026-01-01")]   # unstamped: excluded
+    m = war.measure(_world(tmp_path, goals=goals, rb=["g-009-01"]))
     assert m["worker_window_days"] == 15, m
     assert m["worker_window_first"] == "2026-08-20", m
     assert m["worker_window_last"] == "2026-09-04", m
@@ -311,14 +311,14 @@ def test_archive_rows_extend_the_population_and_the_window(
     the point: a live-only reader would have reported INSUFFICIENT DATA forever,
     which is the vacuous non-verdict the check exists to end.
     """
-    goals = [("id", "g-10-01", "worker", "deep", "2026-09-15")]
-    archive = [("id", f"g-10-1{i}", "worker", "deep", d)
+    goals = [("id", "g-010-01", "worker", "deep", "2026-09-15")]
+    archive = [("id", f"g-010-1{i}", "worker", "deep", d)
                for i, d in enumerate(
                    ["2026-09-01", "2026-09-02", "2026-09-03", "2026-09-04",
                     "2026-09-05", "2026-09-06", "2026-09-07", "2026-09-08",
                     "2026-09-09", "2026-09-10"])]
     w = _add_archive(_world(tmp_path, goals=goals,
-                            rb=["g-10-01", "g-10-10", "g-10-11", "g-10-12"]),
+                            rb=["g-010-01", "g-010-10", "g-010-11", "g-010-12"]),
                      archive)
     m = war.measure(w)
     assert m["worker_population"] == 11, m
@@ -337,14 +337,14 @@ def test_archive_rows_extend_the_population_and_the_window(
 def test_archive_dedup_the_live_record_wins(tmp_path):
     """A goal in BOTH files is counted once, with the live fields winning.
 
-    g-11-01: archive says worker/deep (countable), live says unstamped/deep.
+    g-011-01: archive says worker/deep (countable), live says unstamped/deep.
     If the archive row counted, worker_population would be 1; live wins, so it
     is unstamped. The control (archive-only world) returns 1 — proving the
     live row is what suppressed it, not a broken reader.
     """
-    live = [("id", "g-11-01", "", "deep", "2026-09-10")]
-    arch = [("id", "g-11-01", "worker", "deep", "2026-09-10")]
-    w = _add_archive(_world(tmp_path, goals=live, rb=["g-11-01"]), arch)
+    live = [("id", "g-011-01", "", "deep", "2026-09-10")]
+    arch = [("id", "g-011-01", "worker", "deep", "2026-09-10")]
+    w = _add_archive(_world(tmp_path, goals=live, rb=["g-011-01"]), arch)
     m = war.measure(w)
     assert m["worker_population"] == 0, m
     assert m["unstamped_population"] == 1, m
@@ -354,15 +354,15 @@ def test_archive_dedup_the_live_record_wins(tmp_path):
     # and the first world above already occupies it (parents=True, same as the
     # id-shape test above).
     control = _add_archive(
-        _world(tmp_path / "control", goals=[], rb=["g-11-01"]), arch)
+        _world(tmp_path / "control", goals=[], rb=["g-011-01"]), arch)
     mc = war.measure(control)
     assert mc["worker_population"] == 1, mc
 
 
 def test_archive_file_is_optional(tmp_path):
     """A fresh world has no archive yet; the live-only path still works."""
-    goals = [("id", "g-12-01", "worker", "deep", "2026-09-10")]
-    w = _world(tmp_path, goals=goals, rb=["g-12-01"])
+    goals = [("id", "g-012-01", "worker", "deep", "2026-09-10")]
+    w = _world(tmp_path, goals=goals, rb=["g-012-01"])
     m = war.measure(w)
     assert m["worker_population"] == 1, m
     assert m["worker_with_artifact"] == 1, m
@@ -379,13 +379,13 @@ def test_CONTROL_archive_removal_collapses_to_window_withhold(
     if it did not, the extending case above was green for an unrelated reason
     and would keep passing after the fix was removed.
     """
-    live = ([("id", f"g-13-0{i}", "worker", "deep", "2026-09-13")
+    live = ([("id", f"g-013-0{i}", "worker", "deep", "2026-09-13")
              for i in range(1, 5)]
-            + [("id", f"g-13-1{i}", "worker", "deep", "2026-09-14")
+            + [("id", f"g-013-1{i}", "worker", "deep", "2026-09-14")
                for i in range(1, 4)]
-            + [("id", f"g-13-2{i}", "worker", "deep", "2026-09-15")
+            + [("id", f"g-013-2{i}", "worker", "deep", "2026-09-15")
                for i in range(1, 4)])
-    archive = [("id", f"g-13-3{i}", "worker", "deep",
+    archive = [("id", f"g-013-3{i}", "worker", "deep",
                 f"2026-08-{24 + i:02d}") for i in range(10)]
     w = _add_archive(_world(tmp_path, goals=live, rb=[]), archive)
 
