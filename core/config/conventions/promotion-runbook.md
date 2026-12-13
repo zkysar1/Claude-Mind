@@ -405,8 +405,11 @@ rooted at the throwaway plant worktree. Whether that ever reaches THIS box's liv
 daemon is unknown: on v2.12.80 the live daemon died with no `stopped` event
 within a minute of the plant commit. Observe it; do not infer it. Before the run,
 record `cat mind_api/state/daemon.pid` and `wc -l mind_api/state/daemon.log`, and
-start a process sampler (`while :; do date +%T; ps -eo pid,ppid,etime,args --forest;
-sleep 1; done > <scratch>/ps-during-plant.log 2>&1 &`, killed after the run).
+start a count-only sampler (`PID=$(cat mind_api/state/daemon.pid); while :; do date +%T;
+kill -0 "$PID" 2>/dev/null && echo alive || echo dead; wc -l < mind_api/state/daemon.log;
+sleep 2; done > <scratch>/daemon-sample.log 2>&1 &`, killed after the run). It records no
+process names or arguments: sealed-surface-gate (guard-7665@ayoai-mind) refuses a process listing
+with arguments, so the former `ps` loop was refused at the hook (g-115-17045).
 After the plant, read the pid again and the new `daemon.log` lines (`stopped` /
 `started` events). Put the readings in the Phase 6 handoff post. If the pid
 changed, keep the sampler window around that moment and encode it in guard-6394@ayoai-mind's

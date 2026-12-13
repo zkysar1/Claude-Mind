@@ -33,9 +33,10 @@ carry a `user_leg_scope` — 100%, zero blank.** `undeclared` 0,
 
 ## Why the historical figures are an upper bound, not a measurement
 
-`.claude/rules/reclaim-routed-work.md` rule 4 quotes "20 of 28 `[agent,user]`
-unscoped" (2026-07-29) and "8 of 36 — better, not fixed" (2026-08-19). Both were
-taken through the conflated verdict, which counted declared-but-non-canonical
+`core/config/conventions/defer-routing.md` (§ "Both halves of the grant↔leg join were
+measured empty") quotes "20 of 28 `[agent,user]` unscoped" (2026-07-29), and a
+downstream copy of `.claude/rules/reclaim-routed-work.md` rule 4 also quoted "8 of 36 —
+better, not fixed" (2026-08-19). Both were taken through the conflated verdict, which counted declared-but-non-canonical
 scopes as never-declared. So they bound the backfill gap from above; they do not
 measure it. Do not quote either as evidence of a declaration gap without
 re-measuring against the split.

@@ -85,7 +85,10 @@ every item in `temp/` gets a recorded review decision — its value goes to the
 knowledge tree (the one long-term retrieval surface) or another store, a
 script goes to a scripts folder, data worth keeping goes to a receipted
 archive, and the rest is discarded. Nothing in `temp/` is meant to live there
-permanently.
+permanently. A receipted archive folder (`temp/scratch-archive-<run>/`) is
+retired by `core/scripts/scratch-archive-retire.py` (g-378-18201), not by
+`/drain-temp` or the temp purge; the purge spares it because it carries a
+`RECEIPT.md`.
 
 ## temp/ and temp/scratch/ — the one temp home (user directive 2026-11-09)
 
@@ -96,7 +99,7 @@ kinds of content:
 |---|---|---|
 | Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | Session scratch with no reuse value: probe dumps, redirect targets, JSON staging, suite logs, one-shot work files |
 | Scope | Agent-wide | One session (`$MIND_SID`) |
-| Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it, on a box armed for the agent: untouched for 7 days and held by no running process. Elsewhere (the fleet default) lane S is a dry run and the scratch stays (below) |
+| Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it, on every box and for every agent: untouched for 7 days and held by no running process (below) |
 | Drain target | Knowledge tree / reasoning bank / guardrails / experience; scripts to `world/scripts/` or `core/scripts/`; a receipted archive | Nowhere — ephemeral by definition |
 | Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206@ayoai-mind) |
 | Git | Gitignored (`agents/*/temp/*`, g-115-1765) | Gitignored (the same rule) |
@@ -143,34 +146,56 @@ holds even in unbound sessions); `housekeeping-tick.py` Lane B GCs legacy
 strays. Everything that instinct would put there goes to the two columns
 above instead.
 
-### Scratch is reclaimed by age where lane S is armed, and leaks are reported (housekeeping-tick lanes S and L)
+### Scratch is reclaimed by age, and leaks are reported (housekeeping-tick lanes S and L)
 
 A LIVE session's scratch grows without bound (25 GiB measured in one, on a disk
 shared by every container on the host), and nothing else reclaims it while the
 session lives: `cleanup-stale-bindings.sh` removes whole dead session dirs, and
 Lane B sweeps the harness scratchpad.
 
-**Lane S** runs `core/scripts/session-scratch-sweep.py` for the bound agent on each
-housekeeping tick (g-115-13702). It covers `temp/scratch/` and drains the two
+**Lane S** runs `core/scripts/session-scratch-sweep.py --all-agents --apply` for EVERY
+agent on the machine, on every housekeeping tick (bound to an agent or not), once per
+`scratch_sweep_interval_hours` (default 12; the MACHINE stamp `last_scratch_sweep` in
+`core/logs/housekeeping-tick-machine-state.json`; 0 turns the lane off). Owner directive
+2026-12-12: "there should be no scratch files left behind (not swept)" (g-115-13702 built
+the lane). It covers `temp/scratch/` and drains the two
 retired homes. Each top-level entry gets one verdict (the sweep's header lists
 them all): kept while its newest mtime-or-ctime is within 7 days or a running
 process holds it; ARCHIVED first when a durable store names it, it holds a git
 checkout with uncommitted or unpushed work, or the citation scan could not be
 verified; otherwise removed. Nothing is removed in place: `--apply` moves each
 entry into `core/logs/scratch-graveyard/<run>/` (kept 7 days), copies archived
-entries into `temp/scratch-archive-<run>/` behind a `RECEIPT.md` written first
+entries into the box-local `core/logs/scratch-archive/` (one folder per agent,
+one `scratch-archive-<run>/` folder per run) behind a `RECEIPT.md` written first
 (regenerable dependency trees, meaning node_modules, `.next` and virtualenvs, are
 moved but not copied, and the RECEIPT lists them; g-115-14860), reads every file
 back by sha256, and records each move in
-`temp/.temp-decisions.jsonl` (lane `scratch`). The lane is a dry run while the
-box is in shadow. It deletes only where `housekeeping_tick.shadow` is false or the
-box-local `core/logs/housekeeping-armed.json` arms lane S for that agent. Only the
-invoking agent's own scratch is touched. The fleet config ships `shadow: true` and
-the arming file never syncs, so on a box nobody armed lane S removes nothing and
-scratch left for it stays on disk (a laptop worker box: 287 entries, 16.2 GB,
-none removed; rb-101777@ayoai-mind). Before leaving scratch for lane S, read the box's
-arming file and the last lane S record in `core/logs/housekeeping-<agent>.jsonl`
-(`dry_run`, `armed_by`).
+`temp/.temp-decisions.jsonl` (lane `scratch`). The lane has its OWN switch and is NOT
+gated by `housekeeping_tick.shadow`, which ships true on every box: gated by it, the lane
+never applied on 27 of the 32 machines probed on 2026-12-12, and a laptop worker box held 287
+entries, 16.2 GB, none removed (rb-101777@ayoai-mind).
+
+Four things keep it from stalling or hiding:
+
+- **The archive is box-local and expires.** An archive is deleted after 30 days and is
+  not in `temp/`: it never syncs and `/drain-temp` never reviews it, so a cited entry's
+  only other copy is on the machine itself (guard-8018@ayoai-mind). Archives that older code wrote
+  to `temp/scratch-archive-<run>/` (synced) stay where they are: nothing retires them
+  automatically, because a delete of a synced temp file can come back from a peer's
+  stale copy (guard-7748@ayoai-mind). g-378-18201 owns them.
+- **No entry stays for good because of its size.** An entry the archive cannot take
+  (bigger than one run's 2 GiB cap, or an archive home that is unusable) is moved aside
+  whole into a `scratch-hold-<agent>-<run>` graveyard run, kept 30 days. The dry runs
+  of 2026-12-12 listed about 80 GiB of cited scratch as kept with no archive possible.
+- **A run is bounded and resumes.** It starts no new entry after `LANE_S_TIMEOUT` minus
+  300 s, reports the rest as `deferred`, and does not stamp, so the next tick carries
+  on. One sweep of a machine runs at a time (`core/logs/scratch-sweep.lock`).
+- **What it cannot move is listed.** An entry it cannot read (`keep-unreadable`; one
+  6.26 GB entry on one container) is kept and reported.
+
+To see what lane S did on a box, read its last record in
+`core/logs/housekeeping-<agent>.jsonl` (`lane_s`: `verdict`, `totals`, `agents`,
+`apply`) and the run receipts under `core/logs/scratch-graveyard/`.
 
 **Lane L** measures the retired homes and the harness scratchpad, and files ONE
 `Investigate:` goal when files newer than `scratch_leak_window_hours` (default 24)
@@ -182,18 +207,19 @@ twin skip any path under `temp/scratch/<SID>/` or the two retired homes
 (`_fileops.is_session_scratch_path`, g-115-14697). Without the skip, a suite run with
 `TMPDIR` in scratch appended one `changelog.jsonl` row per locked write a test made:
 73 rows from one 30-test file, and 2,431 pytest-temp rows were committed to one
-agent's store. `temp/` itself and `temp/scratch-archive-*/` are not scratch and stay
-logged.
+agent's store. `temp/` itself and the legacy `temp/scratch-archive-*/` folders are not scratch
+and stay logged.
 
 ### Do not cite a scratch path from a durable record
 
 A goal description, tree node, reasoning-bank entry, or convention that names a
 path under `temp/scratch/` (or a retired scratch home) is a durable pointer into
-a machine-local target that lane S reclaims where it is armed. It WORKS at write
+a machine-local target that lane S reclaims. It WORKS at write
 time — the file is right there —
 and the failure is silent and delayed. Write the content to `temp/` and cite
 that, or inline the content into the record. (Lane S archives a cited entry
-before removing it, so the content survives; the pointer still dangles.)
+before removing it and keeps the archive 30 days, so the content survives for a month;
+the pointer still dangles.)
 
 **This is a narrow rule, and the narrowness is measured** on the old
 `session/scratch/` home (echo,
@@ -706,7 +732,7 @@ at write time by the Phase-4 hard gate
 | Experience traces (narratives of what happened) | `experience/` |
 | Daily journal entries | `journal/` |
 | Session state (signals, working memory, handoff) | `session/` (registered in `session-manifest.yaml`) |
-| Per-session IO buffers / probe dumps / long-running logs | `temp/scratch/<SID>/` — machine-local, reclaimed by lane S where it is armed; the retired `session/scratch/` and `sessions/<SID>/scratch/` are refused (§ the one temp home) |
+| Per-session IO buffers / probe dumps / long-running logs | `temp/scratch/<SID>/` — machine-local, reclaimed by lane S; the retired `session/scratch/` and `sessions/<SID>/scratch/` are refused (§ the one temp home) |
 | Per-session binding metadata | `sessions/<SID>/` |
 | Operational telemetry / diagnostic time-series (phase-costs) and delta baselines (`last-outcome-snapshot.yaml`) | `session/` — machine-local, never knowledge, regenerable |
 | Completion-report dashboard (latest pointer) | `COMPLETION-REPORT.md` at the agent root (git history is its archive) |

@@ -378,6 +378,11 @@ def protected_hooks():
     return list(_validator_module().PROTECTED_HOOKS)
 
 
+def validate_settings(settings):
+    """(ok, reason): the structural anchor's own verdict on a settings document."""
+    return _validator_module()._validate(json.dumps(settings))
+
+
 def _is_protected(event, matcher, command, protected):
     return any(ev == event and m == matcher and sub in (command or "") for ev, m, sub in protected)
 
@@ -403,6 +408,19 @@ def worst_case_seconds(hooks_obj, event):
                         for c in select_children(hooks_obj, event, name)), default=0)
         worst = max(worst, one_after_another, together)
     return int(math.ceil(worst))
+
+
+def dispatcher_slot(registry, event):
+    """The one dispatcher block (matcher ``*``) a tool event carries, its timeout sized to ``registry``."""
+    return {
+        "matcher": "*",
+        "hooks": [{
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/%s %s" % (
+                DISPATCHER_SCRIPT, "pre" if event == "PreToolUse" else "post"),
+            "timeout": worst_case_seconds(registry, event) + 10,
+        }],
+    }
 
 
 def _already_dispatching(settings):
@@ -438,16 +456,7 @@ def split_for_dispatcher(settings):
                 kept_blocks.append({"matcher": matcher, "hooks": kept})
         registry["hooks"][event] = moved_blocks
     for event in TOOL_EVENTS:
-        slot = {
-            "matcher": "*",
-            "hooks": [{
-                "type": "command",
-                "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/%s %s" % (
-                    DISPATCHER_SCRIPT, "pre" if event == "PreToolUse" else "post"),
-                "timeout": worst_case_seconds(registry, event) + 10,
-            }],
-        }
-        candidate["hooks"][event] = [slot] + [
+        candidate["hooks"][event] = [dispatcher_slot(registry, event)] + [
             {"matcher": b.get("matcher"), "hooks": [h for h in b.get("hooks") or []
                                                     if _is_protected(event, b.get("matcher"), h.get("command"), protected)]}
             for b in (settings.get("hooks") or {}).get(event) or []
@@ -555,7 +564,7 @@ def check(settings):
         lost = sorted(set(original) - set(rebuilt))
         extra = sorted(set(rebuilt) - set(original))
         findings.append("registry plus kept slots differ from the per-slot hooks: lost=%s extra=%s" % (lost[:3], extra[:3]))
-    ok, reason = _validator_module()._validate(json.dumps(candidate))
+    ok, reason = validate_settings(candidate)
     if not ok:
         findings.append("structural validator refuses the candidate: %s" % reason)
     for event in TOOL_EVENTS:

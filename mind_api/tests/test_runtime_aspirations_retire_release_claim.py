@@ -473,6 +473,103 @@ def test_worker_release_claimed_goal_still_appends_negative(running_daemon):
     assert negatives[0]["kind"] == "progress"
 
 
+def test_worker_release_records_the_releaser_role_on_the_negative(running_daemon):
+    """: a release entry must carry the releaser's role so the reader can
+    tell a worker's role decline (holds the goal from workers) from a non-worker's
+    (holds nothing). A worker header -> role "worker"."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    asp = {
+        "id": "asp-001", "title": "Test release role", "status": "active",
+        "priority": "LOW", "archived": False,
+        "goals": [
+            {"id": "g-001-01", "title": "Claimed", "status": "in-progress",
+             "recurring": False, "claimed_by": "alpha",
+             "claimed_at": "2026-11-10T10:00:00",
+             "claimed_by_sid": WORKER_SID},
+        ],
+        "progress": {"completed_goals": 0, "total_goals": 1, "recurring_goals": 0},
+    }
+    _seed_aspiration(world, asp)
+
+    status, body = _post(
+        port, "/v1/aspirations/release",
+        {"id": "g-001-01", "sid": WORKER_SID,
+         "reason": "not worker work", "reason_kind": "role"},
+        headers={"X-Mind-Body-Role": "worker"},
+    )
+    assert status == 200, f"Expected 200, got {status}: {body}"
+    negatives = _read_jsonl(world / "aspirations.jsonl")[0]["goals"][0].get(
+        "release_negatives", [])
+    assert len(negatives) == 1, negatives
+    assert negatives[0]["role"] == "worker", (
+        f"a worker release must record role=worker; got {negatives[0]}")
+
+
+def test_a_non_worker_release_records_its_role_and_holds_nothing(running_daemon):
+    """ D2: an explicit non-worker releaser (e.g. a reducer) records
+    role="reducer" on the entry. The reader's worker-equivalence set excludes it, so
+    the goal is not held from workers. This is the forward-compatibility half: the
+    writer types the release, the reader filters on it."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    asp = {
+        "id": "asp-001", "title": "Test reducer release", "status": "active",
+        "priority": "LOW", "archived": False,
+        "goals": [
+            {"id": "g-001-01", "title": "Claimed", "status": "in-progress",
+             "recurring": False, "claimed_by": "alpha",
+             "claimed_at": "2026-11-10T10:00:00",
+             "claimed_by_sid": WORKER_SID},
+        ],
+        "progress": {"completed_goals": 0, "total_goals": 1, "recurring_goals": 0},
+    }
+    _seed_aspiration(world, asp)
+
+    status, body = _post(
+        port, "/v1/aspirations/release",
+        {"id": "g-001-01", "sid": WORKER_SID,
+         "reason": "reducer cannot run this", "reason_kind": "role"},
+        headers={"X-Mind-Body-Role": "reducer"},
+    )
+    assert status == 200, f"Expected 200, got {status}: {body}"
+    negatives = _read_jsonl(world / "aspirations.jsonl")[0]["goals"][0].get(
+        "release_negatives", [])
+    assert len(negatives) == 1, negatives
+    assert negatives[0]["role"] == "reducer", (
+        f"a non-worker release must record its role; got {negatives[0]}")
+    # The reader side: an explicit non-worker role is NOT worker-equivalent, so it
+    # creates no worker hold ( D2).
+    import reducer_selection_policy as R
+    assert R.latest_role_release_at(negatives, datetime.now()) is None
+
+
+def test_a_headerless_release_records_unknown_and_stays_worker_equivalent(running_daemon):
+    """ fail-safe: a release with no X-Mind-Body-Role header reads
+    "unknown" and the reader keeps it worker-equivalent, so a headerless release
+    must not silently drop its hold."""
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _seed_aspiration(world, _make_asp_unclaimed_with_negatives())
+
+    status, body = _post(
+        port, "/v1/aspirations/release",
+        {"id": "g-001-01", "reason": "stale claim sweep", "reason_kind": "role"},
+        # No X-Mind-Body-Role header
+    )
+    assert status == 200
+    resp = json.loads(body)
+    assert resp["ok"] is True
+    goal = _read_jsonl(world / "aspirations.jsonl")[0]["goals"][0]
+    negatives = goal.get("release_negatives", [])
+    assert len(negatives) == 1, negatives
+    assert negatives[0]["role"] == "unknown", (
+        f"a headerless release must record role=unknown; got {negatives[0]}")
+    # The reader side: "unknown" IS worker-equivalent, so the hold stands in-window.
+    import reducer_selection_policy as R
+    assert R.latest_role_release_at(negatives, datetime.now()) is not None
+
+
 def test_release_no_reason_still_works_for_unclaimed(running_daemon):
     """Recovery path: a release with no reason param is a no-op for the
     release_negatives block regardless of had_claim.  This must keep working.

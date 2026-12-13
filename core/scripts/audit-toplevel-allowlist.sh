@@ -37,7 +37,7 @@ sys.path.insert(0, os.environ['SCRIPT_DIR_NATIVE'])
 from _paths import PROJECT_ROOT
 
 allow = {
-    'core': {'BOUNDARY.md', 'config', 'runtime', 'scripts', 'githooks', 'logs', 'tests'},
+    'core': {'BOUNDARY.md', 'config', 'runtime', 'scripts', 'githooks', 'logs', 'tests', 'conftest.py'},
     '.claude': {
         'rules', 'skills', 'settings.json', 'settings.local.json', '_tree.yaml',
         'agents', 'hooks', 'memory', 'output-styles', 'plugins', 'statusline',

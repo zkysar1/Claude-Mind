@@ -42,8 +42,16 @@ _METER = _SCRIPTS / "aspirations-precheck-budget-meter.sh"
 # fail for reasons that have nothing to do with the zone.
 DEFERRABLE = "locus-sweep"
 
-START_MS = 1_700_000_000_000          # a fixed, long-past meter start
-_START_S = START_MS / 1000.0
+import time
+
+# Re-anchored from the fixed 2023 constant (): the meter's staleness
+# bound (CB_STALE_AFTER_S=1800) measures sensor age against the REAL clock, so a
+# 2-year-old start_ms made every fixture sensor look stale and the mtime-vs-start
+# discriminator this file pins could no longer be exercised. `now - 10 min` keeps
+# the sensor-either-side-of-start relationship identical while putting the whole
+# fixture inside the bound.
+_START_S = time.time() - 600.0
+START_MS = int(_START_S * 1000)
 
 
 def _meter(agent_dir, *args):

@@ -269,9 +269,26 @@ def is_agent_only_row(row: dict, agent_name: str) -> bool:
 ROLE_RELEASE_WINDOW_HOURS = 24.0
 
 
+#: Role values that count as a WORKER's role release for the hold. A legacy entry
+#: (no `role` key) reads None and counts; an explicit non-worker value (e.g.
+#: "reducer") does NOT, so a reducer's decline creates no worker hold ().
+#: Absence is "unknown" and stays worker-equivalent: the wrapper sends the header
+#: only for a worker today, so a headerless release must not silently drop its hold.
+ROLE_RELEASE_WORKER_EQUIVALENT = frozenset({"worker", "unknown", ""})
+
+
+def _releaser_is_worker(entry) -> bool:
+    """True when a `kind: role` entry was written by a worker (or by an older writer
+    that recorded no role). Only an explicit non-worker role excludes it (g-378-17388).
+    """
+    role = entry.get("role") if isinstance(entry, dict) else None
+    return str(role if role is not None else "").strip().lower() in ROLE_RELEASE_WORKER_EQUIVALENT
+
+
 def latest_role_release_at(release_negatives, now: datetime.datetime,
                            window_hours: float = ROLE_RELEASE_WINDOW_HOURS, *,
-                           recurring: bool = False, completed_by_role=None
+                           recurring: bool = False, completed_by_role=None,
+                           last_modified=None
                            ) -> Optional[str]:
     """The `at` of the newest `kind: role` release inside the window, else None.
 
@@ -309,15 +326,48 @@ def latest_role_release_at(release_negatives, now: datetime.datetime,
         return None
     if not isinstance(release_negatives, list):
         return None
-    cutoff = now - datetime.timedelta(hours=float(window_hours))
-    newest_ts, newest_at = None, None
+    # Collect every parseable `kind: role` entry, newest first, splitting worker
+    # releases (count toward the hold) from an explicit non-worker releaser's
+    # (: a reducer's decline says nothing about workers, so it never
+    # holds one). The window read and the durable count read the SAME filtered list.
+    role_entries = []
     for entry in release_negatives:
         if not isinstance(entry, dict):
             continue
         if str(entry.get("kind") or "").strip().lower() != "role":
             continue
         ts = _parse_ts(entry.get("at"))
-        if ts is None or ts < cutoff:
+        if ts is None:
+            continue
+        role_entries.append((ts, entry))
+    role_entries.sort(key=lambda pair: pair[0], reverse=True)
+
+    worker_ts = [ts for ts, entry in role_entries if _releaser_is_worker(entry)]
+    if not worker_ts:
+        return None
+    newest_worker_ts = worker_ts[0]
+    newest_worker_at = next(entry.get("at") for ts, entry in role_entries
+                            if _releaser_is_worker(entry))
+
+    # : a goal a worker has declined on role grounds TWICE stays out of
+    # the worker walk until its record changes -- the 24 h window alone re-offered a
+    # reducer-only goal forever (: gaps of 24.3/24.1/25.6/27.6 h between
+    # consecutive role releases). "Record changed" is the goal's own `last_modified`
+    # strictly NEWER than the newest worker role release: the release write bumps
+    # last_modified to the same instant as its own `at`, so it does NOT lift the hold,
+    # while any later substantive edit does. FAIL OPEN: an absent or unparseable
+    # last_modified never holds durably -- it degrades to the window read below, so a
+    # broken changed-signal strands nothing (every failure lands on "goal visible").
+    if len(worker_ts) >= 2:
+        changed_ts = _parse_ts(last_modified)
+        record_changed = changed_ts is not None and changed_ts > newest_worker_ts
+        if not record_changed:
+            return newest_worker_at
+
+    cutoff = now - datetime.timedelta(hours=float(window_hours))
+    newest_ts, newest_at = None, None
+    for ts, entry in role_entries:
+        if ts < cutoff:
             continue
         if newest_ts is None or ts > newest_ts:
             newest_ts, newest_at = ts, entry.get("at")
@@ -448,7 +498,10 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     skip an occurrence of a short-interval one. Not when `deferred_until` is at or
     after the release: that is the releaser's own time gate, which the selector's time
     gate keeps while it is ahead and gives up the moment it passes. A deferred_until
-    from before the release is a lapsed gate, not a choice, and does not count.
+    from before the release is a lapsed gate, not a choice, and does not count. A defer clear
+    writes exactly such a time: the update-goal writers set deferred_until to the clear's own
+    moment when goal_not_due_release_at reads a hold, because the clear says the wait is over
+    (g-391-49).
 
     Not when a stored wait is anchored at or after the release (g-378-17382, wait_anchors):
     the releasing Body stored a wait for an event after it (a review verdict, a CI result, a
@@ -489,6 +542,24 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     if any(anchor >= newest_ts for anchor in wait_anchors(preconditions)):
         return None
     return newest_at
+
+
+def goal_not_due_release_at(goal, now: datetime.datetime) -> Optional[str]:
+    """latest_not_due_release_at over a goal RECORD: the hold the selector reads, as one call.
+
+    Two kinds of site ask whether a goal sits inside a not-due release's hold: the selector, when it
+    scores the goal, and the update-goal writers, when a defer clear is about to end that hold
+    (g-391-49). One reader keeps their inputs from drifting apart: a copy that read fewer of them
+    would end holds the selector keeps, or leave ones it would end. A record with no verification
+    block, or one that is not a dict, reads as having no stored waits, because the daemon calls this
+    inside the write lock and a raise there would fail the clear.
+    """
+    verification = goal.get("verification")
+    return latest_not_due_release_at(
+        goal.get("release_negatives"), now,
+        recurring=bool(goal.get("recurring")),
+        deferred_until=goal.get("deferred_until"),
+        preconditions=verification.get("preconditions") if isinstance(verification, dict) else None)
 
 
 #: How long a box's own `other` release keeps that goal out of the SAME box's walk, in

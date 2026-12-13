@@ -43,7 +43,7 @@ def is_retrospection(sweep):
 
 
 def reserve_decision(decision, reason, sweep, cur_iter, last_retro_iter,
-                     threshold=DEFAULT_RESERVE_THRESHOLD):
+                     threshold=DEFAULT_RESERVE_THRESHOLD, zone_exempt=False):
     """Apply the  retrospection-reservation override to a base decision.
 
     Args:
@@ -52,8 +52,15 @@ def reserve_decision(decision, reason, sweep, cur_iter, last_retro_iter,
       sweep: the sweep name being checked.
       cur_iter: the current discrete iteration counter (from the persistent
         tracker, incremented once per `meter start`).
-      last_retro_iter: the iteration at which a retrospection sweep last RAN.
+      last_retro_iter: the iteration at which a retrospection sweep last RAN
+        at DISPATCH TIME (see zone_exempt).
       threshold: staleness (in iterations) at which the reservation fires.
+      zone_exempt: True when this `check` came from the battery with
+        --zone-exempt (g-115-14230), i.e. a call that bounds its OWN cost.
+        Such a run is NOT a dispatch-time retrospection decision and must not
+        advance the staleness counter: parent-supersession-sweep runs EVERY
+        iteration under the battery, so counting it kept last_retro_iter
+        permanently fresh and the reservation could never fire (g-378-18197).
 
     Returns (decision, reason, new_last_retro_iter):
       - A retrospection sweep that would DROP and whose staleness
@@ -61,8 +68,9 @@ def reserve_decision(decision, reason, sweep, cur_iter, last_retro_iter,
         (reason 'retrospection-reserved:staleN'). This is the reservation --
         the stale retrospection wins over the tight-zone drop.
       - new_last_retro_iter advances to cur_iter when the (possibly-overridden)
-        decision is 'run' for a retrospection sweep, else stays unchanged. The
-        CALLER persists it (this function is pure: no I/O, no clock).
+        decision is 'run' for a retrospection sweep AND the run was not
+        zone-exempt, else stays unchanged. The CALLER persists it (this
+        function is pure: no I/O, no clock).
 
     Non-retrospection sweeps and non-stale retrospection sweeps pass through
     untouched -- the override is conservative and only ever turns a drop into a
@@ -73,6 +81,6 @@ def reserve_decision(decision, reason, sweep, cur_iter, last_retro_iter,
         if decision == "drop" and stale >= threshold:
             decision = "run"
             reason = "retrospection-reserved:stale{}".format(stale)
-        if decision == "run":
+        if decision == "run" and not zone_exempt:
             return decision, reason, cur_iter
     return decision, reason, last_retro_iter

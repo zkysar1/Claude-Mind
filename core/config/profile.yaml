@@ -72,3 +72,8 @@ initial_state:
     use_knowledge_in_chat: true
     surface_pending_questions: true
     surface_user_goals: true
+  # The most recall reads (the body's log and past) a game character makes in an hour: its owner's ceiling.
+  # The vessel's body verb counts them and refuses past it, the character loop tells the Mind, and a goal may
+  # ask for a floor under it with recall_floor_per_hour. Nothing else reads it. 150 is just above the measured
+  # use of 144 and 130 reads an hour ().
+  recall_ceiling_per_hour: 150

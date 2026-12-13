@@ -29,6 +29,9 @@ ACK_READ = "--type directive --since 24h --unhandled-only --mark-read --json"
 # asymmetry is the contract; test_honor_and_ack_windows_stay_asymmetric pins it.
 HONOR_READ = "board-read.sh --channel coordination --type directive --since 96h --json"
 ALL_BLOCKED_RETURN = 'RETURN (goal = None, selection_reason = "all_blocked", selection_context = parsed_output)'
+# The ack is core/scripts/board-ack-directive.sh, never a typed post (): the script owns the
+# receipt's shape and declines a directive addressed to someone else. test_board_ack_directive.py pins it.
+ACK_CALL = "board-ack-directive.sh {directive.id}"
 
 
 def test_select_acks_and_hands_off_directives_before_the_all_blocked_return():
@@ -36,7 +39,7 @@ def test_select_acks_and_hands_off_directives_before_the_all_blocked_return():
     ret = text.index(ALL_BLOCKED_RETURN)
     branch = text[text.index('"all_blocked": true'):ret]
     assert ACK_READ in branch, "the all_blocked branch must run the dedup ACK read before returning"
-    assert 'acknowledged,{AGENT_NAME}' in branch, "the ack post shape must match Phase 2.07"
+    assert ACK_CALL in branch, "the all_blocked branch must ack through the same script as Phase 2.07"
     assert "parsed_output.active_directives = " + HONOR_READ in branch, \
         "the active set must be handed to the all-blocked handler on selection_context"
 
@@ -84,7 +87,7 @@ def test_all_blocked_handler_reads_directives_as_generation_scope():
     # The handler acks too (dedup read, same shape) — a digest may route all_blocked here
     # without paging aspirations-select, and the sender must still be answered.
     assert "new_directives = board-read.sh --channel coordination " + ACK_READ in b0
-    assert 'acknowledged,{AGENT_NAME}' in b0
+    assert ACK_CALL in b0
     assert "selection_context.active_directives or " + HONOR_READ in b0
     assert '"directive_type:veto" not in d.tags' in b0
     b1 = text[text.index("## Step B1"):text.index("## Step B2")]

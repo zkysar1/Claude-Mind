@@ -55,6 +55,14 @@
 #                                            core/scripts/post-recovery-edit-gate.py
 #                                            core/scripts/_resolve_agent_from_sid.py
 #                                            core/scripts/booked_run.py
+#                                            core/scripts/reducer_selection_policy.py
+#
+#      reducer_selection_policy.py added 2026-12-09 (, worker Body alpha). mind_api/src/endpoints/aspirations_write.py
+#      imports it at module top for the selector's own not-due hold reader, which update_goal asks when a defer is
+#      cleared, so the daemon holds it in-process while its own path was not in the pathspec. A commit touching ONLY
+#      reducer_selection_policy.py would have diffed clean, post-commit would have skipped the restart, and the daemon
+#      would have kept ending (or leaving) not-due holds by the OLD rules. Caught by test_daemon_import_surface.py in
+#      the scoped run that landed the import. Another instance of guard-7548's shape.
 #
 #      booked_run.py added 2026-12-02 (, worker Body alpha). _owner_cite.py, which the daemon loads for the
 #      P7 owner-cite check, imports it inside two of its functions, so the daemon holds it in-process while its own path
@@ -389,6 +397,8 @@ DAEMON_PATHSPEC=(
     core/scripts/pull_signal_producer.py
     # the P7 owner-cite check imports it inside two functions of _owner_cite.py ()
     core/scripts/booked_run.py
+    # update_goal reads the selector's not-due hold through it to end the hold on a defer clear ()
+    core/scripts/reducer_selection_policy.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

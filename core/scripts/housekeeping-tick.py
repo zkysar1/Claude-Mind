@@ -78,13 +78,16 @@ LANES
      It WRITES, and it is NOT gated by `shadow` (the docstring on run_lane_g says
      why). Gated by the MACHINE stamp alone at local_store_sweep_interval_hours
      (default 24; 0 turns it off).
-  S  session scratch for the BOUND agent (`session-scratch-sweep.py`; user
-     directive 2026-11-09: one temp home). Entries in temp/scratch/<SID>/ and in
-     the two retired homes, untouched for 7 days, move to a graveyard and are
-     deleted 7 days later; cited ones are archived into temp/ first. It deletes,
-     so it IS gated by `shadow` (a dry run until armed). A box can arm it for
-     named agents only in core/logs/housekeeping-armed.json (box_armed), which
-     never syncs, so the fleet default stays shadow.
+  S  session scratch for EVERY agent on this machine (`session-scratch-sweep.py
+     --all-agents --apply`; user directives 2026-11-09 "one temp home" and
+     2026-12-12 "no scratch files left behind"). Entries in temp/scratch/<SID>/
+     and in the two retired homes, untouched for 7 days, move to a graveyard and
+     are deleted 7 days later; cited ones are copied into a box-local archive
+     first, which is deleted after 30 days. It deletes and is NOT gated by
+     `shadow`: it has its own switch, the MACHINE stamp at
+     scratch_sweep_interval_hours (default 12; 0 turns it off), because shadow
+     ships true on every box, and a lane gated by it never applied on 27 of the
+     32 machines probed (the docstring on run_lane_s says why that is safe).
   T  throwaway agent dirs that tests left under the agents root (g-115-9955): a
      dir there with no self.md whose name marks a test throwaway (a leading "_",
      the convention every live creator follows, or a legacy name), untouched for
@@ -207,13 +210,13 @@ LANE_E_TIMEOUT = int(os.environ.get("HK_LANE_E_TIMEOUT") or 120)
 # The scanner's report ran 50.8 s over 283 processes on a Windows box (2026-11-05).
 LANE_F_TIMEOUT = int(os.environ.get("HK_LANE_F_TIMEOUT") or 300)
 LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
-# Lane S reads the whole citation corpus and walks every scratch root; a first
-# armed pass also copies cited entries.
+# Lane S reads the whole citation corpus and walks every scratch root on the box; the
+# sweep itself starts no new entry after LANE_S_TIMEOUT - 300 s (its --time-budget-s).
 LANE_S_TIMEOUT = int(os.environ.get("HK_LANE_S_TIMEOUT") or 1800)
 LANE_W_TIMEOUT = int(os.environ.get("HK_LANE_W_TIMEOUT") or 600)
-# The box-local arming file lane S reads (see box_armed).
-ARMING_NAME = "housekeeping-armed.json"
-# The MACHINE-scoped last-fire stamps of lanes D, F and G (); see
+# Lane S's lock, beside the machine stamps: one sweep of a machine at a time.
+LANE_S_LOCK_NAME = "scratch-sweep.lock"
+# The MACHINE-scoped last-fire stamps of lanes D, F, G and S (); see
 # _machine_state_path.
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
 # Lane F's evidence: the scanner appends one record per run here, box-local.
@@ -250,6 +253,10 @@ DEFAULTS = {
     # Lane G. This machine's machine-local stores, once per window per BOX.
     # 0 disables, the same off-switch shape lanes D, E and F use.
     "local_store_sweep_interval_hours": 24,
+    # Lane S. This machine's session scratch, every agent on it, once per window per BOX. It moves
+    # entries idle for 7 days aside, and it has THIS switch, not `shadow` (owner directive
+    # 2026-12-12). 0 disables, the same off-switch shape lanes D-G and W use.
+    "scratch_sweep_interval_hours": 12,
     # Lane W. Working-memory temps this many minutes old or older, in the bound agent's dirs, are
     # archived and removed on every executed tick. 0 disables, the same off-switch shape lanes D-G use.
     "wm_temp_sweep_age_minutes": 120,
@@ -336,7 +343,7 @@ def _state_path() -> Path:
 
 
 def _machine_state_path(state_path: Path | None = None) -> Path:
-    """The MACHINE-scoped last-fire stamps of lanes D, F and G. Never None, never synced.
+    """The MACHINE-scoped last-fire stamps of lanes D, F, G and S. Never None, never synced.
 
     Lane D archives transcripts/<machine>/, so its effect is a property of the
     BOX. `_state_path()` cannot gate it alone: it is per AGENT when bound and
@@ -356,7 +363,7 @@ def _machine_state_path(state_path: Path | None = None) -> Path:
     docstring makes that lane per-box and redundant on purpose. Lane F keeps
     its own key here, `last_stale_scan`, as its ONLY gate: a process table
     belongs to the machine (rb-11211: the shared file lists every gate on it).
-    Lane G does the same with `last_local_store_sweep`.
+    Lane G does the same with `last_local_store_sweep`, and lane S with `last_scratch_sweep`.
     """
     pinned = state_path
     if pinned is None and os.environ.get("HK_STATE_PATH"):
@@ -1412,60 +1419,131 @@ def run_lane_g(cfg: dict, state_path: Path | None = None,
 
 # ── Lane S: session scratch sweep (one temp home, 2026-11-09) ───────────────
 
-def box_armed(lane: str, agent: str | None, path: Path | None = None) -> bool:
-    """True when THIS box's operator armed `lane` for `agent` in
-    core/logs/housekeeping-armed.json, e.g. {"armed": {"S": ["alpha"]}, "by":
-    ..., "at": ..., "why": ...}; "*" arms the lane for every agent. The file is
-    box-local and never synced or committed, so the fleet config's `shadow`
-    stays the default on every other box. Only lane S reads it today. A missing
-    or unreadable file arms nothing."""
-    p = path or (SCRIPT_DIR.parent / "logs" / ARMING_NAME)
-    try:
-        names = (json.loads(p.read_text(encoding="utf-8")).get("armed") or {}).get(lane) or []
-    except (OSError, ValueError, AttributeError):
-        return False
-    if not isinstance(names, list):             # a bare string would match by substring
-        return False
-    return bool(agent) and (agent in names or "*" in names)
+def _take_lane_s_lock(lock: Path, ttl_s: float) -> dict | None:
+    """Create `lock` atomically. None: this run holds it. Else another sweep of this box is still
+    at work and its age comes back, {"held_for_s": N}. A lock older than ttl_s belongs to a run that
+    was killed, and is replaced. Raises OSError when no lock can be made at all."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - lock.stat().st_mtime
+            except OSError:
+                continue                        # it went between the two calls: take it
+            if age < ttl_s:
+                return {"held_for_s": int(age)}
+            try:
+                lock.unlink()                   # a killed run's lock: replace it
+            except OSError:
+                return {"held_for_s": int(age), "stale_lock_removable": False}
+            continue
+        try:
+            os.write(fd, ("%d %s\n" % (os.getpid(), _dt.datetime.now().isoformat(timespec="seconds"))).encode())
+        except OSError:
+            pass                                # the file's existence is the lock; its text is for a reader
+        finally:
+            os.close(fd)
+        return None
+    return {"held_for_s": None}
 
 
-def run_lane_s(shadow: bool, sweep_cmd: list[str] | None = None) -> dict:
-    """session-scratch-sweep.py for the BOUND agent: its temp/scratch/<SID>/ entries
-    and the two retired homes, untouched for 7 days, moved to the graveyard
-    (cited ones archived into temp/ first). Under `shadow` it is a dry run whose
-    totals are the soak evidence; armed, it passes --apply. Gated by `shadow`
-    because this lane deletes (guard-5895: the gate matches the risk). A refused
-    --apply (citation or live scan unverified), and every run that measured
-    nothing, records under `skipped`, so the skip-streak detector files when it
-    never clears (the lane G idiom). Never raises."""
+def run_lane_s(cfg: dict, state_path: Path | None = None,
+               sweep_cmd: list[str] | None = None,
+               now: _dt.datetime | None = None) -> dict:
+    """Sweep this machine's session scratch for EVERY agent on it, on this machine's own clock.
+
+    WHY THE MACHINE (owner directive 2026-12-12: "there should be no scratch files left behind
+    (not swept)"). Scratch sits on the box that wrote it, so the sweep's effect is per machine: the
+    shared-clock-over-a-box-local-effect mistake that lanes F and G fix (guard-2585). Until then this
+    lane swept ONE bound agent per tick, only where an operator had put a file in core/logs, and not
+    at all on a tick with no bound agent. Probed over the fleet on 2026-12-12: 5 of 32 machines
+    applied anything, each for one agent, and the dry runs on the others listed about 80 GiB of
+    cited scratch as kept with no archive possible (the old cap was 2 GiB per run). One run now
+    covers every agent dir of the box and reads the citation corpus once.
+
+    THIS LANE DELETES, and unlike lanes A and B it is NOT gated by `shadow` (guard-5895: an arming
+    gate is typed by the risk it gates). `shadow` holds back a deleter that has not soaked. This one
+    has: it dry-ran on 27 machines and applied on the ones armed, and it moves before it deletes. A swept
+    entry sits in core/logs/scratch-graveyard for 7 days (an entry it could not archive, 30) and can
+    be restored until then; a cited one is copied into a box-local archive and verified before it
+    moves. `shadow` ships true on every box, so gating this lane kept 27 machines from ever sweeping.
+    Off-switch: scratch_sweep_interval_hours set to 0.
+
+    ONE STAMP, at the effect's scope: the MACHINE stamp alone, as in lanes F and G. Only a run that
+    did the whole job stamps. A refused or failed run, and a run that left entries unstarted because
+    its time budget ran out, retries at the next tick. `partial` stamps: what it left (in use, or
+    not movable) would be left again by an immediate retry.
+
+    ONE RUN AT A TIME per machine, by a lock file beside the stamps. The stamp is written when a run
+    ENDS, so a second agent's session start a few minutes into a long run would otherwise start a
+    second sweep over the same entries. A lock older than LANE_S_TIMEOUT belongs to a killed run.
+
+    The verdict comes from the exit code and the JSON the sweep prints (0 done, 4 some entry stayed,
+    3 refused). A refused --apply (citation or live scan unverified) and every run that measured
+    nothing record under `skipped`, so the skip-streak detector files when it never clears (the lane
+    G idiom). Never raises."""
+    interval = float(cfg.get("scratch_sweep_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_scratch_sweep")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
     if sweep_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
         # Same chokepoint as lanes D-G (): a test that did not ASK for
         # this lane must never sweep the real scratch.
         return {"verdict": "skipped-under-pytest"}
+    if sweep_cmd is None:
+        sweep_cmd = [sys.executable, str(SCRIPT_DIR / "session-scratch-sweep.py"),
+                     "--all-agents", "--apply", "--format", "json",
+                     "--time-budget-s", str(max(60, LANE_S_TIMEOUT - 300))]
+    lock = msp.parent / LANE_S_LOCK_NAME
     try:
-        if sweep_cmd is None:
-            sweep_cmd = [sys.executable, str(SCRIPT_DIR / "session-scratch-sweep.py"),
-                         "--agent", os.environ.get("MIND_AGENT", ""), "--format", "json",
-                         *(() if shadow else ("--apply",))]
+        holder = _take_lane_s_lock(lock, LANE_S_TIMEOUT)
+    except OSError as exc:                      # a deleter that cannot show it runs alone does not run
+        return _lane_g_unmeasured("lock-error", error=str(exc)[:200])
+    if holder is not None:
+        return {"verdict": "running", "scope": "machine", **holder}
+    try:
         proc = subprocess.run(sweep_cmd, capture_output=True, text=True,
                               timeout=LANE_S_TIMEOUT, cwd=str(PROJECT_ROOT))
     except subprocess.TimeoutExpired:
         return _lane_g_unmeasured("timeout", timeout_s=LANE_S_TIMEOUT)
     except Exception as exc:
         return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
     try:
         doc = json.loads((proc.stdout or "").strip() or "{}")
         meta = doc["meta"]
     except (json.JSONDecodeError, KeyError, TypeError):
         return _lane_g_unmeasured("sweep-error", rc=proc.returncode,
                                   stderr=(proc.stderr or "").strip()[-400:])
-    out = {"dry_run": shadow, "rc": proc.returncode,
+    ap = doc.get("apply") or {}
+    out = {"rc": proc.returncode,
            "totals": {v: {"entries": t.get("entries"), "disk_bytes": t.get("disk_bytes")}
                       for v, t in (doc.get("totals") or {}).items()},
+           "agents": {a: {k: (d.get("apply") or {}).get(k, 0) for k in ("moved", "archived", "not_moved", "deferred")}
+                      for a, d in (doc.get("agents") or {}).items()
+                      if any((d.get("apply") or {}).get(k) for k in ("moved", "not_moved", "deferred"))},
            "citation_control_ok": meta.get("corpus", {}).get("control_ok"),
            "live_scan": meta.get("live", {}).get("available"),
            "archive_ok": meta.get("archive", {}).get("ok"),
-           "graveyard": meta.get("graveyard"), "apply": doc.get("apply")}
+           "graveyard": meta.get("graveyard"), "archive_gc": meta.get("archive_gc"),
+           "apply": {**{k: ap.get(k) for k in ("planned", "moved", "archived", "moved_files",
+                                              "moved_disk_bytes", "unlogged", "deferred")},
+                     "empty_roots_removed": len(ap.get("empty_roots_removed") or []),
+                     "not_moved": (ap.get("not_moved") or [])[:5],
+                     "not_moved_total": len(ap.get("not_moved") or [])} if ap else None}
     if doc.get("refused"):
         out["verdict"], out["skipped"] = "refused", doc["refused"]
     elif proc.returncode == 4:
@@ -1474,6 +1552,14 @@ def run_lane_s(shadow: bool, sweep_cmd: list[str] | None = None) -> dict:
         out["verdict"] = "ok"
     else:
         out["verdict"] = out["skipped"] = "sweep-error"
+    if out["verdict"] in ("ok", "partial") and not ap.get("deferred"):
+        # Same re-read idiom as lanes D, F and G: save_state swallows a failed write.
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+        fresh = load_state(msp)
+        fresh["last_scratch_sweep"] = stamp
+        save_state(msp, fresh)
+        if load_state(msp).get("last_scratch_sweep") != stamp:
+            out["machine_stamp"] = "unwritten"
     return out
 
 
@@ -1885,9 +1971,9 @@ def file_scratch_leak_investigate(reason: str, detail: str) -> dict:
             f"shipped. Triage on {socket.gethostname()}: (1) list the newest files "
             f"in each named dir; (2) find the writer (grep the framework for the "
             f"path shape, check running jobs); (3) route it to temp/scratch/<SID>/ "
-            f"or extend the shared predicate in _path_roots.py. Where lane S is "
-            f"armed for the agent it drains the retired homes after 7 idle days "
-            f"either way; on an unarmed box (the fleet default) nothing removes them."
+            f"or extend the shared predicate in _path_roots.py. Lane S moves what "
+            f"sits in the retired homes aside after 7 idle days, on every box and "
+            f"for every agent, unless scratch_sweep_interval_hours is 0."
         ),
         "priority": "MEDIUM",
         "participants": ["agent"],
@@ -2086,16 +2172,9 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     lane_e = run_lane_e(cfg)
     lane_f = run_lane_f(cfg)
     lane_g = run_lane_g(cfg)
-    if sweep_cmd is None and not agent:
-        # Same reason as lane A: the sweep covers ONE agent's scratch.
-        lane_s = {"verdict": "not-applicable-unbound",
-                  "note": "no bound agent, so no scratch to sweep"}
-    else:
-        armed_here = box_armed("S", agent)
-        lane_s = run_lane_s(shadow and not armed_here, sweep_cmd=sweep_cmd)
-        lane_s["armed_by"] = "box" if armed_here else ("config" if not shadow else None)
+    lane_s = run_lane_s(cfg, sweep_cmd=sweep_cmd)       # the whole machine: bound agent or not
     if not agent:
-        # Same reason as lanes A and S: the sweep covers ONE agent's dirs.
+        # Same reason as lane A: the sweep covers ONE agent's dirs.
         lane_w = {"verdict": "not-applicable-unbound",
                   "note": "no bound agent, so no working-memory temps to sweep"}
     else:
@@ -2194,8 +2273,9 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
               f"this machine's stores NOT all bounded this run", file=sys.stderr)
     # Lane S, on its own channel too. `partial` is normal (an entry in use stays
     # for the next tick); `refused` is carried by its `skipped` key into the
-    # skip-streak detector below; anything else means scratch went unswept.
-    if lane_s.get("verdict") not in ("ok", "partial", "refused", "not-applicable-unbound",
+    # skip-streak detector below; `running` is another sweep of this box still at
+    # work; anything else means scratch went unswept.
+    if lane_s.get("verdict") not in ("ok", "partial", "refused", "disabled", "not-due", "running",
                                      "skipped-under-pytest"):
         print(f"[housekeeping-tick] WARN — lane S verdict={lane_s.get('verdict')}; "
               f"session scratch NOT swept this run", file=sys.stderr)

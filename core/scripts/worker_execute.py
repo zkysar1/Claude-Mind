@@ -1559,6 +1559,9 @@ def git_ref_delivery(produced, agent=None, sid=None) -> "tuple[str, str]":
       "n/a"        no GIT_REF class was named -- nothing to verify
       "verified"   the remote ref equals local HEAD
       "stranded"   the remote ref is ABSENT or does not equal HEAD
+      "misrouted"  origin is not a primary this deployment declares, so the
+                   reducer never reads the ref however it reads here
+                   (git_primary_remote.py, 2026-12-13)
       "unverified" the check could not run (identity unresolved, no remote,
                    git unavailable, network error). Deliberately NOT "verified":
                    an unrunnable check is ignorance, never an all-clear.
@@ -1591,6 +1594,12 @@ def git_ref_delivery(produced, agent=None, sid=None) -> "tuple[str, str]":
         if head.returncode != 0:
             return "unverified", f"git rev-parse HEAD failed: {head.stderr.strip()[:160]}"
         head_sha = head.stdout.strip()
+        prc, pmsg = _origin_primary_check()
+        if prc == 1:
+            return "misrouted", (
+                f"{pmsg}, so {wref} cannot reach it. "
+                f"Affected classes: {', '.join(git_classes)}"
+            )
         remote = _git("ls-remote", "origin", wref)
         if remote.returncode != 0:
             return "unverified", f"git ls-remote failed: {remote.stderr.strip()[:160]}"
@@ -1609,7 +1618,20 @@ def git_ref_delivery(produced, agent=None, sid=None) -> "tuple[str, str]":
             f"{wref} points at {remote_sha[:9]} but local HEAD is {head_sha[:9]}. "
             f"Affected classes: {', '.join(git_classes)}"
         )
-    return "verified", f"{wref} == HEAD {head_sha[:9]}"
+    note = f" (origin not checked against the primary: {pmsg})" if prc == 3 else ""
+    return "verified", f"{wref} == HEAD {head_sha[:9]}{note}"
+
+
+def _origin_primary_check() -> "tuple[int, str]":
+    """git_primary_remote.check() for this deployment's OWN repo: (0|1|3, message).
+    Any other repo (a test fixture) belongs to no deployment: (3, why)."""
+    if Path(PROJECT_ROOT).resolve() != _HERE.parents[1].resolve():
+        return 3, "not this deployment's repo"
+    try:
+        import git_primary_remote
+        return git_primary_remote.check(PROJECT_ROOT)
+    except Exception as exc:  # reported in the verdict detail, never read as a pass
+        return 3, f"primary check failed ({type(exc).__name__})"
 
 
 def stranded_outputs(produced) -> "list[str]":
@@ -3369,6 +3391,16 @@ def _main(argv=None) -> int:
                     "`bash core/scripts/iteration-push.sh --push-worker-ref` and re-check; "
                     "if it still fails, record the stranding in the goal's outcome_note "
                     "and leave the goal in-progress.",
+                    file=sys.stderr,
+                )
+                return 1
+            if verdict == "misrouted":
+                print(f"MISROUTED: {detail}")
+                print(
+                    "This box's origin is a store the reducer never reads, so the work cannot "
+                    "land however often it is pushed. DO NOT report this work unit complete: "
+                    "point origin at the primary that core/config/environments/<ENVIRONMENT_ID>.yaml "
+                    "declares (git_primary_remote), push again, and re-check.",
                     file=sys.stderr,
                 )
                 return 1

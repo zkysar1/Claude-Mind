@@ -687,11 +687,72 @@ def _landed_by_content(repo: Path, ref: str,
 SCAN_BUDGET_S = 40.0
 
 
+def _attribute_dirty_files(repo: Path, dirty_files: List[str],
+                           sids: Optional[set], edit_log: Optional[Path],
+                           since_ts: Optional[float], slack_s: float = 60.0
+                           ) -> tuple[List[str], List[str]]:
+    """Split dirty files into (own, peer) using the edit log ().
+
+    Returns (own, peer) where own is the set of files written by sessions in `sids`,
+    and peer is the set written by other sessions. When attribution data is missing
+    (no sids, no edit log, or no since_ts), returns (dirty_files, []) to preserve
+    fail-open behavior — all files block.
+
+    Mirrors worker_unit_dirty() logic: read the edit log for each file's latest
+    write since the claim, check if the sid matches the unit's sessions.
+    """
+    if not sids or not edit_log or since_ts is None:
+        return (dirty_files, [])  # fail-open: all files block
+    
+    cut = since_ts - slack_s
+    own: List[str] = []
+    peer: List[str] = []
+    
+    # Build latest-writer map from edit log
+    latest: Dict[str, tuple] = {}  # file -> (mtime, sid)
+    # Normalize dirty_files to absolute paths for log matching
+    wanted_abs = {str(repo / rel) for rel in dirty_files}
+    try:
+        with open(edit_log, "rb") as fh:
+            for raw in fh:
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                f, mt, sid = row.get("file"), row.get("mtime"), row.get("sid")
+                if not isinstance(f, str) or isinstance(mt, bool) or not isinstance(mt, (int, float)):
+                    continue
+                f = f.replace("\\", "/")
+                # Match absolute paths from the log against our repo's absolute paths
+                if f in wanted_abs and mt >= cut and mt >= latest.get(f, (cut, ""))[0]:
+                    latest[f] = (mt, sid.strip() if isinstance(sid, str) else "")
+    except OSError:
+        return (dirty_files, [])  # fail-open on log error
+    
+    # Classify each file (map back to relative paths)
+    own: List[str] = []
+    peer: List[str] = []
+    for rel in dirty_files:
+        abs_path = str(repo / rel)
+        sid = latest.get(abs_path, (cut, ""))[1]
+        if sid and sid not in sids:
+            peer.append(rel)
+        else:
+            own.append(rel)
+    
+    return (own, peer)
+
+
 def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                        goal_id: str = "",
                        world_dir: Optional[Path] = None,
                        budget_s: Optional[float] = None,
-                       report: Optional[dict] = None) -> List[dict]:
+                       report: Optional[dict] = None,
+                       sids: Optional[set] = None,
+                       edit_log: Optional[Path] = None,
+                       since_ts: Optional[float] = None) -> List[dict]:
     """The 'built but never connected' probe ( /  class).
 
     For each delivery repo, two ways work can be DONE-looking without having
@@ -776,7 +837,8 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
     probed = 0
     if budget_s <= 0:
         for repo in roots:
-            finding = _scan_one(repo, fresh_hours, goal_id, world_dir)
+            finding = _scan_one(repo, fresh_hours, goal_id, world_dir,
+                               sids=sids, edit_log=edit_log, since_ts=since_ts)
             probed += 1
             if finding is not None:
                 findings.append(finding)
@@ -790,7 +852,8 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                 for repo in roots:
                     if stop.is_set():
                         return
-                    finding = _scan_one(repo, fresh_hours, goal_id, world_dir)
+                    finding = _scan_one(repo, fresh_hours, goal_id, world_dir,
+                                       sids=sids, edit_log=edit_log, since_ts=since_ts)
                     with lock:
                         box["probed"] += 1
                         if finding is not None:
@@ -824,12 +887,16 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
 
 
 def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
-              world_dir: Optional[Path]) -> Optional[dict]:
+              world_dir: Optional[Path],
+              sids: Optional[set] = None,
+              edit_log: Optional[Path] = None,
+              since_ts: Optional[float] = None) -> Optional[dict]:
     """One checkout's finding, or None. The body of the scan loop, moved here
     whole (g-115-14780) and kept in step with it since: the report condition
     carries stale_dirty_tracked (g-115-12811). Fail-open per checkout."""
     try:
-        finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
+        finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir,
+                                  sids=sids, edit_log=edit_log, since_ts=since_ts)
         if finding is not None and (finding["dirty_tracked"]
                                     or finding["stranded_commits"]):
             # One retry after a targeted default-branch refresh, so a
@@ -843,7 +910,8 @@ def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
                  "--quiet", "--no-tags", "--prune"],
                 capture_output=True, text=True, timeout=30,
             )
-            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir)
+            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir,
+                                      sids=sids, edit_log=edit_log, since_ts=since_ts)
         if finding is not None and (finding["dirty_tracked"]
                                     or finding["stale_dirty_tracked"]
                                     or finding["stranded_commits"]
@@ -859,7 +927,10 @@ def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
 
 
 def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
-                    world_dir: Optional[Path] = None) -> Optional[dict]:
+                    world_dir: Optional[Path] = None,
+                    sids: Optional[set] = None,
+                    edit_log: Optional[Path] = None,
+                    since_ts: Optional[float] = None) -> Optional[dict]:
     default_ref = _repo_landing_ref(repo, world_dir)
     if default_ref is None:
         print(f"[uncommitted-gate] {repo}: no origin default ref — skipping",
@@ -1002,10 +1073,18 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
                     if c not in set(blocking) and c not in set(content_free)
                     and c not in landed]
     stale = [c for c in _rev_list(off_default) if c not in set(fresh_off_default)]
+    
+    # WRITER ATTRIBUTION (). Split dirty files into own/peer using the
+    # edit log: only files written by the closing unit's sessions should block.
+    # When attribution data is missing (no sids, no edit log, or no since_ts),
+    # all dirty files block (fail-open, same as before).
+    own_dirty, peer_dirty = _attribute_dirty_files(repo, dirty, sids, edit_log, since_ts)
+    
     return {
         "repo": str(repo),
         "default_ref": default_ref,
-        "dirty_tracked": dirty,
+        "dirty_tracked": own_dirty,  # only own files block
+        "peer_dirty_tracked": peer_dirty,  # reported, not blocking
         "stale_dirty_tracked": stale_dirty,
         "stranded_commits": blocking[:20],
         "stale_stranded_commits": stale[:20],
@@ -1050,7 +1129,10 @@ def _log_override(world_dir: Path, agent_name: str, goal_id: str,
 def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
              world_dir: Optional[Path], agent_name: str = "",
              body_role: Optional[str] = None,
-             scan_budget_s: Optional[float] = None) -> dict:
+             scan_budget_s: Optional[float] = None,
+             sids: Optional[set] = None,
+             edit_log: Optional[Path] = None,
+             since_ts: Optional[float] = None) -> dict:
     """Run the gate. Pure function for the decision; explicit side effect on override.
 
     Args:
@@ -1124,7 +1206,8 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
     scan: dict = {}
     stranded = get_stranded_repos(_delivery_repo_roots(world_dir),
                                   goal_id=goal_id or "", world_dir=world_dir,
-                                  budget_s=scan_budget_s, report=scan)
+                                  budget_s=scan_budget_s, report=scan,
+                                  sids=sids, edit_log=edit_log, since_ts=since_ts)
     stranded_blocks = any(f["dirty_tracked"] or f["stranded_commits"]
                           for f in stranded)
     for f in stranded:

@@ -22,6 +22,8 @@ if _SCRIPTS not in sys.path:
 
 import importlib.util
 
+from git_attributes_block import release_lines  # noqa: E402
+
 _DRIVER_PY = os.path.join(_SCRIPTS, "git-merge-ayoai-ledger.py")
 _spec = importlib.util.spec_from_file_location("git_merge_ayoai_ledger", _DRIVER_PY)
 drv = importlib.util.module_from_spec(_spec)
@@ -566,11 +568,14 @@ def test_live_git_merge_of_an_unregistered_log_both_boxes_appended_converges(tmp
 #
 # agents/*/aspirations-meta.json and agents/*/health/.last-check had no merge
 # driver, so a reducer handover (3c3c921bac) aborted the integrate on exactly
-# those two paths. These tests merge on the repo's OWN .gitattributes instead of
+# those two paths. These tests merge on the RELEASE's own route list instead of
 # a literal copy of the two lines, so deleting a line from it turns them red
-# (guard-1290: a handler unit test cannot see a missing routing line).
+# (guard-1290: a handler unit test cannot see a missing routing line). It is that
+# list, never the root .gitattributes, that every deployment is guaranteed: an
+# install keeps the root file whole, and install-git-hooks.sh writes the release
+# routes beside it, ranked above it ().
 
-_REAL_ATTRIBUTES = Path(_SCRIPTS).parents[1] / ".gitattributes"
+_RELEASE_ATTRIBUTES = "\n".join(release_lines(Path(_SCRIPTS).parents[1])) + "\n"
 _AGENT_COUNTER_LINES = ("agents/*/aspirations-meta.json merge=ayoai-ledger",
                         "agents/*/health/.last-check merge=ayoai-ledger")
 
@@ -615,12 +620,12 @@ def _diverge_files(repo, files):
 @pytest.mark.skipif(subprocess.run(["git", "--version"], capture_output=True).returncode != 0,
                     reason="git not available")
 def test_live_git_merge_agent_counters_selfheal(tmp_path):
-    """ outcome 1, as a REAL merge on the repo's own .gitattributes."""
-    repo = _init_ledger_repo(tmp_path, _REAL_ATTRIBUTES.read_text())
+    """ outcome 1, as a REAL merge on the release's own routes."""
+    repo = _init_ledger_repo(tmp_path, _RELEASE_ATTRIBUTES)
     res = _diverge_files(repo, _agent_counter_files(repo))
 
     assert res.returncode == 0, (
-        f"merge aborted — a routing line is missing from .gitattributes or the "
+        f"merge aborted — a routing line is missing from the release routes or the "
         f"driver was never registered in this temp repo: {res.stdout}{res.stderr}")
     # A wedged path stays in unmerged INDEX state beside a clean-looking
     # working-tree copy, so assert on the index and never on the content.
@@ -641,11 +646,11 @@ def test_live_git_merge_agent_counters_conflict_without_the_routing(tmp_path):
     """Control for the test above: strip exactly the two routing lines and the SAME
     merge aborts with both paths unmerged. Without it a green above could mean git
     resolved the shape unaided, and the test would say nothing about the lines."""
-    attrs = _REAL_ATTRIBUTES.read_text()
+    attrs = _RELEASE_ATTRIBUTES
     stripped = "".join(line for line in attrs.splitlines(keepends=True)
                        if line.strip() not in _AGENT_COUNTER_LINES)
     assert stripped != attrs, (
-        "fixture is void: the routing lines are not in .gitattributes, so there is "
+        "fixture is void: the routing lines are not in the release routes, so there is "
         "nothing to strip (the live-merge test above is the one that reports it)")
     repo = _init_ledger_repo(tmp_path, stripped)
     res = _diverge_files(repo, _agent_counter_files(repo))

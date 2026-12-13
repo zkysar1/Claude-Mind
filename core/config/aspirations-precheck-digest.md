@@ -328,13 +328,11 @@ Two lanes now run, and they ask OPPOSITE questions:
   only, never mutates** — removing the human is a one-way door inside the loop,
   and the field is populated on a minority of goals.
 
-Read `undeclared` as the lane's primary finding, not as noise: 20 of 28
-`[agent, user]` goals never recorded WHAT the user is for, so no grant can
-match them and no sweep can re-derive them. `grants no goal can key to` is the
-mirror finding — a grant row whose scope head avoids the `user_leg_scope`
-vocabulary carries real permission this audit can never apply. Both are
-`.claude/rules/reclaim-routed-work.md` rule 4 (declare invalidations in
-machine-findable terms) pointed at the two tables that must converge.
+Read `undeclared` and `scope-unrecognized` as the lane's findings: no grant can
+match either, and the remedies differ (backfill, or reconcile the vocabulary;
+`core/config/rationale/user-leg-scope-verdict-split.md`). `grants no goal can key
+to` is the mirror. Both are `.claude/rules/reclaim-routed-work.md` rule 4 at the
+two tables that must converge.
 
 DETECTIVE ONLY here — `--apply` stays a deliberate operator action because it
 mutates goals across every agent's queue, not a per-iteration automatic one.
@@ -358,9 +356,11 @@ IF promote plan non-empty:
     Output: "    → run `bash core/scripts/audit-user-to-agent.sh --apply` to promote"
 IF undeclared count > 0:
     Output: "▸ {N} [agent, user] goal(s) never declared a user_leg_scope — they cannot be re-derived until backfilled"
+IF scope-unrecognized count > 0:
+    Output: "▸ {N} [agent, user] goal(s) declare a user_leg_scope outside the vocabulary — reconcile it, do NOT backfill"
 IF grants.unkeyed non-empty:
     Output: "▸ {N} standing grant(s) no goal can key to — reword the scope head to use the user_leg_scope vocabulary"
-IF nothing in any of the four buckets:
+IF nothing in any of the five buckets:
     continue silently to Phase 0.5b.15
 ```
 

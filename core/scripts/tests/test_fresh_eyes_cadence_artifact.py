@@ -15,6 +15,7 @@ import importlib.util
 import re
 import sys
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -145,14 +146,16 @@ def test_completion_post_holds_the_gate(mod, monkeypatch, tmp_path, capsys):
     assert NOT_A_FIRING not in out, out
 
 
+# Rows are builders: a post stamped at import ages while the chunk runs and
+# drifts into or out of the window the test is about ().
 @pytest.mark.parametrize("post", [
-    pytest.param(_post(9.9, author="bravo"), id="another-agent"),
-    pytest.param(_post(9.9, tags=("fresh-eyes-program",)), id="sibling-ritual-tag"),
-    pytest.param(_post(3.0), id="after-the-window"),
-    pytest.param(_post(13.0), id="before-the-lead"),
+    pytest.param(partial(_post, 9.9, author="bravo"), id="another-agent"),
+    pytest.param(partial(_post, 9.9, tags=("fresh-eyes-program",)), id="sibling-ritual-tag"),
+    pytest.param(partial(_post, 3.0), id="after-the-window"),
+    pytest.param(partial(_post, 13.0), id="before-the-lead"),
 ])
 def test_a_post_that_is_not_this_rituals_does_not_count(mod, monkeypatch, tmp_path, post):
-    _wire(monkeypatch, mod, tmp_path, slot_value=_stamp(), board=_span() + [post])
+    _wire(monkeypatch, mod, tmp_path, slot_value=_stamp(), board=_span() + [post()])
     assert mod.main() == 0
 
 
@@ -171,16 +174,16 @@ def test_briefing_written_long_before_the_stamp_does_not_count(mod, monkeypatch,
 
 
 @pytest.mark.parametrize("slot_value, why", [
-    pytest.param(_stamp(hours_ago=1.0), "younger than the window", id="young"),
-    pytest.param(_stamp(hours_ago=24 * 40), "past the lookback", id="old"),
-    pytest.param({"timestamp": "0000-00-00T00:00:00",
-                  "goals_count_at_last_fire": 70, "seeded_for_stagger": True},
+    pytest.param(partial(_stamp, hours_ago=1.0), "younger than the window", id="young"),
+    pytest.param(partial(_stamp, hours_ago=24 * 40), "past the lookback", id="old"),
+    pytest.param(lambda: {"timestamp": "0000-00-00T00:00:00",
+                          "goals_count_at_last_fire": 70, "seeded_for_stagger": True},
                  "a seed claims no firing", id="seed"),
-    pytest.param(_stamp(auto_reconciled=True), "re-stamped from a briefing",
+    pytest.param(partial(_stamp, auto_reconciled=True), "re-stamped from a briefing",
                  id="auto-reconciled"),
 ])
 def test_stamps_that_cannot_be_judged_are_trusted(mod, monkeypatch, tmp_path, slot_value, why):
-    reads, _ = _wire(monkeypatch, mod, tmp_path, slot_value=slot_value, board=None)
+    reads, _ = _wire(monkeypatch, mod, tmp_path, slot_value=slot_value(), board=None)
     assert mod.main() == 1, why
     assert reads == [], why
 
@@ -193,15 +196,15 @@ def test_unreadable_board_trusts_the_stamp(mod, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("board", [
-    pytest.param([_post(15, author="zeta", tags=("status",)),
-                  _post(5, author="zeta", tags=("status",))],
+    pytest.param(lambda: [_post(15, author="zeta", tags=("status",)),
+                          _post(5, author="zeta", tags=("status",))],
                  id="stops-inside-the-window"),
-    pytest.param([_post(0.1, author="zeta", tags=("status",))],
+    pytest.param(lambda: [_post(0.1, author="zeta", tags=("status",))],
                  id="starts-after-the-lead"),
-    pytest.param([], id="empty"),
+    pytest.param(list, id="empty"),
 ])
 def test_a_board_read_that_does_not_span_the_window_proves_nothing(mod, monkeypatch, tmp_path, board):
-    _wire(monkeypatch, mod, tmp_path, slot_value=_stamp(), board=board)
+    _wire(monkeypatch, mod, tmp_path, slot_value=_stamp(), board=board())
     assert mod.main() == 1
 
 

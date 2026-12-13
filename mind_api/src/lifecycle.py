@@ -155,7 +155,17 @@ def write_pid_and_port_atomic(project_root: Path, pid: int, port: int,
     value from a prior daemon). Callers on Windows should pass os.getppid()
     (the py.exe launcher); callers running the daemon foreground in a
     debugger / pytest may pass None.
+
+    g-374-1152 (Hole A): a file published by ANOTHER host whose daemon is still
+    heartbeating is not ours to republish. Without this guard the start path's
+    fall-through (a held foreign pid reads dead here, so is_daemon_alive is
+    False and stale_pair_reason returns None) reaches this write and overwrites
+    the live peer's pid/port/host files — the exact overwrite foreign_host_hold
+    exists to prevent (same invariant clear_runtime_files guards on the exit
+    path). A held pair is left byte-for-byte untouched.
     """
+    if foreign_host_hold(project_root) is not None:
+        return
     _atomic_write_text(port_file(project_root), f"{port}\n")
     if parent_pid is not None and parent_pid > 0:
         _atomic_write_text(parent_pid_file(project_root), f"{parent_pid}\n")
@@ -417,7 +427,8 @@ def stale_pair_reason(project_root: Path) -> Optional[str]:
 
     A HELD foreign marker returns None BEFORE the pid is compared: a second host
     whose start happens to run at the same pid must not take a live peer's files
-    (g-374-606 owns that case). Everything else returns None too, and the caller
+    (g-374-1152 owns that case: the held pair's files are not republished either,
+    see write_pid_and_port_atomic). Everything else returns None too, and the caller
     keeps its pid-only answer. Process identity from /proc is deliberately not a
     third reading: each sealed unit runs in its own PID namespace, so a pid read in
     one unit names nothing about a daemon in another.

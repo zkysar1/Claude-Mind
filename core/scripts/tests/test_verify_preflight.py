@@ -820,7 +820,8 @@ def test_each_gate_is_called_the_way_the_skill_called_it(tmp_path):
     run(h, [a], claim="notes.md contains the plan", evidence="x", source_file=a)
     argv = {n: a_[2:] for n, a_, _ in h.calls}
     assert argv["verify-check-eval.sh"] == ["--goal", "g-1-1", "--all"]
-    assert argv["closure-evidence-gate.py"] == ["--goal", "g-1-1", "--source", "world"]
+    # --reread-call: the pre-flight is where the re-read calls its model ()
+    assert argv["closure-evidence-gate.py"] == ["--goal", "g-1-1", "--source", "world", "--reread-call"]
     assert argv["positive-state-gate.py"] == ["--claim", "notes.md contains the plan", "--evidence", "x"]
     assert argv["q4-provenance-sample.sh"] == ["--goal", "g-1-1", "--artifact", a, "--json",
                                               "--source-file", a]

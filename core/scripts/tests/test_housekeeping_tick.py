@@ -1756,17 +1756,24 @@ def test_lane_g_counts_only_the_records_a_store_really_moved(tmp_path):
     assert out["records_moved"] == 7, "a report that was not applied moved nothing"
 
 
-# ── Lane S: session scratch sweep (one temp home, 2026-11-09) ───────────────
+# ── Lane S: this machine's session scratch (one temp home 2026-11-09; the whole machine 2026-12-12) ──
 
-SCFG = dict(CFG, scratch_leak_window_hours=24)
+SCFG = dict(CFG, scratch_leak_window_hours=24, scratch_sweep_interval_hours=12)
 SWEEP_DOC = {"meta": {"corpus": {"control_ok": True, "files": 10},
                       "live": {"available": True, "source": "proc"},
                       "archive": {"ok": True, "why": None, "cap_gib": 2.0},
                       "graveyard": {"runs": 0, "files": 0, "disk_bytes": 0,
-                                    "errors": 0, "applied": False}},
+                                    "errors": 0, "applied": False},
+                      "archive_gc": {"runs": 0, "files": 0, "disk_bytes": 0,
+                                     "errors": 0, "applied": True}},
              "totals": {"delete": {"entries": 2, "files": 5, "bytes": 50, "disk_bytes": 64},
                         "keep-recent": {"entries": 1, "files": 1, "bytes": 1, "disk_bytes": 4}},
-             "apply": None, "entries": []}
+             "agents": {"alpha": {"apply": {"moved": 2, "archived": 0, "not_moved": 0, "deferred": 0}},
+                        "bravo": {"apply": {"moved": 0, "archived": 0, "not_moved": 0, "deferred": 0}}},
+             "apply": {"planned": 2, "moved": 2, "archived": 0, "moved_files": 5, "moved_disk_bytes": 64,
+                       "unlogged": 0, "deferred": 0, "empty_roots_removed": ["alpha:sid-1"],
+                       "not_moved": [], "run_dirs": ["a", "b"]},
+             "entries": []}
 
 
 def _stub_sweep_doc(doc: dict, rc: int = 0) -> list:
@@ -1775,52 +1782,113 @@ def _stub_sweep_doc(doc: dict, rc: int = 0) -> list:
             f"import json, sys; print(json.dumps({doc!r})); sys.exit({rc})"]
 
 
-def test_lane_s_reports_the_sweep_totals():
-    out = HK.run_lane_s(True, sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
-    assert out["verdict"] == "ok" and out["dry_run"] is True
+def test_lane_s_disabled_when_interval_zero(tmp_path):
+    out = HK.run_lane_s(dict(SCFG, scratch_sweep_interval_hours=0), state_path=tmp_path / "s.json",
+                        sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
+    assert out == {"verdict": "disabled"}
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+
+
+def test_lane_s_reports_the_sweep_and_stamps_the_machine_stamp_only(tmp_path):
+    sp = tmp_path / "s.json"
+    out = HK.run_lane_s(SCFG, state_path=sp, sweep_cmd=_stub_sweep_doc(SWEEP_DOC),
+                        now=dt.datetime(2026, 12, 12, 12, 0, 0))
+    assert out["verdict"] == "ok" and "dry_run" not in out
     assert out["totals"]["delete"] == {"entries": 2, "disk_bytes": 64}
     assert out["citation_control_ok"] is True and out["live_scan"] is True
     assert out["archive_ok"] is True
+    assert out["agents"] == {"alpha": {"moved": 2, "archived": 0, "not_moved": 0, "deferred": 0}}
+    assert out["apply"]["moved"] == 2 and out["apply"]["empty_roots_removed"] == 1
+    assert "run_dirs" not in out["apply"], "a ledger line stays small: the receipts name the run dirs"
     assert "skipped" not in out
+    assert _machine(tmp_path) == {"last_scratch_sweep": "2026-12-12T12:00:00"}
+    assert not sp.exists(), "the box's effect takes the box's stamp, never the binding's"
+    assert not (tmp_path / HK.LANE_S_LOCK_NAME).exists(), "the lock is released when the run ends"
 
 
-def test_lane_s_in_use_entries_are_partial_not_a_skip():
-    out = HK.run_lane_s(False, sweep_cmd=_stub_sweep_doc(dict(SWEEP_DOC, apply={"moved": 1}), rc=4))
+def test_lane_s_is_not_due_inside_the_interval_and_runs_again_after_it(tmp_path):
+    sp = tmp_path / "s.json"
+    t0 = dt.datetime(2026, 12, 12, 12, 0, 0)
+    assert HK.run_lane_s(SCFG, state_path=sp, sweep_cmd=_stub_sweep_doc(SWEEP_DOC), now=t0)["verdict"] == "ok"
+    # Inside the 12 h window the sweep must not start: this command reads as a spawn-error if it does.
+    again = HK.run_lane_s(SCFG, state_path=sp, sweep_cmd=["/no/such/binary-xyz"],
+                          now=t0 + dt.timedelta(hours=11))
+    assert again == {"verdict": "not-due", "scope": "machine", "last": "2026-12-12T12:00:00",
+                     "interval_hours": 12}
+    later = HK.run_lane_s(SCFG, state_path=sp, sweep_cmd=_stub_sweep_doc(SWEEP_DOC),
+                          now=t0 + dt.timedelta(hours=13))
+    assert later["verdict"] == "ok"
+    assert _machine(tmp_path)["last_scratch_sweep"] == "2026-12-13T01:00:00"
+
+
+def test_lane_s_merges_into_the_machine_stamp_the_other_lanes_keep(tmp_path):
+    msp = tmp_path / HK.MACHINE_STATE_NAME
+    msp.write_text(json.dumps({"last_stale_scan": "2026-12-12T01:00:00"}), encoding="utf-8")
+    HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
+    machine = _machine(tmp_path)
+    assert machine["last_stale_scan"] == "2026-12-12T01:00:00"
+    assert "last_scratch_sweep" in machine
+
+
+def test_lane_s_in_use_entries_are_partial_not_a_skip(tmp_path):
+    doc = dict(SWEEP_DOC, apply=dict(SWEEP_DOC["apply"], not_moved=[{"item": "sid/a", "outcome": "in use"}]))
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(doc, rc=4))
     assert out["verdict"] == "partial"
-    assert "skipped" not in out, "an entry in use waits for the next tick; it is not a skip"
+    assert "skipped" not in out, "an entry in use waits for the next sweep; it is not a skip"
+    assert out["apply"]["not_moved"] == [{"item": "sid/a", "outcome": "in use"}]
+    assert out["apply"]["not_moved_total"] == 1
+    assert "last_scratch_sweep" in _machine(tmp_path), "an immediate retry would leave the same entry"
 
 
-def test_lane_s_refused_apply_reads_as_a_skip():
+def test_lane_s_entries_left_unstarted_by_the_time_budget_do_not_stamp(tmp_path):
+    doc = dict(SWEEP_DOC, apply=dict(SWEEP_DOC["apply"], deferred=7))
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(doc, rc=4))
+    assert out["verdict"] == "partial" and out["apply"]["deferred"] == 7
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists(), "the next tick carries on; it does not wait out the interval"
+
+
+def test_lane_s_the_ledger_keeps_only_a_few_unmoved_entries(tmp_path):
+    many = [{"item": "sid/e%d" % i, "outcome": "in use"} for i in range(40)]
+    doc = dict(SWEEP_DOC, apply=dict(SWEEP_DOC["apply"], not_moved=many))
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(doc, rc=4))
+    assert len(out["apply"]["not_moved"]) == 5 and out["apply"]["not_moved_total"] == 40
+
+
+def test_lane_s_refused_apply_reads_as_a_skip_and_does_not_stamp(tmp_path):
     why = "the citation scan could not be verified (control token not found)"
-    out = HK.run_lane_s(False, sweep_cmd=_stub_sweep_doc(dict(SWEEP_DOC, refused=why), rc=3))
-    assert out["verdict"] == "refused"
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json",
+                        sweep_cmd=_stub_sweep_doc(dict(SWEEP_DOC, apply=None, refused=why), rc=3))
+    assert out["verdict"] == "refused" and out["apply"] is None
     assert HK._skip_reasons({"lane_s": out}) == {("lane_s", "skipped"): why}
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
 
 
 @pytest.mark.parametrize("shape", ["timeout", "spawn-error", "sweep-error"])
-def test_lane_s_a_run_that_measured_nothing_reads_as_a_skip(monkeypatch, shape):
+def test_lane_s_a_run_that_measured_nothing_reads_as_a_skip_and_frees_the_lock(tmp_path, monkeypatch, shape):
     cmds = {"timeout": [sys.executable, "-c", "import time; time.sleep(20)"],
             "spawn-error": ["/no/such/binary-xyz"],
             "sweep-error": [sys.executable, "-c", "print('not json')"]}
     monkeypatch.setattr(HK, "LANE_S_TIMEOUT", 1)
-    out = HK.run_lane_s(True, sweep_cmd=cmds[shape])
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=cmds[shape])
     assert out["verdict"] == shape
     assert HK._skip_reasons({"lane_s": out}) == {("lane_s", "skipped"): shape}
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+    assert not (tmp_path / HK.LANE_S_LOCK_NAME).exists(), "a failed run must not hold the lock"
 
 
-def test_lane_s_a_failed_exit_with_a_document_is_still_a_sweep_error():
-    out = HK.run_lane_s(True, sweep_cmd=_stub_sweep_doc(SWEEP_DOC, rc=1))
+def test_lane_s_a_failed_exit_with_a_document_is_still_a_sweep_error(tmp_path):
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(SWEEP_DOC, rc=1))
     assert out["verdict"] == out["skipped"] == "sweep-error"
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
 
 
-def test_lane_s_refuses_the_real_sweep_under_pytest(monkeypatch):
+def test_lane_s_refuses_the_real_sweep_under_pytest(tmp_path, monkeypatch):
     """PYTEST_CURRENT_TEST pinned, not inherited (guard-4522)."""
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "pinned::test (call)")
-    assert HK.run_lane_s(False) == {"verdict": "skipped-under-pytest"}
+    assert HK.run_lane_s(SCFG, state_path=tmp_path / "s.json") == {"verdict": "skipped-under-pytest"}
 
 
-@pytest.mark.parametrize("shadow, applies", [(True, False), (False, True)])
-def test_lane_s_default_command_applies_only_when_armed(tmp_path, monkeypatch, shadow, applies):
+def test_lane_s_default_command_sweeps_every_agent_and_applies(tmp_path, monkeypatch):
     argv_file = tmp_path / "argv.json"
     (tmp_path / "session-scratch-sweep.py").write_text(
         "import json, sys\n"
@@ -1828,74 +1896,107 @@ def test_lane_s_default_command_applies_only_when_armed(tmp_path, monkeypatch, s
         f"print(json.dumps({SWEEP_DOC!r}))\n", encoding="utf-8")
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(HK, "SCRIPT_DIR", tmp_path)
-    monkeypatch.setenv("MIND_AGENT", "testagent")
-    out = HK.run_lane_s(shadow)
+    monkeypatch.delenv("MIND_AGENT", raising=False)        # a tick with no bound agent sweeps the machine all the same
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json")
     argv = json.loads(argv_file.read_text(encoding="utf-8"))
-    assert argv[:4] == ["--agent", "testagent", "--format", "json"]
-    assert ("--apply" in argv) is applies
+    assert argv[:4] == ["--all-agents", "--apply", "--format", "json"] and "--agent" not in argv
+    assert argv[argv.index("--time-budget-s") + 1] == str(max(60, HK.LANE_S_TIMEOUT - 300))
     assert out["verdict"] == "ok"
 
 
-@pytest.mark.parametrize("body, lane, agent, armed", [
-    ({"armed": {"S": ["alpha"]}}, "S", "alpha", True),
-    ({"armed": {"S": ["alpha"]}}, "S", "bravo", False),
-    ({"armed": {"S": ["alpha"]}}, "A", "alpha", False),
-    ({"armed": {"S": ["*"]}}, "S", "bravo", True),
-    ({"armed": {"S": ["*"]}}, "S", None, False),
-    ({"armed": {"S": ["alpha"]}}, "S", "", False),
-    ({"armed": {"S": "alphabet"}}, "S", "alpha", False),
-    ({}, "S", "alpha", False),
-    (["not", "a", "dict"], "S", "alpha", False),
-])
-def test_box_armed_names_the_lane_and_the_agent(tmp_path, body, lane, agent, armed):
-    p = tmp_path / "armed.json"
-    p.write_text(json.dumps(body), encoding="utf-8")
-    assert HK.box_armed(lane, agent, path=p) is armed
+def test_lane_s_reports_a_stamp_that_did_not_land(tmp_path, monkeypatch):
+    """save_state swallows a failed write: an unlanded stamp re-runs the sweep every tick."""
+    monkeypatch.setattr(HK, "save_state", lambda *a, **k: None)
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
+    assert out["verdict"] == "ok" and out["machine_stamp"] == "unwritten"
 
 
-def test_box_armed_missing_or_garbage_file_arms_nothing(tmp_path):
-    assert HK.box_armed("S", "alpha", path=tmp_path / "absent.json") is False
-    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
-    assert HK.box_armed("S", "alpha", path=tmp_path / "bad.json") is False
+def test_last_scratch_sweep_has_exactly_one_writer():
+    """The performer is the sole writer (guard-155): only run_lane_s stamps the key."""
+    import inspect
+    import re
+    pat = re.compile(r'^(?!\s*#).*?(\w+)\["last_scratch_sweep"\]\s*=(?!=)', re.M)
+    whole = pat.findall((SCRIPT_DIR / "housekeeping-tick.py").read_text(encoding="utf-8"))
+    in_lane = pat.findall(inspect.getsource(HK.run_lane_s))
+    assert whole == in_lane == ["fresh"], f"got {whole} / {in_lane}"
 
 
-def _lane_s_run(tmp_path, monkeypatch, agent, cfg=None, armed_for=()):
-    """One do_run with lanes A-C canned. Returns (record, the `shadow` lane S got)."""
+def test_take_lane_s_lock_is_exclusive(tmp_path):
+    lock = tmp_path / "l.lock"
+    assert HK._take_lane_s_lock(lock, 60) is None
+    held = HK._take_lane_s_lock(lock, 60)
+    assert held is not None and held["held_for_s"] >= 0 and lock.exists()
+
+
+def test_lane_s_does_not_start_while_another_sweep_of_the_machine_runs(tmp_path):
+    lock = tmp_path / HK.LANE_S_LOCK_NAME
+    lock.write_text("123 2026-12-12T11:59:00\n", encoding="utf-8")
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=["/no/such/binary-xyz"])
+    assert out["verdict"] == "running" and out["scope"] == "machine" and "skipped" not in out
+    assert lock.exists(), "the run that holds the lock keeps it"
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+
+
+def test_lane_s_replaces_the_lock_of_a_run_that_was_killed(tmp_path):
+    lock = tmp_path / HK.LANE_S_LOCK_NAME
+    lock.write_text("123 2026-12-12T00:00:00\n", encoding="utf-8")
+    old = time.time() - (HK.LANE_S_TIMEOUT + 60)
+    os.utime(lock, (old, old))
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=_stub_sweep_doc(SWEEP_DOC))
+    assert out["verdict"] == "ok"
+    assert not lock.exists()
+
+
+def test_lane_s_a_lock_it_cannot_make_means_no_sweep(tmp_path, monkeypatch):
+    def boom(lock, ttl_s):
+        raise PermissionError("read-only logs dir")
+    monkeypatch.setattr(HK, "_take_lane_s_lock", boom)
+    out = HK.run_lane_s(SCFG, state_path=tmp_path / "s.json", sweep_cmd=["/no/such/binary-xyz"])
+    assert out["verdict"] == out["skipped"] == "lock-error"
+
+
+def _lane_s_run(tmp_path, monkeypatch, agent, cfg=None):
+    """One do_run with lanes A-C canned. Returns (record, the cfgs lane S was handed)."""
     _canned_lanes(monkeypatch, {"verdict": "ok"})
     if agent is None:
         monkeypatch.delenv("MIND_AGENT", raising=False)
     else:
         monkeypatch.setenv("MIND_AGENT", agent)
     got = []
-    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: (
-        got.append(shadow), {"verdict": "ok"})[1])
-    monkeypatch.setattr(HK, "box_armed",
-                        lambda lane, a, path=None: lane == "S" and a in armed_for)
+    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: (
+        got.append(cfg), {"verdict": "ok"})[1])
     rec = HK.do_run(dict(cfg or SCFG), "test", log_path=tmp_path / "log.jsonl")
     return rec, got
 
 
-def test_do_run_lane_s_unbound_is_not_applicable(tmp_path, monkeypatch):
+def test_do_run_lane_s_runs_on_a_tick_with_no_bound_agent(tmp_path, monkeypatch):
     rec, got = _lane_s_run(tmp_path, monkeypatch, agent=None)
-    assert got == [], "no bound agent means no scratch of its own to sweep"
-    assert rec["lane_s"]["verdict"] == "not-applicable-unbound"
+    assert len(got) == 1, "the sweep covers the machine, so the tick's binding does not matter"
+    assert rec["lane_s"] == {"verdict": "ok"}
 
 
-def test_do_run_lane_s_box_arming_covers_only_the_named_agent(tmp_path, monkeypatch):
-    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="alpha", armed_for=("alpha",))
-    assert got == [False] and rec["lane_s"]["armed_by"] == "box"
-    assert rec["mode"] == "shadow", "box arming covers lane S only, never lane A"
+def test_do_run_lane_s_is_not_held_back_by_shadow(tmp_path, monkeypatch):
+    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="alpha")
+    assert rec["mode"] == "shadow", "shadow still holds back lanes A and B"
+    assert len(got) == 1 and got[0]["scratch_sweep_interval_hours"] == 12
 
 
-def test_do_run_lane_s_stays_a_dry_run_for_an_agent_the_box_did_not_arm(tmp_path, monkeypatch):
-    # Negative control for the test above: same box file, another agent.
-    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="bravo", armed_for=("alpha",))
-    assert got == [True] and rec["lane_s"]["armed_by"] is None
+@pytest.mark.parametrize("verdict, warns", [
+    ("ok", False), ("partial", False), ("refused", False), ("disabled", False), ("not-due", False),
+    ("running", False), ("skipped-under-pytest", False),
+    ("sweep-error", True), ("timeout", True), ("spawn-error", True), ("lock-error", True)])
+def test_do_run_lane_s_warns_only_when_scratch_went_unswept(tmp_path, monkeypatch, capsys, verdict, warns):
+    _canned_lanes(monkeypatch, {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": verdict})
+    HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl")
+    assert ("lane S verdict=" in capsys.readouterr().err) is warns
 
 
-def test_do_run_lane_s_armed_by_config(tmp_path, monkeypatch):
-    rec, got = _lane_s_run(tmp_path, monkeypatch, agent="bravo", cfg=dict(SCFG, shadow=False))
-    assert got == [False] and rec["lane_s"]["armed_by"] == "config"
+def test_the_shipped_config_turns_lane_s_on():
+    cfg = HK.load_config()
+    assert cfg is not None
+    assert cfg["scratch_sweep_interval_hours"] > 0, "lane S must run on a box that ships this config"
+    assert HK.DEFAULTS["scratch_sweep_interval_hours"] > 0, "a box whose config lags still sweeps"
 
 
 # ── Lane L: scratch leak census ─────────────────────────────────────────────
@@ -1977,7 +2078,7 @@ def test_lane_l_refuses_the_real_tree_under_pytest(tmp_path, monkeypatch):
 
 def _lane_l_run(tmp_path, monkeypatch, lane_l):
     _canned_lanes(monkeypatch, {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
     monkeypatch.setattr(HK, "run_lane_l", lambda cfg, root: lane_l)
     filed = []
     rec = HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl",
@@ -2028,7 +2129,7 @@ _LANE_M_FLAGGED = {
 
 def _lane_m_run(tmp_path, monkeypatch, lane_m):
     _canned_lanes(monkeypatch, {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
     monkeypatch.setattr(HK, "run_lane_m", lambda cfg: lane_m)
     filed = []
     rec = HK.do_run(dict(SCFG), "test", log_path=tmp_path / "log.jsonl",
@@ -2113,7 +2214,7 @@ def _tick_on(box, lane_m, tmp_path, monkeypatch):
     """One do_run on the named box that reads lane_m, filing through the real filers."""
     monkeypatch.setattr(HK.socket, "gethostname", lambda: box)
     _canned_lanes(monkeypatch, {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
     monkeypatch.setattr(HK, "run_lane_m", lambda cfg: lane_m)
     return HK.do_run(dict(SCFG), "test", log_path=tmp_path / f"{box}.jsonl")
 
@@ -2329,7 +2430,7 @@ def test_lane_t_git_helper_counts_tracked_files():
 
 def test_do_run_carries_lane_t_on_its_own_channel(tmp_path, monkeypatch, capsys):
     _canned_lanes(monkeypatch, {"verdict": "ok"})
-    monkeypatch.setattr(HK, "run_lane_s", lambda shadow, sweep_cmd=None: {"verdict": "ok"})
+    monkeypatch.setattr(HK, "run_lane_s", lambda cfg, sweep_cmd=None: {"verdict": "ok"})
     lane_t = {"verdict": "partial", "removed": [],
               "failed": [{"name": "_x", "stage": "verify", "error": "e"}]}
     monkeypatch.setattr(HK, "run_lane_t", lambda cfg: lane_t)

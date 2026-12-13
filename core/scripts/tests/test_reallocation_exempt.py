@@ -176,6 +176,43 @@ def test_owner_scoped_matcher_does_not_fire_on_goals_merely_mentioning_drain():
         {"title": "Maintain: drain 12 accumulated temp/ working docs"}) is True
 
 
+def test_grooming_copies_are_owner_scoped_by_origin_and_title():
+    """. The per-agent candidate-grooming copies (..180)
+    carry the sweep's origin_signal prefix and title template; a peer run grooms
+    the PEER's candidates, spends the peer's promote budget and stamps the OWNER's
+    streak, so they are owner-scoped like /drain-temp. Both signals are anchored
+    (prefix, not substring): the fix's OWN maintain goal — whose origin_signal and
+    title MENTION grooming copies — must not match, or the recogniser would strand
+    the very fix that removes the defect."""
+    for agent in ("alpha", "bravo", "echo", "foxtrot", "zeta"):
+        assert is_owner_scoped_goal({
+            "title": f"Recurring: candidate grooming sweep, {agent} (one ledgered "
+                     f"verdict per candidate in this agent's bite)",
+            "origin_signal": f"recurring_cadence:candidate-grooming-sweep-{agent}",
+            "intended_agent": agent,
+        }) is True
+    # Each signal alone catches the copy (a rename of either must not slip it).
+    assert is_owner_scoped_goal({
+        "title": "Recurring: candidate grooming sweep, zeta (one ledgered verdict "
+                 "per candidate in this agent's bite)",
+        "origin_signal": "maintain:something-else",
+    }) is True
+    assert is_owner_scoped_goal({
+        "title": "some renamed thing",
+        "origin_signal": "recurring_cadence:candidate-grooming-sweep-zeta",
+    }) is True
+    # Negative controls: the fix's own goal, and an ordinary recurring goal.
+    assert is_owner_scoped_goal({
+        "title": "Fix: the overdue-recurring reallocation door treats the "
+                 "per-agent grooming copies g-353-176..180 as owner-scoped",
+        "origin_signal": "maintain:reallocation-door-grooming-copies-owner-scoped",
+    }) is False
+    assert is_owner_scoped_goal({
+        "title": "Fix: an unrelated recurring door",
+        "origin_signal": "maintain:other-door",
+    }) is False
+
+
 def test_confirm_decides_and_age_only_nominates():
     """A stale `last_active` NOMINATES an agent; only `confirm` may promote it.
     This is the seam that keeps a broken heartbeat writer from being read as a

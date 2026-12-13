@@ -258,6 +258,46 @@ class S3Archiver:
         return f"s3://{self.bucket}/{key}"
 
 
+class NoArchiver:
+    """No remote copy: the owner's backup rules of 2026-12-12 (g-353-13713).
+
+    "Old versions of files are kept for 3 days" and are not copied up to the cloud
+    any more, so a payload past the retention window (metadata_only_after_days) is
+    deleted from the box with no archive. archive() and verify() copy and check
+    nothing. The receipt naming what was deleted is written BOX-LOCAL (never into
+    the store it describes), and only the newest RECEIPTS_KEPT are kept.
+    """
+
+    RECEIPTS_KEPT = 60
+
+    def __init__(self, root):
+        self.root = Path(root)
+
+    def archive(self, items, run_ctx):
+        return {"archived": [it["hash_id"] for it in items], "failed": []}
+
+    def verify(self, items, run_ctx):
+        return {"verified": [it["hash_id"] for it in items], "missing": []}
+
+    def write_receipt(self, receipt, run_ctx):
+        receipt = dict(receipt)
+        receipt["archive"] = ("none: the owner's rule of 2026-12-12 keeps old file "
+                              "versions a few days on the box and copies them nowhere "
+                              "(g-353-13713)")
+        receipt["restore_instructions"] = (
+            "Nothing to restore from: no copy was made. The enumeration above records "
+            "what was deleted.")
+        self.root.mkdir(parents=True, exist_ok=True)
+        dest = self.root / f"{run_ctx['box_id']}-{run_ctx['run_id']}.json"
+        dest.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+        # Never the receipt just written, whatever the clocks say.
+        old = sorted((p for p in self.root.glob("*.json") if p != dest),
+                     key=lambda p: p.stat().st_mtime)
+        for p in old[:max(0, len(old) - (self.RECEIPTS_KEPT - 1))]:
+            p.unlink()
+        return str(dest)
+
+
 # ---------------------------------------------------------------------------
 # Receipt
 # ---------------------------------------------------------------------------
@@ -536,6 +576,10 @@ def load_config():
 
 def _make_archiver(cfg, args, env_root=None):
     kind = args.archiver or cfg["archiver"]
+    if kind == "none":
+        return NoArchiver(os.environ.get("HISTORY_VACUUM_RECEIPT_DIR")
+                          or Path(__file__).resolve().parent.parent / "logs"
+                          / "history-vacuum-receipts")
     if kind == "local":
         root = args.local_graveyard_dir or os.environ.get(
             "HISTORY_GRAVEYARD_DIR")
@@ -543,7 +587,8 @@ def _make_archiver(cfg, args, env_root=None):
             raise SystemExit(
                 "archiver=local requires --local-graveyard-dir or "
                 "HISTORY_GRAVEYARD_DIR (Decision 3: local archive is test/dev "
-                "only — production MUST use archiver=s3)")
+                "only — production uses archiver=none since the owner's rule of "
+                "2026-12-12, or s3)")
         return LocalDirArchiver(root)
     bucket = args.graveyard_bucket or cfg["graveyard_bucket"]
     if not bucket:
@@ -593,7 +638,7 @@ def main():
                    action="store_false",
                    help="override config: skip the legacy-dir drain")
     p.add_argument("--metadata-only-after-days", type=int, default=None)
-    p.add_argument("--archiver", choices=["s3", "local"], default=None)
+    p.add_argument("--archiver", choices=["s3", "local", "none"], default=None)
     p.add_argument("--local-graveyard-dir", default=None)
     p.add_argument("--graveyard-bucket", default=None)
     p.add_argument("--graveyard-prefix", default=None)

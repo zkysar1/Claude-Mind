@@ -318,11 +318,16 @@ def test_undeclared_leg_is_named_as_the_finding():
     assert "commit" in v["valid_scopes"]
 
 
-def test_scope_outside_the_canonical_set_is_undeclared():
+def test_scope_outside_the_canonical_set_is_scope_unrecognized():
+    """The leg IS written down, in words the grants table cannot key to, so the
+    verdict must not say it was never declared: its remedy is the opposite of
+    `undeclared`'s (reconcile the vocabulary, do not backfill)."""
     grants = {"by_scope": {"commit": ["grant-001"]}, "unkeyed": [], "error": None}
     v = MOD._assess_user_leg(
         _cand(_goal("g-1", ["agent", "user"], scope="vibes")), grants)
-    assert v["verdict"] == "undeclared"
+    assert v["verdict"] == "scope-unrecognized"
+    assert "'vibes'" in v["reason"] and "aspirations-update-goal.sh" not in v["reason"]
+    assert "commit" in v["valid_scopes"]
 
 
 def test_deliberate_routing_outranks_a_covering_grant():
@@ -383,6 +388,22 @@ def test_json_mode_stdout_is_parseable(monkeypatch, tmp_path):
     assert isinstance(doc["promote_lane"]["reclassified"], list)
     assert isinstance(doc["drop_lane"]["verdicts"], list)
     assert isinstance(doc["grants"]["unkeyed"], list)
+
+
+def test_report_names_the_blank_and_the_unrecognized_populations_apart(monkeypatch, tmp_path):
+    """One label for both read "cannot be re-derived until backfilled" over goals that
+    were already declared, and a reader re-declared them: the split's measured origin."""
+    goals = [_cand(_goal("g-blank", ["agent", "user"])),
+             _cand(_goal("g-word", ["agent", "user"], scope="vibes"))]
+    grants = {"by_scope": {}, "unkeyed": [], "error": None}
+    rc, out = _run_main(monkeypatch, tmp_path, goals, grants, ["--output", "json"])
+    assert rc == 0
+    assert json.loads(out)["drop_lane"]["counts"] == {"scope-unrecognized": 1, "undeclared": 1}
+    rc, text = _run_main(monkeypatch, tmp_path, goals, grants, [])
+    blank_block = text.split("UNDECLARED user leg")[1].split("\n\n")[0]
+    word_block = text.split("SCOPE UNRECOGNIZED")[1].split("\n\n")[0]
+    assert "g-blank" in blank_block and "g-word" not in blank_block
+    assert "g-word" in word_block and "g-blank" not in word_block
 
 
 def test_empty_promote_lane_still_reports_the_drop_lane(monkeypatch, tmp_path):
@@ -552,6 +573,17 @@ def test_keep_and_undeclared_are_never_suppressed(tmp_path):
                 {"goal_id": "g-12", "verdict": "undeclared", "reason": "o"}]
     assert MOD._apply_refusals(verdicts, MOD._load_refusal_ledger(tmp_path)) == 0
     assert [v["verdict"] for v in verdicts] == ["keep", "undeclared"]
+
+
+def test_scope_unrecognized_is_never_suppressed_by_a_prior_refusal(tmp_path):
+    # _ACTIONABLE_VERDICTS is an ALLOW-list, so a verdict added later defaults to
+    # never-suppressed; a deny-list would have swallowed this one silently the
+    # moment it was added (a predicate narrower than the population it must cover).
+    _ledger(tmp_path, [{"goal_id": "g-14", "run_date": "d", "verdict": "keep",
+                        "reason": "r"}])
+    verdicts = [{"goal_id": "g-14", "verdict": "scope-unrecognized", "reason": "o"}]
+    assert MOD._apply_refusals(verdicts, MOD._load_refusal_ledger(tmp_path)) == 0
+    assert verdicts[0]["verdict"] == "scope-unrecognized"
 
 
 def test_a_corrected_reason_supersedes_the_original(tmp_path):
@@ -755,7 +787,8 @@ def test_one_user_leg_never_matches_a_union_of_two_grants(tmp_path, compound):
         assert (half["verdict"], half["grants"]) == ("grant-covered", [gid])
     whole = MOD._assess_user_leg(
         _cand(_goal("g-2", ["agent", "user"], scope=compound)), grants)
-    assert whole["verdict"] == "undeclared"
+    assert whole["verdict"] == "scope-unrecognized"
+    assert whole["verdict"] not in ("grant-covered", "grant-qualified")
     assert "grants" not in whole
 
 

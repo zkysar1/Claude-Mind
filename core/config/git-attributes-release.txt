@@ -1,0 +1,39 @@
+# Release-owned git attribute routes (g-360-37).
+#
+# A deployment keeps its own root .gitattributes, and an install never overwrites it, so a route
+# the release adds later never reaches it: the release's merge drivers then see no routing and the
+# tests that read the routing go red on a deployment that did nothing wrong. These routes travel
+# with the release instead. core/scripts/install-git-hooks.sh writes them, at every session start,
+# into a marked block of .git/info/attributes through core/scripts/git_attributes_block.py. That
+# file is per-clone git state, like the merge-driver registration beside it, and git ranks it above
+# the root .gitattributes, so a route here is the one that holds.
+#
+# Format: .gitattributes lines, patterns relative to the repository root. Routes that depend on
+# where a deployment keeps its world are not listed here; the module derives them from the world path.
+# The drivers named here are registered by install-git-hooks.sh. Keep this file domain-free.
+
+# Line-append-safe ledgers (zero deleted lines in their history): both sides' lines are kept.
+agents/*/skill-invocations.jsonl merge=union
+agents/*/health/*.jsonl merge=union
+
+# Read-modify-write ledgers: the record-aware driver. Union would resurrect pruned and edited records.
+agents/*/experience.jsonl merge=ayoai-ledger
+agents/*/experience-archive.jsonl merge=ayoai-ledger
+agents/*/experience-meta.json merge=ayoai-ledger
+agents/*/changelog.jsonl merge=ayoai-ledger
+agents/*/journal.jsonl merge=ayoai-ledger
+agents/*/aspirations.jsonl merge=ayoai-ledger
+
+# The agent queue is checked out with LF on every box: the own-cloud cache compares the copy with
+# the store byte for byte, so CRLF makes identical records read as both-diverged.
+agents/*/aspirations.jsonl text eol=lf
+
+# Counters that two loops rewrite.
+agents/*/aspirations-meta.json merge=ayoai-ledger
+agents/*/health/.last-check merge=ayoai-ledger
+
+# The narrative daily journal: section-level union.
+agents/*/journal/**/*.md merge=ayoai-journal-md
+
+# The append-only check ledger of /verify-learning: concurrent appends keep both sides verbatim.
+core/config/verify-learning-checks.jsonl merge=ayoai-append-ledger

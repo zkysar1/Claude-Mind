@@ -133,6 +133,22 @@ if [ "$_CUR_APPEND_LEDGER_DRIVER" != "$_APPEND_LEDGER_DRIVER" ]; then
     fi
 fi
 
+# Release-owned attribute routes (). The root .gitattributes is a file a deployment
+# keeps whole at install, so a route the release adds later never reaches it, and the drivers
+# registered above then sit unrouted on that clone. The routes travel in
+# core/config/git-attributes-release.txt instead, and git_attributes_block.py writes them, plus the
+# readings route of a world kept inside this repository, into a marked block of
+# .git/info/attributes: per-clone like the registrations above, ranked by git over .gitattributes.
+# It runs BEFORE the drift check below, so that check reads the routing this clone will really use.
+# Idempotent (writes only on change) + fail-open (a hiccup must not block session start).
+if [ -f core/scripts/git_attributes_block.py ]; then
+    case "$(uname -s 2>/dev/null || echo unknown)" in
+        MINGW*|MSYS*|CYGWIN*) _ATTR_PY="py -3" ;;
+        *)                    _ATTR_PY="python3" ;;
+    esac
+    timeout 20 $_ATTR_PY core/scripts/git_attributes_block.py >&2 2>&1 || true
+fi
+
 # REGISTERING THE DRIVER IS NOT THE SAME AS THE DRIVER BEING USED ().
 # Everything above writes .git/config. But .git/info/attributes -- per-clone and
 # UNTRACKED, so invisible to git status, ls-files and every review -- OUTRANKS

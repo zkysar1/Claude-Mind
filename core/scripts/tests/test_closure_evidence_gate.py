@@ -661,6 +661,93 @@ def test_a_met_row_or_an_agent_leg_close_past_the_declared_outcomes_stays_a_warn
                  )["decision"] == "noop"
 
 
+# ─── the surviving gap: the close passes, the carrier is never told () ──
+#
+# Measured 2026-12-11 by this goal's step 15.2 (scratch replay-g391-116-current.json):
+# the  stored VOID CLOSE passes evaluate() on current code — ONE declared
+# outcome, row 1 MET, row 2 NOT MET deferring to live  — with only the warning
+# 'row(s) [2] match no outcome (1 in outcomes)'. The close is honest about the gap;
+# what nobody writes is the carrier's deferred_outcomes entry, so the carrier owes
+# nothing at its own close and the residual stays owned in prose only (guard-7753).
+# The census behind the fix's posture (scratch/census-defer-entries.json): 550
+# completed closes, 30 carry a deferring row, 54 of 69 carrier pairs hold NO entry —
+# the entry is never written in practice, so the fix writes it on the close path
+# (append form, under the carrier's lock) instead of widening the refusal surface.
+# owed_deferrals() is the enumeration the close path runs; the tests below pin the
+# gap it closes and the entries it owes.
+
+G391_116 = {"id": "g-391-116", "verification": {"outcomes": [
+    "A PEARL_RECALL=1 launch flag renders -Dayoai.perception.recall.enabled=true into "
+    "JAVA_TOOL_OPTIONS at every provision site, and a live DEV launch reads the property "
+    "back."]}}
+G391_116_NOTE = (  # the stored VOID CLOSE's outcome table, verbatim (guard-920) bar its instance id
+    "OUTCOME 1: MET — the recall JVM property is rendered at BOTH JAVA_TOOL_OPTIONS "
+    "printf sites of provision-env.sh, armed by PEARL_RECALL in 1/true/yes/on "
+    "(case-insensitive); unset and 0/false/no/off render an unchanged line. Source: "
+    "git show 23a67322 ops/mind-sidecar/provision-env.sh (RECALL_PROPS blocks ~L1571 "
+    "and ~L6324); test_render_assertions.py test_pearl_recall_arming GREEN 73 passed "
+    "0 failed; lifecycle recall test 22 passed 0 failed.\n\n"
+    "OUTCOME 2: NOT MET — a live DEV launch read-back of JAVA_TOOL_OPTIONS was not "
+    "performed; the operator box has no provision-env.sh checkout and the launch chain "
+    "provisions from the deployed-repo EFS artifact, so no live leg can exercise an "
+    "unmerged branch. Source: efs-ssh.sh probe of the operator instance (reachable; find "
+    "/opt /home /srv /usr/local /root for provision-env.sh returned zero hits). "
+    "Deferred to g-391-79 (this goal's own unblock target), whose capped leg arms "
+    "PEARL_RECALL on the capped instance and reads the property back.\n\n"
+    "Auto-signed: alpha worker Body 9f20abc7, hostname zc-04.")
+
+
+def test_the_deferring_close_passes_and_the_carrier_is_never_told():
+    """The gap itself, pinned: the  and  replays pass evaluate() on
+    current code. The gap's MECHANICS (the row's liveness is checked, but nothing on
+    the pass path writes the carrier's entry) are pinned here; the enumeration that
+    closes the gap (owed_deferrals, g-378-18070) is pinned by the test below."""
+    look = _status({"g-391-79": "pending"})
+    r = _eval(G391_116_NOTE, goal=G391_116, carrier_status=look)
+    assert r["decision"] == "pass" and r["problems"] == []
+    assert r["warnings"] == ["row(s) [2] match no outcome (1 in outcomes)"]
+    assert look.calls == ["g-391-79"]  # liveness checked, entry not written: the gap
+    # The  replay's deferred control passes the same way (its row defers to a
+    # live carrier), so the surviving gap is not the row past the table — it is the
+    # missing entry on the carrier.
+    ok = _eval(G382_59_FIXED, goal=G382_59, carrier_status=_status({"g-382-111": "pending"}))
+    assert (ok["decision"], ok["problems"]) == ("pass", [])
+    # evaluate() writes nothing and its result carries no entry: the pass path
+    # never writes the carrier's entry. owed_deferrals () enumerates
+    # what the close path owes; the wiring that writes it lives at the write path.
+    assert "deferred_outcomes" not in r
+
+
+def test_the_close_path_owes_one_entry_per_deferring_row_and_the_carrier_then_answers():
+    """After the fix (): owed_deferrals() enumerates the append-form entries
+    the close path writes, one per NOT MET row that defers, and once written the carrier
+    holds an UNADDRESSED entry — its own close is then refused by the carrier-side gate
+    until its closer answers. The existing passing controls keep passing."""
+    from gates.closure_evidence import owed_deferrals  # exists only after the fix
+    from gates.deferred_outcomes import resolve_append, evaluate as carrier_evaluate
+
+    entries = owed_deferrals(G391_116, G391_116_NOTE)
+    assert [e["append"]["from_goal"] for e in entries] == ["g-391-116"]
+    (entry,) = [e["append"] for e in entries]
+    assert entry["outcome_index"] == 2 and entry["text"].startswith("a live DEV launch")
+    # The entry is a new obligation, not its answer: the carrier's closer sets the rest.
+    stored, problems = resolve_append(entries[0], None)
+    assert problems == [] and stored == [entry]
+    carrier = {"id": "g-391-79", "status": "pending", "deferred_outcomes": stored}
+    res = carrier_evaluate(carrier)
+    assert res["would_block"] and res["decision_path"] == "unaddressed"
+    # The  replay's row owes its carrier too (row 2, past the declared outcomes).
+    g382 = owed_deferrals(G382_59, G382_59_FIXED)
+    assert [(e["append"]["from_goal"], e["append"]["outcome_index"]) for e in g382] == \
+        [("g-382-59", 2)]
+    # Controls: a MET row, a row with no deferral, and a row deferring to the goal itself
+    # owe nothing — the enumeration reads the same rows the gate reads.
+    assert owed_deferrals(G391_116, "OUTCOME 1: MET — done.") == []
+    assert owed_deferrals(G391_116, "OUTCOME 1: NOT MET — the leg was never run.") == []
+    own = G391_116_NOTE.replace("g-391-79", "g-391-116")
+    assert owed_deferrals(G391_116, own) == []
+
+
 def test_the_fix_the_refusal_hands_over_for_a_row_past_the_declared_outcomes_passes():
     look = _status({"g-382-111": "pending"})
     r = _eval(G382_59_NOTE, goal=G382_59, carrier_status=look)

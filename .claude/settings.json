@@ -65,7 +65,7 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre",
-            "timeout": 330
+            "timeout": 450
           }
         ]
       },

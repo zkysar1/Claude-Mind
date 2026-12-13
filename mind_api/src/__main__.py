@@ -898,6 +898,27 @@ def _own_cloud_backend_refusal(project_root: Path):
     return None
 
 
+def superseded_by_live_pid(project_root: Path) -> Optional[int]:
+    """The pid that supersedes THIS daemon, or None.
+
+    g-374-1152 (Hole B): the pid file names a DIFFERENT, locally-alive process —
+    a newer daemon that wrote its pid over ours. But the pid may name a peer's pid
+    space, not ours: while daemon.host names another host whose heartbeat is fresh,
+    that pid belongs to the peer, and a local process wearing the same number is a
+    collision, not a successor. A foreign holder's pid never supersedes; this
+    daemon keeps serving. Same invariant as the publish guard in
+    lifecycle.write_pid_and_port_atomic and the exit guard in clear_runtime_files.
+    """
+    owner = lifecycle.read_pid(project_root)
+    if owner is None or owner == os.getpid():
+        return None
+    if not lifecycle.is_pid_alive(owner):
+        return None
+    if lifecycle.foreign_host_hold(project_root) is not None:
+        return None
+    return owner
+
+
 @contextlib.contextmanager
 def _spawn_lock(project_root: Path):
     """Serialize the is_daemon_alive() → write_pid_and_port_atomic() window.
@@ -1356,8 +1377,12 @@ def main(argv=None) -> int:
         lifecycle.touch_host_marker(project_root)
         if soak_sample is not None:
             soak_sample()
-        owner = lifecycle.read_pid(project_root)
-        if owner is not None and owner != os.getpid() and lifecycle.is_pid_alive(owner):
+        #  (Hole B): superseded_by_live_pid refuses a foreign holder's pid —
+        # while daemon.host names another host whose heartbeat is fresh, that pid
+        # belongs to the peer and a local process wearing the same number is a
+        # collision, not a successor. Do not exit on it.
+        owner = superseded_by_live_pid(project_root)
+        if owner is not None:
             print(f"[runtime] superseded by live pid {owner} (mine {os.getpid()}); "
                   f"shutting down", file=sys.stderr)
             break

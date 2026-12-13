@@ -2749,7 +2749,7 @@ def _sync_one(be, full: Path, *, dry_run: bool, stats: dict,
     except Exception as e:  # noqa: BLE001
         #  Part B: throttle the per-path WARN line so a repeat
         # refusal does not re-land in spawn.log every sweep (~12 lines/min
-        # measured on a peer box). The durable error_paths record below still runs
+        # measured on a worker box). The durable error_paths record below still runs
         # EVERY occurrence, so the count and identity list stay honest; only
         # the stderr line is deduped per path per window.
         _warn_refused_path(full, stats=stats, exc=e)
@@ -3048,7 +3048,7 @@ _PUSH_PATHS_CAP = 40
 # --- per-path WARN dedup window ( Part B) -----------------------
 # A refused path (the  test-isolation tripwire, or any repeat PUT
 # failure) re-raises EVERY sweep, and the WARN line the sweep prints for it
-# re-lands in spawn.log every pass. Measured 2026-12-09 on a peer box: 11,162 of
+# re-lands in spawn.log every pass. Measured 2026-12-09 on a worker box: 11,162 of
 # spawn.log's 11,729 lines (95%) were the SAME 53 tripwire-refused paths under
 # a 3-day-old scratch tree, ~210 lines each, ~12/min — enough to push the cap
 # marker past the startup declaration and re-file a fleet-config-drift HIGH at

@@ -6592,19 +6592,17 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     _role_release_at = reducer_selection_policy.latest_role_release_at(
         goal.get("release_negatives"), datetime.now(),
         recurring=bool(goal.get("recurring")),
-        completed_by_role=goal.get("completed_by_role"))
+        completed_by_role=goal.get("completed_by_role"),
+        last_modified=goal.get("last_modified"))
     # : the boxes that released this goal with kind=locus inside the
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
         goal.get("release_negatives"), datetime.now())
     # The newest kind=not-due entry inside its 12 h window, unless the goal is recurring
     # or its deferred_until is the releaser's own later time, so a worker's walk on ANY
-    # box skips a goal another Body just found not due. Sparse too.
-    _not_due_release_at = reducer_selection_policy.latest_not_due_release_at(
-        goal.get("release_negatives"), datetime.now(),
-        recurring=bool(goal.get("recurring")),
-        deferred_until=goal.get("deferred_until"),
-        preconditions=(goal.get("verification") or {}).get("preconditions"))
+    # box skips a goal another Body just found not due. Sparse too. The update-goal
+    # writers read the same hold through the same call when a defer is cleared ().
+    _not_due_release_at = reducer_selection_policy.goal_not_due_release_at(goal, datetime.now())
     # The boxes that released this goal with kind=other inside the hour, so the
     # releasing box's next walk moves on while every other box may take it. Sparse too.
     _other_release_boxes = reducer_selection_policy.other_release_boxes(

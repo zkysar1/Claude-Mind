@@ -41,8 +41,14 @@ _BATTERY = _SCRIPTS / "precheck-deferrable-battery.py"
 DEFERRABLE = "locus-sweep"
 ALWAYS_RUN = "tree-debt-gate"
 
-START_MS = 1_700_000_000_000
-_START_S = START_MS / 1000.0
+import time
+
+# Re-anchored from the fixed 2023 constant (): the meter's staleness
+# bound (CB_STALE_AFTER_S=1800) measures sensor age against the REAL clock, so a
+# 2-year-old start_ms made every fixture sensor look stale. `now - 10 min` keeps
+# the sensor-vs-start relationship identical while putting the fixture inside the bound.
+_START_S = time.time() - 600.0
+START_MS = int(_START_S * 1000)
 
 
 def _meter(agent_dir, *args):

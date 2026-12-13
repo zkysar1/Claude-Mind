@@ -450,6 +450,21 @@ zone = state.get('zone', 'fresh')
 # FAIL-OPEN, mirroring read_zone() exactly: an absent or unreadable sensor
 # yields 'fresh' (read_zone returns "fresh" for both), which is the direction
 # that RUNS lanes. Never let a sensor fault manufacture a drop.
+# STALENESS BOUND (, defect A). context-budget-status.py is the ONE
+# writer and it runs only when the status line renders; a harness that never
+# renders one never refreshes the file, and the snapshot taken in `start` (or a
+# sensor merely behind start_ms) then governs FOREVER in the restrictive
+# direction. Measured 2026-12-11/12 on zeta: a 3h+ old zone=tight reading
+# produced zone-drop:tight on every deferrable cadence sweep, starving
+# fresh-eyes-review / felt-sense / strategic-scan. The banner already fixed the
+# identical problem for the DISPLAY path with STALE_AFTER_S=1800
+# (context-budget-banner.sh, ); the meter that CONSUMES the same file
+# had no bound. A reading older than the bound is NOT about now, so it fails
+# OPEN to 'fresh' (the sensor-absent direction, which RUNS lanes) — never a
+# drop manufactured by a dead sensor. A CURRENT reading still governs (guard-
+# 7075: a genuinely tight zone still starves by correct policy; guard-6440: a
+# run verdict is still not proof the ritual fits — that check stays downstream).
+CB_STALE_AFTER_S = 1800
 _cb = os.environ.get('CB_FILE_E', '')
 if _cb:
     try:
@@ -459,17 +474,49 @@ if _cb:
     if _cb_mtime_ms is None:
         zone = 'fresh'
         state['zone_source'] = 'sensor-absent-fail-open'
-    elif _cb_mtime_ms > int(state.get('start_ms', 0)):
+    else:
+        # STALENESS BOUND (, defect A), applied to BOTH paths: the
+        # reading is only about NOW if the file was rewritten within the bound.
+        # context-budget-status.py is the ONE writer and it runs only when the
+        # status line renders; a harness that never renders one never refreshes
+        # the file. Measured 2026-12-11/12 on zeta: a 3h+ old zone=tight reading
+        # produced zone-drop:tight on every deferrable cadence sweep, starving
+        # fresh-eyes-review / felt-sense / strategic-scan. The banner already
+        # fixed the identical problem for the DISPLAY path with STALE_AFTER_S=1800
+        # (context-budget-banner.sh, ); the meter that CONSUMES the same
+        # file had no bound. A reading older than the bound fails OPEN to 'fresh'
+        # (the sensor-absent direction, which RUNS lanes) — never a drop
+        # manufactured by a dead sensor. A CURRENT reading still governs
+        # (guard-7075: a genuinely tight zone still starves by correct policy;
+        # guard-6440: a run verdict is still not proof the ritual fits — that
+        # check stays downstream).
         try:
-            with open(_cb) as _cbf:
-                zone = (json.load(_cbf) or {}).get('zone') or 'fresh'
+            _cb_age_s = int((cur_ms - _cb_mtime_ms) / 1000.0)
         except Exception:
+            _cb_age_s = None
+        if _cb_age_s is not None and _cb_age_s > CB_STALE_AFTER_S:
             zone = 'fresh'
-        # Rewrite the snapshot so the precheck-end record reports the zone that
-        # actually GOVERNED this window, not the one captured at minute 0.
-        state['zone'] = zone
-        state['zone_refreshed_at_ms'] = cur_ms
-        state['zone_source'] = 'live-sensor'
+            state['zone'] = 'fresh'
+            state['zone_source'] = 'sensor-stale-fail-open'
+            state['zone_age_s'] = _cb_age_s
+            state['zone_refreshed_at_ms'] = cur_ms
+        elif _cb_mtime_ms > int(state.get('start_ms', 0)):
+            # LIVE-ZONE REFRESH (): the sensor was written DURING this
+            # window, so re-read it — the `start` snapshot is behind. (Unchanged
+            # semantics; the staleness bound above now gates entry to this path.)
+            try:
+                with open(_cb) as _cbf:
+                    zone = (json.load(_cbf) or {}).get('zone') or 'fresh'
+            except Exception:
+                zone = 'fresh'
+            # Rewrite the snapshot so the precheck-end record reports the zone
+            # that actually GOVERNED this window, not the one at minute 0.
+            state['zone'] = zone
+            state['zone_refreshed_at_ms'] = cur_ms
+            state['zone_source'] = 'live-sensor'
+        # else: the sensor is behind start_ms AND inside the staleness bound —
+        # the `start` snapshot already reflects this exact file, so it governs
+        # ('s original behaviour, unchanged for fresh readings).
 
 zone_rules = state.get('zone_drop_rules', {}) or {}
 zone_drops = zone_rules.get(zone, []) or []
@@ -531,8 +578,13 @@ try:
         _tr = {}
     _cur_iter = int(_tr.get('iter', 0))
     _last_retro = int(_tr.get('last_retrospection_run_iter', 0))
+    #  defect B: a --zone-exempt battery run is NOT a dispatch-time
+    # retrospection decision and must not advance last_retro_iter, or the
+    # per-iteration battery keeps the counter permanently fresh and the 
+    # reservation can never fire.
     decision, reason, _new_last = reserve_decision(
-        decision, reason, sweep, _cur_iter, _last_retro)
+        decision, reason, sweep, _cur_iter, _last_retro,
+        zone_exempt=bool(os.environ.get('ZONE_EXEMPT_E')))
     if _new_last != _last_retro:
         _tr['last_retrospection_run_iter'] = _new_last
         try:

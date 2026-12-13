@@ -36,7 +36,7 @@ One JSON line per call:
 
 | `next` | Meaning | The skill then |
 |---|---|---|
-| `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4) | runs it, records it |
+| `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4), plus `recall_reads_per_hour` = {at_least, at_most} when the goal sets a recall floor (section 7) | runs it, records it |
 | `learn` | one line worth keeping is asked for: `since` = when it was last asked in this run, or when the run began ("The line to keep", below) | keeps one line (section 4) or nothing, runs next again |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
 | `consolidate` | nothing is due, and some kept lines that cite their body-log entry were never offered: `lines` = up to 5 {id, at, line}, newest first, and `do` = the command. Once a run ("Consolidating", section 4) | keeps for good the ones worth it (`--promote`), or none, runs next again |
@@ -225,10 +225,136 @@ the Mind learned that fit the moment. For a `goal` row they are its kept lines (
 lessons kept for good in its knowledge tree (the children of `lived-lessons`, named by `node`),
 scored by token overlap with the goal's title and id (stop words and one-character tokens ignored),
 best first, ties newest first; a line both kept and in the tree shows once. For a `woke` row they are
-the newest kept lines (the call cannot see what was delivered, so the Mind picks what fits). The
+scored the same way against what was delivered, not the newest ("What a wake recalls against", below; g-391-123). The
 `recall` field is absent when nothing fits or nothing is kept. A bank or tree that cannot be read is
 named on stderr and the row prints without what it would have added: recall never stops the loop.
 The scoring is plain code: no model call, no daemon call.
+
+**What a wake recalls against.** The call that waits cannot see what woke the Mind, but the vessel stages the perception
+frame it will hand the Mind with that call's result at the workspace root, and the loop reads it (g-391-123): `.observation`
+(the latest change, farewell or heartbeat frame) and `.observation-urgent` (queued urgent events), each a JSON envelope with
+`envelopeVersion` 1, as the vessel's observation inbox writes them (`observation_inbox.py`; the slot names and the version are
+`DELIVERED_SLOTS` and `DELIVERED_ENVELOPE_VERSION` in the script, the one place this loop names the vessel's files). It only
+PEEKS: it never consumes, rewrites or deletes a slot, so the Mind is still handed the frame whole. The words scored are the
+string VALUES under the envelope's `observation` (at most 500 of them, at most 8 levels down) and its `kind`, with digit-only
+tokens dropped (a count, a position and a time say nothing of what a line is about); the tokens are the goal row's (stop words
+and one-character tokens ignored) and the score is the same count of shared tokens. Keys are the vessel's own vocabulary and
+are not read, so a unit or a person named only by a key is missed; the count is raw, so a long line has more chances to share
+a word than a short one, the bias a goal row has too (rb-1249@ayoai-mind), kept so the two rows agree. Three results, and none of them
+falls back to the newest lines:
+
+| What the call found | The row | The decision-point row's `note` |
+|---|---|---|
+| a kept line or a lesson shares a word with the frame | `recall` with up to 3 entries, best fit first, ties newest first | none |
+| a frame was read and nothing fits | no `recall` field | `no kept line fits what was delivered` |
+| no frame could be read: none is staged, or every staged slot is unreadable | no `recall` field | `no delivered frame could be read` |
+
+A slot that is not there is no fault: another signal woke the Mind, or the harness has already taken the frame. A slot that
+is there and cannot be read (over 256 KiB, where the vessel's own intake floor is 16384 characters; not UTF-8, not JSON or nested too deep, not an object, or an `envelopeVersion`
+other than 1) is named on stderr by a phrase of the loop's own, never by an exception's message, which can quote the file
+(`character-loop: the delivered frame .observation was not read: it could not be read (JSONDecodeError)`); one unreadable slot
+costs the readable one nothing. With `recall_push: off` the frame is not read at all.
+
+What was read leaves the loop as a score and nowhere else (`.claude/rules/perception-reaction.md` rules 5 and 7): no word of
+it is in the row, a note, the diary, stderr or a kept line. A whispered line is read like any other, so its words may pick the
+Mind's own earlier line and are never in what is printed or written; a test stages a whisper with a sentinel word and searches
+the row, the diary, stderr and every file under the Mind's tree for it. The rationale gives the reasons ("Why a wake recalls
+what fits what was delivered").
+
+**The recall switch.** The profile's `recall_push` key turns the push off for a run, so a proof's subject arm can
+have decision points at which the Mind is shown no lesson (g-391-122). With `recall_push: off` a `goal` row and a
+`woke` row print with no `recall` field, which is the row of a goal that fits nothing, so the Mind cannot tell an
+off switch from an empty recall; the first context (section 5) leaves out its kept lines too. Absent, or `on`, is
+the step above. YAML reads an unquoted `off` or `on` as a boolean, and both forms are read alike: `off`, `false`
+and `no` turn the push off, `on`, `true` and `yes` leave it on, in any case, quoted or not. Any other value, and a
+profile that cannot be read, leave it on and say so on stderr (`recall_push 'of' is not on or off, so the recall
+stays on`): a typo never turns the push off by accident and never passes unseen. The key is read at every call, so
+a change shows in the next row.
+
+The first decision of a run writes the key's value to the execution diary, once per run, and again only if the
+value changes mid-run: `character-loop: recall_push {"push_on": false}`, with a `"note"` in the body when the value
+was not understood or the profile could not be read. An absent key writes `{"push_on": true}`, so each arm of a
+proof leaves its own evidence. `push_on` is the name the decision-point rows below carry too; the line is not read
+as the Mind doing something (it never opens the `learn` row); `peek` writes none. The run's state file records the
+value last written (`"recall_push"`), only once the line landed.
+
+Two channels that show the Mind its lessons are NOT switched, on purpose: the `consolidate` row, which offers the
+lines the Mind kept so it can keep them for good (a Mind cannot judge a line it is not shown, and switching it off
+would switch off the learning the proof measures), and the `reflect` ask, a fixed text that takes the outcome and
+the body-log entry and never a line from the store. A proof that counts SHOWN points classifies the `consolidate`
+row as SHOWN, at an idle turn, never at a goal pick or a wake.
+
+**The decision-point row.** Each `goal` row and each `woke` row handed out leaves one line in the execution diary,
+written by this loop before the row is printed and never by the Mind (g-391-124): `character-loop recall: ` and one
+JSON object, so a run reads as a measurement of what the recall step did at each decision point (rationale: "Why every
+goal and wake row leaves a diary row"). Every other diary line, the Mind's own and this loop's (the switch line, errors,
+kept lines), opens differently, which is how a reader tells them apart; the row is not read as the Mind doing
+something (it never opens the `learn` row). `peek` writes no row and counts no turn.
+
+| Field | Value |
+|---|---|
+| `v` | the row's version, `1` |
+| `kind` | `goal` or `wake` |
+| `turn` | the decision turn of this row's delivery (below) |
+| `goal_id` | the goal's id; `null` on a wake |
+| `push_on` | whether the push was on at this row, as the switch line records it |
+| `pushed` | the reasoning-bank ids of the lines the row's `recall` field carried, in its order; `[]` when it carried none. A lesson only the tree holds is named by its node key without `lesson-` |
+| `called` | what the Mind looked up for itself since the last row: a list of `{query, hit_ids, turn, ...}`, one per call to the Mind's own recall verb ("The Mind's own recall", below), `[]` when it made none, or the string `unknown` when the calls it made could not be read (the `note` says so). A call carries what it cost as the numbers `tokens_in`, `tokens_out` and `latency_ms`, each left out when it was not measured (the reader averages over the calls that have one, and a call without it is not a zero); the first two are estimates. The loop lists the calls made through that verb and no others: a lookup made another way is not seen. A row is written before the Mind acts on it, so a call is read at the `turn` it carries, as the use reader reads it, and not at the row that lists it; `unknown` is never a measured zero |
+| `store_has` | the ids of the lessons the store holds at this row: every kept line (the reasoning-bank rows tagged `kept-line`, not retired, this agent's) and every lesson kept for good in the tree, read whether or not the push is on, so a storage check reads the store that was there |
+| `bytes_added` | the bytes the `recall` field added to the printed row: its line with the field, less its line without, in UTF-8; `0` when the row carries none |
+| `last_compaction_turn` | the turn of the Mind's last compaction in this run; `null` when none was seen |
+| `consolidate_turn` | the turn of the last `consolidate` row of this run; `null` when none was handed out |
+| `run` | when the run began (`agent-state`'s time, as `character-learn.json` keys it), so a reader groups rows by run exactly |
+| `note` | only when something was not understood or not read: the switch's value, or the store (the text stderr carries), or, on a `wake` row whose `recall` shows nothing, the fixed words that say why ("What a wake recalls against"), or the words `the recall calls could not be read` when `called` is `unknown`; more than one is joined with `; ` |
+
+The decision turn rises by 1 at each `goal`, `woke`, `consolidate` and `learn` row, at each first context and at each
+compaction; a `wait`, `stop`, `idle` or `error` row takes none. A row's `turn` is its own delivery's, the counter after
+its own step. The counter lives in `agents/<id>/session/character-turn.json` (`run`, `turn`, `compactions`,
+`last_compaction_turn`, `consolidate_turn`); a file from another run reads as a counter at zero. A compaction is a row of
+`agents/<id>/session/compaction-placement.jsonl`, which the PreCompact hook appends to, one row per compaction; each one
+since the last count takes a turn ahead of the row that follows, and the last of them is `last_compaction_turn`. That log
+is the only compaction signal this loop has: a harness that fires no PreCompact leaves `last_compaction_turn` `null`, and
+a compaction of another session of the same agent during the run counts too.
+
+A row that cannot be written never stops the loop. The turn is counted first, so a lost line leaves a gap in the log and
+not a shifted counter, and the failure is said on stderr (`the decision-point diary row was not written`, or `the
+decision turn could not be counted` when the counter itself failed, which writes no row). A goal with no id writes no
+row. The rows are read by `world/scripts/recall-row-reader.py` (g-391-124), which parses every line with
+`world/scripts/use_diary_row.py`, the one parser the proof's use reader shares (g-391-120). A line that opens with the
+prefix and cannot be parsed is an error there, never skipped, so this loop writes only rows that parser accepts (a test
+runs it over the rows written). A change of shape moves the parser and both readers together.
+
+**The Mind's own recall.** `bash core/scripts/character-recall.sh <words>` is a lookup the Mind starts itself, in its own
+words (g-391-119; rationale: "Why the Mind looks up its own lessons"). The skill names it as something the Mind can do, in
+one line with no lesson in it, and asks nothing of it: no call is required and none is a gate. It searches what a row's
+`recall` searches ("The recall step", above), the kept lines and the lessons kept for good, scored the same way against the
+words given: best fit first, ties newest first, at most 3 entries. It answers whether or not `recall_push` is on, because the
+switch decides what a row carries and not what the Mind may ask for. It reads no delivered frame and no body note, so no
+perception's words are searched with; the words are the Mind's own, kept as given (spaces collapsed, at most 200 characters).
+
+It prints one JSON line, `{"recall": [<entries>]}`, the entries as a row's `recall` carries them (`at`, `line`, `world`,
+`score`, and `node` for a lesson only the tree holds), an empty list when nothing fits, and exits 0. When it could not look it
+exits 3 with `{"recall": false, "state": "not-looked-up", "detail": "<why>"}`: no agent is bound, the words are blank, the
+storage backend is not the local one (section 8), or a store could not be read. Nothing is kept of a call that was not looked
+up. No words at all is a usage error (2), and a crash is 1, as for the other wrappers.
+
+Each answered call is kept in `agents/<id>/session/character-recall.json`: `{"run": <when the run began, as
+character-turn.json keys it>, "calls": [{"query", "hit_ids", "turn", "tokens_in", "tokens_out", "latency_ms"}]}`.
+`hit_ids` are the ids of the entries it answered with, in order (a lesson only the tree holds is named by its node key without
+`lesson-`, as `pushed` names it). `turn` is the decision counter as it stands: the verb never takes a turn of its own, since
+only a delivery does, so a call is read at the turn of the step the Mind made it in. `tokens_in` and `tokens_out` are
+estimates, the characters of the words and of the printed answer divided by 4 and rounded up, because this loop has no model
+usage to read; they count what the call carried and leave out the command line and the tool's framing. `latency_ms` is the
+lookup's own time in whole milliseconds, taken before the call is written down.
+
+The next `goal` or `woke` row lists the calls kept since the last one as its `called`, and the calls leave the file only once
+that row's diary line has landed, so a row that was not written leaves its calls for the next. `peek` lists, writes and
+removes nothing. A file of another run reads as no calls, as the counter's does. A file that cannot be read as calls (not
+JSON, not an object, a call with a field of the wrong type) makes the row say `unknown` with the note `the recall calls could
+not be read`, and the file starts over empty after that row, so a damaged file costs one row. A call made while the earlier
+ones are unreadable is not written over them: stderr says it was not kept, and the next row says `unknown`. A call that cannot
+be kept never stops the lookup: it still answers, and stderr says why it was not kept. A search of the whole tree, the
+guardrails and the conventions is g-391-125 and not this verb, and a lookup made any other way is not seen in `called`.
 
 **Reflecting on a measured outcome.** A record of a proven `done`, or of a `failed`, carries
 `reflect`: the ask to compare the outcome with what was expected and to keep what it taught with
@@ -357,7 +483,8 @@ own request window cut to 45 s through `RT_CURL_TIMEOUT`, plus 30 s of headroom,
 kills a request still inside its window), the diary line in 10 s. Each is run with temp files and
 never a pipe, because a timeout over a pipe waits for an orphaned child to close it, which on
 Windows is never. The body-log read gets 45 s (the verb bounds its own request at 30 s). The
-budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s call; `record` is
+budgets: `next` is 500 s of wait + 15 + 60 + 10 = 585 s inside its 600 s call (a goal or wake row also waits for its
+decision-point row, 10 s: 500 + 15 + 10 = 525 s, inside that); `record` is
 75 + 10 = 85 s for `sent`, `failed` and a `done` with no note to write, and 45 + 75 + 75 + 10 = 205 s
 for a `done` that writes its evidence note first, so the skill gives every `record` call the same
 600000 ms timeout as `next`. A kept line is 75 + 75 + 10 = 160 s. One that cites an entry reads it first, 45 s more.
@@ -371,9 +498,10 @@ with the goal phrase it sent (section 4), and goes to the loop. Nothing else loa
 |---|---|---|
 | Who you are | `agents/<id>/self.md`, body after the front matter | 1200 chars |
 | Your goals | the picked goals (section 3), due first; id, priority, title, cadence, skill, source | 10 lines, titles 100 chars |
-| What you kept | the newest lines this agent kept with `--learn` that are not retired, newest first, each with its date and the world it came from ("in this world" for the one the Mind is in); no part at all when there are none, or when the reasoning bank cannot be read | 5 lines of 200 chars |
+| What you kept | the newest lines this agent kept with `--learn` that are not retired, newest first, each with its date and the world it came from ("in this world" for the one the Mind is in); no part at all when there are none, when the reasoning bank cannot be read, or when `recall_push` is off (section 3) | 5 lines of 200 chars |
 | Your body | the `description:` line of the file named by `body_skill:` in profile.yaml (a path relative to the workspace root) | one line |
 | Urgent kinds | `urgent_kinds:` in profile.yaml, else the plan's defaults | one line |
+| Recall | the owner's ceiling, `recall_ceiling_per_hour:` in profile.yaml (section 7); no part when it is not set | one line |
 | The menu | where it arrives (a perception); nothing is read | one line |
 
 A profile that does not parse as YAML is named in the context and the other parts still print. Any
@@ -417,9 +545,22 @@ fleet loop has the same gap with a queue of time-gated goals: g-115-9350 owns bo
 | `loop_profile` | loop-profile-get.sh (/start, stop-hook.sh, postcompact-restore.sh) | the vessel, at birth or, while absent, on a later boot |
 | `body_skill` | character-next.sh --first | the vessel (or the seed), at birth |
 | `urgent_kinds` | character-next.sh --first (display only) | the seed, at birth |
+| `recall_ceiling_per_hour` | the vessel's body verb (counts and refuses), character-next.sh (the first context and the `goal` line) | the owner; `core/config/profile.yaml` seeds a new Mind with 150 |
+| `recall_push` | character-next.sh: the goal and woke rows, the first context's kept lines, the run's diary line (section 3) and the decision-point rows' `push_on` | the owner, per run; absent reads as on |
 
 A line added on a later boot comes alone: the Mind has no `body_skill`, so its first context says
 so and names the default urgent kinds. Neither stops the loop.
+
+**Recall reads.** `recall_ceiling_per_hour: <n>` is the owner's ceiling on recall reads, the body
+verb's `log` and `past`, in any 60 minutes. The vessel's body verb counts them and refuses the one
+past `n`, saying when the next one opens; the one-entry lookup that proves a `done` (section 4) is
+not counted. A goal may carry `recall_floor_per_hour: <n>`, its task asking the Mind to look back at
+least that often; the `goal` line shows it as `at_least`, capped at the ceiling. Nothing forces the
+floor: the Mind decides inside both. A Mind whose profile has no ceiling (one born before the key)
+has none.
+
+`recall_push` is set by hand today. `init-agent.sh` rewrites profile.yaml on a first boot (section 2), so an edit made
+before that is lost; setting the key per arm at launch is g-391-128.
 
 ## 8. Premises
 
@@ -459,8 +600,13 @@ asking for a refusal at its own start, which is where it knows it started two.
 | `core/scripts/character-loop.py` | the picker, the wait, the first context, the record |
 | `core/scripts/character-next.sh` | `next`, `--peek`, `--first`, and the error row when the python process cannot print a decision |
 | `core/scripts/character-record.sh` | `record`, and `learn` with `--learn` |
+| `core/scripts/character-recall.sh` | `recall`: the Mind's own lookup (section 4, "The Mind's own recall") |
 | `core/scripts/reasoning-bank-add.sh`, `core/scripts/journal-append.sh` | the two writers of a kept line (section 4) |
 | `agents/<id>/session/character-learn.json` | when this run was last asked for a line, and the journal record its lines go under (section 3) |
+| `agents/<id>/session/character-turn.json` | the run's decision-turn counter (section 4, "The decision-point row") |
+| `agents/<id>/session/character-recall.json` | the Mind's calls to its own recall verb that no row has listed yet (section 4, "The Mind's own recall") |
+| `agents/<id>/session/compaction-placement.jsonl` | one row per compaction, appended by the PreCompact hook: the loop's only compaction signal (section 4) |
+| `world/scripts/use_diary_row.py`, `world/scripts/recall-row-reader.py` | the one parser of the decision-point row, and the reader that prints a run's counts; in the world store, outside this repo (section 4) |
 | `../bodies/<unit>/binding.json` (the vessel's, outside this repo) | the environment a kept line happened in (section 4) |
 | `core/scripts/interruptible-sleep.sh` | the wait's sleep; this loop gives it `WAKE_BLOCKER_ONLY` and `SLEEP_STALE_BEFORE` (section 3) |
 | `../bin/body.sh` (the vessel's, outside this repo) | the body verb whose `log` the proven `done` reads (section 4) |

@@ -24,6 +24,7 @@ Edit this file in world/scripts/ to add domain-specific anti-pattern markers.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 
@@ -37,10 +38,38 @@ _PATTERNS = (
 )
 
 
+# Tail-read budget for the Stop-hook transcript scan (). The Stop
+# hook runs this detector under `timeout --kill-after=1 2`: a scan that exceeds
+# 2 s returns EMPTY stdout, which the hook reads as verdict=unknown — no ledger
+# admission and no false-positive suppression. Measured 2026-12-10 (,
+# audit  follow-up): echo's sid c848c6ed transcript on one fleet box reached
+# 4.57 GB; ALL 7 of its BLOCKs (2026-12-09T19:06 .. 2026-12-10T07:17) carry
+# verdict=unknown and loop-death-detections.jsonl holds ZERO rows for the sid —
+# the stall pipeline was blind on exactly the long-running sessions where
+# text-death stalls happen. The last assistant event is at the END of the
+# transcript, so the fix is a bounded tail read, not a faster full scan.
+# 16 MiB keeps the JSON parse well inside the 2 s hook budget. Override with
+# TTD_TAIL_BYTES for tests or tuning.
+TAIL_READ_BYTES = int(os.environ.get("TTD_TAIL_BYTES", str(16 * 1024 * 1024)))
+
+
 def _last_assistant_text(transcript_path: str) -> str:
-    """Return the concatenated text-block content of the most recent assistant turn."""
+    """Return the concatenated text-block content of the most recent assistant turn.
+
+    TAIL-BOUNDED (g-378-18030): reads only the last TAIL_READ_BYTES of the file
+    (the whole-file readlines() this replaces could not finish inside the Stop
+    hook's 2 s timeout on a multi-GB transcript, so the detector returned empty
+    stdout and every BLOCK of the stalled session read verdict=unknown). The
+    last assistant event lives in the tail; the first (possibly truncated) line
+    of the window is skipped.
+    """
     try:
-        with open(transcript_path, "r", encoding="utf-8") as f:
+        size = os.path.getsize(transcript_path)
+        tail_start = max(0, size - TAIL_READ_BYTES)
+        with open(transcript_path, "r", encoding="utf-8", errors="replace") as f:
+            if tail_start:
+                f.seek(tail_start)
+                f.readline()  # first line of the window may be truncated — skip
             lines = f.readlines()
     except (OSError, FileNotFoundError):
         return ""

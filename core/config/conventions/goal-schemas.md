@@ -917,7 +917,7 @@ Goals that should not execute until a specific future time use these fields:
 
 To defer a goal with a time gate that releases when the time passes: set `deferred_until` ALONE: `aspirations-update-goal.sh <goal-id> deferred_until "2026-03-13T20:00:00"`. Adding a `defer_reason` records why but delays the release to the later of the time and the reason's `defer_reason_timeout_hours` expiry (see Precedence above); clear it (`defer_reason null`) at the time if the goal must release exactly then. `defer-date-extractor.py` reads `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS][Z]` and keeps the time of day.
 To defer indefinitely (until condition resolves): `aspirations-update-goal.sh <goal-id> defer_reason "Dependency not available"` (no `deferred_until` needed).
-To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`.
+To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`. A clear also ends a fleet-wide not-due hold on the goal (g-391-49): a Body's `--reason-kind not-due` release holds a non-recurring goal out of every box's walk for 12 h (`reducer_selection_policy.latest_not_due_release_at`), and when that hold still stands at the clear, the write sets `deferred_until` to its own moment, so the goal is offered at once, and prints one line naming the release it discharged (the daemon returns it in `warnings[]`; the wrapper prints it to stderr). A goal with no such hold keeps every field it had. Shared by the daemon's update-goal and `cmd_update_goal`, and pinned by `test_defer_clear_discharges_not_due_hold.py`.
 
 Compatible with all goal types including recurring. A recurring goal with `deferred_until` delays only its first execution; subsequent cycles use `interval_hours` normally.
 

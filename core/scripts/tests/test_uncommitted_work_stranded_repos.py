@@ -1338,3 +1338,83 @@ def test_a_stale_branch_pointer_inside_a_delivered_branch_keeps_blocking(tmp_pat
         tip: "content-on-ref", mid: "content-on-ref"}
 
 
+def test_dirty_tracked_files_are_attributed_by_writer(tmp_path, framework_repo):
+    """: dirty files should only block if written by the closing unit's sessions.
+
+    A delivery repo with two dirty files: one written by the closing session (blocks),
+    one written by a peer session (reports, does not block). The split is measured
+    from the edit log, not guessed."""
+    import json
+    import time
+    
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    
+    # Two tracked files, committed first so they can go dirty
+    (clone / "own_file.py").write_text("own base\n")
+    (clone / "peer_file.py").write_text("peer base\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-m", "seed files")
+    
+    # Now make them dirty (modify the tracked files)
+    (clone / "own_file.py").write_text("own edit\n")
+    (clone / "peer_file.py").write_text("peer edit\n")
+    
+    # Edit log: own_file written by SID_OWN, peer_file by SID_PEER
+    edit_log = tmp_path / "edit-log.jsonl"
+    now = time.time()
+    with open(edit_log, "w") as f:
+        f.write(json.dumps({"file": str(clone / "own_file.py"), "mtime": now, "sid": "sid-own"}) + "\n")
+        f.write(json.dumps({"file": str(clone / "peer_file.py"), "mtime": now, "sid": "sid-peer"}) + "\n")
+    
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    
+    # Close with sids={"sid-own"}: only own_file should block
+    res = evaluate(goal_id="g-test-attribution", override=None,
+                   repo_path=framework_repo, world_dir=world,
+                   sids={"sid-own"}, edit_log=edit_log, since_ts=now - 3600)
+    
+    assert res["stranded_would_block"] is True, res["stranded_repos"]
+    finding = res["stranded_repos"][0]
+    assert "own_file.py" in finding["dirty_tracked"], finding
+    assert "peer_file.py" in finding.get("peer_dirty_tracked", []), finding
+    
+    # Close with sids={"sid-peer"}: only peer_file should block
+    res2 = evaluate(goal_id="g-test-attribution-2", override=None,
+                    repo_path=framework_repo, world_dir=world,
+                    sids={"sid-peer"}, edit_log=edit_log, since_ts=now - 3600)
+    
+    assert res2["stranded_would_block"] is True, res2["stranded_repos"]
+    finding2 = res2["stranded_repos"][0]
+    assert "peer_file.py" in finding2["dirty_tracked"], finding2
+    assert "own_file.py" in finding2.get("peer_dirty_tracked", []), finding2
+
+
+def test_dirty_tracked_blocks_when_no_attribution_data_provided(tmp_path, framework_repo):
+    """ fail-open: when no attribution data is provided, all dirty files block.
+
+    This preserves the old behavior when the caller cannot provide session IDs or
+    an edit log (e.g., a probe without a goal context)."""
+    clone = _mk_origin_and_clone(tmp_path, "product")
+    
+    # Create tracked files, then modify them
+    (clone / "dirty1.py").write_text("base 1\n")
+    (clone / "dirty2.py").write_text("base 2\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-m", "seed")
+    
+    # Now modify them (tracked and dirty)
+    (clone / "dirty1.py").write_text("edit 1\n")
+    (clone / "dirty2.py").write_text("edit 2\n")
+    
+    world = _world_with_manifest(tmp_path, [str(clone)])
+    
+    # No sids, no edit_log, no since_ts: all dirty files block
+    res = evaluate(goal_id="g-test-fail-open", override=None,
+                   repo_path=framework_repo, world_dir=world)
+    
+    assert res["stranded_would_block"] is True, res["stranded_repos"]
+    finding = res["stranded_repos"][0]
+    assert len(finding["dirty_tracked"]) == 2, finding
+    assert finding.get("peer_dirty_tracked", []) == [], finding
+
+

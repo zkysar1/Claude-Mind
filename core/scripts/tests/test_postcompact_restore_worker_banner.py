@@ -143,9 +143,17 @@ def _worker(root: Path) -> Path:
     return d
 
 
-def _run(root: Path, sid: str):
-    """Invoke the hook as the harness does: JSON on stdin, no MIND_* env."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_")}
+def _run(root: Path, sid: str, zakcode=None):
+    """Invoke the hook as the harness does: JSON on stdin, no MIND_* env.
+
+    No ZAKCODE_SESSION either unless `zakcode` names one: a resident's banner names scripts where the
+    runner's names the loop skill (g-374-3030), and the runner control below must not take the text of
+    whichever harness runs the suite. A resident run also drops CLAUDECODE, which would make it no resident.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_") and k != "ZAKCODE_SESSION"}
+    if zakcode is not None:
+        env.pop("CLAUDECODE", None)
+        env["ZAKCODE_SESSION"] = zakcode
     return subprocess.run(
         # BASH, not a bare "bash" (guard-580); .as_posix() (guard-581).
         [BASH, (root / "core" / "scripts" / "postcompact-restore.sh").as_posix()],
@@ -313,6 +321,27 @@ def test_the_runner_still_gets_the_full_banner(repo):
     assert "Re-enter /aspirations loop" in out
     assert "REASONING SNAPSHOT" in out and REDUCER_GOAL in out
     assert "worker Body" not in out
+
+
+def test_a_resident_gets_the_entry_scripts_through_the_real_hook(repo):
+    """The runner control above, run as a resident (): the Zak-Code marker set, Claude Code's
+    absent. test_postcompact_restore_resident.py calls main() in-process; this one runs the shell wrapper,
+    so it fails if the wrapper stops handing its environment to the script it execs."""
+    agent_dir = repo / _paths.AGENTS_PARENT_DIR / AGENT
+    (agent_dir / "session" / "running-session-id").write_text(
+        RUNNER_SID + "\n", encoding="utf-8")
+    (agent_dir / "session" / "compact-checkpoint.yaml").write_text(
+        "session_id: %s\nactive_context: {}\n" % RUNNER_SID, encoding="utf-8")
+    _bind(repo, RUNNER_SID)
+    r = _run(repo, RUNNER_SID, zakcode="resident-sid")
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    out = r.stdout
+    assert "=== CONTEXT RESTORED (post-compaction) ===" in out, (out, r.stderr)
+    assert "bash core/scripts/compact-restore-slots.sh" in out
+    assert "bash core/scripts/iteration-open.sh --apply" in out
+    assert "Re-enter /aspirations loop" not in out
+    assert "REASONING SNAPSHOT" in out and REDUCER_GOAL in out, "still the reducer's banner, agent-wide state included"
+    assert "resident restore" in r.stderr, r.stderr
 
 
 def _owed_close_rows(root: Path) -> None:

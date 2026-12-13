@@ -980,9 +980,11 @@ def main() -> int:
             "not survive loss of the box."
         ),
         "retention": (
-            "Unique key => the object stays CURRENT and is never noncurrent, so "
-            "the 14-day noncurrent expiry never applies. Verified by reading the "
-            "bucket lifecycle: no current-version Expiration rule exists."
+            "Kept while it is one of the newest COLD_SNAPSHOT_KEEP (default 3) "
+            "snapshots of its lane, and for good if it is the first snapshot of its "
+            "calendar month: once a newer snapshot lands and verifies, "
+            "cold-snapshot-tick.py deletes the others (owner rule 2026-12-12, "
+            "g-353-13713). No lifecycle rule expires current versions."
         ),
         "archive_key": archive_key,
         "target": target,

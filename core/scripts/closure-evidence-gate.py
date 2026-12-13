@@ -270,6 +270,37 @@ def _advise(text: str) -> None:
         print(text, file=sys.stderr)
 
 
+def reread_advisory(goal_id: str, goal: dict, note: str, call: bool) -> tuple[dict, str]:
+    """(JSON fields, stderr text) for the  re-read advisory. Never raises, and
+    imports its module here: a fault in it costs the advisory, never the verdict, where an
+    import failure at the top of this file would exit 1 and skip the whole gate. call=False
+    (every run but --reread-call) reads only a cached answer, so the close waits on no model."""
+    try:
+        from gates import closure_reread
+        findings, checked, skipped, error, meta = closure_reread.reread(goal, note, WORLD_DIR,
+                                                                        call=call)
+        fields: dict = {}
+        if findings:
+            fields["reread_rows"] = findings[:8]
+        if checked:
+            fields["reread_checked"] = checked
+        if skipped:
+            fields["reread_skipped"] = skipped
+        if error:
+            fields["reread_advisory_error"] = error
+        if meta.get("cached"):
+            fields["reread_cached"] = True
+        elif "secs" in meta:
+            fields["reread_secs"] = meta["secs"]
+        text = closure_reread.advisory_text(GATE_ID, goal_id, findings, checked)
+        if error:
+            text = (text + "\n" if text else "") + f"{GATE_ID}: re-read advisory not checked ({error})"
+        return fields, text
+    except Exception as e:
+        return ({"reread_advisory_error": f"advisory fault: {e}"},
+                f"{GATE_ID}: re-read advisory skipped ({e})")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--goal", required=True)
@@ -289,6 +320,9 @@ def main(argv=None) -> int:
     ap.add_argument("--status", default="completed", choices=("completed", "skipped"),
                     help="the status the close writes. skipped runs only the open-goal check "
                          "(g-115-14972): a skip owes no evidence table")
+    ap.add_argument("--reread-call", action="store_true",
+                    help="let the independent re-read call its model (verify-preflight); without "
+                         "it only an answer cached for this note is read (g-378-18046)")
     args = ap.parse_args(argv)
     # Drain stdin FIRST: do_verify pipes the summary in, and an early return
     # below must not leave the writer on a closed pipe. Bytes decoded as UTF-8:
@@ -345,13 +379,19 @@ def main(argv=None) -> int:
         fields["scratch_citations"] = found
     if advice_error:
         fields["scratch_advisory_error"] = advice_error
+    reread_text = ""
+    if not args.pre_pass and args.status == "completed":
+        rr_fields, reread_text = reread_advisory(args.goal, goal, note, args.reread_call)
+        fields.update(rr_fields)
     if result["decision"] != "block":
         _emit(result["decision"], args.goal, **fields)
         _advise(advice)
+        _advise(reread_text)
         return 0
     if args.override:
         _emit("override", args.goal, override=args.override, **fields)
         _advise(advice)
+        _advise(reread_text)
         return 0
     # pick_note's own test: with no --outcome-note-file, a record note is the one
     # checked, and only that note can be fixed by appending to it.
@@ -376,6 +416,7 @@ def main(argv=None) -> int:
         text = f"{GATE_ID}: REFUSED. {args.goal}: {result.get('problems')} (message failed: {e})"
     print(text, file=sys.stderr)
     _advise(advice)  # after the refusal, which must stay the first screen ()
+    _advise(reread_text)
     _emit("block", args.goal, **fields)
     return REFUSED
 

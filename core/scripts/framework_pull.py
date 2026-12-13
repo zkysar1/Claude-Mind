@@ -1715,6 +1715,17 @@ def adopt(*, project_root: Path, source_repo: Path, newest: str, plan: dict,
         step("re-graft", failure is None, count=len(graft_blobs))
 
         if failure is None:
+            # The files an adoption keeps whole (the re-graft above) are brought up to this release
+            # BEFORE the staging below, so the adopt commit carries them and the verify exercises them.
+            # A refused step is shown, never a reason to roll back: it left its files as they were.
+            migration = migrate_deployment(project_root, world_dir)
+            refused = [r["step"] for r in migration if r["status"] == "refused"]
+            step("deployment-migrate", not refused,
+                 changed=[r["step"] for r in migration if r["status"] == "changed"], refused=refused,
+                 detail="; ".join(f"{r['step']}: {r['detail']}" for r in migration
+                                  if r["status"] in ("changed", "refused")))
+
+        if failure is None:
             # Stage only the framework paths that EXIST here. ONE absent
             # pathspec makes `git add` abort rc=128 and stage NOTHING -- not
             # even the paths that do exist -- and the commit then fails "nothing
@@ -1901,6 +1912,24 @@ def resolve_source_repo(project_root: Path, explicit: "str | None") -> "Path | N
     return None
 
 
+def migrate_deployment(project_root: Path, world_dir: Path) -> list:
+    """Bring this deployment's own files up to the release just installed (deployment_migrate.py).
+
+    An install keeps a few files whole because each holds content only this deployment owns
+    (.claude/settings.json, the Gate D corpus's home, the git attribute routes). When a release
+    changes what such a file must carry, this makes that change once instead of a hand edit at
+    every release. Returns the step rows; never raises and never undoes an install: an exception
+    comes back as one refused row, and `bash core/scripts/deployment-migrate.sh --apply` finishes
+    what is left.
+    """
+    try:
+        import deployment_migrate
+        return deployment_migrate.migrate(project_root, world_dir, apply=True)
+    except Exception as exc:  # noqa: BLE001 -- the install stands whatever happens here
+        return [{"step": "migrate", "status": "refused", "files": [],
+                 "detail": f"{type(exc).__name__}: {exc}"}]
+
+
 def record_installed(*, project_root: Path, world_dir: Path, tag: str,
                      verified: bool, adopted_from: "str | None" = None) -> dict:
     """Write world/installed-release.yaml for a GIT-FED deployment (C3, §h).
@@ -1926,7 +1955,7 @@ def record_installed(*, project_root: Path, world_dir: Path, tag: str,
     world_dir.mkdir(parents=True, exist_ok=True)
     (world_dir / "installed-release.yaml").write_text(render_installed_release(doc),
                                                       encoding="utf-8")
-    return {"ok": True, **doc}
+    return {"ok": True, **doc, "migration": migrate_deployment(project_root, world_dir)}
 
 
 def main(argv=None) -> int:
@@ -2002,8 +2031,13 @@ def main(argv=None) -> int:
             print(f"recorded {result['installed_tag']} ({result['source_sha'][:12]}) "
                   f"verified={result['verified']} -> "
                   f"{world_dir / 'installed-release.yaml'}")
+            for row in result["migration"]:
+                print(f"deployment-migrate: {row['step']}: {row['status']}: {row['detail']}")
         else:
             print(f"ERROR: {result['error']}", file=sys.stderr)
+        if any(r["status"] == "refused" for r in result.get("migration", [])):
+            print("WARNING: deployment-migrate refused a step and left its files as they were; fix what it "
+                  "names, then run: bash core/scripts/deployment-migrate.sh --apply", file=sys.stderr)
         return EXIT_OK if result.get("ok") else EXIT_ERROR
 
     source_repo = resolve_source_repo(project_root, args.source_repo)

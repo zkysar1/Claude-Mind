@@ -404,8 +404,7 @@ crashing the checker.
 
 `agents/<agent>/session/scratch/` WAS the home for ephemeral files an agent
 made during execution. Session scratch now has ONE home,
-`agents/<agent>/temp/scratch/<SID>/` — machine-local, reclaimed by age where lane
-S is armed, and
+`agents/<agent>/temp/scratch/<SID>/` — machine-local, reclaimed by age by lane S, and
 watched for leaks (`temp-store.md` § the one temp home). Both L1 hooks refuse
 new writes to `session/scratch/` and name that path instead. The manifest entry
 stays (`type: dir`, `recovery_action: clear`) only so `/start --recover` and

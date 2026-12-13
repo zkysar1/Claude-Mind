@@ -112,6 +112,7 @@ import goal_id_patterns  # noqa: E402  # : single source for the goal-id grammar
 import _decomposed_dependents  # noqa: E402  #  — shared with the CLI's cmd_update_goal
 import _reopen_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal and coordination_merge
 import _goal_field_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal, _decomposed_dependents and coordination_merge
+import reducer_selection_policy  # noqa: E402  #  - the selector's own not-due hold reader, shared with the CLI's cmd_update_goal
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
 # The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
@@ -161,6 +162,7 @@ from gates.goal_count_census import (  # noqa: E402
     count_goals as _census_count_goals,
     evaluate as _census_eval,
 )
+from gates.closure_evidence import owed_deferral_pairs as _owed_deferral_pairs  # noqa: E402  ()
 from gates.closure_would_block import (  # noqa: E402  (, report-only)
     GATE_ID as _CWB_GATE_ID,
     PATH_COMPLETE_BY as _CWB_PATH_COMPLETE_BY,
@@ -2662,9 +2664,10 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
     # whole-value membership (`audit-user-to-agent.py::_assess_user_leg` does
     # `if scope not in VALID_USER_LEG_SCOPES`), so a canonical head followed by
     # prose -- "principal-identity: a VirusTotal free-tier key. Creating the
-    # account requires..." -- classifies as `undeclared`, IDENTICALLY to an
-    # empty field. No standing grant can key it and no reclaim sweep can
-    # re-derive it (reclaim-routed-work.md rule 4).
+    # account requires..." -- classifies as `scope-unrecognized` (it read
+    # `undeclared`, IDENTICALLY to an empty field, before the verdict split).
+    # No standing grant can key it and no reclaim sweep can re-derive it
+    # (reclaim-routed-work.md rule 4).
     #
     # WHY THIS IS THE PLACE. add-goal ALREADY raises on a non-canonical value
     # (`aspirations.py::_validate_goal`); this generic field-update path
@@ -2704,9 +2707,9 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "detail": (
                     f"user_leg_scope is an exact-membership key, not a "
                     f"description field. Every consumer tests whole-value "
-                    f"membership, so this value classifies as `undeclared` -- "
-                    f"identically to leaving the field empty -- and no standing "
-                    f"grant can key it and no reclaim sweep can re-derive it. "
+                    f"membership, so this value classifies as `scope-unrecognized` "
+                    f"-- written down, but no standing grant can key it and no "
+                    f"reclaim sweep can re-derive it. "
                     f"Write the BARE token and put every word of explanation in "
                     f"progress_note. Valid: "
                     f"{', '.join(sorted(_VALID_USER_LEG_SCOPES))}. To CLEAR it, "
@@ -5409,6 +5412,22 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     if ("blocker_ref" in goal
                             and not _is_live_lease(goal.get("blocker_ref"))):
                         goal["blocker_ref"] = None
+                    # Ending the defer ends a not-due hold on the goal too (). A Body's
+                    # not-due release holds the goal out of every box's walk for 12 h, and the hold
+                    # reads only release_negatives, deferred_until and the stored waits, so a clear
+                    # that wrote none of them left it standing after what the goal waited for had
+                    # come. When the selector's own reader still reads a hold, set deferred_until
+                    # to this write's moment: due at once, naive ISO, never a future date
+                    # (rb-101937). Any other goal keeps every field it had.
+                    # Byte-parallel with cmd_update_goal (guard-742).
+                    _held_at = reducer_selection_policy.goal_not_due_release_at(
+                        goal, datetime.now())
+                    if _held_at:
+                        goal["deferred_until"] = goal["last_modified"]
+                        warnings.append(
+                            f"{goal_id}: defer cleared inside the not-due release of {_held_at}: "
+                            f"deferred_until set to {goal['last_modified']} so the goal is due "
+                            f"at once (g-391-49)")
 
             # 3. recurring=false cascade (PR 7g).
             # Mirror of cmd_update_goal lines 2183-2185. When recurring flips
@@ -5640,6 +5659,57 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # worth more than the micro-opt. asp is items[asp_idx] (same
             # dict reference) so the mutation persists into items.
             _recompute_progress(asp)
+
+            # : the close path's owed deferrals. When this write moves
+            # a goal to completed (a real transition, not a repeat close), any
+            # NOT MET outcome row that defers to another goal owes that carrier a
+            # deferred_outcomes entry — the carrier's closer then answers it. The
+            # enumeration reads the SAME structural rows the closure-evidence gate
+            # reads (gates.closure_evidence.owed_deferral_pairs), so the entry
+            # names exactly the rows the gate saw. The carrier-side gate
+            # (gates.deferred_outcomes, ) stays the enforcement: it
+            # refuses the carrier's own status=completed while its entries hold no
+            # disposition. This write APPENDS under the lock this path already
+            # holds; it never refuses the deferring close for a carrier-side
+            # problem (a repeat entry, a malformed carrier field) — the carrier
+            # answers or fails at ITS close, not here.
+            #
+            # SAME-QUEUE ONLY, deliberately. update_goal holds ONE lock (the queue
+            # being written). A carrier in the OTHER queue (world <-> this agent's)
+            # is read WITHOUT its lock elsewhere on this path, so writing it here
+            # would be an unlocked read-modify-write — a lost-update race with a
+            # peer box, and a second lock acquisition inside the held lock is a
+            # deadlock hazard. Cross-queue carriers keep their existing remedy:
+            # goal-deferred-outcome-append.sh sends the append to the daemon, which
+            # resolves it under the carrier's OWN lock. A cross-queue carrier is
+            # therefore skipped here with a stderr note, never silently dropped.
+            # Twin: core/scripts/aspirations.py cmd_update_goal (guard-742/2323).
+            if (field == "status" and value == "completed"
+                    and old_status != "completed"):
+                _owed_note = goal.get("outcome_note") or ""
+                for _carrier_id, _owed_entry in _owed_deferral_pairs(goal, _owed_note):
+                    _cfound = _find_goal(items, _carrier_id)
+                    if _cfound is None:
+                        print(
+                            f"[owed-deferrals] {goal_id}: carrier {_carrier_id} "
+                            f"not in this queue — left to "
+                            f"goal-deferred-outcome-append.sh (cross-queue remedy)",
+                            file=sys.stderr)
+                        continue
+                    _cai, _cgi, _cas = _cfound
+                    _cgoal = _cas["goals"][_cgi]
+                    _new_list, _do_problems = _deferred_outcomes_resolve_append(
+                        _owed_entry, _cgoal.get("deferred_outcomes"))
+                    if _do_problems:
+                        # A carrier-side problem (repeat entry, malformed field) is
+                        # the carrier's to answer at ITS close; never refuse here.
+                        print(
+                            f"[owed-deferrals] {goal_id}: carrier {_carrier_id} "
+                            f"entry not appended ({'; '.join(_do_problems)}) — "
+                            f"carrier answers at its own close",
+                            file=sys.stderr)
+                        continue
+                    _cgoal["deferred_outcomes"] = _new_list
 
             # : name the companion in the summary so changelog-based
             # writes-per-completion measurements can see the consolidated shape.
@@ -7724,10 +7794,21 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     entry_kind, release_reason)
                 released_at = datetime.now().isoformat(timespec="seconds")
 
+                # : TYPE THE RELEASE WITH THE RELEASER'S ROLE. A worker's
+                # role decline should hold the goal from workers; a reducer's says
+                # nothing about them and must not. The wrapper sends
+                # X-Mind-Body-Role only for a worker today, so absence is "unknown"
+                # and the reader keeps it worker-equivalent (a headerless release must
+                # not silently drop its hold); an explicit non-worker value excludes it.
+                releaser_role = (
+                    (ctx.headers.get("x-mind-body-role") or "").strip().lower()
+                    or "unknown")
+
                 negatives.append({
                     "box": box,
                     "agent": agent,
                     "kind": entry_kind,
+                    "role": releaser_role,
                     **({"kind_requested": requested_kind}
                        if entry_kind != requested_kind else {}),
                     #  (echo, 2026-09-01): cap raised 500 -> 2000

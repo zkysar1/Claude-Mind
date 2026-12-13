@@ -24,6 +24,16 @@ import pytest
 from mind_api.src import lifecycle
 
 
+@pytest.fixture(autouse=True)
+def _ambient_runtime_dir_unset(monkeypatch):
+    """lifecycle.runtime_dir honors RUNTIME_DIR, so an ambient one (the deployment-shaped
+    runner exports one for its whole pytest process) puts every test's pid, port and host
+    files in ONE shared directory, and a foreign-host marker one test leaves there turns
+    the next test's write_pid_and_port_atomic into a no-op. A test that needs its own
+    RUNTIME_DIR sets it itself, after this fixture has run."""
+    monkeypatch.delenv("RUNTIME_DIR", raising=False)
+
+
 def _dead_pid() -> int:
     """A pid that is_pid_alive() genuinely reports dead.
 
@@ -557,3 +567,94 @@ def test_start_guard_starts_over_a_stale_pair_and_still_refuses_a_live_daemon(tm
         if first.poll() is None:
             first.kill()
             first.wait()
+
+
+# ── : the two pid-from-a-shared-pid-file holes ────────────────────
+
+def test_a_held_foreign_pair_is_not_overwritten_by_a_publish(tmp_path, monkeypatch):
+    """Hole A (publish write, lifecycle.write_pid_and_port_atomic): a peer's live
+    daemon publishes a pid from its own pid space. That pid reads dead on this host,
+    so the start guard's `alive` check is False and `stale_pair_reason` returns None
+    for a HELD foreign marker (it is not ours to judge) — the guard falls through to
+    bind and `write_pid_and_port_atomic`, which OVERWRITES the peer's pid/port/host
+    files with this start's. The publish write is the last link of that fall-through
+    and the one place the overwrite is certain: while daemon.host names a host whose
+    heartbeat is fresh, it must leave the held peer's files alone.
+
+    Pre-fix this fails: the write republishes the peer's files under this host's
+    pid/port/host — exactly the overwrite the hold is meant to prevent.
+    """
+    rt = tmp_path / "rt"
+    rt.mkdir()
+    monkeypatch.setenv("RUNTIME_DIR", str(rt))
+
+    # The peer publishes ITS pid (dead here) and a fresh heartbeat.
+    _publish_as(rt, PEER_HOST, age_seconds=5)
+    peer_pid = lifecycle.read_pid(rt)
+    assert lifecycle.foreign_host_hold(rt) == PEER_HOST
+    assert not lifecycle.is_pid_alive(peer_pid), "the peer's pid must read dead on this host"
+
+    # The start guard's fall-through reaches the publish write. Over a HELD foreign
+    # pair it must not republish: the peer's files are not this host's to overwrite.
+    lifecycle.write_pid_and_port_atomic(rt, os.getpid(), 12345)
+
+    assert lifecycle.read_pid(rt) == peer_pid, (
+        "the held peer's pid file was overwritten by the publish")
+    assert lifecycle.read_host(rt) == PEER_HOST, (
+        "the held peer's host marker was overwritten by the publish")
+    assert lifecycle.read_port(rt) == 54321, (
+        "the held peer's port file was overwritten by the publish")
+
+
+def test_supersession_poll_does_not_exit_on_a_foreign_holders_pid(project_root):
+    """Hole B (supersession poll, __main__.py): the idle poll exits this daemon when
+    the pid file names a DIFFERENT, locally-alive process. When daemon.host names a
+    foreign host that still holds the files, that pid belongs to the peer's pid
+    space — a local process wearing the same number is a collision, not a
+    successor. The poll must not exit while a foreign host holds the files.
+
+    Pre-fix this fails: the poll's condition (owner != getpid and is_pid_alive(owner))
+    has no foreign-host check, so a local sleeping child wearing the peer's pid
+    number reads as a live successor and the daemon exits itself.
+    """
+    from mind_api.src.__main__ import superseded_by_live_pid
+
+    # A local process the peer's pid number could collide with: alive on this host.
+    sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        assert lifecycle.is_pid_alive(sleeper.pid)
+
+        # The peer publishes ITS pid number; here it happens to name the sleeper.
+        _publish_as(project_root, PEER_HOST, age_seconds=5, pid=sleeper.pid)
+        assert lifecycle.foreign_host_hold(project_root) == PEER_HOST
+
+        owner = lifecycle.read_pid(project_root)
+        assert owner == sleeper.pid and owner != os.getpid()
+
+        # The poll's exit decision, via the production function. A foreign host
+        # holds the files, so this daemon keeps serving: no supersession.
+        assert superseded_by_live_pid(project_root) is None, (
+            "the supersession poll would exit a live daemon on a foreign holder's pid")
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=10)
+
+
+def test_supersession_poll_still_exits_on_a_live_local_successor(project_root):
+    """Positive control for Hole B's fix: a DIFFERENT, locally-alive process that is
+    NOT a foreign holder still supersedes — the daemon exits. The foreign-host check
+    must not disable the supersession poll on this host's own successor."""
+    from mind_api.src.__main__ import superseded_by_live_pid
+
+    # Publish this host's own pid (not a foreign holder) naming a live local process.
+    successor = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        lifecycle.write_pid_and_port_atomic(project_root, successor.pid, 54321)
+        assert lifecycle.foreign_host_hold(project_root) is None
+        assert lifecycle.is_pid_alive(successor.pid)
+
+        # A same-host live successor still supersedes: the daemon exits.
+        assert superseded_by_live_pid(project_root) == successor.pid
+    finally:
+        successor.terminate()
+        successor.wait(timeout=10)

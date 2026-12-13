@@ -352,10 +352,15 @@ housekeeping_tick:
   scratch_leak_window_hours: 24         # lane L: files written this recently where session
                                         # scratch may no longer land (sessions/<SID>/scratch,
                                         # session/scratch, the harness scratchpad) file ONE
-                                        # Investigate. Report-only. 0 turns it off. Lane S (the
-                                        # scratch sweep) has no key here: it follows `shadow`,
-                                        # or a box arms it per agent in the box-local
-                                        # core/logs/housekeeping-armed.json.
+                                        # Investigate. Report-only. 0 turns it off.
+  scratch_sweep_interval_hours: 12      # lane S: this machine's session scratch, EVERY agent on
+                                        # it (session-scratch-sweep.py --all-agents --apply). Entries idle
+                                        # 7 days move to core/logs/scratch-graveyard and are deleted 7 days
+                                        # later; a cited one is copied into a box-local archive first,
+                                        # deleted after 30 days. Gated by the box-local MACHINE stamp. It
+                                        # DELETES, and it is NOT gated by `shadow`, which ships true: owner
+                                        # directive 2026-12-12 ("no scratch files left behind"), after the
+                                        # lane had soaked as a dry run on 27 machines. 0 turns it off.
 
 # --- STALE-SENTINEL CANARY () ---
 # Defense-in-depth for Cat C sentinels (bash writer + SKILL-only consumer).
@@ -3190,7 +3195,9 @@ history_vacuum:
   # steady-state near ~100G; everything older is a graveyard fetch away.
   # First tick after this lands drains ~3-4 weeks of cohort per box
   # (archive-verify-then-delete, backgrounded, per-box lock — fail-safe).
-  metadata_only_after_days: 7
+  # 7 -> 3 (owner, 2026-12-12, ): "Old versions of files are kept for
+  # 3 days", and with archiver none below they are copied nowhere first.
+  metadata_only_after_days: 3
   # apply=true (): the tick now ARCHIVES orphans to the remote
   # graveyard, VERIFIES, then deletes locally (archive/verify failure => abort,
   # NO delete — fail-safe). Flipped ONLY after four independent proofs the
@@ -3221,9 +3228,13 @@ history_vacuum:
   # (-c). Archives PATH-PRESERVING copies (legacy/<rel_path> gkey) to
   # the retention-immune graveyard before delete. To revert: set false.
   drain_legacy_dirs: false
-  # s3 = production (REMOTE graveyard; Decision 3 forbids a local archive on the
-  # near-full disk). local = test/dev only.
-  archiver: s3
+  # none = production since the owner's backup rules of 2026-12-12 ():
+  # old file versions are no longer copied up to the cloud; a payload past
+  # metadata_only_after_days is deleted from the box and a box-local receipt
+  # (core/logs/history-vacuum-receipts/) names it. s3 = the former REMOTE
+  # graveyard archive (Decision 3 forbids a local archive on the near-full disk).
+  # local = test/dev only.
+  archiver: none
   # graveyard_bucket: EMPTY on purpose. The value is this env's OWN own-cloud data bucket,
   # derived at run time from STORAGE_S3_BUCKET (history_vacuum_archive.load_config); the
   # registry entry names it per deployment (core/config/environments/<env>.yaml -> bucket),

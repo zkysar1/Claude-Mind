@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "note": "The hooks the release needs on the NON-tool events of a deployment's .claude/settings.json; the tool events' hooks live in hook-registry.json. A timeout here is a floor: core/scripts/deployment_migrate.py raises a lower one and never lowers a higher one, and adds a hook the deployment lacks. test_deployment_migrate.py keeps this equal to the release's own settings.json, so edit both together.",
+  "events": {
+    "PreCompact": [
+      {
+        "matcher": "auto",
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/precompact-serialize.sh",
+        "timeout": 90
+      },
+      {
+        "matcher": "auto",
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/precompact-checkpoint.sh",
+        "timeout": 10
+      }
+    ],
+    "SessionStart": [
+      {
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sessionstart-orchestrator.sh",
+        "timeout": 300
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh stamp",
+        "timeout": 25
+      },
+      {
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/user-prompt-retrieval-inject.sh",
+        "timeout": 25,
+        "statusMessage": "auto-retrieving context for this message..."
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "*",
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/user-prompt-skill-record.sh",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-hook.sh",
+        "timeout": 60
+      },
+      {
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/assistant-carrier-hook.sh",
+        "timeout": 30
+      }
+    ],
+    "StopFailure": [
+      {
+        "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-failure-hook.sh",
+        "timeout": 5
+      }
+    ]
+  }
+}

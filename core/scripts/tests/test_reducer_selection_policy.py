@@ -622,6 +622,142 @@ def test_score_goal_drops_the_role_release_of_a_recurring_goal_a_worker_closed()
     assert emit(recurring=True, interval_hours=2.67)["role_release_at"] == recent
 
 
+# ---- durable hold after a SECOND role release () ------------------
+#
+# The 24 h window alone re-offered a reducer-only goal forever:  shows
+# gaps of 24.3/24.1/25.6/27.6 h between consecutive role releases, a 24 h re-claim
+# loop. A goal a worker has declined on role grounds TWICE stays out of the worker
+# walk until its record changes. "Record changed" is the goal's own last_modified
+# strictly newer than the newest worker role release; the release write bumps
+# last_modified to its own `at`, so it does NOT lift the hold, a later edit does.
+# FAIL OPEN: an absent/unparseable last_modified never holds durably.
+
+def _role_neg(hours_ago, role=None):
+    entry = {"box": "zc-11", "agent": "alpha", "kind": "role", "reason": "r",
+             "at": _ts(hours_ago)}
+    if role is not None:
+        entry["role"] = role
+    return entry
+
+
+def test_a_single_role_release_still_ages_out_at_the_window():
+    """One release is the existing behavior: held in-window, visible after it. The
+    durable hold needs TWO worker releases, so a single one never holds durably."""
+    negs = [_role_neg(20)]
+    # In-window: held (last_modified irrelevant with one release).
+    assert R.latest_role_release_at(negs, NOW, last_modified=_ts(20)) == _ts(20)
+    assert R.latest_role_release_at(negs, NOW, last_modified=_ts(40)) == _ts(20)
+    # Aged out (30 h > 24 h window): the single release no longer holds -> visible.
+    aged = [_role_neg(30)]
+    assert R.latest_role_release_at(aged, NOW, last_modified=_ts(30)) is None
+
+
+def test_a_second_role_release_holds_durably_past_the_window():
+    """TWO worker releases and no record change: the hold survives the 24 h window.
+    This is the defect the window alone could not close (g-374-2897's 24 h loop)."""
+    negs = [_role_neg(30), _role_neg(2)]
+    # last_modified == the newest release's own instant (the release write bumps it
+    # to its own `at`): NOT a change, so the hold stands even past the window.
+    assert R.latest_role_release_at(negs, NOW, last_modified=_ts(2)) == _ts(2)
+    # older last_modified (nothing changed since): hold still stands.
+    assert R.latest_role_release_at(negs, NOW, last_modified=_ts(40)) == _ts(2)
+
+
+def test_a_record_change_lifts_the_durable_hold():
+    """The anti-never-lifts guard, first-class: a substantive edit AFTER the newest
+    release (last_modified strictly newer) lifts the hold back to the window read,
+    so a goal that changed is re-offered. This is the whole point of the hold --
+    durable, but not permanent."""
+    negs = [_role_neg(30), _role_neg(2)]
+    # A later edit than the newest release: record changed -> window read. The
+    # newest worker release (2 h old) is still inside 24 h, so it stays held.
+    assert R.latest_role_release_at(negs, NOW, last_modified=_ts(1)) == _ts(2)
+    # Control: a record change on a goal whose release has AGED OUT (30 h) lifts it
+    # fully -- the window read now finds nothing in-window, so the goal is visible.
+    aged = [_role_neg(30), _role_neg(26)]
+    assert R.latest_role_release_at(aged, NOW, last_modified=_ts(1)) is None
+    # Control: without the change the same aged pair stays durably held.
+    assert R.latest_role_release_at(aged, NOW, last_modified=_ts(30)) == _ts(26)
+
+
+def test_the_durable_hold_fires_unless_the_record_changed():
+    """The hold's changed-signal contract, measured: with >=2 worker releases the
+    goal is held UNLESS `last_modified` is strictly NEWER than the newest worker
+    release. That means None, a stale value, an unparseable value, and an empty
+    string all read as "no record change" and HOLD; only a strictly-newer parseable
+    last_modified lifts the hold back to the window read. (The module comment frames
+    fail-open, but the implementation's changed-signal is "strictly newer or hold",
+    so a broken changed-signal holds rather than strands -- the safe direction.)"""
+    aged = [_role_neg(30), _role_neg(26)]  # newest 26 h > 24 h window
+    # Not strictly newer -> durable hold fires (newest 26 h release kept).
+    assert R.latest_role_release_at(aged, NOW, last_modified=None) == _ts(26)
+    assert R.latest_role_release_at(aged, NOW, last_modified=_ts(30)) == _ts(26)
+    assert R.latest_role_release_at(aged, NOW, last_modified="not-a-date") == _ts(26)
+    assert R.latest_role_release_at(aged, NOW, last_modified="") == _ts(26)
+    # Strictly newer -> record changed -> window read -> 26 h release is out -> None.
+    assert R.latest_role_release_at(aged, NOW, last_modified=_ts(1)) is None
+    # An in-window newest release is held regardless of the changed-signal.
+    negs = [_role_neg(30), _role_neg(2)]
+    assert R.latest_role_release_at(negs, NOW, last_modified=None) == _ts(2)
+    assert R.latest_role_release_at(negs, NOW, last_modified="not-a-date") == _ts(2)
+
+
+def test_a_reducer_release_creates_no_worker_hold():
+    """ D2: an explicit non-worker releaser's decline says nothing about
+    workers. Two reducer releases hold nothing; a mixed set counts only the worker."""
+    reducer = [_role_neg(30, role="reducer"), _role_neg(2, role="reducer")]
+    assert R.latest_role_release_at(reducer, NOW, last_modified=_ts(2)) is None
+    assert R.latest_role_release_at(reducer, NOW) is None
+    # Mixed: the reducer one is ignored, the worker one is the only release -> window.
+    mixed = [_role_neg(30, role="reducer"), _role_neg(2, role="worker")]
+    assert R.latest_role_release_at(mixed, NOW, last_modified=_ts(2)) == _ts(2)
+    # A lone explicit reducer release never holds, even in-window.
+    assert R.latest_role_release_at([_role_neg(2, role="reducer")], NOW) is None
+
+
+def test_a_legacy_entry_with_no_role_counts_as_a_worker_release():
+    """Constraint 3: an entry written before the role field reads None and must hold
+    exactly as today, so no existing in-window goal suddenly becomes visible."""
+    legacy = [{"box": "zc-11", "agent": "alpha", "kind": "role", "reason": "r",
+               "at": _ts(2)}]                       # no "role" key
+    assert R.latest_role_release_at(legacy, NOW) == _ts(2)
+    # Two legacy releases hold durably too (None is worker-equivalent).
+    legacy2 = [{"box": "a", "kind": "role", "at": _ts(30)},
+               {"box": "b", "kind": "role", "at": _ts(2)}]
+    assert R.latest_role_release_at(legacy2, NOW, last_modified=_ts(2)) == _ts(2)
+
+
+def test_the_recurring_worker_close_escape_precedes_the_durable_hold():
+    """Constraint 1: a recurring goal a worker closed is never held, even with three
+    worker releases and an old last_modified. The escape runs FIRST."""
+    negs = [_role_neg(30, role="worker"), _role_neg(20), _role_neg(2, role="worker")]
+    assert R.latest_role_release_at(negs, NOW, recurring=True,
+                                    completed_by_role="worker",
+                                    last_modified=_ts(40)) is None
+
+
+def test_score_goal_threads_last_modified_into_the_durable_hold():
+    """The emitter passes the goal's own last_modified, so the walk sees the durable
+    hold. A twice-released goal with no change stays held past the window; a record
+    change lifts it."""
+    gs._ACTIVE_DIRECTIVES = []
+    negs = [_role_neg(30), _role_neg(2)]
+
+    def emit(**extra):
+        goal = {"id": "g-x-5", "title": "t", "priority": "HIGH", "release_negatives": negs}
+        goal.update(extra)
+        cand = {"goal": goal, "aspiration": {"id": "asp-x"}, "source": "world"}
+        return gs.score_goal(cand, {}, [], [])
+
+    # No record change: held durably (the newest release is 2 h old, in-window too,
+    # but the point is the hold survives once last_modified is not newer).
+    held = emit(last_modified=_ts(2))
+    assert held["role_release_at"] == _ts(2)
+    # A record change after the newest release lifts it; the release is now >24 h old.
+    lifted = emit(last_modified=_ts(1))
+    assert "role_release_at" not in lifted
+
+
 # ---- locus releases, per box () -----------------------------------
 #
 # A Body that claims a goal its box cannot serve releases it with kind locus, and

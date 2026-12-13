@@ -82,7 +82,12 @@ State the shape and the evidence (the tag, or its absence) before proceeding.
    `git config core.hooksPath` is `core/githooks`; if it is not, restart
    unconditionally — redundant is harmless, stale is not.
 8. Bash: `bash core/scripts/framework-pull.sh --record-installed "$newest"`
-   (the one writer for `world/installed-release.yaml` on this shape).
+   (the one writer for `world/installed-release.yaml` on this shape). It also
+   migrates this deployment's own files to the release (the hooks of
+   `.claude/settings.json`, the Gate D corpus's home, the git attribute routes;
+   pull-promotion.md C2) and prints one `deployment-migrate: <step>: <status>`
+   line per step. A `refused` step left its files as they were: fix what it
+   names, then `bash core/scripts/deployment-migrate.sh --apply`.
    Continue to Step 4.
 
 ## Step 3B: Transplant — run the executor, never re-derive it
@@ -95,7 +100,8 @@ State the shape and the evidence (the tag, or its absence) before proceeding.
    `agents/<agent>/local-paths.conf`, then re-run. Do not web-search for it.
 2. Read the plan.
    - rc=0 (clear) → Bash: `bash core/scripts/framework-pull.sh --adopt`. It
-     copies, verifies in a worktree pinned at the adopt commit (C4), rolls back
+     copies, migrates this deployment's own files (the `deployment-migrate` line
+     of its report), verifies in a worktree pinned at the adopt commit (C4), rolls back
      on red, records `world/installed-release.yaml`, and recycles the daemon.
      ⚠ QUIESCE THE DAEMON FIRST ON A LIVE-DAEMON BOX. That C4 worktree is
      exactly what guard-5866 forbids there, and `framework_pull.py` carries NO

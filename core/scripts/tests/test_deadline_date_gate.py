@@ -106,6 +106,30 @@ def test_hyphenated_compound_is_a_token_not_a_commitment():
         assert find_cue(text) is None, text
 
 
+def test_negated_due_is_a_status_not_a_commitment():
+    """'released not-due at 17:16Z' says WHEN a release happened. That sentence
+    refused a real filing on 2026-12-12 and drew a resolves_by suggestion parsed
+    from an unrelated date (owner-approved fix 2026-12-13)."""
+    incident = ("SAME SHAPE, MITIGATED BY HAND: g-391-89 (PR 1361) was released "
+                "not-due at 17:16Z with a stored wait (pc-g39189-seat-turn) so it "
+                "is claimable at its TURN")
+    for text in [incident, "released Not Due at 17:16Z", "not-due today"]:
+        assert find_cue(text) is None, text
+        r = evaluate({"title": "Fix", "description": text}, now=NOW)
+        assert r["would_block"] is False, text
+
+
+def test_negation_does_not_swallow_a_real_due():
+    """The true-positive side of the narrowing (guard-4315): a real due beside a
+    negated one, or a 'not' that is not attached to it, still fires."""
+    for text, matched in [
+        ("not-due at 17:16Z; the report is due at 18:00", "due at 18:00"),
+        ("it is not; due at 5pm", "due at 5pm"),
+        ("the knot due at noon", "due at noon"),
+    ]:
+        assert find_cue(text) == ("due", matched), text
+
+
 def test_bare_iso_date_in_prose_does_not_fire():
     """ISO dates are ambient in framework prose; only a cue may bind one."""
     assert find_cue("measured 2026-08-11 on cc-04, 2026-08-12 on cc-05") is None

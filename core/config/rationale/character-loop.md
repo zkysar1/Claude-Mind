@@ -651,6 +651,209 @@ over fades instead of coming back every run; nothing is deleted.
 body measured, which is what the citation says (g-391-71). One node per lesson keeps every write an
 add: no node is ever rewritten, and the recall reads the summaries.
 
+## Why a wake recalls what fits what was delivered
+
+A wake used to recall the newest kept lines, because the call that waits cannot see what woke the Mind (g-391-72). That is
+the first context's rule over again: a lesson reaches the Mind if it happens to be recent, and not when it bears on the
+moment. A wake is the moment a person speaks, a unit changes or a friend leaves, so it is the moment a lesson about that
+person or that unit is worth the most, and the newest three lines are fixed by when they were kept and not by what arrived
+(rb-12816: a selector that recites the newest displaces the line that bears on the moment). g-391-123 changes the input of
+the scorer the goal row already uses, and nothing else.
+
+**Why the staged frame, and not the hook, the body log or the signal.** The wake signal is a bare marker:
+`observation-received-hook.sh` raises `perception-received` and records neither a path nor a word, and `interruptible-sleep.sh`
+consumes the signal when it breaks the wait. The body log is the vessel's record of the Mind's own acts, keyed by goal and
+read through another seam; what was delivered is not in it. The frame itself is on disk when the waiting call returns,
+because the harness hands it to the model with that call's result and deletes it then. Reading it needs no change to the hook,
+no new session file and no second writer, and it reads exactly what the Mind is about to be handed. The price is a coupling
+to two file names and one envelope version, kept as constants of the script, named once and pinned by tests. A vessel that
+moves them leaves wakes with no recall and a note that says so, never with a wrong one.
+
+**Why peek and never take.** The harness delivers the frame with this call's result. A loop that consumed it, by renaming or
+deleting it, would take the perception from the Mind to score a line. The vessel writes each slot with an atomic replace
+and each holds one envelope at a time, so a read is of one whole envelope (the one the Mind is about to be handed, or the one
+before it if a newer lands between the read and the delivery), never of a torn mix.
+
+**Why nothing that fits means nothing, and no fallback.** A moment that shares no word with any kept line recalls no line, as
+a goal that fits nothing does ("a moment recalls nothing rather than everything"); three lines that do not fit teach the Mind
+to ignore the field, which is the failure the recall exists to avoid. When no frame can be read, the old rule is not put back
+in its place: it would restore the very behaviour this replaces and hide the fault behind it. The row prints without a recall
+field and the decision-point row's note says which of the two happened, so the harvest can count wakes that read a frame, wakes
+where nothing fit, and wakes where nothing could be read, apart.
+
+**Why values only, digits out and a raw count.** The slices' keys (`changesPerception`, `heardChats`, `characterSummaries`)
+are the vessel's vocabulary and are the same in every frame, so scoring them would fit any line that happens to use the word to
+every wake; the values carry what happened. A digit-only token is a count, a position or a time, which says nothing of what a
+line is about and would match any line that quotes a number. The score is the raw count of shared tokens, the goal row's, so
+the two rows rank one store by one rule; a normalised score for the wake alone would be a second rule to keep in step, and the
+bias of a raw overlap toward long lines (rb-1249) is the bias the goal row already has. The limits are documented in the
+convention: a name that appears only as a key is missed, and a word the vessel itself uses as a value (`kind` is one, and
+`change` is the commonest) can fit a line that happens to use it.
+
+**Why nothing that was read is written.** A perception is evidence about a moment and never a belief
+(`.claude/rules/perception-reaction.md` rule 5), and a whisper is private to the one it was said to (rule 7). The loop reads
+the frame to choose among lines the Mind already kept; what comes out of the read is a set of tokens that becomes a score and
+is dropped. The row carries the Mind's own earlier line, the diary carries ids and a fixed phrase, and stderr carries a fixed
+phrase and the exception's type, because an exception's message can quote the file. A whisper is read like any other text: its
+words are exactly what tells which earlier lesson bears on it, the line recalled is the Mind's own and not the whisper's, and
+what rule 7 forbids is the whisper's text in a say or a shout, which nothing here is. The test that holds this stages a
+whisper with a sentinel word no kept line holds and searches the row, the diary, stderr and every file under the Mind's tree
+for it, and checks that the recall still followed the whisper's other words, so the frame was read and not skipped.
+
+**Why the push switch stops the read.** With `recall_push: off` the arm is one whose Mind is shown no lesson (g-391-122);
+reading the frame would be work done for nothing. The store is still read for `store_has`, as before.
+
+## Why the recall push has a switch
+
+The proof that a Mind uses what it learned at the moment it acts (asp-391, outcome oc-001, tree node
+`one-body-organic-use-levers`) counts a lesson the harness puts in front of the Mind at the decision turn as SHOWN.
+While the push is on, a lesson that fits the goal's title is SHOWN at nearly every pick, so no unshown decision point
+can occur and the organic rung cannot be reached. One profile key (`recall_push`), read where the rows are built, is the whole change
+(g-391-122): there is no second code path to keep in step with the first.
+
+**Why off omits the field and never prints `recall: []`.** A row with an empty field is a row the Mind can tell from
+today's, and the switch would show itself. Leaving the field out makes the row the one a goal that fits nothing
+already gets, so the arm does not announce itself in the row's shape. For the same reason the skill never names the
+switch, and the first context's kept lines go with it: they are the same lessons, shown at the first decision
+instead of at a pick.
+
+**Why absent is on, and a value not understood is on too.** Every Mind that exists has no key, and today's
+behaviour is the default. A typo (`of`) that turned the push off would run an arm the owner never set, and one that
+stopped the loop would cost a billed run. So it reads as on, says so on stderr, and the diary line carries the note,
+where the run's evidence is read. A profile that cannot be read follows the same rule, and a profile a Mind has not
+got reads as the key being absent.
+
+**Why the value is written to the diary, for both arms.** The harvest reads a run's evidence, and a missing line cannot
+tell a key that was never set from a writer that failed. One line per run, `on` included, makes each arm leave a
+positive record. The key is read at every call, so a mid-run edit writes a second line instead of leaving the first
+to mislabel the rows after it. The line sits in the loop's own diary family (a `character-loop: ` prefix and a JSON
+body with `push_on`, the name g-391-124's per-row rows use), the learn step does not count it as the Mind doing
+something, and what was written rides the state file the keep step already keeps for the run.
+
+**Why consolidate and reflect stay.** The `consolidate` row is the step that keeps lessons for good, and a Mind
+cannot judge a line it is not shown: switching it off would switch off the learning the proof measures. The
+`reflect` ask is a fixed text with no lesson in it. Both are recorded in the convention, for the proof's definition
+of SHOWN (g-391-118) to classify.
+
+## Why every goal and wake row leaves a diary row
+
+The proof that a Mind uses what it learned at the moment it acts (asp-391; tree nodes `one-body-continuity-proof-use-prereg-v5`
+and `one-body-organic-use-levers`) is graded from a run's log, never from what the Mind says it did. Two facts at each
+decision point cannot be recovered afterwards from the text the Mind was given: which lessons the push put in front of it,
+because the `recall` entries carry no id, and which lessons the store held at that moment. Only this loop knows both when it
+builds the row, so the loop writes them down then (g-391-124).
+
+**Why the loop writes it and the Mind does not.** A line the Mind writes about its own recall is an account, and the grading
+rule takes the pool from the row's fields and the logged input, never from a mention (g-391-120, outcome 3). A row written by
+code before the delivery is printed cannot be forgotten, softened or turned into a story, and it costs the Mind nothing: the
+Mind is not told the row exists (the skill never names it), for the same reason the skill never names the switch.
+
+**Why the ids go in the diary row and not in the row handed out.** An id in the delivered `recall` entry would change what the
+Mind is shown, and a measured Mind must be shown exactly what an unmeasured one is (tree node `one-mind-layer-lines`: nothing new
+enters a frame because a proof wants it). The diary row holds ids and counts, never the text of a line: it is bookkeeping about
+the store, so the Mind cannot take it for one of its own beliefs (`.claude/rules/perception-reaction.md` rule 5).
+
+**Why the row is written before the delivery.** A write after the print could be lost to the caller's timeout and a failure
+before it is still only a line on stderr, because the diary never stops the loop. The 10 s the write can take sits inside the
+call's budget: 500 s of wait + 15 + 10 = 525 s, below the 585 s of the error chain.
+
+**Why `store_has` is read when the push is off.** The proof's subject arm runs with the push off, and its storage check (a lesson
+row must be in the store before the point, by id) must still be answered for each of its points. A row that recorded the store
+only when it pushed would leave exactly the arm that needs it with nothing.
+
+**Why `called` is a list, `[]` when the Mind made no call, and `unknown` only when the calls cannot be read.** Before the Mind
+had a verb of its own the loop could not see a lookup, and an empty list would have read as "the Mind looked nothing up", a
+measured zero where nothing was measured, so the row said `unknown` and the reader counted it apart (g-391-124). Now every lookup
+that goes through the verb is kept ("Why the Mind looks up its own lessons", below), so `[]` is a count: no call to the verb since
+the last row, which is all it claims. A lookup made another way is not seen, and the convention says so. `unknown` is left for the
+one case the loop cannot count, a state that holds something that is not a list of calls, and the reader still reports it as a
+count of its own, so a damaged file never passes for a Mind that asked nothing.
+
+**Why the turn is counted in the loop, in a file of its own.** The reader needs each row's turn to equal the turn the harness's
+counter gives the delivery in the transcript, and a real transcript carries no turn of its own: a counter kept at the one place
+every delivery passes is the way to make the two agree. It rises at the deliveries (`goal`, `woke`, `consolidate`, `learn`, the first
+context) and at compactions, as the control's SPEC states it (tree node `one-body-continuity-proof-use-prereg-v5`, board
+`msg-20261212-022645-echo-199`), so a `wait` takes none. It is a file of its own because the keep step's state file is asserted
+whole by its tests and read by its code, and a counter that shared it would make every change to the keep step a change to the
+counter. It is counted before the row is written, so a diary that fails leaves a gap in the log and never a shifted turn after it.
+
+**Why compactions come from the placement log.** The loop has no hook that runs when the context is compacted. The PreCompact hook
+already appends one row per compaction to the agent's session directory (g-353-144), and the served harness fires it (rb-11496), so
+counting its rows since the run began adds no writer. The limits are recorded and not hidden: a harness that fires no PreCompact
+leaves `last_compaction_turn` `null`, and a compaction of another session of the same agent during the run counts too (a character
+is one process, so the second case is not expected).
+
+**Why `bytes_added` is the difference of two printed lines.** Cost is what the push added to the row the Mind reads. The row is
+rendered once with the field and once without it, both through the one function that prints (`_decision_text`), and the
+difference is taken in UTF-8 bytes, so a line with an accent counts by its bytes and the figure cannot drift from what was printed.
+
+**Why a row the parser would refuse is never written.** The reader treats a line that opens with the prefix and cannot be parsed as
+an error and never skips it: a quiet skip reads as no rows, a confident zero. So each field is built from a typed value, a goal
+with no id writes no row, and a test runs the real parser over a wake, a goal, a push-off goal and a goal with a note.
+
+## Why the Mind looks up its own lessons
+
+The push puts a lesson in front of the Mind at the pick or the wake, chosen by the loop from the goal's title or from what was
+delivered. It cannot put in front of the Mind a lesson that neither names: the question the Mind has halfway through a goal, or
+the thing a wake did not carry. The proof that a Mind uses what it learned at the moment it acts (asp-391) needs that other half
+as well, because a decision point at which the Mind went and got a lesson itself, with nothing pushed, is the plainest use there
+is, and a Mind with no verb for it cannot make one (g-391-119, item (a): a verb the Mind calls with its own words).
+
+**Why a verb of this loop's own, and not the body verb's `log` or `past`.** Those read the vessel's body log, the record of what
+the body did and perceived, and the owner's ceiling counts them (`recall_ceiling_per_hour`). The lessons are in this Mind's
+reasoning bank and tree, which only this loop's code reads, and a call there is a different act with a different cost. That cost,
+per call, is what the proof reports for a Mind-called recall, so the call must be one the loop can see and measure: a lookup the
+Mind makes any other way leaves no row.
+
+**Why it answers whatever the switch says.** `recall_push` exists so that the proof's subject arm has decision points at which
+the Mind is shown no lesson (g-391-122). A verb that went dark with the switch would take from that arm the one way a Mind can
+reach a lesson by itself, and the arm would measure the absence of a verb and not the absence of a push. The verb also uses the
+row's own scorer and limit (`_recall_fit`, three entries, best fit first): one rule for what the push shows and what a call shows,
+so the two compare, and no second scorer to keep in step (rb-512, guard-2676).
+
+**Why the Mind is free to use it or not, and the skill carries no lesson.** A line that told the Mind to look something up at
+every goal would be a step a model can skip with nothing to catch the skip (guard-399), and what the proof then measured would be
+the following of an instruction and not the use of a lesson. The skill says in one line that the verb exists and how it is
+called, says "Yours to use or not", and names no lesson and no switch. A test holds that no sentence the store keeps as a lesson
+is in the file (g-391-119, outcome 2), and that what the skill says the verb answers with is the key the verb prints (rb-101559).
+
+**Why the next row lists a call, and a call is read at its own turn.** This loop writes a row before it hands the row out, so
+the earliest row that can list a call is the next one, and by then the counter has moved on. Reading the call at the row that
+lists it would put the lookup at a decision point it was not made at. So the call is kept with the turn the counter stood on when
+the Mind made it, and the reader reads it there. The verb never takes a turn itself: the counter rises at deliveries and at
+compactions, and a lookup in the middle of a step is neither.
+
+**Why the calls leave the file only after the row landed, and why a call has no diary line of its own.** A row the diary refused
+leaves its calls for the next row, so a failed write loses nothing the Mind did, and the audit of every exit of the `called`
+writer (listed, not listed, unreadable) is the test list (rb-101992). The reader takes a run's calls from the rows' `called` and
+from nowhere else (g-391-124), so a line of the verb's own would be a second format for it to learn and to reconcile with the
+rows.
+
+**Why tokens are estimates and the latency is measured.** The verb is a plain script run by a Bash call: it cannot see the
+model's usage and it has no tokenizer. What it knows exactly is the characters it was given, the characters it printed and the
+time it took. So `tokens_in` and `tokens_out` are those characters divided by 4 and rounded up (one constant,
+`RECALL_CHARS_PER_TOKEN`), the convention calls them estimates, and they leave out the command line and the tool's framing around
+the call; a cost reported for a Mind-called recall says so. `latency_ms` is the lookup's own time, taken before the call is
+written, because the time to keep a note is not the time to look. A call with no number for a field is left out of that field's
+mean, and is never counted as zero.
+
+**Why a call is not written over earlier calls that cannot be read.** The next row says `unknown` when the file cannot be read
+as calls, and the file starts over after that row. A call written over such a file would either lose the evidence that the row
+is about to report as unreadable or mend it into a readable file that hides the loss. So the new call is not kept, stderr says
+so, and the next row says `unknown` once. The lookup still answers: the lookup is the Mind's, and the record is the loop's.
+
+**Why the verb refuses with a state and keeps nothing.** A call that did not look (no agent, no words, a backend that is not
+local, a store that cannot be read) is not a lookup, and counting it would make `called` a count of failures as well. It exits 3
+as `not-sent` does, with a state of its own (`not-looked-up`), so the Mind can tell it from a crash and from an empty answer.
+
+**Why nothing the Mind did not type reaches the answer.** The verb reads no delivered frame and no body note: its input is the
+words typed and the stores the Mind itself keeps. alpha's finding on the body's own recall slice (a whispered detail handed to a
+Mind with no channel label; board `msg-20261211-163720-alpha-563`) is about that slice and does not apply here: nothing a person
+said is searched with, and what comes back is the Mind's own earlier line. What no code can check is the Mind pasting a
+perception's words into its query. The skill says to use its own words, and the words are kept as typed in the row, which is the
+same limit the kept line has (`.claude/rules/perception-reaction.md` rules 5 and 7). A test stages a whisper with sentinel words
+and shows that none reaches the answer, the state or any file the verb writes.
+
 ## Why every script the loop runs is bounded, with files and not pipes
 
 A hung script ends the call only if something ends it. The record and the diary line had no timeout,
@@ -715,6 +918,16 @@ and knows where it is. One key naming that file lets the first context quote the
 one-line description (which names the exact tool path and verbs, rb-13052) without the
 framework knowing either. If the seed bundle later carries these values elsewhere, only the two
 readers in `character-loop.py` move.
+
+## Why the loop shows the recall ceiling and does not count it
+
+The Mind runs the body verb itself, between its goals and inside them, so only the verb sees every
+read: a count kept by the loop would miss any read made outside a loop step. So the vessel counts
+and refuses, and the loop only tells the Mind the number it lives under.
+
+A goal's floor is shown and never forced, because forcing a read would have code choose what the Mind
+looks at. The owner sets the ceiling, the task asks for a floor, and the Mind decides inside both
+(g-391-80, g-391-91).
 
 ## Why the skill gate exempts it and the compaction restore branches
 
@@ -836,6 +1049,10 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
 - guard-5430 — an intended failure gets a dedicated exit code, since 1 is a crash and 2 is usage
 - g-391-40, g-374-2964 — a character's Mind kept nothing from a visit, and its journal stayed empty
 - `.claude/rules/perception-reaction.md` rules 5 and 7 — what a kept line must never be
+- g-391-123, rb-12816, rb-1249 — a wake recalls what fits what was delivered, scored by the goal row's own count; a selector that
+  recites the newest displaces the line that bears on the moment, and a raw overlap favors long lines
+- `observation-received-hook.sh`, `interruptible-sleep.sh` — the hook raises a bare signal and the sleep consumes it, so neither
+  carries the frame a wake recalls against
 - g-115-9350 — the loop-exhaustion fence reads waiting as a stall (fleet and character)
 - g-115-3150 — a past deferred_until must not clear a defer_reason (the fleet's rule, copied)
 - guard-5957 — a hold nothing clears is a permanent wedge
@@ -852,3 +1069,8 @@ The fleet has the same gap with a queue of time-gated goals, so one goal owns bo
   report-only close check and the counter that counts this loop's closes apart
 - `core/scripts/body-log-read.py` — the body-log/v0 reader whose verb and answer patterns the record
   copies (a test pins them)
+- g-391-124, g-391-120, g-391-119, g-391-122 — the decision-point row, its parser and reader, the Mind's own recall verb that
+  fills `called`, and the switch whose value the row records
+- guard-2527 — a recorder write is only a record if a consumer reads that slot
+- rb-7380 — measure from the mechanism's own script-emitted log, not from a marker the model writes
+- guard-342 — a new diary line takes an existing entry type (`observation`)

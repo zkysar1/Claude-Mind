@@ -68,6 +68,20 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _drain_title import is_drain_action_title  # noqa: E402
 
 
+# The per-agent candidate-grooming copies are OWNER-scoped: groom.py builds the
+# bite from the CALLER's bound agent and groom-bite.sh has no agent option, so a
+# peer run grooms the PEER's own candidates, spends the peer's promote budget and
+# stamps the OWNER's streak (achievedCount, lastAchievedAt) as if the owner's bite
+# had been groomed (). Two independent signals, so a rename of either
+# still catches the copy (the same three-way defence as the /drain-temp trio above):
+# the origin_signal prefix the sweep files carry, and the title prefix its template
+# stamps. Deliberately anchored, not substring: the fix's OWN goal (a maintain goal
+# whose origin_signal and title mention grooming copies) must NOT match, or the
+# recogniser would strand the very fix that removes the defect.
+_GROOMING_ORIGIN_PREFIX = "recurring_cadence:candidate-grooming-sweep-"
+_GROOMING_TITLE_PREFIX = "Recurring: candidate grooming sweep,"
+
+
 def _hours_since(timestamp_str):
     """Hours since a past timestamp, or None if absent/unparseable/in the future.
 
@@ -136,6 +150,14 @@ def is_owner_scoped_goal(goal):
     # Positive drain-action signature () — the SAME SSOT matcher
     # precheck-eval.py dedup uses, so a title-template edit cannot desync them.
     if is_drain_action_title(goal.get("title")):
+        return True
+    # Per-agent candidate-grooming copies (): anchored origin_signal
+    # prefix, then anchored title prefix — two independent signals so a rename of
+    # either still catches the copy.
+    origin_raw = (goal.get("origin_signal") or "")
+    if origin_raw.startswith(_GROOMING_ORIGIN_PREFIX):
+        return True
+    if (goal.get("title") or "").startswith(_GROOMING_TITLE_PREFIX):
         return True
     return False
 

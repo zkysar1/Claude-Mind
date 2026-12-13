@@ -33,6 +33,7 @@ for _p in (str(CORE_SCRIPTS), str(SCRIPT_DIR)):
         sys.path.insert(0, _p)
 
 from _bash_helpers import BASH  # noqa: E402
+import git_attributes_block  # noqa: E402
 
 PUSH_SH = CORE_SCRIPTS / "iteration-push.sh"
 
@@ -470,14 +471,31 @@ def _union_attrs_pre_merge() -> bool:
         return False
 
 
+def _release_routed_repo(tmp_path: Path) -> Path:
+    """A scratch repo routed the way an installed clone is (): a root .gitattributes that
+    routes nothing, which is what a deployment is left with when an install keeps its own file
+    whole, plus the release's routes in the managed block of .git/info/attributes that
+    install-git-hooks.sh writes. Reading the clone's own root file instead would test how old
+    that file is, not the release."""
+    repo = tmp_path / "attr-repo"
+    repo.mkdir()
+    _must(repo, "init", "-q")
+    (repo / ".gitattributes").write_text("# a root file kept whole from an older release\n",
+                                         encoding="utf-8", newline="\n")
+    status = git_attributes_block.install(PROJECT_ROOT, None, repo / ".git" / "info" / "attributes")
+    assert status.startswith("updated"), status
+    return repo
+
+
 @pytest.mark.skipif(
     _union_attrs_pre_merge(),
     reason="origin/main has the union .gitattributes entries but this checkout "
            "pre-dates the merge — heals when iteration-push integrates origin "
            "(g-115-1940)",
 )
-def test_real_repo_union_scope_is_evidence_gated():
-    """Read-only probe of the REAL .gitattributes: line-append-safe ledgers get
+def test_real_repo_union_scope_is_evidence_gated(tmp_path):
+    """Probe of the routing an installed clone has (the release routes in the managed block, never
+    the deployment's own root .gitattributes, g-360-37): line-append-safe ledgers get
     merge=union; RMW ledgers (rewritten/pruned/archived) route to the record-aware
     merge=ayoai-ledger driver (g-115-2767), NOT unspecified — leaving them
     unspecified stranded cross-box MIND commits, and union would resurrect
@@ -507,7 +525,7 @@ def test_real_repo_union_scope_is_evidence_gated():
         # stays pinned by test_git_merge_append_ledger.py.
     }
     r = subprocess.run(
-        ["git", "-C", str(PROJECT_ROOT), "check-attr", "merge", "--",
+        ["git", "-C", str(_release_routed_repo(tmp_path)), "check-attr", "merge", "--",
          *paths.keys()],
         capture_output=True, text=True, timeout=30,
     )
@@ -517,7 +535,7 @@ def test_real_repo_union_scope_is_evidence_gated():
         assert value == paths[path.replace("\\", "/")], line
 
 
-def test_real_repo_queue_ledger_is_pinned_to_lf():
+def test_real_repo_queue_ledger_is_pinned_to_lf(tmp_path):
     """The agent queue ledger is checked out with LF on every box ().
 
     `* text=auto` plus core.autocrlf=true (the Git-for-Windows default) writes CRLF into
@@ -527,7 +545,7 @@ def test_real_repo_queue_ledger_is_pinned_to_lf():
     comparator stays byte-faithful (guard-987).
     """
     r = subprocess.run(
-        ["git", "-C", str(PROJECT_ROOT), "check-attr", "text", "eol", "--",
+        ["git", "-C", str(_release_routed_repo(tmp_path)), "check-attr", "text", "eol", "--",
          "agents/alpha/aspirations.jsonl"],
         capture_output=True, text=True, timeout=30,
     )

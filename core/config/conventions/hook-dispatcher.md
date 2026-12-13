@@ -74,6 +74,7 @@ changing either.
 | `core/scripts/hook-dispatcher.sh` | The command settings.json names. Resolves the interpreter and `exec`s the engine with `-S` (standard library only). |
 | `core/scripts/hook_dispatch.py` | The engine: select, run, fold, answer. `explain pre\|post TOOL` prints the children a call would run. |
 | `core/scripts/hook_registry.py` | Matching rules, the alias table, the builder (`check`, `candidate --out-dir`), and the accessor every reader of the hook list goes through (`effective_settings`, below). |
+| `core/scripts/deployment_migrate.py` (`deployment-migrate.sh`), `core/config/settings-hooks-required.json` | Moves a deployment's own `.claude/settings.json` onto this layout when a release is installed ("Moving a deployment onto the dispatcher layout", below). The JSON file lists the hooks the release needs on the non-tool events, with timeout floors. |
 | `core/scripts/tests/test_hook_dispatcher.py` with `hook_dispatch_child.py` and `hook_dispatch_zak_driver.py` | The tests, a scripted child, and the driver that runs scenarios through the real Zak-Code `HookManager`. Those tests skip when `/opt/zak-code/.venv/bin/python` is absent (`ZAKCODE_CHECKOUT` overrides). |
 | `core/scripts/tests/hook_dispatch_cc_lab.py` with `hook_dispatch_lab_child.py` | The Claude Code lab: the same children through a real headless `claude -p`, as slots and behind the dispatcher. Spends model tokens, so it is not part of the suite. Re-run it on a new Claude Code version before trusting the parallel fold on it. |
 
@@ -161,7 +162,7 @@ The slot's timeout is the worst single call under either harness plus 10 s: the
 children's timeouts added up (sequential) or the longest one (parallel),
 whichever is larger. It has to outlast the children, because a harness that
 kills the dispatcher while a child is still inside its own timeout loses every
-other child's answer, a deny included. Live values: Pre 310 s, Post 610 s.
+other child's answer, a deny included. The live values are the two slots' own `timeout` in `.claude/settings.json`: `hook_registry.dispatcher_slot` computes each from the registry, and the migration below raises a deployment's when a release adds a child.
 
 ### Needles: leaving out a child that cannot act
 
@@ -610,6 +611,42 @@ entries all follow completion order, and changed between runs of the same case.
 The lab compares those cases on the fixed part (the call was blocked; the one
 reason shown is among the dispatcher's) and the dispatcher's rule is the
 deterministic one (differences 1 to 3 above).
+
+## Moving a deployment onto the dispatcher layout (g-360-37)
+
+An install keeps a deployment's `.claude/settings.json` whole, because that file also holds hooks
+only the deployment owns (`pull-promotion.md` C2). A release that moves hooks into the registry, or
+adds a hook on a non-tool event, therefore never reaches it by a copy, and a downstream install had
+to make the change by hand every time. `core/scripts/deployment_migrate.py` makes it once, from the
+release. Each step is idempotent and reports one row: `current`, `changed`, `pending`, `skipped` or
+`refused`.
+
+- **Tool events** (`PreToolUse`, `PostToolUse`). A hook whose command the release registry runs
+  leaves the file, whatever matcher the deployment had given it; the deployment's own hooks stay
+  beside the dispatcher slot in their order, and an anchor hook from `PROTECTED_HOOKS` stays a slot
+  of its own. A missing slot is added, and a slot whose timeout is below `dispatcher_slot`'s is
+  raised, never lowered. `agent-spawn-check.sh` is one of the registry's hooks, so every deployment
+  gets it through the slot; it fails open on any error.
+- **The other events.** `core/config/settings-hooks-required.json` lists the hooks the release needs
+  on `SessionStart`, `UserPromptSubmit`, `UserPromptExpansion`, `Stop`, `StopFailure` and
+  `PreCompact`. Each is added when absent, and a timeout below the listed one is raised, never
+  lowered: the file is the release's floor (SessionStart 300 s). `test_deployment_migrate.py` keeps
+  it equal to the release's own settings, so edit both together.
+- **The `env` block is the deployment's.** The migration adds no key to it, so `MALLOC_ARENA_MAX`
+  and `OWNCLOUD_COMPOSITE_GC` stay wherever the deployment sets them. The one key it removes is
+  `GATE_D_CORPUS_PATH`, and only when the Gate D step has just moved the corpus file it named.
+- **Nothing is lost.** The commands the settings run, read through the registry, are compared before
+  and after, and the result must pass the structural validator; otherwise the file is left as it was
+  and the row reads `refused`.
+
+By hand: `bash core/scripts/deployment-migrate.sh` reports and exits 3 when something would change,
+`--apply` writes, and a refused step exits 1. The install flows run it themselves
+(`framework_pull.py`, in `record_installed` and in `adopt()`; `pull-promotion.md` C2).
+
+No resident restart is needed on a current harness build: Claude Code reads a changed hook list at
+the next tool call and the non-tool events at the next session start (rb-9625@ayoai-mind,
+rb-100608@ayoai-mind). The restart fallback of `promotion-cycle.md` rule 5 is for a build that does
+not re-read it.
 
 ## Known gaps
 

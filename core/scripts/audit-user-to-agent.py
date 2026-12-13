@@ -567,7 +567,8 @@ def _record_drop(goal_id: str, world_dir, agent: str) -> int:
 
 # Verdicts that ASK THE READER to act. Only these are suppressible: a `keep`
 # needs no memory (it already says "leave it alone"), and suppressing an
-# `undeclared` would hide a backfill that is still owed.
+# `undeclared` or a `scope-unrecognized` would hide a backfill or a vocabulary
+# reconciliation that is still owed.
 _ACTIONABLE_VERDICTS = ("grant-covered", "grant-qualified")
 # A guardrail-grant review is report-only and is NOT actionable (--record-drop receipts TABLE
 # grants), but a determination already made on it must not re-present cold either.
@@ -656,6 +657,13 @@ def _assess_user_leg(cand: dict, grants: dict) -> dict:
       undeclared    -> no `user_leg_scope`; the leg was never written down,
                        so nothing can re-derive it mechanically. The fix is
                        to backfill the field, not to guess.
+      scope-unrecognized
+                    -> a `user_leg_scope` IS written down but is not one canonical
+                       token (a word outside VALID_USER_LEG_SCOPES, or a canonical
+                       head followed by prose or a second token), so it cannot join
+                       the grants table. The opposite remedy to `undeclared`: the
+                       leg is already declared, so reconcile the vocabulary rather
+                       than backfill. Neither verdict ever reads as granted.
       deliberate    -> the user directed this routing. Never touch.
       question      -> an owner question filed as a goal. Its user leg IS the owner's
                        answer, so there is nothing here to drop; reclaiming it is lane Q.
@@ -696,9 +704,12 @@ def _assess_user_leg(cand: dict, grants: dict) -> dict:
                           f"{g.get('id')} user_leg_scope <scope>",
                 "valid_scopes": sorted(VALID_USER_LEG_SCOPES)}
     if scope not in VALID_USER_LEG_SCOPES:
-        return {**base, "verdict": "undeclared",
-                "reason": f"user_leg_scope={scope!r} is outside the canonical set, so it "
-                          "cannot join the grants table",
+        return {**base, "verdict": "scope-unrecognized",
+                "reason": f"user_leg_scope={scope!r} is written down but is not exactly one "
+                          "canonical token, so it cannot join the grants table. The leg is "
+                          "already declared, so a backfill is the wrong remedy: write the "
+                          "bare canonical token and move the prose to progress_note, or "
+                          "extend VALID_USER_LEG_SCOPES when no token names this leg",
                 "valid_scopes": sorted(VALID_USER_LEG_SCOPES)}
     covering = grants.get("by_scope", {}).get(scope, [])
     if covering:
@@ -1060,6 +1071,8 @@ def main(argv=None):
         ("grant-qualified", "REVIEW -- grant head matches but is QUALIFIED; read the "
                             "carve-out. NOT a recommendation to drop"),
         ("undeclared", "UNDECLARED user leg -- cannot be re-derived until backfilled"),
+        ("scope-unrecognized", "SCOPE UNRECOGNIZED -- a user_leg_scope is written down but is not "
+                               "one canonical token; reconcile the vocabulary, do NOT backfill"),
         ("guardrail-grant", "REVIEW -- no table grant, but a GUARDRAIL declares this scope "
                             "retired; read it. NOT a recommendation to drop"),
         ("keep", "keep -- user leg is real and ungranted"),
@@ -1076,7 +1089,7 @@ def main(argv=None):
             print(f"  {v['goal_id']:<16} {v['status']:<9} "
                   f"scope={v['user_leg_scope'] or '-'}  {v['title'][:58]}")
             if verdict in ("grant-covered", "grant-qualified", "guardrail-grant",
-                           "undeclared", "previously-refused"):
+                           "undeclared", "scope-unrecognized", "previously-refused"):
                 print(f"      -> {v['reason']}")
             for gid, qual in (v.get("grant_qualifiers") or {}).items():
                 print(f"      qualifier on {gid}: {qual}")

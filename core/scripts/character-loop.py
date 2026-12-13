@@ -2,7 +2,7 @@
 """character-loop.py -- the plain code of the game-character loop profile.
 
 A Mind whose profile.yaml carries `loop_profile: game-character` runs this loop instead of the
-fleet's /boot + /prime + aspirations loop. Five commands, each reached through a thin wrapper:
+fleet's /boot + /prime + aspirations loop. Six commands, each reached through a thin wrapper:
 
   next    (character-next.sh)           one decision per call, printed as ONE JSON line:
             {"next": "goal", "goal": {...}}    the next due goal: run it, then record it. Plus "recall": the kept
@@ -11,7 +11,8 @@ fleet's /boot + /prime + aspirations loop. Five commands, each reached through a
                                                or nothing, then run next again. Asked LEARN_FIRST_MINUTES into a
                                                run, then at most every LEARN_EVERY_MINUTES, before any goal
             {"next": "woke"}                   a wake signal broke the wait: answer what was delivered. Plus
-                                               "recall": the newest kept lines
+                                               "recall": the kept lines that fit what was delivered,
+                                               when any do
             {"next": "consolidate", "lines": [{"id", "at", "line"}], "do": <text>}
                                                nothing is due: once a run, the lessons never offered before, to be
                                                kept for good (record --promote)
@@ -34,6 +35,10 @@ fleet's /boot + /prime + aspirations loop. Five commands, each reached through a
           debounce, and only a blocker-class signal or a stop breaks it, never a partner's board
           post), so a waiting Mind spends nothing. The caller gives the call a 600 s timeout.
           --peek decides without waiting, pausing or writing a diary line.
+          profile.yaml's `recall_push: off` leaves `recall` out of both rows and the kept lines out of the first
+          context; the first decision of a run writes the key's value to the diary (character-loop.md, "The
+          recall switch"). Each goal and wake row handed out also leaves one decision-point row in the diary,
+          written by this loop (character-loop.md, "The decision-point row").
   first   (character-next.sh --first)   the small first context of iteration 1, or the same
           {"next": "idle"} line when agent-state is not RUNNING. It shows the newest lines the Mind
           kept. A failure in it ends in the same error line, as in next.
@@ -47,6 +52,10 @@ fleet's /boot + /prime + aspirations loop. Five commands, each reached through a
           the same JSON line and exit codes (learn() says what each means).
   promote (character-record.sh --promote) keeps named kept lines for good, one knowledge-tree node each
           (promote() says what each exit code means).
+  recall  (character-recall.sh)         the Mind's own lookup: the words it gives in, the kept lines and kept-for-good
+          lessons that share one out, as the entries a row's `recall` carries, whether or not the push is on. One JSON
+          line, exit 0 looked up or 3 not looked up (recall() says why). Each call is kept, and the next goal or wake
+          row's decision-point row lists it as `called` (character-loop.md, "The Mind's own recall").
 
 The contract (selector, entry, commands, first context, the seams with the vessel and the
 harness) is core/config/conventions/character-loop.md. Why the code looks this way is
@@ -167,18 +176,79 @@ TITLE_MAX_CHARS = 100
 LEARN_FIRST_MINUTES = 10
 LEARN_EVERY_MINUTES = 20
 # In the agent's session directory: {"run": when this run began, "offered_at": when learn was last handed out,
-# "journal_session": the journal record its kept lines go under}. Another run's file reads as none.
+# "journal_session": the journal record its kept lines go under, "recall_push": the value last written to the diary
+# (RECALL_PUSH_KEY)}. Another run's file reads as none.
 LEARN_STATE = "character-learn.json"
 # The reasoning-bank tag `first` finds the kept lines by, and the name their journal entries carry where a goal's id
 # would stand (journal-append.sh requires one; /stop passes it encode-session the same way).
 LEARN_TAG = "kept-line"
+# The provenance of a kept line, written as a field of its own so a later step that offers a kept line for
+# keeping for good reads THIS field, never the text of the line (a citation typed into a line is not a proof):
+#   "act"     the line is about an act and cites the body-log goal entry that measured it (--body-entry)
+#   "not-act" the line is not about an act (--not-anact): it cites nothing and may never be offered as a
+#             measured lesson, whatever its text looks like
+LEARN_PROVENANCE_ACT = "act"
+LEARN_PROVENANCE_NOT_ACT = "not-act"
 LEARN_MAX_CHARS = 200
 KEPT_MAX_LINES = 5
 # The recall step (, audit rank 5): at each goal pick and each wake the row carries the kept
 # lines that fit the moment -- for a goal, scored by token overlap with its title and id (relevance, not
-# date); for a wake, the newest ones, the call not seeing what was delivered. Bounded, and the row prints
-# with no `recall` field when there is nothing to show or the bank cannot be read (fail-open).
+# date); for a wake (), scored the same way against the frame the vessel staged for the Mind
+# (DELIVERED_SLOTS), the only way this call can see what was delivered. Bounded, and the row prints with no `recall`
+# field when nothing fits or the bank cannot be read (fail-open).
 RECALL_MAX_LINES = 3
+# What a wake recalls against (): the perception envelope the vessel stages in the workspace root and the
+# harness hands the model with the result of this call, deleting it then. `.observation` is the latest change,
+# farewell or heartbeat frame and `.observation-urgent` the queued urgent events (Zak-Code, src/zakcode/session/
+# observation_inbox.py: OBSERVATION_FILENAME, URGENT_FILENAME, OBSERVATION_ENVELOPE_VERSION). The loop only peeks: it
+# never consumes, rewrites or deletes a slot, so the Mind is handed the frame whole. A file that does not parse and an
+# envelope of another version read as no frame, as the inbox's own reader reads them (misreading a perception is worse
+# than missing one), and so does a file over DELIVERED_MAX_BYTES, far above the inbox's own intake floor for a frame
+# (OBSERVATION_MAX_CHARS, 16384 characters). Only the string values under `observation` and the envelope's `kind` are
+# read, at most DELIVERED_MAX_STRINGS of them, and nothing read leaves _delivered_tokens as text, as the rationale says
+# (rationale: "Why a wake recalls what fits what was delivered").
+DELIVERED_SLOTS = (".observation", ".observation-urgent")
+DELIVERED_ENVELOPE_VERSION = 1
+DELIVERED_MAX_BYTES = 256 * 1024
+DELIVERED_MAX_STRINGS = 500
+# What the decision-point row's `note` says when a wake's recall shows nothing: fixed words, never delivered text.
+WAKE_NO_FRAME = "no delivered frame could be read"
+WAKE_NOTHING_FITS = "no kept line fits what was delivered"
+# The recall switch (): profile.yaml's `recall_push` key. `off` leaves `recall` out of every goal and wake
+# row and the kept lines out of the first context, so a run's decision points can go unshown; absent or `on` is the
+# step above (rationale: "Why the recall push has a switch"). YAML reads an unquoted off or on as a boolean, so a
+# word and its boolean are one value; a value in neither set leaves the push on, and the diary line names it.
+RECALL_PUSH_KEY = "recall_push"
+RECALL_PUSH_WORDS = {"on": True, "true": True, "yes": True, "off": False, "false": False, "no": False}
+# The decision-point row (): at each goal and wake row handed out the loop writes one diary line of its own
+# saying what the recall step pushed, what the store held, what it cost and where the run stood (the decision turn,
+# the last compaction, the consolidate row), so a run reads as a measurement
+# (rationale: "Why every goal and wake row leaves a diary row"). `called`, what the Mind looked up for itself at the
+# point, lists the calls it made to its own recall verb since the last row (below), and holds CALLED_UNKNOWN only when
+# those calls cannot be read.
+POINT_ROW_VERSION = 1
+CALLED_UNKNOWN = "unknown"
+# The Mind's own recall (; rationale: "Why the Mind looks up its own lessons"): `recall` answers the words the
+# Mind gives with the lines it kept and the lessons it kept for good, as a row's `recall` shows them, and keeps the call
+# in the agent's session directory until a decision-point row lists it:
+# {"run", "calls": [{"query", "hit_ids", "turn", "tokens_in", "tokens_out", "latency_ms"}]}. Another run's file reads
+# as no calls. The loop has no tokenizer, so a call's tokens_in (its query) and tokens_out (its answer) are the
+# characters over RECALL_CHARS_PER_TOKEN, rounded up: an estimate, and the convention says so wherever it names them.
+RECALL_CALLS_STATE = "character-recall.json"
+RECALL_QUERY_MAX_CHARS = 200
+RECALL_CHARS_PER_TOKEN = 4
+# The cost fields a call carries: the ones world/scripts/recall-row-reader.py averages.
+RECALL_COST_FIELDS = ("tokens_in", "tokens_out", "latency_ms")
+# What the decision-point row's `note` says when the calls could not be read (`called` is then CALLED_UNKNOWN).
+CALLS_UNREADABLE = "the recall calls could not be read"
+# The decision-turn counter, in the agent's session directory: {"run", "turn", "compactions", "last_compaction_turn",
+# "consolidate_turn"}. The turn rises by 1 at each goal, wake, consolidate and learn row, each first context and each
+# compaction; another run's file reads as a counter at zero. A compaction is a row of COMPACTION_LOG, which the
+# PreCompact hook appends to (compaction_primer.record_compaction): the one place this loop can learn of one.
+TURN_STATE = "character-turn.json"
+COMPACTION_LOG = "compaction-placement.jsonl"
+# A lesson kept for good is the tree node named by this prefix and its reasoning-bank id (promote() writes it).
+LESSON_NODE_PREFIX = "lesson-"
 # The consolidate step (): when nothing is due, once a run, the lessons never offered before (kept
 # lines that cite the body-log entry that measured them) are offered to be kept for good. A promoted line
 # becomes one node under LESSONS_NODE in the Mind's knowledge tree, where the recall step reads it; the rest
@@ -196,8 +266,11 @@ WORLD_NAME_MAX_CHARS = 40
 DIARY_TAIL_BYTES = 64 * 1024
 STORE_TAIL_BYTES = 1024 * 1024
 # The diary lines that are not the Mind doing something: this loop's own error lines (character-next.sh writes the
-# same opening; a test pins it) and kept lines, and a perception the Mind chose to ignore.
+# same opening; a test pins it), its recall-switch line, decision-point rows and kept lines, and a perception the Mind
+# chose to ignore. POINT_DIARY_PREFIX is the opening the row's reader parses by (world/scripts/use_diary_row.py).
 ERROR_DIARY_PREFIX = "character-loop error: "
+RECALL_DIARY_PREFIX = f"character-loop: {RECALL_PUSH_KEY} "
+POINT_DIARY_PREFIX = "character-loop recall: "
 LEARN_DIARY_PREFIX = "character-record: learn "
 PROMOTE_DIARY_PREFIX = "character-record: promote "
 IGNORED_PERCEPTION_RE = re.compile(r"perception-reaction:.*\bdecision=ignore\b", re.DOTALL)
@@ -211,6 +284,8 @@ NEAREST_ID_RE = re.compile(r'"nearest_id"\s*:\s*"(rb-\d+)"')
 BANK_ID_RE = re.compile(r'"id"\s*:\s*"(rb-\d+)"')
 JOURNAL_OK = "[journal-append] ok"
 JOURNAL_INDEX_MISSED = "journal index add failed"
+# What _profile says of a Mind with no profile.yaml (the recall switch reads it as the key being absent).
+NO_PROFILE = "no profile.yaml"
 # Shown when profile.yaml names no urgent kinds. Display only: which kinds interrupt the Mind
 # is decided by the vessel and the harness, never here (rationale: "One home for urgency").
 DEFAULT_URGENT_KINDS = (
@@ -245,8 +320,13 @@ def _printable(text):
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _decision_text(obj):
+    """The line a decision prints: its JSON, with every character UTF-8 cannot carry written as its escape."""
+    return _printable(json.dumps(obj, ensure_ascii=False))
+
+
 def emit(obj, rc=0):
-    print(_printable(json.dumps(obj, ensure_ascii=False)))
+    print(_decision_text(obj))
     return rc
 
 
@@ -521,9 +601,19 @@ def pick(pairs, now):
     return first, (min(future) if future else None), held
 
 
+def _per_hour(value):
+    """Recall reads an hour, as the profile's ceiling or a goal's floor states it: a whole number from 0 to
+    999999, written as a number or as its digits. Anything else is not set."""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,6}", value.strip()):
+        return int(value)
+    return value if type(value) is int and 0 <= value <= 999999 else None
+
+
 def goal_view(source, goal):
     """The goal as the `goal` line shows it. `sent` is there only when an aspire sent for it has no proof yet
-    and its wait has ended: the Mind may still find its entry in the body log and cite it."""
+    and its wait has ended: the Mind may still find its entry in the body log and cite it.
+    `recall_reads_per_hour` is there only when the goal sets recall_floor_per_hour: how often its task asks the
+    Mind to read its body's log and past, never more than the owner's ceiling allows."""
     view = {
         "id": goal.get("id"),
         "title": goal.get("title"),
@@ -535,6 +625,14 @@ def goal_view(source, goal):
     send = _unproven_send(goal)
     if send is not None:
         view["sent"] = {"phrase": send[0], "at": _iso(send[1])}
+    floor = _per_hour(goal.get("recall_floor_per_hour"))
+    if floor:
+        try:
+            ceiling = _per_hour(_profile()[0].get("recall_ceiling_per_hour"))
+        except (OSError, ValueError):  # a profile that cannot be read costs this line its ceiling, never the goal
+            ceiling = None
+        view["recall_reads_per_hour"] = (
+            {"at_least": floor} if ceiling is None else {"at_least": min(floor, ceiling), "at_most": ceiling})
     return view
 
 
@@ -681,14 +779,15 @@ def _daemon_problem():
 
 def _offer(first, peek):
     """The decision for the goal the picker chose: the goal, with the kept lines that fit it when there are
-    any, unless its record could not be written."""
+    any, unless its record could not be written. Its decision-point row is written before it is handed out."""
     problem = _daemon_problem()
     if problem:
         return error(problem, peek)
     row = {"next": "goal", "goal": goal_view(*first)}
-    recall = _recall_for(first[1])
+    recall, facts = _recall_point(first[1])
     if recall:
         row["recall"] = recall
+    _note_point(peek, "goal", first[1].get("id"), facts, row)
     return emit(row)
 
 
@@ -746,10 +845,13 @@ def _save_learn_state(state):
 
 def _did_something(since):
     """True when the newest end of the execution diary holds a line from `since` on that shows the Mind recording or
-    doing something: any line but this loop's own error and kept lines and a perception it chose to ignore."""
+    doing something: any line but this loop's own error, recall-switch, decision-point and kept lines and a
+    perception it chose to ignore."""
     for entry in _tail(_session_file("execution-diary.jsonl"), DIARY_TAIL_BYTES):
         at, text = _when(entry.get("timestamp")), str(entry.get("content") or "")
-        if at is None or at < since or text.startswith((ERROR_DIARY_PREFIX, LEARN_DIARY_PREFIX, PROMOTE_DIARY_PREFIX)):
+        if at is None or at < since or text.startswith(
+                (ERROR_DIARY_PREFIX, RECALL_DIARY_PREFIX, POINT_DIARY_PREFIX,
+                 LEARN_DIARY_PREFIX, PROMOTE_DIARY_PREFIX)):
             continue
         if not IGNORED_PERCEPTION_RE.search(text):
             return True
@@ -776,8 +878,10 @@ def _ask_to_keep(now, peek):
     if problem:
         print(f"character-loop: skipped asking for a line to keep ({problem})", file=sys.stderr)
         return None
-    if not peek and not _save_learn_state({**state, "offered_at": _iso(now)}):
-        return None
+    if not peek:
+        if not _save_learn_state({**state, "offered_at": _iso(now)}):
+            return None
+        _tick()  # the learn row is a delivery row: it takes a turn
     return emit({"next": "learn", "since": _iso(since)})
 
 
@@ -807,6 +911,7 @@ def _decide(peek):
     problem = _storage_problem()  # after the stop and idle checks: a Mind on a wrong backend can still be stopped
     if problem:
         return error(problem, peek)
+    _note_recall_push(peek)  # before any row of the run: the line is its evidence of what the rows carry
     now = _now()
     asked = _ask_to_keep(now, peek)
     if asked is not None:
@@ -828,9 +933,10 @@ def _decide(peek):
         return emit({"next": "idle"})
     if rc == 2:
         row = {"next": "woke"}
-        recall = _recall_newest()
+        recall, facts = _recall_point()
         if recall:
             row["recall"] = recall
+        _note_point(peek, "wake", None, facts, row)
         return emit(row)
     if rc != 0:
         return error(f"interruptible-sleep.sh exited {rc}")
@@ -877,10 +983,11 @@ def _self_excerpt():
 
 
 def _profile():
-    """(profile dict, problem or None). The profile is read for body_skill and urgent_kinds."""
+    """(profile dict, problem or None). The profile is read for body_skill, urgent_kinds and
+    recall_ceiling_per_hour."""
     path = Path(AGENT_DIR) / "profile.yaml" if AGENT_DIR else None
     if not path or not path.exists():
-        return {}, "no profile.yaml"
+        return {}, NO_PROFILE
     import yaml
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -906,6 +1013,18 @@ def _urgent_line(profile):
     if isinstance(kinds, list) and kinds:
         return ", ".join(str(k) for k in kinds) + " (from your profile)"
     return ", ".join(DEFAULT_URGENT_KINDS) + " (the defaults; your profile names none)"
+
+
+def _recall_line(profile):
+    """The owner's ceiling on recall reads as one line of the first context, or nothing when the profile sets
+    none. The vessel's body verb counts the reads and refuses past the ceiling; this only tells the Mind."""
+    ceiling = _per_hour(profile.get("recall_ceiling_per_hour"))
+    if ceiling is None:
+        return []
+    if ceiling == 0:
+        return ["RECALL: your owner lets you read your body's log and past 0 times an hour: such a read is refused."]
+    return [f"RECALL: your owner lets you read your body's log and past at most {ceiling} times an hour; "
+            "below that, how often is your choice."]
 
 
 def _goal_lines(pairs, now):
@@ -993,30 +1112,36 @@ def _recall_tokens(text):
 
 
 def _recall_view(goal, kept, lessons=()):
-    """The kept lines and kept-for-good lessons that fit a goal, relevance-first: each scored by how many of the
-    goal's tokens it shares (title and id), ties broken newest first, at most RECALL_MAX_LINES. Each is {at, line,
-    world, score}, plus `node` when the knowledge tree holds it; world is the environment key or None. A lesson
-    both kept and in the tree shows once. Empty when nothing shares a token: a goal recalls nothing rather than
-    everything, and the row prints with no `recall` field then."""
-    tokens = _recall_tokens(goal.get("title")) | _recall_tokens(goal.get("id"))
+    """The kept lines and kept-for-good lessons that fit a goal: _recall_fit over the tokens of its title and id."""
+    return _recall_fit(_recall_tokens(goal.get("title")) | _recall_tokens(goal.get("id")), kept, lessons)
+
+
+def _recall_fit(tokens, kept, lessons=()):
+    """The kept lines and kept-for-good lessons that fit a moment, relevance-first: each scored by how many of the
+    moment's `tokens` it shares (a goal's title and id, or what a wake delivered), ties broken newest first, at most
+    RECALL_MAX_LINES. Each is {at, line, world, score}, plus `node` when the knowledge tree holds it; world is the
+    environment key or None. A lesson both kept and in the tree shows once. Empty when nothing shares a token: a
+    moment recalls nothing rather than everything, and the row prints with no `recall` field then. Each entry comes
+    with its lesson's reasoning-bank id, as [(entry, id)]: the decision-point row records the id, and the row handed
+    out does not carry it."""
     if not tokens:
         return []
-    found = {}  # the line's text -> (created, entry)
-    for created, line, world, _ in kept:
-        found.setdefault(" ".join(line.split()), (created, _recall_row(created, line, world)))
+    found = {}  # the line's text -> (created, entry, id)
+    for created, line, world, rb_id in kept:
+        found.setdefault(" ".join(line.split()), (created, _recall_row(created, line, world), rb_id))
     for key, node in lessons:
         text = " ".join(str(node.get("summary") or "").split())
         if text:
             at = str(node.get("last_updated") or "")
-            created, row = found.get(text) or (at, _recall_row(at, text, None))
-            found[text] = (created, {**row, "node": key})
+            created, row, rb_id = found.get(text) or (at, _recall_row(at, text, None), _lesson_id(key))
+            found[text] = (created, {**row, "node": key}, rb_id)
     scored = []
-    for text, (created, row) in found.items():
+    for text, (created, row, rb_id) in found.items():
         score = len(_recall_tokens(text) & tokens)
         if score:
-            scored.append((score, created, {**row, "score": score}))
+            scored.append((score, created, {**row, "score": score}, rb_id))
     scored.sort(key=lambda s: s[:2], reverse=True)  # the best fit first, then the newest
-    return [row for _, _, row in scored[:RECALL_MAX_LINES]]
+    return [(row, rb_id) for _, _, row, rb_id in scored[:RECALL_MAX_LINES]]
 
 
 def _recall_row(created, line, world):
@@ -1024,26 +1149,380 @@ def _recall_row(created, line, world):
     return {"at": created[:10], "line": " ".join(line.split())[:LEARN_MAX_CHARS], "world": world or None}
 
 
-def _recall_for(goal):
-    """The `recall` field for a goal row, or None when there is nothing to show or the bank cannot be read
-    (the failure is said on stderr and the row prints without the field: recall never stops the loop)."""
+def _delivered_envelope(path):
+    """(envelope, why): the envelope staged at `path`, read without consuming it, or None and why not. `why` is "" when
+    the file is absent (the ordinary case: another signal woke the Mind, or the harness has already taken the frame),
+    else a fixed phrase naming the kind of fault and never a quotation of the file."""
     try:
-        recall = _recall_view(goal, _kept_records(), _lessons())
-    except Exception as exc:
-        print(f"character-loop: the recall lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
-        return None
-    return recall or None
+        if path.stat().st_size > DELIVERED_MAX_BYTES:
+            return None, "it is over the size bound"
+        envelope = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError, RecursionError) as exc:  # unreadable, not UTF-8, not JSON, nested too deep
+        return None, f"it could not be read ({type(exc).__name__})"
+    if not (isinstance(envelope, dict) and envelope.get("envelopeVersion") == DELIVERED_ENVELOPE_VERSION):
+        return None, "it is not an envelope of the version this loop reads"
+    return envelope, ""
 
 
-def _recall_newest():
-    """The `recall` field for a wake row: the newest kept lines (the call cannot see what was delivered, so the
-    Mind picks what fits), at most RECALL_MAX_LINES, or None when there are none or the bank cannot be read."""
+def _delivered_strings(value, found, depth=0):
+    """Add the string values under a staged slice to `found`, never more than DELIVERED_MAX_STRINGS and never deeper
+    than 8 levels. Keys are the vessel's own vocabulary and say nothing of what happened, so only values are read."""
+    if len(found) >= DELIVERED_MAX_STRINGS or depth > 8:
+        return
+    if isinstance(value, str):
+        found.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _delivered_strings(item, found, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _delivered_strings(item, found, depth + 1)
+
+
+def _delivered_tokens():
+    """(tokens, problem) of what the vessel last staged for this Mind: the meaningful tokens (_recall_tokens, digit-only
+    ones out: a count, a position and a time are not what a line is about) of the string values under each staged
+    envelope's `observation` and of its `kind`. `problem` is "" when at least one frame was read, else WAKE_NO_FRAME. A
+    slot that is there and cannot be read is said on stderr by a fixed phrase, because an exception's message can quote
+    the file. It never raises and never writes: the frame stays where the vessel put it for the harness to deliver,
+    and what was read leaves here only as a set of tokens that become a score, never as text in a row, a note, a
+    diary line or a kept line (.claude/rules/perception-reaction.md rules 5 and 7)."""
+    found, read = [], 0
+    for name in DELIVERED_SLOTS:
+        envelope, why = _delivered_envelope(Path(PROJECT_ROOT) / name)
+        if why:
+            print(f"character-loop: the delivered frame {name} was not read: {why}", file=sys.stderr)
+        if envelope is None:
+            continue
+        read += 1
+        if isinstance(envelope.get("kind"), str):
+            found.append(envelope["kind"])
+        _delivered_strings(envelope.get("observation"), found)
+    tokens = {t for t in _recall_tokens(" ".join(found)) if not t.isdigit()}
+    return tokens, ("" if read else WAKE_NO_FRAME)
+
+
+def _recall_push():
+    """(pushed, why): whether goal and wake rows, and the first context's kept lines, carry what the Mind learned, from
+    profile.yaml's `recall_push` key (rationale: "Why the recall push has a switch"). On when the key is absent:
+    today's behaviour. YAML reads an unquoted `off` as False and `on` as True, so a boolean and its word are one
+    value (RECALL_PUSH_WORDS). A value in neither set, and a profile that cannot be read, leave the push on and
+    `why` says so: a typo never turns the push off by accident and never passes unseen. `why` is "" when there is
+    nothing to say, a Mind with no profile.yaml included. It never raises: the push is a service to the row, never
+    a gate on it."""
     try:
-        kept = _kept_records()[:RECALL_MAX_LINES]
+        profile, problem = _profile()
+    except Exception as exc:  # a profile the reader cannot take (a date YAML refuses): the push stays on
+        return True, f"profile.yaml could not be read ({type(exc).__name__})"
+    if RECALL_PUSH_KEY not in profile:
+        return True, ("" if problem in (None, NO_PROFILE) else problem)
+    value = profile[RECALL_PUSH_KEY]
+    word = ("on" if value else "off") if isinstance(value, bool) else str(value).strip().lower()
+    if word in RECALL_PUSH_WORDS:
+        return RECALL_PUSH_WORDS[word], ""
+    return True, f"{RECALL_PUSH_KEY} {' '.join(str(value).split())[:40]!r} is not on or off"
+
+
+def _recall_pushed():
+    """(pushed, why): whether this call's rows carry what the Mind learned, and why the switch's value was not
+    understood ("" when it was). A value the switch did not understand, or a profile it could not read, is said on
+    stderr every time, as every other recall failure is."""
+    pushed, why = _recall_push()
+    if why:
+        print(f"character-loop: {why}, so the recall stays on", file=sys.stderr)
+    return pushed, why
+
+
+def _note_recall_push(peek):
+    """Write the push's value to the execution diary, so the run's evidence shows which rows it was given: once per
+    run, at its first decision, and again only if the profile changes the value mid-run. The run's state
+    (LEARN_STATE) records what was written, and only once the line landed, so a line that did not is tried again at
+    the next call. The line is {"push_on": bool}, plus a "note" when the value was not understood: g-391-124's
+    per-row diary rows carry the same `push_on`. Peeking writes nothing. Nothing that goes wrong here stops the
+    loop: it is said on stderr."""
+    if peek:
+        return
+    try:
+        pushed, why = _recall_push()
+        state = _learn_state(_run_started())
+        if state.get(RECALL_PUSH_KEY) == pushed:
+            return
+        row = {"push_on": pushed, **({"note": why} if why else {})}
+        landed, problem = _diary({"entry_type": "observation", "content": f"{RECALL_DIARY_PREFIX}{json.dumps(row)}"})
+        if landed:
+            _save_learn_state({**state, RECALL_PUSH_KEY: pushed})
+        else:
+            print(f"character-loop: the {RECALL_PUSH_KEY} diary line was not written ({problem})", file=sys.stderr)
+    except Exception as exc:
+        print(f"character-loop: the {RECALL_PUSH_KEY} diary line was not written ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+
+
+def _recall_point(goal=None):
+    """(recall, facts) of one goal row (`goal` is its record) or one wake row (None): the `recall` field to hand out,
+    or None when there is nothing to show, the profile turns the push off or the store cannot be read (the failure is
+    said on stderr and the row prints without the field: recall never stops the loop), and what the decision-point
+    row records of it: {"push_on", "pushed" (the ids shown), "store_has" (the ids of the lessons the store holds),
+    "notes"}. A goal is scored against its title and id; a wake against what was delivered (_delivered_tokens), by the
+    same scoring (_recall_fit): a wake with no readable frame, or one no kept line fits, shows nothing, and `notes` says
+    which (WAKE_NO_FRAME, WAKE_NOTHING_FITS). The store is read when the push is off too: the row's storage check
+    reads `store_has` in a run whose rows carry no recall; the delivered frame is not."""
+    pushed, why = _recall_pushed()
+    facts = {"push_on": pushed, "pushed": [], "store_has": [], "notes": [why] if why else []}
+    try:
+        kept, lessons = _kept_records(), _lessons()
+        facts["store_has"] = _lesson_ids(kept, lessons)
+        if not pushed:
+            return None, facts
+        if goal is not None:
+            shown = _recall_view(goal, kept, lessons)
+        else:
+            tokens, problem = _delivered_tokens()
+            shown = _recall_fit(tokens, kept, lessons)
+            if problem or not shown:
+                facts["notes"].append(problem or WAKE_NOTHING_FITS)
     except Exception as exc:
         print(f"character-loop: the recall lines could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        facts["notes"].append("the kept lines could not be read")
+        return None, facts
+    facts["pushed"] = [str(i) for _, i in shown if i]
+    return [row for row, _ in shown] or None, facts
+
+
+# --- the decision-point row: what each goal and wake row was handed out with -------------------
+
+def _turn_state(run):
+    """The decision-turn counter of the run that began at `run`: {"run", "turn", "compactions",
+    "last_compaction_turn", "consolidate_turn"}. A file that is missing, unreadable, odd or from another run reads as
+    a counter at zero."""
+    fresh = {"run": _iso(run), "turn": 0, "compactions": 0, "last_compaction_turn": None, "consolidate_turn": None}
+    try:
+        state = json.loads(_session_file(TURN_STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return fresh
+    if not isinstance(state, dict) or state.get("run") != fresh["run"]:
+        return fresh
+    for key in fresh:
+        value = state.get(key)
+        if key != "run" and not (value is None and key.endswith("_turn")) and not (
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0):
+            return fresh
+    return {key: state.get(key) for key in fresh}
+
+
+def _compactions_since(run):
+    """How many compactions the Mind's context went through since `run`: the rows of COMPACTION_LOG (one per
+    compaction) stamped at or after it. 0 when there is no log."""
+    count = 0
+    for row in _tail(_session_file(COMPACTION_LOG), STORE_TAIL_BYTES):
+        at = _when(row.get("ts"))
+        if at is not None and at >= run:
+            count += 1
+    return count
+
+
+def _tick(consolidate=False):
+    """Count one more decision turn and return the counter's state, or None (said on stderr) when it could not be
+    kept. The turn rises by 1 at each goal, wake, consolidate and learn row and each first context, and by 1 at each
+    compaction since the last count, so a row's turn is the one the harness's counter gives the row in the
+    transcript (the control's SPEC, section 1); a wait, stop, idle or error row takes none. `consolidate` stamps this
+    turn as the consolidate row's. Nothing that goes wrong here stops the loop."""
+    try:
+        run = _run_started()
+        state = _turn_state(run)
+        seen = _compactions_since(run)
+        if seen > state["compactions"]:
+            state["turn"] += seen - state["compactions"]
+            state["last_compaction_turn"] = state["turn"]
+        state["compactions"] = seen
+        state["turn"] += 1
+        if consolidate:
+            state["consolidate_turn"] = state["turn"]
+        _session_file(TURN_STATE).write_text(json.dumps(state), encoding="utf-8")
+        return state
+    except Exception as exc:
+        print(f"character-loop: the decision turn could not be counted ({type(exc).__name__}: {exc})", file=sys.stderr)
         return None
-    return [_recall_row(*k[:3]) for k in kept] or None
+
+
+def _lesson_id(key):
+    """The reasoning-bank id of a lesson kept for good: its tree node's key without the prefix promote() gave it."""
+    return key[len(LESSON_NODE_PREFIX):] if key.startswith(LESSON_NODE_PREFIX) else key
+
+
+def _lesson_ids(kept, lessons):
+    """The ids of every lesson in the store: each kept line's reasoning-bank id, then the id of each lesson kept for
+    good that no kept line holds, each once."""
+    ids = [str(k[3]) for k in kept if k[3]]
+    ids += [_lesson_id(key) for key, _ in lessons]
+    return list(dict.fromkeys(ids))
+
+
+def _note_point(peek, kind, goal_id, facts, row):
+    """Write the decision-point row of the goal or wake `row` about to be handed out: one execution-diary line,
+    POINT_DIARY_PREFIX and a JSON object (character-loop.md, "The decision-point row"). It is built and written here,
+    never by the Mind, and the turn is counted (_tick) whether or not the line lands, so the counter stays the
+    harness's. `bytes_added` is what the recall added to the line handed out. `called` lists the Mind's own lookups
+    since the last row (_recall_calls), each at the turn it was made, and they leave the state only once the line that
+    listed them has landed, so a row that did not land leaves them for the next. Peeking counts, writes and lists
+    nothing. Nothing that goes wrong here stops the loop: it is said on stderr, and the row is handed out all the
+    same."""
+    if peek:
+        return
+    try:
+        state = _tick()
+        if state is None:  # the counter could not be kept: said on stderr
+            return
+        if kind == "goal" and not (isinstance(goal_id, str) and goal_id):
+            raise ValueError("the goal has no id")
+        without = {k: v for k, v in row.items() if k != "recall"}
+        notes, unread = list(facts["notes"]), False
+        try:
+            calls = _recall_calls(state["run"])
+        except ValueError:  # a state that cannot be read as calls is neither a none nor a count: the row says so
+            calls, unread = [], True
+            notes.append(CALLS_UNREADABLE)
+        point = {
+            "v": POINT_ROW_VERSION, "kind": kind, "turn": state["turn"], "goal_id": goal_id if kind == "goal" else None,
+            "push_on": facts["push_on"], "pushed": facts["pushed"],
+            "called": CALLED_UNKNOWN if unread else calls, "store_has": facts["store_has"],
+            "bytes_added": len(_decision_text(row).encode("utf-8")) - len(_decision_text(without).encode("utf-8")),
+            "last_compaction_turn": state["last_compaction_turn"], "consolidate_turn": state["consolidate_turn"],
+            "run": state["run"],
+        }
+        if notes:
+            point["note"] = "; ".join(notes)
+        landed, why = _diary({"entry_type": "observation",
+                              "content": POINT_DIARY_PREFIX + json.dumps(point, separators=(",", ":"))})
+        if not landed:
+            print(f"character-loop: the decision-point diary row was not written ({why})", file=sys.stderr)
+        elif calls or unread:  # listed, so out of the state; an unreadable state starts over
+            _forget_recall_calls(state["run"], len(calls))
+    except Exception as exc:
+        print(f"character-loop: the decision-point diary row was not written ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+
+
+# --- the Mind's own recall: a lookup it starts itself, listed by the next row ---------------
+
+def _estimate_tokens(text):
+    """The tokens of a text, as an estimate: this loop has no tokenizer (RECALL_CHARS_PER_TOKEN)."""
+    return math.ceil(len(text) / RECALL_CHARS_PER_TOKEN)
+
+
+def _is_call(call):
+    """True when `call` is one the row's parser takes (world/scripts/use_diary_row.py): an object with a `query`
+    string, a `hit_ids` list of strings and a `turn` that is a whole number, and a whole number in each cost field it
+    carries. A row that parser refuses is an error to every reader, so a call that is not one is never copied into a
+    row."""
+    def whole(value):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+    return (isinstance(call, dict) and isinstance(call.get("query"), str) and isinstance(call.get("hit_ids"), list)
+            and all(isinstance(i, str) for i in call["hit_ids"]) and whole(call.get("turn"))
+            and all(whole(call[field]) for field in RECALL_COST_FIELDS if field in call))
+
+
+def _recall_calls(run):
+    """The calls the Mind made to `recall` in the run that began at `run` (its ISO text) that no row has listed yet,
+    oldest first, each as the row carries it: {"query", "hit_ids", "turn", "tokens_in", "tokens_out", "latency_ms"}.
+    [] when the file is missing or is another run's. A file that is there and cannot be read as calls raises
+    ValueError: the row then says `unknown`, because a list it could not read is neither a none nor a count."""
+    try:
+        state = json.loads(_session_file(RECALL_CALLS_STATE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:  # unreadable, or not UTF-8 or JSON
+        raise ValueError(f"{RECALL_CALLS_STATE} could not be read ({type(exc).__name__})") from None
+    if not isinstance(state, dict):
+        raise ValueError(f"{RECALL_CALLS_STATE} is not an object")
+    if state.get("run") != run:
+        return []
+    calls = state.get("calls")
+    if not (isinstance(calls, list) and all(_is_call(call) for call in calls)):
+        raise ValueError(f"{RECALL_CALLS_STATE} holds something that is not a call")
+    return calls
+
+
+def _save_recall_calls(run, calls):
+    """True when the calls landed on disk; else it is said on stderr."""
+    try:
+        _session_file(RECALL_CALLS_STATE).write_text(json.dumps({"run": run, "calls": calls}), encoding="utf-8")
+    except OSError as exc:
+        print(f"character-loop: {RECALL_CALLS_STATE} could not be written ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return False
+    return True
+
+
+def _forget_recall_calls(run, listed):
+    """Take the first `listed` calls out of the state: the row that listed them has landed. A state that cannot be read
+    as calls starts over empty, so the one row that said `unknown` is the last to."""
+    try:
+        rest = _recall_calls(run)[listed:]
+    except ValueError:
+        rest = []
+    _save_recall_calls(run, rest)
+
+
+def _keep_recall_call(call):
+    """Keep one call until a row lists it, stamped with the turn the loop stands on: the counter's own, read and never
+    raised (_tick alone counts), so the call is read at the decision point the Mind made it at. It never raises: a
+    lookup that answered is not undone by a call that could not be kept, and the failure is said on stderr. Earlier
+    calls that cannot be read are not written over: the next row says `unknown`, and this call is lost with them."""
+    try:
+        began = _run_started()
+        run = _iso(began)
+        try:
+            calls = _recall_calls(run)
+        except ValueError as exc:
+            print(f"character-loop: this recall call was not kept: {exc}", file=sys.stderr)
+            return
+        _save_recall_calls(run, [*calls, {**call, "turn": _turn_state(began)["turn"]}])
+    except Exception as exc:
+        print(f"character-loop: this recall call was not kept ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
+def _not_looked_up(detail):
+    return emit({"recall": False, "state": "not-looked-up", "detail": detail}, rc=RC_NOT_SENT)
+
+
+def recall(words):
+    """The Mind's own lookup (rationale: "Why the Mind looks up its own lessons"): the kept lines and the lessons kept
+    for good that share a word with `words`, scored as a row's recall is (_recall_fit: at most RECALL_MAX_LINES, the
+    best fit first, then the newest), whether or not the push is on, because the switch gates what a row carries and
+    never what the Mind asks for. The words are the Mind's own and are read as typed, at most RECALL_QUERY_MAX_CHARS of
+    them; this reads no delivered frame and no body note, so no perception reaches the answer. One JSON line and an
+    exit code:
+
+      0 looked up      {"recall": [{"at", "line", "world", "score"[, "node"]}, ...]}: the entries a row's `recall`
+                       carries, an empty list when nothing fits. The call is kept for the next goal or wake row to
+                       list (_note_point)
+      3 not looked up  {"recall": false, "state": "not-looked-up", "detail"}: no agent is bound, no words were given,
+                       the storage backend is not local, or the stores could not be read. Nothing is kept of the call
+
+    A call that answered and could not be kept is said on stderr and still answers."""
+    started = time.monotonic()
+    query = " ".join(" ".join(words).split())[:RECALL_QUERY_MAX_CHARS]
+    if not AGENT_DIR:
+        return _not_looked_up("no agent is bound (MIND_AGENT is not set), so nothing can be looked up")
+    if not query:
+        return _not_looked_up("no words were given: say what you want to look up")
+    try:
+        problem = _storage_problem()  # the stores are read directly, as the picker reads its queues
+        if problem:
+            return _not_looked_up(problem)
+        shown = _recall_fit(_recall_tokens(query), _kept_records(), _lessons())
+    except Exception as exc:
+        return _not_looked_up(f"the kept lines could not be read ({type(exc).__name__}: {exc})")
+    latency_ms = round((time.monotonic() - started) * 1000)
+    answer = _decision_text({"recall": [row for row, _ in shown]})
+    _keep_recall_call({"query": query, "hit_ids": [str(i) for _, i in shown if i], "tokens_in": _estimate_tokens(query),
+                       "tokens_out": _estimate_tokens(answer), "latency_ms": latency_ms})
+    print(answer)
+    return 0
 
 
 # --- consolidating: the lessons worth keeping for good ----------------------------------------
@@ -1111,6 +1590,7 @@ def _ask_to_consolidate(peek):
             print(f"character-loop: {CONSOLIDATE_STATE} could not be written ({type(exc).__name__}: {exc})",
                   file=sys.stderr)
             return None
+        _tick(consolidate=True)  # the consolidate row is a delivery row: it takes a turn
     return emit({"next": "consolidate", "lines": [{"id": i, "at": c[:10], "line": line} for c, line, i in fresh],
                  "do": CONSOLIDATE_DO})
 
@@ -1151,7 +1631,7 @@ def promote(ids):
         if found is None or not CITED_LINE_RE.search(found[1]):
             refused.append({"id": rb_id, "why": "not a kept line of yours that cites the entry that measured it"})
             continue
-        key = f"lesson-{rb_id}"
+        key = f"{LESSON_NODE_PREFIX}{rb_id}"
         if key not in nodes:
             created, line, world = found
             try:
@@ -1201,9 +1681,10 @@ def first_context():
         "YOUR GOALS (due first at the top):",
         *goals,
         "",
-        *_kept_lines(),
+        *(_kept_lines() if _recall_pushed()[0] else []),
         "YOUR BODY: " + _body_line(profile),
         "URGENT (answer before any goal): " + _urgent_line(profile),
+        *_recall_line(profile),
         "THE MENU: when a perception listing your reusable plans has arrived, its top lines rank what to do first.",
     ]
     if problem:
@@ -1211,10 +1692,13 @@ def first_context():
     lines += [
         "",
         "NOW: choose what your character does first. With the Bash tool, send exactly one aspire, as YOUR BODY says.",
+        "The aspire's target is a key from your body's own units list, never a queue name (world or agent).",
         "Then record the goal it served, with the goal phrase your aspire sent:  "
-        "bash core/scripts/character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"",
+        "bash core/scripts/character-record.sh --source <its source> <goal-id> sent \"<the goal phrase>\"  "
+        "(--source is that goal's queue and belongs to this call, not the aspire)",
         "Then run the loop, with a 600000 ms Bash timeout:  bash core/scripts/character-next.sh",
     ]
+    _tick()  # the first context is a delivery row: it takes a turn
     print(_printable("\n".join(lines)))
     return 0
 
@@ -1576,8 +2060,14 @@ def learn(line, body_entry=None, not_an_act=False):
     line += cite
     # source_goal and origin_goal_id are set, to none: left out, the daemon fills them from the goal the agent's
     # team-state row names, which on this loop can only be a goal of some earlier run.
+    # The provenance is a field of its own (), never read back from the text: a later step that offers a
+    # kept line for keeping for good must ask THIS field, so a line whose text happens to end like a citation
+    # (--not-an-act with "[bob:1]" typed in) is still "not-act", and the entry that measured an act line is the
+    # measured_by field, not a regex over the line.
     kept = {"title": line, "content": line, "type": "success", "category": LEARN_TAG, "applies_to": "any",
-            "tags": [LEARN_TAG], "source_goal": None, "origin_goal_id": None}
+            "tags": [LEARN_TAG], "source_goal": None, "origin_goal_id": None,
+            "kept_provenance": LEARN_PROVENANCE_NOT_ACT if not_an_act else LEARN_PROVENANCE_ACT,
+            "measured_by": f"{log_id}:{seq}" if body_entry is not None else None}
     world = _environment()
     if world:
         kept["environment"] = world
@@ -1641,6 +2131,8 @@ def main(argv=None):
     lrn.add_argument("line", nargs="*")
     pro = sub.add_parser("promote")
     pro.add_argument("ids", nargs="+", metavar="rb-N", help="kept lines to keep for good")
+    rcl = sub.add_parser("recall")
+    rcl.add_argument("words", nargs="+", metavar="word", help="words of your own to look up in what you kept")
     args = parser.parse_args(argv)
     if args.cmd == "record" and args.body_entry is not None and args.outcome != "done":
         parser.error("--body-entry goes with done only")
@@ -1669,6 +2161,8 @@ def main(argv=None):
             return emit({"recorded": False, "state": "not-sent", "detail": "no agent is bound (MIND_AGENT is not "
                          "set), so nothing can be kept for good"}, rc=RC_NOT_SENT)
         return promote(args.ids)
+    if args.cmd == "recall":
+        return recall(args.words)
     if not AGENT_DIR:
         return _not_sent(args.goal_id, "no agent is bound (MIND_AGENT is not set), so no goal can be recorded")
     return record(args.goal_id, args.outcome, " ".join(args.note.split()), args.source, args.body_entry)

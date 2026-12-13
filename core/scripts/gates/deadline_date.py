@@ -146,10 +146,13 @@ _TIME = (
 # class without touching any genuine deadline.
 _CONN = r"(?:\s+(?:at|by|on|is|of|before|no\s+later\s+than)\b|\s*:|\s+-|-\s+)?\s*"
 
-# Each pattern is one bound construction. `due` still excludes causal "due to".
+# Each pattern is one bound construction. `due` still excludes causal "due to",
+# and a NEGATED due ("not-due", "not due"): "released not-due at 17:16Z" is a
+# release status stamped with the time it happened, not a deadline (owner-
+# approved fix 2026-12-13; it refused a filing and suggested a wrong date).
 _CUE_PATTERNS = (
     (re.compile(r"\bdeadlines?\b" + _CONN + _TIME, re.I), "deadline"),
-    (re.compile(r"\bdue\b(?!\s+to\b)" + _CONN + _TIME, re.I), "due"),
+    (re.compile(r"(?<!\bnot-)(?<!\bnot\s)\bdue\b(?!\s+to\b)" + _CONN + _TIME, re.I), "due"),
     (re.compile(r"\bno\s+later\s+than" + _CONN + _TIME, re.I), "no-later-than"),
     (re.compile(r"\bcut-?off\b" + _CONN + _TIME, re.I), "cutoff"),
     (re.compile(r"\bexpir(?:es|ing|y|ation)\b" + _CONN + _TIME, re.I), "expires"),

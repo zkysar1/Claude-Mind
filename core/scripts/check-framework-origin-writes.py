@@ -118,6 +118,12 @@ def main(argv: list[str]) -> int:
     print(f"  Send the improvement UP instead:  bash core/scripts/cross-world-inject-goal.sh "
           f"--target {origin} --title \"Idea: ...\" --description \"...\" --reason \"...\" --shared",
           file=sys.stderr)
+    print("  When this box does not host the origin's world that injection exits 3 (normal, "
+          "not a bug) — then route through the board the origin's agent READS from this world: "
+          "echo \"<the ask>\" | bash core/scripts/board-post.sh --channel coordination "
+          "--type directive --tags framework-change,requires_action_by:<agent>@origin "
+          "(measured relay channel — core/config/conventions/cross-deployment-channel.md; "
+          "ask for --reply-to so delivery is confirmed, not assumed)", file=sys.stderr)
     print(f"  Sanctioned framework writer (the promotion plant): {OVERRIDE_ENV}=\"<why>\" "
           "git commit ... (logged as an override).", file=sys.stderr)
     return 1

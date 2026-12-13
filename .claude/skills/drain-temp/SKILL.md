@@ -98,7 +98,8 @@ Bash: bash core/scripts/temp-decisions.sh pending --summary
   kept              a `keep` still in force
   awaiting_purge    a `discard` the next purge will execute
   receipted_dirs    folders carrying a top-level RECEIPT.* or .archive-marker:
-                    archives, outside the review, never purged
+                    archives, outside the review, never purged. Retire them
+                    with core/scripts/scratch-archive-retire.py (g-378-18201)
   tracked_skipped   git-tracked files (changed through git, not here)
   bad_names         names no decision can be recorded for (a control
                     character); rename those by hand

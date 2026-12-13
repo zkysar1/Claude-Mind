@@ -78,8 +78,14 @@ class Env:
     def roots(self, sids=None):
         return SW.discover(self.adir, self.sessions, self.adir / "session", sids)
 
+    def archives(self):
+        """Every archive run the sweep made, wherever it put them: the box-local home, one folder per agent."""
+        base = self.root / "core" / "logs" / "scratch-archive"
+        return [p for a in (sorted(base.iterdir()) if base.is_dir() else []) if a.is_dir()
+                for p in sorted(a.iterdir()) if p.name.startswith("scratch-archive-")]
+
     def archive_dir(self):
-        runs = [p for p in self.temp.iterdir() if p.name.startswith("scratch-archive-")]
+        runs = [p for p in self.archives() if p.parent.name == "alpha"]
         assert len(runs) == 1
         return runs[0]
 
@@ -129,8 +135,8 @@ def verdicts(capsys_out):
     rows = {}
     for line in capsys_out.splitlines():
         parts = line.split()
-        if len(parts) >= 3 and parts[0] in ("delete", "archive-then-delete", "keep-young", "keep-live",
-                                           "keep-cited-no-archive", "keep-symlink", "keep-pinned"):
+        if len(parts) >= 3 and parts[0] in ("delete", "archive-then-delete", "hold-then-delete", "keep-young",
+                                           "keep-live", "keep-cited-no-archive", "keep-symlink", "keep-pinned"):
             rows[parts[0]] = int(parts[1])
     return rows
 
@@ -169,7 +175,7 @@ def test_ctime_keeps_a_copy_that_preserved_old_mtimes(tmp_path):
 
 # -- citations ----------------------------------------------------------------
 
-def test_cited_entry_is_archived_only_while_temp_is_usable(tmp_path, monkeypatch, capsys):
+def test_cited_entry_is_archived_only_while_the_archive_home_is_usable(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     env.entry("it559")
     env.cite("evidence in agents/alpha/temp/scratch/x/it559/out.log")
@@ -178,7 +184,7 @@ def test_cited_entry_is_archived_only_while_temp_is_usable(tmp_path, monkeypatch
     monkeypatch.setattr(SW, "dest_check", lambda *a: "archive destination is not writable")
     assert env.run(monkeypatch) == 0
     out = capsys.readouterr().out
-    assert verdicts(out) == {"keep-cited-no-archive": 1} and "archive: UNAVAILABLE" in out
+    assert verdicts(out) == {"hold-then-delete": 1} and "archive: UNAVAILABLE" in out    # moved aside whole, not left to grow
 
 
 def test_token_match_is_whole_token_only(tmp_path):
@@ -708,7 +714,7 @@ def test_dest_check_refusals(tmp_path):
 
 
 @pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
-def test_without_a_usable_temp_cited_entries_stay_and_the_rest_move(tmp_path, monkeypatch, capsys):
+def test_without_a_usable_archive_home_cited_entries_are_held_whole_and_the_rest_move(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
     cited = env.entry("it559")
     plain = env.entry("old-uncited")
@@ -716,8 +722,16 @@ def test_without_a_usable_temp_cited_entries_stay_and_the_rest_move(tmp_path, mo
     monkeypatch.setattr(SW, "dest_check", lambda *a: "archive destination is not writable")
     assert env.run(monkeypatch, "--apply") == 0
     capsys.readouterr()
-    assert cited.exists() and not plain.exists()
-    assert not [p for p in env.temp.iterdir() if p.name.startswith("scratch-archive-")]
+    assert not cited.exists() and not plain.exists()
+    assert not env.archives()                                    # nothing was copied
+    hold = [p for p in env.graveyard.iterdir() if p.name.startswith("scratch-hold-alpha-")]
+    sweep = [p for p in env.graveyard.iterdir() if p.name.startswith("scratch-sweep-alpha-")]
+    assert len(hold) == 1 and len(sweep) == 1
+    assert (hold[0] / "tombstones" / LABEL / "it559" / "out.log").is_file()
+    assert (sweep[0] / "tombstones" / LABEL / "old-uncited" / "out.log").is_file()
+    assert "status: COMPLETE" in (hold[0] / "RECEIPT.md").read_text(encoding="utf-8")
+    why = {r["item"]: r["why"] for r in env.deletions()}
+    assert "deleted after 30 days" in why[LABEL + "/it559"] and "deleted after 7 days" in why[LABEL + "/old-uncited"]
 
 
 def test_archive_cap_keeps_what_does_not_fit(tmp_path, monkeypatch, capsys):
@@ -752,7 +766,8 @@ def test_an_over_cap_entry_does_not_stall_the_younger_cited_entries_behind_it(tm
     assert env.run(monkeypatch, "--format", "json", "--archive-cap-gib", str(cap / SW.GIB)) == 0
     doc = json.loads(capsys.readouterr().out)
     v = {e["name"]: e["verdict"] for e in doc["entries"]}
-    assert v == {"huge": "keep-cited-no-archive", "small-a": "archive-then-delete", "small-b": "archive-then-delete"}
+    # the huge entry can never fit one run's cap, so it is moved aside whole instead of staying for good
+    assert v == {"huge": "hold-then-delete", "small-a": "archive-then-delete", "small-b": "archive-then-delete"}
     assert "archive cap" in [e for e in doc["entries"] if e["name"] == "huge"][0]["reason"]
 
 
@@ -899,7 +914,7 @@ def test_apply_moves_uncited_entries_aside_and_logs_each(tmp_path, monkeypatch, 
     assert (run / "tombstones" / LABEL / "old-uncited" / "out.log").stat().st_size == 100
     assert (run / "RECEIPT.md").is_file()
     assert [r["item"] for r in env.deletions()] == [LABEL + "/old-uncited"]
-    assert not [p for p in env.temp.iterdir() if p.name.startswith("scratch-archive-")]   # none needed
+    assert not env.archives()                                               # none needed
 
 
 @pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
@@ -1248,6 +1263,237 @@ def test_single_file_entry_roundtrip(tmp_path, monkeypatch, capsys):
     adir = env.archive_dir()
     assert not f.exists() and (adir / LABEL / "notes.txt").read_text() == "single" and sums_ok(adir)
     assert env.deletions()[0]["kind"] == "file"
+
+
+# -- every agent, one pass; the time budget; what is kept and for how long ----
+
+def _add_entry(root, name, days_old=20, files=None):
+    d = root / name
+    d.mkdir(parents=True)
+    for rel, data in (files or {"out.log": "x" * 100}).items():
+        (d / rel).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel).write_text(data, encoding="utf-8")
+    set_age(d, days_old)
+    return d
+
+
+def _mk_run(base, name, status="COMPLETE"):
+    d = base / name
+    (d / "tombstones").mkdir(parents=True)
+    (d / "tombstones" / "x.txt").write_text("x")
+    (d / "RECEIPT.md").write_text("# RECEIPT\n\nstatus: %s\n" % status, encoding="utf-8")
+    return d
+
+
+def _stamp(days_ago):
+    return time.strftime("%Y%m%dT%H%M%S", time.gmtime(NOW - days_ago * 86400))
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_all_agents_reads_the_corpus_and_the_process_table_once_and_sweeps_every_agent(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    mine = env.entry("old-a")
+    cited = env.entry("it559")
+    env.cite("scratch/it559")
+    other = _add_entry(env.agents / "bravo" / "session" / "scratch", "old-b")   # a retired home, and no temp/ at all
+    (env.agents / "empty-agent").mkdir()                                      # an agent with no scratch adds nothing
+    calls = {"scan": 0, "live": 0}
+    real_scan, real_live = SW.scan_citations, SW.live_holders
+
+    def scan(*a, **k):
+        calls["scan"] += 1
+        return real_scan(*a, **k)
+
+    def live(*a, **k):
+        calls["live"] += 1
+        return real_live(*a, **k)
+    monkeypatch.setattr(SW, "scan_citations", scan)
+    monkeypatch.setattr(SW, "live_holders", live)
+    env.patch(monkeypatch)
+    assert SW.main(["--all-agents", "--apply", "--format", "json"], now=NOW) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert calls == {"scan": 1, "live": 1}
+    assert doc["meta"]["agents"] == ["alpha", "bravo"] and doc["meta"]["agent"] == "*"
+    assert not mine.exists() and not cited.exists() and not other.exists()
+    assert sorted(doc["agents"]) == ["alpha", "bravo"] and doc["agents"]["bravo"]["apply"]["moved"] == 1
+    assert sorted(p.name.rsplit("-", 1)[0] for p in env.graveyard.iterdir()) == ["scratch-sweep-alpha", "scratch-sweep-bravo"]
+    assert env.archive_dir().parent.name == "alpha"                             # alpha's cited entry; bravo had none
+    assert (env.agents / "bravo" / "temp" / ".temp-decisions.jsonl").is_file()  # the log is made where temp/ was missing
+    assert doc["apply"]["moved"] == 3 and doc["apply"]["unlogged"] == 0
+
+
+def test_all_agents_dry_run_lists_each_agent_and_changes_nothing(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("old-a")
+    _add_entry(env.agents / "bravo" / "temp" / "scratch" / "sid-bbb", "old-b")
+    before = tree_state(env.root)
+    env.patch(monkeypatch)
+    assert SW.main(["--all-agents"], now=NOW) == 0
+    out = capsys.readouterr().out
+    assert "agent=* (alpha,bravo)" in out and "alpha " in out and "bravo:" in out
+    assert tree_state(env.root) == before
+
+
+def test_without_an_agent_or_all_agents_the_sweep_refuses(monkeypatch, capsys):
+    monkeypatch.delenv("MIND_AGENT", raising=False)
+    assert SW.main([]) == 3
+    assert "no --agent" in capsys.readouterr().err
+
+
+def test_nothing_old_reads_neither_the_corpus_nor_the_process_table(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("fresh", days_old=1)
+
+    def boom(*a, **k):
+        raise AssertionError("a scan ran with nothing old enough to judge")
+    monkeypatch.setattr(SW, "scan_citations", boom)
+    monkeypatch.setattr(SW, "live_holders", boom)
+    assert env.run(monkeypatch, "--apply", "--format", "json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["meta"]["corpus"]["skipped"] and doc["meta"]["live"]["skipped"]
+    assert (env.scratch / "fresh").exists() and doc["totals"]["keep-young"]["entries"] == 1
+    assert doc["apply"]["planned"] == 0
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_the_time_budget_stops_new_entries_and_the_next_run_finishes(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    for i in range(5):
+        env.entry("old%d" % i, days_old=30 - i)
+    env.patch(monkeypatch)
+    monkeypatch.setattr(SW, "MIN_APPLY_S", 0.0)     # this test is about the budget itself
+    ticks = iter(range(1000))                       # a clock that moves one second per reading
+    rc = SW.main(["--agent", "alpha", "--apply", "--format", "json", "--time-budget-s", "3"], now=NOW,
+                 clock=lambda: next(ticks))
+    doc = json.loads(capsys.readouterr().out)
+    moved, deferred = doc["apply"]["moved"], doc["apply"]["deferred"]      # how many fit depends on how often the code reads the clock
+    assert rc == 4 and 0 < moved < 5 and moved + deferred == 5
+    assert sorted(p.name for p in env.scratch.iterdir()) == ["old%d" % i for i in range(moved, 5)]   # the youngest wait
+    assert "status: PARTIAL" in (only_run_dir(env.graveyard) / "RECEIPT.md").read_text(encoding="utf-8")
+    assert env.run(monkeypatch, "--apply") == 0     # the next run, with no budget, finishes the job
+    assert not env.scratch.exists()                 # and the emptied idle root goes with it
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+@pytest.mark.parametrize("window, moved", [(120.0, 5), (0.0, 0)])
+def test_a_slow_scan_still_leaves_the_apply_phase_a_window(tmp_path, monkeypatch, capsys, window, moved):
+    """The scans used the whole 1 s budget. With MIN_APPLY_S the run still moves its entries; with none
+    (the control) it would defer all of them, and every later run would too."""
+    env = Env(tmp_path)
+    for i in range(5):
+        env.entry("old%d" % i, days_old=30 - i)
+    env.patch(monkeypatch)
+    monkeypatch.setattr(SW, "MIN_APPLY_S", window)
+    ticks = iter(range(1000))
+    rc = SW.main(["--agent", "alpha", "--apply", "--format", "json", "--time-budget-s", "1"], now=NOW,
+                 clock=lambda: next(ticks))
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["apply"]["moved"] == moved and doc["apply"]["deferred"] == 5 - moved
+    assert rc == (0 if moved == 5 else 4)
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_archives_are_box_local_and_never_land_in_temp(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("it559")
+    env.cite("scratch/it559")
+    assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    adir = env.archive_dir()
+    assert adir.is_relative_to(env.root / "core" / "logs" / "scratch-archive")
+    assert not [p for p in env.temp.iterdir() if p.name.startswith("scratch-archive-")]
+    assert "box-local" in (adir / "RECEIPT.md").read_text(encoding="utf-8")
+    assert "30 days" in (adir / "RECEIPT.md").read_text(encoding="utf-8")
+
+
+def test_graveyard_gc_keeps_a_hold_run_for_the_retention_and_an_interrupted_run_longer(tmp_path):
+    base = tmp_path / "gy"
+    base.mkdir()
+    sweep = _mk_run(base, "scratch-sweep-alpha-" + _stamp(10))
+    hold_young = _mk_run(base, "scratch-hold-alpha-" + _stamp(10))
+    hold_old = _mk_run(base, "scratch-hold-alpha-" + _stamp(31))
+    dead = _mk_run(base, "scratch-sweep-bravo-" + _stamp(10), "IN-PROGRESS")   # its sweep died mid-run
+    gc = SW.gc_graveyard(base, NOW, 7, apply=True)
+    assert not sweep.exists() and hold_young.exists() and not hold_old.exists() and dead.exists()
+    assert (gc["runs"], gc["in_progress_kept"]) == (2, 1)
+    later = SW.gc_graveyard(base, NOW + 60 * 86400, 7, apply=True)           # 70 days old: past the interrupted-run grace
+    assert not dead.exists() and later["in_progress_kept"] == 0
+
+
+def test_archives_are_deleted_after_the_retention_and_never_while_in_progress(tmp_path):
+    base = tmp_path / "arch"
+    a = base / "alpha"
+    a.mkdir(parents=True)
+    young = _mk_run(a, "scratch-archive-" + _stamp(10))
+    old = _mk_run(a, "scratch-archive-" + _stamp(31))
+    dead = _mk_run(a, "scratch-archive-" + _stamp(40), "IN-PROGRESS")
+    odd = a / "notes"
+    odd.mkdir()                                                              # not named like an archive: left alone
+    dry = SW.gc_archives(base, NOW, 30, apply=False)
+    assert dry["runs"] == 1 and old.exists()
+    gc = SW.gc_archives(base, NOW, 30, apply=True)
+    assert young.exists() and not old.exists() and dead.exists() and odd.exists()
+    assert (gc["runs"], gc["in_progress_kept"]) == (1, 1)
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_an_empty_idle_root_is_removed_and_a_young_or_occupied_one_is_not(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    home = env.temp / "scratch"
+    old_empty, young_empty, occupied = home / "sid-old", home / "sid-young", home / "sid-busy"
+    for d in (old_empty, young_empty, occupied):
+        d.mkdir()
+    (occupied / "fresh.txt").write_text("x")
+    set_age(old_empty, 20)
+    set_age(young_empty, 1)
+    set_age(occupied, 1)
+    assert env.run(monkeypatch, "--apply", "--format", "json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert not old_empty.exists() and young_empty.exists() and occupied.exists() and home.is_dir()
+    assert "alpha:temp/scratch/sid-old" in doc["apply"]["empty_roots_removed"]
+
+
+def test_a_root_a_process_stands_in_is_never_removed(tmp_path):
+    root = tmp_path / "scratch" / "sid-x"
+    root.mkdir(parents=True)
+    set_age(root, 20)
+    assert SW.remove_empty_roots([(LABEL, str(root))], {(LABEL, ""): [123]}, NOW - 86400) == [] and root.exists()
+    assert SW.remove_empty_roots([(LABEL, str(root))], {}, NOW - 86400) == [LABEL] and not root.exists()
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_live_holders_reports_a_process_standing_in_the_root_itself(tmp_path):
+    root = tmp_path / "scratch" / "sid-x"
+    root.mkdir(parents=True)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], cwd=str(root))
+    try:
+        time.sleep(1.0)
+        holders, stats = SW.live_holders([(("alpha", LABEL), str(root))])
+        assert proc.pid in holders.get((("alpha", LABEL), ""), []) and stats["available"]
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.parametrize("mode", ["plain", "loose"])
+def test_a_token_and_a_scratch_line_that_straddle_a_read_block_are_still_found(tmp_path, monkeypatch, mode):
+    monkeypatch.setattr(SW, "SCAN_BLOCK", 16)
+    f = tmp_path / "notes.txt"
+    f.write_text("0123456789\n" * 3 + "see scratch/it559/out.log here\n" + "tail\n", encoding="utf-8")
+    cited, stats = SW.scan_citations({"it559"}, [(f, mode, "notes.txt")], None)
+    assert cited["it559"]["sources"] == ["notes.txt"] and stats["files"] == 1
+
+
+def test_the_threaded_scan_gives_the_same_answer_as_a_single_thread(tmp_path):
+    plan = []
+    for i in range(40):
+        f = tmp_path / ("f%d.md" % i)
+        f.write_text("scratch w%d and scratch w%d\n" % (i, i + 1), encoding="utf-8")
+        plan.append((f, "loose", "f%d.md" % i))
+    names = {"w%d" % i for i in range(41)}
+    one, s1 = SW.scan_citations(names, plan, None, workers=1)
+    many, s8 = SW.scan_citations(names, plan, None, workers=8)
+    assert one == many and len(one) == 41 and s1["files"] == s8["files"] == 40
 
 
 # -- CLI safety ---------------------------------------------------------------

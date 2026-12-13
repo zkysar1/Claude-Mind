@@ -30,25 +30,34 @@ from _frontier_world import requires_frontier_world  # noqa: E402
 
 SID = "worker-sid-turn"
 AGENT = "alpha"
-NOW = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def _from_now(minutes):
+    """A UTC stamp `minutes` from the moment of the call. Taken when the test runs:
+    one taken at import ages while the chunk runs and the open TURN lapses (g-115-15513)."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    return (now + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%S")
 
 
 def _post(pid, text, tags=None, reply_to=None, minutes_ago=10):
     return {"id": pid, "author": "alpha", "session_id": "", "channel": "coordination",
             "type": "directive", "text": text, "reply_to": reply_to,
-            "timestamp": (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S"),
+            "timestamp": _from_now(-minutes_ago),
             "tags": tags or []}
 
 
-OPEN_TURN = _post("msg-20261208-105858-alpha-1155",
-                  "TURN: Vinheim-Web-App PR 1116 -> dev (g-378-17621). The turn is open now.",
-                  tags=["dev-plane-order", "turn-open", "pr-1116", "g-378-17621",
-                        "target:g-378-17621", "requires_action_by:g-378-17621-holder",
-                        "expires:" + (NOW + timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%S")])
-LAPSED_TURN = _post("msg-20261208-105858-alpha-1155",
-                    "TURN: Vinheim-Web-App PR 1116 -> dev (g-378-17621). The turn is open now.",
-                    tags=["target:g-378-17621",
-                          "expires:" + (NOW - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S")])
+def _open_turn():
+    return _post("msg-20261208-105858-alpha-1155",
+                 "TURN: Vinheim-Web-App PR 1116 -> dev (g-378-17621). The turn is open now.",
+                 tags=["dev-plane-order", "turn-open", "pr-1116", "g-378-17621",
+                       "target:g-378-17621", "requires_action_by:g-378-17621-holder",
+                       "expires:" + _from_now(20)])
+
+
+def _lapsed_turn():
+    return _post("msg-20261208-105858-alpha-1155",
+                 "TURN: Vinheim-Web-App PR 1116 -> dev (g-378-17621). The turn is open now.",
+                 tags=["target:g-378-17621", "expires:" + _from_now(-5)])
 
 
 def _held_row(gid="g-378-17621"):
@@ -91,7 +100,7 @@ def run(tmp_path, monkeypatch, capsys):
 @requires_frontier_world(
     "red in a deployment-shaped run at f6dab96c1b (no TURN OPEN line printed), green in the frontier checkout; cause not read, owner goal needed (g-378-17910)")
 def test_an_open_turn_is_surfaced_before_the_held_line(run):
-    rc, out, err = run([OPEN_TURN])
+    rc, out, err = run([_open_turn()])
     assert rc == 0
     assert out[-1] == "HELD g-378-17621"
     turn_lines = [l for l in out if "TURN OPEN for g-378-17621" in l]
@@ -101,7 +110,7 @@ def test_an_open_turn_is_surfaced_before_the_held_line(run):
 
 
 def test_a_lapsed_turn_says_re_post_ready(run):
-    rc, out, err = run([LAPSED_TURN])
+    rc, out, err = run([_lapsed_turn()])
     assert rc == 0
     lapsed = [l for l in out if "TURN LAPSED for g-378-17621" in l]
     assert len(lapsed) == 1, out
@@ -111,7 +120,7 @@ def test_a_lapsed_turn_says_re_post_ready(run):
 def test_a_started_turn_surfaces_nothing(run):
     started = _post("msg-20261208-110500-alpha-1160", "TURN STARTED: Vinheim-Web-App PR 1116",
                     reply_to="msg-20261208-105858-alpha-1155", minutes_ago=2)
-    rc, out, err = run([OPEN_TURN, started])
+    rc, out, err = run([_open_turn(), started])
     assert rc == 0
     assert not [l for l in out if "TURN OPEN" in l or "TURN LAPSED" in l], out
 

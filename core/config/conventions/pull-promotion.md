@@ -111,6 +111,30 @@ Minds legitimately carry their own gates, env names, and a domain-adapted
 `CLAUDE.md`. "Target is ahead" is therefore an expected steady state, not a
 defect to flatten.
 
+### Files an install keeps whole are migrated, not hand-edited (normative, g-360-37)
+
+Permanent divergence has a cost: when a release changes what one of those files must carry, the
+deployment used to make the change by hand at every install, and the release's own tests failed on it
+until it did. The release now owns each change, one mechanism per file, and none of them writes the
+deployment's own content:
+
+| Kept whole | What the release needs in it | Mechanism |
+|---|---|---|
+| `.claude/settings.json` | the dispatcher slots, the hooks the registry runs out of the file, the required hooks on the other events with their timeout floors | `deployment_migrate.py`, step `settings` (`hook-dispatcher.md`, "Moving a deployment onto the dispatcher layout") |
+| the Gate D corpus's home, `GATE_D_CORPUS_PATH` | the corpus in `<world>/config`, copied and checked by sha256, then the variable dropped when it named the old file | `deployment_migrate.py`, step `gate-d` |
+| the root `.gitattributes` | the release's merge routes, and the readings routes of a world kept inside the repository | a marked block in `.git/info/attributes`, written by `git_attributes_block.py` from `core/config/git-attributes-release.txt`; `install-git-hooks.sh` runs it at every session start and `deployment_migrate.py` runs it as step `attributes` |
+| `pytest.ini` | the markers and the `tmp_path` retention the release's tests use | none to run: the release declares them in `core/conftest.py`, which the install carries, so the deployment's own `pytest.ini` stays whole |
+| the `env` block of `.claude/settings.json` | nothing | the deployment's own: the release writes no key into it |
+
+Where it runs: `framework_pull.py` calls it from `record_installed` (git-fed, §h) and from `adopt()`
+after the re-graft and before the staging (transplant), so the adopt commit carries the result and the
+verify exercises it. A step that refuses leaves its files as they were, never undoes the install, and
+prints a `WARNING`; every step shows as `deployment-migrate: <step>: <status>: <detail>`. The
+by-hand entry is `bash core/scripts/deployment-migrate.sh [--apply]` (exit 3 when something would
+change, 1 when a step refused), and each step is idempotent. No resident restart follows: a changed
+hook list is read at the next tool call (rb-9625@ayoai-mind, rb-100608@ayoai-mind), and
+`promotion-cycle.md` rule 5's restart fallback is for a harness build that does not re-read it.
+
 ## C3 — Pull from TAGS, never HEAD
 
 Adoption compares the **installed tag** against the newest staging tag:
@@ -800,12 +824,21 @@ allowed and git-audited, so **no existing entry changes behaviour** until it
 opts in. Every failure resolves to "origin" (no refusal) — blocking the dev
 loop is the dangerous error, one edit slipping through is not.
 
-The refusal ROUTES rather than merely blocks — the same three lines both layers
-print:
+The refusal ROUTES rather than merely blocks — the same lines both layers print:
 
 1. a framework defect or improvement → `cross-world-inject-goal.sh --target
    <origin> ...` (§ f's transport; G3 makes it land as `[agent,user]` in the
-   origin's queue, reviewed there);
+   origin's queue, reviewed there). **When the refused deployment's box does not
+   host the origin's world** — the common shape on ZDS-Mind, whose world is its
+   own and unreachable from any peer box — the injection exits 3, which is
+   NORMAL, not a bug. The working route from there is the board the origin's
+   agent READS from this world: `echo "<the ask>" | bash core/scripts/board-post.sh
+   --channel coordination --type directive --tags framework-change,requires_action_by:<agent>@<origin>`.
+   That channel is measured (two answered relays plus a third acked at 28.6h,
+   guard-2082@ayoai-mind) and is what `cross-world-inject-goal.sh`'s own `_peer_unreachable()`
+   names as the fallback; ask for an acknowledging `--reply-to` so delivery is
+   confirmed rather than assumed. `peer-board-post.sh` is NOT a fallback here —
+   it resolves the target world through the same two sources that just failed.
 2. domain code, conventions, forged skills → the world (`$WORLD_PATH/scripts`,
    `$WORLD_PATH/conventions`), which stays writable;
 3. a change already made by a shell command → `git checkout HEAD -- <path>`, so
@@ -818,6 +851,18 @@ pre-commit hook, so C3's pull is unaffected. Which deployments opt in is a
 deployment decision, not a framework default: the small-model test-bed
 deployment does; the production Mind, whose self-evolution has produced real target-ahead
 improvements that § f carries up, is left to its operator.
+
+**Install follow-ups (§ h shapes, g-360-38).** An opted-in deployment's operator
+or loop still hand-commits framework files after an install — resolving a drift
+row, re-planting a hook, adjusting a registry entry the release expects. Those
+commits hit Gate 15 like any other. The sanctioned way is the plant's own:
+`FRAMEWORK_WRITE_OVERRIDE="<why>" git commit ...` (logged as an override firing,
+never silent; the same shape `seed-transplant.sh` uses). The TRANSPLANT shape's
+`framework_pull.py` commits already run with `core.hooksPath` at no hooks and
+carry the override where it needs it; the GIT-FED shape's `git merge --no-edit
+<tag>` runs no pre-commit hook at all. So the override is what a HAND install
+follow-up needs — say so at install time, because the follow-up looks like
+ordinary work and the gate's refusal arrives mid-commit.
 
 ## h — Two deployment shapes, one skill (normative, 2026-09-05)
 

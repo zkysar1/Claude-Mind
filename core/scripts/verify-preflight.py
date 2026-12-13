@@ -222,8 +222,10 @@ def table_fix(note: str, summary_file: Optional[str]) -> str:
 
 
 def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str], run: Runner) -> dict:
+    # --reread-call: the independent re-read () calls its model here, while the note
+    # can still change; the close's own run of the gate reads only the answer cached for it.
     argv = [sys.executable, str(SCRIPT_DIR / "closure-evidence-gate.py"), "--goal", goal_id,
-            "--source", source]
+            "--source", source, "--reread-call"]
     if summary_file:
         argv += ["--summary-file", summary_file]
     rc, out, err = run(argv, None)
@@ -260,6 +262,25 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
     if d.get("scratch_advisory_error"):
         warns.append("warning: the session-scratch advisory did not run "
                      f"({d['scratch_advisory_error']}), so its silence says nothing about the note")
+    # The re-read speaks on stderr as well, so its rows become warnings the same way.
+    reread = []
+    try:
+        for r in d.get("reread_rows") or []:
+            clause = f" Clause: \"{r.get('clause')}\"." if r.get("clause") else ""
+            reread.append(f"warning: an independent re-read reads OUTCOME {r.get('row')} as "
+                          f"{r.get('verdict')}.{clause} {r.get('why') or ''}".rstrip())
+    except (AttributeError, TypeError) as e:
+        reread = ["warning: the re-read's rows could not be read "
+                  f"({type(e).__name__}: {e}), so they are not shown"]
+    else:
+        if reread:
+            reread.append("warning: the re-read advises and never refuses. Where it is right, show the "
+                          "clause in the row or write the row NOT MET with its carrier; it also flags "
+                          "about one in seven rows that do show their clauses (g-378-18046)")
+    warns += reread
+    if d.get("reread_advisory_error"):
+        warns.append("warning: the independent re-read did not run "
+                     f"({d['reread_advisory_error']}), so its silence says nothing about the note")
     if rc == 3 and d["decision"] == "block":
         # The gate's fix commands, filled in for this goal (): the carrier
         # filing and the stored-note append. Printed as given, since a command's

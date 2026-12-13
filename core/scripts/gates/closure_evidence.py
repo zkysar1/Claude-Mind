@@ -84,6 +84,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -137,6 +138,104 @@ URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 PATH_RE = re.compile(r"(?:[A-Za-z]:)?[\\/]?(?:[\w.$<>{}~*+-]+[\\/])+[\w.$<>{}~*+-]*")
 _PLACEHOLDER = ("...", "\u2026", "<", ">", "{", "}", "$", "*", "~")
 FRAMEWORK_PREFIXES = ("core/", ".claude/", "mind_api/")
+
+
+# ─── the close path's owed deferrals () ───────────────────────
+#
+# THE SURVIVING GAP. The carrier-side gate (gates.deferred_outcomes, )
+# refuses a carrier's status=completed while its deferred_outcomes holds an entry
+# with no disposition, and the append writer (goal-deferred-outcome-append.sh)
+# lands one entry under the carrier's lock — but nothing ever ran either on the
+# DEFERRING side's close. Measured 2026-12-11 (scratch/census-defer-entries.json):
+# of 550 completed closes, 30 carry a deferring NOT MET row, and 54 of 69
+# carrier/entry pairs hold NO entry at all — the entry is never written in
+# practice. The close is honest about the gap (the closure-evidence table reads
+# the row, ), and the carrier is never told, so the residual stays
+# owned in prose only (guard-7753). The fix writes it on the close path (append
+# form, under the carrier's lock) instead of widening the refusal surface: the
+# broad "deferred to" regex measured 100% false-positive as a gate predicate
+# (step 16 census), so the enumeration reads the SAME structural rows the gate
+# reads, and the carrier-side gate stays the enforcement.
+
+#: The outcome text the entry carries is capped so a carrier list stays scannable
+#: (gates.deferred_outcomes.EXCERPT is the refusal's own cap; the entry keeps more).
+ENTRY_TEXT_MAX = 200
+
+
+def compose_append_entry(goal: dict, row_n: int, outcome_text: str,
+                         carrier_ids: List[str], *, at: Optional[str] = None,
+                         by: Optional[str] = None) -> Optional[Dict]:
+    """The append-form deferred_outcomes entry for one deferring row, or None when
+    the row defers to nothing outside this goal.
+
+    The row's text after its status word (trimmed) is the entry text, capped at
+    ENTRY_TEXT_MAX. The entry carries no answer keys: it is a new obligation, and
+    the carrier's closer sets those (gates.deferred_outcomes.append_problems)."""
+    own_id = str(goal.get("id") or "").lower()
+    carriers = [gid for gid in carrier_ids if gid.lower() != own_id]
+    if not carriers:
+        return None
+    text = (outcome_text or "").strip()
+    # The row's text runs from its status word; the separator (em dash) belongs to
+    # the header, so the entry text starts after it.
+    text = text.lstrip("-–— \t")
+    if len(text) > ENTRY_TEXT_MAX:
+        text = text[:ENTRY_TEXT_MAX].rstrip() + "…"
+    # REQUIRED_KEYS are non-blank at append time (deferred_outcomes.append_problems),
+    # so a default is a value, never an empty string: naive UTC and the acting agent.
+    at = at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    by = by or os.environ.get("MIND_AGENT") or "unknown"
+    return {"append": {
+        "from_goal": str(goal.get("id") or ""),
+        "outcome_index": row_n,
+        "text": text,
+        "deferred_at": at,
+        "deferred_by": by,
+    }}
+
+
+def owed_deferral_pairs(goal: dict, note: str) -> List[Tuple[str, Dict]]:
+    """The (carrier_id, append-form entry) pairs the close of `goal` owes: one per
+    NOT MET row that defers to a goal outside itself. The carrier is the id the
+    entry must land under; the entry is {"append": <entry>} — the shape the write
+    path composes under the carrier's lock.
+
+    The enumeration reads the same rows the gate reads (parse_rows: a corrected
+    row supersedes its earlier ones; a malformed row owes nothing — its text
+    cannot be read), the same carrier grammar (DEFERRED_RE + deferred_carriers),
+    and the same live set. A row that defers only to the goal itself owes nothing
+    (the goal never counts as its own carrier, guard-375-162). A deferring row
+    whose carrier cannot be confirmed live is still enumerated: the gate's
+    liveness refusal already owns that case, and this enumeration must not widen
+    it."""
+    parsed = parse_rows(note)
+    own_id = str(goal.get("id") or "").lower()
+    pairs: List[Tuple[str, Dict]] = []
+    for row in parsed["rows"]:
+        if row["status"] != "NOT MET":
+            continue
+        carriers = [gid for gid in deferred_carriers(row["text"]) if gid.lower() != own_id]
+        if not carriers:
+            continue
+        entry = compose_append_entry(goal, row["n"], row["text"], carriers)
+        if entry is not None:
+            # One entry per row, carried by its FIRST carrier id (compose emits a
+            # single append; a row naming several carriers is rare and the first
+            # is the one the row text leads with). A caller needing every carrier
+            # iterates deferred_carriers itself.
+            pairs.append((carriers[0], entry))
+    return pairs
+
+
+def owed_deferrals(goal: dict, note: str) -> List[Dict]:
+    """The append-form entries the close of `goal` owes its carriers: one per NOT
+    MET row that defers to a goal outside itself. Each is {"append": <entry>} —
+    the shape the write path composes under the carrier's lock.
+
+    Thin view over owed_deferral_pairs() for callers (and the gate's tests) that
+    want the entries without the carrier ids. The write path uses
+    owed_deferral_pairs() so it can resolve each entry under its carrier's lock."""
+    return [entry for _carrier, entry in owed_deferral_pairs(goal, note)]
 
 
 # ─── parsing ──────────────────────────────────────────────────────────────

@@ -11,7 +11,10 @@ and reasoning snapshot. No aggressive truncation — fresh context has full budg
 That banner is the reducer's. A worker Body gets its own shorter one: its
 binding, the goal it holds, and the worker-loop re-entry (g-375-04). A
 game-character Mind gets three lines that send it back to its own loop
-(g-384-14).
+(g-384-14). A resident (the Zak-Code harness: ZAKCODE_SESSION set, CLAUDECODE unset)
+keeps the reducer's banner, but its IDENTITY and ACTION lines name the loop's entry
+scripts in place of "Re-enter /aspirations loop": a compaction has just discarded
+the loop skill, and re-entering it reloads the whole body (g-374-3030).
 """
 import json
 import os
@@ -748,6 +751,45 @@ def _worker_banner(iter_ckpt):
     return lines
 
 
+def _resident_action(checkpoint):
+    """The IDENTITY and ACTION lines a resident reads in place of "Re-enter /aspirations loop" ().
+
+    A resident is a Mind under the Zak-Code harness, which hands this banner to the model at every
+    compaction (rb-11496) and whose compaction replays no skill text at all. The old ACTION sent it back
+    through Skill('aspirations'), so the first skill load after every compaction was the whole body: 17 of
+    17 measured on one tag, 46,702 to 135,878 chars each. What the loop does next is already enumerated by
+    scripts, and what a script enumerates survives a compaction where a skill the model must remember to
+    read does not (rb-8106), so the banner names the scripts. The restore comes first, as Phase -0.5c runs
+    it: a restore that runs after later WM writes is skipped as stale and drops the encoding queue
+    (guard-4020). iteration-open.sh is the loop digest's own Phase 0-1 call, and its NEXT ACTION says which
+    skill, if any, to load next. Phase -0.5d's two reads are named here because no skill body will run them.
+    """
+    lines = [
+        f"IDENTITY: identity context was lost during compaction. Read {AGENT_DIR.as_posix()}/self.md, then run",
+        "`bash core/scripts/world-cat.sh program.md` (skip it when it prints nothing).",
+        "",
+    ]
+    if checkpoint:
+        lines += [
+            "ACTION: your next calls are scripts, not Skill('aspirations'): that call reloads the whole loop skill,",
+            "which a compaction discards, and these re-derive the entry from disk.",
+            "  1. `bash core/scripts/compact-restore-slots.sh` restores all WM slots from compact-checkpoint.yaml",
+            "     (it exists); then process the encoding queue in this fresh context.",
+            "  2. `bash core/scripts/iteration-open.sh --apply` (Bash timeout 480000 ms) is the loop's own entry:",
+            "     it runs the entry checks and its lanes from disk and prints a NEXT ACTION. Do exactly that.",
+        ]
+    else:
+        lines += [
+            "ACTION: your next call is a script, not Skill('aspirations'): that call reloads the whole loop skill,",
+            "which a compaction discards, and there is no checkpoint to restore. Run",
+            "`bash core/scripts/iteration-open.sh --apply` (Bash timeout 480000 ms), the loop's own entry: it runs",
+            "the entry checks and its lanes from disk and prints a NEXT ACTION. Do exactly that.",
+            "Phase 2 select still runs.",
+        ]
+    lines.append("Load Skill('aspirations') or a phase skill only where a script's output names it.")
+    return lines
+
+
 def main():
     # Read iteration-checkpoint FIRST — surface in-flight goal anchor even
     # when compact-checkpoint.yaml is missing (PreCompact hook failed, or
@@ -776,6 +818,13 @@ def main():
         ]))
         return
 
+    # : a resident is a Mind under the Zak-Code harness, the same two markers
+    # hook_dispatch.detect_semantics and _idle_sleep_research_predicate read. An unknown
+    # harness, Claude Code, and both markers at once keep the text below as it was.
+    resident = bool((os.environ.get("ZAKCODE_SESSION") or "").strip()) and not (os.environ.get("CLAUDECODE") or "").strip()
+    if resident:
+        log("resident restore: the ACTION names the loop's entry scripts, not the loop skill")
+
     if not CHECKPOINT_PATH.exists():
         log("no compact-checkpoint.yaml -- degraded restore")
         if iter_ckpt is not None:
@@ -796,8 +845,11 @@ def main():
             minimal.append("  terminal pair, so the deadman net must be restored first (rb-4345/g-115-5834).")
             minimal.append("")
             minimal.extend(_format_iteration_ckpt_block(iter_ckpt))
-            minimal.append("ACTION: Re-enter /aspirations loop. Phase -0.5c will skip")
-            minimal.append("(no checkpoint). Phase 0 precheck + Phase 2 select still run.")
+            if resident:
+                minimal.extend(_resident_action(checkpoint=False))
+            else:
+                minimal.append("ACTION: Re-enter /aspirations loop. Phase -0.5c will skip")
+                minimal.append("(no checkpoint). Phase 0 precheck + Phase 2 select still run.")
             minimal.append("===========================================")
             print("\n".join(minimal))
         return
@@ -1070,11 +1122,14 @@ def main():
         lines.append("  Phase -0.5e will resume or expire this — do NOT re-run B1-B7.")
         lines.append("")
 
-    lines.append("IDENTITY: Phase -0.5d will re-read self.md and program.md — identity context lost during compaction.")
-    lines.append("")
-    lines.append("ACTION: The stop hook will fire next. Re-enter /aspirations loop.")
-    lines.append("Phase -0.5c will detect compact-checkpoint.yaml, run compact-restore-slots.sh to")
-    lines.append("restore all WM slots, and process encoding queue in this fresh context.")
+    if resident:
+        lines.extend(_resident_action(checkpoint=True))
+    else:
+        lines.append("IDENTITY: Phase -0.5d will re-read self.md and program.md — identity context lost during compaction.")
+        lines.append("")
+        lines.append("ACTION: The stop hook will fire next. Re-enter /aspirations loop.")
+        lines.append("Phase -0.5c will detect compact-checkpoint.yaml, run compact-restore-slots.sh to")
+        lines.append("restore all WM slots, and process encoding queue in this fresh context.")
     lines.append("")
     lines.append("MANDATORY: Phase 2 requires `goal-selector.sh` — do NOT assume goal availability from memory.")
     lines.append("===========================================")

@@ -124,6 +124,20 @@ def test_hook_denies_the_measured_skill_worksheet_edit(tmp_path):
     assert "cross-world-inject-goal.sh --target testenv-origin" in r["reason"]
 
 
+def test_hook_deny_names_a_route_that_works_when_the_origin_world_is_not_hosted(tmp_path):
+    """: ZDS-Mind's box does not host the origin's world, so the governed
+    injection exits 3 there. The deny must ALSO name the board route the origin's
+    agent reads from this world — a routing line that dead-ends at rc=3 on the
+    deployment it refuses is not a route (the goal's outcome 1)."""
+    root = _project(tmp_path)
+    _registry(root)
+    reason = _hook(root, str(root / ".claude/skills/curriculum-gates/SKILL.md"))["reason"]
+    assert "exits 3" in reason
+    assert "board-post.sh" in reason
+    assert "--channel coordination" in reason
+    assert "requires_action_by:<agent>@testenv-origin" in reason
+
+
 @pytest.mark.parametrize("rel", ["core/scripts/new-tool.py", "CLAUDE.md", "mind_api/src/x.py"])
 def test_hook_denies_every_framework_surface(tmp_path, rel):
     root = _project(tmp_path)
@@ -194,6 +208,30 @@ def test_gate_refuses_staged_framework_modification_with_routing(tmp_path):
     assert "framework_origin: testenv-origin" in r.stderr
     assert "git checkout HEAD --" in r.stderr
     assert "cross-world-inject-goal.sh --target testenv-origin" in r.stderr
+
+
+def test_gate_stderr_names_a_route_that_works_when_the_origin_world_is_not_hosted(tmp_path):
+    """, same contract as the hook deny: the board fallback rides the
+    Gate 15 refusal too, so a shell-shaped refusal does not dead-end at rc=3."""
+    root = _repo(tmp_path)
+    (root / "core" / "scripts" / "tool.py").write_text("print(2)\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    r = _gate(root)
+    assert "exits 3" in r.stderr
+    assert "board-post.sh" in r.stderr
+    assert "--channel coordination" in r.stderr
+
+
+def test_zds_mind_registry_carries_the_field():
+    """: the opt-in itself. zds-mind.yaml must carry
+    framework_origin: ayoai-mind, or the production deployment runs the rule as
+    honor-system — the exact failure the owner directive named."""
+    reg = REPO / "core" / "config" / "environments" / "zds-mind.yaml"
+    assert reg.is_file(), "zds-mind.yaml missing from the registry"
+    text = reg.read_text(encoding="utf-8")
+    assert "framework_origin: ayoai-mind" in text
+    # and the policy module resolves it, not just the text carries it
+    assert framework_origin(REPO, "zds-mind") == "ayoai-mind"
 
 
 def test_gate_refuses_framework_addition_and_deletion(tmp_path):

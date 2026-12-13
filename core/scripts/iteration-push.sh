@@ -385,7 +385,7 @@ _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 #
 # Returns 0 when pushed / dry-run / not requested; 1 on unresolved identity or push failure.
 _ip_push_worker_ref() {
-  local _ip_wref_head _ip_pull_own _ip_pull_this _ip_nonagents
+  local _ip_wref_head _ip_pull_own _ip_pull_this
   [ "$PUSH_WORKER_REF" = 1 ] || return 0
   # Idempotence guard: the deferral seam and the seam block below are mutually
   # exclusive today, but a future seam must not be able to double-push.
@@ -406,27 +406,13 @@ _ip_push_worker_ref() {
   # broke — single-writer, or a reset — and it should be LOUD rather than
   # silently overwritten. The sha is resolved once, so the marker below names the commit pushed.
   _ip_wref_head="$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)" || _ip_wref_head=""
-
-  # : skip pushing when every commit off origin/main touches only agents/ paths.
-  # Rationale: the close path _ip_seat_publish worker already counts only commits changing a
-  # path outside agents/ (line ~567, ); when _new==0 it returns 0 without publishing.
-  # The carrier push here was unconditional, so a HEAD that consists purely of chore ledger
-  # commits (agents/*/aspirations.jsonl, changelog.jsonl) would create a phantom carrier ref.
-  # Those commits deliver nothing the stores lack: agents/ IS an own-cloud sync root
-  # (owncloud_backend.py:1086 agents_root->"agents"), experience/ is NOT excluded from sync,
-  # and the ledger JSONL files are store-synced. Measured 2026-12-10: 3 chore-only refs, 19
-  # commits, all agents/ ledger JSONL; positive control cf385a466d touches 3 paths outside agents/.
-  #
-  # Fail-OPEN: if the count is non-numeric/empty, push anyway — a skip that silently strands
-  # framework edits is the failure mode guard-1145/ was written against.
-  _ip_nonagents="$(git -C "$REPO" rev-list --count --no-merges --full-history HEAD --not --remotes=origin -- . ':(exclude)agents' 2>/dev/null)" || _ip_nonagents=""
-  if [ -n "$_ip_nonagents" ] && [ "$_ip_nonagents" -eq 0 ] 2>/dev/null; then
-    log "--push-worker-ref: SKIP — no commit off origin/main changes a path outside agents/; the stores already carry this Body's agents/ content (own-cloud agents root)."
-    log "  WREF $WREF not pushed. A future commit touching a non-agents/ path will push normally."
-    _IP_WREF_RC=0; return 0
-  fi
-
+  # The push is unconditional on purpose (): a HEAD whose commits off origin all sit under
+  # agents/ still carries health-ledger lines and experience notes that neither origin/main nor the
+  # stores hold, and this ref is their only route off the box. Measured 2026-12-10; pinned by
+  # core/scripts/tests/test_iteration_push_worker_ref_agents_only_head.py.
   if $IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" >/dev/null 2>&1; then
+    # Delivered means the store the reducer reads, not whatever origin is (_ip_origin_is_primary).
+    _ip_origin_is_primary || { _IP_WREF_RC=1; return 1; }
     log "--push-worker-ref: pushed HEAD ($(git -C "$REPO" rev-parse --short "${_ip_wref_head:-HEAD}" 2>/dev/null)) -> REMOTE $WREF"
     log "  verify with 'git ls-remote origin $WREF', NOT 'git rev-parse $WREF'. This push writes the REMOTE ref only."
     log "  A local refs/workers/... ref exists only because some consumer fetched '+refs/workers/*:refs/workers/*'"
@@ -469,6 +455,38 @@ _ip_push_worker_ref() {
   fi
   log "--push-worker-ref: push FAILED for $WREF — this Body's framework edits and local commits have NOT reached the reducer"
   _IP_WREF_RC=1; return 1
+}
+
+# Is origin the store the reducer reads (owner-approved 2026-12-13)? A carrier push to any
+# other store, a mirror, succeeds and is never consumed, so a successful push is no evidence
+# of delivery: measured 2026-12-12, 26 goals closed completed on commits that never reached
+# main. The expectation is this deployment's environment registry entry (git_primary_remote),
+# read by git_primary_remote.py. It applies to this script's own repo only: a fixture clone
+# the script is pointed at belongs to no deployment (the identity gate of the pull-signal
+# producer above, ). Returns 1 only when origin is NOT a declared primary; an
+# expectation that is absent or unreadable is logged and passes, as before.
+# ITERATION_PUSH_PRIMARY_PROBE (tests) replaces the helper and skips the identity gate.
+_ip_origin_is_primary() {
+  local _own _this _py _out _rc
+  if [ -z "${ITERATION_PUSH_PRIMARY_PROBE:-}" ]; then
+    _own="$(cd "$SCRIPT_DIR/../.." 2>/dev/null && pwd -P || echo '')"
+    _this="$(cd "$REPO" 2>/dev/null && pwd -P || echo '')"
+    { [ -n "$_own" ] && [ "$_own" = "$_this" ]; } || return 0
+  fi
+  # shellcheck source=_python_launcher.sh
+  source "$SCRIPT_DIR/_python_launcher.sh"
+  rt_python_launcher_into _py || _py=python3
+  _out="$($_py "${ITERATION_PUSH_PRIMARY_PROBE:-$SCRIPT_DIR/git_primary_remote.py}" --repo "$REPO" 2>&1)"; _rc=$?
+  _out="${_out%%$'\n'*}"
+  case "$_rc" in
+    0) return 0;;
+    1) log "--push-worker-ref: NOT DELIVERED for $WREF — ${_out}."
+       log "  The push reached origin, which keeps an off-box copy, but the reducer never reads it, so"
+       log "  this work cannot land from this box. Point origin at the primary that"
+       log "  core/config/environments/<ENVIRONMENT_ID>.yaml declares (git_primary_remote) and push again."
+       return 1;;
+    *) log "--push-worker-ref: origin not checked against the primary (${_out:-no answer})"; return 0;;
+  esac
 }
 
 # --- Host report for the cutover lane () --------------------------------

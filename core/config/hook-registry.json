@@ -307,6 +307,14 @@
             "needles": [
               "\"agent_id\""
             ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tmux-self-kill-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "tmux"
+            ]
           }
         ]
       },

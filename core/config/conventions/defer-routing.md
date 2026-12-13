@@ -192,7 +192,9 @@ text the grant had invalidated.
 The same obligation runs in BOTH directions, and both halves were measured
 empty on 2026-07-29. A routing that never declares WHY the user is attached
 cannot be re-derived by anything: 20 of 28 `[agent, user]` goals carried no
-`user_leg_scope`, so no grant could reach them. And a grant whose scope
+`user_leg_scope` (an upper bound: it was read through the verdict that later split into
+`undeclared` and `scope-unrecognized`, see
+`core/config/rationale/user-leg-scope-verdict-split.md`), so no grant could reach them. And a grant whose scope
 *head* avoids the shared vocabulary can never be applied: 4 of 5 standing
 grants were unkeyable, carrying real permission the audit is structurally
 unable to act on. Declaring the leg and wording the grant are one duty seen

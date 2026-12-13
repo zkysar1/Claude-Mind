@@ -115,6 +115,25 @@ if [ -z "$BODY" ]; then
     exit 1
 fi
 
+# --- Refuse a typed directive receipt () ------------------------
+# board-ack-directive.sh posts the receipt, or declines a directive addressed to
+# another agent or another goal's holder (a reply there can hold that step,
+# guard-7970). The skill text that typed the receipt by hand was replaced, but a
+# running session keeps the text it loaded and kept typing it: measured, 15 typed
+# receipts and no call to the script in one long session after the fix reached its
+# checkout. Skill text reaches a session only when it reloads; this script runs on
+# every post. Only a body that is the bare receipt and nothing else is refused (a
+# reply that says more passes); the script marks its own call with the variable.
+# Rationale: core/config/rationale/directive-receipt-by-script.md
+_receipt_re='^[[:space:]]*Acknowledged directive msg-[^[:space:]]+[[:space:]]*$'
+if [ "${BOARD_ACK_RECEIPT_BY_SCRIPT:-}" != "1" ] && [[ $BODY =~ $_receipt_re ]]; then
+    echo "board-post.sh: refused a typed directive receipt (g-370-12239)." >&2
+    echo "  Run: bash core/scripts/board-ack-directive.sh <directive-id>" >&2
+    echo "  It posts the same receipt, or declines a directive addressed to another agent" >&2
+    echo "  or to another goal's holder and marks it handled, which a typed post cannot do." >&2
+    exit 1
+fi
+
 # --- Daemon path ----------------------------------------------------------
 # shellcheck disable=SC1091
 source "$CORE_ROOT/scripts/_runtime.sh"

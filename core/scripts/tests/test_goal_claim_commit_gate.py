@@ -241,28 +241,31 @@ def _run(tmp_path, monkeypatch, message, goals, sid=MY_SID):
     return rc, buf.getvalue()
 
 
-_LIVE = [{"id": "g-115-1", "claimed_by": "alpha", "claimed_by_sid": OTHER_SID,
-          "claimed_at": _iso(10), "status": "pending", "title": "held goal"}]
+def _held_queue():
+    """A live foreign claim, stamped when the test runs: stamped at import it
+    passes STALE_GRACE_MINUTES while the chunk runs (g-115-15513)."""
+    return [{"id": "g-115-1", "claimed_by": "alpha", "claimed_by_sid": OTHER_SID,
+             "claimed_at": _iso(10), "status": "pending", "title": "held goal"}]
 
 
 def test_positive_control_gate_can_refuse(tmp_path, monkeypatch):
     """THE anti-vacuity pin. This gate's normal answer is "allow"; if the refusal
     path ever breaks, every other test here still passes and the gate is dead."""
-    rc, out = _run(tmp_path, monkeypatch, "fix(g-115-1): thing\n", _LIVE)
+    rc, out = _run(tmp_path, monkeypatch, "fix(g-115-1): thing\n", _held_queue())
     assert rc == 1, f"gate failed to refuse a live foreign claim: {out}"
     assert "REFUSED" in out and "g-115-1" in out
 
 
 def test_refusal_names_the_holder_and_the_escape(tmp_path, monkeypatch):
     """A refusal an agent cannot act on becomes an override reflex."""
-    _, out = _run(tmp_path, monkeypatch, "fix(g-115-1): thing\n", _LIVE)
+    _, out = _run(tmp_path, monkeypatch, "fix(g-115-1): thing\n", _held_queue())
     assert OTHER_SID[:8] in out, "must name the holding session"
     assert MY_SID[:8] in out, "must name this session, so the two are comparable"
     assert "goal-claim-override:" in out, "must name the sanctioned escape"
 
 
 def test_clean_commit_passes(tmp_path, monkeypatch):
-    rc, out = _run(tmp_path, monkeypatch, "chore: tidy whitespace\n", _LIVE)
+    rc, out = _run(tmp_path, monkeypatch, "chore: tidy whitespace\n", _held_queue())
     assert rc == 0 and out == ""
 
 
@@ -270,7 +273,7 @@ def test_override_allows_and_reports(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "write_ledger", lambda *a, **k: "")
     rc, out = _run(tmp_path, monkeypatch,
                    "fix(g-115-1): x\n\ngoal-claim-override: merging the holder's own work\n",
-                   _LIVE)
+                   _held_queue())
     assert rc == 0 and "OVERRIDE accepted" in out
 
 
@@ -279,12 +282,12 @@ def test_ledger_failure_does_not_wedge_the_commit(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "write_ledger", lambda *a, **k: "disk on fire")
     rc, out = _run(tmp_path, monkeypatch,
                    "fix(g-115-1): x\n\ngoal-claim-override: a real justification here\n",
-                   _LIVE)
+                   _held_queue())
     assert rc == 0 and "disk on fire" in out
 
 
 def test_merge_commit_is_skipped(tmp_path, monkeypatch):
-    p = _queue(tmp_path, _LIVE)
+    p = _queue(tmp_path, _held_queue())
     monkeypatch.setattr(gate, "_queue_paths", lambda: [("world", p)])
     monkeypatch.setattr(gate, "in_replay", lambda repo: True)
     monkeypatch.setenv("MIND_SID", MY_SID)
@@ -493,7 +496,7 @@ def test_in_replay_detects_a_real_merge(tmp_path):
 
 def test_replay_skip_is_what_suppresses_the_refusal(tmp_path, monkeypatch):
     """The pair that makes the skip meaningful: SAME inputs, only replay differs."""
-    p = _queue(tmp_path, _LIVE)
+    p = _queue(tmp_path, _held_queue())
     monkeypatch.setattr(gate, "_queue_paths", lambda: [("world", p)])
     monkeypatch.setenv("MIND_SID", MY_SID)
     msg = tmp_path / "COMMIT_EDITMSG"
@@ -687,35 +690,35 @@ def _stale(gid):
     return _goal(gid, minutes=gate.STALE_GRACE_MINUTES + 5)
 
 
-# (case, message, queue, expected rc, substrings that must appear, must not appear)
+# (case, message, queue builder, expected rc, substrings that must appear, must not appear)
 _MATRIX = [
     ("owner held + a second held id cited",
-     "fix(g-115-1): x\n\nalso g-115-2\n", [_live("g-115-1"), _live("g-115-2")],
+     "fix(g-115-1): x\n\nalso g-115-2\n", lambda: [_live("g-115-1"), _live("g-115-2")],
      1, ["scope names g-115-1", "g-115-1  [world"], ["g-115-2  [world"]),
     ("a LATER scope id is the held one",
-     "feat(g-115-1,g-115-2): both\n", [_mine("g-115-1"), _live("g-115-2")],
+     "feat(g-115-1,g-115-2): both\n", lambda: [_mine("g-115-1"), _live("g-115-2")],
      1, ["g-115-2  [world"], []),
     ("every scope id clear, a cited id held",
      "feat(g-115-1,g-115-2): both\n\ncites g-115-3\n",
-     [_free("g-115-1"), _mine("g-115-2"), _live("g-115-3")],
+     lambda: [_free("g-115-1"), _mine("g-115-2"), _live("g-115-3")],
      0, ["NOTE", "g-115-3"], ["REFUSED"]),
     ("typo'd scope beside the real held goal in the body",
-     "fix(g-115-668): typo'd scope\n\nthe real work: g-115-6689\n", [_live("g-115-6689")],
+     "fix(g-115-668): typo'd scope\n\nthe real work: g-115-6689\n", lambda: [_live("g-115-6689")],
      1, ["no known goal id"], []),
     ("one scope id unknown, one known",
-     "feat(g-115-1,g-999-9): half known\n\ng-115-2\n", [_free("g-115-1"), _live("g-115-2")],
+     "feat(g-115-1,g-999-9): half known\n\ng-115-2\n", lambda: [_free("g-115-1"), _live("g-115-2")],
      1, ["no known goal id"], []),
     ("agent-bookkeeping scope, body cites a held goal",
-     "chore(zeta): bookkeeping\n\nmentions g-115-1\n", [_live("g-115-1")],
+     "chore(zeta): bookkeeping\n\nmentions g-115-1\n", lambda: [_live("g-115-1")],
      1, ["no known goal id"], []),
     ("breaking-change marker on a held owner",
-     "fix(g-115-1)!: breaking\n", [_live("g-115-1")],
+     "fix(g-115-1)!: breaking\n", lambda: [_live("g-115-1")],
      1, ["scope names g-115-1"], []),
     ("a parenthesised id later in the title is title text",
-     "fix(g-115-2): follow-up (g-115-1)\n", [_mine("g-115-2"), _live("g-115-1")],
+     "fix(g-115-2): follow-up (g-115-1)\n", lambda: [_mine("g-115-2"), _live("g-115-1")],
      0, ["NOTE", "g-115-1"], ["REFUSED"]),
     ("owner's foreign claim is stale, a cited id is live",
-     "fix(g-115-1): x\n\ncites g-115-2\n", [_stale("g-115-1"), _live("g-115-2")],
+     "fix(g-115-1): x\n\ncites g-115-2\n", lambda: [_stale("g-115-1"), _live("g-115-2")],
      0, ["NOTE", "g-115-2"], ["REFUSED"]),
 ]
 
@@ -724,7 +727,7 @@ _MATRIX = [
                          ids=[m[0] for m in _MATRIX])
 def test_owner_predicate_matrix(tmp_path, monkeypatch, case, message, queue,
                                 rc_expected, present, absent):
-    rc, out = _run(tmp_path, monkeypatch, message, queue)
+    rc, out = _run(tmp_path, monkeypatch, message, queue())
     assert rc == rc_expected, f"{case}: rc={rc}\n{out}"
     for s in present:
         assert s in out, f"{case}: {s!r} missing from output:\n{out}"

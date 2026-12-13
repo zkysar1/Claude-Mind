@@ -20,6 +20,8 @@ import pytest
 _HERE = Path(__file__).resolve().parent
 _SCRIPTS = _HERE.parent
 _DRIVER = _SCRIPTS / "git-merge-append-ledger.py"
+sys.path.insert(0, str(_SCRIPTS))
+import git_attributes_block  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("git_merge_append_ledger", _DRIVER)
 _mod = importlib.util.module_from_spec(_spec)
@@ -304,10 +306,17 @@ def test_live_git_merge_of_concurrent_readings_selfheals(tmp_path):
 
 
 @needs_git
-def test_verify_check_registry_is_routed_to_the_append_ledger_driver():
+def test_verify_check_registry_is_routed_to_the_append_ledger_driver(tmp_path):
     """: cmd_add inserts at one point per section, so two boxes adding to the same
-    section conflict under git's default merge. The routing must name this driver."""
+    section conflict under git's default merge. The routing must name this driver. Read from the
+    release routes in the managed block of a scratch clone, never from this clone's own root
+    .gitattributes, which a deployment keeps whole at install (g-360-37)."""
     root = Path(_SCRIPTS).parent.parent
-    res = _git(root, "check-attr", "merge", "--", "core/config/verify-learning-checks.jsonl")
+    repo = tmp_path / "attr-repo"
+    repo.mkdir()
+    assert _git(repo, "init", "-q").returncode == 0
+    status = git_attributes_block.install(root, None, repo / ".git" / "info" / "attributes")
+    assert status.startswith("updated"), status
+    res = _git(repo, "check-attr", "merge", "--", "core/config/verify-learning-checks.jsonl")
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip().endswith("merge: ayoai-append-ledger"), res.stdout

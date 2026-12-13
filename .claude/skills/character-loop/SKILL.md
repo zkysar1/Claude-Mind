@@ -10,6 +10,7 @@ minimum_mode: autonomous
 companion_scripts:
   - core/scripts/character-next.sh
   - core/scripts/character-record.sh
+  - core/scripts/character-recall.sh
   - core/scripts/character-loop.py
 ---
 
@@ -40,7 +41,7 @@ one JSON line:
 
 | next | do |
 |---|---|
-| `goal` | Run the goal: invoke its `skill` if it names one, else do what its title says. After an aspire through your body: `bash core/scripts/character-record.sh --source <source> <id> sent "<the phrase you aspired to>"` (the goal's own `source`), never `done`. After anything else: `done "<what happened, one line>"`. `failed "<why>"` when it did not work (offered again in 30 minutes; if it fails again, file smaller goals instead of repeating it). A goal line with `sent` has no proof yet for your last aspire: look in your body log first. Then run character-next.sh again. |
+| `goal` | Run the goal: invoke its `skill` if it names one, else do what its title says. After an aspire through your body: `bash core/scripts/character-record.sh --source <source> <id> sent "<the phrase you aspired to>"` (the goal's own `source`, not an aspire key), never `done`. After anything else: `done "<what happened, one line>"`. `failed "<why>"` when it did not work (offered again in 30 minutes; if it fails again, file smaller goals instead of repeating it). A goal line with `sent` has no proof yet for your last aspire: look in your body log first. Then run character-next.sh again. |
 | `learn` | Keep one line from what you did since `since` (Keep it light, below), or nothing if nothing is worth keeping. Then run character-next.sh again. |
 | `woke` | Something was delivered: answer it first (Urgent first, below), then run character-next.sh again. |
 | `consolidate` | Nothing is due: do what its `do` says, then run character-next.sh again. |
@@ -81,12 +82,17 @@ your next goal.
 
 - One line per record, one line to keep when `learn` asks; no reports, and your tree changes only
   through `consolidate`. Read a row's `recall` first; do what a record's `reflect` asks.
-- A line to keep is one thing YOU did and what came of it, that you would want to know next time,
-  here or in another world. A line about an act cites the body-log goal entry that measured it:
-  `bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"`. A line that is not
-  about an act says `--not-an-act` in its place. With neither, nothing is kept (exit 6). Never the
-  text of a perception, never what someone said, never a whisper, and no player's or visitor's name:
-  others may read your journal (`.claude/rules/perception-reaction.md` rules 5 and 7).
+- To look something up yourself, run `bash core/scripts/character-recall.sh <a few words of your own>`:
+  it answers with a `recall` list like a row's, from the lines you kept and the lessons you kept for
+  good (an empty list when nothing fits). Yours to use or not. Use your own words, never a
+  perception's or a whisper's.
+- A line to keep is one thing YOU did and what came of it, that you would want to know next time.
+  A line about an act cites the body-log goal entry that measured it:
+  `bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"`. A line
+  that is not about an act says `--not-an-act` in its place. With neither, nothing is kept (exit 6).
+  Never the text of a perception, never what someone said, never a whisper, a recalled note
+  (`body.sh past` / `body.sh log`), or a player's name: others may read your journal
+  (`.claude/rules/perception-reaction.md` rules 5 and 7).
 - An embodied character writes to its store only from a measurement of its own act: the vessel's body-log goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. The character's encoding loop is the kept line, and a kept line about an act cites the entry that measured it.
 - Never invoke Skill(aspirations), Skill(boot) or Skill(prime): this is your whole loop.
 - Never end a turn on text. Every step ends with a Bash call; `idle` ends on its cancel call.

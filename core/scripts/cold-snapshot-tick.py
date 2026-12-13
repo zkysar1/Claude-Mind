@@ -155,6 +155,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -767,6 +768,101 @@ def _transcripts_leg() -> dict:
             "copied": out.get("copied"), "copied_gib": out.get("copied_gib")}
 
 
+# ---------------------------------------------------------------------------
+# KEEP THE NEWEST N AND THE FIRST OF EACH MONTH (owner, 2026-12-12, )
+# ---------------------------------------------------------------------------
+# "If we are backing up everyday day, and keeping more than three days of those
+# backups, then we are keeping way too much." Later the same day: "what if we kept
+# monthly copies of backups? ... one copy per month forever", with a one-time
+# backfill for the months already stored. After a run whose archive landed and
+# verified (verdict ok), every older snapshot of THIS lane is deleted except the
+# newest COLD_SNAPSHOT_KEEP (default 3) and the first snapshot to land in each
+# calendar month (the stamp's YYYY-MM), which is never deleted. The first run after
+# this landed applied the rule to every snapshot already stored: that was the
+# backfill. Snapshots are ordered by the store's own LastModified, so stamps written
+# by boxes on different local clocks still sort right.
+# A run that did not verify never prunes, so a broken job keeps the last good copies
+# rather than deleting them; a snapshot newer than this run's (another box ran since)
+# makes the prune refuse. Only the files a snapshot writes (its archive and
+# receipt.json) are deleted; anything else under an old stamp is reported and left.
+# The deletes leave delete markers (the pinned principal may not delete versions,
+# measured 2026-12-12) and the bucket's noncurrent expiry removes the bytes. Listing
+# was measured ALLOWED for the pinned principal on 2026-12-12; a failed listing skips
+# the prune and says so in the marker.
+DEFAULT_KEEP = 3
+_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$")
+
+
+def _keep_count() -> int:
+    raw = os.environ.get("COLD_SNAPSHOT_KEEP", "").strip()
+    try:
+        return int(raw) if raw else DEFAULT_KEEP
+    except ValueError:
+        return DEFAULT_KEEP
+
+
+def prune_old_snapshots(backend, prefix: str, lane: str, new_archive_key, keep: int) -> dict:
+    """Delete this lane's snapshots older than the newest `keep`. Never raises on a
+    store error: the result says what was kept, pruned, left and why it skipped."""
+    import cold_snapshot as cs
+    out = {"keep": keep, "kept": [], "monthly": {}, "pruned": [], "deleted_keys": 0,
+           "left": [], "skipped": None}
+    if keep < 1:
+        out["skipped"] = "disabled (COLD_SNAPSHOT_KEEP below 1)"
+        return out
+    base = f"{backend._customer_prefix()}{backend.env_id}/{prefix}/"
+    if lane == "local":
+        base += f"{cs.LOCAL_LANE_DIR}/{cs.box_name()}/"
+    new_stamp = None
+    if new_archive_key and new_archive_key.startswith(base):
+        new_stamp = new_archive_key[len(base):].split("/", 1)[0]
+    if not new_stamp or not _STAMP_RE.match(new_stamp):
+        out["skipped"] = "the new archive key is not a stamp under this lane"
+        return out
+    snaps = {}
+    try:
+        pages = backend.s3.get_paginator("list_objects_v2").paginate(
+            Bucket=backend.bucket, Prefix=base)
+        for page in pages:
+            for obj in page.get("Contents", []):
+                stamp, _, name = obj["Key"][len(base):].partition("/")
+                if not name or "/" in name or not _STAMP_RE.match(stamp):
+                    continue
+                snap = snaps.setdefault(stamp, {"keys": [], "newest": None})
+                snap["keys"].append((obj["Key"], name))
+                if snap["newest"] is None or obj["LastModified"] > snap["newest"]:
+                    snap["newest"] = obj["LastModified"]
+    except Exception as exc:
+        out["skipped"] = f"listing failed ({type(exc).__name__}); nothing pruned"
+        return out
+    if new_stamp not in snaps:
+        out["skipped"] = "the new snapshot is not listed; nothing pruned"
+        return out
+    order = sorted(snaps, key=lambda s: (snaps[s]["newest"], s))
+    if order[-1] != new_stamp:
+        out["skipped"] = f"a snapshot newer than this run's exists ({order[-1]}); nothing pruned"
+        return out
+    out["kept"] = order[-keep:]
+    for stamp in order:                     # the first to land in its month, for good
+        out["monthly"].setdefault(stamp[:7], stamp)
+    keepers = set(out["kept"]) | set(out["monthly"].values())
+    expected = {"receipt.json", "world-meta.tar.gz", cs.LOCAL_ARCHIVE_NAME}
+    for stamp in order:
+        if stamp in keepers:
+            continue
+        for key, name in snaps[stamp]["keys"]:
+            if name not in expected:
+                out["left"].append(key[len(base):])
+                continue
+            try:
+                backend.s3.delete_object(Bucket=backend.bucket, Key=key)
+                out["deleted_keys"] += 1
+            except Exception as exc:
+                out["left"].append(f"{key[len(base):]} ({type(exc).__name__})")
+        out["pruned"].append(stamp)
+    return out
+
+
 def do_run(args) -> int:
     """Execute the snapshot AND the transcripts DR copy, recording both verdicts
     in the shared marker."""
@@ -807,6 +903,13 @@ def do_run(args) -> int:
           {"verdict": "not-run", "ok": True, "detail": "", "copied": None, "copied_gib": None})
 
     backend = _backend()
+    prune = None
+    if backend is not None and verdict == "ok":
+        try:
+            prune = prune_old_snapshots(backend, args.prefix, lane,
+                                        result_json.get("archive_key"), _keep_count())
+        except Exception as exc:    # the marker below must still be written
+            prune = {"skipped": f"prune raised {type(exc).__name__}: {str(exc)[:200]}"}
     if backend is not None:
         try:
             marker = {
@@ -822,6 +925,7 @@ def do_run(args) -> int:
                 "transcripts_verdict": tr["verdict"],
                 "transcripts_copied": tr.get("copied"),
                 "transcripts_gib": tr.get("copied_gib"),
+                "prune": prune,
             }
             if lane == "local":
                 for k in ("transcripts_verdict", "transcripts_copied", "transcripts_gib"):
@@ -847,7 +951,8 @@ def do_run(args) -> int:
                       "archive_key": result_json.get("archive_key"),
                       "file_count": result_json.get("files"),
                       "transcripts_verdict": tr["verdict"],
-                      "transcripts_copied": tr.get("copied"), **_lane_fields(lane)}))
+                      "transcripts_copied": tr.get("copied"),
+                      "pruned": (prune or {}).get("pruned"), **_lane_fields(lane)}))
     return 0
 
 

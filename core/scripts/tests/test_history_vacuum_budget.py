@@ -252,6 +252,7 @@ def _tick_env(tmp_path, **extra):
     env["STORAGE_BACKEND"] = "local"
     env["HISTORY_VACUUM_TICK_SYNC"] = "1"
     env["HISTORY_VACUUM_TICK_LOG"] = str(tmp_path / "tick.log")
+    env["HISTORY_VACUUM_RECEIPT_DIR"] = str(tmp_path / "receipts")  # archiver none writes here
     env.pop("STORAGE_S3_BUCKET", None)
     # The backend's .env.local bootstrap skips itself under pytest, and the entry
     # inherits that signal, so no real deployment config reaches these runs.
@@ -272,16 +273,29 @@ def _tick(base, env):
                           text=True, timeout=180)
 
 
+def _unreadable_manifest(base):
+    """A manifest the vacuum cannot parse, and no blob. The run aborts whatever archiver
+    the config names: since 2026-12-12 production names none (g-353-13713), so a missing
+    bucket no longer fails it. Returns the manifest; removing it leaves an empty store."""
+    manifest = Path(hs.save(base / "a.txt", b"aaa-content\n", base, agent="alpha"))
+    manifest.write_text("encoding: bogus\nhash: deadbeef\n")
+    for blob in (base / ".history" / "blobs").rglob("*"):
+        if blob.is_file():
+            blob.unlink()
+    return manifest
+
+
 def test_a_failed_vacuum_keeps_the_stamp_and_says_so_three_ways(tmp_path):
     base, hist = _hist(tmp_path)
-    r = _tick(base, _tick_env(tmp_path))  # no bucket anywhere: the archiver cannot be built
+    _unreadable_manifest(base)
+    r = _tick(base, _tick_env(tmp_path))
     assert r.returncode == 1, (r.returncode, r.stderr)
     assert not (hist / ".vacuum-last-run").exists()  # stamp NOT advanced
     assert not (hist / ".vacuum.lock.d").exists()  # lock released
     mark = json.loads((hist / ".vacuum-last-failure").read_text())
     assert (mark["status"], mark["rc"]) == ("failed", 1)
     log = (tmp_path / "tick.log").read_text()
-    assert "requires graveyard_bucket" in log  # the entry's own reason, kept
+    assert '"status": "aborted"' in log  # the entry's own verdict, kept
     failed = [json.loads(line) for line in log.splitlines() if '"status": "failed"' in line]
     assert failed and failed[-1]["stamp_advanced"] is False and failed[-1]["ts"]
     assert "!! history-vacuum FAILED rc=1" in r.stderr
@@ -289,6 +303,7 @@ def test_a_failed_vacuum_keeps_the_stamp_and_says_so_three_ways(tmp_path):
 
 def test_a_failed_base_waits_out_the_backoff_then_a_success_clears_the_marker(tmp_path):
     base, hist = _hist(tmp_path)
+    manifest = _unreadable_manifest(base)
     assert _tick(base, _tick_env(tmp_path)).returncode == 1
     mark = hist / ".vacuum-last-failure"
     first = mark.stat().st_mtime
@@ -302,7 +317,8 @@ def test_a_failed_base_waits_out_the_backoff_then_a_success_clears_the_marker(tm
 
     old = time.time() - 7 * 3600  # past failure_retry_hours
     os.utime(mark, (old, old))
-    r = _tick(base, _tick_env(tmp_path, STORAGE_S3_BUCKET="example-bucket"))
+    manifest.unlink()  # the cause removed
+    r = _tick(base, _tick_env(tmp_path))
     assert r.returncode == 0, r.stderr  # empty store: a clean run, no remote call
     assert (hist / ".vacuum-last-run").exists()
     assert not mark.exists()

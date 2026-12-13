@@ -20,6 +20,17 @@ import pytest
 
 from mind_api.src import lifecycle
 
+
+@pytest.fixture(autouse=True)
+def _ambient_runtime_dir_unset(monkeypatch):
+    """lifecycle.runtime_dir honors RUNTIME_DIR, so an ambient one (the deployment-shaped
+    runner exports one for its whole pytest process) puts every test's pid, port and host
+    files in ONE shared directory, and a foreign-host marker one test leaves there turns
+    the next test's write_pid_and_port_atomic into a no-op. A test that needs its own
+    RUNTIME_DIR sets it itself, after this fixture has run."""
+    monkeypatch.delenv("RUNTIME_DIR", raising=False)
+
+
 PORT = 54321
 LAUNCHER = 4242  # only ever compared with the number in daemon.parent.pid
 

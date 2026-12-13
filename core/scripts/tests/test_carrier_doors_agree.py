@@ -19,6 +19,7 @@ import json
 import sys
 import types
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -61,28 +62,32 @@ def _blocked(minutes_ago: float, *, reset_in: float, recorded_ago: float | None 
     return doc
 
 
-# (case, carrier, live). The first column names the door that used to differ.
+# (case, carrier builder, live). The first column names the door that used to differ.
+# A builder, not a carrier: one stamped at import ages while the chunk runs ().
 CASES = [
-    ("fresh, its own, active", _carrier(5), True),
-    ("62.5 min old: the absent-row door read it as gone", _carrier(62.5), True),
-    ("fresh and parked, which is resumable", _carrier(5, state="parked"), True),
-    ("fresh but closed-graceful: the sweep kept it", _carrier(5, state="closed-graceful"), False),
-    ("fresh but merged: the sweep kept it", _carrier(5, state="merged"), False),
+    ("fresh, its own, active", partial(_carrier, 5), True),
+    ("62.5 min old: the absent-row door read it as gone", partial(_carrier, 62.5), True),
+    ("fresh and parked, which is resumable", partial(_carrier, 5, state="parked"), True),
+    ("fresh but closed-graceful: the sweep kept it",
+     partial(_carrier, 5, state="closed-graceful"), False),
+    ("fresh but merged: the sweep kept it", partial(_carrier, 5, state="merged"), False),
     ("fresh but another session's: the absent-row door kept it",
-     _carrier(5, sid="0ther-sid"), False),
-    ("past the 100-minute window", _carrier(105), False),
-    ("unparseable ts", _carrier(0, ts="yesterday"), False),
+     partial(_carrier, 5, sid="0ther-sid"), False),
+    ("past the 100-minute window", partial(_carrier, 105), False),
+    ("unparseable ts", partial(_carrier, 0, ts="yesterday"), False),
     # : a Body its provider refused ticks nothing for the whole wait, and says so.
-    ("150 min silent, its recorded provider reset 2 h ahead", _blocked(150, reset_in=120), True),
-    ("150 min silent, its recorded reset passed 30 min ago", _blocked(150, reset_in=-30), True),
+    ("150 min silent, its recorded provider reset 2 h ahead",
+     partial(_blocked, 150, reset_in=120), True),
+    ("150 min silent, its recorded reset passed 30 min ago",
+     partial(_blocked, 150, reset_in=-30), True),
     ("300 min silent, its recorded reset passed 130 min ago",
-     _blocked(300, reset_in=-130, recorded_ago=290), False),
+     partial(_blocked, 300, reset_in=-130, recorded_ago=290), False),
     ("a recorded reset on a carrier another session wrote",
-     _blocked(150, reset_in=120, sid="0ther-sid"), False),
-    ("a recorded reset on a closed Body", _blocked(150, reset_in=120, state="closed-graceful"),
-     False),
+     partial(_blocked, 150, reset_in=120, sid="0ther-sid"), False),
+    ("a recorded reset on a closed Body",
+     partial(_blocked, 150, reset_in=120, state="closed-graceful"), False),
     ("a record made before the last tick is refused",
-     _blocked(150, reset_in=120, recorded_ago=200), False),
+     partial(_blocked, 150, reset_in=120, recorded_ago=200), False),
 ]
 
 
@@ -116,7 +121,7 @@ def doors(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("case,carrier,live", CASES, ids=[c[0] for c in CASES])
 def test_every_door_gives_one_carrier_one_verdict(doors, case, carrier, live):
-    verdicts = doors(carrier)
+    verdicts = doors(carrier())
     assert verdicts == {door: live for door in verdicts}, case
 
 

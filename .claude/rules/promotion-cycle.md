@@ -18,9 +18,10 @@ Ayoai-Mind (dev)  →  Claude-Mind (staging)  →  ZDS-Mind (prod)
 
 ## Enforcement
 
-1. **Development goals go to Ayoai-Mind.** Any framework implementation, experimental feature,
-   code change, or new capability MUST be filed as a goal in Ayoai-Mind's world aspirations.
-   NEVER file development goals in ZDS-Mind world aspirations.
+1. **Any change to a framework file goes to Ayoai-Mind** — implementation,
+   feature, code change, capability, or a FOLLOW-UP an install leaves behind;
+   NEVER in ZDS-Mind's world. The framework file, not the word "development",
+   is the boundary (g-360-38; ZDS's `framework_origin` field enforces it).
 
 2. **Omni refuses dev work.** If omni picks up a goal that is framework development (not
    domain operations), it must SKIP the goal immediately and log the routing error.

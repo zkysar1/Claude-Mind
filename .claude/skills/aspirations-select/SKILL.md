@@ -73,7 +73,7 @@ IF parsed_output is a JSON object with "all_blocked": true:
     # which reads it as generation SCOPE (B0/B1/B2) — a directive never creates work by itself (guard-732).
     Bash: new_directives = board-read.sh --channel coordination --type directive --since 24h --unhandled-only --mark-read --json
     FOR EACH directive in new_directives: ack per Phase 2.07 (moot: mark handled; else
-        echo "Acknowledged directive {directive.id}" | board-post.sh --channel coordination --type status --reply-to {directive.id} --tags "acknowledged,{AGENT_NAME}")
+        Bash: bash core/scripts/board-ack-directive.sh {directive.id})
     Bash: parsed_output.active_directives = board-read.sh --channel coordination --type directive --since 96h --json
         # 96h not 24h (g-115-10429): a directive declares its own `expires:` (seen to 72h). The
         # all-blocked handler ALREADY drops past-expiry ones, so only the WINDOW was wrong here.
@@ -173,9 +173,8 @@ FOR EACH directive in new_directives:   # ONLY unhandled directives — dedup by
         Bash: py -3 core/scripts/board.py mark-read --channel coordination --ids {directive.id} --kind handled
         continue
     Output: "▸ DIRECTIVE: {directive.text} (from {directive.author}, weight: {parsed weight})"
-    echo "Acknowledged directive {directive.id}" | \
-      Bash: board-post.sh --channel coordination --type status \
-        --reply-to {directive.id} --tags "acknowledged,{AGENT_NAME}"
+    # Rationale (WHY the ack is a script that can decline, g-370-12239): core/config/rationale/directive-receipt-by-script.md
+    Bash: bash core/scripts/board-ack-directive.sh {directive.id}
 # Build the honor set from ALL active directives in all_directives (acked or not). A directive is
 # DIRECTED AT THIS AGENT by exactly one of these, in order:
 #   1. a requires_action_by:{AGENT_NAME} tag;

@@ -1,5 +1,27 @@
 [
   {
+    "version": "2.12.137",
+    "previous_version": "2.12.136",
+    "date": "2026-12-13",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "37 framework commits (119 framework files) past v2.12.136, which was never promoted and rides in this release; deployment-shaped census of the tested ref (control 4 of 4 seeded probes red): main leg 41 red of 14258 tests (45 skipped), tail leg 63 red of 3815 (9 skipped), census leg 44 red of 11402 (175 skipped), each red classified against the previous tag as pre-existing, order-dependent, or new and fixed here; plus four fix commits on the tested ref (6 bare store id citations qualified, the core conftest allowlisted for the plant, a cloud id redacted from a test fixture, lifecycle ownership and pointer-watch tests isolated from an ambient RUNTIME_DIR: 14 failed before, 0 after); final plant rehearsal: 4748 files planted, confidentiality scan clean over 4759 files, 16 added and 28 modified test files run in a pristine clone, red only on test_zds_mind_registry_carries_the_field (the destination keeps its own registry entry, which lacks the framework_origin opt-in) and the pre-existing test_claim_cross_lane_refused; 11 commits of origin/main after the tested ref ride the next release.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
+    "version": "2.12.136",
+    "previous_version": "2.12.135",
+    "date": "2026-12-11",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "v2.12.136: lands the g-374-3030 outcome-1 resident compaction banner (_resident_action) on main. A resident (Zak-Code harness) compaction banner now names the loop's entry scripts (compact-restore-slots.sh, iteration-open.sh --apply) instead of 'Re-enter /aspirations loop'; CLI/worker/game-character banners keep the old text. Adds test_postcompact_restore_resident.py and extends the worker-banner test. Targeted run: 53 passed (STORAGE_BACKEND=local). Carries prior alpha framework fixes g-378-17388, g-378-18070, g-378-17992. Unblocks g-393-04 (graded resident run).",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.135",
     "previous_version": "2.12.134",
     "date": "2026-12-11",
