@@ -440,10 +440,12 @@ def main():
     # (_owner_proof_paths). Like the two gates above it needs only the tool input, so it sits
     # BEFORE agent resolution. Every error path fails open; an import-time one is logged.
     _opp = None
+    _opp_judged = False
     try:
         import _owner_proof_paths
         _opp = _owner_proof_paths.write_refusal(
             file_path, project_root=os.environ.get("PROJECT_ROOT") or str(Path(__file__).resolve().parents[2]))
+        _opp_judged = True
     except Exception as _exc:
         try:
             import _gate_log
@@ -452,7 +454,27 @@ def main():
         except Exception:
             pass
     if _opp:
+        # : a deny is one decision this lane records; so is the allow.
+        try:
+            import _gate_log
+            _gate_log.log("owner-proof-write-gate", "block", caller="path-resolution-hook",
+                          trigger_matched=Path(str(file_path)).name, payload=str(file_path),
+                          extra={"kind": "deny-proof"})
+        except Exception:
+            pass
         emit_deny(_opp)
+    elif _opp_judged:
+        # : the gate judged this write and allowed it — a pass row, not
+        # silence (audit : outcome 1 asks for a row "for every
+        # decision"). An import-time fault above already logged fail_open, so the
+        # judged-and-allowed path is the only allow this lane can take.
+        try:
+            import _gate_log
+            _gate_log.log("owner-proof-write-gate", "pass", caller="path-resolution-hook",
+                          trigger_matched=Path(str(file_path)).name, payload=str(file_path),
+                          extra={"kind": "allow-proof"})
+        except Exception:
+            pass
 
     project_root = os.environ.get("PROJECT_ROOT", "")
     if not project_root:

@@ -77,7 +77,7 @@ echo "$n${*:+ $*}" >> "$STUB_DIR/calls.log"
 exit 0
 """
 
-PY_STUB = """import os, sys
+PY_STUB = """import os, sys, time
 n = "@NAME@"
 d = os.environ["STUB_DIR"]
 with open(os.path.join(d, "calls.log"), "a", encoding="utf-8") as f:
@@ -85,6 +85,10 @@ with open(os.path.join(d, "calls.log"), "a", encoding="utf-8") as f:
 def _read(ext):
     p = os.path.join(d, n + ext)
     return open(p, encoding="utf-8").read() if os.path.exists(p) else ""
+# A .sleep file makes this stub outlive its bounded wait (test seam for run_bounded).
+_sl = _read(".sleep")
+if _sl.strip():
+    time.sleep(float(_sl.strip()))
 sys.stdout.write(_read(".out"))
 sys.stderr.write(_read(".err"))
 sys.exit(int(_read(".rc") or 0))
@@ -110,7 +114,7 @@ def _stage(tmp_path: Path) -> tuple[Path, Path, Path]:
     return root, sdir, stubs
 
 
-def _run(root: Path, stubs: Path, *, sid: str = SID) -> subprocess.CompletedProcess:
+def _run(root: Path, stubs: Path, *, sid: str = SID, env_extra: dict | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     for var in ("PROJECT_ROOT", "CORE_ROOT", "MIND_AGENT_DIR"):
         env.pop(var, None)
@@ -118,6 +122,8 @@ def _run(root: Path, stubs: Path, *, sid: str = SID) -> subprocess.CompletedProc
     env["MIND_AGENT"] = AGENT
     env["MIND_SID"] = sid
     env["STUB_DIR"] = str(stubs)
+    if env_extra:
+        env.update(env_extra)
     for var, sub in (("MIND_WORLD", "world"), ("MIND_META", "meta")):
         (root / sub).mkdir(exist_ok=True)
         env[var] = str(root / sub)
@@ -349,6 +355,33 @@ def test_a_box_that_predates_the_pull_flag_says_so_and_continues(tmp_path):
     cp = _run(root, stubs)
     assert "this box predates --pull" in cp.stdout
     assert _last(cp).startswith("PREAMBLE_NEXT=SELECT -- "), _last(cp)
+
+
+def test_the_product_pull_phase_is_bounded_and_a_slow_pull_detaches(tmp_path):
+    """: the product-pull phase must not run unbounded. On a box where the
+    pull outlives its budget the phase is NOT killed: it stays detached, keeps writing
+    the SAME output file, and the directive says so -- the model reads the log instead
+    of the whole preamble blowing the 600 s foreground cap (measured: 81-87 repos at
+    ~7 s/repo on the Windows desktop box, 2026-12-10)."""
+    root, sdir, stubs = _stage(tmp_path)
+    _manifest(sdir, "active")
+    src = (REPO / "core" / "scripts" / "worker-cycle-preamble.sh").read_text(encoding="utf-8")
+    assert "run_bounded product-pull" in src, "the product-pull phase lost its bounded wrapper"
+    assert "run product-pull" not in src, "the product-pull phase is unbounded again"
+    # Budget: the default must leave the WHOLE preamble inside the 600 s foreground cap.
+    assert 'PULL_BUDGET="${WORKER_CYCLE_PULL_BUDGET:-480}"' in src, "the pull budget default moved"
+    # Fast budget, and a stub that outlives it: the phase detaches, the directive names
+    # the log, and the other phases still ran (the stub keeps writing after we check).
+    _set(stubs, "product-repo-freshness.py", out="the slow pull is not done\n")
+    (stubs / "product-repo-freshness.py.sleep").write_text("3\n", encoding="utf-8")
+    env_extra = {"WORKER_CYCLE_PULL_BUDGET": "1"}
+    cp = _run(root, stubs, env_extra=env_extra)
+    assert "phase -0.25 product-repo-freshness --pull: rc=124" in cp.stdout
+    assert "STILL RUNNING detached" in cp.stdout
+    assert _calls(stubs) == PHASES, "the detached pull must not skip the other phases"
+    last = _last(cp)
+    assert last.startswith("PREAMBLE_NEXT=SELECT pull=detached -- "), last
+    assert "phase -0.25 product-pull is STILL RUNNING detached" in last
 
 
 @pytest.mark.parametrize("state", ["a-state-this-gate-never-heard-of", None])

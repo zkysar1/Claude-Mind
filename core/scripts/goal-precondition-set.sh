@@ -7,6 +7,8 @@
 #
 #   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \
 #        (--entry-file <path> | --entry-stdin) [--dry-run]
+#   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \
+#        --retire-id <id> [--retire-id <id> ...] [--dry-run]
 #
 # The entry is a JSON object: "id", "type" (a type predicate.py knows) and that
 # type's fields, e.g. an after_time entry or a command_succeeds entry with its

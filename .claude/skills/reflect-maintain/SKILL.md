@@ -452,6 +452,12 @@ For each aspiration:
     #   last_touch = max(last_modified, defer_reason_set_at, started,
     #                    release_negatives[].at | released_at)
     #   stale = (now - last_touch) > 14d AND defer_reason is null AND claimed_by is null
+    #           AND verification.preconditions is empty or absent AND blocked_by is empty
+    #   (g-378-18521: a goal HELD by a stored wait condition — a non-empty
+    #   verification.preconditions or an open blocked_by — is not stale. Its
+    #   precondition or dependency decides when it is ripe; listing it as stale
+    #   every 14d re-evaluates a wait that cannot have changed, and a KEEP verdict
+    #   writes a progress_note that refreshes last_modified and re-stales it.)
     # That left 91 of 280. Evaluate the oldest first. That pass SKIPPED 1 of the 5
     # oldest (g-115-913, a symptom that no longer reproduced) and KEPT 4.
     # Step 1's load needs `aspirations-query.sh --goal-status pending,blocked --full`.

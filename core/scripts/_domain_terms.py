@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -67,13 +68,64 @@ def _own_environment_id(root: Path) -> str:
     return value.lower()
 
 
+def _main_checkout_root(root: Path) -> Path:
+    """The MAIN checkout this root belongs to, or None when it cannot be resolved.
+
+    A linked worktree's own folder is not named after the deployment and holds no
+    .env.local (git-ignored, guard-5253), so registry_terms must resolve the own
+    name from the MAIN checkout instead (g-378-18506). `git rev-parse
+    --git-common-dir` gives the shared .git dir; its parent is the main checkout.
+    FAIL-OPEN: any unreadable/absent git answer yields None, never an abort — the
+    caller then falls back to the root's own folder name, exactly as before.
+    Guard-5267: `git -C` searches ancestors, so a folder that is not a repo root
+    answers with the enclosing repo; we resolve to an ABSOLUTE common-dir and take
+    its parent, which is correct for both the main checkout (own .git) and a linked
+    worktree (the shared .git under the main checkout)."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            return None
+        common = Path(r.stdout.strip())
+        if not common.is_absolute():
+            common = (root / common).resolve()
+        # The common dir is <main-checkout>/.git (or a worktree admin dir under it);
+        # its parent is the main checkout root.
+        main = common.parent
+        return main if main.is_dir() else None
+    except Exception:
+        return None
+
+
+def _own_folder_name(root: Path) -> str:
+    """This deployment's own id implied by a checkout FOLDER NAME, resolved from the
+    MAIN checkout when this root is a linked worktree, else from the root itself
+    (g-378-18506). Empty when neither names one."""
+    main = _main_checkout_root(root)
+    if main is not None and main.resolve() != Path(root).resolve():
+        # A linked worktree: read the own name from the main checkout's folder and
+        # its .env.local, which the worktree itself does not carry.
+        return _own_environment_id(main) or main.resolve().name.lower()
+    return Path(root).resolve().name.lower()
+
+
 def registry_terms(project_root) -> list[str]:
     """Registry environment ids that are peers of this deployment, sorted."""
     root = Path(project_root)
-    skip = {GENERIC_ENV_ENTRY[: -len(".yaml")].lower(), root.resolve().name.lower()}
+    skip = {GENERIC_ENV_ENTRY[: -len(".yaml")].lower(), _own_folder_name(root)}
     own = _own_environment_id(root)
     if own:
         skip.add(own)
+    # The own name resolved from the main checkout (): a linked worktree
+    # carries neither the deployment-named folder nor .env.local, so without this the
+    # deployment's own id would read as a peer and the domain-leak gate would refuse
+    # the <id>@<own> citation form check-bare-store-ids requires.
+    main = _main_checkout_root(root)
+    if main is not None:
+        main_own = _own_environment_id(main)
+        if main_own:
+            skip.add(main_own)
     registry = load_env_registry(root / REGISTRY_REL)
     return sorted(e for e in registry if e.lower() not in skip)
 

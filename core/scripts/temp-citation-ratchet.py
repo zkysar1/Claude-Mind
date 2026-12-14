@@ -46,7 +46,8 @@ grandfathered, and only GROWTH is reported.
 Exit codes:
   0  always (advisory), unless VERIFY_LEARNING_DRIFT_HARD_GATE=1 and regressed
   2  script error (unreadable store, unwriteable baseline file), OR --cited-paths
-     could not determine the cited set (see that flag's fail-loud contract)
+     could not determine the whole cited set: nothing was readable, or a
+     knowledge-tree file could not be read (see that flag's fail-loud contract)
 """
 from __future__ import annotations
 
@@ -67,6 +68,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 from _paths import META_DIR, WORLD_DIR  # type: ignore
 from _fileops import locked_modify_yaml  # type: ignore
+from _long_path import long_path  # type: ignore
 
 BASELINES_PATH = META_DIR / "audit-baselines.yaml"
 KEY = "temp_citations_durable_stores"
@@ -137,20 +139,44 @@ def _scan_jsonl(path: Path):
 
 
 def _scan_tree(tree_dir: Path):
-    """Citations in knowledge-tree node bodies, as (node_relpath, temp_path)."""
+    """Citations in knowledge-tree node bodies, as (node_relpath, temp_path).
+
+    Returns (pairs, files_read, unreadable). The walk runs on the extended-length
+    spelling of the tree dir (_long_path.long_path, force=True), so on Windows a
+    node whose path is over 260 characters is listed and read even while
+    long-path support is off (guard-507). Before that, on one such box 120 of
+    3,284 nodes failed to open and 10 more were never listed, both silently, and
+    every node still counted as scanned whether it opened or not (g-378-18548).
+
+    os.walk replaces rglob for the same reason: rglob skips a directory it cannot
+    list without a word, and os.walk reports it. Whatever still cannot be read, a
+    node or a directory, comes back in `unreadable` and never counts as read, so
+    the caller can refuse to answer from part of the tree.
+    """
     pairs = set()
+    unreadable: list[str] = []
     if not tree_dir.is_dir():
-        return pairs, 0
+        return pairs, 0, unreadable
+    root = long_path(tree_dir, force=True)
+
+    def _unlisted(err):  # os.walk onerror: a directory it could not list
+        unreadable.append(f"{err.filename}: {type(err).__name__}")
+
+    found = []
+    for dirpath, _dirs, names in os.walk(root, onerror=_unlisted):
+        found.extend(Path(dirpath) / n for n in names if n.endswith(".md"))
     files = 0
-    for p in sorted(tree_dir.rglob("*.md")):
-        files += 1
+    for p in sorted(found):
+        rel = p.relative_to(root).as_posix()
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
-        except Exception:
+        except Exception as e:
+            unreadable.append(f"{rel}: {type(e).__name__}")
             continue
+        files += 1
         for h in _cite_hits(text):
-            pairs.add((p.relative_to(tree_dir).as_posix(), h))
-    return pairs, files
+            pairs.add((rel, h))
+    return pairs, files, unreadable
 
 
 def _compute():
@@ -165,7 +191,7 @@ def _compute():
     # because the pairs this function already builds are made reachable here.
     paths: set[str] = set()
     tree_dir = WORLD_DIR / "knowledge" / "tree"
-    tree_pairs, tree_files = _scan_tree(tree_dir)
+    tree_pairs, tree_files, tree_unreadable = _scan_tree(tree_dir)
     breakdown["tree"] = len(tree_pairs)
     total += len(tree_pairs)
     scanned += tree_files
@@ -183,6 +209,7 @@ def _compute():
             missing.append(fn)
     return {"total": total, "breakdown": breakdown,
             "units_scanned": scanned, "stores_missing": missing,
+            "tree_unreadable": tree_unreadable,
             "cited_paths": sorted(paths)}
 
 
@@ -194,7 +221,8 @@ def main():
     ap.add_argument("--cited-paths", action="store_true",
                     help="Print the distinct cited temp/ paths, one per line, and exit "
                          "(pure read — never touches the baseline). Exit 2 when the "
-                         "cited set is UNKNOWN rather than empty.")
+                         "cited set is UNKNOWN rather than empty, or INCOMPLETE "
+                         "because a knowledge-tree file could not be read.")
     args = ap.parse_args()
 
     try:
@@ -212,6 +240,17 @@ def main():
         # its conservative allow-list instead. Same vacuous-zero reasoning as
         # the ratchet's own units_scanned guard below (rb-245), but the stakes
         # invert: here a false zero DELETES.
+        if current["tree_unreadable"]:
+            # NEVER PARTIAL either. Every consumer exempts a path by MEMBERSHIP, so
+            # a path whose only citation sits in a node this walk could not read
+            # would drop out of the list and read as "not cited" (guard-2812). On a
+            # Windows box with long paths off, 120 nodes failed to open that way and
+            # the list still printed with rc 0 ().
+            bad = current["tree_unreadable"]
+            print(f"ERROR: {len(bad)} knowledge-tree file(s) could not be read, so the "
+                  f"cited set is INCOMPLETE and is not printed. First: "
+                  f"{'; '.join(bad[:3])}", file=sys.stderr)
+            return 2
         if current["units_scanned"] == 0:
             print("ERROR: no tree node or durable-store row was readable — the cited "
                   "set is UNKNOWN, not empty (check WORLD_DIR resolution)", file=sys.stderr)
@@ -257,7 +296,7 @@ def main():
                        "temp/, Lane 2 -mtime +30 on drained/). Fold the cited evidence "
                        "INLINE into the record, or move it to a durable path, before the "
                        "next drain. Do NOT delete the citing text (guard-952/731/712/667).")
-        elif cur < prior and current["stores_missing"]:
+        elif cur < prior and (current["stores_missing"] or current["tree_unreadable"]):
             # A store that vanished looks EXACTLY like a store that got cleaned:
             # both drop the count. Ratcheting here would bake a transient read
             # failure into the baseline permanently (one unreadable
@@ -270,9 +309,14 @@ def main():
             # the predicate was narrower than the population it claimed to cover).
             # A REGRESSION is still reported normally even with a store missing —
             # more citations from fewer stores is genuinely worse, not ambiguous.
+            # A knowledge-tree node that could not be read drops the count the
+            # same way, so it holds the baseline too ().
+            unread = list(current["stores_missing"])
+            if current["tree_unreadable"]:
+                unread.append(f"{len(current['tree_unreadable'])} knowledge-tree file(s)")
             verdict, new_baseline = "skipped", prior
             message = (f"count fell from {prior} to {cur}, but "
-                       f"{', '.join(current['stores_missing'])} was unreadable — "
+                       f"{', '.join(unread)} could not be read — "
                        "that is indistinguishable from a real cleanup, so the "
                        "baseline is HELD, not lowered. Check WORLD_DIR resolution; "
                        "re-run once the store is readable to ratchet for real.")
@@ -345,6 +389,12 @@ def main():
         "unit": "record_path_pairs_cited_not_dangling",
         "message": captured["message"],
     }
+
+    if current["tree_unreadable"]:
+        # Never silent: the count above leaves these nodes out ().
+        bad = current["tree_unreadable"]
+        print(f"WARN: {len(bad)} knowledge-tree file(s) could not be read and are not "
+              f"counted. First: {'; '.join(bad[:3])}", file=sys.stderr)
 
     if args.json:
         print(json.dumps(result, indent=2))

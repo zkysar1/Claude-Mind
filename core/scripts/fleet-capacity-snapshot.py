@@ -59,6 +59,7 @@ long-running mandate, not of under-production. Never rank agents on these number
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -67,6 +68,7 @@ if str(_HERE) not in sys.path:
 
 from _agents import get_active_agents  # noqa: E402
 from _paths import WORLD_DIR, agent_dir, enumerate_agent_confs  # noqa: E402
+from _recurring_due import not_due_yet  # noqa: E402
 
 # A goal is EXECUTABLE when an agent could pick it up right now. Terminal statuses and
 # every "parked" marker are excluded; the exclusions are named so a reader can see what
@@ -162,6 +164,84 @@ def _blocked_reason(g):
     return None
 
 
+# : the worker-claimable predicate's field list, stated for the reader.
+# Mirrors what a worker Body's select-walk actually ranks (goal-selector.py
+# collect_candidates + worker_execute.py worker_view), restricted to STORED goal
+# fields — no selector run (guard-2261/guard-3562), no live precondition
+# evaluation (that would run allowlisted commands and write the session
+# predicate caches, breaking both the no-mutation promise and "stored fields
+# only"), and no run-time release windows (role/not-due/locus/other, which the
+# selector derives at run time from release evidence — see NOT MEASURED).
+#
+#   1. status == pending                 (OPEN_STATUSES; selector's own gate)
+#   2. no defer_reason                  (a deferred goal is parked)
+#   3. no blocker_ref                   (an open blocker holds it)
+#   4. no unmet blocked_by              (deps not completed in THIS store;
+#                                        string shape normalized like the
+#                                        selector's _ensure_list)
+#   5. intended_agent routes to this agent (null/either/own name pass; a
+#                                        foreign LIVE agent routes away; an
+#                                        off-roster value falls through as
+#                                        "either" — )
+#   6. executable_by_role != "reducer"  (field only; the skill bridge is a
+#                                        run-time verdict, not stored)
+#   7. recurring only when due          (the SSOT _recurring_due.not_due_yet;
+#                                        cadence_signal goals read EXCLUDED —
+#                                        the signal, not the clock, decides them)
+#
+# What is deliberately NOT in the list: claim state (the goal's field list does
+# not name it; a claimed goal still reads claimable here), the participant
+# eligibility filter (eligibility, not pickability), infrastructure blocked_skills
+# (per-agent working memory, not a stored goal field), and the four run-time
+# release windows (reported as not measured below, per the design constraint).
+def _worker_claimable(g, agent, done_ids, now):
+    """True when a worker Body could claim this goal right now, from stored fields."""
+    if g.get("status") not in OPEN_STATUSES:
+        return False
+    if g.get("defer_reason") or g.get("blocker_ref"):
+        return False
+    bb = g.get("blocked_by")
+    if isinstance(bb, str):
+        bb = [bb]
+    if any(b not in done_ids for b in (bb or [])):
+        return False
+    ia = g.get("intended_agent")
+    if ia is not None and ia != "" and ia != "either" and ia != agent:
+        # A foreign value: it routes away ONLY when it names a live agent. An
+        # off-roster value (retired agent, unrecognized sentinel) names nobody
+        # who can honor it, so it falls through as shared ().
+        try:
+            valid = set(get_active_agents())
+        except Exception:
+            valid = set()
+        if ia in valid:
+            return False
+    if str(g.get("executable_by_role") or "").strip().lower() == "reducer":
+        return False
+    if not g.get("recurring"):
+        pass  # non-recurring: no clock gate
+    elif g.get("cadence_signal"):
+        # The SSOT says a signal, not the clock, decides these. Measuring the
+        # signal is run-time work this snapshot must not do, so they read as
+        # not claimable rather than guessed.
+        return False
+    elif not_due_yet(g, now) is not None:
+        return False
+    # Structured preconditions (verification.preconditions dicts with "type",
+    # plus the fire_when sugar) are NOT evaluated here — live evaluation would
+    # run allowlisted commands and mutate the session predicate caches. A goal
+    # carrying any is held, exactly as the selector's fail_fast treats an
+    # unmeasured predicate. The count is conservative: it never over-reports.
+    pcs = [p for p in (g.get("verification") or {}).get("preconditions") or []
+           if isinstance(p, dict) and "type" in p]
+    fw = g.get("fire_when")
+    if isinstance(fw, dict) and "type" in fw:
+        pcs.append(fw)
+    if pcs:
+        return False
+    return True
+
+
 def _carve_out(g, exclude_recurring, exclude_hypothesis):
     """Arbitrary carve-out predicates.
 
@@ -178,9 +258,13 @@ def _carve_out(g, exclude_recurring, exclude_hypothesis):
     return None
 
 
-def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis=False):
+def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis=False,
+            now=None):
     """Single pass over world + every agent queue. No selector, no mutation."""
+    if now is None:
+        now = datetime.now()
     rows = {a: {"routed": 0, "routed_executable": 0, "routed_high": 0,
+                "worker_claimable": 0,
                 "private": 0, "private_executable": 0, "private_high": 0,
                 # An agent whose private queue is not on THIS box must not read
                 # as "0 private goals" — that is an absent bucket wearing a real
@@ -190,7 +274,7 @@ def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis
                 # this box has never synced.
                 "private_queue_readable": False}
             for a in agents}
-    shared = {"total": 0, "executable": 0, "high": 0}
+    shared = {"total": 0, "executable": 0, "high": 0, "worker_claimable": 0}
     excluded = {}
     carved = {}
     population = 0
@@ -201,6 +285,15 @@ def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis
         p = Path(agent_dir(a)) / "aspirations.jsonl"
         rows[a]["private_queue_readable"] = p.is_file()
         sources.append((p, f"agent:{a}"))
+
+    # done_ids for the blocked_by check, from the SAME pass: a dep counts as met
+    # when a goal carrying its id is completed/decomposed in the live stores this
+    # snapshot reads. Two passes over the same records, no extra I/O.
+    done_ids = set()
+    for path, label in sources:
+        for asp, g, _queue in _iter_goals(path, label):
+            if g.get("status") in ("completed", "decomposed") and g.get("id"):
+                done_ids.add(g["id"])
 
     for path, label in sources:
         for asp, g, queue in _iter_goals(path, label):
@@ -230,6 +323,9 @@ def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis
                         rows[owner]["private_executable"] += 1
                         if is_high:
                             rows[owner]["private_high"] += 1
+                # Private (agent-queue) goals are NEVER worker_claimable here:
+                # they sit behind the DDB runner claim every worker Body lacks
+                # (). The column counts the WORLD queue only.
                 continue
 
             routed_to = g.get("intended_agent")
@@ -251,6 +347,17 @@ def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis
                 # an unreconciled residual is what makes the conservation line lie.
                 unknown_routing[str(routed_to)] = unknown_routing.get(str(routed_to), 0) + 1
 
+            # : the narrower per-agent count. Every WORLD-queue goal is
+            # offered to the whole roster (off-roster routing falls through as
+            # shared, ), so each agent's claimable set is evaluated per
+            # agent; the numbers are NOT disjoint and MUST NOT be summed (the same
+            # rule as the AVAILABLE columns).
+            for a in agents:
+                if _worker_claimable(g, a, done_ids, now):
+                    rows[a]["worker_claimable"] += 1
+                    if routed_to in SHARED_ROUTING:
+                        shared["worker_claimable"] += 1
+
     return {
         "agents": rows,
         "shared_pool": shared,
@@ -258,6 +365,13 @@ def collect(agents, aspiration=None, exclude_recurring=False, exclude_hypothesis
         "excluded_from_executable": excluded,
         "carved_out": carved,
         "unknown_routing": unknown_routing,
+        "worker_claimable_field_list": (
+            "status pending; no defer_reason; no blocker_ref; no unmet blocked_by; "
+            "intended_agent routes to the agent (null/either/own pass, off-roster "
+            "falls through); executable_by_role != reducer; recurring only when due "
+            "(cadence_signal goals read excluded); any structured precondition holds "
+            "the goal (not evaluated live). Claim state, participant eligibility, "
+            "blocked_skills and the run-time release windows are NOT in this count."),
     }
 
 
@@ -318,7 +432,7 @@ def render(data, team_state, cons, args):
     out.append("")
 
     shared = data["shared_pool"]
-    hdr = (f"{'agent':<10} {'routed':>7} {'r-exec':>7} {'r-HIGH':>7} "
+    hdr = (f"{'agent':<10} {'routed':>7} {'r-exec':>7} {'r-HIGH':>7} {'wc-claim':>9} "
            f"{'private':>8} {'p-exec':>7} {'AVAILABLE':>10} {'HIGH-avail':>11} {'in_flight':>10}")
     out.append(hdr)
     out.append("-" * len(hdr))
@@ -339,6 +453,7 @@ def render(data, team_state, cons, args):
         priv = str(r["private"]) if r["private_queue_readable"] else "n/r"
         priv_x = str(r["private_executable"]) if r["private_queue_readable"] else "n/r"
         out.append(f"{a:<10} {r['routed']:>7} {r['routed_executable']:>7} {r['routed_high']:>7} "
+                   f"{r['worker_claimable']:>9} "
                    f"{priv:>8} {priv_x:>7} "
                    f"{available:>10} {high_avail:>11} {infl_s:>10}")
     if team_state is None:
@@ -373,6 +488,17 @@ def render(data, team_state, cons, args):
         out.append(f"  unknown intended_agent values: {data['unknown_routing']}")
     if data["excluded_from_executable"]:
         out.append(f"  not-executable composition: {data['excluded_from_executable']}")
+    out.append("")
+    out.append("worker_claimable per agent: the NARROW count — what a worker Body could actually")
+    out.append("  claim now, from stored goal fields only. Field list:")
+    out.append("  " + data.get("worker_claimable_field_list", ""))
+    out.append("  The role/not-due/locus/other RELEASE WINDOWS are NOT in this count: the")
+    out.append("  selector derives them at run time from release evidence, they are not stored")
+    out.append("  goal fields, and measuring them here would read other Bodies' session state.")
+    out.append("  A goal inside one of those windows still counts as claimable. NOT MEASURED —")
+    out.append("  reported as unmeasurable rather than proxied (guard-3016 reading rule).")
+    out.append("  Per-agent numbers are NOT disjoint (a shared-pool goal counts for every")
+    out.append("  agent) and MUST NOT be summed, same as the AVAILABLE columns.")
     out.append("")
     out.append("top_pick per agent: NOT MEASURED. Its only source is goal-selector.sh, which is")
     out.append("  non-idempotent (mutates drain-lane-state.json; every 5th run force-picks an")
@@ -439,6 +565,13 @@ def main(argv=None):
         data["top_pick_not_measured_reason"] = (
             "goal-selector.sh is non-idempotent (guard-2261) and stochastic (guard-3562); "
             "running it per agent would mutate the lanes being observed")
+        data["worker_claimable_not_measured"] = (
+            "role/not-due/locus/other release windows are not in worker_claimable: the "
+            "selector derives them at run time from release evidence (not stored goal "
+            "fields), and measuring them here would read other Bodies' session state. "
+            "A goal inside one of those windows still counts as claimable. NOT MEASURED "
+            "(guard-3016 reading rule). Claim state, participant eligibility, "
+            "blocked_skills and live precondition evaluation are likewise not measured.")
         data["not_a_throughput_signal"] = (
             "inventory counts only; no denominator exists (guard-3016) and goal unit costs "
             "differ ~7x by lane (guard-4198)")

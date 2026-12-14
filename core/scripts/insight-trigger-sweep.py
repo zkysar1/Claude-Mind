@@ -21,6 +21,9 @@ This sweeper closes the gap:
      `board_post:<msg_id>` (existing insight-trigger-gate.py) and
      `review_request:<msg_id>` (board_triage's review-ask label, P4). See
      core/config/conventions/board.md "Forward-Routing" for the asymmetry.
+     An evicted goal keeps its origin_signal in the queue line's census; for
+     older evictions the override-bypass ledger records the conversion. A digest
+     whose every ask is converted is skipped too (g-378-17686).
   5. Files an Apply goal under the RESOLVED escalation aspiration (see
      `_escalation_target`; asp-115 upstream, whatever exists locally elsewhere)
      with `intended_agent=<x>` and `origin_signal=insight_trigger:<msg_id>`.
@@ -1264,11 +1267,17 @@ def _emit_out_of_window_digest(target, triggers, already_noticed=frozenset()):
 
 
 _CONVERTED_ID_RE = re.compile(r'"(?:insight_trigger|board_post|review_request):([^"]+)"')
+# A conversion this sweep made, as the daemon audits its --override-all in
+# world/override-bypass-ledger.jsonl after the goal is written: the one trace left of
+# a goal evicted before eviction kept origin_signal ().
+_LEDGER_CONVERSION_RE = re.compile(
+    r'"justification": "insight-trigger conversion \([^)]*\): (msg-[\w-]+)')
 
 
 def load_converted_ids():
-    """Single-pass scan of world + per-agent aspirations.jsonl. Returns the
-    set of msg_ids already converted via ANY post origin_signal format:
+    """Single-pass scan of world + per-agent aspirations.jsonl, plus the
+    override-bypass ledger beside the world queue. Returns the set of msg_ids
+    already converted via ANY post origin_signal format:
       - insight_trigger:<msg_id> — this sweeper's convention
       - board_post:<msg_id> — existing insight-trigger-gate.py convention
       - review_request:<msg_id> — board_triage's label for a review-request post (P4)
@@ -1290,14 +1299,16 @@ def load_converted_ids():
         # a queue file iff its agent exists; the conf is orthogonal to that.
         if d.is_dir() and (d / "aspirations.jsonl").is_file():
             paths.append(d / "aspirations.jsonl")
+    scans = [(p, _CONVERTED_ID_RE) for p in paths]
+    scans.append((WORLD_ASPS.parent / "override-bypass-ledger.jsonl", _LEDGER_CONVERSION_RE))
     ids = set()
-    for path in paths:
-        _refresh(path)  # guard-980: avoid a stale git-sync mirror of aspirations.jsonl
+    for path, pattern in scans:
+        _refresh(path)  # guard-980: avoid a stale git-sync mirror of the store
         if not path.is_file():
             continue
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
-                for m in _CONVERTED_ID_RE.finditer(line):
+                for m in pattern.finditer(line):
                     ids.add(m.group(1))
     return ids
 
@@ -1690,6 +1701,12 @@ def main():
         for t in triggers:
             if t["msg_id"] in converted_ids:
                 skipped.append({"msg_id": t["msg_id"], "reason": "already_converted"})
+                continue
+            # : a digest whose every ask is converted has nothing to triage.
+            carried = [tag[len(OOW_TAG_PREFIX):] for tag in t["tags"]
+                       if tag.startswith(OOW_TAG_PREFIX)]
+            if t["action"] == DIGEST_ACTION and carried and converted_ids.issuperset(carried):
+                skipped.append({"msg_id": t["msg_id"], "reason": "digest_all_converted"})
                 continue
             pending.append(t)
 

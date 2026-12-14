@@ -4,7 +4,8 @@
 #   bash core/scripts/verify-preflight.sh --goal <goal-id> --source <world|agent> \
 #        [--artifact <file>]... [--source-file <path>] [--authored-against <baseline-copy>] \
 #        [--claim "<file-state claim>" --evidence "<in-turn Read/ls output>"] \
-#        [--override-positive-state "<why>"] [--summary-file <path>] [--no-write] [--json]
+#        [--override-positive-state "<why>"] [--summary-file <path>] [--status <completed|skipped>] \
+#        [--no-write] [--json]
 #
 # Runs the structured checks, the closure-evidence table, the artifact probe, the
 # positive-state gate and the Q4 sample, makes the checkpoint + diary writes those

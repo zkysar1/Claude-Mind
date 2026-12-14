@@ -314,6 +314,11 @@ def is_in_scope_record(normalized):
     expressible_predicate resolves tokens only under those two roots, where
     this tier is therefore empty. Widen this tier into either root and that
     predicate must switch to this function in the same change.
+
+    g-378-18393: the engine's is_in_scope_record also credits the agent's OWN
+    agents/<agent>/temp/** tree (where a worker clones a product repo to review
+    a PR) — recorder-only, same posture as the product tier. The engine is the
+    single source of truth; this CLI predicate delegates to it.
     """
     return _engine.is_in_scope_record(_SCOPE, normalized)
 

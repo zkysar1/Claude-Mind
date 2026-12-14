@@ -348,6 +348,31 @@ def test_report_is_silent_for_a_split_repo_on_dev(tmp_path):
     assert _run(world, "--repo", str(work), "--no-fetch").stdout.strip() == ""
 
 
+def test_no_upstream_split_repo_reports_behind_integration(tmp_path):
+    """: a repo on dev with no upstream and origin/dev two commits
+    ahead reads behind_integration 2, not a silent skip."""
+    work, bare = _make_split(tmp_path, "NoUpstream", dev_commits=0)
+    world = _world(tmp_path, "NoUpstream")
+    # Create a local branch from origin/dev with NO upstream tracking
+    _git(work, "switch", "-q", "-c", "local-dev", "origin/dev")
+    _git(work, "branch", "--unset-upstream", "local-dev")
+    # Advance origin/dev by 2 commits from a side clone (work stays behind)
+    _side_push(tmp_path, bare, "dev", "ahead-0.txt")
+    _side_push(tmp_path, bare, "dev", "ahead-1.txt")
+    # Fetch so origin/dev is up to date
+    _git(work, "fetch", "-q", "origin")
+    # Ensure no upstream: rev-parse @{u} should fail
+    assert _git(work, "rev-parse", "--abbrev-ref", "@{u}").returncode != 0
+    # Verify the checkout IS behind origin/dev by 2
+    assert _git(work, "rev-list", "--count", "HEAD..origin/dev").stdout.strip() == "2"
+
+    rec = _pull(world, work)
+
+    assert rec["action"] == "skipped-no-upstream", rec
+    assert rec["behind_integration"] == 2, rec
+    assert rec["integration_branch"] == "dev", rec
+
+
 def test_check_read_wants_dev_on_a_split_repo(tmp_path):
     work, _ = _make_split(tmp_path, "SplitRepo")
     split = frozenset({"SplitRepo"})

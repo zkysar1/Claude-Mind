@@ -67,7 +67,7 @@ def test_clean_at_threshold_is_not_a_hit(tmp_path):
 
 
 def test_over_threshold_is_a_hit(tmp_path):
-    _write(tmp_path, "bravo", [_line("bravo", f"g-{i}", "g-t", "self-abstention", _iso(1)) for i in range(4)])
+    _write(tmp_path, "bravo", [_line("bravo", f"g-{i}", "g-t", "precondition-fail", _iso(1)) for i in range(4)])
     r = MOD.audit(since_hours=24, root=tmp_path)
     assert r["hits"] is True
     assert r["agents_over_threshold"] == {"bravo": 4}
@@ -196,26 +196,42 @@ def test_concentrated_lane_deviations_are_stuck_routing(tmp_path):
     assert "weight" not in classes
 
 
-def test_pure_lane_discipline_over_threshold_no_weight_rec(tmp_path):
-    # VERIFY case 2: lane-discipline deviations SPREAD across distinct tops (no
-    # stuck) -> lane recommendation, and NEVER a weights recommendation.
+def test_lane_discipline_rows_never_count_toward_over_threshold(tmp_path):
+    # : by-design lane rows (cross-agent, self-abstention, pace-yield) are
+    # reported in per_agent but never make an agent over threshold. 12 of them across
+    # distinct tops (no stuck top) is NOT a hit; the same agent's real deviations still are.
+    codes = ["cross-agent", "self-abstention", "pace-yield"]
     _write(
         tmp_path,
         "bravo",
-        [
-            _line("bravo", f"g-{i}", f"g-top{i}", "cross-agent" if i % 2 == 0 else "self-abstention", _iso(1))
-            for i in range(4)
-        ],
+        [_line("bravo", f"g-{i}", f"g-top{i}", codes[i % 3], _iso(1)) for i in range(12)],
     )
     r = MOD.audit(since_hours=24, root=tmp_path)
-    assert r["hits"] is True  # over threshold (4 > 3)
-    assert r["stuck_tops"] == {}  # spread across 4 tops -> nothing stuck
-    classes = MOD.recommendation_classes(r)
-    assert "lane" in classes
-    assert "weight" not in classes  # by-design lane discipline is NEVER a weights signal
-    g = MOD.build_investigate_goal(r)
-    assert "LANE-DISCIPLINE" in g["description"]
-    assert "Scorer Sovereignty" in g["description"]
+    assert r["per_agent"]["bravo"]["total"] == 12  # still reported
+    assert r["agents_over_threshold"] == {}
+    assert r["stuck_tops"] == {}
+    assert r["hits"] is False
+    assert MOD.build_investigate_goal(r) is None
+
+
+def test_lane_rows_do_not_hide_a_real_over_threshold_count(tmp_path):
+    # 810 by-design rows plus 4 real ones: the agent is over on the 4, and the count
+    # reported is the 4, not the 814 (the 2026-12-11 audit read 884 for alpha).
+    rows = [_line("alpha", f"g-l{i}", f"g-top{i}", "self-abstention", _iso(1)) for i in range(10)]
+    rows += [_line("alpha", f"g-r{i}", f"g-rt{i}", "precondition-fail", _iso(1)) for i in range(4)]
+    _write(tmp_path, "alpha", rows)
+    r = MOD.audit(since_hours=24, root=tmp_path)
+    assert r["agents_over_threshold"] == {"alpha": 4}
+    assert r["hits"] is True
+
+
+def test_three_real_rows_beside_lane_rows_are_not_over(tmp_path):
+    # The threshold is STRICTLY MORE than 3 REAL rows, whatever the lane volume.
+    rows = [_line("alpha", f"g-l{i}", f"g-top{i}", "self-abstention", _iso(1)) for i in range(20)]
+    rows += [_line("alpha", f"g-r{i}", f"g-rt{i}", "precondition-fail", _iso(1)) for i in range(3)]
+    _write(tmp_path, "alpha", rows)
+    r = MOD.audit(since_hours=24, root=tmp_path)
+    assert r["agents_over_threshold"] == {}
 
 
 def test_force_override_recommends_weights(tmp_path):
@@ -299,7 +315,7 @@ def test_distinct_claims_within_window_never_collapse(tmp_path):
     _write(
         tmp_path,
         "bravo",
-        [_line("bravo", f"g-{i}", "g-t", "self-abstention", _iso_s(1, i * 10)) for i in range(4)],
+        [_line("bravo", f"g-{i}", "g-t", "precondition-fail", _iso_s(1, i * 10)) for i in range(4)],
     )
     r = MOD.audit(since_hours=24, root=tmp_path)
     assert r["retries_collapsed"] == 0

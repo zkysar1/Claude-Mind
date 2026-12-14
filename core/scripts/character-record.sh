@@ -5,6 +5,7 @@
 #   bash core/scripts/character-record.sh [--source world|agent] [--body-entry <logId>:<seq>] <goal-id> done "<one line>"
 #   bash core/scripts/character-record.sh [--source world|agent] <goal-id> failed "<one line>"
 #   bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line about an act>"
+#   bash core/scripts/character-record.sh --learn --reaction <envelope-id> --body-entry <logId>:<seq> "<one line>"
 #   bash core/scripts/character-record.sh --learn --not-an-act "<one line that is not about an act>"
 #   bash core/scripts/character-record.sh --promote <rb-id> [<rb-id> ...]
 #
@@ -23,6 +24,11 @@
 #         one with its learn row). --learn comes first, then one of its two flags. A line about an act cites the
 #         body-log goal entry that measured it (--body-entry, read and checked as for done; the citation is kept at
 #         the end of the line); a line that is not about an act says --not-an-act. Neither: exit 6, nothing kept.
+#         --reaction <envelope-id> cites a member's answer to the act: an id, kept beside the entry citation and
+#         never in place of it, and never the reaction's words. A reaction with no --body-entry proves nothing
+#         (exit 6); so does a line that carries a quotation mark, because it repeats someone's answer instead of
+#         saying the lesson in the Mind's own. A player's name and a whisper cannot be checked from an id and stay
+#         with the skill's rule and the convention (core/config/conventions/character-loop.md).
 # --promote: keeps the named kept lines for good, one knowledge-tree node each, where the recall step reads them
 #         (character-next.sh offers them with its consolidate row). Only a line that cites its body-log entry.
 # All:    one execution-diary line. Prints one JSON line, and the exit code is the same fact:
@@ -48,6 +54,7 @@ if [ "${1:-}" = "--learn" ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
       --body-entry) flags+=("$1"); shift; if [ $# -gt 0 ]; then flags+=("$1"); shift; fi ;;
+      --reaction) flags+=("$1"); shift; if [ $# -gt 0 ]; then flags+=("$1"); shift; fi ;;
       --not-an-act) flags+=("$1"); shift ;;
       *) break ;;
     esac

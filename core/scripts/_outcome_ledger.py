@@ -139,6 +139,51 @@ def normalize(raw: Dict[str, Any]) -> Dict[str, Any]:
     return o
 
 
+def held_wait_outcomes(goal: Dict[str, Any], led: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """: the OPEN outcomes this goal WAITS on that are still below the
+    level it asked for — a gate that survives the blocker's completion.
+
+    A goal may name one or more outcomes it waits on (`wait_outcome`: an id string
+    or list of oc-NNN) and the level it waits for (`wait_level`: a proof level;
+    absent means the outcome's own `required_level`). The edge holds while the
+    ledger reads the outcome BELOW that level, and clears the moment the outcome
+    reaches it — regardless of whether any GOAL closes. This is the machine
+    reader's answer to the lapse where a `blocked_by` edge on a proof goal
+    released when the proof goal closed NOT PROVEN (rb-1526/guard-4609): a
+    blocked_by edge clears on a blocker's completion whatever its result, so a
+    gate written against a goal can lapse while the capability is still
+    unproven. A wait-outcome edge does not.
+
+    Returns the blocking entries (each with id, level, required_level, and the
+    `wanted` level this goal asked for). An unknown outcome id is reported so a
+    caller can hold the goal (the safe direction); an absent ledger yields [].
+    A goal with no wait_outcome yields [].
+    """
+    wait = _id_list(goal.get("wait_outcome"))
+    if not wait:
+        return []
+    if not led.get("present") or led.get("error"):
+        return []
+    by_id = {o["id"]: o for o in led.get("outcomes", []) if isinstance(o, dict)}
+    asked = goal.get("wait_level")
+    held: List[Dict[str, Any]] = []
+    for oid in wait:
+        o = by_id.get(oid)
+        if o is None:
+            # Unknown outcome: hold the goal (fail-safe). The caller words it.
+            held.append({"id": oid, "level": None, "required_level": None,
+                         "wanted": None, "unknown": True, "open": True})
+            continue
+        wanted = required_rank(asked) if (asked is not None
+                                           and str(asked).strip().lower() in LEVEL_RANK) \
+            else o["required_rank"]
+        if o["open"] and o["level_rank"] < wanted:
+            held.append({"id": o["id"], "level": o["level"],
+                         "required_level": o["required_level"], "wanted": asked,
+                         "unknown": False, "open": True})
+    return held
+
+
 def empty_ledger_advisory(led: Dict[str, Any]) -> Optional[str]:
     """One-line advisory when a PRESENT ledger holds zero outcomes ().
 

@@ -123,6 +123,18 @@ def main(argv=None) -> int:
     ap.add_argument("--for-goal-id",
                     help=("Optional goal-id to interpolate into unblock_title "
                           "when --suggest-unblock is set."))
+    ap.add_argument("--world-dir",
+                    help=("Test seam (same posture as weakness-signals.py "
+                          "--world-dir): override the world dir whose "
+                          "forged-skills.yaml / capability-routing.md the gate "
+                          "scans. Unset (production) resolves via the bound "
+                          "agent's local-paths.conf as before. A test that "
+                          "leaves this unset reads the LIVE registry and goes "
+                          "red whenever the registry moves (g-378-18350)."))
+    ap.add_argument("--skills-dir",
+                    help=("Test seam: override the .claude/skills dir the gate "
+                          "scans for SKILL.md triggers. Unset resolves to the "
+                          "repo's live .claude/skills."))
     args = ap.parse_args(argv)
 
     diagnostic_text = ""
@@ -132,7 +144,10 @@ def main(argv=None) -> int:
         except Exception:
             pass
 
-    world_dir = _resolve_world_dir()
+    # Test seams (--world-dir / --skills-dir) override the live resolution;
+    # production callers leave both unset and get the previous behaviour.
+    world_dir = Path(args.world_dir) if args.world_dir else _resolve_world_dir()
+    skills_dir = Path(args.skills_dir) if args.skills_dir else SKILLS_DIR
     agent_name = os.environ.get("MIND_AGENT", "").strip()
 
     result = evaluate(
@@ -146,7 +161,7 @@ def main(argv=None) -> int:
         agent_name=agent_name,
         caller_context=args.caller_context,
         world_dir=world_dir,
-        skills_dir=SKILLS_DIR,
+        skills_dir=skills_dir,
     )
 
     # Evidence-error short-circuit (3-key shape) preserved verbatim.

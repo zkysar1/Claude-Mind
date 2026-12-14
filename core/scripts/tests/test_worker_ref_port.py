@@ -205,6 +205,7 @@ def test_a_file_head_changed_since_the_fork_is_refused_and_one_it_did_not_change
     pre, refs = fx.head(), fx.refs()
     res = fx.run("t1", ["f.txt", "g.txt"])
     assert res["verdict"] == "REFUSED" and res["code"] == "drift" and "f.txt" in res["text"] and "g.txt" not in res["text"]
+    assert "worker-ref-carry-plan.sh" in res["text"]  # : the refusal names the read-only per-file planner
     _untouched(fx, pre, refs)
     ok = fx.run("t1", ["g.txt"])
     assert ok["verdict"] == "LANDED" and fx.blob("HEAD", "g.txt") == fx.blob(fx.ref("t1"), "g.txt")

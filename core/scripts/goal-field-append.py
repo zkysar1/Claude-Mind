@@ -425,6 +425,15 @@ ROTATE_NOTICE_HEAD = "NOTE HISTORY ROTATED"
 # still cut the Step-1 and routing-table blocks that made it runnable.
 PIN_MARKERS = ("[hoisted:", "[pin:")
 
+# Hold markers for a goal PROGRESS_NOTE's non-evictable blocks ().
+# A progress_note accumulates READ BEFORE / [hold:...] directives whose whole
+# purpose is to be re-read before the next action on the goal; keep-newest
+# rotation must never archive one while newer blocks push it past the keep
+# bound. "[hold:..." is the named form; "READ BEFORE" is the in-corpus spelling
+# (measured on : the PR 1403 and PR 1142 promotion holds). Matching is
+# case-insensitive so "Read before" and "READ BEFORE" both pin.
+PROGRESS_HOLD_MARKERS = ("[hold:", "READ BEFORE")
+
 
 def split_blocks(value: str) -> "list[str]":
     """Split an append-ordered field into blocks, oldest first.
@@ -475,6 +484,22 @@ def pinned_description_indices(blocks: "list[str]") -> "list[int]":
     return [0] + marked
 
 
+def pinned_progress_note_indices(blocks: "list[str]") -> "list[int]":
+    """Indices of the non-evictable blocks of a progress_note ().
+
+    A block the AUTHOR wrote as a HOLD — it carries a ``[hold:...]`` marker or
+    the ``READ BEFORE`` in-corpus spelling, case-insensitive — is a directive
+    whose whole purpose is to be re-read before the next action on the goal, so
+    no rotation may archive it while newer blocks push it past the keep bound
+    (measured on g-370-09: the PR 1403 and PR 1142 promotion holds were the
+    next blocks evicted on the first rotation past the bound). Unlike a
+    description, a progress_note has NO block-0 floor: its oldest block is
+    ordinary history, not executable head, so only the marked set pins.
+    """
+    return [i for i, b in enumerate(blocks)
+            if any(m.lower() in b.lower() for m in PROGRESS_HOLD_MARKERS)]
+
+
 def _sink_path(goal_id: str, field: str):
     """Append-only archive sink, fleet-visible beside the other world records.
 
@@ -506,16 +531,25 @@ def rotate_oversize(goal_id: str, field: str, source: str, pre: str) -> str:
             return pre  # one block cannot be split; nothing safe to cut
 
         # RETENTION POLICY IS FIELD-SPECIFIC (). For a progress_note
-        # the keep-newest polarity is right. For a description it is WRONG: the
+        # keep-newest is right over its ORDINARY history, but NOT over the
+        # author's HOLD blocks: a READ BEFORE / [hold:...] directive exists to
+        # be re-read before the next action, so pinning those blocks is the
+        # point (). For a description keep-newest is WRONG: the
         # oldest blocks are the executable task statement, and a keep-newest
         # rotation cuts exactly the part that makes the goal runnable (guard-7281).
         # So a description's author-pinned blocks are non-evictable and the
         # block 0 floor is pinned unconditionally (the goal's absolute check:
-        # the FIRST block is never archived), and the rest rotates keep-newest.
-        # When the pinned head ALONE exceeds the keep bound, fail open:
-        # shrinking is impossible without cutting the statement, and (a) the
-        # statement survives beats (b) the field is bounded.
-        pinned = set(pinned_description_indices(blocks)) if field == "description" else set()
+        # the FIRST block is never archived), and a progress_note's hold blocks
+        # are non-evictable; the rest rotates keep-newest in both. When the
+        # pinned head ALONE exceeds the keep bound, fail open: shrinking is
+        # impossible without cutting the statement (or the holds), and (a) the
+        # pinned blocks survive beats (b) the field is bounded.
+        if field == "description":
+            pinned = set(pinned_description_indices(blocks))
+        elif field == "progress_note":
+            pinned = set(pinned_progress_note_indices(blocks))
+        else:
+            pinned = set()
         pinned_bytes = sum(len(blocks[i].encode("utf-8")) for i in pinned)
 
         # Keep the pinned blocks whole, then add the NEWEST non-pinned blocks
@@ -577,8 +611,10 @@ def rotate_oversize(goal_id: str, field: str, source: str, pre: str) -> str:
         # reduced field must be able to find what was removed without knowing
         # this code exists. For a description the cut is the oldest NON-PINNED
         # blocks (the pinned head stays), so the notice must not claim it cut
-        # "the oldest" when a pinned head was deliberately kept.
-        if field == "description" and pinned:
+        # "the oldest" when a pinned head was deliberately kept. Same for a
+        # progress_note whose hold blocks were pinned (): the cut
+        # is the oldest non-hold blocks, not "the oldest".
+        if pinned:
             cut_phrase = (f"the {len(cut)} oldest non-pinned block(s) "
                           f"({sum(len(b.encode('utf-8')) for b in cut)} bytes)")
             keep_phrase = (" the pinned (non-evictable) head was kept, "

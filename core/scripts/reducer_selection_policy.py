@@ -54,6 +54,7 @@ import re
 from typing import Optional
 
 from _dt import parse_naive_iso  # shared tzinfo-stripping naive-ISO parse ()
+from pull_signal_producer import live_age_hours  # the ONE liveness rule for a pull_signal ()
 
 #: Roles this module distinguishes. UNKNOWN is a first-class answer, not an
 #: error: an observer session is genuinely neither, and saying so is what keeps
@@ -479,7 +480,8 @@ def wait_anchors(preconditions) -> list:
 
 def latest_not_due_release_at(release_negatives, now: datetime.datetime,
                               window_hours: float = NOT_DUE_RELEASE_WINDOW_HOURS, *,
-                              recurring: bool = False, deferred_until=None, preconditions=None
+                              recurring: bool = False, deferred_until=None, preconditions=None,
+                              pull_signal_set_at: Optional[datetime.datetime] = None
                               ) -> Optional[str]:
     """The `at` of the newest `kind: not-due` release inside the window, else None.
 
@@ -494,8 +496,17 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     latest_role_release_at, so it ages out, and read for EVERY box: whether a goal is
     due does not depend on the box asking.
 
-    Not for a RECURRING goal: its schedule decides when it is due, and a 12 h hold could
-    skip an occurrence of a short-interval one. Not when `deferred_until` is at or
+    Not for a RECURRING goal while its schedule decides when it is due: a 12 h hold could
+    skip an occurrence of a short-interval one. A live pull_signal ends that. It bypasses
+    the schedule (the selector's hour gate and _recurring_due.not_due_yet both let the goal
+    through), so nothing held the goal between hand-backs: g-370-09 was claimed 15 times in
+    24 h while its signal was live, and each pass re-measured the same gates and handed it
+    back not-due (g-353-13714). `pull_signal_set_at` is the `set_at` of that LIVE signal,
+    given for a recurring goal only; None means no live signal and the goal keeps the
+    exemption. A signal stamped at or after the release is the event the Body waited for,
+    which is what a pull signal exists to act on, so it lifts the hold the way a wait
+    anchored after the release does; the next not-due release is newer than the stamp and
+    holds the goal again, so a stamp costs one claim. Not when `deferred_until` is at or
     after the release: that is the releaser's own time gate, which the selector's time
     gate keeps while it is ahead and gives up the moment it passes. A deferred_until
     from before the release is a lapsed gate, not a choice, and does not count. A defer clear
@@ -520,7 +531,9 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
     would hold it for good, the lasting mark these readers refuse to leave (see
     latest_role_release_at). The open side costs one claim. `now` is passed in.
     """
-    if recurring or not isinstance(release_negatives, list):
+    if not isinstance(release_negatives, list):
+        return None
+    if recurring and pull_signal_set_at is None:
         return None
     cutoff = now - datetime.timedelta(hours=float(window_hours))
     newest_ts, newest_at = None, None
@@ -541,10 +554,13 @@ def latest_not_due_release_at(release_negatives, now: datetime.datetime,
         return None
     if any(anchor >= newest_ts for anchor in wait_anchors(preconditions)):
         return None
+    if recurring and pull_signal_set_at >= newest_ts:
+        return None
     return newest_at
 
 
-def goal_not_due_release_at(goal, now: datetime.datetime) -> Optional[str]:
+def goal_not_due_release_at(goal, now: datetime.datetime, *, pull_enabled: bool = True,
+                            pull_max_age_hours: float = 24.0) -> Optional[str]:
     """latest_not_due_release_at over a goal RECORD: the hold the selector reads, as one call.
 
     Two kinds of site ask whether a goal sits inside a not-due release's hold: the selector, when it
@@ -553,13 +569,26 @@ def goal_not_due_release_at(goal, now: datetime.datetime) -> Optional[str]:
     would end holds the selector keeps, or leave ones it would end. A record with no verification
     block, or one that is not a dict, reads as having no stored waits, because the daemon calls this
     inside the write lock and a raise there would fail the clear.
+
+    A recurring goal reads as carrying a live pull_signal when `pull_enabled` and
+    pull_signal_producer.live_age_hours find its own signal live within `pull_max_age_hours`:
+    the one liveness rule, on the two inputs the selector's hour gate and
+    _recurring_due.not_due_yet take from the config's pull_boost block. The defaults are the
+    shipped values (test_worker_walk_not_due_release pins them). The selector passes its loaded
+    config; the update-goal writers run inside the write lock, read no config and pass nothing.
     """
     verification = goal.get("verification")
+    pull_set_at = None
+    if goal.get("recurring") and pull_enabled:
+        sig = goal.get("pull_signal")
+        if live_age_hours(sig, now, pull_max_age_hours) is not None:
+            pull_set_at = _parse_ts(sig.get("set_at"))
     return latest_not_due_release_at(
         goal.get("release_negatives"), now,
         recurring=bool(goal.get("recurring")),
         deferred_until=goal.get("deferred_until"),
-        preconditions=verification.get("preconditions") if isinstance(verification, dict) else None)
+        preconditions=verification.get("preconditions") if isinstance(verification, dict) else None,
+        pull_signal_set_at=pull_set_at)
 
 
 #: How long a box's own `other` release keeps that goal out of the SAME box's walk, in

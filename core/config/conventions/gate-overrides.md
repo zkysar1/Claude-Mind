@@ -75,7 +75,9 @@ absent (nothing was slot-filled — there is exactly one gate). Reading a record
 with no `slots_filled` as malformed is the mistake to avoid; check `gate` first.
 Current members: `claim-sid-gate` (`MIND_CLAIM_ALLOW_NO_SID`, refuses sid-less
 world-goal claims — g-306-132-b), `capability-route-gate` (cross-lane claim
-justification, passed as the `cross_lane` query param rather than an env var) and
+justification, passed as the `cross_lane` query param rather than an env var; and, audit-only,
+a verify close of a routed-away goal the session never claimed, `context.via: "iteration-close verify"`,
+g-115-8442) and
 `outcome-proof-close-gate` (`X-Mind-Override-Outcome-Proof` header from
 `--override-outcome-proof`; outcome-ledger.md).
 A daemon gate SHOULD fail open on its own dependency errors and log a

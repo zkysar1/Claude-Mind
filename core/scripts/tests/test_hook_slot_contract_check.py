@@ -53,6 +53,15 @@ ROW_MD_UNGATED = ("| `md-ungated` | `consumers/ungated.md` step 4 | a markdown "
 ROW_EXEC = ("| `exec-slot` (**executable slot** — `world/scripts/exec-slot.sh`,"
             " not a `.md`) | `consumers/driver.py` (`exec-slot.sh`) step 4 — "
             "the chokepoint | an executable slot |\n")
+# An executable slot whose payload is a python module imported in-process: its
+# consumer names the underscore filename, never the hyphenated slot name.
+ROW_EXEC_PY = ("| `exec-py-slot` (**executable slot** — `world/scripts/exec_py_slot.py`,"
+               " imported in-process) | `consumers/pydriver.py` step 4 — the "
+               "chokepoint | a python executable slot |\n")
+ROW_EXEC_PY_UNNAMED = ("| `exec-py-unnamed` (**executable slot** — "
+                       "`world/scripts/exec_py_unnamed.py`, imported in-process)"
+                       " | `consumers/driver.py` step 4 | a python slot whose "
+                       "consumer names neither form |\n")
 ROW_NO_PATH = ("| `no-path` | described in prose with nothing backticked | a "
                "registry row that names no consumer |\n")
 
@@ -74,6 +83,9 @@ def build_world(tmp_path, rows):
         encoding="utf-8")
     (cons / "driver.py").write_text(
         '# dispatches the exec-slot hook\nSLOT = "exec-slot"\n',
+        encoding="utf-8")
+    (cons / "pydriver.py").write_text(
+        '# loads the provider module\nPROVIDER_FILE = "exec_py_slot.py"\n',
         encoding="utf-8")
     # F3 (): one consumer per accepted gate form. All three satisfy
     # requirement 2 identically; only `test -f` used to be recognised.
@@ -148,6 +160,23 @@ def test_executable_slot_name_is_not_mangled(tmp_path, run_in, capsys):
     # the annotation must not bleed into the reported slot name
     assert "exec-slot`" not in out, out
     assert "(**executable slot**" not in out, out
+
+
+def test_python_slot_named_by_underscore_filename_is_not_broken(
+        tmp_path, run_in, capsys):
+    rc, out = run_in(tmp_path, [ROW_MD_GATED, ROW_EXEC_PY], capsys)
+    unchecked = _section(out, "UNCHECKED:")
+    assert any(u.startswith("exec-py-slot:") and "exec_py_slot.py" in u
+               for u in unchecked), out
+    assert "FAIL" not in out, out
+    assert rc == 0, out
+
+
+def test_python_slot_whose_consumer_names_neither_form_still_fails(
+        tmp_path, run_in, capsys):
+    rc, out = run_in(tmp_path, [ROW_MD_GATED, ROW_EXEC_PY_UNNAMED], capsys)
+    assert "FAIL" in out and "exec-py-unnamed" in out, out
+    assert rc == 1, out
 
 
 def test_markdown_slot_without_gate_still_fails(tmp_path, run_in, capsys):

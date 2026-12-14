@@ -49,7 +49,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 # _fileops lives at core/scripts/_fileops.py — our parent dir. The CLI
 # wrapper has sys.path set up to find it; daemon callers do too via
@@ -84,7 +84,10 @@ def _parse_porcelain_line(line: str) -> Optional[str]:
     """Extract the path from a `git status --porcelain` line.
 
     Format: 2 status chars + space + path. For renames (R), the format
-    is 'R  old -> new' — we want the new path. Returns None on malformed.
+    is 'R  old -> new' -- we want the new path; a malformed line yields None.
+
+    [UNVERIFIED -- model prior: porcelain parsing is a git CLI convention, not a
+    measured fleet fact; no source token applies.]
     """
     if not line or len(line) < 4:
         return None
@@ -127,7 +130,9 @@ def get_dirty_framework_files(repo_path: Path) -> List[str]:
 
 
 def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
-                      ledger: Optional[Path], slack_s: float = 60.0) -> Dict[str, List[str]]:
+                      ledger: Optional[Path], slack_s: float = 60.0,
+                      ledgers: Optional[Iterable[Optional[Path]]] = None
+                      ) -> Dict[str, List[str]]:
     """The dirty framework files a WORKER unit left uncommitted ().
 
     A worker's completed deep close skipped this gate on the premise that worker-loop Phase 3.8
@@ -139,9 +144,22 @@ def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
     (guard-7750). A file written before the claim is another unit's leftover (`older`), and a
     deleted file has no mtime to place (`unknown_age`); neither is ever `own`. A missing or
     unreadable edit log sets nothing aside, so the mtime alone decides.
+
+    CO-RESIDENT AGENTS (g-378-18291): `ledgers`, when given, are EVERY other agent's edit log on
+    this box beside `ledger`. Two misattributions put a co-resident agent's files in `own` on a
+    shared checkout (relay of g-374-16872, 2026-12-12): (1) bash-edit-record logs a neutral file
+    whose mtime moved during any Bash call under that call's session with an empty goal_id, so a
+    peer agent's Bash session is credited as the unit's; (2) a newest row with a BLANK sid names
+    no session, so the mtime alone decided `own`. With `ledgers`, a file whose newest row ANYWHERE
+    (this unit's ledger first, then the co-resident ones) names another session and a goal_id is a
+    `peer`; and a newest row that is a Bash-recorder row — empty goal_id, or a `candidates` key
+    the recorder writes when several in-flight windows credit the same mtime — never proves the
+    unit wrote the file, so it is set aside as `unattributed` even when its sid names the unit.
+    A row that names the unit's session AND a goal_id keeps the old `own` reading.
     """
     cut = since_epoch - slack_s
-    out: Dict[str, List[str]] = {"own": [], "peer": [], "older": [], "unknown_age": []}
+    out: Dict[str, List[str]] = {"own": [], "peer": [], "older": [],
+                                 "unknown_age": [], "unattributed": []}
     fresh: List[str] = []
     for rel in get_dirty_framework_files(repo_path):
         try:
@@ -150,29 +168,74 @@ def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
             out["unknown_age"].append(rel)
             continue
         (fresh if mtime >= cut else out["older"]).append(rel)
-    latest: Dict[str, tuple] = {}   # file -> (mtime, sid) of its newest row since the cut
-    if fresh and ledger is not None:
+    # newest row per file: (mtime, sid, goal_id, is_bash_row) — the newest wins; ties keep the
+    # first-seen row (this unit's ledger is read first).
+    latest: Dict[str, tuple] = {}   # file -> (mtime, sid, goal_id, is_bash_row)
+    if fresh:
         wanted = set(fresh)
-        try:
-            with open(ledger, "rb") as fh:
-                for raw in fh:
-                    try:
-                        row = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    f, mt, sid = row.get("file"), row.get("mtime"), row.get("sid")
-                    if not isinstance(f, str) or isinstance(mt, bool) or not isinstance(mt, (int, float)):
-                        continue
-                    f = f.replace("\\", "/")
-                    if f in wanted and mt >= cut and mt >= latest.get(f, (cut, ""))[0]:
-                        latest[f] = (mt, sid.strip() if isinstance(sid, str) else "")
-        except OSError:
-            latest = {}
+        paths: List[Optional[Path]] = []
+        if ledger is not None:
+            paths.append(ledger)
+        if ledgers is not None:
+            for p in ledgers:
+                if p is not None:
+                    paths.append(p)
+        for lg in paths:
+            try:
+                with open(lg, "rb") as fh:
+                    for raw in fh:
+                        try:
+                            row = json.loads(raw)
+                        except ValueError:
+                            continue
+                        if not isinstance(row, dict):
+                            continue
+                        f, mt, sid = row.get("file"), row.get("mtime"), row.get("sid")
+                        if not isinstance(f, str) or isinstance(mt, bool) or not isinstance(mt, (int, float)):
+                            continue
+                        f = f.replace("\\", "/")
+                        if f not in wanted or mt < cut:
+                            continue
+                        g = row.get("goal_id")
+                        goal_id = g.strip() if isinstance(g, str) else ""
+                        sid_raw = row.get("sid")
+                        sid_str = sid_raw.strip() if isinstance(sid_raw, str) else ""
+                        # Bash-recorder row (): _bash_edit_record
+                        # writes an empty goal_id plus either a `candidates`
+                        # key (several in-flight windows credit the same mtime)
+                        # or NO sid at all (attribute() returns "" when no
+                        # window credits the write). The Write/Edit recorder
+                        # (uncommitted-edits-record.sh) never writes a
+                        # candidates key, and its goal_id is best-effort — empty
+                        # on most rows, including worker Body edits ()
+                        # — so an empty goal_id alone does NOT identify a
+                        # Bash row: only the candidates key or the missing sid
+                        # does. A row with a named sid and no goal_id keeps the
+                        # pre-fix reading (a session outside sids is a peer).
+                        is_bash = (isinstance(row.get("candidates"), list)
+                                   or (not goal_id and not sid_str))
+                        cur = latest.get(f)
+                        if cur is None or mt > cur[0] or (mt == cur[0] and goal_id and not cur[2]):
+                            # A tie in mtime keeps the row that carries a goal_id: a named
+                            # Write/Edit attribution outranks a Bash-recorder row at the same
+                            # second ().
+                            latest[f] = (mt, sid.strip() if isinstance(sid, str) else "",
+                                         goal_id, is_bash)
+            except OSError:
+                continue
     for rel in fresh:
-        sid = latest.get(rel, (cut, ""))[1]
-        out["peer" if sid and sid not in sids else "own"].append(rel)
+        mt, sid, goal_id, is_bash = latest.get(rel, (cut, "", "", False))
+        if is_bash:
+            # Empty goal_id (bash-edit-record) or a candidates key: the row never proves this
+            # unit wrote the file, whatever sid it carries ().
+            out["unattributed"].append(rel)
+        elif sid and sid not in sids:
+            # The newest row names a session outside the unit's (): a co-resident
+            # agent's work. When it also carries a goal_id the peer attribution is stronger
+            # still, but either way it is not the unit's.
+            out["peer"].append(rel)
+        else:
+            out["own"].append(rel)
     return out
 
 
@@ -807,12 +870,13 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
         kept false-blocking exactly the repos it was meant to release, while
         also dropping case (b) entirely.
 
-    STALENESS HANDLING is the inverse of get_undelivered_framework_files: a
-    stale origin/<default> UNDER-delivers (a PR merged remotely five minutes
-    ago is not yet in the local ref), which would FALSE-BLOCK precisely the
-    most diligent merge-then-close flow. So on a would-block hit — and only
-    then — the ref is refreshed with one targeted fetch and the repo
-    re-checked. The network round-trip is confined to the failing path.
+    STALENESS HANDLING is the inverse of get_undelivered_framework_files
+    (g-306-261 delivery half): a stale origin/<default> UNDER-delivers (a PR
+    merged remotely five minutes ago is not yet in the local ref), which would
+    FALSE-BLOCK precisely the most diligent merge-then-close flow. So on a
+    would-block hit — and only then — the ref is refreshed with one targeted
+    fetch and the repo re-checked. The network round-trip is confined to the
+    failing path.
 
     Fail-open per repo: any git error drops that repo from the result with a
     stderr note. A gate that cannot probe must not veto.
@@ -1099,11 +1163,19 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
 def _log_override(world_dir: Path, agent_name: str, goal_id: str,
                   justification: str, dirty_files: List[str],
                   halves: Optional[dict] = None,
-                  blockers: Optional[List[str]] = None) -> None:
+                  blockers: Optional[List[str]] = None,
+                  attribution: Optional[dict] = None) -> None:
     """Append to <world_dir>/uncommitted-work-overrides.jsonl.
 
     Fail-open: errors print to stderr; the gate never blocks on
     audit-log infrastructure problems.
+
+    `attribution` (g-378-18291) is the worker_unit_dirty() split the close ran
+    under — {"own": [...], "peer": [...], "unattributed": [...], ...} — so the
+    audit row names which files the gate set aside and why, not just what it
+    waived. Absent on rows written before this field existed, and on closes
+    that ran no worker attribution: absence means "not recorded", like
+    would_block_halves.
     """
     ledger = world_dir / "uncommitted-work-overrides.jsonl"
     record = {
@@ -1113,6 +1185,8 @@ def _log_override(world_dir: Path, agent_name: str, goal_id: str,
         "justification": justification,
         "dirty_files": dirty_files,
     }
+    if attribution is not None:
+        record["worker_attribution"] = attribution
     #  / guard-5593: record WHICH half the override waived, so a
     # census can count what each half alone would have refused. Absent on rows
     # written before this field existed: absence means "not recorded", not False.
@@ -1132,8 +1206,15 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
              scan_budget_s: Optional[float] = None,
              sids: Optional[set] = None,
              edit_log: Optional[Path] = None,
-             since_ts: Optional[float] = None) -> dict:
+             since_ts: Optional[float] = None,
+             worker_attribution: Optional[dict] = None) -> dict:
     """Run the gate. Pure function for the decision; explicit side effect on override.
+
+    `worker_attribution` (g-378-18291) is the worker_unit_dirty() split a worker
+    close ran under ({"own": [...], "peer": [...], "unattributed": [...]}). When
+    given, the override audit row names it, so an auditor sees which files the
+    gate set aside and why rather than only what it waived. None (the default)
+    records nothing — absence means "not recorded", like would_block_halves.
 
     Args:
         scan_budget_s: wall-clock cap on the cross-repo scan (g-115-14780);
@@ -1273,7 +1354,11 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                         "stranded": stranded_blocks},
                 blockers=sorted(
                     f"{f['repo']}:{c if isinstance(c, str) else c.get('sha', c)}"
-                    for f in stranded for c in f["stranded_commits"])[:40])
+                    for f in stranded for c in f["stranded_commits"])[:40],
+                # : name the worker attribution the close ran under,
+                # so the audit row says which files were set aside as peer or
+                # unattributed, not only what was waived.
+                attribution=worker_attribution)
 
     # The three pre-existing keys keep their exact names and semantics — the
     # daemon endpoints and aspirations.py read them positionally by name, and

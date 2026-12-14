@@ -274,14 +274,48 @@ def _depth(executable, completions, window_hours):
     return rate, (executable / rate if rate > 0 else (None if executable else 0.0))
 
 
-def measure(live, archive, *, now, cfg, previous, ready, active, terminal_dt, agent=None):
+def _worker_claimable_count(goals, completed_ids, now, claimable, roster):
+    """How many of `goals` SOME live worker Body could claim right now ().
+
+    The narrow count the snapshot reports per agent, fleet-wide: a goal counts when
+    at least one agent on the roster passes the borrowed `_worker_claimable`
+    predicate (the snapshot's own definition — one predicate, one field list).
+    `executable` above counts only NON-RECURRING ready goals; this one includes a
+    recurring goal once its clock says due, because that is what a worker can pick
+    up. A dep completed inside an evicted aspiration is invisible here and reads
+    unmet: the count is conservative and never over-reports.
+
+    None, never a false 0, when the predicate could not be borrowed or the roster
+    could not be read (guard-3016: an unmeasurable quantity is reported as
+    unmeasurable)."""
+    try:
+        agents = list(roster())
+    except Exception:  # noqa: BLE001 - a roster we cannot read is not an empty fleet
+        return None
+    if not agents:
+        return None
+    n = 0
+    for g in goals:
+        if g.get("status") != "pending":
+            continue
+        if any(claimable(g, a, completed_ids, now) for a in agents):
+            n += 1
+    return n
+
+
+def measure(live, archive, *, now, cfg, previous, ready, active, terminal_dt, agent=None,
+            worker_claimable=None, roster=None):
     """The reading for one read of the world queue. Pure: the reads and the
     three predicates (precheck-eval's _ready and _active_aspirations, the
-    evictor's _terminal_dt) are passed in."""
+    evictor's _terminal_dt) are passed in. `worker_claimable`/`roster` (g-353-13710)
+    are the snapshot's borrowed claimable predicate and roster reader; absent, the
+    reading reports worker_claimable as None (unmeasured), never 0."""
     act = active(live)
     goals = [g for a in act for g in (a.get("goals") or []) if isinstance(g, dict)]
     completed_ids = {g.get("id") for g in goals if g.get("status") == "completed"}
     executable = _executable(goals, completed_ids, now, ready)
+    wc = (_worker_claimable_count(goals, completed_ids, now, worker_claimable, roster)
+          if worker_claimable is not None and roster is not None else None)
 
     since = now - dt.timedelta(hours=cfg["window_hours"])
     done, completed_live, undated, from_archive = _completions(
@@ -298,6 +332,7 @@ def measure(live, archive, *, now, cfg, previous, ready, active, terminal_dt, ag
         "scope": "world",
         "config": meaning(cfg),
         "executable": executable,
+        "worker_claimable": wc,
         "completed_in_window": len(done),
         "completions_per_day": round(rate, 2),
         "depth_days": None if depth is None else round(depth, 1),
@@ -576,6 +611,10 @@ def burn_row(reading, live, archive, *, now, window_hours, active):
         "queued": len(open_goals) - parked,
         "parked": parked,
         "executable": reading["executable"],
+        # : the narrow claimable count, carried straight from the reading.
+        # .get() so a reading predating the column (schema 1, key absent) renders the
+        # row without it rather than KeyError; a None reads as unmeasured, never 0.
+        "worker_claimable": reading.get("worker_claimable"),
         "filed_per_day": per_day(len(filed)),
         "filed_high_per_day": per_day(len(high)),
         "filed_still_parked_per_day": per_day(len(still_parked)),
@@ -588,6 +627,9 @@ def burn_row(reading, live, archive, *, now, window_hours, active):
 
 
 # The keys a reader may index without a check: read_burn drops a row lacking one.
+# worker_claimable is deliberately NOT a required key: it is additive (),
+# so a row from a pre-column reading still validates, and readers treat its absence
+# as unmeasured rather than zero.
 BURN_KEYS = ("date", "computed_at", "window_hours", "queued", "parked", "executable",
              "filed_per_day", "filed_high_per_day", "filed_still_parked_per_day",
              "completions_per_day", "depth_days", "state")
@@ -720,6 +762,17 @@ def predicates():
     return pre._ready, pre._active_aspirations, evict._terminal_dt
 
 
+def _borrow_worker_claimable():
+    """(claimable, roster) for the  count, borrowed from the snapshot
+    so the worker-claimable definition stays ONE. None when the module cannot be
+    loaded: measure() then reports the count unmeasured rather than raising (I1)."""
+    try:
+        snap = _load("fleet-capacity-snapshot.py", "fcs_for_intake_pressure")
+        return snap._worker_claimable, snap.get_active_agents
+    except Exception:  # noqa: BLE001 - a module we cannot load is not a zero claimable count
+        return None, None
+
+
 def _asps(data):
     items = data.get("aspirations") if isinstance(data, dict) else data
     return [a for a in (items or []) if isinstance(a, dict)]
@@ -766,8 +819,10 @@ def ensure(project_root, world_dir, *, force=False, dry_run=False, now=None,
     try:
         live, archive = fetch()
         ready, active, terminal_dt = borrow()
+        claimable, roster = _borrow_worker_claimable()
         reading = measure(live, archive, now=now, cfg=cfg, previous=previous, ready=ready,
-                          active=active, terminal_dt=terminal_dt, agent=agent)
+                          active=active, terminal_dt=terminal_dt, agent=agent,
+                          worker_claimable=claimable, roster=roster)
     except (Exception, SystemExit) as e:  # noqa: BLE001 - a crash is not a zero: nothing is published
         return {"outcome": "ERROR", "reason": f"{type(e).__name__}: {str(e)[:200]}"}, 2
     if not reading["controls_pass"]:

@@ -35,6 +35,8 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
 from mind_api.src import lifecycle
 from mind_api.src import server as server_mod
 from mind_api.src.server import Server
@@ -44,6 +46,18 @@ REPO = Path(__file__).resolve().parents[2]
 # The bound on "the process exits": a healthy child takes a few seconds (imports and the route table),
 # so this is generous on a loaded box and still short enough to read as a hang.
 EXIT_BOUND_S = 30
+
+
+@pytest.fixture(autouse=True)
+def _own_runtime_dir(tmp_path, monkeypatch):
+    """Give every test its own runtime directory ().
+
+    lifecycle.runtime_dir() honours RUNTIME_DIR, so with it set in the caller's environment every project_root
+    shares one daemon.port/daemon.pid pair. The test that fails after publishing leaves that pair behind on
+    purpose, and the serving test then reads its port instead of its own: 37 of 45 whole-file runs red with
+    RUNTIME_DIR set, 0 of 45 with it unset. A per-test directory makes the files these tests read their own.
+    """
+    monkeypatch.setenv("RUNTIME_DIR", str(tmp_path / "runtime-own"))
 
 DRIVER = """
 import pathlib, sys, threading

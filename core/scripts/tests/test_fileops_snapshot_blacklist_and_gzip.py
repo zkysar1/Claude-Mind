@@ -32,6 +32,29 @@ SCRIPT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 
+def _framework_modules():
+    """The cached modules loaded from core/scripts, by name."""
+    root = str(SCRIPT_DIR)
+    return {name: mod for name, mod in list(sys.modules.items())
+            if str(getattr(mod, "__file__", None) or "").startswith(root)}
+
+
+def _restore_framework_modules(before):
+    """Leave sys.modules as the test found it (rb-11427).
+
+    The tests below purge _paths and _fileops (and history) to re-import them
+    under a sandbox env. A copy loaded there keeps the sandbox's paths after the
+    sandbox is deleted, and every later deferred `from _paths import ...` in the
+    same pytest process reads it: a test that patched the module object it
+    imported at collection then patches one object while the code under test
+    reads another. Drop what loaded under the sandbox and put back what the
+    purge removed; computed from what is cached, not from a list of names.
+    """
+    for name in set(_framework_modules()) - set(before):
+        del sys.modules[name]
+    sys.modules.update(before)
+
+
 def with_sandbox(test_fn):
     """Spin up tmp WORLD_DIR + META_DIR sandboxes, reload _fileops against them.
 
@@ -42,6 +65,7 @@ def with_sandbox(test_fn):
     suite opts in so the items-1-4 regression coverage stays in place.
     """
     def wrapped():
+        modules_before = _framework_modules()
         sandbox = Path(tempfile.mkdtemp(prefix="snap_bl_gz_world_"))
         meta_sandbox = Path(tempfile.mkdtemp(prefix="snap_bl_gz_meta_"))
         tracked = ("MIND_WORLD", "MIND_META",
@@ -64,6 +88,7 @@ def with_sandbox(test_fn):
                     os.environ[var] = val
                 else:
                     os.environ.pop(var, None)
+            _restore_framework_modules(modules_before)
     wrapped.__name__ = test_fn.__name__
     return wrapped
 
@@ -243,6 +268,40 @@ def test_save_history_skips_blacklisted_commons_lane_ledger_world(sandbox, meta_
     assert_true(not _fileops._is_snapshot_blacklisted(sandbox, "commons-lane.yaml"),
                 "the operator-edited config is not an append-only ledger and must keep its snapshots")
     assert_true(not _fileops._is_snapshot_blacklisted(meta_sandbox, LEDGER_NAME),
+                "world entry must not bleed into the meta base")
+
+
+@with_sandbox
+def test_save_history_skips_blacklisted_detection_verdict_ledger_world(sandbox, meta_sandbox, _fileops):
+    """world/telemetry/detection-monitor-verdicts-* must NOT create a .history snapshot ().
+
+    The runner appends each tick's rows in one locked_append_jsonl_many call per daily
+    segment, which snapshots the whole file per call (guard-2415). The family is
+    strictly append-only (the file IS the history) and its monthly ancestor re-PUT
+    1,295 times in 24 h, so both the daily segments and the pre-cutover monthlies are
+    blacklisted. Asserted against the sandbox base (which _classify_base resolves to
+    "world") with the real relative path under telemetry/, not a bare basename.
+    """
+    day_name = "telemetry/detection-monitor-verdicts-2026-12-10.jsonl"
+    month_name = "telemetry/detection-monitor-verdicts-2026-11.jsonl"
+    for name in (day_name, month_name):
+        target = sandbox / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"monitor": "m", "verdict": "PASS", "at": "now"}) + "\n",
+                          encoding="utf-8")
+        _fileops.save_history(str(target), str(sandbox), "test-agent", summary="tick append")
+        history_path = sandbox / ".history" / name
+        assert_true(not history_path.exists(),
+                    f"{name} snapshots should be blacklisted; {history_path} unexpectedly exists")
+        assert_true(_fileops._is_snapshot_blacklisted(sandbox, name),
+                    f"{name} must be blacklisted under world")
+    # Positive control (guard-3534): the matcher can answer False in this sandbox,
+    # so the True answers above are a decision and not a stuck predicate.
+    assert_true(not _fileops._is_snapshot_blacklisted(sandbox, "telemetry/detection-monitor-disposals.jsonl"),
+                "the disposals ledger is a different store and must keep its snapshots")
+    assert_true(not _fileops._is_snapshot_blacklisted(sandbox, "telemetry/product-focus-monitor.jsonl"),
+                "sibling telemetry stores must not bleed into the verdict-ledger glob")
+    assert_true(not _fileops._is_snapshot_blacklisted(meta_sandbox, day_name),
                 "world entry must not bleed into the meta base")
 
 
@@ -684,6 +743,9 @@ def test_parse_snapshot_name_handles_legacy_uncompressed():
 # Outcome 4 — _resolve_version_path tolerance
 # ---------------------------------------------------------------------------
 
+_modules_before_history_fixture = {}   # sys.modules as _setup_history_dir found it
+
+
 def _setup_history_dir():
     """Plant a legacy gz snapshot under a sandbox WORLD's .history tree.
 
@@ -705,6 +767,8 @@ def _setup_history_dir():
     meta = Path(tempfile.mkdtemp(prefix="hist_resolve_meta_"))
     os.environ["MIND_WORLD"] = str(sandbox)
     os.environ["MIND_META"] = str(meta)
+    _modules_before_history_fixture.clear()
+    _modules_before_history_fixture.update(_framework_modules())
     for mod in list(sys.modules):
         if mod in ("_fileops", "_paths", "history"):
             del sys.modules[mod]
@@ -731,6 +795,7 @@ def _teardown_history_dir(sandbox, meta, prior_env):
             os.environ.pop(var, None)
         else:
             os.environ[var] = val
+    _restore_framework_modules(_modules_before_history_fixture)
 
 
 def test_resolve_version_path_accepts_literal_gz_filename():

@@ -12,7 +12,7 @@ WHAT IT RUNS. The canonical scripts, never a re-implementation, so each gate
 keeps its own semantics and its own ledger rows:
 
   checks            verify-check-eval.sh --goal <id> --all
-  closure-evidence  closure-evidence-gate.py --goal <id> --source <s> [--summary-file]
+  closure-evidence  closure-evidence-gate.py --goal <id> --source <s> [--summary-file] [--status skipped]
   deferred-outcomes aspirations-query.sh --goal-field id <id> --full, then gates.deferred_outcomes.evaluate
                     on the record: the check the daemon runs when the status is written, read here before
                     the write and never making it (g-115-15631)
@@ -26,6 +26,18 @@ keeps its own semantics and its own ledger rows:
 
 Every check runs even when an earlier one failed, so one verdict lists every
 finding and the closer fixes them all before a single re-run.
+
+A SKIPPED CLOSE (g-378-18265). iteration-close.sh hands the gate the status it is about
+to write, and a skipped close runs only the gate's open-goal check (g-115-14972): a moot
+goal has no outcome to evidence, so it owes no table. This pre-flight judged every note
+as a completed close, so a moot goal's NOT MET rows read FAIL, q1 read "not
+established", and the fix printed was a release (measured on g-374-1432, 2026-12-11:
+rc 3 here, rc 0 from the gate under --status skipped). --status skipped passes that
+status on. The table line then reads SKIPPED with the gate's own reason and never PASS:
+no table was checked, so Q1 stays OPEN for the closer to judge and nothing records a Q1
+pass for a goal that did not succeed. No table fix and no NOT MET release is printed.
+The one refusal a skipped close can draw (the note says the goal itself is still open)
+is a FAIL, and its fix is the release.
 
 STATE WRITES. guard-1867: a step replaced by a script keeps every write the step
 made. So this makes the writes the replaced skill steps made, through the same
@@ -221,13 +233,31 @@ def table_fix(note: str, summary_file: Optional[str]) -> str:
     return "write or correct the evidence table in the outcome note: " + TABLE_ROWS
 
 
-def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str], run: Runner) -> dict:
+def skipped_fix(goal_id: str, source: str, summary_file: Optional[str]) -> str:
+    """The fix for a skipped close the gate refused. A skip owes no evidence table, so the one refusal it can draw is
+    the open-goal check (g-115-14972): the note says the goal itself is still open, and a pass that ended that way is
+    a release, which is the gate's own fix for it, filled in for this goal."""
+    where = summary_file or "the outcome note"
+    return ("a skipped close owes no evidence table, so this refusal is the open-goal check alone: the note says the "
+            "goal itself is still open, which is a release and not a skip. If the goal is not finished, release it: "
+            f"bash core/scripts/iteration-close.sh --phase verify --goal {goal_id} --status released --source {source} "
+            "--outcome <deep|routine> --summary \"<what this pass did and what is left>\". If the goal is moot and "
+            f"that line is stale, correct it in {where} (text in double quotes is not read), then re-run this "
+            "with --status skipped.")
+
+
+def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str], run: Runner,
+                           status: str = "completed") -> dict:
     # --reread-call: the independent re-read () calls its model here, while the note
     # can still change; the close's own run of the gate reads only the answer cached for it.
     argv = [sys.executable, str(SCRIPT_DIR / "closure-evidence-gate.py"), "--goal", goal_id,
             "--source", source, "--reread-call"]
     if summary_file:
         argv += ["--summary-file", summary_file]
+    if status != "completed":
+        # The gate's own default is completed, so a completed run keeps the call shape it has always made. A skipped
+        # close runs one check only, and the close writer asks the gate for it the same way ().
+        argv += ["--status", status]
     rc, out, err = run(argv, None)
     d = parse_json(out)
     if not isinstance(d, dict) or "decision" not in d:
@@ -282,6 +312,11 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
         warns.append("warning: the independent re-read did not run "
                      f"({d['reread_advisory_error']}), so its silence says nothing about the note")
     if rc == 3 and d["decision"] == "block":
+        if status == "skipped":
+            # A skip owes no table, so the one refusal it can draw is the open-goal check. The table's fix and the NOT
+            # MET release are about rows this close never reads.
+            return verdict("closure-evidence", FAIL, f"refused. Note checked: {note}",
+                           list(d.get("problems") or []) + warns, skipped_fix(goal_id, source, summary_file))
         # The gate's fix commands, filled in for this goal (): the carrier
         # filing and the stored-note append. Printed as given, since a command's
         # here-document needs its closing word at column 0.
@@ -291,6 +326,11 @@ def check_closure_evidence(goal_id: str, source: str, summary_file: Optional[str
                        list(d.get("problems") or []) + warns,
                        "\n".join([table_fix(note, summary_file)] + fix))
     if rc == 0 and d["decision"] == "pass":
+        if status == "skipped":
+            # Not a PASS: no table was checked, so "every outcome row is evidenced" would be false, and a PASS would
+            # let derive_q1 record a Q1 pass for a goal that did not succeed. SKIPPED leaves Q1 OPEN for the closer.
+            return verdict("closure-evidence", SKIPPED, f"did not apply: {d.get('reason')} (it passed). "
+                           f"Note checked: {note}", warns)
         return verdict("closure-evidence", PASS, f"every outcome row is evidenced. Note checked: {note}",
                        warns)
     if rc == 0 and d["decision"] == "noop":
@@ -573,10 +613,10 @@ def record(results: Dict[str, dict], w: Writer) -> None:
 
 def preflight(goal_id: str, source: str, artifacts: List[str], *, source_file=None, claim=None,
               evidence="", override_ps=None, summary_file=None, write=True,
-              authored_against=None, run: Runner = run_script) -> dict:
+              authored_against=None, status="completed", run: Runner = run_script) -> dict:
     results: Dict[str, dict] = {}
     results["checks"] = check_structured(goal_id, run)
-    results["closure-evidence"] = check_closure_evidence(goal_id, source, summary_file, run)
+    results["closure-evidence"] = check_closure_evidence(goal_id, source, summary_file, run, status)
     results["deferred-outcomes"] = check_deferred_outcomes(goal_id, source, run)
     # One read of the checkpoint serves the artifact's claim time and the Writer's anchor.
     rc, out, _err = run(bash_cmd(SCRIPT_DIR / "loop-state-save.sh", "read"), None)
@@ -656,6 +696,9 @@ def main(argv=None) -> int:
     ap.add_argument("--override-positive-state", default=None, help="justification for a false positive")
     ap.add_argument("--summary-file", default=None,
                     help="the closure note, when the goal record does not hold one yet")
+    ap.add_argument("--status", default="completed", choices=("completed", "skipped"),
+                    help="the status the close will write. skipped, for a moot goal, passes it to the closure-evidence "
+                         "gate, whose skipped close runs only the open-goal check and owes no evidence table")
     ap.add_argument("--no-write", action="store_true",
                     help="run and report only: for a reader, a reviewer, or a goal you are not closing")
     ap.add_argument("--json", action="store_true", help="print the full result as JSON")
@@ -672,7 +715,7 @@ def main(argv=None) -> int:
     r = preflight(args.goal, args.source, args.artifact, source_file=args.source_file,
                   claim=args.claim, evidence=args.evidence,
                   override_ps=args.override_positive_state, summary_file=args.summary_file,
-                  write=not args.no_write, authored_against=args.authored_against)
+                  write=not args.no_write, authored_against=args.authored_against, status=args.status)
     print(json.dumps(r, ensure_ascii=False, indent=2) if args.json else render(r))
     return r["rc"]
 

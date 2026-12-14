@@ -356,110 +356,36 @@ def test_audit_mode_reports_without_mutating(tmp_path, monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------------
-# : origin_signal survives eviction so sweeps stop re-posting
-# converted asks.
+# : the origins a sweep dedups on survive eviction, for a bounded time.
 # ---------------------------------------------------------------------------
 
+def test_swept_origins_are_kept_by_close_day_and_old_days_pruned():
+    asp = {"id": "asp-115", "goals": [
+        _goal("g-115-1", "completed", days_ago=100, origin_signal="board_post:msg-old"),
+        _goal("g-115-2", "completed", days_ago=47, origin_signal="insight_trigger:msg-new"),
+        _goal("g-115-3", "skipped", days_ago=47, origin_signal="alert-email:key-1"),
+        _goal("g-115-4", "completed", days_ago=47, origin_signal="investigate:not-a-post"),
+        _goal("g-115-5", "completed", days_ago=47),
+    ]}
 
-def test_origin_signal_survives_eviction():
-    """A goal filed from a board post, then completed and evicted, still has its
-    origin_signal in the census. load_converted_ids (insight-trigger-sweep) scans
-    each line's TEXT for origin_signal patterns, so a kept signal in the census
-    makes the converted ask visible to dedup after eviction."""
-    # The goal must be old enough to be evicted (> cutoff = 45 days ago from
-    # fixture NOW 2026-06-01, so completed before 2026-04-17) but its origin
-    # signal must be within 14 days of the reference clock. Pass a `now` that
-    # is exactly 100 days after the goal's completed_at (2026-02-21), so the
-    # goal is 100 days old from that clock — older than the 14-day origin
-    # window. Instead, use a goal completed 50 days before fixture NOW
-    # (2026-04-12, which is > cutoff 2026-04-17? No: 2026-04-12 < 2026-04-17,
-    # so it IS evicted). Then pass now=NOW so the origin is 50 days old from
-    # NOW — still > 14 days. The only way to have a goal evicted AND its origin
-    # within 14 days is to have the reference clock be close to the goal's
-    # completed_at. Use days_ago=50 (completed 2026-04-12, which is < cutoff
-    # 2026-04-17, so evicted) and pass now=datetime(2026,4,20) so the origin
-    # is 8 days old from that clock (within 14-day window).
-    goal = _goal("g-100", "completed", days_ago=50,
-                 origin_signal="board_post:msg-20261201-120000-alpha-42")
-    asp = {"id": "asp-378", "status": "active", "initial_goal_count": 1,
-           "goals": [goal]}
-    ref_now = datetime(2026, 4, 20)  # 8 days after goal's completed_at
-    _evict._make_evictor(CUTOFF, now=ref_now)([asp])
-    # Goal is evicted (removed from live list).
-    assert asp["goals"] == []
-    # But its origin_signal is kept in the census (within 14 days of ref_now).
-    signals = asp.get("archived_census", {}).get(
-        census.ORIGIN_SIGNAL_KEY, {})
-    assert "board_post:msg-20261201-120000-alpha-42" in signals
-    assert "g-100" in signals["board_post:msg-20261201-120000-alpha-42"]
-
-
-def test_origin_signal_age_cutoff():
-    """Only origin_signals from goals terminal within 14 days are kept, so the
-    census file stays bounded. A goal from 100 days ago has no signal kept."""
-    goal = _goal("g-101", "completed", days_ago=100,
-                 origin_signal="insight_trigger:msg-20260801-120000-bravo-99")
-    asp = {"id": "asp-378", "status": "active", "initial_goal_count": 1,
-           "goals": [goal]}
     _evict._make_evictor(CUTOFF)([asp])
+
     assert asp["goals"] == []
-    signals = asp.get("archived_census", {}).get(
-        census.ORIGIN_SIGNAL_KEY, {})
-    # 100 days old -> not kept (cutoff is 14 days).
-    assert signals == {} or "insight_trigger:msg-20260801-120000-bravo-99" not in signals
+    assert asp["archived_census"][census.ORIGIN_SIGNAL_KEY] == {
+        "2026-04-15": ["alert-email:key-1", "insight_trigger:msg-new"]}
 
 
-def test_origin_signal_non_matching_prefix_not_kept():
-    """Only signals matching the sweep-recognition prefixes are kept. A goal with
-    origin_signal 'user_said:...' (no such prefix) is not kept."""
-    # Goal must be evicted (days_ago > 45) and origin within 14 days of ref clock.
-    goal = _goal("g-102", "completed", days_ago=50,
-                 origin_signal="user_said:hello")
-    asp = {"id": "asp-378", "status": "active", "initial_goal_count": 1,
-           "goals": [goal]}
-    ref_now = datetime(2026, 4, 20)  # 8 days after goal's completed_at (2026-04-12)
-    _evict._make_evictor(CUTOFF, now=ref_now)([asp])
-    assert asp["goals"] == []
-    signals = asp.get("archived_census", {}).get(
-        census.ORIGIN_SIGNAL_KEY, {})
-    assert "user_said:hello" not in signals
+def test_union_merge_does_not_bring_back_a_pruned_origin_day():
+    import coordination_merge
+    key = census.ORIGIN_SIGNAL_KEY
+    fresh = {key: {"2026-04-15": ["board_post:msg-b"]}}
+    peer = {key: {"2026-04-01": ["board_post:msg-edge"], "2026-04-15": ["board_post:msg-a"],
+                  "2026-03-01": ["board_post:msg-gone"]}}
 
-
-def test_origin_signal_alert_email_prefix_kept():
-    """alert-sweep writes origin_signal 'alert-email:<s3-key>'. That prefix is
-    also kept so alert-sweep's dedup sees it after eviction."""
-    # Goal must be evicted (days_ago > 45) and origin within 14 days of ref clock.
-    goal = _goal("g-103", "completed", days_ago=50,
-                 origin_signal="alert-email:2026-12-05/alert-flap.json")
-    asp = {"id": "asp-378", "status": "active", "initial_goal_count": 1,
-           "goals": [goal]}
-    ref_now = datetime(2026, 4, 20)  # 8 days after goal's completed_at (2026-04-12)
-    _evict._make_evictor(CUTOFF, now=ref_now)([asp])
-    assert asp["goals"] == []
-    signals = asp.get("archived_census", {}).get(
-        census.ORIGIN_SIGNAL_KEY, {})
-    assert "alert-email:2026-12-05/alert-flap.json" in signals
-
-
-def test_origin_signal_merge_union():
-    """The cross-box merge unions origin_signal sets (commutative, idempotent),
-    so a stale peer can never drop a kept signal."""
-    import coordination_merge as cm
-    a = {census.ORIGIN_SIGNAL_KEY: {
-        "board_post:msg-A": ["g-1"],
-        "insight_trigger:msg-B": ["g-2"],
-    }}
-    b = {census.ORIGIN_SIGNAL_KEY: {
-        "board_post:msg-A": ["g-3"],
-        "review_request:msg-C": ["g-4"],
-    }}
-    m1 = cm._merge_archived_census(a, b)
-    m2 = cm._merge_archived_census(b, a)
-    assert m1 == m2  # commutative
-    os_key = m1[census.ORIGIN_SIGNAL_KEY]
-    assert os_key["board_post:msg-A"] == ["g-1", "g-3"]  # union
-    assert "insight_trigger:msg-B" in os_key
-    assert "review_request:msg-C" in os_key
+    for a, b in ((fresh, peer), (peer, fresh)):
+        assert coordination_merge._merge_archived_census(a, b)[key] == {
+            "2026-04-01": ["board_post:msg-edge"],
+            "2026-04-15": ["board_post:msg-a", "board_post:msg-b"]}
 
 
 if __name__ == "__main__":

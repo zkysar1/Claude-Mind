@@ -1504,3 +1504,90 @@ def test_help_is_safe_and_unknown_flags_are_refused():
     assert ok.returncode == 0 and "Dry run unless --apply" in ok.stdout
     bad = subprocess.run([sys.executable, script, "--bogus"], capture_output=True, text=True)
     assert bad.returncode == 2
+
+
+
+# -- : entries the sweep could not archive -------------------------
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX named pipes")
+def test_an_entry_holding_a_named_pipe_is_archived_and_the_pipe_is_recorded(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("it226", {"out.log": "x" * 50, "ws/note.txt": "n"})
+    os.mkfifo(d / "ws" / "world")
+    set_age(d, 20)
+    env.cite("evidence in scratch/it226/out.log")
+    assert env.run(monkeypatch, "--apply") == 0
+    assert "applied: 1 of 1 planned entries moved to the graveyard" in capsys.readouterr().out
+    assert not d.exists()
+    adir = env.archive_dir()
+    assert sums_ok(adir)
+    final = adir / LABEL / "it226"
+    assert not (adir / LABEL / "it226.FAILED").exists()
+    assert (final / "out.log").is_file() and not (final / "ws" / "world").exists()   # left out of the copy
+    rec = (adir / LABEL / "it226.special.tsv").read_text(encoding="utf-8")
+    assert rec == "fifo\tws/world\n"                                                   # path and type
+    res = [json.loads(x) for x in (only_run_dir(env.graveyard) / "results.jsonl").read_text().splitlines()]
+    assert res[0]["outcome"] == "deleted" and res[0]["archive"]["special"] == {"ws/world": "fifo"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a non-UTF-8 file name needs a byte-name file system")
+def test_an_entry_with_a_non_utf8_file_name_is_archived_with_a_complete_ledger(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("review-v5", {"ok.txt": "fine"})
+    bad = os.path.join(os.fsencode(str(d)), b"bad-\xff-name.txt")
+    try:
+        with open(bad, "wb") as fh:
+            fh.write(b"payload")
+    except OSError:
+        pytest.skip("this file system refuses a non-UTF-8 name")
+    set_age(d, 20)
+    env.cite("evidence in scratch/review-v5/ok.txt")
+    assert env.run(monkeypatch, "--apply") == 0
+    assert "applied: 1 of 1 planned entries moved to the graveyard" in capsys.readouterr().out
+    adir = env.archive_dir()
+    assert not (adir / LABEL / "review-v5.FAILED").exists()
+    ledger = (adir / "SHA256SUMS").read_bytes()
+    assert b"review-v5/bad-\xff-name.txt" in ledger and b"review-v5/ok.txt" in ledger   # original bytes round-trip
+    assert len(ledger.splitlines()) == 2                                                  # the ledger covers the copy
+    assert os.path.exists(os.path.join(os.fsencode(str(adir / LABEL / "review-v5")), b"bad-\xff-name.txt"))
+
+
+def test_a_ledger_that_cannot_be_written_leaves_no_published_copy(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    d = env.entry("g-1")
+    env.cite("evidence in scratch/g-1/out.log")
+
+    class Boom:
+        def write(self, data):
+            raise OSError("ledger write refused")
+
+        def flush(self):
+            pass
+
+        def fileno(self):
+            return 0
+
+        def close(self):
+            pass
+    real = SW.open if hasattr(SW, "open") else open
+    monkeypatch.setattr(SW, "open", lambda p, *a, **k: Boom() if Path(str(p)).name == "SHA256SUMS" else real(p, *a, **k),
+                        raising=False)
+    assert env.run(monkeypatch, "--apply") == 4
+    out = capsys.readouterr().out
+    assert "g-1: error: ledger write refused" in out and "entry moved back" in out
+    adir = env.archive_dir()
+    assert not (adir / LABEL / "g-1").exists() and (adir / LABEL / "g-1.FAILED").exists()   # no live copy without its ledger
+    assert d.exists()
+
+
+def test_a_move_back_does_not_restart_the_age_clock(tmp_path):
+    d = tmp_path / "entry"
+    d.mkdir()
+    old = time.time() - 30 * 86400                    # set_age counts from the shifted NOW; this test reads the real clock
+    os.utime(d, (old, old))
+    aside = tmp_path / "tombstone"
+    os.rename(d, aside)                               # the tombstone move ...
+    os.rename(aside, d)                               # ... and the move back: the directory's ctime is now
+    assert os.lstat(d).st_ctime >= time.time() - 5
+    w = SW.walk_entry(str(d))
+    assert w["newest"] < time.time() - 20 * 86400     # judged by its contents, not its own ctime

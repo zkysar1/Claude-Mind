@@ -349,6 +349,19 @@ _SNAPSHOT_BLACKLIST = {
         # file IS the history and the changelog still records every write. No .history
         # subtree to delete alongside this addition: the store is new.
         "commons-lane-ledger.jsonl",
+        # : the detection-monitor verdict ledger family, added WITH the
+        # writer's move from per-row to per-tick appends. Under a whole-object-PUT
+        # backend the monthly file re-PUT 1,295 times in 24 h (2.86 GB, evidence
+        # audit-reports/-ledger-churn), and the runner now writes each
+        # daily segment through locked_append_jsonl_many, which calls save_history()
+        # on EVERY append (guard-2415) — an unblacklisted segment would take a
+        # full-file snapshot per tick, moving the churn into .history/. Both names:
+        # the daily segments and the pre-cutover monthlies that stay readable while
+        # the family is followed back. Restore value is nil: strictly append-only
+        # verdict rows, the file IS the history, and the changelog records every
+        # write. Step 3 was a verified no-op: 0 verdict-ledger snapshots under
+        # world/.history at add time (find -iname '*detection-monitor-verdicts*' = 0).
+        "telemetry/detection-monitor-verdicts-*.jsonl",
     ),
     "meta": (
         "gate-firings.jsonl",   # append-only gate-decision audit log (file IS the history)

@@ -36,6 +36,8 @@ sys.path.insert(0, str(SCRIPTS))
 import hook_dispatch as hd  # noqa: E402
 import hook_registry as hr  # noqa: E402
 from _runtime_bash import BASH  # noqa: E402
+sys.path.insert(0, str(REPO))
+from mind_api.src.lifecycle import is_pid_alive  # noqa: E402  (the shared console-independent liveness probe)
 
 CHILD = TESTS / "hook_dispatch_child.py"
 DRIVER = TESTS / "hook_dispatch_zak_driver.py"
@@ -367,14 +369,9 @@ def test_timeout_kills_the_child_and_its_own_child_and_the_chain_goes_on(rig):
     assert rig.names() == ["grand", "ok"]
     pid = int((rig.root / "grandchild.pid").read_text())
     deadline = time.monotonic() + 3
-    alive = True
-    while time.monotonic() < deadline and alive:
-        try:
-            os.kill(pid, 0)
-            time.sleep(0.05)
-        except ProcessLookupError:
-            alive = False
-    assert not alive, "the timed-out hook's own child survived it"
+    while time.monotonic() < deadline and is_pid_alive(pid):  # not os.kill(pid, 0): on Windows signal 0 is CTRL_C_EVENT
+        time.sleep(0.05)
+    assert not is_pid_alive(pid), "the timed-out hook's own child survived it"
 
 
 def test_every_parallel_child_gets_the_payload_bytes_unchanged(rig):
@@ -565,7 +562,8 @@ def _wrapper(args, env_extra, stdin=b""):
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
     env.update(env_extra)
-    return subprocess.run([BASH, str(SCRIPTS / "hook-dispatcher.sh"), *args], input=stdin, capture_output=True, env=env, timeout=60)
+    # as_posix: the wrapper finds its siblings from its own path, split on "/", as the registry's command spells it
+    return subprocess.run([BASH, (SCRIPTS / "hook-dispatcher.sh").as_posix(), *args], input=stdin, capture_output=True, env=env, timeout=60)
 
 
 def test_wrapper_runs_the_engine_end_to_end(rig):
@@ -602,7 +600,7 @@ def test_two_calls_of_one_session_leave_rows_a_reader_can_tell_apart(rig):
     env.pop("CLAUDECODE", None)
     body = json.dumps(payload_for(cwd=str(rig.root))).encode()
     # Both processes exist before either answers, so their pids cannot be one recycled number.
-    procs = [subprocess.Popen([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "pre"], stdin=subprocess.PIPE,
+    procs = [subprocess.Popen([BASH, (SCRIPTS / "hook-dispatcher.sh").as_posix(), "pre"], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) for _ in range(2)]
     for proc in procs:
         _, err = proc.communicate(body, timeout=60)
@@ -876,7 +874,9 @@ def test_the_scan_for_hook_list_readers_flags_a_bypass_and_passes_the_accessor(t
 
 
 def test_every_reader_of_the_hook_list_goes_through_the_accessor():
-    files = [p for root in (REPO / "core", REPO / "mind_api") for p in root.rglob("*.py") if "__pycache__" not in p.parts]
+    # core/logs is runtime output, not source: archived scratch trees there hold paths past Windows' 260-character limit
+    files = [p for root in (REPO / "core", REPO / "mind_api") for p in root.rglob("*.py")
+             if "__pycache__" not in p.parts and p.relative_to(REPO).parts[:2] != ("core", "logs")]
     readers = _hook_list_readers(files)
     found = {p.name for p, _ in readers}
     # the population the scan exists for: if it stops finding these, the pattern no longer matches the readers

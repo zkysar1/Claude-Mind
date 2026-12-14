@@ -19,7 +19,7 @@ loop_state.productive_goals.
 Invocation:
   loop-state-bump-counters.py --outcome <routine|deep> [--goal-id <id>] [--recurring <true|false>]
   loop-state-bump-counters.py --reset-alignment    # zero alignment_check_at ()
-  loop-state-bump-counters.py --evolution-fired     # bump evolutions + stamp last_evolution_at ()
+  loop-state-bump-counters.py --evolution-fired     # bump evolutions, stamp last_evolution_at (), record the pass ()
 
 g-115-1785 extension: on the --outcome path WITH --recurring false, this is ALSO
 the single writer for the NON-RECURRING signal-mutation streak fields
@@ -99,6 +99,8 @@ Cross-references:
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -407,6 +409,48 @@ def _run_field_op(wm_path, op, payload=None):
     return 0
 
 
+def _log_evolution_pass():
+    """Append the canonical evolution_pass row to the evolution log ().
+
+    --evolution-fired is the single writer of "an evolution pass ran", so it is
+    the one place that can record every pass under ONE event name. Rows the LLM
+    writes by hand carry whatever name it chose that day (evolve_pass,
+    evolution_complete, evolve_bounded_pass, ...), which no audit can count.
+    Written through evolution-log-append.sh, the daemon-routed writer (guard-636).
+
+    Skipped when MIND_AGENT_DIR is set: that variable is the tests' override
+    seam (_paths.py: production never sets it), and a fixture run must never
+    append to the fleet-wide log. Fail-open like the counter write: a missing
+    row is reported on stderr, never in the exit code.
+    """
+    if os.environ.get("MIND_AGENT_DIR", "").strip():
+        return
+    now = _now_iso()
+    agent = os.environ.get("MIND_AGENT") or "unknown"
+    row = json.dumps({
+        "date": now[:10],
+        "event": "evolution_pass",
+        "details": f"evolution fired: agent={agent} at={now} (loop-state-bump-counters --evolution-fired)",
+        "trigger_reason": "evolution-fired",
+    })
+    try:
+        from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash" argv
+        res = subprocess.run(
+            bash_cmd(SCRIPT_DIR / "evolution-log-append.sh"),
+            input=row, text=True, capture_output=True, timeout=30,
+        )
+    except Exception as e:
+        print(f"[loop-state-bump-counters] WARN: evolution_pass row not appended ({e})",
+              file=sys.stderr)
+        return
+    if res.returncode != 0:
+        print(f"[loop-state-bump-counters] WARN: evolution_pass row not appended "
+              f"(rc={res.returncode}): {(res.stderr or res.stdout or '').strip()[:200]}",
+              file=sys.stderr)
+    else:
+        print("[loop-state-bump-counters] evolution_pass row appended", file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--outcome", required=False, choices=["routine", "deep"])
@@ -485,8 +529,11 @@ def main():
         action="store_true",
         help=(
             "Increment loop_state.evolutions (evolutions_this_session) and set "
-            "last_evolution_at = goals_completed. Invoked when an evolution "
-            "completes (Phase 8.8). Mutually exclusive with --outcome."
+            "last_evolution_at = goals_completed. Also appends the pass time to "
+            "the evolution_pass_times slot (the trailing-window cap counts it) and "
+            "one canonical evolution_pass row to the evolution log (g-378-17919). "
+            "Invoked when an evolution completes (Phase 8.8). Mutually exclusive "
+            "with --outcome."
         ),
     )
     # : script-written all_blocked route record + its sleep stamp.
@@ -537,7 +584,9 @@ def main():
     if args.reset_alignment:
         sys.exit(_run_field_op(wm_path, "reset-alignment"))
     if args.evolution_fired:
-        sys.exit(_run_field_op(wm_path, "evolution-fired"))
+        rc = _run_field_op(wm_path, "evolution-fired")
+        _log_evolution_pass()
+        sys.exit(rc)
     # 
     if args.all_blocked_marker:
         sys.exit(_run_field_op(wm_path, "all-blocked-marker"))

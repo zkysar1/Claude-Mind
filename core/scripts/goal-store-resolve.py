@@ -59,8 +59,17 @@ which is keyed on the id, when the prefix aspiration answered and does not hold 
         still its own? Reads the Body's iteration checkpoint for the goal and asks the --still-mine
         question about it. No checkpoint, or one whose phase_completed is verify (the close
         landed), is {verdict: no-unit}, rc 1.
+    goal-store-resolve.py --goal <id> --source <store> --sid <session> --agent <agent> --cross-lane-close
+        Did <session>, a session of <agent>, close a goal routed AWAY from <agent> without ever having
+        touched it? (g-115-8442) The audit-only question iteration-close verify asks AFTER its status
+        write: a cross-lane-close verdict appends one capability-route-gate row to
+        override-bypass-ledger.jsonl (context.via "iteration-close verify") and says so on stderr. The
+        close is never refused (core/config/rationale/close-without-claim-audit.md). stdout: one JSON
+        line {goal, sid, agent, verdict, ...evidence, audited}. verdict: cross-lane-close | ok | unknown.
+        rc 0 cross-lane-close | 1 ok | 2 unknown (no clean read of the goal, no <session> or <agent>,
+        or the routing predicate or the ledger helper could not load).
 
-`decide()`, `completed_elsewhere()`, `claim_state()` and `still_mine()` are pure and branch-tested;
+`decide()`, `completed_elsewhere()`, `claim_state()`, `still_mine()` and `cross_lane_close()` are pure and branch-tested;
 the probe is the daemon-only aspirations-read.sh wrapper (never a direct store read — guard-996).
 """
 from __future__ import annotations
@@ -357,6 +366,50 @@ def still_mine(record: dict | None, sid: str, since: str | None = None) -> tuple
     return claim_state(record, sid, since)
 
 
+# --- cross-lane close () -------------------------------------------------------------
+#
+# A claim refused for lane (`cross_lane_refused`) and a verify close are written by different code, and
+# nothing joined them: a session could close a goal routed to another agent without ever claiming it,
+# and no ledger row said so (a cross-lane claim OVERRIDE is audited at the claim; this door was not).
+# The close stays PERMITTED, because box-bound work, a partner's abandoned unit and the sweeps all finish
+# goals they never claimed. It becomes VISIBLE. Rationale: core/config/rationale/close-without-claim-audit.md
+
+
+def cross_lane_close(record: dict | None, sid: str, agent: str, routes_away) -> tuple[str, dict]:
+    """(verdict, evidence): did `sid`, a session of `agent`, close a goal routed AWAY from `agent`
+    without ever having touched it?
+
+      cross-lane-close  `routes_away(intended_agent, agent)` (the predicate the claim gate uses) and
+                        neither the claim stamp nor the executor stamp names `sid`. The close writes
+                        first and this reads after it, so only a close that landed is audited; the
+                        terminal transition pops the claim pair (guard-151) and the executor stamp,
+                        written at the claim and surviving completion (g-115-5365), is what shows a
+                        session claimed the goal.
+      ok                everything else: not routed away (unset, `either`, `agent` itself, or off the
+                        live roster), or this session claimed or executed it. A cross-lane CLAIM is
+                        audited at the claim.
+      unknown           no record, no `sid` or no `agent`. Never a verdict either way.
+
+    `routes_away` is asked LAST, so the module it comes from is never loaded for a close that is
+    in-lane or that this session held. Evidence is scalars; another session's id is cut to 8 characters.
+    """
+    sid, agent = (sid or "").strip(), (agent or "").strip()
+    if not isinstance(record, dict) or not sid or not agent:
+        return "unknown", {}
+    intended = str(record.get("intended_agent") or "").strip()
+    claimed_sid = str(record.get("claimed_by_sid") or "").strip()
+    executed_sid = str(record.get("executed_by_sid") or "").strip()
+    evidence = {"status": str(record.get("status") or "").strip().lower() or None,
+                "intended_agent": intended or None, "claimed_by": record.get("claimed_by") or None,
+                "claimed_by_sid": claimed_sid[:8] or None, "executed_by": record.get("executed_by") or None,
+                "executed_by_sid": executed_sid[:8] or None}
+    if any(s and _same_sid(s, sid) for s in (claimed_sid, executed_sid)):
+        return "ok", evidence
+    if not intended or intended in ("either", agent) or not routes_away(intended, agent):
+        return "ok", evidence
+    return "cross-lane-close", evidence
+
+
 def _read_aspiration(store: str, asp_id: str) -> dict | None:
     """The aspiration record from one store via the daemon wrapper, or None when
     that store did not answer with one (unreachable, absent, error payload)."""
@@ -508,8 +561,58 @@ def _stranded_unit(sid: str) -> int:
     return _answer_still_mine(goal_id, str(ckpt.get("source") or ""), sid, ckpt.get("selected_at"))
 
 
+def _routes_away_from(intended: str, agent: str) -> bool:
+    """The claim gate's own predicate (aspirations.routes_away_from), imported on first use: the other
+    modes of this script run at every phase entry and never pay for it."""
+    from aspirations import routes_away_from
+    return bool(routes_away_from(intended, agent))
+
+
+def _audit_cross_lane_close(record: dict, goal_id: str, agent: str, ev: dict) -> bool:
+    """One ledger row, through the helper a cross-lane claim override uses: same sink and same `gate`, so
+    override-ledger-consume.py tallies the two together, and `context.via` names this door. The helper
+    swallows its own write failure (it prints a WARN), so the answer is MEASURED: did the ledger grow."""
+    import _override_helpers as oh
+    ledger = Path(oh.WORLD_DIR) / "override-bypass-ledger.jsonl"
+    before = ledger.stat().st_size if ledger.exists() else 0
+    intended = ev.get("intended_agent")
+    oh.audit_cross_lane_claim(
+        goal_id, agent, intended,
+        f"cross-lane close without a claim (permitted, audit only; g-115-8442): {agent} closed a goal routed "
+        f"to {intended}, and no claim stamp or executor stamp on the record names the closing session",
+        category=record.get("category"), title=record.get("title"),
+        context={"via": "iteration-close verify", "claimed_by": ev.get("claimed_by"),
+                 "executed_by": ev.get("executed_by"), "executed_by_sid": ev.get("executed_by_sid")})
+    return ledger.exists() and ledger.stat().st_size > before
+
+
+def _answer_cross_lane_close(goal_id: str, given: str | None, sid: str, agent: str) -> int:
+    """Print the cross-lane-close verdict line, audit it when positive, and return its rc. Fail-open on
+    everything: an audit never holds a close, and a failure is said on stderr, never swallowed."""
+    try:
+        record = _clean_record(goal_id, given)
+        verdict, ev = cross_lane_close(record, sid, agent, _routes_away_from)
+        if verdict == "cross-lane-close":
+            ev["audited"] = _audit_cross_lane_close(record, goal_id, agent, ev)
+    except Exception as exc:  # noqa: BLE001
+        print(f"goal-store-resolve: --cross-lane-close skipped: {exc!r}", file=sys.stderr)
+        return 2
+    print(json.dumps({"goal": goal_id, "sid": sid, "agent": agent, "verdict": verdict, **ev}))
+    if verdict != "cross-lane-close":
+        return 1 if verdict == "ok" else 2
+    if ev["audited"]:
+        print(f"verify: NOTE: {goal_id} is routed to {ev.get('intended_agent')}, and this session never claimed it. "
+              "The close stands and is logged to override-bypass-ledger.jsonl (capability-route-gate, context.via iteration-close verify).",
+              file=sys.stderr)
+    else:
+        print(f"verify: WARN: {goal_id} is routed to {ev.get('intended_agent')} and this session never claimed it; "
+              "the close stands, but its override-bypass-ledger.jsonl row was NOT written.", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     goal_id, given, evidence, sid, elsewhere, still, stranded = "", None, False, "", False, False, False
+    agent, crossclose = "", False
     claimed_at = None
     i = 1
     while i < len(argv):
@@ -530,6 +633,10 @@ def main(argv: list[str]) -> int:
             still = True; i += 1
         elif a == "--stranded-unit":
             stranded = True; i += 1
+        elif a == "--agent" and i + 1 < len(argv):
+            agent = argv[i + 1]; i += 2
+        elif a == "--cross-lane-close":
+            crossclose = True; i += 1
         else:
             i += 1
     if stranded:
@@ -549,6 +656,8 @@ def main(argv: list[str]) -> int:
         ckpt = _read_checkpoint() or {}
         return _answer_still_mine(goal_id, given, sid,
                                   ckpt.get("selected_at") if ckpt.get("goal_id") == goal_id else None)
+    if crossclose:
+        return _answer_cross_lane_close(goal_id, given, sid, agent)
     found, answered = probe(goal_id)
     if evidence:
         store = given if given in STORES else (sorted(found)[0] if found else None)

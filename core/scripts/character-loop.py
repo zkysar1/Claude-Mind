@@ -250,15 +250,28 @@ COMPACTION_LOG = "compaction-placement.jsonl"
 # A lesson kept for good is the tree node named by this prefix and its reasoning-bank id (promote() writes it).
 LESSON_NODE_PREFIX = "lesson-"
 # The consolidate step (): when nothing is due, once a run, the lessons never offered before (kept
-# lines that cite the body-log entry that measured them) are offered to be kept for good. A promoted line
-# becomes one node under LESSONS_NODE in the Mind's knowledge tree, where the recall step reads it; the rest
-# fade: they stay in the reasoning bank and are not offered again.
+# lines whose record carries the body-log entry that measured them) are offered to be kept for good. A
+# promoted line becomes one node under LESSONS_NODE in the Mind's knowledge tree, where the recall step reads
+# it; the rest fade: they stay in the reasoning bank and are not offered again.
 CONSOLIDATE_MAX_LINES = 5
 CONSOLIDATE_STATE = "character-consolidate.json"
 CONSOLIDATE_OFFERED_MAX = 500
 LESSONS_PARENT = "execution"
 LESSONS_NODE = "lived-lessons"
-CITED_LINE_RE = re.compile(r"\[[A-Za-z0-9._:-]+:\d+\]$")
+# The field of a kept line's record that holds the `<logId>:<seq>` of the body-log goal entry `learn` read for it.
+# The consolidate step and promote ask this field and never the text of the line: a citation typed into a line (a
+# --not-an-act line ending "[bob:1]") is not a proof (). A line kept without the field, one kept before it
+# existed included, is never offered for keeping for good.
+KEPT_ENTRY_FIELD = "body_entry"
+#: The envelope id of a member's reaction to the act a kept line is about (). A FIELD beside
+#: KEPT_ENTRY_FIELD and never the reaction's text: an envelope carries no id field this Mind reads back,
+#: so the id the Mind cites is what is kept, and the reaction's own words never are.
+KEPT_REACTION_FIELD = "reaction"
+#: The characters that say a line quotes someone instead of saying it in the Mind's own words. The
+#: reaction rule's third condition (no quote) is the one part of it a line can be checked against;
+#: the whisper and the player's name are not (an envelope id names no sender), so they stay with the
+#: skill and the convention.
+QUOTED_MARKS = "\"'“”‘’»«"
 CONSOLIDATE_DO = ("Keep for good only what you would still want weeks from now: bash core/scripts/character-record.sh "
                   "--promote <id> [<id> ...]. Promote nothing if nothing is. Then run character-next.sh again.")
 WORLD_NAME_MAX_CHARS = 40
@@ -1065,15 +1078,19 @@ def _environment():
     return newest[1].strip() if newest else None
 
 
-def _kept_records():
+def _kept_records(measured=False):
     """[(created, line, world, id)] of the lines this Mind kept with --learn and has not retired, newest first: the
     SAME filter `first` shows them by (LEARN_TAG, not retired, encoded_by none or this agent), read the same
-    way. Empty when there is no bank; any other read error reaches the caller, which says so on stderr."""
+    way. With `measured`, only those whose record carries a body-log entry (KEPT_ENTRY_FIELD, which `learn` writes
+    after it reads the entry): the text of a line is never asked, so one that merely ends like a citation is not
+    among them (g-391-98). Empty when there is no bank; any other read error reaches the caller, which says so on
+    stderr."""
     here, kept = _environment(), []
     for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES):
-        tags, line = record.get("tags"), record.get("title")
+        tags, line, entry = record.get("tags"), record.get("title"), record.get(KEPT_ENTRY_FIELD)
         if (isinstance(tags, list) and LEARN_TAG in tags and isinstance(line, str)
-                and record.get("status") != "retired" and record.get("encoded_by") in (None, AGENT_NAME)):
+                and record.get("status") != "retired" and record.get("encoded_by") in (None, AGENT_NAME)
+                and (not measured or (isinstance(entry, str) and entry.strip()))):
             kept.append((str(record.get("created") or ""), line, record.get("environment"), record.get("id")))
     kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
     kept.sort(key=lambda k: k[0], reverse=True)
@@ -1563,17 +1580,17 @@ def _consolidate_state():
 
 def _ask_to_consolidate(peek):
     """Print the `consolidate` row and return its exit code, or None and the call goes on to the wait. Asked when
-    nothing is due, once a run, and only about lessons never offered before: kept lines that cite the body-log entry
-    that measured them. Offered means offered, promoted or not. Like `learn` it is optional, so nothing that goes
-    wrong here stops the loop, and it is stamped before it is handed out so no call can repeat it."""
+    nothing is due, once a run, and only about lessons never offered before: kept lines whose record carries the
+    body-log entry that measured them. Offered means offered, promoted or not. Like `learn` it is optional, so
+    nothing that goes wrong here stops the loop, and it is stamped before it is handed out so no call can repeat it."""
     try:
         run = _iso(_run_started())
         state = _consolidate_state()
         if state["run"] == run:
             return None
         offered = set(state["offered"])
-        fresh = [(c, line, i) for c, line, _, i in _kept_records()
-                 if i and i not in offered and CITED_LINE_RE.search(line)][:CONSOLIDATE_MAX_LINES]
+        fresh = [(c, line, i) for c, line, _, i in _kept_records(measured=True)
+                 if i and i not in offered][:CONSOLIDATE_MAX_LINES]
         if not fresh:
             return None
         problem = _daemon_problem()  # the promotion is written through it
@@ -1610,7 +1627,8 @@ def _add_node(parent, key, summary, content):
 def promote(ids):
     """Keep the named kept lines for good: each becomes one node under LESSONS_NODE in the Mind's knowledge tree
     (LESSONS_NODE itself added under LESSONS_PARENT the first time), where the recall step reads it. Only a kept line
-    that cites the body-log entry that measured it can be kept for good. One JSON line and an exit code:
+    whose record carries the body-log entry that measured it can be kept for good (KEPT_ENTRY_FIELD, g-391-98: the
+    text of a line is never the proof). One JSON line and an exit code:
 
       0 kept for good      {"recorded": "promote", "promoted": [{"id", "node", "file"}], "diary": true}, plus
                            "refused": [{"id", "why"}] for any id that could not be
@@ -1619,7 +1637,7 @@ def promote(ids):
       5 outcome unknown    a write did not report success: {"state": "unknown", "promoted": [...], "detail"}
     """
     try:
-        kept = {i: (c, line, w) for c, line, w, i in _kept_records() if i}
+        kept = {i: (c, line, w) for c, line, w, i in _kept_records(measured=True) if i}
         nodes = _tree_nodes()
     except Exception as exc:
         return emit({"recorded": False, "state": "not-sent",
@@ -1628,8 +1646,9 @@ def promote(ids):
     promoted, refused = [], []
     for rb_id in dict.fromkeys(ids):
         found = kept.get(rb_id)
-        if found is None or not CITED_LINE_RE.search(found[1]):
-            refused.append({"id": rb_id, "why": "not a kept line of yours that cites the entry that measured it"})
+        if found is None:
+            refused.append({"id": rb_id,
+                            "why": "not a kept line of yours whose record carries the entry that measured it"})
             continue
         key = f"{LESSON_NODE_PREFIX}{rb_id}"
         if key not in nodes:
@@ -1707,6 +1726,23 @@ def first_context():
 
 class _NoProof(Exception):
     """The body log does not back a done: the message says why, and nothing is written."""
+
+
+def _reaction_ref(ref):
+    """The envelope id a --reaction value cites, as a token of the shape the vessel prints on a frame's second
+    line. Raises _NoProof for anything else, so a reaction is cited by an id and never by its words: what the
+    id names stays out of the record entirely (.claude/rules/perception-reaction.md rule 5)."""
+    value = str(ref).strip()
+    if not value or len(value) > 128 or not re.fullmatch(r"[A-Za-z0-9._:+-]+", value):
+        raise _NoProof(f"--reaction {ref!r} is not an envelope id: a token of letters, digits, '.', '_', ':' , '+' "
+                       f"or '-', 1 to 128 long, the id the vessel prints on the frame's second line")
+    return value
+
+
+def _quoted(line):
+    """True when the line carries a quotation mark, so it repeats someone's words instead of saying them in
+    the Mind's own: the reaction rule's third condition, the one part of it a line can be checked against."""
+    return any(mark in line for mark in QUOTED_MARKS)
 
 
 def _entry_ref(ref):
@@ -2011,7 +2047,7 @@ def _journal_wrote(code, out):
     return "journal" if code == 0 and JOURNAL_OK in out and JOURNAL_INDEX_MISSED not in out else None
 
 
-def learn(line, body_entry=None, not_an_act=False):
+def learn(line, body_entry=None, not_an_act=False, reaction=None):
     """Keep one line: in the Mind's own reasoning bank (reasoning-bank-add.sh, tagged LEARN_TAG, with the environment
     it happened in when the workspace can say), where `first` finds it and a later visit can retrieve it, and in its
     journal (journal-append.sh, the writer of the day's page, its index and a host's view of it), then one diary line.
@@ -2025,13 +2061,21 @@ def learn(line, body_entry=None, not_an_act=False):
                            so that half may or may not be kept; `wrote` names the half that landed ("" for neither)
 
       6 no proof           {"recorded": false, "state": "no-proof", "detail"}: the line says neither which body-log entry
-                           measured the act it is about (body_entry) nor that it is not about an act (not_an_act), or
-                           the entry cited is not a goal entry of the Mind's own; nothing is written
+                           measured the act it is about (body_entry) nor that it is not about an act (not_an_act), a
+                           reaction is cited without the act it is a reaction to, or the entry cited is not a goal entry
+                           of the Mind's own; nothing is written
 
     A line about an act cites the body-log goal entry that measured it (g-391-71): the entry is read as record() reads
-    one, must be a goal entry with origin mind, and its `<logId>:<seq>` is kept at the end of the line. A line that is
-    not about an act (how the channel behaves, what a wake means) says so with not_an_act and cites nothing. A frame is
-    never the source of either (.claude/rules/perception-reaction.md rule 5).
+    one, must be a goal entry with origin mind, and its `<logId>:<seq>` is kept at the end of the line and in the
+    record's KEPT_ENTRY_FIELD, the one thing the consolidate step asks (g-391-98). A line that is not about an act
+    (how the channel behaves, what a wake means) says so with not_an_act, cites nothing and has no such field. A frame
+    is never the source of either (.claude/rules/perception-reaction.md rule 5).
+
+    A reaction (g-391-181) is the member's answer to the act the line is about. It arrives as the envelope's id and is
+    kept beside the entry citation, never in place of it and never as words: a reaction alone proves nothing, a quoted
+    reaction is not the Mind's own words, and neither the whisper nor the player's name can be checked from an id, so
+    they stay with the skill's rule and the convention. A later reaction replaces the kept line, and the kept line
+    stays in the Mind's own stores (.claude/skills/character-loop.md, "Keep it light").
 
     As with record(), a caller never runs it again for the same line."""
     line = " ".join(line.encode("utf-8", "replace").decode("utf-8").split())
@@ -2039,6 +2083,15 @@ def learn(line, body_entry=None, not_an_act=False):
         return emit({"recorded": False, "state": "not-sent",
                      "detail": "there was no line to keep. Nothing worth keeping is fine: run character-next.sh again"},
                     rc=RC_NOT_SENT)
+    if reaction is not None and body_entry is None:
+        return emit({"recorded": False, "state": "no-proof",
+                     "detail": "--reaction names a member's answer to an act and cites nothing on its own: a kept "
+                               "line about a reaction also needs --body-entry <logId>:<seq>, the body-log goal entry "
+                               "that measured the act. Nothing was kept"}, rc=RC_NO_PROOF)
+    if not_an_act and reaction is not None:
+        return emit({"recorded": False, "state": "no-proof",
+                     "detail": "--reaction is an answer to an act, so it cannot go with --not-an-act: the two say "
+                               "opposite things about the line. Nothing was kept"}, rc=RC_NO_PROOF)
     cite = ""
     if body_entry is None and not not_an_act:
         return emit({"recorded": False, "state": "no-proof",
@@ -2055,19 +2108,33 @@ def learn(line, body_entry=None, not_an_act=False):
         except _NoProof as exc:
             return emit({"recorded": False, "state": "no-proof", "detail": str(exc)}, rc=RC_NO_PROOF)
         cite = f" [{log_id}:{seq}]"
+    if reaction is not None:
+        try:
+            reaction = _reaction_ref(reaction)
+        except _NoProof as exc:
+            return emit({"recorded": False, "state": "no-proof", "detail": str(exc)}, rc=RC_NO_PROOF)
+        if _quoted(line):
+            return emit({"recorded": False, "state": "no-proof",
+                         "detail": "a kept line is in the Mind's own words: the line carries a quotation mark, so it "
+                                   "repeats someone's answer instead of saying the lesson. Say it in your own words "
+                                   "and cite the reaction by its envelope id. Nothing was kept"}, rc=RC_NO_PROOF)
     if len(line) + len(cite) > LEARN_MAX_CHARS:
         line = line[:LEARN_MAX_CHARS - len(cite) - 1].rstrip() + "\u2026"
     line += cite
     # source_goal and origin_goal_id are set, to none: left out, the daemon fills them from the goal the agent's
     # team-state row names, which on this loop can only be a goal of some earlier run.
-    # The provenance is a field of its own (), never read back from the text: a later step that offers a
-    # kept line for keeping for good must ask THIS field, so a line whose text happens to end like a citation
-    # (--not-an-act with "[bob:1]" typed in) is still "not-act", and the entry that measured an act line is the
-    # measured_by field, not a regex over the line.
+    # The provenance is a field of its own (), never read back from the text: a line whose text happens to
+    # end like a citation (--not-an-act with "[bob:1]" typed in) is still "not-act". The consolidate offer and promote
+    # read KEPT_ENTRY_FIELD, the entry that measured an act line, and nothing else; kept_provenance and measured_by,
+    # written before they did, are read by nothing yet ().
     kept = {"title": line, "content": line, "type": "success", "category": LEARN_TAG, "applies_to": "any",
             "tags": [LEARN_TAG], "source_goal": None, "origin_goal_id": None,
             "kept_provenance": LEARN_PROVENANCE_NOT_ACT if not_an_act else LEARN_PROVENANCE_ACT,
             "measured_by": f"{log_id}:{seq}" if body_entry is not None else None}
+    if body_entry is not None:
+        kept[KEPT_ENTRY_FIELD] = f"{log_id}:{seq}"  # the entry read above, never the line's own text
+    if reaction is not None:
+        kept[KEPT_REACTION_FIELD] = reaction  # the envelope id the Mind cited, never the reaction's words
     world = _environment()
     if world:
         kept["environment"] = world
@@ -2128,6 +2195,10 @@ def main(argv=None):
     lrn.add_argument("--body-entry", default=None, metavar="<logId>:<seq>",
                      help="the body-log goal entry that measured the act the line is about")
     lrn.add_argument("--not-an-act", action="store_true", help="the line is not about an act, so it cites no entry")
+    lrn.add_argument("--reaction", default=None, metavar="<envelope-id>",
+                     help="a member's reaction to the act: its envelope id, cited beside the entry. Not a player's "
+                          "name and never a whisper: neither is checkable from an id, so both stay with the "
+                          "skill's rule and the convention")
     lrn.add_argument("line", nargs="*")
     pro = sub.add_parser("promote")
     pro.add_argument("ids", nargs="+", metavar="rb-N", help="kept lines to keep for good")
@@ -2155,7 +2226,7 @@ def main(argv=None):
                          "set), so no line can be kept"}, rc=RC_NOT_SENT)
         if args.body_entry is not None and args.not_an_act:
             parser.error("--body-entry and --not-an-act exclude each other")
-        return learn(" ".join(args.line), args.body_entry, args.not_an_act)
+        return learn(" ".join(args.line), args.body_entry, args.not_an_act, args.reaction)
     if args.cmd == "promote":
         if not AGENT_DIR:
             return emit({"recorded": False, "state": "not-sent", "detail": "no agent is bound (MIND_AGENT is not "

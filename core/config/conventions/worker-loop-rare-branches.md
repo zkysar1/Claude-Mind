@@ -133,8 +133,17 @@ At entry: the output you branched on. Do not re-run `iteration-push.sh` here, ex
     IF shape=dirty-defer (uncommitted changes in THIS checkout; headline "g-115-6934"):
         # Only this Body can clear its own checkout: the reducer cannot reach it (g-115-16338).
         A blocked-on path the unit you hold changed: commit it with that unit.
-        Every other blocked-on path is an earlier unit's leftover:
-        Bash: bash core/scripts/worker-own-merge.sh clear-leftovers <those paths>
+        Every other blocked-on path is an earlier unit's leftover. Split it by class:
+        # agents/* and .mind-data/* are SHARED STORES. worker-own-merge.sh clear-leftovers
+        # REFUSES the whole call on any such path ("escalate it, never clear it",
+        # _is_shared_store_path, worker-own-merge.sh:533) and clears NOTHING, so one
+        # agents/ path in the list blocks the entire call. Route them to the pathspec-
+        # limited commit remedy that start's dirty-overlap arm already prints (g-115-15910):
+        #   commit exactly those paths, then run start again
+        # (the msg-20261212-185724-zeta-1586 route). A partner's own ledger that the pull's
+        # self-heal already commits needs no action here.
+        # Non-store leftover paths (core/**, .claude/**, …):
+        Bash: bash core/scripts/worker-own-merge.sh clear-leftovers <those non-store paths>
         # archives each (RECEIPT.md, SHA256SUMS) under agents/<agent>/temp/, restores it to HEAD
         Bash: bash core/scripts/iteration-push.sh --no-push    # the pull, now unblocked
     IF not resolved above, or shape=durable-crossagent-defer — on the cycle the headline printed:

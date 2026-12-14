@@ -2391,8 +2391,8 @@ def landed_hint(goal_id, project_root=None) -> str:
 
 
 def _turn_open_hint(goal_id) -> str:
-    """The line claim-top prints before HELD when a merge TURN is open for a goal this
-    session holds (g-370-12190), or "".
+    """The line claim-top prints before HELD or CLAIMED when a merge TURN is open for a goal
+    this session holds or has just claimed (g-370-12190, g-370-12244), or "".
 
     A held goal whose turn opened while its Body was parked or away never learned it:
     the sequencer's wake of the TURN's goal (dev_sequencer_job._wake -> handoff-watch
@@ -2401,16 +2401,23 @@ def _turn_open_hint(goal_id) -> str:
     g-378-17621 opened 10:58Z, lapsed 11:28Z, no TURN STARTED, its holder gone). The
     holder learns things only on its own box, at re-entry -- this is that moment.
 
+    The CLAIMED path needs it as much as HELD (g-370-12244): a Body that newly claims a goal
+    whose TURN is open (a stored wait passed, or the sequencer's wake freed the goal) saw no
+    start-by in its claim output, spent 17 minutes on reads and posted TURN STARTED 8 minutes
+    past the start-by (measured 2026-12-10, a TURN with 25 minutes between its opening and its
+    start-by, claimed 16 minutes after it opened). The start-by counts from the TURN and not from
+    the claim, so the line says how many minutes are left, and that the reply goes first.
+
     Best-effort by contract: a board read that fails returns "" and never breaks
     claim-top (a wake-signal miss costs one sleep cycle; a turn-hint miss must not
     cost a claim).
     """
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     script = Path(__file__).resolve().parent / "board-read.sh"
+    since = (datetime.now(timezone.utc) - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%S")
     try:
         proc = subprocess.run(bash_cmd(str(script), "--channel", "coordination",
-                                       "--since", (datetime.now(timezone.utc) - timedelta(hours=26)
-                                                   ).strftime("%Y-%m-%dT%H:%M:%S"),
+                                       "--since", since,
                                        "--tag", "target:%s" % goal_id, "--json"),
                               capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -2426,9 +2433,34 @@ def _turn_open_hint(goal_id) -> str:
                  and goal_id in (p.get("text") or "")), None)
     if turn is None:
         return ""
-    if any((p.get("text") or "").lstrip().startswith("TURN STARTED")
-           and p.get("reply_to") == turn.get("id") for p in posts):
+
+    def _started_by(post_list):
+        return any((p.get("text") or "").lstrip().startswith(("TURN STARTED", "TURN RESULT"))
+                   and p.get("reply_to") == turn.get("id") for p in post_list)
+
+    if _started_by(posts):
         return ""   # the turn is already started: nothing to surface
+    # The holder's TURN STARTED / TURN RESULT replies carry the goal id and pr-N tags
+    # but NOT target:<goal>, so the read above drops them (measured : a false
+    # TURN LAPSED printed for a TURN whose holder had started and whose PR had merged).
+    # Read again keyed on the bare goal-id tag and re-check; if that read fails, surface
+    # nothing -- a false LAPSED costs a re-post-READY for a merged PR, a missed hint
+    # costs one cycle.
+    try:
+        proc2 = subprocess.run(bash_cmd(str(script), "--channel", "coordination",
+                                        "--since", since,
+                                        "--tag", goal_id, "--json"),
+                               capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc2.returncode != 0:
+        return ""
+    try:
+        replies = [json.loads(line) for line in proc2.stdout.splitlines() if line.startswith("{")]
+    except ValueError:
+        return ""
+    if _started_by(replies):
+        return ""
     expires = ""
     for tag in turn.get("tags") or []:
         if str(tag).startswith("expires:"):
@@ -2439,10 +2471,19 @@ def _turn_open_hint(goal_id) -> str:
                 f"{(turn.get('timestamp') or '')[:19]}) ended unstarted (post-execution rule b). "
                 f"Re-post READY for its PR to keep its place in the order (rule g); a holder that "
                 f"cannot start gives the turn up.")
+    left = ""
+    if expires:
+        try:
+            secs = (datetime.strptime(expires[:19], "%Y-%m-%dT%H:%M:%S")
+                    - datetime.strptime(now, "%Y-%m-%dT%H:%M:%S")).total_seconds()
+            left = f" ({int(secs // 60)} min left, counted from the TURN and not from your claim)"
+        except ValueError:
+            left = ""
     return (f"[select-walk] TURN OPEN for {goal_id}: {turn.get('id')} opened "
-            f"{(turn.get('timestamp') or '')[:19]}, start-by {expires or '30 minutes after it'}. "
-            f"Your turn has come: start it now with a TURN STARTED reply to that post "
-            f"(post-execution rule a/b), or give the turn up before its start-by (rule b).")
+            f"{(turn.get('timestamp') or '')[:19]}, start-by {expires or '30 minutes after it'}{left}. "
+            f"Your turn has come: post the TURN STARTED reply to that post FIRST, ids and times "
+            f"only, before any read (post-execution rule a/b; the head re-read, trial merge and "
+            f"suite come after it), or give the turn up before its start-by (rule b).")
 
 
 def _print_field_span(record, field, span):
@@ -2978,8 +3019,25 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
     CLAIMED or HELD, a parked Body is resumed (worker-loop Phase 2).
     """
     rc, out, err = _walk_once(top, agent)
-    if err:
-        print(err.rstrip("\n"), file=sys.stderr)
+    # : the walk's banners used to print here, FIRST, so a combined (2>&1) output past
+    # the harness's 30,000-char cut showed the banners in its first 2,000 and hid the verdict line
+    # (last on stdout). Buffer them and emit AFTER the verdict in `finally`, so the verdict is the
+    # first thing in the merged stream. stdout is untouched (the banners were never on it), so the
+    # byte-identical-stdout and last-line contracts hold. See the test's ordering pin.
+    banners = err.rstrip("\n")
+    try:
+        return _claim_top_after_walk(top, agent, sid, dry_run, rc, out, banners)
+    finally:
+        if banners:
+            sys.stdout.flush()
+            print(banners, file=sys.stderr)
+            sys.stderr.flush()
+
+
+def _claim_top_after_walk(top, agent, sid, dry_run, rc, out, banners):
+    """The body of claim-top once the walk has returned: claim the first kept row the wrapper
+    accepts. Split out so claim-top's `finally` can emit the buffered walk banners AFTER the
+    verdict line (g-353-13698); `banners` is the walk's stderr, already rstripped."""
     if rc != 0:
         print(f"NO-CLAIM select-walk exited {rc}: a plumbing fault, not an empty queue "
               f"(its stderr is above); run claim-top again")
@@ -2996,7 +3054,7 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
     # ends this output on CLAIMED <next>, the line worker-loop Phase 1 follows, and the line is
     # never written (2026-11-29: two hand-backs went straight to the next goal's entry-brief).
     # So this call claims nothing and the write is the last line; the next claim-top claims.
-    owed = _HANDBACK_WRITE.findall(err or "")
+    owed = _HANDBACK_WRITE.findall(banners or "")
     if owed:
         writes = "; ".join(f"bash core/scripts/goal-field-append.sh --source {src} {gid} progress_note "
                            f"{mark} \"<what you found; what is next>\"" for src, gid, mark in owed)
@@ -3020,7 +3078,7 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
         print("HELD " + ",".join(str(r.get("goal_id")) for r in held))
         return 0
     if not rows:
-        if ROTATE_MARK in (err or ""):
+        if ROTATE_MARK in (banners or ""):
             print("NO-CLAIM ROTATE: this session is ending for a fresh one on this Body "
                   "(g-353-13568); end this turn now, claim nothing and do not park")
             return 1
@@ -3059,14 +3117,19 @@ def claim_top(top, agent, sid, dry_run=False) -> int:
             print(cerr.rstrip("\n"), file=sys.stderr)
         if crc == 0:
             hint = "" if row.get("recurring") else landed_hint(goal_id)
+            # : a goal claimed anew while its merge TURN is open is told so here, as a
+            # held one is in the HELD branch above. A recurring goal holds no TURN: no board read.
+            turn_hint = "" if row.get("recurring") else _turn_open_hint(goal_id)
             plan = NEW_UNIT_PLAN_LINE.format(gid=goal_id)
             if cout.strip():
                 # The record gets the room the lines already known take off ENTRY_BRIEF_TARGET,
                 # so the cut never takes the CLAIMED line (see ENTRY_BRIEF_TARGET).
-                room = ENTRY_BRIEF_TARGET - sum(len(s) + 1 for s in (err, cerr, hint, plan) if s)
+                room = ENTRY_BRIEF_TARGET - sum(len(s) + 1 for s in (banners, cerr, hint, turn_hint, plan) if s)
                 print(_claim_output(cout.strip(), source, room))
             if hint:
                 print(hint)
+            if turn_hint:
+                print(turn_hint)
             _resume_if_parked(agent, sid)
             print(plan)
             print(f"CLAIMED {goal_id}")

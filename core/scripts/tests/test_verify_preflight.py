@@ -21,6 +21,10 @@ change are pinned here:
   gates.deferred_outcomes.evaluate on the stored record, FAIL naming each unaddressed entry and PASS once each
   has its disposition, and it never runs the status write.
 
+- A skipped close owes no evidence table (g-378-18265): --status skipped is passed to the gate, the table line reads
+  SKIPPED with the gate's own reason and never PASS, and no table fix or NOT MET release is printed. Each result is
+  paired with the same note judged as a completed close, which still FAILs.
+
 The harness runs the real gates and records the writes instead of making them,
 so no test touches a live checkpoint, diary or working memory.
 """
@@ -812,6 +816,95 @@ def test_the_projection_canaries_match_the_ones_the_append_script_trusts():
     assert vp.FULL_RECORD_CANARIES == gfa.UNPROJECTED_CANARIES
 
 
+# ─── a skipped close owes no evidence table () ────────────────────────────────────────
+
+# A moot goal's note: its one outcome is NOT MET and defers to nothing, because nothing is left to do.
+MOOT_NOTE = "OUTCOME 1: NOT MET — the premise no longer holds, so there is nothing left to build."
+OPEN_NOTE = "OUTCOME 1: NOT MET — the premise no longer holds. The goal g-1-1 itself remains open."
+
+
+def test_the_note_that_fails_a_completed_close_does_not_fail_a_skipped_one(tmp_path):
+    """Measured on , 2026-12-11: a moot goal's note read FAIL here (rc 3, q1 not established) while the gate
+    itself, asked with --status skipped, passed it. The control is the SAME note judged as a completed close: it must
+    still FAIL, or the skipped result below proves nothing (guard-6688)."""
+    control = run(Harness(tmp_path, note=MOOT_NOTE))
+    ce = control["results"]["closure-evidence"]
+    assert (ce["state"], control["rc"], control["results"]["q1"]["state"]) == ("FAIL", 3, "FAIL")
+    assert any("deferred to" in f for f in ce["findings"])
+    assert ce["remedy"].startswith("write or correct the evidence table in the outcome note")
+
+    h = Harness(tmp_path, note=MOOT_NOTE)
+    r = run(h, status="skipped")
+    ce = r["results"]["closure-evidence"]
+    assert (ce["state"], r["rc"], r["verdict"]) == ("SKIPPED", 0, "PASS")
+    # The gate's own reason and the note it read; no finding, no fix.
+    assert "skipped close: the open-goal check only" in ce["summary"], ce["summary"]
+    assert "the record's outcome_note" in ce["summary"]
+    assert ce["findings"] == [] and ce["remedy"] is None
+    # SKIPPED is not evidence: Q1 stays OPEN for the closer, and no Q1 pass is written onto the goal.
+    assert r["results"]["q1"]["state"] == "OPEN"
+    assert h.checkpoint_sets() == [] and h.diary() == []
+
+
+def test_a_skipped_close_prints_no_table_fix_and_no_not_met_release(tmp_path, monkeypatch):
+    """What this printed for a moot goal was a release, which re-arms the goal at rank 1 for every Body. The gate hands
+    that release to a worker Body, so the control runs as one and must print it."""
+    monkeypatch.setenv("BODY_ROLE", "worker")
+    control = vp.render(run(Harness(tmp_path, note=MOOT_NOTE)))
+    assert "reads NOT MET, so this pass did not finish g-1-1" in control and "--status released" in control
+    assert "evidence table in the outcome note" in control
+    skipped = vp.render(run(Harness(tmp_path, note=MOOT_NOTE), status="skipped"))
+    for text in ("NOT MET", "--status released", "evidence table", "OUTCOME", "fix:"):
+        assert text not in skipped, text
+    assert "closure-evidence  SKIPPED  did not apply: skipped close: the open-goal check only" in skipped
+
+
+def test_a_skipped_close_the_gate_refuses_is_a_fail_whose_fix_is_the_release_not_the_table(tmp_path):
+    """The one refusal a skipped close can draw is the open-goal check (): its note says the goal itself is
+    still open. The control quotes the same words, which the gate does not read, and passes."""
+    r = run(Harness(tmp_path, note=OPEN_NOTE), status="skipped")
+    ce = r["results"]["closure-evidence"]
+    assert (ce["state"], r["rc"], r["results"]["q1"]["state"]) == ("FAIL", 3, "FAIL")
+    assert any("still open" in f for f in ce["findings"]), ce["findings"]
+    assert "--goal g-1-1 --status released --source world" in ce["remedy"]
+    assert "OUTCOME" not in ce["remedy"] and "evidence table in the outcome note" not in ce["remedy"]
+    quoted = 'OUTCOME 1: NOT MET — the premise no longer holds; the old note said "the goal g-1-1 itself remains open".'
+    ok = run(Harness(tmp_path, note=quoted), status="skipped")
+    assert (ok["results"]["closure-evidence"]["state"], ok["rc"]) == ("SKIPPED", 0)
+
+
+def test_status_reaches_the_gate_beside_the_summary_file_and_a_completed_run_keeps_its_call_shape(tmp_path):
+    """Each flag alone, then both together (guard-2584): --status skipped changes the verdict and --summary-file names
+    the note that is read, and neither drops the other. A completed run sends no --status, so it makes the call the
+    production-shape test below pins."""
+    note_file = art(tmp_path, "narrative.md", MOOT_NOTE + "\n")
+    both = Harness(tmp_path, note="")
+    ce = run(both, summary_file=note_file, status="skipped")["results"]["closure-evidence"]
+    assert ce["state"] == "SKIPPED" and "the close's --summary text" in ce["summary"], ce["summary"]
+    argv = {n: a_[2:] for n, a_, _ in both.calls}["closure-evidence-gate.py"]
+    # --reread-call rides every call, a skipped one included: the gate runs the re-read for a completed close only
+    assert argv == ["--goal", "g-1-1", "--source", "world", "--reread-call", "--summary-file", note_file,
+                    "--status", "skipped"]
+    alone = Harness(tmp_path, note="")
+    # --summary-file alone is judged as a completed close and FAILS: the same file passes only because of --status.
+    assert run(alone, summary_file=note_file)["results"]["closure-evidence"]["state"] == "FAIL"
+    assert "--status" not in {n: a_ for n, a_, _ in alone.calls}["closure-evidence-gate.py"]
+
+
+def test_the_cli_passes_status_on_and_defaults_to_completed(monkeypatch):
+    seen = {}
+
+    def fake(*_args, **kw):
+        seen.update(kw)
+        return {"rc": 0}
+
+    monkeypatch.setattr(vp, "preflight", fake)
+    assert vp.main(["--goal", "g-1-1", "--no-write", "--json", "--status", "skipped"]) == 0
+    assert seen["status"] == "skipped"
+    assert vp.main(["--goal", "g-1-1", "--no-write", "--json"]) == 0
+    assert seen["status"] == "completed"
+
+
 # ─── the production call shapes, and the CLI ────────────────────────────────
 
 def test_each_gate_is_called_the_way_the_skill_called_it(tmp_path):
@@ -856,7 +949,8 @@ def test_a_baseline_with_two_artifacts_is_an_error_and_not_a_whole_file_grade(tm
     assert any("exactly one" in f for f in q4["findings"]), q4
 
 
-@pytest.mark.parametrize("args", [["--source", "world"], ["--goal", "g-1-1", "--evidence", "x"]])
+@pytest.mark.parametrize("args", [["--source", "world"], ["--goal", "g-1-1", "--evidence", "x"],
+                                  ["--goal", "g-1-1", "--status", "blocked"]])
 def test_usage_errors_exit_2_and_never_run_a_check(args):
     p = subprocess.run([sys.executable, str(CORE_SCRIPTS / "verify-preflight.py"), *args],
                        capture_output=True, text=True, cwd=str(PROJECT_ROOT), timeout=60)

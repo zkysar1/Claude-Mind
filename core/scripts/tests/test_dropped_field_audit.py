@@ -295,10 +295,11 @@ def _audit_tree():
 
 def test_tree_reports_zero_live_and_unchanged_projection():
     """Outcome 3: the audit over core/scripts reports live=0,
-    projections_dropped unchanged at 1, and no other file's finding gained or
-    lost (baseline 2026-10-04: live=1 [close-review-queue:873 false positive],
-    projections=1 [completed-not-committed-sweep merge_commit_sha],
-    rebuilds=330)."""
+    projections_dropped held at the two deliberate ones, and no other file's
+    finding gained or lost (baseline 2026-10-04: live=1 [close-review-queue:873
+    false positive], projections=1 [completed-not-committed-sweep
+    merge_commit_sha], rebuilds=330; the second projection is the
+    stalled-goal-ratchet breakdown that omits `unreadable`, g-115-15099)."""
     findings, rebuilds, projections, parsed, unparseable = _audit_tree()
     assert not unparseable, unparseable
     assert parsed >= 100, (
@@ -310,10 +311,16 @@ def test_tree_reports_zero_live_and_unchanged_projection():
         + "\n".join(f"  {f['file']}:{f['line']} [{f['function']}] "
                     f"dropped_and_consumed={f['dropped_but_consumed']}"
                     for f in findings))
-    assert projections == 1, (
-        f"projections_dropped moved from 1 to {projections} -- the "
-        "completed-not-committed-sweep merge_commit_sha projection is the only "
-        "deliberate one in the tree (outcome 3: unchanged)")
+    # Each projection is a rebuild whose dropped keys nothing reads off the rebuilt
+    # dict (the audit's consumer test ran). Two stand: classify_stranded's
+    # merge_commit_sha one in completed-not-committed-sweep, and the metric
+    # breakdown in stalled-goal-ratchet main() that leaves `unreadable` out on
+    # purpose (). A third is a new claim: read it before raising this.
+    assert projections == 2, (
+        f"projections_dropped moved from 2 to {projections} -- the "
+        "completed-not-committed-sweep merge_commit_sha projection and the "
+        "stalled-goal-ratchet breakdown are the only deliberate ones in the "
+        "tree (outcome 3: unchanged)")
     assert rebuilds >= 300, (
         f"rebuilds_found collapsed to {rebuilds} (baseline 330) -- parts "
         "(1)/(2) regressed")

@@ -114,3 +114,62 @@ def test_the_commit_gate_and_the_census_read_the_effective_list(tmp_path, monkey
     assert "peer-two" in gate.load_terms(root)
     census = _load(SCRIPTS / "domain-term-census.py", "census_derivation")
     assert set(dt.registry_terms(REPO)) <= set(census.read_blocklist())
+
+
+def _init_repo(path: Path, ids, static: str = "alpha-term\n") -> Path:
+    """A real git repo carrying the registry, so a linked worktree can be made from it."""
+    import subprocess as _sp
+    path.mkdir(parents=True)
+    (path / "core" / "config" / "environments").mkdir(parents=True)
+    (path / "core" / "config" / "domain-term-blocklist.txt").write_text(static, encoding="utf-8")
+    for i in ids:
+        (path / "core" / "config" / "environments" / f"{i}.yaml").write_text(
+            f"environment_id: {i}\nbackend: local\n", encoding="utf-8")
+    (path / ".gitignore").write_text(".env.local\n", encoding="utf-8")
+    # The main checkout's own .env.local names the deployment (git-ignored, so a
+    # linked worktree does NOT carry it — that is the trap  fixes).
+    (path / ".env.local").write_text("ENVIRONMENT_ID=self-env\n", encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]):
+        _sp.run(["git", "-C", str(path)] + args, check=True, capture_output=True)
+    return path
+
+
+def test_a_linked_worktree_excludes_the_own_name_resolved_from_the_main_checkout(
+        tmp_path, monkeypatch):
+    """ outcome 1: in a linked worktree with ENVIRONMENT_ID unset and no
+    .env.local, registry_terms resolves the own name from the MAIN checkout, so the
+    deployment's own id is NOT a peer term (the domain-leak gate then accepts an
+    added '<id>@<own>' line), while a genuine peer is still refused (positive control).
+    """
+    monkeypatch.delenv("ENVIRONMENT_ID", raising=False)
+    import subprocess as _sp
+    main = _init_repo(tmp_path / "self-env", ["self-env", "peer-one"])
+    wt = tmp_path / "a-scratch-folder-name"  # NOT named after the deployment
+    _sp.run(["git", "-C", str(main), "worktree", "add", "-q", "--detach", str(wt), "HEAD"],
+            check=True, capture_output=True)
+    # The worktree carries no .env.local (git-ignored) — confirm the trap is real.
+    assert not (wt / ".env.local").exists()
+    terms = dt.registry_terms(wt)
+    assert "self-env" not in terms, "own id read as a peer in a linked worktree"
+    assert "peer-one" in terms, "a genuine peer was wrongly excluded (positive control)"
+
+
+def test_a_linked_worktree_still_refuses_a_peer_name(tmp_path, monkeypatch):
+    """The positive control the outcome names: a peer deployment's id in a worktree is
+    still a derived term, so the domain-leak gate refuses it there exactly as in the
+    main checkout. Pairs with the exclusion test above so the fix cannot be read as
+    'drop every registry id in a worktree'."""
+    monkeypatch.delenv("ENVIRONMENT_ID", raising=False)
+    import subprocess as _sp
+    main = _init_repo(tmp_path / "self-env", ["self-env", "peer-one", "peer-two"])
+    wt = tmp_path / "another-scratch-name"
+    _sp.run(["git", "-C", str(main), "worktree", "add", "-q", "--detach", str(wt), "HEAD"],
+            check=True, capture_output=True)
+    terms = dt.registry_terms(wt)
+    assert "peer-one" in terms and "peer-two" in terms
+    assert "self-env" not in terms
+    # And the gate reads the same list: a peer term is present, the own id is not.
+    gate = _load(SCRIPTS / "domain-leak-commit-gate.py", "dlcg_worktree_gate")
+    gate_terms = gate.load_terms(wt)
+    assert "peer-one" in gate_terms and "self-env" not in gate_terms

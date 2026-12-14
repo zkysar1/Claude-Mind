@@ -70,7 +70,7 @@ ranking changes flow naturally from either entry point.
 Detects aspirations whose aggregate score persistently exceeds the median score
 of HIGH-priority aspirations — a signal that EITHER the priority field is mis-set
 OR the score formula is over-weighting that aspiration's work pattern. Persistence
-requires 3+ consecutive priority-review runs above the threshold (avoids
+requires 3+ consecutive review periods above the threshold, a call counting as a new period only 20 h or more after the last one (avoids
 exploration_noise false positives from single observations). Either signal is
 useful: the user decides whether to bump priority or whether the formula needs
 tuning. Skips silently when fewer than 3 HIGH-priority aspirations exist (no
@@ -85,7 +85,7 @@ maintained exclusively by `core/scripts/priority-review-mismatch.py`.
 # queue. Each entry: {asp_id, priority, score}
 payload_json = json-encode the list of {asp_id, priority, score} for all active aspirations
 
-# Run the detector. It updates history (idempotent — safe to call multiple times).
+# Run the detector. It updates history. Repeat calls inside 20 h change nothing, and an all-zero payload is refused (exit 1) with the history untouched.
 echo "$payload_json" | Bash: priority-review-mismatch.sh
 parsed = JSON output
 flagged_map = {f.asp_id: f for f in parsed.flagged}

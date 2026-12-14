@@ -206,6 +206,18 @@ so the END is the current ledger, `guard-2043`), `verification` whole, the newes
 `release_negatives`, and every skipped span with the command that prints exactly that span.
 At or under 40k nothing changes: the record prints whole.
 
+## The size line counts the verification block (g-353-13715)
+
+The READ-SURFACE line summed description, progress_note and outcome_note against its 62,500-byte
+cap, but a claim response also carries the goal's whole `verification` block, and stored waits pile
+up in it. `g-370-09` held 19 of them in 39,514 bytes: its claim response ran 78,944 bytes while the
+line counted the 39,430 bytes of the three narrative fields, stayed under the cap and said nothing.
+The total now includes the compact-JSON byte size of `verification`, the breakdown names it, and
+from a quarter of the total up a hint says that stored waits ride every claim and how they are
+cleared. `test_claim_verification_size_banner.py` builds a record shaped like that one and pins
+that it fires, that the same narrative with a small block does not, and the exact quarter boundary
+of the hint.
+
 ## Cross-references
 
 - `g-115-6695` — this goal; relayed from `g-115-6468` by a worker Body
@@ -218,3 +230,5 @@ At or under 40k nothing changes: the record prints whole.
 - `g-374-85` — the release-history line above; `guard-6100` (a release row is a
   stop-and-read signal), `rb-11593` (a high release count is a diagnosis),
   `rb-3607` (quote characters inside a double-quoted `-c` block)
+- `g-353-13715` — the verification block joins the size line; stored waits are stamped, retired
+  and capped (`core/config/conventions/preconditions.md`)

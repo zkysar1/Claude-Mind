@@ -262,9 +262,13 @@ def main():
 
     # Load the guardrail counter sidecar ONCE (). Fail-open to {} =>
     # embedded reads, i.e. exactly today's behaviour.
+    # Pass the resolved world dir so a --world-dir override (tests) also isolates
+    # the sidecar read; without this, the sidecar read always hits the LIVE world
+    # and a test fixture that sets times_active=100 in guardrails.jsonl is silently
+    # overwritten by the live sidecar value ().
     try:
         from _utilization_store import load_counters as _load_counters
-        _counters = _load_counters("guardrails")
+        _counters = _load_counters("guardrails", world_dir=world)
     except Exception:
         _counters = {}
 

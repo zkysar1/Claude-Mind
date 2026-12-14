@@ -48,6 +48,21 @@ would read as kept. Such a goal is left untouched and counted `unmeasured`, so
 it stays overdue where the starvation checks can see it until the gate is fixed.
 A gate that ran and failed still shelves.
 
+Wake gates (g-378-17277, 2026-12-12): a Body releases a RECURRING goal not-due
+with a stored command_succeeds wait — a probe for an answer or an event, often
+carrying a --safety-after net inside its command. The shelve used to defeat the
+worker's wake: shelving on the wait's first failure stamps lastAchievedAt = now,
+so the goal reads not-due for a full interval even when the wait passes minutes
+later (measured twice on g-370-09: shelved 2026-11-29 and 2026-12-11 with
+last_shelve_reason precondition:command_succeeds while the wait had passed). A
+command gate that declares `wake: true` says its failure means "still waiting",
+not "stale": the record is left untouched and the goal counted `waiting`, the
+same treatment a closed after_time gate gets. A `wake_after` field (an ISO time)
+is the safety net: once it has passed, the wake is no longer pending and the
+shelve re-arms, so a wake that never gets its answer still resets the clock
+eventually. Unmarked command gates keep the shelve behavior — the sweep's
+contract is unchanged.
+
 Usage:
     py core/scripts/recurring-precondition-sweep.py [--dry-run]
 
@@ -91,6 +106,40 @@ from predicate import evaluate_all  # noqa: E402
 # unknown-type and evaluator-error paths in `predicate.evaluate`, so the
 # sentinel propagates on every branch.
 FIRE_WHEN_PID = "__fire_when__"
+
+
+def _pending_wake(failed, pcs) -> bool:
+    """True iff a failing command gate is a PENDING WAKE ().
+
+    A command gate carrying `wake: true` is the goal's release mechanism (its
+    probe for an answer or an event, often with a --safety-after net inside the
+    command): a failure means "still waiting", not "stale", and must not reset
+    the clock (module docstring, Wake gates). Resolved by IDENTITY against the
+    failed result, never by list position — evaluate_all may `continue` past
+    predicates carrying `selector_skip` (the FIRE_WHEN_PID comment above).
+
+    A `wake_after` field (ISO time) is the safety net: once it has passed the
+    wake is no longer pending and the shelve re-arms. A time it cannot parse is
+    not a known net: it fails closed (the shelve keeps its behavior). Strict
+    `is True`, not truthiness, so a stray "true" string cannot switch the
+    exemption on (the box_local precedent above).
+    """
+    r = failed[0]
+    if getattr(r, "type", None) != "command_succeeds":
+        return False
+    # Resolved against the goal's pcs list (the fire_when copy carries the
+    # FIRE_WHEN_PID sentinel id, which is exactly r.predicate_id).
+    wake_pc = next((p for p in pcs if p.get("id") == r.predicate_id), None)
+    if wake_pc is None or wake_pc.get("wake") is not True:
+        return False
+    wake_after = wake_pc.get("wake_after")
+    if wake_after is None:
+        return True
+    try:
+        net_dt = datetime.fromisoformat(str(wake_after))
+    except (ValueError, TypeError):
+        return False  # unreadable net: fail closed, shelve as before
+    return datetime.now() < net_dt  # net still ahead: keep waiting
 
 
 def _hours_since(iso_ts: str | None) -> float | None:
@@ -290,6 +339,24 @@ def main() -> int:
                     f"[precondition-sweep] {('DRY-RUN ' if args.dry_run else '')}"
                     f"unmeasured {goal_id} ({source}): precondition "
                     f"{failed[0].predicate_id or failed[0].type} could not launch "
+                    f"({failed[0].reason}); not shelved, clock untouched"
+                )
+                continue
+            # PENDING WAKE GATES (; why: the module docstring, Wake
+            # gates). A failing command gate carrying `wake: true` is the goal's
+            # release mechanism: its failure means the wait is still pending, not
+            # that the goal went stale. Shelving it would stamp lastAchievedAt =
+            # now and make the goal read not-due for a full interval even when
+            # the wait passes minutes later — the shelve DEFEATS the worker's
+            # wake (measured twice on ). Same treatment as a closed
+            # after_time gate: record untouched, counted `waiting`. A `wake_after`
+            # safety net re-arms the shelve once the net time has passed.
+            if _pending_wake(failed, pcs):
+                waiting += 1
+                print(
+                    f"[precondition-sweep] {('DRY-RUN ' if args.dry_run else '')}"
+                    f"waiting {goal_id} ({source}): wake gate "
+                    f"{failed[0].predicate_id or failed[0].type} pending "
                     f"({failed[0].reason}); not shelved, clock untouched"
                 )
                 continue

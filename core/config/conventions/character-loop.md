@@ -39,7 +39,7 @@ One JSON line per call:
 | `goal` | `goal` = {id, title, skill, priority, recurring, source}: the next due goal, plus `sent` = {phrase, at} when an aspire sent for it still has no proof and its wait has ended (section 4), plus `recall_reads_per_hour` = {at_least, at_most} when the goal sets a recall floor (section 7) | runs it, records it |
 | `learn` | one line worth keeping is asked for: `since` = when it was last asked in this run, or when the run began ("The line to keep", below) | keeps one line (section 4) or nothing, runs next again |
 | `woke` | a wake signal broke the wait | answers what was delivered, runs next again |
-| `consolidate` | nothing is due, and some kept lines that cite their body-log entry were never offered: `lines` = up to 5 {id, at, line}, newest first, and `do` = the command. Once a run ("Consolidating", section 4) | keeps for good the ones worth it (`--promote`), or none, runs next again |
+| `consolidate` | nothing is due, and some kept lines whose record carries their body-log entry were never offered: `lines` = up to 5 {id, at, line}, newest first, and `do` = the command. Once a run ("Consolidating", section 4) | keeps for good the ones worth it (`--promote`), or none, runs next again |
 | `wait` | nothing came due within the wait (at most 500 s; `until` = the next due time or null; `held` = each goal its `blocked_by` holds back, with the live goals it waits on, `{}` when none, at most 10 goals in queue order; plus `sent` = [{id, source, phrase, at}] while an aspire waits for its proof, oldest first, section 3's hold) | runs next again |
 | `stop` | `stop-requested` or `stop-loop` is raised | invokes `Skill(aspirations-graceful-stop)` |
 | `idle` | `agent-state` is not `RUNNING`: the agent was stopped, or never started, and a wake-up still held on the session brought the Mind back. No goal is offered and nothing waits | cancels the held wake-up (`ScheduleWakeup` with `stop: true`), then ends the turn |
@@ -361,14 +361,16 @@ guardrails and the conventions is g-391-125 and not this verb, and a lookup made
 `--learn --body-entry`. A `sent`, or a `done` no body entry backs, asks nothing: nothing was
 measured. It is a request in the output, never a gate.
 
-**Consolidating.** When nothing is due, once a run, the `consolidate` row offers the kept lines that
-cite a body-log entry and were never offered before
-(`agents/<id>/session/character-consolidate.json` records what was). The Mind keeps for good the
+**Consolidating.** When nothing is due, once a run, the `consolidate` row offers the kept lines whose
+record carries the body-log entry that measured them (its `body_entry` field) and were never offered
+before (`agents/<id>/session/character-consolidate.json` records what was). The Mind keeps for good the
 ones it would still want weeks from now: `bash core/scripts/character-record.sh --promote <rb-id>
 [<rb-id> ...]` writes each as one node, `lesson-<rb-id>`, under `lived-lessons` (added under
 `execution` the first time) with `tree-add-child-node.sh`, and names each node's file. Only a line
-that cites its entry can be kept for good. What is not chosen stays in the reasoning bank and is not
-offered again. The step costs at most one model step a run and the promote call.
+whose record carries its entry can be kept for good. The text of a line is never asked: a line kept with
+`--not-an-act` is never offered, whatever it ends with, and neither is a line kept before the field
+existed (g-391-98). What is not chosen stays in the reasoning bank and is not offered again. The step
+costs at most one model step a run and the promote call.
 
 The record reads the output of every write as UTF-8: a byte that is no text is replaced, never an
 error, since the write has already landed. A note that starts with `/` reaches the write unchanged.
@@ -441,7 +443,8 @@ closes apart, with how many had no evidence table and how many would block.
 (or `--not-an-act` in place of the entry) names no goal. The rule (g-391-71, from g-391-65): An embodied character writes to its store only from a measurement of its own act: the vessel's body-log goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. The character's encoding loop is the kept line, and a kept line about an act cites the entry that measured it.
 A line about an act is kept only with the entry that measured it: the entry is read as `done` reads one
 and must be a goal entry with origin `mind` (any outcome: done, failed, stuck or unmet is a measurement), and
-its `<logId>:<seq>` is kept at the end of the line, inside the 200 characters (the line is cut before it).
+its `<logId>:<seq>` is kept at the end of the line, inside the 200 characters (the line is cut before it),
+and in the record's `body_entry` field, which is all `consolidate` and `--promote` read (never the text).
 Neither flag, a malformed or unreadable citation, or an entry of another kind or origin is exit 6 (`no-proof`)
 and nothing is written. `--not-an-act` is for a line about how the channel behaves, never about something done,
 and the code cannot check which it is: it checks only that one of the two was said. The line
@@ -450,7 +453,7 @@ the other:
 
 | Store | Write | What it is for |
 |---|---|---|
-| the Mind's reasoning bank | `reasoning-bank-add.sh`: the line as `title` and `content`, `type` success, `category` and tag `kept-line`, `applies_to` any, no source goal, and `environment` when the workspace can say | `--first` shows it (section 5), and a later visit can retrieve it |
+| the Mind's reasoning bank | `reasoning-bank-add.sh`: the line as `title` and `content`, `type` success, `category` and tag `kept-line`, `applies_to` any, no source goal, `body_entry` for a line about an act, and `environment` when the workspace can say | `--first` shows it (section 5), and a later visit can retrieve it |
 | the Mind's journal | `journal-append.sh --goal kept-line --outcome-class deep --summary "<line>" --session <n>`: the day's page, its index, and the view file a host names | what the Mind did that day, and the one thing a host shows of it |
 
 Then one execution-diary line. `environment` is the `environmentKey` of the newest
@@ -468,8 +471,10 @@ reads `reasoning bank (already kept as rb-N), journal`. `journal-append.sh` exit
 skipped and over an index record that did not land, so its output is read too.
 
 A kept line is the Mind's own act and what came of it. A perception's text, what someone said, a
-whisper and a player's or visitor's name never are (`.claude/rules/perception-reaction.md` rules 5
-and 7): the skill says so, and nothing in the code can check it.
+whisper, a note recalled with `body.sh past` or `body.sh log`, and a player's or visitor's name never
+are (`.claude/rules/perception-reaction.md` rules 5 and 7): the skill says so, and nothing in the code
+can check it. What the code does check is the step after: a line is kept for good only on its
+`body_entry` field (g-391-98).
 
 **The note.** Where `bash_cmd` refuses an argument (Windows: a note it would corrupt on the way to
 bash), the `done` write is sent without `--key-finding` and the note stays in the diary line;

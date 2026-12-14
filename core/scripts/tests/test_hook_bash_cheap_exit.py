@@ -39,7 +39,7 @@ HELPER = CORE_SCRIPTS / "_hook_bash_cheap.sh"
 
 def _world() -> str:
     out = subprocess.run(
-        [BASH, "-c", f"source {CORE_SCRIPTS}/_paths.sh && printf %s \"$WORLD_PATH\""],
+        [BASH, "-c", f"source \"{CORE_SCRIPTS.as_posix()}/_paths.sh\" && printf %s \"$WORLD_PATH\""],
         capture_output=True, text=True, cwd=ROOT)
     return out.stdout
 
@@ -72,7 +72,7 @@ def _credential_script() -> str:
     """A script that sources the credential loader: all the xtrace gate reads of the script it is asked to trace."""
     d = _scratch_dir("cheap-exit-cred-")
     (d / "cred-fixture.sh").write_text('#!/usr/bin/env bash\nsource "$(dirname "${BASH_SOURCE[0]}")/_env.sh"\n')
-    return str(d / "cred-fixture.sh")
+    return (d / "cred-fixture.sh").as_posix()  # goes into a command line, where bash strips a native path's backslashes
 
 
 def _hook_world() -> str:
@@ -121,7 +121,7 @@ def _dirty_repo() -> str:
     subprocess.run(git + ["add", "f.txt"], check=True)
     subprocess.run(git + ["commit", "-q", "-m", "x"], check=True)
     (Path(d) / "f.txt").write_text("two\n")
-    return d
+    return Path(d).as_posix()
 
 
 DIRTY = _dirty_repo()
@@ -173,7 +173,7 @@ GATES = {
             # python's \s matches a no-break space; the raw byte is non-ASCII, so only the non-ASCII needle keeps this deny
             ("bash core/scripts/goal-query.sh --id x | py -3 -c \"import sys,json; json.loads(sys.stdin.read() or '[]')\"", True),
         ],
-        [r"\|([[:space:]]|\\[tnr])*(grep|wc|jq|py|python)", "[^[:print:][:space:]]"],
+        [r"\|([[:space:]]|\\[tnr])*(grep|wc|jq|py|python)", "[^ -~[:cntrl:]]"],
     ),
     "git-hook-bypass-gate": (
         CORE_SCRIPTS / "git-hook-bypass-gate.sh",
@@ -628,8 +628,10 @@ def test_store_write_guard_leaves_on_a_realistic_envelope_and_still_denies_past_
     import shlex
 
     def verdict(payload: bytes) -> str:  # shlex, not repr: a needle holds backslashes
-        script = f'source "{HELPER}"; if hook_bash_cannot_fire {" ".join(shlex.quote(n) for n in _bswg_needles())}; then echo LEFT; else echo STAY; fi'
-        return subprocess.run([BASH, "-c", script], input=payload, capture_output=True).stdout.decode().split()[0]
+        # A script file, not -c: the Windows command line drops backslashes from a needle before bash reads it.
+        script = _scratch_dir("cheap-exit-verdict-") / "verdict.sh"
+        script.write_bytes(f'source "{HELPER}"; if hook_bash_cannot_fire {" ".join(shlex.quote(n) for n in _bswg_needles())}; then echo LEFT; else echo STAY; fi\n'.encode())
+        return subprocess.run([BASH, script.as_posix()], input=payload, capture_output=True).stdout.decode().split()[0]
 
     ok = json.dumps({**env, "cwd": NEUTRAL_CWD, "tool_input": {"command": "ls -la"}}).encode()
     assert verdict(ok) == "LEFT", "an ordinary call must leave"

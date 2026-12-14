@@ -360,3 +360,101 @@ def test_rejects_whole_match_never_emits_a_truncated_stub():
                      "agents/alpha/temp/alerts/",
                      "agents/alpha/temp/flywheel-"):
             assert stub not in cited, f"truncated stub emitted: {stub}"
+
+
+
+# ── a node that cannot be read never yields a partial answer () ──
+#
+# On a Windows box with long-path support off, 120 of 3,284 knowledge-tree nodes
+# failed to open and 10 more were never listed. The scan skipped them without a
+# word and still counted them as scanned, so --cited-paths printed a partial set
+# with rc 0, and every consumer exempts temp paths by membership in that set.
+
+def _run_with_unreadable(world: Path, meta: Path, args, name: str):
+    """Run the CLI with one node unreadable: Path.read_text raises for `name`, the
+    way a node over 260 characters failed on that box."""
+    code = (
+        "import pathlib, runpy, sys\n"
+        "_read = pathlib.Path.read_text\n"
+        "def _fail(self, *a, **k):\n"
+        f"    if self.name == {name!r}:\n"
+        "        raise FileNotFoundError(2, 'No such file or directory', str(self))\n"
+        "    return _read(self, *a, **k)\n"
+        "pathlib.Path.read_text = _fail\n"
+        f"sys.argv = [{str(SCRIPT)!r}, *{list(args)!r}]\n"
+        f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+    )
+    env = os.environ.copy()
+    env["MIND_WORLD"] = str(world)
+    env["MIND_META"] = str(meta)
+    env["STORAGE_BACKEND"] = "local"
+    env.pop("VERIFY_LEARNING_DRIFT_HARD_GATE", None)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          encoding="utf-8", env=env)
+
+
+def test_cited_paths_refuses_a_partial_set_when_a_node_is_unreadable():
+    """THE FAIL-LOUD PIN. A path whose only citation sits in an unreadable node
+    would drop out of the list and read as "not cited", so the list must not be
+    printed at all: rc 2, empty stdout, and stderr names the node."""
+    with tempfile.TemporaryDirectory(prefix="tcr_unread_") as d:
+        tmp = Path(d)
+        meta = tmp / "meta"
+        meta.mkdir()
+        world = _mkworld(tmp, tree_cites=["agents/alpha/temp/a.md",
+                                          "agents/bravo/temp/only-here.md"])
+        # Positive control: with every node readable, node-1's citation is listed.
+        assert "agents/bravo/temp/only-here.md" in _cited_paths(world, meta)
+        r = _run_with_unreadable(world, meta, ["--cited-paths"], "node-1.md")
+        assert r.returncode == 2, (r.returncode, r.stdout, r.stderr)
+        assert r.stdout == "", f"a partial cited set was printed: {r.stdout!r}"
+        assert "node-1.md" in r.stderr and "could not be read" in r.stderr, r.stderr
+
+
+def test_unreadable_node_holds_the_baseline_and_is_not_counted_as_read():
+    """A node that cannot be read drops the count exactly as a cleanup does, so it
+    must HOLD the baseline the way a vanished store does. It must not count as
+    scanned either (it did, which also blinded the units_scanned guard), and the
+    run must say so on stderr whatever the verdict."""
+    with tempfile.TemporaryDirectory(prefix="tcr_unread_hold_") as d:
+        tmp = Path(d)
+        meta = tmp / "meta"
+        meta.mkdir()
+        world = _mkworld(tmp, tree_cites=["agents/alpha/temp/a.md",
+                                          "agents/bravo/temp/b.md"])
+        seeded = _run(world, meta)
+        assert seeded["baseline"] == 2, seeded
+        assert seeded["current"]["units_scanned"] == 5, seeded  # 2 nodes + 3 store rows
+        r = _run_with_unreadable(world, meta, ["--json"], "node-1.md")
+        assert r.returncode == 0, r.stderr
+        out = json.loads(r.stdout)
+        assert out["verdict"] == "skipped", out
+        assert out["baseline"] == 2, "baseline must be HELD, not lowered to 1"
+        assert "knowledge-tree" in out["message"], out
+        assert out["current"]["units_scanned"] == 4, out
+        assert [u.split(":")[0] for u in out["current"]["tree_unreadable"]] == ["node-1.md"], out
+        assert "could not be read" in r.stderr, r.stderr
+
+
+def test_a_node_whose_path_is_over_260_characters_is_listed_and_read():
+    """The defect's own shape. It bites only on Windows with long-path support
+    off, where the old scan skipped this node in silence; off Windows, or with
+    long paths on, it passes on either version."""
+    import shutil
+    sys.path.insert(0, str(SCRIPT.parent))
+    from _long_path import long_path
+    with tempfile.TemporaryDirectory(prefix="tcr_long_", ignore_cleanup_errors=True) as d:
+        tmp = Path(d)
+        meta = tmp / "meta"
+        meta.mkdir()
+        world = _mkworld(tmp, rb_cites=["agents/zeta/temp/z.md"])
+        deep = world.joinpath("knowledge", "tree", *(["d" * 40] * 6))
+        node = deep / "deep-node.md"
+        assert len(str(node)) > 260, len(str(node))
+        try:
+            os.makedirs(long_path(deep, force=True))
+            long_path(node, force=True).write_text(
+                "# Deep\n\nEvidence: agents/alpha/temp/deep.md\n", encoding="utf-8")
+            assert "agents/alpha/temp/deep.md" in _cited_paths(world, meta)
+        finally:
+            shutil.rmtree(long_path(world, force=True), ignore_errors=True)

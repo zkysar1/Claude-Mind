@@ -29,11 +29,12 @@
 # : leave before _paths.sh when the raw payload holds none of main()'s own fast-filter words
 # (mkdir touch tee cp mv sed install dd) and no redirect (a space or an escaped newline/tab/return before >),
 # and no non-ASCII byte (Python's \s matches Unicode space; bash's does not). A superset, so a deny is never
-# skipped; see _hook_bash_cheap.sh.
+# skipped; see _hook_bash_cheap.sh. The non-ASCII class is an ASCII range because MSYS classes bytes from 0x80 up
+# by Latin-1, so [^[:print:][:space:]] missed é and a no-break space on Windows (, as ).
 if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire \
     'mkdir|touch|tee|cp|mv|sed|install|dd' \
     '[[:space:]]>|\\[nrt]>' \
-    '[^[:print:][:space:]]'; then exit 0; fi
+    '[^ -~[:cntrl:]]'; then exit 0; fi
 # : ask the daemon first (5 s). Only its silent pass is taken; a refusal, an advisory, a decline or any
 # failure runs the body below on the same stdin. GATES_DAEMON_ENABLED=0 turns this off. Contract: _hook_eval.sh.
 if [ "${GATES_DAEMON_ENABLED:-1}" != 0 ]; then

@@ -231,6 +231,18 @@ def should_encode(rel: str, env_id: Optional[str], env: Optional[dict] = None,
     return env_enabled(env_id, env) and rel_allowlisted(rel, allowlist)
 
 
+# Keys whose own content is a gzip/tar archive. The writer never encodes one
+# (DEFAULT_ALLOWLIST holds no such name), so a body with gzip magic under one
+# of these keys and no gzip claim in its headers is the archive itself, not an
+# encoded store. A claim in the headers still decodes, so an object the codec
+# DID write under such a name round-trips.
+ARCHIVE_SUFFIXES = (".gz", ".tgz")
+
+
+def is_archive_key(key: str) -> bool:
+    return (key or "").lower().endswith(ARCHIVE_SUFFIXES)
+
+
 def is_gzip(body: bytes) -> bool:
     return bool(body) and body[:2] == GZIP_MAGIC
 
@@ -251,15 +263,20 @@ def decode(body: bytes, *, content_encoding: Optional[str] = None,
     """Return the plaintext for a stored body.
 
     - gzip magic present -> gunzip (regardless of headers; headers may be
-      absent on an object a foreign writer copied without metadata).
+      absent on an object a foreign writer copied without metadata) EXCEPT
+      a key that names an archive file (see ARCHIVE_SUFFIXES) with no gzip
+      claim in its headers: that is a plain-stored archive whose own bytes
+      ARE gzip, and it comes back as stored (g-378-17340).
     - no magic and no gzip claim -> the body is plain; return as-is.
     - no magic but headers CLAIM gzip -> CodecError (corrupt/partial object).
     """
-    if is_gzip(body):
-        return gzip.decompress(body)
     claims = (content_encoding or "").strip().lower() == CONTENT_ENCODING_GZIP
     if not claims and metadata:
         claims = (metadata.get(META_CODEC) or "").strip().lower() == CONTENT_ENCODING_GZIP
+    if is_gzip(body):
+        if not claims and is_archive_key(key):
+            return body
+        return gzip.decompress(body)
     if claims:
         raise CodecError(
             f"object {key or '<unknown key>'} claims Content-Encoding gzip but "

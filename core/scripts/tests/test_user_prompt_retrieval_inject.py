@@ -20,6 +20,22 @@ from _runtime_bash import bash_cmd  # noqa: E402  guard-580: never bare "bash"
 
 SCRIPT = Path(__file__).resolve().parent.parent / "user-prompt-retrieval-inject.sh"
 
+# bash-agent-inject exports these into Bash tool calls only, never into a UserPromptSubmit hook
+# (guard-1742); a run that inherits them tests a shape the host never produces.
+_INJECTED_ENV = ("MIND_AGENT", "MIND_SID", "BODY_ROLE", "BODY_WM_PATH", "MIND_GOAL_ID")
+
+
+def _payload(prompt, sid="s1", **extra):
+    """A UserPromptSubmit input in the shape the host delivers: the common fields plus the typed text
+    as `prompt` (hooks reference, "UserPromptSubmit input", https://code.claude.com/docs/en/hooks). The
+    key set is the one read from a live claude 2.1.341 session in g-378-18174; the key this hook read
+    before then, `user_input`, is not in it."""
+    doc = {"session_id": sid, "prompt_id": "00000000-0000-4000-8000-000000000000",
+           "transcript_path": "/tmp/x.jsonl", "cwd": "/tmp", "permission_mode": "default",
+           "hook_event_name": "UserPromptSubmit", "prompt": prompt}
+    doc.update(extra)
+    return doc
+
 
 def _run(payload):
     r = subprocess.run(bash_cmd(SCRIPT),
@@ -30,31 +46,30 @@ def _run(payload):
 
 
 def test_short_prompt_is_silent():
-    r = _run({"session_id": "s1", "user_input": "ok thanks"})
+    r = _run(_payload("ok thanks"))
     assert r.stdout.strip() == ""
     assert r.returncode == 0
 
 
 def test_ack_prompt_is_silent():
-    r = _run({"session_id": "s1", "user_input": "sounds good, go ahead and do it!"})
+    r = _run(_payload("sounds good, go ahead and do it!"))
     assert r.stdout.strip() == ""
 
 
 def test_slash_command_is_silent():
-    r = _run({"session_id": "s1", "user_input": "/encode-session please run this now"})
+    r = _run(_payload("/encode-session please run this now"))
     assert r.stdout.strip() == ""
 
 
 def test_expansion_typed_prompt_is_silent():
-    r = _run({"session_id": "s1", "expansion_type": "slash_command",
-              "command_name": "start",
-              "user_input": "a long enough prompt that would otherwise pass the length gate"})
+    r = _run(_payload("a long enough prompt that would otherwise pass the length gate",
+                      expansion_type="slash_command", command_name="start"))
     assert r.stdout.strip() == ""
 
 
 def test_unresolvable_binding_is_silent():
-    r = _run({"session_id": "no-such-sid-anywhere-000",
-              "user_input": "a substantive question about the architecture of the retrieval system"})
+    r = _run(_payload("a substantive question about the architecture of the retrieval system",
+                      sid="no-such-sid-anywhere-000"))
     assert r.stdout.strip() == ""
     assert r.returncode == 0
 
@@ -74,8 +89,7 @@ def test_wakeup_sentinel_is_silent():
     """Loop-continuation sentinels are machine re-entry prompts, not questions
     (schedule-wakeup-correctness.md). Without this skip every deadman wakeup
     burned a junk retrieval (measured 2026-08-21)."""
-    r = _run({"session_id": "s1",
-              "user_input": "<<autonomous-loop-dynamic>> resume the loop iteration"})
+    r = _run(_payload("<<autonomous-loop-dynamic>> resume the loop iteration"))
     assert r.stdout.strip() == ""
 
 
@@ -93,7 +107,7 @@ def _binding_tree(tmp_path, sid, binding_mode, file_mode):
         encoding="utf-8")
     (adir / "session" / "agent-mode").write_text(file_mode + "\n",
                                                 encoding="utf-8")
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in _INJECTED_ENV}
     env["MIND_PROMPT_HOOK_ROOT"] = str(tmp_path)
     env["MIND_PROMPT_HOOK_DRYRUN"] = "1"
     return env
@@ -102,9 +116,8 @@ def _binding_tree(tmp_path, sid, binding_mode, file_mode):
 def _run_env(sid, env):
     r = subprocess.run(
         bash_cmd(SCRIPT),
-        input=json.dumps({"session_id": sid,
-                          "user_input": "a substantive domain question long "
-                                        "enough to pass every text gate"}),
+        input=json.dumps(_payload("a substantive domain question long "
+                                  "enough to pass every text gate", sid=sid)),
         capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode != 2, "exit 2 on UserPromptSubmit erases the user's prompt"
     return r
@@ -153,6 +166,19 @@ def test_agent_file_fallback_gates_bindingless_autonomous(tmp_path):
     assert _owner_prompt_notice(r)
 
 
+def test_the_pre_fix_user_input_key_is_still_heard(tmp_path):
+    """The key this hook read before . The host sends `prompt`, not this; a caller that
+    still sends it must be heard, not silenced (`user_input` alone on stdin, no `prompt`)."""
+    sid = "hook-test-sid-0006"
+    env = _binding_tree(tmp_path, sid, "autonomous", "autonomous")
+    legacy = {"session_id": sid,
+              "user_input": "a substantive domain question long enough to pass every text gate"}
+    r = subprocess.run(bash_cmd(SCRIPT), input=json.dumps(legacy), capture_output=True,
+                       text=True, timeout=60, env=env)
+    assert r.returncode != 2, "exit 2 on UserPromptSubmit erases the user's prompt"
+    assert _owner_prompt_notice(r)
+
+
 def test_an_owner_message_in_a_loop_session_is_recorded_for_a_prompt_cite(tmp_path):
     """P7 review B3 (2026-12-01): what the owner types into a session that runs the loop is
     recorded in that session's own log, and the notice names the record it wrote, so a goal
@@ -170,9 +196,8 @@ def test_an_owner_message_in_a_loop_session_is_recorded_for_a_prompt_cite(tmp_pa
     assert json.loads(_run_env(sid2, env2).stdout)["dryrun"] is True
     assert not (tmp_path / "agents" / "tau" / "sessions" / sid2 / "owner-prompts.jsonl").exists()
     # a perception frame is the vessel reporting, never the owner: no record, no notice
-    r = subprocess.run(bash_cmd(SCRIPT), input=json.dumps({
-        "session_id": sid,
-        "user_input": "[perception — from your vessel, not from a person] envelope=e1 the world moved"}),
+    r = subprocess.run(bash_cmd(SCRIPT), input=json.dumps(_payload(
+        "[perception — from your vessel, not from a person] envelope=e1 the world moved", sid=sid)),
         capture_output=True, text=True, timeout=60, env=env)
     assert r.returncode != 2 and r.stdout.strip() == ""
     assert len(log.read_text(encoding="utf-8").splitlines()) == 1

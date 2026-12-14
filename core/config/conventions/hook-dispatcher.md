@@ -134,7 +134,8 @@ Same shape as `settings.json`'s `hooks` object plus a schema marker, read from
   run long, and any name nobody has met, still ticks at its start
   (g-375-80, g-115-13874). Name every spelling in an exclusion: the sequential
   reading selects a hook when ANY spelling of the tool passes the pattern, so
-  `^(?!Bash$)` would still select it for the alias `bash`.
+  `^(?!Bash$)` would still select it for the alias `bash`. Both presence-tick
+  blocks also carry a 60 s `min_interval_s` (Throttle, below).
 - A command is `bash $CLAUDE_PROJECT_DIR/<path> [simple args]`. Claude Code runs
   the string through a shell; the Zak-Code harness substitutes
   `$CLAUDE_PROJECT_DIR` textually and splits it into argv. Only this shape runs
@@ -246,6 +247,39 @@ same words in an edit's body are not a path.
 - Not yet declared, each needing its own proof that the gate does nothing for the path:
   `pre-edit-context-gate.sh` and `retrieval-floor-gate.sh` (a bash `_in_scope_hint` each),
   `tree-growth-gate.sh` (a raw-text `case` on the payload), and the wrappers that start python at once.
+
+### Throttle: a silent recorder at most once per interval
+
+A hook entry may carry `"min_interval_s"`: the dispatcher then starts that child at most once per that
+many seconds for one session and one tool event (`hook_dispatch.throttled`, 2026-12-13). The stamp is
+`core/logs/hook-throttle/<session>.<event>.<script>.<hash of the command>`. A call inside the window does
+not start the child; any other call touches the stamp first and then starts it, so a slow or failing child
+cannot re-fire on every call. One session never holds back another, and the two events keep separate
+windows.
+
+- Which hooks. `presence-tick.sh`, on both of its blocks, at 60 s. It is a recorder and never answers, so
+  leaving a start out changes no decision. What changes: its presence record (`world/presence/<agent>.jsonl`)
+  is written at most once a minute per session instead of once per call. A grep of core, .claude, mind_api
+  and the world scripts (2026-12-13) found no script that decides anything on that file: `presence-read.sh`
+  has no caller, and `liveness_check.py` leaves it out on purpose. Its liveness tick goes through
+  `_shared_tick.maybe_tick`, which ticks at most once per `SHARED_HEARTBEAT_INTERVAL_S` (600 s) anyway, so
+  a tick can come at most one window late. The tightest reader of a Body's carrier, `gates/body_hold.py`,
+  allows 100 minutes.
+- Why. On the Windows desktop under load (2026-12-13: CPU at 100%, one bash start 1.7 to 2.9 s), this hook
+  ran out of its 5 s timeout 22,012 times in one day, 72% of them after a call. Replayed over the 14,045
+  presence records kept on that box, a 60 s window per session leaves out 83% of the PostToolUse starts
+  and 74% of the PreToolUse ones (30 s: 74% and 62%; 300 s: 95% and 91%).
+- What it will not decide. No window (absent, or not a positive finite number); a child that declares
+  `needles` or `path_needles`, since a gate is judged on every call and the key is ignored there; no
+  session id, or one that is not a plain name; no `core/logs` folder; a stamp it cannot read or write.
+  The child then runs. A stamp dated in the future (the clock stepped back) is re-anchored and the child
+  runs (guard-1529@ayoai-mind).
+- Only for a child whose answer is always silent. A gate behind a window would let every call inside the
+  window through unjudged.
+- A stamp no call has touched for a day is removed when the next new stamp is made, so the folder holds
+  about a day of sessions.
+- Reading the effect. Presence records about a minute apart in a busy session are this window, not a slow
+  writer (guard-4146@ayoai-mind). `test_hook_dispatch_throttle.py` pins the behaviour.
 
 ## Reading the hook list
 

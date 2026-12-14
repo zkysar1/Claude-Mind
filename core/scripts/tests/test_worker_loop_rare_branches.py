@@ -86,6 +86,25 @@ def test_the_park_prompt_has_one_home_and_it_is_the_skill():
     assert "ScheduleWakeup(prompt=<THE PARK PROMPT, in the skill's Phase 0.5>," in CONV
 
 
+def test_the_dirty_defer_branch_splits_shared_store_paths_from_clear_leftovers():
+    """: worker-own-merge.sh clear-leftovers REFUSES the whole call on any
+    agents/* or .mind-data/* path (_is_shared_store_path: 'escalate it, never clear it')
+    and clears NOTHING, so the dirty-defer branch must route shared-store leftovers to
+    the pathspec-limited commit remedy (msg-20261212-185724-zeta-1586 route) and scope
+    clear-leftovers to non-store paths only."""
+    lines = CONV.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "Split it by class" in ln)
+    end = next(i for i, ln in enumerate(lines) if i > start and ln.strip().startswith("IF not resolved above"))
+    block = "\n".join(lines[start:end])
+    assert "SHARED STORES" in block, block
+    # The shared-store route: commit exactly those paths, then start again.
+    assert "commit exactly those paths, then run start again" in block, block
+    # clear-leftovers is scoped to non-store paths, not "those paths" wholesale.
+    assert "clear-leftovers <those non-store paths>" in block, block
+    # The old all-paths instruction is gone (mutation: reverting to it reddens this).
+    assert "clear-leftovers <those paths>" not in block, block
+
+
 def test_no_moved_text_is_left_behind_in_the_skill():
     for moved in ("worker-own-merge.sh start", "body-manifest.py park --sid", "rejoin-wait",
                   "--path worker-body-parked", "--path worker-park-expired",

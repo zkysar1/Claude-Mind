@@ -375,7 +375,14 @@ fi
 # means the same thing on both sides. --prune removes refs whose body has been
 # retired upstream; without it a closed body's ref lingers locally forever and
 # reads as outstanding work.
-if [ "$DO_FETCH" = 1 ]; then
+if [ "$DO_FETCH" = 1 ] && [ -n "$PORT_REF" ] && [[ "$PORT_REF" == refs/workers/* ]]; then
+  # --port reads ONE ref: refresh just it, not all of them (: the all-refs pass was measured at 445 s for 45 refs,
+  # the --port call after it at 8 s). On failure, refuse and print the exact one-ref command to run by hand.
+  if ! git -C "$REPO" fetch origin "+$PORT_REF:$PORT_REF" >/dev/null 2>&1; then
+    log "REFUSED: the one-ref refresh of $PORT_REF FAILED, so its local copy may lag origin. Refresh it by hand, then re-run with --no-fetch: git -C $REPO fetch origin +$PORT_REF:$PORT_REF" >&2
+    exit 1
+  fi
+elif [ "$DO_FETCH" = 1 ]; then
   if ! git -C "$REPO" fetch --prune origin "+refs/workers/*:refs/workers/*" >/dev/null 2>&1; then
     log "fetch of refs/workers/* FAILED — cannot report on carrier refs" >&2
     exit 1

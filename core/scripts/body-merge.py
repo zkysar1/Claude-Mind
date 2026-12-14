@@ -812,6 +812,9 @@ def _flush_staged_merges(state_dir: Path, reducer_wm_path: Path, summary: dict,
     raises does so before any tombstone, so the batch stays staged and a later drain
     delivers it.
     """
+    # : flush-phase timing (merge + persist).
+    t_flush_start = _monotonic()
+    t_merge = 0.0
     if pending_merges:
         # : the read AND the write happen inside ONE lock hold, and
         # the read is taken fresh HERE rather than before the loop -- the loop
@@ -836,9 +839,11 @@ def _flush_staged_merges(state_dir: Path, reducer_wm_path: Path, summary: dict,
 
         with wm.wm_lock_for(reducer_wm_path):
             reducer_wm = _read_yaml(reducer_wm_path)
+            t_merge_start = _monotonic()
             for _body_wm, _baseline_wm in pending_merges:
                 reducer_wm = merge_wm(reducer_wm, _body_wm, _baseline_wm,
                                       archive_victim=_archive_victim)
+            t_merge = _monotonic() - t_merge_start
             _write_yaml_atomic(reducer_wm_path, reducer_wm)
         _archived = _drain_capture_eviction_journal(_journal, state_dir.parent)
         summary.setdefault("capture_eviction_archive", []).append(_archived)
@@ -854,6 +859,11 @@ def _flush_staged_merges(state_dir: Path, reducer_wm_path: Path, summary: dict,
     for unit_key, files in merged_files:
         _mark_consumed(backend, world_staged, unit_key)
         _delete_staged(backend, *files)
+    # : accumulate this batch's merge and flush seconds.
+    _timing = summary.setdefault("timing", {"read": 0.0, "parse": 0.0, "merge": 0.0,
+                                            "flush": 0.0, "consume": 0.0})
+    _timing["merge"] += t_merge
+    _timing["flush"] += _monotonic() - t_flush_start
     pending_merges.clear()
     merged_files.clear()
 
@@ -1017,6 +1027,10 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
             remaining = sum(
                 1 for n in names[idx:] if n[: -len("-wm.yaml")] not in tombstoned)
             break
+        # : per-unit timing for this iteration.
+        t_unit_start = _monotonic()
+        t_read = 0.0
+        t_parse = 0.0
         summary["scanned"] += 1
         # Guard 0: a tombstoned unit is left exactly where it is (docstring).
         if unit_key in tombstoned:
@@ -1040,16 +1054,20 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
             if shadowed_triple is not None:
                 _delete_staged(backend, *shadowed_triple)
             continue
+        t_read_start = _monotonic()
         body_bytes, transient = _read_staged_bytes(backend, staged_path)
+        t_read = _monotonic() - t_read_start
         if transient:
             summary["staged_deferred"].append(unit_key)
             continue
         body_wm = None
         if body_bytes is not None:
+            t_parse_start = _monotonic()
             try:
                 body_wm = _safe_load(body_bytes) or {}
             except yaml.YAMLError:
                 body_wm = None
+            t_parse = _monotonic() - t_parse_start
         if isinstance(body_wm, dict) and body_wm:
             # Guard 2: staged WM unchanged from the fork baseline -> no-op.
             baseline_hash = _read_staged_text(backend, hash_path)
@@ -1092,6 +1110,13 @@ def _consume_staged(state_dir: Path, reducer_wm_path: Path, summary: dict,
             _delete_staged(backend, staged_path, hash_path, baseline_path)
             if shadowed_triple is not None:
                 _delete_staged(backend, *shadowed_triple)
+        # : accumulate per-unit timing (read, parse, consume).
+        t_unit_elapsed = _monotonic() - t_unit_start
+        _timing = summary.setdefault("timing", {"read": 0.0, "parse": 0.0, "merge": 0.0,
+                                                "flush": 0.0, "consume": 0.0})
+        _timing["read"] += t_read
+        _timing["parse"] += t_parse
+        _timing["consume"] += t_unit_elapsed
         # : a full batch is finalized NOW (persist -> tombstone -> delete),
         # not after the whole loop, so a run killed partway keeps every finished batch.
         if len(pending_merges) >= _STAGED_FLUSH_EVERY:
@@ -1211,6 +1236,8 @@ def generalize_down(agent: str, project_root: Path | None = None,
         "staged_remaining": 0,  # : untombstoned staged units a budget stop left for the next run
         "merged_goal_ids": [],  # : completed goals that arrived from a Body
         "passes": 0,
+        # : per-phase seconds for the staged drain (read, parse, merge, flush, consume).
+        "timing": {"read": 0.0, "parse": 0.0, "merge": 0.0, "flush": 0.0, "consume": 0.0},
     }
     # : this gate used to read `if not sessions_root.is_dir()` — a
     # purely LOCAL probe that short-circuited the entire sessions-pass on any
@@ -1342,12 +1369,21 @@ def main(argv=None) -> int:
             if args.output == "json":
                 print(json.dumps(summary))
             else:
+                timing = summary.get("timing", {})
                 print(
                     f"generalize-down {args.agent}: "
                     f"{len(summary['merged'])} merged, {len(summary['noop'])} noop, "
                     f"{len(summary['skipped'])} skipped (scanned {summary['scanned']})"
                     + (f", {summary['staged_remaining']} staged remaining"
                        if summary["staged_remaining"] else "")
+                    + (f" | timing: read {timing.get('read', 0.0):.2f}s, "
+                       f"parse {timing.get('parse', 0.0):.2f}s, "
+                       f"merge {timing.get('merge', 0.0):.2f}s, "
+                       f"flush {timing.get('flush', 0.0):.2f}s, "
+                       f"consume {timing.get('consume', 0.0):.2f}s"
+                       if timing.get("read", 0) or timing.get("parse", 0)
+                       or timing.get("merge", 0) or timing.get("flush", 0)
+                       or timing.get("consume", 0) else "")
                 )
     except (ValueError, FileNotFoundError) as e:
         print(f"body-merge: {e}", file=sys.stderr)

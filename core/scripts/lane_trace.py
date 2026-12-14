@@ -93,6 +93,9 @@ HELD_RC = 10                  # the claim wrapper refuses on this code alone: a 
 DECLINE_WINDOW_H = 24         # the window in which a second pass-over of one goal is a repeat ()
 REPEAT_REF = "g-391-46"
 REDERIVED_LABEL = "PREMISE RE-DERIVED (guard-4942): "
+# bravo-1877 item 2 (): a repeat pass-over premise must NAME the goal passed over and carry a
+# Z clock of the re-measurement; the PRESENCE of --rederived alone does not satisfy the rule.
+ZCLOCK_RE = re.compile(r"\b\d{1,2}:\d{2}Z\b")
 # The grammar goal-field-append.py writes: every note block ends with a line [appended:<marker>] (goal-note-tail.py reads it too).
 NOTE_MARKER_RE = re.compile(r"^\[appended:([^\]\n]+)\]\s*$", re.M)
 # The two lines compose() prints for a passed-over lane goal. The title is clipped text that may hold quotes and brackets,
@@ -386,6 +389,18 @@ def note_line(g, now):
             % (g["modified"], max(0, int((now - changed).total_seconds() // 60))) if changed
             else "record last modified unknown")
     return "    newest note: %s; %s" % (note, when)
+
+
+def rederived_gaps(rederived, goal_id):
+    """-> list of missing parts of a repeat pass-over premise (bravo-1877 item 2, ): the text must NAME
+    the goal that was passed over and carry a Z clock of the re-measurement; the PRESENCE of --rederived alone
+    does not satisfy the rule. An empty text is the absent-premise case (the caller refuses on that separately)."""
+    gaps = []
+    if goal_id and goal_id not in rederived:
+        gaps.append("the passed-over goal id (%s)" % goal_id)
+    if not ZCLOCK_RE.search(rederived):
+        gaps.append("a Z clock (HH:MMZ) of when the premise was re-measured")
+    return gaps
 
 
 def repeat_lines(g, prior, agent, rederived, note):
@@ -727,7 +742,8 @@ def run_trace(args, agent, run, now, out=print, err=None):
            "declined": declined, "prior": prior, "repeat_note": repeat_note, "rederived": rederived}
     body, tags = compose(ctx)
     missing = [flag for flag, val in (("--verdict", ctx["verdict_text"]), ("--eligible", eligible), ("--why", why)) if not val]
-    if prior and not rederived:
+    rederived_gaps_out = rederived_gaps(rederived, declined["id"]) if prior and rederived else []
+    if prior and (not rederived or rederived_gaps_out):
         missing.append("--rederived")
     why_not = ("no strategic_focus lane is named" if not lanes else "%s is inside the boosted lanes" % args.goal)
     if args.dry_run:
@@ -747,11 +763,18 @@ def run_trace(args, agent, run, now, out=print, err=None):
             err("[lane-trace] REFUSED: the rule asks the post to name the verdict, the eligible count and the reason; "
                 "missing: %s (run with --dry-run to read the rest first)" % ", ".join(base))
         if "--rederived" in missing:
+            if not rederived:
+                gap_txt = "the premise is absent entirely"
+            else:
+                gap_txt = "the premise is present but missing: %s" % "; ".join(rederived_gaps_out)
             err("[lane-trace] REFUSED: %s is the scorer's top unclaimed lane goal and this trace would be its pass-over "
                 "number %d by %s in the last %d h. A repeat names the premise re-derived (guard-4942): what the goal's "
-                "newest note says now and what was re-measured since (%s). Pass --rederived \"<premise>\", then take the "
-                "goal, split off its zero-mutation half (rb-10835) or route it with a note (goal-field-append.sh)."
-                % (declined["id"], len(prior) + 1, agent, DECLINE_WINDOW_H, note_line(declined, now).strip()))
+                "newest note says now and what was re-measured since (%s). The premise must also NAME the goal passed "
+                "over and carry a Z clock of the re-measurement (bravo-1877 item 2): %s. Pass --rederived "
+                "\"<premise naming %s and a HH:MMZ clock>\", then take the goal, split off its zero-mutation half "
+                "(rb-10835) or route it with a note (goal-field-append.sh)."
+                % (declined["id"], len(prior) + 1, agent, DECLINE_WINDOW_H, note_line(declined, now).strip(),
+                   gap_txt, declined["id"]))
         return 2
     if not outside and not args.allow_in_lane:
         err("[lane-trace] REFUSED: %s, so no trace is owed (--allow-in-lane posts one anyway)" % why_not)

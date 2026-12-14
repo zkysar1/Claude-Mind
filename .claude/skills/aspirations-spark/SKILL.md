@@ -158,8 +158,13 @@ ELSE:
               (a defect to fix, a follow-up, a capability gap, a dependency):
             Run the sq-013 work_discovery handler (below, "Work Discovery Spark
             Handler") over entry.observation with `discovered_by = gid(entry)`
-            and the SOURCE goal's aspiration as the default target — NOT the
-            goal the reducer is closing. Dedup FIRST on BOTH axes. PHRASING
+            and the SOURCE goal's aspiration as the default target ONLY when the
+            work serves that aspiration's declared outcome; a framework-mechanism
+            defect found while building a product outcome does not, so take
+            handler step 2b and file it under the aspiration that owns the
+            mechanism, never into a proving lane whose score lift it would then
+            ride (g-378-18444) — NOT the goal the reducer is closing. Dedup
+            FIRST on BOTH axes. PHRASING
             (guard-1204, guard-2228): `--title-contains` on one stem cannot
             find a differently-worded owner — try two distinct token sets, and
             check the source goal's outcome_note for an id it filed OR a fix it

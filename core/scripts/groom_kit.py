@@ -57,6 +57,7 @@ Exit codes: 0 done and read back | 1 usage or plumbing | 2 work remains (resume 
 """
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import subprocess
@@ -622,6 +623,9 @@ def send_with_policy(backend, v, source, dry_run, landed_probe, retries=1, sleep
         rc = r.get("rc")
         if dry_run:
             outcome = "DRY_OK" if rc == 0 else "DRY_RC_%s" % rc
+            if rc == 0:
+                return {"id": v["id"], "verdict": v["verdict"], "outcome": outcome, "vkey": vkey(v),
+                        "attempts": attempts, "at": now_stamp()}
             break
         outcome = outcome_of_rc(rc)
         if outcome:
@@ -800,6 +804,23 @@ def latest_outcomes(sent_rows):
     return out
 
 
+def vkey(v):
+    """A stable key for a normalized verdict: its id plus a content hash of the verdict class and evidence,
+    so a dry run revalidates an id whose verdict was revised, but not one already validated unchanged."""
+    return "%s|%s|%s" % (v["id"], v["verdict"], hashlib.sha256(v["evidence"].encode("utf-8")).hexdigest()[:16])
+
+
+def dry_seen(dry_rows):
+    """The set of verdict keys already validated DRY_OK in an earlier dry run, latest outcome wins."""
+    seen = set()
+    for rec in dry_rows:
+        if rec.get("outcome") == "DRY_OK":
+            k = rec.get("vkey")
+            if k:
+                seen.add(k)
+    return seen
+
+
 def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
     backend = backend or RealBackend()
     manifest = load_manifest(args.manifest)
@@ -816,9 +837,20 @@ def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
     landed = {r.get("goal_id") for _, r in pooled}
     history = latest_outcomes(read_jsonl(out / "sent.jsonl")[0])
     todo, held, skipped = plan_apply(verdicts, landed, history, args.resend_unknown, args.dry_run)
-    print("apply%s: %d verdicts; %d already have a ledger row since %s (skipped); %d held UNKNOWN; %d to send; "
-          "ledger read %s" % (" --dry-run" if args.dry_run else "", len(verdicts), len(skipped), since, len(held), len(todo),
-                              ", ".join("%s %d rows %d bytes" % (s["store"], s["rows"], s["bytes"]) for s in stores)))
+    already_validated = set()
+    if args.dry_run:
+        dry_seen_keys = dry_seen(read_jsonl(sent_file)[0])
+        remaining = []
+        for v in todo:
+            if vkey(v) in dry_seen_keys:
+                already_validated.add(v["id"])
+            else:
+                remaining.append(v)
+        todo = remaining
+    print("apply%s: %d verdicts; %d already have a ledger row since %s (skipped); %d already validated (skipped); "
+          "%d held UNKNOWN; %d to send; ledger read %s" % (
+              " --dry-run" if args.dry_run else "", len(verdicts), len(skipped), since, len(already_validated),
+              len(held), len(todo), ", ".join("%s %d rows %d bytes" % (s["store"], s["rows"], s["bytes"]) for s in stores)))
     probe = lambda gid: probe_landed(backend, since, agent, gid)
     deadline, sends, results = clock() + args.deadline_seconds, 0, []
     for v in todo:
@@ -954,6 +986,7 @@ def build_parser():
     rb.add_argument("--manifest", required=True)
     rb.add_argument("--verdicts")
     rb.add_argument("--since")
+    rb.add_argument("--partial", action="store_true", help="a deliberate subset of the bite")
     rb.add_argument("--no-goal-read", action="store_true", help="skip the per-goal status read for non-keep verdicts")
     sub.add_parser("selftest", help="run the must-fail controls")
     return p

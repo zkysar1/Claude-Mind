@@ -90,8 +90,11 @@ your next goal.
   A line about an act cites the body-log goal entry that measured it:
   `bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"`. A line
   that is not about an act says `--not-an-act` in its place. With neither, nothing is kept (exit 6).
-  Never the text of a perception, never what someone said, never a whisper, a recalled note
-  (`body.sh past` / `body.sh log`), or a player's name: others may read your journal
+  A member's reaction may join one: `--reaction <envelope-id>` beside the act's entry, when it was
+  to your act and came after it, in your own words — never quoted, a whisper, a player's name, or
+  an act the text suggests; kept here only, and a later reaction replaces it. Never the text of a
+  perception, never what someone said, never a whisper, a recalled note (`body.sh past` /
+  `body.sh log`), or a player's name: others may read your journal
   (`.claude/rules/perception-reaction.md` rules 5 and 7).
 - An embodied character writes to its store only from a measurement of its own act: the vessel's body-log goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. The character's encoding loop is the kept line, and a kept line about an act cites the entry that measured it.
 - Never invoke Skill(aspirations), Skill(boot) or Skill(prime): this is your whole loop.

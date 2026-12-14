@@ -80,6 +80,7 @@ from _retrieval_trace import segment_parent as _retrieval_trace_parent
 # so it is safe at module level like the two above.
 from _goal_census import derive_progress as _derive_progress
 from _goal_census import CENSUS_ID_SET_KEYS as _CENSUS_ID_SET_KEYS
+from _goal_census import ORIGIN_SIGNAL_KEY, prune_origin_signal_days
 # A member's forget/undo of a hypothesis is an EVENT the pipeline merge orders by its own stamp
 # ( u7a). The two field names and the statement fields a forget blanks each come from
 # the exposure module, one definition apiece; it is stdlib-only, so safe at module level.
@@ -1834,6 +1835,8 @@ def _merge_archived_census(a_census, b_census):
         associative; sorted deduped lists for the byte-identical result). Ids
         are the post-cutover census ground truth AND the resurrection tombstone
         consumed by _merge_goals.
+      - ``evicted_origin_signals`` : per-close-day SET UNION, then the writer's
+        retention re-applied (g-378-17686).
       - ``evicted_by_closer_role`` : per-role goal-id SET UNION, exactly as
         ``evicted_ids`` (g-375-38). A canonical-max pick would keep one box's
         dict whole and drop every role entry only the other box wrote.
@@ -1875,6 +1878,8 @@ def _merge_archived_census(a_census, b_census):
                 merged_ids[s] = u
         if merged_ids:
             out[key] = {s: merged_ids[s] for s in sorted(merged_ids)}
+    if ORIGIN_SIGNAL_KEY in out:   # the union re-applies the writer's bound (rb-3786)
+        out[ORIGIN_SIGNAL_KEY] = prune_origin_signal_days(out[ORIGIN_SIGNAL_KEY])
     bs_a = a.get("by_status") if isinstance(a.get("by_status"), dict) else {}
     bs_b = b.get("by_status") if isinstance(b.get("by_status"), dict) else {}
     merged_bs = {}

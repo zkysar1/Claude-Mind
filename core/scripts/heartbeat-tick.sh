@@ -13,6 +13,7 @@
 # precheck alone outlasted OWNERSHIP_STALE_SECONDS read as a crashed reducer and
 # its worker Body parked (coach, 2026-08-28). A non-reducer Body passes
 # `--body-only` (below) so it refreshes its own carrier and nothing agent-wide.
+# A worker that ticks without it stops at the worker gate ().
 # Since  the PostToolUse hook presence-tick.py also ticks a non-reducer
 # Body `--body-only` after EVERY tool call, on the same per-SID stamp, so a
 # stretch with no Bash call no longer ages the carrier (never the full tick).
@@ -627,6 +628,29 @@ if [ "${1:-}" != "--bypass-state" ]; then
     STATE=$(bash "$(cd "$(dirname "$0")" && pwd)/session-state-get.sh" || true)
     if [ "$STATE" = "IDLE" ]; then
         echo "heartbeat-tick: REFUSED — agent-state=IDLE. Caller is writing a heartbeat against a non-running agent (this is the alpha-2026-05-13 desync class). Use --bypass-state from /start IDLE→RUNNING only." >&2
+        exit 2
+    fi
+fi
+
+# --- Worker gate () ----------------------------------------------
+# The state gate above stops only a worker on ANOTHER box, which is IDLE by
+# design. A worker on the reducer's own box reads the same agent-state=RUNNING,
+# so it passed, touched runner-heartbeat and renewed the reducer's claim: a dead
+# reducer kept looking alive. Callers reach here without --body-only
+# (worker-cycle-preamble.sh, execution-diary.py, interruptible-sleep.sh), so the
+# role is decided here, once. A worker Body is a session that forked its own
+# working memory AND does not hold the runner slot. Both are required: a reducer
+# forks none, so a stale slot alone never silences it. --bypass-state is
+# /start's seed, written before the slot, and stays exempt. Everything above
+# (the per-Body heartbeat and this box's published facts) still runs.
+if [ "${1:-}" != "--bypass-state" ] && [ -n "${_HB_BODY_DIR:-}" ] \
+        && [ -f "$_HB_BODY_DIR/working-memory.yaml" ]; then
+    _HB_RUNNER_SID=""
+    if [ -f "$AGENT_DIR/session/running-session-id" ]; then
+        _HB_RUNNER_SID="$(tr -d '[:space:]' < "$AGENT_DIR/session/running-session-id" || true)"
+    fi
+    if [ "$_HB_RUNNER_SID" != "$MIND_SID" ]; then
+        echo "heartbeat-tick: REFUSED — this Body is a worker (forked working memory, not the running session). Its own heartbeat is written; the runner heartbeat and claim are the reducer's." >&2
         exit 2
     fi
 fi

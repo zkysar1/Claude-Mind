@@ -411,11 +411,11 @@ Run all reflection modes in sequence. This is the comprehensive learning pass.
    # work; a large `--unreflected` count means nothing on its own. The two
    # numbers move independently — the mass above grew 405 -> 418 across the same
    # window in which the control went 0 -> 1, so neither predicts the other.
-   # WHEN IT IS NONZERO, CHECK OWNERSHIP BEFORE CHAINING: these records are the
-   # shared target of g-001-08 ("Resolve unreflected hypotheses"), claimed 16x in
-   # 4 days across three agents. A record another LIVE agent resolved minutes ago
-   # is theirs — `liveness-check.sh --agent <resolved_by> --json`, and abstain on
-   # `alive`. Reflecting it anyway races a conflicting ABC chain onto one record.
+   # WHEN IT IS NONZERO, CHECK OWNERSHIP BEFORE CHAINING (g-001-08's shared target):
+   # RUN `py -3 core/scripts/reflection-ownership-split.py` (the door review-hypotheses
+   # Step 1.6 uses, guard-2676), chain ONLY
+   # split.mine + split.unowned + split.reclaimable; split.held is an ABSTENTION,
+   # never chained: a live owner's record reflected anyway races a conflicting chain.
    #
    # THAT ABSTENTION IS NOW MEASURED, NOT JUST PRESCRIBED (2026-08-23, echo).
    # The 08-22 pass abstained on the CONFIRMED record above because zeta was

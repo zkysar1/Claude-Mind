@@ -38,22 +38,42 @@ three-valued contract, which held under a real defect):
   run resolves to INCONCLUSIVE.
 
 Read `verdict`, never the exit code. Exit 0 means THE PROBE RAN. A non-LANDED
-verdict is deliberately not a non-zero exit — collapsing six values into two
+verdict is deliberately not a non-zero exit — collapsing the verdicts into two
 is how the distinction gets lost at the call site.
+
+THE PEER-BOX LEG (opt-in, g-378-17820). A sha cited as "committed as 6eef376" and never
+pushed lives in the clone of the box that made it. This clone cannot see that box, and
+"not a commit object in this clone" reads exactly like "lost". --peer BOX=CLONE asks that
+box, READ-ONLY, through the fleet reader boxlocal-read.sh (a fixed set of read modes, so no
+string a caller passes can mutate a peer): a whole-file grep of CLONE/.git/logs/HEAD for the
+sha and, per --peer-branch, a file read of the loose ref CLONE/.git/refs/heads/BRANCH. Peers
+are asked ONLY when this clone lacks the object, and no existing caller passes --peer, so no
+existing output changes shape.
+  The reader's exit codes are the contract and the leg keeps them apart: rc 3 is UNREACHABLE
+and says NOTHING about the artifact; rc 4 is "reached, and that FILE is not there" and
+licenses no more than that. So no peer reading ever produces ABSENT (a box that was not asked
+may hold the commit) or LANDED (this leg shows where a commit LIVES, not that it reached the
+target ref). A peer that shows the sha makes the verdict STRANDED_PEER_BOX, naming the box,
+the clone path and the reflog row (the committer identity is read past and never printed).
+Every other outcome stays INCONCLUSIVE with each peer's reading attached under peer_box.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 # Verdicts, ordered most-to-least resolved.
 LANDED = "LANDED"                          # ancestor of target ref — nothing to do
 STRANDED_WORKER_REF = "STRANDED_WORKER_REF"  # only on refs/workers/** — hunk carry
 STRANDED_REMOTE_BRANCH = "STRANDED_REMOTE_BRANCH"  # on a remote branch — PR merge
 STRANDED_LOCAL_ONLY = "STRANDED_LOCAL_ONLY"  # exists locally, on no remote — push
+STRANDED_PEER_BOX = "STRANDED_PEER_BOX"  # not in this clone; a peer box's clone holds it (--peer)
 ABSENT = "ABSENT"                          # valid nowhere reachable — genuinely gone
 INCONCLUSIVE = "INCONCLUSIVE"              # a probe could not run — NOT an answer
 
@@ -75,6 +95,15 @@ LANDING_PATH = {
     STRANDED_LOCAL_ONLY: (
         "push: the commit exists in this clone and on no remote ref at all. "
         "Push the containing branch before anything can consume it."
+    ),
+    STRANDED_PEER_BOX: (
+        "peer-box carry: the commit exists in a clone on another fleet box and in no ref this "
+        "clone can see. First look the FULL sha up on the remote, and fetch here and re-run: a "
+        "pushed commit reads LANDED. Only when the remote has no such commit, push it FROM that "
+        "box (this tool only reads), or read the diff there and re-apply it onto a branch off "
+        "the target ref. Do NOT redo the work from the citation alone, and do not route it to "
+        "this clone: the box named in reason is where it lives, and its author owes the push "
+        "(guard-5523)."
     ),
     ABSENT: (
         "none available from here — the sha is reachable from no ref this clone "
@@ -153,9 +182,252 @@ def fetch_worker_refs(repo: str, remote: str, namespace: str):
     return (rc == 0), (err or "")
 
 
+# Peer-box leg readings (opt-in, see the module docstring). One word per reading, so a caller
+# never parses prose to tell "the box said no" from "the box said nothing".
+PEER_SEEN = "SEEN"                    # a reflog row names the sha as a HEAD position
+PEER_NOT_IN_REFLOG = "NOT_IN_REFLOG"  # the whole reflog was searched; not a HEAD position in it
+PEER_TIP_EQUALS = "TIP_EQUALS"        # the branch's loose ref IS the sha
+PEER_TIP_DIFFERS = "TIP_DIFFERS"      # the branch moved on; says nothing about ancestry
+PEER_UNREACHABLE = "UNREACHABLE"      # reader rc 3: says NOTHING about the artifact
+PEER_FILE_ABSENT = "FILE_ABSENT"      # reader rc 4: reached, and THAT FILE is not there
+PEER_ERROR = "ERROR"                  # the read could not run, or its output was unreadable
+
+_SHA_CITE = re.compile(r"[0-9a-f]{7,40}")
+_SHA_FULL = re.compile(r"[0-9a-f]{40}")
+_BOX_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def parse_peer(spec: str):
+    """BOX=CLONE -> (box, clone). Raises ValueError on anything else.
+
+    CLONE must be an ABSOLUTE path on that box: the reader refuses a relative one, because
+    its rc 4 against a path resolved from an unknown working directory would not mean absent.
+    """
+    box, sep, clone = (spec or "").partition("=")
+    box, clone = box.strip(), clone.strip()
+    if not sep or not _BOX_NAME.fullmatch(box) or not clone.startswith("/"):
+        raise ValueError(f"--peer wants BOX=/absolute/clone/path, got {spec!r}")
+    return box, (clone.rstrip("/") or "/")
+
+
+def default_boxlocal_read():
+    """$WORLD_PATH/scripts/boxlocal-read.sh when that file exists, else None.
+
+    The world store is an external path; sourcing core/scripts/_paths.sh exports WORLD_PATH.
+    """
+    root = os.environ.get("WORLD_PATH", "")
+    path = os.path.join(root, "scripts", "boxlocal-read.sh") if root else ""
+    return path if path and os.path.isfile(path) else None
+
+
+def _boxlocal(script: str, box: str, mode: str, path: str, pattern=None, lines=None,
+              timeout: int = 90):
+    """One read-only call of the fleet reader. Returns (rc, stdout, stderr); never raises.
+
+    rc -1 = the call could not run at all. The reader's own codes are its contract:
+    0 read, 2 usage, 3 UNREACHABLE (nothing about the artifact), 4 reached and absent.
+    """
+    args = ["--box", box, "--mode", mode, "--path", path]
+    if pattern is not None:
+        args += ["--pattern", pattern]
+    if lines is not None:
+        args += ["--lines", str(lines)]
+    try:
+        # guard-580: never a bare "bash" argv[0]. The import sits inside the try so a
+        # missing helper reads as "the call could not run" (rc -1), never as a raise.
+        from _runtime_bash import bash_cmd
+        p = subprocess.run(bash_cmd(script, *args), capture_output=True, text=True,
+                           errors="replace", timeout=timeout)
+        return p.returncode, p.stdout, p.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return -1, "", f"timeout after {timeout}s"
+    except Exception as exc:  # pragma: no cover - defensive
+        return -1, "", f"{type(exc).__name__}: {exc}"
+
+
+def _peer_read_failure(rc: int, err: str, what: str):
+    """(status, detail) for a reader rc that is not a successful read; None when rc is 0."""
+    if rc == 0:
+        return None
+    if rc == 3:
+        return PEER_UNREACHABLE, (
+            "reader rc 3: no route to the box, or the read failed after it was reached. "
+            "Says NOTHING about whether the commit is there.")
+    if rc == 4:
+        return PEER_FILE_ABSENT, (
+            f"reader rc 4: the box answered and {what} is not there (wrong clone path, a bare "
+            "or linked-worktree clone, or a packed ref). That is the only absence this read "
+            "licenses, and it is about that file, not about the commit.")
+    return PEER_ERROR, (err or f"reader rc {rc}")[:200]
+
+
+def parse_reflog_row(line: str):
+    """One .git/logs/HEAD row -> {old, new, when, subject}, or None when it is not a row.
+
+    Row shape: <old> <new> <ident> <epoch> <tz> TAB <subject>. The identity (a name and an
+    address) is read past and never returned: a verdict is pasted into goal notes and board
+    posts, and a committer's address does not belong in them.
+    """
+    head, _, subject = line.partition("\t")
+    toks = head.split(" ")
+    if (len(toks) < 5 or not _SHA_FULL.fullmatch(toks[0].lower())
+            or not _SHA_FULL.fullmatch(toks[1].lower())):
+        return None
+    try:
+        when = datetime.fromtimestamp(int(toks[-2]), tz=timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError, OSError):
+        when = ""
+    return {"old": toks[0].lower(), "new": toks[1].lower(), "when": when,
+            "subject": subject.strip()}
+
+
+def read_peer_reflog(script: str, box: str, clone: str, sha: str, timeout: int,
+                     max_rows: int = 20) -> dict:
+    """Search a peer clone's HEAD reflog for sha: the WHOLE file, by a fixed-string grep run
+    on the peer, never a window of its tail. Never raises."""
+    path = f"{clone.rstrip('/')}/.git/logs/HEAD"
+    rec = {"source": "reflog", "path": path}
+    rc, out, err = _boxlocal(script, box, "grep", path, pattern=sha, lines=max_rows,
+                             timeout=timeout)
+    rec["rc"] = rc
+    bad = _peer_read_failure(rc, err, "the reflog file")
+    if bad:
+        rec["status"], rec["detail"] = bad
+        return rec
+    first, _, rest = out.partition("\n")
+    m = re.fullmatch(r"count=(\d+)", first.strip())
+    if not m:
+        rec["status"] = PEER_ERROR
+        rec["detail"] = "unreadable reader output: no count= line"
+        return rec
+    rows = []
+    for ln in rest.splitlines():
+        row = parse_reflog_row(ln)
+        if row is None:
+            continue
+        side = ("new" if row["new"].startswith(sha)
+                else "old" if row["old"].startswith(sha) else None)
+        if side:
+            row["matched"] = side
+            rows.append(row)
+    rec["lines_mentioning"] = int(m.group(1))
+    if rows:
+        rec["status"] = PEER_SEEN
+        rec["row"] = rows[0]
+        rec["rows_shown"] = len(rows)
+        return rec
+    rec["status"] = PEER_NOT_IN_REFLOG
+    mention = ("no row mentions the sha" if rec["lines_mentioning"] == 0 else
+               f"{rec['lines_mentioning']} row(s) mention it in their text, none as a HEAD position")
+    rec["detail"] = (f"the whole reflog was searched: {mention}. A reflog records HEAD moves "
+                     "only: a commit that was fetched, made in another worktree or already "
+                     "expired from it reads the same.")
+    return rec
+
+
+def read_peer_branch(script: str, box: str, clone: str, branch: str, sha: str,
+                     timeout: int) -> dict:
+    """Read one LOOSE branch ref on a peer clone and compare its tip with sha. Never raises."""
+    path = f"{clone.rstrip('/')}/.git/refs/heads/{branch}"
+    rec = {"source": "branch", "branch": branch, "path": path}
+    rc, out, err = _boxlocal(script, box, "file", path, timeout=timeout)
+    rec["rc"] = rc
+    bad = _peer_read_failure(rc, err, "that ref file")
+    if bad:
+        rec["status"], rec["detail"] = bad
+        return rec
+    tip = out.strip().lower()
+    if not _SHA_FULL.fullmatch(tip):
+        rec["status"] = PEER_ERROR
+        rec["detail"] = "the ref file does not hold a sha (a symbolic ref?)"
+        return rec
+    rec["tip"] = tip
+    if tip.startswith(sha):
+        rec["status"] = PEER_TIP_EQUALS
+    else:
+        rec["status"] = PEER_TIP_DIFFERS
+        rec["detail"] = "the branch moved on; that says nothing about whether sha is behind it"
+    return rec
+
+
+def ask_peers(peers, sha: str, branches, script: str, timeout: int) -> list:
+    """Ask each (box, clone) in order, one record per peer. Never raises."""
+    asked = []
+    for box, clone in peers:
+        rec = {"box": box, "clone": clone,
+               "reflog": read_peer_reflog(script, box, clone, sha, timeout),
+               "branches": [read_peer_branch(script, box, clone, b, sha, timeout)
+                            for b in branches]}
+        rec["seen"] = (rec["reflog"]["status"] == PEER_SEEN
+                       or any(b["status"] == PEER_TIP_EQUALS for b in rec["branches"]))
+        asked.append(rec)
+    return asked
+
+
+def _apply_peer_leg(result: dict, sha: str, peers, branches, script, timeout: int) -> None:
+    """Fold the peer readings into result, which holds the clone-lacks-the-object INCONCLUSIVE.
+
+    Only a SEEN peer changes the verdict, and only to STRANDED_PEER_BOX. Nothing a peer says
+    ever produces ABSENT (a box that was not asked may hold it) or LANDED (this leg shows where
+    a commit LIVES, not that it reached the target ref).
+    """
+    cite = sha.strip().lower()
+    if not _SHA_CITE.fullmatch(cite):
+        result["peer_box"] = {"asked": [], "skipped": (
+            "the cited value is not a 7 to 40 character hex sha, so there is nothing to "
+            "search a peer reflog for")}
+        return
+    script = script or default_boxlocal_read()
+    if not script or not os.path.isfile(script):
+        result["peer_box"] = {"asked": [], "skipped": (
+            "no reader script: pass --boxlocal-read PATH, or source core/scripts/_paths.sh "
+            "first so WORLD_PATH names the world store holding scripts/boxlocal-read.sh")}
+        result["reason"] += (" Peer boxes were requested but could not be asked: "
+                             + result["peer_box"]["skipped"] + ".")
+        return
+    asked = ask_peers(peers, cite, branches, script, timeout)
+    result["peer_box"] = {"asked": asked}
+    seen = [a for a in asked if a["seen"]]
+    if not seen:
+        parts = []
+        for a in asked:
+            bits = [f"reflog {a['reflog']['status']}"]
+            bits += [f"branch {b['branch']} {b['status']}" for b in a["branches"]]
+            parts.append(f"{a['box']}: " + ", ".join(bits))
+        result["reason"] += (
+            " Peer boxes asked, read-only: " + "; ".join(parts) + ". None shows it, and none "
+            "of that is ABSENT: an unreachable box says nothing, a reflog records HEAD moves "
+            "only, and a box that was not asked may hold the commit.")
+        return
+    first = seen[0]
+    rl = first["reflog"]
+    if rl["status"] == PEER_SEEN:
+        row = rl["row"]
+        when = row["when"] or "an unreadable time"
+        subject = row["subject"][:80]
+        where = (f"its HEAD reflog ({rl['path']}) has the row {row['old'][:8]}..{row['new'][:8]} "
+                 f"at {when}, subject '{subject}', matching on its {row['matched']} sha")
+    else:
+        tip = next(b for b in first["branches"] if b["status"] == PEER_TIP_EQUALS)
+        where = f"its branch {tip['branch']} ({tip['path']}) is exactly that commit"
+    more = len(seen) - 1
+    extra = f" {more} more peer box(es) hold it too." if more else ""
+    result["verdict"] = STRANDED_PEER_BOX
+    result["landed"] = False
+    result["reason"] = (
+        f"{sha} is not a commit object in this clone, but box {first['box']} holds it, in the "
+        f"clone at {first['clone']}: {where}.{extra} This clone cannot see that box, so the "
+        "commit is on no ref here. That does NOT show it was never pushed: the remote may "
+        "hold it (fetch and re-run: a pushed commit reads LANDED).")
+    result["landing_path"] = LANDING_PATH[STRANDED_PEER_BOX]
+
+
 def triage(repo: str, sha: str, target_ref: str = "origin/main",
            remote: str = "origin", worker_namespace: str = "workers",
-           do_fetch: bool = True) -> dict:
+           do_fetch: bool = True, peers=None, peer_branches=None,
+           boxlocal_read=None, peer_timeout: int = 90) -> dict:
     """Classify where `sha` lives and what the landing path is."""
     result = {
         "sha": sha,
@@ -191,6 +463,9 @@ def triage(repo: str, sha: str, target_ref: str = "origin/main",
             "Not reported as ABSENT: unfetched and nonexistent look identical "
             "from here, and only one is an answer."
         )
+        if peers:
+            _apply_peer_leg(result, sha, peers, peer_branches or [], boxlocal_read,
+                            peer_timeout)
         return result
 
     anc = is_ancestor(repo, sha, target_ref)
@@ -279,12 +554,37 @@ def main() -> int:
                     help="ref namespace for worker refs, without refs/ (default: workers)")
     ap.add_argument("--no-fetch", action="store_true",
                     help="skip mirroring remote worker refs (offline / already fetched)")
+    ap.add_argument("--peer", action="append", default=[], metavar="BOX=CLONE",
+                    help="ask this fleet box, read-only, whether its clone at the ABSOLUTE path "
+                         "CLONE holds the sha; asked only when this clone lacks the object; "
+                         "repeatable")
+    ap.add_argument("--peer-branch", action="append", default=[], metavar="BRANCH",
+                    help="also read each peer's loose ref refs/heads/BRANCH; repeatable")
+    ap.add_argument("--boxlocal-read", default=None, metavar="PATH",
+                    help="the fleet reader script (default: $WORLD_PATH/scripts/boxlocal-read.sh)")
+    ap.add_argument("--peer-timeout", type=int, default=90, metavar="SECONDS",
+                    help="cap on each single peer read (default 90)")
     args = ap.parse_args()
+    peers = []
+    for spec in args.peer:
+        try:
+            peers.append(parse_peer(spec))
+        except ValueError as exc:
+            ap.error(str(exc))
+    for b in args.peer_branch:
+        if not _BRANCH_NAME.fullmatch(b) or ".." in b:
+            ap.error(f"--peer-branch wants a plain branch name, got {b!r}")
+    if args.peer_branch and not peers:
+        ap.error("--peer-branch needs at least one --peer")
+    if args.peer_timeout < 1:
+        ap.error("--peer-timeout must be at least 1 second")
 
     out = triage(
         repo=args.repo, sha=args.sha, target_ref=args.target_ref,
         remote=args.remote, worker_namespace=args.worker_namespace,
         do_fetch=not args.no_fetch,
+        peers=peers, peer_branches=args.peer_branch, boxlocal_read=args.boxlocal_read,
+        peer_timeout=args.peer_timeout,
     )
     print(json.dumps(out))
     # Exit 0 whenever the probe RAN. See the module docstring: the verdict is

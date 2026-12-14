@@ -62,6 +62,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from _runtime_bash import BASH, bash_cmd  # noqa: E402
@@ -366,6 +368,64 @@ def test_idle_box_writes_body_heartbeat_but_not_agent_wide():
         assert r.returncode == 2, (
             "the state gate must still REFUSE (exit 2) on an IDLE box; the "
             f"hoist only moves the per-SID write above it. rc={r.returncode}")
+
+
+# --- 5b. a worker on the reducer's box never advances its signal ()
+#
+# The state gate refuses only a CROSS-BOX worker (IDLE by design). A worker on the
+# reducer's own box reads agent-state=RUNNING, and three callers run the tick with no
+# flag: worker-cycle-preamble.sh, execution-diary.py and interruptible-sleep.sh.
+OTHER_SID = "11111111-2222-3333-4444-555555555555"
+
+
+def _stage_running_box(tmp: Path, *, forked: bool, runner_sid: str | None):
+    """A RUNNING box with an hour-old runner heartbeat; the claim renewal records its calls.
+
+    `forked` gives SID a worker Body's forked working memory; `runner_sid` fills the
+    runner slot (None leaves it empty).
+    """
+    root, adir = _stage_root(tmp, with_session_dir=True)
+    _stub(root / "core" / "scripts" / "runner-claim.sh",
+          'echo "$*" >> "$(dirname "$0")/runner-claim.calls"')
+    if forked:
+        (adir / "sessions" / SID / "working-memory.yaml").write_text("{}\n", encoding="utf-8")
+    if runner_sid is not None:
+        (adir / "session" / "running-session-id").write_text(runner_sid + "\n", encoding="utf-8")
+    runner = adir / "session" / "runner-heartbeat"
+    runner.write_text("", encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(runner, (old, old))
+    return root, adir, runner, old
+
+
+@pytest.mark.parametrize("runner_sid", [OTHER_SID, None])
+def test_a_worker_on_the_reducers_box_never_advances_its_heartbeat_or_claim(runner_sid):
+    with tempfile.TemporaryDirectory() as tmpd:
+        root, adir, runner, old = _stage_running_box(Path(tmpd), forked=True, runner_sid=runner_sid)
+        r = _tick(root, adir, sid=SID)
+        assert runner.stat().st_mtime == old, (
+            "a worker Body advanced the runner heartbeat, so a dead reducer would keep "
+            f"looking alive. rc={r.returncode} stderr={r.stderr[-400:]}")
+        assert not (root / "core" / "scripts" / "runner-claim.calls").exists(), (
+            "a worker Body renewed the reducer's claim")
+        assert _body_hb(adir).exists(), "the worker's own heartbeat must still be written"
+        assert r.returncode == 2 and "this Body is a worker" in r.stderr, (
+            f"rc={r.returncode} stderr={r.stderr[-400:]}")
+
+
+@pytest.mark.parametrize("forked,runner_sid,args", [
+    (False, SID, ()),                   # the reducer
+    (False, OTHER_SID, ()),             # a stale runner slot alone never silences a reducer
+    (True, SID, ()),                    # a forked session that holds the runner slot
+    (True, None, ("--bypass-state",)),  # /start's seed, written before the runner slot
+])
+def test_the_runner_signal_still_advances_for_every_other_caller(forked, runner_sid, args):
+    with tempfile.TemporaryDirectory() as tmpd:
+        root, adir, runner, old = _stage_running_box(Path(tmpd), forked=forked, runner_sid=runner_sid)
+        r = _tick(root, adir, sid=SID, args=args)
+        assert runner.stat().st_mtime > old, f"rc={r.returncode} stderr={r.stderr[-400:]}"
+        assert (root / "core" / "scripts" / "runner-claim.calls").exists(), (
+            f"the claim renewal did not run. stderr={r.stderr[-400:]}")
 
 
 # --- 6. the carrier carries body_state () --------------------------

@@ -2547,3 +2547,40 @@ def test_fwstore_framework_predicate_has_one_definition_and_three_readers_in_sou
     assert src.count("mind_api/src/|mind_api/tests/") == 1, (
         "a second literal copy of the framework prefix list is the drift this pin exists to stop")
     assert src.count('"$FW_PATH_RE"') == 3, "fw_all, fw_real and the disclosure must each read it"
+
+
+def _advance_origin_ref(work, ref, old, name):
+    """Push one new commit on top of old to origin's ref, leaving the work clone's own copy of ref where it was."""
+    _git(work, "checkout", "-q", "--detach", old)
+    (work / name).write_text(name + "\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "-q", "-m", "advance " + name)
+    new = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "-q", "origin", f"{new}:{ref}")
+    _git(work, "checkout", "-q", "main")
+    return new
+
+
+def test_port_refreshes_only_the_named_ref_when_its_local_copy_lags(repo):
+    """: --port read one ref but ran the all-refs fetch (445 s for 45 refs on one box). It now refreshes that one ref."""
+    work = repo["work"]
+    ref, other = "refs/workers/alpha/sid-aaaa", "refs/workers/alpha/sid-bbbb"
+    _git(work, "fetch", "-q", "origin", "+refs/workers/*:refs/workers/*")
+    old_a, old_b = _git(work, "rev-parse", ref), _git(work, "rev-parse", other)
+    new_a = _advance_origin_ref(work, ref, old_a, "a2.txt")
+    _advance_origin_ref(work, other, old_b, "b2.txt")
+    r = _consume(work, "--port", ref, "--wanted", "a.txt", "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _git(work, "rev-parse", ref) == new_a
+    assert _git(work, "rev-parse", other) == old_b  # not refreshed: only the named ref was fetched
+
+
+def test_port_refuses_with_the_exact_one_ref_command_when_the_refresh_fails(repo):
+    work = repo["work"]
+    ref = "refs/workers/alpha/sid-aaaa"
+    _git(work, "fetch", "-q", "origin", "+refs/workers/*:refs/workers/*")
+    _git(work, "remote", "set-url", "origin", str(repo["origin"].parent / "gone.git"))
+    r = _consume(work, "--port", ref, "--wanted", "a.txt", "--dry-run")
+    out = r.stdout + r.stderr
+    assert r.returncode == 1 and "REFUSED" in out
+    assert f"git -C {work} fetch origin +{ref}:{ref}" in out

@@ -827,3 +827,139 @@ def test_under_json_the_fresh_line_goes_to_stderr(tmp_path, monkeypatch, capsys)
     assert sgr.main(["--json", "--if-older-than-hours", "2"]) == 0
     cap = capsys.readouterr()
     assert cap.out == "" and cap.err.startswith("FRESH:") and calls == []
+
+
+# ── stored waits on no_clock goals () ─────────────────────────────
+
+def _wait(pid, anchor="2999-01-01T00:00:00", **kw):
+    """An after_time wait, unmet while its anchor is ahead, so the real evaluator decides."""
+    return {"type": "after_time", "id": pid, "anchor": anchor, "delay_seconds": 0, **kw}
+
+
+def _waiting(gid, *waits, **kw):
+    return _goal(gid, verification={"preconditions": list(waits)}, **kw)
+
+
+def _census_with_waits(goals, carried=None, evaluate=None):
+    blocked = {g["id"]: "precondition_unmet" for g in goals}
+    result = sgr.census(goals, blocked, NOW)
+    return sgr.wait_census(goals, blocked, result, evaluate or sgr._evaluate_waits, NOW,
+                           carried or {})
+
+
+def test_only_a_no_clock_goal_that_an_unmet_wait_holds_is_counted():
+    """The controls: a goal whose waits all pass, one with no stored wait, one whose only
+    wait the selector skips, and one that carries a clock (it is aged as before)."""
+    past = "2000-01-01T00:00:00"
+    goals = [_waiting("held", _wait("pc-ahead")),
+             _waiting("one-of-two", _wait("pc-past", past), _wait("pc-ahead2")),
+             _goal("fire-when", fire_when=_wait("pc-fire")),
+             _waiting("all-pass", _wait("pc-past2", past)),
+             _goal("no-wait"),
+             _waiting("skipped-only", _wait("pc-skip", selector_skip=True)),
+             _waiting("clocked", _wait("pc-ahead3"), blocked_since=_iso(30))]
+    waits = _census_with_waits(goals)
+    assert sorted(r["goal_id"] for r in waits["rows"]) == ["fire-when", "held", "one-of-two"]
+    assert (waits["passing"], waits["no_stored_wait"]) == (1, 2), waits
+    assert waits["unreadable"] == [] and waits["regated"] == []
+    (partial,) = [r for r in waits["rows"] if r["goal_id"] == "one-of-two"]
+    assert partial["unmet_waits"] == ["pc-ahead2"] and partial["probe_could_not_run"] is False
+
+
+def test_every_held_goal_carries_an_age_and_names_its_basis():
+    goals = [_waiting("stamped", _wait("pc-a", held_since=_iso(20)),
+                      _wait("pc-b", held_since=_iso(3)), created_at=_iso(90)),
+             _waiting("unstamped", _wait("pc-c"), created_at=_iso(40)),
+             _waiting("cadence", _wait("pc-d", held_since=_iso(50)), created_at=_iso(90),
+                      recurring=True, lastAchievedAt=_iso(1))]
+    rows = {r["goal_id"]: r for r in _census_with_waits(goals)["rows"]}
+    assert (rows["stamped"]["age_days"], rows["stamped"]["basis"]) == (20.0, "wait_stamp")
+    assert (rows["unstamped"]["age_days"], rows["unstamped"]["basis"]) == (40.0, "created_at")
+    assert "upper bound" in rows["unstamped"]["basis_reason"]
+    assert (rows["cadence"]["age_days"], rows["cadence"]["basis"]) == (1.0, "last_run")
+
+
+def test_a_carried_stall_older_than_the_stamp_wins():
+    goals = [_waiting("g", _wait("pc", held_since=_iso(2)), created_at=_iso(90))]
+    (row,) = _census_with_waits(goals, carried={"g": _iso(21)})["rows"]
+    assert (row["age_days"], row["basis"]) == (21.0, "carried_from_stalled")
+
+
+def test_a_wait_the_evaluator_cannot_measure_is_counted_and_flagged():
+    (row,) = _census_with_waits([_waiting("g", {"type": "no_such_type", "id": "pc-x"})])["rows"]
+    assert row["probe_could_not_run"] is True
+
+
+def test_a_goal_whose_waits_raise_is_unreadable_and_not_counted():
+    def boom(waits):
+        raise RuntimeError("evaluator down")
+    waits = _census_with_waits([_waiting("g", _wait("pc"))], evaluate=boom)
+    assert waits["rows"] == [] and waits["unreadable"] == ["g"]
+
+
+def _readings(tmp_path, monkeypatch, capsys):
+    """main() against a tmp baseline file: returns (stdout, stored yaml) per reading."""
+    import yaml
+    import _paths
+    monkeypatch.setattr(_paths, "META_DIR", tmp_path)
+    path = tmp_path / "audit-baselines.yaml"
+
+    def reading(goals, reason, *argv):
+        monkeypatch.setattr(sgr, "_load_population", lambda: goals)
+        monkeypatch.setattr(sgr, "_blocked_ids", lambda: {g["id"]: reason for g in goals})
+        assert sgr.main(list(argv)) == 0
+        stored = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+        return capsys.readouterr().out, stored
+    return reading
+
+
+def test_replay_a_regate_cannot_take_a_goal_out_of_stalled_unseen(tmp_path, monkeypatch, capsys):
+    """, 2026-11-13: a stalled goal whose defer was replaced by a stored wait left
+    stalled_goals with no clock and nothing said so. Replayed: every later reading names it
+    with the age it had, until it stops being blocked that way."""
+    def ago(days):
+        return (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="seconds")
+    reading = _readings(tmp_path, monkeypatch, capsys)
+    stalled = _goal("g-374-297", defer_reason="precondition_unmet: the R1 sample",
+                    defer_reason_set_at=ago(21), created_at=ago(60))
+    regated = _waiting("g-374-297", _wait("pc-g374973-r1-read"), created_at=ago(60))
+
+    out, stored = reading([stalled], "deferred")
+    assert "stalled_goals=1" in out and list(stored["stalled_goals"]["stalled_since"]) == ["g-374-297"]
+
+    moved = "re-gated out of stalled_goals onto an unmet wait: g-374-297 (held 21.0d)"
+    out, stored = reading([regated], "precondition_unmet")
+    assert "stalled_goals=0" in out and "no_clock_unmet_wait_goals=1" in out and moved in out, out
+    assert list(stored["stalled_goals"]["stalled_since"]) == ["g-374-297"]
+
+    out, _ = reading([regated], "precondition_unmet")
+    assert moved in out, "named on every reading while it stays that way, not only the first"
+    out, _ = reading([regated], "precondition_unmet", "--dry-run")
+    assert moved in out
+
+    out, stored = reading([dict(regated, status="completed")], "precondition_unmet")
+    assert "re-gated" not in out and stored["stalled_goals"]["stalled_since"] == {}
+
+
+def test_the_wait_key_seeds_on_its_own_and_its_rise_never_fails_the_hard_gate(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("VERIFY_LEARNING_DRIFT_HARD_GATE", "1")
+    reading = _readings(tmp_path, monkeypatch, capsys)
+    one = [_waiting("a", _wait("pc-a"))]
+    out, stored = reading(one, "precondition_unmet")
+    assert stored["no_clock_unmet_wait_goals"]["last_verdict"] == "seeded", out
+    out, stored = reading(one + [_waiting("b", _wait("pc-b"))], "precondition_unmet")
+    entry = stored["no_clock_unmet_wait_goals"]
+    assert entry["last_verdict"] == "regressed" and entry["baseline"] == 1
+    assert entry["history"][-1]["breakdown"] == {"unmet": 2, "passing": 0, "no_stored_wait": 0}
+    assert "REGRESSED: no_clock_unmet_wait_goals=2" in out
+
+
+def test_an_unreadable_wait_records_no_reading_for_the_wait_key(tmp_path, monkeypatch, capsys):
+    def boom(waits):
+        raise RuntimeError("evaluator down")
+    monkeypatch.setattr(sgr, "_evaluate_waits", boom)
+    out, stored = _readings(tmp_path, monkeypatch, capsys)([_waiting("a", _wait("pc"))],
+                                                          "precondition_unmet")
+    assert "NOT RECORDED: no_clock_unmet_wait_goals=0" in out and "unreadable=1 (a)" in out, out
+    assert "no_clock_unmet_wait_goals" not in stored and "stalled_goals" in stored

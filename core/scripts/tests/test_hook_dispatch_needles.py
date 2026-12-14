@@ -63,7 +63,7 @@ def _oracle(needles, payloads, helper=False):
         assert "\n" not in n
     with tempfile.TemporaryDirectory(prefix="needles-oracle-") as d:
         d = Path(d)
-        (d / "needles").write_text("\n".join(needles) + "\n", encoding="utf-8")
+        (d / "needles").write_bytes(("\n".join(needles) + "\n").encode("utf-8"))  # bytes: text mode on Windows would end every needle in CR
         (d / "payloads").write_bytes(b"".join(p + b"\0" for p in payloads))
         if helper:
             body = ('source "$3"; tmp="$4"; while IFS= read -r -d "" -u 3 p; do printf "%s" "$p" > "$tmp"; '
@@ -71,8 +71,9 @@ def _oracle(needles, payloads, helper=False):
         else:
             body = ('while IFS= read -r -d "" -u 3 p; do s=""; for n in "${N[@]}"; do if [[ $p =~ $n ]]; then s+=1; else s+=0; fi; done; '
                     'printf "%s\\n" "$s"; done 3< "$2"')
-        script = 'export LC_ALL=C; mapfile -t N < "$1"; ' + body
-        r = subprocess.run([BASH, "-c", script, "oracle", (d / "needles").as_posix(), (d / "payloads").as_posix(), HELPER.as_posix(),
+        # a file, not -c: Git Bash on Windows rewrites backslashes in a command-line argument
+        (d / "oracle.sh").write_bytes(('export LC_ALL=C; mapfile -t N < "$1"; ' + body).encode("utf-8"))
+        r = subprocess.run([BASH, (d / "oracle.sh").as_posix(), (d / "needles").as_posix(), (d / "payloads").as_posix(), HELPER.as_posix(),
                             (d / "tmp").as_posix()], capture_output=True, timeout=300)
         assert r.returncode == 0, r.stderr.decode(errors="replace")
         lines = r.stdout.decode().split("\n")[:-1]
@@ -124,6 +125,12 @@ JUDGED = [p for p in MATRIX_PAYLOADS if p not in UNJUDGED]
 def test_the_port_answers_what_bash_answers_over_the_matrix():
     want = _oracle(MATRIX_NEEDLES, JUDGED)
     got = [_port_bits(MATRIX_NEEDLES, p) for p in JUDGED]
+    if sys.platform == "win32":
+        # MSYS bash classes a byte from 0x80 up by Latin-1 even in the C locale (0xA0 a space, 0xC2 printable; ), so a named
+        # class cannot agree over a high byte there. Registry needles reach one through an ASCII range, which
+        # test_can_fire_equals_the_real_helper checks against the real helper.
+        named = MATRIX_NEEDLES.index("[^[:print:][:space:]]")
+        want = [w if max(p, default=0) < 0x80 else w[:named] + g[named] + w[named + 1:] for p, g, w in zip(JUDGED, got, want)]
     assert got == want, [(p, g, w) for p, g, w in zip(JUDGED, got, want) if g != w][:3]
     assert [_port_bits(MATRIX_NEEDLES, p) for p in UNJUDGED] == ["1" * len(MATRIX_NEEDLES)] * len(UNJUDGED)
     columns = list(zip(*want))
@@ -194,8 +201,8 @@ def _wrapper_arguments(script):
         scripts = Path(d) / "core" / "scripts"  # the wrapper writes its fire sentinel two levels above itself
         scripts.mkdir(parents=True)
         shutil.copy(SCRIPTS / script, scripts / script)
-        (scripts / "_hook_bash_cheap.sh").write_text(
-            'hook_bash_cannot_fire() { local a; for a in "$@"; do printf \'%s\\0\' "$a"; done > "$NEEDLE_CAPTURE"; return 0; }\n', encoding="utf-8")
+        (scripts / "_hook_bash_cheap.sh").write_bytes(
+            b'hook_bash_cannot_fire() { local a; for a in "$@"; do printf \'%s\\0\' "$a"; done > "$NEEDLE_CAPTURE"; return 0; }\n')
         capture = Path(d) / "args"
         subprocess.run([BASH, (scripts / script).as_posix()], input=b"", capture_output=True, timeout=60,
                        env={**os.environ, "NEEDLE_CAPTURE": capture.as_posix()})
@@ -354,7 +361,9 @@ def _one_hook_registry(script, with_needles):
 
 @pytest.mark.parametrize("gate,script,payload,must_deny,gate_env,norm", _equivalence_cases())
 def test_the_dispatcher_answers_the_same_with_the_needles_as_without(gate, script, payload, must_deny, gate_env, norm):
-    env = {**gate_env, "CLAUDE_PROJECT_DIR": str(ROOT)}
+    # gate_env was copied at collection, before pytest named a test, so it has no PYTEST_CURRENT_TEST. Without that marker
+    # every hook started here writes its verdict into the real gate-firings store (_gate_log stays quiet only under it).
+    env = {**gate_env, "CLAUDE_PROJECT_DIR": str(ROOT), "PYTEST_CURRENT_TEST": os.environ["PYTEST_CURRENT_TEST"]}
     with_n = hd.dispatch("pre", payload, _one_hook_registry(script, True), env, "parallel")
     without = hd.dispatch("pre", payload, _one_hook_registry(script, False), env, "parallel")
     assert with_n[0] == without[0] == 0

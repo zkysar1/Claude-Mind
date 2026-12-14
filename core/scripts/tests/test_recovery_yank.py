@@ -159,6 +159,50 @@ def test_classify_cross_box_marker_alone_is_a_yank():
     assert _cls(marker_yank=m)["verdict"] == "recovery-yank"
 
 
+def test_classify_marker_own_reversed_at_resolves_to_none():
+    """: record-reversal writes reversed_at/reversed_by into the synced
+    team-state marker. A box without the reducer's local recovery-log.jsonl never
+    sees a reversed_entry, so the marker's OWN reversal field must resolve the
+    verdict — otherwise every worker park on such a box escalates a yank that was
+    reversed days earlier (the false yank-reversal emails)."""
+    m = ry.marker_to_yank({"ts": YANK_TS, "path": "A", "cause": "x", "sid_recorded": SID,
+                           "acting_sid": "h", "reversed_at": "2026-09-01T07:05:00",
+                           "reversed_by": OTHER_SID})
+    v = _cls(marker_yank=m)
+    assert v["verdict"] == "none"
+    assert "(marker)" in v["reason"] and "2026-09-01T07:05:00" in v["reason"]
+
+
+def test_classify_marker_reversed_at_before_the_yank_still_escalates():
+    """A reversed_at that pre-dates the marker's own ts is not a reversal of THIS
+    yank — the over-reach guard. Same marker without it must stay a yank."""
+    m = ry.marker_to_yank({"ts": "2026-09-01T07:30:00", "path": "D", "cause": "later",
+                           "reversed_at": "2026-09-01T07:05:00"})
+    assert _cls(marker_yank=m)["verdict"] == "recovery-yank"
+
+
+def test_classify_marker_reversed_at_exactly_at_the_yank_ts_resolves_to_none():
+    """ boundary: the goal's threshold is "at or after" its ts, not
+    strictly after. reversed_at == ts must still resolve the yank to none."""
+    m = ry.marker_to_yank({"ts": YANK_TS, "path": "A", "cause": "x", "sid_recorded": SID,
+                           "acting_sid": "h", "reversed_at": YANK_TS})
+    v = _cls(marker_yank=m)
+    assert v["verdict"] == "none"
+    assert ry.VERDICT_RC[v["verdict"]] == 2
+
+
+def test_check_cli_marker_reversed_at_yields_rc2_none(tmp_path):
+    """The full CLI shape the goal cites: a box with no local recovery-log but a
+    synced marker carrying reversed_at post-dating the yank must exit 2, not 0."""
+    adir = _agent_dir(tmp_path)  # no recovery-log entries -> no local yank
+    marker = json.dumps({"ts": YANK_TS, "path": "A", "cause": "x", "sid_recorded": SID,
+                         "acting_sid": "h", "reversed_at": "2026-09-01T07:05:00"})
+    r = _run_py("check", "--agent-dir", str(adir), "--team-state-marker", marker, "--json")
+    assert r.returncode == 2, r.stdout + r.stderr
+    d = json.loads(r.stdout.strip().splitlines()[-1])
+    assert d["verdict"] == "none" and "(marker)" in d["reason"]
+
+
 def test_classify_prefers_the_newer_of_local_and_marker():
     newer = ry.marker_to_yank({"ts": "2026-09-01T07:30:00", "path": "D", "cause": "later"})
     v = _cls(local_yank=_yank(), marker_yank=newer)

@@ -632,8 +632,15 @@ except Exception:
     # The content literal is CLAIM_BREADCRUMB_MARKER in stranded-claim-sweep.py,
     # which skips it when judging execution activity (2026-08-30: counting it
     # made every claim look live forever). Reword both ends together.
-    printf '{"entry_type":"observation","goal_id":"%s","content":"claim-time liveness breadcrumb for %s (source=%s) - g-115-6677"}' \
-        "$goal_id" "$goal_id" "${SOURCE:-world}" \
+    #
+    # THE CLAIMANT'S SESSION RIDES IN THE PAYLOAD (body_sid, ).
+    # domain-suite-gate.py reads these breadcrumbs as each session's claim
+    # timeline and keys them on body_sid, which execution-diary.py stamps only
+    # for a worker Body; a reducer or assistant session's breadcrumbs named no
+    # session, so its edits for other goals were charged to the next goal it
+    # closed. Same value the claim request sends as sid= below.
+    printf '{"entry_type":"observation","goal_id":"%s","body_sid":"%s","content":"claim-time liveness breadcrumb for %s (source=%s) - g-115-6677"}' \
+        "$goal_id" "${MIND_SID:-}" "$goal_id" "${SOURCE:-world}" \
         | MIND_AGENT="$agent" bash "$CORE_ROOT/scripts/execution-diary.sh" append \
             >/dev/null 2>&1 \
         || echo "[aspirations-claim] WARN: claim-time diary breadcrumb failed for ${goal_id} (claim still succeeded)" >&2
@@ -749,16 +756,20 @@ if not isinstance(g, dict):
     sys.exit(0)
 FIELDS = ('description', 'progress_note', 'outcome_note')
 sizes = {f: len((g.get(f) or '').encode('utf-8', 'replace')) for f in FIELDS}
-total = sum(sizes.values())
+vsize = len(json.dumps(g.get('verification') or {}, separators=(',', ':'), ensure_ascii=False).encode('utf-8', 'replace'))
+total = sum(sizes.values()) + vsize      # the verification block rides the claim response too ()
 notes = sizes['progress_note'] + sizes['outcome_note']
 CAP = 62500                          # ~25k tokens at 2.5 B/tok, measured
 gid = g.get('goal_id') or g.get('id') or '?'
 def kb(n): return '%.1f KB' % (n / 1024.0)
 if total >= CAP:
-    print('[aspirations-claim] READ-SURFACE OVER CAP (g-115-8461): %s carries %s across description+notes (~%dk tokens at 2.5 B/tok) and CANNOT be read whole in one context.'
+    print('[aspirations-claim] READ-SURFACE OVER CAP (g-115-8461): %s carries %s across description+notes+verification (~%dk tokens at 2.5 B/tok) and CANNOT be read whole in one context.'
           % (gid, kb(total), round(total / 2500.0)), file=sys.stderr)
-    print('    description %s | progress_note %s | outcome_note %s'
-          % (kb(sizes['description']), kb(sizes['progress_note']), kb(sizes['outcome_note'])), file=sys.stderr)
+    print('    description %s | progress_note %s | outcome_note %s | verification %s'
+          % (kb(sizes['description']), kb(sizes['progress_note']), kb(sizes['outcome_note']), kb(vsize)), file=sys.stderr)
+    if vsize * 4 >= total:
+        print('    verification is %d%% of it: stored waits ride every claim and run at every selection; a stamped one a claim has crossed is retired at release or close, an unstamped pile is cleaned with goal-precondition-set.sh --retire-id (g-353-13715).'
+              % round(100.0 * vsize / total), file=sys.stderr)
     print('    Budget for it or RELEASE IT UNSTARTED now — deciding after you have read half is the expensive order. Notes are APPEND-ORDERED: the corrective block is at the END (guard-2043).', file=sys.stderr)
 elif notes > 0:
     print('[aspirations-claim] READ THESE BEFORE ANALYSING (g-115-8461, guard-4576/guard-4499): %s carries progress_note %s, outcome_note %s. Prior work hides there — an empty outcome_note is NOT an untouched goal.'

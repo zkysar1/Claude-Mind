@@ -234,6 +234,55 @@ def test_a_blank_line_ends_a_row():
                              "source (an output excerpt, a path, a sha, timestamps)"]
 
 
+# ─── : a restated row's own figures are not a measured value ──
+#
+# MEASURED 2026-11-18 on 's close (three read-only runs, 19:47Z):
+# rows that copy the two verification outcomes pass while they carry the
+# outcomes' own figures (t=0 in row 1; 13 and "at least 95 percent" in row 2),
+# and the same rows reworded without those digits are refused. The figures the
+# outcome supplies are what turned a refusal into a pass. Reproduced on this
+# box 2026-12-13: restated rows pass rc 0, digit-free restatement blocks rc 3.
+
+G15163 = {"id": "g-378-15163", "verification": {"outcomes": [
+    "the census counts every closed goal whose MET row restates its outcome (t=0, 13 and 95)",
+    "at least 95 percent of closed goals re-read cleanly"]}}
+
+
+def test_a_restated_row_lends_its_outcome_figures_no_evidence():
+    """Run 3 of the  pair, pinned as a refusal: a row that restates
+    its outcome and carries nothing but the outcome's own figures states a
+    verdict, not a value (g-115-15288)."""
+    note = ("OUTCOME 1: MET — the census counts every closed goal whose MET row restates its "
+            "outcome (t=0, 13 and 95).\n\n"
+            "OUTCOME 2: MET — at least 95 percent of closed goals re-read cleanly.")
+    r = _eval(note, goal=G15163)
+    assert r["decision"] == "block"
+    assert len(r["problems"]) == 2 and all("no measured value" in p for p in r["problems"])
+
+
+def test_a_reworded_row_without_the_outcome_figures_is_refused_too():
+    """Run 2 of the pair, pinned as a refusal: the same restatement with the
+    figures removed. It refused before the fix and must keep refusing."""
+    note = ("OUTCOME 1: MET — the census counts every closed goal whose MET row restates its "
+            "outcome.\n\n"
+            "OUTCOME 2: MET — the required percent of closed goals re-read cleanly.")
+    r = _eval(note, goal=G15163)
+    assert r["decision"] == "block"
+    assert len(r["problems"]) == 2 and all("no measured value" in p for p in r["problems"])
+
+
+def test_a_row_with_a_new_measured_value_and_a_source_passes_even_when_a_figure_is_shared():
+    """The control the defect's DO names: a row that quotes a figure with a
+    source keeps passing even when the figure also appears in its outcome —
+    the strip removes only the outcome's own tokens, and the measured value
+    and its source are new."""
+    note = ("OUTCOME 1: MET — census run: 182 closed notes, 0 restated. Source: "
+            "core/scripts/census-restated.py output `restated=0`.\n\n"
+            "OUTCOME 2: MET — 182 of 190 notes (95.8%) re-read cleanly. Source: "
+            "world/audit-reports/g-378-15163/census.md")
+    assert _eval(note, goal=G15163)["decision"] == "pass"
+
+
 def test_not_met_must_be_deferred_to_a_goal():
     base = "OUTCOME 1: MET — replayed log 1790139089616.jsonl.\n\nOUTCOME 2: NOT MET — no vessel"
     assert _eval(base + " was free.")["decision"] == "block"
@@ -1222,3 +1271,49 @@ def test_cli_override_lets_an_open_claim_through_and_logs_it(tmp_path):
     rows = (tmp_path / "closure-evidence-overrides.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(rows) == 1 and json.loads(rows[0])["goal_id"] == "g-383-21"
 
+
+
+
+# ─── quoted values must occur in the files the row cites () ──────
+
+def _quoted_fixture(tmp_path, body):
+    (tmp_path / "core").mkdir(exist_ok=True)
+    (tmp_path / "core" / "lane.log").write_text(body, encoding="utf-8")
+    roots = {"project": tmp_path, "world": tmp_path / "w", "meta": tmp_path / "m", "agents": tmp_path / "a"}
+    goal = {"id": "g-382-168", "verification": {"outcomes": ["The lane closed and the saved version was read"]}}
+    return roots, goal
+
+
+def _quoted_note(times):
+    return ("OUTCOME 1: MET - lane closed at %s, saved read at %s, two Feed opens. "
+            "Source: core/lane.log\n" % times)
+
+
+def test_met_row_quoting_times_in_no_cited_file_warns_for_each_wrong_time(tmp_path):
+    roots, goal = _quoted_fixture(tmp_path, "cleanup ended 16:01:01\nsaved read 16:00:54\nopen 15:53:43\n")
+    wrong = evaluate(goal, _quoted_note(("16:01:00", "16:01:49")), roots=roots)
+    assert wrong["decision"] == "pass"  # a warning, never a refusal
+    hits = [w for w in wrong["warnings"] if "occurs in none of the" in w]
+    assert any("16:01:00" in w for w in hits) and any("16:01:49" in w for w in hits)
+    # control, same fixture: the right times raise nothing
+    right = evaluate(goal, _quoted_note(("16:01:01", "16:00:54")), roots=roots)
+    assert [w for w in right["warnings"] if "occurs in none of the" in w] == []
+
+
+def test_quoted_byte_count_and_sha_prefix_are_checked_and_commas_ignored(tmp_path):
+    roots, goal = _quoted_fixture(tmp_path, "size 12345 bytes\nsha 9bd1f3a0c2\n")
+    ok = evaluate(goal, "OUTCOME 1: MET - 12,345 bytes, sha 9bd1f3a. Source: core/lane.log\n", roots=roots)
+    assert [w for w in ok["warnings"] if "occurs in none of the" in w] == []
+    # the cited file writes the count with a thousands comma: the same count still matches
+    roots2, goal2 = _quoted_fixture(tmp_path, "size 12,345 bytes\n")
+    ok2 = evaluate(goal2, "OUTCOME 1: MET - 12345 bytes. Source: core/lane.log\n", roots=roots2)
+    assert [w for w in ok2["warnings"] if "occurs in none of the" in w] == []
+    bad = evaluate(goal, "OUTCOME 1: MET - 54,321 bytes, sha aa11bb2. Source: core/lane.log\n", roots=roots)
+    msgs = " ".join(bad["warnings"])
+    assert "byte count 54321" in msgs and "sha prefix aa11bb2" in msgs
+
+
+def test_no_readable_cited_file_says_nothing_about_quoted_values(tmp_path):
+    roots, goal = _quoted_fixture(tmp_path, "x\n")
+    res = evaluate(goal, "OUTCOME 1: MET - closed at 16:01:00. Source: command output of the driver\n", roots=roots)
+    assert [w for w in res["warnings"] if "quotes" in w] == []

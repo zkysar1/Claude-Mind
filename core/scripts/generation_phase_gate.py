@@ -482,6 +482,26 @@ def main(argv=None) -> int:
         out = demand_check(_read_posts(args.posts_file), args.author, calendar)
         rc = 1 if out["decision"] == "defer" else 0
 
+    if args.cmd != "resolve-phase":
+        # : the gate logs its own decision. The skills ran gate-log.sh by hand and no row
+        # was ever written, so a caller can no longer skip it. resolve-phase is a lookup, not a
+        # decision on any work, and has no caller outside tests.
+        try:
+            import _gate_log
+            label = {"allow": "pass", "refuse": "block", "defer": "block"}.get(out.get("decision"), "fail_open")
+            if args.cmd == "demand-check" and not out.get("caller"):
+                label = "fail_open"  # no caller identity: allowed without judging anyone's demand
+            _gate_log.log(
+                "generation-phase-gate", label,
+                caller="generation_phase_gate:" + args.cmd,
+                trigger_matched=out.get("phase"),
+                payload=getattr(args, "category", None) or getattr(args, "author", None),
+                extra={k: out[k] for k in ("check", "reason", "category", "unconsumed_count",
+                                           "addressed_count", "actionable_total") if k in out},
+            )
+        except Exception:
+            pass
+
     if args.json:
         print(json.dumps(out))
     else:

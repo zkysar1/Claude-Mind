@@ -314,10 +314,8 @@ Phase A.0b — Domain-phase + demand gate (from-self only; the `domain-calendar`
         Bash: py -3 core/scripts/generation_phase_gate.py phase-check \
                 --category "<candidate category>" --json
         IF exit 1: DROP the candidate (or re-aim it at a category valid in the
-          current phase when the motivation still holds), and log the refusal:
-          Bash: bash core/scripts/gate-log.sh generation-phase-gate block \
-                  --caller "create-aspiration/SKILL.md:Phase A.0b" \
-                  --payload "<candidate title>"
+          current phase when the motivation still holds). The gate logs every
+          verdict itself: write no gate-log.sh call here, it would count twice.
 
     # FAIL-OPEN, both halves. A world with no world/conventions/domain-calendar.md
     # gets exit 0 everywhere and this phase is a no-op — the slot is opt-in and

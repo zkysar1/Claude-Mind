@@ -29,14 +29,15 @@ PR = str(PROJECT_ROOT).replace("\\", "/")
 AGENT = "zeta"
 
 
-def invoke_hook(file_path: str, tool_name: str = "Write", agent: str = AGENT) -> dict:
+def invoke_hook(file_path: str, tool_name: str = "Write", agent: str = AGENT,
+                project_root: str = PR) -> dict:
     payload = json.dumps({
         "tool_name": tool_name,
         "tool_input": {"file_path": file_path},
         "session_id": "test-session",
     })
     env = os.environ.copy()
-    env["PROJECT_ROOT"] = PR
+    env["PROJECT_ROOT"] = project_root
     env["MIND_AGENT"] = agent
     result = subprocess.run(
         [sys.executable, str(HOOK_PY)], input=payload,
@@ -54,15 +55,16 @@ def invoke_hook(file_path: str, tool_name: str = "Write", agent: str = AGENT) ->
     }
 
 
-def _live_sid():
-    """An EXISTING sessions/<sid> dir — the hook requires one to reach the branch."""
-    root = PROJECT_ROOT / "agents" / AGENT / "sessions"
-    if not root.is_dir():
-        return None
-    for child in sorted(root.iterdir()):
-        if child.is_dir():
-            return child.name
-    return None
+@pytest.fixture
+def bound_session(tmp_path):
+    """A throwaway project root holding one sessions/<sid> dir, as (root, sid).
+
+    The hook approves under sessions/<sid>/ only when that dir exists. Borrowing a
+    live one made these cases skip on every box without a session of AGENT.
+    """
+    sid = "bound-sid"
+    (tmp_path / "agents" / AGENT / "sessions" / sid).mkdir(parents=True)
+    return str(tmp_path).replace("\\", "/"), sid
 
 
 # --------------------------- REFUSES ---------------------------------------
@@ -99,11 +101,10 @@ def test_edit_is_refused_too():
     assert r["decision"] == "deny", f"Edit approved. reason={r['reason'][:200]}"
 
 
-def test_binding_yaml_under_a_bound_sid_is_refused():
-    sid = _live_sid()
-    if sid is None:
-        pytest.skip("no existing sessions/<sid> dir on this box")
-    r = invoke_hook(f"{PR}/agents/{AGENT}/sessions/{sid}/binding.yaml")
+def test_binding_yaml_under_a_bound_sid_is_refused(bound_session):
+    root, sid = bound_session
+    r = invoke_hook(f"{root}/agents/{AGENT}/sessions/{sid}/binding.yaml",
+                    project_root=root)
     assert r["decision"] == "deny", (
         f"binding.yaml under a bound SID was approved. reason={r['reason'][:200]}"
     )
@@ -121,12 +122,11 @@ def test_sanctioned_session_scratch_still_lands():
     )
 
 
-def test_nested_path_that_merely_ends_in_a_owned_basename_still_lands():
+def test_nested_path_that_merely_ends_in_a_owned_basename_still_lands(bound_session):
     """The rule is DIRECT children only; a deeper path is not the artifact."""
-    sid = _live_sid()
-    if sid is None:
-        pytest.skip("no existing sessions/<sid> dir on this box")
-    r = invoke_hook(f"{PR}/agents/{AGENT}/sessions/{sid}/notes/agent-state")
+    root, sid = bound_session
+    r = invoke_hook(f"{root}/agents/{AGENT}/sessions/{sid}/notes/agent-state",
+                    project_root=root)
     assert r["decision"] != "deny", (
         f"a nested file was refused. reason={r['reason'][:200]}"
     )

@@ -65,6 +65,8 @@ The LLM NEVER reads or edits experience JSONL files directly. All operations go 
 | `experience-meta-update.sh <field> <value>` | Update metadata | — |
 
 Scripts validate JSON schema before writing. On validation failure: exit non-zero with error.
+
+**Live/archive intersection check (g-378-17551).** The list readers read the live file only and `--archive` takes no other flag, so the check "no id is in both stores" is two plain reads and a set operation on their ids, never a raw store read: `experience-read.sh --recent 100000` (the live ids; `--recent` cuts nothing below its N) and `experience-read.sh --archive` (the archive ids), then intersect. Control it each time: row count equals distinct-id count in each list, the live list equals the union of the `--type` reads, and one archive id planted into the live set must show as 1. Measured 2026-12-13 on one agent: 1125 live rows, 966 archive rows, intersection 0; `--meta` read `total_live` 1139 on the same day, 14 above the 1125 rows both live readers returned, so take the live count from the reader, not from `--meta`. `--goal <id> --archive` runs goal mode on the live store (guard-5903@ayoai-mind).
 All backed by `core/scripts/experience.py` (Python 3, stdlib only).
 
 ## Retiring a Record (g-115-11646)

@@ -99,7 +99,7 @@ kinds of content:
 |---|---|---|
 | Content | Working documents with reuse value that DRAIN to the tree: analyses, briefings, audits, design docs, snapshots | Session scratch with no reuse value: probe dumps, redirect targets, JSON staging, suite logs, one-shot work files |
 | Scope | Agent-wide | One session (`$MIND_SID`) |
-| Lifetime | Until a review decides it (`/drain-temp`; § The decision log) | Until housekeeping-tick lane S reclaims it, on every box and for every agent: untouched for 7 days and held by no running process (below) |
+| Lifetime | Until a review decides it (`/drain-temp`; § The decision log), or, on a machine that does not run the agent's main session, until housekeeping-tick lane R moves it into that machine's local archive after 7 untouched days (§ Unreviewed items) | Until housekeeping-tick lane S reclaims it, on every box and for every agent: untouched for 7 days and held by no running process (below) |
 | Drain target | Knowledge tree / reasoning bank / guardrails / experience; scripts to `world/scripts/` or `core/scripts/`; a receipted archive | Nowhere — ephemeral by definition |
 | Sync | Synced to S3, pull opt-in (above) | **Machine-local**: `owncloud_sync` never pushes or pulls it, so a long-running writer can log there safely (guard-5206@ayoai-mind) |
 | Git | Gitignored (`agents/*/temp/*`, g-115-1765) | Gitignored (the same rule) |
@@ -197,6 +197,49 @@ To see what lane S did on a box, read its last record in
 `core/logs/housekeeping-<agent>.jsonl` (`lane_s`: `verdict`, `totals`, `agents`,
 `apply`) and the run receipts under `core/logs/scratch-graveyard/`.
 
+**Lane O** runs `core/scripts/temp-orphan-archive.py --all-agents --apply` for EVERY
+agent on the machine, on every housekeeping tick (bound to an agent or not), once per
+`temp_orphan_archive_interval_hours` (default 24; the MACHINE stamp
+`last_temp_orphan_archive` in `core/logs/housekeeping-tick-machine-state.json`; 0 turns
+the lane off). It moves week-old ORPHAN temp items — the temp review runs only where an
+agent's MAIN session runs, and a box with no runner claim never uploads `temp/`
+(owncloud_sync sweep owned-prune), so the local copy is the only one nobody else sees
+(g-353-13724). This lane DELETES NOTHING: each item is copied to a box-local archive,
+read back and verified (sha256, count, bytes), and only then is the original removed
+from `temp/` — a MOVE, never a hard delete (archive-before-delete). The archive has NO
+EXPIRY (owner directive): nothing in this repo prunes it.
+
+The LOAD-BEARING GUARD lives inside the script, not in the tick: all four conditions
+must hold before ANYTHING moves, evaluated in this order — (1) the claim read succeeded
+with provenance `live-claims` (`owncloud_sync._owned_claims`); (2) this machine holds NO
+claim for the agent; (3) ANOTHER machine holds a fresh RUNNING claim for it; (4) the
+storage backend is NOT the local backend. `transient-error` and `unknown-machine` return
+an EMPTY owned set, so reading empty as "not mine" would move the main box's own files —
+the lane never acts on any other provenance. An agent running nowhere (no row, or no fresh
+RUNNING row elsewhere) moves nothing. The claim guard is PURE and unit-tested
+(`core/scripts/tests/test_temp_orphan_archive.py`); the lane only wires it to a cadence.
+
+What moves: top-level `temp/` items the review lists as pending (the same
+`temp_decisions.build_pending` gate — a decision in force keeps the item), untouched for
+>= 7 days (newest mtime, matching the review's own freshness gate), and not held by a
+running process. STAY PUT on top of that: cited items, git-tracked files, dotfiles,
+drained/ and scratch/ (managed dirs), receipted folders, folders with unpushed or dirty
+git work, anything with a decision in force, anything held by a live process, anything
+younger than the age gate. WHERE: `core/logs/temp-archive/agents/<agent>/temp-archive-<stamp>/`
+— box-local, outside every synced tree, so it is never synced, reviewed or purged. One
+folder per agent per run. `RECEIPT.md` is written FIRST (the temp purge never deletes a
+folder that carries a RECEIPT), then each item: copy -> verify every file by sha256 ->
+remove the original. Never overwrites: an existing archive path refuses the item and the
+original stays. Each move is recorded in the agent's `temp/.temp-decisions.jsonl` (lane
+`orphan-archive`, event `deleted`, the why naming the archive path).
+
+The lane has its OWN switch and is NOT gated by `housekeeping_tick.shadow`, which ships
+true on every box (it has its own switch, the MACHINE stamp above). One run of the machine
+runs at a time (`core/logs/temp-archive.lock`); a run that cannot finish (deferred items)
+does not stamp, so the next tick carries on. To see what lane O did on a box, read its
+last record in `core/logs/housekeeping-<agent>.jsonl` (`lane_o`: `verdict`, `summary`,
+`agents`) and the run receipts under `core/logs/temp-archive/`.
+
 **Lane L** measures the retired homes and the harness scratchpad, and files ONE
 `Investigate:` goal when files newer than `scratch_leak_window_hours` (default 24)
 appear there. A leak means a writer the hooks cannot see, usually a script,
@@ -209,6 +252,57 @@ twin skip any path under `temp/scratch/<SID>/` or the two retired homes
 73 rows from one 30-test file, and 2,431 pytest-temp rows were committed to one
 agent's store. `temp/` itself and the legacy `temp/scratch-archive-*/` folders are not scratch
 and stay logged.
+
+### Unreviewed items on a machine that does not run the agent (housekeeping-tick lane R)
+
+The review runs only where an agent's main session runs: the precheck that files it
+is a reducer phase, and a worker Body may not run it. Every other machine that holds
+the agent's dir (worker Bodies, assistant seats) collects temp items that no review
+there will ever see, and a machine without the agent's runner claim never uploads
+that `temp/`, so its copy can be the only one. Measured 2026-12-13 on one desktop: 92
+such items across four agents, 68 to 171 days old.
+
+**Lane R** runs `core/scripts/temp-stale-archive.py --apply` on every machine, once
+per `temp_stale_archive_interval_hours` (default 24; the MACHINE stamp
+`last_temp_stale_archive`; 0 turns the lane off). Owner approval 2026-12-13
+(g-353-13724): keep the review where it is, and on those machines move week-old items
+into a local archive, deleting nothing.
+
+- **Whose items.** An agent's, only when a successful read of the live runner claims
+  puts its main session on another machine. A failed read moves nothing: its empty
+  owned set looks exactly like "runs nothing here". The local backend has nothing to
+  do, and an agent whose main session runs nowhere right now is left for its own
+  machine.
+- **Which items.** Those the review lists as pending (undecided, changed since their
+  decision, or a keep that expired) that are untouched for 7 days (the newest mtime
+  or ctime at any depth), named by no durable record the purge's cited set reads (a
+  set that cannot be read moves nothing; one read in part protects only what it
+  read), held by no running process this user can see (on Windows the rename itself
+  is refused while a file is open), readable, not a link, free of git work, and, on
+  Windows, short enough that every moved path stays within 259 characters. An item
+  whose decision is still in force is the review's to finish.
+- **How.** Each item is renamed, not copied, into
+  `core/logs/temp-archive/<agent>/<run>/items/`, behind a `RECEIPT.md` written first
+  that names each item just before its rename (a run stopped in the middle still
+  names what it moved), then checked file by file against what `temp/` held (paths,
+  sizes, sha256); a mismatch moves it back. `MANIFEST.json` and `SHA256SUMS` list
+  every file; a run in which no item lands removes its own empty folder. Each move
+  is a decision-log row with `event: "moved"`, so the item's history stays readable
+  and a same-named item that turns up later starts undecided. A rename on one volume
+  is a relocation, not an archive-then-delete: nothing is copied and nothing is
+  deleted.
+- **Where it lives.** The archive is never synced, reviewed, purged or expired: it
+  can be the only copy, and it is on that machine only (guard-8022@ayoai-mind), as the items in
+  `temp/` were. To return an item there, move `items/<name>` back to
+  `agents/<agent>/temp/<name>` when nothing of that name is there, then touch it: a
+  move keeps an item's dates (on Windows its creation date too), so an item put back
+  unchanged is old enough for the next run to move it again.
+
+To see what lane R did on a box, read `lane_r` in its last record in
+`core/logs/housekeeping-<agent>.jsonl` and the receipts under `core/logs/temp-archive/`.
+A run that could not take an agent's census, or that moved nothing while an item
+stayed, records `skipped` (`census-unmeasured`, `no-progress`) and does not stamp, so
+the next tick runs it again and the skip-streak detector files when it never clears.
 
 ### Do not cite a scratch path from a durable record
 
@@ -342,7 +436,12 @@ User directive (2026-10-05), four principles:
 lock. A decision row is `{ts, item, kind, bytes, files?, fp, decision, why,
 where?, by, host}`; the purge appends a deletion row after each delete,
 `{ts, item, kind, event: "deleted", lane, why, fp?, bytes?, by, host}`.
-`temp-decisions.sh show` reads it back (`--deleted`, `--item`, `--since`).
+On a machine that does not run the agent's main session, lane R appends a move
+row instead, `{ts, item, kind, event: "moved", lane: "temp-archive", where, why,
+fp, bytes, files?, by, host}`; it ends the item's decision just as a deletion
+does (§ Unreviewed items).
+`temp-decisions.sh show` reads it back (`--deleted`, `--item`, `--since`); a move
+shows as MOVED, and `--deleted` lists deletions only.
 It is **machine-local by design**: it describes this box's `temp/`, and each
 box's purge deletes only its own files, so it is excluded from the own-cloud
 sweep (`owncloud_sync._EXCLUDE_NAMES`) and written with plain local I/O. The
@@ -694,8 +793,9 @@ none was predicted by the decision above:
    citation could otherwise use to exempt everything and silently revert the
    inversion. That case warns on stderr and is dropped.
 2. **The lane fails CLOSED, not open.** When the cited set cannot be determined
-   (unmounted world, missing script), `temp-citation-ratchet.py --cited-paths`
-   exits 2 rather than printing an empty list, and Lane 1 degrades to the
+   (unmounted world, missing script, a knowledge-tree file it could not read),
+   `temp-citation-ratchet.py --cited-paths` exits 2 rather than printing an
+   empty or partial list, and Lane 1 degrades to the
    pre-inversion allow-list — never to purge-everything. "Unknown" and "nothing
    is cited" must not render identically when the consumer DELETES on the
    answer. The run reports which happened via `citation_lookup` in its JSON.

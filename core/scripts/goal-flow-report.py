@@ -49,7 +49,12 @@ lanes, over active aspirations:
   pending_incl_recurring  every goal of status pending, recurring ones included (the day-21
                           instrument's pending side; committed_open leaves recurring goals out and
                           adds in-progress and blocked ones, so it is not that stock)
-  untouched_candidates    candidates with no groom_touched_at (the day-21 definition of untouched)
+  untouched_candidates    candidates with NO keep/shelve/demote ledger row (groom.py ledger_touches,
+                          g-353-13708). The day-21 definition read the goal field groom_touched_at,
+                          which keep verdicts stopped writing on 2026-11-23 (g-115-12913): the field
+                          is counted as touched when present, the ledger rows as touched too, so a
+                          candidate is untouched only under both readings. The untouched_definition
+                          header key states the definition this run used.
   oldest_untouched_days   the age of the oldest of them by created_at, which metric (d) holds to a
                           14-day bar; None when there is none
 
@@ -104,6 +109,11 @@ import _focus_scope  # noqa: E402  (the focus scope covers the goals the selecto
 
 TERMINAL_DROP = ("skipped", "expired", "superseded")
 OPEN_COMMITTED = ("pending", "in-progress", "blocked")
+# : the verdicts whose ledger rows count as a grooming touch (groom.py ledger_touches
+# reads keep, shelve and demote). The legacy groom_touched_at field is read alongside them.
+TOUCH_VERDICTS = ("keep", "shelve", "demote")
+UNTOUCHED_DEFINITION = ("no keep/shelve/demote ledger row and no legacy groom_touched_at "
+                        "(groom.py ledger_touches, g-353-13708)")
 NECESSITY_RE = re.compile(r"NECESSITY ([a-z]+) cites")
 UNCAPPED = {"starvation-failsafe": "starvation", "kill-switch-drain": "drain",
             "priority-raise": "priority-raise"}
@@ -409,7 +419,12 @@ def snapshot(goals, ledger, scope, active_ids, now=None):
             open_c += 1
         elif st == "candidate":
             cand += 1
-            if not g.get("groom_touched_at"):
+            # : untouched means no ledger touch row (keep/shelve/demote, the verdicts
+            # groom.py ledger_touches reads) AND no legacy groom_touched_at field. The field alone
+            # undercounts touches since 2026-11-23 (keep verdicts stopped writing it, ).
+            touched_ledger = any(r.get("verdict") in TOUCH_VERDICTS
+                                 for _ts, r in ledger.get(gid) or [])
+            if not g.get("groom_touched_at") and not touched_ledger:
                 untouched += 1
                 made = parse_naive_iso(g.get("created_at") or g.get("created_date"))
                 if made is not None and (oldest is None or made < oldest):
@@ -468,6 +483,8 @@ def build(now, windows, live, archive, ledger_rows, cfg, lanes, terminal_dt, act
     report = {"computed_at": now.strftime("%Y-%m-%dT%H:%M:%S"),
               "focus_lanes": lanes,
               "focus_scope": {k: sorted(v) for k, v in (lane_scope or {}).items()},
+              # : the header states which definition of untouched this run used
+              "untouched_definition": UNTOUCHED_DEFINITION,
               "windows": {}, "now": {},
               "intake_pressure": {k: (reading or {}).get(k)
                                   for k in ("state", "depth_days", "executable",

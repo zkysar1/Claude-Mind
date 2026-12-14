@@ -674,6 +674,66 @@ def _log(kind: str, cmd: str, hits, env=None) -> None:
             fh.write(json.dumps(rec) + "\n")
     except Exception:
         pass
+    row = _GATE_ROWS.get(kind)
+    if row:
+        _gate_row(row[0], row[1], kind, cmd, hits, env)
+
+
+#  (audit  reopen): the gate-firings row each locally logged kind also writes,
+# ONE ROW PER JUDGED DECISION — including the allow (decision taxonomy: noop = no trigger matched,
+# pass = trigger matched and the gate allowed; see _gate_log's taxonomy). The prior events-only
+# choice (log block/override/fail_open, nothing on a clean call) was voided: declared outcome 1 asks
+# for a row "for every decision". The cost argument that motivated events-only no longer holds:
+# rb-3728 measured a 4-10s whole-object S3 RMW per append, but the spool lane () made the
+# hot path O(1) lockless append, and the measured store mix (2026-12-08..10: ~95% of rows are noop
+# or pass) shows the fleet already logs every-decision for its gates. Growth stays bounded by
+# date-segmentation + G5 retention. No trigger matched (the gate never judged) still logs nothing —
+# the taxonomy's own line. test_gate_firings_v1_instrumentation.py is the positive control.
+_GATE_ROWS = {
+    "deny": ("bash-store-write-guard", "block"),
+    "deny-parse": ("bash-store-write-guard", "block"),
+    "override-refused": ("bash-store-write-guard", "block"),
+    "override-refused-box": ("bash-store-write-guard", "block"),
+    "override": ("bash-store-write-guard", "override"),
+    "deny-proof": ("owner-proof-write-gate", "block"),
+    "deny-shell-python": ("shell-runs-python-gate", "block"),
+    "deny-destructive": ("destructive-op-gate", "block"),
+    "fail-open-destructive": ("destructive-op-gate", "fail_open"),
+    # allow rows: the decision the gate DID judge, recorded under the gate that judged it.
+    "allow-store-write-guard": ("bash-store-write-guard", "pass"),
+    "allow-shell-python": ("shell-runs-python-gate", "pass"),
+    "allow-destructive": ("destructive-op-gate", "pass"),
+}
+_OVERRIDE_WHY = "the override was honored: no agent RUNNING and box-busy.sh read NONE_SEEN"
+
+
+def _gate_row(gate_id, decision, kind, cmd, hits, env=None, gate_error=None):
+    """One gate-firings row for a decision this hook took; never raises.
+
+    _gate_log is imported here, not at the top: it pulls in _paths and _fileops, and a
+    pass-through, the commonest decision by far, must not pay for them."""
+    try:
+        import _gate_log
+
+        env = os.environ if env is None else env
+        first = hits[0] if hits else None
+        trigger = (" ".join(str(x) for x in first) if isinstance(first, (list, tuple))
+                   else (str(first) if first is not None else None))
+        if decision == "fail_open" and gate_error is None:
+            gate_error, trigger = trigger, None
+        _gate_log.log(
+            gate_id, decision,
+            caller="bash-store-write-guard",
+            trigger_matched=trigger,
+            payload=cmd,
+            override_reason=_OVERRIDE_WHY if decision == "override" else None,
+            gate_error=gate_error,
+            extra={"kind": kind, "hits": len(hits)},
+            agent_name=env.get("MIND_AGENT") or env.get("MIND_AGENT") or None,
+            session_id=env.get("MIND_SID") or env.get("MIND_SID") or None,
+        )
+    except Exception:
+        pass
 
 
 def _destructive_check(payload, cmd, env=None):
@@ -702,15 +762,21 @@ def _destructive_check(payload, cmd, env=None):
                 agent = ""
         ctx = dog.build_context(str(root), agent=agent, cwd=payload.get("cwd") or "", env=dict(env))
         verdict = dog.evaluate(cmd, ctx)
-    except Exception:
+    except Exception as exc:
+        _gate_row("destructive-op-gate", "fail_open", "fault", cmd, [], env, type(exc).__name__)
         return None
     if verdict.refuse:
         _log("deny-destructive", cmd, verdict.log_hits(), env)
         return deny_result(verdict.text())
-    for note in verdict.notes:
-        if note.startswith("fail_open"):
-            _log("fail-open-destructive", cmd, [[note]], env)
-            break
+    fail_open_note = next((n for n in verdict.notes if n.startswith("fail_open")), None)
+    if fail_open_note is not None:
+        # The gate could not judge: one fail_open row, not a fail_open AND an allow.
+        _log("fail-open-destructive", cmd, [[fail_open_note]], env)
+        return None
+    # : the gate judged (its prefilter matched, no findings, no fail-open
+    # note) and allowed — a pass row, not silence (audit : "every
+    # decision"). One decision, one row.
+    _log("allow-destructive", cmd, [], env)
     return None
 
 
@@ -725,10 +791,17 @@ def _shell_python_check(payload, cmd, env=None):
 
         hits = srp.find(cmd)
         if not hits:
+            # : no Python-source trigger matched — the gate never judged
+            # this call, so the taxonomy's own line says log nothing (noop is for
+            # invocations, and this gate is invoked on every Bash call).
             return None
         text = srp.refusal(hits, payload.get("cwd") or "")
-    except Exception:
+    except Exception as exc:
+        _gate_row("shell-runs-python-gate", "fail_open", "fault", cmd, [], env, type(exc).__name__)
         return None
+    # This gate has exactly one non-fault outcome: a hit is always refused. There is
+    # no allow path here, so no allow row — the audit's "every decision" is the
+    # decisions this gate takes (block, fail_open), each already logged.
     _log("deny-shell-python", cmd, [list(h) for h in hits], env)
     return deny_result(text)
 
@@ -750,6 +823,9 @@ def evaluate(payload, env):
         if not hits:
             parses = direct_store_parses(cmd)
             if not parses:
+                # No store-write and no store-parse trigger: this guard never judged the
+                # call, so (per the taxonomy) it logs nothing here. The two sub-gates below
+                # log their own decisions if their triggers match.
                 return (_shell_python_check(payload, cmd, env) or _destructive_check(payload, cmd, env)
                         or PASS_RESULT)
             # No override for a parse: the reader wrapper always exists for a
@@ -782,7 +858,8 @@ def evaluate(payload, env):
             return PASS_RESULT
         _log("deny", cmd, hits, env)
         return deny_result(build_reason(hits))
-    except Exception:
+    except Exception as exc:
+        _gate_row("bash-store-write-guard", "fail_open", "fault", None, [], env, type(exc).__name__)
         return None
 
 

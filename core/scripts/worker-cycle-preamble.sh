@@ -71,6 +71,29 @@ run() {
     "$@" < /dev/null > "$OUT" 2>&1
     RC=$?
 }
+# run_bounded <name> <budget_s> <cmd...>: like run, but gives the phase a bounded wait
+# (). On overrun the phase is NOT killed: it stays detached and keeps writing
+# to the SAME $OUT file (the file-never-a-pipe invariant of run() is what makes a
+# background child safe), and RC=124 tells the caller the result is not in yet -- the
+# model reads $OUT from the log instead of blocking the whole preamble on one slow phase.
+# The preamble runs inside one 600 s foreground tool call; an unbounded phase (measured:
+# product-pull over 81-87 repos ~9.5 min on the Windows desktop box, 2026-12-10) would
+# blow that cap before any work unit could start. Budget overridable for tests.
+run_bounded() {
+    local name=$1 budget=$2; shift 2
+    OUT=/dev/null
+    if [ -n "$LOG" ] && : 2>/dev/null > "$LOG/$name.out"; then OUT="$LOG/$name.out"; fi
+    "$@" < /dev/null > "$OUT" 2>&1 &
+    local pid=$! waited=0
+    while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$budget" ]; do
+        sleep 1; waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        RC=124
+    else
+        wait "$pid"; RC=$?
+    fi
+}
 last_line() {
     if [ "$1" = /dev/null ]; then echo "(output not kept)"
     elif [ -s "$1" ]; then tail -n 1 "$1" | cut -c1-200
@@ -153,9 +176,17 @@ if [ -n "$GD" ] && [ -f "$GD/MERGE_HEAD" ]; then
 fi
 
 # Phase -0.25 — pull the latest product repos. Fail-open; its lines are echoed so the off-default ones are read.
-run product-pull python3 "$CORE_ROOT/scripts/product-repo-freshness.py" --pull
+# BOUNDED (): a budget, then detach — the phase keeps writing its SAME output
+# file; on overrun the directive says so and the model reads the log instead of blocking.
+# Budget: worst-case ~24 s/repo × the repo count; default 480 s (env-overridable for tests).
+PULL_BUDGET="${WORKER_CYCLE_PULL_BUDGET:-480}"
+run_bounded product-pull "$PULL_BUDGET" python3 "$CORE_ROOT/scripts/product-repo-freshness.py" --pull
 echo "phase -0.25 product-repo-freshness --pull: rc=$RC"
-if grep -q "unrecognized arguments: --pull" "$OUT" 2>/dev/null; then
+PULL_DETACHED=""
+if [ "$RC" -eq 124 ]; then
+    PULL_DETACHED=1
+    echo "  phase -0.25 exceeded ${PULL_BUDGET}s and is STILL RUNNING detached: its result is not in yet; Read $OUT when it lands, and do NOT wait for it"
+elif grep -q "unrecognized arguments: --pull" "$OUT" 2>/dev/null; then
     echo "  this box predates --pull: continue, and do NOT hand-roll a substitute pull"
 else
     head -n 30 "$OUT" 2>/dev/null | cut -c1-200 | sed 's/^/  /'
@@ -182,6 +213,10 @@ echo "phase 0.5 worker_reducer_liveness: rc=$RC | $(last_line "$OUT")"
 echo "full phase output: ${LOG:-not kept (no session bound, or its scratch home is unwritable)}"
 FIRST=""
 TAG=""
+if [ -n "$PULL_DETACHED" ]; then
+    TAG="$TAG pull=detached"
+    FIRST="first Read $OUT (phase -0.25 product-pull is STILL RUNNING detached; read it when it lands, do NOT wait for it); then "
+fi
 if [ -n "$ESC" ] || [ "$STREAK_N" -ge 2 ] || [ -n "$OPEN_MERGE" ]; then
     TAG=" escalation=yes"
     FIRST="first Read core/config/conventions/worker-loop-rare-branches.md and run its \"Merge escalation\" section; then "

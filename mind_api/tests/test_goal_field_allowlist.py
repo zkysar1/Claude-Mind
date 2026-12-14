@@ -193,6 +193,47 @@ def test_fire_when_passes_the_allowlist_gate():
         assert "unknown_goal_field" not in body, body[:300]
 
 
+def test_serves_outcome_passes_the_allowlist_gate():
+    """ - serves_outcome must be writable.
+
+    The proving-lane advisory (core/scripts/gates/proving_lane_serves.py) tells a filer to set
+    serves_outcome on a goal that serves an open outcome, and the census ratchet read the name as 1
+    undeclared name on 3 world goals (2026-12-13) while it sat outside GOAL_KNOWN_FIELDS, so an
+    update-goal write of it was refused as unknown_goal_field.
+    test_unknown_field_is_refused_by_the_daemon is the control: with the registration reverted this
+    test fails while that one still passes.
+    """
+    assert _goal_fields.is_known("serves_outcome"), "'serves_outcome' is missing from GOAL_KNOWN_FIELDS"
+    resp = update_goal(_StubCtx("serves_outcome"))
+    if resp is not None:
+        body = str(getattr(resp, "body", ""))
+        assert "unknown_goal_field" not in body, body[:300]
+
+
+def test_retire_disposition_stamps_only_registered_goal_fields():
+    """ - every name the retire-time disposition stamps must be registered.
+
+    _disposition_open_goals_on_retire sets its fields straight on the goal dict, so the
+    update-goal allowlist never sees them. skipped_at and stranded_on_retire went
+    unregistered that way, and the census ratchet read them as 2 undeclared names (49
+    world goals each, 2026-12-11). This runs the real writer and checks the names it
+    ACTUALLY set, so a field added to it later fails here and not in a ratchet days on.
+    test_unknown_field_is_refused_by_the_daemon is the control: with the registration
+    reverted this test fails while that one still passes.
+    """
+    from mind_api.src.endpoints.aspirations_write import _disposition_open_goals_on_retire
+    goal = {"id": "g-900-01", "status": "pending", "recurring": False}
+    before = set(goal)
+    assert _disposition_open_goals_on_retire({"goals": [goal]}, "asp-900") == ["g-900-01"]
+    new_names = set(goal) - before
+    assert {"skipped_at", "stranded_on_retire"} <= new_names, (
+        f"the writer no longer sets the names this test pins: {sorted(new_names)}")
+    unregistered = sorted(f for f in new_names if not _goal_fields.is_known(f))
+    assert not unregistered, (
+        f"the retire-time disposition stamps goal fields missing from GOAL_KNOWN_FIELDS: "
+        f"{unregistered}")
+
+
 def test_override_header_admits_a_new_field(_stub_world):
     """The escape hatch must actually open, or the gate is a wall.
 

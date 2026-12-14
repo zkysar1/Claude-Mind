@@ -559,6 +559,18 @@ def validate_aspiration(asp):
         # the ADD-shaped seam, matching where the daemon calls its own copy.
         _assert_no_invalid_checks(goal)
         _assert_paid_probes_cached(goal)  #  / guard-7798, same ADD-path parity
+        # Structured-field shape parity (). A bare string for a
+        # list/object field (blocked_by and siblings) is silent store corruption:
+        # the read side wraps the whole string as ONE dependency id that matches
+        # nothing. Same ADD-shaped seam and same SSOT as the daemon's add-half
+        # check in _add_goal_once; NOT in validate_goal (update-candidate wedge).
+        from _goal_fields import GOAL_STRUCTURED_FIELDS as _structured_fields, \
+            malformed_structured_error as _structured_shape_error
+        for _sf in sorted(_structured_fields):
+            if _sf in goal:
+                _sf_err = _structured_shape_error(_sf, goal[_sf])
+                if _sf_err:
+                    raise ValueError(_sf_err)
 
 def validate_verification(verification, goal_id):
     """Validate the unified verification field on a goal."""
@@ -1970,6 +1982,22 @@ def cmd_update_goal(args):
         problem = skip_kind_problem(value)
         if problem:
             print(f"REFUSED: {problem}", file=sys.stderr)
+            sys.exit(1)
+
+    # intended_agent VOCABULARY REFUSAL on the UPDATE path ().
+    # CLI half of a twin (guard-547); the LIVE half is
+    # aspirations_write.py::_run_update_goal_gates, which carries the
+    # rationale. Field-scoped: the incoming value is evaluated as a one-field
+    # goal, so a legacy carrier's status write never reaches it. Clearing
+    # (None / "") stays open. Fails open when the gate cannot run.
+    if field == "intended_agent" and value not in (None, ""):
+        try:
+            _ia = _intended_agent_vocab_evaluate(
+                {"id": goal_id, "intended_agent": value})
+        except Exception:
+            _ia = None  # fail OPEN
+        if _ia and _ia.get("would_block"):
+            print(_ia.get("message") or "", file=sys.stderr)
             sys.exit(1)
 
     # Full-cycle lock: read + archive cross-check + write are atomic
@@ -3772,6 +3800,31 @@ def _clear_stale_blockers(items, resolved_goal_ids, delivery_gate=True):
                                 and not goal.get("blocker_ref")):
                             goal["status"] = "pending"
                     _goal_field_stamp.stamp_changes(goal, _stamp_before, now)
+                    # : a released dependent must be VISIBLE. The
+                    # strip above makes a goal selectable silently, so a hold
+                    # that stood for an approval lifted with no signal to the
+                    # closer. Print one line per released dependent (id, status,
+                    # intended_agent, and whether any block edge remains) —
+                    # MIRROR in mind_api/src/endpoints/aspirations_write.py
+                    # ::_clear_stale_blockers_inline (guard-547/guard-2323:
+                    # port the twin in the same change). What is released is
+                    # unchanged; only the notice is new.
+                    _released = [b for b in bb
+                                 if b in resolved_goal_ids and b not in held]
+                    if held:
+                        # A gate-held reference is still a live block; the
+                        # delivery-hold line above already named it. A goal
+                        # whose ONLY resolved blocker was held gets no
+                        # release notice (outcome 2: hold ≠ release).
+                        _released = []
+                    for _rid in _released:
+                        _remain = ("blocked_by remaining: "
+                                   + ", ".join(cleaned)) if cleaned else "no edges remain"
+                        print(f"[aspirations] released: {goal.get('id')} "
+                              f"(status {goal.get('status')}, "
+                              f"intended_agent {goal.get('intended_agent') or 'unspecified'}) "
+                              f"was blocked by {_rid} — {_remain}",
+                              file=sys.stderr)
 
 def _load_intent_satisfaction_config():
     """Load intent_satisfaction config block from core/config/aspirations.yaml.

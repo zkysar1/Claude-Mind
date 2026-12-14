@@ -849,16 +849,51 @@ def test_a_repeat_pass_over_is_named_and_a_real_post_is_refused_without_a_rederi
     assert out2 == [] and "board-post.sh" not in fake.names()
 
 
-def test_a_repeat_with_its_premise_posts_the_premise_in_the_trace(holder):
+def test_a_repeat_premise_that_names_the_passed_over_goal_and_a_z_clock_posts(holder):
     write_verdict(holder, ["g-lane", "g-pick"])
     fake = _repeat_fake([trace_post("g-lane", 180)])
     out, err, o, e = _lines()
-    args = _trace_args(verdict="V", eligible="1", why="w", rederived="  the note says the work left is a read; re-read the deposit  ")
+    premise = "  g-lane's newest note says the work left is a read; re-measured at 11:52Z  "
+    args = _trace_args(verdict="V", eligible="1", why="w", rederived=premise)
     assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 0 and out == ["POSTED msg-new-1"]
     stdin = [c for c in fake.calls if c[0] == "board-post.sh"][0][2]
     assert "REPEAT PASS-OVER: g-lane" in stdin
-    assert "PREMISE RE-DERIVED (guard-4942): the note says the work left is a read; re-read the deposit\n" in stdin
-    assert lt.parse_trace(stdin)["rederived"] == "the note says the work left is a read; re-read the deposit"
+    assert "PREMISE RE-DERIVED (guard-4942): g-lane's newest note says the work left is a read; re-measured at 11:52Z\n" in stdin
+    assert lt.parse_trace(stdin)["rederived"] == premise.strip()
+
+
+def test_a_repeat_premise_that_only_justifies_the_pick_is_refused(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    # Justifies the pick without naming the goal passed over and without a Z clock.
+    args = _trace_args(verdict="V", eligible="1", why="w", rederived="the note says the work left is a read; re-read the deposit")
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 2
+    assert len(err) == 1 and "pass-over number 2" in err[0] and "--rederived" in err[0]
+    assert "the premise is present but missing: the passed-over goal id (g-lane); a Z clock (HH:MMZ)" in err[0]
+    assert "board-post.sh" not in fake.names()
+
+
+def test_a_repeat_premise_with_the_goal_id_but_no_z_clock_is_refused(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    args = _trace_args(verdict="V", eligible="1", why="w", rederived="g-lane's note says the work left is a read")
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 2
+    assert len(err) == 1 and "pass-over number 2" in err[0] and "--rederived" in err[0]
+    assert "the premise is present but missing: a Z clock (HH:MMZ)" in err[0]
+    assert "board-post.sh" not in fake.names()
+
+
+def test_a_repeat_premise_with_a_z_clock_but_no_goal_id_is_refused(holder):
+    write_verdict(holder, ["g-lane", "g-pick"])
+    fake = _repeat_fake([trace_post("g-lane", 180)])
+    out, err, o, e = _lines()
+    args = _trace_args(verdict="V", eligible="1", why="w", rederived="re-measured at 11:52Z, the note says the work left is a read")
+    assert lt.run_trace(args, AGENT, fake, NOW, out=o, err=e) == 2
+    assert len(err) == 1 and "pass-over number 2" in err[0] and "--rederived" in err[0]
+    assert "the premise is present but missing: the passed-over goal id (g-lane)" in err[0]
+    assert "board-post.sh" not in fake.names()
 
 
 def test_the_repeat_check_asks_the_board_for_this_agents_traces_of_the_last_24_hours(holder):

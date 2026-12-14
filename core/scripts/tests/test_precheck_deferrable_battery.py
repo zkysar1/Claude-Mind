@@ -527,6 +527,27 @@ def test_the_need_is_the_larger_of_the_p90_finish_and_the_longest_kill_window():
                           "apply", host) == {"lane-k": (19.02, "kill window")}
 
 
+def test_a_kill_window_is_capped_at_twice_the_p90_finish_and_a_lane_with_no_p90_keeps_it():
+    """. A kill window is censored evidence, not a measurement: a lane killed once
+    under contention read a 99 s window against p90 finishes of 25 s or less and was refused on
+    that window forever (census g-115-15445: 413 of 701 need-5 over-budget drops were kill
+    windows). The window is capped at 2x the lane's p90 finish when this box has one, so the
+    lane gets a bounded retry on its own measured finish. A lane with no p90 keeps its raw
+    window -- a window is all the evidence there is. The cap can never lower the need below
+    the p90."""
+    host = "box-a"
+    # p90 finishes of 25 s (10 runs), one kill at 99 s -> need is 2x p90 = 50 s, not 99 s.
+    rows = [_end_row(executed=["lane-a"], lane_ms={"lane-a": 25_000}) for _ in range(10)]
+    rows.insert(0, _end_row(killed=["lane-a"], lane_ms={"lane-a": 99_000}))
+    assert db._lane_needs(rows, "apply", host)["lane-a"] == (50.0, "kill window")
+    # a kill window below the cap is not raised: the p90 still wins when it is larger
+    rows[0] = _end_row(killed=["lane-a"], lane_ms={"lane-a": 40_000})
+    assert db._lane_needs(rows, "apply", host)["lane-a"] == (40.0, "kill window")
+    # a lane that was only ever killed has no p90, so its window is the need unchanged
+    assert db._lane_needs([_end_row(killed=["lane-k"], lane_ms={"lane-k": 99_000})],
+                          "apply", host) == {"lane-k": (99.0, "kill window")}
+
+
 def test_a_kill_window_from_a_row_with_three_blind_lanes_does_not_raise_a_need():
     """: three or more lanes blind in one row is a box-wide stall."""
     host = "box-a"
@@ -534,10 +555,12 @@ def test_a_kill_window_from_a_row_with_three_blind_lanes_does_not_raise_a_need()
     ms = {"lane-a": 120_040, "lane-b": 98_107, "lane-c": 61_000}
     stall = _end_row(killed=["lane-a", "lane-b", "lane-c"], lane_ms=ms)
     assert db._lane_needs([stall, ran], "apply", host) == {"lane-a": (30.0, "p90 finish")}
-    # control: the same row with two blind lanes still raises both needs
+    # control: the same row with two blind lanes still raises both needs. lane-a's window
+    # is capped at 2x its p90 finish (30 s -> 60 s, ); lane-b has no p90, so it
+    # keeps its raw window.
     pair = _end_row(killed=["lane-a", "lane-b"], lane_ms=ms)
     assert db._lane_needs([pair, ran], "apply", host) == {
-        "lane-a": (120.04, "kill window"), "lane-b": (98.107, "kill window")}
+        "lane-a": (60.0, "kill window"), "lane-b": (98.107, "kill window")}
     # a lane blind for another reason counts toward the three
     other = {"name": "lane-c", "phase": "x", "reason": "lock error"}
     mixed = {**pair, "blind": pair["blind"] + [other]}
@@ -573,9 +596,13 @@ def test_a_row_from_a_run_given_more_time_does_not_set_a_standard_runs_need():
     wide = _end_row(killed=["lane-a"], lane_ms={"lane-a": 120_040}, budget_s=300)
     std = [_end_row(executed=["lane-a"], lane_ms={"lane-a": 30_000}, budget_s=100) for _ in range(3)]
     rows = [wide, *std]
-    killed = {"lane-a": (120.04, "kill window")}
-    assert db._lane_needs(rows, "apply", host) == killed                   # control: no budget given
-    assert db._lane_needs(rows, "apply", host, 300) == killed              # control: the widened run itself
+    # With no budget given, the standard finishes are read, so the wide kill window is capped
+    # at 2x the p90 (30 s -> 60 s, ).
+    assert db._lane_needs(rows, "apply", host) == {"lane-a": (60.0, "kill window")}
+    # Read as the widened run itself: the standard rows are NOT read (their budget_s is below
+    # the reach of a 300 s run), so lane-a has no p90 and keeps its raw window unchanged.
+    only_wide = [wide]
+    assert db._lane_needs(only_wide, "apply", host, 300) == {"lane-a": (120.04, "kill window")}
     assert db._lane_needs(rows, "apply", host, 100) == {"lane-a": (30.0, "p90 finish")}
     assert db._lane_needs([wide], "apply", host, 100) == {}                # nothing else to read
     # its finishes go with its kills: a 150 s finish in the widened run is not a standard run's p90
@@ -588,9 +615,10 @@ def test_a_row_from_a_run_given_more_time_does_not_set_a_standard_runs_need():
     assert db._lane_needs(std, "apply", host, 45) == {"lane-a": (30.0, "p90 finish")}
     # a row with no budget_s predates the field and is kept, and so is one whose budget_s is no number
     old = _end_row(killed=["lane-a"], lane_ms={"lane-a": 120_040})
-    assert db._lane_needs([old], "apply", host, 100) == killed
+    assert db._lane_needs([old], "apply", host, 100) == {"lane-a": (120.04, "kill window")}
     for odd in (None, True, "300", [300]):
-        assert db._lane_needs([{**old, "budget_s": odd}], "apply", host, 100) == killed
+        assert db._lane_needs([{**old, "budget_s": odd}], "apply", host, 100) == {
+            "lane-a": (120.04, "kill window")}
 
 
 def test_a_lane_is_not_started_when_what_the_box_measured_exceeds_the_time_left(

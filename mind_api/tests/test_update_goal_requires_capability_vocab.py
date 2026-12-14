@@ -115,14 +115,16 @@ def _body(resp):
 
 @pytest.mark.parametrize("bad", [
     # The two live carriers, truncated to their opening clause. Both are prose.
-    "live env-server locus: outcomes 1 and 2 both need a running DEV "
-    "per-character env-server, which this box does not host.",
-    "cc-04 host locus. Outcome 4's residual artifacts are 9 "
-    "conflict-persistent files on this box's own-cloud mirror.",
+    # Each rides in a one-element list: a bare string never reaches this gate, the
+    # structured-field gate refuses it first (, pinned further down).
+    ["live env-server locus: outcomes 1 and 2 both need a running DEV "
+     "per-character env-server, which this box does not host."],
+    ["cc-04 host locus. Outcome 4's residual artifacts are 9 "
+     "conflict-persistent files on this box's own-cloud mirror."],
     # The gate module's own three prior instances, from its docstring.
-    "win-32-typo",
-    "live runner claim for agent dir foxtrot",
-    "vinheim-operator-api-key",
+    ["win-32-typo"],
+    ["live runner claim for agent dir foxtrot"],
+    ["vinheim-operator-api-key"],
     # A mixed list — one good token does not launder the bad one.
     ["aws", "bogus-token"],
 ])
@@ -139,7 +141,7 @@ def test_refusal_is_asserted_BY_MESSAGE_CONTENT_not_by_the_id_we_passed():
     id you just supplied. `goal_id` and `field` are our own arguments echoed back,
     so neither can distinguish a real refusal from a stub. The DETAIL is the only
     thing the gate itself composes — assert on that."""
-    resp, _ref, _cap = _gate("live env-server locus: needs a running DEV box")
+    resp, _ref, _cap = _gate(["live env-server locus: needs a running DEV box"])
     detail = _body(resp).get("detail") or ""
 
     # (a) it names the offending value
@@ -160,10 +162,23 @@ def test_refusal_is_asserted_BY_MESSAGE_CONTENT_not_by_the_id_we_passed():
     assert "intended_agent" in detail
 
 
+@pytest.mark.parametrize("bare", [
+    "aws",     # a VALID token: the string is the wrong TYPE, not a bad token
+    "live env-server locus: needs a running DEV box",
+])
+def test_a_bare_string_never_reaches_the_vocabulary_gate(bare):
+    """: the structured-field gate refuses every string for this field first,
+    under its own error name, so the vocabulary gate only ever sees lists — which is
+    why the cases above ride in one. Pinned so the ordering cannot drift unseen."""
+    resp, _ref, _cap = _gate(bare)
+    assert resp is not None and resp.status == 400
+    assert _body(resp).get("error") == "malformed_structured_value"
+
+
 # --- the pass direction (the half that would do fleet-wide damage) ---------
 
 @pytest.mark.parametrize("good", [
-    "aws",                 # bare string — the most natural single-token form
+    "aws",                 # bare string: refused as the wrong TYPE ()
     ["aws"],
     ["git-push", "aws"],
     ["studio-session"],    # NEVER_AUTO_PROVIDED but LEGITIMATE — must not refuse

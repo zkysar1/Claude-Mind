@@ -133,6 +133,9 @@ WORK_STATE_REASONS = (
     "could not extract integer",            # command ran, output not parseable yet
     "command could not launch",             # : rc 126/127, the shell could not
                                             # START a well-formed check (launch_failed=True)
+    "command cannot be parsed",             # : `bash -n` rejected the command text
+                                            # before it ever ran — a well-formed check whose
+                                            # command is not valid shell (launch_failed=True)
     "printed no integer",                   # : the command crashed (rc != 0), no value
     "json_length expects",
     "json_length parse error",

@@ -417,3 +417,23 @@ table's own keys, so a stage nobody listed (the 2026-09-04 relay on this goal na
 the precheck stage) reads as complete. Adding this row does not change that. Deriving
 the list from an independent source, the skills that exist or the phases the close
 dispatches, is the open half of the same defect class.
+
+## Why claim-top runs ALONE in its own Bash call (g-353-13698)
+
+claim-top's verdict (CLAIMED / HELD / NO-CLAIM) is the LAST line of its own output.
+When the call is chained behind another command (`read ... && worker_execute.py claim-top`),
+the long preceding read fills the Body harness's 30,000-char inline limit, and the
+combined `2>&1` stream's first ~2,000 chars — the preview a reader actually sees — hold
+the preceding output, cutting the verdict off. Measured 2026-12-11 (the record filed this
+goal): 50 of claim-top's outputs spilled past the cut and only 21 previews held a verdict.
+
+The fix has two halves. In the code, `claim_top` buffers the walk's stderr banners and
+emits them in `finally`, AFTER the verdict, so the verdict is the first content of the
+merged stream (stdout untouched — the byte-identical and last-line contracts hold). In
+the loop, Phase 1 runs claim-top ALONE: no preceding command in the same Bash call, so
+nothing precedes the verdict in the preview. The chained-claim-top gate
+(`core/scripts/chained-claim-top-gate.sh`, registry needle `worker_execute\.py.*claim-top`)
+warns when claim-top is chained behind another command; it is advisory (`permissionDecision:
+allow`), mirroring the piped-wrapper gate triad — a warning, never a hard block. The
+predicate lives in `_chained_claim_top_predicate.py`; override token
+`CHAINED_CLAIM_TOP_OVERRIDE`.

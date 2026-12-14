@@ -114,13 +114,24 @@ Exit: always 0 (reporting tool). JSON output:
     "details": [...],         # per-goal reasoning
     "apply": bool,
     "metrics_log": path|null,
+    "release_provider": {...},  # the world release provider's pass: status absent|ok|error,
+                                # would_clear/cleared/would_note/noted/kept/failed/refused
   }
+
+WORLD RELEASE PROVIDER (g-370-12256). After the structured path, the eligible defers it did not clear go to the optional world file
+<world>/scripts/defer_release_provider.py (release_verdicts(goals, context)), which judges a defer whose premise the world's own
+records end, in prose no stored predicate tests. The provider only judges; this script applies a verdict (clear, or note) under its
+own guards: the verdict was judged on the defer text the goal still carries, the note lands once per marker through the field's
+compare-and-swap, and a clear is written only after the note that keeps the defer text on the goal. Contract and the section that
+implements it: "World release provider" below.
 
 Reference: g-302-02 (this script). Sibling pattern: defer-recheck.py.
 """
 
 import argparse
 import datetime as dt
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -431,7 +442,7 @@ def _evaluate_goals(pc_lists, workers):
         return list(pool.map(_one, pc_lists))
 
 
-def _clear_defer(source, goal_id):
+def _clear_defer(source, goal_id, expect_defer_reason=None):
     """Clear a goal's defer with ONE write: defer_reason -> null.
 
     Returns (ok, detail) — detail is None on success, else the daemon's own
@@ -464,12 +475,199 @@ def _clear_defer(source, goal_id):
     goals store, 17.5 s at the median per call on the slowest box measured, so the
     second call doubled the apply wall of every clear, and a failure of that
     redundant call reported clear_failed for a defer the first call had landed.
-    defer-recheck.py's _clear_defer makes the same one call."""
+    defer-recheck.py's _clear_defer makes the same one call.
+
+    expect_defer_reason (g-370-12256, independent read item c): the defer text the caller judged. When given, the write carries its sha256
+    in the daemon-side field compare, so a defer re-written between the judgment and this write is refused (409, nothing written) instead
+    of wiped. The typed client takes no headers, so that branch calls rt_call, as _append_goal_note does."""
     try:
-        _rt.aspirations_update_goal(goal_id, "defer_reason", None, source=source)
+        if expect_defer_reason is None:
+            _rt.aspirations_update_goal(goal_id, "defer_reason", None, source=source)
+        else:
+            _rt.rt_call("POST", "/v1/aspirations/update-goal",
+                        query={"id": goal_id, "field": "defer_reason", "source": source},
+                        body=json.dumps(None),
+                        headers={_EXPECT_FIELD_SHA_HEADER: hashlib.sha256(expect_defer_reason.encode("utf-8")).hexdigest()})
     except _rt.RtError as e:
         return False, "defer_reason: %s" % (e.body or e)
     return True, None
+
+
+# --- World release provider () -------------------------------------
+#
+# A defer can name a premise that the world's own records end, in prose no stored predicate tests: a wait on an announced freeze that
+# a later post lifts. The framework knows no such vocabulary, and the structured path above skips a prose defer as free-form, so a
+# lift reached no defer and the goals stayed deferred for hours. A WORLD file, <world>/scripts/defer_release_provider.py, may supply
+# verdicts for the eligible defers the structured path did not clear:
+#   release_verdicts(goals, context) -> [{goal_id, action: clear | note | keep, defer_reason, reason, marker, note, ...}]
+# It only reads and judges. THIS file applies, under the guards that do not depend on the domain: the verdict must have been judged on
+# the defer text the goal still carries; a note lands once per marker through the field's own compare-and-swap; and a clear is written
+# only after the note that keeps its before-state is on the goal, because the clear destroys the defer text. An absent file is the
+# designed no-op (the world store and this file travel by different carriers); a provider that fails to load or raises is reported
+# in the result and the sweep's own work stands.
+
+RELEASE_PROVIDER_FILE = "defer_release_provider.py"
+RELEASE_ACTIONS = ("clear", "note", "keep")
+NOTE_FIELD = "progress_note"
+_EXPECT_FIELD_SHA_HEADER = "X-Mind-Expect-Field-Sha256"  # the daemon-side compare, as stranded-claim-sweep.py sends it
+_SIBLINGS = {}
+
+
+def _load_sibling(filename, module_name):
+    """Import a sibling core script by path (a hyphenated filename is not a module name), once per process."""
+    if module_name not in _SIBLINGS:
+        spec = importlib.util.spec_from_file_location(module_name, str(SCRIPT_DIR / filename))
+        if spec is None or spec.loader is None:
+            raise RuntimeError("cannot load %s" % (SCRIPT_DIR / filename))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SIBLINGS[module_name] = mod
+    return _SIBLINGS[module_name]
+
+
+def _load_release_provider():
+    """(module, None) | (None, "absent") | (None, "error: <type>: <message>")."""
+    path = Path(WORLD_DIR) / "scripts" / RELEASE_PROVIDER_FILE
+    if not path.is_file():
+        return None, "absent"
+    try:
+        spec = importlib.util.spec_from_file_location("defer_release_provider", str(path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        if not callable(getattr(mod, "release_verdicts", None)):
+            return None, "error: %s defines no release_verdicts()" % RELEASE_PROVIDER_FILE
+        return mod, None
+    except Exception as e:  # a broken world file must not stop the sweep's own work
+        return None, "error: %s: %s" % (type(e).__name__, str(e)[:200])
+
+
+def _append_goal_note(source, goal, text, marker, dry_run=False):
+    """Append text to the goal's NOTE_FIELD once per marker. -> (status, detail), status one of appended | would_append | already | failed.
+
+    The block is the one goal-field-append.py composes (its compose() and sentinel line, so its idempotency test reads this block too),
+    and the write carries the daemon-side compare on the field's sha256: a peer's append between this read and this write is refused
+    (409, nothing written) instead of overwritten. It runs in-process through the typed client because shelling out is forbidden in
+    this file (guard-1322, guard-555). A field at the rotation bound is left to goal-field-append.sh, which rotates."""
+    try:
+        gfa = _load_sibling("goal-field-append.py", "goal_field_append_ssot")
+    except Exception as e:
+        return "failed", "goal-field-append helpers unreadable: %s: %s" % (type(e).__name__, str(e)[:160])
+    pre = goal.get(NOTE_FIELD) or ""
+    if not isinstance(pre, str):
+        return "failed", "%s is %s, not text" % (NOTE_FIELD, type(pre).__name__)
+    if gfa.has_sentinel_line(pre, gfa.sentinel_for(marker)):
+        return "already", None
+    size = len(pre.encode("utf-8"))
+    if size >= gfa.ROTATE_AT_BYTES:
+        return "failed", ("%s is %d bytes, at or past the %d-byte rotation bound; append with goal-field-append.sh, which rotates"
+                          % (NOTE_FIELD, size, gfa.ROTATE_AT_BYTES))
+    if dry_run:
+        return "would_append", None
+    expect = hashlib.sha256(pre.encode("utf-8")).hexdigest()
+    try:
+        raw = _rt.rt_call("POST", "/v1/aspirations/update-goal",
+                          query={"id": goal["id"], "field": NOTE_FIELD, "source": source},
+                          body=json.dumps(gfa.compose(pre, text, marker)),
+                          headers={_EXPECT_FIELD_SHA_HEADER: expect})
+    except _rt.RtError as e:
+        return "failed", "%s: %s" % (NOTE_FIELD, e.body or e)
+    try:
+        echo = (json.loads(raw or "{}") or {}).get("precondition")
+    except (ValueError, AttributeError):
+        echo = None
+    if not (isinstance(echo, dict) and echo.get("checked") is True and echo.get("sha256") == expect):
+        # A daemon that predates the field precondition ignores the header and answers 200 (guard-5505): the note may be on the goal
+        # without the compare having run. The next pass reads it as present and goes on, so nothing is retried blind here.
+        return "failed", ("the daemon did not confirm its compare on %s, so the append may have overwritten a peer's text" % NOTE_FIELD)
+    return "appended", None
+
+
+def _run_release_provider(candidates, all_goals, apply, metrics_path):
+    """Run the world provider over the eligible goals the structured path left and apply its verdicts. -> the release summary dict."""
+    out = {"status": "absent", "error": None, "would_clear": [], "cleared": [], "would_note": [], "noted": [],
+           "kept": [], "failed": [], "refused": [], "details": []}
+    mod, why = _load_release_provider()
+    if mod is None:
+        if why != "absent":
+            out.update(status="error", error=why)
+        return out
+    by_id = {g["id"]: g for g in candidates}
+    statuses = {g.get("id"): g.get("status") for g in all_goals}
+    try:
+        verdicts = mod.release_verdicts([dict(g) for g in candidates],
+                                        {"now": dt.datetime.now(), "statuses": statuses, "board_rows": None})
+    except Exception as e:  # the provider is world code: its failure must not stop the sweep's own work
+        out.update(status="error", error="%s: %s" % (type(e).__name__, str(e)[:300]))
+        return out
+    out["status"] = "ok"
+    for v in verdicts if isinstance(verdicts, list) else []:
+        gid = v.get("goal_id") if isinstance(v, dict) else None
+        g, action = by_id.get(gid), (v.get("action") if isinstance(v, dict) else None)
+        refusal = None
+        if g is None or action not in RELEASE_ACTIONS:
+            refusal = "the verdict names no candidate goal, or an action this sweep does not know"
+        elif v.get("defer_reason") != g.get("defer_reason"):
+            refusal = "the verdict was judged on a defer text the goal no longer carries"
+        elif action != "keep" and not (isinstance(v.get("note"), str) and v["note"].strip()
+                                       and isinstance(v.get("marker"), str) and v["marker"].strip()):
+            refusal = "a clear or note verdict carries the note text and its marker"
+        if refusal:
+            out["refused"].append({"goal_id": gid, "why": refusal})
+            continue
+        row = {"goal_id": gid, "source": g["_source"], "action": "release_" + action, "reason": v.get("reason"),
+               "holds": v.get("holds"), "lift_posts": v.get("lift_posts"), "other_premises": v.get("other_premises")}
+        out["details"].append(row)
+        if action == "keep":
+            out["kept"].append(gid)
+            continue
+        try:
+            status, detail = _append_goal_note(g["_source"], g, v["note"], v["marker"], dry_run=not apply)
+        except Exception as e:  # the apply half (, item d): one malformed reply is one failed goal, never a stopped sweep
+            status, detail = "failed", "%s: %s" % (type(e).__name__, str(e)[:200])
+        if status == "failed":
+            out["failed"].append(gid)
+            row.update(action="release_%s_failed" % action, error=detail)
+            print("precondition-defer-recheck: release %s NOT applied for %s: %s" % (action, gid, detail), file=sys.stderr)
+            continue
+        if action == "note":
+            if status == "already":
+                row["action"] = "release_note_present"
+            elif apply:
+                out["noted"].append(gid)
+                row["action"] = "release_noted"
+            else:
+                out["would_note"].append(gid)
+                row["action"] = "release_would_note"
+            continue
+        out["would_clear"].append(gid)
+        if not apply:
+            row["action"] = "release_would_clear"
+            continue
+        try:
+            ok, clear_error = _clear_defer(g["_source"], gid, expect_defer_reason=g.get("defer_reason"))
+        except Exception as e:  # as above: a non-JSON or empty 200 body raises out of the client, not RtError
+            ok, clear_error = False, "%s: %s" % (type(e).__name__, str(e)[:200])
+        if not ok:
+            out["failed"].append(gid)
+            row.update(action="release_clear_failed", error=clear_error)
+            print("precondition-defer-recheck: release clear FAILED for %s: %s" % (gid, clear_error), file=sys.stderr)
+            continue
+        out["cleared"].append(gid)
+        row["action"] = "release_cleared"
+        # LOAD-BEARING: log ONLY after the clear succeeds, as the structured path does (rb-468 metrics integrity).
+        _append_metric(metrics_path, {
+            "type": "precondition_defer_cleared",
+            "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
+            "goal_id": gid,
+            "source": g["_source"],
+            "aspiration_id": g.get("_aspiration_id"),
+            "age_hours_at_clear": round(_age_hours(g.get("defer_reason_set_at") or g.get("started") or g.get("created_at")) or 0, 2),
+            "clear_reason": "release_provider",
+            "release_marker": v["marker"],
+            "defer_reason_before": g.get("defer_reason"),
+            "agent": os.environ.get("MIND_AGENT", "") or None,
+        })
+    return out
 
 
 # --- Main --------------------------------------------------------------------
@@ -686,6 +884,15 @@ def main():
                 })
         details.append(entry)
 
+    # The world's release provider judges the eligible defers the structured path left (); what it clears counts with the
+    # sweep's own clears, and its rows join the per-goal details.
+    release = _run_release_provider(
+        [c[0] for c in candidates if c[0]["id"] not in set(would_clear)],
+        all_goals, args.apply, metrics_path)
+    details.extend(release.pop("details"))
+    would_clear.extend(release["would_clear"])
+    cleared += len(release["cleared"])
+
     # Per-run summary — emitted regardless of clears, so consumers can compute
     # rate with a real denominator. Dry-runs log too (apply=false).
     _append_metric(metrics_path, {
@@ -698,6 +905,9 @@ def main():
         "skipped_uncovered_gate": skipped_uncovered_gate,
         "would_clear_count": len(would_clear),
         "cleared": cleared,
+        "release_provider": release["status"],
+        "release_cleared": len(release["cleared"]),
+        "release_noted": len(release["noted"]),
         "apply": args.apply,
         "max_age_hours": args.max_age_hours,
         "agent": os.environ.get("MIND_AGENT", "") or None,
@@ -713,6 +923,7 @@ def main():
         "cleared": cleared,
         "would_clear": would_clear,
         "details": details,
+        "release_provider": release,
         "apply": args.apply,
         "metrics_log": str(metrics_path) if metrics_path else None,
     }
@@ -721,7 +932,8 @@ def main():
         print(f"scanned={scanned} eligible={eligible} evaluated={evaluated} "
               f"skipped_free_form={skipped_free_form} "
               f"skipped_uncovered_gate={skipped_uncovered_gate} "
-              f"would_clear={len(would_clear)} cleared={cleared}")
+              f"would_clear={len(would_clear)} cleared={cleared} "
+              f"release_provider={release['status']} release_noted={len(release['noted'])}")
         for d in details:
             print(f"  {d['goal_id']}: {d['action']} ({d.get('reason','')})")
     else:

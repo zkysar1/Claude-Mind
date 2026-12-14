@@ -260,11 +260,29 @@ def is_in_scope_record(scope: Scope, normalized: str) -> bool:
     PROJECT_ROOT and WORLD_DIR are excluded even when a write root contains
     them. Fail-open on any resolution problem (today's behaviour: not
     recorded), mirroring the CLI's bare except.
+
+    g-378-18393: also adds the agent's OWN private temp/ tree (agents/<agent>/
+    temp/**), where a worker clones a product repo into a scratch directory to
+    review a PR. Such a clone is NOT under an AGENT_WRITE_PATH root, so it fell
+    through the product tier and a WHOLE Read of it was never recorded — leaving
+    Q4 to grade an honest path:line cite `decorative-citation`, the same verdict
+    as a file never opened (the g-115-9674 defect, one tier wider). This mirrors
+    the product tier: recorder-only, whole-vs-partial carried by run_record, and
+    the blocking dedup gate (is_in_scope) and the pre-edit advisory
+    (is_in_scope_advisory) both stay narrow so a scratch read is never
+    dedup-blocked and the advisory stays silent on it. The tree is the agent's
+    OWN private staging area (git-ignored, per-agent), so no cross-agent read is
+    credited; a scratch clone OUTSIDE this tree (e.g. a plain /tmp clone) stays
+    unrecorded, as before.
     """
     if is_in_scope_advisory(scope, normalized):
         return True
     try:
         from _path_roots import is_under
+        if scope.agent_dir is not None:
+            agent_temp = normalize_path(scope.agent_dir / "temp")
+            if is_under(normalized, agent_temp):
+                return True
         if any(is_under(normalized, normalize_path(g))
                for g in (scope.project_root, scope.world_dir) if g):
             return False

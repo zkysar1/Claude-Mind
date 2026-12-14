@@ -760,6 +760,74 @@ def _launch_failure(ptype: str, pid: Optional[str], rc: int, stderr) -> Predicat
                            reason=f"command could not launch: exited rc={rc}" + (f": {detail}" if detail else ""))
 
 
+def syntax_error(command: str, timeout_s: int = 10) -> "str | None":
+    """The first line of bash's complaint when it CANNOT PARSE this command, or None.
+
+    g-378-17228: a stored command with a syntax error (measured live: g-383-110's
+    pc-383110-pr1209, an unterminated quote) exited rc=2 and read as an ordinary
+    measured failure — "exit 2", evaluable=True — so the goal's gate looked like a
+    world verdict instead of an unopenable gate, and the precondition setter's dry
+    run answered ok:true for an entry that could never pass. `bash -n` parses without
+    executing and separates the two: rc 2 is a syntax error (the command text itself
+    is broken), rc 127 is a missing file (a launch failure, NOT a syntax error — the
+    script may appear after a pull), rc 0 is parseable.
+
+    FAILS OPEN by design: no bash, a timeout, or any other rc returns None. A
+    checker that cannot run must never block a command (guard-142, the same rule
+    _pr_facts follows). This is a STATIC check of the predicate text: it measures
+    nothing about the world, so a caller that gets a string here may refuse the
+    entry outright.
+    """
+    if not command or not isinstance(command, str):
+        return None
+    try:
+        # The command TEXT goes to bash on STDIN, never as an argv element: with
+        # `bash -n <string>` the shell reads <string> as a FILENAME, so an unterminated
+        # quote returned rc=127 ("No such file") instead of rc=2 — the exact hole this
+        # fix is meant to close. Stdin parses the text: rc 2 = syntax error, 127 = the
+        # text references a missing file (a launch failure, not a parse error), 0 = ok.
+        # No bare `bash` argv[0] fallback (guard-580): on win32 it resolves to the
+        # System32 WSL launcher, which runs a DIFFERENT filesystem and can hang. The
+        # fallbacks below return None (allow) when the explicit interpreter is absent,
+        # which is the function's fail-open contract — a checker that cannot run must
+        # never block a command. The real gate-execution path (line ~843) does the same
+        # via {"shell": True} rather than a literal.
+        if os.name == "posix":
+            shell_exe = os.environ.get("MIND_SHELL") or "/bin/bash"
+            if not os.path.exists(shell_exe):
+                return None
+            args = [shell_exe, "-n"]
+        else:
+            git_bash = _windows_git_bash()
+            if not git_bash:
+                return None
+            args = [git_bash, "-n"]
+        # subprocess.Popen, NOT subprocess.run, on purpose: the framework's tests
+        # monkeypatch predicate.subprocess.run to count GATE-COMMAND executions
+        # (test_predicate_command_cache.py and test_predicate_paid_probe_floor.py
+        # assert len(calls) and exact argv lists). A static parse check must not ride
+        # that seam: it would inflate the counts, inject `-n` into the recorded argvs,
+        # and — because the fakes return a canned rc — a canned rc=2 could be misread
+        # as a real syntax error and change the behavior under test. bash -n only
+        # PARSES the text (never executes the command), so the suite's "nothing runs"
+        # isolation still holds. Do not "simplify" this back to subprocess.run.
+        proc = subprocess.Popen(args, cwd=str(PROJECT_ROOT), stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            _, err = proc.communicate(input=command, timeout=timeout_s)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return None
+    except Exception:  # noqa: BLE001 - a checker that cannot run allows, never blocks
+        return None
+    if proc.returncode == 2:
+        return _first_stderr_line(err) or "syntax error (bash -n exited rc=2, no detail)"
+    return None
+
+
 def _windows_git_bash() -> Optional[str]:
     """The Git Bash a Windows host runs a stored command under, or None to keep cmd.exe.
 
@@ -796,12 +864,48 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
     command = p.get("command", "")
     timeout_s = min(int(p.get("timeout_seconds", DEFAULT_COMMAND_TIMEOUT)), MAX_COMMAND_TIMEOUT)
 
+    # A handoff-watch wake ENDS this wait the way it ends an after_time wait (, third
+    # occurrence of the HANDOFF MISSED (wait) class): wake() rewrites the stored wait with the wake
+    # marker `anchor=<wake time>` + `delay_seconds=0`, but this evaluator never read those fields,
+    # so the wait re-ran forever and its goal stayed hidden —  was invisible to every
+    # worker at its own TURN through the selector's precondition gate. A parseable anchor with a
+    # zero delay is the marker's signature (the same one after_time honors); a woken wait passes
+    # here WITHOUT running its command — the wake already decided the wait is over.
+    anchor_str = p.get("anchor")
+    delay = p.get("delay_seconds")
+    if isinstance(anchor_str, str) and anchor_str.strip():
+        try:
+            datetime.fromisoformat(anchor_str)
+        except (ValueError, TypeError):
+            pass
+        else:
+            if isinstance(delay, (int, float)) and not isinstance(delay, bool) and delay == 0:
+                return PredicateResult(
+                    passed=True, type="command_succeeds", predicate_id=pid,
+                    observed_value=0,
+                    reason=f"woken by handoff-watch at {anchor_str} (delay_seconds=0); the wait is ended, the command is not run",
+                )
+
     if not command:
         return _unevaluable("command_succeeds", pid, reason="missing command")
 
     if not _command_allowed(command):
         return _unevaluable("command_succeeds", pid,
                                reason=f"command not in allowlist (must start with one of: {ALLOWED_COMMAND_PREFIXES})")
+
+    # : a command the shell cannot PARSE is not a measured gate. Before this
+    # check an unterminated-quote command exited rc=2 and read as an ordinary failure
+    # ("exit 2", evaluable=True, and CACHED), so a gate that could never open looked like
+    # a world verdict and the recheck sweep / selector had no way to name it. Static
+    # check of the predicate text, before any cache touch: not remembered, like a launch
+    # failure — nothing ran. launch_failed stays True with evaluable=True, the same class
+    # as rc 126/127: the flag is how a consumer tells "could not run" from "ran and read
+    # below min"; the PERMANENT class stays for predicates that need EDITING by design.
+    parse_err = syntax_error(command)
+    if parse_err:
+        return PredicateResult(False, "command_succeeds", pid, launch_failed=True,
+                               observed_value=2,
+                               reason=f"command cannot be parsed (bash -n): {parse_err}")
 
     raw_ttl = p.get("cache_ttl_minutes")
     ttl_s = 0.0

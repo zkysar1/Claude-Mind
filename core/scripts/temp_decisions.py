@@ -29,6 +29,10 @@ decision row:
   {"ts","item","kind","bytes","files"(dir),"fp","decision","why","where"?,"by","host"}
 A deletion row (written by the purge through `log-deleted`):
   {"ts","item","kind","event":"deleted","lane","why","fp"?,"bytes"?,"by","host"}
+A move row (temp-stale-archive.py: on a box that does not run the agent, an
+unreviewed item moved into that box's local archive; "where" names the copy)
+counts as a deletion below, since the item left temp/:
+  {"ts","item","kind","event":"moved","lane","where","why","fp","bytes","files"(dir),"by","host"}
 
 The CURRENT decision for a name is the latest decision row after the last
 deletion row for that name, and it applies only while the item's fingerprint
@@ -229,13 +233,13 @@ def append_rows(temp_dir, rows):
 
 def current_decisions(rows):
     """name -> the decision row in force (latest decision after the last
-    deletion of that name)."""
+    deletion or move out of temp/ of that name)."""
     cur = {}
     for r in rows:
         item = r.get("item")
         if not isinstance(item, str):
             continue
-        if r.get("event") == "deleted":
+        if r.get("event") in ("deleted", "moved"):    # it left temp/: a same-named newcomer starts undecided
             cur.pop(item, None)
         elif r.get("decision") in DECISIONS:
             cur[item] = r
@@ -393,9 +397,11 @@ def cited_index():
     matches on, across all agents, so the two agree) and its first segment
     after /temp/ (so a folder whose CONTENTS are cited counts as cited).
     Over-broad and stem-less patterns are dropped, exactly as the purge drops
-    them. The source can return a PARTIAL set when some stores are unreadable
-    (it fails whole only when nothing was readable), so this is a backstop
-    behind the recorded decision, never the thing that authorizes a delete."""
+    them. The source still answers rc 0 when a durable-store FILE is missing (a
+    fresh world can lack one); it fails whole when nothing was readable or when
+    any knowledge-tree file could not be read (g-378-18548). So this is a
+    backstop behind the recorded decision, never the thing that authorizes a
+    delete."""
     script = SCRIPT_DIR / "temp-citation-ratchet.py"
     if not script.is_file():
         return None
@@ -925,7 +931,7 @@ def cmd_show(temp_dir, args):
         print(json.dumps({"rows": sel, "matched": len(sel), "bad_lines": bad}, indent=1))
         return 0
     for r in sel:
-        what = "DELETED" if r.get("event") == "deleted" else r.get("decision", "?")
+        what = {"deleted": "DELETED", "moved": "MOVED"}.get(r.get("event")) or r.get("decision", "?")
         where = f" -> {r['where']}" if r.get("where") else ""
         lane = f" [{r['lane']}]" if r.get("lane") else ""
         print(f"{r.get('ts')}  {what:<8} {r.get('item')}{lane}{where}  -- {r.get('why')}"

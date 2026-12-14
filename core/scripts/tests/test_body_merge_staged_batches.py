@@ -275,21 +275,31 @@ def test_a_failed_persist_in_a_later_batch_acks_only_that_batch(rig, monkeypatch
 # ---------------------------------------------------------- 2. the budget
 
 def _fake_clock(monkeypatch):
-    """A clock that reads 0, 1, 2, ... one tick per call."""
+    """A clock that reads 0, 1, 2, ... one tick per call.
+
+    g-378-18149: per-unit timing added 6 _monotonic() reads per drain iteration
+    (deadline check + t_unit_start + t_read_start/t_read + t_parse_start/t_parse
+    + t_unit_elapsed), so budget tests pick a deadline that lands between the
+    second and third iteration's deadline-check reads (values 7 and 14).
+    """
     ticks = iter(range(1000))
     monkeypatch.setattr(bmerge, "_monotonic", lambda: next(ticks))
 
 
 def test_a_drain_past_its_budget_stops_finalizes_and_reports_what_it_left(
         rig, monkeypatch):
-    """The checks read 0 and 1 (inside a 1.5 budget) and then 2: units 1 and 2 are
-    taken, unit 3 and everything after it stay staged. The batch in hand (2 units, under
-    the flush size) is still persisted, tombstoned and deleted."""
+    """Units 1 and 2 are taken; unit 3 and everything after it stay staged. The batch
+    in hand (2 units, under the flush size) is still persisted, tombstoned and deleted.
+
+    g-378-18149: each iteration now makes 7 _monotonic() calls (deadline check,
+    t_unit_start, t_read_start, t_read, t_parse_start, t_parse, t_unit_elapsed).
+    The deadline check for unit 1 reads tick 0; for unit 2 reads tick 7; for unit 3
+    reads tick 14. A deadline of 10 stops at unit 3 (14 >= 10)."""
     monkeypatch.setattr(bmerge, "_STAGED_FLUSH_EVERY", 100, raising=False)
     _fake_clock(monkeypatch)
 
     summary = _summary()
-    bmerge._consume_staged(rig.state, rig.reducer_wm, summary, set(), deadline=1.5)
+    bmerge._consume_staged(rig.state, rig.reducer_wm, summary, set(), deadline=10)
 
     assert summary["staged_merged"] == UNITS[:2]
     assert summary["scanned"] == 2, "units the budget never reached are not scanned"
@@ -308,7 +318,7 @@ def test_a_tombstoned_unit_is_never_counted_as_remaining(rig, monkeypatch):
     _fake_clock(monkeypatch)
 
     summary = _summary()
-    bmerge._consume_staged(rig.state, rig.reducer_wm, summary, set(), deadline=1.5)
+    bmerge._consume_staged(rig.state, rig.reducer_wm, summary, set(), deadline=10)
 
     assert summary["staged_merged"] == UNITS[:2]
     assert summary["staged_remaining"] == 2
@@ -325,15 +335,18 @@ def test_no_deadline_means_no_budget_and_zero_remaining(rig, monkeypatch):
 
 def test_generalize_down_starts_the_budget_clock_and_hands_it_to_the_drain(
         rig, monkeypatch):
-    """The plumbing: the deadline is `_monotonic()` at entry plus the budget. Reads 0
-    (the deadline, 0 + 2.5), then 1 and 2 (taken), then 3 (stop)."""
+    """The plumbing: the deadline is `_monotonic()` at entry plus the budget.
+
+    g-378-18149: each drain iteration makes 7 _monotonic() calls. The deadline is
+    set at tick 0 + 10 = 10; the first two iterations read ticks 0 and 7 (both < 10,
+    pass), and the third reads tick 14 (>= 10, stop). Two units merged, three remaining."""
     monkeypatch.setattr(bmerge, "_STAGED_FLUSH_EVERY", 100, raising=False)
     monkeypatch.setattr(bm, "_WM_FILENAME", rig.reducer_wm.name, raising=False)
     (rig.state / rig.reducer_wm.name).write_text(
         rig.reducer_wm.read_text(encoding="utf-8"), encoding="utf-8")
     _fake_clock(monkeypatch)
 
-    summary = bmerge.generalize_down("alpha", project_root=rig.root, budget_seconds=2.5)
+    summary = bmerge.generalize_down("alpha", project_root=rig.root, budget_seconds=10)
 
     assert summary["staged_merged"] == UNITS[:2]
     assert summary["staged_remaining"] == 3
@@ -447,7 +460,7 @@ def test_the_budget_also_reaches_the_drain_when_a_sessions_dir_exists(rig, monke
     (rig.state.parent / "sessions").mkdir()
     _fake_clock(monkeypatch)
 
-    summary = bmerge.generalize_down("alpha", project_root=rig.root, budget_seconds=2.5)
+    summary = bmerge.generalize_down("alpha", project_root=rig.root, budget_seconds=10)
 
     assert summary["passes"] == 0, "precondition: the pass loop found nothing to merge"
     assert summary["staged_merged"] == UNITS[:2]

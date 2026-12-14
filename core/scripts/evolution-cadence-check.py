@@ -3,8 +3,9 @@
 
 Exits 0 when evolution SHOULD fire this iteration:
   last_evolution_at_time is unset OR older than
-  maintenance_cadence.evolution.hours_cadence, AND the per-session evolution
-  cap (global.max_evolutions_per_session) is not yet reached.
+  maintenance_cadence.evolution.hours_cadence, AND the evolution cap (at most
+  global.max_evolutions_per_session passes in the trailing
+  global.evolution_pass_window_hours) is not yet reached.
 Exits 1 on noop OR ANY error (fail-open — the cadence gate must NEVER block the
 loop). guard-424: errors print to stderr; they are never silently swallowed.
 
@@ -27,9 +28,11 @@ drops it in the tight zone, honoring maintenance_cadence.evolution.tight_zone_sk
 = true, so this script does NOT check the zone itself).
 
 State in:  <agent>/session/working-memory.yaml -> last_evolution_at_time slot
+                                               -> evolution_pass_times slot
                                                -> loop_state.evolutions
 Params in: core/config/aspirations.yaml -> maintenance_cadence.evolution.hours_cadence
            core/config/evolution-triggers.yaml -> global.max_evolutions_per_session
+                                               -> global.evolution_pass_window_hours
 """
 from __future__ import annotations
 
@@ -112,15 +115,16 @@ def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch,
 
     exit_code 0 = fire, 1 = noop. The cap counts evolution passes over a
     TRAILING window (g-378-17919): window_ages is the list of ages (hours ago)
-    of evolution_pass rows from the evolution log (meta/evolution-log.jsonl,
-    the fleet-wide pass history); a pass counts toward the cap only when its
-    age is < window_hours. With a list, the cap is "max_evo passes in the last
-    window_hours" — a stale stamp re-arms as passes age out, so a perpetual-loop
-    session no longer starves (observed defect: session cap 2/2, stamp 15 days
-    old, log's last evolution_pass row 2026-11-24). window_ages None means the
-    log is UNAVAILABLE (missing or unreadable): fall CLOSED to the old
-    per-session cap, with a loud warn — a fresh deployment or a broken log never
-    spuriously fires. last_epoch is the parsed epoch of last_iso, or None when
+    of this agent's recorded evolution passes (the evolution_pass_times WM slot
+    that loop-state-bump-counters.py --evolution-fired appends to, one entry per
+    pass); a pass counts toward the cap only when its age is < window_hours.
+    With a list, the cap is "max_evo passes in the last window_hours" — a stale
+    stamp re-arms as passes age out, so a perpetual-loop session no longer
+    starves (observed defect: session cap 2/2, stamp 15 days old). An EMPTY
+    list is a real answer — no recorded pass, nothing to cap. window_ages None
+    means the window is DISABLED (evolution_pass_window_hours <= 0): the
+    per-session counter applies, as it did before the window existed.
+    last_epoch is the parsed epoch of last_iso, or None when
     last_iso is unset/unparseable; the two args are distinguished so an UNSET
     stamp fires (evolution never ran) while an unparseable (non-empty) stamp
     fails open to NOOP + a loud warn. stderr_warn is the warn string to print
@@ -148,10 +152,15 @@ def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch,
                 warn = (
                     "capped-and-stale: session cap reached and stamp stale — "
                     f"last={last_iso} {age_hours:.1f}h old, evolutions={evolutions}/{max_evo} "
-                    f"(evolution log unavailable — session cap fallback; a fresh pass re-arms it)"
+                    f"(trailing window disabled — per-session cap in force)"
                 )
     if capped:
-        return (1, f"noop: evolution cap reached ({max_evo} passes in trailing {window_hours:.0f}h window)", warn)
+        scope = (
+            f"{max_evo} passes in trailing {window_hours:.0f}h window"
+            if window_ages is not None
+            else f"per-session cap {max_evo}"
+        )
+        return (1, f"noop: evolution cap reached ({scope})", warn)
     if not last_iso:
         return (0, "fire: last_evolution_at_time is unset — evolution never stamped", None)
     if last_epoch is None:
@@ -176,46 +185,30 @@ def decide(last_iso, last_epoch, hours_cadence, evolutions, max_evo, now_epoch,
     )
 
 
-def _pass_ages_from_log(window_hours: float):
-    """Ages (hours ago) of evolution_pass rows from meta/evolution-log.jsonl,
-    within the trailing window (g-378-17919). The log's pass rows carry a
-    date-only "date" field (YYYY-MM-DD): a same-day row is age 0, an older day
-    is hours-since-midnight (conservative — never under-counts a pass). Returns
-    the FULL list of ages (decide() applies the window filter), or None when
-    the log is missing/unreadable/has no parseable evolution_pass rows — the
-    signal for decide() to fall CLOSED to the old per-session cap."""
-    try:
-        path = _paths.META_DIR / "evolution-log.jsonl"
-        if not path.exists():
-            return None
-        now = datetime.now()
-        now_epoch = now.timestamp()
-        ages = []
-        for ln in path.read_text(encoding="utf-8").splitlines():
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                rec = json.loads(ln)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("event") != "evolution_pass":
-                continue
-            d = rec.get("date") or rec.get("timestamp")
-            if not d or not isinstance(d, str):
-                continue
-            try:
-                row_dt = datetime.strptime(d[:10], "%Y-%m-%d")
-            except (ValueError, TypeError):
-                continue
-            # Date-only rows: midnight-of-that-day is the earliest possible
-            # time the pass happened, so the age is a lower bound — conservative
-            # against under-counting the cap.
-            ages.append((now_epoch - row_dt.timestamp()) / 3600.0)
-        return ages if ages else None
-    except Exception as e:
-        _warn(f"evolution log read failed: {e}")
-        return None
+def _pass_ages_from_slot(now_epoch: float):
+    """Ages (hours ago) of THIS agent's recorded evolution passes ().
+
+    Source: the evolution_pass_times WM slot — one epoch time per pass, appended
+    by loop-state-bump-counters.py --evolution-fired, the single writer of "an
+    evolution fired" (the evolve skill's final block). It is per agent, so
+    another agent's passes never count against this one's cap, and it counts
+    PASSES, never log-row names: evolution log rows carry whatever event name
+    the LLM writer chose that day (evolve_pass, evolution_complete, ...), name
+    no agent in a field (the window over them was fleet-wide), and the log has
+    no sanctioned agent read path (guard-6194). An absent, empty or malformed
+    slot is an EMPTY history — no recorded pass, nothing to cap — never a
+    reason to fall back to the session counter. The slot carries no
+    slot_meta.updated_at on purpose: wm-prune evicts a non-array slot
+    evict_threshold_minutes after updated_at, which would erase the cap's
+    memory between passes."""
+    raw = _wm_slot("evolution_pass_times")
+    if not isinstance(raw, list):
+        return []
+    return [
+        (now_epoch - float(t)) / 3600.0
+        for t in raw
+        if isinstance(t, (int, float)) and not isinstance(t, bool)
+    ]
 
 
 def main() -> int:
@@ -262,21 +255,12 @@ def main() -> int:
         last_iso = last_iso.get("timestamp")
     last_epoch = _parse_iso_epoch(last_iso) if last_iso else None
 
-    # --- trailing-window cap (): read the evolution log's
-    # evolution_pass rows (meta/evolution-log.jsonl, the fleet-wide pass
-    # history — the same source health-regression-check._evolution_change_in_
-    # window reads). The cap becomes "max_evo passes in the trailing window".
-    # Log unavailable (missing/unreadable/zero rows) -> window_ages None ->
-    # decide() falls CLOSED to the old per-session cap, so a fresh deployment
-    # or a broken log never spuriously fires. ---
-    window_ages = None
-    if window_hours > 0:
-        window_ages = _pass_ages_from_log(window_hours)
-        if window_ages is None:
-            _warn(
-                "evolution log unavailable or has no evolution_pass rows — "
-                "falling back to the session cap (fail-closed)"
-            )
+    # --- trailing-window cap (): "max_evo passes in the trailing
+    # window", counted from THIS agent's evolution_pass_times slot. window_hours
+    # <= 0 disables the window (window_ages None): decide() then applies the
+    # per-session counter, as before. ---
+    now_epoch = datetime.now().timestamp()
+    window_ages = _pass_ages_from_slot(now_epoch) if window_hours > 0 else None
 
     code, msg, warn = decide(
         last_iso,
@@ -284,7 +268,7 @@ def main() -> int:
         hours_cadence,
         evolutions,
         max_evo,
-        datetime.now().timestamp(),
+        now_epoch,
         window_ages=window_ages,
         window_hours=window_hours,
     )

@@ -1,10 +1,11 @@
 """Pins a worker Body's completed deep close checking its own uncommitted work ().
 
-THE DEFECT: iteration-close.sh set the uncommitted-work auto-override for every completed deep
-close by a BODY_ROLE=worker Body, on the premise that worker-loop Phase 3.8 had committed the
-unit's files and pushed the carrier ref. Nothing checked the premise, so a close could land
-'completed' while its change sat uncommitted on the Body's disk: a blind review of ten sampled
-worker closes on 2026-12-05 found three such closes, each with its artifact absent from main.
+THE DEFECT (g-115-17097): iteration-close.sh set the uncommitted-work auto-override for every
+completed deep close by a BODY_ROLE=worker Body, on the premise that worker-loop Phase 3.8 had
+committed the unit's files and pushed the carrier ref. Nothing checked the premise, so a close
+could land 'completed' while its change sat uncommitted on the Body's disk: a blind review of ten
+sampled worker closes on 2026-12-05 found three such closes, each with its artifact absent from
+main.
 
 THE CONTRACT PINNED HERE:
   1. gates.uncommitted_work.worker_unit_dirty keeps the dirty framework files (untracked ones
@@ -98,6 +99,13 @@ def _ledger(tmp_path: Path, rows: list[dict]) -> Path:
     return p
 
 
+def _peer_ledger(tmp_path: Path, rows: list[dict]) -> Path:
+    """A co-resident agent's edit log (the `ledgers` argument), in its own subdir."""
+    d = tmp_path / "peer"
+    d.mkdir(exist_ok=True)
+    return _ledger(d, rows)
+
+
 def test_a_file_written_since_the_claim_is_the_units_own_whether_tracked_or_new(tmp_path):
     repo = _repo(tmp_path)
     claim = time.time() - 600
@@ -116,7 +124,8 @@ def test_dirt_older_than_the_claim_is_another_units_leftover(tmp_path):
     _write(repo, "core/scripts/old.py", "y = 2\n", mtime=claim - 3600)
     _write(repo, "requirements.txt", "b\n")   # not framework code: never counted at all
     out = worker_unit_dirty(repo, claim, {ME}, None)
-    assert out == {"own": [], "peer": [], "older": ["core/scripts/old.py"], "unknown_age": []}
+    assert out == {"own": [], "peer": [], "older": ["core/scripts/old.py"],
+                   "unknown_age": [], "unattributed": []}
 
 
 def test_the_slack_keeps_a_write_made_just_before_the_recorded_claim(tmp_path):
@@ -146,10 +155,13 @@ def test_an_unattributed_row_or_one_older_than_the_claim_excuses_nothing(tmp_pat
     claim = time.time() - 600
     _write(repo, "core/scripts/base.py", "x = 2\n")
     _write(repo, "core/scripts/old.py", "y = 2\n")
-    rows = [{"file": "core/scripts/base.py", "mtime": time.time() - 60, "sid": ""},  # names no session
-            {"file": "core/scripts/old.py", "mtime": claim - 3600, "sid": PEER}]      # before the claim
+    rows = [{"file": "core/scripts/base.py", "mtime": time.time() - 60, "goal_id": "", "sid": ""},  # names no session
+            {"file": "core/scripts/old.py", "mtime": time.time() - 100, "goal_id": "", "sid": PEER}]  # peer named after claim
     out = worker_unit_dirty(repo, claim, {ME}, _ledger(tmp_path, rows))
-    assert out["own"] == ["core/scripts/base.py", "core/scripts/old.py"] and out["peer"] == [], out
+    # A blank-sid row never excuses (): base.py is set aside as unattributed,
+    # not own; old.py's newest row names another session -> peer, never own.
+    assert out["own"] == [] and out["older"] == [], out
+    assert out["unattributed"] == ["core/scripts/base.py"] and out["peer"] == ["core/scripts/old.py"], out
 
 
 def test_a_missing_ledger_excuses_nothing(tmp_path):
@@ -164,6 +176,124 @@ def test_a_deleted_file_has_no_age_and_is_reported_not_counted(tmp_path):
     (repo / "core" / "scripts" / "old.py").unlink()
     out = worker_unit_dirty(repo, time.time() - 600, {ME}, None)
     assert out["unknown_age"] == ["core/scripts/old.py"] and out["own"] == []
+
+
+# ─── 1b. : co-resident agents' files are set aside, not own ────
+#
+# The relay's measurement (, 2026-12-12): closing a worker deep close
+# in a checkout shared with other agents refused over 7 framework files the unit
+# never wrote. Two mechanisms put a co-resident agent's files in `own`: (1) the
+# Bash recorder logs a neutral file whose mtime moved during a Bash call under
+# that call's session with an EMPTY goal_id, so a peer agent's Bash session is
+# credited as the unit's; (2) a newest row with a BLANK sid names no session, so
+# the mtime alone decided `own`. The fix reads every agent's edit log and sets
+# both shapes aside; a file the unit itself wrote by a named Write/Edit row is
+# still refused (the positive control).
+
+BASH_FILES = [
+    "core/config/aspirations.yaml",
+    "core/scripts/housekeeping-tick.py",
+    "core/scripts/tests/test_housekeeping_tick.py",
+]
+BLANK_SID_FILES = [
+    ".claude/skills/census-credential-copies/SKILL.md",
+    "core/config/conventions/temp-store.md",
+    "core/scripts/tests/test_housekeeping_lane_w.py",
+    "core/scripts/tests/test_session_scratch_sweep.py",
+]
+OWN_FILE = "core/scripts/own-work.py"
+
+
+def test_a_bash_recorder_row_is_never_the_units_own_even_with_its_sid(tmp_path):
+    """Mechanism (1): the Bash recorder credits a neutral file to whichever
+    session's Bash call moved its mtime, with an empty goal_id and — when more
+    than one in-flight window credits the same mtime — a `candidates` key. The
+    row never proves the unit wrote the file, so it is `unattributed` whether or
+    not its sid names the unit's session (g-378-18291)."""
+    repo = _repo(tmp_path)
+    claim = time.time() - 600
+    now = time.time()
+    for rel in BASH_FILES:
+        _write(repo, rel, "peer bash edit\n", mtime=now - 120)
+    # The unit's OWN ledger carries Bash-recorder rows: empty goal_id, a
+    # candidates key, and a sid that names the unit's session.
+    rows = [{"file": rel, "mtime": now - 120, "goal_id": "", "sid": ME,
+             "candidates": [ME, PEER]} for rel in BASH_FILES]
+    out = worker_unit_dirty(repo, claim, {ME}, _ledger(tmp_path, rows))
+    assert out["unattributed"] == sorted(BASH_FILES), out
+    assert out["own"] == out["peer"] == [], out
+
+
+def test_a_blank_sid_newest_row_is_set_aside_when_a_co_resident_log_names_it(tmp_path):
+    """Mechanism (2): a newest row with a BLANK sid AND empty goal_id names no
+    session, so the mtime alone would decide `own`. With the co-resident agents'
+    ledgers read, the file whose newest row elsewhere names another session is a
+    peer."""
+    repo = _repo(tmp_path)
+    claim = time.time() - 600
+    now = time.time()
+    for rel in BLANK_SID_FILES:
+        _write(repo, rel, "peer work\n", mtime=now - 100)
+    # The unit's own ledger has a BLANK-sid, BLANK-goal newest row (names no one).
+    own_rows = [{"file": rel, "mtime": now - 100, "goal_id": "", "sid": ""}
+                for rel in BLANK_SID_FILES]
+    own_ledger = _ledger(tmp_path, own_rows)
+    # A co-resident agent's ledger names ITS session + goal at the same mtime.
+    peer_ledger = _peer_ledger(tmp_path, [
+        {"file": rel, "mtime": now - 100, "goal_id": "g-peer-1", "sid": PEER}
+        for rel in BLANK_SID_FILES])
+    out = worker_unit_dirty(repo, claim, {ME}, own_ledger, ledgers=[peer_ledger])
+    assert out["peer"] == sorted(BLANK_SID_FILES), out
+    assert out["own"] == out["unattributed"] == [], out
+
+
+def test_the_seven_file_shape_is_fully_set_aside_and_the_positive_control_still_refused(tmp_path):
+    """OUTCOME 1 + 2 together: the 7-file shape (3 Bash-recorder rows with a
+    candidates key, 4 blank-sid rows) is set aside in full, while a file only the
+    unit wrote by a named Write/Edit row is still refused as own."""
+    repo = _repo(tmp_path)
+    claim = time.time() - 600
+    now = time.time()
+    # 7 co-resident files on disk at their write mtimes.
+    for rel in BASH_FILES:
+        _write(repo, rel, "peer bash edit\n", mtime=now - 120)
+    for rel in BLANK_SID_FILES:
+        _write(repo, rel, "peer work\n", mtime=now - 100)
+    # The positive control: a file the unit itself wrote, by a named Write/Edit row.
+    _write(repo, OWN_FILE, "own work\n", mtime=now - 60)
+    # The unit's own ledger: Bash-recorder rows (candidates key) for the 3,
+    # blank-sid rows for the 4, and a NAMED Write/Edit row for the control.
+    rows = ([{"file": rel, "mtime": now - 120, "goal_id": "", "sid": ME,
+              "candidates": [ME, PEER]} for rel in BASH_FILES]
+            + [{"file": rel, "mtime": now - 100, "goal_id": "", "sid": ""}
+               for rel in BLANK_SID_FILES]
+            + [{"file": OWN_FILE, "mtime": now - 60, "goal_id": "g-unit-1", "sid": ME}])
+    own_ledger = _ledger(tmp_path, rows)
+    # The co-resident agent's ledger names its session + goal for all 7.
+    peer_ledger = _peer_ledger(tmp_path, [
+        {"file": rel, "mtime": mt, "goal_id": "g-peer-1", "sid": PEER}
+        for rel, mt in ([(r, now - 120) for r in BASH_FILES]
+                        + [(r, now - 100) for r in BLANK_SID_FILES])])
+    out = worker_unit_dirty(repo, claim, {ME}, own_ledger, ledgers=[peer_ledger])
+    # All 7 co-resident files are set aside (peer or unattributed), none own.
+    assert out["own"] == [OWN_FILE], out
+    assert sorted(out["peer"] + out["unattributed"]) == sorted(BASH_FILES + BLANK_SID_FILES), out
+    assert not (set(out["peer"]) & set(out["unattributed"]))
+    # Positive control: the unit's own file is still refused.
+    assert out["own"] == [OWN_FILE]
+
+
+def test_a_named_write_edit_row_for_another_session_makes_it_a_peer_even_with_co_resident_logs(tmp_path):
+    """The unit's own ledger names another session for the newest row: peer, as
+    before the fix, and still peer when co-resident logs are read."""
+    repo = _repo(tmp_path)
+    claim = time.time() - 600
+    now = time.time()
+    _write(repo, "core/scripts/base.py", "x = 2\n", mtime=now - 60)
+    rows = [{"file": "core/scripts/base.py", "mtime": now - 60, "goal_id": "g-peer-1", "sid": PEER}]
+    out = worker_unit_dirty(repo, claim, {ME}, _ledger(tmp_path, rows),
+                            ledgers=[_peer_ledger(tmp_path, [])])
+    assert out["peer"] == ["core/scripts/base.py"] and out["own"] == [], out
 
 
 # ─── 2. uncommitted-work-gate.py --worker-own ─────────────────────────────

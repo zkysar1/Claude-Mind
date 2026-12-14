@@ -1849,8 +1849,9 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     assert "Give every record call a 600000 ms Bash timeout." in text
     # 6656 until , which added the kept-line rule (~0.5 KB, one more sentence per refused turn end);
     # 7168 until , which added the consolidate row and the recall and reflect asks (~0.2 KB);
-    # 7424 until , which added the recall verb (~0.4 KB)
-    assert len(text.encode("utf-8")) < 7936, "the skill is re-delivered whole at every refused turn end"
+    # 7424 until , which added the recall verb (~0.4 KB);
+    # 8192 until , which added the reaction allowance (~0.3 KB)
+    assert len(text.encode("utf-8")) < 8192, "the skill is re-delivered whole at every refused turn end"
 
 
 def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
@@ -2901,6 +2902,8 @@ def test_a_line_that_cites_the_goal_entry_that_measured_the_act_is_kept_with_the
     assert cl.learn(LINE, body_entry="rowan-1.a:7") == 0
     assert json.loads(keep.seen[0].text)["content"] == f"{LINE} [rowan-1.a:7]"
     assert json.loads(keep.seen[0].text)["title"] == f"{LINE} [rowan-1.a:7]"
+    # and as a field of its own, the one thing the consolidate step reads (), never the text
+    assert json.loads(keep.seen[0].text)["body_entry"] == "rowan-1.a:7"
 
 
 # the provenance of a kept line is a field of its own, never read back from its text (): a later
@@ -2955,11 +2958,103 @@ def test_the_two_flags_exclude_each_other(mind, keep):
     assert keep.seen == []
 
 
+# --- a member's reaction to the act a kept line is about (, from the owner-seat ruling on ) ---
+# The reaction arrives as the envelope's id and is kept beside the entry that measured the act: never in its place
+# and never as words. What is refused here is what an id cannot prove (a reaction with no act, words in place of
+# an id, someone's answer quoted as the Mind's own); the whisper and the player's name stay with the skill's rule
+# and the convention, because an envelope id names no sender and neither can be checked from one.
+
+REACT = "env-9f3a2b"
+REACTED = f"{LINE} [rowan-1.a:7]"
+
+
+def test_a_reaction_cited_beside_the_entry_is_kept_as_the_id_and_never_as_words(mind, keep, monkeypatch, capsys):
+    """The happy path of the ruling's first and third conditions: the line is the Mind's own, about its own act,
+    citing both the entry that measured the act and the envelope of the answer it drew."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7", reaction=REACT) == 0
+    kept = json.loads(keep.seen[0].text)
+    assert kept["body_entry"] == "rowan-1.a:7"
+    assert kept["reaction"] == REACT  # the id the Mind cited, a field beside body_entry and nothing else
+    assert kept["content"] == REACTED and REACT not in kept["content"]
+    assert REACT not in " ".join(keep.seen[1].args)  # the journal gets the line, never the id
+
+
+def test_a_reaction_with_no_body_entry_proves_nothing_and_is_refused(mind, keep, capsys):
+    """The second condition: a reaction is an answer TO an act, so it cites no act and proves nothing on its own."""
+    assert cl.learn(LINE, reaction=REACT) == cl.RC_NO_PROOF
+    assert keep.seen == []
+    detail = _row(capsys)["detail"]
+    assert "--reaction" in detail and "--body-entry" in detail
+
+
+def test_a_reaction_with_not_an_act_is_refused(mind, keep, capsys):
+    """The two flags say opposite things about the line, so the pairing is refused whatever else is cited."""
+    assert cl.learn(LINE, body_entry="rowan-1.a:7", not_an_act=True, reaction=REACT) == cl.RC_NO_PROOF
+    assert keep.seen == []
+    detail = _row(capsys)["detail"]
+    assert "--reaction" in detail and "--not-an-act" in detail
+
+
+@pytest.mark.parametrize("ref", [
+    "", " ", "env 9f3a2b", "env\t9f3a2b", "the member said it again", '"env-1"', "en v", "é",
+    "x" * 129, "a" * 200, "env-1\nenv-2",
+], ids=["empty", "spaces only", "a space", "a tab", "words, not an id", "quoted", "broken", "non-ascii",
+        "129 long", "200 long", "two lines"])
+def test_a_reaction_that_is_not_an_envelope_id_keeps_nothing(mind, keep, monkeypatch, capsys, ref):
+    """The id is a token of the shape the vessel prints on the frame's second line: what the id names stays out of
+    the record entirely, so a value that is not one proves nothing."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7", reaction=ref) == cl.RC_NO_PROOF
+    assert "is not an envelope id" in _row(capsys)["detail"]
+    assert keep.seen == []
+
+
+@pytest.mark.parametrize("line", [
+    f'the member said "{LINE} again"',
+    f"the answer was 'yes, again'",
+    f'the member said “{LINE}”',
+    f"«{LINE}»",
+], ids=["double", "single", "curly", "guillemets"])
+def test_a_line_that_quotes_someone_is_refused_even_with_a_reaction(mind, keep, monkeypatch, capsys, line):
+    """The third condition, the one part of it a line can be checked against: a kept line is in the Mind's own
+    words, so a line carrying a quotation mark repeats someone's answer instead of saying the lesson."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == cl.RC_NO_PROOF
+    detail = _row(capsys)["detail"]
+    assert "quotation mark" in detail and "own words" in detail
+    assert keep.seen == []
+
+
+def test_a_quoted_line_with_no_reaction_is_kept_unchanged(mind, keep):
+    """The refusal is the reaction rule's, not the loop's: a line the Mind keeps on its own act is the Mind's to
+    write, and the code checks the reaction only."""
+    assert cl.learn("I said the mill opens, and it did", not_an_act=True) == 0
+    assert json.loads(keep.seen[0].text)["title"] == "I said the mill opens, and it did"
+
+
+def test_a_reaction_fits_the_line_budget_like_the_entry_does(mind, keep, monkeypatch):
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn("x" * 500, body_entry="rowan-1.a:7", reaction=REACT) == 0
+    kept = json.loads(keep.seen[0].text)
+    assert kept["content"].endswith("… [rowan-1.a:7]") and len(kept["content"]) == cl.LEARN_MAX_CHARS
+    assert kept["reaction"] == REACT
+
+
 def test_the_wrapper_reads_the_learn_flags_before_the_line(tmp_path):
     lines = _run_wrapper(_msys_shell(tmp_path), "character-record.sh", "--learn", "--body-entry", "rowan-1.a:7",
                          "/mill -- it opens")
     assert [ln for ln in lines if ln.startswith("ARG=")] == [
         "ARG=learn", "ARG=--body-entry", "ARG=rowan-1.a:7", "ARG=--", "ARG=/mill -- it opens"]
+
+
+def test_the_wrapper_reads_a_reaction_before_the_line(tmp_path):
+    """The same parse order for the reaction flag: it is read where the line's own text is still flags' territory,
+    so a line that names an envelope-shaped word is not mistaken for the reaction's value."""
+    lines = _run_wrapper(_msys_shell(tmp_path), "character-record.sh", "--learn", "--reaction", REACT,
+                         "--body-entry", "rowan-1.a:7", LINE)
+    assert [ln for ln in lines if ln.startswith("ARG=")] == [
+        "ARG=learn", "ARG=--reaction", f"ARG={REACT}", "ARG=--body-entry", "ARG=rowan-1.a:7", "ARG=--", f"ARG={LINE}"]
 
 
 NOT_INDEXED = f"[journal-append] WARN: journal index add failed for session 1: no daemon\n{JOURNAL_SAID}"
@@ -3433,9 +3528,9 @@ def test_a_measured_outcome_asks_the_mind_to_reflect_and_nothing_else_does():
 
 
 def test_an_idle_loop_offers_the_cited_lines_once_a_run_and_never_twice(mind, capsys):
-    """Nothing due: the lines that cite the entry that measured them are offered to be kept for good, once a run,
-    and an offered line is not offered again in a later run (the rest fade)."""
-    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"},
+    """Nothing due: the lines whose record carries the entry that measured them are offered to be kept for good, once
+    a run, and an offered line is not offered again in a later run (the rest fade)."""
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"},
           {"id": "rb-2", "title": "how a wake arrives", "created": "2026-11-11"})
     rc, doc = _decide(capsys, peek=False)
     assert rc == 0 and doc["next"] == "consolidate"
@@ -3445,18 +3540,20 @@ def test_an_idle_loop_offers_the_cited_lines_once_a_run_and_never_twice(mind, ca
     state = mind["agent"] / "session" / "agent-state"
     os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 3600))  # the next run
     assert _decide(capsys)[1]["next"] == "wait"
-    _bank(mind, {"id": "rb-3", "title": "the ford floods at dusk [rowan-2.a:4]", "created": "2026-11-12"})
+    _bank(mind, {"id": "rb-3", "title": "the ford floods at dusk [rowan-2.a:4]", "created": "2026-11-12",
+                 "body_entry": "rowan-2.a:4"})
     assert [line["id"] for line in _decide(capsys)[1]["lines"]] == ["rb-3"]
 
 
 def test_a_due_goal_comes_before_consolidating(mind, capsys):
     _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01")])
-    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"})
     assert _decide(capsys)[1]["next"] == "goal"
 
 
 def test_promote_keeps_each_cited_line_as_one_lesson_node(mind, tree_writes, capsys):
-    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "environment": "env-a"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "environment": "env-a",
+                 "body_entry": "rowan-1.a:7"})
     assert cl.promote(["rb-1", "rb-1"]) == 0
     assert _row(capsys) == {"recorded": "promote", "diary": True, "promoted": [
         {"id": "rb-1", "node": "lesson-rb-1", "file": "world/knowledge/tree/lesson-rb-1.md"}]}
@@ -3475,9 +3572,58 @@ def test_promote_refuses_a_line_that_cites_no_entry_and_writes_nothing(mind, tre
     assert tree_writes == []
 
 
+# a kept line is kept for good on the entry its record carries, never on what its text ends with ()
+
+def _learned(mind, keep, rb_id, created, line, **kwargs):
+    """Keep a line with learn() and put its record in the bank as the daemon would add it: the JSON the
+    reasoning-bank write was handed, plus its id and date. The writer's own output, so a test of the step that reads
+    it never hand-builds the shape it reads."""
+    assert cl.learn(line, **kwargs) == 0
+    sent = next(json.loads(c.text) for c in reversed(keep.seen) if c.name == BANK)
+    _bank(mind, {**sent, "id": rb_id, "created": created})
+
+
+def test_a_not_an_act_line_that_ends_like_a_citation_is_never_offered_for_keeping_for_good(mind, keep, capsys,
+                                                                                            monkeypatch):
+    """--not-an-act takes any text, so a line typed with "[bob:1]" at its end looked, to a check on the text, like
+    a lesson the body log measured. The consolidate step asks the record: only a line learn read an entry for has
+    one."""
+    _entry_read(monkeypatch, ENTRY)
+    _learned(mind, keep, "rb-1", "2026-11-10", f"{LINE} [bob:1]", not_an_act=True)
+    _learned(mind, keep, "rb-2", "2026-11-11", LINE, body_entry="rowan-1.a:7")
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "consolidate"
+    assert [row["id"] for row in doc["lines"]] == ["rb-2"]
+
+
+def test_a_line_kept_before_the_entry_field_existed_is_not_offered_even_when_its_text_cites_an_entry(mind, capsys):
+    """Such a line has only its text to go on, and the text proves nothing: it stays in the bank and is recalled,
+    and is never offered for keeping for good."""
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "wait"
+
+
+def test_promote_keeps_a_line_learn_read_an_entry_for_and_refuses_a_not_an_act_line_typed_like_one(
+        mind, keep, capsys, monkeypatch):
+    _entry_read(monkeypatch, ENTRY)
+    _tree(mind, root={"parent": None}, execution={"parent": "root", "file": "world/knowledge/tree/execution.md"})
+    keep.answers["tree-add-child-node.sh"] = (0, "ok")
+    _learned(mind, keep, "rb-1", "2026-11-10", f"{LINE} [bob:1]", not_an_act=True)
+    _learned(mind, keep, "rb-2", "2026-11-11", LINE, body_entry="rowan-1.a:7")
+    keep.seen.clear()
+    capsys.readouterr()
+    assert cl.promote(["rb-1", "rb-2"]) == 0
+    row = _row(capsys)
+    assert [p["id"] for p in row["promoted"]] == ["rb-2"]
+    assert [r["id"] for r in row["refused"]] == ["rb-1"]
+    keys = [c.args[c.args.index("--key") + 1] for c in keep.seen if c.name == "tree-add-child-node.sh"]
+    assert keys == ["lived-lessons", "lesson-rb-2"]  # no node for the line that only ends like a citation
+
+
 def test_promote_that_cannot_write_the_node_says_unknown(mind, capsys, monkeypatch):
     _tree(mind, execution={"parent": "root"})
-    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"})
     monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None: (1, "parent locked"))
     assert cl.promote(["rb-1"]) == cl.RC_UNKNOWN
     row = _row(capsys)
@@ -3628,7 +3774,7 @@ def test_the_consolidate_row_and_the_reflect_ask_stay_outside_the_switch(mind, c
     lines it kept (that step is how a lesson is kept for good, and it cannot judge a line it is not shown), and the
     reflect ask is a fixed text that takes the outcome and the entry, never a line from the store."""
     _write_profile(mind, "recall_push: off\n")
-    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"})
     rc, doc = _decide(capsys, peek=False)
     assert rc == 0 and doc["next"] == "consolidate"
     assert doc["lines"] == [{"id": "rb-1", "at": "2026-11-10", "line": CITED}]
@@ -4180,7 +4326,7 @@ def test_a_learn_row_takes_a_turn_and_a_peeked_one_does_not(mind, no_wait, capsy
 
 
 def test_a_consolidate_row_takes_a_turn_and_the_rows_after_it_name_it(mind, point, capsys):
-    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"})
     _began(mind, minutes=5)
     assert _decide(capsys, peek=False)[1]["next"] == "consolidate"
     assert _turns(mind)["turn"] == 1 and _turns(mind)["consolidate_turn"] == 1

@@ -19,6 +19,8 @@ A hook entry may also carry ``"needles"``: the extended regular expressions its 
 A payload that matches none of them cannot make the gate act, so ``can_fire`` says the dispatcher
 need not start it (see "needles" below). It may carry ``"path_needles"`` too: expressions of which the
 call's ``tool_input.file_path`` must match one for the gate to act (see "path needles" below).
+A hook whose answer is always silent may carry ``"min_interval_s"``: the dispatcher then starts it at
+most once per that many seconds for one session and tool event (``hook_dispatch.throttled``).
 
 Anything that asks which hooks are registered reads ``effective_settings(settings)``, never the
 ``hooks`` key of settings.json directly: once the pair is installed that key names two dispatcher
@@ -120,7 +122,7 @@ def select_children(hooks_obj, event, tool_name, aliases=False):
                 continue
             seen.add(command)
             row = {"command": command, "timeout": hook.get("timeout")}
-            for key in ("needles", "path_needles"):
+            for key in ("needles", "path_needles", "min_interval_s"):
                 if key in hook:
                     row[key] = hook[key]
             out.append(row)
@@ -135,6 +137,9 @@ def command_argv(command, project_dir):
 
     text = command.replace("${CLAUDE_PROJECT_DIR}", project_dir).replace("$CLAUDE_PROJECT_DIR", project_dir)
     argv = shlex.split(text, posix=os.name != "nt")
+    if os.name == "nt":
+        # The non-posix split keeps a Windows path's backslashes, and also a word's surrounding quotes, which a shell drops.
+        argv = [a[1:-1] if len(a) > 1 and a[0] == a[-1] and a[0] in "'\"" else a for a in argv]
     if os.name == "nt" and argv and argv[0] == "bash":
         # Popen(["bash", ...]) lets CreateProcess search System32 before PATH and start the WSL
         # launcher, which can block forever (guard-580). Every registry command starts this way.

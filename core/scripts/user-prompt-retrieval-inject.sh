@@ -76,7 +76,12 @@ except Exception:
 # questions — the UserPromptExpansion sibling handles their telemetry.
 if d.get('expansion_type'):
     sys.exit(0)
-text = ' '.join(str(d.get('user_input') or '').split())
+# The typed text arrives as `prompt` in the UserPromptSubmit input (hooks reference, "UserPromptSubmit
+# input", https://code.claude.com/docs/en/hooks; key set read from a live claude 2.1.341 session, ).
+# `user_input` is the key this hook read before that and the live payload carries no such key; it stays as
+# a fallback so a caller that still sends it is heard instead of silenced.
+raw_prompt = str(d.get('prompt') or d.get('user_input') or '')
+text = ' '.join(raw_prompt.split())
 sid = str(d.get('session_id') or '')
 # '<<' prefix = loop-continuation sentinels (<<autonomous-loop-dynamic>> and
 # the CronCreate <<autonomous-loop>> sibling, schedule-wakeup-correctness.md)
@@ -157,7 +162,7 @@ try:
                 from _paths import SESSIONS_DIRNAME
                 owner_pid = _owner_prompt.record(
                     _agent_dir(root, agent) / SESSIONS_DIRNAME / sid,
-                    str(d.get('user_input') or ''))
+                    raw_prompt)
             except Exception:
                 owner_pid = None
         # : record the skip with BOTH mode readings, so the

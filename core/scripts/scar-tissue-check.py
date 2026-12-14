@@ -616,9 +616,13 @@ def render(result: dict) -> str:
             lines.append("    " + sp["blind_spot"])
     lines.append("")
     lines.append("PROPOSAL ONLY — this script cannot retire anything (no --apply path).")
-    lines.append("To act on a slate, an agent runs:")
+    lines.append("To act on a slate, an agent runs (--apply needs guard-707's bar "
+                 "and keeps any entry a live file cites or a review window covers):")
     lines.append("  py -3 core/scripts/bulk-retire-dead-entries.py --store <rb|guard> "
-                 "[--apply]")
+                 "--min-retrievals 200 --min-age-days 60 [--apply]")
+    lines.append("A named entry with evidence to retire (superseded, landed fix, "
+                 "falsified premise) goes through the per-id lane instead: "
+                 "aspirations-curate-memory RETIRE, or guardrail-retire.sh apply.")
     lines.append("Retirement is reversible: update-field <id> status active.")
     return "\n".join(lines)
 

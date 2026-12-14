@@ -460,6 +460,34 @@ case "$_sr_last" in
 esac
 _ss_mark 2.71
 
+# ─── Step 2.72: long-path notice (, 2026-12-14) ─────────────────
+# On a Windows box with long-path support off, a program that does not ask for
+# long paths itself (a plain Python open() among them) cannot open a file whose
+# full path is over 260 characters, and a walker that skips what it cannot open
+# answers from part of its input with rc 0: the temp cited set lost 120
+# knowledge-tree nodes that way and nothing said so. Git Bash shows the registry
+# under /proc/registry, so the setting is read with builtins alone, no fork: the
+# value file holds the DWORD's raw little-endian bytes, whose first byte is 01
+# when the setting is on. A missing value is off, as Windows reads it. No such
+# directory (Linux, WSL, macOS): nothing to say. STDOUT IS KEPT, like Step 2.71,
+# and it prints only while the setting is off. Fail-open like every step here.
+_lp_key="${_lp_key:-/proc/registry/HKEY_LOCAL_MACHINE/SYSTEM/CurrentControlSet/Control/FileSystem}"
+if [ -d "$_lp_key" ]; then
+    _lp_b=""
+    [ -r "$_lp_key/LongPathsEnabled" ] && IFS= read -r -n1 -d '' _lp_b < "$_lp_key/LongPathsEnabled"
+    if [ "$_lp_b" != $'\x01' ]; then
+        _lp_msg="[long-paths] Long-path support is off on this Windows machine (LongPathsEnabled is not 1)."
+        _lp_msg+=" Programs that do not ask for long paths themselves, plain Python file reads among them,"
+        _lp_msg+=" cannot open a file whose full path is over 260 characters, and knowledge-tree paths can be"
+        _lp_msg+=" longer, so a tool that skips what it cannot open gives an incomplete answer with no error."
+        _lp_msg+=" Turning it on needs an administrator, so tell the user: in an admin PowerShell run"
+        _lp_msg+=" Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 1 -Type DWord."
+        _lp_msg+=" Programs already running keep the old limit until they restart (a reboot covers it)."
+        printf '%s\n' "$_lp_msg"
+    fi
+fi
+_ss_mark 2.72
+
 # ─── Step 2.76: embedding-index session-start tick () ─────────────
 # A box that never runs the loop and never serves a retrieve stayed on the token
 # baseline for good: embedding-index-freshness.py returns at "no index" from both

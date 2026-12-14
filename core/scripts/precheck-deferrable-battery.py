@@ -267,6 +267,19 @@ _BOX_STALL_BLIND = 3
 # The share of a lane's own recent finish times that must fit in the window it is given
 # (): with it the lane finished in the window on 9 of its 10 recent runs.
 _NEED_QUANTILE = 0.9
+# A kill window is CENSORED evidence ("the lane took at least this long"), not a
+# measurement: a lane killed once under contention read a window of 98-99 s against p90
+# finishes of 25 s or less and was refused on that window forever (; census
+# : 413 of 701 need-5 over-budget drops were kill windows, and of the 386
+# with 3 s or more left, remedy B2 -- cap the kill term at 2x the lane's p90 finish --
+# would have started 145, every one within its p90). So a kill window is capped at
+# `_KILL_CAP_P90_FACTOR` x the lane's p90 finish when this box has a p90 (
+# remedy B2): the lane gets a bounded retry on its own measured finish, and a kill that
+# cannot finish is killed again at the deadline (a visible row that ends the streak).
+# A lane with no p90 keeps its raw window: a window is all the evidence there is. The
+# cap can never lower a need below the p90 (2x p90 >= p90), so it only ever trims a
+# window that outruns what this box measured the lane finishing in.
+_KILL_CAP_P90_FACTOR = 2.0
 # A registry lane flagged `reserve` that has been dropped over budget since it last got a slot
 # is RESERVED: it leads the pool queue and is tested on its `est_s` alone (; rule 3 of
 # WHO STARTS FIRST in the module docstring). One drop is the same count that makes a lane lead
@@ -436,8 +449,15 @@ LANES = (
           apply_args=("--apply",),
           hold="held: not yet dispatched by iteration-open (g-115-13452); the table "
                "Invocation is the manual path"),
+    # est_s was a placeholder (: "Not measured, est_s unchanged"). Its `--dry-run`
+    # form measured 0.2 and 0.3 s on the fleet box (); on a peer box it measured 1.28 s
+    # and 12.93 s across two loads (). est_s is a FLOOR for a box with no history,
+    # so it is set above the slowest measured form (12.93 s -> 13), not below it: a floor under
+    # what a loaded box measures turns a load spike into a deadline kill that `_lane_needs`
+    # then keeps as the lane's need (). The old 25 s refused this 1 s lane on a
+    # figure ~20x its runtime ( progress note: dropped 14 runs in a row).
     _lane("recurring-precondition-sweep", "0.5c", "recurring-precondition-sweep.py",
-          timeout=120, est_s=25, dry_args=("--dry-run",)),
+          timeout=120, est_s=13, dry_args=("--dry-run",)),
     _lane("health-regression-cadence", "0.5h", "health-regression-check.sh", "--json"),
     _lane("check-stderr-json-merge", "0.5k.1", "check-stderr-json-merge.py"),
     _lane("check-uncommitted-edits-log-freshness", "0.5k.2",
@@ -1287,12 +1307,21 @@ def _lane_needs(rows, mode, host, budget=None):
     needs = {}
     for name in set(finished) | set(killed):
         terms = []
+        p90 = None
         if finished[name]:
             took = sorted(finished[name])
-            terms.append((took[max(0, math.ceil(_NEED_QUANTILE * len(took)) - 1)],
-                          f"p{round(_NEED_QUANTILE * 100)} finish"))
+            p90 = took[max(0, math.ceil(_NEED_QUANTILE * len(took)) - 1)]
+            terms.append((p90, f"p{round(_NEED_QUANTILE * 100)} finish"))
         if killed[name]:
-            terms.append((max(killed[name]), "kill window"))
+            window = max(killed[name])
+            # A kill window is censored evidence, not a measurement (): cap
+            # it at `_KILL_CAP_P90_FACTOR` x the lane's p90 finish when this box has a
+            # p90, so one kill under contention cannot keep the lane dark forever. The
+            # cap can never lower the need below the p90, and a lane with no p90 keeps
+            # its raw window -- a window is all the evidence there is.
+            if p90 is not None:
+                window = min(window, p90 * _KILL_CAP_P90_FACTOR)
+            terms.append((window, "kill window"))
         needs[name] = max(terms)
     return needs
 

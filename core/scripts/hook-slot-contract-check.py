@@ -272,16 +272,22 @@ def main() -> int:
                   "is a CHECKER fault, not a contract verdict".format(
                       consumer, slot, exc))
             return 2
-        if slot not in body:
+        # A python payload imported in-process is named by its underscore
+        # filename ("<slot_name>.py"), never by the hyphenated slot name; the
+        # ".py" suffix delimits the whole name, so a longer identifier that
+        # merely contains it does not count.
+        py_payload = slot.replace("-", "_") + ".py"
+        if slot not in body and py_payload not in body:
             broken.append("{}: registered in the table but {} never references "
                           "it — a documented hook with no consumer".format(
                               slot, consumer))
         elif not md_consumers:
+            payload = slot + ".sh" if slot in body else py_payload
             unchecked.append("{}: executable slot — {} exists and references "
-                             "it, but its payload is `world/scripts/{}.sh`, so "
+                             "it, but its payload is `world/scripts/{}`, so "
                              "there is no `conventions/{}.md` to existence-gate "
                              "and requirement 2 does not apply".format(
-                                 slot, consumer, slot, slot))
+                                 slot, consumer, payload, slot))
         elif not re.search(GATE_RE_PREFIX + re.escape(slot) + r"\.md", body):
             ev = delegation_evidence(body, slot, PROJECT_ROOT)
             if ev:

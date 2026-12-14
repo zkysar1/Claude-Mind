@@ -25,13 +25,18 @@ A child whose registry entry declares ``needles`` that the payload it would read
 that its file_path lacks, is not started (hook_registry.can_fire): its wrapper would approve in silence
 before doing anything.
 
+A child whose entry declares ``min_interval_s`` is not started when the same session started it for the
+same tool event less than that many seconds ago (throttled): for a recorder whose answer is always silent.
+
 Usage (from settings.json): bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre|post
         py -3 core/scripts/hook_dispatch.py explain pre|post TOOL_NAME   # which children would run
 Contract, design, known gaps: core/config/conventions/hook-dispatcher.md
 """
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -291,7 +296,8 @@ def encode_sequential(event, decision, messages, rewritten, extras):
 def _script_name(command):
     """The script a child command runs, for messages: ``bash <dir>/x.sh args`` -> ``x.sh``."""
     parts = command.split()
-    return os.path.basename(parts[1]) if len(parts) > 1 else command
+    # a quoted word is the path inside the quotes, as command_argv reads it
+    return os.path.basename(parts[1].strip("'\"")) if len(parts) > 1 else command
 
 
 def child_notice(res):
@@ -487,6 +493,77 @@ def run_parallel(event, payload_bytes, children, project_dir, env, default_timeo
     return merge_parallel(event, parts), anomalies, stderr
 
 
+# --------------------------------------------------------------------------- throttle
+
+
+THROTTLE_KEEP_S = 86400.0  # a stamp no call has touched for a day is removed when the next new stamp is made
+_SAFE_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def throttle_window(spec):
+    """A child's ``min_interval_s`` in seconds, or None when there is none to apply: absent, not a positive finite number,
+    or set on a child that declares needles or path needles. Only a recorder whose answer is always silent may be left out
+    by the clock; a gate is judged on every call, so the key is ignored there and the child runs."""
+    if not isinstance(spec, dict) or "needles" in spec or "path_needles" in spec:
+        return None
+    value = spec.get("min_interval_s")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
+        return None
+    return float(value)
+
+
+def _prune_stamps(folder, now):
+    """Remove the stamps no call has touched for THROTTLE_KEEP_S. Best effort: one that cannot be read or removed stays."""
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_file(follow_symlinks=False) and now - entry.stat(follow_symlinks=False).st_mtime > THROTTLE_KEEP_S:
+                        os.remove(entry.path)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def throttled(spec, event, payload, project_dir, now=None):
+    """True when this session started this child for this event less than its ``min_interval_s`` ago: the dispatcher
+    then does not start it. Otherwise the start is stamped first (so a slow or failing child cannot re-fire on every
+    call) and the answer is False. One stamp per session, event and command, under core/logs/hook-throttle, so one
+    session's calls never hold back another's. Anything this cannot decide says False and the child runs: no window, no
+    session id or one that is not a plain name, no core/logs folder, a stamp it cannot read or write. A stamp dated in the
+    future (the clock stepped back) is re-anchored and the child runs (guard-1529)."""
+    window = throttle_window(spec)
+    if window is None:
+        return False
+    try:
+        sid = payload.get("session_id") if isinstance(payload, dict) else None
+        if not isinstance(sid, str) or not _SAFE_NAME.fullmatch(sid):
+            return False
+        logs = os.path.join(project_dir, "core", "logs")
+        if not os.path.isdir(logs):
+            return False
+        folder = os.path.join(logs, "hook-throttle")
+        script = re.sub(r"[^A-Za-z0-9_.-]", "_", _script_name(spec["command"]))[:60]
+        digest = hashlib.sha1(spec["command"].encode("utf-8")).hexdigest()[:10]
+        stamp = os.path.join(folder, "%s.%s.%s.%s" % (sid, event, script, digest))
+        now = time.time() if now is None else now
+        try:
+            age = now - os.stat(stamp).st_mtime
+        except FileNotFoundError:
+            os.makedirs(folder, exist_ok=True)
+            _prune_stamps(folder, now)
+        else:
+            if 0 <= age < window:
+                return True
+        with open(stamp, "a"):
+            pass
+        os.utime(stamp, (now, now))
+        return False
+    except Exception:  # noqa: BLE001 -- a throttle that cannot decide runs the child
+        return False
+
+
 # --------------------------------------------------------------------------- orchestration
 
 
@@ -506,9 +583,10 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launch
         launched["tool"], launched["n"] = tool_name, 0
     semantics = semantics or detect_semantics(environ)
     children = hook_registry.select_children(registry, event, tool_name, aliases=(semantics == "sequential"))
+    project_dir = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
+    children = [spec for spec in children if not throttled(spec, event, payload, project_dir)]
     if not children:
         return 0, b"", b"", []
-    project_dir = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
     env = dict(environ)
     env.setdefault("CLAUDE_PROJECT_DIR", project_dir)
     # run_child writes the payload and closes the pipe, so every child's stdin ends there. Hooks that cannot bound a pipe read

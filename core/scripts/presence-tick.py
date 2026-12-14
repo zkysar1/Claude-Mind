@@ -6,6 +6,12 @@ PostToolUse hook companion. Reads JSON payload from stdin
 appends one ~140-byte record to world/presence/<agent>.jsonl via
 locked_append_jsonl.
 
+Throttled (2026-12-13): the hook registry gives both of this hook's blocks
+min_interval_s 60, so the dispatcher starts it at most once a minute per
+session and event. A busy session writes about one record a minute, not one
+per call, and a tick can come up to a minute late. Records about a minute
+apart are that window, not a slow writer (hook-dispatcher.md, "Throttle").
+
 Also bound to PreToolUse (g-375-80), for every tool the registry's matcher does not
 leave out. It leaves out Bash, because bash-agent-inject ticks a Bash start and this
 hook returns at once for it, and the tools that end within seconds (Read, Edit, Write,

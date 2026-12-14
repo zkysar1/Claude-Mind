@@ -37,6 +37,8 @@
 # (aspirations.TERMINAL_GOAL_STATUSES, strategic-pulse, precheck-eval) by
 # tests/test_goal_eviction_invariance.py::test_abandoned_status_set_no_drift.
 
+from datetime import date, timedelta
+
 # Mirror of aspirations.TERMINAL_GOAL_STATUSES - {"completed"}. Kept as a literal
 # (not imported) to preserve leaf status; drift-tested.
 ABANDONED_STATUSES = frozenset({"skipped", "expired", "decomposed", "superseded"})
@@ -54,23 +56,43 @@ CENSUS_KEY = "archived_census"
 # `evicted_ids` (guard-1153).
 CLOSER_ROLE_KEY = "evicted_by_closer_role"
 
-# The census keys holding {bucket: [goal-ids]}: unioned by the cross-box merge,
-# and dropped from the compact summary's shell, where unbounded id sets would
-# starve the goal rows.
+# The census keys holding {bucket: [strings]} (goal ids, or origin strings under
+# ORIGIN_SIGNAL_KEY): unioned by the cross-box merge, and dropped from the compact
+# summary's shell, where unbounded sets would starve the goal rows.
 # : the forward pointer of an evicted superseded goal, {target: [ids]}.
 # The record dies at eviction and the archive row is a snapshot from the
 # aspiration's archive time, so superseded_by survives nowhere else.
 SUPERSEDED_BY_KEY = "evicted_superseded_by"
 
-# : the origin_signal of an evicted goal, {origin_signal: [goal-ids]}.
-# Eviction removes the record and with it the only place origin_signal lived;
-# sweeps (insight-trigger-sweep, alert-sweep) that dedup on origin_signal then
-# read a converted ask as dropped once its goal is gone. Keeping the signal in
-# the census lets load_converted_ids find it after eviction. Bounded to 14 days
-# at the bump site so the file stays bounded.
+# : the origin_signal of an evicted goal that names a board post or an
+# alert, {close day YYYY-MM-DD: [origin signals]}. A board sweep knows a post is
+# converted by finding this string in the queue file, so without it every converted
+# post read as dropped once its goal was evicted. Only the days within the
+# retention are kept (prune_origin_signal_days).
 ORIGIN_SIGNAL_KEY = "evicted_origin_signals"
+ORIGIN_SIGNAL_RETENTION_DAYS = 14
 
 CENSUS_ID_SET_KEYS = ("evicted_ids", CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY, ORIGIN_SIGNAL_KEY)
+
+
+def prune_origin_signal_days(days):
+    """The ORIGIN_SIGNAL_KEY day buckets within the retention of the newest day.
+
+    Measured from the data and not from the clock, so the evictor and the cross-box
+    union merge reach the same set: a merge with a stale copy cannot bring a pruned
+    day back (rb-3786)."""
+    if not isinstance(days, dict):
+        return {}
+    dated = {}
+    for day, signals in days.items():
+        try:
+            dated[date.fromisoformat(str(day))] = (day, signals)
+        except ValueError:
+            continue
+    if not dated:
+        return {}
+    floor = max(dated) - timedelta(days=ORIGIN_SIGNAL_RETENTION_DAYS)
+    return {day: signals for d, (day, signals) in sorted(dated.items()) if d >= floor}
 
 
 def _census_id_sets(asp, key):

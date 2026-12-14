@@ -95,7 +95,7 @@
             "needles": [
               "mkdir|touch|tee|cp|mv|sed|install|dd",
               "[[:space:]]>|\\\\[nrt]>",
-              "[^[:print:][:space:]]"
+              "[^ -~[:cntrl:]]"
             ]
           },
           {
@@ -168,7 +168,7 @@
             "timeout": 15,
             "needles": [
               "\\|([[:space:]]|\\\\[tnr])*(grep|wc|jq|py|python)",
-              "[^[:print:][:space:]]"
+              "[^ -~[:cntrl:]]"
             ]
           },
           {
@@ -285,6 +285,14 @@
             "timeout": 10,
             "needles": [
               "closure_evidence|closure-evidence|residual_work|verify-preflight|iteration-close|recurring-close|aspirations-verify"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/chained-claim-top-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "worker_execute\\.py.*claim-top"
             ]
           },
           {
@@ -593,7 +601,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
-            "timeout": 5
+            "timeout": 5,
+            "min_interval_s": 60
           }
         ]
       },
@@ -827,7 +836,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/presence-tick.sh",
-            "timeout": 5
+            "timeout": 5,
+            "min_interval_s": 60
           },
           {
             "type": "command",

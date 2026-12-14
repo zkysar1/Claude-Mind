@@ -538,6 +538,33 @@ def test_zero_outcome_ledger_is_advisory_on_every_consumer(tmp_path, monkeypatch
     assert not outcome_proof.evaluate_close("asp-901", world_dir=world)["warnings"]
 
 
+def test_validate_advisory_tracks_the_loaded_ledger_not_a_literal(tmp_path, capsys):
+    """: the validate branch used to pass a literal outcomes: [] to
+    empty_ledger_advisory, so the ZERO-outcomes advisory fired for EVERY present
+    ledger — including one that holds outcomes. Pin both directions through the
+    validate command itself."""
+    world = tmp_path / "world"
+    world.mkdir()
+    # Plant the proving lane so validate's unknown-aspiration-id check stays clean
+    # (an unknown id is an ERROR, which would mask the advisory assertions).
+    _write_queue(world / "aspirations.jsonl",
+                 [{"id": "asp-901", "status": "active", "goals": [_goal("g-901-01")]}])
+    # Direction 1 (the regression): a ledger HOLDING one outcome prints no advisory
+    # from validate, and still prints its summary line.
+    _write_ledger(world, _ledger())
+    assert olcli.main(["--world-dir", str(world), "validate"]) == 0
+    out = capsys.readouterr().out
+    assert "ZERO outcomes" not in out
+    assert "validate: 0 error(s), 0 warning(s)" in out
+    # Control: the status command on the same ledger also prints no advisory.
+    assert olcli.main(["--world-dir", str(world), "status"]) == 0
+    assert "ZERO outcomes" not in capsys.readouterr().out
+    # Direction 2: a genuinely empty ledger (outcomes: []) still gets the advisory.
+    _write_ledger(world, "outcomes: []\n")
+    assert olcli.main(["--world-dir", str(world), "validate"]) == 0
+    assert "ZERO outcomes" in capsys.readouterr().out
+
+
 def test_retire_of_a_proving_aspiration_is_refused_without_override(tmp_path, monkeypatch):
     _write_ledger(tmp_path, _ledger())
     r = outcome_proof.evaluate_close("asp-901", world_dir=tmp_path, action="retire")

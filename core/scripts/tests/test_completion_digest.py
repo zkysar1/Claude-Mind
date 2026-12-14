@@ -1193,7 +1193,7 @@ def _meter_row(t, queued, parked, **over):
            "computed_by": "alpha", "window_hours": 72.0, "queued": queued, "parked": parked,
            "executable": queued - 60, "filed_per_day": 111.33, "filed_high_per_day": 29.33,
            "filed_still_parked_per_day": 39.67, "completions_per_day": 45.67, "depth_days": 53.3,
-           "state": "pressured"}
+           "state": "pressured", "worker_claimable": 2300}
     row.update(over)
     return row
 
@@ -1240,9 +1240,10 @@ def test_the_queue_burn_reaches_both_twins_with_the_same_numbers(world):
     data = cd.gather(world, "alpha", SINCE, NOW, 10)
     assert data["burn_read_ok"] is True
     line = cd._burn_summary(data)
-    assert line == ("Queue (2026-08-17): 2,496 queued (2,436 ready), 856 parked; queued -52/day over 2 d, "
-                    "empty in ~48 d; parked +28/day; filed 111/day (29.3 HIGH, 39.7 still parked) vs "
-                    "completed 45.7/day")
+    # The meter rows carry worker_claimable now (); the summary names it.
+    assert line == ("Queue (2026-08-17): 2,496 queued (2,436 ready), 856 parked, 2,300 claimable "
+                    "by a worker; queued -52/day over 2 d, empty in ~48 d; parked +28/day; "
+                    "filed 111/day (29.3 HIGH, 39.7 still parked) vs completed 45.7/day")
     md = cd.render(data, agent="alpha", since=SINCE, now=NOW, notes="", max_items=10)
     assert "- " + line in md
     assert "## Queue burn (last 3 day(s))" in md
@@ -1254,6 +1255,17 @@ def test_the_queue_burn_reaches_both_twins_with_the_same_numbers(world):
     assert html.count(">2,496</td>") == 1 and ">111 (29.3)</td>" in html
     assert html.index(">In progress<") < html.index(">Queue burn (last")
     assert _unbalanced(html) == []
+
+
+def test_a_pre_column_row_renders_worker_claimable_unmeasured_not_zero(world):
+    """A row from a reading that predates the column () has no key, and
+    the summary must say unmeasured — never a false 0 (guard-3016 reading rule)."""
+    _write(world, [{"id": "asp-1", "title": "Q", "status": "active", "goals": [_goal("g-1-1", "pending")]}])
+    _meter(world, _meter_row(NOW - timedelta(hours=1), 2496, 856, worker_claimable=None))
+    data = cd.gather(world, "alpha", SINCE, NOW, 10)
+    assert data["burn_read_ok"] is True
+    line = cd._burn_summary(data)
+    assert "856 parked, worker-claimable unmeasured;" in line
 
 
 def test_no_meter_rows_yet_is_said_and_is_not_an_empty_queue(world):

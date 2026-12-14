@@ -1144,6 +1144,13 @@ def pull_status(repo, interval_min=PULL_INTERVAL_MIN, do_fetch=True,
             rec["off_default_hazard"] = True
             (rec["branch_merged_into_default"],
              rec["behind_default"]) = _off_default_measure(repo, target)
+        # : measure lag behind origin/<integration branch> even
+        # when no upstream is configured, so the repo is named with a real
+        # count instead of an anonymous skip.
+        if integ:
+            rec["integration_branch"] = integ
+            _, behind_integ = _off_default_measure(repo, integ)
+            rec["behind_integration"] = behind_integ
         return rec
 
     dirty = _dirty_paths(repo)
@@ -1318,6 +1325,18 @@ def render_pull(records):
                           "MERGED — safe to return"
                           if r.get("branch_merged_into_default")
                           else "UNMERGED — leave alone"))
+
+    # : name no-upstream repos with their measured lag, never an
+    # anonymous count.
+    nou = [r for r in records if r["action"] == "skipped-no-upstream"]
+    if nou:
+        out.append("  NO UPSTREAM — named with measured lag (never an anonymous skip):")
+        for r in nou:
+            bi = r.get("behind_integration")
+            ib = r.get("integration_branch") or "?"
+            out.append("    %-42s behind origin/%s: %s"
+                       % (r["name"], ib,
+                          "?" if bi is None else bi))
 
     for label, key in (("DIRTY — left alone", "skipped-dirty"),
                        ("AHEAD — local commits, left alone", "skipped-ahead"),

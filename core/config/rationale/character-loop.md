@@ -648,8 +648,11 @@ that asks once pays for one model step. Offered lines are not offered again, so 
 over fades instead of coming back every run; nothing is deleted.
 
 **Why only lines that cite their entry, one node each.** A lesson kept for good should be one the
-body measured, which is what the citation says (g-391-71). One node per lesson keeps every write an
-add: no node is ever rewritten, and the recall reads the summaries.
+body measured, which is what the citation says (g-391-71). The step asks the record's `body_entry`
+field, which `learn` writes after it read the entry, and never the text of the line: `--not-an-act` takes
+any text, so a check on the text read a line typed with a citation at its end as a lesson the body had
+measured, and a note the Mind only recalled could be kept for good as its own belief (g-391-98). One
+node per lesson keeps every write an add: no node is ever rewritten, and the recall reads the summaries.
 
 ## Why a wake recalls what fits what was delivered
 

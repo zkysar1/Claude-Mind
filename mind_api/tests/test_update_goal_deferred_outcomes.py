@@ -172,7 +172,8 @@ def test_a_malformed_entry_is_refused_on_write_and_nothing_lands(carrier):
 
 def test_a_non_list_is_refused_on_write(carrier):
     _, port = carrier
-    code, body = _update_goal(port, "deferred_outcomes", "see the progress note")
+    # An object, not a string: a string never gets here, the structured-field-shape gate refuses it first.
+    code, body = _update_goal(port, "deferred_outcomes", {"note": "see the progress note"})
     assert code == 400 and json.loads(body)["error"] == "deferred_outcomes_invalid"
 
 
@@ -328,9 +329,17 @@ def test_an_append_onto_a_field_that_is_not_a_list_is_refused(carrier):
     project_root, port = carrier
     code, body = _post(port, "/v1/aspirations/add-goal", {"asp_id": "asp-001", "source": "world"},
                        json.dumps({"id": "g-001-60", "title": "Holds prose", "status": "pending",
-                                   "origin_signal": "user_directive",
-                                   "deferred_outcomes": "see the progress note"}).encode("utf-8"))
+                                   "origin_signal": "user_directive"}).encode("utf-8"))
     assert code == 200, body
+    # The writers refuse a string for this field now (structured-field-shape), so the record a carrier
+    # written before that gate holds is planted in the tmp store directly.
+    live = project_root / "world" / "aspirations.jsonl"
+    rows = [json.loads(line) for line in live.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for row in rows:
+        for g in row.get("goals", []):
+            if g.get("id") == "g-001-60":
+                g["deferred_outcomes"] = "see the progress note"
+    live.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     code, body = _append(port, _entry(), gid="g-001-60")
     assert code == 400 and "not a list" in json.loads(body)["problems"][0], body
     assert _append(port, _entry())[0] == 200  # control: the carrier whose field is empty

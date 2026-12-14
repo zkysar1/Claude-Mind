@@ -131,7 +131,13 @@ def validate_report(world_dir: Path, agent_dirs: List[Path]) -> Dict[str, Any]:
     path = _ol.ledger_path(world_dir)
     _refresh(path)
     led = _ol.load(path)
-    report: Dict[str, Any] = {"ledger": str(path), "present": led["present"], "issues": []}
+    # Carry the loaded ledger so main()'s empty-ledger advisory sees the REAL outcomes
+    # (: the validate branch used to pass a literal outcomes: [], so the
+    # advisory fired for every present ledger). Same shape status_report's "loaded" uses.
+    report: Dict[str, Any] = {"ledger": str(path), "present": led["present"],
+                              "error": led["error"], "issues": [],
+                              "loaded": {"present": led["present"], "error": led["error"],
+                                         "outcomes": led["outcomes"], "path": str(path)}}
     if not led["present"]:
         return report
     known = {str(a.get("id")) for _label, recs in load_queues(world_dir, agent_dirs, archives=True)
@@ -207,9 +213,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"outcome ledger absent ({rep['ledger']}) -- inert, nothing to validate")
         return 0
     # : a present ledger with zero outcomes is advisory, not silence.
-    adv = _ol.empty_ledger_advisory(
-        {"present": rep["present"], "error": rep.get("error"), "outcomes": [],
-         "path": rep["ledger"]})
+    # : pass the LOADED ledger (real outcomes + load error), not a literal
+    # outcomes: [] — the literal made the advisory fire for every present ledger.
+    adv = _ol.empty_ledger_advisory(rep.get("loaded") or {"present": rep["present"]})
     if adv:
         print(f"ADVISORY: {adv}")
     errors = [i for i in rep["issues"] if i["severity"] == "error"]

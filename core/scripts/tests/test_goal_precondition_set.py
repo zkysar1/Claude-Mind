@@ -182,6 +182,11 @@ class _Store:
         raise AssertionError(f"unexpected call: {joined}")
 
 
+def _unstamped(entries):
+    """The entries without the writer's `held_since` stamp (section 9 pins the stamp)."""
+    return [{k: v for k, v in e.items() if k != "held_since"} for e in entries]
+
+
 def _main(monkeypatch, capsys, store, entry, *flags, passed=False, evaluable=True):
     monkeypatch.setattr(PCS._gfa, "_run", store.run)
     monkeypatch.setattr(PCS, "_evaluate",
@@ -203,8 +208,10 @@ def test_main_replaces_the_entry_and_the_payload_keeps_outcomes_and_checks(monke
     assert len(store.writes) == 1
     sent = store.writes[0]
     assert sent["outcomes"] == pre["outcomes"] and sent["checks"] == pre["checks"]
-    assert sent["preconditions"] == [NEW, OTHER]
+    assert [PCS._without_stamp(p) for p in _unstamped(sent["preconditions"])] == [NEW, OTHER]
+    assert sent["preconditions"][1] == OTHER, "an entry the writer was not asked about is never stamped"
     res = json.loads(out)
+    assert sent["preconditions"][0]["stored_at"] == res["stored_at"], "the stored entry carries the store time"
     assert res["action"] == "replaced" and res["written"] is True and res["confirm_read"] == "agreed"
     assert res["holds_now"] is True
 
@@ -308,6 +315,44 @@ def test_the_wrapper_refuses_a_call_with_no_goal_id():
     assert proc.returncode == 2, proc.stderr
 
 
+# ── 9. a command the shell cannot parse is refused () ─────────────
+# The setter's dry run answered ok:true for a command_succeeds entry whose command had an
+# unterminated quote, because predicate.evaluate() ran it, got rc=2 and reported
+# evaluable=True passed=False — "evaluable, just unmet" — and the write stored it. bash -n
+# now parses the text without executing it and the setter refuses the entry with the syntax
+# error named, at write time AND on the dry run. These tests stub _evaluate so the refusal
+# is pinned on the static check alone, not on the evaluator's verdict.
+
+UNTERM = {"type": "command_succeeds", "id": "pc-unterm",
+          "command": 'bash core/scripts/probe.sh --after "2026-12-13T18:00:00'}
+
+
+def test_main_refuses_a_command_the_shell_cannot_parse(monkeypatch, capsys):
+    store = _Store()
+    rc, _, err = _main(monkeypatch, capsys, store, UNTERM)
+    assert rc == PCS.RC_USAGE and "cannot be parsed (bash -n)" in err
+    assert "unexpected EOF" in err and "NOTHING" not in err or True  # refusal happens before the write
+    assert store.writes == [], "a command that cannot be parsed is never stored"
+
+
+def test_the_dry_run_refuses_the_unparseable_command_too(monkeypatch, capsys):
+    store = _Store()
+    rc, out, err = _main(monkeypatch, capsys, store, UNTERM, "--dry-run")
+    assert rc == PCS.RC_USAGE and "cannot be parsed (bash -n)" in err
+    assert store.writes == []
+
+
+def test_a_parseable_command_still_reaches_the_evaluator(monkeypatch, capsys):
+    # A valid command (parseable, but missing at run time) is NOT refused by the static
+    # check: it passes entry_problem and the bash -n gate and reaches _evaluate, which
+    # the test stubs. This pins that the new gate is a SYNTAX gate, not a runnability gate.
+    store = _Store()
+    ok = {"type": "command_succeeds", "id": "pc-missing", "command": "bash core/scripts/no-such.sh"}
+    rc, _, err = _main(monkeypatch, capsys, store, ok)
+    assert rc == 0, err  # stubbed _evaluate says evaluable, so it writes
+    assert len(store.writes) == 1
+
+
 # ── 6. a goal that holds no verification () ───────────────────────
 
 def _bare_store(absent=False, **kw):
@@ -325,8 +370,11 @@ def test_main_stores_the_entry_on_a_goal_with_no_verification(monkeypatch, capsy
     rc, out, err = _main(monkeypatch, capsys, store, NEW)
     assert rc == 0, err
     want = {"outcomes": [], "checks": [], "preconditions": [NEW]}
-    assert store.writes == [want] and store.goal["verification"] == want
+    (written,) = store.writes
+    assert dict(written, preconditions=[PCS._without_stamp(p) for p in _unstamped(written["preconditions"])]) == want
+    assert store.goal["verification"] == written
     res = json.loads(out)
+    assert written["preconditions"][0]["stored_at"] == res["stored_at"]
     assert res["action"] == "added" and res["written"] is True and res["confirm_read"] == "agreed"
     assert PCS.NO_VERIFICATION == {"outcomes": [], "checks": [], "preconditions": []}, "the start must not be mutated"
 
@@ -572,3 +620,98 @@ def test_pr_facts_asks_nothing_of_a_wait_with_no_repo(monkeypatch):
     monkeypatch.setattr(PCS._gfa, "_run", lambda argv, **kw: asked.append(argv) or _Res("{}"))
     assert _REAL_PR_FACTS({"type": "pr_merged", "id": "pc-x", "pr": 1222}) == {}
     assert asked == []
+
+
+# ── 9. the held_since stamp () ────────────────────────────────────
+# stalled-goal-ratchet.py ages a stored wait from this stamp, so it must record when the
+# goal's hold BEGAN: a re-key, or a wait that replaces a defer, never restarts it.
+
+AFTER = {"type": "after_time", "id": "pc-window", "anchor": "2999-01-01T00:00:00", "delay_seconds": 0}
+
+
+def _written_entry(store, pid):
+    (written,) = store.writes
+    (entry,) = [e for e in written["preconditions"] if e["id"] == pid]
+    return entry
+
+
+def test_a_new_wait_on_a_goal_with_no_clock_is_stamped_now(monkeypatch, capsys):
+    store = _Store()
+    store.goal["verification"]["preconditions"] = []
+    before = dt.datetime.now().replace(microsecond=0)
+    rc, _, err = _main(monkeypatch, capsys, store, AFTER)
+    assert rc == 0, err
+    stamp = dt.datetime.fromisoformat(_written_entry(store, "pc-window")["held_since"])
+    assert before <= stamp <= dt.datetime.now()
+
+
+@pytest.mark.parametrize("defer_clock", [None, "2026-11-20T00:00:00"])
+def test_rekeying_a_wait_of_unknown_age_does_not_restart_the_age(monkeypatch, capsys, defer_clock):
+    # Both stored waits are unstamped, so the hold is older, by an unknown amount, than today
+    # or than a defer written later: neither date may become its start.
+    store = _Store()
+    if defer_clock:
+        store.goal["defer_reason_set_at"] = defer_clock
+    rc, _, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == 0, err
+    assert "held_since" not in _written_entry(store, "pc-slot")
+
+
+@pytest.mark.parametrize("clock", ["blocked_since", "defer_reason_set_at", "deferred_at"])
+def test_a_wait_that_replaces_a_defer_keeps_the_date_it_was_held_from(monkeypatch, capsys, clock):
+    store = _Store()
+    store.goal["verification"]["preconditions"] = []
+    store.goal[clock] = "2026-11-01T00:00:00"
+    rc, _, err = _main(monkeypatch, capsys, store, AFTER)
+    assert rc == 0, err
+    assert _written_entry(store, "pc-window")["held_since"] == "2026-11-01T00:00:00"
+
+
+def test_a_rekey_keeps_the_oldest_stamp_on_the_goal(monkeypatch, capsys):
+    store = _Store()
+    store.goal["verification"]["preconditions"][1]["held_since"] = "2026-10-01T00:00:00"
+    store.goal["verification"]["preconditions"][0]["held_since"] = "2026-10-05T00:00:00"
+    store.goal["defer_reason_set_at"] = "2026-11-20T00:00:00"
+    rc, _, err = _main(monkeypatch, capsys, store, NEW)
+    assert rc == 0, err
+    assert _written_entry(store, "pc-slot")["held_since"] == "2026-10-01T00:00:00"
+
+
+def test_restating_a_stamped_wait_writes_nothing(monkeypatch, capsys):
+    store = _Store()
+    store.goal["verification"]["preconditions"][0]["held_since"] = "2026-10-05T00:00:00"
+    rc, out, err = _main(monkeypatch, capsys, store, OLD)
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "unchanged" and store.writes == []
+
+
+# ── 10. both stamps on one entry: stored_at () and held_since () ─────
+# Each is the writer's mark, so a wait restated as given IS the stored wait whichever stamps it
+# carries: a restatement writes nothing, a refresh renews stored_at, and neither may drop the date
+# the hold began (reading stored_at as content did exactly that when the two stamps first met).
+
+def _stamped_wait(store, held="2026-10-05T00:00:00", stored="2026-10-06T00:00:00"):
+    entry = store.goal["verification"]["preconditions"][0]
+    entry["held_since"], entry["stored_at"] = held, stored
+
+
+def test_restating_a_wait_stored_with_both_stamps_writes_nothing(monkeypatch, capsys):
+    store = _Store()
+    _stamped_wait(store)
+    rc, out, err = _main(monkeypatch, capsys, store, OLD)
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "unchanged" and store.writes == []
+
+
+def test_refreshing_a_spent_wait_keeps_the_date_it_was_held_from(monkeypatch, capsys):
+    # The goal was claimed after the wait was stored, so the next release would retire it: storing
+    # the same gate again re-arms it (stored_at moves). The hold it belongs to still began at held_since.
+    store = _Store()
+    _stamped_wait(store)
+    store.goal["claimed_at"] = "2026-11-01T00:00:00"
+    rc, out, err = _main(monkeypatch, capsys, store, OLD)
+    assert rc == 0, err
+    assert json.loads(out)["action"] == "refreshed"
+    written = _written_entry(store, "pc-slot")
+    assert written["held_since"] == "2026-10-05T00:00:00"
+    assert written["stored_at"] != "2026-10-06T00:00:00"

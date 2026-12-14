@@ -391,6 +391,12 @@ GOAL_KNOWN_FIELDS = frozenset({
     'review_completed',                  # 0 (unwritable until registered)
     'review_requested',                  # 0 (unwritable until registered)
     'sandbox',                           # 17
+    # : the open outcome a goal serves, an outcome id string or a list of them. WRITER: the
+    # goal's filer, in the add-goal JSON or by update-goal. READER: core/scripts/gates/proving_lane_serves.py
+    # (goal.get on filing; its warning tells the filer to set this name, and update-goal refused it as
+    # unknown_goal_field while it sat outside this set). The census ratchet counted it as 1 undeclared
+    # name; 3 world goals carried it at registration (2026-12-13).
+    'serves_outcome',                    # 3
     'sessions_active',                   # 1
     'skill',                             # 378
     # : why a skipped goal was skipped, a closed set (SKIP_KINDS below).
@@ -399,11 +405,27 @@ GOAL_KNOWN_FIELDS = frozenset({
     # precheck-eval.py cmd_cycles, which the compact keep-set feeds.
     'skip_kind',                         # 0 at add time (new field)
     'skip_reason',                       # 1
+    # : when an aspiration's retirement dispositioned one of its open goals to
+    # skipped. WRITER: mind_api/src/endpoints/aspirations_write.py
+    # _disposition_open_goals_on_retire (), which sets it on the goal dict beside
+    # status=skipped and so never passed this allowlist; the census ratchet counted it as an
+    # undeclared name. READER: _reconcile_resurrected in the same module copies it from the
+    # archived twin onto a stale live copy. (The meta_backpressure monitor records carry a
+    # skipped_at too; those are not goals.) 49 world goals carried it at registration.
+    'skipped_at',                        # 49
     'source',                            # 2791
     'source_s3_key',                     # 6
     'started',                           # 969
     'started_at',                        # 14
     'status',                            # 2791
+    # : marks a skipped goal whose status is the retirement's own bookkeeping and
+    # no decision about the goal (). WRITER: _disposition_open_goals_on_retire sets
+    # it True beside skipped_at. READERS: _resolve_goal_referent in core/scripts/predicate.py
+    # (an archived row carrying it does not mask an eviction census that says completed,
+    # ) and _reconcile_resurrected in aspirations_write.py, which copies it from the
+    # archived twin. Never write it by hand through update-goal: a hand-set True makes those
+    # readers treat a decided skip as bookkeeping. 49 world goals carried it at registration.
+    'stranded_on_retire',                # 49
     'subclass',                          # 72
     'substantive_hits',                  # 65
     'substantive_runs',                  # 79
@@ -423,6 +445,19 @@ GOAL_KNOWN_FIELDS = frozenset({
     'verification',                      # 1308
     'verification_notes',                # 1
     'verify_summary',                    # 3
+    # : the outcome(s) this goal WAITS on, and the proof level it waits
+    # for. An outcome id string or list of them (wait_outcome) plus a proof level
+    # (wait_level; absent means the outcome's own required_level). WRITER: whoever
+    # files or re-binds a goal that must hold until a capability is demonstrated
+    # (aspirations-update-goal.sh, or the add-goal JSON). READER:
+    # core/scripts/goal-selector.py, which skips the goal while
+    # _outcome_ledger.held_wait_outcomes reports the outcome still below the
+    # level — a gate that survives the blocker's completion, unlike a blocked_by
+    # edge which clears when the proof goal closes NOT PROVEN (rb-1526/guard-4609).
+    # 0 live at introduction BY CONSTRUCTION: a going-forward gate, registered in
+    # the change that ships its reader, per this module's extension rule.
+    'wait_outcome',                      # 0 (new)
+    'wait_level',                        # 0 (new)
     # : writer is iteration-close.sh do_verify, stamped beside
     # completed_by_role. Holds the STRUCTURED own-unit verification verdict
     # (the Q1/Q1.5/Q2/Q3/Q4 phase_progress the verify skill already computed),
@@ -594,19 +629,45 @@ GOAL_STRUCTURED_FIELDS = frozenset({
     'requires_capability', 'tags', 'verification', 'verify_verdict',
 })
 
+# The subset of GOAL_STRUCTURED_FIELDS whose legal value is a JSON OBJECT (dict),
+# not a list. Used only to word the refusal message (): "Pass a JSON
+# object" vs "Pass a JSON list". blocker_ref, closure_stands, fire_when and
+# verification are objects; the rest are lists. verify_verdict is an object per
+# its own comment above; pull_signal is clear-only but list-shaped where set.
+_STRUCTURED_OBJECT_FIELDS = frozenset({
+    'blocker_ref', 'closure_stands', 'fire_when', 'verification', 'verify_verdict',
+})
+
 
 def malformed_structured_error(field, value):
-    """Refusal text when a list/object field is about to be stored as JSON-looking text.
+    """Refusal text when a list/object field is about to be stored as a string.
 
-    Both value encoders (the update-goal wrapper and aspirations.py parse_value)
-    keep the raw string when JSON starting with { or [ does not parse, so without
-    this a typo is stored as text while the write reports success (g-115-16401).
-    Returns None for every other write.
+    Two shapes are refused, both silent store corruption while the write reports
+    success:
+      1. a JSON-looking string that does not parse (or parses but was double-
+         encoded) — the original g-115-16401 defect: both value encoders (the
+         update-goal wrapper and aspirations.py parse_value) keep the raw string
+         when JSON starting with { or [ does not parse.
+      2. ANY other string (g-306-693): a bare prose value for a list/object field
+         is accepted and stored verbatim. Measured at HEAD 2026-12-12: a goal
+         filed with blocked_by="g-374-16985 waiting on X" stored the string, and
+         the read side papers over it (norm_blocked_by / _ensure_list wrap the
+         whole string as ONE dependency id that matches nothing), so the corruption
+         is silent and the dependency never resolves. A string is never a legal
+         value for these fields — the schema says list or object — so refuse the
+         type, not just the malformed JSON.
+    Returns None for every other write (None, lists, dicts, numbers pass).
     """
     if field not in GOAL_STRUCTURED_FIELDS or not isinstance(value, str):
         return None
     if value.lstrip()[:1] not in ('{', '['):
-        return None
+        return (
+            f"BLOCKED: malformed_structured_value: goal field '{field}' holds a list "
+            f"or an object, but a STRING was given ({value[:60]!r}...). Nothing was "
+            f"written. Pass a JSON {('object' if field in _STRUCTURED_OBJECT_FIELDS else 'list')} "
+            f"instead — a bare string is stored verbatim and no consumer can read it "
+            f"as a dependency list. (g-306-693)"
+        )
     try:
         json.loads(value)
         why = "it parses as JSON but arrived as a string, so it was encoded twice"

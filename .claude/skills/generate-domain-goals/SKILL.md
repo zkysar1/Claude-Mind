@@ -335,10 +335,9 @@ re-run it harder rather than filing.
    ```
 
    Exit 1 → KILL the candidate, or REWRITE it into the current phase's valid
-   categories when the underlying story still matters. Record the refusal:
-   `Bash: bash core/scripts/gate-log.sh generation-phase-gate block --caller
-   "generate-domain-goals/SKILL.md:Phase 4.6" --payload "<candidate title>"`;
-   log an `allow` verdict as `noop` on the same id. A world with no
+   categories when the underlying story still matters. The gate logs every
+   verdict itself (block, pass, fail_open): write no gate-log.sh call here, it
+   would count twice. A world with no
    `world/conventions/domain-calendar.md` fails open — every candidate passes
    and this step costs one exit-0 call.
 

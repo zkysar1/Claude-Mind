@@ -139,8 +139,30 @@ aged first, whatever its date, so a date cannot lift a stall out of `stalled_goa
 What stays in `no_clock` is the precondition-gated 28: a probe or an event, except that 7 of them carry an
 `after_time` predicate, a window whose end is kept inside the precondition object, which this module does
 not parse. Some are gates on the caller's own machine (7 of the 28 have a predicate id naming a platform,
-host, box or desktop), which the selector evaluates where it runs. They are the real unmeasured
-remainder: their wait has no recorded start.
+host, box or desktop), which the selector evaluates where it runs. Their wait had no recorded start; the
+next section ages and counts them (g-115-15099).
+
+═══ STORED WAITS — the `no_clock` goals an unmet wait holds are aged and counted (g-115-15099) ═══
+
+The remainder above grew 28 -> 36 -> 48 -> 68 while nothing aged or counted it, and a re-gate could walk a
+stalled goal into it unseen: g-374-297 left `stalled_goals` on 2026-11-13 when its defer became a stored wait,
+which carries no clock. Three things close that:
+
+1. COUNT. Every `no_clock` goal's stored waits are evaluated with predicate.py (command probes that declare a
+   cache are answered from the cache the selector just filled). A goal with at least one unmet wait counts
+   under its OWN key (`no_clock_unmet_wait_goals`); one whose waits all pass, or that stores none, does not.
+   `stalled_goals` is untouched, so no series break. A goal whose waits could not be evaluated at all is
+   listed as unreadable and the key is not recorded that run, so a broken evaluator cannot set a low floor.
+   Every not-due release fills this count, so a rise is queue growth: it ratchets and prints, but it never
+   fails the opt-in hard gate.
+2. AGE. Each such goal carries a number of days and the basis for it: the `held_since` stamp that
+   goal-precondition-set.py writes on a wait (the oldest start it knows, so a re-key keeps the first date;
+   none when the goal already holds an unstamped wait),
+   or the stall start remembered from before a re-gate, whichever is older. With neither, `created_at`,
+   reported as the upper bound it is. A recurring goal is floored at its last run.
+3. REMEMBER. The `stalled_goals` entry stores `stalled_since` for every stalled goal. A goal in it that is
+   still blocked, no longer stalled, and held by an unmet wait is reported as re-gated, with the old age, on
+   every run until it stops being blocked that way.
 
 ═══ `human_blocked:` gets its OWN ratchet — the second anti-laundering move ═══
 
@@ -234,6 +256,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -251,6 +274,10 @@ METRIC_KEY = "stalled_goals"
 # generation: the first one, `human_blocked_goals`, stays in the file as history (see
 # OWNER QUESTIONS, "SERIES BREAK"). Open question goals have no key, on purpose.
 HUMAN_METRIC_KEY = "human_blocked_work_goals"
+# Third key: the `no_clock` goals an unmet stored wait holds (STORED WAITS in the docstring).
+WAIT_METRIC_KEY = "no_clock_unmet_wait_goals"
+# The stamp goal-precondition-set.py writes on a stored wait: when the goal's hold began.
+WAIT_STAMP_FIELD = "held_since"
 DEFAULT_THRESHOLD_DAYS = 14.0
 
 # Terminal statuses never count: a closed goal is not stalled, it is done.
@@ -438,7 +465,157 @@ def census(goals, blocked_ids, now, threshold_days=DEFAULT_THRESHOLD_DAYS):
     }
 
 
+def stored_waits(goal):
+    """The stored waits the selector gates this goal on (goal-selector.py collect_blocked):
+    the structured `verification.preconditions` and `fire_when`, minus `selector_skip`."""
+    verification = goal.get("verification")
+    waits = verification.get("preconditions") if isinstance(verification, dict) else None
+    waits = (waits if isinstance(waits, list) else []) + [goal.get("fire_when")]
+    return [w for w in waits
+            if isinstance(w, dict) and "type" in w and not w.get("selector_skip")]
+
+
+def wait_hold_age(goal, waits, now, carried=None):
+    """(age_days, basis, why) of a hold that a stored wait explains.
+
+    The oldest known start wins (the module's MAX rule): a `held_since` stamp on a wait,
+    or `carried`, the stall start remembered from before a re-gate. With neither,
+    `created_at` stands in, named as the upper bound it is. A recurring goal that ran
+    after that start was not held then, so its last run is the floor.
+    """
+    known = []
+    for wait in waits:
+        start = _parse_ts(wait.get(WAIT_STAMP_FIELD))
+        if start is not None:
+            known.append((start, "wait_stamp", "held_since on stored wait %s" % wait.get("id")))
+    start = _parse_ts(carried)
+    if start is not None:
+        known.append((start, "carried_from_stalled",
+                      "the start of its stall before a re-gate removed the clock"))
+    if known:
+        start, basis, why = min(known, key=lambda k: k[0])
+    else:
+        start, basis, why = (_parse_ts(goal.get("created_at")), "created_at",
+                             "no stamp on any stored wait, so creation is an upper bound on the hold")
+    if goal.get("recurring"):
+        ran = _parse_ts(goal.get("lastAchievedAt"))
+        if ran is not None and (start is None or ran > start):
+            start, basis, why = ran, "last_run", "a recurring goal was not held before its last run"
+    if start is None:
+        return None, "no_clock", "no stamp and no creation date"
+    return max(0.0, (now - start).total_seconds() / 86400.0), basis, why
+
+
+def _by_id(goals):
+    return {g.get("id") or g.get("goal_id"): g for g in goals if isinstance(g, dict)}
+
+
+def wait_census(goals, blocked_ids, result, evaluate, now, carried):
+    """Evaluate the stored waits of every `no_clock` goal, and of every re-gated one.
+
+    `evaluate(waits)` returns predicate.py result dicts. A goal is held when a wait did
+    not pass; one whose waits all pass, or that stores none, is not counted. A goal whose
+    evaluation raised is listed as unreadable and counted neither way. `carried` is the
+    remembered {goal id: stall start}; a goal in it that is still blocked, no longer
+    stalled and held by a wait is returned in `regated`.
+    """
+    by_id = _by_id(goals)
+    no_clock = [r["goal_id"] for r in result["rows"]["no_clock"]]
+    stalled = {r["goal_id"] for r in result["rows"]["stalled"]}
+    moved = [gid for gid in carried
+             if gid in blocked_ids and gid in by_id and gid not in stalled
+             and str(by_id[gid].get("status") or "").lower() not in TERMINAL_STATUSES]
+    rows, regated, unreadable = [], [], []
+    passing = no_stored_wait = 0
+    for gid in dict.fromkeys(no_clock + moved):
+        goal = by_id[gid]
+        waits = stored_waits(goal)
+        if not waits:
+            no_stored_wait += 1 if gid in no_clock else 0
+            continue
+        try:
+            unmet = [r for r in evaluate(waits) if not r.get("passed")]
+        except Exception:  # noqa: BLE001 — one broken probe must not blank the census
+            unreadable.append(gid)
+            continue
+        if not unmet:
+            passing += 1 if gid in no_clock else 0
+            continue
+        age, basis, why = wait_hold_age(goal, waits, now, carried.get(gid))
+        row = {
+            "goal_id": gid,
+            "age_days": None if age is None else round(age, 1),
+            "basis": basis,
+            "basis_reason": why,
+            "unmet_waits": [r.get("predicate_id") for r in unmet],
+            # The selector withholds the goal either way, but when every unmet verdict is
+            # one the probe could not reach, nothing was measured.
+            "probe_could_not_run": all(not r.get("evaluable", True) or r.get("launch_failed")
+                                       for r in unmet),
+            "status": goal.get("status"),
+            "source": goal.get("_source"),
+            "title": (goal.get("title") or "")[:90],
+        }
+        if gid in no_clock:
+            rows.append(row)
+        if gid in moved:
+            regated.append(row)
+    for found in (rows, regated):
+        found.sort(key=lambda r: (r["age_days"] is None, -(r["age_days"] or 0.0)))
+    return {"rows": rows, "regated": regated, "passing": passing,
+            "no_stored_wait": no_stored_wait, "unreadable": unreadable}
+
+
+def next_stalled_since(goals, result, waits, carried):
+    """{goal id: when its stall began} for every stalled goal and every re-gated one.
+
+    A stalled goal keeps the OLDER of its clocks and what was remembered. A goal drops out
+    once it is neither stalled nor re-gated (closed, unblocked, runnable again); one whose
+    waits could not be read this run is kept as it was.
+    """
+    by_id = _by_id(goals)
+    out = {}
+    for row in result["rows"]["stalled"]:
+        gid = row["goal_id"]
+        goal = by_id.get(gid) or {}
+        starts = [_parse_ts(goal.get(f)) for f in STALL_CLOCK_FIELDS]
+        starts = [s for s in starts + [_parse_ts(carried.get(gid))] if s is not None]
+        if starts:
+            out[gid] = min(starts).isoformat(timespec="seconds")
+    for gid in [r["goal_id"] for r in waits["regated"]] + waits["unreadable"]:
+        if gid in carried:
+            out[gid] = carried[gid]
+    return out
+
+
 # ──────────────────────────────── I/O half ─────────────────────────────────
+
+def _read_baselines():
+    """meta/audit-baselines.yaml as a dict, {} when it cannot be read. Writes go
+    through locked_modify_yaml in main()."""
+    try:
+        import yaml  # noqa: WPS433
+        from _paths import META_DIR  # noqa: WPS433
+        stored = yaml.safe_load(
+            (Path(META_DIR) / "audit-baselines.yaml").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — no readable baseline file means nothing remembered
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def _stalled_since(baselines):
+    found = (baselines.get(METRIC_KEY) or {}).get("stalled_since")
+    return found if isinstance(found, dict) else {}
+
+
+def _evaluate_waits(waits):
+    """predicate.py's verdicts, evaluated the way the selector does (stop at the first
+    unmet wait), so a command wait that declares `cache_ttl_minutes` is answered from
+    the cache `_blocked_ids` just filled."""
+    import predicate  # noqa: WPS433 — heavy; only a measuring run needs it
+    return [r.to_dict() for r in predicate.evaluate_all(waits, mode="fail_fast",
+                                                        include_skippable=False)]
+
 
 def _load_population():
     """Reuse reason-less-blocked-check._read_goals — do NOT re-derive it.
@@ -558,27 +735,35 @@ def main(argv=None):
 
     now = dt.datetime.now()
     result = census(goals, blocked, now, args.threshold_days)
+    stored = _read_baselines()
+    carried = _stalled_since(stored)
+    waits = wait_census(goals, blocked, result, _evaluate_waits, now, carried)
+    result["no_clock_unmet_wait_total"] = len(waits["rows"])
+    result["rows"]["no_clock_unmet_wait"] = waits["rows"]
+    result["rows"]["regated_from_stalled"] = waits["regated"]
+    result["no_clock_waits"] = {
+        "unmet": len(waits["rows"]), "passing": waits["passing"],
+        "no_stored_wait": waits["no_stored_wait"], "unreadable": waits["unreadable"]}
 
     if args.json:
         print(json.dumps(result, indent=2))
 
-    verdicts = {METRIC_KEY: "dry-run", HUMAN_METRIC_KEY: "dry-run"}
+    verdicts = {METRIC_KEY: "dry-run", HUMAN_METRIC_KEY: "dry-run", WAIT_METRIC_KEY: "dry-run"}
     stamp = now.isoformat(timespec="seconds")
     counts = {METRIC_KEY: result["drift_total"],
               HUMAN_METRIC_KEY: result["human_blocked_total"]}
+    if waits["unreadable"]:
+        # A partial count would set a floor the full count can never reach.
+        verdicts[WAIT_METRIC_KEY] = "not recorded"
+    else:
+        counts[WAIT_METRIC_KEY] = len(waits["rows"])
+    breakdowns = {WAIT_METRIC_KEY: {k: v for k, v in result["no_clock_waits"].items()
+                                    if k != "unreadable"}}
     host = box_name()
     since = {}
     if args.dry_run:
         # A dry run records nothing, but its reading can still be set against this
         # box's last recorded one, so --dry-run answers "did it move" as well.
-        try:
-            import yaml  # noqa: WPS433
-            from _paths import META_DIR  # noqa: WPS433
-            stored = yaml.safe_load(
-                (Path(META_DIR) / "audit-baselines.yaml").read_text(encoding="utf-8"))
-        except Exception:  # noqa: BLE001 — no readable baseline file means no comparison
-            stored = None
-        stored = stored if isinstance(stored, dict) else {}
         for key, current in counts.items():
             since[key] = since_last_reading(
                 (stored.get(key) or {}).get("history"), current, host, stamp)
@@ -610,7 +795,7 @@ def main(argv=None):
             since[key] = since_last_reading(history, current, host, stamp)
             history.append({"recorded_at": stamp, "drift_total": current,
                             "verdict": v, "hostname": host,
-                            "breakdown": result["breakdown"]})
+                            "breakdown": breakdowns.get(key, result["breakdown"])})
             entry["history"] = history[-50:]     # bounded, per the convention
             baselines[key] = entry
             box[key] = v
@@ -624,8 +809,11 @@ def main(argv=None):
             # would need.
             if not isinstance(baselines, dict):
                 baselines = {}
+            remembered = {**carried, **_stalled_since(baselines)}
             for key, current in counts.items():
                 _ratchet_one(baselines, key, current)
+            baselines[METRIC_KEY]["stalled_since"] = next_stalled_since(
+                goals, result, waits, remembered)
             return baselines
 
         locked_modify_yaml(baselines_path, _modify)
@@ -656,12 +844,35 @@ def main(argv=None):
              b["no_clock"], b["young"], b["runner_relative"], b["candidate"],
              b["scheduled"], result["scanned"]),
           file=sys.stderr if args.json else sys.stdout)
+    rows = waits["rows"]
+    bases = Counter(r["basis"] for r in rows)
+    line = ("%s: %s=%d (held >%.0fd: %d; aged from a wait stamp %d, a carried stall %d, "
+            "a last run %d, creation %d; probe could not run %d) "
+            "[no_clock not counted: waits all pass=%d, no stored wait=%d]"
+            % (str(verdicts[WAIT_METRIC_KEY]).upper(), WAIT_METRIC_KEY, len(rows),
+               args.threshold_days,
+               sum(1 for r in rows if (r["age_days"] or 0.0) > args.threshold_days),
+               bases["wait_stamp"], bases["carried_from_stalled"], bases["last_run"],
+               bases["created_at"], sum(1 for r in rows if r["probe_could_not_run"]),
+               waits["passing"], waits["no_stored_wait"]))
+    if waits["unreadable"]:
+        line += " unreadable=%d (%s)" % (len(waits["unreadable"]),
+                                        ", ".join(waits["unreadable"][:5]))
+    if waits["regated"]:
+        line += " | re-gated out of %s onto an unmet wait: %s" % (METRIC_KEY, ", ".join(
+            "%s (held %.1fd)" % (r["goal_id"], r["age_days"] or 0.0)
+            for r in waits["regated"][:5]))
+        if len(waits["regated"]) > 5:
+            line += " and %d more" % (len(waits["regated"]) - 5)
+    print(line, file=sys.stderr if args.json else sys.stdout)
     if since:
-        # One line, both metrics: a reader asks "did it move" of each count in turn.
+        # One line, every metric: a reader asks "did it move" of each count in turn.
         print("since last reading: " + "; ".join(
                   "%s %s" % (key, describe(line)) for key, line in since.items()),
               file=sys.stderr if args.json else sys.stdout)
-    if hard_gate and "regressed" in verdicts.values():
+    # The wait count is filled by every not-due release, so its rise is queue growth: it
+    # ratchets and is printed, but never fails the opt-in hard gate.
+    if hard_gate and "regressed" in (verdicts[METRIC_KEY], verdicts[HUMAN_METRIC_KEY]):
         return 1
     return 0
 

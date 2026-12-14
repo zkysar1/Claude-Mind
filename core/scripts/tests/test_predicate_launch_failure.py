@@ -83,6 +83,19 @@ def test_command_succeeds_py_target_runs(world):
     assert (r.passed, r.reason) == (True, "ok")
 
 
+def test_an_unparseable_command_is_a_launch_failure_not_an_exit_2(world):
+    # : an unterminated quote exited rc=2 and read as an ordinary measured
+    # failure ("exit 2", evaluable=True) — a gate that could never open looked like a
+    # world verdict. bash -n on the text now reports it as a parse failure: launch_failed
+    # True, evaluable True (the flag, not the PERMANENT class), reason names the syntax error.
+    r = P.evaluate({"type": "command_succeeds", "id": "c-unterm",
+                    "command": 'bash world/scripts/probe.sh --after "2026-12-13T18:00:00'})
+    assert r.passed is False and r.launch_failed is True and r.evaluable is True
+    assert r.observed_value == 2
+    assert r.reason.startswith("command cannot be parsed (bash -n): ")
+    assert "unexpected EOF" in r.reason
+
+
 def test_a_crash_with_no_integer_names_the_rc_and_stderr_but_stays_evaluable(world):
     _write(world, "crash.sh", "echo boom >&2\nexit 3\n")
     r = _metric("bash world/scripts/crash.sh")

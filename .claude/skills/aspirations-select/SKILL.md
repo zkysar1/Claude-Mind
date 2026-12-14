@@ -615,8 +615,8 @@ ELSE:
     Output: "▸ SCORER-DIVERGENCE: claiming {goal.goal_id} over scorer top {ranked_goals[0].goal_id} — deviation={deviation_code}"
 ```
 
-Emit `deviation_code` as a Phase output (see Outputs). Only world-goal claims
-consult it; agent-queue goals are single-agent and never claim.
+Emit `deviation_code` as a Phase output (see Outputs). Agent-queue claims
+consult it too (the gate takes `--source`).
 
 ## Phase 2.95: Anchor Selection for Autocompact Resilience
 

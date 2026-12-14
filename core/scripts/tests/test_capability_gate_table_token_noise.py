@@ -78,15 +78,81 @@ _ADJACENT_RECALL_DEFER = "user must update the play-mode table row entry"
 _VERIFY_SPLIT_DEFER = "verify the table entry against the row"
 
 
+# ── Fixture isolation () ──────────────────────────────────────────
+# The capability gate scans world/forged-skills.yaml + world/conventions/
+# capability-routing.md + .claude/skills/*/SKILL.md. Those are LIVE stores that
+# move between test runs, so a test that reads them goes red whenever the
+# registry happens to grow a token that collides with its defer text (measured:
+# forged skill `zakpod1-ledger-census` registered trigger `ledger`, which matched
+# a keyword in _TABLE_DEFER and reddened test_table_defer_does_not_falsely_block
+# fleet-wide). The gate CLI now exposes --world-dir / --skills-dir test seams, so
+# each test builds a fixture world + empty skills dir and points the gate at it.
+# The fixture reproduces the TWO rows the original regression pinned: the
+# PLAY-mode bridge row (cell-0 identifier carries `play-mode`) and the
+# bounded-config-tune row (prose identifier `bounded-config-tune`).
+
+_PLAY_MODE_ROW = (
+    "| Game session — PLAY-mode bridge-start (idle Player object) | "
+    "`roblox-studio.sh start-session --mode PLAY` — produces a real Player "
+    "object in the live DataModel, verifiable via query |"
+)
+_CONFIG_TUNE_ROW = (
+    "| Bounded-config tune (single-value edit) | "
+    "`bounded-config-tune.sh apply` — edits one config value under a bounded "
+    "surface |"
+)
+_FIXTURE_ROUTING = (
+    "# Capability Routing\n\n"
+    "## Agent-Provisionable Services\n\n"
+    "| Capability | How |\n"
+    "|---|---|\n"
+    f"{_PLAY_MODE_ROW}\n"
+    f"{_CONFIG_TUNE_ROW}\n"
+)
+_FIXTURE_FORGED_SKILLS = "skills: {}\n"
+
+
+def _write_gate_fixture(tmp_path):
+    """Build a fixture world + empty skills dir; return (world_dir, skills_dir).
+
+    world_dir carries a minimal forged-skills.yaml (no skills) and a
+    capability-routing.md whose only rows are the two the original regression
+    pinned. skills_dir is an empty dir so the SKILL.md scan contributes nothing.
+    The gate is then fully hermetic — no live registry read.
+    """
+    world = tmp_path / "world"
+    world.mkdir(parents=True, exist_ok=True)
+    (world / "conventions").mkdir(exist_ok=True)
+    (world / "forged-skills.yaml").write_text(_FIXTURE_FORGED_SKILLS,
+                                              encoding="utf-8")
+    (world / "conventions" / "capability-routing.md").write_text(
+        _FIXTURE_ROUTING, encoding="utf-8")
+    skills = tmp_path / "skills"
+    skills.mkdir(exist_ok=True)
+    return world, skills
+
+
 def _run_gate(failure_reason: str,
-              intended_participants: str = "user") -> tuple[int, dict]:
-    """Invoke capability-gate.py via subprocess. Returns (exit_code, parsed)."""
+              intended_participants: str = "user",
+              world_dir=None, skills_dir=None) -> tuple[int, dict]:
+    """Invoke capability-gate.py via subprocess. Returns (exit_code, parsed).
+
+    world_dir / skills_dir are test seams (--world-dir / --skills-dir) that
+    override the live registry so a test never reads the LIVE forged-skills.yaml
+    or capability-routing.md (g-378-18350: a registry move reddened this file
+    fleet-wide). Unset (production callers, and the live-read assertions below)
+    keeps the previous behaviour byte-for-byte.
+    """
     cmd = [
         sys.executable, str(GATE_PY),
         "--failure-reason", failure_reason,
         "--intended-participants", intended_participants,
         "--output", "json",
     ]
+    if world_dir is not None:
+        cmd += ["--world-dir", str(world_dir)]
+    if skills_dir is not None:
+        cmd += ["--skills-dir", str(skills_dir)]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     try:
         payload = json.loads(proc.stdout)
@@ -95,10 +161,11 @@ def _run_gate(failure_reason: str,
     return proc.returncode, payload
 
 
-def test_table_tokens_not_extracted():
+def test_table_tokens_not_extracted(tmp_path):
     """The six structural/prose tokens must not survive keyword extraction —
     they are the tokens that formed the junk multi-token overlaps."""
-    _, d = _run_gate(_TABLE_DEFER)
+    world, skills = _write_gate_fixture(tmp_path)
+    _, d = _run_gate(_TABLE_DEFER, world_dir=world, skills_dir=skills)
     kws = set(d.get("keywords_extracted") or [])
     leaked = _NEW_STOPWORDS & kws
     assert not leaked, (
@@ -107,10 +174,16 @@ def test_table_tokens_not_extracted():
     )
 
 
-def test_table_defer_does_not_falsely_block():
+def test_table_defer_does_not_falsely_block(tmp_path):
     """An echo-shaped structural-vocabulary defer must not produce a spurious
-    capability match — the exact FP chain that auto-filed g-115-2329."""
-    _, d = _run_gate(_TABLE_DEFER)
+    capability match — the exact FP chain that auto-filed g-115-2329.
+
+    Isolated to a fixture world (g-378-18350): the gate no longer reads the LIVE
+    forged-skills.yaml, so a registry move cannot redden this test. The fixture
+    carries the bounded-config-tune row the original FP matched, so the assertion
+    still pins the real regression."""
+    world, skills = _write_gate_fixture(tmp_path)
+    _, d = _run_gate(_TABLE_DEFER, world_dir=world, skills_dir=skills)
     assert not d.get("would_block"), (
         f"table-vocabulary defer wrongly blocked; matches={d.get('matches')} "
         f"keywords={d.get('keywords_extracted')}"
@@ -123,12 +196,13 @@ def test_table_defer_does_not_falsely_block():
     )
 
 
-def test_recall_preserved_adjacent_to_stopword():
+def test_recall_preserved_adjacent_to_stopword(tmp_path):
     """guard-958 adversarial recall control: stopwording table/row/entry must
     not suppress the ADJACENT genuine capability token. 'play-mode' is the
     sole surviving keyword (compound -> qualifies under g-248-105) and must
     still match the PLAY-mode bridge-start row and block user-routing."""
-    _, d = _run_gate(_ADJACENT_RECALL_DEFER)
+    world, skills = _write_gate_fixture(tmp_path)
+    _, d = _run_gate(_ADJACENT_RECALL_DEFER, world_dir=world, skills_dir=skills)
     kws = set(d.get("keywords_extracted") or [])
     assert "play-mode" in kws, (
         f"recall token play-mode lost from extraction: {sorted(kws)}"
@@ -149,11 +223,12 @@ def test_recall_preserved_adjacent_to_stopword():
     )
 
 
-def test_imperative_verify_survives_inflected_stopword():
+def test_imperative_verify_survives_inflected_stopword(tmp_path):
     """rb-2996: stopwording the past-participle 'verified' must not touch the
     bare imperative 'verify' — a defer requesting verification is a genuine
     capability request and its verb must stay extractable."""
-    _, d = _run_gate(_VERIFY_SPLIT_DEFER)
+    world, skills = _write_gate_fixture(tmp_path)
+    _, d = _run_gate(_VERIFY_SPLIT_DEFER, world_dir=world, skills_dir=skills)
     kws = set(d.get("keywords_extracted") or [])
     assert "verify" in kws, (
         f"imperative 'verify' wrongly suppressed: {sorted(kws)}"

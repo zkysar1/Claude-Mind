@@ -125,9 +125,9 @@ def _queue(pending, completions):
                  + [_g(f"g-1-{900 + i}", "completed", at=1 + i) for i in range(completions)])]
 
 
-def _measure(live, archive=(), previous="normal", cfg=CFG):
+def _measure(live, archive=(), previous="normal", cfg=CFG, **kw):
     return ip.measure(list(live), list(archive), now=NOW, cfg=cfg, previous=previous,
-                      ready=_ready, active=_active, terminal_dt=_terminal, agent="alpha")
+                      ready=_ready, active=_active, terminal_dt=_terminal, agent="alpha", **kw)
 
 
 def _reading(**over):
@@ -292,6 +292,49 @@ def test_the_reading_carries_its_provenance_and_meaning():
     assert r["schema"] == ip.SCHEMA and r["scope"] == "world"
     assert r["computed_at"] == NOW.strftime(STAMP_FMT) and r["computed_by"] == "alpha"
     assert r["config"] == ip.meaning(CFG) and r["previous_state"] == "normal"
+
+
+# ---------------------------------------------------------------------------
+# 2b. The worker-claimable count (): the reading carries the narrow
+# count when the predicate is borrowed, and reports it UNMEASURED when not —
+# never a false 0.
+# ---------------------------------------------------------------------------
+
+def test_the_reading_reports_worker_claimable_unmeasured_when_not_borrowed():
+    r = _measure(_queue(30, 3))
+    assert r["worker_claimable"] is None
+
+
+def test_the_reading_counts_worker_claimable_with_a_borrowed_predicate():
+    goals = [_asp("asp-1", [_g("g-ok", "pending"), _g("g-held", "pending", executable_by_role="reducer")])]
+    r = _measure(goals, worker_claimable=_wc_claimable, roster=lambda: ("alpha",))
+    assert r["worker_claimable"] == 1          # g-ok counts; g-held is reducer-only
+
+
+def test_worker_claimable_never_reads_zero_from_an_empty_roster():
+    r = _measure(_queue(3, 0), worker_claimable=_wc_claimable, roster=lambda: ())
+    assert r["worker_claimable"] is None       # no fleet to read is unmeasured, not idle
+
+
+def test_the_borrowed_predicate_and_roster_load_from_the_snapshot():
+    claimable, roster = ip._borrow_worker_claimable()
+    assert callable(claimable) and callable(roster)   # one definition, borrowed (I1)
+
+
+def test_the_burn_row_carries_the_reading_worker_claimable():
+    reading = _reading(executable=5, worker_claimable=3,
+                       completed_in_window=10, completions_per_day=3.33)
+    row = ip.burn_row(reading, [], [], now=NOW, window_hours=72, active=_active)
+    assert row["worker_claimable"] == 3
+    # A pre-column reading (key absent) renders None, not KeyError and not 0:
+    old = {k: v for k, v in reading.items() if k != "worker_claimable"}
+    assert ip.burn_row(old, [], [], now=NOW, window_hours=72, active=_active)["worker_claimable"] is None
+
+
+def _wc_claimable(goal, agent, completed_ids, now):
+    """Stand-in for the snapshot's predicate: pending + not reducer-only + no defer."""
+    return (goal.get("status") == "pending" and not goal.get("defer_reason")
+            and str(goal.get("executable_by_role") or "").lower() != "reducer")
 
 
 # ---------------------------------------------------------------------------

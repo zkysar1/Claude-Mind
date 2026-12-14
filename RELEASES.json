@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.138",
+    "previous_version": "2.12.137",
+    "date": "2026-12-14",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "217 framework files in 107 commits past v2.12.137; deployment-shaped census of the tested ref in four legs (control 4 of 4 seeded probes red in each): 56328 tests, 798 skipped, 308 red tests in 71 files, plus 26 files red under the invisible-suite runner and, in a separate 87-file leg, 82 pass, 4 red, 1 skipped; each red classified against v2.12.137 in the same shape as pre-existing, order-dependent or new and fixed here: 9 files with reds new at this release, all fixed; 10 files red only inside a long process and green solo at both refs, of which 3 are victims of the fileops sys.modules leak that v2.12.137 also carries (23 red behind it at the tested ref, 0 now) and 7 did not reproduce behind any test file changed since the tag, so their polluter is not identified and their state in the long process at v2.12.137 was not measured; the rest read the same at v2.12.137; four fix commits on the tested ref (proving-lane, cross-lane audit and prose top-match tests made shape-independent; the fileops snapshot test restores sys.modules, 29 red of 261 behind it at v2.12.137 and 0 of 262 now; a bare guard id qualified and one stale test updated; four tests and the dropped-field pin updated for the structured-field gate, plus a longpaths flag on two worktree calls: 0 red of 90 tests in the 8 files that exercise them); final plant rehearsal: 4805 files planted, confidentiality scan clean over 4809 files, 40 added and 50 modified test files run in a pristine worktree of the staging repo (core 3540 tests 0 red, mind_api 157 tests 1 red, 1 invisible file pass), the one red being test_the_close_writer_exits_nonzero_on_the_refusal_and_zero_once_answered, red at v2.12.137 in the same shape; 14 commits of origin/main after the tested ref ride the next release.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.137",
     "previous_version": "2.12.136",
     "date": "2026-12-13",

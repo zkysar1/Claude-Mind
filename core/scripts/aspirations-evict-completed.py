@@ -125,7 +125,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
 from _goal_census import (  # noqa: E402
     ABANDONED_STATUSES, TERMINAL_STATUSES, CENSUS_KEY, CLOSER_ROLE_KEY, SUPERSEDED_BY_KEY,
-    ORIGIN_SIGNAL_KEY,
+    ORIGIN_SIGNAL_KEY, prune_origin_signal_days,
     effective_counts,
     census_completed, census_by_status, census_evicted_ids, all_evicted_ids,
 )
@@ -432,31 +432,20 @@ def _bump_superseded_by(asp: dict, goal: dict) -> None:
             _census_add(asp, SUPERSEDED_BY_KEY, t.strip(), goal.get("id"))
 
 
-_ORIGIN_SIGNAL_RE = re.compile(
-    r'^(?:insight_trigger|board_post|review_request|alert-email|user_directive):')
-_ORIGIN_AGE_DAYS = 14
+# The origin_signal forms that name a board post or an alert, which a sweep reads to
+# know the post or alert already became a goal. Every other form stays with the record.
+_SWEPT_ORIGIN_PREFIXES = ("insight_trigger:", "board_post:", "review_request:",
+                          "alert-email:")
 
 
-def _bump_origin_signal(asp: dict, goal: dict, now: datetime | None = None) -> None:
-    """Keep the origin_signal of an evicted goal in
-    archived_census.evicted_origin_signals[signal] (g-378-17686). Eviction removes
-    the record and with it the only place origin_signal lived; sweeps that dedup on
-    origin_signal (insight-trigger-sweep, alert-sweep) then read a converted ask as
-    dropped once its goal is gone. Set-add, so it merges by union and re-evicting
-    is a no-op. Only signals matching the sweep-recognition prefixes are kept, and
-    only for goals whose terminal date is within _ORIGIN_AGE_DAYS days, so the
-    file stays bounded. `now` is injectable for tests; defaults to utcnow()."""
+def _bump_origin_signal(asp: dict, goal: dict) -> None:
+    """Keep the origin_signal of an evicted goal that names a board post or an alert,
+    in archived_census.evicted_origin_signals[close day] (g-378-17686). The board
+    sweep that filed it searches the queue line's text, so it still finds it there."""
     origin = goal.get("origin_signal")
-    if not isinstance(origin, str) or not _ORIGIN_SIGNAL_RE.match(origin):
-        return
-    dt = _terminal_dt(goal)
-    if dt is None:
-        return
-    ref = now if now is not None else datetime.utcnow()
-    cutoff = ref - timedelta(days=_ORIGIN_AGE_DAYS)
-    if dt < cutoff:
-        return
-    _census_add(asp, ORIGIN_SIGNAL_KEY, origin.strip(), goal.get("id"))
+    closed = _terminal_dt(goal)
+    if closed and isinstance(origin, str) and origin.startswith(_SWEPT_ORIGIN_PREFIXES):
+        _census_add(asp, ORIGIN_SIGNAL_KEY, closed.date().isoformat(), origin.strip())
 
 
 def _census_add(asp: dict, key: str, bucket_name: str, goal_id) -> None:
@@ -665,11 +654,10 @@ def _plan(items, cutoff):
     return report, grand_n, grand_bytes, violations
 
 
-def _make_evictor(cutoff, now=None):
+def _make_evictor(cutoff):
     """Build the locked_modify_jsonl modifier_fn (pure in-memory). Moves eligible
     goals out of `goals` into the per-status census and asserts every completion
-    metric is invariant before returning; mismatch raises and aborts the write.
-    `now` is injectable for tests (defaults to utcnow inside _bump_origin_signal)."""
+    metric is invariant before returning; mismatch raises and aborts the write."""
     def _evict(items):
         before = {asp.get("id", f"#{i}"): _metric_fingerprint(asp)
                   for i, asp in enumerate(items)}
@@ -690,10 +678,13 @@ def _make_evictor(cutoff, now=None):
                     _bump_census(asp, g.get("status"), g.get("id"))
                     _bump_closer_role(asp, g)
                     _bump_superseded_by(asp, g)
-                    _bump_origin_signal(asp, g, now=now)
+                    _bump_origin_signal(asp, g)
                 else:
                     kept.append(g)
             asp["goals"] = kept
+            census = asp.get(CENSUS_KEY)
+            if isinstance(census, dict) and ORIGIN_SIGNAL_KEY in census:
+                census[ORIGIN_SIGNAL_KEY] = prune_origin_signal_days(census[ORIGIN_SIGNAL_KEY])
         after = {asp.get("id", f"#{i}"): _metric_fingerprint(asp)
                  for i, asp in enumerate(items)}
         if before != after:

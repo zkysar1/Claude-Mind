@@ -255,7 +255,10 @@ def walk_entry(path: str) -> dict:
     path = _ext_path(path)
     st = os.lstat(path)
     w = {"files": 0, "dirs": 0, "other": 0, "bytes": 0, "disk_bytes": 0, "unreadable": 0,
-         "newest": max(st.st_mtime, st.st_ctime), "newest_mtime": st.st_mtime,
+         # An entry directory is judged by what it holds: its own ctime moves on every rename, and the
+         # sweep's own move-back is a rename, which restarted the age clock for 7 more days ().
+         "newest": (st.st_mtime if stat.S_ISDIR(st.st_mode) and not _junction(st)
+                    else max(st.st_mtime, st.st_ctime)), "newest_mtime": st.st_mtime,
          "git_roots": [], "core_scripts_py": 0, "regen": {}}
     if stat.S_ISLNK(st.st_mode) or _junction(st):
         w["other"] = 1
@@ -795,14 +798,21 @@ def copy_hash(src: str, dst: str) -> tuple[str, int]:
     return h.hexdigest(), n
 
 
+def _special_kind(mode: int) -> str:
+    """The type name of a socket, FIFO or device, as the archive manifest records it."""
+    return ("fifo" if stat.S_ISFIFO(mode) else "socket" if stat.S_ISSOCK(mode)
+            else "char-device" if stat.S_ISCHR(mode) else "block-device" if stat.S_ISBLK(mode) else "other")
+
+
 def copy_tree(src: str, dst: str) -> dict:
     """Copy src to dst. Returns {'files': {rel: (sha, size)}, 'links': {rel: target},
-    'junctions': {rel: target}, 'dirs': n, 'skipped': n, 'pruned': [rel]}. Symlinks stay symlinks; a
+    'junctions': {rel: target}, 'dirs': n, 'skipped': n, 'special': {rel: type}, 'pruned': [rel]}. Symlinks stay symlinks; a
     junction is recorded and neither followed nor recreated, since its target is not part of the entry;
     a regenerable dependency tree (_regen_tree) is listed in 'pruned' and neither created nor copied;
-    sockets/fifos/devices are skipped and counted."""
+    sockets/fifos/devices hold no content: they are left out of the copy, counted in 'skipped' and
+    recorded by path and type in 'special' (g-378-18469)."""
     src, dst = _ext_path(src), _ext_path(dst)
-    out = {"files": {}, "links": {}, "junctions": {}, "dirs": 1, "skipped": 0, "pruned": []}
+    out = {"files": {}, "links": {}, "junctions": {}, "dirs": 1, "skipped": 0, "special": {}, "pruned": []}
     st = os.lstat(src)
     if not stat.S_ISDIR(st.st_mode):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -813,6 +823,7 @@ def copy_tree(src: str, dst: str) -> dict:
             out["links"][""] = os.readlink(src)
         else:
             out["skipped"] += 1
+            out["special"][""] = _special_kind(st.st_mode)
         return out
     os.makedirs(dst)
     for root, dirs, files in os.walk(src, followlinks=False):
@@ -844,6 +855,7 @@ def copy_tree(src: str, dst: str) -> dict:
                 out["files"][relp] = copy_hash(sp, os.path.join(base, f))
             else:
                 out["skipped"] += 1
+                out["special"][relp] = _special_kind(mode)
     return out
 
 
@@ -1008,6 +1020,7 @@ def apply_entry(e: dict, run_dir: Path, archive, now_fn=time.time) -> dict:
             ver = verify_copy(str(part), rec)
             res["archive"] = {k: ver[k] for k in ("ok", "files", "bytes", "links", "bad_count")}
             res["archive"]["skipped_special"] = rec["skipped"]
+            res["archive"]["special"] = {k: rec["special"][k] for k in sorted(rec["special"])[:50]}
             res["archive"]["junctions"] = rec["junctions"]
             regen = e.get("regen") or {}
             res["archive"]["not_copied"] = {rel: {k: regen[rel][k] for k in ("files", "bytes")}
@@ -1018,20 +1031,34 @@ def apply_entry(e: dict, run_dir: Path, archive, now_fn=time.time) -> dict:
             copied = (len(rec["files"]), sum(v[1] for v in rec["files"].values()))
             aside = (sum(v["files"] for v in regen.values()), sum(v["bytes"] for v in regen.values()))
             whole = copied == (e["files"] - aside[0], e["bytes"] - aside[1])
-            if not ver["ok"] or rec["skipped"] or not whole:
+            if not ver["ok"] or not whole:
                 os.replace(_ext_path(part), _ext_path(str(final) + ".FAILED"))
                 less = " less %d, %d in dependency trees set aside" % aside if regen else ""
-                why = ("read-back mismatch" if not ver["ok"] else "special files skipped" if rec["skipped"]
+                why = ("read-back mismatch" if not ver["ok"]
                        else "copy holds %d files, %d bytes; enumerated %d, %d%s" % (
                            copied + (e["files"], e["bytes"], less)))
                 res["outcome"] = "archive-failed (%s): %s" % (why, _move_back(grave, e["path"]))
                 return res
+            # The ledger text is built and checked BEFORE the copy is published, so a file name that
+            # cannot be written fails here with no live archive copy (). SHA256SUMS is opened
+            # with errors="surrogateescape": a non-UTF-8 name round-trips as its original bytes.
+            ledger = "".join(
+                sums_line(sha, "/".join([e["session"], e["name"]] + ([rel.replace(os.sep, "/")] if rel else [])))
+                for rel, (sha, _) in sorted(rec["files"].items()))   # SHA256SUMS paths use "/" on every OS
+            ledger.encode("utf-8", "surrogateescape")
+            if rec["special"]:                  # a pipe, socket or device holds no content: its path and type are the record
+                with open(_ext_path(str(final) + ".special.tsv"), "w", encoding="utf-8",
+                          errors="surrogateescape", newline="\n") as sp:
+                    for rel in sorted(rec["special"]):
+                        sp.write("%s\t%s\n" % (rec["special"][rel], rel.replace(os.sep, "/") or "."))
             os.replace(_ext_path(part), _ext_path(final))
-            for rel, (sha, _) in sorted(rec["files"].items()):    # SHA256SUMS paths use "/" on every OS
-                sums_fh.write(sums_line(sha, "/".join(
-                    [e["session"], e["name"]] + ([rel.replace(os.sep, "/")] if rel else []))))
-            sums_fh.flush()
-            os.fsync(sums_fh.fileno())
+            try:
+                sums_fh.write(ledger)
+                sums_fh.flush()
+                os.fsync(sums_fh.fileno())
+            except Exception:
+                os.replace(_ext_path(final), _ext_path(str(final) + ".FAILED"))   # no live copy without its ledger
+                raise
             res["archived_to"] = str(final)
         res["outcome"] = "deleted"
     except Exception as exc:                      # one entry never stops the run
@@ -1233,7 +1260,8 @@ def run_apply(entries: list[dict], *, agent: str, min_age_days: float, graveyard
                     header["archive_dir"] = str(adir)
                     write_archive_receipt(adir, header, [], "IN-PROGRESS")   # the sentinel goes in first
                     # newline="\n": sha256sum -c reads a CR as part of the file name (guard-863)
-                    archive = (adir, open(adir / "SHA256SUMS", "w", encoding="utf-8", newline="\n"))
+                    archive = (adir, open(adir / "SHA256SUMS", "w", encoding="utf-8", errors="surrogateescape",
+                                          newline="\n"))
                 r = apply_entry(e, run_dir, archive, now_fn)
                 r["reason"] = e["reason"]
                 r["keep_days"] = keep_days

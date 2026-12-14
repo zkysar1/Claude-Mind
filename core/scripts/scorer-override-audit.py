@@ -253,8 +253,15 @@ def audit(since_hours: int = DEFAULT_SINCE_HOURS, root: Path | None = None) -> d
             t["agents"][agent] = t["agents"].get(agent, 0) + 1
             t["codes"][code] = t["codes"].get(code, 0) + 1
 
+    # : lane-discipline rows (self-abstention, cross-agent, pace-yield)
+    # are by design -- a worker whose scorer top is reducer-only or released not-due
+    # records one per claim -- so they never count toward the over-threshold test.
+    # Measured 2026-12-11: 946 of 1045 decisions were lane discipline and the 2 real
+    # force-override rows sat among them. The agent's total stays in per_agent.
     agents_over = {
-        a: d["total"] for a, d in per_agent.items() if d["total"] > OVER_THRESHOLD
+        a: d["total"] - d["by_class"].get("lane_discipline", 0)
+        for a, d in per_agent.items()
+        if d["total"] - d["by_class"].get("lane_discipline", 0) > OVER_THRESHOLD
     }
     force_rows = [
         r for d in per_agent.values() for r in d["rows"] if r["deviation"] == FORCE_CODE
@@ -347,26 +354,8 @@ def _recommendation_clauses(report: dict) -> list[tuple[str, str]]:
             "were this shape: g-001-341 (temp-drain misrouting) and g-001-339 (routed-to-me "
             "mis-abstention).",
         ))
-    # LANE-DISCIPLINE — by-design; explicitly NOT weights. Over-threshold agents
-    # whose deviations are entirely lane-discipline (no weight / runnability / other).
-    lane_agents = [
-        (a, over[a])
-        for a in over
-        if _bc(a).get("lane_discipline", 0) > 0
-        and _bc(a).get("weight_signal", 0) == 0
-        and _bc(a).get("runnability", 0) == 0
-        and _bc(a).get("other", 0) == 0
-    ]
-    if lane_agents:
-        who = ", ".join(f"{a} ({n}×)" for a, n in lane_agents)
-        clauses.append((
-            "lane",
-            f"LANE-DISCIPLINE (by-design, NOT weights): {who} — cross-agent, self-abstention and "
-            "pace-yield are "
-            "deviations the scorer INTENTIONALLY leaves to the agent layer. Encoding lane into the "
-            "weights would VIOLATE Scorer Sovereignty (g-115-2939 explicit conclusion). No weight "
-            "tuning warranted; any residual action is agent-layer lane discipline, not the scorer.",
-        ))
+    # LANE-DISCIPLINE rows never reach here: they do not count toward over-threshold
+    # (), so an agent made only of them is not in `over` and gets no clause.
     # RUNNABILITY over-threshold agents not already explained by a stuck-top.
     runnability_agents = [a for a in over if _bc(a).get("runnability", 0) > 0]
     if runnability_agents and not stuck:
@@ -424,13 +413,11 @@ def build_investigate_goal(report: dict) -> dict | None:
     clauses = _recommendation_clauses(report)
     tags = [t for t, _ in clauses]
     rec = "\n\n".join(text for _, text in clauses)
-    # Title leads with the strongest actionable signal (weight > routing > lane > review).
+    # Title leads with the strongest actionable signal (weight > routing > review).
     if "weight" in tags:
         headline = "enum/weights gap (force-override)"
     elif "routing" in tags:
         headline = "stuck-at-top / routing (selector fix, not weights)"
-    elif "lane" in tags:
-        headline = "by-design lane discipline (no weights action)"
     else:
         headline = "unclassified deviations"
     desc = (

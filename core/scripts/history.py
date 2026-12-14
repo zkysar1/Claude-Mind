@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""History operations: list, restore, diff, prune.
+"""History operations: list, restore, diff, prune, redact.
 
 Manages the .history/ directory that stores timestamped snapshots of files
 before they are overwritten. Each snapshot filename is:
@@ -627,6 +627,60 @@ def cmd_prune_legacy(args):
           f"{skipped_shortfall} shortfall.")
 
 
+def cmd_redact(args):
+    """Remove every copy of a secret value from the content-addressed snapshot store.
+
+    The value is read from STDIN only (one line; never an argument, the
+    environment or a file). Dry-run is the default: it restores every snapshot
+    and prints COUNTS of those holding the value, writing nothing. --apply
+    re-stores the affected versions under their redacted hashes, rewrites the
+    manifests, verifies, deletes the superseded blobs and patches and audits
+    (see _history_redact). Output carries no value and no 12-byte window of
+    it: it is withheld if it would.
+
+    Exit: 0 done (or a dry run), 2 bad usage or value, 3 a copy remains or
+    verification failed, 4 the store cannot be redacted safely, 9 leak guard.
+    """
+    import _history_redact as hr
+
+    if sys.stdin.isatty():
+        print("Error: the value is read from stdin only; pipe it in "
+              "(never pass it as an argument)", file=sys.stderr)
+        sys.exit(2)
+    try:
+        value = hr.value_from_stdin(sys.stdin.buffer.read())
+    except hr.RedactionError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(2)
+
+    if args.base_dir:
+        base_dirs = [Path(b) for b in args.base_dir]
+    else:
+        base_dirs = [d for d in (WORLD_DIR, META_DIR) if d and (d / ".history").exists()]
+    if not base_dirs:
+        print("No .history/ directories found.")
+        return
+
+    blocks, rc = [], 0
+    for base in base_dirs:
+        try:
+            report = hr.redact_store(base, value, apply=args.apply, list_names=args.list,
+                                     cache_bytes=args.cache_mb << 20)
+        except hr.RedactionError as e:
+            blocks.append(f"base_dir: {base}\nerror: {e}")
+            rc = max(rc, 4)
+            continue
+        blocks.append(hr.format_report(report))
+        if args.apply and not report.get("ok"):
+            rc = max(rc, 3)
+    text = "\n\n".join(blocks)
+    if not hr.output_is_safe(text, value):
+        print("LEAK GUARD TRIPPED: output withheld", file=sys.stderr)
+        sys.exit(9)
+    print(text)
+    sys.exit(rc)
+
+
 # ---------------------------------------------------------------------------
 # Argument parser
 # ---------------------------------------------------------------------------
@@ -663,6 +717,20 @@ def build_parser():
     pl.add_argument("--apply", action="store_true",
                     help="Actually delete (default: dry-run)")
 
+    # redact
+    rd = sub.add_parser(
+        "redact",
+        help="Remove a secret value (read from stdin) from the snapshot store",
+    )
+    rd.add_argument("--base-dir", action="append", default=[],
+                    help="A directory holding .history/ (repeatable; default: the world and meta roots)")
+    rd.add_argument("--apply", action="store_true",
+                    help="Actually rewrite and delete (default: dry-run, counts only)")
+    rd.add_argument("--list", action="store_true",
+                    help="List the snapshots whose restored content holds the value (manifest names only)")
+    rd.add_argument("--cache-mb", type=int, default=1024,
+                    help="Memory kept for rebuilt versions (default 1024)")
+
     return parser
 
 
@@ -676,6 +744,7 @@ def main():
         "diff": cmd_diff,
         "prune": cmd_prune,
         "prune-legacy": cmd_prune_legacy,
+        "redact": cmd_redact,
     }
     dispatch[args.command](args)
 

@@ -810,8 +810,13 @@ def _burn_summary(data: dict) -> str:
         return ("Queue: no daily reading yet — the burn meter writes its first row when a loop box "
                 "measures intake pressure")
     stale = f", STALE: {burn['age_hours']:.0f} h old" if burn.get("stale") else ""
+    # : the narrow claimable count. .get() so a row predating the column
+    # renders without it (never a false 0); None reads as unmeasured, not zero.
+    wc = last.get("worker_claimable")
+    wc_txt = (f", {wc:,} claimable by a worker" if wc is not None else ", worker-claimable unmeasured")
     s = (f"Queue ({last['date']}{stale}): "
-         f"{last['queued']:,} queued ({last['executable']:,} ready), {last['parked']:,} parked")
+         f"{last['queued']:,} queued ({last['executable']:,} ready), {last['parked']:,} parked"
+         + wc_txt)
     chg = burn.get("queued_change_per_day")
     if chg is None:
         s += "; the trend needs two days of rows"

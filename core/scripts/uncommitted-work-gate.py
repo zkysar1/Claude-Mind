@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uncommitted-work gate CLI — thin wrapper around core/scripts/gates/uncommitted_work.py.
 
-PR 7a extracted the decision logic into `gates.uncommitted_work.evaluate()`
+PR 7a (g-115-17097) extracted the decision logic into `gates.uncommitted_work.evaluate()`
 so the daemon writer endpoints can import it directly (skip the
 ~300ms subprocess startup per add-goal call). This script preserves
 the legacy argv shape, JSON-payload shape, and exit codes — subprocess
@@ -44,6 +44,7 @@ import os
 import sys
 from datetime import timezone
 from pathlib import Path
+from typing import List
 
 from gates.uncommitted_work import evaluate, refusal_body, worker_unit_dirty
 
@@ -53,11 +54,13 @@ CORE_ROOT = SCRIPT_DIR.parent
 PROJECT_ROOT = CORE_ROOT.parent  # framework repo root
 
 sys.path.insert(0, str(SCRIPT_DIR))
-from _paths import agent_dir as _agent_dir, _absolutize  # noqa: E402
+from _paths import agent_dir as _agent_dir, _absolutize, enumerate_agent_confs  # noqa: E402
 from _gate_log import log as _gate_log  # noqa: E402
 
 WORKER_OWN_GATE_ID = "worker-close-uncommitted-gate"
 WORKER_OWN_CALLER = "iteration-close.sh do_verify (worker close)"
+# The edit log every agent writes beside its session dir (domain-suite-gate's constant).
+EDITS_LEDGER = "uncommitted-edits.jsonl"
 
 
 def _read_local_paths_conf(agent_name: str) -> dict:
@@ -104,6 +107,33 @@ def _load_domain_suite_gate():
     return mod
 
 
+def _peer_edit_ledgers(self_agent: str) -> List[Path]:
+    """Every OTHER agent's edit log on this box ().
+
+    worker_unit_dirty reads only the ledger it is given, so on a checkout shared
+    with other agents a file a co-resident session wrote can land in `own` by
+    mtime alone (relay of g-374-16872). This enumerates every agent dir's
+    session/uncommitted-edits.jsonl except the closing agent's own, and returns
+    the ones that exist. Fail-open: an unresolvable agent dir contributes
+    nothing, never an error."""
+    out: List[Path] = []
+    try:
+        confs = enumerate_agent_confs()
+    except Exception:  # noqa: BLE001 — enumeration is best-effort; empty is fail-open
+        return out
+    for conf in confs:
+        try:
+            name = conf.parent.name
+            if name == self_agent:
+                continue
+            p = conf.parent / "session" / EDITS_LEDGER
+            if p.is_file():
+                out.append(p)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
 def _not_checked(goal_id: str, why: str) -> int:
     print("uncommitted-work-gate: NOTE: " + goal_id + " worker close NOT checked for uncommitted "
           "work: " + why + " (fail-open)", file=sys.stderr)
@@ -134,8 +164,13 @@ def _worker_own(args) -> int:
             return _not_checked(goal, "no claim time could be read for it")
         since = since.replace(tzinfo=timezone.utc)
         sids = dsg.unit_sessions(rec, drained=args.drain) | {s.strip() for s in (args.sid or []) if s.strip()}
+        self_agent = os.environ.get("MIND_AGENT", "").strip()
+        # Co-resident agents' edit logs beside this unit's own (): a file
+        # another agent's session wrote is set aside as peer/unattributed instead of
+        # charging this close on a shared checkout.
+        peer_ledgers = _peer_edit_ledgers(self_agent) if self_agent else []
         res = worker_unit_dirty(Path(args.repo_path), since.timestamp(), sids,
-                                dsg.edits_ledger(os.environ.get("MIND_AGENT", "").strip()))
+                                dsg.edits_ledger(self_agent), ledgers=peer_ledgers)
     except Exception as e:  # noqa: BLE001 — the check could not run; the close keeps its old reason
         return _not_checked(goal, type(e).__name__ + ": " + str(e)[:200])
     stamp = since.strftime("%Y-%m-%dT%H:%M:%S")
@@ -144,6 +179,12 @@ def _worker_own(args) -> int:
         print("uncommitted-work-gate: NOTE: " + goal + ": " + str(len(peer)) + " framework file(s) "
               "written since its claim were last written by another session, so they are not "
               "counted as this unit's: " + ", ".join(peer[:10]), file=sys.stderr)
+    unattributed = res.get("unattributed", [])
+    if unattributed:
+        print("uncommitted-work-gate: NOTE: " + goal + ": " + str(len(unattributed))
+              + " framework file(s) written since its claim carry no attributable writer "
+              "(a Bash-recorder row with an empty goal_id or a candidates key), so they are "
+              "not counted as this unit's: " + ", ".join(unattributed[:10]), file=sys.stderr)
     if not own:
         return 0
     # Composed outside the fail-open handler, by concatenation; a failure while composing it
@@ -169,7 +210,7 @@ def _worker_own(args) -> int:
     print("\n".join(lines), file=sys.stderr)
     _gate_log(WORKER_OWN_GATE_ID, "block", caller=WORKER_OWN_CALLER, trigger_matched=", ".join(own),
               extra={"goal_id": goal, "own": len(own), "peer": len(peer), "older": len(res["older"]),
-                     "since": stamp})
+                     "unattributed": len(unattributed), "since": stamp})
     return 3
 
 

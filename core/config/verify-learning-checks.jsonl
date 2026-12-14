@@ -2804,6 +2804,8 @@
 {"k": "check", "raw": "       Check: do experience records have corresponding .md files at content_path?\n", "s": 0, "x": "OC"}
 {"k": "check", "raw": "       Check: do pipeline records with experience_ref point to valid experience IDs?\n", "s": 0, "x": "OC"}
 {"k": "prose", "raw": "\n", "s": 0, "x": "OC"}
+{"k": "why", "raw": "   # g-378-17513: validate used to pass a literal outcomes:[] to empty_ledger_advisory, so the ZERO-outcomes advisory fired for EVERY present ledger. This pins the fixed behaviour: a non-empty ledger prints no advisory.\n", "s": 0, "x": "OC"}
+{"k": "bash_bare", "raw": "   Bash: bash core/scripts/outcome-ledger.sh validate 2>&1 | grep -c \"ZERO outcomes\" → verify returns 0 when the live ledger holds outcomes (advisory must not fire on a non-empty ledger; g-378-17513)\n", "s": 0, "x": "OC"}
 {"k": "why", "raw": "   # Experience archival gate evidence checks (Section EG)\n", "s": 0, "x": "EG"}
 {"k": "check", "raw": "   Check: `aspirations-learning-gate/SKILL.md` has Phase 9.5-exp \"Experience Archival Gate\"\n", "s": 0, "x": "EG"}
 {"k": "check", "raw": "   Check: Phase 9.5-exp gates on `outcome_class == \"deep\"` (not routine)\n", "s": 0, "x": "EG"}

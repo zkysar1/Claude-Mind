@@ -176,6 +176,24 @@ def main(argv=None) -> int:
     # monkeypatch `shell_read_status` (a default argument would have bound
     # the original at def-time and the patch would silently never apply).
     verdict = classify_lanes(lanes, source=args.source, reader=shell_read_status)
+    try:  # : the check logs its own decision; no caller ever did
+        import _gate_log
+        excluded, degraded = verdict["excluded_terminal"], verdict["degraded"]
+        extra = {"source": args.source, "lanes": len(verdict["lanes"]),
+                 "in_floor": len(verdict["in_floor"]), "excluded_terminal": len(excluded),
+                 "degraded": len(degraded)}
+        if degraded and not excluded:
+            extra["decision_path"] = "unreadable_lane_kept_in_floor"
+        _gate_log.log(
+            "lane-terminal-gate",
+            "block" if excluded else ("fail_open" if degraded else "noop"),
+            caller="lane_terminal_check:check",
+            trigger_matched=",".join(excluded) or None,
+            payload=args.lanes,
+            extra=extra,
+        )
+    except Exception:
+        pass
     print(json.dumps(verdict, indent=2))
     return 0
 

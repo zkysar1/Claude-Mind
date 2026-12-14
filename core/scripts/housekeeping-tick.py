@@ -78,6 +78,17 @@ LANES
      It WRITES, and it is NOT gated by `shadow` (the docstring on run_lane_g says
      why). Gated by the MACHINE stamp alone at local_store_sweep_interval_hours
      (default 24; 0 turns it off).
+  R  stale temp items of EVERY agent whose main session runs on ANOTHER machine
+     (`temp-stale-archive.py --apply`; owner approval 2026-12-13, g-353-13724).
+     The temp review runs only where an agent's main session runs, so nothing else
+     ever reviews them. Items no review has decided, untouched for 7 days, held by
+     no running process, cited by no durable record and holding no git work are
+     renamed into core/logs/temp-archive/<agent>/<run>/ behind a RECEIPT.md,
+     verified file by file, and logged as "moved" in the agent's decision log. It
+     deletes nothing and nothing expires the archive: the items were already this
+     machine's only copy (guard-8022). NOT gated by `shadow`, which holds back
+     deleters: the MACHINE stamp alone at temp_stale_archive_interval_hours
+     (default 24; 0 turns it off).
   S  session scratch for EVERY agent on this machine (`session-scratch-sweep.py
      --all-agents --apply`; user directives 2026-11-09 "one temp home" and
      2026-12-12 "no scratch files left behind"). Entries in temp/scratch/<SID>/
@@ -97,6 +108,15 @@ LANES
      destructive_op_gate.verify_archive, the proof the Bash gate demands, passes
      for it. It deletes and is NOT gated by `shadow`, for lane W's reason. Any
      other dir without a self.md is reported and never touched.
+  O  temp orphan archive (temp-orphan-archive.py --all-agents --apply): the temp review
+     runs only where an agent's MAIN session runs; a box with no runner claim never uploads
+     temp/ (owncloud_sync sweep owned-prune), so the local copy is the only one. Week-old
+     pending items are copied to a box-local archive, verified (sha256/count/bytes), and
+     only then removed from temp/ -- a MOVE, never a hard delete; the archive has NO EXPIRY.
+     The claim guard inside the script decides whether THIS box may act at all (live-claims
+     provenance; this box holds no claim; another machine runs it; backend not local). It
+     deletes (as a move) and is NOT gated by `shadow`, for lane S's reason: it has its own
+     switch, temp_orphan_archive_interval_hours (default 24; 0 turns it off). (g-353-13724.)
   W  working-memory temps for the BOUND agent (wm_temp_hygiene.py sweep --apply): the
      per-writer temps (working-memory.yaml.<8 chars>.tmp) that a writer killed mid-dump
      (SIGTERM, SIGKILL) leaves in its session dirs, at least wm_temp_sweep_age_minutes
@@ -213,10 +233,19 @@ LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
 # Lane S reads the whole citation corpus and walks every scratch root on the box; the
 # sweep itself starts no new entry after LANE_S_TIMEOUT - 300 s (its --time-budget-s).
 LANE_S_TIMEOUT = int(os.environ.get("HK_LANE_S_TIMEOUT") or 1800)
+# Lane O (temp orphan archive). The scan reads the claim table once and walks every
+# agent temp/; the apply phase gets at least MIN_APPLY_S (60 s) after the scan.
+LANE_O_TIMEOUT = int(os.environ.get("HK_LANE_O_TIMEOUT") or 900)
+LANE_O_LOCK_NAME = "temp-archive.lock"
+# Lane R reads the citation corpus once and walks every agent's temp/; the script starts no new
+# item after LANE_R_TIMEOUT - 300 s (its --time-budget-s), or up to 120 s later when its census ran long.
+LANE_R_TIMEOUT = int(os.environ.get("HK_LANE_R_TIMEOUT") or 1800)
 LANE_W_TIMEOUT = int(os.environ.get("HK_LANE_W_TIMEOUT") or 600)
 # Lane S's lock, beside the machine stamps: one sweep of a machine at a time.
 LANE_S_LOCK_NAME = "scratch-sweep.lock"
-# The MACHINE-scoped last-fire stamps of lanes D, F, G and S (); see
+# Lane R's lock, beside it: one temp archive run of a machine at a time.
+LANE_R_LOCK_NAME = "temp-stale-archive.lock"
+# The MACHINE-scoped last-fire stamps of lanes D, F, G, R and S (); see
 # _machine_state_path.
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
 # Lane F's evidence: the scanner appends one record per run here, box-local.
@@ -257,9 +286,19 @@ DEFAULTS = {
     # entries idle for 7 days aside, and it has THIS switch, not `shadow` (owner directive
     # 2026-12-12). 0 disables, the same off-switch shape lanes D-G and W use.
     "scratch_sweep_interval_hours": 12,
+    # Lane R. This machine's stale temp items of agents whose main session runs on another machine,
+    # once per window per BOX: moved into a box-local archive, never deleted ().
+    # 0 disables, the same off-switch shape lanes D-G and S use.
+    "temp_stale_archive_interval_hours": 24,
     # Lane W. Working-memory temps this many minutes old or older, in the bound agent's dirs, are
     # archived and removed on every executed tick. 0 disables, the same off-switch shape lanes D-G use.
     "wm_temp_sweep_age_minutes": 120,
+    # Lane O. This machine's week-old orphan temp items, every agent on it, once per window per BOX.
+    # It copies, verifies, then removes, so it deletes (as a MOVE, never a hard delete) and is NOT gated
+    # by `shadow`: it has its own switch, the MACHINE stamp at temp_orphan_archive_interval_hours
+    # (default 24; 0 turns it off). The claim guard inside the script decides whether this box may act
+    # at all: a box with no claim for an agent while another machine runs it.
+    "temp_orphan_archive_interval_hours": 24,
     # Lane T. Throwaway agent dirs untouched this many days are archived and removed on every
     # executed tick. 0 disables, the same off-switch shape lanes D-G and W use.
     "throwaway_agent_dir_age_days": 3,
@@ -343,7 +382,7 @@ def _state_path() -> Path:
 
 
 def _machine_state_path(state_path: Path | None = None) -> Path:
-    """The MACHINE-scoped last-fire stamps of lanes D, F, G and S. Never None, never synced.
+    """The MACHINE-scoped last-fire stamps of lanes D, F, G, R and S. Never None, never synced.
 
     Lane D archives transcripts/<machine>/, so its effect is a property of the
     BOX. `_state_path()` cannot gate it alone: it is per AGENT when bound and
@@ -363,7 +402,8 @@ def _machine_state_path(state_path: Path | None = None) -> Path:
     docstring makes that lane per-box and redundant on purpose. Lane F keeps
     its own key here, `last_stale_scan`, as its ONLY gate: a process table
     belongs to the machine (rb-11211: the shared file lists every gate on it).
-    Lane G does the same with `last_local_store_sweep`, and lane S with `last_scratch_sweep`.
+    Lane G does the same with `last_local_store_sweep`, lane S with `last_scratch_sweep`, and
+    lane R with `last_temp_stale_archive`.
     """
     pinned = state_path
     if pinned is None and os.environ.get("HK_STATE_PATH"):
@@ -1563,6 +1603,122 @@ def run_lane_s(cfg: dict, state_path: Path | None = None,
     return out
 
 
+# ── Lane R: stale temp items where the agent's main session does not run () ─────
+
+def run_lane_r(cfg: dict, state_path: Path | None = None,
+               archive_cmd: list[str] | None = None,
+               now: _dt.datetime | None = None) -> dict:
+    """Move this machine's stale, unreviewed temp items of every agent whose main session runs on
+    ANOTHER machine into this machine's local archive (temp-stale-archive.py --apply).
+
+    WHY. The temp review (/drain-temp) runs only where an agent's main session runs, so on every
+    other machine the agent's temp items wait for a review that never comes. Measured 2026-12-13 on
+    one desktop: 92 such items over four agents, 68 to 171 days old. The owner's ruling that day:
+    keep the review where it is, and on those machines move week-old items into a local archive,
+    deleting nothing. The effect is per machine, so the lane runs on the MACHINE stamp alone, as
+    lanes F, G and S do.
+
+    IT DELETES NOTHING, and it is NOT gated by `shadow`, which holds back deleters (guard-5895: an
+    arming gate is typed by the risk it gates). Each item is renamed into
+    core/logs/temp-archive/<agent>/<run>/ behind a RECEIPT.md, verified file by file (paths, sizes,
+    sha256) and recorded in the agent's decision log as event "moved"; the receipt says how to put
+    an item back. The archive is box-local and nothing expires it: those items were already this
+    machine's only copy, and they stay that (guard-8022). Off-switch:
+    temp_stale_archive_interval_hours set to 0.
+
+    The verdict comes from the exit code and the JSON the script prints (0 done, 4 an item stayed
+    or waits for the next run, 3 refused). "not-applicable" (the local backend, where one machine
+    runs every agent and its own review covers its temp/) is routine: no skip key, and it stamps.
+    A refusal records a stable `skipped` reason naming its cause (the runner claims, the cited set
+    or the process scan unreadable), as does every run that measured nothing, a run that could not
+    take an agent's census ("census-unmeasured") and a run that moved nothing while an item stayed
+    or its run folder failed ("no-progress"). None of those stamps, so the next tick runs the lane
+    again and the skip-streak detector files when the cause never clears: a stamped lane is not-due
+    on the ticks between, and a not-due tick records no skip. A run that moved something stamps,
+    even when an item stayed. Locks as lane S does. Never raises."""
+    interval = float(cfg.get("temp_stale_archive_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_temp_stale_archive")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
+    if archive_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D-G and S (): a test that did not ASK for
+        # this lane must never move the real temp items.
+        return {"verdict": "skipped-under-pytest"}
+    if archive_cmd is None:
+        archive_cmd = [sys.executable, str(SCRIPT_DIR / "temp-stale-archive.py"),
+                       "--apply", "--format", "json",
+                       "--time-budget-s", str(max(60, LANE_R_TIMEOUT - 300))]
+    lock = msp.parent / LANE_R_LOCK_NAME
+    try:
+        holder = _take_lane_s_lock(lock, LANE_R_TIMEOUT)
+    except OSError as exc:                      # a mover that cannot show it runs alone does not run
+        return _lane_g_unmeasured("lock-error", error=str(exc)[:200])
+    if holder is not None:
+        return {"verdict": "running", "scope": "machine", **holder}
+    try:
+        proc = subprocess.run(archive_cmd, capture_output=True, text=True,
+                              timeout=LANE_R_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return _lane_g_unmeasured("timeout", timeout_s=LANE_R_TIMEOUT)
+    except Exception as exc:
+        return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+    try:
+        doc = json.loads((proc.stdout or "").strip() or "{}")
+        meta = doc["meta"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return _lane_g_unmeasured("archive-error", rc=proc.returncode,
+                                  stderr=(proc.stderr or "").strip()[-400:])
+    ap = doc.get("apply") or {}
+    out = {"rc": proc.returncode,
+           "claims": (meta.get("claims") or {}).get("provenance"),
+           "agents": {a: d.get("status") for a, d in (doc.get("agents") or {}).items()},
+           "totals": {v: t.get("items") for v, t in (doc.get("totals") or {}).items()},
+           "apply": {**{k: ap.get(k) for k in ("planned", "moved", "moved_files", "moved_bytes",
+                                              "unlogged", "deferred")},
+                     "run_dirs": ap.get("run_dirs") or [],
+                     "not_moved": (ap.get("not_moved") or [])[:5],
+                     "not_moved_total": len(ap.get("not_moved") or []),
+                     "errors": (ap.get("errors") or [])[:5]} if ap else None}
+    if doc.get("not_applicable"):
+        out["verdict"] = "not-applicable"
+    elif doc.get("refused"):
+        out["verdict"], out["refused"] = "refused", doc["refused"]
+        out["skipped"] = "refused: %s" % (doc.get("refused_code") or "unknown")
+    elif proc.returncode == 4:
+        out["verdict"] = "partial"          # an item stayed (in use, or it did not verify); the next run retries
+    elif proc.returncode == 0:
+        out["verdict"] = "ok"
+    else:
+        out["verdict"] = out["skipped"] = "archive-error"
+    if doc.get("unmeasured") and out["verdict"] in ("ok", "partial"):
+        out["unmeasured"] = doc["unmeasured"]
+        out["skipped"] = "census-unmeasured"        # an agent's items went unjudged this run
+    elif out["verdict"] == "partial" and not ap.get("moved"):
+        out["skipped"] = "no-progress"              # a cause that never clears must reach the streak
+    if (out["verdict"] in ("ok", "partial", "not-applicable") and not ap.get("deferred")
+            and not out.get("skipped")):
+        # Same re-read idiom as lanes D, F, G and S: save_state swallows a failed write.
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+        fresh = load_state(msp)
+        fresh["last_temp_stale_archive"] = stamp
+        save_state(msp, fresh)
+        if load_state(msp).get("last_temp_stale_archive") != stamp:
+            out["machine_stamp"] = "unwritten"
+    return out
+
+
 # ── Lane W: working-memory temps () ──────────────────────────────
 
 def run_lane_w(cfg: dict, agent: str, sweep_cmd: list[str] | None = None) -> dict:
@@ -1611,6 +1767,116 @@ def run_lane_w(cfg: dict, agent: str, sweep_cmd: list[str] | None = None) -> dic
         out["verdict"] = "ok"
     else:
         out["verdict"] = out["skipped"] = status
+    return out
+
+
+# ── Lane O: temp orphan archive (copy-verify-move, no hard delete) ──────────
+
+def run_lane_o(cfg: dict, state_path: Path | None = None,
+               sweep_cmd: list[str] | None = None,
+               now: _dt.datetime | None = None) -> dict:
+    """Move week-old pending temp items into a box-local archive on boxes that do NOT
+    run that agent's main session (g-353-13724).
+
+    The temp review runs only where an agent's MAIN session runs; a box with no runner
+    claim never uploads temp/ (owncloud_sync sweep owned-prune), so nobody else sees
+    those files and the local copy is the only one. This lane archives them — it deletes
+    NOTHING. Every file is copied to core/logs/temp-archive/<agent>/temp-archive-<stamp>/,
+    read back and verified (sha256, count, bytes), and only then is the original removed
+    from temp/ (a MOVE, never a hard delete: archive-before-delete). The archive has NO
+    EXPIRY (owner directive): nothing in this repo prunes it.
+
+    The LOAD-BEARING GUARD lives inside temp-orphan-archive.py, not here: all four
+    conditions must hold before ANYTHING moves — (1) the claim read succeeded with
+    provenance 'live-claims'; (2) this machine holds no claim for the agent; (3) another
+    machine holds a fresh RUNNING claim for it; (4) the storage backend is not local.
+    'transient-error' and 'unknown-machine' return an EMPTY owned set, so reading empty
+    as "not mine" would move the main box's own files — the lane never acts on any other
+    provenance. An agent running nowhere (no row, or no fresh RUNNING row elsewhere)
+    moves nothing. The claim guard is PURE and unit-tested; this lane only wires it to a
+    cadence.
+
+    THIS LANE DELETES (as a move), and unlike lanes A and B it is NOT gated by `shadow`:
+    it has its own switch, the MACHINE stamp at temp_orphan_archive_interval_hours
+    (default 24; 0 turns it off), because shadow ships true on every box and a gated
+    deleter never applied. One run of the machine at a time, by a lock file
+    (core/logs/temp-archive.lock); a lock older than LANE_O_TIMEOUT belongs to a killed
+    run and is replaced. NEVER raises."""
+    interval = float(cfg.get("temp_orphan_archive_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_temp_orphan_archive")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
+    if sweep_cmd is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D-G (): a test that did not ASK for
+        # this lane must never move the real temp items.
+        return {"verdict": "skipped-under-pytest"}
+    if sweep_cmd is None:
+        sweep_cmd = [sys.executable, str(SCRIPT_DIR / "temp-orphan-archive.py"),
+                     "--all-agents", "--apply", "--format", "json",
+                     "--time-budget-s", str(max(60, LANE_O_TIMEOUT - 300))]
+    lock = msp.parent / LANE_O_LOCK_NAME
+    try:
+        holder = _take_lane_s_lock(lock, LANE_O_TIMEOUT)
+    except OSError as exc:                      # a deleter that cannot show it runs alone does not run
+        return _lane_g_unmeasured("lock-error", error=str(exc)[:200])
+    if holder is not None:
+        return {"verdict": "running", "scope": "machine", **holder}
+    try:
+        proc = subprocess.run(sweep_cmd, capture_output=True, text=True,
+                              timeout=LANE_O_TIMEOUT, cwd=str(PROJECT_ROOT))
+    except subprocess.TimeoutExpired:
+        return _lane_g_unmeasured("timeout", timeout_s=LANE_O_TIMEOUT)
+    except Exception as exc:
+        return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+    try:
+        doc = json.loads((proc.stdout or "").strip() or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return _lane_g_unmeasured("sweep-error", rc=proc.returncode,
+                                  stderr=(proc.stderr or "").strip()[-400:])
+    summary = doc.get("summary") or {}
+    agents = doc.get("agents") or {}
+    out = {"rc": proc.returncode,
+           "summary": {k: summary.get(k) for k in ("moved", "left", "deferred")},
+           "agents": {a: {"acted": (r.get("claim") or {}).get("may_act"),
+                          "moved": len(r.get("moved") or []),
+                          "left": len(r.get("left") or []),
+                          "deferred": r.get("deferred", 0)}
+                      for a, r in agents.items()},
+           "mode": doc.get("mode")}
+    # The script's own error surface: a claim read that failed names itself here.
+    err_agents = {a: r.get("error") for a, r in agents.items() if r.get("error")}
+    if err_agents:
+        out["claim_errors"] = err_agents
+    if doc.get("error"):
+        # lock-error / lock-held: the script refused to run at all.
+        out["verdict"] = out["skipped"] = "refused"
+        out["refused"] = doc["error"]
+    elif proc.returncode == 4:
+        out["verdict"] = "partial"          # deferred items stay and wait for the next tick
+    elif proc.returncode == 0:
+        out["verdict"] = "ok"
+    else:
+        out["verdict"] = out["skipped"] = "sweep-error"
+    if out["verdict"] in ("ok", "partial") and not summary.get("deferred"):
+        # Same re-read idiom as lanes D, F, G and S: save_state swallows a failed write.
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+        fresh = load_state(msp)
+        fresh["last_temp_orphan_archive"] = stamp
+        save_state(msp, fresh)
+        if load_state(msp).get("last_temp_orphan_archive") != stamp:
+            out["machine_stamp"] = "unwritten"
     return out
 
 
@@ -2150,7 +2416,8 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
            scratch_root: Path | None = None,
            log_path: Path | None = None,
            archive_cmd: list[str] | None = None,
-           sweep_cmd: list[str] | None = None) -> dict:
+           sweep_cmd: list[str] | None = None,
+           temp_archive_cmd: list[str] | None = None) -> dict:
     """Execute the lanes synchronously and append one record."""
     shadow = bool(cfg.get("shadow", True))
     started = time.time()
@@ -2173,6 +2440,8 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     lane_f = run_lane_f(cfg)
     lane_g = run_lane_g(cfg)
     lane_s = run_lane_s(cfg, sweep_cmd=sweep_cmd)       # the whole machine: bound agent or not
+    lane_o = run_lane_o(cfg)                            # every agent on this machine: bound or not
+    lane_r = run_lane_r(cfg, archive_cmd=temp_archive_cmd)   # the whole machine too
     if not agent:
         # Same reason as lane A: the sweep covers ONE agent's dirs.
         lane_w = {"verdict": "not-applicable-unbound",
@@ -2197,6 +2466,8 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_f": lane_f,
         "lane_g": lane_g,
         "lane_s": lane_s,
+        "lane_o": lane_o,
+        "lane_r": lane_r,
         "lane_w": lane_w,
         "lane_l": lane_l,
         "lane_m": lane_m,
@@ -2279,6 +2550,22 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
                                      "skipped-under-pytest"):
         print(f"[housekeeping-tick] WARN — lane S verdict={lane_s.get('verdict')}; "
               f"session scratch NOT swept this run", file=sys.stderr)
+    # Lane O, on its own channel too. `partial` is normal (deferred items stay for the
+    # next tick); `refused` is carried by its `skipped` key into the skip-streak
+    # detector; `running` is another run of this box still at work; anything else means
+    # temp orphan items went unmeasured.
+    if lane_o.get("verdict") not in ("ok", "partial", "refused", "disabled", "not-due", "running",
+                                     "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane O verdict={lane_o.get('verdict')}; "
+              f"temp orphan items NOT archived this run", file=sys.stderr)
+    # Lane R, on its own channel too. `partial` is normal (an item in use stays for the next run);
+    # `refused`, and a run that moved nothing or could not take an agent's census, are carried by
+    # their `skipped` key into the skip-streak detector below; `running` is another run on this box;
+    # anything else means stale temp items went unmoved.
+    if lane_r.get("verdict") not in ("ok", "partial", "refused", "not-applicable", "disabled", "not-due",
+                                     "running", "skipped-under-pytest"):
+        print(f"[housekeeping-tick] WARN — lane R verdict={lane_r.get('verdict')}; "
+              f"stale temp items NOT moved this run", file=sys.stderr)
     # Lane T, on its own channel too. `partial` and `error` left a throwaway dir in place (its
     # archive, when one was started, is named in the record); the next tick tries again.
     if lane_t.get("verdict") not in ("ok", "disabled", "skipped-under-pytest"):

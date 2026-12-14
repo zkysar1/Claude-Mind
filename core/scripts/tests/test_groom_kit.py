@@ -426,8 +426,64 @@ def test_apply_dry_run_validates_every_verdict_and_writes_no_row(tmp_path, capsy
     assert len(fb.sent) == 4 and all(s[3] is True for s in fb.sent)
     assert fb.rows == before and not (out / "sent.jsonl").exists() and (out / "dry.jsonl").exists()
     assert "4 of 4 engine validations rc 0" in capsys.readouterr().out
-    fb.script[ids[1]] = [6]
-    assert run_apply(manifest, vf, fb, "--dry-run") == gk.RC_REFUSED
+    # second dry run: every id already validated DRY_OK, so nothing is sent and rc is OK
+    fb.sent.clear()
+    assert run_apply(manifest, vf, fb, "--dry-run") == gk.RC_OK
+    assert fb.sent == []
+    assert "0 of 0 engine validations rc 0" in capsys.readouterr().out
+
+
+def test_apply_dry_run_resumes_across_calls_past_max_calls(tmp_path, capsys):
+    """: a dry run over more than --max-calls ids must advance across successive calls,
+    starting where the previous stopped, not re-validating the same first N ids."""
+    manifest, fb, out, ids = prepped(tmp_path, n=6)
+    vf = write_verdicts(tmp_path, [keep_v(g) for g in ids])
+    before = list(fb.rows)
+    # first call: default max-calls 12 would send all 6, but we set it to 2 to force a split
+    assert run_apply(manifest, vf, fb, "--dry-run", "--max-calls", "2") == gk.RC_REMAINING
+    assert len(fb.sent) == 2 and all(s[0] in ids[:2] for s in fb.sent)
+    assert "2 of 2 engine validations rc 0; 4 not sent this call (run again)" in capsys.readouterr().out
+    assert fb.rows == before and not (out / "sent.jsonl").exists()
+    # second call: skips the first 2 (already DRY_OK), sends the next 2
+    fb.sent.clear()
+    assert run_apply(manifest, vf, fb, "--dry-run", "--max-calls", "2") == gk.RC_REMAINING
+    assert len(fb.sent) == 2 and all(s[0] in ids[2:4] for s in fb.sent)
+    assert "2 of 2 engine validations rc 0; 2 not sent this call (run again)" in capsys.readouterr().out
+    # third call: skips the first 4, sends the last 2
+    fb.sent.clear()
+    assert run_apply(manifest, vf, fb, "--dry-run", "--max-calls", "2") == gk.RC_OK
+    assert len(fb.sent) == 2 and all(s[0] in ids[4:6] for s in fb.sent)
+    assert "2 of 2 engine validations rc 0; 0 not sent this call" in capsys.readouterr().out
+    assert fb.rows == before and not (out / "sent.jsonl").exists()
+
+
+def test_apply_dry_run_revalidates_a_revised_verdict(tmp_path, capsys):
+    """: a dry run skips ids already validated DRY_OK, but a REVISED verdict (different evidence)
+    is re-validated because the vkey changed."""
+    manifest, fb, out, ids = prepped(tmp_path, n=2)
+    vf1 = write_verdicts(tmp_path, [keep_v(ids[0]), keep_v(ids[1])], "v1.json")
+    assert run_apply(manifest, vf1, fb, "--dry-run", "--max-calls", "10") == gk.RC_OK
+    assert len(fb.sent) == 2
+    # revise the first verdict's evidence
+    revised = [dict(id=ids[0], verdict="keep", evidence="a different measured clause at core/y.py:99 (5 hits)"),
+               keep_v(ids[1])]
+    vf2 = write_verdicts(tmp_path, revised, "v2.json")
+    fb.sent.clear()
+    assert run_apply(manifest, vf2, fb, "--dry-run", "--max-calls", "10") == gk.RC_OK
+    assert len(fb.sent) == 1 and fb.sent[0][0] == ids[0]  # only the revised id is re-validated
+    assert "1 of 1 engine validations rc 0" in capsys.readouterr().out
+
+
+def test_readback_accepts_partial_flag(tmp_path, capsys):
+    """: readback must accept --partial as check and apply do, so a caller repeating the same
+    flag set does not get 'unrecognized arguments'."""
+    manifest, fb, out, ids = prepped(tmp_path)
+    verdicts = [keep_v(ids[0]), promote_v(ids[1]), keep_v(ids[2]), keep_v(ids[3])]
+    vf = write_verdicts(tmp_path, verdicts)
+    assert run_apply(manifest, vf, fb) == gk.RC_OK
+    rc = gk.cmd_readback(parse(["readback", "--manifest", str(manifest), "--verdicts", str(vf), "--partial"]), fb)
+    assert rc == gk.RC_OK
+    assert "readback: 4 of 4 expected ids OK" in capsys.readouterr().out
 
 
 def test_apply_resends_a_keep_once_after_a_lock_miss_with_no_row(tmp_path):

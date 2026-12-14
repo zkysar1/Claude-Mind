@@ -361,6 +361,26 @@ housekeeping_tick:
                                         # DELETES, and it is NOT gated by `shadow`, which ships true: owner
                                         # directive 2026-12-12 ("no scratch files left behind"), after the
                                         # lane had soaked as a dry run on 27 machines. 0 turns it off.
+  temp_orphan_archive_interval_hours: 24  # lane O: this machine's week-old ORPHAN temp items (the temp
+                                        # review runs only where an agent's MAIN session runs; a box with no
+                                        # runner claim never uploads temp/, so the local copy is the only
+                                        # one). temp-orphan-archive.py copies each week-old pending item to a
+                                        # box-local archive, verifies it (sha256/count/bytes), and only then
+                                        # removes the original -- a MOVE, never a hard delete; the archive has
+                                        # NO EXPIRY. The claim guard inside the script decides whether THIS
+                                        # box may act at all (live-claims provenance; this box holds no claim;
+                                        # another machine runs it; backend not local). Gated by the box-local
+                                        # MACHINE stamp. It DELETES (as a move) and is NOT gated by `shadow`.
+                                        # 0 turns it off.
+  temp_stale_archive_interval_hours: 24 # lane R: this machine's temp items of every agent whose
+                                        # main session runs on ANOTHER machine, where no review
+                                        # runs (temp-stale-archive.py --apply, ). Items
+                                        # no review decided and nobody touched for 7 days are
+                                        # renamed into core/logs/temp-archive/ behind a receipt,
+                                        # verified file by file and logged as "moved"; nothing is
+                                        # deleted and the archive never expires. Gated by the
+                                        # box-local MACHINE stamp, NOT by `shadow`, which holds
+                                        # back deleters. 0 turns it off.
 
 # --- STALE-SENTINEL CANARY () ---
 # Defense-in-depth for Cat C sentinels (bash writer + SKILL-only consumer).
@@ -1631,6 +1651,19 @@ per_goal_saturation:
   suppress_penalty: -5.0          # raw score penalty when threshold hit
                                   # Weight: meta/goal-selection-strategy.yaml → per_goal_saturation
                                   # (default 0.8; -5.0 * 0.8 = -4.0 weighted penalty)
+
+# --- STORED WAITS () ---
+# A stored wait is a verification.preconditions entry written by goal-precondition-set.sh,
+# which stamps it stored_at. core/scripts/gates/stored_waits.py holds the rules: the daemon
+# retires a stamped wait in the write that ends the first claim made after it was stored
+# (release, complete-by, a terminal status), and refuses a verification write that leaves a
+# goal with more LIVE entries (not yet spent) than this cap AND more than it held, so a goal
+# already over the cap can still be edited and cleaned. Nothing is evicted to make room.
+# Census 2026-12-12 over 645 open goals: 95.5% carry 3 or fewer preconditions, the 99th
+# percentile is 8, and 4 carry more than 10 ( 22,  19,  13,
+#  11). A missing or non-positive value turns the cap OFF; there is no hidden default.
+stored_waits:
+  max_per_goal: 10
 
 # --- USER-SIGNAL BOOST (Tranche C — rb-390) ---
 # Reweights goals based on fresh user-signal evidence collected by the

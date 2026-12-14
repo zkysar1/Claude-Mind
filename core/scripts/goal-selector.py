@@ -2150,7 +2150,7 @@ def load_outcome_ledger_state():
     if _OUTCOME_LEDGER_STATE is not None:
         return _OUTCOME_LEDGER_STATE
     state = {"present": False, "error": None, "prove": {}, "gate": {}, "open": [],
-             "empty_advisory": None}
+             "outcomes": [], "empty_advisory": None}
     if WORLD_DIR is not None:
         path = _outcome_ledger.ledger_path(WORLD_DIR)
         try:
@@ -2166,11 +2166,40 @@ def load_outcome_ledger_state():
         state["error"] = led["error"]
         if not led["error"]:
             state.update(_outcome_ledger.lane_maps(led["outcomes"]))
+            state["outcomes"] = led["outcomes"]
             state["open"] = _outcome_ledger.open_outcomes(led["outcomes"])
             # : a present ledger with zero outcomes is advisory, not silence.
             state["empty_advisory"] = _outcome_ledger.empty_ledger_advisory(led)
     _OUTCOME_LEDGER_STATE = state
     return state
+
+
+def _held_wait_outcomes(goal, st=None):
+    """: the OPEN outcomes this goal WAITS on that are still below the
+    level it asked for. Empty list when the goal names no wait_outcome, the ledger
+    is absent/unreadable, or every awaited outcome has reached its level.
+
+    Reads the run-cached ledger state (load_outcome_ledger_state). A goal carrying
+    wait_outcome is held while any awaited outcome is still below the level; this
+    is the gate that survives the blocker's completion, unlike a blocked_by edge
+    which clears when the proof goal closes NOT PROVEN (rb-1526/guard-4609).
+    """
+    wait = _outcome_ledger._id_list(goal.get("wait_outcome"))
+    if not wait:
+        return []
+    st = st if st is not None else load_outcome_ledger_state()
+    if not st.get("present") or st.get("error"):
+        return []
+    led = {"present": True, "error": None, "outcomes": st.get("outcomes", [])}
+    return _outcome_ledger.held_wait_outcomes(goal, led)
+
+
+def _fmt_wait(h):
+    """One clause naming a held wait_outcome for a block detail."""
+    if h.get("unknown"):
+        return f"{h['id']} (unknown outcome — held until the ledger names it)"
+    want = h.get("wanted") or h.get("required_level") or "its required level"
+    return f"{h['id']} (level {h.get('level') or 'unset'} < {want})"
 
 
 def outcome_alignment_raw(goal, asp_id, state=None, config=None):
@@ -3649,6 +3678,16 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                 else:
                     continue  # No expiry configured — legacy behavior
 
+            # wait_outcome gate (): a goal that names an outcome it
+            # waits on is held while the ledger reads that outcome BELOW the level
+            # it asked for. The edge survives the blocker's completion, unlike a
+            # blocked_by edge which clears when the proof goal closes NOT PROVEN
+            # (rb-1526/guard-4609). Skip while any awaited outcome is still open
+            # below its level; fall through (selectable) once it reaches the level.
+            _held_waits = _held_wait_outcomes(goal)
+            if _held_waits:
+                continue  # Still waiting on an unmet proof level — skip
+
             # Infrastructure blocker check (skill-based, primary)
             goal_skill = goal.get("skill", "")
             if goal_skill and blocked_skills and goal_skill in blocked_skills:
@@ -4459,6 +4498,18 @@ def collect_blocked(aspirations, known_blockers=None, global_done_ids=None,
                     entry["unmet_deps"] = unmet
                     blocked.append(entry)
                     continue
+
+            # 3b. wait_outcome gate (): a goal that names an outcome it
+            # waits on is blocked while the ledger reads that outcome below the level
+            # it asked for. SYMMETRY with the collect_candidates skip above.
+            _held_waits = _held_wait_outcomes(goal)
+            if _held_waits:
+                entry["block_reason"] = "wait_outcome"
+                entry["block_detail"] = "Waiting on: " + ", ".join(
+                    _fmt_wait(h) for h in _held_waits)
+                entry["wait_outcomes"] = [h["id"] for h in _held_waits]
+                blocked.append(entry)
+                continue
 
             # 4. Deferred time gate
             deferred = goal.get("deferred_until")
@@ -6598,11 +6649,15 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
         goal.get("release_negatives"), datetime.now())
-    # The newest kind=not-due entry inside its 12 h window, unless the goal is recurring
+    # The newest kind=not-due entry inside its 12 h window, unless the goal is
+    # no live pull_signal (its schedule decides then; a live one bypasses it, )
     # or its deferred_until is the releaser's own later time, so a worker's walk on ANY
     # box skips a goal another Body just found not due. Sparse too. The update-goal
-    # writers read the same hold through the same call when a defer is cleared ().
-    _not_due_release_at = reducer_selection_policy.goal_not_due_release_at(goal, datetime.now())
+    # writers read the same hold through the same call when a defer is cleared ();
+    # they pass no config and read the shipped pull_boost defaults, this site its loaded ones.
+    _not_due_release_at = reducer_selection_policy.goal_not_due_release_at(
+        goal, datetime.now(), pull_enabled=bool(PULL_CONFIG.get("enabled")),
+        pull_max_age_hours=float(PULL_CONFIG.get("max_age_hours", 24.0)))
     # The boxes that released this goal with kind=other inside the hour, so the
     # releasing box's next walk moves on while every other box may take it. Sparse too.
     _other_release_boxes = reducer_selection_policy.other_release_boxes(

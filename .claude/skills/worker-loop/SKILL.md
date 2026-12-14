@@ -314,6 +314,11 @@ Bash: bash core/scripts/iteration-close.sh --phase verify --goal <goal-id> \
 #     (guard-4306), even when verification is null: echo '<entry>' | bash
 #     core/scripts/goal-precondition-set.sh <goal-id> --entry-stdin. Not machine-checkable:
 #     SAY SO in the defer text. Rationale: core/config/rationale/worker-defer-predicate.md
+#     SHORT-WINDOW SHAPE: when the wake window is under 2 h (peer board post, SLOT OPEN, TURN), store
+#     the predicate, set deferred_until to release at-time, write NO defer_reason. Rationale (WHY):
+#     core/config/rationale/worker-defer-short-window.md. Cite tree node
+#     defer-time-gate-pair-ownership (decision rule: "write no defer when the window to act is shorter
+#     than 2 h"). Keep the longer-window shape above for gates the predicate cannot test.
 #     A KIND OF BOX this Body is not (a live session, a GPU), not a time: kind locus, NO defer, and
 #     the same update-goal call sets requires_capability '["<token>"]' (KNOWN_CAPABILITIES in
 #     _runner_capabilities.py; guard-7022), plus intended_agent if a world convention names the holder.

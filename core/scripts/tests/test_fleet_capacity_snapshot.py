@@ -181,7 +181,9 @@ def test_shared_pool_reaches_every_agents_available(world):
     # echo has ZERO routed work but is not idle: the shared pool is available.
     rendered = fcs.render(data, {}, cons, _Args())
     echo_line = [ln for ln in rendered.splitlines() if ln.startswith("echo")][0]
-    available_col = int(echo_line.split()[6])
+    # Column order: agent routed r-exec r-HIGH wc-claim private p-exec AVAILABLE ...
+    # (wc-claim was inserted at index 3 by ; the AVAILABLE column moved.)
+    available_col = int(echo_line.split()[7])
     assert available_col == 2, echo_line
 
 

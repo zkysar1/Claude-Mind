@@ -114,7 +114,9 @@ def _hint_admits(paths):
     with tempfile.TemporaryDirectory(prefix="path-needles-hint-") as d:
         names = Path(d) / "paths"
         names.write_bytes(b"".join(p.encode("utf-8") + b"\0" for p in paths))
-        r = subprocess.run([BASH, "-c", script, "hint", names.as_posix()], capture_output=True, timeout=120,
+        hint_sh = Path(d) / "hint.sh"  # a file, not -c: Git Bash on Windows rewrites backslashes in a command-line argument
+        hint_sh.write_bytes(script.encode("utf-8"))
+        r = subprocess.run([BASH, hint_sh.as_posix(), names.as_posix()], capture_output=True, timeout=120,
                            env={**os.environ, "LC_ALL": "C"})
     assert r.returncode == 0, r.stderr.decode(errors="replace")
     assert len(r.stdout) == len(paths)

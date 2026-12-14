@@ -20,9 +20,23 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      stored with a warning, because it does not withhold the goal (holds_now false).
   3. Reads the goal's full record, exactly one live copy (goal-field-append.py's read).
   4. Builds the new verification from the one it read: the entry with the same id is
-     replaced in place, or the entry is appended. Nothing else changes. A goal that
-     holds none (null or absent) starts from {outcomes: [], checks: [],
-     preconditions: []} (g-115-16247).
+     replaced in place, or the entry is appended, STAMPED stored_at (the moment it is
+     stored, naive UTC: the mark gates/stored_waits.py retires by, g-353-13715). An entry
+     already stored as given is left alone, except one whose stamp is older than the goal's
+     current claim: the claim crossed it and the next release would retire it, so storing
+     it again re-arms it (action refreshed). Nothing else changes. A goal that holds none
+     (null or absent) starts from {outcomes: [], checks: [], preconditions: []}
+     (g-115-16247). A new or changed entry is also stamped `held_since`: the oldest of the
+     goal's stall clocks, a stamp already on any of its waits, and now, so
+     stalled-goal-ratchet.py can age the hold and a re-key cannot restart it (g-115-15099).
+     A goal already holding an unstamped wait gets no `held_since`, since that hold is
+     older by an unknown amount. An entry that differs from the stored one only by a stamp
+     it does not restate (stored_at, held_since) is the stored wait and keeps both stamps.
+  4a. Refuses a store that leaves the goal with more LIVE entries (not yet spent) than the
+     cap, core/config/aspirations.yaml stored_waits.max_per_goal, AND more than it held: a
+     goal already over the cap can still be edited and cleaned, and nothing is evicted to
+     make room. The daemon refuses the same write (update_goal Layer 0f); this is the same
+     test client-side, so a daemon that predates it cannot let one through (rb-3051).
   4b. Refuses an entry whose clearing event is the goal's OWN pull request landing (a
      pr_merged or pr_ready wait, or a lone merge-probe command, on a PR this goal's record
      or the entry's own text ties to its branch, or whose head branch the code host reports
@@ -46,11 +60,17 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
 Usage:
   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
       (--entry-file <path> | --entry-stdin) [--dry-run]
+  bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
+      --retire-id <id> [--retire-id <id> ...] [--dry-run]
+
+--retire-id removes the stored entries with those ids and changes nothing else (the way out
+of the cap for a wait that has already passed, and for a pile stored before the stamp existed);
+an id the goal does not hold is refused, and the read-back checks the rest is as it was.
 
 Exit codes: 0 written, unchanged, or a clean --dry-run; 2 usage or a refused entry;
 3 unsafe read; 4 verification is set but is not an object; 6 the write failed; 7 the read-back
-did not match (the PRE object is printed for repair); 9 verification moved before
-the write (nothing written; re-run).
+did not match (the PRE object is printed for repair); 8 the store would leave the goal over the
+stored-wait cap (nothing written); 9 verification moved before the write (nothing written; re-run).
 """
 from __future__ import annotations
 
@@ -60,6 +80,7 @@ import importlib.util
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -67,18 +88,22 @@ sys.path.insert(0, str(SCRIPTS))
 
 from _runtime_bash import bash_cmd  # noqa: E402  (guard-580/581: never bare "bash")
 import predicate as _predicate  # noqa: E402  (owns the predicate types and the evaluator)
+from gates import stored_waits as _wait_hygiene  # noqa: E402  (: the stamp, the retire rule, the cap)
+from _dt import parse_naive_iso  # noqa: E402
 
 
-def _load_gfa():
-    # goal-field-append.py owns the full-record read rules (exactly one live copy,
-    # never a projected record, guard-1251); reuse them rather than keep a second copy.
-    spec = importlib.util.spec_from_file_location("goal_field_append", SCRIPTS / "goal-field-append.py")
+def _load_by_path(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-_gfa = _load_gfa()
+# goal-field-append.py owns the full-record read rules (exactly one live copy,
+# never a projected record, guard-1251); reuse them rather than keep a second copy.
+_gfa = _load_by_path("goal_field_append", "goal-field-append.py")
+# stalled-goal-ratchet.py owns the stamp's name and the stall clocks it ages a goal by.
+_sgr = _load_by_path("stalled_goal_ratchet_for_pcs", "stalled-goal-ratchet.py")
 
 RC_OK = 0
 RC_USAGE = 2
@@ -86,6 +111,7 @@ RC_READ_UNSAFE = 3
 RC_FIELD_SHAPE = 4
 RC_WRITE_FAILED = 6
 RC_VERIFY_FAILED = 7
+RC_CAP = 8
 RC_CONCURRENT_MODIFICATION = 9
 
 # Where a goal that holds no verification (null or absent) starts from ().
@@ -112,6 +138,35 @@ def entry_problem(entry) -> "str | None":
         return (f"unknown predicate type {entry.get('type')!r}; predicate.py knows: "
                 + ", ".join(sorted(_predicate.PREDICATE_TYPES)))
     return None
+
+
+def stamp_hold_start(row: dict, verification: dict, entry: dict, now: str) -> dict:
+    """The entry with `held_since`: the oldest of the goal's stall clocks, any stamp on its
+    stored waits, the caller's own, and `now`. Never newer than any of them.
+
+    A goal that already stores a wait with no stamp gets none (unless the caller gives one):
+    that hold began at an unknown earlier date, so a fresh defer clock or today's date would
+    restart its age. The ratchet keeps its creation-date bound instead."""
+    key = _sgr.WAIT_STAMP_FIELD
+    if not entry.get(key) and not all(w.get(key) for w in _sgr.stored_waits(row)):
+        return entry
+    waits = verification.get("preconditions")
+    seen = [row.get(f) for f in _sgr.STALL_CLOCK_FIELDS]
+    seen += [w.get(key) for w in (waits if isinstance(waits, list) else []) if isinstance(w, dict)]
+    seen += [entry.get(key), now]
+    dated = [(parse_naive_iso(s), s) for s in seen if isinstance(s, str) and s]
+    return {**entry, key: min((t, s) for t, s in dated if t is not None)[1]}
+
+
+def same_wait(stored: dict, given: dict) -> bool:
+    """Is `given` the stored wait, apart from the stamps it does not restate?
+
+    Two stamps are the writer's marks, never content: `stored_at` (g-353-13715), which a
+    caller never supplies, and `held_since` (g-115-15099), which a caller may."""
+    key = _sgr.WAIT_STAMP_FIELD
+    return (_without_stamp({k: v for k, v in stored.items() if k != key})
+            == _without_stamp({k: v for k, v in given.items() if k != key})
+            and given.get(key) in (None, stored.get(key)))
 
 
 def merge_entry(verification: dict, entry: dict) -> "tuple[dict, str]":
@@ -157,16 +212,85 @@ def verify_post(pre: dict, post, entry: dict) -> "list[str]":
     return problems
 
 
+# --- stored waits: the stamp, the refresh and the retire () ---------------
+
+def _without_stamp(entry: dict) -> dict:
+    """The entry as a caller gave it: stored_at is this writer's own mark, never the caller's."""
+    return {k: v for k, v in entry.items() if k != _wait_hygiene.STAMP}
+
+
+def plan_store(verification: dict, entry: dict, now: str, claimed_at=None) -> "tuple[dict, str]":
+    """merge_entry for a STORE: the new verification and the action taken.
+
+    The entry goes in stamped stored_at=now, the mark gates/stored_waits.py retires by. Actions:
+    added; replaced (same id, different content); unchanged (stored as given: nothing is
+    written, and an entry with no stamp, one stored before the stamp existed or filed with the
+    goal, stays exactly as it is); refreshed (stored as given but stamped before the goal's
+    CURRENT claim: that claim crossed it, so the next release would retire it, and storing the
+    same gate again means the Body wants it back).
+    """
+    given = _without_stamp(entry)
+    pcs = verification.get("preconditions")
+    for cur in pcs if isinstance(pcs, list) else []:
+        if isinstance(cur, dict) and cur.get("id") == given["id"]:
+            same = _without_stamp(cur) == given
+            if same and not _wait_hygiene.is_spent(cur, claimed_at):
+                return copy.deepcopy(verification), "unchanged"
+            new, _ = merge_entry(verification, _wait_hygiene.stamp(given, now))
+            return new, ("refreshed" if same else "replaced")
+    new, _ = merge_entry(verification, _wait_hygiene.stamp(given, now))
+    return new, "added"
+
+
+def retire_ids(verification: dict, ids: "list[str]") -> "tuple[dict, list[str]]":
+    """The verification without the entries named by ids, and the ids that match no entry.
+
+    Only verification['preconditions'] differs from the input; the input is not mutated.
+    """
+    new = copy.deepcopy(verification)
+    pcs = new.get("preconditions")
+    pcs = list(pcs) if isinstance(pcs, list) else []
+    present = {p.get("id") for p in pcs if isinstance(p, dict)}
+    new["preconditions"] = [p for p in pcs if not (isinstance(p, dict) and p.get("id") in ids)]
+    return new, [i for i in ids if i not in present]
+
+
+def verify_retire(pre: dict, post, ids: "list[str]") -> "list[str]":
+    """Problems with the stored verification after a retire, judged against the PRE read."""
+    if not isinstance(post, dict):
+        return [f"verification is stored as {type(post).__name__}, not an object (guard-6581)"]
+    problems = []
+    if {k: v for k, v in pre.items() if k != "preconditions"} != {k: v for k, v in post.items() if k != "preconditions"}:
+        problems.append("keys beside preconditions changed (guard-2444)")
+    pre_pcs = pre.get("preconditions") if isinstance(pre.get("preconditions"), list) else []
+    post_pcs = post.get("preconditions") if isinstance(post.get("preconditions"), list) else []
+    want = [p for p in pre_pcs if not (isinstance(p, dict) and p.get("id") in ids)]
+    if post_pcs != want:
+        problems.append("the entries left are not the PRE entries minus the retired ids, in order")
+    return problems
+
+
 # --- store access ----------------------------------------------------------------
 
-def _verification_of(goal_id: str, source: str):
-    """The goal's verification object, or None when it holds none (null or absent)."""
-    row = _gfa.read_goal(goal_id, source)
+def _verification_in(row: dict, goal_id: str):
+    """The verification object of a goal's full record, or None when it holds none (null or absent)."""
     v = row.get("verification")
     if v is not None and not isinstance(v, dict):
         _die(RC_FIELD_SHAPE, f"{goal_id} verification is a {type(v).__name__}, not an object "
                              "(guard-6581); this script will not replace it")
     return v
+
+
+def _goal_state(goal_id: str, source: str):
+    """(verification, claimed_at) from ONE read of the record: the goal's verification object, None
+    when it holds none (null or absent), and the start of its current claim, None when unclaimed."""
+    row = _gfa.read_goal(goal_id, source)
+    return _verification_in(row, goal_id), row.get("claimed_at")
+
+
+def _verification_of(goal_id: str, source: str):
+    """The goal's verification object, or None when it holds none (null or absent)."""
+    return _goal_state(goal_id, source)[0]
 
 
 def _write(goal_id: str, source: str, verification: dict, force_defer: "str | None" = None):
@@ -225,6 +349,50 @@ def _evaluate(entry: dict) -> dict:
     return {"passed": bool(r.passed), "evaluable": bool(r.evaluable), "reason": r.reason}
 
 
+def _store_cap():
+    """The configured cap, or None when it cannot be read: a gate that cannot run allows (guard-142)."""
+    try:
+        from _config_overlay import merged_config
+        return _wait_hygiene.cap_from_config(merged_config("aspirations.yaml"))
+    except Exception:
+        return None
+
+
+def _retire(a) -> int:
+    """--retire-id: remove the named stored entries, nothing else, and read the result back."""
+    ids = list(dict.fromkeys(a.retire_id))
+    pre, _claimed_at = _goal_state(a.goal_id, a.source)
+    if pre is None:
+        _die(RC_USAGE, f"{a.goal_id} holds no verification, so there is nothing to retire")
+    new, missing = retire_ids(pre, ids)
+    if missing:
+        _die(RC_USAGE, f"not stored on {a.goal_id}: {missing}; stored ids: "
+                       f"{[p.get('id') for p in pre.get('preconditions') or [] if isinstance(p, dict)]}")
+    out = {"ok": True, "goal": a.goal_id, "action": "retired", "retired": ids, "written": False,
+           "dry_run": a.dry_run,
+           "preconditions_ids": [p.get("id") for p in new.get("preconditions") or [] if isinstance(p, dict)]}
+    if a.dry_run:
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return RC_OK
+    if _verification_of(a.goal_id, a.source) != pre:
+        _die(RC_CONCURRENT_MODIFICATION, f"verification on {a.goal_id} changed since it was read. "
+                                         "NOTHING WAS WRITTEN; re-run to rebuild from the new value.")
+    res = _write(a.goal_id, a.source, new)
+    if res.returncode != 0:
+        _die(RC_WRITE_FAILED, f"aspirations-update-goal.sh rc={res.returncode}: "
+                              f"{(res.stderr or res.stdout or '').strip()[:600]}")
+    post = _gfa.read_goal(a.goal_id, a.source).get("verification")
+    problems = verify_retire(pre, post, ids)
+    if problems:
+        _die(RC_VERIFY_FAILED, "the read-back does not match: " + "; ".join(problems)
+             + ". Restore with the pre_verification object below.", pre_verification=pre)
+    out["written"] = True
+    out["preconditions_ids"] = [p.get("id") for p in post.get("preconditions") or [] if isinstance(p, dict)]
+    out["confirm_read"] = "agreed"
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+    return RC_OK
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="goal-precondition-set",
                                  description="Store ONE structured precondition on a goal, merge-safe.")
@@ -233,6 +401,8 @@ def main(argv=None) -> int:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--entry-file")
     src.add_argument("--entry-stdin", action="store_true")
+    src.add_argument("--retire-id", action="append", metavar="ID",
+                     help="remove the stored entry with this id and change nothing else; repeat per id")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force-defer", metavar="WHO_AND_WHY",
                     help="override the own-pull-request refusal: one line saying who lands the PR "
@@ -240,6 +410,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.force_defer is not None and (not a.force_defer.strip() or "\n" in a.force_defer):
         _die(RC_USAGE, "--force-defer needs one line saying who lands the pull request and why")
+    if a.retire_id:
+        return _retire(a)
 
     try:
         raw = sys.stdin.read() if a.entry_stdin else Path(a.entry_file).read_text(encoding="utf-8")
@@ -253,19 +425,58 @@ def main(argv=None) -> int:
     if why:
         _die(RC_USAGE, why)
 
+    # : refuse a command the shell cannot PARSE, before any evaluation.
+    # The dry run answered ok:true for such an entry because predicate.evaluate() ran
+    # the broken command, got rc=2, and reported evaluable=True passed=False — the
+    # setter read that as "evaluable, just unmet" and stored it. bash -n parses without
+    # executing, so a syntax error is a STATIC defect of the entry text, not a world
+    # verdict: refuse it at write time with the error named, and the dry run refuses
+    # it too (same code path, --dry-run only changes what happens after this point).
+    norm = _predicate.normalize_check(entry)
+    if norm.get("type") in ("command_succeeds", "metric_threshold"):
+        parse_err = _predicate.syntax_error(norm.get("command") or "")
+        if parse_err:
+            _die(RC_USAGE, f"the entry's command cannot be parsed (bash -n): {parse_err} — "
+                           f"fix the command before storing it; a precondition whose text the "
+                           f"shell cannot parse can never open its gate",
+                 evaluation={"passed": False, "evaluable": False, "reason": parse_err})
+
     ev = _evaluate(entry)
     if not ev["evaluable"]:
         _die(RC_USAGE, "the evaluator cannot evaluate this entry, so it would fail closed and "
                        f"withhold the goal for ever: {ev['reason']}", evaluation=ev)
 
-    pre = _verification_of(a.goal_id, a.source)
+    row = _gfa.read_goal(a.goal_id, a.source)
+    pre = _verification_in(row, a.goal_id)
+    claimed_at = row.get("claimed_at")
     base = NO_VERIFICATION if pre is None else pre
-    new, action = merge_entry(base, entry)
+    now = datetime.now().isoformat(timespec="seconds")
+    waits = base.get("preconditions")
+    held = next((w for w in (waits if isinstance(waits, list) else [])
+                 if isinstance(w, dict) and w.get("id") == entry["id"]), None)
+    if held is not None and same_wait(held, entry):
+        entry = held
+    else:
+        entry = stamp_hold_start(row, base, entry, now)
+    new, action = plan_store(base, entry, now, claimed_at)
+    stored = _wait_hygiene.stamp(entry, now)
     if action != "unchanged" and a.force_defer is None:
         why = own_pr_wait_refusal(a.goal_id, a.source, entry)
         if why:
+            try:  # : this refusal never reaches the daemon, so Layer 0e cannot log it
+                import _gate_log
+                _gate_log.log("precondition-self-artifact", "block", caller="goal-precondition-set",
+                              payload=entry, extra={"goal_id": a.goal_id, "layer": "client"})
+            except Exception:
+                pass
             print(why, file=sys.stderr)
             _die(RC_USAGE, f"{a.goal_id}: the wait is on the goal's own pull request. NOTHING WAS WRITTEN.")
+    if action != "unchanged":
+        cap = _wait_hygiene.evaluate_cap(base, new, _store_cap(), claimed_at=claimed_at, goal_id=a.goal_id)
+        if cap["refuse"]:
+            print(cap["message"], file=sys.stderr)
+            _die(RC_CAP, f"{a.goal_id}: the goal is at its stored-wait cap. NOTHING WAS WRITTEN.",
+                 live=cap["live_old"], cap=cap["cap"])
     out = {"ok": True, "goal": a.goal_id, "entry_id": entry["id"], "action": action,
            "holds_now": not ev["passed"], "evaluation": ev, "written": False}
     if ev["passed"]:
@@ -285,11 +496,12 @@ def main(argv=None) -> int:
         _die(RC_WRITE_FAILED, f"aspirations-update-goal.sh rc={res.returncode}: "
                               f"{(res.stderr or res.stdout or '').strip()[:600]}")
     post = _gfa.read_goal(a.goal_id, a.source).get("verification")
-    problems = verify_post(base, post, entry)
+    problems = verify_post(base, post, stored)
     if problems:
         _die(RC_VERIFY_FAILED, "the read-back does not match: " + "; ".join(problems)
              + ". Restore with the pre_verification object below.", pre_verification=pre)
     out["written"] = True
+    out["stored_at"] = now
     out["preconditions_ids"] = [p.get("id") for p in post.get("preconditions") or [] if isinstance(p, dict)]
     out["confirm_read"] = "agreed"
     print(json.dumps(out, indent=2, ensure_ascii=False))

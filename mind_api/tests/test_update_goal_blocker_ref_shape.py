@@ -55,7 +55,10 @@ class _StubCtx:
 
 
 # Every scalar shape actually observed on disk, plus the empty-ish neighbours of
-# each. `""` is NOT here: it is a legitimate CLEAR (see the control below).
+# each. `""` is here since : the structured-field gate refuses every
+# string for this field, the empty one too, and the wrapper refuses an empty value
+# before it gets this far (aspirations-update-goal.sh), so the CLEAR spelling is
+# null (see the control below).
 @pytest.mark.parametrize("bad", [
     "g-335-935",                                  # 's bare goal-id
     "pq-fox-vinheim-chardef-authoring",           # 's bare pq name
@@ -67,6 +70,7 @@ class _StubCtx:
     True,
     3.5,
     ["g-335-935"],                                # a list is not a dict either
+    "",                                           # the structured gate refuses it too
 ])
 def test_non_dict_blocker_ref_is_refused(bad):
     """REACHABLE RED. Each of these was writable before this gate existed."""
@@ -74,10 +78,15 @@ def test_non_dict_blocker_ref_is_refused(bad):
         _StubCtx(), "g-000-01", "blocker_ref", bad)
     assert resp is not None, f"{bad!r} was admitted — the gate did not fire"
     assert resp.status == 400
+    # A STRING never reaches this gate (): the structured-field gate refuses
+    # every string for a list/object field first, under its own error name. The
+    # write is refused either way; the name says which gate answered.
+    expected = ("malformed_structured_value" if isinstance(bad, str)
+                else "blocker_ref_shape")
     body = resp.body if isinstance(resp.body, dict) else {}
     payload = body if body else {}
-    assert "blocker_ref_shape" in str(getattr(resp, "body", "")) or \
-           payload.get("error") == "blocker_ref_shape"
+    assert expected in str(getattr(resp, "body", "")) or \
+           payload.get("error") == expected
     assert ref is None and cap is None
 
 
@@ -89,7 +98,6 @@ def test_non_dict_blocker_ref_is_refused(bad):
     {"type": "credentials-required", "external_id": "aws-exec:g-335-1103"},
     {},        # empty dict — an explicit no-op, not a malformed value
     None,      # `null` — the CLEAR path, how every prior instance was retired
-    "",        # empty string — the other CLEAR spelling the wrapper can emit
 ])
 def test_dict_and_clear_shapes_pass_the_shape_gate(ok):
     """The clear path is load-bearing: refusing it would break normal unblock."""

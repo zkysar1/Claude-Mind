@@ -1455,6 +1455,70 @@ _GENERIC_NAME_PARTS = frozenset({
 })
 
 
+# g-378-17832: common English nouns that ride the TWO WEAKEST
+# _single_token_qualifies branches (name-part / imperative-verb) and false-match
+# a multi-word forged-skill trigger, auto-filing a spurious Layer-D Unblock.
+#
+# MEASURED FP CORPUS (canonical gate invocation, live registry, 2026-12-13).
+# Three confirmed Layer-D false-Unblock filings, ALL one shape — the top match
+# is a SOLE shared token that is a common English word, not a structural or
+# domain identifier:
+#   FP1 2026-12-07T16:13:30 trigger=scan   -> access-email            (g-115-17162)
+#   FP2 2026-12-13T18:52:26 trigger=surface-> audit-public-web-surface (g-383-136)
+#   FP3 2026-12-13T02:52:37 trigger=studio -> access-roblox-studio     (g-391-165)
+# 'surface'/'studio' are common English nouns that happen to sit in a skill name;
+# 'scan' is an _IMPERATIVE_VERB that names no specific capability (it is generic
+# "scan"). Each false-matched a multi-word trigger ("scan email alerts", "audit
+# public web surface", "studio session") on the sole token.
+#
+# WHY A SEPARATE LIST, NOT _GENERIC_NAME_PARTS: _GENERIC_NAME_PARTS demotes the
+# token at the _single_token_qualifies NAME-PART branch, which LOOSENS the gate
+# (fewer refusals) and would also drop the token from the imperative-verb branch.
+# 'scan' is an imperative verb, so it never reaches the name-part branch — a
+# _GENERIC_NAME_PARTS addition cannot catch it. The rb-4783 fix is a CONSEQUENCE
+# detector at the Layer-D junction (suppress the auto-filed Unblock), not a
+# de-match (which would re-open the g-115-1883 / g-248-105 recall regressions).
+#
+# NOT domain identifiers: 'efs', 'roblox', 'vinheim' name the skill's OWN subject
+# and MUST keep firing (the g-248-105 recall pin "cannot access EFS" -> efs).
+# EXTENSION RULE: add a token only with a measured Layer-D FP from the canonical
+# invocation, and only if it is a common English word no domain reader would read
+# as naming a specific thing. Each addition needs a guard-958 adversarial
+# single-surviving-keyword recall control (a genuine 2+-token reference must
+# still fire via the >=2-hit path this detector never reaches).
+_GENERIC_PROSE_TOPWORDS = frozenset({
+    # measured FP 2026-12-13 (g-378-17832): the three Layer-D incidents above.
+    "surface", "studio", "scan",
+})
+
+
+def _is_generic_prose_top_match(matches: list) -> bool:
+    """rb-4783 (g-378-17832): is the TOP match a sole COMMON-PROSE token that
+    false-matched a multi-word trigger?
+
+    True when matches[0] is carried by ONE shared token that is in
+    _GENERIC_PROSE_TOPWORDS. That shape is the measured false-Unblock signature:
+    a common English word (surface/studio/scan) that rides the name-part or
+    imperative-verb branch of _single_token_qualifies against a skill whose real
+    identifier is a multi-word phrase the defer never named.
+
+    Deliberately NARROW: only the top match, only a sole token, only a measured
+    common-prose word. A genuine reference (efs, roblox, commit, push, a
+    2+-token overlap) is untouched, so the gate's refusal direction (would_block,
+    matches) is preserved for the audit ledger — only the auto-filed Unblock
+    CONSEQUENCE is suppressed (the rb-4783 pattern: exemption detector, not a
+    de-match).
+    """
+    if not matches:
+        return False
+    top = matches[0]
+    hits = top.get("all_matched_keywords") or [top.get("matched_keyword")]
+    if len(hits) != 1:
+        return False
+    tok = (hits[0] or "").lower()
+    return tok in _GENERIC_PROSE_TOPWORDS
+
+
 def _identifier_parts(entry: dict) -> set:
     """Hyphen/underscore parts of the entry's SKILL NAME — and only the name.
     "access-efs-data" -> {access, efs, data}. The name is what the skill's
@@ -1943,6 +2007,24 @@ def evaluate(failure_reason: str, *,
                             f"(g-115-1872 noun-as-verb guard)"
                         ),
                     }
+                elif _is_generic_prose_top_match(matches):
+                    # g-378-17832 / rb-4783: the top match is a sole COMMON-PROSE
+                    # token (surface/studio/scan) that false-matched a multi-word
+                    # trigger. The defer names no real capability, so the
+                    # auto-filed Unblock is spurious — suppress the CONSEQUENCE
+                    # while would_block + matches stand for the audit ledger.
+                    # Measured FPs: g-115-17162 (scan->access-email),
+                    # g-383-136 (surface->audit-public-web-surface),
+                    # g-391-165 (studio->access-roblox-studio).
+                    unblock_payload = {
+                        "unblock_suggested": False,
+                        "unblock_suppressed_reason": (
+                            f"top match '{top_kw}' is a sole common-prose token, "
+                            f"not a domain identifier or structural compound; "
+                            f"the defer names no real capability (g-378-17832 "
+                            f"rb-4783 generic-prose-top-match guard)"
+                        ),
+                    }
                 else:
                     cap_label = top.get("skill") or (top.get("row", "")[:120])
                     cap_source = top.get("source")
@@ -2038,6 +2120,20 @@ def evaluate(failure_reason: str, *,
         # user-only exemption stands. Without this field a disproved cure is
         # indistinguishable from no cure at all in the payload.
         "cure_disproved_by": cure_disproved_by,
+        # g-378-17832 / rb-4783: telemetry for the generic-prose-top-match
+        # guard. True when the top match was a sole common-prose token and the
+        # auto-filed Unblock CONSEQUENCE was suppressed (would_block + matches
+        # still stand for the audit ledger). The *_skill field names the skill
+        # whose multi-word trigger was false-matched, so a fleet-wide ledger
+        # scan can tally the FP rate per skill.
+        "generic_prose_top_match_detected": bool(
+            matches and _is_generic_prose_top_match(matches)
+            and not (unblock_payload.get("unblock_suggested"))
+            and "generic-prose-top-match" in (unblock_payload.get("unblock_suppressed_reason") or "")
+        ),
+        "generic_prose_top_match_skill": (
+            matches[0].get("skill") if matches else None
+        ),
     }
 
     # g-115-3405 GAP 2: the bypass flag the reason text recommends is

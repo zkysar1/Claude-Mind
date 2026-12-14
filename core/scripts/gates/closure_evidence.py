@@ -113,6 +113,31 @@ CARRIER_ID_RE = re.compile(r"\bg-\d{1,4}-\d+\b(?:-[a-z]\b)?")
 EVIDENCE_RE = re.compile(
     r"\d|[/\\]|`|::|\.(?:py|sh|md|ya?ml|jsonl?|java|kts?|ts|js|lua|txt|log|toml)\b",
     re.IGNORECASE)
+# : an explicit source citation ("Source: <command|path|sha>") keeps a
+# row passing when its figure also appears in the outcome it answers. The DO of
+#  names exactly that case: "Keep passing a row that quotes a figure
+# with a source even when the figure also appears in the outcome."
+SOURCE_MARKER_RE = re.compile(r"\bsource\s*[:—-]", re.IGNORECASE)
+
+
+def _strip_outcome_text(body: str, outcome_text: str) -> str:
+    """`body` with every verbatim (case-insensitive, whitespace-flexible)
+    occurrence of `outcome_text` masked out, so the concrete-token test counts
+    only what the row ADDS to its outcome (g-115-15288).
+
+    MEASURED 2026-11-18 on g-378-15163's close: a row that restates its outcome
+    passes while it carries the outcome's own figures (t=0, 13, 95), and the
+    same row reworded without those digits is refused — the figures the outcome
+    supplies were what turned a refusal into a pass. Reproduced on this box
+    2026-12-13. Masking the outcome's own text first makes the restatement
+    state the verdict it restates, not a measured value."""
+    if not outcome_text or not body:
+        return body
+    words = [re.escape(w) for w in outcome_text.split()]
+    if not words:
+        return body
+    pat = re.compile(r"\s+".join(words), re.IGNORECASE)
+    return pat.sub(lambda m: " " * len(m.group(0)), body)
 STORE_CLAIM_RE = re.compile(
     r"\b(?:own-?cloud|s3|backend-cat|the\s+store|store\s+(?:copy|key|object)|"
     r"in\s+store|uploaded|synced)\b", re.IGNORECASE)
@@ -582,6 +607,75 @@ def _check_paths(text: str, roots, probe, cache) -> Tuple[List[str], List[str]]:
                 problems.append(miss)
     return problems, warnings
 
+# ─── quoted values: do they occur in the files the row cites () ──
+#
+# THE GAP: the path check proves a cited file EXISTS and the interval check counts timestamps, and
+# neither reads the file.  (2026-11-03) passed the gate with three wrong clock times in its
+# note. A value the row quotes that occurs in no cited file is a warning, never a refusal: a row may
+# quote a value from a command's output or from a cited file this box cannot read, and a refusal there
+# would be a false block. When no cited file is readable there is nothing to compare, so the check says
+# nothing (a warning on every such row would be banner text, guard-5999).
+QUOTED_CLOCK_RE = re.compile(r"(?<![\d:])(\d{1,2}:\d{2}:\d{2})(?:\.\d+)?Z?(?![\d:])")
+QUOTED_BYTES_RE = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d{4,})\s*(?:bytes?|B)\b")
+QUOTED_SHA_RE = re.compile(r"(?<![\w/.-])([0-9a-f]{7,64})(?![\w/-])")
+#: Cited files larger than this are skipped, so one huge log cannot slow the gate.
+QUOTED_READ_MAX_BYTES = 8 * 1024 * 1024
+
+
+def quoted_values(text: str) -> List[Tuple[str, str]]:
+    """(kind, value) for each clock time, byte count and sha prefix `text` quotes. A sha prefix must hold
+    a digit and a letter, so a plain word or number is never read as one."""
+    text = URL_RE.sub(" ", text)
+    out: List[Tuple[str, str]] = []
+    for m in QUOTED_CLOCK_RE.finditer(text):
+        hh, rest = m.group(1).split(":", 1)
+        out.append(("time", hh.zfill(2) + ":" + rest))
+    for m in QUOTED_BYTES_RE.finditer(text):
+        out.append(("byte count", m.group(1).replace(",", "")))
+    for m in QUOTED_SHA_RE.finditer(text):
+        v = m.group(1)
+        if re.search(r"\d", v) and re.search(r"[a-f]", v):
+            out.append(("sha prefix", v.lower()))
+    seen: List[Tuple[str, str]] = []
+    for q in out:
+        if q not in seen:
+            seen.append(q)
+    return seen
+
+
+def _check_quoted_values(text: str, roots, probe, cache) -> List[str]:
+    """Warnings for each value the row quotes that occurs in none of its cited files. Reads only the
+    files the row cites that are on this box; says nothing when it read none."""
+    wanted = quoted_values(text)
+    if not wanted:
+        return []
+    blobs: List[str] = []
+    for tok in path_tokens(text):
+        kind, p = classify(tok, roots)
+        if kind == "unverifiable" or p is None:
+            continue
+        try:
+            info = cache.get((_norm(p), kind)) or probe(p, kind)
+            if info.get("error") or info.get("is_dir") or tok.endswith("/") or not info.get("local"):
+                continue
+            if p.stat().st_size > QUOTED_READ_MAX_BYTES:
+                continue
+            raw = p.read_text(encoding="utf-8", errors="replace")
+        except Exception:  # unreadable is not a finding
+            continue
+        blobs.append(raw.lower())
+    if not blobs:
+        return []
+    joined = "\n".join(blobs)
+    plain = re.sub(r"(?<=\d),(?=\d{3})", "", joined)
+    warnings: List[str] = []
+    for kind, v in wanted:
+        needle = v.lstrip("0") if kind == "time" else v
+        if needle not in joined and needle not in plain:
+            warnings.append(f"quotes a {kind} {v} that occurs in none of the {len(blobs)} cited "
+                            f"file(s) read. Re-read the cited file and quote what it holds")
+    return warnings
+
 
 def _check_carriers(body: str, own_id: str,
                     carrier_status: Callable[[str], Optional[str]]) -> Tuple[Optional[str], List[str]]:
@@ -700,12 +794,18 @@ def evaluate(goal: dict, note: str, *,
                 needs_carrier = True
             warnings += [f"OUTCOME {i}: {w}" for w in c_warns]
         else:
-            if not EVIDENCE_RE.search(body):
+            # : the concrete-token test counts only what the row ADDS to
+            # its outcome — a restatement carrying the outcome's own figures states a
+            # verdict, not a value. An explicit "Source:" citation keeps the row
+            # passing even when its figure also appears in the outcome (the DO).
+            if not EVIDENCE_RE.search(_strip_outcome_text(body, text)) \
+                    and not SOURCE_MARKER_RE.search(body):
                 row_problems.append("MET with no measured value. Cite the value and its "
                                     "source (an output excerpt, a path, a sha, timestamps)")
             p_probs, p_warns = _check_paths(body, roots, probe, cache)
             row_problems += p_probs
             warnings += [f"OUTCOME {i}: {w}" for w in p_warns]
+            warnings += [f"OUTCOME {i}: {w}" for w in _check_quoted_values(body, roots, probe, cache)]
             bound = TIME_BOUND_RE.search(text)
             approx = APPROX_INTERVAL_RE.search(body)
             if bound or approx:

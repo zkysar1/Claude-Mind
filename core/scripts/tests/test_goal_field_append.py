@@ -1180,6 +1180,213 @@ def test_pinned_description_indices_marker_set_plus_unconditional_block0_floor()
     assert GFA.pinned_description_indices(plain) == [0]
 
 
+# ── 9b. Progress_note hold pinning () ─────────────────────────────
+#
+# The measured incident (2026-12-13, ): a progress_note carrying a
+# READ BEFORE hold (the in-corpus spelling of a directive block) rotated
+# keep-newest on the first pass past the bound, and the hold block — whose
+# whole purpose is to be re-read before the next action on the goal — was the
+# next block archived. Same for PR 1142. The fix pins [hold:...]-marked and
+# "READ BEFORE"-carrying blocks as non-evictable, mirroring the description's
+# pin mechanism but without the unconditional block-0 floor (a progress_note's
+# oldest block is ordinary history, not executable head).
+#
+# The anti-vacuity boundary: a [hoisted:...]/[pin:...] marker in a
+# progress_note is description policy, not note policy — it does NOT pin.
+# Only the PROGRESS_HOLD_MARKERS pin. Every test below asserts a property
+# that FAILS against the pre-fix keep-newest rotation.
+
+def _progress_note_rotation_store(monkeypatch, *, pre):
+    """Fake store + daemon for rotate_oversize on a PROGRESS_NOTE field.
+
+    Mirrors _description_rotation_store but for the progress_note field — the
+    key the g-378-18398 retention branch is gated on. Same CAS enforcement;
+    no peer interleaving (section 8 already pins the window).
+    """
+    store = {"value": pre}
+    state = {"queries": 0, "writes": [], "refused": 0}
+
+    def fake_run(argv, input=None, **kw):
+        args = [str(a) for a in argv]
+        joined = " ".join(args)
+        if "aspirations-query.sh" in joined:
+            state["queries"] += 1
+            return _Res(stdout=json.dumps([{"goal_id": "g-1", "priority": "MEDIUM",
+                                            "description": store["value"],
+                                            "progress_note": store["value"]}]))
+        if "aspirations-update-goal.sh" in joined:
+            expect = args[args.index("--expect-sha256") + 1] if "--expect-sha256" in args else None
+            if expect is not None and expect != _sha(store["value"]):
+                state["refused"] += 1
+                return _Res(returncode=1, stderr=json.dumps(
+                    {"error": "field_precondition_failed", "message": "NOTHING WAS WRITTEN"}))
+            state["writes"].append(input)
+            store["value"] = input
+            return _Res(stdout=json.dumps({"goal_id": "g-1", "progress_note": input}),
+                        stderr="[update-goal] precondition_checked field-sha256=%s\n" % expect)
+        raise AssertionError("unexpected call: %s" % joined)
+
+    monkeypatch.setattr(GFA, "_run", fake_run)
+    return store, state
+
+
+def test_hold_block_survives_a_progress_note_rotation(monkeypatch, tmp_path):
+    """THE regression. A READ BEFORE hold block in a progress_note is pinned and
+    never archived; the oldest non-hold blocks are what rotation moves. Fails
+    against the pre-fix rotation, which kept the newest blocks and cut exactly
+    the hold (the measured g-370-09 incident)."""
+    hold = _desc_block(
+        "READ BEFORE proceeding: the PR 1403 promotion hold is still active — "
+        "do not merge until the sequencer names it", marker="hold-pr1403")
+    # SIX notes of 100 chars, not three: the cut (5 x ~165 B) must exceed the
+    # rotation NOTICE itself (~500 B, it embeds the full sink path), so `out`
+    # came out LARGER than `pre` with a small fixture — the fix cut, but the
+    # field grew. That is what the size assertion below is really checking.
+    notes = [_desc_block("NOTE (%s) — an ordinary progress note, %s" % (c, "x" * 100),
+                         marker="note-%s" % c) for c in "UVWXYZ"]
+    pre = "\n\n".join([hold] + notes)
+    _bounds(monkeypatch, tmp_path, at=500, keep=350)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert len(state["writes"]) == 1 and state["refused"] == 0, \
+        "the note is oversize and nothing is pinned against rotation; it must rotate"
+    assert out == store["value"] and out != pre
+    assert out.startswith(GFA.ROTATE_NOTICE_HEAD)
+    # (a) the hold survives — the directive is re-read before the next action.
+    assert "READ BEFORE proceeding" in out, \
+        "the READ BEFORE hold was archived — the g-370-09 incident"
+    assert "PR 1403 promotion hold" in out
+    # (b) the field is still bounded: the oldest NON-HOLD notes went to the sink.
+    sink = tmp_path / "audit-reports" / "goal-note-archive" / "g-1.progress_note.md"
+    assert sink.exists()
+    archived = sink.read_text(encoding="utf-8")
+    assert "NOTE (V)" in archived, "rotation must still cut something — a bare exemption is not the fix"
+    assert "NOTE (V)" not in out
+    assert len(out.encode("utf-8")) < len(pre.encode("utf-8"))
+
+
+def test_hold_marker_spelling_is_case_insensitive(monkeypatch, tmp_path):
+    """The in-corpus spelling is 'READ BEFORE' (uppercase in ), but an
+    author may write 'Read before' or 'read before' — both must pin. The named
+    form is [hold:...], which is case-insensitive by the same mechanism."""
+    hold_upper = _desc_block(
+        "READ BEFORE: directive block, uppercase", marker="hold-upper")
+    hold_mixed = _desc_block(
+        "Read before: directive block, mixed case", marker="hold-mixed")
+    hold_lower = _desc_block(
+        "read before: directive block, lowercase", marker="hold-lower")
+    notes = [_desc_block("NOTE-%d " % i + "n" * 80, marker="m%d" % i) for i in range(5)]
+    pre = "\n\n".join([hold_upper, hold_mixed, hold_lower] + notes)
+    _bounds(monkeypatch, tmp_path, at=500, keep=400)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert out != pre and out.startswith(GFA.ROTATE_NOTICE_HEAD), "must rotate when oversize"
+    assert "READ BEFORE: directive block, uppercase" in out
+    assert "Read before: directive block, mixed case" in out
+    assert "read before: directive block, lowercase" in out
+
+
+def test_named_hold_marker_pins_progress_note_block(monkeypatch, tmp_path):
+    """The named form [hold:...] (from the goal's prose) pins a progress_note
+    block. The marker is case-insensitive: [HOLD:...] also pins."""
+    hold_named = _desc_block(
+        "Directive: do not proceed until the TURN post names this PR",
+        marker="hold-named", pin="[hold:g-378-18398]")
+    hold_upper = _desc_block(
+        "Another directive block", marker="hold-upper", pin="[HOLD:upper]")
+    notes = [_desc_block("NOTE-%d " % i + "n" * 90, marker="m%d" % i) for i in range(5)]
+    pre = "\n\n".join([hold_named, hold_upper] + notes)
+    _bounds(monkeypatch, tmp_path, at=500, keep=400)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert out != pre and out.startswith(GFA.ROTATE_NOTICE_HEAD)
+    assert "[hold:g-378-18398]" in out, "the named hold marker must pin the block"
+    assert "[HOLD:upper]" in out, "the marker is case-insensitive"
+    # the ordinary notes aged out
+    sink = tmp_path / "audit-reports" / "goal-note-archive" / "g-1.progress_note.md"
+    assert sink.exists()
+    archived = sink.read_text(encoding="utf-8")
+    assert "NOTE-0" in archived and "NOTE-0" not in out
+
+
+def test_pinned_hold_blocks_oversizing_the_bound_fail_open(monkeypatch, tmp_path):
+    """When the pinned hold blocks ALONE exceed the keep bound, no bound can
+    shrink the field without cutting the holds: rotation must cut nothing (the
+    fail-open the module docstring names). (a) the holds survive beats (b) the
+    field is bounded; the holds are then a curation job, not a reason to lose
+    the directive."""
+    hold = _desc_block("READ BEFORE: " + "z" * 380, marker="hold-big")
+    rest = _desc_block("an ordinary note " + "q" * 100, marker="note")
+    pre = hold + "\n\n" + rest
+    _bounds(monkeypatch, tmp_path, at=300, keep=200)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert out == pre, "the pinned holds alone exceed the bound; the field must be returned whole"
+    assert state["writes"] == [] and state["refused"] == 0
+    assert not (tmp_path / "audit-reports" / "goal-note-archive" / "g-1.progress_note.md").exists(), \
+        "fail-open happens before any archive write — the sink must not be created"
+
+
+def test_progress_note_hold_pin_does_not_apply_description_markers(monkeypatch, tmp_path):
+    """ANTI-VACUITY: the hold pin is field-SPECIFIC to progress_note. A
+    [hoisted:...] or [pin:...] marker in a progress_note does NOT make its
+    block non-evictable — only PROGRESS_HOLD_MARKERS pin. A blanket 'all pin
+    markers are always pinned' implementation would fail this test and stop
+    the notes aging out."""
+    hoisted_old = _desc_block("OLD NOTE " + "n" * 60, marker="old",
+                              pin="[hoisted:old-note]")
+    new_a = _desc_block("note A " + "a" * 90, marker="new-a")
+    new_b = _desc_block("note B " + "b" * 90, marker="new-b")
+    pre = "\n\n".join([hoisted_old, new_a, new_b])
+    _bounds(monkeypatch, tmp_path, at=250, keep=200)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert out != pre and out.startswith(GFA.ROTATE_NOTICE_HEAD), "the note must still rotate"
+    assert "OLD NOTE " not in out, \
+        "the [hoisted:] marker is description policy, not note policy — the oldest note still ages out"
+    assert "note B " in out, "the newest note is kept (keep-newest is unchanged)"
+    assert "note A " not in out, \
+        "keep-newest keeps only as much as the bound allows — the note still ages out"
+
+
+def test_progress_note_rotation_notice_names_pinned_holds(monkeypatch, tmp_path):
+    """guard-6105 provenance: a reader of the reduced field must be able to
+    tell what happened without knowing this code exists. A progress_note
+    rotation that kept pinned holds must say 'oldest non-pinned' and 'pinned
+    (non-evictable) head was kept' — claiming it cut 'the oldest block(s)'
+    would be false once pinned holds were deliberately left in place."""
+    hold = _desc_block("READ BEFORE: directive, " + "h" * 80, marker="hold")
+    notes = [_desc_block("NOTE-%d " % i + "n" * 80, marker="m%d" % i) for i in range(4)]
+    pre = "\n\n".join([hold] + notes)
+    _bounds(monkeypatch, tmp_path, at=400, keep=350)
+    store, state = _progress_note_rotation_store(monkeypatch, pre=pre)
+    out = GFA.rotate_oversize("g-1", "progress_note", "world", pre)
+    assert out != pre
+    assert "oldest non-pinned block(s)" in out, \
+        "the notice must not claim it cut the oldest blocks when pinned holds were kept"
+    assert "pinned (non-evictable) head was kept" in out
+
+
+def test_pinned_progress_note_indices_pure_helper():
+    """The pure helper: only PROGRESS_HOLD_MARKERS pin — no unconditional
+    block-0 floor (a progress_note's oldest block is ordinary history). Empty
+    input pins nothing. Case-insensitive on both markers."""
+    hold_upper = _desc_block("READ BEFORE: directive", marker="a")
+    hold_named = _desc_block("directive block", marker="b", pin="[hold:b]")
+    hold_mixed = _desc_block("Read before: directive", marker="c")
+    ordinary = [_desc_block("ordinary note", marker="d"),
+                _desc_block("another note", marker="e")]
+    blocks = [hold_upper, ordinary[0], hold_named, ordinary[1], hold_mixed]
+    pinned = GFA.pinned_progress_note_indices(blocks)
+    assert 0 in pinned and 2 in pinned and 4 in pinned, \
+        "all three hold blocks must pin (READ BEFORE, [hold:], Read before)"
+    assert 1 not in pinned and 3 not in pinned, \
+        "ordinary notes must not pin — no block-0 floor"
+    assert GFA.pinned_progress_note_indices([]) == []
+    # an ordinary note with no holds pins nothing (the keep-newest path)
+    assert GFA.pinned_progress_note_indices(ordinary) == []
+
+
 # ── 10. The read's status filter covers every status (, 2026-10-02) ──
 # aspirations-query.sh returns a goal only when its status is in --goal-status.
 # A hand-kept copy of the list lacked `candidate` and `superseded`, so an append to

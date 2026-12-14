@@ -300,7 +300,8 @@ def run_port(repo, ref, paths, audited_tip=None, source=None, dry_run=False, emi
             ("absent-at-source", "absent-at-source", "not in the source commit (a deletion is not carried, and a typo reads the same)"),
             ("not-a-file", "not-a-file", "not a regular file at the source commit"),
             ("drift", "drift", "HEAD's copy differs from the merge base's, so HEAD gained or lost content on it since the "
-                               "ref forked and the carry would overwrite it (guard-6624); carry by hand or leave it")):
+                               "ref forked and the carry would overwrite it (guard-6624); carry by hand, plan the per-file carry read-only "
+                               "with worker-ref-carry-plan.sh, or leave it")):
         hit = [r["path"] for r in rows if r["state"] == state]
         if hit:
             return _refuse(code, "%s: %s" % (_cap(hit), text), pre=pre, tip=tip, paths=rows)

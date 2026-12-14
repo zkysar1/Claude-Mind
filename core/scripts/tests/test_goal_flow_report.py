@@ -247,6 +247,22 @@ def test_a_created_date_dates_an_untouched_candidate_when_created_at_is_absent()
     assert build([goal], [])["now"]["world"]["oldest_untouched_days"] == 3.58
 
 
+def test_a_candidate_with_only_a_ledger_keep_row_and_no_goal_field_counts_as_touched():
+    # : keep verdicts stopped writing groom_touched_at on 2026-11-23 (),
+    # so a ledger keep row with no goal field must still read as touched.
+    goals = [g("g-k", status="candidate", hours_ago=48),        # keep row only, no goal field
+             g("g-n", status="candidate", hours_ago=30),        # nothing at all: untouched
+             g("g-f", status="candidate", hours_ago=10, groom_touched_at=ts(3)),  # legacy field
+             g("g-s", status="candidate", hours_ago=20)]        # a shelve row only
+    rows = [row("g-k", "keep", 5), row("g-s", "shelve", 6)]
+    rep = build(goals, rows)
+    now = rep["now"]["world"]
+    assert now["candidates"] == 4
+    assert now["untouched_candidates"] == 1                     # only g-n: no field, no touch row
+    assert now["oldest_untouched_days"] == 1.25                # g-n at 30 h, not the kept g-k at 48 h
+    assert "keep/shelve/demote ledger row" in rep["untouched_definition"]  # the header says the definition
+
+
 def test_the_recorded_row_carries_the_section_10_stocks_whole():
     rep = build([g("g-1", status="candidate"), g("g-2", status="pending", recurring=True)], [])
     rec = gfr.record_row(rep)

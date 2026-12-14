@@ -20,8 +20,9 @@
 # PreToolUse hook contract.
 
 # : leave before _paths.sh when the raw payload lacks the token every deny path needs: a pipe into a counter or a python -c parser, or a non-ASCII byte (python's \s matches Unicode space); both forms need one.
-# A superset, so a deny is never skipped; see _hook_bash_cheap.sh.
-if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '\|([[:space:]]|\\[tnr])*(grep|wc|jq|py|python)' '[^[:print:][:space:]]'; then exit 0; fi
+# A superset, so a deny is never skipped; see _hook_bash_cheap.sh. The non-ASCII class is an ASCII range because MSYS
+# calls byte 0xA0 a space and 0xC2 printable, so [^[:print:][:space:]] never saw a no-break space on Windows ().
+if source "${BASH_SOURCE[0]%/*}/_hook_bash_cheap.sh" 2>/dev/null && hook_bash_cannot_fire '\|([[:space:]]|\\[tnr])*(grep|wc|jq|py|python)' '[^ -~[:cntrl:]]'; then exit 0; fi
 
 # : ask the daemon first (5 s). Only its silent pass is taken; a refusal, an advisory, a decline or any
 # failure runs the body below on the same stdin. GATES_DAEMON_ENABLED=0 turns this off. Contract: _hook_eval.sh.

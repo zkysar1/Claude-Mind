@@ -271,6 +271,19 @@ def classify(*, local_yank: Optional[dict], marker_yank: Optional[dict],
     if reversed_entry is not None:
         return {"verdict": "none", "reason": "yank already reversed at %s" % reversed_entry.get("ts"),
                 "yank": yank, "escalated_before": False, "user_stops": user_stops}
+    # : record-reversal writes reversed_at/reversed_by into the synced
+    # team-state marker (agent_status.<agent>.last_recovery). A box without the
+    # reducer's local recovery-log.jsonl cannot see the reversed_entry above, so
+    # the marker's OWN reversal field must resolve the verdict too: when the
+    # resolved yank IS the marker and its reversed_at post-dates the yank, the
+    # yank is already reversed and this box must not escalate it again.
+    if yank is marker_yank and marker_yank is not None:
+        rat = parse_ts(marker_yank.get("reversed_at"))
+        mts = parse_ts(marker_yank.get("ts"))
+        if rat is not None and mts is not None and rat >= mts:
+            return {"verdict": "none",
+                    "reason": "yank already reversed at %s (marker)" % fmt_ts(rat),
+                    "yank": yank, "escalated_before": False, "user_stops": user_stops}
     if (agent_state or "").upper() == "RUNNING" and running_sid:
         return {"verdict": "none",
                 "reason": "agent-state RUNNING with running-session-id=%s — a /start post-dates the yank" % running_sid,

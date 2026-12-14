@@ -57,7 +57,7 @@ autonomous mode — it writes queue state.
    Bash: goal-selector.sh select → scored_goals (NOTE: output is a bare JSON
      array, not a dict) → aggregate score per aspiration
    Bash: echo '<[{asp_id,priority,score}...]>' | priority-review-mismatch.sh
-     → flagged score-priority mismatches (needs 3+ consecutive runs to flag)
+     → flagged score-priority mismatches (needs 3+ consecutive review periods, 20 h or more apart, to flag)
 
 3. Snapshot for the ledger: record counts (active aspirations, non-terminal
    goals, selectable goals, blocked, user-routed, overdue recurring) BEFORE

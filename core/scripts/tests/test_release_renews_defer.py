@@ -205,7 +205,8 @@ def test_a_not_due_release_leaves_a_narrative_defer_alone():
 
 def test_a_not_due_release_of_a_goal_with_no_defer_writes_no_clock():
     g = _released(None, None, "not-due")
-    assert g["release_negatives"][-1]["kind"] == "not-due"
+    # : a goal with no hold at all is recorded as other (nothing says when it is due)
+    assert g["release_negatives"][-1]["kind"] == "other"
     assert not g.get("defer_reason_set_at"), g.get("defer_reason_set_at")
 
 

@@ -92,6 +92,40 @@ def test_decode_gzip_with_headers_decodes():
     assert codec.decode(gz, content_encoding="GZIP") == PLAIN
 
 
+def test_decode_plain_stored_archive_key_comes_back_as_stored():
+    """: an object whose KEY names an archive and whose headers
+    carry no gzip claim is the archive itself; its gzip magic is its own
+    content, not the transport codec's, so decode must hand the bytes back."""
+    archive = gzip.compress(PLAIN, mtime=0)
+    for key in ("ayoai-mind/agents/alpha/experience/exp-x/module-health.yaml.gz",
+                "a/b/bundle.TGZ", "x.gz"):
+        assert codec.decode(archive, key=key) == archive
+        assert codec.decode(archive, content_encoding="", metadata={}, key=key) == archive
+
+
+def test_decode_archive_key_with_gzip_claim_still_decodes():
+    """The exception keys off the ABSENCE of a claim: an object the codec
+    wrote under an archive-looking name (claim present) still round-trips."""
+    enc = codec.put_kwargs(PLAIN)
+    assert codec.decode(enc["Body"], content_encoding=enc["ContentEncoding"],
+                        metadata=enc["Metadata"], key="w/odd-name.gz") == PLAIN
+
+
+def test_decode_non_archive_key_and_no_key_still_gunzip_without_headers():
+    """The magic stays authoritative everywhere else, so a stripped-header
+    copy of an encoded store keeps decoding (the case the docstring names)."""
+    gz = codec.encode(PLAIN)
+    assert codec.decode(gz, key="ayoai-mind/world/aspirations.jsonl") == PLAIN
+    assert codec.decode(gz, key="") == PLAIN
+    assert codec.decode(gz) == PLAIN
+
+
+def test_is_archive_key_shapes():
+    assert codec.is_archive_key("a/b.gz") and codec.is_archive_key("a/b.TGZ")
+    assert not codec.is_archive_key("a/b.gzip") and not codec.is_archive_key("")
+    assert not codec.is_archive_key(None) and not codec.is_archive_key("a/gz")
+
+
 def test_decode_claims_gzip_without_magic_raises_loudly():
     """Plain bytes under a gzip CLAIM = corrupt/partial object. Must raise,
     never hand the bytes to a JSONL parser as if they were the plaintext."""

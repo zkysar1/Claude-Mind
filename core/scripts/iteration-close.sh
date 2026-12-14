@@ -1532,6 +1532,24 @@ print("repeat %s %s" % (d.get("last_achieved_at"), d.get("interval_hours")) if d
     return 1
 }
 
+# : a close by a session that never touched a goal routed AWAY from its agent is PERMITTED and
+# LOGGED. A cross-lane claim OVERRIDE is audited at the claim; a close with no claim at all (refused for
+# lane, then worked and closed anyway) was audited nowhere, because _nonholder_claim_warning guards
+# complete_by and release and not this status write. Refusing it would strand work only the closing box
+# can finish, so goal-store-resolve.py --cross-lane-close appends one capability-route-gate row to
+# override-bypass-ledger.jsonl and says so on stderr. do_verify calls this AFTER its status write, so only
+# a close that landed is logged. AUDIT ONLY, fail-open on everything: no sid or agent, a drained close, any
+# status but completed, a helper that predates the mode, a helper error. stdout (its JSON line, or an old
+# helper's store name) is discarded; stderr is left to reach the loop. A function so the tests can source it.
+# Rationale (WHY permit-and-log, not refuse): core/config/rationale/close-without-claim-audit.md
+_audit_cross_lane_close() {
+    [[ -z "$DRAIN" && "$GOAL_STATUS" == "completed" && -n "${MIND_SID:-}" && -n "${AGENT:-}" \
+        && -f "$SCRIPT_DIR/goal-store-resolve.py" ]] || return 0
+    python3 "$(_winpath "$SCRIPT_DIR/goal-store-resolve.py")" --goal "$GOAL_ID" --source "$SOURCE" \
+        --sid "$MIND_SID" --agent "$AGENT" --cross-lane-close >/dev/null || true
+    return 0
+}
+
 # --drain and --key-finding come as a pair, on a completion (). The
 # completed-not-closed drain releases or holds every row it does not close, so a
 # drained call has no other status, and a loop close's finding is its --summary
@@ -2070,6 +2088,49 @@ do_verify() {
         fi
     fi
 
+    # ── Worker code-landing gate (, O1) ─────────────────────────────
+    # A worker Body closing a CODE-CHANGE unit lands its commits on origin/main
+    # INSIDE this close, after re-running the unit's own tests on the CURRENT main
+    # tip — so a fix stops stranding on refs/workers while the reducer-side consume
+    # does not keep up (measured: , /18227/18269, ).
+    # The gate is a scoped CALL into worker-code-landing-gate.py (never its steps
+    # transcribed here — guard-2676). It fires ONLY for a worker, a completed,
+    # deep-outcome, non-drained close whose HEAD carries commits touching the
+    # framework paths that are attributed to this unit; a unit with nothing to land
+    # gets NOOP and the close proceeds on today's carrier path. rc 1 is the gate's
+    # OWN verdict refusal: the reason is appended to the goal and the close is
+    # refused (the worker ref stays, worker-ref-consume.sh remains the path). Any
+    # other non-zero rc is a gate fault and fails OPEN with a WARN — same contract
+    # as the domain-suite gate below, so this gate can never refuse a close it
+    # could not measure. Placed BEFORE the domain-suite gate: a refusal here leaves
+    # the goal open and the EXIT trap prints the retry line.
+    if [[ "${BODY_ROLE:-}" == "worker" && "$GOAL_STATUS" == "completed" \
+          && "$OUTCOME" == "deep" && -z "$DRAIN" \
+          && -f "$SCRIPT_DIR/worker-code-landing-gate.py" ]]; then
+        local _wclg_rc=0
+        local -a _wclg_args=(--goal "$GOAL_ID" --source "$SOURCE" --repo "$PROJECT_ROOT")
+        [[ -n "${MIND_SID:-}" ]] && _wclg_args+=(--sid "$MIND_SID")
+        [[ -n "${AGENT:-}" ]] && _wclg_args+=(--agent "$AGENT")
+        python3 "$(_winpath "$SCRIPT_DIR/worker-code-landing-gate.py")" "${_wclg_args[@]}" \
+            >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _wclg_rc=$?
+        if [[ $_wclg_rc -eq 1 ]]; then
+            # The gate's verdict refusal. Append the reason to the goal so the
+            # next reader sees WHY the close was refused and the worker ref stays
+            # as the landing path (worker-ref-consume.sh). Then refuse.
+            local _wclg_reason=""
+            _wclg_reason="$(tail -n 40 "$CORE_ROOT/logs/iteration-close-stderr.log" \
+                | grep -o '"reason": *"[^"]*"' | tail -n 1 | sed 's/^"reason": *"//; s/"$//')" || _wclg_reason=""
+            [[ -z "$_wclg_reason" ]] && _wclg_reason="worker-code-landing-gate refused the close (rc=1); see iteration-close-stderr.log"
+            printf '%s' "[worker-code-landing] $GOAL_ID close refused: $_wclg_reason. The commits stay on refs/workers/<agent>/<sid>; worker-ref-consume.sh remains the landing path." \
+                | bash "$SCRIPT_DIR/goal-field-append.sh" --source "$SOURCE" "$GOAL_ID" outcome_note --value-stdin >/dev/null 2>&1 || true
+            echo "[iteration-close] ✖ REFUSED — WORKER CODE LANDING (g-306-705): goal $GOAL_ID stays open. The reason is appended to its outcome_note; the commits stay on the worker ref. Fix the landing (or let the reducer consume the ref), then re-run this close." >&2
+            _GATE_REFUSED="worker-code-landing-gate"
+            return 1
+        elif [[ $_wclg_rc -ne 0 ]]; then
+            echo "[iteration-close] WARN worker-code-landing-gate rc=$_wclg_rc (gate fault, fail-open) — code landing was NOT enforced for $GOAL_ID" >&2
+        fi
+    fi
+
     # ── Domain-suite gate () ─────────────────────────────────────────
     # Refuse status=completed while the world's domain test suite
     # ($WORLD_PATH/scripts) is red or uncollectable, IF a domain script changed
@@ -2449,6 +2510,10 @@ do_verify() {
         # whole-file rewrite). Removed rather than made conditional — the
         # cascade is idempotent and covers every fresh completion.
     fi
+
+    # : audit-only. The write above landed (a failed one aborts under set -e), so a goal routed
+    # away from this agent that this session never claimed leaves one ledger row. Never refuses, never fails.
+    _audit_cross_lane_close
 
     # : persist outcome_class to the goal record at completion time.
     # Sits OUTSIDE the recurring/non-recurring branch so both paths benefit:

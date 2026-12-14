@@ -635,6 +635,46 @@ After the defer write, read `deferred_until` back and null it unless you meant t
 `aspirations-update-goal.sh --source <src> <goal> deferred_until null`. On a
 hypothesis-resolution goal the date is never `resolves_by` (guard-3208@ayoai-mind).
 
+### Stored waits: the stamp, the retire and the cap (g-353-13715)
+
+Nothing used to take a stored wait out. g-370-09 carried 19 of them in a 39,514-byte `verification`
+block going back to 2026-11-16: every one is evaluated at every selection (a `command_succeeds` wait
+runs its command) and every one rides every claim response. Three rules bound the pile, all in
+`core/scripts/gates/stored_waits.py`:
+
+- **The stamp.** The writer sets `stored_at` (naive UTC, the format of every timestamp in a goal record)
+  on each wait it stores, and overwrites one the caller supplies. A precondition a goal was filed with,
+  or written into `verification` by hand, carries no stamp, may be a standing condition (a host pin, a
+  curriculum gate) and is never retired. Storing the same entry again changes nothing (`action:
+  unchanged`), except a wait stamped before the goal's CURRENT claim, which is stamped afresh
+  (`action: refreshed`): the claim crossed it, so the next release would retire it.
+- **The retire.** A stamped wait is *spent* once its goal has been claimed after the wait was stored:
+  the selector withholds a goal whose stored wait is unmet, so the claim could be granted only once the
+  wait held. The daemon retires the spent waits in the write that ends the claim (`release` of any
+  kind, `complete-by` for a one-shot or a recurring goal, an `update-goal` write of a terminal status),
+  under the goal's own lock, and names them in the response's `warnings`. It never runs a command to do
+  it. Never retired: an entry with no stamp or no `id`, a wait with `selector_skip` (the selector never
+  evaluates it, so a claim proves nothing about it), a wait stored at or after the claim's start (stored
+  DURING the claim being ended: a Body stores its gate before it releases) and a string entry. A retire
+  that would START a not-due hold is skipped and noted: a spent wait anchored at or after the goal's
+  last not-due release is what lifts that 12 h hold (`reducer_selection_policy.goal_not_due_release_at`),
+  and a later release retires it.
+- **The cap.** `core/config/aspirations.yaml` `stored_waits.max_per_goal` bounds a goal's LIVE
+  entries, everything in `preconditions` that is not spent. A write is refused only when it leaves the
+  goal with more live entries than the cap AND more than it held (introduced-only), so a goal already
+  over the cap can still be edited, shrunk and cleaned, and nothing is evicted to make room. The daemon
+  refuses an `update-goal` write of `verification` (`400 stored_wait_cap`, Layer 0f, no override) and
+  `goal-precondition-set.sh` refuses the same store client-side (rc 8, nothing written), so a daemon
+  that predates the layer cannot let one through. The add-goal path is not governed: a precondition a
+  goal is FILED with is a declared dependency.
+
+`bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> --retire-id <id>
+[--retire-id <id> ...] [--dry-run]` removes the entries with those ids and changes nothing else: the
+way out of the cap for a wait that has already passed, and for a pile stored before the stamp existed.
+An id the goal does not hold is refused, and the read-back checks that everything else is as it was.
+The READ-SURFACE line of `aspirations-claim.sh` counts the `verification` block in its total too, so a
+pile shows at claim time.
+
 ## Contrast with Other Mechanisms
 
 | Mechanism | What it expresses | Written when | Cleared when |

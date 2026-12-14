@@ -170,6 +170,7 @@ from gates.closure_would_block import (  # noqa: E402  (, report-only)
     evaluate as _cwb_eval,
 )
 from gates.lane_pin import evaluate as _lane_pin_eval  # noqa: E402
+from gates.independent_read import evaluate as _independent_read_eval  # noqa: E402  # 
 from gates.reallocation_exempt import (  # noqa: E402  ( SSOT)
     evaluate as _realloc_exempt_eval,
     idle_agents as _realloc_idle_agents,
@@ -185,9 +186,11 @@ from gates.capability_vocab import LOCUS_ROUTING_HINT as _CAP_LOCUS_HINT  # noqa
 from gates.approval_reference import evaluate as _approval_ref_eval  # noqa: E402
 from gates.prose_verification import evaluate as _prose_verification_eval  # noqa: E402
 from gates.verification_outcomes import evaluate as _verification_outcomes_eval  # noqa: E402
+from gates.proving_lane_serves import evaluate as _proving_lane_serves_eval  # noqa: E402  # 
 from gates.check_schema import evaluate as _check_schema_eval  # noqa: E402
 from gates.paid_probe import evaluate as _paid_probe_eval  # noqa: E402  #  / guard-7798
 from gates.paid_probe import introduced as _paid_probe_introduced  # noqa: E402
+from gates import stored_waits as _wait_hygiene  # noqa: E402  # : retire spent stored waits, cap the live ones
 from gates.user_leg_scope import (  # noqa: E402
     evaluate as _user_leg_scope_eval,
     VALID_USER_LEG_SCOPES as _VALID_USER_LEG_SCOPES,
@@ -1468,6 +1471,24 @@ def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
                                 and not goal.get("blocker_ref")):
                             goal["status"] = "pending"
                     _goal_field_stamp.stamp_changes(goal, _stamp_before, now)
+                    # : a released dependent must be VISIBLE —
+                    # MIRROR of the release notice in
+                    # core/scripts/aspirations.py::_clear_stale_blockers
+                    # (guard-547/guard-2323: port the twin in the same
+                    # change). The strip above makes a goal selectable
+                    # silently, so a hold that stood for an approval lifted
+                    # with no signal to the closer. Print one line per
+                    # released dependent (id, status, intended_agent, and
+                    # whether any block edge remains). What is released is
+                    # unchanged; only the notice is new.
+                    for _rid in [b for b in bb if b in resolved_goal_ids]:
+                        _remain = ("blocked_by remaining: "
+                                   + ", ".join(cleaned)) if cleaned else "no edges remain"
+                        print(f"[daemon] released: {goal.get('id')} "
+                              f"(status {goal.get('status')}, "
+                              f"intended_agent {goal.get('intended_agent') or 'unspecified'}) "
+                              f"was blocked by {_rid} — {_remain}",
+                              file=sys.stderr)
 
 
 def _find_existing_unblock_for(items: List[Dict[str, Any]],
@@ -1713,6 +1734,57 @@ def _gate_log_layer_d(ctx, *, filed_id: str, original_goal_id: str,
         meta_dir=ctx.paths.meta,
         agent_name=ctx.paths.agent_name or None,
     )
+
+
+def _log_gate_verdict(ctx, gate_id: str, verdict: Optional[Dict[str, Any]], goal_id: str,
+                      text: Any = None, fault: Optional[BaseException] = None,
+                      triggered: bool = False) -> None:
+    """One gate-firings row for a defer-family gate's decision (). Never raises.
+
+    `verdict` is what the gate's evaluate() returned, None when the layer's own try failed
+    (`fault` is then the exception). The label comes from what the gate DID, not from the
+    layer that called it (rb-5595): a refusal is block, or override when the caller sent
+    X-Mind-Force-Defer; a failure of the gate's own is fail_open; input it declined to judge
+    (empty text, a malformed goal id, no goal record to read the claim state from) is
+    declined_bad_input; a trigger it matched and allowed (an advisory, a claimed goal under the
+    holder lane, or a verdict the caller flags `triggered` because it only asks the gate about
+    a trigger it already matched) is pass; anything else is noop. The gates stay pure: they do
+    not log."""
+    try:
+        v = verdict if isinstance(verdict, dict) else {}
+        skip = str(v.get("skip_reason") or "")
+        forced = _header_override(ctx, "X-Mind-Force-Defer")
+        gate_error = None
+        if verdict is None or "failed internally" in skip:
+            decision = "fail_open"
+            gate_error = type(fault).__name__ if fault is not None else (skip or "no verdict")
+        elif v.get("refuse"):
+            decision = "override" if forced else "block"
+        elif skip.startswith("defer does not carry"):
+            decision = "noop"
+        elif skip.startswith("goal has a live claimant"):
+            decision = "pass"
+        elif skip and not skip.startswith("no goal record supplied; lane 2"):
+            decision = "declined_bad_input"
+        else:
+            decision = "pass" if (v.get("advisories") or triggered) else "noop"
+        first = ((v.get("artifacts") or [{}])[0].get("token")
+                 or (v.get("bindings") or [{}])[0].get("ref")
+                 or (v.get("phrases") or [None])[0])
+        _gate_log.log(
+            gate_id, decision,
+            caller="daemon:update_goal",
+            trigger_matched=first,
+            payload=text if text is not None else goal_id,
+            override_reason=forced if decision == "override" else None,
+            gate_error=gate_error,
+            extra={"goal_id": goal_id, "skip_reason": skip or None,
+                   "advisories": len(v.get("advisories") or [])},
+            meta_dir=ctx.paths.meta,
+            agent_name=ctx.paths.agent_name or None,
+        )
+    except Exception:
+        pass
 
 
 def _log_defer_date_extraction(ctx, goal_id: str, defer_reason_text: str,
@@ -2205,6 +2277,21 @@ def _run_add_goal_pipeline(ctx, goal: Dict[str, Any], source: str,
     if vo_result["warned"]:
         warnings.append(vo_result["message"])
 
+    # 2d. proving-lane-without-serves-outcome advisory — . The
+    # selector's prove_weight lift keys on LANE MEMBERSHIP, so a goal filed
+    # into an OPEN outcome's proven_by lane with no serves_outcome rides the
+    # proof's lift without serving it. WARN-only: the goal is still filed, and
+    # the selector is untouched (changing live ranking of a mandated lane is
+    # the lane owner's call). Fail-open on an absent/unreadable ledger.
+    pls_result = _proving_lane_serves_eval(
+        goal, asp_id=asp_id, world_dir=ctx.paths.world, source=source,
+        caller="add_goal",
+        agent_name=(ctx.paths.agent_name or None) if ctx is not None else None,
+        meta_dir=(ctx.paths.meta if ctx is not None else None),
+    )
+    if pls_result["warned"]:
+        warnings.append(pls_result["message"])
+
     # === Phase B: mutators (run BEFORE blockers that read these fields) ===
 
     # 3. category-suggest — only when caller didn't pick one or marked
@@ -2659,6 +2746,34 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                 "received_preview": repr(value)[:300],
             }, status=400), None, None
 
+    # intended_agent VOCABULARY REFUSAL on the UPDATE path ().
+    #
+    # gates/intended_agent_vocab.py is wired at the ADD sites only (see
+    # _assert_intended_agent_vocab), so this generic field write stored a quoted
+    # '"foxtrot"' or a misspelled name with rc 0 and the goal routed to nobody
+    # (measured 2026-12-12: , about 50 minutes). Field-scoped twin of the
+    # requires_capability refusal above: the INCOMING VALUE is evaluated as a
+    # one-field goal, never the stored record, so a legacy carrier's status write
+    # never reaches it. Clearing (None / "") stays open: that is the unstick path.
+    # The gate fails open on an unresolvable or either-only roster. CLI twin:
+    # core/scripts/aspirations.py::cmd_update_goal (guard-547).
+    if field == "intended_agent" and value not in (None, ""):
+        try:
+            _ia_verdict = _intended_agent_vocab_eval(
+                {"id": goal_id, "intended_agent": value},
+                meta_dir=(ctx.paths.meta if ctx is not None else None),
+                agent_name=((ctx.paths.agent_name or None) if ctx is not None else None),
+            )
+        except Exception:
+            _ia_verdict = None  # fail OPEN — a gate that cannot run must not block
+        if _ia_verdict and _ia_verdict.get("would_block"):
+            return Response.json({
+                "error": "unknown_intended_agent",
+                "gate": "intended-agent-vocab",
+                "detail": _ia_verdict.get("message") or "",
+                "received_preview": repr(value)[:300],
+            }, status=400), None, None
+
     # user_leg_scope MEMBERSHIP REFUSAL ( / guard-6104). The field is
     # an EXACT-MEMBERSHIP key, not a description field: every consumer tests
     # whole-value membership (`audit-user-to-agent.py::_assess_user_leg` does
@@ -2831,8 +2946,11 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
             except Exception:
                 _own = None
             _sa = _self_eval(goal_id, value, goal_record=_own)
-        except Exception:
+        except Exception as _sa_exc:
             _sa = None  # fail OPEN — a gate that cannot run must not block
+            _log_gate_verdict(ctx, "defer-self-artifact", None, goal_id, value, _sa_exc)
+        else:
+            _log_gate_verdict(ctx, "defer-self-artifact", _sa, goal_id, value)
         if _sa and _sa.get("refuse") and not _header_override(
                 ctx, "X-Mind-Force-Defer"):
             return Response.json({
@@ -2883,8 +3001,11 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
             except Exception:
                 _sh = None
             _shout = _holder_eval(goal_id, value, goal_record=_sh)
-        except Exception:
+        except Exception as _sh_exc:
             _shout = None  # fail OPEN — a gate that cannot run must not block
+            _log_gate_verdict(ctx, "defer-self-holder", None, goal_id, value, _sh_exc)
+        else:
+            _log_gate_verdict(ctx, "defer-self-holder", _shout, goal_id, value)
         if _shout and _shout.get("refuse") and not _header_override(
                 ctx, "X-Mind-Force-Defer"):
             return Response.json({
@@ -2952,16 +3073,58 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
                     if _w in _stored_waits:
                         continue  # already stored as given: this write introduces nothing
                     _wr = _wait_eval(goal_id, _w, goal_record=_wown)
+                    _log_gate_verdict(ctx, "precondition-self-artifact", _wr, goal_id, _w,
+                                      triggered=True)
                     if _wr.get("refuse"):
                         _wait_refusals.append(_wr)
-        except Exception:
+        except Exception as _wait_exc:
             _wait_refusals = []  # fail OPEN — a gate that cannot run must not block
+            _log_gate_verdict(ctx, "precondition-self-artifact", None, goal_id, None, _wait_exc)
         if _wait_refusals and not _header_override(ctx, "X-Mind-Force-Defer"):
             return Response.json({
                 "error": "precondition_self_artifact",
                 "gate": "precondition-self-artifact",
                 "gate_output": _wait_refusals[0],
                 "refused_waits": [r["bindings"][0]["wait"] for r in _wait_refusals],
+            }, status=400), None, None
+
+    # Layer 0f: stored-wait cap (). A verification write that leaves the goal with more LIVE
+    # preconditions (not yet spent, gates.stored_waits) than stored_waits.max_per_goal AND more than it held.
+    # INTRODUCED-ONLY, the shape _paid_probe_introduced uses: a goal already over the cap can still be edited,
+    # shrunk and cleaned, and nothing is evicted to make room. Triggers on the FIELD, reads the stored goal from
+    # the cache as Layer 0e does, and reads neither the config nor the store unless the incoming list is longer
+    # than 1 and then longer than the cap, so a common write costs one len(). goal-precondition-set.py tests the
+    # same thing client-side (a daemon that predates this layer answers 200, rb-3051). No override: a cap one
+    # write can waive is not a cap (rb-12905). A goal the cache cannot read is let through (the in-lock 404 below
+    # is authoritative), and so is any error: a gate that cannot run must not block (guard-142).
+    if field == "verification" and isinstance(value, dict):
+        _wait_cap_verdict = None
+        try:
+            _cap_pcs = value.get("preconditions")
+            if isinstance(_cap_pcs, list) and len(_cap_pcs) > 1:
+                from _config_overlay import merged_config as _merged_cfg
+                _cap = _wait_hygiene.cap_from_config(_merged_cfg("aspirations.yaml"))
+                if _cap is not None and len(_cap_pcs) > _cap:
+                    _cap_own = None
+                    try:
+                        _cap_src = (ctx.query.get("source") or "world").lower()
+                        _cap_found = _find_goal(
+                            _jsonl_cache().get(_resolve_paths(ctx, _cap_src)[0]), goal_id)
+                        if _cap_found is not None:
+                            _cap_own = _cap_found[2]["goals"][_cap_found[1]]
+                    except Exception:
+                        _cap_own = None
+                    if _cap_own is not None:
+                        _wait_cap_verdict = _wait_hygiene.evaluate_cap(
+                            _cap_own.get("verification"), value, _cap,
+                            claimed_at=_cap_own.get("claimed_at"), goal_id=goal_id)
+        except Exception:
+            _wait_cap_verdict = None  # fail OPEN
+        if _wait_cap_verdict is not None and _wait_cap_verdict.get("refuse"):
+            return Response.json({
+                "error": "stored_wait_cap",
+                "gate": "stored-wait-cap",
+                "gate_output": _wait_cap_verdict,
             }, status=400), None, None
 
     # Capability gate fires ONLY on NARRATIVE defer_reason writes. Structured
@@ -3548,6 +3711,30 @@ def _add_goal_once(ctx, marks: Optional[List[Tuple[str, float]]] = None
             "verification must be an object, e.g. {\"outcomes\": [\"<criterion>\"], "
             "\"checks\": [], \"preconditions\": []} — a bare string is not accepted "
             f"(got {type(goal.get('verification')).__name__})")
+
+    # STRUCTURED-FIELD SHAPE CHECK, ADD half (). The update endpoint
+    # refuses a string for a list/object field through _goal_fields.
+    # malformed_structured_error (see _run_update_goal_gates), but a brand-new
+    # goal could be BORN with a bare string for blocked_by (or any sibling
+    # structured field) — the same silent-corruption shape the add half of the
+    # unknown-field gate closes, one type layer down. Measured at HEAD
+    # 2026-12-12: a goal filed with blocked_by=" waiting on X" stored
+    # the string verbatim; the read side wraps the whole string as ONE dependency
+    # id that matches nothing, so the dependency never resolves and nothing says
+    # so. Checked on the CALLER's payload before the pipeline, same seam as the
+    # verification shape check above and the unknown-field gate below.
+    from _goal_fields import GOAL_STRUCTURED_FIELDS as _structured_fields, \
+        malformed_structured_error as _structured_shape_error
+    for _sf in sorted(_structured_fields):
+        if _sf in goal:
+            _sf_err = _structured_shape_error(_sf, goal[_sf])
+            if _sf_err:
+                return Response.json({
+                    "error": "malformed_structured_value",
+                    "gate": "structured-field-shape",
+                    "field": _sf,
+                    "detail": _sf_err,
+                }, status=400)
 
     # UNKNOWN-FIELD GATE, ADD half ( item 3 — selection-stack review
     # 2026-08-21). The update endpoint has refused unknown field names since
@@ -5576,6 +5763,10 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     warnings.extend(_decomposed_dependents.apply(
                         items, _decomp_plan, goal_id, goal["last_modified"]))
                 _clear_stale_blockers_inline(items, {goal_id})
+                # : a terminal status ends the claim too; retire what it crossed first.
+                _retire_note = _retire_spent_waits(goal, goal.get("claimed_at"))
+                if _retire_note:
+                    warnings.append(_retire_note)
                 goal.pop("claimed_by", None)
                 goal.pop("claimed_at", None)
                 # : the session stamp is part of the claim and must
@@ -7198,6 +7389,7 @@ def complete_by(ctx):
 
             asp_idx, goal_idx, asp = result
             goal = asp["goals"][goal_idx]
+            _claimed_at_ending = goal.get("claimed_at")  # : read BEFORE either branch pops it
             goal["completed_by"] = agent
             # Persist the caller's one-line finding ON THE GOAL RECORD. Until
             # 2026-08-16 () it was read into a local and forwarded
@@ -7326,6 +7518,12 @@ def complete_by(ctx):
                 if _cbs:
                     goal["completed_by_sid"] = _cbs
                 goal.pop("claimed_by_sid", None)  # : see release()
+
+            # : the stored waits this close crossed go in the same write as the claim pop,
+            # for a recurring cycle as for a one-shot (a recurring goal carries its waits into the next cycle).
+            _retire_note = _retire_spent_waits(goal, _claimed_at_ending)
+            if _retire_note:
+                warnings.append(_retire_note)
 
             # : both branches above pop the claim triple, so both owe
             # the recency stamp — see the claim() write site for why an
@@ -7599,6 +7797,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
     had_claim = False
     nonholder_warning = None
     budget_retype_note = None
+    retire_note = None
 
     try:
         with file_locks.locked(live_path):
@@ -7712,6 +7911,7 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                     409, "release_refused_live_holder",
                     nonholder_warning + " REFUSED, nothing was written. Pass "
                     "--force-release \"<why>\" only for a genuine hand-off (g-115-8196).")
+            _claimed_at_ending = goal.get("claimed_at")  # : read BEFORE the pop, for the retire below
             goal.pop("claimed_by", None)
             goal.pop("claimed_at", None)
             # : clear the session stamp WITH the claim it belongs to.
@@ -7792,6 +7992,10 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 requested_kind = entry_kind
                 entry_kind, budget_retype_note = _self_budget_release_kind(
                     entry_kind, release_reason)
+                # : a not-due release with no hold on the goal renews nothing and hides it for
+                # 12 h from every box; it is recorded as other, and the note says what to store first.
+                entry_kind, no_hold_note = _no_hold_release_kind(entry_kind, goal)
+                budget_retype_note = budget_retype_note or no_hold_note
                 released_at = datetime.now().isoformat(timespec="seconds")
 
                 # : TYPE THE RELEASE WITH THE RELEASER'S ROLE. A worker's
@@ -7852,6 +8056,67 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
                 if (entry_kind == "not-due" and _defer
                         and not _is_narrative_defer("defer_reason", _defer)):
                     goal["defer_reason_set_at"] = released_at
+
+                # : a not-due release is a measured verdict that the
+                # goal's gate still holds. It never evaluated the goal's OWN
+                # stored waits, so when a wait already passes the release text
+                # is stale, the goal is re-offered at once, the next Body
+                # re-derives the same verdict, and the not-due kind stops being
+                # honoured. MEASURED on  pass 12: released not-due at
+                # 2026-12-11T21:34:13 while pc-370-09-r27-seat-start-or-vwa-
+                # verdict returned rc 0; claimed again at 21:35:23. So evaluate
+                # the goal's verification.preconditions at this exact moment —
+                # command_cache=False, because the whole point is to measure
+                # NOW, not reuse a verdict from before the work — and warn,
+                # naming each wait that already passes. The warning is
+                # non-blocking: the release still happens, because the caller
+                # owns the verdict, and a passing wait is evidence the caller
+                # should act on, not a refusal. Fail-open throughout: an
+                # unevaluable wait is named but not counted as passing.
+                if entry_kind == "not-due":
+                    # : the waits this claim crossed are retired in the
+                    # write below, and a crossed wait passes by construction, so
+                    # only the waits that stay are measured: counting the crossed
+                    # ones would make every re-park of a parked goal warn.
+                    stored_waits = _wait_hygiene.live_entries(
+                        goal.get("verification"), _claimed_at_ending)
+                    if isinstance(stored_waits, list) and stored_waits:
+                        try:
+                            import predicate as _predicate_mod
+                            passing = []
+                            for _w in stored_waits:
+                                try:
+                                    _r = _predicate_mod.evaluate(
+                                        _w, command_cache=False)
+                                except Exception:
+                                    continue  # a broken wait is not a verdict
+                                if _r.passed and getattr(_r, "evaluable", True):
+                                    _wid = _r.predicate_id
+                                    if not isinstance(_wid, str) or not _wid:
+                                        _wid = (_w.get("id") if isinstance(_w, dict)
+                                                 else None) or "wait"
+                                    passing.append((_wid, _r.type))
+                            if passing:
+                                _names = ", ".join(f"{_w} ({_t})"
+                                                   for _w, _t in passing)
+                                budget_retype_note = (budget_retype_note + "; " if
+                                                      budget_retype_note else "") + (
+                                    f"STORED-WAIT WARNING: released not-due, but "
+                                    f"{len(passing)} of {len(stored_waits)} stored "
+                                    f"wait(s) of {goal_id} already PASS at this "
+                                    f"moment: {_names}. The release reason may be "
+                                    f"stale — the wait's gate has opened, so the "
+                                    f"goal may be due now (g-378-18266). Re-check "
+                                    f"the wait before releasing again; if it "
+                                    f"holds, record the measured reason as the "
+                                    f"release --reason, or re-key the wait with "
+                                    f"goal-precondition-set.sh.")
+                        except Exception:
+                            pass  # warning is advisory; never block a release
+
+            # : the stored waits this claim crossed go in the write that drops the claim,
+            # whatever the release kind (a wait stored DURING the claim, before this release, stays).
+            retire_note = _retire_spent_waits(goal, _claimed_at_ending)
 
             # : return in-progress work to the pool. goal-selector.py
             # treats `in-progress` as a SKIP status, so dropping the claim
@@ -7935,9 +8200,51 @@ def release(ctx) -> "Response":  # type: ignore[name-defined]
         except Exception:
             pass
 
-    _warnings = [w for w in (nonholder_warning, budget_retype_note) if w]
+    _warnings = [w for w in (nonholder_warning, budget_retype_note, retire_note) if w]
     return Response.json({"ok": True, "goal": goal, "had_claim": had_claim,
                           "warnings": _warnings or None})
+
+
+def _retire_spent_waits(goal: Dict[str, Any], claimed_at: Any,
+                        now: Optional[datetime] = None) -> Optional[str]:
+    """Retire the stored waits the ending claim has crossed, in the caller's lock ().
+
+    gates.stored_waits holds the rule: a stamped wait stored before the claim began is spent, because
+    the selector withholds a goal whose stored wait is unmet, so the claim was granted only once it
+    held. Called by release(), complete_by() and update_goal()'s terminal-status block, each with the
+    claimed_at it read BEFORE popping the claim. Mutates goal["verification"] and returns the one-line
+    note for its warnings, or None when nothing was retired. No command is run here: a write path
+    cannot evaluate one, and the selector already did.
+
+    DO NO HARM TO THE HOLD. goal_not_due_release_at lifts a not-due release's 12 h hold while a stored
+    wait is anchored at or after that release (g-378-17382). A spent wait can carry such an anchor (a
+    Body stored it after an earlier not-due release), so retiring it could START a hold the goal was
+    not under: a progress release hours later would hide the goal for the rest of the window. When the
+    retire would do that nothing is retired and the note says so; a later release retires them.
+
+    Fail-open (guard-142): a goal this cannot read keeps every wait it had.
+    """
+    import sys  # local-import convention (see _assert_no_prose_drift)
+
+    try:
+        new_v, retired = _wait_hygiene.retire_spent(goal.get("verification"), claimed_at)
+        if not retired:
+            return None
+        when = now or datetime.now()
+        if (reducer_selection_policy.goal_not_due_release_at(goal, when) is None
+                and reducer_selection_policy.goal_not_due_release_at(
+                    dict(goal, verification=new_v), when) is not None):
+            note = ("kept " + str(len(retired)) + " spent stored wait(s) (" + ", ".join(retired)
+                    + "): retiring them would restart the not-due hold of this goal's last release (g-353-13715)")
+        else:
+            goal["verification"] = new_v
+            note = ("retired " + str(len(retired)) + " spent stored wait(s): " + ", ".join(retired)
+                    + " (g-353-13715)")
+        print("[daemon] " + note, file=sys.stderr)
+        return note
+    except Exception as err:  # noqa: BLE001 - fail open, the claim still ends
+        print(f"[daemon] stored-wait retire skipped: {type(err).__name__}: {err}", file=sys.stderr)
+        return None
 
 
 def _recurring_not_due(goal):
@@ -8142,6 +8449,36 @@ def _lane_decline_kind(entry_kind, agent, goal, ctx):
         print(f"[daemon release] WARN: lane-decline retype raised, keeping kind "
               f"{entry_kind}: {type(err).__name__}: {err}", file=sys.stderr)
         return entry_kind
+
+
+def _no_hold_release_kind(entry_kind, goal):
+    """: `not-due` -> `other` when the goal carries no hold at all. Returns (kind, note|None).
+
+    A not-due release says a gate in the world still holds. The release itself keeps the goal out of
+    every walk for 12 h (reducer_selection_policy.latest_not_due_release_at) and renews a structured
+    defer's clock, but when the goal has no stored wait, no blocked_by, no defer, no deferred_until and
+    no fire_when, nothing says WHEN it is due, so the next Body finds the same goal at the end of the
+    12 h and releases it again: g-374-2914 was put back 5 times in 8 days by 5 Bodies on 5 boxes
+    (2026-12-07, relayed in g-378-17847). A recurring goal is exempt: its interval is its gate. `other`
+    skips only the releasing box for 1 h. Fails open (guard-1977): any error keeps the kind as given."""
+    if entry_kind != "not-due":
+        return entry_kind, None
+    try:
+        if goal.get("recurring") or goal.get("blocked_by") or goal.get("defer_reason") \
+                or goal.get("deferred_until") or goal.get("fire_when"):
+            return entry_kind, None
+        verification = goal.get("verification")
+        if isinstance(verification, dict) and verification.get("preconditions"):
+            return entry_kind, None
+    except Exception as err:
+        print(f"[daemon release] WARN: no-hold retype raised, keeping kind "
+              f"{entry_kind}: {type(err).__name__}: {err}", file=sys.stderr)
+        return entry_kind, None
+    return "other", (
+        "release kind not-due was recorded as other: the goal carries no hold (no stored precondition, "
+        "blocked_by, defer_reason, deferred_until or fire_when), so nothing says when it is due and a not-due "
+        "hold would only re-offer it after 12 h. This box skips the goal for 1 h. Store the gate first "
+        "(goal-precondition-set.sh <goal> --entry-stdin, or blocked_by), then release with not-due.")
 
 
 def _self_budget_release_kind(entry_kind, reason):
@@ -9945,6 +10282,46 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                     evidence=lane_pin_result.get("evidence"),
                     justification=lane_pin_result["override"],
                     category=goal.get("category"), title=goal.get("title"))
+
+            # INDEPENDENT-READ GATE () — refuses an ALPHA claim on a
+            # goal tagged 'independent-read'. A tagged goal is an independent,
+            # NON-AUTHOR read; the author lane claiming its own read is not
+            # independent, so the claim is refused HERE, at claim time, keyed on
+            # the marker (the tag) and the one identity the rule names (alpha).
+            # This is deliberately NOT the generic intended_agent refusal below:
+            # _routes_away_from returns False for an unset / 'either' / self /
+            # off-roster intended_agent, so it cannot catch an independent-read
+            # goal left open to every agent. The gate reads the TAG, not title
+            # wording (title wording is a strict subset of the tagged set).
+            #
+            # FAIL-OPEN at every path inside the gate (guard-142): non-alpha
+            # agent, untagged goal, missing tags field, non-dict goal, or any
+            # exception all allow. It refuses ONLY on alpha + the tag.
+            # THE CALL SITE FAILS OPEN TOO, not just evaluate()'s body — the
+            # same reasoning the lane-pin gate above records (guard-142):
+            # arguments are built BEFORE the gate is entered, so anything raised
+            # while assembling them escapes the gate's own bare-except and would
+            # 500 the claim — a broken gate wedging the fleet, the one thing
+            # requirement (3) forbids. Loud on the way out (guard-1977).
+            try:
+                independent_read_result = _independent_read_eval(
+                    agent_name, goal,
+                    meta_dir=getattr(ctx.paths, "meta", None),
+                )
+            except Exception as _ir_err:
+                import sys
+                print(f"[daemon claim] WARN: independent-read gate raised, "
+                      f"allowing claim of {goal_id} by {agent_name}: "
+                      f"{type(_ir_err).__name__}: {_ir_err}", file=sys.stderr)
+                independent_read_result = {}
+            if independent_read_result.get("would_block"):
+                return Response.error(400, "independent_read_refused",
+                                      independent_read_result.get("reason")
+                                      or f"Goal {goal_id} is tagged "
+                                         f"'independent-read' and '{agent_name}' "
+                                         f"is the author lane; the claim is "
+                                         f"refused — an independent read must "
+                                         f"come from a non-author agent.")
 
             intended = goal.get("intended_agent")
             if _routes_away_from(intended, agent_name):
