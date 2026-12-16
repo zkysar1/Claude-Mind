@@ -27,6 +27,14 @@ every tree node, 3,825 documents per call. The tree-index and tree-node parses o
 call took 3.62-5.42 s pure-Python against 0.55-1.03 s through libyaml (alternating
 runs, one box, 2026-11-11), and the two scanners built identical objects for all 3,823
 front matters and both whole files.
+
+g-306-718 moved the config overlay and the goal picker's two own config loaders:
+_config_overlay.merged_config, load_handoff_config and
+load_critical_blocker_surface_config. Importing the picker parsed the 236 KB
+core/config/aspirations.yaml 17 times, fifteen through the overlay and two direct:
+12.5 s of a 14.3 s import with every parse timed (one box, 2026-12-16), 0.42 s a
+parse pure-Python against 0.02 s through libyaml, and the two scanners built
+identical objects for all 34 files under core/config.
 """
 
 from __future__ import annotations
@@ -52,6 +60,7 @@ for _p in (REPO_ROOT, CORE_SCRIPTS):
 
 os.environ.setdefault("MIND_AGENT", "echo")
 
+import _config_overlay  # noqa: E402
 import _yaml_load  # noqa: E402
 import wm  # noqa: E402
 from gates import aspiration_supply, capability, category_suggest, goal_duplication, intake_route  # noqa: E402
@@ -460,7 +469,15 @@ def _trajectory_tree_attribution(w, v, mp):
     return aspiration_trajectory.build_tree_attribution_map(w / "knowledge" / "tree") == {"g-1-1": 1}
 
 
+def _config_overlay_merged(w, v, mp):
+    """This world has no overrides file, so merged_config parses the config alone."""
+    mp.setattr(_config_overlay, "CONFIG_DIR", w / "core" / "config")
+    mp.setattr(_config_overlay, "META_DIR", w / "meta")
+    return _config_overlay.merged_config("aspirations.yaml")["idle_supply"] == {"note": v}
+
+
 READERS = {
+    "_config_overlay.merged_config": _config_overlay_merged,
     "goal_duplication._check_recent_completions": _recent_completions,
     "goal_duplication._check_partner_in_flight": _partner_in_flight,
     "goal_duplication._self_completed_ids": _self_completed_ids,
@@ -536,3 +553,40 @@ def test_the_working_memory_twins_bind_their_loader_at_import(drop_libyaml):
     assert out.returncode == 0, out.stderr[-2000:]
     expected = "SafeLoader" if drop_libyaml or not LIBYAML else "CSafeLoader"
     assert out.stdout.split()[-2:] == [expected, expected]
+
+
+@needs_libyaml
+def test_the_config_overlay_parses_its_overrides_file_through_libyaml_too(tmp_path, monkeypatch):
+    world = _world(tmp_path, "plain value")
+    _write(world / "meta" / "config-overrides.yaml",
+           {"overrides": {"aspirations.recurring.streak_mult": {"value": 9.5}}})
+    monkeypatch.setattr(_config_overlay, "CONFIG_DIR", world / "core" / "config")
+    monkeypatch.setattr(_config_overlay, "META_DIR", world / "meta")
+    seen = _spy(monkeypatch)
+    merged = _config_overlay.merged_config("aspirations.yaml")
+    assert [loader.__name__ for loader in seen] == ["CSafeLoader", "CSafeLoader"]
+    assert merged["recurring"]["streak_mult"] == 9.5
+
+
+@needs_libyaml
+def test_the_goal_picker_parses_its_config_through_libyaml_at_import(monkeypatch):
+    """Every parse of core/config/aspirations.yaml during a fresh import of the goal
+    picker, whichever loader makes it. One added on yaml.safe_load shows here: 17 of
+    them were 12.5 s of the picker's 14.3 s start (the module docstring has the read)."""
+    config_text = (CORE_SCRIPTS.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8")
+    loaders = []
+    real = yaml.load
+
+    def load(stream, Loader):
+        if hasattr(stream, "read"):
+            stream = stream.read()
+        text = stream.decode("utf-8", "replace") if isinstance(stream, bytes) else stream
+        if text.replace("\r\n", "\n") == config_text:
+            loaders.append(Loader.__name__)
+        return real(stream, Loader)
+
+    monkeypatch.setattr(yaml, "load", load)
+    spec = importlib.util.spec_from_file_location(
+        "goal_selector_fresh_import", CORE_SCRIPTS / "goal-selector.py")
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    assert loaders and set(loaders) == {"CSafeLoader"}, loaders

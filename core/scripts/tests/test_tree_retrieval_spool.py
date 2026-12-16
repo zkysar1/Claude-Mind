@@ -336,6 +336,20 @@ def test_a_stamp_dated_in_the_future_does_not_wedge_the_drain(tmp_path):
     assert _counts(p)["a"] == 2
 
 
+def test_the_future_stamp_bound_tolerates_clock_rounding_but_not_a_clock_fault(tmp_path):
+    # . `now` is passed in and measured from the stamp's own mtime, so
+    # these pin the bound itself and never depend on the wall clock.
+    p = _index(tmp_path, {"a": {"retrieval_count": 0}})
+    _spool(p, "a")
+    assert trs.flush_into_index(p)["status"] == "flushed"
+    _spool(p, "a")
+    written = trs.stamp_path(p).stat().st_mtime
+    assert trs.flush_into_index(p, now=written)["status"] == "deferred"
+    assert trs.flush_into_index(p, now=written - 0.5)["status"] == "deferred"
+    assert trs.flush_into_index(p, now=written - 5)["status"] == "flushed"
+    assert _counts(p)["a"] == 2
+
+
 def test_force_drains_inside_the_interval(tmp_path):
     p = _index(tmp_path, {"a": {"retrieval_count": 0}})
     _spool(p, "a")

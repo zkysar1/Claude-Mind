@@ -36,7 +36,16 @@ if source "${BASH_SOURCE[0]%/*}/_hook_payload.sh" 2>/dev/null && hook_payload_tr
     fi
     _in_scope_hint "$HP_FP" || exit 0
 fi
-source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
+# _paths.sh is loaded before this hook knows whose session it is: MIND_AGENT is not injected in Read hooks, and the binding is read
+# further down, from the session id. With two or more agents on the box _paths.sh then takes the first agent's conf and says so on
+# stderr. This hook's stderr is not unread: on a block (exit 2) it is the text the reader is shown, so every refused read opened
+# with a warning about a hook miss that had not happened (, ). What _paths.sh says is dropped here. A session
+# no agent is bound to is still told: context-reads.py is then started with no agent, and its own loader prints the same notice.
+# NOT CHANGED: context-reads.py is still handed the world and meta paths _paths.sh took from that first conf (MIND_WORLD,
+# MIND_META), which matters only where the agents' confs differ (). Reading the binding first would end that too; it
+# is not free where the payload front-end above does not answer, which is every Windows payload: one more process on each ranged
+# read, 194 ms of an 807 ms call (measured 2026-12-14).
+source "$(cd "$(dirname "$0")" && pwd)/_paths.sh" 2>/dev/null
 
 # Extract file_path, session_id, and detect partial read parameters
 if [ "$_hp_ok" = 1 ]; then

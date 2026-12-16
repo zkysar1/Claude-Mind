@@ -14,6 +14,9 @@ survive BOTH git's option parser and argparse's.
 Plus, since g-115-14746: the identifier's own DEFINITION must not read as a call (a
 symbol that is only defined is LATENT), no definition rule may be wide enough to
 swallow a real call (the positive controls), and JS/TS test files are tests.
+
+Plus, since g-378-17922: a type keyword (class, interface, enum, struct, trait) is a definition only with a tail that
+opens its body or header, because 'struct stat st;' USES the type and must not read as its definition.
 """
 
 from __future__ import annotations
@@ -249,6 +252,20 @@ DEFINITION_LINES = [
     ("src/lib.rs", "pub fn frobnicate(x: u32) -> u32 {", "frobnicate"),
     ("src/lib.go", "func frobnicate(x int) int {", "frobnicate"),
     ("src/lib.kt", "fun frobnicate(x: Int): Int {", "frobnicate"),
+    # a type keyword defines the name only with a tail that opens its body or header ()
+    ("src/Svc.java", "public class Widget extends Base {", "Widget"),
+    ("src/Svc.java", "class Widget implements Runnable", "Widget"),
+    ("src/api.ts", "export interface Widget<T> {", "Widget"),
+    ("src/api.ts", "interface Widget extends Base {", "Widget"),
+    ("src/a.c", "struct frobnicate {", "frobnicate"),
+    ("src/a.c", "enum frobnicate {", "frobnicate"),
+    ("src/a.cpp", "struct frobnicate : Base {", "frobnicate"),
+    ("src/a.cpp", "class frobnicate: public Base", "frobnicate"),
+    ("src/lib.rs", "pub trait Widget: Send {", "Widget"),
+    ("src/lib.rs", "pub struct Widget(u32);", "Widget"),
+    ("lib/util.py", "class Widget(Base):", "Widget"),
+    ("src/lib.kt", "enum class Widget {", "Widget"),
+    ("src/lib.swift", "enum Widget: Int {", "Widget"),
 ]
 
 
@@ -294,6 +311,21 @@ CALL_LINES = [
     # a longer or prefixed name is not the identifier's definition
     ("lib/util.py", "def frobnicate_all(x):", "frobnicate"),
     ("lib/util.py", "def my_frobnicate(x):", "frobnicate"),
+    # a type keyword before the name is a USE of the type unless a body or header tail follows ()
+    ("src/a.c", "    struct stat st;", "stat"),
+    ("src/a.c", "    struct frobnicate st;", "frobnicate"),
+    ("src/a.c", "    static struct frobnicate cache[8];", "frobnicate"),
+    ("src/a.c", "    const struct frobnicate *p = get();", "frobnicate"),
+    ("src/a.c", "    return sizeof(struct frobnicate);", "frobnicate"),
+    ("src/a.c", "    enum frobnicate mode = MODE_A;", "frobnicate"),
+    ("src/a.c", "typedef struct frobnicate frobnicate_t;", "frobnicate"),
+    # a space before '(' is a function pointer's declarator, not a base list or a constructor
+    ("src/a.c", "    struct frobnicate (*cb)(int);", "frobnicate"),
+    # a wrapped return type: the body is on another line, and this line alone is as often a use as a definition
+    ("src/a.c", "static struct frobnicate", "frobnicate"),
+    ("src/a.cpp", "    class frobnicate *w = nullptr;", "frobnicate"),
+    # the name is a scope here; what this line defines is Inner
+    ("src/a.cpp", "struct frobnicate::Inner {", "frobnicate"),
 ]
 
 
@@ -309,6 +341,9 @@ UNRECOGNISED_DEFINITION_SHAPES = [
     ("core/scripts/x.sh", "frobnicate() {", "frobnicate"),
     ("src/Svc.java", "    boolean frobnicate(String s) {", "frobnicate"),
     ("src/svc.ts", "  async frobnicate(x: string) {", "frobnicate"),
+    # a type keyword with no tail on its line: the body may open on the next line, which a line-local rule cannot see
+    ("src/Svc.cs", "public class Widget", "Widget"),
+    ("src/lib.rs", "struct Widget;", "Widget"),
 ]
 
 
@@ -439,3 +474,15 @@ def test_one_real_call_makes_the_same_repo_live_from_the_cli(tmp_path, capsys):
     assert out["live_calls"] == 1
     assert out["counts_by_shape"] == {"declaration": 3, "test": 2, "live": 1}
     assert [h["path"] for h in out["hits"] if h["shape"] == "live"] == ["src/use.ts"]
+
+
+def test_a_struct_that_is_only_used_as_a_type_reads_live_from_the_cli(tmp_path, capsys):
+    """The measured defect (): 'struct stat st;' read as the definition of 'stat', so a symbol used only
+    that way read LATENT instead of LIVE."""
+    repo = _named_repo(tmp_path, "type-use", {"src/a.c": "int f(void) {\n    struct stat st;\n    return 0;\n}\n"})
+
+    rc = csc.main(["stat", "--repo", str(repo), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["verdict"] == "LIVE"
+    assert out["live_calls"] == 1 and out["counts_by_shape"] == {"live": 1}

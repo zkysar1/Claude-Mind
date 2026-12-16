@@ -28,19 +28,28 @@ before doing anything.
 A child whose entry declares ``min_interval_s`` is not started when the same session started it for the
 same tool event less than that many seconds ago (throttled): for a recorder whose answer is always silent.
 
+A child whose entry declares ``silent_when`` is not started when that named check says its own launcher would
+exit 0 in silence for this call (passes_in_silence, hook_silent.py): the launcher's first lines, read in this
+process instead of in a new one.
+
+A child whose entry names an ``in_process`` answerer is asked about here first (child_result, hook_inprocess.py). Where the entry's
+``answers_on`` names this kind of box, that answer is the child's and no process starts; elsewhere the child runs as ever and the two
+answers are compared.
+
 Usage (from settings.json): bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre|post
         py -3 core/scripts/hook_dispatch.py explain pre|post TOOL_NAME   # which children would run
 Contract, design, known gaps: core/config/conventions/hook-dispatcher.md
 """
 
-import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
+
+# hashlib and subprocess are imported by the functions that use them: a call that starts no child and stamps no
+# throttle window pays for neither.
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -102,6 +111,8 @@ def detect_semantics(environ, override=None):
 def _kill_tree(proc):
     try:
         if os.name == "nt":
+            import subprocess
+
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
         else:
             import signal
@@ -116,6 +127,8 @@ def _kill_tree(proc):
 
 def run_child(command, project_dir, payload, timeout, env):
     """Run one child command with ``payload`` on stdin; never raises."""
+    import subprocess
+
     res = ChildResult(command, timeout)
     try:
         argv = hook_registry.command_argv(command, project_dir)
@@ -147,6 +160,31 @@ def run_child(command, project_dir, payload, timeout, env):
     finally:
         if proc in _LIVE:
             _LIVE.remove(proc)
+    return res
+
+
+def child_result(spec, payload_bytes, project_dir, env, timeout, semantics, notes):
+    """What one child contributes: the answer worked out in this process when its entry names an answerer whose word is used on this
+    kind of box, else what the started child says. A child whose answerer declines, fails or overruns is started, and so is one that
+    is only compared. Never raises; what went wrong here is appended to ``notes``."""
+    ask = None
+    if isinstance(spec, dict) and spec.get("in_process"):
+        try:
+            import hook_inprocess  # only a call that selects such a child pays for the import
+
+            ask = hook_inprocess.Ask(spec, payload_bytes, project_dir, env, semantics, notes)
+        except Exception as exc:  # noqa: BLE001 -- a failure to answer here starts the child
+            notes.append({"command": spec["command"], "kind": "in-process-failed", "detail": type(exc).__name__})
+    if ask is not None and ask.answers:
+        res = ChildResult(spec["command"], timeout)
+        res.code, res.stdout = 0, ask.take(notes)
+        return res
+    res = run_child(spec["command"], project_dir, payload_bytes, timeout, env)
+    if ask is not None:
+        try:
+            ask.compare(res, notes)
+        except Exception as exc:  # noqa: BLE001 -- the comparison is evidence; the child's answer stands
+            notes.append({"command": spec["command"], "kind": "in-process-failed", "detail": "compare: %s" % type(exc).__name__})
     return res
 
 
@@ -238,8 +276,10 @@ def run_sequential(event, payload, payload_bytes, children, project_dir, env, de
     for spec in children:
         if not hook_registry.can_fire(spec, payload_bytes):  # judged on what THIS child would read: an earlier rewrite included
             continue
+        if passes_in_silence(spec, payload_bytes, project_dir, env):  # the same payload: its launcher would exit 0 in silence
+            continue
         timeout = float(spec["timeout"] if spec["timeout"] else default_timeout)
-        res = run_child(spec["command"], project_dir, payload_bytes, timeout, env)
+        res = child_result(spec, payload_bytes, project_dir, env, timeout, "sequential", anomalies)
         if res.spawn_error is not None or res.timed_out:
             anomalies.append({"command": spec["command"], "kind": "timeout" if res.timed_out else "spawn",
                               "detail": res.spawn_error or "%ss" % timeout})
@@ -461,12 +501,14 @@ def encode_parallel(event, merged):
 
 
 def run_parallel(event, payload_bytes, children, project_dir, env, default_timeout, tool_name=None):
-    children = [spec for spec in children if hook_registry.can_fire(spec, payload_bytes, tool_name=tool_name)]  # every child reads the original payload
+    children = [spec for spec in children if hook_registry.can_fire(spec, payload_bytes, tool_name=tool_name)
+                and not passes_in_silence(spec, payload_bytes, project_dir, env)]  # every child reads the original payload
     results = [None] * len(children)
+    anomalies = []
 
     def work(i, spec):
         timeout = float(spec["timeout"] if spec["timeout"] else default_timeout)
-        results[i] = run_child(spec["command"], project_dir, payload_bytes, timeout, env)
+        results[i] = child_result(spec, payload_bytes, project_dir, env, timeout, "parallel", anomalies)
 
     threads = [threading.Thread(target=work, args=(i, spec), daemon=True) for i, spec in enumerate(children)]
     for t in threads:
@@ -474,7 +516,6 @@ def run_parallel(event, payload_bytes, children, project_dir, env, default_timeo
     for t in threads:
         t.join()
     parts = [parallel_child(res, event) for res in results]
-    anomalies = []
     for res, part in zip(results, parts):
         if res.spawn_error is not None or res.timed_out:
             anomalies.append({"command": res.command, "kind": "timeout" if res.timed_out else "spawn",
@@ -500,11 +541,25 @@ THROTTLE_KEEP_S = 86400.0  # a stamp no call has touched for a day is removed wh
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
 
+def passes_in_silence(spec, payload_bytes, project_dir, env):
+    """True when the child's entry names a ``silent_when`` check and that check says the child's own launcher would exit 0
+    with no output for this call, read from the payload and the environment the child would be handed. hook_silent is
+    imported only by a call that selects such a child. Anything that cannot be decided, an error included, says False:
+    the child runs."""
+    if not isinstance(spec, dict) or not spec.get("silent_when"):
+        return False
+    try:
+        import hook_silent  # only a call that selects such a child pays for the import
+        return hook_silent.passes_in_silence(spec, payload_bytes, project_dir, env) is True
+    except Exception:  # noqa: BLE001 -- a failure to decide runs the child
+        return False
+
+
 def throttle_window(spec):
     """A child's ``min_interval_s`` in seconds, or None when there is none to apply: absent, not a positive finite number,
-    or set on a child that declares needles or path needles. Only a recorder whose answer is always silent may be left out
+    or set on a child that declares needles, path needles or a ``silent_when`` check. Only a recorder whose answer is always silent may be left out
     by the clock; a gate is judged on every call, so the key is ignored there and the child runs."""
-    if not isinstance(spec, dict) or "needles" in spec or "path_needles" in spec:
+    if not isinstance(spec, dict) or "needles" in spec or "path_needles" in spec or "silent_when" in spec:
         return None
     value = spec.get("min_interval_s")
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < float("inf"):
@@ -544,6 +599,8 @@ def throttled(spec, event, payload, project_dir, now=None):
         if not os.path.isdir(logs):
             return False
         folder = os.path.join(logs, "hook-throttle")
+        import hashlib
+
         script = re.sub(r"[^A-Za-z0-9_.-]", "_", _script_name(spec["command"]))[:60]
         digest = hashlib.sha1(spec["command"].encode("utf-8")).hexdigest()[:10]
         stamp = os.path.join(folder, "%s.%s.%s.%s" % (sid, event, script, digest))
@@ -567,10 +624,32 @@ def throttled(spec, event, payload, project_dir, now=None):
 # --------------------------------------------------------------------------- orchestration
 
 
+def _rule_read(tool_name, payload, project_dir):
+    """The rule a Read call opened: the file name without `.md` when its path is <project dir>/.claude/rules/<name>.md, else None.
+    The tool's ledger entry says a call was a Read and not which file it opened, and a rule the harness loads into the context is
+    no tool call at all, so this counts the explicit Reads and nothing else. Only the project's own rules count (a product repo has
+    rule files of its own, and the same name there is another rule), and only a plain lower-case name, because it becomes a file name."""
+    tool_input = payload.get("tool_input")
+    path = tool_input.get("file_path") if tool_name == "Read" and isinstance(tool_input, dict) else None
+    if not isinstance(path, str) or not path:
+        return None
+    cwd = payload.get("cwd")
+    if not os.path.isabs(path) and isinstance(cwd, str) and cwd:
+        path = os.path.join(cwd, path)
+    folder, base = os.path.split(os.path.normpath(path))
+    if os.path.normcase(folder) != os.path.normcase(os.path.normpath(os.path.join(project_dir, ".claude", "rules"))):
+        return None
+    name, ext = os.path.splitext(os.path.normcase(base))
+    if ext != ".md" or not 0 < len(name) <= 80 or not name[0].isalnum():
+        return None
+    return name if all(c.isascii() and (c.islower() or c.isdigit() or c in "-_") for c in name) else None
+
+
 def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launched=None):
     """(exit code, stdout bytes, stderr bytes, anomalies) for one tool call. When `launched` is a dict it receives
-    `tool` (the call's tool name) and `n` (how many children the call started) once the call has a tool name:
-    what _note writes into the launch ledger. A call without one leaves it empty and counts nowhere."""
+    `tool` (the call's tool name) and `n` (how many children the call started) once the call has a tool name, and `rule`
+    (the rule file's name) when this is the post call of a Read of one of the project's rule files (_rule_read): what _note
+    writes into the launch ledger. A call without a tool name leaves it empty and counts nowhere."""
     event = EVENT_OF[event_key]
     try:
         payload = json.loads(payload_bytes)
@@ -579,8 +658,12 @@ def dispatch(event_key, payload_bytes, registry, environ, semantics=None, launch
     tool_name = payload.get("tool_name") if isinstance(payload, dict) else None
     if not isinstance(tool_name, str):
         return 0, b"", b"", [{"command": "*", "kind": "payload-without-tool-name", "detail": ""}]
+    project_dir = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
     if launched is not None:
         launched["tool"], launched["n"] = tool_name, 0
+        rule = _rule_read(tool_name, payload, project_dir) if event_key == "post" else None
+        if rule:
+            launched["rule"] = rule
     semantics = semantics or detect_semantics(environ)
     children = hook_registry.select_children(registry, event, tool_name, aliases=(semantics == "sequential"))
     project_dir = environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(os.path.dirname(_HERE))
@@ -629,7 +712,9 @@ def _count_launch(logs, event_key, tool, n):
     """The launch ledger: one byte appended to core/logs/hook-launches/<day>/<event>.<n>.<tool>. The file name is the key
     and its size is the count, so `ls -l` reads it and nothing parses a line: the size is how many calls of that event
     and tool started n children. The anomaly log names the children that gave no verdict and says nothing of the ones
-    that did, so this is the only record of how many started (g-115-13874). A tool name is cut to a safe file name."""
+    that did, so this is the only record of how many started (g-115-13874). A tool name is cut to a safe file name.
+    Two more shapes share the ledger and the day folder: `<Event>.1.<script>`, one byte per firing of a session-level hook script,
+    written from bash by _hook_launch_count.sh, and `rule.1.<name>`, one byte per Read of a rule file (_rule_read), written here."""
     name = "".join(c if c.isascii() and (c.isalnum() or c in "_-") else "_" for c in tool)[:80] or "_"
     folder = os.path.join(logs, "hook-launches", time.strftime("%Y-%m-%d"))
     path = os.path.join(folder, "%s.%d.%s" % (event_key, n, name))
@@ -660,7 +745,42 @@ def _note(environ, event_key, anomalies, launched=None):
                                              sid=environ.get("MIND_SID"), pid=os.getpid())) + "\n")
         if launched and "tool" in launched:  # last, so a ledger that cannot be written never costs a row
             _count_launch(logs, event_key, launched["tool"], launched["n"])
+            if launched.get("rule"):  # a Read of a rule file: an entry of its own beside the tool's, which stays as it was
+                _count_launch(logs, "rule", launched["rule"], 1)
     except Exception:  # noqa: BLE001
+        pass
+
+
+PYTHON_NOTE = "hook-dispatcher-python"  # in core/logs: "<epoch seconds>\t<absolute interpreter path>\n", read by hook-dispatcher.sh
+
+
+def _write_python_note(logs, exe, now):
+    """Write the note into ``logs`` and say True. False, and no note, for a path hook-dispatcher.sh would refuse (not a
+    drive path, or one holding a tab or a line end) and for a folder that is not there."""
+    exe = (exe or "").replace("\\", "/")
+    if not (exe[:1].isalpha() and exe[1:3] == ":/" and len(exe) > 3) or any(c in exe for c in "\t\r\n") or not os.path.isdir(logs):
+        return False
+    path = os.path.join(logs, PYTHON_NOTE)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("%d\t%s\n" % (int(now), exe))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return True
+
+
+def note_interpreter():
+    """Note the time and this interpreter's absolute path in core/logs/hook-dispatcher-python, where hook-dispatcher.sh
+    reads them and starts that interpreter itself instead of through the ``py`` launcher. Only a start that came through
+    the launcher calls this (hook-dispatch-entry.py, which hook-dispatcher.sh tells to on Windows alone), so the path is
+    resolved afresh once the note is a day old. Best effort and silent: with no note the launcher runs, as it did before
+    there was one."""
+    try:
+        _write_python_note(os.path.join(os.path.dirname(_HERE), "logs"), sys.executable, time.time())
+    except Exception:  # noqa: BLE001 -- a note that cannot be written costs the launcher hop and nothing else
         pass
 
 

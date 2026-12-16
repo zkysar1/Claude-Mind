@@ -63,5 +63,6 @@ def test_meta_set_and_wm_set_surface_the_ack():
     assert meta.count('RESP="$(rt_call POST /v1/meta/yaml/set') == 2
     assert 'WM_SET_RESP="$(rt_call POST /v1/wm/set' in wm
     for s in (meta, wm):
-        r = subprocess.run([BASH, "-n", "/dev/stdin"], input=s, capture_output=True, text=True)
+        # Bytes on stdin: Git Bash has no /dev/stdin, and text=True would send CRLF on Windows.
+        r = subprocess.run([BASH, "-n"], input=s.encode("utf-8"), capture_output=True)
         assert r.returncode == 0, r.stderr

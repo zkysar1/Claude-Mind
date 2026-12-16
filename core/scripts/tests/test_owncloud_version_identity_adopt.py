@@ -111,7 +111,7 @@ def cloud(monkeypatch, tmp_path):
             env_id=ENV_ID, bucket=BUCKET, lock_table=LOCKS,
             sessions_table=SESSIONS, root_map=[(world, "world")],
             machine_id="m1", region=REGION, s3=s3, ddb=ddb)
-        yield {"s3": s3, "be": be, "world": world}
+        yield {"s3": s3, "ddb": ddb, "be": be, "world": world}
 
 
 def _wedge(cloud, rel=STAMP, local=V2):

@@ -112,8 +112,9 @@ Write strategies to extracted-strategies.md (resolve path via world-cat.sh first
      # ── Compile strategy into tree node (wiki integration) ────────
      # Strategies in flat files are rarely consulted. The tree is the wiki.
      # Write the strategy as a Decision Rule in the relevant tree node.
-     strategy_node = bash core/scripts/tree-find-node.sh --text "{strategy condition category or domain}" --leaf-only --top 1
-     IF strategy_node found AND strategy_node.score > 0.3:
+     found = bash core/scripts/category-resolve.sh --label "{strategy condition category}"
+     IF found.answer == "node":   # else the strategy stays in the flat file: never text-match the label
+         strategy_node = {key: found.tree_node, file: found.file}
          Read strategy_node.file
          # Append to "## Decision Rules" section (create if missing):
          #   - IF {strategy.condition} THEN {strategy.action} — source: pattern-extraction, confidence: {strategy.confidence}, sample: {strategy.sample_size}
@@ -160,8 +161,9 @@ IF len(enabling_experiences) >= 2:
     Write to extracted-strategies.md (resolve path via world-cat.sh first)
 
     # ── Compile enabling strategy into tree node (wiki integration) ────────
-    strategy_node = bash core/scripts/tree-find-node.sh --text "{enabling_strategy condition category or domain}" --leaf-only --top 1
-    IF strategy_node found AND strategy_node.score > 0.3:
+    found = bash core/scripts/category-resolve.sh --label "{enabling_strategy condition category}"
+    IF found.answer == "node":   # else the strategy stays in the flat file: never text-match the label
+        strategy_node = {key: found.tree_node, file: found.file}
         Read strategy_node.file
         # Append to "## Decision Rules" section (create if missing):
         #   - IF {enabling_strategy.condition} THEN {enabling_strategy.action} — source: pattern-extraction (enabling), confidence: {enabling_strategy.confidence}, sample: {enabling_strategy.sample_size}

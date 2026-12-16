@@ -358,10 +358,12 @@ def test_release_call_as_written_is_accepted(monkeypatch):
 
     bcr = _load("body_claims_release_wiring", "body-claims-release.py")
     seen = {}
-    monkeypatch.setattr(bcr, "release_all", lambda agent, sid, dry_run=False:
-                        seen.update(agent=agent, sid=sid) or {"verdict": "nothing-held"})
+    monkeypatch.setattr(bcr, "release_all",
+                        lambda agent, sid, dry_run=False, standing_only=False:
+                        seen.update(agent=agent, sid=sid, standing_only=standing_only)
+                        or {"verdict": "nothing-held"})
     assert bcr.main(argv) == 0, f"body-claims-release rejects the skill's own call: {argv}"
-    assert seen == {"agent": "alpha", "sid": SID_WORKER}
+    assert seen == {"agent": "alpha", "sid": SID_WORKER, "standing_only": False}
 
 
 def test_summary_call_as_written_is_accepted_and_writes(tmp_path, monkeypatch):

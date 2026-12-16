@@ -62,6 +62,12 @@ _OWNCLOUD_SYNC_DEFAULT_INTERVAL = 120
 # Override via OWNCLOUD_PULL_EVERY_N; 0 disables the pull half.
 _OWNCLOUD_PULL_DEFAULT_EVERY_N = 5
 
+# Every Nth push sweep asks each file for its mtime; the passes between take "unchanged" from the folder listings
+# (owncloud_sync._walk). On a Windows box whose store holds 239k files a pass that asks every file cost 99 s of CPU, so
+# the sweep thread ran without pause (measured 2026-12-15). A listing there can lag a file its writer still holds open:
+# N passes bound how long such a change can wait. Override via OWNCLOUD_EXACT_EVERY_N; 1 makes every pass ask every file.
+_OWNCLOUD_EXACT_EVERY_N = 5
+
 # : the sweep cadence is jittered, and a box with no agent session parks.
 # Every wait is the interval times a uniform draw in [1 - J, 1 + J]; the first sweep
 # waits a random extra offset and the pull counter starts at a random phase. Without
@@ -136,6 +142,9 @@ _N3_ALLOWED_EXACT = frozenset({
     # carries no additional exposure. Found while fixing the sibling defect on the
     # sync-pause control; test_owncloud_sync_controls.py now pins read⇔loadable.
     "OWNCLOUD_PULL_EVERY_N",
+    # OWNCLOUD_EXACT_EVERY_N is READ at _start_owncloud_sync_thread (every Nth push sweep asks each
+    # file; 1 turns the listing passes off): the same kind of cadence integer as the two above.
+    "OWNCLOUD_EXACT_EVERY_N",
     # : OWNCLOUD_SWEEP_OWNER=off is the kill switch of the per-root sweep
     # owner gate (core/scripts/owncloud_sweep_owner.py); unset keeps the gate ON. It is
     # READ in _start_owncloud_sync_thread, so it is listed here for the read⇔loadable
@@ -624,6 +633,11 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
     except ValueError:
         pull_every = _OWNCLOUD_PULL_DEFAULT_EVERY_N
     pull_every = max(0, pull_every)  # 0 disables the pull half
+    try:
+        exact_every = int(os.environ.get("OWNCLOUD_EXACT_EVERY_N", str(_OWNCLOUD_EXACT_EVERY_N)))
+    except ValueError:
+        exact_every = _OWNCLOUD_EXACT_EVERY_N
+    exact_every = max(1, exact_every)  # 1 or less: every pass asks every file
     # : one sweeper per governed root per box. OWNCLOUD_SWEEP_OWNER=off restores
     # the pre-gate behavior (this daemon sweeps every root); read once here, like the interval.
     sweep_owner_flag = os.environ.get("OWNCLOUD_SWEEP_OWNER", "")
@@ -707,6 +721,7 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
         # A random phase for the pull counter: the first pull falls on cycle 1..pull_every,
         # so daemons restarted together do not all scan the store on the same cycle.
         cycle = rng.randrange(pull_every) if pull_every else 0
+        swept = 0  # passes done; the first and every exact_every-th after it ask every file
         parked = False
         while not shutdown.is_set():
             # : no agent session on this box, so nothing reads its mirror: run no
@@ -723,13 +738,16 @@ def _start_owncloud_sync_thread(project_root: Path, shutdown: "threading.Event")
             if parked:
                 parked = False
                 cycle = pull_every - 1 if pull_every else 0  # pull first: the mirror is as old as the park
+                swept = 0
                 print("[owncloud-sync] resumed: an agent session dir appeared", file=sys.stderr)
             t0 = time.monotonic()
             try:
                 stats = owncloud_sync.sweep(
                     get_backend(), only_root=None, dry_run=False,
                     use_manifest=True, full=False,
-                    root_gate=gate.allows if gate is not None else None)
+                    root_gate=gate.allows if gate is not None else None,
+                    listing=swept % exact_every != 0)
+                swept += 1
                 # Surface diverged_skipped as "conflict-skip" — the persistent
                 # split-brain signal (local AND S3 both changed since baseline, so
                 # the sweep skips forever and the file never reconverges). It is

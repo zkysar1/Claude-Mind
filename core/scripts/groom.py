@@ -650,7 +650,7 @@ def flow_cap(cfg, pressure, rows, agent, since):
 
 
 def promote_budget(cfg, agent, now, pressure=None, relief=None, hold_rows=0):
-    rows, malformed = read_ledger()
+    rows, malformed = read_promote_ledger()
     since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
     used = promotes_in_window(rows, agent, since)
     cap, flow = flow_cap(cfg, pressure, rows, agent, since)
@@ -969,9 +969,13 @@ def ledger_path():
 
 def read_ledger():
     """(rows, malformed_count) — every parseable §5 row, in file order."""
+    return _read_ledger_file(ledger_path())
+
+
+def _read_ledger_file(path):
     rows, malformed = [], 0
     try:
-        with open(ledger_path(), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -987,6 +991,21 @@ def read_ledger():
                     malformed += 1
     except FileNotFoundError:
         return [], 0
+    return rows, malformed
+
+
+def read_promote_ledger():
+    """(rows, malformed_count) the promote caps count: the world ledger, then every agent-store
+    ledger. A promote made with --source agent is ledgered by the daemon in the agent's own store
+    (agents/<name>/candidate-grooming-ledger.jsonl), so a cap reading the world file alone counted
+    none of an agent's promotes into its own queue (finding 2026-12-09 evening, item 2)."""
+    from _paths import agents_root
+    rows, malformed = read_ledger()
+    rows = list(rows)
+    for path in sorted(agents_root().glob("*/" + ct.LEDGER_NAME)):
+        agent_rows, agent_malformed = _read_ledger_file(path)
+        rows += agent_rows
+        malformed += agent_malformed
     return rows, malformed
 
 
@@ -1588,7 +1607,7 @@ def _promote(cfg, agent, now, goal_id, source, goal, block, move, result, dry_ru
     lock = promote_lock_path(agent)
     acquire_lock(str(lock), timeout=60, stale_seconds=120)
     try:
-        rows, _malformed = read_ledger()
+        rows, _malformed = read_promote_ledger()
         since = now - datetime.timedelta(hours=cfg["promote_window_hours"])
         used = promotes_in_window(rows, agent, since)
         cap, flow = flow_cap(cfg, pressure, rows, agent, since)

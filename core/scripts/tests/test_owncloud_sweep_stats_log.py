@@ -81,6 +81,18 @@ def test_boring_stats_suppressed(tmp_path, monkeypatch):
     assert not sink.exists(), "pure in-sync heartbeat must not be logged"
 
 
+def test_the_kind_of_a_pass_and_its_cost_ride_on_a_row_and_never_make_one(tmp_path, monkeypatch):
+    """: what a pass cost is read beside the rest of its row; a healthy pass still writes none."""
+    sink = tmp_path / "logs" / "owncloud-sweep-stats.jsonl"
+    monkeypatch.setattr(owncloud_sync, "_SWEEP_STATS_LOG", sink)
+    healthy = {"scanned": 40, "in_sync": 1, "skipped_unchanged": 39, "listing": True, "pass_cpu_s": 17.4}
+    owncloud_sync._log_sweep_stats(healthy, source="sweep")
+    assert _read_lines(sink) == []
+    owncloud_sync._log_sweep_stats({**healthy, "pushed": 1}, source="sweep")
+    row, = _read_lines(sink)
+    assert (row["listing"], row["pass_cpu_s"]) == (True, 17.4)
+
+
 def test_sync_file_plain_push_suppressed(tmp_path, monkeypatch):
     sink = tmp_path / "logs" / "owncloud-sweep-stats.jsonl"
     monkeypatch.setattr(owncloud_sync, "_SWEEP_STATS_LOG", sink)

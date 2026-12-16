@@ -1608,8 +1608,10 @@ def _domain_suite_gate_assertion(check_fixture: bool = True):
 
     WHAT THIS ROW DOES NOT WATCH: the goal-record claimed_at lookup (--since bypasses it),
     the world's run-domain-tests.sh hook (the fixture has none, so the default pytest runner
-    runs), the baseline ratchet for ordinary reds, and override logging. A timeout or a
-    pytest internal/usage error is the gate's fail-open fault branch, which says nothing
+    runs), the baseline ratchet for ordinary reds, override logging, and the narrowing of a
+    close to the unit's own writes (the probe carries no session identity, so the gate keeps
+    its wide trigger whichever session runs the canary: g-378-18791). A timeout or a pytest
+    internal/usage error is the gate's fail-open fault branch, which says nothing
     about a close, so it is UNEVALUATABLE. So is a "block" from the credential tripwire:
     another writer moved a credential-shaped file during the window.
 
@@ -1642,7 +1644,13 @@ def _domain_suite_gate_assertion(check_fixture: bool = True):
                     return None, f"{script_name} probe fixture is stale: {stale}"
             argv = [sys.executable, path.as_posix(), *DOMAIN_SUITE_PROBE_ARGS]
             try:
-                rc, out, err = _probe(argv, extra_env={
+                # The gate keeps only the files the CLOSING unit's sessions wrote, read from the
+                # closing session's identity and its edit log (, ). The fixture
+                # is nobody's write, so a canary run inside a session whose log proves the new
+                # recorder read "noop" and this row went DEAD on a healthy gate (). With
+                # no identity the gate keeps its wide trigger and reaches the suite, whichever
+                # session runs the canary.
+                rc, out, err = _probe(argv, drop_env=_AGENT_IDENTITY_ENV, extra_env={
                     "MIND_WORLD": (root / "world").as_posix(),
                     "DOMAIN_SUITE_LOG_DIR": (root / "logs").as_posix(),
                     "STORAGE_BACKEND": "local",

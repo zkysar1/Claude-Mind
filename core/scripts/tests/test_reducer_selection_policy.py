@@ -1184,3 +1184,132 @@ def test_the_banner_says_when_agent_only_rows_competed(monkeypatch, _pinned_rost
     picked, status = _floor_as(monkeypatch, "zeta", _starved(ia="either"))
     gs.emit_reducer_only_floor_banner(picked, status)
     assert "only it can claim" not in capsys.readouterr().err
+
+
+# ─── role-released rows: a worker's role hand-back has a taker () ───
+#
+# A worker Body that declines a row with kind role stamps nothing on the goal, so
+# the row was no nominee here, yet every worker walk drops it for a day. Measured
+# 2026-12-14:  sat pending and unclaimed through a morning in which
+# seven worker Bodies parked, while this floor promoted declared rows over it.
+
+
+def _handed_back(**extra):
+    """A higher-scored ordinary row above a lower-scored row a worker released on
+    role grounds; anyone may claim either (intended_agent either)."""
+    ordinary = {"goal_id": "g-8-1", "skill": None, "executable_by_role": None,
+                "intended_agent": "either", "source": "world", "score": 12.0}
+    released = {"goal_id": "g-8-2", "skill": None, "executable_by_role": None,
+                "intended_agent": "either", "source": "world", "score": 9.0,
+                "role_release_at": _ts(2), **extra}
+    return [ordinary, released]
+
+
+def test_is_role_released_nominee_reads_the_release_keys():
+    assert R.is_role_released_nominee({"role_release_at": _ts(1)}) is True
+    assert R.is_role_released_nominee({"role_release_at": None}) is False
+    assert R.is_role_released_nominee({}) is False
+    assert R.is_role_released_nominee(None) is False
+    for marker, value in (("not_due_release_at", _ts(1)),
+                          ("locus_release_boxes", ["box-1"]),
+                          ("other_release_boxes", ["box-1"])):
+        assert R.is_role_released_nominee(
+            {"role_release_at": _ts(1), marker: value}) is False, marker
+
+
+def test_a_role_released_row_is_promoted_by_the_reducer_floor(
+        monkeypatch, _pinned_roster):
+    seen = _record_sink(monkeypatch)
+    rows = _handed_back()
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked is not None and picked["goal_id"] == "g-8-2"
+    assert rows[0]["goal_id"] == "g-8-2" and picked["reducer_only_pick"] is True
+    assert status["role_released_rows"] == 1 and status["reducer_only_rows"] == 0
+    assert seen[0]["reducer_selection_policy"]["role_released_rows"] == 1
+
+
+def test_without_the_role_release_the_same_pool_leaves_the_floor_inert(
+        monkeypatch, _pinned_roster):
+    """The control: the same pool minus role_release_at is the old inert case."""
+    rows = _handed_back()
+    del rows[1]["role_release_at"]
+    before = [dict(r) for r in rows]
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked is None and rows == before
+    assert status["role_released_rows"] == 0
+
+
+@pytest.mark.parametrize("marker, value", [
+    ("not_due_release_at", "2026-09-03T11:00:00"),
+    ("locus_release_boxes", ["box-1"]),
+    ("other_release_boxes", ["box-1"]),
+])
+def test_a_role_released_row_also_let_go_otherwise_is_not_promoted(
+        monkeypatch, _pinned_roster, marker, value):
+    picked, status = _floor_as(monkeypatch, "zeta", _handed_back(**{marker: value}))
+    assert picked is None and status["role_released_rows"] == 0
+
+
+def test_declared_and_role_released_rows_compete_in_score_order(
+        monkeypatch, _pinned_roster):
+    declared = {"goal_id": "g-8-3", "skill": None, "executable_by_role": "reducer",
+                "intended_agent": "either", "source": "world", "score": 10.0}
+    rows = _handed_back()
+    rows.insert(1, dict(declared))      # 12 ordinary, 10 declared, 9 role-released
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked["goal_id"] == "g-8-3"
+    assert status["reducer_only_rows"] == 1 and status["role_released_rows"] == 1
+    rows = _handed_back()
+    rows[1]["score"] = 11.0
+    rows.append(dict(declared))         # 12 ordinary, 11 role-released, 10 declared
+    picked, _status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked["goal_id"] == "g-8-2"
+
+
+def test_a_role_released_row_routed_away_is_not_promoted(monkeypatch, _pinned_roster):
+    rows = _handed_back()
+    rows[1]["intended_agent"] = "alpha"
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked is None
+    assert status["role_released_rows"] == 1
+    assert status["reducer_only_rows_unclaimable"] == 1
+
+
+def test_a_worker_never_promotes_a_role_released_row(monkeypatch):
+    rows = _handed_back()
+    before = [dict(r) for r in rows]
+    picked, status = _floor(
+        monkeypatch, body_role="worker", sid="w", running_sid="w",
+        team_state=_team_state(*[("alpha", f"s{i}", 1) for i in range(5)]),
+        rows=rows)
+    assert picked is None and rows == before
+    assert status["branch"] == R.BRANCH_NOT_REDUCER
+
+
+def test_the_emitted_row_carries_what_the_role_released_test_reads(
+        monkeypatch, _pinned_roster):
+    """guard-920 / guard-5921: drive the REAL emitter from the goal's own
+    release_negatives, as score_goal reads them at select time."""
+    gs._ACTIVE_DIRECTIVES = []
+    recent = (datetime.datetime.now() - datetime.timedelta(hours=2)).strftime(
+        "%Y-%m-%dT%H:%M:%S")
+    rows = []
+    for gid, negs in (("g-8-1", []),
+                      ("g-8-2", [{"box": "zc-07", "agent": "alpha", "kind": "role",
+                                  "role": "worker", "reason": "r", "at": recent}])):
+        goal = {"id": gid, "title": "t", "priority": "HIGH",
+                "intended_agent": "either", "release_negatives": negs}
+        rows.append(gs.score_goal(
+            {"goal": goal, "aspiration": {"id": "asp-x"}, "source": "world"},
+            {}, [], []))
+    picked, status = _floor_as(monkeypatch, "zeta", rows)
+    assert picked is not None and picked["goal_id"] == "g-8-2"
+    assert status["role_released_rows"] == 1
+
+
+def test_the_banner_says_when_role_released_rows_competed(monkeypatch, _pinned_roster,
+                                                          capsys):
+    picked, status = _floor_as(monkeypatch, "zeta", _handed_back())
+    gs.emit_reducer_only_floor_banner(picked, status)
+    assert "1 row(s) a worker Body handed back on role grounds" in (
+        capsys.readouterr().err)

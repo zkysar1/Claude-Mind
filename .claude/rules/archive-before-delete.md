@@ -31,6 +31,11 @@ regenerate:
 Does NOT apply to: content in `agents/<agent>/temp/` scratch being cleaned by
 its owner, tmp files this session created, or append-only writes.
 
+**A standing owner retention policy that names copy count and keep period**
+(the fleet's: guard-8026@ayoai-mind) is the archive decision for its class: data
+past it dies without a further copy, and its keep period is not a step 3(b)
+retention clock. Steps 1 and 6 still apply to the change that applies it.
+
 ## The Protocol (ENUMERATE → VERIFY LAYERS → ARCHIVE → VERIFY ARCHIVE → DELETE → RECEIPT)
 
 1. **Enumerate** exactly what will be destroyed: full key/path list, object
@@ -49,8 +54,8 @@ its owner, tmp files this session created, or append-only writes.
    noncurrent-version expiry rules exist, current-version copies are the
    retention-immune form.
    **(c) STAGING is part of the choice, and the obvious spot is the worst
-   one.** `agents/<agent>/temp/` is git-ignored ENTIRELY (`agents/*/temp/*`,
-   only `.gitkeep` re-included) and purged after 120 minutes.
+   one.** `agents/<agent>/temp/` is git-ignored ENTIRELY and purged after 120
+   minutes.
    If you stage there, write the sentinel FIRST (`_has_archive_receipt`
    preserves dirs carrying `.archive-marker` or a top-level `RECEIPT`/`RECEIPT.*`).
    Staging is never archiving — step 4 still applies to the copy that survives.
@@ -91,9 +96,8 @@ its owner, tmp files this session created, or append-only writes.
 - Verifying by sample instead of full count+bytes+checksum
 - No receipt: an archive nobody can find or restore from is not an archive
 - Treating an ADJACENT backup routine as coverage without intersecting its
-  SET with the deletion's set. Ask "does the backup's set intersect the set
-  this step destroys?" — where the intersection is empty, coverage is zero no
-  matter how good the backup is (g-115-4471, rb-6344@ayoai-mind; twin: rb-4267@ayoai-mind).
+  SET with the deletion's set: an empty intersection is zero coverage
+  (rb-6344@ayoai-mind).
 
 ## Cross-references
 
@@ -104,5 +108,3 @@ its owner, tmp files this session created, or append-only writes.
   config, not assuming it
 - `core/config/conventions/coordination.md` — multi-agent claim/registry
   surfaces that must be purged (not orphaned) at agent retirement
-- g-115-2692 — the scoped-identity case behind step 2's UNVERIFIABLE-is-ABSENT
-  clause; detail in `core/config/rationale/archive-before-delete.md`

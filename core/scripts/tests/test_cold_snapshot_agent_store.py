@@ -74,9 +74,10 @@ class _StoreBackend:
     def list_objects(self, path):
         if self.listing_error is not None:
             raise self.listing_error
-        base = str(path).rstrip("/") + "/"
-        return [(k[len(base):], '"%s"' % hashlib.md5(v).hexdigest(), len(v))
-                for k, v in sorted(self.objects.items()) if k.startswith(base)]
+        # POSIX forms, as the real list_objects returns them: str(path) holds backslashes on Windows.
+        base = Path(path).as_posix().rstrip("/") + "/"
+        return [(Path(k).as_posix()[len(base):], '"%s"' % hashlib.md5(v).hexdigest(), len(v))
+                for k, v in sorted(self.objects.items()) if Path(k).as_posix().startswith(base)]
 
     def read_authoritative_bytes(self, path):
         self.fetched.append(str(path))

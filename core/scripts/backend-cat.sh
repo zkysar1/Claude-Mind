@@ -84,9 +84,12 @@ if [ "$EXIT_ON_DRIFT" = "1" ] && [ "$SUB" != "head" ]; then
 fi
 
 # Values cross into Python via env, never string interpolation (guard-165).
+# core/scripts goes on sys.path inside Python (guard-970), not through PYTHONPATH: joined to a caller's value with ":",
+# the list broke on Windows, whose separator is ";" (). pwd -W gives Git Bash the form Windows Python reads
+# even when path conversion is off.
 BC_SUB="$SUB" BC_PATH="$TARGET" BC_FRESH="$FRESH" BC_EXIT_ON_DRIFT="$EXIT_ON_DRIFT" \
 BC_ROOT="$PROJECT_ROOT" BC_WORLD="${WORLD_PATH:-}" BC_META="${META_PATH:-}" \
-PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" \
+BC_SCRIPTS="$(cd "$SCRIPT_DIR" && { pwd -W 2>/dev/null || pwd; })" \
 python3 - <<'PYEOF'
 import datetime
 import hashlib
@@ -101,6 +104,8 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(newline="\n")
 
+if os.environ.get("BC_SCRIPTS"):  # unset when a test runs this block with its own PYTHONPATH
+    sys.path.insert(0, os.environ["BC_SCRIPTS"])
 from storage_backend import get_backend
 from _long_path import long_path  # guard-507: local file I/O only, never the key
 

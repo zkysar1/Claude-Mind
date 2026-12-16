@@ -82,10 +82,18 @@ def lib_order(chain: str, frm: str, to: str):
 
 
 def _mk_target(tmp_path: Path, version: str) -> Path:
+    """A target CLONE at `version`: the drift gate refuses a plain directory ()."""
     tgt = tmp_path / "tgt"
     (tgt / "mind_api" / "src").mkdir(parents=True)
     (tgt / "mind_api" / "src" / "__init__.py").write_text(
         f'__version__ = "{version}"\n', encoding="utf-8")
+    _git(tgt, "init", "-q")
+    _gitcfg(tgt)
+    _git(tgt, "add", "-A")
+    # Dated before the source commit, so the target never reads as ahead.
+    subprocess.run([_GIT, "-C", str(tgt), "commit", "-q", "-m", "init"],
+                   capture_output=True, text=True, check=True,
+                   env={**os.environ, "GIT_COMMITTER_DATE": "2020-01-01T00:00:00+0000"})
     return tgt
 
 

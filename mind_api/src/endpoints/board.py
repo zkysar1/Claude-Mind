@@ -629,7 +629,11 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
         # CLI prints one JSON object per line.
         if mark_read and messages:
             _mark_read_append(ctx, channel, current_agent, messages, seen)
-        lines = [json.dumps(m, ensure_ascii=False) for m in messages]
+        # : ensure_ascii=True so the three str.splitlines() separators
+        # (U+2028 LINE SEPARATOR, U+2029 PARAGRAPH SEPARATOR, U+0085 NEXT LINE)
+        # are escaped, not re-emitted raw.  The writer already stores with
+        # ensure_ascii=True; this boundary was the only place they leaked.
+        lines = [json.dumps(m, ensure_ascii=True) for m in messages]
         # : each record carries its OWN terminating newline (not
         # "\n".join), so a reader that byte-concatenates several channel reads
         # with >> cannot weld the last record of one onto the first of the

@@ -259,6 +259,17 @@ component_categories: {}
 EOF
 fi
 
+if seed_needed "$WORLD/config/categories.yaml"; then cat > "$WORLD/config/categories.yaml" << 'EOF'
+# The category registry: one row per category, so that a label on a record has an identity.
+# Written by core/scripts/category-registry.sh, read by core/scripts/category-resolve.sh.
+# Empty = every label answers no-category. To register the labels that the stores of this
+# world already use: bash core/scripts/category-registry.sh seed --apply
+# Schema: core/config/conventions/category-registry.md
+schema_version: 1
+categories: []
+EOF
+fi
+
 # Cross-world versioning DOMAIN OVERLAY (Wave 1). Names the concrete repos
 # filling each promotion-chain role + the release-feed URLs. Does NOT travel
 # with the seed — each deployment writes its own. The framework half is
@@ -551,6 +562,14 @@ Meta-knowledge about agent operation, preferences, and environment.
 
 (Empty — L2 nodes will be created as agents learn.)
 EOF
+fi
+
+# The program risk list (core/config/conventions/risk-lines.md), beside its index entry only: a world whose
+# index is older than the entry gets both from risk-lines.sh ensure, never a file no index knows.
+if grep -qE '^ +program-risks:' "$WORLD/knowledge/tree/_tree.yaml" 2>/dev/null \
+   && seed_needed "$WORLD/knowledge/tree/system/program-risks.md"; then
+mkdir -p "$WORLD/knowledge/tree/system"
+{ printf -- '---\ntopic: Program Risks\nlast_updated: null\npoignancy: 8\n---\n'; cat "$CONFIG/risk-lines-seed.md"; } > "$WORLD/knowledge/tree/system/program-risks.md"
 fi
 
 echo "  Created L1 tree stub files"

@@ -304,3 +304,73 @@ def test_the_summary_names_only_nonzero_counters():
                        "deletion_withheld_paths_truncated": 3,
                        "deletion_copy_cleared": 0, "pushed": 5}) == "deletion-withheld 2"
     assert dr.summary({"pushed": 1}) is None
+
+
+# --- : colon-named paths on POSIX ----------------------------------
+
+def test_posix_colon_named_row_clears_the_copy(box, monkeypatch):
+    """A colon in a non-first path segment is a legal file-name character on POSIX.
+    A delete row for a colon-named file clears its byte-identical copy when the
+    store holds no object."""
+    world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", True)
+    colon_rel = "knowledge/tree/notes:final.md"
+    _record(world, _delete_row(path=colon_rel))
+    p = _local(world, rel=colon_rel)
+    stats, manifest = _clear(be, {f"world/{colon_rel}": {"mtime": 1, "md5": _md5(STALE)}})
+    assert not p.exists(), "colon-named copy must be cleared on POSIX"
+    assert stats.get("deletion_copy_cleared", 0) == 1
+    assert f"world/{colon_rel}" not in manifest
+
+
+def test_posix_colon_named_row_kept_when_md5_differs(box, monkeypatch):
+    """A colon-named copy that differs from the archived bytes is NOT cleared
+    (same rule as any other path: the copy-differs lane handles it)."""
+    world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", True)
+    colon_rel = "knowledge/tree/draft:v2.md"
+    _record(world, _delete_row(path=colon_rel))
+    p = _local(world, rel=colon_rel, data=b"edited after the delete\n")
+    stats, manifest = _clear(be)
+    assert p.exists(), "colon-named copy with different md5 must be kept"
+    assert stats.get("deletion_copy_differs", 0) == 1
+
+
+def test_posix_colon_named_row_kept_when_store_holds_object(box, monkeypatch):
+    """A colon-named copy is NOT cleared when the store still holds an object
+    at that path (someone re-created it)."""
+    world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", True)
+    colon_rel = "knowledge/tree/archive:old.md"
+    _record(world, _delete_row(path=colon_rel))
+    p = _local(world, rel=colon_rel)
+    be.s3[str(p)] = STALE
+    stats, manifest = _clear(be)
+    assert p.exists(), "colon-named copy must be kept when store holds an object"
+    assert stats.get("deletion_path_back_in_store", 0) == 1
+
+
+def test_posix_drive_letter_first_segment_is_still_refused(box, monkeypatch):
+    """A drive-letter-shaped first segment (e.g. 'C:foo') is refused on POSIX
+    too: the drive-letter defense applies regardless of platform."""
+    world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", True)
+    drive_rel = "C:outside.md"
+    outside = world / "C:outside.md"
+    outside.write_bytes(STALE)
+    _record(world, _delete_row(path=drive_rel))
+    stats, manifest = _clear(be)
+    assert outside.exists(), "drive-letter first segment must never steer an unlink"
+    assert be.stats_calls == 0
+
+
+def test_posix_colon_free_row_still_clears_control(box, monkeypatch):
+    """Control: a colon-free path on POSIX still clears (the fix does not
+    regress the normal case)."""
+    world, be = box
+    monkeypatch.setattr(dr, "CLEARS_COPIES", True)
+    _record(world, _delete_row(path="knowledge/tree/normal.md"))
+    p = _local(world, rel="knowledge/tree/normal.md")
+    stats, manifest = _clear(be, {f"world/knowledge/tree/normal.md": {"mtime": 1, "md5": _md5(STALE)}})
+    assert not p.exists()
+    assert stats.get("deletion_copy_cleared", 0) == 1

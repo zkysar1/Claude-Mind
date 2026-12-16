@@ -60,7 +60,8 @@ files, none missing and none extra, per-file counts equal.
 The skip needs positive evidence that the changed files came from elsewhere
 (rb-12529). Three blind spots the gate can see keep the wide trigger and say why
 on the run line: no session id, no log (or an unreadable one), and a world
-outside the project root, where the recorder drops every path. Two it cannot see
+outside the project root with no `rec:2` row to prove the recorder is new (g-353-13742:
+the recorders now log a world-script write there, so a proven unit is attributed). Two it cannot see
 read as a peer's file: a write made through Bash instead of a Write/Edit tool,
 and a write made on another box. The first was measured in the same
 transcript: of 15,675 Bash calls none redirected, teed or `sed -i`'d into
@@ -100,11 +101,14 @@ closed then, was charged all 23. That is g-115-105's close, which paid 22 min
 37 s.
 
 **Why the log's own goal stamp cannot be the key.** The goal asked to count a
-row only when its `goal_id` equals the closing goal. On a worker that field does
-not name the Body's unit: `uncommitted-edits-record.sh` stamps the reducer's
-agent-wide in-flight goal (`agent_status.<agent>.in_flight.goal_id`), falls back
-to this Body's `in_flight_bodies` row, and otherwise writes "";
-`_bash_edit_record.py` writes "" by construction. Measured on the same box:
+row only when its `goal_id` equals the closing goal. On a worker that field did
+not name the Body's unit: until g-378-18813 (2026-12-15)
+`uncommitted-edits-record.sh` stamped the reducer's agent-wide in-flight goal
+(`agent_status.<agent>.in_flight.goal_id`), fell back to this Body's
+`in_flight_bodies` row, and otherwise wrote "". Since that fix it stamps the
+editing session's own goal (`_executing_goal.py`), but rows written before a
+box ran it keep the old stamp, and `_bash_edit_record.py` writes "" by
+construction. Measured on the same box, before the fix:
 1,070 of 166,713 rows are stamped (0.64%), and under the world scripts 161 of
 607 (26.5%), so 73.5% of the rows this gate reads carry no goal at all (the
 goal's own figure was 48 of 108 rows in the g-306-572 ledger). The session's 372
@@ -263,10 +267,110 @@ no id filter, a fallback that takes any goal, an unbounded query, no queue scope
 goal-id guard. Fast tier: `run-scoped-suite.sh --changed core/scripts/domain-suite-gate.py` PASS, 11 files selected
 (0.52% of 2,106), none unmapped, 87 s.
 
+## A plan this box cannot finish (g-353-13680)
+
+The relay. On a desktop box whose world sits outside the project root, a close that wrote none of the changed world
+scripts still ran the suite: it planned 95 of 729 test files because 21 world scripts had changed since the claim,
+reached the 1500 s bound with 2 of 13 units finished, listed 45 reds that are not in that box's baseline, and went on
+with the "NOT verified" WARN (the goal's own account; its run log is on that box and was not read here). It named two
+needs: (a) attribute a unit's own world-script writes without the project-root edit log, and (b) skip the suite
+quickly where its units cannot run.
+
+Reproduced at function level, at HEAD, on 2026-12-14 over a 3 h window, by calling the gate's own `touched_since`,
+`own_writes` and `scope_plan` in process. 4 world scripts changed in the window. With the world inside the project
+root (this box), `own_writes` returned a set of 0, nothing triggered, and the verdict is noop. With the project root
+pointed where the world is not under it, which is the desktop's shape (simulated), `own_writes` returned `None` ("the
+world's scripts sit outside the project root, where the edit log records nothing"), all 4 triggered, and the plan was
+79 of 787 test files, which runs up to the bound. The cause the relay named holds. The desktop's own run was not
+repeated.
+
+Two measurements chose what to build. First, the floor: with nothing triggering, the scoped plan is still 73 of 787
+files, because the tests that sweep the live tree are always in it. Attribution alone cannot make a close that wrote
+one script cheap on a box that cannot finish those, so (a) is not the whole fix and (b) is what removes the repeated
+cost. Second, the recorder: the edit log has two writers, `uncommitted-edits-record.sh` and the daemon's fast path
+(`_tree_sync_check_post_tool` in `mind_api/src/endpoints/hooks_eval.py`), held byte-equal by
+`test_hook_eval_tree_sync_check.py`. Both end the hook without a row for a path outside the project root, by design
+("iteration-commit only operates in PROJECT_ROOT"). The own-cloud manifest keeps `{mtime, md5}` per file and no
+writer. So on an outside-root box nothing records who wrote a world script, and (a) is a change to both writers plus a
+proof that the recorder live for the unit has it: a daemon that predates the change would log nothing and the gate
+would read "wrote nothing", a skip on an absence (rb-12529). That is not gate-local and cannot be proved from a box
+whose world is inside the root. It is g-353-13742.
+
+As built (recovered 2026-12-15 by the reducer from the one worker Body clone that held it uncommitted): both writers
+record a write under the resolved world's scripts dir, when that dir sits outside the project root, as a row with an
+absolute `file`, `"world_script":true` and `"rec":2`; every other row now carries `"rec":2` too. `own_writes` answers a
+narrowed set only when a `rec:2` row of one of the unit's own sessions proves the recorder was new (a neutral
+framework-file row counts, since a session that logged it would have logged a world script too); with none, the wide
+trigger stands. Verified here by fixtures that simulate the outside-root shape (the Windows-only tests skip on this
+box); the desktop shape itself is not yet measured.
+
+What was built: the gate remembers a plan it could not finish. A run that reaches the bound (`rc is None`) with output
+that names a plan leaves a note in `core/logs/domain-suite-gate/no-verdict.json`: when, scoped or whole, the plan's
+size in test files, units planned and finished, units failed and how many of those are not in the baseline, and the
+bound it had. The newest 4 are kept. The file sits beside the retained run logs, git-ignored and never synced, because
+a note describes the box that wrote it; a test that runs the gate points `DOMAIN_SUITE_LOG_DIR` at tmp before
+importing it. A run that answers (any rc except a timeout, 3 and 4) deletes the file.
+
+Before a close starts the suite, and before `--pre-suite-exit` returns, `known_unfinishable` asks whether the newest 2
+notes of this kind of plan each project THIS plan to 2 bounds or more, and the newest is under 72 h old. A note
+projects `bound x planned / max(finished, 1)` seconds; a scoped plan's is scaled by its size over the note's, the one
+fact known about two plans of one world, and a whole plan is judged by whole notes only, a scoped one by scoped notes
+only. 2 bounds is the line: a run that did 11 of 13 units projects 1.1 and the next may finish, one that did 2 of 13
+projects 6.5. When the answer is yes the close does not start the suite: decision `error`, rc 0, fail-open, the answer
+a timeout gets, with a WARN that opens with the same words ("the domain suite was NOT verified") and then gives the
+pace of the notes, the newest run's reds and its retained log (the timeout does not undo the units it finished red),
+the time of the next probe and `DOMAIN_SUITE_SKIP_UNFINISHABLE=0`, which starts the suite whatever the notes say. The
+answer comes ahead of `--pre-suite-exit`'s return because `iteration-close.sh` reads that call's rc 0 as the close's
+whole, logged verdict: the WARN prints once and the second call is skipped. Every doubt (no file, an unreadable or
+short one, a field that is not a number, a stamp that does not parse, a plan size of 0, a note of the other kind)
+answers "run it", which is what the gate did before the notes existed.
+
+Why history and not an absence. rb-12529: skipping on the absence of a record is forbidden, because a blind recorder
+and a unit that wrote nothing read the same. A note is positive evidence: this box ran this kind of plan and the
+runner printed how many units it finished before the bound. What the gate says when it skips is what it said for the
+timeout it avoids, so no verdict is made up in either direction, neither a pass nor a refusal. The probe is the way
+back: the first close after 72 h runs the suite, a run that ends in a verdict deletes the notes, and one that times
+out again adds a note and the cycle repeats. What this caps is two bounds per 72 h on a box that cannot finish; it
+does not remove those two, and it does nothing for the 45 reds (g-378-18114).
+
+Siblings. g-378-18114's gate outcome ("certify a narrowed set inside its bound, or declare itself uncertifiable on
+that box before spending the bound") is met on its second branch once two runs have timed out; its narrowing branch is
+(a), g-353-13742. g-378-17727 (a world script written through Bash reads as a peer's), g-378-17770 and g-115-14273
+(attribution across claims) are in-root gaps that this unit leaves as they are.
+
+Tests: `core/scripts/tests/test_domain_suite_gate_no_verdict.py` (45 cases). Through `evaluate()`: two bound-hitting
+runs far from done stop the third from starting, with the WARN, the telemetry extra and the baseline untouched; a
+verdict deletes the notes and a pytest fault (rc 3, 4) does not; `--pre-suite-exit` answers 0 with a logged verdict
+when armed and 4 when not; a run the runner did not scope is noted as the whole run it was; a run whose output names
+no plan leaves no note; a whole close is judged by whole notes; the WARN carries the reds and the log. The rule
+directly: a single note never arms, the newest two decide, the 2-bound line at 6 and 7 of 13 units, the note's own
+bound against this close's, the 72 h edge to the second, plan size, kind, unreadable and half-readable notes, the
+switch, the 4 kept, no temp file left. Mutation proof by `mutation-partition-proof.sh`, then `mutation-proof-test.sh
+--junit-xml` per mutant: 30 single-site sabotages (27 string, 3 sed range) over 29 cases, 30 killed, no survivor,
+every kill attributed to 1 to 8 of the 45 cases, restore byte-verified (sha256 equal before and after). Three string
+sabotages were first refused because their replacement `pass` already occurs in the file; they were re-run with unique
+text.
+
+One existing test ran a real suite without redirecting `DOMAIN_SUITE_LOG_DIR`: a probe that planted a live notes file
+showed `test_domain_suite_gate_world_core_ref.py` deleted it (the other 19 files the fast tier selects did not), so it
+now has an autouse fixture, and the same probe reads the file surviving. Fast tier: `run-scoped-suite.sh --changed
+core/scripts/domain-suite-gate.py` PASS, 20 files selected (0.81% of 2,480), none unmapped, 82 s. The 13 gate-related
+test files together: 343 tests, 342 passed, 1 skipped.
+
+The real entry point answers as designed. Run against a scratch world outside the project root (the desktop's shape, the
+shared firing log stubbed), `main --pre-suite-exit` with no notes reports that the suite would run, "not narrowed to this
+unit's own writes: the world's scripts sit outside the project root", rc 4. With two notes of 2 of 13 units finished at
+the 1500 s bound it does not start: decision `error`, rc 0, the WARN, and the probe time 72 h after the newest note. With
+the same notes and `DOMAIN_SUITE_SKIP_UNFINISHABLE=0` it reports that the suite would run, rc 4. The probe also found a
+clumsy sentence in the WARN ("runs of scoped to 1 of 1 test files"); it now reads "runs of a plan like this one (...)", the
+headline test pins it, and putting the old wording back turns that test red (1 red test, restore byte-verified).
+
 ## What this does not change
 
 The suite still covers the whole tree, so a peer's red can refuse an own-change
 close. `--override-domain-suite` still excuses a red verdict and does not stop
 the run. The 900 s bound, the baseline ratchet and the credential tripwire are
 untouched. An own write inside the window, including one made in the minute
-before the claim or under an earlier claim of the same goal, still runs the suite.
+before the claim or under an earlier claim of the same goal, still runs the suite. A plan that is started is judged exactly
+as before: the no-verdict notes only decide whether a close starts one, and a close that does not is the same fail-open a
+timeout is.

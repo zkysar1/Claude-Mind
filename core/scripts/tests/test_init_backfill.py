@@ -133,6 +133,7 @@ WORLD_GUARDED_TARGETS = [
     '$WORLD/config/work-class-mapping.yaml',
     '$WORLD/config/stale-scanner.yaml',
     '$WORLD/config/infra-health-categories.yaml',
+    '$WORLD/config/categories.yaml',
     '$WORLD/config/compatibility.yaml',
     '$WORLD/verification-checklist.md',
     '$WORLD/aspirations.jsonl',

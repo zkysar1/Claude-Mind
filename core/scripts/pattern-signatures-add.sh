@@ -80,8 +80,12 @@ fi
 # error the store reports downstream, so piping nothing to an advisory gate can
 # only produce noise.
 if [ -n "$BODY" ]; then
+    # Python gets a native path: under an inherited MSYS_NO_PATHCONV=1 the /c/... form is not
+    # converted, the helper is never opened, and "|| true" hides that ().
+    _scripts_dir="$CORE_ROOT/scripts"
+    if command -v cygpath >/dev/null 2>&1; then _scripts_dir="$(cygpath -m "$_scripts_dir" || printf '%s' "$_scripts_dir")"; fi
     # shellcheck disable=SC2086
-    printf '%s' "$BODY" | $(rt_python_launcher) "$CORE_ROOT/scripts/store_dupe_warn.py" \
+    printf '%s' "$BODY" | $(rt_python_launcher) "$_scripts_dir/store_dupe_warn.py" \
         --store pattern-signatures || true
 fi
 

@@ -43,7 +43,9 @@ How to read it:
                any proven done on a goal that declares several outcomes: a proven
                done writes one evidence row only for a goal with one outcome, since
                one entry proves one act (core/config/conventions/character-loop.md,
-               section 4).
+               section 4). A done with no proof closes only a goal no aspire was sent
+               for: one whose proof never came after an aspire is a lapse, which
+               closes nothing (expired, or a skipped cycle), so it is not counted here.
 
 A window with no close rows prints a NO-DATA line and exits 3. It is not a clean
 rate: mind_api/src has no autoreload, so an observer that landed on disk but whose

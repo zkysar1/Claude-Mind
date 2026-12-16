@@ -54,8 +54,6 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import pytest
-
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -236,55 +234,14 @@ def main() -> int:
     return 0
 
 
-def _configured_embedding_model_is_loadable() -> bool:
-    """True when this box can actually load the CONFIGURED embedding model.
-
-    Same guard as test_retrieve_as_of_endpoint_e2e.py, for the same reason and
-    the same code path: on a box lacking the model pinned in core/config/tree.yaml
-    the retrieve endpoint's encoder load fails under local_files_only=True, the
-    request blows past the 15s urlopen bound, and the test dies with a bare
-    socket TimeoutError naming neither the model nor the cause. Skipping is
-    strictly more informative than that red (environment provisioning gap,
-    tracked under g-115-3109). On any box where the model IS present the probe
-    returns True and the membership assertions run exactly as written.
-    """
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-        from _embedding_model import load_encoder  # noqa: PLC0415
-        import yaml  # noqa: PLC0415
-        # parents[3] is PROJECT_ROOT (tests -> scripts -> core -> root).
-        # parents[2] is `core/`, which composes `core/core/config/tree.yaml`;
-        # that path does not exist, the read raises FileNotFoundError, the
-        # `except Exception` below swallows it, and the test SKIPS FOREVER
-        # while reporting an unloadable embedding model. Measured 2026-07-30:
-        # the model loads fine here, so the skip was pure fabrication.
-        # test_retrieve_as_of_endpoint_e2e.py:186 carries the same off-by-one
-        # () -- this guard was copied from it.
-        cfg = yaml.safe_load(
-            (Path(__file__).resolve().parents[3] / "core" / "config" / "tree.yaml")
-            .read_text(encoding="utf-8"))
-        name = None
-        for section in (cfg or {}).values():
-            if isinstance(section, dict) and section.get("embedding_model_name"):
-                name = section["embedding_model_name"]
-                break
-        if not name:
-            return True          # cannot determine -> do not mask anything
-        load_encoder(name)
-        return True
-    except Exception:
-        return False
-
-
 def test_free_text_guardrail_is_attestable():
-    if not _configured_embedding_model_is_loadable():
-        pytest.skip(
-            "configured embedding model (core/config/tree.yaml "
-            "embedding_model_name) is not loadable on this box — the retrieve "
-            "endpoint cannot serve, producing an opaque 15s socket timeout. "
-            "Environment provisioning gap, tracked under g-115-3109; not a "
-            "regression in the supplementary-membership path."
-        )
+    # No encoder probe here (). conftest.py pins
+    # MIND_EMBEDDING_INDEX_DIR at a directory that does not exist, so the
+    # endpoint's embedding channel returns "index-absent" before it would load
+    # an encoder, and this test needs no model. The skip guard this replaced
+    # loaded the encoder inside the shared pytest process: on Linux that native
+    # import segfaulted long full-suite runs, and on a box without the model
+    # it skipped the test.
     assert main() == 0
 
 

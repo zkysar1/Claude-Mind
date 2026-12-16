@@ -151,7 +151,7 @@ Two script families — world (default) and agent — operate on separate queues
 | `aspirations-read.sh --meta` | Return world aspirations metadata | — |
 | `aspirations-add.sh` | Validate + append new world aspiration | JSON |
 | `aspirations-update.sh <asp-id>` | Validate + replace world aspiration | JSON |
-| `aspirations-update-goal.sh <goal-id> <field> <value>` | Update single goal field in world queue. **Clearing a field**: pass the literal `null` as `<value>` (parsed to JSON null; `true`/`false`/`[]` likewise parse to JSON forms). An empty-string value is REJECTED by the wrapper's required-positional check — `""` is not the clear form. Clearing `defer_reason` with `null` passes the probe-before-defer gate (fires only on non-null defer writes); on a blocked goal the daemon flips status back to `pending`. Same semantics in `agent-aspirations-update-goal.sh`. | — |
+| `aspirations-update-goal.sh <goal-id> <field> <value>` | Update single goal field in world queue. **Clearing a field**: pass the literal `null` as `<value>` (parsed to JSON null; `true`/`false`/`[]` likewise parse to JSON forms). An empty-string value is REJECTED by the wrapper's required-positional check — `""` is not the clear form. Clearing `defer_reason` with `null` passes the probe-before-defer gate (fires only on non-null defer writes); on a blocked goal the daemon flips status back to `pending`. **`--commit-sha <7-64 hex>`** (g-378-18223) rides ONLY a `status completed` write (rc 1 when misplaced, rc 2 when malformed) and registers the goal's deliverable sha in that SAME write, so the cascade that releases its dependents can read it: a dependent keeps its `blocked_by` entry while the sha is definitively not on origin/main (the delivery gate, `core/scripts/_delivery_gate.py`, which releases on every doubt) and the wrapper prints the `delivery-hold` line. A worker's close derives the sha with `_delivery_gate.py unit-sha`: HEAD only when this unit left an unlanded non-merge commit naming the goal, nothing otherwise. Same semantics in `agent-aspirations-update-goal.sh`. | — |
 | `POST /v1/aspirations/update-goal-fields` (Python client `_rt.aspirations_update_goal_fields(goal, {field: value}, source)`; no wrapper) | Several flat fields of ONE goal in ONE locked rewrite, each read back from the authoritative store (g-115-11859). Two callers: the recurring-close counter block (seven fields as seven store rewrites before) and `iteration-close.sh do_verify`, whose queued close stamps flush in one write (a worker close made six rewrites, status plus five stamps, now two; g-374-495). **Allowlist, deliberately narrow**: `consecutive_routine`, `consecutive_deep`, `last_outcome_origin`, `substantive_runs`, `substantive_hits`, `last_substantive_at`, the close stamps `outcome_class`, `key_finding`, `completed_by_role`, `completed_by_harness`, `commit_sha` (non-empty strings) and `verify_verdict` (a non-empty JSON object, replaced whole, or `null` to clear it — a recurring goal reuses its id, so a close that harvested no verdict drops the previous occurrence's; g-374-495, g-115-9104), and `pull_signal` clear-only — the route writes beneath `update-goal`'s gates and cascades, so any other name is refused; adding one means proving it carries neither, and an AST tripwire in `test_update_goal_fields.py` fails the day a per-field gate names an admitted field. A refusal writes nothing; a field the read-back cannot confirm answers 500 `update_not_persisted`; both carry `unwritten`, the exact field names. It runs the CLI writer's whole-store terminal normalizer, as the per-field writes did. | JSON `{"fields": {...}}` |
 | `aspirations-add-goal.sh <asp-id>` | Validate + append goal to world aspiration (auto-assigns ID). Gated add pipeline: origin-signal, goal-duplication, **operator-offload** (recurring goals must carry `offload_decision` — see `goal-schemas.md` Recurring Goal Fields; bypass `--override-offload`), stale-read. `--override-all "<reason>"` bulk-bypasses (audited to `world/override-bypass-ledger.jsonl`). | JSON |
 | `aspirations-complete.sh <asp-id>` | Mark world aspiration completed + archive | — |
@@ -600,6 +600,14 @@ agent-executable goals this Body can claim (`apply_deadline_floor`; config block
 `deadline_floor` in `aspirations.yaml`). The post-sort policy hoists yield to a held
 row. A goal with no own deadline in the window is scored byte-identically.
 
+**Risk-answer floor (g-306-718):** a goal that answers a line of the program risk list
+whose state is trouble (`risk-lines.md`) is lifted above the pool the same way, for
+agent-executable goals this Body can claim (`apply_risk_answer_floor`; config block
+`risk_answer_floor` in `aspirations.yaml`). It is applied before the deadline floor, so a
+goal due within its window and a goal whose merge turn is open still rank above it. The
+strategic-focus and owned-redetection hoists yield to a held answer; the reducer-only floor
+does not. With no list, or no line in trouble, every goal is scored byte-identically.
+
 ## Aspiration-Level `follow_on_aspiration` Field (g-353-161)
 
 An aspiration that carries a non-empty `closing_set` MAY additionally carry an
@@ -775,6 +783,52 @@ already requires ≥ N completed evidence goals). Override:
 `kind: close`. Tests: `core/tests/gates/test_aspiration_supply_close_gate.py`,
 `mind_api/tests/test_runtime_aspiration_supply_close_gate.py`,
 `mind_api/tests/test_wrapper_aspirations_complete_needle.py`.
+
+## Project plan: the `plan` block and the plan check (g-306-718)
+
+A plan block looks like this (`adds_to` is optional; `meanwhile` is needed only while a line in `leans_on` is in trouble):
+
+```json
+"plan": {"done_when": "<what is true in the world when this is finished; a goal carries it as an outcome>",
+         "seen_by": "<who reads the result, or what runs on it>",
+         "leans_on": ["<line id of the program risk list>", "<or 'nothing: why'>"],
+         "adds_to": ["<line this project's own work makes worse>"],
+         "meanwhile": "<what the project does while a line it leans on is in trouble>"}
+```
+
+A project or an initiative is filed with a `plan` block on the aspiration record. A sprint needs none,
+and a record with no `scope` is not checked. The block is the planning answer written down, so the next
+reader, or a script, can check it:
+
+| Field | What it says |
+|---|---|
+| `done_when` | One sentence: what is true in the world when this is finished (merged, deployed, read by what uses it), not "the goals are closed". A goal must have it as an outcome. |
+| `done_goal` | Optional: the goal that carries `done_when` when the wording differs. Its position (1 is the first goal) or the start of its title. |
+| `seen_by` | Who reads the result, or what runs on it, in the place where it is in use. |
+| `leans_on` | What must stay true meanwhile that no goal of the plan provides. Each entry is a line id of the program risk list (`rl-...`), one full sentence for a dependency the list does not hold yet, or `nothing: <why>`. |
+| `adds_to` | Optional: lines this project's own work makes worse. |
+| `meanwhile` | Needed when a line in `leans_on` is in trouble now: what the project does until the line is back inside its limit. |
+
+Check it before filing: `echo '<aspiration-json>' | bash core/scripts/aspiration-plan-check.sh --output human`
+(exit 0 pass or not checked, 1 would block, 2 usage). It reads the risk list as it stands now and refuses: a
+project with no plan; a `done_when` no goal carries; a line id the list does not have; a project that leans on a
+line in trouble and says nothing about the meanwhile; a project whose own work adds to a line in trouble (it
+waits; one a person directed (its `origin_signal` reads as `user` to `_goal_source.infer`) is filed, with a note). Where the world has no readable risk list the line ids are
+not checked, and the output says so.
+
+`--children` checks a decomposition (decompose Step 5.7). Stdin:
+`{"parent": <goal>, "children": [<goal>, ...], "carried_by": {"<n>": "<child>"}, "withdrawn": {"<n>": "<why>"}}`,
+where `<n>` is the 1-based position of an outcome of the parent. Every outcome of the parent is said by a child's
+outcome, pointed at a child, or withdrawn with a reason; every child has an outcome of its own.
+
+`--leans` lists what the open projects of the world queue lean on and add to, line by line, and the dependencies
+they name that the list does not hold (`unlisted`): the input for the next derivation of the list
+(`risk-lines.md` "Deriving the lines").
+
+Settings: `plan_check` in `core/config/aspirations.yaml`. A carrier is found by shared words
+(`gates/aspiration_supply.tokens`): the check finds a missing carrier, it does not judge a good one. The two
+skills run the check (create-aspiration Step 5.8, decompose Step 5.7); the daemon does not enforce it when a
+record is written.
 
 ## Goal-ID Argument Convention (unified)
 

@@ -240,6 +240,120 @@ _NODE_KEY = re.compile(
 _RATIO_RUN = re.compile(r"^\d+(?:/\d+)+$")
 _UNVERIFIED = re.compile(r"\[\s*UNVERIFIED\b", re.IGNORECASE)
 
+# ─── claim-kind tags and the evidence each kind must carry () ────────
+# Phase 4b of the knowledge-model plan: the ground-truth rule records WHERE a
+# claim came from; a kind tag records what KIND of claim it is, and the kind
+# decides the evidence it must carry (the plan node's core claim: "a gate cannot
+# check that a claim is true, but it can check that a claim carries the evidence
+# its kind requires"). The vocabulary is closed (claim-kinds.md, landed by
+# ): a tag outside the seven kinds is not a longer version of a legal
+# tag; it is a wrong one, and is IGNORED here (an advisory that policed the
+# spelling of a tag would be policing prose, not evidence).
+#
+# Tag shape, per claim-kinds.md: [kind] or [kind|qualifier|key=value ...] —
+# brackets, one pipe-separated segment list, the kind first. The whole tag is
+# exempt from the source-token scan and from the entity/assertion heuristics:
+# the qualifier segments carry numbers ("support=9", "exceptions=0") that would
+# otherwise read as entity signals on a line that has already declared its kind.
+_KIND_TAGS = (
+    "definition", "convention", "decision", "measured",
+    "derived", "generalisation", "reported",
+)
+_KIND_TAG = re.compile(
+    r"\[(" + "|".join(_KIND_TAGS) + r")((?:\|[^]\n]*)?)\]")
+
+# Obligations, one entry per kind: (obligation name, detector). A detector sees
+# the WHOLE cluster text (all non-blank lines, tags still in) and answers
+# "does this cluster carry that evidence?" The detectors are deliberately
+# permissive regexes over the tag's own qualifier segments and the claim line's
+# prose, because the obligation is SHAPE (is the evidence present at all), not
+# truth (is it correct) — a gate that judged the evidence's correctness would be
+# judging the claim, which the plan node rejects.
+_DATE = re.compile(r"\b(?:19|20)\d{2}(?:-\d{2}(?:-\d{2})?)?(?:T[\d:]+Z?)?\b")
+_WHO = re.compile(r"\b(?:who|decided(?:\s+by)?|owner|by\s+[A-Za-z])\b", re.IGNORECASE)
+_WHERE = re.compile(r"\b(?:where|recorded(?:\s+on)?|board|decisions board|"
+                    r"msg-|goal|g-\d)\b", re.IGNORECASE)
+_INSTRUMENT = re.compile(r"\b(?:instrument|measured\s+(?:by|with|via)|"
+                         r"command|script|\.sh\b|\.py\b)\b", re.IGNORECASE)
+_N_COUNT = re.compile(r"\b(?:n\s*[=:]\s*\d|over\s+\d+\s+\w)")
+_PREMISE = re.compile(r"\b(?:premise|rests?\s+on|derived\s+from|follows?\s+from|"
+                      r"per\s+[\w/-]+|rb-\d|g-\d{2,6})\b", re.IGNORECASE)
+_SUPPORT = re.compile(r"\b(?:support(?:ed)?\s*[=:]\s*\d|support\s+count)\b", re.IGNORECASE)
+_EXCEPTIONS = re.compile(r"\b(?:exception(?:s)?\s*[=:]\s*(?:\d|none|0)|"
+                         r"no\s+known\s+exceptions)\b", re.IGNORECASE)
+_POPULATION = re.compile(r"\b(?:population|over\s+the|formed\s+of|from\s+the)\b",
+                         re.IGNORECASE)
+_POINTER = re.compile(r"`[^`]+`|(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+")
+_SCHEME = re.compile(r"\b(?:scheme|convention|OKF|SKOS|PROV-O|per)\b", re.IGNORECASE)
+_VERSION = re.compile(r"\b(?:v\d|version|@[\d.]+|\d{4}-\d{2}(?:-\d{2})?)\b",
+                      re.IGNORECASE)
+
+
+def _extract_kind_tags(text: str):
+    """[(kind, tag_text, start, end)] for every kind tag in ``text``.
+
+    The span covers the bracketed tag only, so callers can mask it out of the
+    entity/assertion scans without clipping the claim sentence around it."""
+    return [(m.group(1), m.group(0), m.start(), m.end())
+            for m in _KIND_TAG.finditer(text)]
+
+
+def _mask_kind_tags(text: str) -> str:
+    """Text with every kind tag replaced by spaces (same length, so line and
+    column arithmetic stay valid). The tag is metadata, not claim prose."""
+    masked = text
+    for m in reversed(list(_KIND_TAG.finditer(text))):
+        masked = masked[:m.start()] + " " * (m.end() - m.start()) + masked[m.end():]
+    return masked
+
+
+def _has_who(tag: str, text: str) -> bool:
+    return bool(_WHO.search(tag) or _WHO.search(text))
+
+
+def _has_where(tag: str, text: str) -> bool:
+    return bool(_WHERE.search(tag) or _WHERE.search(text))
+
+
+# (kind, obligation name, detector) per claim-kinds.md "The evidence each kind
+# must carry". detector(tag_tail, text) -> True when the obligation is carried.
+_KIND_OBLIGATIONS = {
+    # pointer to the defining file or record: a backticked identifier or a
+    # slash-joined path/node key anywhere in the cluster.
+    "definition": ("pointer to the defining file or record",
+                   lambda tag, text: bool(_POINTER.search(text))),
+    # scheme name AND its version or date.
+    "convention": ("scheme name and version or date",
+                   lambda tag, text: bool(
+                       _SCHEME.search(text) and (_VERSION.search(tag)
+                                                 or _DATE.search(tag)
+                                                 or _VERSION.search(text)))),
+    # who decided, when, where recorded — all three.
+    "decision": ("who decided, when, where recorded",
+                 lambda tag, text: bool(_has_who(tag, text)
+                                         and _DATE.search(text)
+                                         and _has_where(tag, text))),
+    # instrument (command), date, box, n.
+    "measured": ("instrument, date, box, n",
+                 lambda tag, text: bool(
+                     _INSTRUMENT.search(text) and _DATE.search(text)
+                     and re.search(r"\b(?:box|on\s+[a-z0-9-]+)\b", text, re.IGNORECASE)
+                     and _N_COUNT.search(text))),
+    # the claims it rests on.
+    "derived": ("the premises it rests on",
+                lambda tag, text: bool(_PREMISE.search(text))),
+    # support count, known exceptions, population — all three.
+    "generalisation": ("support count, known exceptions, population",
+                       lambda tag, text: bool(
+                           _SUPPORT.search(tag + " " + text)
+                           and _EXCEPTIONS.search(tag + " " + text)
+                           and _POPULATION.search(text))),
+    # locator of the source, fetched in session — any source token in the
+    # cluster (the existing extraction; a locator is exactly that).
+    "reported": ("locator of the source",
+                 lambda tag, text: bool(source_tokens(text))),
+}
+
 # Structural lines that can never be a fact line.
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
 _HEADING = re.compile(r"^\s*#{1,6}\s")
@@ -259,6 +373,9 @@ class Cluster(NamedTuple):
     has_unverified_tag: bool
     start_line: int
     end_line: int
+    # : kind tags on any line of the cluster, [(kind, tag_text)].
+    # Empty for every cluster written before the tag vocabulary existed.
+    kind_tags: list = ()
 
 
 # Third state for the ``retrieved`` predicate in :func:`analyze`. A file that
@@ -274,6 +391,7 @@ PARTIAL = "partial"
 class Finding(NamedTuple):
     kind: str                # "missing-citation" | "decorative-citation"
                              # | "unadjudicable-citation" (advisory, )
+                             # | "missing-evidence-for-kind" (advisory, )
     start_line: int
     end_line: int
     detail: str
@@ -343,13 +461,31 @@ def iter_clusters(text: str) -> Iterable[Cluster]:
     def _finish(run, start, end):
         if not run:
             return None
+        # : kind tags are read from the WHOLE run before the entity/
+        # assertion heuristics run, and the tag spans are masked out of the
+        # fact-line scan: a tag's qualifier segments ("support=9",
+        # "exceptions=0") carry numbers that would otherwise read as entity
+        # signals on a line that has already declared its kind. The mask keeps
+        # the line length identical, so the fact-line verdicts on untagged text
+        # are bit-for-bit what they were before.
+        blob_raw = "\n".join(l for _, l in run)
+        kind_tags = [(k, tag) for k, tag, _s, _e in _extract_kind_tags(blob_raw)]
         facts = [FactLine(n, l) for n, l in run
                  if not is_structural(l) and is_entity_bearing(l) and is_assertion(l)]
         if not facts:
             return None
-        blob = "\n".join(l for _, l in run)
-        return Cluster(facts, source_tokens(blob), bool(_UNVERIFIED.search(blob)),
-                       start, end)
+        if kind_tags:
+            # Tagged cluster: the tag grammar governs — tags masked out of the
+            # source-token scan (the qualifier's numbers are not citations) and
+            # out of the [UNVERIFIED] scan.
+            masked_blob = _mask_kind_tags(blob_raw)
+            return Cluster(facts, source_tokens(masked_blob),
+                           bool(_UNVERIFIED.search(masked_blob)),
+                           start, end, kind_tags)
+        # Untagged cluster: today's behaviour exactly, unmasked.
+        return Cluster(facts, source_tokens(blob_raw),
+                       bool(_UNVERIFIED.search(blob_raw)),
+                       start, end, kind_tags)
 
     for idx, line in enumerate(lines, start=1):
         if _FENCE.match(line):
@@ -411,6 +547,39 @@ def analyze(text: str, retrieved=None, expressible=None) -> list:
     for cl in iter_clusters(text):
         sample = cl.fact_lines[0].text.strip()[:120]
         if cl.has_unverified_tag:
+            continue
+        # : a cluster carrying a kind tag is adjudicated by the EVIDENCE
+        # its kind requires, and that check REPLACES the source-token
+        # adjudication for the cluster. The tag is an author declaration of what
+        # KIND of claim this is; the gate's question becomes "does the cluster
+        # carry the evidence that kind obliges?" — NOT "was it cited?". A tagged
+        # declaration with full evidence draws no advisory at all (the outcome-2
+        # case: a status line tagged [decision] with who/when/where is clean).
+        # Untagged clusters fall through to the unchanged behavior below.
+        if cl.kind_tags:
+            # The cluster text is the fact lines plus the claim prose around
+            # them; the obligation detectors see the WHOLE cluster so evidence
+            # on a sibling line ("instrument: ... n=38") still counts.
+            cluster_text = text.splitlines()[cl.start_line - 1:cl.end_line]
+            cluster_blob = "\n".join(cluster_text)
+            masked = _mask_kind_tags(cluster_blob)
+            missing = []
+            for kind, tag in cl.kind_tags:
+                obligation, detector = _KIND_OBLIGATIONS[kind]
+                if not detector(tag, masked):
+                    missing.append(obligation)
+            if missing:
+                findings.append(Finding(
+                    "missing-evidence-for-kind", cl.start_line, cl.end_line,
+                    "kind-tagged claim(s) "
+                    + ", ".join(f"[{k}]" for k, _ in cl.kind_tags)
+                    + " missing the evidence that kind requires: "
+                    + "; ".join(missing)
+                    + ". The tag declares what KIND of claim this is; the "
+                      "obligation list is claim-kinds.md. Add the missing "
+                      "evidence or drop the tag (an untagged line keeps the "
+                      "source-token behaviour this gate has always had).",
+                    sample))
             continue
         if not cl.source_tokens:
             findings.append(Finding(

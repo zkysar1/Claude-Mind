@@ -70,6 +70,7 @@ def _hermetic(tmp_path, monkeypatch):
     monkeypatch.setenv("WJT_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("WJT_LEDGER_PATH", str(tmp_path / "logs" / "ledger.jsonl"))
     monkeypatch.setenv("WJT_ALLOW", "1")        # the tick is inert under pytest unless a test asks for it
+    monkeypatch.setenv("WJT_CORE_REGISTRY", str(tmp_path / "core-tick-jobs.yaml"))   # no such file: the real framework jobs never leak in
 
 
 @pytest.fixture
@@ -229,6 +230,11 @@ BAD = [
     ({"agents": "alpha"}, "agents"),
     ({"agents": [1]}, "agents"),
     ({"agents": ["  "]}, "agents"),
+    ({"boxes": []}, "boxes must be a non-empty list"),
+    ({"boxes": "box-a"}, "boxes must be a non-empty list"),
+    ({"boxes": [1]}, "boxes must be a non-empty list"),
+    ({"boxes": ["--"]}, "boxes must be a non-empty list"),
+    ({"boxes": [""]}, "boxes must be a non-empty list"),
     ({"enabled": "false"}, "enabled"),
     ({"enabled": 1}, "enabled"),
     ({"enabled": None}, "enabled"),
@@ -796,6 +802,8 @@ def test_validate_refuses_a_bad_flag_pair_and_names_the_job(world, capsys):
                "a = ap.parse_args()\n"
                "if a.batch_merge and a.batch_plan:\n"
                "    ap.error('--batch-merge plans by itself: --batch-plan is for a tick that merges nothing')\n"
+               "if os.environ.get('WJT_VALIDATE') == '1':\n"
+               "    sys.exit(0)\n"
                "sys.exit(0)\n")
     put_registry(world, [job(args=["tick", "--batch-merge", "--batch-plan"])])
     assert TICK.do_validate(tick_args(validate=True)) == 1
@@ -839,11 +847,58 @@ def test_validate_runs_each_job_under_the_sentinel(world, monkeypatch):
     put_script(world, "job.py",
                "import os, sys\n"
                "if os.environ.get('WJT_VALIDATE') != '1':\n"
-               "    open('" + str(marker) + "', 'w').write('side effect ran')\n"
+               "    open(" + repr(str(marker)) + ", 'w').write('side effect ran')\n"
                "sys.exit(0)\n")
     put_registry(world, [job()])
     assert TICK.do_validate(tick_args(validate=True)) == 0
     assert not marker.exists(), "the sentinel was not set: the job ran for real"
+
+
+def test_validate_does_not_run_a_job_whose_script_ignores_the_sentinel(world, capsys):
+    """A script that never names WJT_VALIDATE would run for real under it, so --validate names the job and does not start it."""
+    marker = world / "ran-for-real"
+    put_script(world, "job.py", "open(" + repr(str(marker)) + ", 'w').write('side effect ran')\n")
+    put_registry(world, [job()])
+    assert TICK.do_validate(tick_args(validate=True)) == 0, "a job that cannot be validated is not a refusal"
+    out = capsys.readouterr().out
+    assert not marker.exists(), "--validate ran a job whose script does not read the sentinel"
+    assert "VALIDATE NOT VALIDATABLE: widget-sync" in out
+    assert "VALIDATE: 0 of 1 registered job(s) parse OK; 1 not validatable, not run" in out
+
+
+def test_validate_checks_the_jobs_that_opt_in_and_names_the_rest(world, capsys):
+    """One job opts in and parses, one does not: the first is checked, the second is named and never started."""
+    marker = world / "ran-for-real"
+    put_script(world, "opted.py",
+               "import os, sys\n"
+               "if os.environ.get('WJT_VALIDATE') == '1':\n"
+               "    sys.exit(0)\n"
+               "sys.exit(0)\n")
+    put_script(world, "plain.py", "open(" + repr(str(marker)) + ", 'w').write('side effect ran')\n")
+    put_registry(world, [job(name="opted-sync", script="opted.py"), job(name="plain-sync", script="plain.py")])
+    assert TICK.do_validate(tick_args(validate=True)) == 0
+    out = capsys.readouterr().out
+    assert not marker.exists(), "--validate ran a job whose script does not read the sentinel"
+    assert "VALIDATE NOT VALIDATABLE: plain-sync" in out and "opted-sync" not in out.split("VALIDATE:")[0]
+    assert "VALIDATE: 1 of 2 registered job(s) parse OK; 1 not validatable, not run" in out
+
+
+def test_validate_still_refuses_an_opted_in_job_beside_one_it_cannot_check(world, capsys):
+    """A refusal stays a refusal (exit 1) when another entry is not validatable, and both are named."""
+    put_script(world, "opted.py",
+               "import argparse, os, sys\n"
+               "ap = argparse.ArgumentParser()\n"
+               "ap.add_argument('--known', action='store_true')\n"
+               "ap.parse_args()\n"
+               "if os.environ.get('WJT_VALIDATE') == '1':\n"
+               "    sys.exit(0)\n")
+    put_script(world, "plain.py", "import sys\nsys.exit(0)\n")
+    put_registry(world, [job(name="opted-sync", script="opted.py", args=["--unknown"]),
+                         job(name="plain-sync", script="plain.py")])
+    assert TICK.do_validate(tick_args(validate=True)) == 1
+    captured = capsys.readouterr()
+    assert "VALIDATE REFUSED: opted-sync: argv refused" in captured.err
+    assert "VALIDATE NOT VALIDATABLE: plain-sync" in captured.out
 
 
 def test_validate_wires_before_tick_in_main():
@@ -856,3 +911,306 @@ def test_validate_wires_before_tick_in_main():
     run_pos = main_body.index("if args.run:")
     tick_pos = main_body.index("if args.tick:")
     assert validate_pos < status_pos < run_pos < tick_pos, "--validate must be wired before the other modes"
+
+
+# ------------------------------------------------------------------ the framework's own registry () ----
+def put_core_registry(jobs=None, text=None):
+    path = Path(os.environ["WJT_CORE_REGISTRY"])
+    path.write_text(text if text is not None else yaml.safe_dump({"jobs": jobs}), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def core_scripts(tmp_path, monkeypatch):
+    """A stand-in for core/scripts, so no test writes into the real one."""
+    d = tmp_path / "core" / "scripts"
+    d.mkdir(parents=True)
+    monkeypatch.setattr(TICK, "SCRIPT_DIR", d)
+    return d
+
+
+def put_core_script(core_scripts, rel="job.py", body="import sys\nsys.exit(0)\n"):
+    path = core_scripts / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_an_absent_core_registry_is_inert_and_quiet():
+    assert not Path(os.environ["WJT_CORE_REGISTRY"]).exists()
+    assert TICK.load_core() == ({}, [], [])
+    assert TICK.load_jobs() == ([], [])
+
+
+@pytest.mark.parametrize("text", ["", "# nothing yet\n", "jobs: []\n", "jobs:\n"])
+def test_an_empty_core_registry_is_inert_and_quiet(text):
+    put_core_registry(text=text)
+    assert TICK.load_core() == ({}, [], [])
+
+
+def test_a_core_job_parses_and_its_script_is_a_file_under_core_scripts(core_scripts):
+    script = put_core_script(core_scripts, "sweep.sh", "exit 0\n")
+    put_core_registry([job(name="repo-sweep", script="sweep.sh", interval_minutes=10080, timeout_s=1800)])
+    _, jobs, problems = TICK.load_core()
+    assert problems == []
+    assert (jobs[0].name, jobs[0].interval_minutes, jobs[0].timeout_s) == ("repo-sweep", 10080.0, 1800)
+    assert jobs[0].script == script.resolve()
+
+
+@pytest.mark.parametrize("script,fragment", [("../escape.sh", "'..'"), ("missing.sh", "does not exist under core/scripts")])
+def test_a_core_script_that_escapes_or_is_missing_is_named_with_core_scripts(core_scripts, script, fragment):
+    put_core_script(core_scripts)
+    put_core_registry([job(script=script)])
+    _, jobs, problems = TICK.load_core()
+    assert jobs == []
+    assert len(problems) == 1 and problems[0].startswith("core registry: ") and fragment in problems[0]
+
+
+def test_a_core_symlink_out_of_core_scripts_is_refused(core_scripts, tmp_path):
+    outside = tmp_path / "outside.sh"
+    outside.write_text("exit 0\n", encoding="utf-8")
+    put_core_script(core_scripts)
+    try:
+        (core_scripts / "escape.sh").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are unavailable here")
+    put_core_registry([job(name="out", script="escape.sh"), job(name="in", script="job.py")])
+    _, jobs, problems = TICK.load_core()
+    assert [j.name for j in jobs] == ["in"]                      # the control: a script that stays inside is fine
+    assert len(problems) == 1 and "not a file inside core/scripts" in problems[0]
+
+
+@pytest.mark.parametrize("text,fragment", [
+    ("jobs: [unclosed\n", "could not be parsed"),
+    ("- a\n- list\n", "is not a mapping"),
+    ("just a scalar\n", "is not a mapping"),
+    ("job:\n  - name: x\n", "unknown top-level key(s): job"),
+    ("jobs: 3\n", "jobs is not a list"),
+])
+def test_a_core_registry_the_loader_cannot_use_is_one_named_problem(core_scripts, text, fragment):
+    put_core_registry(text=text)
+    _, jobs, problems = TICK.load_core()
+    assert jobs == [] and len(problems) == 1
+    assert problems[0].startswith("core registry") and fragment in problems[0]
+
+
+def test_an_unreadable_core_registry_is_one_named_problem(tmp_path, monkeypatch):
+    a_directory = tmp_path / "a-directory"
+    a_directory.mkdir()
+    monkeypatch.setenv("WJT_CORE_REGISTRY", str(a_directory))
+    _, jobs, problems = TICK.load_core()
+    assert jobs == [] and len(problems) == 1 and "core registry unreadable" in problems[0]
+
+
+def test_a_core_job_runs_with_no_world_registry(world, core_scripts):
+    put_core_script(core_scripts)
+    put_core_registry([job()])
+    assert not (world / "config" / "tick-jobs.yaml").exists()
+    jobs, problems = TICK.load_jobs()
+    assert [j.name for j in jobs] == ["widget-sync"] and problems == []
+
+
+def test_the_world_wins_a_name_both_registries_define(world, core_scripts):
+    put_script(world, "world.py")
+    put_core_script(core_scripts)
+    put_registry(world, [job(script="world.py", interval_minutes=15)])
+    put_core_registry([job(interval_minutes=99)])
+    jobs, problems = TICK.load_jobs()
+    assert problems == [] and len(jobs) == 1
+    assert (jobs[0].script.name, jobs[0].interval_minutes) == ("world.py", 15.0)
+
+
+def test_a_world_entry_switches_a_core_job_off_by_naming_it(world, core_scripts, spawns):
+    put_script(world)
+    put_core_script(core_scripts)
+    put_registry(world, [job(enabled=False)])
+    put_core_registry([job()])
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == []
+
+
+def test_the_problems_of_both_registries_are_reported_with_their_origin(world, core_scripts):
+    put_script(world)
+    put_core_script(core_scripts)
+    put_registry(world, [job(name="from-world", bogus=1)])
+    put_core_registry([job(name="from-core", bogus=1)])
+    jobs, problems = TICK.load_jobs()
+    assert jobs == [] and len(problems) == 2
+    assert "from-world" in problems[0] and not problems[0].startswith("core registry")
+    assert problems[1].startswith("core registry: ") and "from-core" in problems[1]
+
+
+def test_a_tick_starts_a_core_job_through_the_same_gates(world, core_scripts, spawns, monkeypatch):
+    put_core_script(core_scripts)
+    put_core_registry([job(agents=["alpha"])])
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("widget-sync", "test")]
+    assert state_of("widget-sync")["last_start"] == iso(NOW)           # stamped before the spawn, as for any job
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("widget-sync", "test")]                         # the interval gate holds
+    monkeypatch.setenv("MIND_AGENT", "bravo")
+    put_state("widget-sync")
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("widget-sync", "test")]                         # and so does the agent gate
+
+
+def test_a_core_job_is_found_and_run_by_name(core_scripts, tmp_path):
+    marker = tmp_path / "ran"
+    put_core_script(core_scripts, body="import pathlib\npathlib.Path(" + repr(str(marker)) + ").write_text('ran')\n")
+    put_core_registry([job()])
+    record = TICK.do_run("widget-sync", "test")
+    assert record["verdict"] == "ok" and marker.read_text() == "ran"
+
+
+def test_boxes_are_read_lower_cased_and_stripped_of_punctuation(world):
+    assert parsed(world, boxes=["BOX-A", " box_c "]).boxes == ("boxa", "boxc")
+    assert parsed(world).boxes is None
+
+
+@pytest.mark.parametrize("over,box,force,want", [
+    ({"boxes": ["box-a"]}, "box-a", False, (True, "due")),
+    ({"boxes": ["box-a"]}, "BOXA", False, (True, "due")),                     # case and punctuation are not identity
+    ({"boxes": ["box-a"]}, "box_a", False, (True, "due")),
+    ({"boxes": ["box-a", "box-b"]}, "box-b", False, (True, "due")),
+    ({"boxes": ["box-a"]}, "box-b", False, (False, "other-box")),
+    ({"boxes": ["box-a"]}, "box-b", True, (False, "other-box")),               # --force skips the interval, never this gate
+    ({"boxes": ["box-a"]}, "box-a0", False, (False, "other-box")),             # a longer name is another box
+    ({"boxes": ["box-a"]}, "", False, (False, "not-applicable-unknown-box")),  # a box nobody can name runs nothing pinned
+    ({"boxes": ["box-a"]}, "--", False, (False, "not-applicable-unknown-box")),
+    ({}, "", False, (True, "due")),                                            # no pin: any box, named or not
+    ({}, "box-b", False, (True, "due")),
+    ({"boxes": ["box-a"], "enabled": False}, "box-b", False, (False, "disabled")),      # the cheapest gate answers first
+    ({"boxes": ["box-a"], "agents": ["bravo"]}, "box-b", False, (False, "other-agent")),
+])
+def test_decide_box_gate(world, over, box, force, want):
+    assert TICK.decide(parsed(world, **over), {}, "alpha", NOW, force, box) == want
+
+
+def test_a_pinned_job_spawns_only_on_its_box(world, spawns, monkeypatch):
+    put_script(world)
+    put_registry(world, [job(boxes=["box-a"])])
+    monkeypatch.setattr(TICK, "_this_box", lambda: "box-b")
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [] and state_of("widget-sync") == {}                 # a stand-down stamps nothing
+    monkeypatch.setattr(TICK, "_this_box", lambda: "BOX-A")
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("widget-sync", "test")]
+
+
+def test_the_box_is_asked_only_when_a_job_is_pinned(world, spawns, monkeypatch):
+    def refuse():
+        raise AssertionError("_this_box was called with no pinned job")
+
+    put_script(world)
+    put_registry(world, [job()])
+    monkeypatch.setattr(TICK, "_this_box", refuse)
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("widget-sync", "test")]
+
+
+def test_a_dry_run_names_the_box_decision(world, spawns, monkeypatch, capsys):
+    put_script(world)
+    put_registry(world, [job(boxes=["box-a"])])
+    monkeypatch.setattr(TICK, "_this_box", lambda: "box-b")
+    assert TICK.do_tick(tick_args(dry_run=True)) == 0
+    assert json.loads(capsys.readouterr().out)["decisions"] == [{"job": "widget-sync", "due": False, "reason": "other-box"}]
+    assert spawns == [] and state_of("widget-sync") == {}
+
+
+def test_this_box_is_the_name_the_report_files_carry(monkeypatch):
+    import types
+    monkeypatch.setitem(sys.modules, "cold_snapshot", types.SimpleNamespace(box_name=lambda: "box-a"))
+    assert TICK._this_box() == "box-a"
+
+
+def test_a_box_that_cannot_be_named_is_empty_not_an_error(monkeypatch):
+    import types
+
+    def broken():
+        raise RuntimeError("no name")
+
+    monkeypatch.setitem(sys.modules, "cold_snapshot", types.SimpleNamespace(box_name=broken))
+    assert TICK._this_box() == ""
+    monkeypatch.setitem(sys.modules, "cold_snapshot", None)               # an import that fails
+    assert TICK._this_box() == ""
+
+
+def test_status_names_a_core_job_and_the_boxes_it_is_pinned_to(world, core_scripts, capsys):
+    put_core_script(core_scripts)
+    put_core_registry([job(boxes=["box-a"])])
+    assert TICK.do_status(False) == 0
+    assert "widget-sync: on every 15 min on boxa; last start None" in capsys.readouterr().out
+    assert TICK.do_status(True) == 0
+    assert json.loads(capsys.readouterr().out)["jobs"][0]["boxes"] == ["boxa"]
+
+
+def test_the_shipped_core_registry_parses_clean_and_ships_the_weekly_sweep_off():
+    path = SCRIPTS.parent / "config" / "core-tick-jobs.yaml"
+    jobs, problems = TICK.parse_jobs(yaml.safe_load(path.read_text(encoding="utf-8")), SCRIPTS, "core/scripts")
+    assert problems == []
+    sweep = next(j for j in jobs if j.name == "repo-hygiene-sweep")
+    assert sweep.script == (SCRIPTS / "repo-hygiene-sweep.sh").resolve()
+    assert sweep.interval_minutes == 10080                                # one start in 7 days on a box, at most
+    assert sweep.timeout_s >= 600
+    assert not sweep.enabled and sweep.boxes is None                      # off until a world turns it on; names no box
+
+
+def test_a_world_can_turn_the_shipped_sweep_on_for_one_box(world, monkeypatch):
+    """The trial of  as a world configures it: the real framework registry plus one script-less world entry."""
+    monkeypatch.setenv("WJT_CORE_REGISTRY", str(SCRIPTS.parent / "config" / "core-tick-jobs.yaml"))
+    put_registry(world, [{"name": "repo-hygiene-sweep", "enabled": True, "boxes": ["box-a"]}])
+    jobs, problems = TICK.load_jobs()
+    jobs = [j for j in jobs if j.name == "repo-hygiene-sweep"]
+    assert problems == [] and len(jobs) == 1
+    sweep = jobs[0]
+    assert sweep.script == (SCRIPTS / "repo-hygiene-sweep.sh").resolve() and sweep.interval_minutes == 10080
+    assert TICK.decide(sweep, {}, "alpha", NOW, False, "BOX_A") == (True, "due")
+    assert TICK.decide(sweep, {}, "alpha", NOW, False, "box-b") == (False, "other-box")
+    assert TICK.decide(sweep, {}, "alpha", NOW, False, "") == (False, "not-applicable-unknown-box")
+
+
+# ---------------------------------------------------- a world adjusts a framework job: no script, only what it changes ----
+def test_a_world_entry_without_a_script_adjusts_the_framework_job(world, core_scripts):
+    put_core_script(core_scripts)
+    put_core_registry([job(enabled=False, interval_minutes=99)])
+    put_registry(world, [{"name": "widget-sync", "enabled": True, "boxes": ["Box-A"]}])
+    jobs, problems = TICK.load_jobs()
+    assert problems == [] and len(jobs) == 1
+    adjusted = jobs[0]
+    assert adjusted.script == (core_scripts / "job.py").resolve()         # the framework's script, read under core/scripts
+    assert (adjusted.interval_minutes, adjusted.enabled, adjusted.boxes) == (99.0, True, ("boxa",))
+
+
+def test_a_script_less_entry_with_no_framework_job_behind_it_is_named(world):
+    put_registry(world, [{"name": "widget-sync", "enabled": True}])
+    jobs, problems = TICK.load_jobs()
+    assert jobs == [] and problems == ["job 'widget-sync': script is missing"]
+
+
+def test_a_bad_adjusting_entry_leaves_the_framework_job_as_shipped(world, core_scripts):
+    put_core_script(core_scripts)
+    put_core_registry([job(enabled=False)])
+    put_registry(world, [{"name": "widget-sync", "enabled": True, "boxes": []}])
+    jobs, problems = TICK.load_jobs()
+    assert [(j.name, j.enabled, j.boxes) for j in jobs] == [("widget-sync", False, None)]    # off, not on everywhere
+    assert len(problems) == 1 and problems[0].startswith("job 'widget-sync': boxes must be")
+
+
+def test_an_adjusting_entry_switches_a_framework_job_off(world, core_scripts):
+    put_core_script(core_scripts)
+    put_core_registry([job()])
+    put_registry(world, [{"name": "widget-sync", "enabled": False}])
+    jobs, problems = TICK.load_jobs()
+    assert problems == [] and [(j.name, j.enabled) for j in jobs] == [("widget-sync", False)]
+
+
+def test_a_framework_job_a_world_pins_runs_only_on_its_box(world, core_scripts, spawns, monkeypatch):
+    put_core_script(core_scripts)
+    put_core_registry([job(enabled=False)])
+    put_registry(world, [{"name": "widget-sync", "enabled": True, "boxes": ["box-a"]}])
+    monkeypatch.setattr(TICK, "_this_box", lambda: "box-b")
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == []
+    monkeypatch.setattr(TICK, "_this_box", lambda: "box-a")
+    assert TICK.do_tick(tick_args()) == 0
+    assert spawns == [("widget-sync", "test")]

@@ -50,8 +50,10 @@ _cag_session_dir || exit 0
 
 source "$_HOOK_DIR/_paths.sh" 2>/dev/null || exit 0
 source "$_HOOK_DIR/_platform.sh" 2>/dev/null || exit 0
-SCRIPT_PATH="$_HOOK_DIR/claimless-advisory-gate.py"
+SCRIPT_PATH="$PROJECT_ROOT/core/scripts/claimless-advisory-gate.py"
 [ -f "$SCRIPT_PATH" ] || exit 0
+# _platform.sh sets MSYS_NO_PATHCONV on Windows, so python gets the converted root: it reads a /c/ path as C:\c\.
+_CAG_DIR="$PROJECT_ROOT/${_CAG_DIR#"$_HOOK_DIR/../../"}"
 
 # The gate's own stderr goes to a breakage log rather than /dev/null (as in parked-body-gate.sh): a module-load
 # failure would otherwise fail open silently. A non-empty core/logs/hook-fires/claimless-advisory-gate.err marks it.

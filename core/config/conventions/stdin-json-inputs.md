@@ -131,7 +131,10 @@ core/scripts/_hook_stdin.sh`, then `hook_stdin_read <VAR> <ceiling_s>`. It is
 `timeout N cat`, the bash twin of `hook_helpers._read_stdin_bounded`. A trip
 leaves `<VAR>` empty (never the partial bytes), warns on stderr, appends a line
 to `core/logs/hook-stdin-timeouts.jsonl`, and still returns 0 so the hook fails
-open (guard-141@ayoai-mind). The ceiling must sit strictly under the hook's grant
+open (guard-141@ayoai-mind). `HOOK_STDIN_TIMEOUT_LOG` names another file, for this
+helper and both Python readers. A test that trips a read must name one under its
+tmp dir, or the line lands in the real log of the checkout it runs in
+(g-378-18822). The ceiling must sit strictly under the hook's grant
 (guard-1737@ayoai-mind). The wired roster, the ordering check and the end-to-end cover are
 `core/scripts/tests/test_hook_stdin_bash_bound.py`.
 

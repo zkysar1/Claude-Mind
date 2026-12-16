@@ -101,7 +101,12 @@ ELIF outcome_class == "deep":
             IF len(related_items) > 0:
                 Output: "▸ LEARNING GATE: rejected 'no insight' claim — {len(related_items)} high-value buffer items found for {goal.category}"
                 top = max(related_items, key=encoding_score)
-                node=$(bash core/scripts/tree-find-node.sh --text "{top.target_article or goal.category}" --leaf-only --top 1)
+                node = top.target_article   # a node key: $(bash core/scripts/tree-read.sh --node <key>); a node file: {file: it}
+                IF it names no node:
+                    found=$(bash core/scripts/category-resolve.sh --label "{goal.category}")
+                    IF found.answer == "node": node = {key: found.tree_node, file: found.file}
+                    ELSE: Output "▸ LEARNING GATE: no node for category {goal.category}: {found.reason}", then
+                          core/config/conventions/category-registry.md "The node a step works on"; still none: skip the Edit
                 Read node.file
                 Compress top.observation into "Key Insights" section (1-3 sentences)
                 Edit node.file with updates
@@ -313,8 +318,12 @@ IF goals_completed_this_session % 5 == 0:
                             if item.encoding_score >= 0.40]
         IF len(high_value_items) > 0:
             top = max(high_value_items, key=encoding_score)
-            node=$(bash core/scripts/tree-find-node.sh --text "{top.target_article or top.category}" --leaf-only --top 1)
-            IF node found:
+            node = top.target_article   # a node key: $(bash core/scripts/tree-read.sh --node <key>); a node file: {file: it}
+            IF it names no node:
+                found=$(bash core/scripts/category-resolve.sh --label "{top.category}")
+                IF found.answer == "node": node = {key: found.tree_node, file: found.file}
+                ELSE: Output "▸ ENCODING DRIFT: no node for category {top.category} ({found.reason}): the item stays queued"
+            IF node has a file:   # never text-match the label
                 Read node.file
                 Compress top.observation into "Key Insights" section (1-3 sentences)
                 Edit node.file with updates

@@ -3,9 +3,10 @@
 #
 #   bash core/scripts/character-recall.sh <a few words of your own>
 #
-# Answers with the lines the Mind kept (--learn) and the lessons it kept for good (--promote) that share a word with
-# the words given: one JSON line {"recall": [{"at", "line", "world", "score"}, ...]}, the same entries a goal or wake
-# row carries, up to 3, the best fit first, and an empty list when nothing fits. It answers whether or not
+# Answers with the lines the Mind kept (--learn), the lessons it kept for good (--promote) and what its tree, guardrails
+# and conventions hold, that share a word with the words given: one JSON line
+# {"recall": [{"at", "line", "world", "score"[, "node" | "guardrail" | "convention"]}, ...]}, the same entries a goal or
+# wake row carries, up to 3, the best fit first, and an empty list when nothing fits. It answers whether or not
 # profile.yaml's recall_push pushes any with the rows: that key gates what a row carries, never what the Mind asks for.
 # Stop words and one-character words are not matched. It reads no perception and no body note.
 # Each answered call is kept, and the next goal or wake row's decision-point row lists it in `called` with the query,

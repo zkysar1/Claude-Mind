@@ -207,6 +207,10 @@ class _Span:
 
 class Destination:
     name = "abstract"
+    # The store this archive lived in before it moved (resolve() sets it when
+    # TRANSCRIPT_S3_* select a store of its own); index and restore read its
+    # index for a key this store does not hold. None: nothing moved.
+    fallback: Optional["Destination"] = None
 
     def put(self, local: Path, key: str) -> int:  # returns bytes written
         raise NotImplementedError
@@ -409,7 +413,11 @@ def resolve(project_root: Optional[Path] = None) -> Tuple[Destination, str]:
             env = dict(os.environ)
             env["STORAGE_S3_ENDPOINT_URL"] = store["endpoint"]
             env["STORAGE_S3_BUCKET"] = store["bucket"]
-            backend = OwnCloudBackend.from_env(env=env)
+            dest = S3Destination(OwnCloudBackend.from_env(env=env))
+            # Nothing copies the live store's transcripts/ prefix across, so
+            # what was archived before the move stays reachable through it.
+            dest.fallback = S3Destination(backend)
+            return dest, machine
         return S3Destination(backend), machine
     override = (os.environ.get("TRANSCRIPT_ARCHIVE_DIR") or "").strip()
     root = Path(override) if override else (_home() / DEFAULT_LOCAL_DIRNAME)
@@ -800,6 +808,10 @@ def do_verify(dest: Destination, machine: str, sample: int, as_json: bool) -> in
 def do_restore(dest: Destination, machine: str, key: str, out: Path) -> int:
     idx = load_index(dest, machine)
     e = idx["entries"].get(key)
+    src = dest
+    if e is None and dest.fallback is not None:
+        src = dest.fallback
+        e = load_index(src, machine)["entries"].get(key)
     if e is None:
         raise SystemExit("no index entry for %r (use `index` to list)" % key)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -810,7 +822,7 @@ def do_restore(dest: Destination, machine: str, key: str, out: Path) -> int:
     part = out.with_name(out.name + ".partial-%d" % os.getpid())
     try:
         with io.open(part, "xb") as fh:
-            r = _stream(dest, e, fh)
+            r = _stream(src, e, fh)
         if not r["ok"]:
             raise SystemExit("REFUSING to write: sha256 mismatch (index %s, archive %s)"
                              % (r["expected"], r["actual"]))
@@ -833,10 +845,12 @@ def do_restore(dest: Destination, machine: str, key: str, out: Path) -> int:
 
 def do_index(dest: Destination, machine: str, key: Optional[str], deleted_only: bool) -> int:
     idx = load_index(dest, machine)
-    if key:
-        print(json.dumps(idx["entries"].get(key, {}), indent=1))
-        return 0
     ents = idx["entries"]
+    if dest.fallback is not None:
+        ents = {**load_index(dest.fallback, machine)["entries"], **ents}
+    if key:
+        print(json.dumps(ents.get(key, {}), indent=1))
+        return 0
     if deleted_only:
         ents = {k: v for k, v in ents.items() if v.get("deleted_at")}
     keys = sorted(ents)

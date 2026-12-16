@@ -262,9 +262,9 @@ def parse_ids(text):
 
 def _run_query(*query_args, timeout=QUERY_TIMEOUT_SECONDS):
     """(returncode, stdout, stderr) of one aspirations-query.sh call; returncode
-    is None when the call could not be made at all. bash_cmd REFUSES an argument
-    Windows would corrupt in transit (quotes, braces); that refusal is a failed
-    query here, never a silent empty one."""
+    is None when the call could not be made at all. bash_cmd refuses a command
+    line Windows cannot carry; that refusal is a failed query here, never a
+    silent empty one."""
     try:
         proc = subprocess.run(bash_cmd(QUERY_SCRIPT, *query_args, "--full"),
                               capture_output=True, text=True, encoding="utf-8",

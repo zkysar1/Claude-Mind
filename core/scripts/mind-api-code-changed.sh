@@ -56,6 +56,14 @@
 #                                            core/scripts/_resolve_agent_from_sid.py
 #                                            core/scripts/booked_run.py
 #                                            core/scripts/reducer_selection_policy.py
+#                                            core/scripts/turn_open.py
+#
+#      turn_open.py added 2026-12-15 (bravo; the import landed with ). mind_api/src/endpoints/aspirations_write.py
+#      imports its open-merge-TURN recogniser at module top for claim()'s early admission, so the daemon holds it
+#      in-process while its own path was not in the pathspec. A commit touching ONLY turn_open.py would have diffed
+#      clean, post-commit would have skipped the restart, and the daemon would have kept admitting or refusing early
+#      claims by the OLD rule. Found red by test_daemon_import_surface.py in a full-suite run three hours after the
+#      import landed. Another instance of guard-7548@ayoai-mind's shape.
 #
 #      reducer_selection_policy.py added 2026-12-09 (, worker Body alpha). mind_api/src/endpoints/aspirations_write.py
 #      imports it at module top for the selector's own not-due hold reader, which update_goal asks when a defer is
@@ -399,6 +407,8 @@ DAEMON_PATHSPEC=(
     core/scripts/booked_run.py
     # update_goal reads the selector's not-due hold through it to end the hold on a defer clear ()
     core/scripts/reducer_selection_policy.py
+    # claim() admits an early recurring claim whose merge TURN is open through it, imported at module top ()
+    core/scripts/turn_open.py
 )
 
 # --print-pathspec: emit the boundary, one entry per line, exit 0. For consumers

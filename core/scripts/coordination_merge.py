@@ -32,12 +32,16 @@ machine and a role-based tiebreak would diverge. Every ordering that reaches
 the output (dict-key order, list order) is explicitly SORTED so the bytes do
 not depend on set-iteration / hash-seed nondeterminism.
 
-One output value is not a function of the inputs, by design (g-374-665): a
-record's FIRST collision re-id stamps ``displaced_at`` from the clock,
-because the moment of a displacement is in neither input. Two machines that
-compute that first re-id apart differ in this one value. Every later merge
-keeps one stamp, the earliest for the same lost id, so a settled copy stays a
-byte fixpoint and differing stamps converge.
+One output value used to be not a function of the inputs (g-374-665): a
+record's FIRST collision re-id stamped ``displaced_at`` from the clock, and two
+machines that computed that first re-id apart differed in this one value —
+which made iteration-push's post-commit-tree check (g-115-12628) refuse EVERY
+retry of a merge holding an id collision (g-378-18641, ZDS omni-2999). The
+stamp is now DERIVED FROM THE MERGE'S INPUTS: the displaced record's own
+``created`` / ``created_at`` (deterministic content-hash fallback when absent),
+so two machines merging the same two commits produce byte-identical trees
+directly. Every later merge still keeps one stamp, the earliest for the same
+lost id, so a settled copy stays a byte fixpoint.
 
 Byte-exact output
 -----------------
@@ -59,10 +63,10 @@ refuses an entry that does neither.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
-import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 import yaml
@@ -98,6 +102,12 @@ from _reopen_stamp import read as _reopen_stamp
 # The goal fields that carry a per-field amendment stamp have one definition, shared with
 # every writer that stamps them (). Stdlib-only, so safe at module level.
 from _goal_field_stamp import STAMPED_FIELDS as _GOAL_STAMPED_FIELDS
+# What a usable category-registry row is, and the form the file holds rows in, are decided by
+# the registry's one writer (). Stdlib-only at import, so safe at module level.
+from _category_registry import RegistryError as _RegistryError
+from _category_registry import in_file_order as _registry_file_order
+from _category_registry import names as _registry_names
+from _category_registry import rows_of as _registry_rows
 
 # Ring-buffer ceiling for team-state.recent_completions. Kept in sync with
 # core/scripts/team-state.py MAX_RECENT_COMPLETIONS (not imported — that module
@@ -314,11 +324,26 @@ def _merge_rb_record(a: dict, b: dict) -> dict:
     return _commutative_key_order(a, b, out)
 
 
-def _displacement_stamp() -> str:
-    """The moment of a record's FIRST collision re-id (``displaced_at``): naive
-    UTC ``YYYY-MM-DDTHH:MM:SS``, the framework's stamp form. The one clock read
-    that reaches a merge's output; tests pin it here."""
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+def _displacement_stamp(rec: dict) -> str:
+    """The moment of a record's FIRST collision re-id (``displaced_at``): derived
+    from the record's own creation timestamp (``created`` or ``created_at``),
+    which is an INPUT of the merge, not the wall clock (g-378-18641). This makes
+    two machines that merge the same two commits produce BYTE-IDENTICAL output on
+    the first collision — no convergence loop needed, and iteration-push's
+    post-commit-tree check can pass for such a merge.
+
+    Fallback when the record carries no creation field: a deterministic content
+    hash (the record's canonical JSON, truncated), still an input-derived value.
+    Naive UTC ``YYYY-MM-DDTHH:MM:SS`` form is preserved for the creation path."""
+    for field in ("created", "created_at"):
+        val = rec.get(field)
+        if isinstance(val, str) and val:
+            return val
+    # Fallback: deterministic content hash of the record's canonical form.
+    canon = _canon(rec)
+    digest = hashlib.sha256(canon.encode("utf-8")).hexdigest()[:19]
+    # Format as naive UTC: YYYY-MM-DDTHH:MM:SS from the hex digest (deterministic).
+    return f"{int(digest[:4], 16) % 10000:04d}-{(int(digest[4:8], 16) % 100):02d}-{(int(digest[8:12], 16) % 100):02d}T{(int(digest[12:14], 16) % 100):02d}:{(int(digest[14:16], 16) % 100):02d}:{(int(digest[16:19], 16) % 100):02d}"
 
 
 def _displaced_at_for(home, a: dict, b: dict) -> Optional[str]:
@@ -462,7 +487,7 @@ def _merge_id_keyed_jsonl(local: bytes, remote: bytes, *, id_prefix: str,
         if not rec.get("displaced_from") and isinstance(rec.get("id"), str) \
                 and rec.get("id"):
             rec["displaced_from"] = rec.get("id")
-            rec["displaced_at"] = _displacement_stamp()
+            rec["displaced_at"] = _displacement_stamp(rec)
             rec["id"] = id_format(next_free)
             rec = {k: rec[k] for k in sorted(rec)}
         else:
@@ -1804,7 +1829,7 @@ def _merge_goals(goals_a, goals_b, asp_num: str, evicted_ids=frozenset()) -> lis
         # displaced_at (); an already-tombstoned goal gains none.
         if not rec.get("displaced_from"):
             rec["displaced_from"] = rec.get("id")
-            rec["displaced_at"] = _displacement_stamp()
+            rec["displaced_at"] = _displacement_stamp(rec)
         rec["id"] = _fmt(next_free)
         # Sorted-key emission at the moment the record gains a new key — the
         # same self-healing convention as _commutative_key_order, so a later
@@ -2912,6 +2937,51 @@ def merge_forged_skills(local: bytes, remote: bytes) -> bytes:
     out = dict(a) if _canon(a) >= _canon(b) else dict(b)
     out["skills"] = merged
     return _dump_yaml_default(_commutative_key_order(a, b, out))
+
+
+# --- world/config/categories.yaml : category rows, union by id () ---
+def merge_category_registry(local: bytes, remote: bytes) -> Optional[bytes]:
+    """Union of the category registry's rows by id.
+
+    The one writer, _category_registry.write, stamps ``updated`` on every row a change
+    touches, so the newest copy of a row wins whole. Its aliases are the union of all
+    copies: no command takes an alias away, so a union loses no name and brings none back
+    (one that did would need a tombstone here, guard-1072). The aliases are left out of the
+    age tiebreak, or a union made in one round could change the winner of the next.
+
+    A row leaves the file in one way: another category absorbs it and lists its id among
+    its aliases. So a row whose id another row lists gives that row its names and is
+    dropped, and a box that had not seen the absorption does not bring it back. Of two rows
+    that absorbed each other, the newer one stays.
+
+    Declines (None, the backend's safe-freeze) when a side does not parse or is not a
+    registry, rather than pick one side whole."""
+    pair = _yaml_pair(local, remote)
+    if pair is None:
+        return None
+    a, b = pair
+    copies: Dict[str, List[dict]] = {}
+    try:
+        for doc in pair:
+            for row in _registry_rows(doc) if doc else ():
+                copies.setdefault(row["id"], []).append(row)
+    except _RegistryError:
+        return None
+
+    def age(row: dict):
+        return _ts_key(row.get("updated")), _canon({**row, "aliases": None})
+
+    rows = {cid: {**max(same, key=age), "aliases": [name for row in same for name in row.get("aliases") or []]}
+            for cid, same in copies.items()}
+    for row in sorted(rows.values(), key=age, reverse=True):
+        if row["id"] not in rows:
+            continue
+        for name in row["aliases"]:  # grows while it is read, so a chain of absorptions ends in one row
+            if name in rows and name != row["id"]:
+                row["aliases"].extend(_registry_names(rows.pop(name)))
+    lesser, greater = sorted(pair, key=_canon)
+    out = {**lesser, **greater, "categories": _registry_file_order(rows.values())}
+    return _dump_yaml(_commutative_key_order(a, b, out))
 
 
 # --- skill-relations.yaml : list-union relation graph () ----------
@@ -4292,14 +4362,14 @@ def merge_goal_selection_strategy(local: bytes, remote: bytes) -> bytes:
 
 
 # --- hypothesis-category-bindings.json : key-union on a derived map ----------
-# (.) Writer: tree-accuracy-sync.py — full-file rewrite of a FLAT
-# {category: node-key} string map DERIVED from tree state (rebuildable; the
-# next sync run recomputes authoritative values). Keys union; a same-key value
-# conflict has no per-key timestamp to arbitrate, so the canonical-larger
-# value wins deterministically — safe because the store is derived and
-# self-corrects on the next tree-accuracy-sync pass. sort_keys serialization
-# matches the writer's own dump style (indent=2, sort_keys=True).
-_BINDING_UNBOUND = "__none__"  # mirrors tree-accuracy-sync.UNBOUND
+# (.) Writer: tree-accuracy-sync.py until , when the category
+# registry took the place of this map. The handler stays for as long as a box on
+# older code can still write the file: a full-file rewrite of a FLAT
+# {category: node-key} string map derived from tree state. Keys union; a same-key
+# value conflict has no per-key timestamp to arbitrate, so the canonical-larger
+# value wins deterministically. sort_keys serialization matches that writer's own
+# dump style (indent=2, sort_keys=True).
+_BINDING_UNBOUND = "__none__"  # that writer's mark for a category with no node
 
 
 def merge_hypothesis_category_bindings(local: bytes, remote: bytes) -> bytes:
@@ -5313,6 +5383,10 @@ _HANDLERS: Dict[str, Callable[[bytes, bytes], bytes]] = {
     # newer-forged_date/richer/_canon winner. CURE for the  +
     #  stale-base row-clobber incidents.
     "forged-skills.yaml": merge_forged_skills,
+    # category registry (): rows unioned by id, newest copy wins, aliases unioned;
+    # an absorbed row is dropped by the alias that names its id. Declines any other file that
+    # happens to have this name.
+    "categories.yaml": merge_category_registry,
     # skill-relations graph (): sibling registry to forged-skills —
     # forged_relations list unioned by (source,target,type), co_invocation_log
     # entry-unioned then re-capped at the writers' own cap (cmd_co_invoke's

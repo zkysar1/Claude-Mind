@@ -47,6 +47,7 @@ import os
 import random
 import re
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -231,6 +232,22 @@ _SHRINK_FLOOR_BYTES = 4096
 _SHRINK_KEEP_DIVISOR = 10
 # Set to "1" in the ONE writer process that is deliberately resetting the object.
 _SHRINK_ALLOW_ENV = "MIND_ALLOW_STORE_SHRINK"
+
+# g-374-17143: publish-time syntax gate for shell scripts. A world script that shuts
+# billed machines down reached the store with a bash syntax error on 2026-12-10 and
+# was live on a peer box for 12 minutes, every call returning rc 2. A script that does
+# not parse is refused where the shrink guard sits (_put), so no box ever pulls it.
+# The gate is scoped to the prefixes below on purpose. Measured 2026-12-12 over the
+# world tree: 8634 .sh files, 396 fail bash -n, ALL under world/audit-reports (evidence
+# fragments never meant to run, so a store-wide gate would refuse real writes), and
+# 0 of the 674 under world/scripts fail.
+_SCRIPT_SYNTAX_GATED_PREFIXES = ("world/scripts/",)
+# Set to "1" in the ONE writer process that must publish a script that does not parse.
+_SCRIPT_SYNTAX_ALLOW_ENV = "MIND_ALLOW_SCRIPT_SYNTAX_PUT"
+_SCRIPT_SYNTAX_TIMEOUT_S = 10
+# {rel: md5 of the last refused body}. A sweep presents the same broken file every
+# interval, and one daemon-log line per content is enough.
+_script_syntax_logged: dict = {}
 
 # g-328-20: error codes that mean "IAM/permission gap on a governed op" across
 # boto3 surfaces (S3 -> AccessDenied; DDB -> AccessDeniedException; EC2-family ->
@@ -433,6 +450,13 @@ class StoreShrinkRefused(RuntimeError):
     class still fails loud. The stored object is untouched."""
 
 
+class ScriptSyntaxRefused(RuntimeError):
+    """A shell script bound for a gated store path does not parse under ``bash -n``
+    (g-374-17143). Structurally like StoreShrinkRefused: re-running cannot help,
+    because the outgoing bytes are the problem, and the stored copy is untouched. A
+    RuntimeError, so a caller that does not know the class still fails loud."""
+
+
 class RunnerHeld(Exception):
     """``acquire_runner`` found the agent already RUNNING (and its heartbeat is
     not stale). The caller becomes an observer or refuses — never a second runner."""
@@ -505,28 +529,28 @@ def _parse_owner(owner_el):
 # parse but parse_timestamp -> dateutil.parser.parse — 213,058 calls, 24.3s
 # cumulative, 68% of a 35.6s profile. dateutil is pure Python and ~9x slower
 # than the C strptime (measured: 5.97s vs 0.66s for 213k stamps). Every S3
-# LastModified is the canonical ISO-8601 form `%Y-%m-%dT%H:%M:%S.%fZ`, so we
-# parse it with strptime and attach botocore's OWN tzinfo option (tzlocal, the
-# single element of get_tzinfo_options()) so the result is byte-identical to
-# botocore's parse_timestamp (verified: == , .timestamp() and .isoformat() all
-# equal). Any non-canonical stamp falls back to botocore's parse_timestamp — the
-# fast path must never produce a different value than the modeled parse.
+# LastModified is the canonical ISO-8601 form `%Y-%m-%dT%H:%M:%S.%fZ`, a UTC
+# stamp, so we parse it with strptime and label it UTC, as dateutil does for a
+# trailing Z: the result is the same instant as botocore's parse_timestamp
+# (==, .timestamp() and .isoformat() equal under every TZ). The first cut
+# attached botocore's tzlocal option instead, which matches only while the box
+# runs TZ=UTC (g-378-17922: under TZ=EST5 every stamp shifted five hours). Any
+# non-canonical stamp falls back to botocore's parse_timestamp — the fast path
+# must never produce a different value than the modeled parse.
 _LIST_TS_FMT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def _fast_parse_ts(text):
-    """LastModified text -> tz-aware datetime, byte-identical to botocore's
-    parse_timestamp for the canonical S3 form, with a dateutil fallback for
-    anything else (which must never differ from the modeled parse)."""
+    """LastModified text -> tz-aware datetime, the same instant as botocore's
+    parse_timestamp for the canonical S3 form (a UTC stamp), with a dateutil
+    fallback for anything else (which must never differ from the modeled parse)."""
     import datetime as _dt
     try:
         dt = _dt.datetime.strptime(text, _LIST_TS_FMT)
     except ValueError:
         from botocore.utils import parse_timestamp as _parse_ts
         return _parse_ts(text)
-    from botocore.utils import get_tzinfo_options
-    tz = get_tzinfo_options()[0]
-    return dt.replace(tzinfo=tz())
+    return dt.replace(tzinfo=_dt.timezone.utc)
 
 
 def _fast_list_parsed(response_dict, operation_model, customized_response_dict, **kwargs) -> None:
@@ -1287,6 +1311,64 @@ class OwnCloudBackend:
             f"reset, set {_SHRINK_ALLOW_ENV}=1 for that one writer process.")
         _LOG.error("[store-shrink-guard] %s", msg)
         raise StoreShrinkRefused(msg)
+
+    def _assert_script_parses(self, path: PathLike, body: bytes) -> None:
+        """Refuse a PUT of a shell script that does not parse (g-374-17143; the
+        constants above say why, and why only these paths).
+
+        Checked: a ``*.sh`` under _SCRIPT_SYNTAX_GATED_PREFIXES whose shebang, if it
+        has one, names bash or sh. The check is ``bash -n`` over the OUTGOING bytes on
+        stdin, so it judges what would be stored, not what the local file says now.
+        Refused only on bash's syntax-error status (2) with a message on stderr. A
+        missing bash, a timeout or any other status is a failure of the net, not a
+        verdict on the script, so it fails open but LOUD (the posture of the shrink
+        guard above). Escape hatch: MIND_ALLOW_SCRIPT_SYNTAX_PUT=1 in the one writer
+        process that must publish such a script."""
+        try:
+            rel = self._rel(path)
+        except ValueError:
+            return
+        if not rel.endswith(".sh") or not rel.startswith(_SCRIPT_SYNTAX_GATED_PREFIXES):
+            return
+        if os.environ.get(_SCRIPT_SYNTAX_ALLOW_ENV) == "1":
+            return
+        if body.startswith(b"#!"):
+            words = body.split(b"\n", 1)[0].decode("utf-8", "replace")[2:].split()
+            if words and Path(words[0]).name == "env":
+                words = [w for w in words[1:] if not w.startswith("-")]
+            if words and Path(words[0]).name not in ("bash", "sh"):
+                return  # another interpreter's script: bash -n is no verdict on it
+        from _runtime_bash import BASH
+        env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV")}
+        env["LC_ALL"] = "C"  # one message wording, whatever locale the daemon runs in
+        try:
+            r = subprocess.run([BASH, "-n"], input=body, capture_output=True,
+                               timeout=_SCRIPT_SYNTAX_TIMEOUT_S, env=env)
+        except Exception as e:  # noqa: BLE001 — never block a legitimate write on the net itself
+            _LOG.warning("[script-syntax-gate] skipped for %s: %s: %s",
+                         rel, type(e).__name__, e)
+            return
+        err = r.stderr.decode("utf-8", "replace").strip()
+        if r.returncode != 2 or not err:
+            if r.returncode != 0:
+                _LOG.warning("[script-syntax-gate] skipped for %s: bash -n exited %s: %s",
+                             rel, r.returncode, err[:200])
+            return
+        # bash opens each line with its own path; keep from "line N:" so the file
+        # named first is the one that was refused, and the first 200 characters (what
+        # a sweep's error record keeps) carry the file and bash's message.
+        lines = [re.sub(r"^.*?: (line \d+: )", r"\1", ln.strip())
+                 for ln in err.splitlines() if ln.strip()][:2]
+        msg = (
+            f"script syntax REFUSED (g-374-17143): {rel}: {' | '.join(lines)} (bash -n). "
+            "The stored copy is untouched, so no other box pulls this script. Fix the "
+            f"syntax and save again; to publish it anyway set {_SCRIPT_SYNTAX_ALLOW_ENV}=1 "
+            "for that one writer process.")
+        digest = hashlib.md5(body).hexdigest()
+        if _script_syntax_logged.get(rel) != digest:
+            _script_syntax_logged[rel] = digest
+            _LOG.error("[script-syntax-gate] %s", msg)
+        raise ScriptSyntaxRefused(msg)
 
     # --- reads -------------------------------------------------------------
     def _range_tail_pull(self, path: PathLike, key: str, head: dict,
@@ -3534,6 +3616,10 @@ class OwnCloudBackend:
         # conftest never loads) and the bash aggregator that ran the 2026-07-09
         # truncating test. See _assert_not_tempdir_put for the full rationale.
         self._assert_not_tempdir_put(path)
+        # g-374-17143: a shell script that does not parse never reaches the store.
+        # Here, before the ownership consult and every remote round-trip, so a refusal
+        # costs none; see _assert_script_parses.
+        self._assert_script_parses(path, body)
         # g-115-8028: ownership consult BEFORE the first remote round-trip, so
         # "no wasted round-trip" holds by construction rather than by review.
         # ORDER IS LOAD-BEARING and is asserted by test_no_claim_error.py: this

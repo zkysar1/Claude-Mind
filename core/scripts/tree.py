@@ -2504,6 +2504,10 @@ def cmd_read(args):
         node = get_node(tree, args.node)
         out = apply_defaults(node)
         out["key"] = args.node
+        # What the level rests on: computed on every read, never stored
+        # (). MIRRORED in mind_api/src/world/tree_read.py.
+        from tree_match import level_basis
+        out["level_basis"] = level_basis(node)
         print(json.dumps(out, indent=2, ensure_ascii=False))
 
     elif args.path:
@@ -3029,8 +3033,8 @@ def _read_in_flight_goal_id():
     The agent-keyed in_flight row names the REDUCER's goal, so it answers only when
     the caller IS the reducer; a worker Body's own goal lives in its
     in_flight_bodies.<sid> row. _executing_goal.py holds the rule and MIND_SID names
-    the caller. This no longer mirrors store_registry.py _rb_inject_source_goal,
-    which still reads the agent-keyed row (rb writes are reducer-side by design)."""
+    the caller. store_registry.py _rb_inject_source_goal (g-378-18813) and
+    tree-front-matter-sync.py _read_in_flight_goal make the same call."""
     try:
         from _fileops import _agent_name
         agent_name = _agent_name()

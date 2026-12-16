@@ -50,7 +50,7 @@ def _mknode(tmp_path, n_bytes):
     p.parent.mkdir(parents=True, exist_ok=True)
     body = "---\ntopic: overcap-demo\n---\n\n# Overcap Demo\n\n"
     body += "x" * max(0, n_bytes - len(body))
-    p.write_text(body, encoding="utf-8")
+    p.write_bytes(body.encode("utf-8"))  # write_text adds a \r per line on Windows: n_bytes would be wrong
     return p
 
 

@@ -2549,6 +2549,161 @@ def test_fwstore_framework_predicate_has_one_definition_and_three_readers_in_sou
     assert src.count('"$FW_PATH_RE"') == 3, "fw_all, fw_real and the disclosure must each read it"
 
 
+# --- : --merge <ref> --tip <sha> merges the AUDITED tip, and --tip is refused where nothing reads it -----------
+# The flag was parsed into CARRY_TIP and read only by --carry, --port and --merge --hold. The plain --merge <ref> route ran a
+# bare git merge of the ref: a ref that moved between the audit and the merge landed commits nobody had audited, and the call
+# still exited 0 with "merged". Occurrence 435 of the carrier drain measured 2 of 7 plain merges doing exactly that.
+TIP_REF_A = "refs/workers/alpha/sid-aaaa"
+TIP_REF_B = "refs/workers/alpha/sid-bbbb"
+
+
+@pytest.fixture()
+def tip_repo(repo):
+    """repo plus what a PIN test needs: the worker refs in the LOCAL namespace (--no-fetch reads local refs only, the spelling the
+    drain's merge step uses) and a commit on HEAD that neither ref has, so a merge of either is a REAL merge commit with a second
+    parent to read (a fast-forward has none). Ref B is ref A plus one commit, so with the audited tip at A the ref has moved one
+    commit past it."""
+    work = repo["work"]
+    _git(work, "fetch", "origin", "+refs/workers/*:refs/workers/*")
+    (work / "h.txt").write_text("head\n")
+    _git(work, "add", "h.txt")
+    _git(work, "commit", "-m", "HEAD-only commit")
+    return {**repo, "head_before": _git(work, "rev-parse", "HEAD")}
+
+
+def _is_ancestor(work, a, b):
+    return _run(["git", "-C", str(work), "merge-base", "--is-ancestor", a, b]).returncode == 0
+
+
+@pytest.mark.parametrize("spell", [lambda s: s, lambda s: s[:12], lambda s: s.upper()],
+                         ids=["full", "12-hex-prefix", "upper-case"])
+def test_merge_tip_merges_exactly_the_audited_sha_when_the_ref_moved_past_it(tip_repo, spell):
+    work, sha_a, sha_b, before = tip_repo["work"], tip_repo["sha_a"], tip_repo["sha_b"], tip_repo["head_before"]
+    assert _git(work, "rev-parse", TIP_REF_B) == sha_b, "fixture: the ref reads one commit past the audited tip"
+    want_tree = _git(work, "merge-tree", "--write-tree", before, sha_a).splitlines()[0]
+    r = _consume(work, "--no-fetch", "--merge", TIP_REF_B, "--tip", spell(sha_a))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _git(work, "rev-parse", "HEAD^1") == before
+    assert _git(work, "rev-parse", "HEAD^2") == sha_a, "the second parent is the AUDITED tip, not the ref's tip"
+    assert _git(work, "rev-parse", "HEAD^{tree}") == want_tree, "the tree is the merge-tree of the audited tip"
+    assert not (work / "core" / "x.sh").exists(), "the commit past the audited tip must not land"
+    assert not _is_ancestor(work, sha_b, "HEAD")
+    assert "moved on" in r.stdout and "later commits stay outstanding" in r.stdout, r.stdout
+
+
+def test_merge_without_tip_still_merges_the_ref_as_it_reads_now(tip_repo):
+    """The contrast that keeps the test above from being vacuous: the SAME call minus --tip lands the moved ref."""
+    work, sha_b = tip_repo["work"], tip_repo["sha_b"]
+    r = _consume(work, "--no-fetch", "--merge", TIP_REF_B)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _git(work, "rev-parse", "HEAD^2") == sha_b
+    assert (work / "core" / "x.sh").exists()
+
+
+def test_merge_tip_equal_to_the_refs_tip_merges_the_ref(tip_repo):
+    work, sha_b = tip_repo["work"], tip_repo["sha_b"]
+    r = _consume(work, "--no-fetch", "--merge", TIP_REF_B, "--tip", sha_b)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert _git(work, "rev-parse", "HEAD^2") == sha_b
+    assert (work / "core" / "x.sh").exists()
+    assert "moved on" not in r.stdout, "a ref still at the audited tip has not moved"
+
+
+@pytest.mark.parametrize("tip,said", [
+    ("HEAD_ONLY", "neither"),                 # a real commit the ref does not reach: another ref's tip, or a rewritten ref
+    ("0123456789abcdef", "not one commit"),   # no such object
+    ("abc123", "at least 12 hex chars"),      # too short to pin anything
+    ("not-a-sha-at-all", "at least 12 hex chars"),
+], ids=["not-reachable", "unknown-object", "too-short", "not-hex"])
+def test_merge_tip_refuses_a_tip_the_ref_does_not_reach_and_merges_nothing(tip_repo, tip, said):
+    """Same fixture and call shape as the passing pin above, so a refusal here is the predicate working and not a broken call
+    (guard-4166)."""
+    work, before = tip_repo["work"], tip_repo["head_before"]
+    r = _consume(work, "--no-fetch", "--merge", TIP_REF_B, "--tip", before if tip == "HEAD_ONLY" else tip)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "REFUSED" in r.stderr and said in r.stderr and "nothing was merged" in r.stderr, r.stderr
+    assert _git(work, "rev-parse", "HEAD") == before, "a refused merge moves nothing"
+    assert not _has_merge_head(work)
+    assert not (work / "a.txt").exists() and not (work / "core" / "x.sh").exists()
+
+
+def _git_is_ancestor_fails_shim(tmp_path):
+    """PATH shim whose "merge-base --is-ancestor" exits 128, git's code for a failed read (a plain "no" is 1). Every other git
+    invocation execs the real git unchanged."""
+    real_git = shutil.which("git")
+    assert real_git, "no git on PATH to delegate to"
+    d = tmp_path / "gitshim-is-ancestor"
+    d.mkdir(exist_ok=True)
+    p = d / "git"
+    p.write_text(
+        "#!/bin/sh\n"
+        'case " $* " in\n'
+        '  *" merge-base --is-ancestor "*) echo "fatal: shim" >&2; exit 128;;\n'
+        "esac\n"
+        f'exec "{real_git}" "$@"\n'
+    )
+    p.chmod(0o755)
+    return d
+
+
+def test_merge_tip_refuses_when_git_cannot_tell_whether_the_ref_reaches_it(tip_repo, tmp_path):
+    """The same call as the passing pin, with the ancestry read failing (128, not the 1 that means "no"). A failed read must not
+    pass as "reached": the merge is refused, and the message says the read failed rather than blaming the ref."""
+    shim = _git_is_ancestor_fails_shim(tmp_path)
+    work, sha_a, before = tip_repo["work"], tip_repo["sha_a"], tip_repo["head_before"]
+    r = _consume(work, "--no-fetch", "--merge", TIP_REF_B, "--tip", sha_a, stub_dir=shim)
+    assert r.returncode == 1, (r.stdout, r.stderr)
+    assert "could not tell" in r.stderr and "nothing was merged" in r.stderr, r.stderr
+    assert "neither" not in r.stderr, "a failed read is not a verdict that the ref does not reach the tip"
+    assert _git(work, "rev-parse", "HEAD") == before
+    assert not _has_merge_head(work)
+
+
+@pytest.mark.parametrize("route,rc", [
+    (("--no-fetch",), 1),
+    (("--no-fetch", "--json"), 1),
+    (("--check", "--no-fetch"), 1),
+    (("--retire", TIP_REF_A), 1),
+    (("--uncarry", TIP_REF_A, "--reason", "t"), 1),
+    (("--drain", "--no-fetch"), 4),
+    (("--drain", "--verify", "--plan", "no-such-plan.json"), 4),
+    (("--drain", "--landed", "--plan", "no-such-plan.json"), 4),
+    (("--drain", "--post", "--plan", "no-such-plan.json"), 4),
+], ids=["report", "report-json", "check", "retire", "uncarry", "drain-plan", "drain-verify", "drain-landed", "drain-post"])
+def test_tip_is_refused_on_a_route_that_would_ignore_it(tip_repo, route, rc):
+    """The drain modes exit 4, a code outside their verdicts, like every other refusal of theirs; the rest exit 1. The message
+    must be THIS refusal (a plan that does not exist would refuse too, with a different sentence)."""
+    work, sha_a, before = tip_repo["work"], tip_repo["sha_a"], tip_repo["head_before"]
+    r = _consume(work, "--tip", sha_a, *route)
+    assert r.returncode == rc, (r.stdout, r.stderr)
+    assert "REFUSED: --tip" in r.stderr and "would have ignored it" in r.stderr, r.stderr
+    assert _git(work, "rev-parse", "HEAD") == before
+    remote = _git(work, "ls-remote", "origin", "refs/workers/*")
+    assert "refs/workers/alpha/sid-aaaa" in remote and "refs/workers/alpha/sid-bbbb" in remote, "nothing was retired"
+
+
+def test_tip_with_the_drain_merge_step_is_refused_by_that_modes_own_check(tip_repo):
+    work, sha_a = tip_repo["work"], tip_repo["sha_a"]
+    r = _consume(work, "--tip", sha_a, "--drain", "--merge", "--plan", "no-such-plan.json")
+    assert r.returncode == 4 and "takes only --repo" in r.stderr, (r.stdout, r.stderr)
+
+
+@pytest.mark.parametrize("route,said", [
+    (("--carry", TIP_REF_B), "moved since you audited it"),
+    (("--merge", TIP_REF_B, "--hold", "--dry-run"), None),
+    (("--port", TIP_REF_B, "--wanted", "a.txt", "--dry-run"), None),
+], ids=["carry", "hold", "port"])
+def test_tip_is_read_by_the_routes_that_honor_it_and_is_not_refused_as_ignored(tip_repo, route, said):
+    """The refusal must be no wider than the readers of --tip. Each of these routes reads it and answers for itself (the ref
+    has moved one commit past the tip given here); none may say the flag was ignored."""
+    work, sha_a = tip_repo["work"], tip_repo["sha_a"]
+    r = _consume(work, "--no-fetch", "--tip", sha_a, *route)
+    out = r.stdout + r.stderr
+    assert "would have ignored it" not in out, (route, out)
+    if said:
+        assert said in out, (route, out)
+
+
 def _advance_origin_ref(work, ref, old, name):
     """Push one new commit on top of old to origin's ref, leaving the work clone's own copy of ref where it was."""
     _git(work, "checkout", "-q", "--detach", old)

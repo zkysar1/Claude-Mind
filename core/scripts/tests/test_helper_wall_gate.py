@@ -56,7 +56,8 @@ def call(tree, agent_id=HELPER, tool="Bash", raw=None, transcript=None):
         doc.update(agent_id=agent_id, agent_type="general-purpose")
     if transcript is not None:
         doc["transcript_path"] = str(transcript)
-    proc = subprocess.run([BASH, str(tree / "core" / "scripts" / "helper-wall-gate.sh")],
+    # as_posix: the wrapper finds its siblings from its own path, split on "/", as the registry's command spells it
+    proc = subprocess.run([BASH, (tree / "core" / "scripts" / "helper-wall-gate.sh").as_posix()],
                           input=raw if raw is not None else json.dumps(doc), capture_output=True, text=True,
                           timeout=60, env={**os.environ, "PROJECT_ROOT": str(tree)})
     assert proc.returncode == 0, "a hook must never exit non-zero"

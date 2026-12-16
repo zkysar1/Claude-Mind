@@ -18,16 +18,23 @@
 # reason). The bytes live in a shell variable that is never exported and is unset before return: a payload in the environment makes the
 # next exec fail E2BIG past ~128 KB (guard-1187).
 #
+# WHAT IS SERVED IS EXACTLY `\\` (). The capture admits a doubled backslash and NOTHING else after a backslash: any other
+# escape (`\n`, `\"`, `\u0041` ...) ends the capture, the anchored regex fails and python decodes the call. That is also what keeps
+# the refusal set whole: quote, control character and non-ASCII byte are refused as raw bytes exactly as before, and escaped forms of
+# them are refused at the capture. A served value therefore needs no decoder — dropping one of each pair's two backslashes IS the JSON
+# decode of a string whose only escape is `\\`. The Windows wire shape `C:\\Users\\x` thus serves as `C:\Users\x`, the form the hooks
+# compare against; the printable-ASCII and pipe checks run on that served value, unchanged.
+#
 # WHAT IS CLAIMED, and nothing else. The payload is one JSON object that begins with "session_id" (both hosts write it first for the
 # shapes this serves: Claude Code spreads the session fields ahead of the event; a host that writes it later is simply not served) and,
 # for the file shapes, whose FIRST "tool_input" token is a top-level key and whose first key inside it is "file_path". That the token is
-# top-level is PROVED, not assumed: everything before it must be "session_id" followed by "key": scalar-or-flat-object pairs whose strings
-# hold no escape, so no earlier string can contain the token and no earlier object can hold a key of that name (a bare search for the
-# text could not tell; and one regex over the whole prefix would pick the LONGEST match, so the prefix is cut at the token first and
-# each half is matched with both ends anchored). The sid and the path must be printable ASCII with no quote or backslash, and so must
-# the prefix. A path with a backslash (every Windows path arrives as `C:\\...`), a control character or a non-ASCII byte is therefore not
-# served and the python line decodes it. A key that is not first, a number or null where a string is expected, a missing key, an empty
-# input, a BOM, a document that does not end in `}`, a prefix over 4096 bytes: all unserved.
+# top-level is PROVED, not assumed: everything before it must be "session_id" followed by "key": scalar-or-flat-object pairs, so no
+# earlier string can contain the token and no earlier object can hold a key of that name (a bare search for the text could not tell; and
+# one regex over the whole prefix would pick the LONGEST match, so the prefix is cut at the token first and each half is matched with
+# both ends anchored). The sid and the path, once the doubled backslashes of `\\` are decoded (), must be printable ASCII
+# with no pipe; so must the prefix. A path holding a backslash that is NOT doubled, a control character or a non-ASCII byte is not
+# served and the python line decodes it. A key that is not first, a number or null where a string is expected, a missing key, an
+# empty input, a BOM, a document that does not end in `}`, a prefix over 4096 bytes: all unserved.
 # NOT CHECKED: the body after the path. The reader trusts the host to have written one well-formed document; it does not validate the
 # rest, and it takes the first of two equal keys where python takes the last. Neither host can emit a duplicate key (both serialise a
 # map), so those are not payloads either produces. A hand-built payload with a sound prefix and a broken body is read as its prefix
@@ -50,9 +57,11 @@ _HP_KV="$_HP_KEY$_HP_WS:$_HP_WS$_HP_SCALAR"
 _HP_OBJ='\{'"$_HP_WS"'('"$_HP_KV"'('"$_HP_WS,$_HP_WS$_HP_KV"')*)?'"$_HP_WS"'\}'
 _HP_PAIR="$_HP_WS,$_HP_WS$_HP_KEY$_HP_WS:$_HP_WS($_HP_SCALAR|$_HP_OBJ)"
 _HP_PAIR_S="$_HP_WS,$_HP_WS$_HP_KEY$_HP_WS:$_HP_WS$_HP_SCALAR"
-_HP_RE_SID="^$_HP_WS"'\{'"$_HP_WS"'"session_id"'"$_HP_WS:$_HP_WS"'"([^"\\]*)"'
+# : the sid and path captures admit `\\` (a doubled backslash, the only escape a Windows path carries) beside ordinary
+# characters; any other backslash sequence ends the capture and the anchored regex then fails, so the call is refused.
+_HP_RE_SID="^$_HP_WS"'\{'"$_HP_WS"'"session_id"'"$_HP_WS:$_HP_WS"'"((\\\\|[^"\\])*)"'
 _HP_RE_PRE="^$_HP_WS"'\{'"$_HP_WS"'"session_id"'"$_HP_WS:$_HP_WS"'"[^"\\]*"('"$_HP_PAIR"')*'"$_HP_WS,$_HP_WS"'$'
-_HP_RE_POST="^$_HP_WS:$_HP_WS"'\{'"$_HP_WS"'"file_path"'"$_HP_WS:$_HP_WS"'"([^"\\]*)"'
+_HP_RE_POST="^$_HP_WS:$_HP_WS"'\{'"$_HP_WS"'"file_path"'"$_HP_WS:$_HP_WS"'"((\\\\|[^"\\])*)"'
 _HP_RE_TAIL="^($_HP_PAIR_S)*$_HP_WS"'\}'
 _HP_RE_PART='"(offset|limit|pages)"'"$_HP_WS:$_HP_WS"'[^n'"$_HP_WSC"']'
 
@@ -86,6 +95,7 @@ _hook_payload_attempt() {
     head=${payload:0:4096}
     [[ $head =~ $_HP_RE_SID ]] || return 1
     sid=${BASH_REMATCH[1]}
+    sid=${sid//\\\\/\\}                   # : the wire carries each backslash doubled; serve the JSON-decoded string
     [[ $sid != *[![:print:]]* && $sid != *'|'* ]] || return 1   # a pipe would make the hooks' `sid|fp` split ambiguous
     if [[ $shape == sid ]]; then
         HP_SID=$sid HP_INFO=$sid
@@ -100,6 +110,7 @@ _hook_payload_attempt() {
     post=${head:${#pre}+12}                       # past the 12 characters of "tool_input"
     [[ $post =~ $_HP_RE_POST ]] || return 1
     fp=${BASH_REMATCH[1]}
+    fp=${fp//\\\\/\\}                    # : as for the sid — `C:\\Users\\x` on the wire serves as `C:\Users\x`
     [[ $fp != *[![:print:]]* ]] || return 1
 
     # --- a ranged read: offset, limit or pages that is not null, in the flat remainder of tool_input ---

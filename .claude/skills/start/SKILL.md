@@ -296,7 +296,7 @@ W1. **Fork canonical WM** (FORK-BODY Phase 1B — private WM snapshot for the wo
 
 W0.5. **Open session telemetry** (session-telemetry WP1 — fire-and-forget):
 
-    Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="worker" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
+    Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="worker" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
 
 W2. **Ensure daemon** (fail-open):
 
@@ -363,7 +363,7 @@ branch and as recovery-gate.sh's `_perform_recovery`.
 
   **Session-telemetry crash close (WP5)** — BEFORE manifest-clear deletes `running-session-id`.
   # Rationale (WHY crash-close before manifest-clear): core/config/rationale/start-recovery-ceremony.md
-  Bash: `RECSID=$(cat "agents/<agent-name>/session/running-session-id" 2>/dev/null | tr -d '\r\n'); [ -n "$RECSID" ] && TSID="$RECSID" TAGENT="<agent-name>" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_crash; write_crash(sid=os.environ["TSID"], agent=os.environ["TAGENT"])' >/dev/null 2>&1 || true`
+  Bash: `RECSID=$(cat "agents/<agent-name>/session/running-session-id" 2>/dev/null | tr -d '\r\n'); [ -n "$RECSID" ] && TSID="$RECSID" TAGENT="<agent-name>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_crash; write_crash(sid=os.environ["TSID"], agent=os.environ["TAGENT"])' >/dev/null 2>&1 || true`
 
   Bash: `MIND_AGENT=<agent-name> bash core/scripts/runner-claim.sh release --agent <agent-name> || true`
   DDB claim release with the crashed session's OLD on-disk runner-token —
@@ -466,7 +466,7 @@ DONE.
 
 0.5. **Open session telemetry** (session-telemetry WP1, 2026-06-03): write the
 # Rationale: core/config/rationale/start-observer-and-worker-activation.md — initial status=active record so this observer sess
-   Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
+   Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
 
 1. **Ensure daemon is running** (fail-open):
    - Bash: `bash core/scripts/mind-api-start.sh || echo "[start] daemon-start failed (non-fatal)" >&2`
@@ -635,7 +635,7 @@ DONE.
 
 0.5. **Open session telemetry** (session-telemetry WP1, 2026-06-03): write the
 # Rationale: core/config/rationale/start-runner-claim-and-body-fork.md — initial status=active record for THIS session so i
-   Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
+   Bash: `TSID="$MIND_SID" TAGENT="<agent-name>" TMODE="<target-mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_open; write_open(sid=os.environ["TSID"], agent=os.environ["TAGENT"], mode=os.environ["TMODE"], started_by="claude-code")' >/dev/null 2>&1 || true`
 
 
 2. Land the mode, claim, and state writes in ONE script (g-374-2960): Bash: `MIND_AGENT=<agent-name> bash core/scripts/start-state-writes.sh --agent "<agent-name>" --mode "<target-mode>"` (add ` --reducer-only` if Step 0.5 set `reducer_only`)

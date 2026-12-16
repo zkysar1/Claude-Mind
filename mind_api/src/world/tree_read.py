@@ -79,6 +79,10 @@ def read(ctx) -> "Response":  # type: ignore[name-defined]
         except SystemExit:
             return Response.error(404, "node_not_found", f"Node {key} not found")
         out = apply_defaults(node)
+        # What the level rests on: computed on every read, never stored
+        # (). MIRROR of core/scripts/tree.py cmd_read.
+        from tree_match import level_basis
+        out["level_basis"] = level_basis(node)
         out["key"] = key
         return json_response_pretty(out)
 

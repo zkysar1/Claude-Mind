@@ -19,8 +19,8 @@ pays the whole-object PUT, so the flush costs nothing extra.
 
 THE DRAIN HAS TWO DOORS, AND ONLY ONE IS REACHABLE ON EVERY BOX (g-358-231).
 `tree.py::write_tree` drains (see `take_for_flush` below), but its only live
-callers are `tree-accuracy-sync.py` and `tree_archive.py` -- reducer-side
-maintenance. Every op in tree.py writes through `locked_modify_yaml`, and the
+caller is `tree_archive.py` -- reducer-side maintenance. Every op in tree.py and
+`tree-accuracy-sync.py` write through `locked_modify_yaml`, and the
 daemon's structural writer (`mind_api/src/world/tree_write.py`) dumps with the
 same parameters on its own; none of them drains. A box that only retrieves (every
 worker box) would therefore have spooled forever: counters absent from the
@@ -98,6 +98,15 @@ SYNC_EXCLUDED_NAMES = (SPOOL_BASENAME, FLUSHING_BASENAME, STAMP_BASENAME)
 # invisible to them; one hour would put the lane's PUT floor back near the
 # per-retrieval cost it replaces.
 DRAIN_INTERVAL_SECONDS = 6 * 3600
+
+# How far AHEAD of `now` the stamp's mtime may read before `_interval_elapsed`
+# calls it a clock fault. On Windows (Python 3.12) `time.time()` and
+# `st_mtime` can turn one 15.6 ms system tick into two floats a single step
+# (2.4e-07 s) apart, so a stamp written an instant earlier reads as being in the
+# future: about one immediate reading in eight there. With a bound of zero that
+# drained at once instead of deferring (). One second is far above
+# that rounding, and a stamp further ahead than this still drains.
+CLOCK_SKEW_TOLERANCE_SECONDS = 1.0
 
 # Same opt-in shape as UTILIZATION_COUNTERS_SPOOLED: default OFF, so landing
 # this module changes nothing until the flag is flipped deliberately.
@@ -346,16 +355,17 @@ def _interval_elapsed(tree_path, interval, now):
 
     The clock is the stamp file's mtime: every `commit_flush` rewrites it, so a
     drain by `write_tree` resets it too. No stamp means this box has never
-    drained, and a stamp dated in the future is a clock fault; both drain rather
-    than wait, because a spurious drain costs one PUT and a wedged one costs
-    counters that never land.
+    drained, and a stamp more than `CLOCK_SKEW_TOLERANCE_SECONDS` in the future
+    is a clock fault; both drain rather than wait, because a spurious drain costs
+    one PUT and a wedged one costs counters that never land. A stamp ahead by
+    less than that was just written.
     """
     stamp = stamp_path(tree_path)
     try:
         age = now - stamp.stat().st_mtime
     except (OSError, AttributeError):
         return True
-    return age >= interval or age < 0
+    return age >= interval or age < -CLOCK_SKEW_TOLERANCE_SECONDS
 
 
 def flush_into_index(tree_path, interval=DRAIN_INTERVAL_SECONDS, now=None,

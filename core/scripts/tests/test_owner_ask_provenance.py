@@ -12,6 +12,12 @@ Routing parks `none` as a candidate, HIGH included, and keeps a completed record
 update-goal never writes the stamp; after filing an owner head enters origin_signal only from an
 interactive session (a goals rewrite may retype one within its class), and a goals rewrite never
 moves a candidate to an open status. names_goal is the owner-promote proof (P5).
+
+owner_approval (g-378-18048) is the third owner field: the marker that lets the strategic-focus
+floor treat one goal as the owner's pick. A board record is no proof of who spoke, so the marker
+is written only from an interactive session or with a prompt cite naming the owner's own message
+in the writing session's log, add-goal never takes one from its caller, and a goals rewrite keeps
+the stored one.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ CORE_SCRIPTS = SCRIPT_DIR.parent
 REPO = CORE_SCRIPTS.parent.parent
 sys.path.insert(0, str(CORE_SCRIPTS))
 
+import _goal_fields  # noqa: E402
 import _goal_source  # noqa: E402
 import _owner_cite  # noqa: E402
 import _owner_prompt  # noqa: E402
@@ -265,6 +272,82 @@ def test_a_goals_rewrite_never_moves_a_candidate_to_an_open_status():
     for status in ("candidate", "completed", "skipped", "expired", "superseded"):
         assert _goal_source.guard_goals_rewrite(
             queue, [_goal("idea:x", id="g-1-1", status=status)], "assistant") is None, status
+
+
+# -- owner_approval () --------------------------------------------------------
+
+APPROVAL = {"ref": "msg-20261210-182123-agent-693", "quote": "yes, go ahead and run the update",
+            "approved_at": "2026-12-10T18:21:23"}
+APPROVAL_MESSAGE = "yes, go ahead and run the update now please"
+APPROVAL_NOW = datetime(2026, 12, 10, 20, 0, 0)    # naive, read as UTC by both sides
+
+
+def test_owner_approval_is_a_registered_structured_goal_field():
+    assert _goal_fields.is_known("owner_approval")
+    assert "owner_approval" in _goal_fields.GOAL_STRUCTURED_FIELDS
+    assert "malformed_structured_value" in _goal_fields.malformed_structured_error(
+        "owner_approval", '{"ref": "msg-1"')
+    assert _goal_fields.malformed_structured_error("owner_approval", dict(APPROVAL)) is None
+
+
+def test_a_loop_may_not_write_an_owner_approval_but_an_interactive_session_may():
+    for mode in ("autonomous", None):
+        why = _goal_source.owner_field_refusal("owner_approval", dict(APPROVAL), mode)
+        assert why and "interactive" in why, mode
+    for mode in ("assistant", "reader"):
+        assert _goal_source.owner_field_refusal("owner_approval", dict(APPROVAL), mode) is None, mode
+    # a value that is not a whole marker is refused from every session
+    for mode in ("assistant", "autonomous"):
+        assert _goal_source.owner_field_refusal(
+            "owner_approval", dict(APPROVAL, ref="board-1"), mode), mode
+        assert _goal_source.owner_field_refusal("owner_approval", "approved", mode), mode
+
+
+def test_any_session_may_take_an_owner_approval_away():
+    for mode in ("autonomous", None, "assistant"):
+        for cleared in (None, "", {}):
+            assert _goal_source.owner_field_refusal("owner_approval", cleared, mode) is None, (
+                mode, cleared)
+
+
+def test_a_prompt_cite_lets_a_loop_write_the_approval_the_owner_typed(tmp_path):
+    session = tmp_path / "sessions" / "s1"
+    session.mkdir(parents=True)
+    pid = _owner_prompt.record(session, APPROVAL_MESSAGE, now=APPROVAL_NOW)
+    assert pid, "the fixture message must qualify as an owner prompt"
+    marker = dict(APPROVAL, cite=f"prompt:{pid}")
+    for mode in ("autonomous", None):
+        assert _goal_source.owner_field_refusal(
+            "owner_approval", marker, mode, session_dir=session, now=APPROVAL_NOW) is None, mode
+    # no session, or another session's log, proves nothing
+    other = tmp_path / "sessions" / "s2"
+    other.mkdir()
+    for session_dir in (None, other):
+        assert _goal_source.owner_field_refusal(
+            "owner_approval", marker, "autonomous", session_dir=session_dir,
+            now=APPROVAL_NOW), session_dir
+
+
+def test_add_goal_drops_an_owner_approval_its_caller_supplied():
+    for origin, mode in (("idea:x", "assistant"), ("user_directive", "assistant"),
+                         ("user_directive", "autonomous"), ("idea:x", None)):
+        g = _goal(origin, owner_approval=dict(APPROVAL))
+        _goal_source.apply_owner_provenance(g, mode)
+        assert "owner_approval" not in g, (origin, mode)
+
+
+def test_a_goals_rewrite_keeps_a_stored_owner_approval_and_drops_a_new_one():
+    queue = [_goal("idea:x", id="g-1-1", owner_approval=dict(APPROVAL)), _goal("idea:x", id="g-1-2")]
+    other_words = dict(APPROVAL, quote="a different set of words entirely")
+    new = [_goal("idea:x", id="g-1-1", owner_approval=other_words),
+           _goal("idea:x", id="g-1-2", owner_approval=dict(APPROVAL)),
+           _goal("idea:x", id="g-1-9", owner_approval=dict(APPROVAL))]
+    assert _goal_source.guard_goals_rewrite(queue, new, "autonomous") is None
+    assert new[0]["owner_approval"] == APPROVAL, "the stored marker, not the rewrite's"
+    assert "owner_approval" not in new[1] and "owner_approval" not in new[2]
+    omitted = [_goal("idea:x", id="g-1-1"), _goal("idea:x", id="g-1-2")]
+    assert _goal_source.guard_goals_rewrite(queue, omitted, "autonomous") is None
+    assert omitted[0]["owner_approval"] == APPROVAL, "a rewrite cannot clear a marker"
 
 
 # -- _owner_cite -------------------------------------------------------------------------
@@ -718,6 +801,45 @@ def test_the_daemon_update_goal_refuses_the_stamp_and_a_relabel_from_a_loop():
             assert _goal_by_title(world, "plain idea")["origin_signal"] == "user_directive"
 
 
+def test_the_daemon_writes_an_owner_approval_only_for_an_interactive_session_or_a_prompt_cite():
+    """The seam, request to store: the binding of the writing session decides, and a prompt cite
+    is looked up in that session's own log. add-goal never takes the marker from its caller."""
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_world(Path(tmpd))
+        with DaemonFixture(world) as df:
+            loop_sid = "0123abcd-0000-4000-8000-0000000000b1"
+            _bind(df.project_root, SID, "assistant")
+            _bind(df.project_root, loop_sid, "autonomous")
+            title = "needs an owner approval"
+            body = dict(_body(title), origin_signal="idea:plain", owner_approval=dict(APPROVAL))
+            code, out = _post(df.port, "/v1/aspirations/add-goal?asp_id=asp-100&source=world",
+                              body, None)
+            assert code == 200, out
+            g = _goal_by_title(world, title)
+            assert g is not None and "owner_approval" not in g, g
+            upd = f"/v1/aspirations/update-goal?id={g['id']}&source=world&field=owner_approval"
+
+            code, out = _post(df.port, upd, dict(APPROVAL), loop_sid)
+            assert code == 400 and "owner_ask_field_refused" in out, (code, out)
+            assert "owner_approval" not in _goal_by_title(world, title)   # read back, not the echo
+
+            pid = _owner_prompt.record(
+                df.project_root / "agents" / "alpha" / "sessions" / loop_sid, APPROVAL_MESSAGE)
+            cited = dict(APPROVAL, cite=f"prompt:{pid}")
+            code, out = _post(df.port, upd, cited, loop_sid)
+            assert code == 200, (code, out)
+            assert _goal_by_title(world, title)["owner_approval"] == cited
+            code, out = _post(df.port, upd, {}, loop_sid)    # any session may take it away
+            assert code == 200, (code, out)
+            assert not _goal_by_title(world, title).get("owner_approval")
+
+            code, out = _post(df.port, upd, dict(APPROVAL, ref="board-1"), SID)
+            assert code == 400 and "owner_ask_field_refused" in out, (code, out)
+            code, out = _post(df.port, upd, dict(APPROVAL), SID)
+            assert code == 200, (code, out)
+            assert _goal_by_title(world, title)["owner_approval"] == APPROVAL
+
+
 def test_both_routing_twins_stamp_the_provenance_before_routing():
     """guard-2323 parity: the CLI twin and the daemon twin route a new goal the same way,
     and the stamp precedes the intake decision that reads it."""
@@ -737,3 +859,16 @@ def test_both_routing_twins_stamp_the_provenance_before_routing():
         call = next(c for c in ast.walk(fn) if isinstance(c, ast.Call)
                     and isinstance(c.func, ast.Name) and c.func.id == "_apply_owner_provenance")
         assert {"cite_check", "user_context"} <= {k.arg for k in call.keywords}, path.name
+
+
+def test_both_update_goal_twins_hand_the_writing_sessions_dir_to_the_owner_field_refusal():
+    """guard-2323 parity: a prompt cite is proved only in the writing session's own log, so each
+    twin passes that session's directory, and only for owner_approval."""
+    for path in (CORE_SCRIPTS / "aspirations.py",
+                 REPO / "mind_api" / "src" / "endpoints" / "aspirations_write.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call)
+                 and isinstance(c.func, ast.Name) and c.func.id == "_owner_field_refusal"]
+        assert len(calls) == 1, (path.name, len(calls))
+        kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
+        assert "session_dir" in kw and "owner_approval" in kw["session_dir"], (path.name, kw)

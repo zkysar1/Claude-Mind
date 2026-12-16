@@ -2,6 +2,8 @@
 # IRREDUCIBLY LOCAL -- hook entry point: never add MCP or remote-service indirection here.
 # Entry sentinel for hook-fire-audit: the mtime of core/logs/hook-fires/assistant-carrier-hook is the last fire.
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/assistant-carrier-hook" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count Stop assistant-carrier-hook; } 2>/dev/null || true
 
 # assistant-carrier-hook.sh -- Stop hook (). When a turn ends in an assistant session, publish the
 # box's unpushed commits to that session's carrier ref. Every safety gate lives in `iteration-push.sh
@@ -22,7 +24,11 @@ AGENT="$(bash "$SCRIPT_DIR/session-binding-read.sh" "$SID" 2>/dev/null)" || exit
 [[ $AGENT =~ ^[a-z][a-z0-9_-]*$ ]] || exit 0
 export MIND_AGENT="$AGENT"
 source "$SCRIPT_DIR/_paths.sh" >/dev/null 2>&1 || exit 0
-MODE="$(tr -d '[:space:]' 2>/dev/null < "$(agent_state_dir "$AGENT")/agent-mode")" || MODE=""
+# The mode is the SESSION's own, which session-mode-get.sh answers: the binding's mode for a session its worker /stop
+# landed, else the agent-wide agent-mode file. That file belongs to the box, and a worker stop never writes it. Read
+# alone it left a landed assistant session unpublished wherever it still said autonomous: no loop runs there and the
+# worker Body is closed (; measured 2026-12-14: one unpublished commit, this hook pushed nothing).
+MODE="$(MIND_SID="$SID" bash "$SCRIPT_DIR/session-mode-get.sh" 2>/dev/null)" || MODE=""
 # Only an assistant seat: a loop's commits leave through its close and tick, and a reader session writes nothing.
 [ "$MODE" = assistant ] || exit 0
 _TMO=""

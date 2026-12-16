@@ -97,6 +97,13 @@ WHAT IT DOES, in order (each step is cheap until the last):
      verdict's `vanished` field, counted like a self-skip, not a red; with nothing
      else red the close passes. A file that is gone and NOT recorded stays a red,
      and the refusal says the file was gone. gone_units documents what "gone" is.
+  4c. A plan this box keeps failing to finish is not started (g-353-13680). Each run that hits the bound is noted in a
+     box-local file beside the retained logs (no-verdict.json), and a run that ends any other way clears the notes. When
+     this box's two newest notes of this kind of plan (scoped or whole) each show a pace, units done by the bound scaled
+     by the plans' sizes in test files, that puts THIS plan at 2 bounds or more, the close does not start a third run: it
+     says what those runs established, in the fail-open WARN a timeout prints, and the close goes on. The first close 72 h
+     after the newest note runs the suite as a probe. DOMAIN_SUITE_SKIP_UNFINISHABLE=0 runs it whatever the notes say.
+     Why, and what this does not change: core/config/rationale/domain-suite-gate-own-writes.md.
 
 Every branch is reported to _gate_log so the pass/block/override split is
 measurable (gate-stats.sh --gate domain-suite-gate); the gate itself fails
@@ -225,6 +232,20 @@ TAIL_LINES = 25
 # script's refusal text already prescribes to others (guard-5541).
 RETAINED_LOG_DIR = Path(os.environ.get("DOMAIN_SUITE_LOG_DIR")
                         or PROJECT_ROOT / "core" / "logs" / "domain-suite-gate")
+
+# A plan this box keeps failing to finish (). A run that hits the bound is no verdict (the fail-open WARN in
+# evaluate), so a box whose last runs each ended there with most of their units undone pays the whole bound at every
+# close for the same no verdict. Each such run is noted in a box-local file beside the retained logs (core/logs is
+# gitignored and never synced); a run that ends any other way clears the notes. When the two newest notes of this kind
+# of plan show a pace that puts THIS plan at NO_VERDICT_FACTOR bounds or more, the close does not start a third, says
+# what those runs established, and the first close NO_VERDICT_HORIZON after the newest note runs the suite as a probe.
+# Why, and what this does not change: core/config/rationale/domain-suite-gate-own-writes.md, "A plan this box cannot finish".
+NO_VERDICT_FILE = "no-verdict.json"
+NO_VERDICT_KEEP = 4                      # newest notes kept
+NO_VERDICT_STREAK = 2                    # the newest notes of the plan's kind that must ALL show the pace
+NO_VERDICT_FACTOR = 2.0                  # bounds the plan must project to (a run that did 2 of 3 units projects 1.5)
+NO_VERDICT_HORIZON = timedelta(hours=72)
+SKIP_SWITCH = "DOMAIN_SUITE_SKIP_UNFINISHABLE"  # set to 0 to run the suite whatever the notes say
 
 # ─── credential tripwire () ────────────────────────────────────────
 # The suite this gate demands as the price of a close is also a process running
@@ -568,6 +589,100 @@ def edits_ledger(agent: str | None) -> Path | None:
         return None
 
 
+def _own_writes_outside_root(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path,
+                             cutoff: float, goal_id: str | None, claim_start: datetime | None,
+                             diary: Path | None) -> tuple[set[str] | None, str]:
+    """Attribution when the world sits OUTSIDE the project root ().
+
+    The recorders log a world-script write as a row with an ABSOLUTE `file` and
+    "world_script":true (both twins, byte-equal), so a row can be matched against
+    scripts_dir directly. But a unit whose recorder PREDATES the change logs nothing
+    there, and "no row" must not read as "wrote nothing" (rb-12529). The capability
+    proof: the branch answers narrowed only when a row with "rec":2 — the version
+    marker every new row carries — proves a session of THIS unit ran under a recorder
+    that logs world scripts. Without that proof the wide trigger stands (None).
+
+    Goal attribution (g-115-14319) works the same as in-root: a row made before the
+    current claim is dropped only when the session's claim timeline puts it on another
+    goal. Since the claim every row counts.
+    """
+    # Absolute path prefixes to match: the scripts_dir itself, resolved and raw.
+    prefixes: list[str] = []
+    for base in (scripts_dir, scripts_dir.resolve()):
+        p = base.as_posix().rstrip("/") + "/"
+        if p not in prefixes:
+            prefixes.append(p)
+    needles = [p.encode("utf-8") for p in prefixes]
+    claim_cut = claim_start.timestamp() - SLACK_SECONDS if goal_id and claim_start else None
+    # Build the claim timeline (same as in-root path).
+    timeline: dict[str, tuple[list[float], list[str]]] = {}
+    if claim_cut is not None and diary is not None:
+        claims: dict[str, list[tuple[float, str]]] = {}
+        try:
+            with open(diary, "rb") as fh:
+                for raw in fh:
+                    if CLAIM_BREADCRUMB not in raw or not any(s.encode("utf-8") in raw for s in sids):
+                        continue
+                    try:
+                        crumb = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(crumb, dict):
+                        continue
+                    who, claimed, when = crumb.get("body_sid"), crumb.get("goal_id"), _parse_iso(crumb.get("timestamp"))
+                    if not isinstance(who, str) or who not in sids or not isinstance(claimed, str) or when is None:
+                        continue
+                    claims.setdefault(who, []).append((when.timestamp(), claimed))
+        except OSError:
+            claims = {}
+        for sid, points in claims.items():
+            points.sort()
+            timeline[sid] = ([t for t, _ in points], [g for _, g in points])
+    mine: set[str] = set()
+    proven = False   # capability proof: a rec:2 row for any of this unit's sessions
+    try:
+        with open(ledger, "rb") as fh:
+            for raw in fh:
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                sid, mt, f = row.get("sid"), row.get("mtime"), row.get("file")
+                if not isinstance(sid, str) or sid not in sids or not isinstance(f, str):
+                    continue
+                if isinstance(mt, bool) or not isinstance(mt, (int, float)) or mt < cutoff:
+                    continue
+                # Capability proof: ANY rec:2 row for this unit's sessions proves the recorder is new —
+                # it need not be a world-script row (a neutral framework-file edit proves the session ran
+                # under the new recorder, so a world-script write would have been recorded too). Scanned
+                # BEFORE the needles filter so a neutral row counts.
+                if row.get("rec") == 2:
+                    proven = True
+                if row.get("world_script") is not True:
+                    continue
+                if not any(n in raw for n in needles):
+                    continue
+                if claim_cut is not None and mt < claim_cut and row.get("goal_id") != goal_id and sid in timeline:
+                    times, goals = timeline[sid]
+                    at = bisect.bisect_right(times, mt + SLACK_SECONDS) - 1
+                    if at >= 0 and goals[at] != goal_id:
+                        continue
+                for p in prefixes:
+                    if f.startswith(p):
+                        mine.add(f[len(p):])
+                        break
+    except OSError as e:
+        return None, f"the edit log is unreadable ({type(e).__name__})"
+    if not proven:
+        # No rec:2 row: the recorder that wrote this log predates the change (or the session wrote
+        # nothing), so "no world-script row" cannot be read as "wrote none". Wide trigger.
+        return None, "the world's scripts sit outside the project root and the edit log holds no " \
+                     "rec:2 row proving this unit's sessions ran under a recorder that logs world scripts"
+    return mine, ""
+
+
 def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path | None,
                project_root: Path, *, goal_id: str | None = None,
                claim_start: datetime | None = None,
@@ -591,7 +706,9 @@ def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path 
     One worker session runs many units, so a window opened before the current claim
     (a goal released and re-claimed, or released since its last achievement) holds
     that session's rows for OTHER units. The edit log's own `goal_id` cannot say
-    which: on a worker the recorder stamps the reducer's in-flight goal, or nothing.
+    which: until g-378-18813 (2026-12-15) the recorder stamped a worker's rows with
+    the reducer's in-flight goal, rows written before a box ran that fix keep that
+    stamp, and a change seen in a Bash command carries none.
     The session's CLAIM record can: every claim leaves a breadcrumb in `diary`
     (CLAIM_BREADCRUMB, with the claimant's body_sid), so the goal a session was on
     at time t is the goal of its latest claim at or before t. A row made before the
@@ -616,9 +733,16 @@ def own_writes(scripts_dir: Path, since: datetime, sids: set[str], ledger: Path 
             continue
         if p not in prefixes:
             prefixes.append(p)
-    if not prefixes:
-        return None, "the world's scripts sit outside the project root, where the edit log records nothing"
     cutoff = since.timestamp() - SLACK_SECONDS
+    if not prefixes:
+        # : the world sits OUTSIDE the project root, so the old code answered None here
+        # ("records nothing") and kept the wide trigger. The recorders now log a world-script write as a
+        # row with an ABSOLUTE `file` and "world_script":true (both twins, byte-equal), so attribution is
+        # possible. But a unit whose recorder PREDATES the change logs nothing there, and "no row" must not
+        # read as "wrote nothing" (rb-12529). The capability proof: the branch answers narrowed only when a
+        # row with "rec":2 — the version marker every new row carries — proves a session of THIS unit ran
+        # under a recorder that logs world scripts. Without that proof the wide trigger stands.
+        return _own_writes_outside_root(scripts_dir, since, sids, ledger, cutoff, goal_id, claim_start, diary)
     claim_cut = claim_start.timestamp() - SLACK_SECONDS if goal_id and claim_start else None
     timeline: dict[str, tuple[list[float], list[str]]] = {}   # sid -> (claim times, goals), time-sorted
     if claim_cut is not None and diary is not None:
@@ -819,11 +943,15 @@ def reap_runtime_holders(rt_dir: str, *, stale_only: bool = False) -> int:
 # involved, so guard-668 (os.kill(pid, 0) is not a probe on Windows) does not arise. The shape is the
 # one measured on that desktop in world/scripts/billing_accuracy_guard.py (_kill_on_close_job, 2026-11-07:
 # a 60 s sleep.exe descendant dead and the pipe released at the limit); core cannot import world code.
+# The runner is created suspended and resumed only once it is in the job: a process it starts before it is
+# assigned stays outside. Measured 2026-12-07 on this gate with a 2 s stall between launch and assignment:
+# the real bash and both its sleeps outlived the run.
 # Fixed-width field types, not wintypes: the layout then reads the same on every platform, which is
 # what lets a test on Linux pin it (DWORD is wintypes' c_ulong, 8 bytes, there).
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_EXTENDED_LIMIT_CLASS = 9  # JobObjectExtendedLimitInformation
 _PROCESS_SET_QUOTA_AND_TERMINATE = 0x0101  # what AssignProcessToJobObject needs on the process handle
+_CREATE_SUSPENDED = 0x00000004  # the runner starts frozen, so it is in the job before it can start anything
 
 
 class _JobBasic(ctypes.Structure):
@@ -862,6 +990,22 @@ def _kernel32():
     k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
     return k32
+
+
+def _ntdll():
+    """ntdll with NtResumeProcess typed. Windows only, like _kernel32()."""
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+    ntdll.NtResumeProcess.restype = ctypes.c_long
+    return ntdll
+
+
+def _resume_process(proc) -> None:
+    """Windows only. Let a runner created with _CREATE_SUSPENDED run (NtResumeProcess, the call psutil's
+    resume() makes). Raises on failure, so run_suite kills the frozen runner and the gate fails open."""
+    status = _ntdll().NtResumeProcess(int(proc._handle))
+    if status != 0:
+        raise OSError("NtResumeProcess failed (status 0x%08x)" % (status & 0xFFFFFFFF))
 
 
 def _kill_on_close_job(proc):
@@ -1001,9 +1145,13 @@ def run_suite(scripts_dir: Path, timeout: int, goal_id: str,
             # Defensive only: the 2026-09-20 stall that suggested it was not reproduced, and its premise
             # (a hang at zero CPU) was withdrawn on the goal.
             with subprocess.Popen(cmd, cwd=str(scripts_dir), env=env, stdin=subprocess.DEVNULL,
-                                  stdout=fh, stderr=subprocess.STDOUT) as proc:
-                close_job = _kill_on_close_job(proc) if _is_windows() else None  # 
+                                  stdout=fh, stderr=subprocess.STDOUT,
+                                  creationflags=_CREATE_SUSPENDED if _is_windows() else 0) as proc:
                 try:
+                    if _is_windows():
+                        # : job the frozen runner first, then let it run, whether or not the job was made.
+                        close_job = _kill_on_close_job(proc)
+                        _resume_process(proc)
                     rc = proc.wait(timeout=timeout)
                 except subprocess.TimeoutExpired:
                     timed_out = True
@@ -1373,6 +1521,119 @@ def save_baseline(world_dir: Path, failing: set[str], rc: int, runner: str,
         print(f"domain-suite-gate: baseline write failed: {e}", file=sys.stderr)
 
 
+# ─── a plan this box keeps failing to finish () ────────────────
+# The reason, and the constants, are at NO_VERDICT_FILE. The notes are one JSON object, {"runs": [...]}, oldest first.
+
+def _no_verdict_path() -> Path:
+    return RETAINED_LOG_DIR / NO_VERDICT_FILE
+
+
+def _read_no_verdict() -> list[dict]:
+    """The notes, oldest first; [] when the file is missing, unreadable or not a list of objects."""
+    try:
+        doc = json.loads(_no_verdict_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+
+
+def _write_no_verdict(runs: list[dict]) -> None:
+    """Replace the notes with the newest NO_VERDICT_KEEP of runs, or delete the file when there are none.
+
+    Fail-open: a note that cannot be written only means the next close runs the suite, as it did before this file existed."""
+    path = _no_verdict_path()
+    try:
+        if not runs:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"runs": runs[-NO_VERDICT_KEEP:]}, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"domain-suite-gate: no-verdict note write failed: {e}", file=sys.stderr)
+
+
+def note_no_verdict(kind: str, selected: int, partial: dict | None, timeout: int, log: str | None) -> None:
+    """Note one run that hit the bound: when, which kind of plan and its size in test files, and the pace it kept.
+
+    partial is partial_report's verdict. A run whose output named no plan says nothing about its pace, so it notes nothing."""
+    if not isinstance(partial, dict) or not isinstance(partial.get("planned"), int) or partial["planned"] < 1:
+        return
+    fresh = partial.get("new_failing")
+    note = {"at": datetime.now().isoformat(timespec="seconds"), "kind": kind, "selected": selected,
+            "planned": partial["planned"], "finished": partial.get("finished", 0), "failed": partial.get("failed", 0),
+            "new_failing": len(fresh) if isinstance(fresh, list) else None, "bound": timeout}
+    if log:
+        note["log"] = str(log)
+    _write_no_verdict(_read_no_verdict() + [note])
+
+
+def _note_need(note: dict, kind: str, selected: int) -> float | None:
+    """Seconds THIS plan needs at the pace the note's run kept; None when the note cannot say."""
+    try:
+        bound, planned, finished = (int(note[k]) for k in ("bound", "planned", "finished"))
+        need = bound * planned / max(finished, 1)
+        if kind == "scoped":
+            then = int(note["selected"])
+            if then < 1 or selected < 1:
+                return None
+            need *= selected / then
+        return need
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def known_unfinishable(kind: str, selected: int, timeout: int, *, now: datetime | None = None):
+    """(the notes that decide it, seconds the plan needs at the newest one's pace), or None when the suite should run.
+
+    Armed when this box's newest NO_VERDICT_STREAK notes of this kind of plan each project THIS plan to NO_VERDICT_FACTOR
+    bounds or more, and the newest is younger than NO_VERDICT_HORIZON. selected is the plan's size in test files, 0 for
+    the whole suite: a whole plan is judged by whole runs and a scoped one by scoped runs, since the notes of one kind
+    cannot size the other. A scoped note's pace scales by the ratio of the two sizes, the one thing known about two plans
+    of one world. SKIP_SWITCH=0 answers None, and so does every doubt (too few notes, a field that is not a number, no
+    readable stamp): the suite runs, as it did before the notes existed."""
+    if (os.environ.get(SKIP_SWITCH) or "").strip() == "0":
+        return None
+    like = [r for r in _read_no_verdict() if r.get("kind") == kind][-NO_VERDICT_STREAK:]
+    if len(like) < NO_VERDICT_STREAK:
+        return None
+    needs = [_note_need(r, kind, selected) for r in like]
+    if any(n is None or n < NO_VERDICT_FACTOR * timeout for n in needs):
+        return None
+    newest = _parse_iso(like[-1].get("at"))
+    if newest is None or (now or datetime.now()) - newest >= NO_VERDICT_HORIZON:
+        return None
+    return like, needs[-1]
+
+
+def unfinishable_report(goal_id: str, notes: list[dict], need: float, timeout: int, plan: str) -> tuple[str, list[str]]:
+    """(the verdict's reason, the stderr lines) for a close that does not start a plan this box's last runs show cannot finish."""
+    newest = notes[-1]
+    pace = " and ".join(f"{n.get('finished')} of {n.get('planned')}" for n in notes)
+    when = " and ".join(str(n.get("at")) for n in notes)
+    reason = (f"{plan}: not started, this box's last {len(notes)} runs of a plan like it each hit the bound with {pace} "
+              f"unit(s) finished (about {round(need)}s needed here) — not a verdict on this close; fail-open")
+    lines = [f"[domain-suite-gate] WARN the domain suite was NOT verified for {goal_id}: it was not started. This box's last "
+             f"{len(notes)} runs of a plan like this one ({plan}), recorded {when}, each hit the {timeout}s bound with "
+             f"{pace} unit(s) finished; at that pace "
+             f"this plan needs about {round(need)}s, {need / timeout:.1f}x the bound, so a run would end with no verdict again."]
+    failed = newest.get("failed")
+    if isinstance(failed, int) and not isinstance(failed, bool) and failed > 0:
+        fresh = newest.get("new_failing")
+        judged = "this box has no baseline" if fresh is None else f"{fresh} not in this box's baseline"
+        lines.append(f"  The newest of them had {failed} unit(s) FAILED among those it finished ({judged}); the timeout "
+                     "did not undo them.")
+    if newest.get("log"):
+        lines.append(f"  Full run log of the newest (retained): {newest['log']}")
+    stamp = _parse_iso(newest.get("at"))
+    after = (stamp + NO_VERDICT_HORIZON).strftime("%Y-%m-%dT%H:%M:%S") if stamp else "the horizon"
+    lines.append(f"  The first close after {after} runs the suite as a probe, and a run that ends in a verdict ends this. "
+                 f"To run it now: set {SKIP_SWITCH}=0.")
+    return reason, lines
+
+
 # ─── ledger + telemetry ───────────────────────────────────────────────────
 
 def _log_override(world_dir: Path, payload: dict) -> None:
@@ -1583,6 +1844,21 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     elif whole_why:
         scope_note += f" [the whole suite: {whole_why}]"
 
+    # A plan this box keeps failing to finish (): its last runs of a plan like this one each hit the bound with most
+    # of their units undone, so a run now would pay the bound again for no verdict. Answered like the timeout it avoids
+    # (decision error, rc 0, the close goes on with the NOT-verified WARN), and ahead of --pre-suite-exit's return: the
+    # caller reads that rc 0 as this close's whole verdict, already logged, which this is.
+    doomed = known_unfinishable("scoped" if scoped else "whole", len(only) if scoped else 0, timeout)
+    if doomed:
+        notes, need = doomed
+        plan = f"scoped to {len(only)} of {n_tests} test files" if scoped else "the whole suite"
+        reason, warn_lines = unfinishable_report(goal_id, notes, need, timeout, plan)
+        _FIRING_EXTRA["no_verdict_notes"] = len(notes)
+        _emit("error", goal_id, override, reason=reason, touched=touched, no_verdict=notes)
+        for ln in warn_lines:
+            print(ln, file=sys.stderr, flush=True)
+        return 0
+
     if pre_suite_exit:
         # : the caller asks before paying for the suite, so the close's cheap
         # refusing gates can refuse first. Nothing is logged here (guard-502 holds per
@@ -1617,6 +1893,8 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
     rc, tail, failing, log, lines = run_suite(scripts_dir, timeout, goal_id, only=only if scoped else None)
     seconds = round(time.monotonic() - started)
     _FIRING_EXTRA["seconds"] = seconds
+    if rc is not None and rc not in (3, 4):
+        _write_no_verdict([])  # the suite answered (a verdict or a collection error): this box can finish a plan, the notes end
     if scoped and not any(ln.startswith(SCOPE_LINE) for ln in lines):
         # The runner hook ran everything (one older than ): judge it as the whole run it was.
         scoped = False
@@ -1684,6 +1962,8 @@ def evaluate(goal_id: str, source: str, since: datetime | None, override: str | 
         if partial:
             _FIRING_EXTRA["units_finished"] = partial["finished"]
             _FIRING_EXTRA["units_planned"] = partial["planned"]
+        if rc is None:
+            note_no_verdict("scoped" if scoped else "whole", len(only) if scoped else 0, partial, timeout, log)
         _emit("error", goal_id, override, reason=why + " — not a verdict on this close; fail-open",
               runner=runner_label, rc=rc, touched=touched, tail=tail, log=log,
               **({"partial": partial} if partial else {}))

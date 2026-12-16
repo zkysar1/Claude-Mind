@@ -70,8 +70,10 @@ GOAL_KNOWN_FIELDS = frozenset({
     'blocked_since',                     # 98
     'blocker_ref',                       # 14
     # 0 live (new). The aspire a game-character Mind last sent for the goal:
-    # {"phrase": <the aspire's goal phrase>, "sent_at": <naive UTC iso>}.
-    # WRITTEN by character-loop.py record `sent` through
+    # {"phrase": <the aspire's goal phrase>, "sent_at": <naive UTC iso>}, plus
+    # "lapsed_at" when a plain done after the proof wait lapsed a recurring
+    # goal's cycle (that send then holds nothing).
+    # WRITTEN by character-loop.py record `sent` (and a lapse) through
     # `aspirations-update-goal.sh --source <q> <goal> body_aspire '{...}'`; READ
     # by the same file's picker (holds the goal while the body's proof is
     # awaited) and by its `done --body-entry` check (the body-log entry must be
@@ -275,6 +277,14 @@ GOAL_KNOWN_FIELDS = frozenset({
     'outcome_note',                      # 966
     'outcome_notes',                     # 25
     'outcome_signal_source',             # 4
+    # . The owner's approval of ONE goal, read by goal-selector's
+    # apply_strategic_focus_floor so that goal counts as focus work: {ref, quote,
+    # approved_at[, cite]}, whose shape and lapse live in _owner_approval.py. WRITTEN only
+    # by update-goal, from an interactive session or with a prompt cite
+    # (_goal_source.owner_field_refusal); add-goal drops a caller's value. 0 at
+    # introduction BY CONSTRUCTION -- registered in the change that ships its writer
+    # (rule (a)).
+    'owner_approval',                    # 0 (new)
     # P7 (2026-11-30). owner_ask_provenance is WRITTEN only by the add path
     # (_goal_source.apply_owner_provenance, called by both routing twins), never by a
     # caller: {kind: interactive|cited|question|none, session_mode}. READ by
@@ -391,11 +401,13 @@ GOAL_KNOWN_FIELDS = frozenset({
     'review_completed',                  # 0 (unwritable until registered)
     'review_requested',                  # 0 (unwritable until registered)
     'sandbox',                           # 17
-    # : the open outcome a goal serves, an outcome id string or a list of them. WRITER: the
-    # goal's filer, in the add-goal JSON or by update-goal. READER: core/scripts/gates/proving_lane_serves.py
-    # (goal.get on filing; its warning tells the filer to set this name, and update-goal refused it as
-    # unknown_goal_field while it sat outside this set). The census ratchet counted it as 1 undeclared
-    # name; 3 world goals carried it at registration (2026-12-13).
+    #  + : the open outcome (oc-NNN, outcome ledger) a goal serves, an outcome id string or a
+    # list of them. WRITER: the goal's filer, in the add-goal JSON or by aspirations-add-goal.sh /
+    # aspirations-update-goal.sh (update-goal refused it as unknown_goal_field while it sat outside this set).
+    # READERS: _outcome_ledger.census (outcome-ledger.sh status, NO SUCCESSOR) and
+    # core/scripts/gates/proving_lane_serves.py (goal.get on filing; its warning tells the filer to set this
+    # name). The census ratchet counted it as 1 undeclared name; 3 world goals carried it at registration
+    # (2026-12-13).
     'serves_outcome',                    # 3
     'sessions_active',                   # 1
     'skill',                             # 378
@@ -625,7 +637,8 @@ def unknown_field_error(field: str) -> str:
 # A text field is deliberately absent: a note may open with "[appended:...]".
 GOAL_STRUCTURED_FIELDS = frozenset({
     'amended_fields', 'blocked_by', 'blocker_ref', 'closure_stands',
-    'deferred_outcomes', 'depends_on', 'fire_when', 'participants', 'preconditions', 'pull_signal', 'release_negatives',
+    'deferred_outcomes', 'depends_on', 'fire_when', 'owner_approval', 'participants',
+    'preconditions', 'pull_signal', 'release_negatives',
     'requires_capability', 'tags', 'verification', 'verify_verdict',
 })
 

@@ -1192,7 +1192,7 @@ a watcher subshell is `disown`-ed, or a session closes mid-job. The
 `scan-stale-jobs` skill owns that cleanup.
 
 **Scanner**: `core/scripts/stale-jobs-scan.sh` (subcommands `report`,
-`reconcile`, `scan --auto-kill`). Identifies Tier A (registered jobs past
+`reconcile`, `scan --auto-kill`, `reap-orphans`). Identifies Tier A (registered jobs past
 their type-specific lifetime threshold) and Tier B (unregistered OS-level
 orphans matching known command-line signatures). The framework ships three
 signatures, each gated on a dead parent: `hook-python`, `inline-python`,
@@ -1205,6 +1205,8 @@ for a do-not-kill rule that needs code. With no overlay the scan still runs.
 under (a) report-within-24h precondition, (b) 3-kill-per-run cap,
 (c) 10-minute newborn cooldown, (d) graceful-taskkill-first with 30s wait
 before `/F`. The `report` and `reconcile` subcommands never kill anything.
+`reap-orphans` (housekeeping lane F, every box) stops only `console-helper`
+orphans: second reading first, graceful request only, 10 per run.
 `inline-python` and `console-helper` name no repo, so they are listed and never
 auto-killed (guard-725@ayoai-mind), and they do not count against the cap. A `protect_hook`
 that cannot run leaves the do-not-kill set incomplete: the report says so and

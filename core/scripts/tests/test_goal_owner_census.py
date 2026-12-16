@@ -311,10 +311,12 @@ def test_ids_are_fetched_by_id_only_when_the_pool_lacks_them():
     assert report["unverified_ids"] == ["g-3-3"]
 
 
-@pytest.mark.skipif(sys.platform != "win32",
-                    reason="bash_cmd refuses unsafe arguments on win32 only")
-def test_an_argument_windows_would_corrupt_is_a_failed_query_not_a_crash():
-    rc, out, err = goc._run_query("--title-contains", 'a"b')
+def test_a_call_bash_cmd_refuses_is_a_failed_query_not_a_crash(monkeypatch):
+    def refuse(*_args):
+        raise ValueError("bash_cmd: these arguments make a command line too long")
+
+    monkeypatch.setattr(goc, "bash_cmd", refuse)
+    rc, out, err = goc._run_query("--title-contains", "a")
     assert rc is None and out == "" and "ValueError" in err, (rc, err)
 
 

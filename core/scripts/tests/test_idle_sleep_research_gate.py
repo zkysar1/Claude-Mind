@@ -398,7 +398,7 @@ def test_the_ledger_file_name_cannot_leave_the_ledger_folder(tmp_path, ledger):
 def test_read_entries_reads_only_the_tail_and_drops_its_partial_first_line(tmp_path):
     path = tmp_path / "big.jsonl"
     line = json.dumps({"k": "sleep", "s": 1}) + "\n"
-    path.write_text(line * 2000, encoding="utf-8")
+    path.write_bytes((line * 2000).encode())  # bytes: the count below takes each newline as one byte
     entries = P.read_entries(str(path))
     assert all(e == {"k": "sleep", "s": 1} for e in entries)
     assert P.TAIL_BYTES // len(line) - 1 <= len(entries) <= P.TAIL_BYTES // len(line)
@@ -489,7 +489,7 @@ def test_the_harnesss_own_spelling_of_the_bash_tool_is_judged_too(ledger):
 # ------------------------------------------------------------ the wrapper, in the harness's environment
 
 def run_wrapper(payload, ledger, harness="zak", raw=None, **env):
-    return subprocess.run([BASH, str(WRAPPER)], input=raw if raw is not None else json.dumps(payload), capture_output=True,
+    return subprocess.run([BASH, WRAPPER.as_posix()], input=raw if raw is not None else json.dumps(payload), capture_output=True,
                           text=True, timeout=60, env=_env(IDLE_RESEARCH_LEDGER_DIR=str(ledger), **HARNESS[harness], **env))
 
 
@@ -535,28 +535,26 @@ def test_wrapper_approves_outside_zakcode_and_for_calls_with_no_needle(ledger):
 
 
 def _recording_python(tmp_path):
-    """A python3 first on PATH that notes each launch and then runs the real interpreter."""
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
+    """A BASH_ENV file whose python3 notes each launch and then runs the real interpreter. A function and not a stub on
+    PATH: Git Bash on Windows puts its own directories ahead of the inherited PATH."""
     marker = tmp_path / "launches"
-    stub = bindir / "python3"
-    stub.write_text('#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' % (marker.as_posix(), Path(sys.executable).as_posix()), encoding="utf-8")
-    stub.chmod(0o755)
-    return str(bindir) + os.pathsep + os.environ.get("PATH", ""), marker
+    rc = tmp_path / "recording-python.sh"
+    rc.write_bytes(('python3() { echo x >> "%s"; "%s" "$@"; }\n' % (marker.as_posix(), Path(sys.executable).as_posix())).encode("utf-8"))
+    return rc.as_posix(), marker
 
 
 def test_wrapper_starts_no_interpreter_when_the_call_cannot_matter(tmp_path, ledger):
     """The cheap exits are a latency property the decision alone cannot show: the gate body approves these calls too."""
-    path, marker = _recording_python(tmp_path)
+    rc, marker = _recording_python(tmp_path)
 
     def launches():
         return len(marker.read_text(encoding="utf-8").split()) if marker.exists() else 0
 
     for payload, harness in ((_bash_payload(sl(600)), "cc"), (_bash_payload(sl(600)), "none"),
                              (_bash_payload("ls -la"), "zak"), (_skill_payload("reflect"), "zak")):
-        run_wrapper(payload, ledger, harness=harness, PATH=path)
+        run_wrapper(payload, ledger, harness=harness, BASH_ENV=rc)
         assert launches() == 0, (payload, harness)
-    run_wrapper(_bash_payload(sl(600)), ledger, PATH=path)  # twin: the same call under Zak-Code starts the gate body
+    run_wrapper(_bash_payload(sl(600)), ledger, BASH_ENV=rc)  # twin: the same call under Zak-Code starts the gate body
     assert launches() >= 1
 
 

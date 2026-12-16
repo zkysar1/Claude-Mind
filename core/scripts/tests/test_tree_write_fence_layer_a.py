@@ -80,12 +80,15 @@ def _world(tmp_path, in_flight=True):
         "    file: %s\n    last_updated: '2020-01-01'\n" % VIRTUAL,
         encoding="utf-8")
     if in_flight:
-        # Layer A fills trigger.source from the agent's in-flight goal, so a
-        # row makes the source-INSERT path fire too.
+        # Layer A fills trigger.source from the goal THIS session is executing,
+        # so a row makes the source-INSERT path fire too. The agent-keyed row
+        # answers only for the reducer, so SID is the reducer here.
         rows = world / "team-state" / "agents"
         rows.mkdir(parents=True, exist_ok=True)
         (rows / (AGENT + ".yaml")).write_text(
             "in_flight:\n  goal_id: %s\n" % GOAL, encoding="utf-8")
+        (tmp_path / "agent" / "session" / "running-session-id").write_text(
+            SID + "\n", encoding="utf-8")
     env = dict(os.environ)
     env.update(MIND_WORLD=str(world), MIND_META=str(tmp_path / "meta"),
                MIND_AGENT_DIR=str(tmp_path / "agent"),

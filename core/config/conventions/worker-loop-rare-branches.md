@@ -172,6 +172,10 @@ poll, unless the park step below prints `reducer-live`.
 #   Bash: echo "<reason>, this Body PARKED awaiting reducer (re-poll on the park orbit)" \
 #           | bash core/scripts/board-post.sh \
 #           --channel coordination --type finding --tags reducer-stall,body-parked
+#     ON THE FIRST PARK ONLY too, give back what this session holds on the board (the
+#     world's body-standing-release slot, domain-hooks.md; g-378-18648): a parked Body
+#     re-polls hourly and cannot answer a board promise in time. Its goal claims stay.
+#   Bash: py -3 core/scripts/body-claims-release.py --agent "$MIND_AGENT" --sid "$MIND_SID" --standing-only || true
 #   Bash: python3 core/scripts/stop-reason-record.py --path worker-body-parked \
 #           --reason "<the poll's reason field>" --agent "$MIND_AGENT"
 #     NOT optional: without it the fleet sweeper emails the user this box is DEAD.
@@ -204,6 +208,15 @@ poll, unless the park step below prints `reducer-live`.
 At entry: your latest select-walk rows; the `--decline` rows below come from them.
 
 ```
+    Bash: bash core/scripts/precheck-eval.sh pipeline-depth --apply \
+            --worker-census "agents/$MIND_AGENT/sessions/$MIND_SID/select-census.json" \
+            --agent "$MIND_AGENT"
+  THE PARK-TIME SUPPLY PROMOTE (g-353-13743, g-378-18628): before parking, the
+  parking Body drives the section-4 starvation fail-safe from its OWN select
+  census. `promoted` non-empty -> do NOT park: run claim-top again (Phase 1). The
+  fail-safe just promoted candidates your walk can see (parks otherwise waited
+  hours for an 8-hourly sweep while candidates sat). anything else (healthy,
+  thin_pipeline, worker_census_error, intake_pressure) -> continue below.
     Bash: py -3 core/scripts/body-manifest.py park-expired --sid "$MIND_SID" --agent "$MIND_AGENT"
   rc=0 (parked past the cap) -> GENUINE close. Record it, write the body-closing
   sentinel so the stop-hook (Phase-2B producer) marks this Body
@@ -221,9 +234,12 @@ At entry: your latest select-walk rows; the `--decline` rows below come from the
   declined. For a lane-pinned agent it also covers every row the pin judges
   in-lane anywhere in the ranked list: select-walk names those below the cut, and
   the park is refused while one is neither claimed nor declined.
-  Reason "SELECT returned no eligible goal; parked awaiting supply" plus the
-  census line park prints, board tags `supply-gap,body-parked` (first park
-  only), and the same 3600s wakeup as the LAST call.
+  THE PARK WRITES ITS OWN POST (g-353-13735): on `parked` it posts the reason, the
+  census line and a count per decline reason (tags `supply-gap,body-parked`) and
+  prints `park-post: <msg-id>`, so SKIP THE SEQUENCE'S POST STEP here. On
+  `park-post: FAILED (...)` post the line it prints after that, once, by hand;
+  `already-parked` posts nothing. Candidate grooming cites that post to promote
+  rows for this Body. Then the same 3600s wakeup as the LAST call.
 ```
 
 ## Claim lost mid-unit (Phase 3.4 rc 0)

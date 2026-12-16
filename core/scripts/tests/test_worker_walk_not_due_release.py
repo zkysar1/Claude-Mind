@@ -15,7 +15,8 @@ before the fourth wrote the defer.
 THE FIX. reducer_selection_policy.latest_not_due_release_at reads the newest in-window
 not-due entry (12 h; 2 h until 2026-11-29), score_goal emits it as a SPARSE row key, the brief carries it, and
 worker_view drops the row before the cut on every box. It does not apply to a recurring
-goal (its schedule decides when it is due), or when the goal's deferred_until is at or
+goal while its schedule decides when it is due (a live pull_signal bypasses the schedule, and
+then it applies: g-353-13714), or when the goal's deferred_until is at or
 after the release (the releaser chose its own time, and the selector's time gate keeps it).
 
 HOW THESE RUN: pure functions on literal records and rows, as test_worker_select_walk.py
@@ -96,7 +97,7 @@ def test_the_window_is_twelve_hours_has_an_edge_and_is_a_parameter():
     assert R.latest_not_due_release_at([_neg("not-due", 1.5)], NOW, window_hours=1) is None
 
 
-def test_a_recurring_goal_is_never_held():
+def test_a_recurring_goal_with_no_live_pull_signal_is_not_held():
     """Its schedule decides when it is due; a 12 h hold could skip a short-interval occurrence."""
     negs = [_neg("not-due", 0.5)]
     assert R.latest_not_due_release_at(negs, NOW, recurring=True) is None
@@ -173,6 +174,193 @@ def test_score_goal_passes_the_stored_waits_to_the_reader():
     assert _score(dict(goal))["not_due_release_at"] == _ts(1.0, now)
     assert _score(dict(goal, verification={"preconditions": [_cmd_wait(_ts(1.5, now))]}))["not_due_release_at"] == _ts(1.0, now)
     assert "not_due_release_at" not in _score(dict(goal, verification={"preconditions": [_cmd_wait(_ts(0.5, now))]}))
+
+
+# ─── 1b. a recurring goal a live pull_signal keeps claimable () ────
+
+def _at(hours_ago, now=NOW):
+    return now - datetime.timedelta(hours=hours_ago)
+
+
+def _sig(hours_ago, now=NOW):
+    return {"set_at": _ts(hours_ago, now), "by": "t", "reason": "r"}
+
+
+def _rec(negs, signal, **extra):
+    return dict({"id": "g-x-r", "recurring": True, "interval_hours": 74.67,
+                 "release_negatives": negs, "pull_signal": signal}, **extra)
+
+
+def test_a_recurring_goal_released_not_due_under_a_live_pull_signal_is_held():
+    """:  (recurring, 74.67 h) was claimed 15 times in 24 h while its pull_signal was
+    live, and each pass re-measured the same gates and handed it back not-due. The signal bypasses the
+    schedule, so the schedule decided nothing and nothing held the goal. It is held for the same 12 h
+    window as any goal now, and only by a kind not-due release."""
+    stamped = _at(20)                                      # live (24 h valve) and older than every release below
+    for hours in (0.5, 11.9):
+        negs = [_neg("not-due", hours)]
+        assert R.latest_not_due_release_at(negs, NOW, recurring=True, pull_signal_set_at=stamped) == _ts(hours)
+    assert R.latest_not_due_release_at([_neg("not-due", 12.1)], NOW, recurring=True, pull_signal_set_at=stamped) is None
+    for kind in ("role", "locus", "progress", "other", "capability"):
+        assert R.latest_not_due_release_at([_neg(kind, 0.5)], NOW, recurring=True, pull_signal_set_at=stamped) is None, kind
+
+
+def test_the_signal_is_read_for_a_recurring_goal_only():
+    """Controls: a non-recurring goal is held whatever its signal says, one stamped after the release too,
+    and a recurring goal with no live signal keeps the exemption."""
+    negs = [_neg("not-due", 0.5)]
+    for stamped in (_at(20), _at(0.1), None):
+        assert R.latest_not_due_release_at(negs, NOW, recurring=False, pull_signal_set_at=stamped) == _ts(0.5)
+    assert R.latest_not_due_release_at(negs, NOW, recurring=True, pull_signal_set_at=None) is None
+
+
+def test_a_signal_stamped_at_or_after_the_release_lifts_the_hold_and_the_next_release_restores_it():
+    """A stamp after the release is the event the Body waited for, which is what a pull signal exists to
+    act on: without this rule the hold would outlive the stamp (the owner seat re-stamped g-370-09's
+    signal after a GO so that the legs stay claimable). It costs one claim: the woken claim's own
+    release is newer than the stamp."""
+    negs = [_neg("not-due", 3.0)]
+    assert R.latest_not_due_release_at(negs, NOW, recurring=True, pull_signal_set_at=_at(4)) == _ts(3.0)
+    for stamped in (_at(3.0), _at(1.0)):                   # at the release, and after it
+        assert R.latest_not_due_release_at(negs, NOW, recurring=True, pull_signal_set_at=stamped) is None, stamped
+    again = negs + [_neg("not-due", 0.5)]
+    assert R.latest_not_due_release_at(again, NOW, recurring=True, pull_signal_set_at=_at(1.0)) == _ts(0.5)
+
+
+def test_a_recurring_goal_under_a_live_signal_keeps_the_releasers_own_time_and_anchored_waits():
+    negs = [_neg("not-due", 1.0)]
+    kw = dict(recurring=True, pull_signal_set_at=_at(20))
+    assert R.latest_not_due_release_at(negs, NOW, deferred_until=_ts(0.5), **kw) is None
+    assert R.latest_not_due_release_at(negs, NOW, preconditions=[_cmd_wait(_ts(0.5))], **kw) is None
+    assert R.latest_not_due_release_at(negs, NOW, preconditions=[_cmd_wait(_ts(1.5))], **kw) == _ts(1.0)
+
+
+def test_the_record_reader_reads_a_recurring_goals_own_signal_by_the_producers_liveness_rule():
+    negs = [_neg("not-due", 0.5)]
+    assert R.goal_not_due_release_at(_rec(negs, _sig(5)), NOW) == _ts(0.5)
+    for sig in (None, _sig(25), {"set_at": "not-a-date"}, {"by": "t"}, {}, "live", 7):   # no live signal
+        assert R.goal_not_due_release_at(_rec(negs, sig), NOW) is None, sig
+    # the two inputs the config supplies: the mechanism off, and the valve against the signal's age
+    assert R.goal_not_due_release_at(_rec(negs, _sig(5)), NOW, pull_enabled=False) is None
+    assert R.goal_not_due_release_at(_rec(negs, _sig(5)), NOW, pull_max_age_hours=2.0) is None
+    assert R.goal_not_due_release_at(_rec(negs, _sig(5)), NOW, pull_max_age_hours=6.0) == _ts(0.5)
+    # a non-recurring goal never reads its signal, and a recurring goal with no release has no hold
+    assert R.goal_not_due_release_at(_rec(negs, _sig(0.1), recurring=False), NOW) == _ts(0.5)
+    assert R.goal_not_due_release_at(_rec([], _sig(5)), NOW) is None
+
+
+def test_the_record_readers_pull_defaults_are_the_shipped_pull_boost_config():
+    """The update-goal writers call the reader with no config (they run inside the write lock), so its
+    defaults must be the values the selector loads: a config that moved off them would let a defer clear
+    miss a hold the selector reads, or add one the selector does not."""
+    import inspect
+    import yaml
+    import _recurring_due
+    shipped = yaml.safe_load((CORE_SCRIPTS.parent / "config" / "aspirations.yaml").read_text(encoding="utf-8"))["pull_boost"]
+    mine = inspect.signature(R.goal_not_due_release_at).parameters
+    theirs = inspect.signature(_recurring_due.not_due_yet).parameters
+    assert mine["pull_enabled"].default is theirs["pull_enabled"].default is bool(shipped["enabled"])
+    assert mine["pull_max_age_hours"].default == theirs["pull_max_age_hours"].default == float(shipped["max_age_hours"])
+    assert gs._PULL_BOOST_DEFAULTS["max_age_hours"] == mine["pull_max_age_hours"].default
+
+
+def test_score_goal_emits_the_hold_for_a_recurring_goal_under_a_live_signal_by_the_selectors_config():
+    """The selector hands the reader its loaded pull config: with the mechanism off, or a valve shorter
+    than the signal's age, the schedule decides again and no hold is emitted."""
+    now = datetime.datetime.now()
+    goal = {"id": "g-x-8", "title": "t", "priority": "HIGH", "recurring": True, "interval_hours": 74.67,
+            "release_negatives": [_neg("not-due", 0.5, now=now)]}
+    assert "not_due_release_at" not in _score(dict(goal))                                  # control: no signal
+    assert _score(dict(goal, pull_signal=_sig(5, now)))["not_due_release_at"] == _ts(0.5, now)
+    assert "not_due_release_at" not in _score(dict(goal, pull_signal=_sig(0.1, now)))      # stamped after the release
+    saved = gs.PULL_CONFIG
+    try:
+        for cfg in ({"enabled": False, "max_age_hours": 24.0}, {"enabled": True, "max_age_hours": 2.0}):
+            gs.PULL_CONFIG = cfg
+            assert "not_due_release_at" not in _score(dict(goal, pull_signal=_sig(5, now))), cfg
+    finally:
+        gs.PULL_CONFIG = saved
+
+
+# , measured 2026-12-12: the coordination board's 15 claim posts of the 24 h after its pull_signal was
+# stamped (heartbeat-flags read at 14:18Z), how each claim ended in release_negatives, and the stored waits
+# whose anchors fall in the window, each placed with the Body that stored it (its own description says which).
+_G370_09_SIGNAL_SET_AT = "2026-12-11T14:24:33"
+_G370_09_CLAIMS = (
+    # (claimed at, how it ended: release kind, released at, anchor of the wait its Body stored)
+    ("2026-12-11T14:28:38", "not-due", "2026-12-11T15:05:34", "2026-12-11T15:05:00"),
+    ("2026-12-11T17:11:01", "not-due", "2026-12-11T17:20:14", None),
+    ("2026-12-11T17:24:45", "not-due", "2026-12-11T18:18:31", None),
+    ("2026-12-11T20:46:33", "not-due", "2026-12-11T21:10:58", None),
+    ("2026-12-11T21:25:39", "not-due", "2026-12-11T21:34:13", None),
+    ("2026-12-11T21:35:26", "not-due", "2026-12-11T21:43:36", None),
+    ("2026-12-11T22:02:34", "not-due", "2026-12-11T22:10:00", None),
+    ("2026-12-11T22:43:33", "other", "2026-12-11T22:47:52", None),
+    ("2026-12-11T22:49:08", "not-due", "2026-12-11T22:58:30", None),
+    ("2026-12-12T03:33:36", "not-due", "2026-12-12T04:08:50", "2026-12-12T03:00:33"),
+    ("2026-12-12T04:17:04", "not-due", "2026-12-12T04:42:34", None),
+    ("2026-12-12T06:51:21", "not-due", "2026-12-12T07:07:08", "2026-12-12T07:05:22"),
+    ("2026-12-12T09:17:31", "not-due", "2026-12-12T09:52:15", None),
+    ("2026-12-12T14:00:31", "capability", "2026-12-12T14:06:03", None),
+    ("2026-12-12T14:09:54", None, None, None),             # still held when it was measured
+)
+
+
+def _replay_g370_09(signal_set_at):
+    """The claims the hold lets through, walking them in order. A claim it stops never happens, so its
+    release and the wait its Body would have stored never exist."""
+    signal = datetime.datetime.fromisoformat(signal_set_at) if signal_set_at else None
+    releases, waits, kept = [], [], []
+    for claimed_at, kind, released_at, anchor in _G370_09_CLAIMS:
+        if R.latest_not_due_release_at(releases, datetime.datetime.fromisoformat(claimed_at), recurring=True,
+                                       pull_signal_set_at=signal, preconditions=waits):
+            continue
+        kept.append(claimed_at)
+        if kind:
+            releases.append({"kind": kind, "at": released_at})
+        if anchor:
+            waits.append(_cmd_wait(anchor))
+    return kept
+
+
+def test_replaying_g_370_09s_fifteen_claims_leaves_one_claim_per_hold_window():
+    """Outcome 2 of : 15 claims in 24 h before, at most one per 12 h window now. The old policy
+    is the same call with no live signal read (a recurring goal was never held)."""
+    assert len(_replay_g370_09(None)) == 15
+    after = _replay_g370_09(_G370_09_SIGNAL_SET_AT)
+    assert after == ["2026-12-11T14:28:38", "2026-12-12T03:33:36"]
+    first_release = datetime.datetime.fromisoformat("2026-12-11T15:05:34")
+    assert datetime.datetime.fromisoformat(after[1]) - first_release > datetime.timedelta(hours=R.NOT_DUE_RELEASE_WINDOW_HOURS)
+
+
+def test_the_owner_seats_restamp_after_the_last_release_wakes_g_370_09_at_once():
+    """At 15:00Z on 12-12 the 04:08:50 release still holds (10.9 h old) under the signal of 12-11 14:24:33. The
+    seat's re-stamp at 14:57:47 is after that release: the legs are claimable at once, which was its aim."""
+    releases = [{"kind": "not-due", "at": "2026-12-11T15:05:34"}, {"kind": "not-due", "at": "2026-12-12T04:08:50"}]
+    waits = [_cmd_wait("2026-12-11T15:05:00"), _cmd_wait("2026-12-12T03:00:33")]
+    t = datetime.datetime(2026, 12, 12, 15, 0, 0)
+    old_signal = datetime.datetime.fromisoformat(_G370_09_SIGNAL_SET_AT)
+    assert R.latest_not_due_release_at(releases, t, recurring=True, pull_signal_set_at=old_signal,
+                                       preconditions=waits) == "2026-12-12T04:08:50"
+    restamp = datetime.datetime(2026, 12, 12, 14, 57, 47)
+    assert R.latest_not_due_release_at(releases, t, recurring=True, pull_signal_set_at=restamp,
+                                       preconditions=waits) is None
+
+
+def test_g_370_09s_shape_end_to_end_record_to_walk():
+    """A recurring goal a live pull_signal keeps claimable, released not-due twenty minutes ago, is not
+    offered to the next Body. Control: with the signal aged out its schedule decides and it is."""
+    now = datetime.datetime.now()
+    held = dict(_rec([_neg("not-due", 1 / 3, now=now)], _sig(5, now)), title="t", priority="HIGH")
+    held["id"] = "g-370-90009"
+    other = {"id": "g-370-90010", "title": "u", "priority": "MEDIUM"}
+    kept, census = we.worker_view(gs._brief_rows([_score(held), _score(other)], 2), 10, box="box-c")
+    assert [r["goal_id"] for r in kept] == ["g-370-90010"]
+    assert census["not_due_released_skipped"] == ["g-370-90009"]
+    held["pull_signal"] = _sig(25, now)
+    kept, census = we.worker_view(gs._brief_rows([_score(held), _score(other)], 2), 10, box="box-c")
+    assert [r["goal_id"] for r in kept] == ["g-370-90009", "g-370-90010"]
+    assert census["not_due_released_skipped"] == []
 
 
 # ─── 2. the emitter and the brief ──────────────────────────────────────────

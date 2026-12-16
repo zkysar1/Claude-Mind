@@ -385,6 +385,8 @@ def _chk_email(m, text) -> bool:
     local, domain = m.group(1), m.group(2).lower()
     if len(local) > 40:                                   # a message id, not a person
         return False
+    if not any(c.isalnum() for c in local):               # no letter or digit: a diff marker before a decorator
+        return False
     if f"{local.lower()}@{domain}" in EXACT_ALLOWED_ADDRESSES:
         return False
     labels = domain.split(".")

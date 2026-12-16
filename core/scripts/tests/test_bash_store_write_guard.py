@@ -18,6 +18,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 GUARD = ROOT / "core" / "scripts" / "bash-store-write-guard.py"
+STDLIB_RUN = subprocess.run  # taken before conftest's autouse wrapper, which run_with_tree_kill calls as it is
 
 sys.path.insert(0, str(ROOT / "core" / "scripts"))
 import hook_registry  # noqa: E402
@@ -315,6 +316,7 @@ def test_an_instrument_that_failed_instead_of_answering_FAILS_CLOSED(tmp_path, m
 
 def test_a_probe_that_hangs_FAILS_CLOSED_inside_its_timeout(tmp_path, monkeypatch):
     _stand_in_probe(tmp_path, monkeypatch, "sleep 5", timeout=0.5)
+    monkeypatch.setattr(_mod.subprocess, "run", STDLIB_RUN)  # the Windows kill-the-tree path takes the real run only
     start = time.monotonic()
     assert _mod.box_busy_verdict(tmp_path) == "UNKNOWN"
     assert time.monotonic() - start < 4

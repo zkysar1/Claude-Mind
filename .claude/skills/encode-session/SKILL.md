@@ -57,7 +57,7 @@ almost always < 2 KB), the only sanctioned scratch home is
   **EXCEPT a receipted dir** — keep it, say so:
   `bash core/scripts/receipted-dir.sh <dir>` exits 0 keep, 1 delete, 2 keep.
   Move a kept one to `agents/<name>/temp/` (its purge spares receipted
-  dirs); scratch idle 7 days is reclaimed (lane S, `temp-store.md`). guard-6001.
+  dirs); scratch idle 14 days is reclaimed (lane S, `temp-store.md`). guard-6001.
 
 # Rationale (WHY this policy, and this skill's other incidents): core/config/rationale/encode-session.md
 

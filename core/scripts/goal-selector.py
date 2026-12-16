@@ -41,6 +41,9 @@ never this list (g-115-11317):
     overdue a goal is. Live on 527 candidates (zeta, 2026-07-30): 11 of 12
     recurring rows with ratio >= 2.0 sat at exactly 4.0, spanning 2.12x .. 97.85x
     (a 46x spread) for one identical urgency. See g-115-4103 / g-115-4047.
+    The bounded response past the clamp is apply_starvation_boost's lift for a
+    recurring row that is also past the overdue exemption bar (g-115-13930), not a
+    higher urgency_max: see that function for the measurement.
   recurring_saturation: -(ratio * max_penalty) penalty when recurring goals dominate recent selections (CLASS level)
   per_goal_saturation: flat penalty when the SAME goal_id fires repeatedly in the recent window (GOAL level).
     Config: aspirations.yaml → per_goal_saturation. Tranche B (rb-390).
@@ -133,8 +136,11 @@ import compaction_primer  # noqa: E402  ( unit 2: the reducer's boundary-primer 
 import recheck_marker  # noqa: E402  ( owned-redetection recheck predicate, SSOT)
 from _dependency_graph import supersession_satisfied_ids  # noqa: E402  ( SSOT, guard-547)
 from _board_paths import channel_paths, read_paths  # noqa: E402  ( reader seam)
+from _yaml_load import safe_load as _yaml_safe_load  # noqa: E402  (libyaml first: the two loaders that open aspirations.yaml themselves)
 import _focus_scope  # noqa: E402  (strategic_focus lane scope, asp-NNN[tag:x]; one parser for every consumer)
+import _owner_approval  # noqa: E402  ( owner_approval marker: shape, lapse, record check)
 import _outcome_ledger  # noqa: E402  (world/knowledge/outcomes.yaml; the one reader, shared with the close gate)
+from _ranking_summary import emit_ranking_summary  # noqa: E402  (: the order on stderr, ahead of a list a Body's harness cuts)
 SKIP_STATUSES = TERMINAL_GOAL_STATUSES | {"in-progress"}              # not selectable
 ABANDONED_STATUSES = TERMINAL_GOAL_STATUSES - {"completed"}            # terminal but not "done"
 
@@ -1441,7 +1447,9 @@ def load_starvation_boost_config():
     g-115-5426 (2026-08-10). Params for apply_starvation_boost, the post-scoring
     pass that rescues aged, unclaimed, HIGH-priority NON-recurring goals from
     indefinite selection starvation. Recurring goals already have recurring_urgency
-    (overdue_ratio); one-shot goals had NO age-based term, so a one-shot goal's
+    (overdue_ratio), which stops ordering a row at its clamp (past the clamp and the
+    overdue exemption bar the pass lifts a recurring row too: recurring_enabled,
+    g-115-13930); one-shot goals had NO age-based term, so a one-shot goal's
     score is essentially fixed at filing time and a lone HIGH goal in a sprawling,
     low-completion aspiration never rises. DEFAULT ON, but no-regression by
     construction: a goal younger than min_age_hours gets ZERO boost, so normal
@@ -1454,6 +1462,7 @@ def load_starvation_boost_config():
         "min_age_hours": 12.0,
         "full_boost_age_hours": 36.0,
         "max_boost": 4.0,
+        "recurring_enabled": True,  # : the lift for a recurring row past the urgency clamp
     }
     priority_multipliers = {"HIGH": 1.0, "MEDIUM": 0.0, "LOW": 0.0}
     try:
@@ -1573,6 +1582,45 @@ def load_protect_floor_config():
 
 
 PROTECT_FLOOR_CONFIG = load_protect_floor_config()
+
+
+# , the goal picker's part: the risk-answer floor. A goal that answers a line of the program risk list (tree
+# node program-risks, core/config/conventions/risk-lines.md) is lifted above the pool by apply_risk_answer_floor while
+# that line's state is trouble. Pool-relative, as the deadline floor is.
+_RISK_ANSWER_FLOOR_DEFAULTS = {
+    "enabled": True,
+    "margin": 0.5,
+}
+
+
+def load_risk_answer_floor_config():
+    """Load the risk-answer floor params from core/config/aspirations.yaml (block risk_answer_floor).
+
+    DEFAULT ON, and no-regression by construction: with no list, no line in trouble or no answer among the
+    candidates nothing is held, so selection is byte-identical. margin is how far above the pool's top score
+    a held answer lands (the deadline floor's 0.5). `enabled: false`, in the file or as an override in
+    meta/config-overrides.yaml, turns the pass off.
+    """
+    defaults = dict(_RISK_ANSWER_FLOOR_DEFAULTS)
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_config_overlay", Path(__file__).parent / "_config_overlay.py"
+        )
+        overlay = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(overlay)
+        rf = overlay.merged_config("aspirations.yaml").get("risk_answer_floor", {})
+        if isinstance(rf, dict):
+            for k, default in defaults.items():
+                v = rf.get(k)
+                if v is not None:
+                    defaults[k] = type(default)(v)
+    except Exception:
+        pass
+    return defaults
+
+
+RISK_ANSWER_FLOOR_CONFIG = load_risk_answer_floor_config()
 
 
 def _protect_class_of(goal, config):
@@ -2018,7 +2066,7 @@ def load_handoff_config():
     }
     try:
         with open(CONFIG_DIR / "aspirations.yaml", encoding="utf-8") as f:
-            asp_config = yaml.safe_load(f)
+            asp_config = _yaml_safe_load(f)
         scoring = asp_config.get("scoring", {}) or {}
         if "handoff_bonus" in scoring:
             defaults["handoff_bonus"] = float(scoring["handoff_bonus"])
@@ -2054,7 +2102,7 @@ def load_critical_blocker_surface_config():
     defaults = {"enabled": False, "min_downstream": 3, "downstream_cap": 10}
     try:
         with open(CONFIG_DIR / "aspirations.yaml", encoding="utf-8") as f:
-            asp_config = yaml.safe_load(f)
+            asp_config = _yaml_safe_load(f)
         block = asp_config.get("critical_blocker_surface", {}) or {}
         if "enabled" in block:
             defaults["enabled"] = bool(block["enabled"])
@@ -2098,6 +2146,39 @@ def compute_critical_blocker_surface(goal_id, critical_blockers, min_downstream,
 CRITICAL_BLOCKER_SURFACE_CONFIG = load_critical_blocker_surface_config()
 
 
+def parse_outcome_alignment_block(block):
+    """Pure parse of the aspirations.yaml `outcome_alignment` value -> (cfg, rejected).
+
+    cfg is the defaults overlaid with every value the schema accepts; rejected
+    names each key whose value it refused (that key keeps its default), or is
+    ["<block>"] when the block is present but is not a mapping. A key the block
+    does not carry is not rejected: it is the default. None (no block) is the
+    defaults with nothing rejected. Schema: enabled is a bool, so the string
+    "false" and the int 0 are refused, never coerced; prove_weight and
+    gate_penalty are numbers >= 0, and a bool is not one (g-391-43).
+    """
+    cfg = {"enabled": True, "prove_weight": 5.0, "gate_penalty": 1.5}
+    if block is None:
+        return cfg, []
+    if not isinstance(block, dict):
+        return cfg, ["<block>"]
+    rejected = []
+    if "enabled" in block:
+        if isinstance(block["enabled"], bool):
+            cfg["enabled"] = block["enabled"]
+        else:
+            rejected.append("enabled")
+    for key in ("prove_weight", "gate_penalty"):
+        if key not in block:
+            continue
+        v = block[key]
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
+            cfg[key] = float(v)
+        else:
+            rejected.append(key)
+    return cfg, rejected
+
+
 def load_outcome_alignment_config():
     """outcome_alignment from aspirations.yaml, through the same overlay path
     load_recurring_config uses (meta/config-overrides.yaml can tune it).
@@ -2106,11 +2187,13 @@ def load_outcome_alignment_config():
     the machine-read form of strategy: a goal whose aspiration is in an OPEN
     outcome's `proven_by` gains prove_weight, one in its `gates` loses
     gate_penalty (recurring and "Unblock:" goals exempt). The sizing arithmetic is
-    stated beside the block in aspirations.yaml. The defaults dict is the
-    allowlist; a non-numeric or negative value keeps its default. Without a
-    ledger the criterion is 0.0 for every goal.
+    stated beside the block in aspirations.yaml. parse_outcome_alignment_block is
+    the allowlist and the schema: a value it refuses keeps its default AND is
+    named in one stderr WARN line, and so is a config that cannot be read, so a
+    mistyped block never runs the defaults silently (g-391-43). Without a ledger
+    the criterion is 0.0 for every goal.
     """
-    defaults = {"enabled": True, "prove_weight": 5.0, "gate_penalty": 1.5}
+    cfg, _ = parse_outcome_alignment_block(None)  # the defaults
     try:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
@@ -2118,16 +2201,19 @@ def load_outcome_alignment_config():
         )
         overlay = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(overlay)
-        block = overlay.merged_config("aspirations.yaml").get("outcome_alignment") or {}
-        if isinstance(block.get("enabled"), bool):
-            defaults["enabled"] = block["enabled"]
-        for key in ("prove_weight", "gate_penalty"):
-            v = block.get(key)
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0:
-                defaults[key] = float(v)
-    except Exception:
-        pass
-    return defaults
+        cfg, rejected = parse_outcome_alignment_block(
+            overlay.merged_config("aspirations.yaml").get("outcome_alignment"))
+    except Exception as e:
+        print(f"[goal-selector] WARN: outcome_alignment config unreadable "
+              f"({type(e).__name__}: {e}) -- running the defaults {cfg}", file=sys.stderr)
+        return cfg
+    if rejected:
+        print(f"[goal-selector] WARN: outcome_alignment in aspirations.yaml (or a "
+              f"meta/config-overrides.yaml override) has value(s) the loader refused: "
+              f"{', '.join(rejected)} -- each keeps its default; effective config {cfg}. "
+              f"Expected: enabled true|false, prove_weight and gate_penalty a number "
+              f">= 0, the block a mapping.", file=sys.stderr)
+    return cfg
 
 
 OUTCOME_ALIGNMENT_CONFIG = load_outcome_alignment_config()
@@ -3479,6 +3565,11 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
     idle_agents = _get_idle_agents(reallocation_hours)
     # Ranking-time lane pin (): None when AGENT_NAME holds no pin.
     lane_pin_check = _lane_pin_check()
+    # Open-turn goal ids (): a goal whose merge TURN is open and
+    # unstarted must survive the recurring hour-gate below so the row EXISTS
+    # when apply_open_turn_floor scores it. _open_turn_goal_ids is fail-open
+    # (empty set on board fault), mirroring the floor's own seam.
+    open_turn_ids = _open_turn_goal_ids()
 
     # Build set of skills blocked by infrastructure blockers
     blocked_skills = set()
@@ -3770,6 +3861,7 @@ def collect_candidates(aspirations, known_blockers=None, source="world",
                             PULL_CONFIG.get("enabled")
                             and pull_signal_live_age_hours(
                                 goal.get("pull_signal"), PULL_CONFIG) is not None
+                            or goal_record_id(asp, goal) in open_turn_ids
                         ):
                             continue
 
@@ -5965,6 +6057,9 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # DO NOT "fix" the tie by raising or removing urgency_max: the cap is load-bearing
     # (see next paragraph) and raising it only relocates the cancellation point — measured,
     # prior tuning passes did not move the tally ( -> ).
+    # The bounded response past the clamp is apply_starvation_boost's lift for a row that is
+    # also past the exemption bar (); no urgency_max from 6.0 to uncapped moved a
+    # row at overdue_ratio 6.1 by more than +1.40 of the 3.05 its own Unblock led it by.
     # urgency_max (, zeta-1477 fix) caps raw at a ceiling so heavily-overdue
     # recurring goals can no longer systematically out-score capped role_affinity
     # (1.5x ceiling × weight 1.0 = 1.5 max contribution) — bounds asymmetry while
@@ -6649,7 +6744,7 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
     # window, so a worker's select walk on one of THOSE boxes skips it. Sparse too.
     _locus_release_boxes = reducer_selection_policy.locus_release_boxes(
         goal.get("release_negatives"), datetime.now())
-    # The newest kind=not-due entry inside its 12 h window, unless the goal is
+    # The newest kind=not-due entry inside its 12 h window, unless the goal is recurring with
     # no live pull_signal (its schedule decides then; a live one bypasses it, )
     # or its deferred_until is the releaser's own later time, so a worker's walk on ANY
     # box skips a goal another Body just found not due. Sparse too. The update-goal
@@ -6698,6 +6793,9 @@ def score_goal(cand, wm, resolved, session_completions, epsilon=0.85, noise_scal
         # name this exact shape. Passthrough only -- not a WEIGHTS/scoring field, so
         # guard-760 and the KNOWN_CRITERIA contract do not apply.
         "executable_by_role": goal.get("executable_by_role"),
+        # : sparse. The owner's approval marker; apply_strategic_focus_floor is its
+        # sole reader (_owner_approved_rows judges it). Absent on every goal that carries none.
+        **({"owner_approval": goal.get("owner_approval")} if goal.get("owner_approval") else {}),
         # : where `executable_by_role` is unset, the release record is
         # the only evidence a Body declined the goal on role grounds. Sparse key.
         **({"role_release_at": _role_release_at} if _role_release_at else {}),
@@ -6919,8 +7017,9 @@ def apply_cell_return_boost(scored, config, *, cells_dir=None, agent=None, graph
     return scored
 
 
-def apply_starvation_boost(scored, config):
-    """Anti-starvation lift for aged, unclaimed, HIGH-priority NON-recurring goals.
+def apply_starvation_boost(scored, config, recurring_config=None):
+    """Anti-starvation lift for aged, unclaimed, HIGH-priority NON-recurring goals, and for
+    recurring rows past the urgency clamp (g-115-13930, RECURRING ROWS below).
 
     g-115-5426 (2026-08-10). The 21-term score_goal formula has an age-based
     anti-starvation term for RECURRING goals (recurring_urgency / overdue_ratio)
@@ -6936,13 +7035,37 @@ def apply_starvation_boost(scored, config):
 
     NO-REGRESSION BY CONSTRUCTION: a goal younger than min_age_hours receives ZERO
     boost, so selection is byte-identical for all but the genuine starvation
-    population. Recurring goals are skipped (recurring_urgency already covers them).
-    The lift ramps linearly from 0 at min_age_hours to max_boost at
+    population. A recurring row is skipped unless it meets the RECURRING ROWS condition
+    below. The lift ramps linearly from 0 at min_age_hours to max_boost at
     full_boost_age_hours, is scaled by the goal's priority_multiplier (HIGH-only by
     default), and is clamped at max_boost. max_boost defaults BELOW the 4.5 one 3.0-raw
     directive adds at the seed weight (a reference point, not a ceiling:
     directive_boost is an unclamped sum, g-115-11004), so a single fresh user
     directive still outranks a starved goal.
+
+    RECURRING ROWS (g-115-13930). recurring_urgency is clamped at urgency_max, so past
+    the clamp (overdue_ratio 2.175 at the shipped defaults) it no longer orders the rows
+    that are most overdue, while the HIGH one-shot Unblock the starvation detector files
+    for such a row takes this pass's lift and outranks its own subject. Measured on one
+    full read (2026-12-14, 45 ranked rows, frozen clock, noise seeded per goal): g-001-10
+    at overdue_ratio 6.14 ranked 10 on 9.19 and its Unblock ranked 2 on 12.24 carrying
+    starvation_boost 4.0; with this pass disabled alone the subject ranked 6 and the
+    Unblock 15, and urgency_max at 6.0, 8.0 and uncapped each moved the subject by only
+    +1.40. So when ``recurring_config`` is passed and ``recurring_enabled`` is on, a
+    recurring row at or past the clamp AND at or past the overdue exemption bar
+    (overdue_exemption_level >= 1.0, the predicate FW-1 demotion, the saturation relief
+    and the drain lane already share) takes the same ramp, keyed on HOURS PAST THE CLAMP
+    instead of age since creation (zero until it sits min_age_hours past the clamp, max_boost
+    at full_boost_age_hours), whatever its priority: the clamp, not the priority, is what
+    holds it down. Below the clamp recurring_urgency still orders
+    the row. Below the exemption bar FW-1 binds the row beneath substantive work on
+    purpose, and apply_substantive_demotion runs BEFORE this pass, so a lift there would
+    carry a demoted row above the leader (the relaxation g-358-30 measured as wrong). The
+    total stays below the 4.5 reference, so this is not the unbounded rise urgency_max
+    was added to stop. It does not replace the drain lane, which hoists ONE exempt row
+    per K invocations ordered by overdue ratio: this lifts the whole exempt cohort
+    against its own Unblocks and one-shots and leaves the order among them to the rest
+    of the score.
 
     Mutates and returns ``scored`` in place; records the lift in each boosted
     candidate's breakdown + raw for telemetry. Same in-place + no-op-when-disabled
@@ -6956,8 +7079,30 @@ def apply_starvation_boost(scored, config):
     max_boost = float(config.get("max_boost", 4.0))
     pmults = config.get("priority_multipliers") or {}
     span = full_age - min_age
+    # The overdue_ratio at which recurring_urgency reaches urgency_max (2.175 at the shipped
+    # defaults): where that term stops ordering the row, and where its time-keyed lift starts.
+    cap_ratio = None
+    if recurring_config and config.get("recurring_enabled", True):
+        scale = float(recurring_config["urgency_log_scale"])
+        if scale > 0:
+            cap_ratio = 2 ** ((float(recurring_config["urgency_max"])
+                               - float(recurring_config["urgency_base"])) / scale) - 1.0
     for s in scored:
         if s.get("recurring"):
+            if cap_ratio is None:
+                continue
+            ratio = float(s.get("recurring_overdue_ratio") or 0.0)
+            interval = float(s.get("recurring_interval_hours") or 0.0)
+            past_h = (ratio - cap_ratio) * interval  # hours past the clamp; negative below it
+            if (past_h < min_age
+                    or overdue_exemption_level(ratio, interval, recurring_config) < 1.0):
+                continue
+            ramp = 1.0 if span <= 0 else min(1.0, (past_h - min_age) / span)
+            boost = round(max_boost * ramp, 2)
+            if boost > 0:
+                s["score"] = round(s["score"] + boost, 2)
+                s.setdefault("breakdown", {})["starvation_boost"] = boost
+                s.setdefault("raw", {})["starvation_hours_past_clamp"] = round(past_h, 2)
             continue
         prio_name = _PRIORITY_NUM_TO_NAME.get((s.get("raw") or {}).get("priority"))
         mult = float(pmults.get(prio_name, 0.0)) if prio_name else 0.0
@@ -7181,9 +7326,10 @@ def overdue_exemption_level(ratio, interval_hours, config):
     monitor-class bar (g-115-3922) is met. Below that, the larger of the two
     normalized fractions, so relief phases in rather than switching on.
 
-    CONSUMER MAP — FOUR call sites, not two (measured against live code
-    2026-09-16, zeta; the "TWO consumers" line this paragraph replaced was
-    stale and was the thing an implementer sizing blast radius would trust):
+    CONSUMER MAP — FIVE call sites, not two (measured against live code
+    2026-09-16, zeta, plus the fifth added 2026-12-14 by g-115-13930; the
+    "TWO consumers" line this paragraph replaced was stale and was the thing
+    an implementer sizing blast radius would trust):
       * recurring_saturation relief in score_goal   — CONTINUOUS, `*= (1.0 - level)`
       * apply_substantive_demotion (below)          — BINARY `>= 1.0`. This is
         the cliff g-358-30 describes (at 0.99 of the bar a goal loses the whole
@@ -7199,6 +7345,11 @@ def overdue_exemption_level(ratio, interval_hours, config):
         relaxation the flat absolute-hours variants got wrong. Any real escape
         valve here must be CLAMPED at the cap, or it is that relaxation wearing
         a ramp. Do not re-derive this; see g-358-30's progress_note.
+      * apply_starvation_boost's recurring lift     — BINARY `>= 1.0` (g-115-13930):
+        only a row at or past the bar takes it. A continuous level there would
+        lift a row FW-1 still binds, the relaxation above; the variant without
+        the bar was measured 2026-12-14 and lifted a non-exempt row from 24th
+        to 11th.
       * apply_drain_lane admission                  — BINARY `>= 1.0`
       * the drain-lane eligibility COUNTER feeding emit_drain_lane_banner —
         BINARY `>= 1.0`, re-derived INLINE rather than through a shared helper.
@@ -7559,6 +7710,247 @@ def apply_protect_floor(scored, config, agent_name, agent_dir=None):
         s.setdefault("raw", {})["protect_floor_pre_score"] = s["score"]
         s.setdefault("breakdown", {})["protect_floor"] = round(floor - s["score"], 2)
         s["score"] = floor
+    return scored
+
+
+def _open_turn_goal_ids(now=None):
+    """The set of goal ids whose merge TURN is open right now, or an EMPTY set on
+    any read/parse fault (g-370-12303).
+
+    A merge TURN is a board post on the coordination channel that opens a
+    deadline: a `TURN:` post carrying the `turn-open` tag, a `target:<gid>` tag
+    and an `expires:<iso>` start-by, with no `TURN STARTED` reply to it. The
+    dev-sequencer seat posts these (world/scripts/dev-sequencer-order.py) and
+    handoff-watch records the ones that end unstarted as a miss whose cause is
+    'open' -- prescribed here: 'how the goal selector ranks a goal whose turn is
+    open'. Before this function the selector had NO turn awareness at all, so a
+    goal whose TURN was open and unstarted ranked like any other pending goal and
+    the claim walk could pass it over until its start-by lapsed (measured
+    2026-12-13: g-370-09 / PR 1445, TURNs at 01:57Z and 03:18Z both ended
+    unclaimed).
+
+    Reads the coordination board through the SAME seam the directive criterion
+    uses (`_coord_rows`), so a fault here degrades to no turn awareness -- the
+    pre-existing state -- never to a raised error that kills selection.
+    """
+    now = now or datetime.now()
+    try:
+        posts = _coord_rows()
+    except Exception as e:  # pragma: no cover - defensive; selection must never die on a board fault
+        print(f"[goal-selector] open-turn scan failed ({type(e).__name__}: {e}); "
+              f"no turn floor this run", file=sys.stderr)
+        return set()
+    # DELEGATES to turn_open ( SSOT): the recogniser that the daemon's
+    # claim gate and the claim walk's early-claim retry share, so the three cannot
+    # drift into disagreeing about what an OPEN turn is. The _coord_rows seam stays
+    # here (the tests monkeypatch it), and the parse itself is one implementation.
+    try:
+        from turn_open import open_turn_goal_ids as _open_turn_ids
+        return _open_turn_ids(posts, now)
+    except Exception as e:  # pragma: no cover - defensive; fail open to no awareness
+        print(f"[goal-selector] open-turn SSOT failed ({type(e).__name__}: {e}); "
+              f"no turn floor this run", file=sys.stderr)
+        return set()
+
+
+def apply_open_turn_floor(scored, agent_name, agent_dir=None):
+    """Hard turn floor (): a goal whose merge TURN is open and unstarted
+    ranks above the whole pool, whatever the other terms say.
+
+    THE DEFECT. A merge TURN is a deadline measured in minutes, but the selector's
+    only turn-shaped signal was directive_boost: the seat's TURN post is admitted as a
+    directive (type=directive, target:<gid>) and contributes its weight -- +3.0 at this
+    box's weight -- a ranking NUDGE with no deadline semantics. A recurring goal with a
+    high achievedCount is saturation-capped by apply_substantive_demotion, so even that
+    nudge can leave it below the claim walk's window; the walk then passes it over and
+    its TURN lapses unstarted (measured 2026-12-13: g-370-09 / PR 1445, two TURNs both
+    ended unclaimed, handoff-watch cause 'open'). handoff-watch's own prescription for
+    that cause is 'how the goal selector ranks a goal whose turn is open' -- this floor
+    is that answer.
+
+    WHY A FLOOR AND NOT A WEIGHT. The same reasoning apply_deadline_floor states (rb-7501:
+    a precedence written as one additive term is only as strong as the largest opposing
+    swing; guard-5601: a term sized against one reference can be cancelled by another).
+    A held row's score becomes at least pool_top + margin, so it beats every term, penalty
+    and noise draw by construction, on whatever pool the day brings. Boost-only: no score
+    decreases, and the held rows move by ONE common shift, so their own order stands.
+
+    WHO IS HELD (all of):
+      * its goal id matches an OPEN, unstarted merge TURN (_open_turn_goal_ids);
+      * agent_executable; and claimable by THIS Body (_strategic_focus_claimable +
+        split_reducer_bound, the same role gate the deadline and protect floors use), so
+        a routed-away or reducer-bound row is never lifted to sit at the top of every walk
+        and refused at the claim chokepoint.
+
+    NO-REGRESSION BY CONSTRUCTION: a goal with no open TURN carries no lift and is
+    untouched, so selection is byte-identical outside the held set. This runs AFTER the
+    deadline and protect floors and BEFORE the sort, so a held deadline row that is ALSO
+    an open turn keeps the highest of the lifts (each floor is boost-only and they stack
+    monotonically). Fail-open at the call site: a floor bug must never suppress the ranked
+    output every agent depends on.
+
+    Mutates and returns ``scored`` in place. A lifted row records
+    `breakdown.open_turn_floor` (the shift) and `raw.open_turn_floor_pre_score`; every
+    held row carries `open_turn_floor_held`.
+    """
+    if not scored:
+        return scored
+    try:
+        open_ids = _open_turn_goal_ids()
+    except Exception as e:  # pragma: no cover - defensive; selection must never die on a board fault
+        print(f"[goal-selector] open-turn floor scan failed ({type(e).__name__}: {e}); "
+              f"no turn floor this run", file=sys.stderr)
+        return scored
+    if not open_ids:
+        return scored
+    held = []
+    for s in scored:
+        gid = str(s.get("goal_id") or s.get("id") or "")
+        if gid not in open_ids:
+            continue
+        raw = s.get("raw") or {}
+        if raw.get("agent_executable", 0) <= 0:
+            continue
+        if not _strategic_focus_claimable(s, agent_name):
+            continue
+        held.append(s)
+    if not held:
+        return scored
+    held, _gated = split_reducer_bound(held, agent_dir)
+    if not held:
+        return scored
+    held_ids = {id(s) for s in held}
+    pool = [s["score"] for s in scored if id(s) not in held_ids]
+    for s in held:
+        s["open_turn_floor_held"] = True
+    if not pool:
+        return scored
+    target = round(max(pool) + 0.5, 2)
+    lift = round(target - min(s["score"] for s in held), 2)
+    if lift <= 0:
+        return scored  # the held rows already clear the pool
+    for s in held:
+        s.setdefault("raw", {})["open_turn_floor_pre_score"] = s["score"]
+        s["score"] = round(s["score"] + lift, 2)
+        s.setdefault("breakdown", {})["open_turn_floor"] = lift
+    return scored
+
+
+def _risk_answer_goal_ids(all_aspirations, now=None):
+    """{goal id: [line ids]} for the goals that answer a line of the program risk list whose
+    state is trouble right now, or an EMPTY dict on any read fault (g-306-718).
+
+    The list is the tree node program-risks (core/config/conventions/risk-lines.md): what the
+    Program depends on, each line with its reading, its limit and the answer agreed before it
+    fails. risk-lines.py files that answer as a goal when a line's state turns to trouble.
+    Before this function the selector did not know the list, so the answer ranked like any
+    other pending goal: measured 2026-12-15, three answers filed HIGH at 22:32Z (g-378-18835,
+    g-378-18836, g-378-18837) were all unclaimed 57 minutes later.
+
+    A line's state comes from its readings alone (_risk_lines.state_of), and an answer is
+    recognised by the rule risk-lines.py itself uses to decide that one is open
+    (_risk_lines.is_answer), so the picker and the job that files cannot disagree about
+    either. Reads this box's copy of the node and of the readings. A world with no list, an
+    unreadable one or an older _risk_lines module degrades to no awareness -- the state
+    before this function -- never to a raised error that kills selection.
+    """
+    try:
+        import _risk_lines as _rl
+        from datetime import timezone
+        now = now or datetime.now(timezone.utc).replace(tzinfo=None)
+        led, rows, _program = _rl.read_world(WORLD_DIR, now)
+        bad = [ln for ln in _rl.active(led["lines"])
+               if _rl.state_of(ln, rows, now)["state"] in _rl.TROUBLE]
+        out = {}
+        if bad:
+            for asp in all_aspirations or []:
+                for goal in asp.get("goals") or []:
+                    gid = str(goal.get("id") or "")
+                    for ln in bad:
+                        if gid and _rl.is_answer(ln, gid, goal.get("origin_signal")):
+                            out.setdefault(gid, []).append(ln["id"])
+        return out
+    except Exception as e:  # selection must never die on the risk list
+        print(f"[goal-selector] risk-answer scan failed ({type(e).__name__}: {e}); "
+              f"no risk-answer floor this run", file=sys.stderr)
+        return {}
+
+
+def apply_risk_answer_floor(scored, all_aspirations, config, agent_name, agent_dir=None):
+    """Risk-answer floor (): a goal that answers a line of the program risk list
+    whose state is trouble ranks above the pool, whatever the other terms say.
+
+    WHY A FLOOR AND NOT A TERM. The reasoning apply_deadline_floor states (rb-7501: a
+    precedence written as one additive term is only as strong as the largest opposing
+    swing). The list holds what the Program depends on. A line in trouble means one of
+    those is failing now, and its answer was agreed before it failed so that nobody has to
+    decide again whether it matters; a term would put that decision back into the sum.
+
+    WHO IS HELD (all of):
+      * the goal answers a line in trouble (_risk_answer_goal_ids): risk-lines.py filed it
+        for the line, or the line's answered_by names the GOAL. An ASPIRATION named in
+        answered_by holds nothing here: flooring it would lift a whole lane, the reason an
+        inherited deadline never holds in apply_deadline_floor.
+      * agent_executable, and claimable by THIS Body: the _strategic_focus_claimable
+        predicate and the split_reducer_bound role gate the other floors use (g-115-10686,
+        g-115-13107).
+
+    WHERE IT STANDS. It runs FIRST of the pre-sort floors, so a goal whose own deadline is
+    inside its window and a goal whose merge TURN is open still end above a held answer:
+    both expire within hours and the answer does not. After the sort the strategic-focus
+    floor and the owned-redetection floor yield to a held answer at the top
+    (`risk_answer_floor_held`, read in cmd_select). The drain lane keeps its one slot per K
+    invocations. The reducer-only floor keeps its precedence: a reducer with live workers
+    leaves the answer to a worker, whose own ranking lifts it the same way.
+
+    NO-REGRESSION BY CONSTRUCTION: with no list, no line in trouble or no answer in
+    `scored` nothing is held and selection is byte-identical.
+
+    LIMITS, stated so they are not read as coverage. The floor ranks a goal that is IN
+    `scored`; it cannot rescue an answer the collect stage dropped as blocked, deferred or
+    claimed (rb-9584). It lasts as long as the line's state is trouble, which has no
+    built-in end: an answer that cannot be done here is released with its reason like any
+    other goal. `risk_answer_floor.enabled: false` in aspirations.yaml turns the pass off.
+
+    Mutates and returns ``scored`` in place. Every held row carries
+    `risk_answer_floor_held` and `risk_answer_lines` (the line ids); a lifted row records
+    `breakdown.risk_answer_floor` (the shift) and `raw.risk_answer_floor_pre_score`.
+    """
+    if not config.get("enabled") or not scored:
+        return scored
+    answers = _risk_answer_goal_ids(all_aspirations)
+    if not answers:
+        return scored
+    held = []
+    for s in scored:
+        if str(s.get("goal_id") or s.get("id") or "") not in answers:
+            continue
+        raw = s.get("raw") or {}
+        if raw.get("agent_executable", 0) <= 0:
+            continue
+        if not _strategic_focus_claimable(s, agent_name):
+            continue
+        held.append(s)
+    if not held:
+        return scored
+    held, _gated = split_reducer_bound(held, agent_dir)
+    if not held:
+        return scored
+    held_ids = {id(s) for s in held}
+    pool = [s["score"] for s in scored if id(s) not in held_ids]
+    for s in held:
+        s["risk_answer_floor_held"] = True
+        s["risk_answer_lines"] = list(answers[str(s.get("goal_id") or s.get("id") or "")])
+    if not pool:
+        return scored
+    target = round(max(pool) + float(config.get("margin", 0.5)), 2)
+    lift = round(target - min(s["score"] for s in held), 2)
+    if lift <= 0:
+        return scored  # the held rows already clear the pool by the margin
+    for s in held:
+        s.setdefault("raw", {})["risk_answer_floor_pre_score"] = s["score"]
+        s["score"] = round(s["score"] + lift, 2)
+        s.setdefault("breakdown", {})["risk_answer_floor"] = lift
     return scored
 
 
@@ -8051,8 +8443,85 @@ def split_reducer_bound(rows, agent_dir):
     return kept, counts
 
 
+BOARD_DECISIONS_PATH = WORLD_DIR / "board" / "decisions.jsonl"
+
+
+def _decisions_record(ref, base=None):
+    """The record `ref` on the decisions channel, or None ().
+
+    Reads through the same seam as _coord_paths, so a segmented channel is read across its
+    files, and parses only the lines that name the id. A line that does not parse, or a file
+    that cannot be read, costs that line or file and never raises: the caller then reads
+    None and ignores the marker, which is the safe direction."""
+    p = Path(base) if base is not None else BOARD_DECISIONS_PATH
+    try:
+        paths = channel_paths(p.parent, p.stem, include_archive=False)
+    except Exception:  # pragma: no cover - fail-open; the marker is then ignored
+        paths = []
+    if not paths and p.exists():
+        paths = [p]
+    needle = f'"{ref}"'
+    for path in paths:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if needle not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(rec, dict) and rec.get("id") == ref:
+                        return rec
+        except OSError:
+            continue
+    return None
+
+
+def _owner_approved_rows(scored, now=None):
+    """(approved, ignored) for the pool (): the rows whose owner_approval marker
+    the floor honors, and {goal_id: why} for each marker it does not.
+
+    A pool with no marker returns ([], {}) before any board, config or clock read. An
+    ignored marker prints ONE stderr warning and its goal stays exactly where the scorer put
+    it: a marker only ever adds a goal to the floor's nominees (_owner_approval.py has the
+    shape, the lapse and the record check). Never raises."""
+    approved, ignored = [], {}
+    try:
+        carriers = [s for s in scored if s.get("owner_approval")]
+        if not carriers:
+            return approved, ignored
+        ttl_days = _owner_approval.DEFAULT_TTL_DAYS
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "_config_overlay", Path(__file__).parent / "_config_overlay.py")
+            overlay = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(overlay)
+            _oa = overlay.merged_config("aspirations.yaml").get("owner_approval", {})
+            if isinstance(_oa, dict) and _oa.get("ttl_days") is not None:
+                ttl_days = int(_oa["ttl_days"])
+        except Exception:  # noqa: BLE001 - advisory input, keep the default
+            pass
+        when = now or datetime.now()
+        for s in carriers:
+            ok, why = _owner_approval.verdict(
+                s["owner_approval"], _decisions_record, when, ttl_days)
+            if ok:
+                approved.append(s)
+            else:
+                ignored[s.get("goal_id")] = why
+                print(f"[goal-selector] WARN: the owner_approval on {s.get('goal_id')} is "
+                      f"ignored, so the goal competes as before: {why}", file=sys.stderr)
+    except Exception as e:  # pragma: no cover - fail-open guard
+        print(f"[goal-selector] owner_approval read skipped "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+    return approved, ignored
+
+
 def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
-                                agent_dir=None, deadline_held=False):
+                                agent_dir=None, deadline_held=False,
+                                risk_answer_held=False):
     """Hard selection-time floor for the standing user directive ().
 
     REORDERS so ONE directive-lane goal takes the top slot whenever that lane
@@ -8105,6 +8574,13 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     starvation the deadline floor exists to end. The yield lasts only while a held
     row is at the top, i.e. inside the deadline window.
 
+    WHY IT ALSO YIELDS TO A HELD RISK ANSWER (g-306-718). apply_risk_answer_floor lifts
+    a goal that answers a line of the program risk list above the pool while that line is
+    in trouble, and for the reason just given this floor would hoist lane work over it on
+    every call. The yield lasts while a held answer is at the top, i.e. until it is claimed
+    or its line reads inside its limit. The status key `yielded_to_risk_answer_floor` is
+    sparse: it exists only on that yield.
+
     NOMINEES ARE FILTERED BY lane_nominee_exclusion, the shared source of the
     directive's exclusion classes (g-115-5354) -- recurring sweeps (clause ii),
     hypothesis-resolution goals (clause i), and owner-PARKED goals. This site
@@ -8125,6 +8601,14 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
     environment alone and, unbound, as UNKNOWN, which excludes. The exclusions
     are counted in `status`.
 
+    OWNER APPROVAL (g-378-18048). A goal whose `owner_approval` marker the floor honors
+    (_owner_approved_rows) counts as focus work although it sits outside the lanes: it joins
+    the nominees and competes with the lane rows by lane_nominee_rank, and a goal the scorer
+    already holds at the top is left there (`yielded_to_owner_approval`, which the later
+    floors read as a prior hoist). Every exclusion above still applies to it, a marker that
+    does not hold is ignored with a warning, and with no marker in the pool this function
+    returns exactly what it returned before: the new status keys are sparse.
+
     Fail-open throughout: never raises, never blocks selection.
     """
     status = {"lanes": [], "pool_lane_rows": 0, "claimable": 0,
@@ -8136,6 +8620,12 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
               "scoped_out": {}}
     if not agent_name or not scored:
         return None, status
+    approved, ignored = _owner_approved_rows(scored)
+    approved_ids = {id(s) for s in approved}
+    if approved:
+        status["owner_approved"] = [s.get("goal_id") for s in approved]
+    if ignored:
+        status["owner_approval_ignored"] = ignored
     try:
         _sf = load_strategic_focus()
         lanes = _sf["aspirations"]
@@ -8145,7 +8635,7 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
               f"({type(e).__name__}: {e})", file=sys.stderr)
         return None, status
     status["lanes"] = sorted(lanes)
-    if not lanes:
+    if not lanes and not approved:
         return None, status  # no standing directive, or prose names no asp-NNN
 
     lane_rows = [s for s in scored
@@ -8159,8 +8649,10 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
                  and not strategic_focus_covers(_asp, s.get("tags")))
         if _n:
             status["scoped_out"][_asp] = {"rows": _n, "tags": sorted(_tags)}
-    nominees = [s for s in lane_rows
-                if not lane_nominee_exclusion(s)
+    lane_ids = {id(s) for s in lane_rows}
+    nominees = [s for s in scored
+                if (id(s) in lane_ids or id(s) in approved_ids)
+                and not lane_nominee_exclusion(s)
                 and _strategic_focus_claimable(s, agent_name)]
     # AFTER the other filters, so the counters report rows the role gate itself
     # kept out. `mine` below is left as the scorer's own top pick: this floor
@@ -8180,6 +8672,10 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
         status["yielded_to_deadline_floor"] = True
         return None, status
 
+    if risk_answer_held:
+        status["yielded_to_risk_answer_floor"] = True
+        return None, status
+
     # Already honored: the scorer's own top eligible pick is lane work.
     mine = [s for s in scored if _strategic_focus_claimable(s, agent_name)]
     if mine and strategic_focus_covers(mine[0].get("aspiration_id"), mine[0].get("tags")):
@@ -8191,6 +8687,14 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
         # sits in a lane's aspiration does not stand in for the directive
         # ().
         status["honored_by_merit"] = any(mine[0] is n for n in nominees)
+        return None, status
+
+    # An owner-approved goal the scorer already holds at the top needs no move either, and the
+    # later floors must not move it: they read this key as a prior hoist ().
+    if mine and id(mine[0]) in approved_ids and any(mine[0] is n for n in nominees):
+        status["yielded_to_owner_approval"] = True
+        status["owner_approval_goal"] = mine[0].get("goal_id")
+        status["owner_approval_ref"] = mine[0]["owner_approval"]["ref"]
         return None, status
 
     # YIELDS TO AN OUTCOME-PROOF PICK: the scorer's top eligible row proves an
@@ -8216,6 +8720,9 @@ def apply_strategic_focus_floor(scored, agent_name, drain_lane_fired=False,
         scored.insert(0, picked)
     picked["strategic_focus_pick"] = True
     status["picked"] = picked.get("goal_id")
+    if id(picked) in approved_ids and id(picked) not in lane_ids:
+        status["picked_by_owner_approval"] = True
+        status["owner_approval_ref"] = picked["owner_approval"]["ref"]
     return picked, status
 
 
@@ -8503,7 +9010,8 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
     docstring, not the test (g-306-484).
     """
     status = {"role": None, "branch": None, "live_workers": 0, "detail": {},
-              "reducer_only_rows": 0, "reducer_only_rows_unclaimable": 0,
+              "reducer_only_rows": 0, "role_released_rows": 0,
+              "reducer_only_rows_unclaimable": 0,
               "unclaimable": [], "picked": None, "yielded": False,
               "own_live_workers": None, "agent_only_nominees": 0}
 
@@ -8562,9 +9070,19 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         # mechanism ahead of its data is the same shape as the close-review gate
         # (), and it is strictly better than making a tested architectural
         # fence go green by deleting it (guard-4618).
-        reducer_only = [r for r in scored
+        # ROLE-RELEASED ROWS ARE REDUCER WORK TOO (). A worker Body that
+        # declines a row with kind role stamps nothing on the goal, so the row is
+        # not declared reducer-only, yet every worker walk drops it for a day (or
+        # durably after a second worker release). Nominating declared rows only
+        # left it with no taker on either side while the floor promoted declared
+        # rows over it. split_reducer_bound keeps both for a reducer; so does this.
+        floor_rows = [r for r in scored
+                      if reducer_selection_policy.is_reducer_only_row(r)
+                      or reducer_selection_policy.is_role_released_nominee(r)]
+        reducer_only = [r for r in floor_rows
                         if reducer_selection_policy.is_reducer_only_row(r)]
         status["reducer_only_rows"] = len(reducer_only)
+        status["role_released_rows"] = len(floor_rows) - len(reducer_only)
         # CLAIMABLE ROWS ONLY (). The count above spans the whole pool,
         # and a routed-away row can be IN it -- the idle-owner and cadence rescue
         # doors in collect_candidates let one through. The claim can then be
@@ -8579,7 +9097,7 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
         # shows the filter working.
         agent_name = agent_dir.name if agent_dir else ""
         nominees, skipped = [], []
-        for r in reducer_only:
+        for r in floor_rows:
             (nominees if _strategic_focus_claimable(r, agent_name)
              else skipped).append(r)
         status["reducer_only_rows_unclaimable"] = len(skipped)
@@ -8642,6 +9160,7 @@ def apply_reducer_only_floor(scored, agent_dir, prior_hoist_fired=False,
                     "stale_rows_ignored": status["detail"].get("stale"),
                     "undated_rows_ignored": status["detail"].get("undated"),
                     "reducer_only_rows": status["reducer_only_rows"],
+                    "role_released_rows": status["role_released_rows"],
                     "reducer_only_rows_unclaimable":
                         status["reducer_only_rows_unclaimable"],
                     "unclaimable": status["unclaimable"],
@@ -8666,6 +9185,10 @@ def emit_reducer_only_floor_banner(picked, status):
         own = (" This agent runs no live worker Body of its own, so {k} row(s) "
                "only it can claim competed for the slot too.".format(
                    k=status["agent_only_nominees"]))
+    if status.get("role_released_rows"):
+        own += (" {k} row(s) a worker Body handed back on role grounds "
+                "competed for the slot too.".format(
+                    k=status["role_released_rows"]))
     print(
         "[goal-selector] REDUCER-ONLY FLOOR: promoted {gid} to top — {n} live "
         "worker Bod(ies) >= threshold {t}, so the reducer steps back from goals "
@@ -8689,6 +9212,15 @@ def emit_strategic_focus_floor_banner(picked, status):
     write_scorer_verdict has recorded it (guard-2331 direction B: a hoist the
     sidecar does not record makes the goal UNCLAIMABLE)."""
     if picked is None:
+        if status.get("yielded_to_owner_approval"):
+            print(
+                "[goal-selector] STRATEGIC-FOCUS FLOOR: stood down — the scorer's top "
+                "eligible pick {gid} is a goal the owner approved by name (decisions record "
+                "{ref}), so it already counts as focus work and no lane row was promoted "
+                "over it. Scores are UNCHANGED.".format(
+                    gid=status.get("owner_approval_goal"),
+                    ref=status.get("owner_approval_ref")),
+                file=sys.stderr)
         return
     # : say what the role gate kept out, so a reader who expected
     # another lane goal can see it was withheld from THIS Body, not overlooked.
@@ -8701,6 +9233,19 @@ def emit_strategic_focus_floor_banner(picked, status):
             k=_a + _b, a=_a, b=_b,
             h=reducer_selection_policy.ROLE_RELEASE_WINDOW_HOURS)
         if (_a or _b) else "")
+    if status.get("picked_by_owner_approval"):
+        print(
+            "[goal-selector] STRATEGIC-FOCUS FLOOR: promoted {gid} to top — the owner "
+            "approved this goal by name (decisions record {ref}), so it counts as focus "
+            "work although it is outside the directive's lanes, and it won the nomination "
+            "among {n} claimable row(s) by priority, then score.{kept_out} Scores are "
+            "UNCHANGED; only ordering moved, for this one slot. This IS the sanctioned top "
+            "pick — claim it without a deviation code.".format(
+                gid=picked.get("goal_id"), ref=status.get("owner_approval_ref"),
+                n=status.get("claimable", 0), kept_out=kept_out),
+            file=sys.stderr,
+        )
+        return
     print(
         "[goal-selector] STRATEGIC-FOCUS FLOOR: promoted {gid} to top — it is "
         "non-recurring work in directive lane {asp}, {n} lane row(s) were "
@@ -8765,6 +9310,10 @@ def emit_strategic_focus_inert_banner(status):
                  "{tags}, and {n} {asp} row(s) ARE in the ranked pool without one, "
                  "so they are not lane rows (not filtered, not outranked).").format(
                      asp=asp, tags=" or ".join(so["tags"]), n=so["rows"])
+    if status.get("owner_approved"):
+        warn += (" The floor can still promote an owner-approved goal, which counts as focus "
+                 "work although it is outside the lanes: {ids}.").format(
+                     ids=", ".join(str(g) for g in status["owner_approved"]))
     print(warn, file=sys.stderr)
     return [warn]
 
@@ -8964,8 +9513,13 @@ def _emit_select(scored, top=None):
     pick at index 0, so `goal-selector.sh --field` and any d[0] reader work
     unchanged. The stderr line says it is a slice; a truncated view that does
     not say so reads as the whole queue (guard-3211).
+
+    The full print passes a Body harness's inline limit at about a dozen rows, and the preview
+    that harness keeps shows candidate 1 and nothing after it, so the order goes first, on
+    stderr, as a short summary. stdout keeps exactly the bytes it had (g-353-13582).
     """
     if top is None:
+        emit_ranking_summary("goal-selector", scored)
         print(json.dumps(scored, indent=2, ensure_ascii=False))
         return
     rows = _brief_rows(scored, top)
@@ -9262,12 +9816,13 @@ def cmd_select(args):
     apply_cell_return_boost(scored, CELL_RETURN_CONFIG)
 
     # Anti-starvation lift (): rescue aged, unclaimed HIGH-priority
-    # NON-recurring goals that never rise under the fixed one-shot score (recurring
-    # goals already have recurring_urgency). Runs AFTER the other boosts and BEFORE
-    # the sort so the lift drives ranking; a goal younger than min_age_hours gets
-    # zero boost, so normal selection is byte-identical (no-regression by
-    # construction). See apply_starvation_boost.
-    apply_starvation_boost(scored, STARVATION_CONFIG)
+    # NON-recurring goals that never rise under the fixed one-shot score. A recurring
+    # row below the urgency clamp is ordered by recurring_urgency; one at or past the
+    # clamp AND the overdue exemption bar takes a bounded lift of its own ().
+    # Runs AFTER the other boosts and BEFORE the sort so the lift drives ranking; a
+    # goal younger than min_age_hours gets zero boost, so normal selection is
+    # byte-identical (no-regression by construction). See apply_starvation_boost.
+    apply_starvation_boost(scored, STARVATION_CONFIG, RECURRING_CONFIG)
 
     # Dependency-pull lift (): the EVENT-keyed counterpart to the
     # time-keyed passes above — a consumer goal rises the moment a producer says the
@@ -9286,6 +9841,18 @@ def cmd_select(args):
     # sort (its result drives the ranking). Relax-only, so it cannot fight the
     # boosts that just fired. See reapply_substantive_demotion_cap.
     reapply_substantive_demotion_cap(scored, RECURRING_CONFIG)
+
+    # Risk-answer floor (): a goal that answers a line of the program risk list
+    # whose state is trouble is lifted above the pool. Runs FIRST of the floors, so a held
+    # deadline row and an open merge TURN (both expire within hours) still end above it;
+    # AFTER every score term and the demotion re-cap, and BEFORE the sort. Boost-only, and
+    # inert with no list or no line in trouble. Fail-open as the floors below are.
+    try:
+        apply_risk_answer_floor(scored, all_aspirations, RISK_ANSWER_FLOOR_CONFIG,
+                                AGENT_NAME, AGENT_DIR)
+    except Exception as e:  # pragma: no cover - defensive; floor must never block
+        print(f"[goal-selector] risk-answer floor error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
 
     # Hard-deadline floor (): a goal whose OWN deadline is within
     # window_days is lifted above the whole pool, which the directive terms cannot
@@ -9307,6 +9874,18 @@ def cmd_select(args):
         apply_protect_floor(scored, PROTECT_FLOOR_CONFIG, AGENT_NAME, AGENT_DIR)
     except Exception as e:  # pragma: no cover - defensive; floor must never block
         print(f"[goal-selector] protect floor error "
+              f"({type(e).__name__}: {e})", file=sys.stderr)
+
+    # open merge-TURN floor (): a goal whose merge TURN is open and
+    # unstarted ranks above the whole pool. Runs AFTER the deadline and protect floors
+    # (a held deadline/protect row that is also an open turn keeps the highest lift) and
+    # BEFORE the sort, so the lift drives the ranking. Boost-only, and inert for a goal
+    # with no open TURN. Fail-open for the same reason as the other two floors: a floor
+    # bug must never suppress the ranked output every agent depends on.
+    try:
+        apply_open_turn_floor(scored, AGENT_NAME, AGENT_DIR)
+    except Exception as e:  # pragma: no cover - defensive; floor must never block
+        print(f"[goal-selector] open turn floor error "
               f"({type(e).__name__}: {e})", file=sys.stderr)
 
     # Sort: highest score first, then MOST OVERDUE first among equal scores, then
@@ -9349,6 +9928,16 @@ def cmd_select(args):
     # sanctioned top while the lane has claimable work.
     _dl_held = bool(scored) and bool(scored[0].get("deadline_floor_held"))
 
+    # HELD RISK ANSWER (). apply_risk_answer_floor lifted every goal that answers a
+    # line in trouble above the pool, so such a row is at index 0 unless a held deadline
+    # row, an open merge TURN or the drain lane holds the slot. Read ONCE here, as _dl_held
+    # is, and handed to the strategic-focus and owned-redetection floors, which yield to
+    # it: the answer to a failing condition the Program depends on outranks a standing
+    # preference and a re-detection nudge, and the yield ends when the answer is claimed or
+    # the line reads inside its limit. The reducer-only floor is NOT handed it: a reducer
+    # with live workers keeps its own work, and a worker's ranking lifts the answer.
+    _ra_held = bool(scored) and bool(scored[0].get("risk_answer_floor_held"))
+
     # STRATEGIC-FOCUS FLOOR (). Runs AFTER the drain lane so it can yield
     # to a live lane pick rather than re-starve it (guard-2331 direction B), and
     # BEFORE write_scorer_verdict below so the sidecar records the hoist as the
@@ -9371,7 +9960,8 @@ def cmd_select(args):
     try:
         _sf_pick, _sf_floor_status = apply_strategic_focus_floor(
             scored, AGENT_NAME, drain_lane_fired=(_lane_pick is not None),
-            agent_dir=AGENT_DIR, deadline_held=_dl_held)
+            agent_dir=AGENT_DIR, deadline_held=_dl_held,
+            risk_answer_held=_ra_held)
         emit_strategic_focus_floor_banner(_sf_pick, _sf_floor_status)
         _sf_inert_warnings = emit_strategic_focus_inert_banner(_sf_floor_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
@@ -9400,8 +9990,12 @@ def cmd_select(args):
             scored,
             prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None
                                or _dl_held
+                               # a held answer to a risk line in trouble is at the top ()
+                               or _ra_held
                                # the focus floor yielded to a proving pick ()
-                               or bool(_sf_floor_status.get("yielded_to_outcome_proof"))),
+                               or bool(_sf_floor_status.get("yielded_to_outcome_proof"))
+                               # ...or to an owner-approved goal already at the top ()
+                               or bool(_sf_floor_status.get("yielded_to_owner_approval"))),
             agent_dir=AGENT_DIR)
         _od_banner = emit_owned_redetection_banner(_od_pick, _od_status) or []
     except Exception as e:  # pragma: no cover - defensive; floor must never block
@@ -9454,7 +10048,8 @@ def cmd_select(args):
             prior_hoist_fired=(_lane_pick is not None or _sf_pick is not None
                                or _od_pick is not None or _dl_held
                                or bool(_sf_floor_status.get("honored_by_merit"))
-                               or bool(_sf_floor_status.get("yielded_to_outcome_proof"))))
+                               or bool(_sf_floor_status.get("yielded_to_outcome_proof"))
+                               or bool(_sf_floor_status.get("yielded_to_owner_approval"))))
         emit_reducer_only_floor_banner(_ro_pick, _ro_status)
     except Exception as e:  # pragma: no cover - defensive; policy must never block
         print(f"[goal-selector] reducer-only floor error "

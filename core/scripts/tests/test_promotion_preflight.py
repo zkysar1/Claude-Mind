@@ -10,15 +10,27 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _bash_helpers import BASH  # noqa: E402
+
 SCRIPT = Path(__file__).resolve().parents[1] / "promotion-preflight.py"
+WRAPPER = SCRIPT.with_suffix(".sh")
 
 
-def _run(src: Path, tgt: Path, *extra: str) -> subprocess.CompletedProcess:
+def _run_raw(src: Path, tgt: Path, *extra: str) -> subprocess.CompletedProcess:
     """Run the gate via the SAME interpreter (portable; no py-launcher dep)."""
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--source", str(src), "--target", str(tgt), *extra],
         capture_output=True, text=True,
     )
+
+
+def _run(src: Path, tgt: Path, *extra: str) -> subprocess.CompletedProcess:
+    """_run_raw, opting plain-directory fixtures in to the comparison. The gate
+    refuses them otherwise (g-360-10); the refusal is tested through _run_raw."""
+    if not ((src / ".git").exists() and (tgt / ".git").exists()):
+        extra = ("--allow-non-git", *extra)
+    return _run_raw(src, tgt, *extra)
 
 
 def _rc(src: Path, tgt: Path, *extra: str) -> int:
@@ -465,6 +477,114 @@ def test_absent_execute_bits_report_unavailable_not_clean(tmp_path):
     data = json.loads(_run(src, tgt, "--json").stdout)
     assert data["mode_bits_visible"] is False, data
     assert data["mode_differing"] == [], data
+
+
+# --- : an input git cannot read is refused, not measured -----------
+
+def test_non_git_source_is_refused_without_figures(tmp_path):
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    _mk(src, "core/scripts/foo.sh", "echo A\n")
+    _git_init_and_commit(tgt, "core/scripts/foo.sh", "echo B\n")
+    for extra in ((), ("--json",)):
+        result = _run_raw(src, tgt, *extra)
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert result.stdout == "", "a refusal must print no figures and no JSON"
+        assert "REFUSED: --source" in result.stderr
+
+
+def test_non_git_target_is_refused_though_it_would_read_clean(tmp_path):
+    """A wrong --target directory holds nothing the source lacks, so every
+    figure was zero and the verdict CLEAN: safe to overwrite."""
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    _git_init_and_commit(src, "core/scripts/foo.sh", "echo A\n")
+    tgt.mkdir()
+    result = _run_raw(src, tgt)
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "REFUSED: --target" in result.stderr
+    assert _run_raw(src, tgt, "--allow-non-git").returncode == 0  # the old verdict
+
+
+def test_subdirectory_of_a_repo_is_refused(tmp_path):
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    _git_init_and_commit(src, "core/scripts/foo.sh", "echo A\n")
+    _git_init_and_commit(tgt, "core/scripts/foo.sh", "echo A\n")
+    result = _run_raw(src / "core", tgt)
+    assert result.returncode == 3, result.stdout + result.stderr
+
+
+def test_linked_worktree_is_accepted(tmp_path):
+    """The promotion runbook runs from a worktree at the tag: its .git is a file."""
+    repo, tgt, wt = tmp_path / "repo", tmp_path / "tgt", tmp_path / "wt"
+    _git_init_and_commit(repo, "core/scripts/foo.sh", "echo A\n")
+    _git_init_and_commit(tgt, "core/scripts/foo.sh", "echo A\n")
+    subprocess.run(["git", "worktree", "add", "--detach", str(wt)],
+                   cwd=str(repo), capture_output=True, check=True)
+    result = _run_raw(wt, tgt)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_allow_non_git_marks_the_figures_unverified(tmp_path):
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    _mk(src, "core/scripts/foo.sh", "echo A\n")
+    _mk(tgt, "core/scripts/foo.sh", "echo A\n")
+    data = json.loads(_run_raw(src, tgt, "--allow-non-git", "--json").stdout)
+    assert sorted(data["unverified_inputs"]) == ["--source", "--target"]
+    human = _run_raw(src, tgt, "--allow-non-git")
+    assert "WARN: --source is not the top of a git work tree" in human.stdout
+
+
+def test_mtime_alone_never_makes_a_file_target_ahead(tmp_path):
+    """A file git cannot date on one side, with a newer mtime on the other, was
+    called target-ahead: what a plain pull does to hundreds of files at once."""
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    _git_init_and_commit(src, "core/scripts/other.sh", "echo same\n")
+    _mk(src, "core/scripts/foo.sh", "echo SOURCE\n")        # untracked: no commit date
+    _git_init_and_commit(tgt, "core/scripts/other.sh", "echo same\n")
+    _git_init_and_commit(tgt, "core/scripts/foo.sh", "echo TARGET\n")
+    now = (tgt / "core/scripts/foo.sh").stat().st_mtime
+    os.utime(src / "core/scripts/foo.sh", (now - 86400, now - 86400))
+    result = _run_raw(src, tgt, "--json")
+    data = json.loads(result.stdout)
+    assert data["target_ahead_core"] == [], data["target_ahead_core"]
+    assert "core/scripts/foo.sh" in data["ambiguous_core"]
+    assert result.returncode == 0, result.stdout
+
+
+def test_wrapper_reports_a_non_git_source_as_refused_not_as_a_citation(tmp_path):
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    src.mkdir()
+    _git_init_and_commit(tgt, "core/scripts/foo.sh", "echo A\n")
+    result = subprocess.run(
+        [BASH, WRAPPER.as_posix(), "--source", src.as_posix(), "--target", tgt.as_posix()],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "REFUSED: --source is not the top of a git work tree" in result.stderr
+    assert "citation" not in result.stderr
+
+
+def test_wrapper_converts_msys_paths_when_conversion_is_switched_off(tmp_path):
+    """Git Bash with MSYS_NO_PATHCONV exported handed Python /c/... paths, which
+    it read as C:\\c\\...: another directory, or none."""
+    if sys.platform != "win32":
+        return  # the conversion exists only under Git Bash on Windows
+    src, tgt = tmp_path / "src", tmp_path / "tgt"
+    for repo in (src, tgt):
+        _git_init_and_commit(repo, "core/scripts/foo.sh", "echo A\n")
+        # the wrapper's bare-id scan needs both of its scope directories
+        _git_init_and_commit(repo, ".claude/rules/a.md", "a\n")
+        _git_init_and_commit(repo, "core/config/conventions/a.md", "a\n")
+
+    def msys(p: Path) -> str:
+        return "/" + p.drive[0].lower() + p.as_posix()[len(p.drive):]
+
+    result = subprocess.run(
+        [BASH, WRAPPER.as_posix(), "--source", msys(src), "--target", msys(tgt)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env={**os.environ, "MSYS_NO_PATHCONV": "1"}, timeout=600,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"source (incoming)    : {src}" in result.stdout
 
 
 def _main() -> int:

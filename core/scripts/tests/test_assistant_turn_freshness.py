@@ -53,7 +53,7 @@ def _mkagent(tmp_path, sid=SID):
 
 
 def _mktranscript(tmp_path, lines, sid=SID):
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     (td / ("%s.jsonl" % sid)).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return td
@@ -106,7 +106,7 @@ def test_no_transcript_does_not_suppress(tmp_path):
     """THE case that keeps Path D alive off-box. Inverting it deletes Path D
     everywhere the agent's runner session does not live."""
     ad = _mkagent(tmp_path)
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     v, rc = atf.check(agent_dir=ad, transcripts_dir=td, now=NOW)
     assert rc == 1
@@ -116,7 +116,7 @@ def test_no_transcript_does_not_suppress(tmp_path):
 
 def test_no_running_session_id_does_not_suppress(tmp_path):
     ad = _mkagent(tmp_path, sid=None)
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     v, rc = atf.check(agent_dir=ad, transcripts_dir=td, now=NOW)
     assert rc == 1
@@ -126,7 +126,7 @@ def test_no_running_session_id_does_not_suppress(tmp_path):
 
 def test_empty_running_session_id_does_not_suppress(tmp_path):
     ad = _mkagent(tmp_path, sid="   ")
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     v, rc = atf.check(agent_dir=ad, transcripts_dir=td, now=NOW)
     assert rc == 1 and v["verdict"] == "no_running_session_id"
@@ -229,7 +229,7 @@ def test_partial_first_line_discarded(tmp_path):
     and if the truncation happened to leave valid JSON it would be a row from
     the wrong position."""
     ad = _mkagent(tmp_path)
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     p = td / ("%s.jsonl" % SID)
     filler = _row("assistant", "2026-08-15T09:00:00.000Z", pad="x" * 400)
@@ -243,7 +243,7 @@ def test_tail_smaller_than_file_still_finds_recent(tmp_path):
     """Cost independence: the newest row is found from a tail far smaller than
     the file, which is the whole reason this is hook-budget-safe."""
     ad = _mkagent(tmp_path)
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     p = td / ("%s.jsonl" % SID)
     old = "\n".join(_row("assistant", "2026-08-15T09:00:00.000Z", pad="y" * 200)
@@ -266,7 +266,7 @@ def test_assistant_turn_behind_a_post_compact_tail_is_found(tmp_path):
               for _ in range(3)]
     lines.append(_row("data-flow-records", None, pad="d" * 1_500_000))
     v, rc = _check(tmp_path, lines)
-    p = tmp_path / "projects" / "-opt-ayoai-mind" / ("%s.jsonl" % SID)
+    p = tmp_path / "projects" / "-opt-acme-mind" / ("%s.jsonl" % SID)
     assert p.stat().st_size - p.read_bytes().rfind(b'"assistant"') > atf.TAIL_BYTES
     assert rc == 0 and v["suppress"] is True
     assert v["verdict"] == "recent_assistant_turn"
@@ -347,8 +347,8 @@ def test_direction_is_not_the_guard_3802_shape(tmp_path):
 # --- transcripts dir resolution ------------------------------------------
 
 def test_default_transcripts_dir_dashifies_project_root():
-    d = atf.default_transcripts_dir(Path("/opt/ayoai-mind"))
-    assert d.name == "-opt-ayoai-mind"
+    d = atf.default_transcripts_dir(Path("/opt/acme-mind"))
+    assert d.name == "-opt-acme-mind"
     assert d.parent == Path(os.path.expanduser("~/.claude/projects"))
 
 
@@ -374,7 +374,7 @@ def _mkzakcode(tmp_path, messages, sid=ZSID, home="zakcode-home"):
 
 def _zcheck(tmp_path, messages, now=NOW, threshold=60.0, sid=ZSID):
     ad = _mkagent(tmp_path, sid=sid)
-    td = tmp_path / "projects" / "-opt-ayoai-mind"   # no Claude Code transcript here
+    td = tmp_path / "projects" / "-opt-acme-mind"   # no Claude Code transcript here
     td.mkdir(parents=True)
     zh = _mkzakcode(tmp_path, messages, sid=sid) if messages is not None else tmp_path / "no-zakcode"
     return atf.check(agent_dir=ad, transcripts_dir=td, now=now, threshold=threshold,
@@ -414,7 +414,7 @@ def test_zakcode_doc_without_assistant_rows_does_not_suppress(tmp_path):
 
 def test_zakcode_unreadable_doc_suppresses_like_an_unreadable_transcript(tmp_path):
     ad = _mkagent(tmp_path, sid=ZSID)
-    td = tmp_path / "projects" / "-opt-ayoai-mind"
+    td = tmp_path / "projects" / "-opt-acme-mind"
     td.mkdir(parents=True)
     zh = tmp_path / "zakcode-home"
     (zh / "sessions").mkdir(parents=True)

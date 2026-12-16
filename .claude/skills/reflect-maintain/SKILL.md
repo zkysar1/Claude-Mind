@@ -404,7 +404,7 @@ When an article is retrieved for use in a hypothesis (during evaluation):
   This is how strategies get updated with new evidence rather than accumulating stale content
 ```
 
-Update `meta/meta-knowledge/_index.yaml` knowledge_articles_by_recency on every cycle.
+Keep `meta/meta-knowledge/_index.yaml` `count` and `entries` in step with the articles in `meta/meta-knowledge/` when a cycle adds or retires one.
 
 ---
 

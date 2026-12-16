@@ -47,15 +47,17 @@ lines 93 + 124 (post-fix sites).
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-# Resolve py -3 launcher (Windows shim avoids Microsoft Store stub).
-PY_LAUNCHER = shutil.which("py") or sys.executable
+# The interpreter running this test also runs the printer: `py -3` is the wrapper's
+# launcher only on a Windows shell, and `<sys.executable> -3` is an option python3
+# rejects ("Unknown option: -3"), so the old `which("py") or sys.executable` plus
+# "-3" was red wherever there is no `py` ().
+PY_LAUNCHER = sys.executable
 
 # Verbatim python source from aspirations-complete.sh success-path block
 # (post-fix). If the wrapper diverges from this, the test will catch the
@@ -82,7 +84,7 @@ def _run_printer(response_json: str) -> subprocess.CompletedProcess:
     WRAPPER_PRINTER_SOURCE to detect drift.
     """
     return subprocess.run(
-        [PY_LAUNCHER, "-3", "-c", WRAPPER_PRINTER_SOURCE],
+        [PY_LAUNCHER, "-c", WRAPPER_PRINTER_SOURCE],
         input=response_json,
         capture_output=True,
         text=True,

@@ -387,11 +387,14 @@ def wanted_rows(repo, tip, held_tree, wanted, moved):
     return rows, ""
 
 
-def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False, wanted=None, emit=None):
+def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False, wanted=None, emit=None,
+             allow_loses_records=False):
     """Land `ref` with its queue ledgers held, or say why not. Never raises on a git
     failure: it lands in a REFUSED result with nothing changed. `wanted` (None = no
     restriction) is the set of files the landing may change; `emit(line)` is called with the
-    per-path report lines before any commit is made."""
+    per-path report lines before any commit is made. `allow_loses_records` goes on when the
+    caller has read the count and decided the carrier's added rows may stay off (the
+    2026-12-14 landing route, g-378-18698 outcome 1)."""
     tip = rev_commit(repo, ref)
     if tip is None:
         return _refuse("ref-unresolved", "%s does not resolve to a commit in this repository" % ref)
@@ -450,7 +453,7 @@ def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False, wanted=
     for p in sorted(held):
         mode, oid = held[p]
         got = merged_rows.get(p)
-        row = {"path": p, "head_blob": oid, "merged_blob": got[2] if got else None}
+        row = {"path": p, "head_blob": oid, "merged_blob": got[2] if got else None, "loses_records": 0}
         if got and got[2] == oid and got[0] == mode:
             row.update(differs=False, report="the merge result already equals HEAD's blob: nothing held back")
         else:
@@ -464,15 +467,46 @@ def run_hold(repo, ref, audited_tip=None, extra_paths=(), dry_run=False, wanted=
                 head_raw, merged_raw = _blob(repo, oid), _blob(repo, got[2])
                 if head_raw is None or merged_raw is None:
                     row["report"] = "UNREADABLE (a blob could not be read): held without a per-record report"
+                    # A ledger that cannot be parsed cannot be COUNTED either: the loss is
+                    # unknown, not zero (). None, never 0.
+                    row["loses_records"] = None
                 else:
                     cmp_ = compare_ledgers(head_raw, merged_raw)
                     row["compare"] = cmp_
                     row["report"] = render_report(cmp_)
+                    # The records the merge result holds and HEAD's blob does not are the
+                    # carrier's rows: holding this path at HEAD's blob leaves them off main
+                    # ( outcome 1 — the 2026-12-14 landing left 103 rows out
+                    # with no count and no warning).
+                    row["loses_records"] = (len(cmp_["added"]) if cmp_.get("keyed")
+                                            else cmp_.get("lines_added", 0))
         report.append(row)
     if emit:
         for line in held_lines(report):
             emit(line)
     seen = bool(emit)
+    # REFUSE above a counted loss unless told to go on ( outcome 1): the hold
+    # route exists to keep a stale snapshot OUT, but a carrier that APPENDED rows has work
+    # on the held side too, and the 2026-12-14 incident showed the silent exclusion is the
+    # defect. The count is the union's size on the carrier side: land it with a plain
+    # --merge (the declared merge driver computes the union) or pass --allow-loses-records.
+    # A known-zero count is NOT a loss (a stale rewrite that adds no record lands), and an
+    # unreadable blob is not counted either — it cannot be shown to leave a row out, so it
+    # is held and reported UNREADABLE, never refused on an unknown count. None is "unknown",
+    # which is not a proven positive loss: skip it, the same as 0.
+    lost = [(r["path"], r["loses_records"]) for r in report
+            if r.get("differs") and (r.get("loses_records") or 0) > 0]
+    if lost and not allow_loses_records:
+        total = sum(n for _, n in lost)
+        names = ", ".join("%s (%d row(s))" % (p, n) for p, n in lost)
+        return _refuse("held-path-loses-records",
+                       "the hold route would leave %d carrier record(s) off main in %d held ledger(s): %s. "
+                       "Holding a path at HEAD's blob excludes every record the merge result added — the "
+                       "carrier's appended rows. Land the union with a plain --merge (the declared merge "
+                       "driver computes it), or re-run with --allow-loses-records to hold anyway."
+                       % (total, len(lost), names),
+                       pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen,
+                       lost_records=[{"path": p, "count": n} for p, n in lost])
     held_tree, why = build_held_tree(repo, merged, entries)
     if held_tree is None:
         return _refuse("held-tree-failed", why, pre=pre, tip=tip, merged_tree=merged, held=report, emitted=seen)
@@ -563,10 +597,14 @@ def main(argv=None):
     p.add_argument("--hold-path", action="append", default=[])
     p.add_argument("--wanted", action="append", default=None)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--allow-loses-records", action="store_true",
+                   help="land even when a held ledger's merge result holds carrier records the hold "
+                        "would leave off main (the count is still reported; g-378-18698 outcome 1)")
     p.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     res = run_hold(args.repo, args.ref, audited_tip=args.audited_tip, extra_paths=args.hold_path,
                    dry_run=args.dry_run, wanted=args.wanted,
+                   allow_loses_records=args.allow_loses_records,
                    emit=None if args.json else lambda line: print(line, flush=True))
     print(json.dumps(res, sort_keys=True) if args.json else "\n".join(render(res)))
     return exit_code(res)

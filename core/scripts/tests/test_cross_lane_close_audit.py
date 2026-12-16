@@ -196,7 +196,15 @@ def _tree(tmp_path: Path, reply, rc: int = 0, helper: "str | None" = "real") -> 
     for entry in CORE_SCRIPTS.iterdir():
         if entry.name in {"goal-store-resolve.py", "aspirations-query.sh", "tests", "__pycache__"}:
             continue
-        os.symlink(entry, scripts / entry.name)
+        try:
+            os.symlink(entry, scripts / entry.name)
+        except OSError as exc:
+            # A copy is no stand-in for the link: a copied _paths.py takes the temp dir for the project
+            # root, the audit then fails open, and every "leaves no row" case passes for the wrong
+            # reason (measured 2026-12-16: 17 of the 19 cases pass that way and the 2 positives fail).
+            if getattr(exc, "winerror", None) != 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                raise
+            pytest.skip(f"no symlink privilege on this box (no Developer Mode): {exc}")
     (scripts / "aspirations-query.sh").write_text(
         "#!/usr/bin/env bash\n"
         f'printf "%s\\n" "$*" >> "{(tmp_path / "argv").as_posix()}"\n'

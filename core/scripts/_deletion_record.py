@@ -34,6 +34,11 @@ from _long_path import long_path  # noqa: E402
 CLEARS_COPIES = True
 RECORD = "deletions.jsonl"
 _PATHS_CAP = 40
+# : the clear_copies colon guard is posture-aware. A colon in a
+# recorded path re-roots a join on a Windows posture (a drive letter); on POSIX
+# a colon is a legal file-name character, so only the drive-letter SHAPE (a colon
+# in the first segment) refuses there.
+_WINDOWS = sys.platform.startswith("win")
 _CACHE = {"key": None, "rows": {}}
 _CACHE_LOCK = threading.Lock()
 
@@ -268,7 +273,14 @@ def clear_copies(be, stats: dict, manifest: dict, *, dry_run: bool, record_error
         parts = rel.split("/")
         # world-delete normalizes every path it records; a row that is not a clean
         # world-relative path never steers an unlink.
-        if "\\" in rel or ":" in rel or any(s in ("", ".", "..") for s in parts):
+        # : the colon test is posture-aware. On Windows, a colon re-roots
+        # a join (a drive letter), so refuse any colon. On POSIX, a colon is a legal
+        # file-name character, so only the drive-letter SHAPE (colon in the first
+        # segment) refuses; colons deeper in the path are safe.
+        _colon_bad = (
+            (":" in parts[0]) if not _WINDOWS else (":" in rel)
+        )
+        if "\\" in rel or _colon_bad or any(s in ("", ".", "..") for s in parts):
             continue
         full = root.joinpath(*parts)
         io = long_path(full)

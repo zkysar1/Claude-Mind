@@ -263,6 +263,17 @@ release unless you drop the unpushed cut (`git tag -d`, reset to the pre-cut mer
 files in the shape and the rehearsal, and cut again (one such commit landed five minutes after the first
 v2.12.109 cut).
 
+**Rehearse the domain purity gate on the same scratch plant (2026-12-10).** Step 12.45 runs right after the
+confidentiality scan, under the same `--commit`, so it refuses the hop just as late. On the scratch tree above run
+`bash core/scripts/seed-purity-gate.sh --gate <scratch> --source <candidate checkout>` (0 pass, 14 blocked, 15 no
+verdict). It compares the scratch plant with the staging repo's HEAD and refuses when ANY domain term's count rises:
+the static blocklist, every public deployment name including this one's own id, and the brand stem; whole-word
+except the brand stem (matched inside longer tokens), case ignored except keyword-spelled and keep-case terms,
+every file read whole with its path, exemption markers not read. The report lists each term that grew and the
+files that grew it. When
+measured, the source's own id grew at nearly every promotion, mostly as qualified record citations. Pay for each
+new mention before the cut: drop it, remove an older one, or add a seed-manifest transform that scrubs it.
+
 **Run the plant's added test files on the same rehearsed tree (v2.12.111, 2026-11-03).** The rehearsal is
 the plant minus the release commit, so Phase 5 item 8's "Run every test file the plant ADDS" belongs here:
 the added files are `git -C <scratch> ls-files --others --exclude-standard` filtered to `test_*.py` under
@@ -398,6 +409,16 @@ not reach it. Fix the content at its source (or, for a leak the destination alre
 holds, at that destination's tip), re-run `bash core/scripts/confidentiality-scan.sh
 <planted-tree>`, then re-plant. Contract, classes and `public_name`:
 `confidentiality-scan.md`.
+
+**Exit 14 or 15.** The domain purity gate (seed-transplant Step 12.45) stopped the plant
+before its commit: 14 means a domain term's count would grow (the report names each term
+and the files that grew it); 15 means the gate produced no readable verdict. Neither has
+an override. Pay for each new mention at the source (drop it, remove an older one, or add
+a seed-manifest transform that scrubs it), re-run the gate on a scratch plant (the
+rehearsal above), then re-plant. With `--pr` the gate compares with the commit the PR
+branch forked from, so a commit pushed to a re-used branch by hand counts as growth.
+Without `--pr` the refused plant is still in the target's working tree, uncommitted:
+commit nothing there before re-planting.
 
 **Daemon-survival capture (g-374-89 outcome 4; the mechanism is NOT established).**
 The plant commit fires the dest's post-commit hook, which restarts the daemon

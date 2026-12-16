@@ -972,3 +972,50 @@ def test_firing_record_carries_semantic_fields_not_stale_seed(monkeypatch):
     # reason ('no comparable neighbour' / near-miss evidence) may be present
     # beside the semantic fields — that is the lexical tier's own evidence.
     assert d.get("reason") != "unreached"
+
+# --------------------------------------------------------------------------- #
+# The seam: each wrapper's advisory block must OPEN the helpers it names ()
+# --------------------------------------------------------------------------- #
+# Under an inherited MSYS_NO_PATHCONV=1 a /c/... path reaches native python
+# unconverted: "can't open file", exit 2, and the block's "|| true" hides it.
+# Measured 2026-12-16: the helper never ran for a caller that had turned path
+# conversion off, as every script that sources _platform.sh does. This runs each
+# wrapper's block as written, with that setting on, and counts the ledger rows:
+# a helper that ran lands exactly one.
+
+_SEAM_HEAD = """
+set -uo pipefail
+PROJECT_ROOT="$(cd "%s/../.." && pwd)"
+CORE_ROOT="$PROJECT_ROOT/core"
+source "$CORE_ROOT/scripts/_runtime.sh"
+BODY='{"id": "x-1", "rule": "some rule text", "title": "some title", "category": "zz-new-label"}'
+"""
+
+
+def _advisory_block(wrapper: str) -> str:
+    lines = (SCRIPTS / wrapper).read_text(encoding="utf-8").splitlines()
+    start = lines.index('if [ -n "$BODY" ]; then')
+    return "\n".join(lines[start:lines.index("fi", start) + 1])
+
+
+@pytest.mark.parametrize("wrapper,ran", [
+    ("guardrails-add.sh", {"store-dupe-warn": 1, "category-label-advise": 1}),
+    ("reasoning-bank-add.sh", {"store-dupe-warn": 1, "category-label-advise": 1}),
+    ("pattern-signatures-add.sh", {"store-dupe-warn": 1}),
+])
+def test_wrapper_block_opens_its_helpers_with_path_conversion_off(tmp_path, wrapper, ran):
+    import collections
+    import os
+    world, meta = tmp_path / "world", tmp_path / "meta"
+    world.mkdir()
+    meta.mkdir()
+    block = _advisory_block(wrapper)
+    assert "store_dupe_warn.py" in block
+    script = tmp_path / "seam.sh"
+    script.write_text(_SEAM_HEAD % SCRIPTS.as_posix() + block + "\n", encoding="utf-8")
+    env = {**os.environ, **_TELEMETRY_ENV, "MIND_META": str(meta), "MIND_WORLD": str(world),
+           "MSYS_NO_PATHCONV": "1"}
+    r = subprocess.run([BASH, str(script)], capture_output=True, text=True, timeout=120, env=env)
+    assert r.returncode == 0, r.stderr
+    counts = collections.Counter(row["gate_id"] for row in _firings(meta))
+    assert dict(counts) == ran, (dict(counts), r.stderr)

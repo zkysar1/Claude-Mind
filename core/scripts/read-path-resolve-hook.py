@@ -23,7 +23,8 @@ tool search the rewritten directory — for both Grep and Glob), so the rewrite 
 WHAT IT DOES. A Read of `<project>/world/<rest>` or `<project>/meta/<rest>` whose literal target
 does NOT exist is answered with an updatedInput whose file_path is the configured root joined to
 <rest>; a Grep or Glob whose `path` names the project's own literal `world/` or `meta/` is answered
-the same way with `path` (the field those two tools carry). One pin shape, shared with the vessel
+the same way with `path` (the field those two tools carry), the bare root itself included: they take
+a DIRECTORY where Read takes a file (g-378-17922). One pin shape, shared with the vessel
 resolver (Zak-Code virtual_paths.py, g-379-11) and _paths.resolve_file_path: both prefixes resolve,
 every other path passes through untouched (no output), and the hook stays fail-open. Two narrowings
 of that contract: a literal file that exists is read as before, so the rewrite only ever replaces a
@@ -44,8 +45,9 @@ ORDER. Claude Code starts every matching hook together on the ORIGINAL input (gu
 gates registered beside this one see the virtual spelling; the registry lists this hook LAST on each
 of its three matchers so a sequential harness shows them the original too (rb-12604). Registration:
 core/config/hook-registry.json, PreToolUse "Read" (file_path) and "Grep"/"Glob" (path), each with
-path_needles (a necessary condition: the path has a `world/` or `meta/` segment), so a call of any
-other path never starts this process (core/config/conventions/hook-dispatcher.md).
+path_needles (a necessary condition: the path has a `world` or `meta` segment, then a / or, for Grep
+and Glob, the end), so a call of any other path never starts this process
+(core/config/conventions/hook-dispatcher.md).
 """
 
 import json
@@ -65,17 +67,20 @@ PATH_FIELD_OF = {"Read": "file_path", "Grep": "path", "Glob": "path"}
 PREFIXES = (("world", "WORLD_PATH"), ("meta", "META_PATH"))
 
 
-def virtual_parts(file_path, project_root):
+def virtual_parts(file_path, project_root, directory=False):
     """(local-paths.conf key, rest, literal) when file_path is the project's own literal `world/` or
     `meta/` spelling, as the harness expands it or relative; None for any other path. literal is that
-    spelling made absolute."""
+    spelling made absolute. directory is True for a tool whose field names a directory (Grep, Glob): the
+    bare root itself then resolves too, with rest == "" (g-378-17922)."""
     p = norm_path(file_path)
     pr = norm_path(project_root)
     for prefix, key in PREFIXES:
         for lead in (pr + "/", ""):
-            head = lead + prefix + "/"
-            if p.startswith(head):
-                rest = p[len(head):]
+            head = lead + prefix
+            if directory and p == head:
+                return key, "", pr + "/" + prefix
+            if p.startswith(head + "/"):
+                rest = p[len(head) + 1:]
                 if rest and ".." not in rest.split("/"):
                     return key, rest, pr + "/" + prefix + "/" + rest
     return None
@@ -94,7 +99,8 @@ def main():
     project_root = os.environ.get("PROJECT_ROOT", "")
     if not project_root:
         approve_no_mutation()
-    hit = virtual_parts(dir_path, project_root)
+    # Grep and Glob take a directory, so the bare root is a path they carry
+    hit = virtual_parts(dir_path, project_root, directory=field == "path")
     if hit is None:
         approve_no_mutation()
     key, rest, literal = hit
@@ -108,7 +114,7 @@ def main():
     root = read_paths_conf(str(_agent_dir(Path(project_root), agent) / "local-paths.conf")).get(key)
     if not root:
         approve_no_mutation()
-    resolved = root.rstrip("/\\") + "/" + rest
+    resolved = root.rstrip("/\\") + ("/" + rest if rest else "")
     if norm_path(resolved) == norm_path(literal):
         approve_no_mutation()  # the configured root IS the project's own directory: nothing to resolve
     # updatedInput replaces the whole tool_input, so offset, limit, pages, pattern and glob travel

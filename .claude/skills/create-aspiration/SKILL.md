@@ -1079,6 +1079,15 @@ IF the pool is now empty:
     # another batch — the portfolio has not changed since the first pass.
 ```
 
+## Step 5.8: Plan Check (project or initiative, any origin)
+
+```
+FOR EACH accepted candidate of scope project or initiative (its "plan" block: aspirations.md "Project plan"):
+    Bash: echo '<candidate-json incl. plan and goals>' | bash core/scripts/aspiration-plan-check.sh --output human
+    # rc 1: repair the plan once, re-run. Still rc 1, or adds_to_line_in_trouble (never repaired,
+    # the project waits): remove the candidate and name it, with the line, in the final report.
+```
+
 ## Step 6: Create
 
 ```
@@ -1097,7 +1106,7 @@ commits in last 48h, (3) active `insight_trigger` findings on the board.
 If ANY goal overlaps with partner work, the whole aspiration is blocked.
 Pass `--override-duplication "<justification>"` to `aspirations-add.sh`
 when the overlap is intentional (e.g. different scope on the same file);
-the override is audited to `world/goal-duplication-overrides.jsonl`.
+the override is audited (day segments under `world/telemetry/`).
 
 ### Step 6.5: Goals that block one another (batch filer)
 

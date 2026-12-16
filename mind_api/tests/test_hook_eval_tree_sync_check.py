@@ -6,11 +6,12 @@ front-matter sync) and the index advisory. The endpoint serves every call that i
 appends, and declines a tree node before it writes anything. What is left to go wrong is the seam, and that is what this file pins:
 
   1. The table. Every call runs through the REAL script chain (staged, hop off, in the environment the harness gives a PostToolUse
-     hook, the real team-state-read.sh talking to the in-thread daemon) and through the endpoint over the same project. The log must
+     hook, reading the team-state row with the staged _executing_goal.py) and through the endpoint over the same project. The log must
      come out byte for byte the same, but for the time stamp, which must be a clock reading of the moment in both.
   2. The declines. A tree node, and every call the handler cannot read the way the script does, is answered 409 with nothing written.
   3. The failures. A log that cannot be written is the script's `|| true`: a silent pass, not an error.
-  4. The goal id. The handler reads the agent's team-state row the way the endpoint the script calls does.
+  4. The goal id. Both name the goal of the session that made the edit, by the rule in _executing_goal.py: its own in_flight_bodies
+     row, else the loop's in_flight when it is the session the loop runs in (running-session-id), else none (g-378-18813).
   5. The launcher. The REAL tree-sync-check.sh and _hook_eval.sh run in a project root the in-thread daemon serves, with a python3
      shim that logs every launch: a served call starts no interpreter, and every other outcome runs the body once.
 """
@@ -52,8 +53,8 @@ SID = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 HOOK = ("tree-sync-check", "PostToolUse")
 SILENT = ('{"ok": true, "hook_id": "tree-sync-check", "event": "PostToolUse", '
           '"decision": "pass", "exit_code": 0, "stdout": "", "stderr": ""}')
-WRAPPER_FILES = ("tree-sync-check.sh", "uncommitted-edits-record.sh", "team-state-read.sh", "_hook_eval.sh", "_paths.sh", "_platform.sh",
-                 "_python_launcher.sh", "_runtime.sh", "_argv_strict.sh", "_hook_stdin.sh")
+WRAPPER_FILES = ("tree-sync-check.sh", "uncommitted-edits-record.sh", "_executing_goal.py", "_team_state.py", "_hook_eval.sh", "_paths.sh",
+                 "_platform.sh", "_python_launcher.sh", "_hook_stdin.sh")
 LOG = Path("agents") / AGENT / "session" / "uncommitted-edits.jsonl"
 FRACTIONAL_MTIME = 1_700_000_000.9
 TS = re.compile(rb'"edit_ts":"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)"')
@@ -143,15 +144,32 @@ def _put(w, rel: str, content: Union[str, bytes] = "x = 1\n") -> Path:
     return p
 
 
-def _goal(w, goal_id) -> None:
-    """The agent's team-state row: in_flight.goal_id, or no in-flight goal at all (None). A fresh inode and a fresh mtime each time."""
+def _loop_session(w, sid: Optional[str]) -> None:
+    """The session the agent's loop runs in on this box (agents/<agent>/session/running-session-id), or no loop here (None)."""
+    p = w.root / "agents" / AGENT / "session" / "running-session-id"
+    if sid is None:
+        p.unlink(missing_ok=True)
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(sid + "\n", encoding="utf-8")
+
+
+def _goal(w, goal_id, loop: Optional[str] = SID, bodies: Optional[dict] = None) -> None:
+    """The agent's team-state row: the loop's in_flight.goal_id, or no in-flight goal at all (None), and an in_flight_bodies row per
+    session in `bodies` (session id -> goal id, None for a row that names none). `loop` is the session the loop runs in: SID, so a
+    call from SID is the loop's own unless a test says otherwise. A fresh inode and a fresh mtime each time."""
     doc = "agent_status:\n  %s:\n    last_active: '2026-10-31T10:00:00'\n" % AGENT
     if goal_id is not None:
         doc += "    in_flight:\n      goal_id: %s\n" % json.dumps(goal_id)
+    if bodies:
+        doc += "    in_flight_bodies:\n"
+        for sid, body_goal in bodies.items():
+            doc += "      %s:\n        goal_id: %s\n" % (json.dumps(sid), json.dumps(body_goal))
     p = w.root / "world" / "team-state.yaml"
     tmp = p.with_suffix(".new")
     tmp.write_text(doc, encoding="utf-8")
     os.replace(tmp, p)
+    _loop_session(w, loop)
     he._goal_ids.clear()
 
 
@@ -328,7 +346,7 @@ def test_the_row_is_the_scripts_for_a_framework_file_and_names_the_session_and_t
     mtime = int((world.root / "core/scripts/z.py").stat().st_mtime)
     assert status == 200
     assert _stamped(_log(world)) == (
-        '{"file":"core/scripts/z.py","mtime":%d,"edit_ts":"T","goal_id":"g-12-3","sid":"%s"}\n' % (mtime, SID)).encode()
+        '{"file":"core/scripts/z.py","mtime":%d,"edit_ts":"T","goal_id":"g-12-3","sid":"%s","rec":2}\n' % (mtime, SID)).encode()
 
 
 def test_a_session_id_with_a_dot_is_dropped_from_the_row_as_it_is_by_the_script(world):
@@ -340,7 +358,7 @@ def test_a_session_id_with_a_dot_is_dropped_from_the_row_as_it_is_by_the_script(
     cp = _run_wrapper(world, _compact(doc))
     assert cp.returncode == 0
     script_rows = _stamped(_log(world))
-    assert script_rows.endswith(b'"sid":""}\n')
+    assert script_rows.endswith(b'"sid":"","rec":2}\n')
     _clear_log(world)
     status, _ = _post(world.port, _envelope(doc))
     assert status == 200 and _stamped(_log(world)) == script_rows
@@ -479,13 +497,6 @@ def test_a_layout_with_no_agents_parent_directory_is_the_scripts_to_read(world, 
     _declined(world, _doc(file_path=str(_put(world, "core/z.py"))))
 
 
-def test_a_goal_id_that_is_not_a_string_is_the_scripts_to_read(world):
-    p = world.root / "world" / "team-state.yaml"
-    p.write_text("agent_status:\n  %s:\n    last_active: '2026-10-31T10:00:00'\n    in_flight:\n      goal_id: 12\n" % AGENT, encoding="utf-8")
-    he._goal_ids.clear()
-    _declined(world, _doc(file_path=str(_put(world, "core/z.py"))))
-
-
 def test_a_project_reached_through_a_link_is_the_scripts_to_read_and_the_script_records_it(world, tmp_path):
     """The script's PROJECT_ROOT is the name it was started by; this process's is the real directory. A path under the link's name
     is outside the second and inside the first, so serving it as 'outside' would lose a row the script writes."""
@@ -564,11 +575,116 @@ def test_the_endpoint_never_writes_a_row_for_a_call_it_declines_even_when_the_fi
 
 # --- 4. the goal id --------------------------------------------------------------------------------------------
 
-def _get(port: int, path: str) -> str:
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}")
-    req.add_header("X-Mind-Agent", AGENT)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return resp.read().decode("utf-8")
+def _same_row(w, doc: dict) -> bytes:
+    """The call through the script (hop off) and then through the endpoint, each into an empty log: the endpoint's log must be the
+    script's byte for byte. Returns the script's row, its time stamp replaced, for the caller to assert what it names."""
+    _clear_log(w)
+    cp = _run_wrapper(w, _compact(doc))
+    assert cp.returncode == 0 and cp.stdout == b"" and _quiet_stderr(cp.stderr), (cp.stdout, cp.stderr)
+    script_rows = _stamped(_log(w))
+    assert script_rows.count(b"\n") == 1, script_rows
+    _clear_log(w)
+    status, body = _post(w.port, _envelope(doc))
+    assert status == 200 and body.decode() == SILENT, (status, body)
+    assert _stamped(_log(w)) == script_rows
+    return script_rows
+
+
+LOOP_GOAL, OWN_GOAL = "g-1-1", "g-2-2"
+OTHER = "dddddddd-1111-4111-8111-dddddddddddd"
+THIRD = "eeeeeeee-1111-4111-8111-eeeeeeeeeeee"
+DOTTED = "bbbbbbbb.1111-4111-8111-bbbbbbbbbbbb"
+
+# (case, the session that edits, the session the loop runs in on this box, its in_flight_bodies rows, the goal the row must name)
+ROLES = [
+    ("the loop's own session", SID, SID, None, LOOP_GOAL),
+    ("a chat session while the loop holds a goal", OTHER, SID, None, ""),
+    ("a worker's own row while the loop holds another goal", OTHER, SID, {OTHER: OWN_GOAL}, OWN_GOAL),
+    ("a worker's own row on a box with no loop", OTHER, None, {OTHER: OWN_GOAL}, OWN_GOAL),
+    ("a row of its own before the loop's goal", SID, SID, {SID: OWN_GOAL}, OWN_GOAL),
+    ("no loop on this box and no row of its own", SID, None, None, ""),
+    ("a fan-out row that names no goal", OTHER, SID, {OTHER: None}, ""),
+    ("another session's row", OTHER, SID, {THIRD: OWN_GOAL}, ""),
+    ("a session id with a dot, which the script blanks before it reads", DOTTED, DOTTED, {DOTTED: OWN_GOAL}, ""),
+]
+
+
+@pytest.mark.parametrize("sid,loop,bodies,goal", [r[1:] for r in ROLES], ids=[r[0] for r in ROLES])
+def test_the_row_names_the_goal_of_the_session_that_made_the_edit(world, sid, loop, bodies, goal):
+    """The loop's in_flight is not every session's goal (). Each case is asserted twice: the script and the endpoint leave
+    the same bytes, and the bytes name the goal the rule gives, so a pair that agreed on the wrong goal would fail too."""
+    if sid != SID:
+        _bind(world, sid)
+    _goal(world, LOOP_GOAL, loop=loop, bodies=bodies)
+    row = json.loads(_same_row(world, _doc(sid=sid, file_path=str(_put(world, "core/scripts/z.py")))))
+    assert row["goal_id"] == goal
+    assert row["sid"] == (sid if sid != DOTTED else "")
+
+
+def test_a_world_script_row_names_the_goal_of_the_session_that_made_the_edit(world, tmp_path):
+    """The second goal read, in the branch for a world script outside the project root (). This project's world is inside
+    the root, so the script is pointed at a world outside it with MIND_WORLD and the handler is called in this process with paths
+    whose world is that one: the two must leave the same row, and it must name the editing session's goal. The dotted session has a
+    body row of its own, and its row still names no goal: the script blanks a dotted id before it reads the goal."""
+    outside = tmp_path / "outside-world"
+    script = outside / "scripts" / "w.py"
+    script.parent.mkdir(parents=True)
+    script.write_text("x = 1\n", encoding="utf-8")
+    (outside / "team-state.yaml").write_text(
+        "agent_status:\n  %s:\n    last_active: '2026-10-31T10:00:00'\n    in_flight:\n      goal_id: %s\n"
+        "    in_flight_bodies:\n      %s:\n        goal_id: %s\n      %s:\n        goal_id: %s\n"
+        % (AGENT, LOOP_GOAL, OTHER, OWN_GOAL, DOTTED, OWN_GOAL), encoding="utf-8")
+    _loop_session(world, SID)
+    _bind(world, OTHER)
+    _bind(world, THIRD)
+    _bind(world, DOTTED)
+    agent_dir = world.root / "agents" / AGENT
+    ctx = types.SimpleNamespace(paths=types.SimpleNamespace(
+        world=outside, project_root=world.root, state_dir=agent_dir / "session", session_dir=lambda s: agent_dir / "sessions" / s))
+    for sid, goal in ((OTHER, OWN_GOAL), (SID, LOOP_GOAL), (THIRD, ""), (DOTTED, "")):
+        doc = _doc(sid=sid, file_path=str(script))
+        _clear_log(world)
+        cp = _run_wrapper(world, _compact(doc), {"MIND_WORLD": str(outside)})
+        assert cp.returncode == 0, cp.stderr
+        script_rows = _stamped(_log(world))
+        _clear_log(world)
+        he._goal_ids.clear()
+        assert he._tree_sync_check_post_tool(ctx, _envelope(doc)) == he.PASS
+        assert _stamped(_log(world)) == script_rows
+        row = json.loads(script_rows)
+        assert (row["file"], row["goal_id"], row["sid"], row["world_script"]) == (str(script), goal, sid if sid != DOTTED else "", True)
+
+
+def test_one_remembered_row_gives_each_session_its_own_goal(world):
+    """The endpoint keeps the agent's row while the two team-state files stand and picks the goal from it on every call, for the
+    calling session, reading the loop's session file each time: a remembered goal would hand one session's goal to the next, and
+    would miss the loop moving to another session."""
+    _bind(world, OTHER)
+    _bind(world, THIRD)
+    _goal(world, LOOP_GOAL, bodies={OTHER: OWN_GOAL})
+    z = _put(world, "core/scripts/z.py")
+
+    def goals(*sids) -> list:
+        _clear_log(world)
+        for sid in sids:
+            status, _ = _post(world.port, _envelope(_doc(sid=sid, file_path=str(z))))
+            assert status == 200
+        return [r["goal_id"] for r in _rows(world)]
+
+    assert goals(SID, OTHER, THIRD, SID, OTHER) == [LOOP_GOAL, OWN_GOAL, "", LOOP_GOAL, OWN_GOAL]
+    _loop_session(world, THIRD)                      # the loop now runs in another session; neither team-state file changed
+    assert goals(SID, THIRD, OTHER) == ["", LOOP_GOAL, OWN_GOAL]
+
+
+def test_a_goal_id_that_is_not_a_string_is_no_goal_for_the_script_or_the_endpoint(world):
+    """team-state-read.sh printed a number as 12, which the endpoint could not reproduce, so it declined the call; the script now
+    reads the row with _executing_goal.py, which takes a goal id only when it is a non-empty string, and so does the endpoint."""
+    p = world.root / "world" / "team-state.yaml"
+    p.write_text("agent_status:\n  %s:\n    last_active: '2026-10-31T10:00:00'\n    in_flight:\n      goal_id: 12\n" % AGENT, encoding="utf-8")
+    _loop_session(world, SID)
+    he._goal_ids.clear()
+    row = json.loads(_same_row(world, _doc(file_path=str(_put(world, "core/z.py")))))
+    assert row["goal_id"] == ""
 
 
 def _row(w, text: str) -> None:
@@ -600,19 +716,18 @@ STATES = [
 
 
 @pytest.mark.parametrize("shard,core,goal", [s[1:] for s in STATES], ids=[s[0] for s in STATES])
-def test_the_goal_id_is_the_one_the_team_state_endpoint_the_script_calls_returns(world, shard, core, goal):
+def test_the_shard_and_the_core_row_are_read_as_the_script_reads_them(world, shard, core, goal):
+    """The loop's own session (SID runs the loop): the goal is the row's in_flight, read from the shard or the core file, the newer
+    of the two winning, by read_agent_row in both."""
     if shard is not None:
         _row(world, shard)
     if core is not None:
         _core(world, core)
+    _loop_session(world, SID)
     he._goal_ids.clear()
-    field = json.loads(_get(world.port, "/v1/team-state/read?field=agent_status.alpha.in_flight.goal_id&json=1"))
-    from_endpoint = "" if field in (None, "null") else str(field)
-    assert from_endpoint == goal
-    assert he._presence_goal_id(world.root / "world", AGENT) == goal
-    z = _put(world, "core/z.py")
-    status, _ = _post(world.port, _envelope(_doc(file_path=str(z))))
-    assert status == 200 and json.loads(_log(world).splitlines()[-1])["goal_id"] == goal
+    assert he._executing_goal_id(world.root / "world", AGENT, SID, world.root / "agents" / AGENT / "session") == goal
+    row = json.loads(_same_row(world, _doc(file_path=str(_put(world, "core/z.py")))))
+    assert row["goal_id"] == goal
 
 
 def test_a_change_of_the_goal_between_two_calls_is_seen_by_the_second(world):
@@ -720,7 +835,8 @@ def test_every_other_outcome_runs_the_body_once(launched, case):
     elif case == "tree-node":
         target = _tree_world(launched, True, "neutral")
     else:
-        # the chained record reads a worker's goal id from its in_flight_bodies row when MIND_SID is set: the daemon does not
+        # a session id in the environment is not served (the launcher's guard), so the body records this worker's edit, and names
+        # the goal of its in_flight_bodies row, keyed on the payload's session id
         extra, goal = {"MIND_SID": SID}, "g-77-7"
         _core(launched, "agent_status:\n  %s:\n    last_active: '2026-10-31T10:00:00'\n    in_flight_bodies:\n      %s:\n        goal_id: %s\n"
                         % (AGENT, SID, goal))
@@ -736,6 +852,18 @@ def test_every_other_outcome_runs_the_body_once(launched, case):
         assert launched.spy.events == [], "the daemon was not asked, or never got the call"
         assert not launched.layer_a_log.exists(), "Layer A is for a knowledge-tree node only"
     _no_leaks(launched)
+
+
+@pytest.mark.parametrize("marker,served", [("1", True), ("", False)], ids=["dispatched", "not-dispatched"])
+def test_a_git_bash_hook_is_served_only_under_the_hook_dispatcher(launched, marker, served):
+    """The launcher opts in to the hop on MSYS (): the dispatcher's marker says stdin ends, so the read cannot hang."""
+    z = _put(launched, "core/scripts/z.py")
+    extra = {"OSTYPE": "msys", "HOOK_DISPATCHER_STDIN_EOF": marker, "MIND_SKIP_PY_SHIM": "1"}
+    proc = _run_launcher(launched, _compact(_doc(file_path=str(z))), extra)
+    assert proc.returncode == 0 and _quiet_stderr(proc.stderr), proc
+    assert launched.spy.events == ([("handler", AGENT, SID)] if served else []), launched.spy.events
+    assert (_launches(launched) == []) is served, _launches(launched)
+    assert len(_rows(launched)) == 1
 
 
 def test_an_empty_stdin_is_not_served_and_the_body_runs(launched):
@@ -763,7 +891,8 @@ def test_the_block_is_guarded_by_the_flag_and_the_session_id_and_runs_before_any
     at = text.index("hook_eval_try tree-sync-check PostToolUse && exit 0")
     guard = [ln for ln in text[:at].splitlines() if ln.startswith("if ")][-1]
     assert "HOOKS_DAEMON_ENABLED" in guard
-    assert '-z "${MIND_SID:-}"' in guard, "the chained record's worker fallback is the body's, so a session id in the environment is not served"
+    assert '-z "${MIND_SID:-}"' in guard, ("a daemon not yet restarted onto the session-keyed handler names the loop's goal for every "
+                                           "session: the guard keeps what it serves no wider than it was (g-378-18813)")
     assert at < text.index('source "$SCRIPT_DIR/_paths.sh"'), "sourcing _paths.sh is the cost the hop avoids"
     assert at < text.index("input=$(cat)"), "the body must come after the hop"
     assert text.count("hook_eval_try") == 1

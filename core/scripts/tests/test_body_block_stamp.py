@@ -388,20 +388,20 @@ def bodydir(tmp_path, monkeypatch):
 
 def test_no_carrier_means_nothing_to_stamp(bodydir):
     _write(bodydir.transcript, [_refused()])
-    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("no-carrier", "")
+    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("no-carrier", "", None)
     assert bodydir.delivered == []
 
 
 def test_no_transcript_means_nothing_to_read(bodydir):
     _carrier(bodydir.dir)
-    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("no-transcript", "")
+    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("no-transcript", "", None)
 
 
 def test_a_turn_that_was_not_refused_leaves_the_carrier_alone(bodydir):
     path, _ = _carrier(bodydir.dir)
     before = path.read_bytes()
     _write(bodydir.transcript, [_ordinary(EPOCH_NOW - 10), _ordinary(EPOCH_NOW - 5)])
-    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("no-rejection", "")
+    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("no-rejection", "", None)
     assert path.read_bytes() == before and bodydir.delivered == []
 
 
@@ -409,7 +409,7 @@ def test_another_sessions_carrier_is_never_stamped_or_published(bodydir):
     path, _ = _carrier(bodydir.dir, sid="0ther-sid")
     before = path.read_bytes()
     _write(bodydir.transcript, [_refused()])
-    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("carrier-not-its-own", "")
+    assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == ("carrier-not-its-own", "", None)
     assert path.read_bytes() == before and bodydir.delivered == []
 
 
@@ -418,7 +418,8 @@ def test_a_refusal_is_stamped_and_published_once(bodydir):
     _write(bodydir.transcript, [_ordinary(EPOCH_NOW - 40), _refused()])
     reset = _reset_at(EPOCH_NOW + 2 * HOUR)
     assert stamp.record(AGENT, SID, bodydir.transcript, NOW) == (
-        "stamped", f"until={_fmt(reset)} kind=five_hour published")
+        "stamped", f"until={_fmt(reset)} kind=five_hour published",
+        int(reset.timestamp()))
     assert json.loads(path.read_text(encoding="utf-8")) == {
         **original, "blocked_until": _fmt(reset), "blocked_at": _fmt(NOW),
         "blocked_kind": "five_hour"}
@@ -477,7 +478,9 @@ def test_main_reads_the_payload_path_and_reports_what_it_stamped(bodydir, monkey
                                                "transcript_path": str(bodydir.transcript)},
                          "--now", _fmt(NOW))
     reset = _reset_at(EPOCH_NOW + 2 * HOUR)
-    assert (rc, err) == (0, "")
+    assert rc == 0
+    # Machine line for the hook (): the stamped reset it gates the standing release on.
+    assert err == f"body-block-stamp: reset-epoch={int(reset.timestamp())} kind=five_hour\n"
     assert out == f"body-block-stamp: stamped sid={SID[:8]} until={_fmt(reset)} kind=five_hour published\n"
     assert CANARY not in out and CANARY not in path.read_text(encoding="utf-8")
 
@@ -639,3 +642,116 @@ def test_mutation_unwiring_the_recorder_leaves_the_carrier_unstamped(tmp_path):
     proc = _fire(root, tmp_path, {"session_id": SID, "transcript_path": str(transcript)})
     assert proc.returncode == 0, proc.stderr
     assert "blocked_until" not in json.loads(carrier.read_text(encoding="utf-8"))
+
+
+# ------------------------------------------------- standing-release gate ()
+
+def _standing_slot(tmp_path: Path, world: Path) -> Path:
+    """A world slot that records one call per invocation. Real release posts to the board;
+    here the gate's question is only WHETHER the hook spawns it, so the marker is the proof."""
+    scripts = world / "scripts"
+    scripts.mkdir(exist_ok=True)
+    slot = scripts / "body-standing-release.py"
+    slot.write_text(
+        "import sys, json, os\n"
+        "open(os.environ.get('STAND_MARKER', '/tmp/standing-ran'), 'a').write('ran\\n')\n"
+        "print(json.dumps({'verdict': 'released', 'standing': 'slot'}))\n"
+        "sys.exit(0)\n",
+        encoding="utf-8")
+    return slot
+
+
+def _fire_standing(root: Path, tmp_path: Path, reset_in: int, env_extra: dict) -> subprocess.CompletedProcess:
+    rows, _ = _live_rows(reset_in=reset_in)
+    transcript = _write(tmp_path / "transcript.jsonl", rows)
+    env = _hook_env(tmp_path)
+    env.update(env_extra)
+    return subprocess.run(
+        [BASH, str(root / "core" / "scripts" / "stop-failure-hook.sh")],
+        input=json.dumps({"session_id": SID, "transcript_path": str(transcript)}),
+        capture_output=True, text=True, timeout=120, env=env)
+
+
+def test_a_far_reset_releases_the_standing_commitments_detached(tmp_path):
+    """Reset > PLACE_MINUTES (35) away ends the session for good enough: the hook spawns the
+    standing release detached and does not wait for it (the release outlives the hook)."""
+    root, carrier, _ = _hook_root(tmp_path)
+    world = tmp_path / "world"
+    marker = tmp_path / "standing-ran"
+    _standing_slot(tmp_path, world)
+    proc = _fire_standing(root, tmp_path, reset_in=2 * HOUR,
+                          env_extra={"WORLD_DIR": world.as_posix(),
+                                     "STAND_MARKER": marker.as_posix()})
+    assert proc.returncode == 0, proc.stderr
+    assert "reset-epoch=" in proc.stderr                # the machine line the gate greps
+    assert json.loads(carrier.read_text(encoding="utf-8"))["blocked_kind"] == "five_hour"
+    deadline = datetime.now() + timedelta(seconds=30)
+    while datetime.now() < deadline and not marker.exists():
+        time.sleep(0.2)
+    assert marker.exists(), "the detached standing release never ran"
+    assert (root / "agents" / AGENT / "logs" / "standing-release.log").is_file()
+
+
+def test_a_near_reset_keeps_the_commitments_standing(tmp_path):
+    """A short rate limit inside the place window: the Body may answer a billed place after it,
+    so the kit stays standing and the release is never spawned."""
+    root, carrier, _ = _hook_root(tmp_path)
+    world = tmp_path / "world"
+    marker = tmp_path / "standing-ran"
+    _standing_slot(tmp_path, world)
+    proc = _fire_standing(root, tmp_path, reset_in=10 * 60,
+                          env_extra={"WORLD_DIR": world.as_posix(),
+                                     "STAND_MARKER": marker.as_posix()})
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(carrier.read_text(encoding="utf-8"))["blocked_until"]  # stamped as usual
+    time.sleep(2)
+    assert not marker.exists(), "a 10-minute rate limit must not give the kit back"
+    assert not (root / "agents" / AGENT / "logs" / "standing-release.log").exists()
+
+
+def test_a_rate_limit_row_is_stamped_but_never_releases(tmp_path):
+    """The same gate on a rate_limit kind: near reset, standing stays."""
+    root, carrier, _ = _hook_root(tmp_path)
+    world = tmp_path / "world"
+    marker = tmp_path / "standing-ran"
+    _standing_slot(tmp_path, world)
+    epoch = int(time.time())
+    transcript = _write(tmp_path / "transcript.jsonl",
+                        [_ordinary(epoch - 30), _refused(said=epoch - 5, reset=epoch + 15 * 60,
+                                                          kind="rate_limit")])
+    env = _hook_env(tmp_path)
+    env.update({"WORLD_DIR": world.as_posix(), "STAND_MARKER": marker.as_posix()})
+    proc = subprocess.run(
+        [BASH, str(root / "core" / "scripts" / "stop-failure-hook.sh")],
+        input=json.dumps({"session_id": SID, "transcript_path": str(transcript)}),
+        capture_output=True, text=True, timeout=120, env=env)
+    assert proc.returncode == 0, proc.stderr
+    time.sleep(2)
+    assert not marker.exists(), "a rate-limit block must not give the kit back"
+
+
+def test_no_slot_world_still_stamps_and_releases_nothing(tmp_path):
+    """A world with no standing-release slot: the release leg answers nothing-held and the
+    hook's gate is irrelevant — the carrier is still stamped, the hook exits 0, and any
+    detached release answers the real answer (nothing-held), not a crash."""
+    root, carrier, _ = _hook_root(tmp_path)
+    proc = _fire(root, tmp_path, {"session_id": SID,
+                                  "transcript_path": str(_write(
+                                      tmp_path / "transcript.jsonl", _live_rows()[0]))})
+    assert proc.returncode == 0, proc.stderr
+    assert "reset-epoch=" in proc.stderr
+    assert json.loads(carrier.read_text(encoding="utf-8"))["blocked_until"]
+    # The gate may spawn even without a slot (the reset IS far away); the release answers
+    # nothing-held/no-slot and exits 0. What must NOT happen is a crash in the log.
+    deadline = datetime.now() + timedelta(seconds=30)
+    log = root / "agents" / AGENT / "logs" / "standing-release.log"
+    text = ""
+    while datetime.now() < deadline:
+        if log.exists():
+            text = log.read_text(encoding="utf-8").strip()
+            if text:
+                break
+        time.sleep(0.2)
+    if text:
+        assert "no-slot" in text and "nothing-held" in text, text
+        assert "error" not in text

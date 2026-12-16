@@ -8,11 +8,8 @@ merge from its own vantage and reaches the same result, so the fenced-PUT retry
 loop terminates instead of ping-ponging).
 """
 import ast
-import calendar
 import json
-import re
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -22,16 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import coordination_merge as cm  # noqa: E402
 yaml = pytest.importorskip("yaml")
 
-_REAL_DISPLACEMENT_STAMP = cm._displacement_stamp
-
 
 @pytest.fixture(autouse=True)
-def _one_clock_reading(monkeypatch):
-    """Byte-commutativity holds for ONE clock reading: a record's first
-    collision re-id stamps displaced_at from the clock (module docstring,
-    g-374-665), so two fresh merges compared byte-for-byte need it pinned."""
-    monkeypatch.setattr(cm, "_displacement_stamp",
-                        lambda: "2026-07-20T00:00:00")
+def _no_wall_clock_reading():
+    """displaced_at is now DERIVED from the record's own created/created_at
+    (g-378-18641), an input of the merge, so no clock reading reaches a merge
+    output. This guard fails the suite loudly if a merge ever re-introduces a
+    wall-clock read."""
+    import coordination_merge as _cm
+    src = Path(_cm.__file__).read_text(encoding="utf-8")
+    assert "time.strftime" not in src and "time.time()" not in src, \
+        "coordination_merge.py reads the wall clock again (g-378-18641)"
 
 
 def _rb(recs):
@@ -883,25 +881,22 @@ def test_aspirations_divergent_displacement_converges():
     assert cm.merge_aspirations(ab, h2) == ab
 
 
-# --- displaced_at: the moment of a first collision re-id () --------
+# --- displaced_at: the moment of a first collision re-id (, ) ---
 _T1, _T2 = "2026-07-20T12:00:00", "2026-07-20T13:00:00"
-
-
-def _pin_clock(monkeypatch, stamp):
-    monkeypatch.setattr(cm, "_displacement_stamp", lambda: stamp)
 
 
 def _rb_collision():
     a = _rb([{"id": "rb-2", "created": "2026-07-02T10:00:00", "title": "machineA"}])
     b = _rb([{"id": "rb-2", "created": "2026-07-02T11:00:00", "title": "machineB"}])
-    return cm.merge_reasoning_bank, a, b, "machineA", "machineB"
+    return cm.merge_reasoning_bank, a, b, "machineA", "machineB", "2026-07-02T11:00:00"
 
 
 def _goal_collision():
     gA = _goal("g-115-02", title="alpha work", created_at="2026-07-14T10:00:00")
     gB = _goal("g-115-02", title="bravo work", created_at="2026-07-14T10:00:05")
     return (cm.merge_aspirations, _rb([_asp("asp-115", [gA])]),
-            _rb([_asp("asp-115", [gB])]), "alpha work", "bravo work")
+            _rb([_asp("asp-115", [gB])]), "alpha work", "bravo work",
+            "2026-07-14T10:00:05")
 
 
 def _by_title(blob, title):
@@ -915,63 +910,44 @@ _COLLISIONS = pytest.mark.parametrize("build", [_rb_collision, _goal_collision],
                                       ids=["id-keyed", "goals"])
 
 
-@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset (POSIX only)")
-def test_displacement_stamp_is_naive_utc(monkeypatch):
-    # The stamp is UTC whatever the box's zone says: under a +9h zone a local
-    # time would read nine hours ahead of the epoch it is compared with.
-    monkeypatch.setenv("TZ", "Etc/GMT-9")
-    time.tzset()
-    try:
-        stamp = _REAL_DISPLACEMENT_STAMP()
-    finally:
-        monkeypatch.undo()
-        time.tzset()
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", stamp), stamp
-    seen = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%S"))
-    assert abs(seen - time.time()) < 60, stamp
-
-
 @_COLLISIONS
-def test_first_reid_stamps_the_moment_on_the_moved_record_only(monkeypatch, build):
-    merge, a, b, kept_title, moved_title = build()
-    _pin_clock(monkeypatch, _T1)
+def test_first_reid_stamps_the_moment_on_the_moved_record_only(build):
+    # displaced_at is the displaced record's OWN created/created_at (an input of
+    # the merge, ), not the wall clock: both machines derive the same
+    # stamp from the same record, so the merge is byte-identical with no clock.
+    merge, a, b, kept_title, moved_title, stamp = build()
     ab, ba = merge(a, b), merge(b, a)
-    assert ab == ba                                  # byte-identical on one clock
-    assert _by_title(ab, moved_title)["displaced_at"] == _T1
+    assert ab == ba                                  # byte-identical, no clock pin
+    assert _by_title(ab, moved_title)["displaced_at"] == stamp
     assert "displaced_at" not in _by_title(ab, kept_title)
 
 
 @_COLLISIONS
-def test_stale_replay_never_mints_a_second_moment(monkeypatch, build):
-    merge, a, b, _, moved_title = build()
-    _pin_clock(monkeypatch, _T1)
+def test_stale_replay_never_mints_a_second_moment(build):
+    merge, a, b, _, moved_title, stamp = build()
     settled = merge(a, b)
-    _pin_clock(monkeypatch, _T2)                     # a later merge, later clock
     for left, right in ((settled, a), (settled, b), (a, settled), (b, settled),
                         (settled, settled)):
         assert merge(left, right) == settled
-    assert _by_title(settled, moved_title)["displaced_at"] == _T1
+    assert _by_title(settled, moved_title)["displaced_at"] == stamp
 
 
 @_COLLISIONS
-def test_two_machines_stamping_apart_converge_on_the_earliest(monkeypatch, build):
-    # The one value that is not a function of the inputs: two first re-ids
-    # computed apart differ only there, and either exchange order settles on the
-    # earlier copy exactly.
-    merge, a, b, _, moved_title = build()
-    _pin_clock(monkeypatch, _T2)
-    late = merge(a, b)
-    _pin_clock(monkeypatch, _T1)
-    early = merge(a, b)
-    assert late != early and late.replace(_T2.encode(), _T1.encode()) == early
-    assert merge(late, early) == early
-    assert merge(early, late) == early
+def test_two_machines_merging_the_same_inputs_agree_directly(build):
+    #  (ZDS omni-2999): the stamp is a function of the merge's inputs
+    # (the displaced record's own created/created_at), so two machines that merge
+    # the SAME two commits holding an id collision produce byte-identical trees
+    # with NO clock reading and NO convergence loop. This is the determinism
+    # iteration-push's post-commit-tree check needs.
+    merge, a, b, _, moved_title, stamp = build()
+    ab, ba = merge(a, b), merge(b, a)
+    assert ab == ba
+    assert _by_title(ab, moved_title)["displaced_at"] == stamp
 
 
-def test_pre_stamp_displacements_are_never_backfilled(monkeypatch):
+def test_pre_stamp_displacements_are_never_backfilled():
     # A record displaced before the stamp existed carries no moment: neither a
     # same-record merge nor a chained re-id may invent one.
-    _pin_clock(monkeypatch, _T1)
     legacy = {"id": "rb-3", "created": "2026-07-02T10:00:00", "title": "Y",
               "displaced_from": "rb-2"}
     newer = {"id": "rb-3", "created": "2026-07-02T09:30:00", "title": "Z"}
@@ -991,11 +967,10 @@ def test_pre_stamp_displacements_are_never_backfilled(monkeypatch):
 
 @pytest.mark.parametrize("build", [_rb_collision, _goal_collision],
                          ids=["id-keyed", "goals"])
-def test_a_newer_stale_copy_without_the_stamp_keeps_it(monkeypatch, build):
+def test_a_newer_stale_copy_without_the_stamp_keeps_it(build):
     # The field-merge base is often the newer copy, which may predate the move
     # and carry neither field; the moment must survive that base pick.
-    merge, a, b, _, moved_title = build()
-    _pin_clock(monkeypatch, _T1)
+    merge, a, b, _, moved_title, stamp = build()
     settled = merge(a, b)
     doc = _recs(b)
     if "goals" in doc[0]:
@@ -1006,7 +981,7 @@ def test_a_newer_stale_copy_without_the_stamp_keeps_it(monkeypatch, build):
         doc[0]["content"] = "amended on the stale side"
     edited = _rb(doc)
     for out in (merge(settled, edited), merge(edited, settled)):
-        assert _by_title(out, moved_title)["displaced_at"] == _T1
+        assert _by_title(out, moved_title)["displaced_at"] == stamp
     assert merge(settled, edited) == merge(edited, settled)
 
 
@@ -3367,6 +3342,14 @@ def test_hcb_output_matches_writer_dump_style():
     # — byte-matching it means a semantically-null merge converges.
     a = json.dumps({"k": "v"}, indent=2, sort_keys=True).encode()
     assert cm.merge_hypothesis_category_bindings(a, a) == a
+
+
+def test_hcb_keeps_the_unbound_sentinel_over_a_peer_pin():
+    # canon-larger let a peer's node key beat "__none__" ()
+    a = json.dumps({"c": "__none__", "d": "x"}).encode()
+    b = json.dumps({"c": "cross-runtime-compaction", "d": "y"}).encode()
+    for local, remote in ((a, b), (b, a)):
+        assert json.loads(cm.merge_hypothesis_category_bindings(local, remote)) == {"c": "__none__", "d": "y"}
 
 
 # --- alloc_nonce goal identity () ---------------------------------

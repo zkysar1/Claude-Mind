@@ -6,11 +6,13 @@ on every box that runs a loop, and anyone changing `core/scripts/world-jobs-tick
 **Principle:** the framework decides WHEN, the world decides WHAT. The tick reads the world's registry, decides
 which jobs are due on THIS box, and starts each one detached. It never learns what a job does: anything a job
 must hold fleet-wide (a lease, a claim, a once-per-fleet guard) the job holds itself. Why it is a tick of its own:
-`core/config/rationale/world-jobs-tick.md`.
+`core/config/rationale/world-jobs-tick.md`. The jobs the framework itself offers are listed the same way in its own
+registry, `core/config/core-tick-jobs.yaml` (below).
 
 ## The registry
 
-`world/config/tick-jobs.yaml`, read through `_world_config` (the overlay pattern: `domain-overlay-pattern.md`).
+`world/config/tick-jobs.yaml`, read through `_world_config` (the overlay pattern: `domain-overlay-pattern.md`), and the
+framework's own `core/config/core-tick-jobs.yaml` (below). Both take the entries shown here.
 
 ```yaml
 jobs:
@@ -20,6 +22,7 @@ jobs:
     interval_minutes: 15       # minutes between STARTS on this box, 1 to 10080
     timeout_s: 600             # the run is killed after this long, 10 to 3600 (default 600)
     agents: [agent-a]          # optional: run only on a loop bound to a listed agent
+    boxes: [box-a]             # optional: run only on a listed box (cold_snapshot.box_name, case and punctuation ignored)
     enabled: true              # optional, default true
 ```
 
@@ -28,14 +31,16 @@ jobs:
 | Absent or empty file | Inert and quiet: no job, no problem. |
 | Content the loader cannot use (a YAML error, a top-level list), or a top-level key other than `jobs` | A named problem. It never reads as "no jobs": a typo must not stop a job silently. |
 | A wrong type, a range miss, an unknown key, a duplicate name | That entry is skipped and named; its neighbours still run. The first of two same-named entries wins. |
-| The script | Must resolve, symlinks followed, to a regular file INSIDE `world/scripts/`. A registry is a world file agents edit, so it cannot name an arbitrary file. |
+| The script | Must resolve, symlinks followed, to a regular file INSIDE `world/scripts/` (`core/scripts/` for the framework's registry). A registry is a file agents edit, so it cannot name an arbitrary file. |
+| `boxes` | Pins a job to the boxes it names, matched to `cold_snapshot.box_name()` (MACHINE_ID, else the hostname) with case and punctuation ignored, so `box-a`, `BOX_A` and `boxa` are one box. A box that cannot be named stands the job down. `--force` does not lift this gate. |
+| An entry with no `script` | Adjusts the framework job of that name (below). With no such job behind it, it is an entry whose script is missing. |
 
 A problem is warned about once on stderr, and it appears in the `problems` field of every tick's summary line until it is fixed.
 
 ## What one tick does
 
 Per job, cheapest gate first: `disabled` -> `not-applicable-unbound` / `other-agent` (the `agents` filter, case-insensitive)
--> `already-running` (a claim younger than `timeout_s` + 300 s) -> `not-due` (the interval; `--force` skips only this one) -> due.
+-> `not-applicable-unknown-box` / `other-box` (the `boxes` filter) -> `already-running` (a claim younger than `timeout_s` + 300 s) -> `not-due` (the interval; `--force` skips only this one) -> due.
 
 A due job is CLAIMED first (`last_start` and `running_since` stamped), then its run is spawned detached. A stamp that did
 not save spawns nothing. A run that never reports leaves `running_since`, which stops blocking once the timeout
@@ -44,6 +49,44 @@ plus 300 s has passed. The run releases the claim, stamps its verdict AFTER the 
 Verdicts: `ok` (exit 0), `failed` (any other exit), `timeout` (killed, the whole process group), `spawn-error` (the
 program could not start), `not-found` (the job left the registry between the tick and the run). `consecutive_failures`
 counts non-ok verdicts in a row and resets on `ok`; from 3 the summary line names the job under `failing`.
+
+## The framework's own registry
+
+`core/config/core-tick-jobs.yaml` lists the jobs the framework itself keeps on a cadence. Its entries are the ones above, with
+`script` relative to `core/scripts/` and held to the same rule inside it. It is git-tracked and ships with the framework, so every
+box that runs a loop ticks its jobs with no edit to a world's registry. A job that changes what every box does ships off
+(`enabled: false`); a world turns it on, and says where, in its own registry. The file is held to the world's standard: a file the
+loader cannot use is a named problem, prefixed `core registry:`, on every tick's summary line, and an absent file is quiet. It holds
+`repo-hygiene-sweep`, weekly (`interval_minutes: 10080`, the registry's maximum), off, and `risk-lines-tick`, every 30 minutes, off
+(`risk-lines.md`).
+
+### Adjusting a framework job from the world
+
+The world's registry is read first and its entry of a name wins. An entry that gives a `script` replaces the framework's job
+outright, and its script lives in `world/scripts/`. An entry that names a framework job and gives NO `script` adjusts it: the keys it
+gives replace the framework's, the rest stand, and the script stays the framework's, read under `core/scripts/`.
+
+```yaml
+jobs:
+  - name: repo-hygiene-sweep   # the framework's job; no script, so this entry adjusts it
+    enabled: true
+    boxes: [box-a]             # the trial box; delete this line to roll it out to every box
+```
+
+A bad adjusting entry (a wrong type, an unknown key) is skipped and named like any other, and the framework's job then stands as
+shipped: off, never on everywhere. An entry with no `script` and no framework job of that name behind it is an entry whose script
+is missing.
+
+### Trying a cadence on one box first
+
+A job that changes what every box does for good (a weekly fetch in every clone and two forge calls per repo) is tried on one box
+before it is every box's. The world's adjusting entry above names that box in `boxes`: every other box stands the job down
+(`other-box`), stamps nothing and spawns nothing. Rolling it out is deleting the `boxes` line there; making the job the framework's
+default is deleting `enabled: false` from the framework's entry, announced. A box name never goes into a framework file
+(guard-6792@ayoai-mind; the hostname gate in `commit-msg` warns on it): the pin is world data. The trial's evidence is the job's own
+ledger rows on that box (`core/logs/world-jobs-tick.jsonl`) and the effect the job leaves in the shared store, never the box-local
+state file, which says only what this box did (guard-3967@ayoai-mind) and records that the run exited, not that it reported
+(rb-9456@ayoai-mind).
 
 ## Files (box-local, gitignored under `core/logs/`)
 

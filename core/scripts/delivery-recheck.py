@@ -49,8 +49,32 @@ def _load_sibling(name, modname):
 
 
 def _all_goals():
-    """[(source, asp_id, goal)] across both queues, plus an id->goal lookup."""
+    """[(source, asp_id, goal)] across both queues, plus an id->goal lookup.
+
+    The lookup also reads each queue's aspirations-archive.jsonl, because
+    complete, complete-intent, retire and the archive sweep hold a dependent
+    when its blocker's own aspiration is archived in the same call, and this
+    sweep is the only thing that ever releases that hold. Archived goals only
+    resolve blocker ids: they are never rows, so nothing here writes to an
+    archived aspiration, and a live copy of an id wins over an archived one.
+
+    The archive is refreshed before it is read: under own-cloud the eager pull
+    never re-pulls an archive once a box holds one (g-358-125), so the local
+    copy can predate the blocker's archiving and the hold would never lift."""
+    from _fresh_read import refresh_for_read
     rows, lookup = [], {}
+    for base in (WORLD_DIR, AGENT_DIR):
+        if base is None:
+            continue
+        path = base / "aspirations-archive.jsonl"
+        refresh_for_read(path, label="delivery-recheck")
+        if not path.exists():
+            continue
+        for asp in read_jsonl(path):
+            for goal in asp.get("goals", []) or []:
+                gid = goal.get("id")
+                if gid:
+                    lookup[gid] = goal
     for source, base in (("world", WORLD_DIR), ("agent", AGENT_DIR)):
         if base is None:
             continue

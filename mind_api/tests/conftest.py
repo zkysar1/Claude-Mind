@@ -74,6 +74,24 @@ os.environ.pop("RETRIEVAL_TRACE_SEGMENTED", None)
 # core/scripts/tests/conftest.py does the same; test_designated_minter_suite_hermetic
 # pins both, plus the invisible-suite runner's mirror.
 os.environ["MIND_API_DESIGNATED_MINTER"] = ""
+# And the embedding index (), the same pin for the same reason as
+# core/scripts/tests/conftest.py (): the in-process daemon these tests
+# run answers retrieve calls through `cosine_scores(query)` with no index_dir, so
+# unpinned it reads the box's real per-box index at the checkout-default path,
+# and on a box that has one it loads the real encoder stack INSIDE the pytest
+# process. Measured 2026-12-16 with test_runtime_retrieve.py and
+# test_retrieve_goal_experiences.py against a copy of a real index: this tree
+# run alone and unpinned imported the native encoder modules in-process; with
+# core/scripts/tests collected in the same run (its conftest sets this variable
+# for the whole process) or with this pin, none were imported; every run green.
+# A native import of that stack inside the pytest process is the class that
+# killed a full-suite chunk with rc -11 (6a5041c6d0 removed that import).
+# Unconditional on purpose, so neither `env -u` nor a set value reaches a test
+# (guard-3259): a test that needs an index builds its own and sets it with
+# monkeypatch.setenv, as test_runtime_retrieve.py does.
+os.environ["MIND_EMBEDDING_INDEX_DIR"] = str(
+    Path(__file__).resolve().parent / "_no_such_embedding_index"
+)
 
 
 # Suppress the daemon stale-code check for the whole pytest session

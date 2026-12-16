@@ -113,6 +113,7 @@ import _decomposed_dependents  # noqa: E402  #  — shared with the CLI's cmd_up
 import _reopen_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal and coordination_merge
 import _goal_field_stamp  # noqa: E402  #  - shared with the CLI's cmd_update_goal, _decomposed_dependents and coordination_merge
 import reducer_selection_policy  # noqa: E402  #  - the selector's own not-due hold reader, shared with the CLI's cmd_update_goal
+from turn_open import goal_has_open_turn as _goal_open_turn  # noqa: E402  #  - open-merge-TURN recogniser SSOT, shared with goal-selector._open_turn_goal_ids and worker_execute._open_turn_allow_early_reason
 from gates.origin_signal import evaluate as _origin_signal_eval  # noqa: E402
 from gates.intake_route import apply as _intake_route_apply, load_config as _intake_route_config  # noqa: E402  # 
 # The config readers below each parse the whole 214 KB core/config/aspirations.yaml per
@@ -1409,10 +1410,29 @@ def _emit_e9_skip_observation(ctx, goal_id: str, new_status: str,
 
 
 def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
-                                 resolved_goal_ids: set) -> None:
+                                 resolved_goal_ids: set,
+                                 repo: Optional[Path] = None,
+                                 archived: Optional[List[Dict[str, Any]]] = None,
+                                 warnings: Optional[List[str]] = None
+                                 ) -> None:
     """Remove `blocked_by` references to resolved goals across ALL aspirations.
     Mirror of aspirations.py::_clear_stale_blockers (called from terminal-
     status transitions in cmd_update_goal).
+
+    THE DELIVERY GATE (g-306-442; ported to this twin by g-378-18223). A blocker
+    whose registered `commit_sha` is DEFINITIVELY not reachable from origin/main
+    keeps its `blocked_by` entry on every dependent, exactly as the CLI twin has
+    held it since g-306-442. This daemon path is the one every real close takes,
+    and it carried no gate at all: the CLI twin's tests were green while a
+    worker-closed goal released its dependents on status alone (guard-547,
+    guard-2323: a fix wired into one door is inert on the other). The gate is
+    ON only when `repo` names the checkout to probe; the archive sweeps and
+    complete-by call without it and release on status, as they always did. Each
+    hold is appended to `warnings` (the wrapper re-emits them) and printed to
+    stderr. The predicate is core/scripts/_delivery_gate.py's, fail-open on every
+    doubt, and it asks WITHOUT fetching: this runs inside the goal store's write
+    lock and the prober's fetch can run for minutes (the read-time sweep re-probes
+    with a fetch, so a hold on stale local refs is temporary).
 
     When a goal hits a terminal status, every other goal that listed it in
     `blocked_by` must drop the reference — otherwise dependent goals stay
@@ -1427,7 +1447,32 @@ def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
     dependent whose blocked_by or blocked_since it changes carries a per-field stamp in
     amended_fields, written in the same mutation: the goal merge orders those two fields
     by it (_goal_field_stamp), and the CLI twin does the same (guard-742).
+
+    THE DELIVERY GATE (g-306-442), as in the CLI twin: a resolved blocker whose
+    recorded commit_sha is DEFINITIVELY not reachable from origin/main keeps its
+    blocked_by entry. It probes the git repo at `repo`; every endpoint passes
+    ctx.paths.project_root. With no `repo` the gate is off. Fails open: any
+    error, no sha or an inconclusive probe releases as before.
+
+    `archived`: aspirations that just LEFT `items` (complete, complete_intent,
+    retire, archive_sweep pop them before calling). Their goals are the resolved
+    blockers, so the gate must see their commit_sha; they join the lookup only,
+    and nothing in them is cleaned. Without them the gate found no sha and
+    released the dependent (research desk review of g-306-442, 2026-12-11).
     """
+    dg = None
+    if repo is not None:
+        try:
+            import _delivery_gate as dg
+        except Exception:
+            dg = None
+    lookup = {}
+    if dg is not None:
+        for asp in list(archived or []) + list(items):
+            for g in asp.get("goals", []) or []:
+                gid = g.get("id")
+                if gid:
+                    lookup[gid] = g
     # One moment for every stamp this call writes.
     now = datetime.now().isoformat(timespec="seconds")
     for asp in items:
@@ -1436,7 +1481,22 @@ def _clear_stale_blockers_inline(items: List[Dict[str, Any]],
             if isinstance(bb, str):
                 bb = [bb]
             if bb:
-                cleaned = [b for b in bb if b not in resolved_goal_ids]
+                held = []
+                if dg is not None:
+                    resolved_here = [b for b in bb if b in resolved_goal_ids]
+                    if resolved_here:
+                        try:
+                            held, why = dg.held_blocker_ids(
+                                lookup, resolved_here, repo=str(repo), do_fetch=False)
+                        except Exception:
+                            held, why = [], {}
+                        for bid, detail in (why or {}).items():
+                            line = (f"[aspirations] delivery-hold: {goal.get('id')} keeps "
+                                    f"blocked_by {bid} — {detail}")
+                            print(line, file=sys.stderr)
+                            if warnings is not None:
+                                warnings.append(line)
+                cleaned = [b for b in bb if b not in resolved_goal_ids or b in held]
                 if len(cleaned) != len(bb):
                     _stamp_before = _goal_field_stamp.snapshot(goal)
                     goal["blocked_by"] = cleaned
@@ -2068,6 +2128,13 @@ def _request_session_mode(ctx) -> Optional[str]:
                                          agent=_header_override(ctx, "x-mind-agent"))
 
 
+def _request_session_dir(ctx):
+    """The directory of the calling session when it is bound to the calling agent, else
+    None (P7): where its owner-prompt log lives (_owner_prompt)."""
+    return _session_binding.session_dir(_request_sid(ctx), ctx.paths.project_root,
+                                        agent=_header_override(ctx, "x-mind-agent"))
+
+
 def _owner_cite_check(ctx, source: str, asp_id: Optional[str] = None):
     """The cite check owner_ask_provenance runs for this request (P7): a (proves, why)
     pair. A goal or booking cite binds to the store the goal is filed into and to its
@@ -2082,10 +2149,9 @@ def _owner_cite_check(ctx, source: str, asp_id: Optional[str] = None):
     store = _resolve_paths(ctx, source)[1]
 
     def check(goal):
-        session = _session_binding.session_dir(_request_sid(ctx), ctx.paths.project_root,
-                                               agent=_header_override(ctx, "x-mind-agent"))
         return _owner_cite.check(goal, project_root=ctx.paths.project_root,
-                                 store_dir=store, asp_id=asp_id, session_dir=session)
+                                 store_dir=store, asp_id=asp_id,
+                                 session_dir=_request_session_dir(ctx))
     return check
 
 
@@ -2623,7 +2689,9 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
     # half: rewrite the stamp, or relabel a goal the gate already routed. The CLI
     # twin (aspirations.cmd_update_goal) refuses the same two through the same helper.
     _owner_refusal = _owner_field_refusal(
-        field, value, _request_session_mode(ctx) if field == "origin_signal" else None)
+        field, value,
+        _request_session_mode(ctx) if field in ("origin_signal", "owner_approval") else None,
+        session_dir=_request_session_dir(ctx) if field == "owner_approval" else None)
     if _owner_refusal:
         return Response.json({
             "error": "owner_ask_field_refused",
@@ -2864,6 +2932,11 @@ def _run_update_goal_gates(ctx, goal_id: str, field: str, value
             # contract is specifically an override JUSTIFICATION -- the
             # empty-to-None coercion is identical, the meaning is not.
             body_role=(ctx.headers.get("x-mind-body-role") or "").strip() or None,
+            # : the CLOSING Body's sid, so the override-evidence check
+            # can read sessions/<sid>/body-manifest.yaml and test an attribution
+            # claim against the Body's started_at. Without it the check is inert
+            # on the daemon path (the production path for every real close).
+            sid=_request_sid(ctx),
         )
         if unc_result.get("would_block"):
             # : the caller reads a summary, not the full census. It is
@@ -4189,6 +4262,7 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
     companion_ledger_evidence = None
     companion_ledger_verdict = None
     companion_progress = None
+    companion_commit_sha = None
     if field == "status" and isinstance(value, dict) and "value" in value:
         _cn = value.get("outcome_note")
         if _cn is not None and not isinstance(_cn, str):
@@ -4213,6 +4287,25 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
         if _cp_err:
             return Response.error(
                 400, "invalid_companion", f"{_cp_err} (goal {goal_id})")
+        # : the deliverable sha of a worker's close rides the terminal
+        # status write itself. iteration-close.sh used to stamp it in a flush AFTER
+        # this write, so the delivery gate in step 9 below never saw it and the
+        # close released its dependents on status alone. Validated here so a bad
+        # value costs no lock; applied in the lock just before the cascade. A daemon
+        # without this key ignores it (guard-5505), and the close's own later stamp
+        # then lands the same value, as it did before.
+        _csha = value.get("commit_sha")
+        if _csha is not None:
+            from _delivery_gate import normalize_commit_sha as _norm_commit_sha
+            companion_commit_sha, _cs_err = _norm_commit_sha(_csha)
+            if _cs_err:
+                return Response.error(
+                    400, "invalid_companion", f"{_cs_err} (goal {goal_id})")
+            if value.get("value") != "completed":
+                return Response.error(
+                    400, "invalid_companion",
+                    f"commit_sha rides only a status=completed write, not "
+                    f"{value.get('value')!r} (goal {goal_id})")
         value = value["value"]
 
     # FIELD PRECONDITION (). A caller that composes the new value
@@ -5447,6 +5540,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
             # write and both blocked_since cascades. Byte-parallel with cmd_update_goal
             # (guard-742).
             _stamp_before = _goal_field_stamp.snapshot(goal)
+            # : the deferred_until this write replaces, for the not-due hold check below.
+            _prev_deferred_until = goal.get("deferred_until")
 
             goal[field] = value
             if _pr is not None and _pr["promote"]:
@@ -5601,9 +5696,10 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                         goal["blocker_ref"] = None
                     # Ending the defer ends a not-due hold on the goal too (). A Body's
                     # not-due release holds the goal out of every box's walk for 12 h, and the hold
-                    # reads only release_negatives, deferred_until and the stored waits, so a clear
-                    # that wrote none of them left it standing after what the goal waited for had
-                    # come. When the selector's own reader still reads a hold, set deferred_until
+                    # reads release_negatives, deferred_until, the stored waits and a recurring
+                    # goal's live pull_signal (), so a clear that wrote none of them left
+                    # it standing after what the goal waited for had come. When the selector's own
+                    # reader still reads a hold, set deferred_until
                     # to this write's moment: due at once, naive ISO, never a future date
                     # (rb-101937). Any other goal keeps every field it had.
                     # Byte-parallel with cmd_update_goal (guard-742).
@@ -5615,6 +5711,30 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                             f"{goal_id}: defer cleared inside the not-due release of {_held_at}: "
                             f"deferred_until set to {goal['last_modified']} so the goal is due "
                             f"at once (g-391-49)")
+
+            # 2b. deferred_until clear (). A deferred_until at or after a not-due
+            # release also ends that release's 12 h hold, so clearing defer_reason while such a
+            # date stands stamps nothing above (no hold reads). Nulling deferred_until next took
+            # that end away and the hold came back over a goal nothing else deferred: the order of
+            # , and the order pending-agents.py _clear_pending_agent_defer writes. When the
+            # clear leaves no defer_reason and restarts a hold its old value had ended, set
+            # deferred_until to this write's moment: due at once, naive ISO, never a future date
+            # (rb-101937). A goal still deferred is left to the defer_reason clear above, so a past
+            # date never sits on a deferred goal; a goal its old value did not free (no date, or a
+            # date before the release) keeps its hold: this never starts one (as
+            # _retire_spent_waits). Byte-parallel with cmd_update_goal (guard-742).
+            if (field == "deferred_until" and value in (None, "")
+                    and not goal.get("defer_reason")):
+                _now = datetime.now()
+                _held_at = reducer_selection_policy.goal_not_due_release_at(goal, _now)
+                if _held_at and reducer_selection_policy.goal_not_due_release_at(
+                        dict(goal, deferred_until=_prev_deferred_until), _now) is None:
+                    goal["deferred_until"] = goal["last_modified"]
+                    warnings.append(
+                        f"{goal_id}: deferred_until cleared inside the not-due release of "
+                        f"{_held_at}, which its old value {_prev_deferred_until} had ended: "
+                        f"deferred_until set to {goal['last_modified']} so the hold does not "
+                        f"restart (g-378-18689)")
 
             # 3. recurring=false cascade (PR 7g).
             # Mirror of cmd_update_goal lines 2183-2185. When recurring flips
@@ -5753,6 +5873,13 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                     and not goal.get("blocked_since")):
                 goal["blocked_since"] = datetime.now().isoformat(timespec="seconds")
 
+            # 8.5. : register the deliverable sha in THIS write, ahead of the
+            # cascade below, so the delivery gate reads it (see the companion unwrap
+            # above). Twin: core/scripts/aspirations.py cmd_update_goal (guard-742).
+            if (companion_commit_sha is not None
+                    and field == "status" and value == "completed"):
+                goal["commit_sha"] = companion_commit_sha
+
             # 9. Terminal-status cleanup (mirror of lines 2197-2200).
             # When a goal hits a terminal status: (a) every other goal
             # listing it in blocked_by must drop the reference (otherwise
@@ -5762,7 +5889,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                 if _decomp_plan is not None:
                     warnings.extend(_decomposed_dependents.apply(
                         items, _decomp_plan, goal_id, goal["last_modified"]))
-                _clear_stale_blockers_inline(items, {goal_id})
+                _clear_stale_blockers_inline(
+                    items, {goal_id}, repo=ctx.paths.project_root, warnings=warnings)
                 # : a terminal status ends the claim too; retire what it crossed first.
                 _retire_note = _retire_spent_waits(goal, goal.get("claimed_at"))
                 if _retire_note:
@@ -5909,6 +6037,8 @@ def update_goal(ctx) -> "Response":  # type: ignore[name-defined]
                                  else "")
                               + ("+progress_note"
                                  if companion_progress is not None else "")
+                              + ("+commit_sha"
+                                 if companion_commit_sha is not None else "")
                               + ("+promote"
                                  if _pr is not None and _pr["promote"] else ""))
             history.snapshot(live_path, base_dir, agent,
@@ -6908,7 +7038,9 @@ def complete(ctx) -> "Response":  # type: ignore[name-defined]
             # Clean up blocked_by references to archived goals — reuses the
             # SSoT helper defined alongside update_goal (single definition,
             # both endpoints call it).
-            _clear_stale_blockers_inline(items, archived_goal_ids)
+            _clear_stale_blockers_inline(items, archived_goal_ids,
+                                         repo=ctx.paths.project_root,
+                                         archived=[asp])
 
             # Write live file
             history.snapshot(live_path, base_dir, agent,
@@ -7148,7 +7280,9 @@ def complete_intent(ctx) -> "Response":  # type: ignore[name-defined]
             items.pop(idx)
 
             # Clean up blocked_by references to archived goals
-            _clear_stale_blockers_inline(items, archived_goal_ids)
+            _clear_stale_blockers_inline(items, archived_goal_ids,
+                                         repo=ctx.paths.project_root,
+                                         archived=[asp])
 
             # Write live file
             history.snapshot(live_path, base_dir, agent,
@@ -7535,7 +7669,8 @@ def complete_by(ctx):
 
             _recompute_progress(asp)
             items[asp_idx] = asp
-            _clear_stale_blockers_inline(items, {goal_id})
+            _clear_stale_blockers_inline(items, {goal_id},
+                                         repo=ctx.paths.project_root)
 
             history.snapshot(live_path, base_dir, agent,
                              summary=f"complete-by {goal_id}")
@@ -7748,7 +7883,9 @@ def retire(ctx) -> "Response":  # type: ignore[name-defined]
             # its archive row, not double it.
             _archive_upsert(archive_path, asp)
             items.pop(idx)
-            _clear_stale_blockers_inline(items, archived_goal_ids)
+            _clear_stale_blockers_inline(items, archived_goal_ids,
+                                         repo=ctx.paths.project_root,
+                                         archived=[asp])
 
             history.snapshot(live_path, base_dir, agent,
                              summary=f"retire {asp_id}")
@@ -10142,6 +10279,7 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
             # already holds the goal is not claiming it again. Fails open on its own
             # error: a broken due check must not wedge the queue.
             early = None
+            open_turn_admitted = False
             if not (claim_sid and goal.get("claimed_by") == agent_name
                     and goal.get("claimed_by_sid") == claim_sid):
                 try:
@@ -10149,6 +10287,27 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
                 except Exception as exc:  # noqa: BLE001
                     print(f"[claim] recurring due check failed open for {goal_id}: "
                           f"{exc}", file=sys.stderr)
+            # Open-merge-TURN admission (): the selector's floor and
+            # claim walk admit a not-yet-due recurring goal whose merge TURN is
+            # OPEN and unstarted; this endpoint must EXPRESS the same condition or
+            # it keeps refusing the very claim the selector surfaced (the miss this
+            # goal was filed for: PR 1470's TURN lapsed unstarted, handoff-watch
+            # cause 'open'). The predicate is turn_open.goal_has_open_turn — the
+            # SSOT the selector and claim walk share — and it FAILS OPEN: a board
+            # fault returns False and the pre-fix 409 stands. An explicit
+            # --allow-early is honoured as before; the open turn is the automatic
+            # admission, and it is recorded in the claim summary below.
+            if early is not None and not allow_early:
+                try:
+                    if _goal_open_turn(goal_id, ctx.paths.world):
+                        early = None
+                        open_turn_admitted = True
+                    else:
+                        open_turn_admitted = False
+                except Exception as exc:  # noqa: BLE001 — fail open to the pre-fix refusal
+                    print(f"[claim] open-turn admission failed open for {goal_id}: "
+                          f"{exc}", file=sys.stderr)
+                    open_turn_admitted = False
             if early is not None and not allow_early:
                 return Response.error(409, "recurring_not_due",
                     f"Goal {goal_id} is recurring and not due: it was last achieved "
@@ -10398,6 +10557,11 @@ def claim(ctx) -> "Response":  # type: ignore[name-defined]
 
             existing = goal.get("claimed_by")
             claim_summary = f"claim {goal_id}"
+            if open_turn_admitted:
+                # : an open merge TURN admitted this not-yet-due claim;
+                # the reason rides the history summary so an early claim is always
+                # traceable to its TURN, the same the --allow-early path records.
+                claim_summary += " (open-turn: not-yet-due recurring admitted by an open merge TURN)"
             if existing and existing != agent_name:
                 # Staleness take-back (): mirror goal-selector.py's
                 # claim-visibility contract (L1415-1428). The selector makes a
@@ -11118,6 +11282,11 @@ def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
                             f"Resetting to pending.")
                         for g in shape_corrupted:
                             g["status"] = "pending"
+                            # A goal that is not recurring leaving completed
+                            # is a reopen: stamp it as update_goal does
+                            # ().
+                            g[_reopen_stamp.FIELD] = _reopen_stamp.next_stamp(
+                                g, datetime.now().isoformat(timespec="seconds"))
                         _recompute_progress(a)
                         recovered += 1
                     remaining.append(a)
@@ -11170,7 +11339,9 @@ def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
                 _normalize_terminal_goals_in(asp)
             _atomic_write_jsonl(archive_path, archive)
 
-            _clear_stale_blockers_inline(remaining, archived_goal_ids)
+            _clear_stale_blockers_inline(remaining, archived_goal_ids,
+                                         repo=ctx.paths.project_root,
+                                         archived=to_archive)
 
             history.snapshot(live_path, base_dir, agent,
                             summary=f"archive-sweep ({len(to_archive)} archived)")
@@ -11974,6 +12145,10 @@ def recover_recurring(ctx) -> "Response":  # type: ignore[name-defined]
                 shape_corrupted = _find_shape_recurring_corrupted(a)
                 for g in shape_corrupted:
                     g["status"] = "pending"
+                    # A goal that is not recurring leaving completed is a
+                    # reopen: stamp it as update_goal does ().
+                    g[_reopen_stamp.FIELD] = _reopen_stamp.next_stamp(
+                        g, datetime.now().isoformat(timespec="seconds"))
                     recovered_goals.append({
                         "asp": a["id"], "goal": g["id"],
                         "pattern": "shape-recurring"})

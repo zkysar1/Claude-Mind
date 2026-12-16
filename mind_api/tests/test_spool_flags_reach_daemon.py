@@ -21,6 +21,14 @@ Code's own Bash calls, and the allowlist entry that fixed it is the part that
 remained. Do not add a test here that says "flag in settings => flag in the
 allowlist": the overlay makes that false as a delivery requirement.
 
+PRECEDENCE when both channels carry one key (each flag this file pins is in both): the
+spawning shell's value wins, then the committed settings value the overlay exports
+before the daemon starts, then the .env.local value, because `_load_env_local` only
+fills a key that is still absent. Once the overlay has run, a .env.local entry for one
+of these flags cannot override the committed value; it matters where the overlay stands
+down (a pytest parent, no python launcher, an unreadable or malformed settings file).
+The full statement is the header of core/scripts/_daemon_env_scrub.sh (g-115-14103).
+
 The retrieval-trace writer flag (g-374-161) is pinned here too. It is a *_SEGMENTED
 flag, not a *_SPOOLED one, but it travels the same channel and fails the same silent
 way: a flip the daemon never reads leaves it appending to the legacy file.

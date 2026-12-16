@@ -83,6 +83,14 @@ one partition-surviving channel:
 1. Read the coordination board for a matching in-flight fix:
    `board-read.sh --channel coordination --since 90m` — scan for
    `inline-fix-start` (or claim/status) posts naming the same file or symptom.
+   The board lists only POSTED starts, and a peer's fix can already sit on
+   origin as an unposted commit while this checkout lags (merges defer on a
+   dirty tree, the fetch is throttled), so ALSO run
+   `git fetch origin main && git log HEAD..origin/main --oneline -- <file>`:
+   a non-empty result is a match too. Integrate it first
+   (`iteration-push.sh --no-push`) and re-measure the symptom on THEIR text
+   before editing (foxtrot's g-001-208 repeated origin's g-353-03 fix 24 min
+   later, and the duplicate stalled every push behind a merge conflict).
 2. On match: coordinate instead of duplicating — reply to the post, split the
    work, or stand down.
 3. On no-match: post the one-liner BEFORE editing:

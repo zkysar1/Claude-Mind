@@ -1255,3 +1255,11 @@ def test_q4_provenance_only_a_whole_read_after_the_last_clear_counts_in_any_orde
         record(_CYCLE_OTHER)
         assert verdict() == ("fail", ["decorative-citation"], "readable"), (
             "a ranged read of the cited file never clears its citation")
+
+
+def test_the_wrapper_finds_its_script_under_a_parent_that_turned_path_conversion_off():
+    """guard-161: verify-preflight.sh exports MSYS_NO_PATHCONV=1, and this wrapper runs beneath it."""
+    from _runtime_bash import bash_cmd
+    ran = subprocess.run(bash_cmd(SCRIPTS / "q4-provenance-sample.sh", "--help"), capture_output=True, text=True,
+                         timeout=120, env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+    assert ran.returncode == 0 and "--artifact" in ran.stdout, ran.stderr[-300:]

@@ -542,11 +542,15 @@ def test_override_module_writes_audit(world_with_team_state):
                           agent="test-alpha-zzz", world_dir=world)
     assert result["would_block"] is False
     assert result["override_applied"] == "emergency"
-    ledger = world / "goal-duplication-overrides.jsonl"
-    entries = [json.loads(l) for l in
-               ledger.read_text(encoding="utf-8").splitlines() if l.strip()]
+    paths, entries = _override_rows(world)
+    # : the audit row lands in the day segment under telemetry/, never
+    # in the legacy file, and the result names the file it landed in.
+    assert not (world / "goal-duplication-overrides.jsonl").exists()
     assert len(entries) == 1
     e = entries[0]
+    assert paths == [world / "telemetry" /
+                     f"goal-duplication-overrides-{e['timestamp'][:10]}.jsonl"]
+    assert result["override_logged_to"] == str(paths[0])
     assert e["justification"] == "emergency"
     assert e["agent"] == "test-alpha-zzz"
 
@@ -576,10 +580,50 @@ def test_override_cli_writes_audit(world_with_team_state):
     assert cli["override_applied"] == "emergency"
     assert rc == 0
     assert "override applied" in stderr
-    ledger = world / "goal-duplication-overrides.jsonl"
-    entries = [json.loads(l) for l in
-               ledger.read_text(encoding="utf-8").splitlines() if l.strip()]
+    paths, entries = _override_rows(world)
+    assert not (world / "goal-duplication-overrides.jsonl").exists()
     assert len(entries) == 1
+    assert [p.parent for p in paths] == [world / "telemetry"]
+
+
+def _override_rows(world: Path):
+    """(files, rows) of the override audit ledger, read through the one seam the
+    report reads through: the legacy file plus telemetry/ day segments."""
+    from _goal_duplication_overrides import ledger_paths
+    paths = ledger_paths(world)
+    rows = [json.loads(l) for p in paths
+            for l in p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    return paths, rows
+
+
+def test_override_rows_of_one_day_share_a_segment(world_with_team_state):
+    """: the PUT bound is per DAY. A file per row would make every
+    audited override its own object, so the rows of one day share one segment."""
+    world, write = world_with_team_state
+    write(textwrap.dedent("""\
+        recent_completions:
+          - goal_id: g-1
+            completed_by: bravo
+            key_finding: "rewrote unique-zzz-foo.py and dual-cache-evictor-x123"
+          - goal_id: g-2
+            completed_by: bravo
+            key_finding: "routing"
+          - goal_id: g-3
+            completed_by: bravo
+            key_finding: "telemetry"
+    """))
+    goal = {
+        "title": "Modify unique-zzz-foo cache eviction",
+        "description": "Edit unique-zzz-foo.py with the dual-cache-evictor-x123.",
+    }
+    for _ in range(3):
+        result = _call_module(goal, override_duplication="emergency",
+                              agent="test-alpha-zzz", world_dir=world)
+        assert result["override_applied"] == "emergency"
+    paths, entries = _override_rows(world)
+    assert len(entries) == 3
+    # one segment per distinct day (a run that straddles midnight sees two)
+    assert len(paths) == len({e["timestamp"][:10] for e in entries})
 
 
 # ---------------------------------------------------------------------------

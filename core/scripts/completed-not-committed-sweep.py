@@ -176,6 +176,7 @@ from _dt import parse_naive_iso  # noqa: E402  (shared tzinfo-stripping naive-IS
 from _split_repo import split_repo_names as _shared_split_repo_names  # noqa: E402  (: one registry parse, shared with gates/uncommitted_work.py)
 from _owner_qualified_signal import (  # noqa: E402  (guard-2107, )
     qualified_signal, signal_candidates)
+import worker_ref_carries as _wrc  # noqa: E402  (tip-keyed CARRY ledger, )
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 
 try:
@@ -1703,6 +1704,48 @@ def classify_worker_ref_commits(commits, goals_all, ref_agent, now,
     return rows, content_free, quiet_reasons
 
 
+def _read_carries_ledger():
+    """(records, readable) from the tip-keyed CARRY ledger
+    ($WORLD_DIR/worker-ref-carries.jsonl, g-306-722). Impure (file), read ONCE
+    per sweep run. A missing ledger is the NORMAL empty state (no hold was ever
+    recorded) and reads as ([], True). Any OTHER read failure yields
+    (None, False): the caller then treats every ref as uncarried — fail-open
+    TOWARD the detector (worker_ref_carries.py docstring: every failure
+    direction is toward reporting the tip), with a stderr warning so the
+    blindness is stated, never silent. Test seam: worker_ref_carries'
+    LEDGER_ENV env var redirects the path."""
+    try:
+        path = _wrc.ledger_path()
+    except Exception:
+        path = None
+    if path is None:
+        return [], True  # no world path resolved: nothing to join against
+    try:
+        records, _bad = _wrc.read_records(path)
+        return records, True
+    except OSError as exc:
+        print(f"[completed-not-committed-sweep] WARN: carry ledger UNREADABLE "
+              f"({exc}) — every carrier ref is treated as UNCARried this run "
+              f"(g-306-722: a failed read is never a clean carry).",
+              file=sys.stderr)
+        return None, False
+
+
+def _carry_state_for_ref(repo, ref, records, now):
+    """The carry state of one carrier ref at its CURRENT tip, or {"state":
+    "none"} when there is nothing to join. `records` is None (unreadable
+    ledger) or a list. The tip is resolved from the ref itself, not from the
+    rev-list range: the ledger is keyed on the tip the Body pushed, and the
+    ref may carry commits the landing..ref range never shows. An unresolvable
+    tip is NOT held (fail toward the detector)."""
+    if not records:
+        return {"state": "none"}
+    rc, out = _git(repo, "rev-parse", f"{ref}^{{commit}}")
+    if rc != 0 or not (out or "").strip():
+        return {"state": "none"}
+    return _wrc.evaluate(records, ref, out.strip(), now)
+
+
 def build_worker_ref_stranded(candidate_repos, default_refs, goals_all,
                               now, ceiling_hours=WORKER_REF_CEILING_HOURS_DEFAULT):
     """TIER 3 (): name every goal whose commit sits on a
@@ -1733,12 +1776,25 @@ def build_worker_ref_stranded(candidate_repos, default_refs, goals_all,
     DRAIN ARM (g-391-60): the carrier drain's last-run time is resolved ONCE
     (consumer goal id from config, lastAchievedAt from the store, retire receipts
     where readable) and passed to classify_worker_ref_commits, so a commit a
-    drain passed over is named even inside the age ceiling."""
+    drain passed over is named even inside the age ceiling.
+
+    CARRY ARM (g-306-722): a CARRY disposition in the tip-keyed hold ledger
+    (worker_ref_carries.py) that is still LIVE on the ref's exact current tip
+    (state=held) means a reducer AUDITED that tip and decided to leave it
+    outstanding on purpose — this sweep must not name its commits, because the
+    drain's own --check already excludes them and the two readers disagreeing
+    is the defect. A held ref's commits are reported in `carry_quiet` with the
+    hold's owner/reason/expiry so the report says WHY the lane stayed quiet for
+    them; every other state (voided — the ref moved, lapsed — TTL passed,
+    released, none) is NOT held and the ref is reported as before. An unreadable
+    ledger fails open TOWARD the detector: nothing is treated as held."""
     receipts = _read_retire_receipts(CORE_ROOT)
     consumer_goal_id = _read_carrier_consumer_goal()
     drain_at = _resolve_drain_time(consumer_goal_id, goals_all, receipts)
+    carry_records, carry_readable = _read_carries_ledger()
     entries = []
     quiet_reasons = []
+    carry_quiet = []
     seen_sha = set()
     content_free_total = 0
     unreadable = []
@@ -1758,6 +1814,23 @@ def build_worker_ref_stranded(candidate_repos, default_refs, goals_all,
             # cross-queue goal-id collision (see classify_worker_ref_commits).
             segs = ref.split("/")
             ref_agent = segs[2] if len(segs) >= 3 else ""
+            # CARRY ARM (): a live hold on this ref's EXACT current
+            # tip means a reducer audited it and left it outstanding on purpose
+            # — the drain's --check already excludes it, so this sweep must not
+            # name its commits. State the carry in carry_quiet (the report says
+            # WHY the lane stayed quiet); every other state falls through.
+            carry = _carry_state_for_ref(repo, ref, carry_records, now)
+            if carry.get("state") == "held":
+                carry_quiet.append({
+                    "ref": ref,
+                    "repo": str(repo),
+                    "tip": carry.get("recorded_tip"),
+                    "owner_goal": carry.get("owner_goal"),
+                    "reason": carry.get("reason"),
+                    "expires_at": carry.get("expires_at"),
+                    "recorded_at": carry.get("recorded_at"),
+                })
+                continue
             rc, out = _git(repo, "log", "--no-merges",
                            "--format=%H%x1f%ct%x1f%s", f"{landing}..{ref}")
             if rc != 0:
@@ -1787,7 +1860,9 @@ def build_worker_ref_stranded(candidate_repos, default_refs, goals_all,
             content_free_total += content_free
             quiet_reasons.extend(quiet)
     entries.sort(key=lambda e: e.get("age_hours") or 0.0, reverse=True)
-    return entries, content_free_total, unreadable, quiet_reasons, drain_at
+    carry_quiet.sort(key=lambda e: e.get("expires_at") or "")
+    return (entries, content_free_total, unreadable, quiet_reasons, drain_at,
+            carry_quiet)
 
 
 def route_worker_ref_stranded(entries, candidate_repos, default_refs):
@@ -3203,7 +3278,8 @@ def main():
     # pull_signal so the reducer's  drain becomes claimable NOW.
     # --no-worker-ref-route detects without routing (dry runs, tests).
     (worker_ref_entries, worker_ref_content_free, worker_ref_unreadable,
-     worker_ref_quiet, worker_ref_drain_at) = build_worker_ref_stranded(
+     worker_ref_quiet, worker_ref_drain_at,
+     worker_ref_carry_quiet) = build_worker_ref_stranded(
         candidate_repos, default_refs, queue_goals,
         now, args.worker_ref_ceiling_hours)
     route_verdict = (None if args.no_worker_ref_route
@@ -3347,6 +3423,12 @@ def main():
         "worker_ref_drain_at": (worker_ref_drain_at.isoformat(
             timespec="seconds") if worker_ref_drain_at else None),
         "worker_ref_quiet_commits": worker_ref_quiet,
+        # : the CARRY arm. carrier_carry_quiet lists refs whose tip is
+        # under a LIVE hold in the tip-keyed CARRY ledger (state=held) — their
+        # commits were NOT evaluated this run because the drain's --check
+        # already excludes them. Each row carries the hold's owner/reason/expiry
+        # so the report says WHY the lane stayed quiet for them.
+        "worker_ref_carrier_carry_quiet": worker_ref_carry_quiet,
         "investigate_created": investigate_created,
         "investigate_suppressed": investigate_suppressed,
         "investigate_owner_open": investigate_owner_open,
@@ -3436,6 +3518,17 @@ def main():
                   f"{worker_ref_drain_at.isoformat(timespec='seconds') if worker_ref_drain_at else 'UNMEASURED'}):")
             for q in worker_ref_quiet[:5]:
                 print(f"    {q['goal_id']} {q['sha12']}: {q['reason']}")
+        if worker_ref_carry_quiet:
+            print(f"  [worker_ref_carried] {len(worker_ref_carry_quiet)} "
+                  f"carrier ref(s) under a LIVE hold — not evaluated this run "
+                  f"(g-306-722):")
+            for cq in worker_ref_carry_quiet[:5]:
+                print(f"    {cq['ref']} tip={(cq.get('tip') or '')[:12]}: "
+                      f"held by {cq.get('owner_goal') or '?'} "
+                      f"(expires {cq.get('expires_at') or '?'}): "
+                      f"{cq.get('reason') or '-'}")
+            if len(worker_ref_carry_quiet) > 5:
+                print(f"    … {len(worker_ref_carry_quiet) - 5} more")
         if worker_ref_unreadable:
             print(f"  [worker_ref_unreadable] {len(worker_ref_unreadable)} "
                   f"carrier ref(s) NOT evaluated this run: "

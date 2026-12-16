@@ -175,6 +175,29 @@ def test_port_lands_the_named_files_at_the_sources_blobs_and_leaves_the_ref_unme
     assert "Files: f.txt, g.txt" in msg and "The ref is NOT merged" in msg
 
 
+def test_the_carry_message_names_the_sources_subject_so_a_grep_on_a_goal_id_it_names_finds_the_carry(fx):
+    # a stored vcs_commits_since predicate greps the message alone; the ref's name carries no goal id here, so only the
+    # Source line can make the grep match ()
+    (a,) = fx.chain("t1", {"f.txt": F0.replace("l3", "L3")})
+    subject = "feat(g-391-122): a profile key turns the pushed recall off for a run"
+    src = _git(fx.work, "commit-tree", _git(fx.work, "rev-parse", a + "^{tree}"), "-p", fx.base, "-m", subject)
+    _git(fx.work, "update-ref", fx.ref("t2"), src)
+    assert "g-391-122" not in fx.ref("t2")
+    res = fx.run("t2", ["f.txt"])
+    assert res["verdict"] == "LANDED" and res["failures"] == []
+    msg = _git(fx.work, "log", "-1", "--format=%B")
+    assert "Source: %s %s" % (src[:12], subject) in msg.splitlines()
+    assert _git(fx.work, "log", "--grep", "g-391-122", "--format=%H") == res["commit"]
+
+
+def test_the_source_line_names_the_commit_the_files_came_from_not_the_refs_tip(fx):
+    first, _tip = fx.chain("t1", {"f.txt": F0.replace("l3", "L3")}, {"g.txt": G0.replace("g3", "G3")})
+    res = fx.run("t1", ["f.txt"], source=first)
+    assert res["verdict"] == "LANDED" and res["failures"] == []
+    msg = _git(fx.work, "log", "-1", "--format=%B")
+    assert "Source: %s worker t1 step 0" % first[:12] in msg.splitlines() and "step 1" not in msg
+
+
 def test_the_report_is_handed_out_before_head_moves(fx):
     fx.chain("t1", {"f.txt": F0.replace("l3", "L3")})
     pre, seen = fx.head(), []

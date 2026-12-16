@@ -1,5 +1,5 @@
 """test_worker_turn_open_hint.py -- claim-top surfaces an open merge TURN for a held goal ()
-and for a goal it claims anew (g-370-12244).
+and for a goal it claims anew (g-370-12244, g-370-12268).
 
 A held goal whose turn opened while its Body was parked or away never learned it: the
 sequencer's wake of the TURN's goal (dev_sequencer_job._wake -> handoff-watch wake) leaves
@@ -16,11 +16,23 @@ board-read failure print nothing and never break claim-top (HELD rc 0 unchanged)
 g-370-12244: the same line is printed on the CLAIMED path, before the PLAN and CLAIMED lines. A Body
 that claimed a goal whose TURN was already open (measured 2026-12-10: claimed 16 minutes after the
 TURN opened, 8 minutes before its start-by) got no start-by in its claim output, read for 17 minutes
-and posted TURN STARTED 8 minutes late. Pinned on that path: the open line names the post, the
-start-by and the minutes left, and says the reply goes first; a lapsed TURN prints the lapsed line; a
-started TURN, no TURN and a failed board read print nothing and the claim still ends on CLAIMED; a
-recurring goal pays no board read; and the line is counted in the room the record is given, so the
-CLAIMED line is never pushed past the harness cut.
+and posted TURN STARTED 8 minutes late. The fix sat on a worker ref and never reached main, so the
+same miss came again on 2026-12-12 (PutAyoEnvironmentDirectives PR 13, claimed 22 minutes after its
+TURN, 6 minutes before the start-by; g-370-12268). Pinned on that path: the open line names the
+post, the start-by and the minutes left and says the reply goes first; a lapsed TURN prints the
+lapsed line; a started TURN, no TURN and a failed board read print nothing and the claim still ends
+on CLAIMED; a recurring goal pays no board read; and the line is counted in the room the record is
+given, so the CLAIMED line is never pushed past the harness cut.
+
+g-370-12268: how the hint knows a TURN is started. A holder's TURN STARTED reply is a reply to the
+TURN and carries no target:<goal> tag, so the board read filtered on that tag never returned it, and
+the hint called a finished TURN open, or lapsed once its start-by had passed (measured over the 15
+goals with a TURN in the 26 hours to 2026-12-12 06:50Z: all 15 had a TURN STARTED reply, and the old
+hint printed LAPSED or OPEN for 13 of them). The canned board here answers as the board does, by tag
+and by since, so a reply without the tag is found only by the second, untagged read of the replies.
+
+g-391-168 fixed the same defect on main from another Body: its TURN RESULT counts as started too, and the
+seat's own TURN RESULT carries no goal id, so the second read stays untagged (it keyed on the goal id).
 """
 
 from __future__ import annotations
@@ -37,7 +49,6 @@ CORE_SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE_SCRIPTS))
 
 import worker_execute as we  # noqa: E402
-from _frontier_world import requires_frontier_world  # noqa: E402
 
 SID = "worker-sid-turn"
 AGENT = "alpha"
@@ -76,23 +87,33 @@ def _held_row(gid="g-378-17621"):
              "claimed_at": "2026-12-08T10:30:00", "title": "hold test", "role": "worker"}]
 
 
-def _fake_board(monkeypatch, posts, rc=0, calls=None):
-    """Point _turn_open_hint's board-read at a canned post list; each read is appended to `calls`."""
-    class _P:
-        returncode = rc
-        stdout = "\n".join(json.dumps(p) for p in posts)
-        stderr = ""
-    monkeypatch.setattr(we.subprocess, "run", lambda *a, **k: (calls.append(a), _P())[1]
-                        if calls is not None else _P())
+def _fake_board(monkeypatch, posts, rc=0, calls=None, untagged_rc=None):
+    """Point _turn_open_hint's board-read at canned posts, answered the way the board answers: a read
+    with --tag keeps only the posts that carry the tag, and --since drops the older ones. Each read's
+    argv is appended to `calls`; `untagged_rc` is the return code of a read without a tag (it
+    defaults to `rc`)."""
+    def run(argv, *a, **k):
+        if calls is not None:
+            calls.append(list(argv))
+        tag = argv[argv.index("--tag") + 1] if "--tag" in argv else None
+        since = argv[argv.index("--since") + 1] if "--since" in argv else ""
+        rows = [p for p in posts if (tag is None or tag in p.get("tags", [])) and p["timestamp"] >= since]
+        code = rc if tag is not None or untagged_rc is None else untagged_rc
+
+        class _P:
+            returncode = code
+            stdout = "\n".join(json.dumps(p) for p in rows)
+            stderr = ""
+        return _P()
+    monkeypatch.setattr(we.subprocess, "run", run)
 
 
 @pytest.fixture
 def run(tmp_path, monkeypatch, capsys):
     """Run claim-top over a stand-in walk whose one kept row is a held goal.
 
-    `go` takes board replies as one list served to every read; pass `board2` for the
-    bare goal-id read separately (g-391-168: the target:-filtered read and the bare
-    goal-id read return different post lists)."""
+    `go` takes the board's posts, answered by tag and by since as the board answers them; `calls`
+    collects each read's argv and `untagged_rc` is the return code of a read with no tag."""
     state = tmp_path / "agents" / AGENT / "session"
     state.mkdir(parents=True)
     (state / "scorer-verdict.json").write_text(json.dumps({"top_goal_id": "g-378-17621"}), encoding="utf-8")
@@ -104,27 +125,8 @@ def run(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MIND_SID", SID)
     monkeypatch.setenv("MIND_AGENT", AGENT)
 
-    def go(posts, rc=0, board2=None, rc2=0):
-        if board2 is None:
-            _fake_board(monkeypatch, posts, rc)
-        else:
-            class _P:
-                def __init__(self, r, ps):
-                    self.returncode = r
-                    self.stdout = "\n".join(json.dumps(p) for p in ps)
-                    self.stderr = ""
-
-            def fake_run(*a, **k):
-                argv = list(a[0])
-                tag = None
-                for i, arg in enumerate(argv):
-                    if arg == "--tag" and i + 1 < len(argv):
-                        tag = argv[i + 1]
-                if tag == "g-378-17621":
-                    return _P(rc2, board2)
-                return _P(rc, posts)
-
-            monkeypatch.setattr(we.subprocess, "run", fake_run)
+    def go(posts, rc=0, calls=None, untagged_rc=None):
+        _fake_board(monkeypatch, posts, rc, calls, untagged_rc)
         out_rc = we._main(["claim-top"])
         cap = capsys.readouterr()
         return out_rc, cap.out.strip().splitlines(), cap.err
@@ -132,8 +134,6 @@ def run(tmp_path, monkeypatch, capsys):
     return go
 
 
-@requires_frontier_world(
-    "red in a deployment-shaped run at f6dab96c1b (no TURN OPEN line printed), green in the frontier checkout; cause not read, owner goal needed (g-378-17910)")
 def test_an_open_turn_is_surfaced_before_the_held_line(run):
     rc, out, err = run([_open_turn()])
     assert rc == 0
@@ -172,41 +172,102 @@ def test_a_board_read_failure_never_breaks_claim_top(run):
     assert rc == 0
     assert out[-1] == "HELD g-378-17621"
 
-# --- : the target:-tag filter drops the holder's replies -----------------
 
-def test_a_started_reply_without_the_target_tag_is_found_in_the_second_read(run):
-    """The holder's TURN STARTED carries the goal id and pr-N tags but NOT target:<goal>,
-    so the target:-filtered read drops it; the bare goal-id read finds it (g-391-168)."""
-    started = _post("msg-20261208-110500-alpha-1160", "TURN STARTED: Vinheim-Web-App PR 1116",
-                    tags=["g-378-17621", "pr-1116"],
-                    reply_to="msg-20261208-105858-alpha-1155", minutes_ago=2)
-    rc, out, err = run([_lapsed_turn()], board2=[started])
-    assert rc == 0
-    assert out[-1] == "HELD g-378-17621"
-    assert not [l for l in out if "TURN OPEN" in l or "TURN LAPSED" in l], out
+# ---- : a started TURN is read from the replies, not from the tag -----------------
+
+def _started(turn_id="msg-20261208-105858-alpha-1155", minutes_ago=2):
+    """A holder's TURN STARTED reply as holders post it: a reply to the TURN that carries no target: tag
+    (the replies of the TURNs started 2026-12-12 05:58 and 06:16 carried none)."""
+    return _post("msg-20261208-110500-alpha-1160", "TURN STARTED: Vinheim-Web-App PR 1116 -> dev (g-378-17621)",
+                 tags=["g-378-17621", "pr-1116", "turn-started"], reply_to=turn_id, minutes_ago=minutes_ago)
 
 
-def test_a_result_reply_without_the_target_tag_is_found_in_the_second_read(run):
-    """A TURN RESULT reply (the turn is done) also counts as started ()."""
-    result = _post("msg-20261208-111000-alpha-1170", "TURN RESULT: Vinheim-Web-App PR 1116 merged",
-                   tags=["g-378-17621", "pr-1116"],
-                   reply_to="msg-20261208-105858-alpha-1155", minutes_ago=1)
-    rc, out, err = run([_lapsed_turn()], board2=[result])
-    assert rc == 0
-    assert out[-1] == "HELD g-378-17621"
-    assert not [l for l in out if "TURN OPEN" in l or "TURN LAPSED" in l], out
+def _says_open_or_lapsed(out):
+    return [l for l in out if "TURN OPEN" in l or "TURN LAPSED" in l]
 
 
-def test_a_second_read_failure_surfaces_nothing(run):
-    """If the bare goal-id read fails, surface nothing: a false LAPSED costs a re-post-READY
-    for a merged PR; a missed hint costs one cycle (g-391-168)."""
-    rc, out, err = run([_lapsed_turn()], board2=[], rc2=1)
-    assert rc == 0
-    assert out[-1] == "HELD g-378-17621"
-    assert not [l for l in out if "TURN OPEN" in l or "TURN LAPSED" in l], out
+def test_a_turn_started_by_a_reply_without_the_target_tag_surfaces_nothing(run):
+    calls = []
+    rc, out, err = run([_open_turn(), _started()], calls=calls)
+    assert rc == 0 and out[-1] == "HELD g-378-17621"
+    assert not _says_open_or_lapsed(out), out
+    assert len(calls) == 2, "the tagged read found the TURN; the untagged read found its start"
+    assert "--tag" in calls[0] and "--tag" not in calls[1]
 
 
-# ---- : the CLAIMED path --------------------------------------------------------
+def test_a_started_turn_past_its_start_by_is_not_called_lapsed(run):
+    rc, out, err = run([_lapsed_turn(), _started()])
+    assert rc == 0 and out[-1] == "HELD g-378-17621"
+    assert not _says_open_or_lapsed(out), out
+    rc, out, err = run([_lapsed_turn()])    # control: the same TURN with no start is lapsed
+    assert [l for l in out if "TURN LAPSED for g-378-17621" in l], out
+
+
+def _result(tags, turn_id="msg-20261208-105858-alpha-1155"):
+    """A TURN RESULT reply (the turn ran and is done), carrying the tags it is given."""
+    return _post("msg-20261208-111000-alpha-1170", "TURN RESULT: Vinheim-Web-App PR 1116 merged",
+                 tags=tags, reply_to=turn_id, minutes_ago=1)
+
+
+def test_a_turn_result_reply_counts_as_started_whatever_its_tags(run):
+    """A TURN RESULT is posted after the turn ran, so it is a start too (). Its tags vary, and
+    only reply_to ties it to its TURN (2026-12-13, first 13.5 hours: 27 TURN STARTED / TURN RESULT
+    replies, 11 with target:<goal> and the goal id, 2 with target: only, 9 with the goal id only, 5 with
+    neither, among them no tags and one slash-joined tag). A read keyed on the goal id misses the last
+    shape; the second read is untagged, so it finds all of them."""
+    for tags in (["g-378-17621", "pr-1116", "turn-result"],
+                 ["dev-plane-order", "turn-result", "vinheim-web-app", "pr-1116"],
+                 ["dev-plane-order/pr-1116/g-378-17621"],
+                 []):
+        rc, out, err = run([_lapsed_turn(), _result(tags)])
+        assert rc == 0 and out[-1] == "HELD g-378-17621"
+        assert not _says_open_or_lapsed(out), (tags, out)
+    # control: a result that replies to ANOTHER turn starts nothing here
+    rc, out, err = run([_lapsed_turn(), _result(["g-378-17621", "pr-1116"], turn_id="msg-20261208-090000-alpha-1000")])
+    assert [l for l in out if "TURN LAPSED for g-378-17621" in l], out
+
+
+def test_the_start_of_another_turn_does_not_start_this_one(run):
+    rc, out, err = run([_open_turn(), _started(turn_id="msg-20261208-090000-alpha-1000")])
+    assert [l for l in out if "TURN OPEN for g-378-17621" in l], out
+
+
+def test_the_second_read_starts_at_the_turn_and_is_skipped_when_the_first_shows_the_start(run):
+    turn = _open_turn()
+    calls = []
+    run([turn], calls=calls)
+    assert len(calls) == 2
+    assert calls[1][calls[1].index("--since") + 1] == turn["timestamp"][:19], "from the TURN, not 26 hours back"
+    tagged_start = {**_started(), "tags": ["target:g-378-17621"]}
+    calls = []
+    run([turn, tagged_start], calls=calls)
+    assert len(calls) == 1, "a start the first read shows costs no second read"
+
+
+def test_a_failed_second_read_keeps_the_line(run):
+    rc, out, err = run([_open_turn(), _started()], untagged_rc=1)
+    assert rc == 0 and out[-1] == "HELD g-378-17621"
+    assert [l for l in out if "TURN OPEN for g-378-17621" in l], out
+
+
+def test_a_failed_second_read_never_calls_a_turn_lapsed(run):
+    """With the replies unread, a started and merged TURN cannot be told from an unstarted one, so the
+    LAPSED line (re-post READY) is dropped: a false LAPSED costs a re-post-READY for a merged PR, a
+    missed hint costs one cycle (g-391-168). The OPEN line stays (test above): its start-by is ahead."""
+    rc, out, err = run([_lapsed_turn()], untagged_rc=1)
+    assert rc == 0 and out[-1] == "HELD g-378-17621"
+    assert not _says_open_or_lapsed(out), out
+    rc, out, err = run([_lapsed_turn()])    # control: the same TURN with the second read answering is lapsed
+    assert [l for l in out if "TURN LAPSED for g-378-17621" in l], out
+
+
+def test_a_goal_with_no_turn_pays_one_read(run):
+    calls = []
+    rc, out, err = run([], calls=calls)
+    assert rc == 0 and len(calls) == 1 and not _says_open_or_lapsed(out), out
+
+
+# ---- : the CLAIMED path ----------------------------------------------------------
 
 def _claim_row(recurring=False):
     return [{"goal_id": "g-378-17621", "source": "world", "verdict": "undetermined",
@@ -226,12 +287,12 @@ def claim(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MIND_SID", SID)
     monkeypatch.setenv("MIND_AGENT", AGENT)
 
-    def go(posts, rc=0, recurring=False, record=None):
+    def go(posts, rc=0, recurring=False, record=None, untagged_rc=None):
         text = record if record is not None else json.dumps({"id": "g-378-17621", "status": "in-progress"})
         monkeypatch.setattr(we, "_walk_once", lambda top, agent: (0, json.dumps(_claim_row(recurring)), ""))
         monkeypatch.setattr(we, "_claim_once", lambda goal_id, agent, source, deviation: (0, text, ""))
         calls = []
-        _fake_board(monkeypatch, posts, rc, calls)
+        _fake_board(monkeypatch, posts, rc, calls, untagged_rc)
         out_rc = we._main(["claim-top"])
         return out_rc, capsys.readouterr().out.strip().splitlines(), calls
 
@@ -249,7 +310,7 @@ def test_a_goal_claimed_anew_gets_the_open_turn_line_before_its_claimed_line(cla
     line = out[turn[0]]
     assert "msg-20261208-105858-alpha-1155" in line and "TURN STARTED" in line
     left = re.search(r"\((\d+) min left", line)
-    assert left and 18 <= int(left.group(1)) <= 20, line   # _open_turn()'s start-by is 20 minutes away
+    assert left and 18 <= int(left.group(1)) <= 20, line   # the open TURN's start-by is 20 minutes away
     assert "FIRST" in line, "the reply goes before any read"
 
 
@@ -261,12 +322,10 @@ def test_a_goal_claimed_anew_with_a_lapsed_turn_gets_the_lapsed_line(claim):
 
 
 def test_a_goal_claimed_anew_gets_no_line_for_a_started_turn_or_no_turn(claim):
-    started = _post("msg-20261208-110500-alpha-1160", "TURN STARTED: Vinheim-Web-App PR 1116",
-                    reply_to="msg-20261208-105858-alpha-1155", minutes_ago=2)
-    for posts in ([_open_turn(), started], []):
+    for posts in ([_open_turn(), _started()], [_lapsed_turn(), _started()], []):
         rc, out, calls = claim(posts)
         assert rc == 0 and out[-1] == "CLAIMED g-378-17621"
-        assert not [l for l in out if "TURN OPEN" in l or "TURN LAPSED" in l], out
+        assert not _says_open_or_lapsed(out), out
 
 
 def test_a_board_read_failure_never_breaks_a_claim(claim):

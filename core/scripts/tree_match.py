@@ -98,16 +98,19 @@ REHEARSAL_TAU_MAX = 120
 REHEARSAL_TAU_SCALE = 5.0
 REHEARSAL_NEUTRAL_BELOW = 5
 
-# M-5 provenance-based confidence modulation.
-# Weights applied to the confidence term only (NOT the full score).
-# ProvenanceTag values align with perception-module.md Section 1.
-PROVENANCE_WEIGHTS = {
-    "DIRECT": 1.0,
-    "INFERRED": 0.7,
-    "SYNTHESIZED": 0.8,
-    "HEARSAY": 0.5,
-}
-DEFAULT_PROVENANCE_WEIGHT = 0.9  # Legacy nodes without provenance field
+# The M-5 node provenance tag (DIRECT/INFERRED/SYNTHESIZED/HEARSAY) is RETIRED
+# (, 2026-12-15): measured 0 of 3,055 nodes carrying the tag (census
+# dead_slots section, positive control: 1,734 nodes with a confidence key), and
+# no writer exists on any surface (tree.py write paths, tree writers, world
+# scripts, skills — all searched). Its only consumer was a uniform multiplier on
+# the confidence term, so retirement keeps the measured-effective scale as a
+# plain constant: ranking is byte-identical for the untagged fleet (measured
+# 2026-12-15 over 153 node-key queries, top-10: 0 order changes; changing or
+# removing the scale instead changed 78 of 153 orderings — the multiplier
+# scales ONLY the confidence term, so any re-value re-balances it against
+# depth/capability/recency). Perception envelopes keep their own ProvenanceTag
+# (perception_bus.py) — a runtime field, not a knowledge-tree one.
+CONFIDENCE_SCALE = 0.9
 
 
 def safe_num(value, default, *, rid="", field=""):
@@ -136,6 +139,56 @@ def safe_num(value, default, *, rid="", field=""):
         except Exception:
             pass
         return default
+
+# What a tree node's capability_level rests on, read from the node as stored
+# (). Nothing here is written back: the label is computed each time a
+# node is read. The pairs are the level + confidence a new node is created with
+# (core/config/rationale/tree-node-initial-level.md). The floor is the sample at
+# which tree-accuracy-sync.py starts writing a measured accuracy into
+# confidence (its --confidence-min-sample default; test_level_basis.py pins
+# both to their source).
+CREATION_PAIRS = (("EXPLORE", 0.30), ("CALIBRATE", 0.55))
+MEASURED_SAMPLE_FLOOR = 3
+
+
+def level_basis(node):
+    """Why this node holds its capability_level: one word, or None.
+
+    None       no stored level (a presentation default is not a level).
+    inherited  a level and no confidence: the state add-child leaves when it
+               copies the parent's level. Nothing was verified about the node.
+    measured   an accuracy with a sample at or above MEASURED_SAMPLE_FLOOR.
+    declared   stated by a writer, with nothing measured behind it: the
+               creation value for the level and no sample at the floor (a
+               seed), or REFERENCE, which names a kind of node and holds no
+               confidence by design (a number would re-graduate it away).
+    unknown    any other confidence with no sample at the floor: propagated
+               from children or set by a writer, and the record does not say
+               which.
+    """
+    if not isinstance(node, dict) or not node.get("capability_level"):
+        return None
+    if node.get("capability_level") == "REFERENCE":
+        return "declared"
+    conf = node.get("confidence")
+    if conf is None:
+        return "inherited"
+    try:
+        sample = float(node.get("sample_size"))
+    except (TypeError, ValueError):
+        sample = 0.0
+    if node.get("accuracy") is not None and sample >= MEASURED_SAMPLE_FLOOR:
+        return "measured"
+    try:
+        value = float(conf)
+    except (TypeError, ValueError):
+        return "unknown"
+    level = node.get("capability_level")
+    for pair_level, pair_value in CREATION_PAIRS:
+        if level == pair_level and abs(value - pair_value) < 1e-9:
+            return "declared"
+    return "unknown"
+
 
 # MMR (Maximal Marginal Relevance) parameters (P2 #11, 2026-05-10).
 # Re-ranks the top-K to favor diversity when multiple high-relevance results
@@ -199,20 +252,6 @@ def _recency_bonus(node, cfg=None):
         tau = min(tau_base + rc / tau_scale, tau_max)
 
     return RECENCY_MAX_BONUS * math.exp(-age_days / tau)
-
-
-def _provenance_weight(node):
-    """Return the provenance-based weight for the confidence term.
-
-    Reads ``node['provenance']``; missing/unknown -> DEFAULT_PROVENANCE_WEIGHT.
-    Case-insensitive lookup.  M-5: modulates the confidence contribution in
-    ``_compute_match_score`` so DIRECT observations rank above INFERRED or
-    HEARSAY at equal raw confidence.
-    """
-    prov = node.get("provenance")
-    if not prov:
-        return DEFAULT_PROVENANCE_WEIGHT
-    return PROVENANCE_WEIGHTS.get(str(prov).upper(), DEFAULT_PROVENANCE_WEIGHT)
 
 
 # ---------------------------------------------------------------------------
@@ -434,7 +473,7 @@ def build_concept_index(nodes, world_root=None):
 def _match_nodes(category, nodes, entity_index, concept_index):
     """Run all 4 matching strategies for a single category.
 
-    Returns (matched_list, match_channels_dict).
+    Returns (matched_list, matched_keys, match_channels_dict).
     matched_list: [(key, node), ...]
     match_channels_dict: {key: channel_name}
     """
@@ -733,14 +772,22 @@ def _compute_match_score(key, node, channel, cfg=None):
     elif depth == 1:
         score += 0.3
 
-    # Confidence (0-1 range), modulated by provenance weight (M-5).
-    # DIRECT observations get full confidence credit; INFERRED/SYNTHESIZED/
-    # HEARSAY get progressively less.  Legacy nodes without provenance tag
-    # get DEFAULT_PROVENANCE_WEIGHT (0.9).  YAML null -> Python None; guard.
+    # Confidence (0-1 range) scaled by the retired-provenance constant
+    # (: the M-5 node provenance tag had no writer and 0 of 3,055
+    # nodes carried it; the uniform 0.9 multiplier was kept as CONFIDENCE_SCALE
+    # so ranking is unchanged for the untagged fleet). YAML null -> Python
+    # None; guard.
     # safe_num (): a non-numeric confidence (quoted string, list) was
     # `sequence * float` here — one malformed record crashed the whole query.
-    score += safe_num(node.get("confidence") or 0, 0.0,
-                      rid=key, field="confidence") * _provenance_weight(node)
+    # An unknown confidence (absent or null) is a case of its own and earns no
+    # boost: unmeasured competence is deliberately not rewarded (guard-1033,
+    # rb-3334). The number is the one the old "or 0" gave; what scoring it
+    # otherwise would do to the top results was measured first
+    # (world/audit-reports//readme.md).
+    _conf = node.get("confidence")
+    if _conf is not None:
+        score += safe_num(_conf, 0.0, rid=key,
+                          field="confidence") * CONFIDENCE_SCALE
 
     # Capability bonus (str() guard: an unhashable capability_level must cost
     # only its own bonus, not the query — same  class)

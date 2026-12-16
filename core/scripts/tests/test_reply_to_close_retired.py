@@ -97,7 +97,7 @@ def _importers(root, skip=()):
         except OSError:
             continue
         if wiring.search(text):
-            hits.append(str(path.relative_to(root)))
+            hits.append(path.relative_to(root).as_posix())
     return hits
 
 

@@ -127,8 +127,11 @@ def _run_experience_block(cwd: Path, note: str, record: str) -> subprocess.Compl
             line.replace("<agent>", "tagent").replace("<slug>", "pin")
                 .replace("bash core/scripts/experience-add.sh", "experience_stub")
             for i, line in enumerate(lines)]
-    return subprocess.run([BASH, "-c", _STUB + "\n".join(body)], cwd=cwd, capture_output=True, text=True,
-                          timeout=30)
+    # Run from a file, not -c: from a native Windows python, MSYS bash halves every backslash pair in
+    # a -c script (guard-7532), so the heredocs would not hold the bytes given here.
+    script = cwd / "step-b.sh"
+    script.write_bytes((_STUB + "\n".join(body)).encode("utf-8"))
+    return subprocess.run([BASH, script.name], cwd=cwd, capture_output=True, text=True, timeout=30)
 
 
 def _saved(cwd: Path) -> list[Path]:

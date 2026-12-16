@@ -63,6 +63,7 @@ try:
         _strip_redirects,
         _tokenize,
     )
+    from _path_helpers import normalize_msys_path
 except Exception:  # pragma: no cover - fail open, never break the hook
     _tokenize = None
 
@@ -77,8 +78,17 @@ def harness_is_zakcode(environ):
 
 
 def _norm(path):
-    p = os.path.normpath(path.replace("\\", "/")) if path else ""
+    p = path.replace("\\", "/") if path else ""
+    if p and os.name == "nt":
+        p = normalize_msys_path(p)  # Git Bash writes C:/x as /c/x
+        if p[1:2] == ":":
+            p = p[0].upper() + p[1:]
+    p = os.path.normpath(p) if p else ""
     return p.replace("\\", "/")
+
+
+def _is_absolute(path):
+    return path.startswith("/") or os.path.isabs(path)  # isabs: a drive-letter path on Windows
 
 
 def broad_roots(environ):
@@ -86,8 +96,8 @@ def broad_roots(environ):
     and the mirrors' parent folder when it sits inside the checkout (the local mirror folder)."""
     project = _norm(environ.get("PROJECT_ROOT") or environ.get("CLAUDE_PROJECT_DIR") or "")
     roots = {project} if project else set()
-    above = _norm(os.path.dirname(project)) if project.startswith("/") else ""
-    while above not in ("", "/", "."):
+    above = _norm(os.path.dirname(project)) if _is_absolute(project) else ""
+    while above not in ("", "/", ".") and above != _norm(os.path.dirname(above)):  # a drive root is not a broad root
         roots.add(above)
         above = _norm(os.path.dirname(above))
     for name in ("WORLD_PATH", "WORLD_DIR", "META_PATH", "META_DIR"):
@@ -205,7 +215,7 @@ def find_violation(command, environ=None, cwd=None):
             if cmd and cmd[0] in ("cd", "pushd", "popd"):
                 # An absolute cd target is followed; any other cd leaves the folder unknown.
                 dest = _expand(cmd[1], variables) if cmd[0] != "popd" and len(cmd) == 2 else ""
-                here = _norm(dest) if dest.startswith("/") and "$" not in dest else ""
+                here = _norm(dest) if _is_absolute(dest) and "$" not in dest else ""
             _record_assignments(cmd, variables)
             hit = _grep_invocation(cmd)
             if not hit or hit[0] not in ("grep", "egrep"):
@@ -216,7 +226,7 @@ def find_violation(command, environ=None, cwd=None):
             for operand in operands or ["."]:
                 if "$" in operand:
                     continue
-                if operand.startswith("/"):
+                if _is_absolute(operand):
                     target = _norm(operand)
                 elif here:
                     target = _norm(here + "/" + operand)

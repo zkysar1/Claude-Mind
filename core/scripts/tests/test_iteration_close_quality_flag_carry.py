@@ -90,7 +90,9 @@ def _env():
 def test_bash_and_python_resolve_the_same_project_root(fixture_tree):
     """Pins guard-2534: a harness that regressed to symlinks would split the two roots."""
     bash_root = subprocess.run(
-        [BASH, "-c", "source core/scripts/_paths.sh >/dev/null 2>&1; printf %s \"$PROJECT_ROOT\""],
+        # _platform.sh as production sources it: under Git Bash it turns /tmp/... into the Windows path python sees
+        [BASH, "-c", "source core/scripts/_paths.sh >/dev/null 2>&1; source core/scripts/_platform.sh >/dev/null 2>&1; "
+         "printf %s \"$PROJECT_ROOT\""],
         capture_output=True, text=True, cwd=fixture_tree.as_posix(), env=_env(), timeout=60).stdout
     py_root = subprocess.run(
         [sys.executable, "-c", "import sys; sys.path.insert(0, 'core/scripts'); "

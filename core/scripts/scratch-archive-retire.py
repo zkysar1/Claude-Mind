@@ -20,6 +20,12 @@ temp/scratch-archive-* folder when none is named, gets one verdict:
   refuse-current    this folder is the one the most recent sweep run wrote ->
                     nothing is touched (it may still be needed)
   refuse-missing    no SHA256SUMS at the top level -> nothing is touched
+  refuse-young      discovered folder younger than --older-than-days (default
+                    30, g-378-18297) -> nothing is touched; a later run retires
+                    it once it passes the age. Folders NAMED on the command line
+                    are exempt from the age (an explicit ask is deliberate;
+                    every other guard still applies). --older-than-days 0
+                    disables the age filter.
 
 The graveyard move is a move-aside, never a hard delete (archive-before-delete
 step 5). The folder's bytes land in
@@ -29,12 +35,11 @@ bytes, the SHA256SUMS hash, when, by whom, and the restore steps. The retirement
 is also recorded in agents/<agent>/temp/.temp-decisions.jsonl (event deleted,
 lane scratch).
 
-NOT covered: a retention rule (g-378-18076) is not on record yet, so this step
-does not decide WHEN a folder is old enough to retire. It retires a folder when
-you name it and --apply. The tree node fleet-storage-growth-root-causes proposes
-"30 days after its receipt, or write it to a cold unsynced prefix"; that rule
-must land in g-378-18076 before any automated retirement. Until then this is a
-manual step, dry run by default.
+The retention rule is --older-than-days (g-378-18297, owner directive
+2026-12-12 "no scratch files left behind unswept"; the tree node
+fleet-storage-growth-root-causes proposed 30 days after receipt). housekeeping-tick
+lane X invokes this script with --apply on the machine stamp, so retirement is
+automatic: dry run stays the manual default, the lane is the automated caller.
 """
 from __future__ import annotations
 
@@ -234,8 +239,15 @@ def log_retirement(temp_dir: Path, folder_name: str, stats: dict, tomb_path: Pat
     temp_decisions.append_rows(temp_dir, [row])
 
 
-def retire_folder(adir: Path, agent: str, now: float, sweep, *, apply: bool) -> dict:
-    """One folder's verdict + (when apply) the move. Returns a result dict."""
+def retire_folder(adir: Path, agent: str, now: float, sweep, *, apply: bool,
+                  older_than_days: float = 30.0) -> dict:
+    """One folder's verdict + (when apply) the move. Returns a result dict.
+
+    `older_than_days` is the retention rule (g-378-18297): a folder younger than
+    that many days gets `refuse-young` — the sweep may still be cited by its own
+    run, and the owner's 2026-12-12 directive is 30 days. A folder NAMED on the
+    command line is exempt (an explicit ask is deliberate, and the citation and
+    sums guards still apply)."""
     result = {"folder": adir.name, "path": str(adir), "verdict": None, "reason": "",
               "bytes": 0, "files": 0, "age_days": 0.0, "tomb": None}
     if not adir.is_dir():
@@ -246,20 +258,27 @@ def retire_folder(adir: Path, agent: str, now: float, sweep, *, apply: bool) -> 
     result["bytes"] = stats["bytes"]
     result["files"] = stats["files"]
     result["age_days"] = round(folder_age_days(adir, now), 1)
-    # 1. SHA256SUMS verify
+    # 1. SHA256SUMS verify (before the age check: a young folder with a broken
+    # checksum must still report refuse-sums, not hide it behind refuse-young)
     sums_ok, sums_detail = verify_sums(adir)
     if not sums_ok:
         result["verdict"] = "refuse-sums"
         result["reason"] = sums_detail
         return result
-    # 2. current-run guard
+    # 2. retention age (named folders are exempt; see docstring)
+    if older_than_days > 0 and adir.name not in _NAMED_FOLDERS and result["age_days"] < older_than_days:
+        result["verdict"] = "refuse-young"
+        result["reason"] = ("younger than the %g-day retention rule (age %.1f days); "
+                            "retire it on a later run" % (older_than_days, result["age_days"]))
+        return result
+    # 3. current-run guard
     cur = current_archive(agent, now)
     if cur is not None and cur.resolve() == adir.resolve():
         result["verdict"] = "refuse-current"
         result["reason"] = "this is the folder the most recent sweep run wrote (age %.1f days < 7); " \
                            "it may still be needed" % result["age_days"]
         return result
-    # 3. citation check (fail closed)
+    # 4. citation check (fail closed)
     is_cited, cstats = citation_check(sweep, adir, now, agent)
     if is_cited:
         result["verdict"] = "refuse-cited"
@@ -303,8 +322,20 @@ def build_parser() -> argparse.ArgumentParser:
                     "when none, every temp/scratch-archive-* folder is considered")
     ap.add_argument("--apply", action="store_true",
                     help="move retired folders into the graveyard (default: list only)")
+    ap.add_argument("--older-than-days", type=float, default=30.0,
+                    help="retention rule (g-378-18297): a discovered folder younger than this "
+                         "many days gets refuse-young (default 30; 0 disables the age filter). "
+                         "Folders named on the command line are exempt.")
     ap.add_argument("--format", choices=("human", "json"), default="human")
     return ap
+
+
+# Set by main() for the run's duration: folder names the caller put on the command
+# line. retire_folder exempts them from the retention age (an explicit ask is
+# deliberate; the citation and sums guards still apply). A module global keeps the
+# existing retire_folder(adir, agent, now, sweep, apply=...) call shape intact for
+# every current caller and test.
+_NAMED_FOLDERS: set[str] = set()
 
 
 def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
@@ -319,6 +350,8 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
     sweep = _load_sweep()
     # which folders
     if args.folders:
+        _NAMED_FOLDERS.clear()
+        _NAMED_FOLDERS.update(args.folders)
         targets = []
         for name in args.folders:
             p = temp_dir / name
@@ -335,7 +368,8 @@ def main(argv: list[str] | None = None, *, now: float | None = None) -> int:
         return 0
     results = []
     for t in targets:
-        r = retire_folder(t, args.agent, now, sweep, apply=args.apply)
+        r = retire_folder(t, args.agent, now, sweep, apply=args.apply,
+                          older_than_days=args.older_than_days)
         results.append(r)
     # render
     as_json = args.format == "json"

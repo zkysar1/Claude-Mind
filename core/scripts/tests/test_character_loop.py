@@ -1849,9 +1849,15 @@ def test_the_skill_names_its_scripts_and_has_a_return_protocol():
     assert "Give every record call a 600000 ms Bash timeout." in text
     # 6656 until , which added the kept-line rule (~0.5 KB, one more sentence per refused turn end);
     # 7168 until , which added the consolidate row and the recall and reflect asks (~0.2 KB);
-    # 7424 until , which added the recall verb (~0.4 KB);
-    # 8192 until , which added the reaction allowance (~0.3 KB)
-    assert len(text.encode("utf-8")) < 8192, "the skill is re-delivered whole at every refused turn end"
+    # 7424 until , which added the recall verb (~0.4 KB, the skill at 7727 bytes), or on the lineage without it
+    # until the merge 3347a58786 joined two lineages that were each under it (7420 and 7333 bytes) at 7442, when
+    #  set 7680 (the skill at 7472 bytes);
+    # 7936 from , and it holds where the two lineages met, with the skill at 7836 bytes;
+    # 8192 until , which added the reaction allowance (~0.3 KB, the skill at 8004 bytes), and it holds where
+    # that lineage and the wake-skip sentence (~0.1 KB, the skill at 7836 bytes) were joined, with the skill at 8113 bytes;
+    # 8448 from  (findings M4 and M11), which added the refused state and what a learn's detail allows and took
+    # out the claim that a later reaction replaces a kept one (~0.1 KB net: the skill at 8169 bytes before it, 8284 after)
+    assert len(text.encode("utf-8")) < 8448, "the skill is re-delivered whole at every refused turn end"
 
 
 def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
@@ -1860,6 +1866,23 @@ def test_the_skill_has_an_idle_row_that_cancels_the_wakeup_and_ends_the_turn():
     assert "`ScheduleWakeup`" in row and "`stop: true`" in row and "end the turn" in row
     # --first answers the same line, so iteration 1 names the row too.
     assert '`{"next": "idle"}`' in text.split("## The loop", 1)[0]
+
+
+def test_the_skill_tells_a_wake_arrival_to_skip_iteration_1():
+    text = (REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8")
+    section = text.split("## Iteration 1", 1)[1].split("\n## ", 1)[0]
+    # A wake-up or a stop-hook refusal delivers this body again and nothing else says where to resume, so the
+    # sentence comes before step 1: a model reads it before it starts the steps.
+    before_the_steps = " ".join(section.split("\n1. ", 1)[0].split())
+    assert ("If a wake-up or a stop-hook refusal brought you here rather than /start, "
+            "skip Iteration 1 and run The loop.") in before_the_steps
+    # What it points at is a heading of this file, so the pointer never dangles.
+    assert "\n## The loop" in text
+    # The convention says why: the wake note names no resume point and --first keeps nothing to tell a repeat by.
+    convention = " ".join((REPO / "core" / "config" / "conventions" / "character-loop.md")
+                          .read_text(encoding="utf-8").split())
+    assert "**The wake-skip sentence.**" in convention
+    assert "names no resume point" in convention and "to skip Iteration 1 and run The loop." in convention
 
 
 def test_the_convention_gives_the_idle_row_the_reason_for_agent_state_and_the_residual():
@@ -2224,13 +2247,91 @@ def test_a_plain_done_is_refused_while_the_wait_is_open(mind, body, capsys):
     assert "--body-entry <logId>:<seq>" in row["detail"] and row["detail"].endswith("Nothing was written.")
 
 
-def test_a_plain_done_after_the_wait_closes_with_no_proof_and_says_so(mind, body, capsys, monkeypatch):
+# A plain done once the wait is over is a lapse: the goal is not done (rationale: "Why a lapse is not a close").
+
+def test_a_plain_done_after_the_wait_expires_a_one_shot_goal_and_closes_nothing(mind, body, capsys, monkeypatch):
     monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 30, 0))
     _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT)])
     assert cl.record("g-001-01", "done", "walked there") == 0
-    assert _names(body.seen) == ["aspirations-complete-by.sh", "execution-diary.sh"]
+    write, diary_call = body.seen
+    assert write.name == "aspirations-update-goal.sh"
+    assert write.argv[2:] == ["--source", "world", "g-001-01", "status", "expired"]
+    # not a close: no closer role, so the close counter never sees it
+    assert write.env.get("BODY_ROLE") != cl.CLOSER_ROLE
+    assert json.loads(diary_call.text)["content"] == (
+        "character-record: lapsed, no proof for the aspire sent 2026-11-14T11:55:00 (status expired): walked there")
+    assert _row(capsys) == {"recorded": "lapsed", "goal_id": "g-001-01", "source": "world",
+                            "wrote": "status expired", "diary": True}
+
+
+def test_a_plain_done_after_the_wait_skips_a_recurring_goals_cycle(mind, body, capsys, monkeypatch):
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 30, 0))
+    goal = _goal(recurring=True, interval_hours=4, lastAchievedAt="2026-11-14T07:00:00", body_aspire=SENT)
+    _queue(mind["world"] / "aspirations.jsonl", [goal])
+    assert cl.record("g-001-01", "done", "walked there") == 0
+    mark, defer, diary_call = body.seen
+    # the send is marked first, then the goal waits one interval; lastAchievedAt and the counts are not written
+    assert mark.argv[2:6] == ["--source", "world", "g-001-01", "body_aspire"]
+    assert json.loads(mark.argv[6]) == dict(SENT, lapsed_at="2026-11-14T12:30:00")
+    assert defer.argv[2:] == ["--source", "world", "g-001-01", "deferred_until", "2026-11-14T16:30:00"]
+    assert _names(body.seen) == ["aspirations-update-goal.sh", "aspirations-update-goal.sh", "execution-diary.sh"]
+    assert all(c.env.get("BODY_ROLE") != cl.CLOSER_ROLE for c in (mark, defer))
     row = _row(capsys)
-    assert row["wrote"] == "complete-by, no proof for the aspire sent 2026-11-14T11:55:00" and "proof" not in row
+    assert row["recorded"] == "lapsed"
+    assert row["wrote"] == "body_aspire lapsed_at 2026-11-14T12:30:00, deferred_until 2026-11-14T16:30:00"
+    assert json.loads(diary_call.text)["content"].startswith(
+        "character-record: lapsed, no proof for the aspire sent 2026-11-14T11:55:00 (body_aspire lapsed_at ")
+
+
+def test_a_recurring_goal_whose_interval_no_date_holds_is_deferred_past_every_date(mind, body, monkeypatch):
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 30, 0))
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True, interval_hours=1e300, body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x") == 0
+    assert body.seen[1].argv[5:] == ["deferred_until", "9999-12-31T23:59:59"]
+
+
+def test_a_lapsed_send_holds_nothing_and_shows_no_aspire_in_flight():
+    lapsed = dict(SENT, lapsed_at="2026-11-14T12:30:00")
+    goal = _goal(recurring=True, interval_hours=4, lastAchievedAt="2026-11-14T07:00:00", body_aspire=lapsed)
+    assert cl._unproven_send(goal) is None
+    assert cl.sends_in_flight([("world", goal)], NOW) == []
+    assert "sent" not in cl.goal_view("world", goal)
+    assert cl.due_at(goal, NOW, set(), "world") == datetime(2026, 11, 14, 11, 0, 0)  # the interval alone
+
+
+def test_a_plain_done_on_a_goal_whose_send_lapsed_closes_on_the_minds_word(mind, body, capsys):
+    """The lapse answered that send. A later done with no new send is the no-send case, as before this change."""
+    lapsed = dict(SENT, lapsed_at="2026-11-14T11:58:00")
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True, body_aspire=lapsed)])
+    assert cl.record("g-001-01", "done", "x") == 0
+    assert _names(body.seen) == ["aspirations-complete-by.sh", "execution-diary.sh"]
+    assert _row(capsys)["recorded"] == "done"
+
+
+@pytest.mark.parametrize("status", ["expired", "completed", "skipped"])
+def test_a_done_on_a_one_shot_goal_no_longer_open_sends_nothing(mind, body, capsys, status):
+    """A second done after a lapse would otherwise mark the expired goal completed: the lapse must hold."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=SENT, status=status)])
+    assert cl.record("g-001-01", "done", "x") == cl.RC_NOT_SENT
+    assert body.seen == []
+    row = _row(capsys)
+    assert row["state"] == "not-sent" and f"g-001-01 is {status}, a one-shot goal no longer open" in row["detail"]
+
+
+def test_a_lapse_whose_mark_landed_and_deferral_did_not_names_the_mark(mind, body, capsys, monkeypatch):
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 30, 0))
+    calls = []
+
+    def second_fails(argv, timeout, text=None, env=None, cwd=None):
+        calls.append(argv)
+        return (1, "boom") if len(calls) == 2 else (0, "")
+
+    monkeypatch.setattr(cl, "_run", second_fails)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True, body_aspire=SENT)])
+    assert cl.record("g-001-01", "done", "x") == cl.RC_UNKNOWN
+    detail = _row(capsys)["detail"]
+    assert detail.startswith("the lapse write for g-001-01 exited 1")
+    assert "(body_aspire lapsed_at 2026-11-14T12:30:00 landed before it)" in detail
 
 
 def test_every_done_closes_as_the_character_role_so_the_counter_counts_it(mind, body):
@@ -2358,6 +2459,55 @@ def test_a_truncated_title_proves_the_phrase_it_starts(mind, body):
     body.answer = (_log_answer([dict(ENTRY, title=cut, truncated=True)]), 0)
     _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=dict(SENT, phrase=phrase))])
     assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+
+
+@pytest.mark.parametrize("typed, logged", [
+    ("Walk to the river.", "walk to the river"),  # a capital and a full stop the Mind typed
+    ("walk to the river", "Walk to the river!"),  # the body's title carries them instead
+    ("walk to the river\u2019s edge", "walk to the river's edge"),  # a typographic apostrophe against a plain one
+    ("\uff57\uff41\uff4c\uff4b to the river", "walk to the river"),  # full-width letters, which NFKC folds
+    ("walk to  the river -- now", "walk to the river now"),  # a doubled space and a dash
+], ids=["capital and stop", "marks on the log side", "apostrophe", "full width", "space and dash"])
+def test_a_title_that_differs_only_by_case_or_punctuation_still_proves_the_aspire(mind, body, typed, logged):
+    """ M3: the proof is the body's act for that aspire, not a string match on what was typed."""
+    body.answer = (_log_answer([dict(ENTRY, title=logged)]), 0)
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(body_aspire=dict(SENT, phrase=typed))])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+
+
+def test_a_cited_entry_after_a_lapse_proves_the_aspire_and_clears_the_deferral(mind, body, capsys, monkeypatch):
+    """ M2: a plain done lapsed the send and deferred the goal one interval out. The lapse was the Mind's
+    omission, not the body's act: a done that cites the body log's real entry for that phrase closes on that proof
+    and clears the deferral the lapse wrote."""
+    monkeypatch.setattr(cl, "_now", lambda: datetime(2026, 11, 14, 12, 30, 0))
+    lapsed = dict(SENT, lapsed_at="2026-11-14T12:00:00")
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True, interval_hours=4, body_aspire=lapsed,
+                                                       deferred_until="2026-11-14T16:00:00")])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == 0
+    cleared = [c for c in body.seen if c.name == "aspirations-update-goal.sh" and c.argv[5:] == ["deferred_until", "null"]]
+    assert len(cleared) == 1
+    row = _row(capsys)
+    assert row["recorded"] == "done" and row["proof"] == "rowan-1.a:7" and "deferred_until cleared" in row["wrote"]
+
+
+def test_a_cited_entry_for_another_aspire_after_a_lapse_proves_nothing_and_clears_nothing(mind, body, capsys):
+    body.answer = (_log_answer([dict(ENTRY, title="walk to the sea")]), 0)
+    lapsed = dict(SENT, lapsed_at="2026-11-14T12:00:00")
+    _queue(mind["world"] / "aspirations.jsonl", [_goal(recurring=True, interval_hours=4, body_aspire=lapsed,
+                                                       deferred_until="2026-11-14T16:00:00")])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    assert not [c for c in body.seen if c.name == "aspirations-update-goal.sh"]
+    assert "is titled 'walk to the sea'" in _refused(capsys)
+
+
+def test_a_done_with_no_send_does_not_advise_a_sent_record_that_would_lapse_it(mind, body, capsys):
+    """ M1: the refusal told the Mind to record sent after the act, and an entry older than that send is
+    refused, so the advice led to a lapse. It names the way that closes: a done with no --body-entry."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal()])
+    assert cl.record("g-001-01", "done", "x", body_entry="rowan-1.a:7") == cl.RC_NO_PROOF
+    detail = _refused(capsys)
+    assert "Do not record sent now" in detail and "record done with no --body-entry" in detail
+    assert "after an aspire, record sent" not in detail
 
 
 def _refused(capsys):
@@ -2699,13 +2849,27 @@ def test_what_the_mind_did_before_it_was_asked_does_not_count_again(busy, capsys
     assert _decide(capsys)[1]["next"] == "learn"
 
 
-def test_a_new_run_asks_by_its_own_clock(busy, capsys):
-    """The state file outlives a run. A Mind asked five minutes ago, then stopped and started, is asked ten minutes
-    into the new run, and the journal record of the old run is not carried into it."""
+def test_a_new_run_asks_by_its_own_clock(busy, capsys, monkeypatch):
+    """The state file outlives a run, and a run start that moves is not a Mind that was never asked ( M10):
+    a Mind asked five minutes ago is asked again LEARN_EVERY_MINUTES after that ask, not at once, and the journal
+    record of the old run is not carried into the new one."""
     (busy["agent"] / "session" / cl.LEARN_STATE).write_text(json.dumps(
         {"run": "2026-11-14T08:00:00", "offered_at": "2026-11-14T11:55:00", "journal_session": 4}), encoding="utf-8")
+    assert _decide(capsys)[1]["next"] == "wait"  # the ask at 11:55 stands, though this run began at 11:30
+    monkeypatch.setattr(cl, "_now", lambda: NOW + timedelta(minutes=cl.LEARN_EVERY_MINUTES - 5))  # 12:15
+    assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:55:00"})
+    assert _asked(busy) == {"run": "2026-11-14T11:30:00", "offered_at": "2026-11-14T12:15:00"}
+
+
+def test_a_mid_run_rewrite_of_agent_state_does_not_hide_what_came_before_it(mind, no_wait, capsys):
+    """ M10: a rewrite of agent-state in the middle of a run moves the run start. What the Mind did after the
+    last ask and before that rewrite still counts, and the wait runs from the ask, not from the rewrite."""
+    _began(mind, minutes=10)  # agent-state was rewritten at 11:50
+    _did(mind, 20)  # the Mind acted at 11:40: after the ask at 11:30, before the rewrite
+    (mind["agent"] / "session" / cl.LEARN_STATE).write_text(json.dumps(
+        {"run": "2026-11-14T11:00:00", "offered_at": "2026-11-14T11:30:00"}), encoding="utf-8")
     assert _decide(capsys, peek=False) == (0, {"next": "learn", "since": "2026-11-14T11:30:00"})
-    assert _asked(busy) == {"run": "2026-11-14T11:30:00", "offered_at": "2026-11-14T12:00:00"}
+    assert _asked(mind) == {"run": "2026-11-14T11:50:00", "offered_at": "2026-11-14T12:00:00"}
 
 
 def test_the_line_is_asked_for_ahead_of_a_due_goal_which_the_next_call_hands_out(busy, capsys):
@@ -3096,6 +3260,25 @@ def test_a_line_neither_writer_could_start_on_is_not_sent(mind, keep, capsys):
     assert DIARY not in [c.name for c in keep.seen]
 
 
+@pytest.mark.parametrize("answers, rc, again", [
+    ({BANK: OSError("no bash"), JOURNAL: OSError("no bash")}, 3, True),
+    ({BANK: (1, "daemon not reachable"), JOURNAL: (1, "daemon not reachable")}, 5, True),
+    ({BANK: (1, "boom")}, 5, True),
+    ({BANK: OSError("no bash")}, 5, True),
+    ({JOURNAL: (1, "boom")}, 5, False),
+], ids=["nothing was sent", "neither half reported success", "only the journal landed",
+        "the bank write could not start", "the bank half landed"])
+def test_a_learn_the_bank_has_not_confirmed_may_be_run_once_more_and_one_it_has_may_not(mind, keep, capsys, answers,
+                                                                                        rc, again):
+    """Finding M11 (): the rule that stops a goal's record being sent twice was applied to a kept line, so a
+    line lost to a daemon that did not answer stayed lost. A second copy of a held line is not written (the test of
+    the Mind's own line sent a second time), so a learn the reasoning bank has not confirmed may be run once more, and
+    says so. The lesson lives in the bank: with that half kept, a missing journal entry is not worth a second run."""
+    keep.answers.update(answers)
+    assert cl.learn(LINE, not_an_act=True) == rc
+    assert (cl.LEARN_ONCE_MORE in _row(capsys)["detail"]) is again
+
+
 @pytest.mark.parametrize("answer, why", [((1, "no agent"), "exited 1: no agent"), (OSError("no bash"), "no bash")],
                          ids=["the diary fails", "the diary cannot start"])
 def test_a_kept_line_whose_diary_line_is_missing_says_so(mind, keep, capsys, answer, why):
@@ -3107,15 +3290,124 @@ def test_a_kept_line_whose_diary_line_is_missing_says_so(mind, keep, capsys, ans
                    "diary": False}
 
 
-@pytest.mark.parametrize("said, wrote", [
-    ('{"error": "near_duplicate", "nearest_id": "rb-3"}', "reasoning bank (already kept as rb-3), journal"),
-    ('HTTP 409\n{"error":"near_duplicate"}', "reasoning bank (already kept), journal"),
-])
-def test_a_line_the_bank_already_holds_is_kept_already_and_still_goes_in_the_journal(mind, keep, capsys, said, wrote):
-    keep.answers[BANK] = (1, said)
+# a line the bank refuses as a near duplicate: kept already only when the record it names is this line (, M4)
+
+OTHERS = "the miller opens the mill when someone knocks"
+
+
+def _refusal(near="rb-3", similarity=0.8, existing=None):
+    """What reasoning-bank-add.sh prints when the bank refuses a line as a near duplicate, on exit 1: the daemon's
+    409 body (mind_api/src/endpoints/store.py, _near_dup_refusal_response)."""
+    body = {"error": "near_duplicate", "nearest_id": near, "similarity": similarity, "refuse_threshold": 0.75,
+            "existing": existing, "detail": "REFUSED: this record scores too close to one the bank holds"}
+    return 1, json.dumps({k: v for k, v in body.items() if v is not None})
+
+
+def test_the_minds_own_line_sent_a_second_time_is_kept_already_and_still_goes_in_the_journal(mind, keep, capsys):
+    """The record the bank names is this Mind's own kept line with the same words: a second copy, or a write that
+    landed and was sent twice (guard-6981). That is not a failure, and the journal says it happened again."""
+    _bank(mind, {"id": "rb-3", "title": LINE, "created": "2026-11-10"})
+    keep.answers[BANK] = _refusal(similarity=1.0, existing=LINE)
     assert cl.learn(LINE, not_an_act=True) == 0
-    assert _row(capsys) == {"recorded": "learn", "wrote": wrote, "diary": True}
+    assert _row(capsys) == {"recorded": "learn", "wrote": "reasoning bank (already kept as rb-3), journal",
+                            "diary": True}
     assert [c.name for c in keep.seen] == [BANK, JOURNAL, DIARY]
+
+
+NOT_YOURS = f'against rb-3 ("{OTHERS}"), which is not one of your kept lines'
+
+
+@pytest.mark.parametrize("held, says", [
+    ([], f'against rb-3 ("{OTHERS}"), which is outside the part of the bank the loop reads, so it is never handed'),
+    ([{"id": "rb-3", "title": OTHERS, "encoded_by": "birch"}], NOT_YOURS),
+    ([{"id": "rb-3", "title": OTHERS, "tags": ["lesson"]}], NOT_YOURS),
+    ([{"id": "rb-3", "title": OTHERS, "status": "retired"}], NOT_YOURS),
+    ([{"id": "rb-3", "title": OTHERS}], f'against your kept line rb-3 ("{OTHERS}")'),
+], ids=["a record the bank's newest end does not hold", "another agent's kept line", "a record that is no kept line",
+        "a kept line the Mind retired", "the Mind's own line in other words"])
+def test_a_line_the_bank_refuses_as_too_like_another_record_is_refused_and_not_kept(mind, keep, capsys, held, says):
+    """The bank refuses a line 0.75 or more like ANY active record. Only the Mind's own copy of the same line makes
+    that "already kept": any other record leaves the line out of the bank, and the row says so and names it. It used
+    to read "already kept", exit 0, with a diary line, for a lesson that was stored nowhere."""
+    _bank(mind, *held)
+    keep.answers[BANK] = _refusal(existing=OTHERS)
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_REFUSED
+    row = _row(capsys)
+    assert set(row) == {"recorded", "state", "wrote", "detail"}
+    assert (row["recorded"], row["state"], row["wrote"]) == (False, "refused", "journal")
+    assert "it scores 0.80 " + says in row["detail"] and "The line is NOT kept" in row["detail"]
+    assert [c.name for c in keep.seen] == [BANK, JOURNAL]  # a line that is not kept gets no diary line
+    assert [k[1] for k in cl._kept_records()] == [h["title"] for h in held if set(h) == {"id", "title"}]
+
+
+def test_a_measured_line_refused_for_its_unmeasured_copy_is_refused_and_told_the_copy_cites_no_entry(
+        mind, keep, capsys, monkeypatch):
+    """The commonest way a lesson was lost (finding M4, scenario 1): the words were kept with --not-an-act before the
+    proof came in, and the measured line scores 0.80 against them. Only a line whose record carries its entry can be
+    kept for good, so "already kept" hid a lesson that could never be."""
+    _entry_read(monkeypatch, ENTRY)
+    _bank(mind, {"id": "rb-3", "title": LINE, "created": "2026-11-10"})
+    keep.answers[BANK] = _refusal(existing=LINE)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7") == cl.RC_REFUSED
+    row = _row(capsys)
+    assert row["state"] == "refused"
+    assert f'your kept line rb-3 ("{LINE}"), which cites no body-log entry' in row["detail"]
+    assert "The measured line is NOT kept" in row["detail"] and "with the same --body-entry" in row["detail"]
+    assert cl._kept_records(measured=True) == []
+
+
+def test_a_measured_line_sent_again_with_the_same_entry_is_kept_already(mind, keep, capsys, monkeypatch):
+    _entry_read(monkeypatch, ENTRY)
+    _learned(mind, keep, "rb-3", "2026-11-10", LINE, body_entry="rowan-1.a:7")
+    capsys.readouterr()
+    keep.answers[BANK] = _refusal(similarity=1.0)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7") == 0
+    assert _row(capsys)["wrote"] == "reasoning bank (already kept as rb-3), journal"
+
+
+@pytest.mark.parametrize("first, wrote", [
+    ({}, "reasoning bank (already kept as rb-3, without this reaction: a kept line is never changed), journal"),
+    ({"reaction": REACT}, "reasoning bank (already kept as rb-3), journal"),
+], ids=["a reaction that came after the line was kept", "the reaction the line was kept with"])
+def test_a_kept_line_sent_again_with_a_reaction_says_whether_the_reaction_is_on_it(mind, keep, capsys, monkeypatch,
+                                                                                   first, wrote):
+    """Finding M4, scenario 3: nothing replaces a kept line, so a reaction cited after the line was kept is stored
+    nowhere. The line is kept, and the row says the reaction is not on it."""
+    _entry_read(monkeypatch, ENTRY)
+    _learned(mind, keep, "rb-3", "2026-11-10", LINE, body_entry="rowan-1.a:7", **first)
+    capsys.readouterr()
+    keep.answers[BANK] = _refusal(similarity=1.0)
+    assert cl.learn(LINE, body_entry="rowan-1.a:7", reaction=REACT) == 0
+    assert _row(capsys)["wrote"] == wrote
+
+
+def test_a_refusal_that_names_no_record_is_refused(mind, keep, capsys):
+    keep.answers[BANK] = (1, 'HTTP 409\n{"error":"near_duplicate"}')
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_REFUSED
+    row = _row(capsys)
+    assert row["state"] == "refused" and "named no record" in row["detail"] and "The line is NOT kept" in row["detail"]
+
+
+def test_a_refusal_whose_record_cannot_be_looked_up_is_unknown_and_called_neither_kept_nor_refused(mind, keep, capsys,
+                                                                                                    monkeypatch):
+    """The bank refused the line and the Mind's kept lines cannot be read, so the loop cannot tell its own copy from
+    another record. It says the outcome is not known: "already kept" and "NOT kept" would each be a guess."""
+    def unreadable(measured=False):
+        raise PermissionError("reasoning-bank.jsonl")
+    monkeypatch.setattr(cl, "_kept_records", unreadable)
+    keep.answers[BANK] = _refusal(existing=OTHERS)
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert (row["state"], row["wrote"]) == ("unknown", "journal")
+    assert "may or may not be kept" in row["detail"] and "NOT kept" not in row["detail"]
+    assert cl.LEARN_ONCE_MORE in row["detail"]  # the bank has not confirmed the line: a second run may read it
+
+
+def test_a_refused_line_whose_journal_entry_failed_too_names_both(mind, keep, capsys):
+    keep.answers.update({BANK: _refusal(existing=OTHERS), JOURNAL: (1, "boom")})
+    assert cl.learn(LINE, not_an_act=True) == cl.RC_REFUSED
+    row = _row(capsys)
+    assert row["wrote"] == "" and "The line is NOT kept" in row["detail"] and "the journal write exited 1" in row["detail"]
 
 
 @pytest.mark.parametrize("argv", [["learn"], ["learn", "--"], ["learn", "--", ""], ["learn", "--", " \n\t"]], ids=repr)
@@ -3320,8 +3612,11 @@ def test_the_keep_step_reads_its_writers_in_their_own_words():
     assert f'echo "{cl.JOURNAL_OK}: goal=' in journal and cl.JOURNAL_INDEX_MISSED in journal
     store = (REPO / "mind_api" / "src" / "endpoints" / "store.py").read_text(encoding="utf-8")
     assert '"error": "near_duplicate"' in store and '"nearest_id": near_id' in store
-    refusal = json.dumps({"error": "near_duplicate", "nearest_id": "rb-3"})
+    assert '"similarity": verdict["similarity"]' in store and '"existing": verdict["nearest_text"]' in store
+    refusal = json.dumps({"error": "near_duplicate", "nearest_id": "rb-3", "similarity": 0.8, "existing": 'a "mill"'})
     assert cl.NEAR_DUPLICATE_RE.search(refusal) and cl.NEAREST_ID_RE.search(refusal).group(1) == "rb-3"
+    assert cl.NEAR_SIMILARITY_RE.search(refusal).group(1) == "0.8"
+    assert json.loads(cl.NEAR_EXISTING_RE.search(refusal).group(1)) == 'a "mill"'
     assert f'"content":"{cl.ERROR_DIARY_PREFIX}%s"' in NEXT_SH.read_text(encoding="utf-8")
 
 
@@ -3630,16 +3925,73 @@ def test_promote_that_cannot_write_the_node_says_unknown(mind, capsys, monkeypat
     assert row["state"] == "unknown" and "parent locked" in row["detail"]
 
 
+# a lesson whose promote did not land was not passed over: a later run offers it again (, M5)
+
+def _next_run(mind):
+    state = mind["agent"] / "session" / "agent-state"
+    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 3600))
+
+
+def test_a_lesson_whose_promote_did_not_land_is_offered_again_on_a_later_run(mind, capsys, monkeypatch):
+    """The offer is stamped before it is handed out, so a promote that then failed used to spend it: no later run
+    offered the lesson, though the Mind had chosen it. The run it failed in still asks only once."""
+    _tree(mind, execution={"parent": "root"})
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"})
+    assert [line["id"] for line in _decide(capsys, peek=False)[1]["lines"]] == ["rb-1"]
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None: (1, "parent locked"))
+    assert cl.promote(["rb-1"]) == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert row["promoted"] == [] and "rb-1 will be offered again on a later run" in row["detail"]
+    assert _decide(capsys)[1]["next"] == "wait"
+    _next_run(mind)
+    assert [line["id"] for line in _decide(capsys)[1]["lines"]] == ["rb-1"]
+
+
+def test_a_promote_that_could_not_read_the_tree_leaves_the_lesson_to_be_offered_again(mind, capsys):
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"})
+    assert _decide(capsys, peek=False)[1]["next"] == "consolidate"
+    _tree(mind).write_text("nodes: [", encoding="utf-8")
+    assert cl.promote(["rb-1"]) == cl.RC_NOT_SENT
+    assert "rb-1 will be offered again on a later run" in _row(capsys)["detail"]
+    _tree(mind, execution={"parent": "root"})
+    _next_run(mind)
+    assert [line["id"] for line in _decide(capsys)[1]["lines"]] == ["rb-1"]
+
+
+def test_a_promote_that_lands_one_lesson_and_not_the_next_offers_only_the_next_again(mind, tree_writes, capsys,
+                                                                                     monkeypatch):
+    ford = "the ford floods at dusk [rowan-2.a:4]"
+    _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10", "body_entry": "rowan-1.a:7"},
+          {"id": "rb-2", "title": ford, "created": "2026-11-11", "body_entry": "rowan-2.a:4"})
+    assert [line["id"] for line in _decide(capsys, peek=False)[1]["lines"]] == ["rb-2", "rb-1"]
+    landed = cl._run
+    monkeypatch.setattr(cl, "_run", lambda argv, timeout, text=None, env=None, cwd=None:
+                        (1, "parent locked") if "lesson-rb-2" in argv else landed(argv, timeout, text, env, cwd))
+    assert cl.promote(["rb-1", "rb-2"]) == cl.RC_UNKNOWN
+    row = _row(capsys)
+    assert [p["id"] for p in row["promoted"]] == ["rb-1"] and "rb-2 will be offered again" in row["detail"]
+    _next_run(mind)
+    assert [line["id"] for line in _decide(capsys)[1]["lines"]] == ["rb-2"]
+
+
+def test_the_skill_and_the_convention_say_what_a_refused_line_is_and_when_a_learn_may_run_again():
+    skill = " ".join((REPO / ".claude" / "skills" / "character-loop" / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "`refused` (" in skill and "NOT kept" in skill and "After a `--learn`, do what `detail` allows" in skill
+    assert "a later reaction replaces it" not in skill  # nothing replaces a kept line (finding M4, scenario 3)
+    text = " ".join((REPO / "core" / "config" / "conventions" / "character-loop.md").read_text(encoding="utf-8").split())
+    assert "7 (`refused`)" in text and "may be run once more" in text and "offered again on a later run" in text
+
+
 def test_the_goal_row_recalls_a_lesson_from_the_tree_once(mind, capsys):
     """Tree knowledge that fits comes back with the kept lines: a lesson both kept and in the tree shows once, named
-    by its node, and a node outside the lessons branch is not recalled."""
+    by its node, and a node outside the lessons branch that does not fit the goal is not recalled."""
     _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="opens the mill sluice")])
     _bank(mind, {"id": "rb-1", "title": CITED, "created": "2026-11-10"})
     frost = "the sluice sticks in frost [rowan-0.a:3]"
     _tree(mind, **{"lived-lessons": {"parent": "execution"},
                    "lesson-rb-1": {"parent": "lived-lessons", "summary": CITED},
                    "lesson-rb-0": {"parent": "lived-lessons", "summary": frost, "last_updated": "2026-11-01"},
-                   "elsewhere": {"parent": "execution", "summary": "opens the mill sluice"}})
+                   "elsewhere": {"parent": "execution", "summary": "the bridge stood at the east ford"}})
     rc, doc = _decide(capsys)
     assert rc == 0
     assert [(r["line"], r.get("node"), r["score"]) for r in doc["recall"]] == [
@@ -3653,7 +4005,7 @@ def test_a_tree_that_cannot_be_read_still_recalls_the_kept_lines(mind, capsys):
     assert cl.decide(True) == 0
     out = capsys.readouterr()
     assert [r["line"] for r in json.loads(out.out.strip().splitlines()[-1])["recall"]] == [CITED]
-    assert "the lessons in the tree could not be read" in out.err
+    assert "the tree could not be read" in out.err
 
 
 def test_the_skill_and_the_convention_give_the_consolidate_row():
@@ -4031,7 +4383,8 @@ BAD_FRAMES = {
     "not utf-8": (lambda path: path.write_bytes(b"\xff\xfe\x00\x80 not utf-8"),
                   "it could not be read (UnicodeDecodeError)"),
     "nested too deep": (_stage_text("[" * 100000 + "]" * 100000), "it could not be read (RecursionError)"),
-    "a directory": (lambda path: path.mkdir(), "it could not be read (IsADirectoryError)"),
+    "a directory": (lambda path: path.mkdir(),
+                    "it could not be read (%s)" % ("PermissionError" if os.name == "nt" else "IsADirectoryError")),
     "a list": (_stage_text(json.dumps(["the", "pump", "jams"])), NOT_THIS_VERSION),
     "no version": (_stage_text(json.dumps({"observation": {"x": "the pump jams"}})), NOT_THIS_VERSION),
     "another version": (_stage_text(json.dumps({"envelopeVersion": cl.DELIVERED_ENVELOPE_VERSION + 1,
@@ -4199,8 +4552,8 @@ def test_a_goal_row_leaves_one_diary_row_with_what_it_pushed_held_and_cost(mind,
     assert added > 0
     assert _points(point) == [{
         "v": 1, "kind": "goal", "turn": 1, "goal_id": "g-001-01", "push_on": True, "pushed": ["rb-1"],
-        "called": [], "store_has": ["rb-1"], "bytes_added": added, "last_compaction_turn": None,
-        "consolidate_turn": None, "run": "2026-11-14T11:55:00"}]
+        "called": [], "calls_lost": False, "store_has": ["rb-1"], "bytes_added": added,
+        "last_compaction_turn": None, "consolidate_turn": None, "run": "2026-11-14T11:55:00"}]
     assert [e["entry_type"] for e in point] == ["observation"]
 
 
@@ -4251,7 +4604,7 @@ def test_a_wake_row_leaves_a_wake_diary_row_with_the_ids_of_the_lines_that_fit_w
     added = len(json.dumps(doc, ensure_ascii=False).encode()) - len(json.dumps(bare, ensure_ascii=False).encode())
     assert _points(point) == [{
         "v": 1, "kind": "wake", "turn": 1, "goal_id": None, "push_on": True, "pushed": ["rb-4", "rb-2"],
-        "called": [], "store_has": ["rb-4", "rb-3", "rb-2", "rb-1"], "bytes_added": added,
+        "called": [], "calls_lost": False, "store_has": ["rb-4", "rb-3", "rb-2", "rb-1"], "bytes_added": added,
         "last_compaction_turn": None, "consolidate_turn": None, "run": "2026-11-14T11:55:00"}]
 
 
@@ -4296,7 +4649,7 @@ def test_the_row_names_a_lesson_kept_for_good_by_its_reasoning_bank_id(mind, poi
     _tree(mind, **{"lived-lessons": {"parent": "execution"},
                    "lesson-rb-1": {"parent": "lived-lessons", "summary": CITED},
                    "lesson-rb-0": {"parent": "lived-lessons", "summary": frost, "last_updated": "2026-11-01"},
-                   "elsewhere": {"parent": "execution", "summary": "opens the mill sluice"}})
+                   "elsewhere": {"parent": "execution", "summary": "the bridge stood at the east ford"}})
     _began(mind, minutes=5)
     assert [r["line"] for r in _decide(capsys, peek=False)[1]["recall"]] == [CITED, frost]
     row = _points(point)[0]
@@ -4531,8 +4884,8 @@ def test_the_convention_and_the_rationale_give_the_decision_point_row_its_shape_
     assert "**The decision-point row.**" in text
     for needle in (cl.POINT_DIARY_PREFIX.strip(), cl.TURN_STATE, cl.COMPACTION_LOG, "recall-row-reader.py"):
         assert needle in text, needle
-    for key in ("v", "kind", "turn", "goal_id", "push_on", "pushed", "called", "store_has", "bytes_added",
-                "last_compaction_turn", "consolidate_turn", "run", "note"):
+    for key in ("v", "kind", "turn", "goal_id", "push_on", "pushed", "called", "calls_lost", "store_has",
+                "bytes_added", "last_compaction_turn", "consolidate_turn", "run", "note"):
         assert f"| `{key}` |" in text, key
     rationale = (REPO / "core" / "config" / "rationale" / "character-loop.md").read_text(encoding="utf-8")
     heading = re.search(r'rationale: "(Why every goal and wake row leaves a diary row[^"]*)"',
@@ -4676,6 +5029,48 @@ def test_the_next_row_lists_each_call_once_at_the_turn_it_was_made(mind, point, 
     assert _kept_calls(mind) == {"run": rows[0]["run"], "calls": []}
 
 
+def test_a_call_made_after_a_compaction_is_kept_at_the_turn_the_next_row_counts_it_at(mind, point, capsys):
+    """ (case X2 of ). The PreCompact hook logs a compaction when it happens and only the next row
+    counts it, a turn ahead of itself. A call made between the two is kept at that turn, the one the transcript's
+    counter gives the step the Mind made it in, so a reader that matches a call to the turn its answer was delivered at
+    finds it. Kept at the counter as the last row left it, one turn early, it matched nothing."""
+    _pumped(mind)
+    _began(mind, minutes=30)
+    _decide(capsys, peek=False)  # turn 1
+    _recalled(capsys, "pump", "glade")  # before the compaction: made at turn 1
+    _compacted(mind, 10)  # logged by the hook; no row has counted it yet
+    _recalled(capsys, "letter")  # after it, before the next row: made at the turn the compaction takes, 2
+    assert [c["turn"] for c in _kept_calls(mind)["calls"]] == [1, 2]
+    assert (_turns(mind)["turn"], _turns(mind)["compactions"]) == (1, 0)  # a lookup counts nothing itself
+    _decide(capsys, peek=False)  # the compaction takes turn 2, this row takes turn 3 and lists both calls
+    row = _points(point)[1]
+    assert (row["turn"], row["last_compaction_turn"]) == (3, 2)
+    assert [(c["query"], c["turn"]) for c in row["called"]] == [("pump glade", 1), ("letter", 2)]
+
+
+def test_a_compaction_a_row_has_counted_is_not_counted_again_for_the_next_call(mind, point, capsys):
+    _pumped(mind)
+    _began(mind, minutes=30)
+    _decide(capsys, peek=False)  # turn 1
+    _compacted(mind, 10, n=2)  # two logged, none counted: they are turns 2 and 3
+    _recalled(capsys, "pump")  # made at turn 3
+    _decide(capsys, peek=False)  # counts both compactions, then takes turn 4 for itself
+    _recalled(capsys, "glade")  # the row counted both: made at turn 4, and no later than that
+    _decide(capsys, peek=False)  # turn 5
+    rows = _points(point)
+    assert [(r["turn"], [c["turn"] for c in r["called"]]) for r in rows] == [(1, []), (4, [3]), (5, [4])]
+    assert _turns(mind)["compactions"] == 2
+
+
+def test_a_compaction_before_the_run_began_does_not_move_the_turn_a_call_is_kept_at(mind, point, capsys):
+    _pumped(mind)
+    _compacted(mind, 60)
+    _began(mind, minutes=30)
+    _decide(capsys, peek=False)
+    _recalled(capsys, "pump")
+    assert [c["turn"] for c in _kept_calls(mind)["calls"]] == [1] and _turns(mind)["compactions"] == 0
+
+
 def test_a_row_that_did_not_land_leaves_its_calls_for_the_next_row(mind, point, capsys, monkeypatch):
     _pumped(mind)
     _began(mind, minutes=5)
@@ -4728,8 +5123,9 @@ def test_calls_of_another_run_are_never_listed_and_the_new_run_keeps_its_own_fil
         "hit-a-number", "turn-a-boolean", "cost-negative", "cost-a-string"])
 def test_calls_that_cannot_be_read_as_calls_make_one_row_say_unknown_and_the_state_starts_over(
         mind, point, capsys, damage):
-    """Neither a none nor a count: the row says unknown and why, the state starts over empty, and the row after it
-    lists what comes next. A call the row's parser would refuse is never copied into a row."""
+    """Neither a none nor a count: the row says unknown and why — and its `calls_lost` field says it is lost ()
+    — the state starts over empty, and the row after it lists what comes next. A call the row's parser would refuse is
+    never copied into a row."""
     _pumped(mind)
     _began(mind, minutes=5)
     (mind["agent"] / "session" / cl.RECALL_CALLS_STATE).write_text(damage.replace("RUN", _run_key(mind)),
@@ -4738,8 +5134,31 @@ def test_calls_that_cannot_be_read_as_calls_make_one_row_say_unknown_and_the_sta
     _decide(capsys, peek=False)
     first, second = _points(point)
     assert first["called"] == cl.CALLED_UNKNOWN and first["note"] == cl.CALLS_UNREADABLE
+    assert first[cl.CALLS_LOST_KEY] is True and second[cl.CALLS_LOST_KEY] is False
     assert second["called"] == [] and "note" not in second
     assert _kept_calls(mind) == {"run": first["run"], "calls": []}
+
+
+def test_a_lost_call_names_itself_in_the_rows_field_across_a_logged_compaction(mind, point, capsys):
+    """: the field, driven by the real recall verb across a logged compaction. Two calls are kept at turns 1
+    and 2 as the hook's compaction takes the middle turn; the state file then cannot be read, so the row the next
+    decision hands out names the loss by its field (`calls_lost` true, `called` unknown) while the compaction it has
+    counted is the row's own; the rows either side carry the field false. The note still says why (CALLS_UNREADABLE);
+    the field says it is lost, so a reader needs no note-text rule (world/scripts/use_diary_row.py)."""
+    _pumped(mind)
+    _began(mind, minutes=30)
+    _decide(capsys, peek=False)  # turn 1
+    _recalled(capsys, "pump", "glade")  # kept at turn 1
+    _compacted(mind, 10)  # logged by the hook; no row has counted it yet
+    _recalled(capsys, "letter")  # kept at turn 2, the turn the compaction takes
+    path = mind["agent"] / "session" / cl.RECALL_CALLS_STATE
+    path.write_text("{not json", encoding="utf-8")  # the calls are lost: the state cannot be read
+    _decide(capsys, peek=False)  # the compaction takes turn 2, this row takes turn 3 and says the calls are lost
+    first, second = _points(point)
+    assert (first[cl.CALLS_LOST_KEY], first["turn"], first["called"]) == (False, 1, [])
+    assert (second[cl.CALLS_LOST_KEY], second["turn"], second["last_compaction_turn"]) == (True, 3, 2)
+    assert second["called"] == cl.CALLED_UNKNOWN and second["note"] == cl.CALLS_UNREADABLE
+    assert _kept_calls(mind) == {"run": first["run"], "calls": []}  # the unreadable state starts over
 
 
 def test_the_note_for_calls_that_could_not_be_read_follows_the_notes_the_row_already_has(mind, point, capsys):
@@ -4748,7 +5167,9 @@ def test_the_note_for_calls_that_could_not_be_read_follows_the_notes_the_row_alr
     _began(mind, minutes=5)
     (mind["agent"] / "session" / cl.RECALL_CALLS_STATE).write_text("{not json", encoding="utf-8")
     _decide(capsys, peek=False)
-    assert _points(point)[0]["note"] == "recall_push 'of' is not on or off; " + cl.CALLS_UNREADABLE
+    row = _points(point)[0]
+    assert row["note"] == "recall_push 'of' is not on or off; " + cl.CALLS_UNREADABLE
+    assert row[cl.CALLS_LOST_KEY] is True  # the field, not only the note, names the loss ()
 
 
 def test_a_call_made_while_earlier_calls_cannot_be_read_is_not_written_over_them(mind, point, capsys):
@@ -4954,3 +5375,365 @@ def test_the_convention_and_the_rationale_give_the_minds_own_recall_its_shape_it
                         (SCRIPT_DIR / "character-loop.py").read_text(encoding="utf-8")).group(1)
     assert f"\n## {heading}\n" in rationale
     assert "does not exist yet" not in rationale
+
+
+# --- the wider recall: tree knowledge, guardrails and conventions () -------------------------------------
+# A row and the Mind's own lookup read what the Mind's world holds besides its kept lines and lessons: the tree nodes that
+# are neither lessons nor routing nodes, its guardrails and its conventions, scored by the same overlap. The words are
+# made up (a pump, a glade, a sluice): no line below is a rule of any real world.
+
+WIDER_GOAL = "Water the glade pump before the next leg"
+CISTERN = "the glade pump draws from the east cistern"
+SLUICE_RULE = "never open the sluice while the glade pump is dry"
+CISTERN_ENTRY = {"at": "2026-11-03", "line": CISTERN, "world": None, "score": 2, "node": "cistern"}
+SLUICE_ENTRY = {"at": "2026-03-26", "line": SLUICE_RULE, "world": None, "score": 2, "guardrail": "guard-1"}
+ROUNDS = "# Pump rounds\n\nWalk the glade pump before every leg.\n"
+CONVENTION_EPOCH = 1_700_000_000  # the second every convention below was last changed at
+
+
+def _guardrails(mind, *records):
+    """The Mind's guardrails in the order given, active unless a record says otherwise (guardrails.jsonl, one record a
+    line, as guardrails-add.sh keeps them)."""
+    with (mind["world"] / "guardrails.jsonl").open("a", encoding="utf-8") as fh:
+        for record in records:
+            fh.write(json.dumps({"status": "active", "created": "2026-03-26", **record}) + "\n")
+
+
+def _convention(mind, name, text):
+    """One file of the Mind's conventions directory, last changed at CONVENTION_EPOCH."""
+    path = mind["world"] / "conventions" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, (CONVENTION_EPOCH, CONVENTION_EPOCH))
+    return path
+
+
+def _wide_world(mind):
+    """A due goal, and a world that holds besides it one guardrail and one tree node that fit it and one of each that do
+    not, and two routing nodes whose summaries WOULD fit."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    _guardrails(mind, {"id": "guard-1", "rule": SLUICE_RULE}, {"id": "guard-2", "rule": "carry a lantern after dusk"})
+    _tree(mind, root={"parent": None, "depth": 0, "summary": "the routing index of the glade pump"},
+          execution={"parent": "root", "depth": 1, "summary": "what to do at the glade pump"},
+          cistern={"parent": "execution", "depth": 2, "summary": CISTERN, "last_updated": "2026-11-03"},
+          ford={"parent": "execution", "depth": 2, "summary": "the bridge stood at the east ford"})
+
+
+def test_the_goal_row_recalls_the_guardrail_and_the_tree_node_that_fit_and_none_that_do_not(mind, capsys):
+    """ outcome 2: the guardrail and the node that share words with the goal come back, newest first on a tie and
+    each naming its source; the ones that share none, and the routing nodes that would fit, stay out."""
+    _wide_world(mind)
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    assert doc["recall"] == [CISTERN_ENTRY, SLUICE_ENTRY]
+
+
+def test_the_verb_answers_with_the_entries_a_row_carries_for_the_same_words(mind, capsys):
+    """One scorer over one set of candidates (rb-512): the row and the Mind's own lookup answer alike, and the call is
+    kept with the ids it found."""
+    _wide_world(mind)
+    row = _decide(capsys)[1]["recall"]
+    _began(mind, minutes=5)
+    rc, doc = _recalled(capsys, *WIDER_GOAL.split(), "g-001-01")
+    assert rc == 0 and doc == {"recall": row}
+    assert _kept_calls(mind)["calls"][0]["hit_ids"] == ["cistern", "guard-1"]
+
+
+def test_a_convention_is_recalled_by_its_heading_and_its_first_paragraph_and_named_by_its_file(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    _convention(mind, "pump-rounds.md", "---\nname: rounds\n---\n\n" + ROUNDS + "\nA second paragraph.\n")
+    _convention(mind, "weather.md", "# Weather\n\nThe frost comes at dawn.\n")
+    assert _decide(capsys)[1]["recall"] == [{
+        "at": datetime.fromtimestamp(CONVENTION_EPOCH).strftime("%Y-%m-%d"),
+        "line": "Pump rounds: Walk the glade pump before every leg.", "world": None, "score": 4,
+        "convention": "pump-rounds.md"}]
+
+
+@pytest.mark.parametrize("head, want", [
+    (ROUNDS, "Pump rounds: Walk the glade pump before every leg."),
+    ("---\nname: rounds\n---\n# Pump rounds\nWalk the glade pump.\n", "Pump rounds: Walk the glade pump."),
+    ("---\nname: rounds\nnever closes\n", ""),  # the head ended inside the front matter
+    ("# Pump rounds\n\n## Second heading\n\nWalk the glade pump.\n", "Pump rounds: Walk the glade pump."),
+    ("# Only a heading\n", "Only a heading"),
+    ("Walk the glade pump.\nAnd then rest.\n", "Walk the glade pump. And then rest."),
+    ("# Pump rounds\n\nWalk the glade pump\nbefore every leg.\n\nA second paragraph.\n",
+     "Pump rounds: Walk the glade pump before every leg."),  # a hard-wrapped paragraph reads whole, and only the first
+    ("# Pump rounds\nWalk the glade pump.\n## Next\nOther prose.\n", "Pump rounds: Walk the glade pump."),
+    ("", ""),
+    ("# " + "x" * 300 + "\n", "x" * cl.LEARN_MAX_CHARS),
+    ("  #   Spaced   heading  \n\n  prose   with   spaces \n", "Spaced heading: prose with spaces"),
+], ids=repr)
+def test_a_convention_reads_as_its_heading_and_its_first_paragraph(head, want):
+    assert cl._convention_text(head) == want
+
+
+def test_a_convention_is_read_for_its_head_only_and_the_directory_for_its_first_files_only(mind, capsys, monkeypatch):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    late = "---\n" + "key: value\n" * 400 + "---\n" + ROUNDS  # its heading starts past CONVENTION_HEAD_BYTES
+    assert late.index("# Pump rounds") > cl.CONVENTION_HEAD_BYTES
+    _convention(mind, "a-late.md", late)
+    _convention(mind, "b-early.md", ROUNDS)
+    assert [r["convention"] for r in _decide(capsys)[1]["recall"]] == ["b-early.md"]
+    monkeypatch.setattr(cl, "WIDER_MAX_FILES", 1)  # only a-late.md is read now, and its head says nothing
+    assert "recall" not in _decide(capsys)[1]
+
+
+def test_only_markdown_files_are_conventions(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    _convention(mind, "pump-rounds.txt", ROUNDS)
+    (mind["world"] / "conventions" / "pump-rounds.md").mkdir()  # a directory with a convention's name
+    assert "recall" not in _decide(capsys)[1]
+
+
+def test_a_guardrail_is_recalled_unless_it_is_retired_or_has_no_id_or_no_rule(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    _guardrails(mind, {"id": "guard-1", "rule": SLUICE_RULE, "status": "retired"},
+                {"rule": SLUICE_RULE + " twice"}, {"id": "guard-3"}, {"id": "guard-4", "rule": 7},
+                {"id": "guard-5", "rule": "  walk  the glade\npump before   the leg  "})
+    with (mind["world"] / "guardrails.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write("not json\n[1]\n")
+    assert _decide(capsys)[1]["recall"] == [{
+        "at": "2026-03-26", "line": "walk the glade pump before the leg", "world": None, "score": 4,
+        "guardrail": "guard-5"}]
+
+
+def test_a_long_rule_is_cut_at_the_line_cap_and_scored_on_what_the_row_shows(mind, capsys):
+    """A rule whose fitting words sit past the cut does not fit: the row would show a line without the word it matched on."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    early = "glade pump " + "x" * 300
+    _guardrails(mind, {"id": "guard-1", "rule": early}, {"id": "guard-2", "rule": "x" * 210 + " glade pump"})
+    recall = _decide(capsys)[1]["recall"]
+    assert [r["guardrail"] for r in recall] == ["guard-1"]
+    assert recall[0]["line"] == early[:cl.LEARN_MAX_CHARS] and len(recall[0]["line"]) == cl.LEARN_MAX_CHARS
+
+
+def test_the_cap_holds_across_every_source_and_the_best_fit_takes_the_slot(mind, capsys):
+    """Four sources fit, one each, and the cap is RECALL_MAX_LINES in all: the weakest fit, here the kept line, is the one
+    that goes (a capped recall lets a later line displace an earlier one, and says so)."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    _bank(mind, {"id": "rb-1", "title": "the pump jams when the glade is dry", "created": "2026-11-10"})
+    _tree(mind, loose={"parent": "execution", "depth": 2, "summary": "the glade pump leg is loose"})
+    _guardrails(mind, {"id": "guard-1", "rule": "walk the glade pump before the leg"})
+    _convention(mind, "pump-rounds.md", "# Pump rounds\n\nWater the glade pump before every leg.\n")
+    recall = _decide(capsys)[1]["recall"]
+    assert len(recall) == cl.RECALL_MAX_LINES and all(len(r["line"]) <= cl.LEARN_MAX_CHARS for r in recall)
+    assert [(r["score"], next(k for k in ("node", "guardrail", "convention") if k in r)) for r in recall] == [
+        (5, "convention"), (4, "guardrail"), (3, "node")]
+
+
+def test_a_text_two_sources_share_shows_once_as_the_kept_line(mind, capsys):
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title=WIDER_GOAL)])
+    _bank(mind, {"id": "rb-1", "title": SLUICE_RULE, "created": "2026-11-10"})
+    _guardrails(mind, {"id": "guard-1", "rule": SLUICE_RULE})
+    assert _decide(capsys)[1]["recall"] == [{"at": "2026-11-10", "line": SLUICE_RULE, "world": None, "score": 2}]
+
+
+def test_the_tree_nodes_the_recall_reads_are_the_knowledge_in_it(mind):
+    """Not the root and the first level (routing), not the node that holds the lessons nor a lesson, not a node with no
+    summary; a node with no depth, or a depth that is a flag, counts."""
+    _tree(mind, root={"parent": None, "depth": 0, "summary": "the routing index"},
+          intel={"parent": "root", "depth": 1, "summary": "what we know"},
+          **{"lived-lessons": {"parent": "execution", "depth": 2, "summary": "lessons kept for good"},
+             "lesson-rb-1": {"parent": "lived-lessons", "depth": 3, "summary": CITED}},
+          bare={"parent": "intel", "summary": "  a   node with\nno depth  "},
+          empty={"parent": "intel", "depth": 2, "summary": ""},
+          odd={"parent": "intel", "depth": True, "summary": "a flag, not a depth"},
+          dated={"parent": "intel", "depth": 2, "summary": "x" * 300, "last_updated": "2026-11-01"})
+    assert cl._knowledge(cl._tree_nodes()) == [
+        ("bare", "a node with no depth", ""), ("odd", "a flag, not a depth", ""), ("dated", "x" * cl.LEARN_MAX_CHARS, "2026-11-01")]
+
+
+@pytest.mark.parametrize("profile", ["recall_push: off\n", "recall_push: false\n"], ids=repr)
+def test_with_the_push_off_a_row_reads_and_carries_no_wider_knowledge_and_the_verb_still_answers(
+        mind, capsys, monkeypatch, profile):
+    _wide_world(mind)
+    _write_profile(mind, profile)
+    _began(mind, minutes=5)
+    real = cl._wider
+    monkeypatch.setattr(cl, "_wider", lambda nodes: pytest.fail("the wider stores were read with the push off"))
+    assert "recall" not in _decide(capsys, peek=False)[1]
+    monkeypatch.setattr(cl, "_wider", real)
+    rc, doc = _recalled(capsys, "glade", "pump")
+    assert rc == 0 and doc["recall"] == [CISTERN_ENTRY, SLUICE_ENTRY]
+
+
+def test_the_decision_point_row_names_every_id_it_pushed_and_store_has_stays_the_lessons(mind, point, capsys):
+    _wide_world(mind)
+    _bank(mind, {"id": "rb-1", "title": "the pump jams when the glade is dry", "created": "2026-11-10"})
+    _began(mind, minutes=5)
+    rc, doc = _decide(capsys, peek=False)
+    assert rc == 0 and [r["line"] for r in doc["recall"]] == ["the pump jams when the glade is dry", CISTERN, SLUICE_RULE]
+    bare = {k: v for k, v in doc.items() if k != "recall"}
+    added = len(json.dumps(doc, ensure_ascii=False).encode()) - len(json.dumps(bare, ensure_ascii=False).encode())
+    row, = _points(point)
+    assert row["pushed"] == ["rb-1", "cistern", "guard-1"] and row["store_has"] == ["rb-1"]
+    assert row["bytes_added"] == added and added > 0
+
+
+@pytest.mark.skipif(not (ROW_PARSER and ROW_PARSER.exists()), reason="this world has no use_diary_row.py")
+def test_a_row_that_pushed_wider_ids_parses_through_the_one_parser(mind, point, capsys):
+    spec = importlib.util.spec_from_file_location("use_diary_row", str(ROW_PARSER))
+    parser = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parser)
+    _wide_world(mind)
+    _began(mind, minutes=5)
+    _decide(capsys, peek=False)
+    rows = [parser.parse_line(e["content"]) for e in point]
+    assert rows == _points(point) and rows[0]["pushed"] == ["cistern", "guard-1"] and rows[0]["store_has"] == []
+
+
+def test_a_wake_row_recalls_a_guardrail_that_fits_what_was_delivered_and_never_a_word_of_it(mind, capsys, monkeypatch):
+    _guardrails(mind, {"id": "guard-1", "rule": SLUICE_RULE})
+    _deliver(mind, {"changesPerception": {"glade": "the pump stopped and the glade is dry zq7xk"}})
+    rc, out, err = _woke_raw(capsys, monkeypatch)
+    doc = json.loads(out.strip().splitlines()[-1])
+    assert rc == 0 and doc["next"] == "woke"
+    assert doc["recall"] == [{**SLUICE_ENTRY, "score": 3}]
+    assert "zq7xk" not in out + err
+
+
+def test_a_store_that_cannot_be_read_is_named_on_stderr_and_costs_the_others_nothing(mind, capsys):
+    _wide_world(mind)
+    (mind["world"] / "guardrails.jsonl").unlink()
+    (mind["world"] / "guardrails.jsonl").mkdir()  # a directory where the guardrails should be
+    (mind["world"] / "conventions").write_text("a file where the conventions should be", encoding="utf-8")
+    assert cl.decide(True) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out.strip().splitlines()[-1])["recall"] == [CISTERN_ENTRY]
+    assert "character-loop: the guardrails could not be read (" in out.err
+    assert "character-loop: the conventions could not be read (" in out.err
+
+
+def test_a_tree_that_cannot_be_read_still_recalls_the_guardrails_and_the_conventions(mind, capsys):
+    _wide_world(mind)
+    _convention(mind, "pump-rounds.md", ROUNDS)
+    _tree(mind).write_text("nodes: [", encoding="utf-8")
+    assert cl.decide(True) == 0
+    out = capsys.readouterr()
+    recall = json.loads(out.out.strip().splitlines()[-1])["recall"]
+    assert [r.get("convention") or r.get("guardrail") for r in recall] == ["pump-rounds.md", "guard-1"]
+    assert "character-loop: the tree could not be read (" in out.err
+
+
+def test_the_convention_and_the_rationale_give_the_wider_recall_its_stores_its_bounds_and_its_reasons():
+    """: the contract names the three wider stores by the key an entry carries and each bound by its name and its
+    value (a bound that moves moves the contract with it), says what a store that cannot be read costs, and no longer
+    leaves the search of the whole tree to a later goal; the rationale holds the heading the script points at, and the
+    wrapper's header names the keys."""
+    text = (REPO / "core" / "config" / "conventions" / "character-loop.md").read_text(encoding="utf-8")
+    flat = " ".join(text.split())
+    assert "**The wider recall.**" in text
+    assert cl.STORE_TAIL_BYTES == 1024 * 1024
+    for needle in (f"{TICK}node{TICK}", f"{TICK}guardrail{TICK}", f"{TICK}convention{TICK}",
+                   f"{TICK}TREE_MIN_DEPTH{TICK} ({cl.TREE_MIN_DEPTH})",
+                   f"{TICK}WIDER_MAX_FILES{TICK} ({cl.WIDER_MAX_FILES})",
+                   f"{TICK}CONVENTION_HEAD_BYTES{TICK} ({cl.CONVENTION_HEAD_BYTES})",
+                   f"{TICK}STORE_TAIL_BYTES{TICK} (1 MiB)",
+                   f"at most {cl.LEARN_MAX_CHARS} characters ({TICK}LEARN_MAX_CHARS{TICK})",
+                   "the guardrails could not be read",
+                   "a guardrail's id, a tree node's key and a convention's file name",
+                   "one-body-continuity-proof-use-prereg-v4", "SELF-RECALLED", cl.WAKE_NOTHING_FITS):
+        assert needle in flat, needle
+    assert "is g-391-125 and not this verb" not in flat and "A search of the whole tree" not in flat
+    rationale = (REPO / "core" / "config" / "rationale" / "character-loop.md").read_text(encoding="utf-8")
+    heading = re.search(r'''rationale: "(Why the recall reads the Mind's whole knowledge[^"]*)"''',
+                        (SCRIPT_DIR / "character-loop.py").read_text(encoding="utf-8")).group(1)
+    assert f"\n## {heading}\n" in rationale
+    assert "retrieve.sh" in rationale.split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+    assert '"node" | "guardrail" | "convention"' in (SCRIPT_DIR / "character-recall.sh").read_text(encoding="utf-8")
+
+
+def test_the_skill_says_the_verb_answers_from_the_tree_the_guardrails_and_the_conventions_too():
+    """: the line that names the verb says what it answers from, in words that hold no entry of the wider
+    stores; the sentences the earlier pins hold (the key it answers with, and that it is the Mind's to use or not) stay."""
+    flat = " ".join(SKILL_MD.read_text(encoding="utf-8").split())
+    assert "from the lines you kept, the lessons you kept for good and your tree, guardrails and conventions" in flat
+    for entry in (CISTERN, SLUICE_RULE, ROUNDS):
+        assert " ".join(entry.split()) not in flat, entry
+
+
+# --- : the recall fixes (M6, M7, M8, M9, M12, M13) ---------------------------------------
+
+def test_a_wider_entry_at_an_equal_score_does_not_take_a_kept_lines_slot(mind, capsys):
+    """ M6: at equal score the Mind's own kept lesson wins over a newer convention, guardrail or tree node,
+    so the line the Mind learned is not displaced by a wider entry that merely shares one word."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="Visit the market")])
+    _bank(mind, {"id": "rb-1", "title": "Pelts sell for more at the market after rain", "created": "2026-11-01"})
+    _convention(mind, "market-rules.md", "# Market rules\n\nThe market stalls close at night.\n")
+    _guardrails(mind, {"id": "guard-1", "rule": "the market closes after rain"})
+    _tree(mind, market={"parent": "execution", "depth": 2, "summary": "the market sells pelts"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    lines = [r["line"] for r in doc["recall"]]
+    assert "Pelts sell for more at the market after rain" in lines
+
+
+def test_a_goal_id_digits_do_not_score_against_a_kept_lines_cited_seq(mind, capsys):
+    """ M7: the digits of a goal id are not meaningful tokens, so an unrelated kept line is not recalled
+    just because its citation happens to carry the same number."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-900-12", title="Sell pelts at the market")])
+    _bank(mind, {"id": "rb-1", "title": "The well is dry at noon [body-a:12]", "created": "2026-11-01"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    assert "recall" not in doc
+
+
+def test_a_lesson_worded_with_another_form_of_the_goals_words_is_still_pushed(mind, capsys):
+    """ M8: a plural fold lets a lesson worded as 'furs' or 'millers' match a goal that says 'fur' or
+    'miller', so the Mind's own lesson reaches the row even when the wording differs by one letter."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="Trade furs with the miller")])
+    _bank(mind, {"id": "rb-1", "title": "Trading fur to millers works best at dawn", "created": "2026-11-01"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    assert [r["line"] for r in doc["recall"]] == ["Trading fur to millers works best at dawn"]
+
+
+def test_a_kept_line_older_than_the_newest_tail_is_still_recalled(mind, capsys, monkeypatch):
+    """ M9: a kept line that sits beyond the newest STORE_TAIL_BYTES of the reasoning bank is still found
+    by recall, so a Mind that shares a large world does not lose its own lessons to the tail bound."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="Water the glade pump")])
+    _bank(mind, {"id": "rb-1", "title": PUMP_LINE, "created": "2026-11-01"})
+    # Write enough filler to push rb-1 beyond the tail, then monkeypatch the tail size to a small value so the
+    # test runs fast. The fix reads the whole bank; the test proves it by setting the tail to one byte.
+    filler = {"id": "rb-2", "title": "x" * 2000, "created": "2026-11-10"}
+    with (mind["world"] / "reasoning-bank.jsonl").open("a", encoding="utf-8") as fh:
+        for _ in range(600):  # ~1.2 MB, beyond the default 1 MiB tail
+            fh.write(json.dumps(filler) + "\n")
+    monkeypatch.setattr(cl, "STORE_TAIL_BYTES", 10)  # a tiny tail that would miss rb-1 if the code still read only the tail
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    assert [r["line"] for r in doc["recall"]] == [PUMP_LINE]
+
+
+def test_a_kept_line_marked_superseded_or_archived_is_not_recalled(mind, capsys):
+    """ M12: a kept line or guardrail whose status is 'superseded' or 'archived' is not handed back,
+    matching the store's own inactive statuses."""
+    _queue(mind["world"] / "aspirations.jsonl", [_goal("g-001-01", title="Market lesson")])
+    _bank(mind, {"id": "rb-1", "title": "active market lesson", "created": "2026-11-01"},
+          {"id": "rb-2", "title": "superseded market lesson", "status": "superseded", "created": "2026-11-02"},
+          {"id": "rb-3", "title": "archived market lesson", "status": "archived", "created": "2026-11-03"})
+    _guardrails(mind, {"id": "guard-1", "rule": "active rule"},
+                {"id": "guard-2", "rule": "superseded rule", "status": "superseded"},
+                {"id": "guard-3", "rule": "archived rule", "status": "archived"})
+    rc, doc = _decide(capsys)
+    assert rc == 0 and doc["next"] == "goal"
+    lines = [r["line"] for r in doc["recall"]]
+    assert "active market lesson" in lines
+    assert "superseded market lesson" not in lines
+    assert "archived market lesson" not in lines
+
+
+def test_a_recall_call_made_before_agent_state_is_rewritten_is_counted_as_lost(mind, point, capsys):
+    """ M13: when agent-state is rewritten mid-run and a recall call from the earlier run is dropped,
+    the next row names the loss in a field, so a reader sees that the Mind made a call the row did not list."""
+    _pumped(mind)
+    _began(mind, minutes=30)
+    _decide(capsys, peek=False)  # turn 1
+    _recalled(capsys, "pump")  # a call kept for the next row
+    # Rewrite agent-state, starting a new run; the call from the old run is now orphaned.
+    state = mind["agent"] / "session" / "agent-state"
+    os.utime(state, (state.stat().st_atime, state.stat().st_mtime + 3600))
+    _decide(capsys, peek=False)  # turn 2, new run, lists no calls
+    rows = _points(point)
+    assert len(rows) == 2 and rows[1]["run"] != rows[0]["run"]
+    assert rows[1].get("calls_lost_n", 0) == 1  # the fix counts the orphaned call in a new field

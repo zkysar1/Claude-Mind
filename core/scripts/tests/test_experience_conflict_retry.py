@@ -441,6 +441,170 @@ def test_archive_sweep_retries_and_applies_each_move_once(agent_dir, backend, mo
     assert _live(agent_dir) == [], "phase 2 did not remove the archived records"
 
 
+def test_archive_sweep_picks_candidates_under_the_live_lock(agent_dir, backend, monkeypatch):
+    """A write that lands before the sweep takes the live lock must be seen.
+
+    The sweep used to pick its candidates from an UNLOCKED read, archive those
+    snapshot copies, then drop them from live by id. A retrieval-credit bump
+    landing in between (it makes the record ineligible) was lost from live, and
+    the archive kept the stale copy. The pick must happen inside the live lock.
+    """
+    from datetime import date, timedelta
+    today = date.today()
+    rec = {"id": "exp-old", "type": "research", "category": "framework",
+           "summary": "an old unused record the sweep would archive",
+           "content_path": "traces/seed.md", "archived": False,
+           "retrieval_stats": {"retrieval_count": 0, "times_useful": 0,
+                               "times_noise": 0, "utility_ratio": 0.0,
+                               "last_retrieved": None},
+           "created": (today - timedelta(days=400)).isoformat() + "T00:00:00"}
+    (agent_dir / "experience.jsonl").write_text(json.dumps(rec) + "\n",
+                                                encoding="utf-8")
+    bump = {"retrieval_count": 1, "times_useful": 1, "times_noise": 0,
+            "last_retrieved": today.isoformat()}
+
+    real_rmw = EW.file_locks.locked_rmw
+    landed = {"done": False}
+
+    def rmw(path, cycle_fn, **kw):
+        # The concurrent writer lands just before the sweep takes the live lock.
+        if Path(path).name == "experience.jsonl" and not landed["done"]:
+            landed["done"] = True
+            resp = EW.update_field(_ctx(agent_dir, query={
+                "id": "exp-old", "field": "retrieval_stats",
+                "value": json.dumps(bump)}))
+            assert resp.status == 200, resp.body
+        return real_rmw(path, cycle_fn, **kw)
+
+    monkeypatch.setattr(EW.file_locks, "locked_rmw", rmw)
+
+    resp = EW.archive_sweep(_ctx(agent_dir))
+
+    assert resp.status == 200, resp.body
+    assert landed["done"]
+    live = {r["id"]: r for r in _live(agent_dir)}
+    assert "exp-old" in live, (
+        "the sweep archived a record that the update made ineligible, and the "
+        "update is lost from live: candidates were picked outside the lock")
+    assert live["exp-old"]["retrieval_stats"]["retrieval_count"] == 1
+    assert _archive(agent_dir) == []
+    assert json.loads(resp.body)["archived"] == 0
+
+
+def test_archive_sweep_retry_takes_back_an_archive_copy_it_no_longer_picks(
+        agent_dir, backend, monkeypatch):
+    """Phase 1 lands, the live write 412s, and a peer's write in between makes
+    the record ineligible. The retry no longer picks it, so the copy the first
+    attempt put in the archive must come out again: otherwise the record sits
+    in both files, the sweep reports archived 0, and the archive's dedup by id
+    keeps that stale copy against every later sweep (research desk review of
+    this change, 2026-12-11)."""
+    from datetime import date, timedelta
+    today = date.today()
+    rec = {"id": "exp-old", "type": "research", "category": "framework",
+           "summary": "an old unused record the sweep would archive",
+           "content_path": "traces/seed.md", "archived": False,
+           "retrieval_stats": {"retrieval_count": 0, "times_useful": 0,
+                               "times_noise": 0, "utility_ratio": 0.0,
+                               "last_retrieved": None},
+           "created": (today - timedelta(days=400)).isoformat() + "T00:00:00"}
+    live_p = agent_dir / "experience.jsonl"
+    live_p.write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    bumped = dict(rec, retrieval_stats={
+        "retrieval_count": 1, "times_useful": 1, "times_noise": 0,
+        "utility_ratio": 1.0, "last_retrieved": today.isoformat()})
+
+    real_write = EW._atomic_write_with_fallback
+    seen = {"live": 0}
+
+    def flaky_write(path, write_fn, **kw):
+        if Path(path).name == "experience.jsonl":
+            seen["live"] += 1
+            if seen["live"] == 1:
+                # The peer's PUT won the race: its write is what a retry reads.
+                live_p.write_text(json.dumps(bumped) + "\n", encoding="utf-8")
+                raise _Conflict("412 stale If-Match")
+        return real_write(path, write_fn, **kw)
+
+    monkeypatch.setattr(EW, "_atomic_write_with_fallback", flaky_write)
+
+    resp = EW.archive_sweep(_ctx(agent_dir))
+
+    assert resp.status == 200, resp.body
+    assert seen["live"] == 1, "the retry should find nothing to drop from live"
+    assert [r["id"] for r in _live(agent_dir)] == ["exp-old"]
+    assert _live(agent_dir)[0]["retrieval_stats"]["retrieval_count"] == 1
+    assert _archive(agent_dir) == [], (
+        "the first attempt's archive copy outlived the retry that dropped it")
+    assert json.loads(resp.body)["archived"] == 0
+
+
+def test_archive_sweep_retry_keeps_a_row_the_archive_already_held(
+        agent_dir, backend, monkeypatch):
+    """The take-back covers only what THIS sweep appended: an id the archive
+    held before the sweep stays, even when a retry no longer picks it. And a
+    copy this sweep appended stays when a peer already dropped its record from
+    live: that copy is then the record's only home."""
+    prior = _stale_rec("exp-prior")
+    (agent_dir / "experience-archive.jsonl").write_text(
+        json.dumps(prior) + "\n", encoding="utf-8")
+    live_p = agent_dir / "experience.jsonl"
+    live_p.write_text(json.dumps(_stale_rec("exp-prior")) + "\n"
+                      + json.dumps(_stale_rec("exp-a")) + "\n", encoding="utf-8")
+
+    real_write = EW._atomic_write_with_fallback
+    seen = {"live": 0}
+
+    def flaky_write(path, write_fn, **kw):
+        if Path(path).name == "experience.jsonl":
+            seen["live"] += 1
+            if seen["live"] == 1:
+                live_p.write_text("", encoding="utf-8")   # a peer emptied live
+                raise _Conflict("412 stale If-Match")
+        return real_write(path, write_fn, **kw)
+
+    monkeypatch.setattr(EW, "_atomic_write_with_fallback", flaky_write)
+
+    resp = EW.archive_sweep(_ctx(agent_dir))
+
+    assert resp.status == 200, resp.body
+    assert _live(agent_dir) == []
+    assert [r["id"] for r in _archive(agent_dir)] == ["exp-prior", "exp-a"], (
+        "exp-a was taken out of the archive after a peer dropped it from "
+        "live: it is now in neither file")
+
+
+def test_archive_sweep_retry_keeps_the_copy_a_racing_sweep_relied_on(
+        agent_dir, backend, monkeypatch):
+    """Two sweeps race. Ours lands its archive copy; the peer reads that copy,
+    archives nothing new, and its live write (without the record) lands first.
+    Our live write 412s and the retry picks nothing. Taking our copy back here
+    would lose the record from both files (research desk review, 2026-12-12)."""
+    live_p = agent_dir / "experience.jsonl"
+    live_p.write_text(json.dumps(_stale_rec("exp-old")) + "\n", encoding="utf-8")
+
+    real_write = EW._atomic_write_with_fallback
+    seen = {"live": 0}
+
+    def flaky_write(path, write_fn, **kw):
+        if Path(path).name == "experience.jsonl":
+            seen["live"] += 1
+            if seen["live"] == 1:
+                assert [r["id"] for r in _archive(agent_dir)] == ["exp-old"]
+                live_p.write_text("", encoding="utf-8")   # the peer's live write
+                raise _Conflict("412 stale If-Match")
+        return real_write(path, write_fn, **kw)
+
+    monkeypatch.setattr(EW, "_atomic_write_with_fallback", flaky_write)
+
+    resp = EW.archive_sweep(_ctx(agent_dir))
+
+    assert resp.status == 200, resp.body
+    assert _live(agent_dir) == []
+    assert [r["id"] for r in _archive(agent_dir)] == ["exp-old"], (
+        "the record is in neither live nor the archive")
+
+
 # ---------------------------------------------------------------------------
 # archive_goal() — the site with retry semantics NOTHING else here exercises.
 # Its cycle REBINDS `canonical` (nonlocal) and does an os.replace on the

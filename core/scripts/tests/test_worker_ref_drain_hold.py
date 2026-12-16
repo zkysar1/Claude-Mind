@@ -371,7 +371,7 @@ def test_hold_path_holds_another_tracked_file(fx):
     fx.commit_main({"agents/alpha/changelog.jsonl": ledger({"id": "c1"}, {"id": "c2"})})
     fx.tip("t1", {"agents/alpha/changelog.jsonl": ledger({"id": "c0"}, {"id": "c1"}), "f.txt": "a\nb\nc\nd\n"})
     pre = fx.head()
-    r = fx.hold("t1", "--hold-path", "agents/alpha/changelog.jsonl")
+    r = fx.hold("t1", "--hold-path", "agents/alpha/changelog.jsonl", "--allow-loses-records")
     assert r.returncode == 0, r.stdout + r.stderr
     assert fx.blob("HEAD", "agents/alpha/changelog.jsonl") == fx.blob(pre, "agents/alpha/changelog.jsonl")
     assert "held agents/alpha/changelog.jsonl: records +1 -0" in r.stdout
@@ -411,7 +411,7 @@ def test_a_path_with_a_space_can_be_held(fx):
     fx.commit_main({"other.txt": "o2\n"})
     fx.tip("t1", {name: ledger({"id": "a"}, {"id": "b"}), "f.txt": "a\nb\nc\nd\n"})
     pre = fx.head()
-    r = fx.hold("t1", "--hold-path", name)
+    r = fx.hold("t1", "--hold-path", name, "--allow-loses-records")
     assert r.returncode == 0, r.stdout + r.stderr
     assert fx.blob("HEAD", name) == fx.blob(pre, name)
 
@@ -873,7 +873,7 @@ def test_shell_passes_hold_path_through(fx):
     fx.commit_main({"agents/alpha/changelog.jsonl": ledger({"id": "c1"}, {"id": "c2"})})
     fx.tip("t1", {"agents/alpha/changelog.jsonl": ledger({"id": "c0"}, {"id": "c1"}), "f.txt": "a\nb\nc\nd\n"})
     pre = fx.head()
-    r = fx.consume("--merge", fx.ref("t1"), "--hold", "--hold-path", "agents/alpha/changelog.jsonl")
+    r = fx.consume("--merge", fx.ref("t1"), "--hold", "--hold-path", "agents/alpha/changelog.jsonl", "--allow-loses-records")
     assert r.returncode == 0, r.stdout + r.stderr
     assert fx.blob("HEAD", "agents/alpha/changelog.jsonl") == fx.blob(pre, "agents/alpha/changelog.jsonl")
 
@@ -885,7 +885,8 @@ def test_shell_hold_without_merge_is_refused(fx):
     assert r.returncode == 1 and "REFUSED" in out and "--merge" in out and fx.head() == pre
 
 
-@pytest.mark.parametrize("flags", [["--dry-run"], ["--hold-path", "f.txt"], ["--wanted", "f.txt"]])
+@pytest.mark.parametrize("flags", [["--dry-run"], ["--hold-path", "f.txt"], ["--wanted", "f.txt"],
+                                   ["--allow-loses-records"]])
 def test_shell_hold_only_flags_need_hold(fx, flags):
     fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
     pre = fx.head()
@@ -1174,3 +1175,125 @@ def test_shell_a_wanted_flag_with_no_value_is_refused(fx):
     r = fx.consume("--merge", fx.ref("t1"), "--hold", "--wanted")
     assert r.returncode == 1 and "REFUSED (wanted-invalid)" in r.stdout
     _untouched(fx, pre, refs)
+
+
+# ------------------------------------------------- the hold route counts what it leaves off ( o1)
+# The 2026-12-14 incident: the hold route landed a carrier tip and silently excluded the
+# carrier's 103 appended ledger rows. A hold that would drop carrier records must now
+# REFUSE with the count named, unless the caller says --allow-loses-records.
+
+def test_a_hold_that_would_drop_a_carrier_append_is_refused_with_the_count(fx):
+    # The incident shape, on the queue ledger: HEAD edits a field on asp-001; the tip (forked
+    # at base) APPENDS asp-200 and f.txt. The merge result holds HEAD's edit plus the carrier's
+    # row, so holding ALPHA at HEAD's blob leaves the carrier's row off main.
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live edit on main")
+    fx.tip("t1", {ALPHA: queue() + ledger(asp("asp-200", [goal("g-200-01", "n200")])), "f.txt": "a\nb\nc\nd\n"})
+    pre, refs = fx.head(), fx.refs()
+    res = wh.run_hold(str(fx.work), fx.ref("t1"))
+    assert res["verdict"] == "REFUSED" and res["code"] == "held-path-loses-records"
+    assert "1 carrier record(s) off main" in res["text"] and ALPHA in res["text"]
+    assert res["lost_records"] == [{"path": ALPHA, "count": 1}]
+    _untouched(fx, pre, refs)
+    assert _git(fx.work, "status", "--porcelain") == ""
+
+
+def test_the_refusal_names_every_held_ledger_that_loses_rows(fx):
+    # Two carriers appended to two ledgers at once: HEAD edits one field per ledger (lines
+    # 1 and 3); each tip, forked at base, APPENDS its own row after the last record and
+    # leaves every other line untouched. Every side edits disjoint lines, so the merge is
+    # clean and both counts are owed to the refusal. The tip forks from the POST-edit HEAD, so
+    # HEAD's field edits and the tip's appended row sit on disjoint lines of the same base.
+    fx.commit_main({ALPHA: queue(a1="live-edit"), BRAVO: queue(a3="live-edit")}, "live edits on main")
+    fx.base = fx.head()
+    fx.tip("t1", {ALPHA: queue() + ledger(asp("asp-400", [goal("g-400-01", "n400")])),
+                  BRAVO: queue() + ledger(asp("asp-300", [goal("g-300-01", "n300")]))})
+    pre, refs = fx.head(), fx.refs()
+    res = wh.run_hold(str(fx.work), fx.ref("t1"))
+    assert res["code"] == "held-path-loses-records"
+    assert "2 held ledger(s)" in res["text"] and "2 carrier record(s)" in res["text"]
+    assert sorted(e["path"] for e in res["lost_records"]) == sorted([ALPHA, BRAVO])
+    _untouched(fx, pre, refs)
+
+
+def test_a_stale_rewrite_with_no_carrier_rows_lands_as_before(fx):
+    # The pre-incident shape is still served: a tip that rewrites an existing record (the
+    # stale queue edit) adds no record, so nothing is lost and the hold lands.
+    _diverge(fx)
+    res = wh.run_hold(str(fx.work), fx.ref("t1"))
+    assert res["verdict"] == "LANDED" and res["held"][0]["loses_records"] == 0
+    assert fx.blob("HEAD", ALPHA) != fx.blob(fx.ref("t1"), ALPHA)
+
+
+def test_allow_loses_records_holds_a_counted_loss_and_says_so(fx):
+    # The documented way through: read the count, pass the flag, land anyway. HEAD edits a
+    # field on asp-001 (line 1); the tip (forked at base) APPENDS asp-500 after asp-003.
+    # The two edits touch disjoint lines, so the merge is clean and the result holds both.
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live edit on main")
+    fx.tip("t1", {ALPHA: queue() + ledger(asp("asp-500", [goal("g-500-01", "n500")])), "f.txt": "a\nb\nc\nd\n"})
+    pre = fx.head()
+    res = wh.run_hold(str(fx.work), fx.ref("t1"), allow_loses_records=True)
+    assert res["verdict"] == "LANDED"
+    assert res["held"][0]["loses_records"] == 1
+    assert fx.blob("HEAD", ALPHA) == fx.blob(pre, ALPHA)   # held: the carrier's row is off
+    assert (Path(fx.work) / "f.txt").read_text() == "a\nb\nc\nd\n"
+    # The count is still measured, not hidden: the report carries it.
+    line = [ln for ln in wh.render(res) if ALPHA in ln and ln.startswith("  held ")][0]
+    assert "+1 -0" in line
+
+
+def test_an_unreadable_ledger_is_held_and_reported_not_refused(fx, monkeypatch):
+    # Outcome 1 pins REFUSAL on a KNOWN-POSITIVE loss: the merge result added rows that
+    # holding would leave off main. An unreadable ledger cannot be COUNTED, so its loss is
+    # unknown (None), never a proven positive — and the hold route does not refuse on an
+    # unknown count. It holds the path, reports it UNREADABLE (a blob could not be read),
+    # and lands. This is the contract the two pre-existing unreadable tests pin
+    # (test_an_unreadable_ledger_is_still_held, test_an_unreadable_blob_is_held_without_a_report);
+    # this test adds the monkeypatched compare_ledgers path the other two do not cover.
+    # The tip forks from the POST-edit HEAD, so HEAD's edit and the tip's append sit on
+    # disjoint lines and the merge is clean.
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live edit on main")
+    fx.base = fx.head()
+    fx.tip("t1", {ALPHA: queue() + ledger(asp("asp-900", [goal("g-900-01", "n900")]))})
+    pre, refs = fx.head(), fx.refs()
+    monkeypatch.setattr(wh, "compare_ledgers", lambda h, m: {"status": "unreadable", "reason": "boom"})
+    res = wh.run_hold(str(fx.work), fx.ref("t1"))
+    assert res["verdict"] == "LANDED"  # unknown count is not a proven loss: held, reported, landed
+    row = [x for x in res["held"] if x["path"] == ALPHA][0]
+    assert "UNREADABLE" in row["report"]  # the compare could not parse the pair
+    assert not res.get("lost_records")  # no counted loss: nothing to refuse on
+    # HEAD's blob survives the hold (the path is held at HEAD's mode and blob).
+    assert fx.blob("HEAD", ALPHA) == fx.blob(pre, ALPHA)
+
+
+def test_a_fully_equal_ledger_differs_in_bytes_only_is_not_a_loss(fx):
+    # Same records, different bytes (spacing): nothing is lost, so no refusal. HEAD rewrites
+    # the ledger with indent=2 (so the merge result differs from the base copy); the tip,
+    # forked at base, touches ONLY f.txt. The merge result's records equal HEAD's, so the
+    # hold lands and the count is zero.
+    rows = [asp("asp-001", [goal("g-001-01", "n01")])]
+    fx.commit_main({ALPHA: json.dumps(rows[0], sort_keys=True, indent=2) + "\n"}, "main bytes-only rewrite")
+    fx.tip("t1", {"f.txt": "a\nb\nc\nd\n"})
+    res = wh.run_hold(str(fx.work), fx.ref("t1"))
+    assert res["verdict"] == "LANDED"
+    assert res["held"][0]["loses_records"] == 0
+
+
+def test_shell_refuses_a_counted_loss_and_exit_1_changes_nothing(fx):
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live edit on main")
+    fx.tip("t1", {ALPHA: queue() + ledger(asp("asp-600", [goal("g-600-01", "n600")])), "f.txt": "a\nb\nc\nd\n"})
+    pre, refs = fx.head(), fx.refs()
+    r = fx.consume("--merge", fx.ref("t1"), "--hold")
+    assert r.returncode == 1 and "REFUSED (held-path-loses-records)" in r.stdout
+    assert "1 carrier record(s) off main" in r.stdout
+    _untouched(fx, pre, refs)
+
+
+def test_shell_allow_loses_records_lands_the_counted_loss(fx):
+    fx.commit_main({ALPHA: queue(a1="live-edit")}, "live edit on main")
+    fx.tip("t1", {ALPHA: queue() + ledger(asp("asp-700", [goal("g-700-01", "n700")])), "f.txt": "a\nb\nc\nd\n"})
+    pre = fx.head()
+    r = fx.consume("--merge", fx.ref("t1"), "--hold", "--allow-loses-records")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "drain hold: LANDED" in r.stdout
+    assert fx.blob("HEAD", ALPHA) == fx.blob(pre, ALPHA)
+    assert _run(["git", "-C", str(fx.work), "merge-base", "--is-ancestor", fx.ref("t1"), "HEAD"]).returncode == 0

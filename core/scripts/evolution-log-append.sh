@@ -63,7 +63,14 @@ import datetime, json, re, sys
 USAGE = ('Usage: echo \'{"event":"<name>","details":"<one line>"}\' | bash core/scripts/evolution-log-append.sh'
          '  (ONE JSON object per call; "date" is optional and defaults to today, UTC, YYYY-MM-DD)')
 PLACEHOLDER = re.compile(r'^\s*(?:|<today>|\{today\}|<date>|\.\.\.)\s*$|\$\(|`', re.I)
-raw = sys.stdin.read()
+
+
+def send(body):
+    # Bytes in, bytes out: on Windows a text stream writes every "\n" as "\r\n", which altered the body.
+    sys.stdout.buffer.write(body.encode('utf-8', 'surrogateescape'))
+
+
+raw = sys.stdin.buffer.read().decode('utf-8', 'surrogateescape')
 if not raw.strip():
     sys.stderr.write('evolution-log-append.sh: empty body. ' + USAGE + '\n')
     sys.exit(2)
@@ -71,7 +78,7 @@ text = raw.lstrip()
 try:
     evt, end = json.JSONDecoder().raw_decode(text)
 except ValueError:
-    sys.stdout.write(raw)            # not JSON: the daemon names the parse error
+    send(raw)                        # not JSON: the daemon names the parse error
     sys.exit(0)
 if text[end:].strip():
     sys.stderr.write('evolution-log-append.sh: data after the first JSON value; one call writes ONE event, '
@@ -81,9 +88,9 @@ if isinstance(evt, dict):
     d = evt.get('date')
     if d is None or (isinstance(d, str) and PLACEHOLDER.search(d)):
         evt['date'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
-        sys.stdout.write(json.dumps(evt, ensure_ascii=False))
+        send(json.dumps(evt, ensure_ascii=False))
         sys.exit(0)
-sys.stdout.write(raw)
+send(raw)
 PY
 )"
 _nrc=0

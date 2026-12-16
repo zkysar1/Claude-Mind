@@ -64,6 +64,10 @@ from _competence import assess, write_developmental_stage
 
 
 def main():
+    unknown = [a for a in sys.argv[1:] if a != "--dry-run"]
+    if unknown:
+        print(f"error: unknown argument(s) {unknown}; the only flag is --dry-run", file=sys.stderr)
+        sys.exit(2)
     dry_run = "--dry-run" in sys.argv
     if WORLD_DIR is None or AGENT_DIR is None:
         print("error: WORLD_DIR or AGENT_DIR unresolved (MIND_AGENT unset?)", file=sys.stderr)

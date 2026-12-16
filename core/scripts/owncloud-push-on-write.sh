@@ -216,6 +216,8 @@ AYOCFG
         #   wrong-daemon  a non-own-cloud backend answered on this own-cloud box
         #   skipped       any other reason
         #   not-landed    ok, but no landing counter
+        #   syntax        ok:false, and error_paths holds a ScriptSyntaxRefused: the
+        #                 store refused a script that does not parse ()
         #   failed        ok not true (every error status answers ok:false), or
         #                 an unreadable body
         # Only landed, by-design, and a git-tracked peer file stay out of the
@@ -227,7 +229,14 @@ try:
 except Exception:
     d = None
 if not isinstance(d, dict) or d.get("ok") is not True:
-    print("failed")
+    ep = d.get("error_paths") if isinstance(d, dict) else None
+    syn = [e for e in (ep if isinstance(ep, list) else [])
+           if isinstance(e, dict) and e.get("exc") == "ScriptSyntaxRefused"]
+    if syn:
+        m = str(syn[0].get("msg") or "").split(" (bash -n)")[0]
+        print("syntax " + " ".join(m.split()))
+    else:
+        print("failed")
 elif "reason" in d:
     r = str(d["reason"])
     print("by-design" if r in ("not_governed", "machine_local") else
@@ -262,6 +271,8 @@ else:
                 _tell_model "[owncloud-push-on-write] NOT pushed: the daemon skipped $target for a reason this hook does not know — $resp. Treat the edit as not in the store until checked: bash core/scripts/backend-cat.sh head <path> --exit-on-drift" ;;
             not-landed)
                 _tell_model "[owncloud-push-on-write] NOT pushed: the daemon answered ok but did not land $target in the store — $resp. ok means no error, not pushed (guard-5663). diverged_skipped: local and store both changed since the baseline, so every sweep skips the file until it is reconciled (/reconcile-owncloud-conflicts). stale_pulled or nobaseline_reconciled: the store copy replaced this edit locally. Check before the next write to this file: bash core/scripts/backend-cat.sh head <path> --exit-on-drift" ;;
+            syntax*)
+                _tell_model "[owncloud-push-on-write] NOT pushed: $target does not parse under bash -n, so the store refused it (${verdict#syntax }). The store keeps its previous version and no other box gets this script. Fix the syntax and save again: the next save pushes it, and no re-push recipe is needed." ;;
             *)
                 # : the re-push recipe is assembled in two variables, not
                 # inlined in the message argument: _py holds the token-resolver

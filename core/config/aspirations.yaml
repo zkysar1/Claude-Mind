@@ -355,7 +355,7 @@ housekeeping_tick:
                                         # Investigate. Report-only. 0 turns it off.
   scratch_sweep_interval_hours: 12      # lane S: this machine's session scratch, EVERY agent on
                                         # it (session-scratch-sweep.py --all-agents --apply). Entries idle
-                                        # 7 days move to core/logs/scratch-graveyard and are deleted 7 days
+                                        # 14 days move to core/logs/scratch-graveyard and are deleted 7 days
                                         # later; a cited one is copied into a box-local archive first,
                                         # deleted after 30 days. Gated by the box-local MACHINE stamp. It
                                         # DELETES, and it is NOT gated by `shadow`, which ships true: owner
@@ -381,6 +381,33 @@ housekeeping_tick:
                                         # deleted and the archive never expires. Gated by the
                                         # box-local MACHINE stamp, NOT by `shadow`, which holds
                                         # back deleters. 0 turns it off.
+
+# --- STOP CLOSE-OUT () ---
+# The tidy-up a stop does by itself (owner directive 2026-12-16: a stop acts, deletes what
+# it can prove spent, and asks nothing it can answer). Each deletion needs the proof listed
+# in core/scripts/stop-closeout.py and is logged first, with its restore line, in
+# core/logs/stop-closeout.jsonl.
+#
+# Invoked from: aspirations-graceful-stop D7.02 (runner stop); /stop IDLE and worker branches.
+# Source: core/scripts/stop-closeout.py
+stop_closeout:
+  enabled: true
+  time_budget_s: 240            # the tidy lanes; the commit and push keep their own clock
+  delete_local_merged: true
+  local_branch_idle_hours: 24   # by the branch's own reflog; no reflog = it stays
+  max_local_branches: 50
+  delete_remote_merged: true    # never from a worker Body
+  remote_branch_idle_days: 7    # tip commit age AND time this box has seen the ref unmoved
+  max_remote_branches: 20
+  # Remotes that mirror origin and sync back to it. A branch is deleted there FIRST, or the
+  # next sync re-creates on origin what was deleted only there. A name this clone has no
+  # remote for is skipped.
+  mirror_remotes: ["github"]
+  remove_worktrees: true
+  worktree_idle_hours: 72
+  max_worktrees: 5
+  fire_housekeeping: true
+  protected_prefixes: ["release/", "recover/", "promote/", "backup/"]
 
 # --- STALE-SENTINEL CANARY () ---
 # Defense-in-depth for Cat C sentinels (bash writer + SKILL-only consumer).
@@ -2006,10 +2033,17 @@ cell_return:
 # normal selection is byte-identical for all but the genuine starvation population.
 # The boost ramps linearly from 0 at min_age_hours to max_boost at full_boost_age_hours,
 # is scaled by priority_multipliers (HIGH-only by default), and is clamped at max_boost.
+# RECURRING ROWS (): recurring_urgency stops ordering a row past its clamp
+# (overdue_ratio 2.175 at the shipped urgency_max), so the HIGH Unblock filed for it outranked
+# the row itself. A recurring row past the clamp AND past the overdue exemption bar
+# (substantive_demotion_overdue_exempt_ratio) takes the same ramp, keyed on hours past the clamp,
+# to max_boost whatever its priority. Below the clamp or below the exemption bar it scores
+# exactly as before.
 starvation_boost:
   enabled: true             # bug fix; the no-regression property comes from the age threshold, NOT from this flag
   min_age_hours: 12.0       # a goal must sit unclaimed this long before ANY boost (mirrors proactive_escalation.inbox_alert_age_hours.medium)
   full_boost_age_hours: 36.0 # age at which the linear ramp reaches max_boost
+  recurring_enabled: true   # the recurring-row lift above; false restores the one-shot-only pass byte-for-byte
   max_boost: 4.0            # additive cap; deliberately BELOW the 4.5 one 3.0-raw directive adds at the seed weight (a reference point, not a ceiling: directive_boost is an unclamped sum, g-115-11004) so a single fresh user directive still outranks a starved goal
   priority_multipliers:     # per-priority scale; HIGH-only by default (MEDIUM/LOW deprioritisation is prioritisation working as intended, not starvation pathology)
     HIGH: 1.0
@@ -2071,6 +2105,15 @@ deadline_floor:
 protect_floor:
   enabled: true
   pool_percentile: 0.75     # a tagged goal is kept in the top quarter of the untagged pool; 0 turns the lift into a no-op, 1 pins it to the pool's top
+
+# --- RISK-ANSWER FLOOR () ---
+# Post-scoring pass (apply_risk_answer_floor in goal-selector.py): a goal that answers a line of the program risk list
+# (tree node program-risks, core/config/conventions/risk-lines.md) whose state is trouble is lifted above the pool. It is
+# applied before the deadline floor, so a goal due within its window and a goal whose merge turn is open still rank above it.
+# Boost-only, and inert with no list, no line in trouble or no answer among the candidates.
+risk_answer_floor:
+  enabled: true             # false turns the pass off, here or as aspirations.risk_answer_floor.enabled in meta/config-overrides.yaml
+  margin: 0.5               # how far above the pool's top score a held answer lands (the deadline floor's margin)
 
 # --- PRODUCTIVITY SELF-STOP GATE (Item 2) ---
 # Composite productivity score computed at end of each iteration (via
@@ -2318,6 +2361,21 @@ dry_idle_backoff:
                            # genuine long sleep elapsed -> normal entry.
   # sleep(streak) = min(base_seconds * multiplier**(streak-1), max_seconds)
   #   streak 1->120s 2->240s 3->480s 4->960s 5->1920s 6->3840s 7+->7200s (capped)
+
+# Plan check (): a project or an initiative is filed with a `plan`
+# block: when it is done, who sees that, and which lines of the program risk
+# list it leans on. Checked by core/scripts/gates/aspiration_plan.py through
+# core/scripts/aspiration-plan-check.sh (create-aspiration Step 5.8, decompose
+# Step 5.7). The skills run it; the daemon does not enforce it at write time.
+# Detail: core/config/conventions/aspirations.md "Project plan".
+plan_check:
+  enabled: true
+  # Scopes that need a plan. A sprint is checked by its goals alone.
+  scopes: [project, initiative]
+  # A goal outcome says a sentence when it shares this many distinctive words
+  # with it, and at least this share of the sentence's own.
+  min_shared_words: 2
+  min_share: 0.34
 
 # --- IDLE SUPPLY GATE ( / , alpha 2026-09-02) ---
 # Script-gated quality bar for SELF-GENERATED aspirations (the all-blocked B2
@@ -2807,6 +2865,15 @@ owned_redetection:
   min_agents: 2
   # Days a [recheck:<agent> <date>] marker stays live before it ages out.
   window_days: 7
+
+# --- OWNER APPROVAL () ---
+# A goal carrying an owner_approval marker (core/scripts/_owner_approval.py; goal-schemas.md
+# "Owner Approval Field") counts as focus work for the strategic-focus floor although it sits
+# outside the directive's lanes. ttl_days is how long a marker stays honored from its
+# approved_at; after that the goal competes as it did before. The code's own default is the
+# same number, so a world whose overlay carries no block runs on it.
+owner_approval:
+  ttl_days: 14
 
 reducer_promotion:
   # G1 master kill switch. Only an explicit `true` enables; absent means off.

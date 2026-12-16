@@ -3,8 +3,10 @@
 
   status [--json]   per outcome: level against required_level, live (pending /
                     in-progress) goal counts in its proven_by and gates lanes,
-                    ORPHANED (open, zero live proving goals) and PREMATURE (gates
-                    lane goals completed in the last 7 days while it is open)
+                    ORPHANED (open, zero live proving goals), NO SUCCESSOR (open,
+                    newest evidence below required_level, no live proving goal
+                    filed since carries serves_outcome) and PREMATURE (gates lane
+                    goals completed in the last 7 days while it is open)
   why <goal-id>     serves oc-X via asp-NNN (proving|gated) -> serves: <vision>
   validate          schema, unknown aspiration ids, depends_on cycles; exit 1 on
                     any error (warnings alone exit 0)
@@ -169,6 +171,11 @@ def _print_status(rep: Dict[str, Any]) -> int:
             print(f"  {label}: {lanes}")
         if r["orphaned"]:
             print("  ORPHANED: no live goal in any proving lane")
+        if r["no_successor"]:
+            n = r["no_successor"]
+            print(f"  NO SUCCESSOR: newest evidence {n['ref']} ({n['date']}) reads {n['level']}, "
+                  f"below {r['required_level']}, and no live proving-lane goal filed since "
+                  f"carries {_ol.LINK_FIELD}: {r['id']}")
         if r["premature"]:
             print(f"  PREMATURE: {len(r['premature'])} gates-lane goal(s) completed in the last "
                   f"7 days while open: {', '.join(r['premature'])}")
@@ -180,7 +187,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                  description="Read-only view of world/knowledge/outcomes.yaml.")
     ap.add_argument("--world-dir", default=None, help="world dir (default: resolved WORLD_DIR)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    st = sub.add_parser("status", help="levels, live lane goals, ORPHANED, PREMATURE")
+    st = sub.add_parser("status", help="levels, live lane goals, ORPHANED, NO SUCCESSOR, PREMATURE")
     st.add_argument("--json", action="store_true")
     wy = sub.add_parser("why", help="which outcome a goal serves")
     wy.add_argument("goal_id")

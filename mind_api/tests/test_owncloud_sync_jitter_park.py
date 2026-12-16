@@ -71,6 +71,7 @@ def box(monkeypatch, tmp_path):
     monkeypatch.setenv("OWNCLOUD_PULL_EVERY_N", "5")
     monkeypatch.delenv("OWNCLOUD_PARK_WITHOUT_AGENT", raising=False)
     monkeypatch.delenv("OWNCLOUD_SWEEP_OWNER", raising=False)
+    monkeypatch.delenv("OWNCLOUD_EXACT_EVERY_N", raising=False)
     monkeypatch.setattr(sys, "path", list(sys.path))  # the thread prepends core/scripts
 
     sync = types.ModuleType("owncloud_sync")
@@ -237,6 +238,57 @@ def test_a_box_with_no_agent_session_parks_and_runs_nothing(box, capsys):
     assert events == [], "a parked box ran a sweep, a pull or a counter flush"
     assert shutdown.waits[1:] == [POLL] * 6
     assert capsys.readouterr().err.count("[owncloud-sync] parked") == 1
+
+
+def _listing_passes(project, shutdown):
+    """Whether each sweep was told to take "unchanged" from the folder listing."""
+    told = []
+    sys.modules["owncloud_sync"].sweep = lambda be, **kw: told.append(kw["listing"]) or {}
+    _run(project, shutdown)
+    return told
+
+
+def test_the_first_sweep_and_every_fifth_after_it_ask_every_file(box):
+    project, _ = box
+    _bind(project)
+    told = _listing_passes(project, _Shutdown(stop_after=13))
+    assert told == [n % daemon._OWNCLOUD_EXACT_EVERY_N != 0 for n in range(12)]
+    assert [n for n, listing in enumerate(told) if not listing] == [0, 5, 10]
+
+
+@pytest.mark.parametrize("value, asked", [("1", [0, 1, 2, 3, 4, 5]), ("0", [0, 1, 2, 3, 4, 5]), ("-3", [0, 1, 2, 3, 4, 5]),
+                                          ("3", [0, 3]), ("many", [0, 5])])
+def test_the_setting_says_how_often_a_sweep_asks_every_file(box, monkeypatch, value, asked):
+    project, _ = box
+    _bind(project)
+    monkeypatch.setenv("OWNCLOUD_EXACT_EVERY_N", value)
+    told = _listing_passes(project, _Shutdown(stop_after=7))
+    assert [n for n, listing in enumerate(told) if not listing] == asked and len(told) == 6
+
+
+def test_a_sweep_that_failed_is_not_counted_as_one_that_asked_every_file(box):
+    project, _ = box
+    _bind(project)
+    told = []
+
+    def sweep(be, **kw):
+        told.append(kw["listing"])
+        if len(told) < 3:
+            raise OSError("no store")
+        return {}
+
+    sys.modules["owncloud_sync"].sweep = sweep
+    _run(project, _Shutdown(stop_after=7))
+    assert told == [False, False, False, True, True, True]
+
+
+def test_the_first_sweep_after_a_park_asks_every_file(box):
+    project, _ = box
+    _bind(project)
+    session = project / "agents" / "alpha" / "sessions" / "sid-1"
+    moves = {4: session.rmdir, 6: session.mkdir}  # the box loses its session after three sweeps and has one again two polls later
+    told = _listing_passes(project, _Shutdown(stop_after=9, on_wait=lambda n: moves.get(n, lambda: None)()))
+    assert told == [False, True, True, False, True, True], told
 
 
 def test_a_session_appearing_resumes_the_sweep_and_pulls_first(box, capsys):

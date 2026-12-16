@@ -62,6 +62,32 @@ if [ -z "$file_path" ]; then
     exit 0
 fi
 
+# The goal THIS editing session executes, printed as the row's goal_id text; nothing when it executes none
+# (). The agent-keyed in_flight is the running loop's claim: read alone it stamped a chat session's
+# and a worker's edits with the loop's goal. Keyed on the payload's session id, which is the id
+# bash-agent-inject exports as MIND_SID for every claim, by the rule tree.py, retrieve.py and the daemon twin
+# (hooks_eval._executing_goal_id) import from _executing_goal.py. Paths go in by env (CORE_ROOT is shell-only);
+# a native Windows python reads the /c/... form as C:/..., since MSYS_NO_PATHCONV=1 is inherited.
+executing_goal_id() {
+    [ -n "$session_id" ] && [ -n "${WORLD_DIR:-}" ] || return 0
+    SID_E="$session_id" AGENT_E="$MIND_AGENT" STATE_E="$AGENT_DIR/session" WORLD_E="$WORLD_DIR" \
+        CORE_E="$CORE_ROOT/scripts" $PYLAUNCH - 2>/dev/null <<'PYEOF'
+import json, os, re, sys
+from pathlib import Path
+def native(p):
+    m = re.match(r"^/([A-Za-z])(/.*)?$", p) if os.name == "nt" else None
+    return m.group(1).upper() + ":" + (m.group(2) or "/") if m else p
+sys.path.insert(0, native(os.environ["CORE_E"]))
+from _executing_goal import read_reducer_sid, resolve_executing_goal_id
+world = Path(native(os.environ["WORLD_E"]))
+gid = resolve_executing_goal_id(world, os.environ["AGENT_E"], os.environ["SID_E"],
+                                read_reducer_sid(native(os.environ["STATE_E"])),
+                                core_path=world / "team-state.yaml")
+if gid:
+    sys.stdout.buffer.write(json.dumps(gid, ensure_ascii=False).replace('"', "").encode("utf-8"))
+PYEOF
+}
+
 # The payload's own spelling of the path, kept for the native interpreter that reads the mtime below
 # (). tree-sync-check.sh sources _platform.sh, which exports MSYS_NO_PATHCONV=1, and this
 # chained call inherits it. Git Bash then stops rewriting a /c/... value in a native program's
@@ -102,7 +128,41 @@ esac
 # Reject paths outside PROJECT_ROOT — iteration-commit only operates in
 # PROJECT_ROOT, so cross-repo edits don't need this log.
 case "$rel_path" in
-    /*) exit 0 ;;
+    /*)
+        # : a path OUTSIDE PROJECT_ROOT is not a neutral file, but on a
+        # box whose world sits outside the root it may be a WORLD SCRIPT — the one
+        # outside-root class the close-time domain-suite gate must attribute. Record
+        # it as a world-script row (absolute `file` + "world_script":true + "rec":2)
+        # so own_writes can match it; every other outside-root path is still dropped.
+        # WORLD_DIR is the resolved world (MIND_WORLD > .mind-data > local-paths.conf).
+        if [ -n "${WORLD_DIR:-}" ]; then
+            _ws_dir="$WORLD_DIR/scripts"
+            case "$file_path" in
+                "$_ws_dir"/*)
+                    _ws_rel="${file_path#"$_ws_dir"/}"
+                    _ws_esc="${_ws_rel//\\/\\\\}"
+                    _ws_esc="${_ws_esc//\"/\\\"}"
+                    _ws_mtm=$(FILE_E="$native_path" $PYLAUNCH - 2>/dev/null <<'PYEOF'
+import os, sys
+try:
+    print(int(os.path.getmtime(os.environ["FILE_E"])))
+except Exception:
+    print(0)
+PYEOF
+)
+                    if [ -n "$_ws_mtm" ] && [ "$_ws_mtm" != "0" ]; then
+                        _ws_now=$(date +%Y-%m-%dT%H:%M:%S)
+                        _ws_gid=$(executing_goal_id)
+                        if [ "$_ws_gid" = "null" ]; then _ws_gid=""; fi
+                        _ws_log="$AGENT_DIR/session/uncommitted-edits.jsonl"
+                        mkdir -p "$(dirname "$_ws_log")" 2>/dev/null || exit 0
+                        printf '{"file":"%s","mtime":%s,"edit_ts":"%s","goal_id":"%s","sid":"%s","world_script":true,"rec":2}\n' \
+                            "$file_path" "$_ws_mtm" "$_ws_now" "$_ws_gid" "$session_id" >> "$_ws_log" 2>/dev/null || true
+                    fi
+                    ;;
+            esac
+        fi
+        exit 0 ;;
 esac
 
 # Neutral-path test: skip if first segment is a known agent dir OR if path
@@ -167,24 +227,14 @@ fi
 
 now_iso=$(date +%Y-%m-%dT%H:%M:%S)
 
-# Best-effort goal_id from team-state in_flight. NULL when no goal is claimed.
-goal_id=$(bash "$SCRIPT_DIR/team-state-read.sh" --field "agent_status.${MIND_AGENT}.in_flight.goal_id" --json 2>/dev/null | tr -d '"' || echo "")
-if [ "$goal_id" = "null" ] || [ -z "$goal_id" ]; then
+# Best-effort goal_id: the goal this editing session executes (executing_goal_id above), empty when none.
+# A worker Body's claim is its in_flight_bodies.<sid> row ( found every worker row unattributed
+# when only in_flight was read). That fix read the row only when in_flight was empty, so while the loop held
+# a goal a worker's edits carried the loop's goal, and it keyed the row on MIND_SID; the payload's session
+# id is the same claim key, and every hook receives it.
+goal_id=$(executing_goal_id)
+if [ "$goal_id" = "null" ]; then
     goal_id=""
-fi
-
-# WORKER-BODY FALLBACK (). `in_flight` is REDUCER-OWNED -- a worker Body's
-# claim writes agent_status.<agent>.in_flight_bodies.<sid> instead ("SKIP stamp:
-# non-reducer body ... in_flight is reducer-owned"), so the read above returns null
-# STRUCTURALLY on every worker edit and every row lands unattributed. Measured on a fleet box
-# 2026-09-07: 197 of 242 .claude source rows had an empty goal_id, including an Edit made
-# under a live claim. Read the FULL nested path (guard-4455: a bare leaf silently returns
-# null), and only when the reducer-owned read came back empty, so a reducer is unchanged.
-if [ -z "$goal_id" ] && [ -n "${MIND_SID:-}" ]; then
-    goal_id=$(bash "$SCRIPT_DIR/team-state-read.sh" --field "agent_status.${MIND_AGENT}.in_flight_bodies.${MIND_SID}.goal_id" --json 2>/dev/null | tr -d '"' || echo "")
-    if [ "$goal_id" = "null" ] || [ -z "$goal_id" ]; then
-        goal_id=""
-    fi
 fi
 
 # Append the record. AGENT_DIR is resolved by _paths.sh.
@@ -195,7 +245,7 @@ mkdir -p "$(dirname "$log_path")" 2>/dev/null || exit 0
 esc_path="${rel_path//\\/\\\\}"
 esc_path="${esc_path//\"/\\\"}"
 
-printf '{"file":"%s","mtime":%s,"edit_ts":"%s","goal_id":"%s","sid":"%s"}\n' \
+printf '{"file":"%s","mtime":%s,"edit_ts":"%s","goal_id":"%s","sid":"%s","rec":2}\n' \
     "$esc_path" "$mtime" "$now_iso" "$goal_id" "$session_id" >> "$log_path" 2>/dev/null || true
 
 exit 0

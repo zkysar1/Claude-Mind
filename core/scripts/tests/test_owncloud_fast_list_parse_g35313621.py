@@ -15,6 +15,7 @@ rest-xml S3). Every assertion compares handler output against it. moto-free,
 same as the sibling isolated-listing tests.
 """
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -189,3 +190,22 @@ def test_fast_parse_rows_feed_the_sweeps_row_shape():
     # LastModified stays a datetime with a working .timestamp() (predicate.py reads it)
     lm = fast["Contents"][0]["LastModified"]
     assert hasattr(lm, "timestamp") and lm.timestamp() > 0
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset is POSIX only")
+def test_fast_parse_is_the_same_instant_whatever_the_boxs_local_zone(monkeypatch):
+    """LastModified is a UTC stamp (the trailing Z), so the fast path must label it UTC and not the box's local
+    zone (g-378-17922). Under TZ=UTC the two labels coincide, which is why the tests above cannot tell them
+    apart; EST5 is a fixed POSIX zone five hours behind, so it needs no tz database."""
+    sm, parser = _service_and_parser()
+    monkeypatch.setenv("TZ", "EST5")
+    time.tzset()
+    try:
+        ref = _modeled(PAGE_FULL, parser, sm)
+        fast, _rd = _fast(PAGE_FULL, sm, parser)
+        assert [c["LastModified"].timestamp() for c in fast["Contents"]] == \
+            [c["LastModified"].timestamp() for c in ref["Contents"]]
+        assert fast["Contents"] == ref["Contents"]
+    finally:
+        monkeypatch.undo()
+        time.tzset()

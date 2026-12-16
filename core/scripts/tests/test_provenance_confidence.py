@@ -1,16 +1,21 @@
-"""test_provenance_confidence.py -- M-5 provenance-based confidence modulation.
+"""test_provenance_confidence.py -- post-retirement contract for the M-5
+node provenance tag (g-395-15, 2026-12-15).
+
+The node provenance tag (DIRECT/INFERRED/SYNTHESIZED/HEARSAY) had no writer on
+any surface and 0 of 3,055 tree nodes carried it (census dead_slots section,
+positive control: 1,734 nodes with a confidence key), so the tag's weighting
+machinery was RETIRED. Retirement keeps the measured-effective uniform 0.9
+scale as ``tree_match.CONFIDENCE_SCALE`` so retrieval ranking is byte-identical
+for the untagged fleet (measured over 153 node-key queries, top-10: 0 order
+changes; re-valuing or removing the scale instead changed 78 of 153 orderings).
 
 Covers:
-  - DIRECT provenance: confidence term unchanged (weight=1.0)
-  - INFERRED provenance: confidence term reduced to 70%
-  - SYNTHESIZED provenance: confidence term reduced to 80%
-  - HEARSAY provenance: confidence term halved (weight=0.5)
-  - Missing provenance (legacy): confidence term at 90% (DEFAULT)
-  - Unknown provenance string: falls back to DEFAULT (0.9)
-  - Case-insensitive lookup
-  - Null confidence yields zero regardless of provenance
-  - Integration: _compute_match_score applies provenance to confidence only
-  - _sort_by_utility tie-breaking by provenance weight
+  - the retired symbols are gone from tree_match (weight table, default, lookup)
+  - CONFIDENCE_SCALE holds the retired effective multiplier (0.9)
+  - _compute_match_score scales confidence by CONFIDENCE_SCALE and IGNORES any
+    provenance field a node carries (a stale tag cannot move a score)
+  - _sort_by_utility ignores provenance: equal-utility entries tie-break by
+    created only (the old provenance middle key was a constant 0.9 — inert)
 """
 
 from __future__ import annotations
@@ -41,6 +46,8 @@ elif "MIND_WORLD" in os.environ:
     del os.environ["MIND_WORLD"]
 if _ORIG_MIND_AGENT is not None:
     os.environ["MIND_AGENT"] = _ORIG_MIND_AGENT
+elif "MIND_AGENT" in os.environ:
+    del os.environ["MIND_AGENT"]
 
 
 def _node(confidence=0.8, provenance=None, **extras):
@@ -54,117 +61,61 @@ def _node(confidence=0.8, provenance=None, **extras):
 
 
 # ---------------------------------------------------------------------------
-# _provenance_weight unit tests
+# The retired machinery is gone ()
 # ---------------------------------------------------------------------------
 
-def test_provenance_weight_direct():
-    """DIRECT provenance -> weight 1.0."""
-    node = _node(provenance="DIRECT")
-    assert tree_match._provenance_weight(node) == 1.0
+def test_provenance_weight_table_is_gone():
+    """The four-tag weight table was retired with the tag."""
+    assert not hasattr(tree_match, "PROVENANCE_WEIGHTS")
 
 
-def test_provenance_weight_inferred():
-    """INFERRED provenance -> weight 0.7."""
-    node = _node(provenance="INFERRED")
-    assert tree_match._provenance_weight(node) == 0.7
+def test_default_provenance_weight_is_gone():
+    """The legacy default constant was retired with the tag."""
+    assert not hasattr(tree_match, "DEFAULT_PROVENANCE_WEIGHT")
 
 
-def test_provenance_weight_synthesized():
-    """SYNTHESIZED provenance -> weight 0.8."""
-    node = _node(provenance="SYNTHESIZED")
-    assert tree_match._provenance_weight(node) == 0.8
+def test_provenance_weight_lookup_is_gone():
+    """The per-node lookup function was retired with the tag."""
+    assert not hasattr(tree_match, "_provenance_weight")
 
 
-def test_provenance_weight_hearsay():
-    """HEARSAY provenance -> weight 0.5."""
-    node = _node(provenance="HEARSAY")
-    assert tree_match._provenance_weight(node) == 0.5
-
-
-def test_provenance_weight_missing():
-    """No provenance field -> DEFAULT_PROVENANCE_WEIGHT (0.9)."""
-    node = _node()  # no provenance key
-    assert tree_match._provenance_weight(node) == tree_match.DEFAULT_PROVENANCE_WEIGHT
-
-
-def test_provenance_weight_none_value():
-    """provenance=None (YAML null) -> DEFAULT_PROVENANCE_WEIGHT."""
-    node = _node(provenance=None)
-    # provenance key is absent when None is passed to _node helper
-    # (it only sets the key when not None). Test with explicit None:
-    node["provenance"] = None
-    assert tree_match._provenance_weight(node) == tree_match.DEFAULT_PROVENANCE_WEIGHT
-
-
-def test_provenance_weight_unknown_string():
-    """Unknown provenance string -> DEFAULT_PROVENANCE_WEIGHT."""
-    node = _node()
-    node["provenance"] = "RUMOR"
-    assert tree_match._provenance_weight(node) == tree_match.DEFAULT_PROVENANCE_WEIGHT
-
-
-def test_provenance_weight_case_insensitive():
-    """Lowercase provenance string still matches."""
-    node = _node()
-    node["provenance"] = "direct"
-    assert tree_match._provenance_weight(node) == 1.0
-
-
-def test_provenance_weight_mixed_case():
-    """Mixed-case provenance string still matches."""
-    node = _node()
-    node["provenance"] = "Inferred"
-    assert tree_match._provenance_weight(node) == 0.7
+def test_confidence_scale_holds_the_retired_effective_multiplier():
+    """CONFIDENCE_SCALE is 0.9: the uniform multiplier every untagged node
+    actually received, kept so ranking is unchanged by the retirement."""
+    assert tree_match.CONFIDENCE_SCALE == 0.9
 
 
 # ---------------------------------------------------------------------------
 # Confidence contribution via _compute_match_score
 # ---------------------------------------------------------------------------
 
-def test_direct_full_confidence():
-    """DIRECT provenance: confidence contribution = confidence * 1.0."""
-    node = _node(confidence=0.8, provenance="DIRECT")
+def test_confidence_scaled_by_constant():
+    """Confidence contribution = confidence * CONFIDENCE_SCALE (0.9)."""
+    node = _node(confidence=0.8)
     score = tree_match._compute_match_score("k", node, "substring")
-    # Reconstruct expected: channel(3.0) + depth(1.5) + confidence(0.8*1.0)
-    #   + capability(0) + recency(0, no last_updated)
-    expected = 3.0 + 1.5 + 0.8 * 1.0 + 0 + 0
+    # channel(3.0) + depth(1.5) + confidence(0.8*0.9) + capability(0) + recency(0)
+    expected = 3.0 + 1.5 + 0.8 * 0.9
     assert abs(score - expected) < 1e-9, f"expected {expected}, got {score}"
 
 
-def test_inferred_discounted():
-    """INFERRED provenance: confidence contribution = confidence * 0.7."""
-    node = _node(confidence=0.8, provenance="INFERRED")
-    score = tree_match._compute_match_score("k", node, "substring")
-    expected = 3.0 + 1.5 + 0.8 * 0.7 + 0 + 0
-    assert abs(score - expected) < 1e-9, f"expected {expected}, got {score}"
-
-
-def test_synthesized_partial():
-    """SYNTHESIZED provenance: confidence contribution = confidence * 0.8."""
-    node = _node(confidence=0.8, provenance="SYNTHESIZED")
-    score = tree_match._compute_match_score("k", node, "substring")
-    expected = 3.0 + 1.5 + 0.8 * 0.8 + 0 + 0
-    assert abs(score - expected) < 1e-9, f"expected {expected}, got {score}"
-
-
-def test_hearsay_halved():
-    """HEARSAY provenance: confidence contribution = confidence * 0.5."""
-    node = _node(confidence=0.8, provenance="HEARSAY")
-    score = tree_match._compute_match_score("k", node, "substring")
-    expected = 3.0 + 1.5 + 0.8 * 0.5 + 0 + 0
-    assert abs(score - expected) < 1e-9, f"expected {expected}, got {score}"
-
-
-def test_legacy_node_default():
-    """No provenance field: confidence contribution = confidence * 0.9."""
-    node = _node(confidence=0.8)  # no provenance
-    score = tree_match._compute_match_score("k", node, "substring")
-    expected = 3.0 + 1.5 + 0.8 * 0.9 + 0 + 0
-    assert abs(score - expected) < 1e-9, f"expected {expected}, got {score}"
+def test_a_stale_provenance_tag_cannot_move_a_score():
+    """A node carrying a retired tag (DIRECT or HEARSAY) scores identically to
+    an untagged node: the tag no longer modulates anything."""
+    plain = _node(confidence=0.8)
+    direct = _node(confidence=0.8, provenance="DIRECT")
+    hearsay = _node(confidence=0.8, provenance="HEARSAY")
+    score_plain = tree_match._compute_match_score("k", plain, "substring")
+    score_direct = tree_match._compute_match_score("k", direct, "substring")
+    score_hearsay = tree_match._compute_match_score("k", hearsay, "substring")
+    assert abs(score_plain - score_direct) < 1e-9, (
+        f"DIRECT tag moved the score: {score_plain} vs {score_direct}")
+    assert abs(score_plain - score_hearsay) < 1e-9, (
+        f"HEARSAY tag moved the score: {score_plain} vs {score_hearsay}")
 
 
 def test_null_confidence_zero_regardless():
-    """confidence=None with any provenance -> confidence contribution = 0."""
+    """confidence=None (YAML null) -> confidence contribution = 0, with or
+    without a stale tag."""
     for prov in ("DIRECT", "INFERRED", "SYNTHESIZED", "HEARSAY", None):
         node = _node(confidence=None)
         if prov is not None:
@@ -178,7 +129,7 @@ def test_null_confidence_zero_regardless():
 
 
 def test_zero_confidence_zero_regardless():
-    """confidence=0.0 with any provenance -> confidence contribution = 0."""
+    """confidence=0.0 -> confidence contribution = 0 regardless of a tag."""
     node = _node(confidence=0.0, provenance="DIRECT")
     score = tree_match._compute_match_score("k", node, "substring")
     expected = 3.0 + 1.5 + 0 + 0 + 0
@@ -186,75 +137,20 @@ def test_zero_confidence_zero_regardless():
 
 
 # ---------------------------------------------------------------------------
-# Full score: only confidence term affected by provenance
+# _sort_by_utility: provenance is no longer a sort key
 # ---------------------------------------------------------------------------
 
-def test_full_score_only_confidence_affected():
-    """Two nodes identical except provenance: score difference equals exactly
-    (confidence * weight_a) - (confidence * weight_b).
-    """
-    conf = 0.8
-    node_direct = _node(confidence=conf, provenance="DIRECT",
-                        capability_level="CALIBRATE")
-    node_hearsay = _node(confidence=conf, provenance="HEARSAY",
-                         capability_level="CALIBRATE")
-    score_d = tree_match._compute_match_score("k", node_direct, "substring")
-    score_h = tree_match._compute_match_score("k", node_hearsay, "substring")
-    expected_delta = conf * 1.0 - conf * 0.5
-    actual_delta = score_d - score_h
-    assert abs(actual_delta - expected_delta) < 1e-9, (
-        f"expected delta {expected_delta}, got {actual_delta}"
-    )
-
-
-def test_provenance_does_not_affect_channel_or_depth():
-    """Changing provenance on a node with confidence=0 has no effect on score,
-    proving provenance only modulates the confidence term."""
-    node_a = _node(confidence=0.0, provenance="DIRECT",
-                   capability_level="EXPLOIT")
-    node_b = _node(confidence=0.0, provenance="HEARSAY",
-                   capability_level="EXPLOIT")
-    score_a = tree_match._compute_match_score("k", node_a, "exact_key")
-    score_b = tree_match._compute_match_score("k", node_b, "exact_key")
-    assert abs(score_a - score_b) < 1e-9, (
-        f"with zero confidence, scores should be identical: {score_a} vs {score_b}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# _sort_by_utility provenance tie-breaking
-# ---------------------------------------------------------------------------
-
-def test_sort_by_utility_provenance_tiebreak():
-    """Two entries with same utilization_score and same created date but
-    different provenance: DIRECT sorts before HEARSAY."""
-    # Import retrieve module -- needs env setup similar to tree_match
+def _sort_with(entries):
+    """Run _sort_by_utility under a clean WORLD env and return the ids."""
     _orig_world = os.environ.get("MIND_WORLD")
     _orig_agent = os.environ.get("MIND_AGENT")
     _tmpdir = tempfile.mkdtemp(prefix="prov-sort-test-")
     os.environ["MIND_WORLD"] = _tmpdir
     os.environ.pop("MIND_AGENT", None)
     try:
-        # Force reimport of retrieve module with clean env
         import retrieve as _retrieve
-        entry_hearsay = {
-            "id": "rb-1",
-            "provenance": "HEARSAY",
-            "utilization": {"utilization_score": 5},
-            "created": "2026-01-01",
-        }
-        entry_direct = {
-            "id": "rb-2",
-            "provenance": "DIRECT",
-            "utilization": {"utilization_score": 5},
-            "created": "2026-01-01",
-        }
-        entries = [entry_hearsay, entry_direct]
         _retrieve._sort_by_utility(entries)
-        assert entries[0]["id"] == "rb-2", (
-            f"DIRECT should sort first, got {entries[0]['id']}"
-        )
-        assert entries[1]["id"] == "rb-1"
+        return [e["id"] for e in entries]
     finally:
         if _orig_world is not None:
             os.environ["MIND_WORLD"] = _orig_world
@@ -262,111 +158,49 @@ def test_sort_by_utility_provenance_tiebreak():
             del os.environ["MIND_WORLD"]
         if _orig_agent is not None:
             os.environ["MIND_AGENT"] = _orig_agent
+        elif "MIND_AGENT" in os.environ:
+            del os.environ["MIND_AGENT"]
 
 
-def test_sort_by_utility_provenance_legacy_default():
-    """Entry without provenance field gets DEFAULT weight (0.9), which ranks
-    above HEARSAY (0.5) and below DIRECT (1.0) at equal utility."""
-    _orig_world = os.environ.get("MIND_WORLD")
-    _orig_agent = os.environ.get("MIND_AGENT")
-    _tmpdir = tempfile.mkdtemp(prefix="prov-sort-legacy-test-")
-    os.environ["MIND_WORLD"] = _tmpdir
-    os.environ.pop("MIND_AGENT", None)
-    try:
-        import retrieve as _retrieve
-        entry_direct = {
-            "id": "rb-d",
-            "provenance": "DIRECT",
-            "utilization": {"utilization_score": 5},
-            "created": "2026-01-01",
-        }
-        entry_legacy = {
-            "id": "rb-l",
-            # no provenance field
-            "utilization": {"utilization_score": 5},
-            "created": "2026-01-01",
-        }
-        entry_hearsay = {
-            "id": "rb-h",
-            "provenance": "HEARSAY",
-            "utilization": {"utilization_score": 5},
-            "created": "2026-01-01",
-        }
-        entries = [entry_hearsay, entry_legacy, entry_direct]
-        _retrieve._sort_by_utility(entries)
-        assert entries[0]["id"] == "rb-d", "DIRECT first"
-        assert entries[1]["id"] == "rb-l", "legacy (0.9) second"
-        assert entries[2]["id"] == "rb-h", "HEARSAY last"
-    finally:
-        if _orig_world is not None:
-            os.environ["MIND_WORLD"] = _orig_world
-        elif "MIND_WORLD" in os.environ:
-            del os.environ["MIND_WORLD"]
-        if _orig_agent is not None:
-            os.environ["MIND_AGENT"] = _orig_agent
+def test_sort_ignores_provenance_at_equal_utility_and_created():
+    """The retired middle key was a constant 0.9 for every record (no store
+    record carries a provenance key), so removing it is ordering-neutral:
+    equal-utility, equal-created entries keep their input order regardless of
+    any stale provenance field."""
+    entry_hearsay = {
+        "id": "rb-hearsay",
+        "provenance": "HEARSAY",
+        "utilization": {"utilization_score": 5},
+        "created": "2026-01-01",
+    }
+    entry_direct = {
+        "id": "rb-direct",
+        "provenance": "DIRECT",
+        "utilization": {"utilization_score": 5},
+        "created": "2026-01-01",
+    }
+    assert _sort_with([entry_hearsay, entry_direct]) == ["rb-hearsay", "rb-direct"]
 
 
-def test_sort_by_utility_score_still_dominates():
-    """Higher utilization_score still dominates provenance weight."""
-    _orig_world = os.environ.get("MIND_WORLD")
-    _orig_agent = os.environ.get("MIND_AGENT")
-    _tmpdir = tempfile.mkdtemp(prefix="prov-sort-dom-test-")
-    os.environ["MIND_WORLD"] = _tmpdir
-    os.environ.pop("MIND_AGENT", None)
-    try:
-        import retrieve as _retrieve
-        entry_high_util_hearsay = {
-            "id": "rb-high",
-            "provenance": "HEARSAY",
-            "utilization": {"utilization_score": 10},
-            "created": "2026-01-01",
-        }
-        entry_low_util_direct = {
-            "id": "rb-low",
-            "provenance": "DIRECT",
-            "utilization": {"utilization_score": 3},
-            "created": "2026-01-01",
-        }
-        entries = [entry_low_util_direct, entry_high_util_hearsay]
-        _retrieve._sort_by_utility(entries)
-        assert entries[0]["id"] == "rb-high", (
-            "higher utilization_score should dominate provenance"
-        )
-    finally:
-        if _orig_world is not None:
-            os.environ["MIND_WORLD"] = _orig_world
-        elif "MIND_WORLD" in os.environ:
-            del os.environ["MIND_WORLD"]
-        if _orig_agent is not None:
-            os.environ["MIND_AGENT"] = _orig_agent
+def test_sort_tie_breaks_by_created():
+    """At equal utilization the newer record surfaces first (the only remaining
+    tie-break after the provenance key's retirement)."""
+    old = {"id": "rb-old", "utilization": {"utilization_score": 5},
+           "created": "2026-01-01"}
+    new = {"id": "rb-new", "utilization": {"utilization_score": 5},
+           "created": "2026-06-01"}
+    assert _sort_with([old, new]) == ["rb-new", "rb-old"]
 
 
-# ---------------------------------------------------------------------------
-# Constants consistency
-# ---------------------------------------------------------------------------
-
-def test_provenance_weights_all_present():
-    """All four provenance tags are in PROVENANCE_WEIGHTS."""
-    for tag in ("DIRECT", "INFERRED", "SYNTHESIZED", "HEARSAY"):
-        assert tag in tree_match.PROVENANCE_WEIGHTS, f"missing {tag}"
-
-
-def test_provenance_weights_values_in_range():
-    """All weights are in (0, 1]."""
-    for tag, w in tree_match.PROVENANCE_WEIGHTS.items():
-        assert 0 < w <= 1.0, f"{tag} weight {w} out of range"
-
-
-def test_default_provenance_weight_in_range():
-    """DEFAULT_PROVENANCE_WEIGHT is in (0, 1]."""
-    w = tree_match.DEFAULT_PROVENANCE_WEIGHT
-    assert 0 < w <= 1.0, f"DEFAULT weight {w} out of range"
-
-
-def test_ordering_direct_gt_synthesized_gt_inferred_gt_hearsay():
-    """Provenance weights are ordered: DIRECT > SYNTHESIZED > INFERRED > HEARSAY."""
-    w = tree_match.PROVENANCE_WEIGHTS
-    assert w["DIRECT"] > w["SYNTHESIZED"] > w["INFERRED"] > w["HEARSAY"]
+def test_sort_score_still_dominates():
+    """Higher utilization_score dominates any other field."""
+    low_util = {"id": "rb-low", "provenance": "DIRECT",
+                "utilization": {"utilization_score": 3},
+                "created": "2026-01-01"}
+    high_util = {"id": "rb-high", "provenance": "HEARSAY",
+                 "utilization": {"utilization_score": 10},
+                 "created": "2026-01-01"}
+    assert _sort_with([low_util, high_util]) == ["rb-high", "rb-low"]
 
 
 def _run_all():
@@ -382,7 +216,7 @@ def _run_all():
             print(f"FAIL {t.__name__}: {e}")
         except Exception as e:
             failures.append((t.__name__, f"{type(e).__name__}: {e}"))
-            print(f"ERROR {t.__name__}: {type(e).__name__}: {e}")
+            print(f"ERROR {t.__name__}: {e}")
     print(f"\n{len(tests) - len(failures)}/{len(tests)} passed")
     return 0 if not failures else 1
 

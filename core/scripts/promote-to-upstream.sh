@@ -32,7 +32,10 @@
 # Exit: 0 success/dry-run-ok; 1 pre-flight/invariant/chain failure (now including
 #   a DO NOT PROMOTE plan verdict); 2 usage error; 12 the confidentiality scan
 #   BLOCKED the planted tree (nothing pushed, no PR, no merge); 13 the scan could
-#   not produce a verdict (: a verdict that cannot be read is not a pass).
+#   not produce a verdict (: a verdict that cannot be read is not a pass);
+#   14 the domain purity gate BLOCKED the plant (a domain term's count would grow
+#   above the target's HEAD, or with --pr above the commit the PR branch forked
+#   from; nothing pushed, no PR, no merge); 15 that gate could not produce a verdict.
 # Design: rails A.7 + omni delta M2 (never push/merge from here beyond a PR) +
 # guardrails CW2 (hard invariant) / CW4 (chain order).
 set -euo pipefail
@@ -312,6 +315,7 @@ if [[ $DRY -eq 1 ]]; then
   [[ $DO_PR -eq 1 ]] && say "[dry-run] would: add an ISOLATED WORKTREE for PR branch '$BRANCH' FIRST and plant into it (the plant commits there; the live checkout at $TARGET never switches branch), then tear the worktree down after the push"
   [[ $LIVING_PROD -eq 1 ]] && say "[dry-run] would: seed-transplant.sh \"$TARGET\" --living-prod --plan  (read-only blast-radius report FIRST — g-306-90/guard-1056)"
   say "[dry-run] would: seed-transplant.sh \"$TARGET\" ${LP_FLAG:+$LP_FLAG }--force --commit  (domain-strip + transforms + verify${LP_FLAG:+; living-prod: deployment-local + dest forged skills preserved})"
+  say "[dry-run] would: seed-purity-gate.sh --gate inside that plant (fail-closed: exit 14 when any domain term's count would grow above the target's HEAD, or with --pr above the commit the PR branch forked from / 15 no verdict; nothing is committed either way)"
   [[ $DO_PR -eq 1 && $AUTO_MERGE -eq 0 ]] && say "[dry-run] would: push branch '$BRANCH' + gh pr create (does NOT merge — pass --auto-merge to merge in-run)"
   [[ $DO_PR -eq 1 && $AUTO_MERGE -eq 1 ]] && say "[dry-run] would: push branch '$BRANCH' + gh pr create + gh pr merge --merge (--auto-merge ON; merges only when MERGEABLE, then settles the verdict at origin — guard-1897)"
   say "[dry-run] would: seed-verify.sh \"$TARGET\" --expect-commit"
@@ -345,6 +349,7 @@ fi
 # $TARGET is the living-prod autodetect above — see the note at Step 4a.
 PLANT_DIR="$TARGET"
 WT_DIR=""
+PURITY_BASE=""   # --pr only: the commit the PR branch forked from (set below)
 _wt_torn_down=0
 _wt_teardown() {
   [[ -n "$WT_DIR" && $_wt_torn_down -eq 0 ]] || return 0
@@ -387,6 +392,13 @@ if [[ $DO_PR -eq 1 ]]; then
     git -C "$TARGET" -c core.longpaths=true worktree add -b "$BRANCH" "$WT_DIR" \
       || fail "could not add a worktree at '$WT_DIR' for new branch '$BRANCH' in $TARGET"
   fi
+  # The domain purity gate (seed-transplant Step 12.45) compares with the commit this branch
+  # forked from, never the branch tip: a re-used branch may carry commits that never went
+  # through a plant, and against its tip their mentions would pass as backlog. The fork point,
+  # not the target's HEAD, so a branch cut from an older main is not blamed for what main has
+  # dropped since. For a new branch the two are the same commit.
+  PURITY_BASE="$(git -C "$TARGET" merge-base "$BRANCH" HEAD)" \
+    || fail "could not find the commit '$BRANCH' forked from in $TARGET, so the domain purity gate would have nothing to compare with"
   PLANT_DIR="$WT_DIR"
   say "PR branch '$BRANCH' checked out in an ISOLATED WORKTREE: $WT_DIR"
   say "  (the live checkout at $TARGET keeps its own branch — this promotion never switches it)"
@@ -470,13 +482,24 @@ say "source provenance re-verified at plant time: tree clean and HEAD is the v$L
 
 # --- Step 4b: seed-plant into the target (commits onto the CURRENT branch) --
 say "planting framework into $PLANT_DIR ${LP_FLAG:+(living-prod) }..."
-bash "$SCRIPT_DIR/seed-transplant.sh" "$PLANT_DIR" $LP_FLAG --force --commit || {
+bash "$SCRIPT_DIR/seed-transplant.sh" "$PLANT_DIR" $LP_FLAG --force --commit \
+    ${PURITY_BASE:+--purity-baseline "$PURITY_BASE"} || {
   _plant_rc=$?
   # 12 / 13 are the confidentiality gate's own refusals (seed-transplant Step 12.4,
   # ). Keep them distinct from a generic plant fault: an operator who
   # reads exit 1 hunts a plant bug, one who reads 12 fixes the source content.
   if [[ $_plant_rc -eq 12 || $_plant_rc -eq 13 ]]; then
     say "REFUSED: the seed plant was stopped by the confidentiality scan (exit $_plant_rc) -- nothing pushed, no PR, no merge"
+    exit $_plant_rc
+  fi
+  # 14 / 15 are the domain purity gate's (seed-transplant Step 12.45): the plant would
+  # add domain vocabulary to the seed. Same reason to keep them distinct: the fix is
+  # at the source, and the gate's report above names the terms and files that grew.
+  if [[ $_plant_rc -eq 14 || $_plant_rc -eq 15 ]]; then
+    say "REFUSED: the seed plant was stopped by the domain purity gate (exit $_plant_rc) -- nothing pushed, no PR, no merge"
+    # Without --pr the plant ran in the live checkout, and a refusal stops it before the commit,
+    # not before the copy. (With --pr the worktree goes when this script exits.)
+    [[ $DO_PR -eq 0 ]] && say "  the planted files remain UNCOMMITTED in $TARGET's working tree (git -C \"$TARGET\" status --short): commit nothing there before re-planting"
     exit $_plant_rc
   fi
   fail "seed plant failed"

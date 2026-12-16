@@ -405,6 +405,14 @@ WORLD_DIR="${MIND_WORLD:-${_MD_WORLD:-${WORLD_PATH:-}}}"
 # falsy check). Idempotent on re-source: *_DIR was computed FROM these same vars.
 [ -n "$WORLD_DIR" ] && export WORLD_DIR WORLD_PATH="$WORLD_DIR" MIND_WORLD="$WORLD_DIR"
 [ -n "$META_DIR" ] && export META_DIR META_PATH="$META_DIR" MIND_META="$META_DIR"
+# : AGENT_WRITE_PATH is assigned by local-paths.conf as a PLAIN var
+# (sourced above), never exported here, so a python child spawned by a
+# _paths.sh-sourcing script (goal-selector.sh -> _runner_capabilities.py) saw
+# None and never derived product-runtime — hiding every requires_capability
+# goal from reducer seats that DO hold the product repo (presented as
+# not_my_lane on ). Same class as  above: export the
+# resolved value, guarded non-empty so an unconfigured box exports nothing.
+[ -n "${AGENT_WRITE_PATH:-}" ] && export AGENT_WRITE_PATH
 
 unset _MD_DIR _MD_WORLD _MD_META
 if [ -n "$_AGENT_DIR_OVERRIDE" ]; then

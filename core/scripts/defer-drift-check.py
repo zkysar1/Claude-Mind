@@ -130,6 +130,7 @@ JSON output:
     "open_audit_goal_ids": [...],      #   the open class-keyed audits (pending /
     "open_audit_exists": bool,         #   in-progress / candidate), for the human report
     "investigate_filed": str | None,   #   goal_id filed this run (--apply only)
+    "investigate_covered_by": str | None,  # open audit this filing folded into ()
     "audits_moot": [...],              # open audits eligible for retirement
     "audits_retired": [{"goal_id", "members"}],   # closed this run (--apply)
     "audit_retire_refused": [{"goal_id", "reason"}],
@@ -529,8 +530,12 @@ def _build_investigate(entries):
         f"the defer_reason; pc=ready -> the gate is merely stale, clear the "
         f"defer; pc=still_unmet -> re-gate; pc=skipped_heavy -> a heavy probe "
         f"was not run here, so run it before clearing and re-gate if it "
-        f"fails. Route lane-owned goals to their owning agent's vertical "
-        f"rather than appropriating them."
+        f"fails. On a goal that carries resolves_by, store the wait on the "
+        f"settling event or a genuine deadline -- NEVER set deferred_until "
+        f"from resolves_by, which is the deadline and not the workable date "
+        f"(guard-3208@ayoai-mind; the inverted-window sibling, "
+        f"inverted-window-check.py). Route lane-owned goals to their owning "
+        f"agent's vertical rather than appropriating them."
     )
     return {
         "title": (f"Investigate: re-gate {len(entries)} drifted defer(s) "
@@ -544,8 +549,27 @@ def _build_investigate(entries):
     }
 
 
+def _covered_by_open_audit(body):
+    """The duplication gate's detector_repeat check () refused this filing because an open audit
+    already names every member it names: append the occurrence note to that audit and return
+    "<already-covered:g-...>" (the finding has an owner, guard-4986). None for any other refusal."""
+    try:
+        from gates import detector_repeat as _dr
+        rep = _dr.extract_repeat(body)
+        if rep is None:
+            return None
+        ok, detail = _dr.fold(rep)
+    except Exception:  # noqa: BLE001 - a fold problem leaves the original refusal path intact
+        return None
+    if not ok:
+        print(f"[defer-drift-check] occurrence note not appended to {rep['survivor']}: {detail}",
+              file=sys.stderr)
+    return f"<already-covered:{rep['survivor']}>"
+
+
 def _file_investigate(aspiration_id, entries):
-    """File the re-gate audit Investigate via the daemon. Returns goal_id or
+    """File the re-gate audit Investigate via the daemon. Returns goal_id, an
+    <already-covered:g-...> marker (an open audit already names every member) or
     an <add-goal-failed:...> marker (never raises — the caller surfaces it).
 
     On a goal_duplication_blocked refusal, retries ONCE with a justified,
@@ -564,6 +588,9 @@ def _file_investigate(aspiration_id, entries):
         body = (e.body or str(e)).strip()
         if "goal_duplication_blocked" not in body:
             return f"<add-goal-failed:{body or 'no detail'}>"
+        covered = _covered_by_open_audit(body)
+        if covered:
+            return covered
         try:
             result = _rt.aspirations_add_goal(
                 aspiration_id, record, source=ESCALATION_SOURCE,
@@ -799,6 +826,7 @@ def main():
         "open_audit_goal_ids": open_audit_goal_ids,
         "open_audit_exists": bool(open_audit_goal_ids),
         "investigate_filed": None,
+        "investigate_covered_by": None,
         "actions_taken": "apply" if args.apply else "dry-run",
         "now": now.isoformat(timespec="seconds"),
     }
@@ -864,6 +892,8 @@ def main():
                   file=sys.stderr)
             result["investigate_filed"] = None
             result["investigate_error"] = filed
+        elif str(filed).startswith("<already-covered:"):
+            result["investigate_covered_by"] = str(filed)[len("<already-covered:"):-1]
         else:
             result["investigate_filed"] = filed
 
@@ -907,6 +937,7 @@ def main():
                   f"(no open audit names these) | open_audits="
                   f"{','.join(open_audit_goal_ids) or 'none'} | "
                   f"investigate_filed={result['investigate_filed'] or '-'} "
+                  f"covered_by={result['investigate_covered_by'] or '-'} "
                   f"({result['actions_taken']})")
         for d in drifted:
             print(f"  [drift] {d['goal_id']} ({d['source']}): deferred_until="

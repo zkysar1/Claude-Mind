@@ -644,6 +644,22 @@ def test_a_windows_shell_gets_no_hop_because_timeout_cannot_bound_a_windows_pipe
     assert len(staged.spy.handlers()) == (1 if hops else 0)
 
 
+@pytest.mark.parametrize("extra,hops", [
+    ({"HOOK_EVAL_ON_MSYS": "1", "HOOK_DISPATCHER_STDIN_EOF": "1"}, True),
+    ({"HOOK_EVAL_ON_MSYS": "1"}, False),
+    ({"HOOK_DISPATCHER_STDIN_EOF": "1"}, False),
+    ({"HOOK_EVAL_ON_MSYS": "1", "HOOK_DISPATCHER_STDIN_EOF": "yes"}, False),
+], ids=["opted-in-and-dispatched", "opted-in-only", "dispatched-only", "another-marker-value"])
+def test_a_windows_shell_hops_only_for_a_launcher_that_opted_in_under_the_dispatcher(staged, extra, hops):
+    target = staged.root / "target.py"
+    _plant(staged.root, target)
+    raw = _raw(str(target))
+    proc, _ = _run(staged.root, raw, extra={"OSTYPE": "msys", **extra})
+    assert proc.returncode == 0
+    assert _stub_bytes(staged.root) == raw
+    assert len(staged.spy.handlers()) == (1 if hops else 0)
+
+
 # --- the hop must cost less than the body it replaces ------------------------------------------------
 
 def test_a_payload_in_the_megabytes_costs_the_hop_blocks_not_bytes(staged):

@@ -62,7 +62,32 @@ def backend(monkeypatch):
         monkeypatch.setattr(storage_backend, "get_backend", lambda: be)
         return be
 
+    # The daemon leg () refuses unless a test installs a reply, so a
+    # refused write still reads as refused and no test reaches a live daemon.
+    _install_rt(monkeypatch, RuntimeError("daemon leg refused in this test"))
     return install
+
+
+class _FakeRt:
+    """The daemon leg: records each publish call and answers with `reply`."""
+
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def rt_call(self, method, path, query=None, body=None, headers=None):
+        self.calls.append({"method": method, "path": path,
+                           "query": dict(query or {}), "headers": dict(headers or {})})
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return json.dumps(self.reply)
+
+
+def _install_rt(monkeypatch, reply):
+    rt = _FakeRt(reply)
+    mod = type(sys)("_rt")
+    mod.rt_call = rt.rt_call
+    monkeypatch.setitem(sys.modules, "_rt", mod)
+    return rt
 
 
 def _carrier(state_dir: Path, *, ts=TS, body_state="closed-stale"):
@@ -204,6 +229,57 @@ def test_delivered_payload_is_the_bytes_on_disk_ts_untouched(tmp_path, backend):
     cpr.retry_one("alpha", SID, _entry(), tmp_path, apply=True)
     assert be.writes[0][1] == before
     assert json.loads(carrier.read_text(encoding="utf-8"))["ts"] == TS
+
+
+# ── : a refused write is published through the daemon ───────────
+
+def test_refused_write_is_delivered_through_the_daemon(tmp_path, backend, monkeypatch):
+    be = backend(FakeBackend(remote=None, write_error=RuntimeError("no_claim")))
+    rt = _install_rt(monkeypatch, {"pushed": 1, "in_sync": 0, "errors": 0})
+    _carrier(tmp_path)
+    res = cpr.retry_one("alpha", SID, _entry(), tmp_path, apply=True)
+    assert (res["verdict"], res["retire"], res["via"]) == ("delivered", True, "daemon")
+    (c,) = rt.calls
+    assert (c["method"], c["path"]) == ("POST", "/v1/admin/owncloud-sync-file")
+    assert c["query"]["path"].endswith(f"body-heartbeat-{SID}.json")
+    assert c["headers"] == {"X-Mind-Agent": "alpha", "X-Mind-Sid": SID}
+    assert be.writes == []
+
+
+def test_a_daemon_refusal_is_still_refused(tmp_path, backend, monkeypatch):
+    backend(FakeBackend(remote=None, write_error=RuntimeError("no_claim")))
+    _install_rt(monkeypatch, {"pushed": 0, "in_sync": 0, "errors": 0,
+                              "reason": "not_governed"})
+    _carrier(tmp_path)
+    res = cpr.retry_one("alpha", SID, _entry(), tmp_path, apply=True)
+    assert res["verdict"] == "still-refused" and res["retire"] is False
+    assert "no_claim" in res["push_error"] and "not_governed" in res["daemon_error"]
+
+
+def test_an_accepted_write_never_reaches_the_daemon(tmp_path, backend, monkeypatch):
+    be = backend(FakeBackend(remote=None))
+    rt = _install_rt(monkeypatch, {"pushed": 1})
+    _carrier(tmp_path)
+    res = cpr.retry_one("alpha", SID, _entry(), tmp_path, apply=True)
+    assert (res["verdict"], res["via"]) == ("delivered", "backend")
+    assert rt.calls == [] and len(be.writes) == 1
+
+
+def test_the_destination_is_read_before_the_daemon_is_asked(tmp_path, backend, monkeypatch):
+    backend(FakeBackend(remote={"ts": "2026-09-17T00:00:00", "body_state": "active"},
+                        write_error=RuntimeError("no_claim")))
+    rt = _install_rt(monkeypatch, {"pushed": 1})
+    _carrier(tmp_path)
+    res = cpr.retry_one("alpha", SID, _entry(), tmp_path, apply=True)
+    assert res["verdict"] == "destination-newer" and rt.calls == []
+
+
+@pytest.mark.parametrize("reply", [["not", "a", "dict"], "text", {"pushed": "many"}])
+def test_publish_never_raises_on_an_unreadable_reply(tmp_path, monkeypatch, reply):
+    _install_rt(monkeypatch, reply)
+    carrier = _carrier(tmp_path / "agents" / "alpha" / "session")
+    ok, why = cpr.publish_via_daemon(carrier)
+    assert ok is False and why
 
 
 # ── retry_pending: always a report, and it clears what it delivered ─────────

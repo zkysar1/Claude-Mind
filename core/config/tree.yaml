@@ -720,9 +720,23 @@ initial_state:
       file: world/knowledge/tree/system.md
       depth: 1
       parent: root
-      children: []
-      child_count: 0
+      children: [program-risks]
+      child_count: 1
       domain_confidence: null
       article_count: 0
       growth_state: stable
       summary: "HOW we work — meta-knowledge about the agent's own operation. Empty — will grow as the agent gains self-knowledge."
+    # Permanent in every world, at this path: core/scripts/_risk_lines.py reads it there (conventions/risk-lines.md).
+    # Its text is core/config/risk-lines-seed.md; a world older than this entry gets both from risk-lines.sh ensure.
+    program-risks:
+      file: world/knowledge/tree/system/program-risks.md
+      depth: 2
+      parent: system
+      children: []
+      child_count: 0
+      article_count: 1
+      growth_state: stable
+      decompose_exempt: true
+      maintain_exempt: [distill, redistribute]
+      poignancy: 8
+      summary: "What has to stay true for the Program to work and that no step of its plan provides: each line says what must hold, how it is read, the limit and why, and what we do the same day when it stops holding."

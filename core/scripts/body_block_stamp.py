@@ -152,20 +152,23 @@ def _default_transcript(sid: str) -> Path:
 
 
 def record(agent: str, sid: str, transcript, now: datetime):
-    """(outcome, detail). Outcome is 'stamped' or the first reason nothing was recorded."""
+    """(outcome, detail, reset_epoch). reset_epoch is the stamped reset as an int epoch, or
+    None when nothing was stamped. The hook gates its standing-commitment release on this
+    (g-306-708): a block further than the sequencer's place window away ends the session for
+    good enough to give the kit back now; a shorter rate limit keeps it standing."""
     carrier = agent_state_dir(agent) / f"body-heartbeat-{sid}.json"
     if not carrier.is_file():
-        return "no-carrier", ""
+        return "no-carrier", "", None
     path = Path(transcript) if transcript else _default_transcript(sid)
     if not path.is_file():
-        return "no-transcript", ""
+        return "no-transcript", "", None
     found = find_rejection(path, now)
     if found is None:
-        return "no-rejection", ""
+        return "no-rejection", "", None
     reset, kind = found
     if not stamp_carrier(carrier, sid, reset, kind, now):
-        return "carrier-not-its-own", ""
-    return "stamped", f"until={_fmt(reset)} kind={kind} {publish(carrier, agent, sid)}"
+        return "carrier-not-its-own", "", None
+    return "stamped", f"until={_fmt(reset)} kind={kind} {publish(carrier, agent, sid)}", int(reset.timestamp())
 
 
 def main(argv=None) -> int:
@@ -182,11 +185,16 @@ def main(argv=None) -> int:
     transcript = payload.get("transcript_path") if isinstance(payload, dict) else None
     now = parse_naive_iso(args.now) if args.now else datetime.now().replace(microsecond=0)
     try:
-        outcome, detail = record(args.agent, args.sid, transcript, now)
+        outcome, detail, reset_epoch = record(args.agent, args.sid, transcript, now)
     except Exception as exc:  # noqa: BLE001 -- a hook helper must not fail its caller
         print(f"body-block-stamp: error {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     print(f"body-block-stamp: {outcome} sid={args.sid[:8]} {detail}".rstrip())
+    # Machine line for the hook (): the stamped reset the hook gates its
+    # standing-commitment release on. stderr, so the stdout line above stays the human one.
+    if outcome == "stamped" and reset_epoch is not None:
+        kind = detail.split("kind=", 1)[1].split(" ", 1)[0]
+        print(f"body-block-stamp: reset-epoch={reset_epoch} kind={kind}", file=sys.stderr)
     return 0 if outcome == "stamped" else 1
 
 

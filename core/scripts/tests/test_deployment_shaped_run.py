@@ -110,7 +110,8 @@ def test_reshape_applies_every_factor(tmp_path):
     assert dsr.reshape(wt, tmp_path / "skel", strategy) == list(dsr.FACTORS)
     assert not (wt / "agents" / DEV_AGENT).exists()
     conf = (wt / "agents" / dsr.HUSK / "local-paths.conf").read_text(encoding="utf-8")
-    assert str(tmp_path / "skel" / "world") in conf and str(tmp_path / "skel" / "meta") in conf
+    # as_posix: the product writes forward slashes on purpose (a backslash path is mangled when bash sources it).
+    assert (tmp_path / "skel" / "world").as_posix() in conf and (tmp_path / "skel" / "meta").as_posix() in conf
     ignore = (wt / ".gitignore").read_text(encoding="utf-8")
     assert not any(dsr.is_memo_ignore(ln) for ln in ignore.splitlines())
     assert "# Same remedy as /.platform-memo.sh above." in ignore and "a\n" in ignore and "b\n" in ignore

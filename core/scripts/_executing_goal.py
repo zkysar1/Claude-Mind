@@ -1,7 +1,10 @@
 """Which goal is the CALLER executing? — ambient provenance resolver ().
 
 Shared by CLI tree.py and daemon tree_write.py, same shape as _l1_pick.py: pure
-functions, paths as args, no _paths import (daemon-import-safe).
+functions, paths as args, no _paths import (daemon-import-safe). The edit ledger
+(uncommitted-edits-record.sh) and the presence record (presence-tick.py), with
+their daemon twins in hooks_eval.py, use the same rule for the session that made
+the call (g-378-18813).
 
 WHY THE AGENT-KEYED ROW CANNOT ANSWER IT. team-state agent_status.<agent>.in_flight
 is keyed by AGENT NAME and is written only by the reducer: team-state-in-flight.sh
@@ -40,26 +43,41 @@ def read_reducer_sid(state_dir) -> str:
         return ""
 
 
+def executing_goal_from_row(row, sid, reducer_sid):
+    """The rule above applied to an agent's team-state row that is already read, or None.
+
+    For a caller that keeps its own copy of the row (the daemon's hook handler keeps it
+    while neither team-state file changes); resolve_executing_goal_id reads the row and
+    calls this. A row, body map or in_flight that is not a mapping is no claim."""
+    sid = sid.strip() if isinstance(sid, str) else ""
+    if not sid or not isinstance(row, dict):
+        return None
+    bodies = row.get("in_flight_bodies") or {}
+    if not isinstance(bodies, dict):
+        return None
+    body = bodies.get(sid)
+    if isinstance(body, dict):
+        gid = body.get("goal_id")
+        if isinstance(gid, str) and gid:
+            return gid
+    if reducer_sid and sid == reducer_sid:
+        flight = row.get("in_flight") or {}
+        gid = flight.get("goal_id") if isinstance(flight, dict) else None
+        if isinstance(gid, str) and gid:
+            return gid
+    return None
+
+
 def resolve_executing_goal_id(world_dir, agent, sid, reducer_sid, core_path=None):
     """The goal id session `sid` is executing, or None when that cannot be told.
 
     `reducer_sid` comes from read_reducer_sid(); it is a parameter so this stays pure
     and the caller names which agent state dir it means. Fail-open: any error -> None."""
     try:
-        sid = (sid or "").strip()
-        if not agent or not sid:
+        if not agent or not (sid or "").strip():
             return None
         from _team_state import read_agent_row
-        row = read_agent_row(world_dir, agent, core_path=core_path) or {}
-        body = (row.get("in_flight_bodies") or {}).get(sid)
-        if isinstance(body, dict):
-            gid = body.get("goal_id")
-            if isinstance(gid, str) and gid:
-                return gid
-        if reducer_sid and sid == reducer_sid:
-            gid = (row.get("in_flight") or {}).get("goal_id")
-            if isinstance(gid, str) and gid:
-                return gid
-        return None
+        return executing_goal_from_row(read_agent_row(world_dir, agent, core_path=core_path) or {},
+                                       sid, reducer_sid)
     except Exception:
         return None

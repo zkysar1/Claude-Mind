@@ -193,7 +193,7 @@ def test_source_literals_agree():
     )
 
 
-def test_env_override_reaches_read():
+def test_env_override_reaches_read(tmp_path):
     """guard-1737 step 3a: WIRING -- the constant reaches its own call site.
 
     The ordering test above compares two numbers and is structurally blind to a
@@ -216,6 +216,10 @@ def test_env_override_reaches_read():
 
     env = dict(os.environ)
     env["HOOK_STDIN_TIMEOUT_S"] = "1"
+    # The trip appends a line to the live checkout's core/logs unless a log is named: 18 rows on one box came from this
+    # test, hook "-c" ().
+    log = tmp_path / "hook-stdin-timeouts.jsonl"
+    env["HOOK_STDIN_TIMEOUT_LOG"] = str(log)
 
     proc = subprocess.Popen(
         [sys.executable, "-c", program],
@@ -266,4 +270,8 @@ def test_env_override_reaches_read():
     assert "did not reach EOF" in text, (
         "the timeout path did not emit its WARN, so an operator gets no signal; "
         "stderr was: %s" % text[:400]
+    )
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    assert len(lines) == 1 and json.loads(lines[0])["reason"] == "stdin_no_eof_within_bound", (
+        "the trip line did not land in the log HOOK_STDIN_TIMEOUT_LOG names: %r" % lines
     )

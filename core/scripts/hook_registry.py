@@ -21,6 +21,12 @@ need not start it (see "needles" below). It may carry ``"path_needles"`` too: ex
 call's ``tool_input.file_path`` must match one for the gate to act (see "path needles" below).
 A hook whose answer is always silent may carry ``"min_interval_s"``: the dispatcher then starts it at
 most once per that many seconds for one session and tool event (``hook_dispatch.throttled``).
+A hook whose launcher has a cheap exit may carry ``"silent_when"``: the name of the check in hook_silent.py
+that reads that exit in the dispatcher's own process, so the child is not started for a call it would pass in
+silence (``hook_dispatch.passes_in_silence``).
+A hook may carry ``"in_process"``: the name of the answerer in hook_inprocess.py that works its whole answer out in the dispatcher's
+own process, and ``"answers_on"``: the kinds of box (``hook_inprocess.BOX_KINDS``) where that answer is used. On the others the child
+runs and the two answers are compared (``hook_dispatch.child_result``).
 
 Anything that asks which hooks are registered reads ``effective_settings(settings)``, never the
 ``hooks`` key of settings.json directly: once the pair is installed that key names two dispatcher
@@ -32,13 +38,14 @@ CLI (read-only unless --out-dir is given):
 Design and contract: core/config/conventions/hook-dispatcher.md
 """
 
-import argparse
-import importlib.util
 import json
 import math
 import os
 import re
 import sys
+
+# argparse (the CLI) and importlib.util (the builder) are imported where they are used: the dispatcher imports this
+# module on every tool call and needs neither.
 
 TOOL_EVENTS = ("PreToolUse", "PostToolUse")
 DISPATCHER_SCRIPT = "hook-dispatcher.sh"
@@ -122,7 +129,7 @@ def select_children(hooks_obj, event, tool_name, aliases=False):
                 continue
             seen.add(command)
             row = {"command": command, "timeout": hook.get("timeout")}
-            for key in ("needles", "path_needles", "min_interval_s"):
+            for key in ("needles", "path_needles", "min_interval_s", "silent_when", "in_process", "answers_on"):
                 if key in hook:
                     row[key] = hook[key]
             out.append(row)
@@ -370,6 +377,8 @@ def can_fire(spec, payload, tool_name=None):
 
 
 def _validator_module():
+    import importlib.util
+
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings-structural-validator.py")
     spec = importlib.util.spec_from_file_location("settings_structural_validator", path)
     module = importlib.util.module_from_spec(spec)
@@ -583,6 +592,8 @@ def check(settings):
 
 
 def main(argv=None):
+    import argparse
+
     parser = argparse.ArgumentParser(description="Hook registry builder and checker.")
     parser.add_argument("action", choices=("check", "candidate"))
     parser.add_argument("--settings", default=None)

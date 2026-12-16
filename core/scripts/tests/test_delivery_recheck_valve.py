@@ -184,6 +184,99 @@ class TestDeliveryRecheckValve(unittest.TestCase):
         self.assertIn("blocked_by", fields)
         self.assertNotIn("status", fields)
 
+    def _sweep_archived_blocker(self, verdict, apply=True):
+        """g-blk's aspiration is archived; only g-dep's stays in the live store.
+
+        complete, complete-intent, retire and the archive sweep hold the
+        dependent when the blocker's own aspiration is archived in the same
+        call. This sweep is the only path that releases that hold, so it must
+        find the blocker in the archive (research desk review, 2026-12-12)."""
+        blk, dep = _blocked_pair()
+        mod = _load_hyphenated("delivery-recheck.py", "_delivery_recheck_t")
+        fx = _StoreFixture([dep]).bind(mod)
+        self.addCleanup(fx.close)
+        (fx.root / "aspirations-archive.jsonl").write_text(
+            json.dumps({"id": "asp-done", "status": "completed",
+                        "goals": [blk]}) + "\n", encoding="utf-8")
+        stub = _StubProber(verdict)
+        real = dg._load_prober
+        dg._load_prober = lambda script_dir=None: stub
+        try:
+            return mod.sweep(apply=apply, update=fx.update), fx
+        finally:
+            dg._load_prober = real
+
+    def test_dependent_of_an_archived_blocker_is_released_once_landed(self):
+        out, fx = self._sweep_archived_blocker("LANDED")
+        self.assertEqual(out["candidate_count"], 1)
+        writes = {(w[0], w[1]): w[2] for w in fx.writes}
+        self.assertEqual(writes.get(("g-dep", "blocked_by")), "[]")
+        self.assertEqual(writes.get(("g-dep", "status")), "pending")
+
+    def test_dependent_of_an_archived_stranded_blocker_is_reported_held(self):
+        out, fx = self._sweep_archived_blocker("STRANDED_WORKER_REF")
+        self.assertEqual(out["candidate_count"], 0)
+        self.assertEqual([h["goal_id"] for h in out["still_held"]], ["g-dep"])
+        self.assertEqual(fx.writes, [])
+
+    def test_archived_goals_are_never_release_candidates(self):
+        """The archive only resolves blocker ids: a goal stored there is not
+        walked, so the sweep never writes to an archived aspiration."""
+        blk, dep = _blocked_pair()
+        mod = _load_hyphenated("delivery-recheck.py", "_delivery_recheck_t")
+        fx = _StoreFixture([]).bind(mod)
+        self.addCleanup(fx.close)
+        (fx.root / "aspirations-archive.jsonl").write_text(
+            json.dumps({"id": "asp-done", "status": "completed",
+                        "goals": [blk, dep]}) + "\n", encoding="utf-8")
+        stub = _StubProber("LANDED")
+        real = dg._load_prober
+        dg._load_prober = lambda script_dir=None: stub
+        try:
+            out = mod.sweep(apply=True, update=fx.update)
+        finally:
+            dg._load_prober = real
+        self.assertEqual(out["terminal_entries_checked"], 0)
+        self.assertEqual(fx.writes, [])
+
+    def test_stale_local_archive_is_refreshed_before_the_lookup(self):
+        """Own-cloud: the eager pull never re-pulls an archive once a box has it,
+        so this box's local copy can predate the blocker's archiving. The sweep
+        must refresh it before reading, or the hold is never released (research
+        desk review, 2026-12-12 midday)."""
+        blk, dep = _blocked_pair()
+        mod = _load_hyphenated("delivery-recheck.py", "_delivery_recheck_t")
+        fx = _StoreFixture([dep]).bind(mod)
+        self.addCleanup(fx.close)
+        archive = fx.root / "aspirations-archive.jsonl"
+        archive.write_text(json.dumps({"id": "asp-old", "status": "completed",
+                                       "goals": []}) + "\n", encoding="utf-8")
+        store_copy = (json.dumps({"id": "asp-old", "status": "completed", "goals": []})
+                      + "\n" + json.dumps({"id": "asp-done", "status": "completed",
+                                           "goals": [blk]}) + "\n")
+        refreshed = []
+
+        class _Backend:  # no _roots: refresh_would_clobber says the pull is safe
+            def refresh(self, path):
+                refreshed.append(Path(path).name)
+                if Path(path) == archive:
+                    archive.write_text(store_copy, encoding="utf-8")
+
+        fake = type(sys)("storage_backend")
+        fake.get_backend = lambda: _Backend()
+        stub = _StubProber("LANDED")
+        real = dg._load_prober
+        dg._load_prober = lambda script_dir=None: stub
+        try:
+            with mock.patch.dict(sys.modules, {"storage_backend": fake}):
+                out = mod.sweep(apply=True, update=fx.update)
+        finally:
+            dg._load_prober = real
+        self.assertIn("aspirations-archive.jsonl", refreshed)
+        self.assertEqual(out["candidate_count"], 1)
+        writes = {(w[0], w[1]): w[2] for w in fx.writes}
+        self.assertEqual(writes.get(("g-dep", "blocked_by")), "[]")
+
     def test_walk_is_positive_controlled(self):
         """The live sweep reports 0 — prove that 0 comes from a reader that works.
 

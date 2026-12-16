@@ -30,6 +30,7 @@ from quiesce_ripeness import (  # noqa: E402
     parse_master_markers,
     parse_minutes,
     parse_rows,
+    pending_report_key,
     previous_report_key,
     render_stamp,
     report_key,
@@ -1000,14 +1001,96 @@ def _standing_go(tmp_path, rows=""):
 GO_KEY = "GO;members=" + M1 + ";ready="
 
 
+# --- a report counts once its send is confirmed () ------------------
+# The sweep notifies the owner after the checker runs. The old run stamped the key
+# before that send, so a notification that failed was never reported again.
+
+ACK = "--ack-report '%s'" % GO_KEY
+
+
 @needs_bash
-def test_the_checker_reports_a_GO_once_and_stamps_its_key(tmp_path):
+def test_a_GO_is_reported_again_until_its_send_is_acknowledged(tmp_path):
     box = _standing_go(tmp_path)
-    rc, out, err = box.run("--quiet", "--update-verdict")
-    assert rc == 0 and out.startswith("QUIESCE WINDOW RIPE:"), (rc, out, err)
+    for run in range(3):  # nobody confirmed the send, so every run says it again
+        rc, out, err = box.run("--quiet", "--update-verdict")
+        assert rc == 0 and out.startswith("QUIESCE WINDOW RIPE:"), (run, rc, out, err)
+    assert ACK in out, out
+    assert previous_report_key(box.text()) is None
+
+
+@needs_bash
+def test_an_acknowledged_GO_is_not_reported_again(tmp_path):
+    box = _standing_go(tmp_path)
+    assert box.run("--quiet", "--update-verdict")[0] == 0
+    rc, out, err = box.run("--ack-report", GO_KEY)
+    assert rc == 0 and "acknowledged" in out, (rc, out, err)
     assert previous_report_key(box.text()) == GO_KEY
+    assert "pending-report-key" not in box.text()
     rc, out, err = box.run("--quiet", "--update-verdict")
     assert rc == 0 and "already reported" in out and "RIPE" not in out, (rc, out, err)
+    after = box.conv.read_bytes()
+    rc, out, err = box.run("--ack-report", GO_KEY)  # a repeated ack is harmless
+    assert rc == 0 and "already acknowledged" in out, (rc, out, err)
+    assert box.conv.read_bytes() == after
+
+
+@needs_bash
+@pytest.mark.parametrize("other", ["GO;members=" + M2 + ";ready=", "HOLD;members=;ready="])
+def test_an_ack_for_another_key_changes_nothing(tmp_path, other):
+    box = _standing_go(tmp_path)
+    assert box.run("--quiet", "--update-verdict")[0] == 0
+    before = box.conv.read_bytes()
+    rc, out, err = box.run("--ack-report", other)
+    assert rc == 1 and "nothing acknowledged" in out, (rc, out, err)
+    assert box.conv.read_bytes() == before
+    rc, out, err = box.run("--quiet", "--update-verdict")
+    assert out.startswith("QUIESCE WINDOW RIPE:"), (rc, out, err)
+
+
+@needs_bash
+def test_an_ack_for_a_report_the_verdict_has_since_replaced_changes_nothing(tmp_path):
+    box = _standing_go(tmp_path)
+    assert box.run("--quiet", "--update-verdict")[0] == 0
+    box.put("status-blocked", [])  # the member is gone: HOLD, and nothing waits
+    assert box.run("--quiet", "--update-verdict")[0] == 1
+    assert "pending-report-key" not in box.text()
+    assert box.run("--ack-report", GO_KEY)[0] == 1
+
+
+@needs_bash
+def test_a_run_that_stamps_nothing_offers_no_ack(tmp_path):
+    box = _standing_go(tmp_path)
+    rc, out, err = box.run("--quiet")
+    assert rc == 0 and out.startswith("QUIESCE WINDOW RIPE:"), (rc, out, err)
+    assert "--ack-report" not in out
+
+
+@needs_bash
+def test_a_partial_read_keeps_a_report_that_waits_for_its_ack(tmp_path):
+    box = _standing_go(tmp_path)
+    assert box.run("--quiet", "--update-verdict")[0] == 0
+    box.fail("status-pending")
+    rc, out, err = box.run("--quiet", "--update-verdict")
+    assert rc == 0 and out.startswith("QUIESCE WINDOW RIPE:"), (rc, out, err)
+    assert "--ack-report" not in out
+    assert pending_report_key(box.text()) == GO_KEY
+    assert box.run("--ack-report", GO_KEY)[0] == 0
+    assert previous_report_key(box.text()) == GO_KEY
+
+
+@needs_bash
+def test_the_ack_changes_one_line_by_an_atomic_replace_and_keeps_the_file_LF(tmp_path):
+    box = _standing_go(tmp_path)
+    assert box.run("--quiet", "--update-verdict")[0] == 0
+    old = box.text().split("\n")
+    inode = os.stat(box.conv).st_ino
+    assert box.run("--ack-report", GO_KEY)[0] == 0
+    raw = box.conv.read_bytes()
+    assert b"\r" not in raw
+    new = raw.decode("utf-8").split("\n")
+    assert len(new) == len(old)
+    assert [i for i, (a, b) in enumerate(zip(old, new)) if a != b] == [old.index(STAMP_SENTINEL) + 1]
+    assert os.stat(box.conv).st_ino != inode
 
 
 @needs_bash
@@ -1018,6 +1101,7 @@ def test_a_scan_that_fails_is_not_a_scan_that_found_nothing(tmp_path):
     # run then reported the same GO again, and the report-once guard was defeated.
     box = _standing_go(tmp_path)
     assert box.run("--quiet", "--update-verdict")[0] == 0
+    assert box.run("--ack-report", GO_KEY)[0] == 0
     box.fail("status-blocked")
     rc, out, err = box.run("--quiet", "--update-verdict")
     assert rc == 2, (rc, out, err)  # could not evaluate: never a HOLD
@@ -1033,6 +1117,7 @@ def test_a_scan_that_fails_is_not_a_scan_that_found_nothing(tmp_path):
 def test_a_scan_that_prints_no_json_is_a_failed_scan(tmp_path):
     box = _standing_go(tmp_path)
     assert box.run("--quiet", "--update-verdict")[0] == 0
+    assert box.run("--ack-report", GO_KEY)[0] == 0
     (box.stub / "garbage-status-blocked").write_text("x", encoding="utf-8")
     rc, out, err = box.run("--quiet", "--update-verdict")
     assert rc == 2, (rc, out, err)
@@ -1043,6 +1128,7 @@ def test_a_scan_that_prints_no_json_is_a_failed_scan(tmp_path):
 def test_scans_that_read_no_goal_at_all_are_not_a_hold(tmp_path):
     box = _standing_go(tmp_path)
     assert box.run("--quiet", "--update-verdict")[0] == 0
+    assert box.run("--ack-report", GO_KEY)[0] == 0
     box.put("status-pending", [])
     box.put("status-blocked", [])
     rc, out, err = box.run("--quiet", "--update-verdict")
@@ -1060,8 +1146,9 @@ def test_a_goal_lookup_that_fails_is_not_a_goal_that_does_not_exist(tmp_path):
     box.put("status-pending", [{"goal_id": "g-9-1", "status": "pending", "defer_reason": None}])
     rc, out, err = box.run("--quiet", "--update-verdict")
     assert rc == 0 and out.startswith("QUIESCE WINDOW RIPE:"), (rc, out, err)  # Q1 is HIGH
-    key = previous_report_key(box.text())
-    assert key == "GO;members=;ready=Q1,Q2"
+    key = "GO;members=;ready=Q1,Q2"
+    assert box.run("--ack-report", key)[0] == 0
+    assert previous_report_key(box.text()) == key
     box.fail("goal-g-1-1")
     rc, out, err = box.run("--quiet", "--update-verdict")
     assert rc == 2, (rc, out, err)
@@ -1099,6 +1186,7 @@ def test_a_GO_seen_on_a_partial_read_is_not_taken_for_one_already_reported(tmp_p
     # the stamped key as it found it.
     box = _standing_go(tmp_path)
     assert box.run("--quiet", "--update-verdict")[0] == 0
+    assert box.run("--ack-report", GO_KEY)[0] == 0
     box.fail("status-pending")
     rc, out, err = box.run("--quiet", "--update-verdict")
     assert rc == 0 and out.startswith("QUIESCE WINDOW RIPE:"), (rc, out, err)
@@ -1269,6 +1357,31 @@ def test_the_stamp_waits_for_the_lock_and_keeps_an_edit_made_while_it_waited(tmp
     assert result == ["written"]
     text = conv.read_text(encoding="utf-8")
     assert "an edit made under the lock" in text and "**Last evaluated: A**" in text
+
+
+def test_the_ack_waits_for_the_lock_too(tmp_path):
+    import _fileops
+    from quiesce_ripeness import acknowledge_report
+
+    conv = tmp_path / "c.md"
+    pending = apply_stamp(STAMP_BASE, "**Last evaluated: A** <!-- pending-report-key: K -->")
+    conv.write_text(pending, encoding="utf-8")
+    lock = conv.with_suffix(".lock")
+    result = []
+    worker = threading.Thread(target=lambda: result.append(acknowledge_report(conv, "K")))
+    _fileops.acquire_lock(lock)
+    try:
+        worker.start()
+        time.sleep(0.5)
+        assert result == []  # parked at the lock: nothing written yet
+        conv.write_text(pending + "an edit made under the lock\n", encoding="utf-8")
+    finally:
+        _fileops.release_lock(lock)
+    worker.join(timeout=30)
+    assert result == ["acknowledged"]
+    text = conv.read_text(encoding="utf-8")
+    assert "an edit made under the lock" in text
+    assert previous_report_key(text) == "K" and "pending-report-key" not in text
 
 
 def test_the_stamp_refuses_a_file_with_no_stamp_slot(tmp_path):

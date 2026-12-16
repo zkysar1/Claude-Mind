@@ -541,6 +541,22 @@ def _run_killed_close(tmp_path: Path, *, hold_phase: str, stub_body: bool,
             )
             time.sleep(0.05)
         os.killpg(proc.pid, signal.SIGTERM)
+        # : the phase name is logged BEFORE the stub forks its
+        # `sleep 60`, so the sleeper can join the group AFTER this killpg and
+        # miss the signal (measured: 5/30 kills land before the sleeper
+        # exists; at timeout the child's wchan is do_wait while the kid sleep
+        # is alive in hrtimer_nanosleep). bash then defers its TERM trap until
+        # the foreground command completes — a 60s hang that
+        # communicate(timeout=60) reports as TimeoutExpired. The sibling shape
+        # (child exited rc=143, an orphaned sleeper keeps the pipe write end
+        # open) hangs the same way. Re-deliver to the group once the sleeper
+        # has had time to appear: a second TERM kills any survivor, bash's
+        # wait returns, the trap runs, and the pipes reach EOF.
+        time.sleep(0.5)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         _, err = proc.communicate(timeout=60)
     finally:
         if proc.poll() is None:

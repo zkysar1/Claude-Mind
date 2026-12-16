@@ -195,10 +195,7 @@ UNINITIALIZED-state small-talk (no world to write to).
    is unaffected. Never block the response on a debt-filing failure.
 ```
 
-**Why this is not Step 6**: Step 6 fires on user CORRECTIONS — the user says
-"X is actually Y." Step 4.5 fires on agent-detected GAPS — the tree didn't
-have it and the agent had to look elsewhere. Different signal, different
-encoding routing.
+Rationale (WHY this is not Step 6): `core/config/rationale/respond.md`
 
 **Cross-reference**: `core/config/conventions/encoding-triggers.md` E1 row.
 
@@ -633,6 +630,9 @@ extends knowledge in my tree?
 
 3. If broader implications exist (other nodes may also be affected):
    echo '<debt-json>' | wm-append.sh knowledge_debt  # for those nodes
+
+4. If the user reports a problem that had been BUILDING and no agent raised it first:
+   bash core/scripts/risk-lines.sh miss --what "<one plain sentence>" --seen-by owner
 
 This step is lightweight — skip if the user message was a simple question,
 command, or directive with no knowledge-bearing content.

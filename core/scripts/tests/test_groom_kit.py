@@ -106,6 +106,8 @@ class FakeBackend(gk.Backend):
             res["rc"] = None
         elif step == "lost":          # rc 1, nothing written (a lock miss)
             res["rc"] = 1
+        elif isinstance(step, tuple): # an engine code with what it printed on stderr
+            res["rc"], res["stderr"] = step
         else:                         # an engine code: 4 stale, 5 cap, 6 invalid, 7 partial
             res["rc"] = step
         return res
@@ -342,11 +344,34 @@ def test_lint_applies_the_engine_argument_rules_and_the_text_hazards(tmp_path):
 
 def test_lint_counts_non_high_promotes_against_the_budget(tmp_path):
     ids = ["g-900-%02d" % i for i in range(1, 5)]
-    promote = lambda g: dict(id=g, verdict="promote", evidence="complete, ungated, 3 checks", necessity="defect", cites="g-1")
+    promote = lambda g: dict(id=g, verdict="promote", evidence="complete, ungated, 3 checks", necessity="defect", cites="g-1-1")
     over, _ = lint(tmp_path, [promote(ids[0]), promote(ids[1]), promote(ids[2]), keep_v(ids[3])])
     assert codes(over) == ["PROMOTE_OVER_BUDGET"]
     within, _ = lint(tmp_path / "w", [promote(ids[0]), promote(ids[1]), keep_v(ids[2]), keep_v(ids[3])])
     assert within["ok"]
+
+
+@pytest.mark.parametrize("cites", [
+    "core/scripts/groom.py:12",          # a file path
+    "g-1-1,notes.md",                    # one good id does not carry a bad one
+    ["g-1-1", "rb-2"],                   # a JSON list: send() would pass its Python repr
+    [],
+    "g-1-1,g-900-01",                    # the goal being promoted
+    " , ",                               # no id at all
+])
+def test_check_refuses_cites_the_engine_would_refuse(tmp_path, capsys, cites):
+    manifest, fb, out, ids = prepped(tmp_path)
+    vf = write_verdicts(tmp_path, [dict(promote_v(ids[0]), cites=cites)] + [keep_v(g) for g in ids[1:]])
+    assert gk.cmd_check(parse(["check", "--manifest", str(manifest), "--verdicts", str(vf)])) == gk.RC_REFUSED == 3
+    assert "CITES_SHAPE" in capsys.readouterr().out
+    assert run_apply(manifest, vf, fb) == gk.RC_REFUSED and fb.sent == []
+
+
+def test_check_passes_every_id_form_the_engine_accepts(tmp_path):
+    manifest, fb, out, ids = prepped(tmp_path)
+    cites = "g-370-58, g-306-132-d,asp-353,msg-20261210-020842-alpha-228,rb-101866,guard-7982"
+    vf = write_verdicts(tmp_path, [dict(promote_v(ids[0]), cites=cites)] + [keep_v(g) for g in ids[1:]])
+    assert gk.cmd_check(parse(["check", "--manifest", str(manifest), "--verdicts", str(vf)])) == gk.RC_OK
 
 
 # --- the read-back classifier and its controls ------------------------------------------------------------
@@ -511,7 +536,7 @@ def test_apply_a_keep_that_keeps_failing_is_left_for_the_next_run(tmp_path):
 
 
 def promote_v(gid):
-    return {"id": gid, "verdict": "promote", "evidence": "complete, ungated, premise holds 3 checks", "necessity": "defect", "cites": "g-1"}
+    return {"id": gid, "verdict": "promote", "evidence": "complete, ungated, premise holds 3 checks", "necessity": "defect", "cites": "g-1-1"}
 
 
 def test_apply_never_resends_a_non_keep_after_a_timeout_and_reads_the_late_row_next_time(tmp_path, capsys):
@@ -552,6 +577,16 @@ def test_apply_reports_engine_refusals_without_retrying(tmp_path, capsys):
     rc = run_apply(manifest, write_verdicts(tmp_path, [keep_v(ids[0]), promote_v(ids[1]), keep_v(ids[2]), keep_v(ids[3])]), fb)
     assert rc == gk.RC_REFUSED and [s[0] for s in fb.sent].count(ids[1]) == 1
     assert "the engine refused g-900-02" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_apply_prints_what_the_engine_said_when_it_refuses(tmp_path, capsys, flags):
+    why = "--necessity closing cites the live aspiration being closed"
+    stderr = "a warning line " * 30 + "\n" + json.dumps({"error": why, "rc": 6}) + "\n"   # past the 300-char head
+    manifest, fb, out, ids = prepped(tmp_path, script={"g-900-02": [(6, stderr)]})
+    vf = write_verdicts(tmp_path, [keep_v(ids[0]), promote_v(ids[1]), keep_v(ids[2]), keep_v(ids[3])])
+    assert run_apply(manifest, vf, fb, *flags) == gk.RC_REFUSED
+    assert "REFUSED g-900-02: " + why in capsys.readouterr().out
 
 
 def test_apply_reads_a_deferred_date_refusal_as_a_refusal_not_an_unknown(tmp_path, capsys):

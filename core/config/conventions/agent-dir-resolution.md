@@ -41,7 +41,7 @@ The 6 framework-layer sync locations carry all three constants:
 | Import-cycle-proof | `core/scripts/_world_config.py` | `AGENTS_PARENT_DIR` (added 2026-05-20 after Phase 2.5.D regression where this helper still used the pre-relocation `root/agent/local-paths.conf` shape — all `world/config/*.yaml` overlay loads silently degraded to safe defaults for ~3 weeks until pytest collection collision surfaced 25 routing-table-empty failures) |
 | Import-cycle-proof | `core/scripts/_session_binding.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME` (Phase 2.6 resolver — re-exported to `migrate-to-phase-2-6.py`, `session-binding-write.py`, `_resolve_agent_from_sid.py`) |
 
-**Plus 10 inlined copies** that mirror the constants by hand because sourcing
+**Plus 11 inlined copies** that mirror the constants by hand because sourcing
 `_paths.sh` (or importing `_paths.py`) would violate the script's contract —
 either by exceeding the per-Bash-call latency budget (the `IRREDUCIBLY LOCAL`
 annotation at the top of each shell script) or by breaking the shell→python
@@ -59,6 +59,7 @@ bridge that calls the helper via `py -3 -c "from <module> import ..."`:
 | `core/scripts/stop-signal-relay.sh` | `AGENTS_PARENT_DIR` (`_APD`) | IRREDUCIBLY LOCAL — hook hot path: its bash fast path globs `<agents>/*/session/stop-requested` and `<agents>/*/session/loop-stall-notice` in place of the python launch every tool call paid to learn that neither was pending (g-115-12620 u11, g-115-11090) |
 | `core/scripts/_wake_signals.py` | `AGENTS_PARENT_DIR` (`_AGENTS_PARENT_DIR`) | imported via `py -3 -c "from _wake_signals import ..."` from shell — must stay self-contained |
 | `core/scripts/_bash_inject_fast.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, `SESSION_DIRNAME` (`_AGENTS_PARENT_DIR`, `_SESSIONS_DIRNAME`, `_SESSION_DIRNAME`) | IRREDUCIBLY LOCAL — hook hot path: it runs under `python3 -S` with four C modules and imports nothing of ours, in place of the interpreter that imported `_session_binding`, `yaml`, `json`, `re`, `pathlib` and `datetime` before every Bash call (g-115-12620 u13). It scans `agents/` with `os.scandir`, which the cross-agent glob audit below does not derive |
+| `core/scripts/hook_silent.py` | `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, `SESSION_DIRNAME` (`_AGENTS_PARENT_DIR`, `_SESSIONS_DIRNAME`, `_SESSION_DIRNAME`) | IRREDUCIBLY LOCAL — hook hot path: the dispatcher imports it under `python3 -S` on every tool call to decide, without starting a process, whether a child's launcher would exit at once. `_paths.py` needs `yaml`, which `-S` leaves out. It scans `agents/` with `os.scandir`, which the cross-agent glob audit below does not derive |
 
 **Plus 2 literal-string hardcoders** bake the literal `agents/` path segment
 directly into a glob or prefix-check WITHOUT naming the constant — so the
@@ -71,7 +72,7 @@ constant-definition audit grep below does NOT see them. They work for
 | `core/scripts/seed-transplant.sh` | `"$DEST"/agents/*/session/agent-state` walk (~L99) | Walks a FOREIGN repo root (`$DEST`), not `PROJECT_ROOT` |
 
 When changing `AGENTS_PARENT_DIR`, `SESSIONS_DIRNAME`, or `SESSION_DIRNAME`,
-update ALL 16 constant-named sites AND the 2 literal-string hardcoders above.
+update ALL 17 constant-named sites AND the 2 literal-string hardcoders above.
 Audit with ALL SIX greps (the first finds constant-named sites; the second
 finds literal-`agents/` glob hardcoders — it also surfaces comments/tests/bench
 refs, so eyeball-filter to executable glob/prefix lines; the third finds

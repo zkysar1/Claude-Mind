@@ -1307,6 +1307,140 @@ files:
     required_when_idle: false
     required_when_running: false
 
+  # ── Orphan-file registrations (, 2026-12-15) ─────────────
+  # Registered so session-desync-check.sh reports no orphan_file warning and
+  # the both-diverged LOCAL-WINS heal is eligible. All are per-box state,
+  # liveness markers, trial switches, or regenerable caches — machine_local
+  # (never synced; removing the wedge class outright rather than healing it).
+
+  - file: claim-renewal-last
+    purpose: mtime stamp of the last claim-renewal tick for the RUNNING session (one tick per interval across both callers); an empty touch-file whose mtime gates the heartbeat-hook window. Per-box liveness.
+    writer: execution-diary.py / _shared_tick.py (claim-renewal path)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: claimless-advisory-trial
+    purpose: trial switch for the claimless-advisory gate (g-115-15280) — the advisory fires only while this marker exists in the agent's state dir. Per-box trial marker.
+    writer: claimless-advisory-gate.py (trial marker, operator-created)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: commons-lane-tick-state.json
+    purpose: per-box tick state for the commons-lane worker_body decision (fields last_decision, last_decision_at); read by status.py, written by commons-lane-tick.py. Regenerable per-box cache.
+    writer: commons-lane-tick.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: context-reads-pulse.txt
+    purpose: two-int counter pulse ("0 2" at this box's last write); a per-box read pulse with no tracked writer (external or retired). Per-box telemetry.
+    writer: (no tracked writer; per-box pulse)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: held-progress-freeze-trial
+    purpose: trial switch for the held-progress freeze check (held_progress.py) — the freeze logic only engages while this marker exists in the agent's state dir. Per-box trial marker.
+    writer: held_progress.py (trial marker, operator-created)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: held-progress-handbacks.json
+    purpose: per-box hand-back ledger for held-progress hand-backs (one row per goal, each with at and box); entries drop past a cooldown. Losing it re-serves nothing it cannot regenerate; it is box-local state.
+    writer: held_progress.py (record_handback)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: held-progress-trial
+    purpose: trial switch for the held-progress check (held_progress.py) — the warnings and hand-back act only where this marker exists in the agent's state dir. Per-box trial marker.
+    writer: held_progress.py (trial marker, operator-created)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: helper-wall-trial
+    purpose: trial switch for the helper-wall gate (helper-wall-gate.py) — the gate acts only while this marker exists in some agent's session dir on this box. Per-box trial marker.
+    writer: helper-wall-gate.py (trial marker, operator-created)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: hookspath-published
+    purpose: published core-hooks path stamp ("<hostname>:<path>") written by the heartbeat tick so a stale/renamed box is detected; per-box liveness marker.
+    writer: heartbeat-tick.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: housekeeping-tick-state.json
+    purpose: per-box housekeeping tick state (fields last_run, last_source, last_transcript_archive, last_mind_seed_freshness); a regenerable per-box cache.
+    writer: housekeeping-tick.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: monitor-tick-state.json
+    purpose: per-box monitor-tick probe state (probes map, each probe with last_run, last_outcome, last_measured_at); a regenerable per-box cache read/written by monitor-tick.sh.
+    writer: monitor-tick.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: recorded-occurrence-trial
+    purpose: trial switch for the recorded-occurrence check in postcompact-restore.py — the banner changes only while this marker exists in the agent's state dir. Per-box trial marker.
+    writer: postcompact-restore.py (trial marker, operator-created)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: reducer-self-fenced
+    purpose: fence marker written when a reducer detects it is running on a different box than the live claim's holder (takeover evidence); per-box liveness signal.
+    writer: reducer-self-fence.sh / stop_checkpoint.py
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: retrieval-index-published
+    purpose: published retrieval-index identity stamp (fields box, built_at, channel, doc_count, ...) written by the heartbeat tick so a stale/renamed box is detected; per-box liveness marker.
+    writer: heartbeat-tick.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: typed-stop-arm.log
+    purpose: append-only log of typed-/stop arming events (one line per typed /stop); per-box telemetry of this machine's stop signals.
+    writer: typed-stop-arm.sh
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
+  - file: vinheim-lowbalance-markers-probe-state.json
+    purpose: per-box state for the vinheim lowbalance-markers probe (fields open_since_ms, reported, rose); a regenerable per-box cache written by the world probe script.
+    writer: probe-vinheim-lowbalance-markers.py (world domain)
+    recovery_action: preserve
+    sync_tier: machine_local
+    required_when_idle: false
+    required_when_running: false
+
 # ── Desync invariants ───────────────────────────────────────────────
 # Rules checked by session-desync-check.sh. Violations are logged advisory
 # to <agent>/session/desync-warnings.jsonl but do NOT auto-fix.

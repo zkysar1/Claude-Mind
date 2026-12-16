@@ -52,7 +52,10 @@ AUDITED_LOCKED_HELPERS: dict[str, set[str]] = {
     "store.py": {"_commit"},
     # _append_record's call sites sit inside `with file_locks.locked(live)`
     # blocks (add + archive-goal handlers).
-    "experience_write.py": {"_append_record"},
+    # _archive_cycle (archive sweep, ) is only called from
+    # _live_cycle, itself the locked_rmw(live_p) callback, through a
+    # locked_rmw(archive_p, lambda: ...) the AST scan cannot follow by name.
+    "experience_write.py": {"_append_record", "_archive_cycle"},
 }
 
 

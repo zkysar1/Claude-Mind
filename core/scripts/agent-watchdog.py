@@ -3481,6 +3481,7 @@ _GIT_DRIFT_ENV = {
     "ticks_to_file": "GIT_DRIFT_TICKS_TO_FILE",
     "clear_ratio": "GIT_DRIFT_CLEAR_RATIO",
     "ticks_to_revalidate": "GIT_DRIFT_TICKS_TO_REVALIDATE",
+    "goal_gone_ticks": "GIT_DRIFT_GOAL_GONE_TICKS",
 }
 
 
@@ -3516,6 +3517,13 @@ def _git_drift_config() -> dict:
         # each fix matching its own probe's idiom. Value matches the twin's
         # WEDGED_TICKS_TO_REVALIDATE so the two probes re-file on one cadence.
         "ticks_to_revalidate": 50,
+        # : how many consecutive ticks of "fired but the covering
+        # goal is no longer open" before the latch lets a re-file through.
+        # Measured 2026-12-14 on a fleet box: behind=1492 on 12-09 with no
+        # drift goal — the fired latch had suppressed re-filing while the
+        # goal was closed elsewhere, and ticks_to_revalidate=50 made the
+        # recovery slower than the divergence. 0 = re-file on the next tick.
+        "goal_gone_ticks": 0,
     }
     for key in out:
         val = cfg.get(key)
@@ -3707,6 +3715,10 @@ class GitDriftProbe(Probe):
         # points somewhere other than the fetch URL: {"url": masked, "tip": sha}
         # resolved on the fetch cadence, or None when pushes go to origin itself.
         self.push_basis: Optional[dict] = None
+        # : consecutive ticks the fired latch held a covering goal
+        # that no longer exists in the queue. Reset to 0 on clear or when the
+        # goal is open again.
+        self.goal_gone_streak: int = 0
 
     # ---- measurement -----------------------------------------------------
 
@@ -3851,11 +3863,26 @@ class GitDriftProbe(Probe):
         disk_free_gib = _disk_free_gib(root)
         host_drive_free_gib = _host_drive_free_gib()
 
+        branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")[1] or None
+
         breaches = []
         # : the filed goal's priority. HIGH for a behind or disk
         # breach and for ahead at ahead_high_multiple x the threshold; MEDIUM for
         # the mild ahead band and a carrier-only breach (aspirations.yaml says why).
         high = False
+        # : a non-main checkout is the fleet-box shape (a box that sat
+        # on a feature branch since 12-07; 1492 behind on 12-09 with no drift
+        # goal). The branch is recorded in the payload but was never compared
+        # against main, so a box that left main stopped integrating and stopped
+        # being flagged. MEDIUM by itself — the behind breach carries the urgency
+        # when the box is actually behind; this names the SILENT condition.
+        if branch is not None and branch != "main":
+            breaches.append(
+                f"off-main-branch: checkout is on '{branch}', not main "
+                f"(the fleet's integration branch; worker modes integrate "
+                f"origin/main since g-378-17867, but an off-main checkout "
+                f"means this box's HEAD diverges from what every other box "
+                f"reads)")
         if ab["ahead"] is not None and ab["ahead"] > cfg["ahead_threshold"]:
             breaches.append(f"ahead={ab['ahead']} (>{cfg['ahead_threshold']})")
             high = ab["ahead"] >= cfg["ahead_high_multiple"] * cfg["ahead_threshold"]
@@ -3922,7 +3949,7 @@ class GitDriftProbe(Probe):
         # field for a cause cannot be used to rule that cause out).
         payload = {
             "agent": self.ctx.agent_name,
-            "branch": _git(root, "rev-parse", "--abbrev-ref", "HEAD")[1] or None,
+            "branch": branch,
             "ahead": ab["ahead"], "ahead_raw": ab.get("ahead_raw"),
             "behind": ab["behind"],
             "ahead_basis": ab.get("ahead_basis"),
@@ -3969,6 +3996,24 @@ class GitDriftProbe(Probe):
             # re-opens the latch once, so the filer's dedup branch raises the
             # open goal in place instead of it waiting for re-validation.
             _band_rose = payload["priority"] == "HIGH" and self.filed_priority == "MEDIUM"
+            # : the covering goal can be CLOSED by something other
+            # than this probe's clear path (a human retiring it, the selector's
+            # own triage, a fleet-wide cleanup). The fired latch then suppressed
+            # re-filing for as long as ticks_to_revalidate took, and on a fleet
+            # box (behind=1492 on 12-09, no drift goal) that suppression
+            # outlasted the divergence itself. Check the lease directly: once
+            # the goal this latch is holding has gone, the latch must let a
+            # re-file through on the next tick (goal_gone_ticks, default 0).
+            if self.fired:
+                if self._covering_goal_open():
+                    self.goal_gone_streak = 0
+                else:
+                    self.goal_gone_streak += 1
+                payload["covering_goal_open"] = (self.goal_gone_streak == 0)
+                if (self.goal_gone_streak
+                        and self.goal_gone_streak >= cfg["goal_gone_ticks"]):
+                    self.fired = False
+                    self.filed_priority = None
             if self.consecutive_breach >= cfg["ticks_to_file"] and (
                     not self.fired or _band_rose
                     or (_revalidate and self.consecutive_breach % _revalidate == 0)
@@ -4018,6 +4063,7 @@ class GitDriftProbe(Probe):
         was_fired = self.fired
         self.fired = False
         self.filed_priority = None
+        self.goal_gone_streak = 0
         if was_fired or cleared.get("closed"):
             payload["closed"] = cleared
             return [Event(
@@ -4050,6 +4096,26 @@ class GitDriftProbe(Probe):
         # reads as fixed while still being live.
         return (f"investigate:git-drift-detected-"
                 f"{self.ctx.agent_name}-on-{_box_id()}")
+
+    def _covering_goal_open(self) -> bool:
+        """True if an open goal still covers this box's drift signal.
+
+        g-378-17867: the fired latch can outlast the goal it was holding when
+        that goal is closed by something other than this probe's clear path
+        (a human retiring it, a fleet-wide cleanup, the selector's triage).
+        Checking the queue directly lets the latch know when its covering
+        goal has gone so a re-file can happen.
+        """
+        origin_signal = self._origin_signal()
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            return bool(pf.open_goal_exists(origin_signal, WORLD_DIR,
+                                             self.ctx.agent_dir))
+        except Exception:  # noqa: BLE001 — fail-open to "open" so the latch
+                              # does not re-file on a queue read failure
+            return True
 
     def _file_drift_goal(self, payload: dict) -> dict:
         """File one deduped Investigate goal. Fail-open ({filed: False, error})."""
@@ -4322,7 +4388,8 @@ class GitDriftProbe(Probe):
                 "filed_priority": self.filed_priority,
                 "fleet_sid": self.fleet_sid,
                 "last_fetch_ts": self.last_fetch_ts,
-                "push_basis": self.push_basis}
+                "push_basis": self.push_basis,
+                "goal_gone_streak": self.goal_gone_streak}
 
     def from_dict(self, state: dict) -> None:
         if isinstance(state, dict):
@@ -4338,6 +4405,7 @@ class GitDriftProbe(Probe):
                 self.last_fetch_ts = 0.0
             pb = state.get("push_basis")
             self.push_basis = pb if isinstance(pb, dict) and pb.get("url") else None
+            self.goal_gone_streak = int(state.get("goal_gone_streak") or 0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

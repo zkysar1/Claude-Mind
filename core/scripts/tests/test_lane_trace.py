@@ -135,19 +135,18 @@ def test_is_outside_for_a_bare_lane_a_scoped_lane_and_no_lane():
     assert not lt.is_outside(lt._norm_goal(goal("g-5", "asp-99")), set(), {})                      # nothing to be outside of
 
 
-def test_now_is_naive_utc_whatever_timezone_the_process_runs_under(monkeypatch):
-    """The board and the sidecar write naive UTC: a local-clock read would skew every age and window."""
-    import time
-    monkeypatch.setenv("TZ", "XXX-13")                       # a POSIX zone 13 h ahead needs no tz database
-    time.tzset()
-    try:
-        want = datetime.now(timezone.utc).replace(tzinfo=None)
-        assert abs((datetime.now() - want).total_seconds()) > 12 * 3600, "positive control: the TZ switch took effect"
-        got = lt._now()
-        assert got.tzinfo is None and abs((got - want).total_seconds()) < 5
-    finally:
-        monkeypatch.undo()
-        time.tzset()
+def test_now_is_naive_utc_whatever_timezone_the_process_runs_under():
+    """The board and the sidecar write naive UTC: a local-clock read would skew every age and window.
+    The zone is set on a child process: Windows has no time.tzset to switch it in this one."""
+    child = ("import sys; from datetime import datetime, timezone; sys.path.insert(0, sys.argv[1]); import lane_trace; "
+             "want = datetime.now(timezone.utc).replace(tzinfo=None); got = lane_trace._now(); "
+             "print(abs((datetime.now() - want).total_seconds()), got.tzinfo, abs((got - want).total_seconds()))")
+    r = subprocess.run([sys.executable, "-c", child, str(SCRIPTS)], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "TZ": "XXX-13"})   # a POSIX zone 13 h ahead needs no tz database
+    assert r.returncode == 0, r.stderr
+    local_skew, tz, got_skew = r.stdout.split()
+    assert float(local_skew) > 12 * 3600, "positive control: the TZ switch took effect"
+    assert tz == "None" and float(got_skew) < 5
 
 
 def test_passed_over_keeps_scorer_rank_order_and_flags_unreadable_records():

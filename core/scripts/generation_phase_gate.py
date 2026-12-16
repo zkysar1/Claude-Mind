@@ -317,7 +317,8 @@ def addressed_reason(post: dict, me: str, my_post_ids: "set[str]") -> "str | Non
     return None
 
 
-def demand_check(posts, author: str, calendar: "dict | None" = None) -> dict:
+def demand_check(posts, author: str, calendar: "dict | None" = None,
+                 handled: "set | None" = None) -> dict:
     """Defer generation while unconsumed actionable demand ADDRESSED TO THIS
     AGENT sits on the board.
 
@@ -327,7 +328,11 @@ def demand_check(posts, author: str, calendar: "dict | None" = None) -> dict:
     routing prefix, guard-3884) or a bare `<me>` tag, OR a reply to a post
     this agent authored, OR the FIRST line of the text ADDRESSES this agent by
     name (vocative / "addressed to", not a bare mention);
-    and this agent has posted no reply to it. Every predicate keys on a field
+    and this agent has posted no reply to it and holds no HANDLED receipt for
+    it (`handled`: the msg ids this agent marked handled, `board.py mark-read
+    --kind handled`; board.md counts that pair as answered, and aspirations-select
+    Phase 2.07 closes a moot directive that way with no reply, as
+    board_ask_aging.py reads it). Every predicate keys on a field
     that EXISTS on live posts (`type`, `author`, `reply_to`, `id`, `tags`,
     `text`) rather than on the absent `severity` (guard-159).
 
@@ -364,6 +369,7 @@ def demand_check(posts, author: str, calendar: "dict | None" = None) -> dict:
     mine = [p for p in dict_posts if me and _author_agent(str(p.get("author", ""))) == me]
     my_post_ids = {str(p.get("id")) for p in mine}
     replied_to = {str(p.get("reply_to")) for p in mine if p.get("reply_to")}
+    consumed = replied_to | {str(m) for m in (handled or ())}
 
     actionable_total = 0
     reasons: "dict[str, int]" = {}
@@ -378,7 +384,7 @@ def demand_check(posts, author: str, calendar: "dict | None" = None) -> dict:
         if why is None:
             continue
         reasons[why] = reasons.get(why, 0) + 1
-        if str(p.get("id")) in replied_to:
+        if str(p.get("id")) in consumed:
             continue
         outstanding.append(
             {
@@ -419,6 +425,27 @@ def demand_check(posts, author: str, calendar: "dict | None" = None) -> dict:
         "actionable_types": sorted(actionable),
         "outstanding": outstanding[:20],
     }
+
+def _handled_receipts(posts, author: str) -> set:
+    """The msg ids the caller holds a HANDLED receipt for, in each channel the
+    posts came from (board.py's reader, as board_ask_aging.py reads it). A read
+    that cannot be made returns the empty set with one stderr line: consumption
+    is then judged from replies alone, which errs toward defer."""
+    me = _author_agent(author)
+    channels = sorted({str(p.get("channel")) for p in posts if p.get("channel")})
+    if not me or not channels:
+        return set()
+    try:
+        import board
+        handled = set()
+        for channel in channels:
+            handled |= {str(m) for m in board._load_read_msg_ids(channel, me, "handled")}
+        return handled
+    except Exception as exc:  # noqa: BLE001 - the reply-only judgement still stands
+        print(f"[generation-phase-gate] HANDLED receipts unread ({type(exc).__name__}: {exc}); "
+              f"consumption judged from replies only", file=sys.stderr)
+        return set()
+
 
 def _read_posts(path: "str | None"):
     """Read board-read.sh --json output (JSONL, one post per line)."""
@@ -479,7 +506,8 @@ def main(argv=None) -> int:
         out = phase_check(args.category, calendar, now)
         rc = 1 if out["decision"] == "refuse" else 0
     else:
-        out = demand_check(_read_posts(args.posts_file), args.author, calendar)
+        posts = _read_posts(args.posts_file)
+        out = demand_check(posts, args.author, calendar, _handled_receipts(posts, args.author))
         rc = 1 if out["decision"] == "defer" else 0
 
     if args.cmd != "resolve-phase":

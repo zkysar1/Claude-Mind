@@ -23,7 +23,8 @@ USER-ONLY COMMAND. Claude must NEVER invoke this skill.
 ```
 
 A host that serves this Mind ends a chat run by queuing `/stop <agent-name> --save` as the
-session's last typed line. A person may type `--save` too; a plain `/stop` saves nothing new.
+session's last typed line. A person may type `--save` too; a plain `/stop` saves by itself when the
+session has unencoded work (IDLE step 1.4).
 
 **Agent name is REQUIRED.** A bare `/stop` (no positional argument) is refused with a
 clear error and the list of available agent directories. This prevents the cross-session
@@ -155,14 +156,17 @@ Body. No step below writes an agent-wide session file.
 
    Read the one-line JSON verdict:
    - `nothing-held` or `released`: the read-back is clean.
-   - `residue` (exit 1): it lists what is still held. Name it in step 10's output and
-     do not loop on it.
+   - `residue` (exit 1): it lists what is still held (`still_claimed`, `body_row`,
+     `unannounced`, or a `standing` verdict that is not clean). Name it in step 10's
+     output and do not loop on it.
    - `error` (exit 2): the claim query could not run. Report the claims as
      unverified, never as nothing held.
    No verdict fails the stop. This step runs BEFORE the learning pass, because any
    claim still held during step 3 keeps a goal locked away from the fleet for no
-   benefit. Goal claims and team-state rows are released. Unit leases are left to
-   expire; the script's docstring says why.
+   benefit. It first gives back this session's board commitments (the world's
+   `body-standing-release` slot, `domain-hooks.md`; g-378-18648), then releases goal
+   claims and team-state rows, each world goal with its release post (guard-1610).
+   Unit leases are left to expire; the script's docstring says why.
 
 3. Hand this session's learning to the reducer.
    Skill: `encode-session` with args `--relay`
@@ -216,7 +220,7 @@ Body. No step below writes an agent-wide session file.
    The worker got a WP1 `active` record at `/start` and never reaches the IDLE branch's
    WP2. Without this step its record stays `active` in the live-sessions query forever.
    guard-165: the SID and agent go through ENV, and the python source is single-quoted.
-   Bash: `TSID="$MIND_SID" TAGENT="$MIND_AGENT" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop")' >/dev/null 2>&1 || true`
+   Bash: `TSID="$MIND_SID" TAGENT="$MIND_AGENT" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop")' >/dev/null 2>&1 || true`
    Bash: `rm -f ".active-agent-$MIND_SID"`
 
    Both run BEFORE step 9 on purpose. Until 2026-10-07 they ran after
@@ -224,6 +228,15 @@ Body. No step below writes an agent-wide session file.
    worker left its telemetry record open. Removing the legacy binding does not
    disarm step 9, because the stop-hook resolves this SID's agent from
    `sessions/<SID>/binding.yaml` first.
+
+7.5. Tidy this box (g-378-18892).
+   Bash, with a 600000 ms timeout: `bash core/scripts/stop-closeout.sh --agent <agent-name> --path worker || true`
+   From a worker Body it never commits, never pushes and never deletes on the remote: it
+   prunes gone refs, deletes merged idle local branches, removes finished worktrees and
+   starts the housekeeping pass. Run steps 8 and 9 next with no text between them, then put
+   its block in front of step 10's output line. If the call was cut off or printed no block,
+   put this line there instead: "NEEDED BY USER BEFORE STOPPING: 1. The tidy-up did not
+   finish on this box." Ask nothing, offer nothing, start nothing.
 
 8. Load the rules of the mode this session lands in.
    Read: `core/config/modes/<target_mode>.md`
@@ -375,7 +388,7 @@ the in-turn chain is interrupted, but the normal path no longer depends on it â€
        # (not the runner's running-session-id). status=completed,
        # ended_reason=user-stop. guard-165: SID/agent via ENV, python source
        # single-quoted. `py -3` (Bash-tool context). Fire-and-forget (|| true).
-       Bash: `TSID="$MIND_SID" TAGENT="$MIND_AGENT" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop")' >/dev/null 2>&1 || true`
+       Bash: `TSID="$MIND_SID" TAGENT="$MIND_AGENT" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop")' >/dev/null 2>&1 || true`
 
        # Three-way heartbeat probe (pure mtime; g-357-51):
        #   fresh  â†’ runner is alive; leave the signal for its next iteration.
@@ -433,7 +446,13 @@ the in-turn chain is interrupted, but the normal path no longer depends on it â€
 
 ### IDLE (assistant or reader mode)
 1. Check current mode: Bash: `session-mode-get.sh`
-1.5. **Save this chat session's learning, only on `--save`** (g-386-06). Assistant mode
+1.4. **Decide the save yourself** (g-378-18892: a stop asks the user nothing the agent can
+   answer). IF NOT `save_first` AND the step-1 mode is `assistant`:
+   Bash: `bash core/scripts/stop-closeout.sh --agent <agent-name> --encode-check`
+   IF it prints `encode: not-run` (or the pass it names ran before work this session did
+   afterwards) AND the session researched, diagnosed or changed something (it was not pure
+   Q&A): set `save_first = true`. Never ask whether to save.
+1.5. **Save this chat session's learning, on `--save` or when step 1.4 set it** (g-386-06). Assistant mode
    has no other point where a chat's findings are written, so without this step what the
    session researched ends with it. IF `save_first` AND the step-1 mode is `assistant`
    (reader mode writes nothing), run all three, in this order, before step 2's mode change
@@ -507,7 +526,23 @@ printf '%s\n' "$XJ" | bash core/scripts/experience-add.sh; grep -c "$XI" agents/
    $MIND_SID and $MIND_AGENT are present here â€” the hook auto-injects
    MIND_AGENT and the binding is not cleaned until Step 4 below. Fire-and-forget
    (|| true): telemetry must never block the stop.
-   Bash: `TSID="$MIND_SID" TAGENT="$MIND_AGENT" TMODE="<target_mode>" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true`
+   Skipped when this session is bound to ANOTHER agent (`/stop <other-agent>` typed from it):
+   closing here would end a live session's record under the wrong name (g-378-18892,
+   measured 2026-12-16). An unreadable binding closes as before.
+   Bash: `_B="$(bash core/scripts/session-binding-read.sh "$MIND_SID" --field agent 2>/dev/null | tr -d '\r\n')"; { [ -n "$_B" ] && [ "$_B" != "<agent-name>" ]; } || TSID="$MIND_SID" TAGENT="$MIND_AGENT" TMODE="<target_mode>" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="user-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true`
+3.6. **Tidy up, by yourself** (g-378-18892, owner directive 2026-12-16).
+   Bash, with a 600000 ms timeout: `bash core/scripts/stop-closeout.sh --agent <agent-name> --path chat || true`
+   It commits and pushes this session's work, prunes refs whose branch is gone, deletes
+   merged idle branches here and on the remote (a mirror of the remote first), removes
+   finished worktrees and starts the housekeeping pass. It proves each deletion first and
+   logs it with its restore line. It also says when `<agent-name>`'s loop is still running
+   on another machine, which this branch cannot stop. Run step 4, then end your reply with
+   its block and nothing after it. If the call was cut off or printed no block, end your
+   reply with this instead: "NEEDED BY USER BEFORE STOPPING: 1. The stop's save and tidy-up
+   did not finish; uncommitted work may still be on disk." Ask nothing, offer nothing, start nothing: the user typed `/stop` to be done. A
+   question you can answer yourself is yours to answer and record. Only a real problem,
+   idea or worry you could not settle goes to the user, as one more numbered line under
+   the block's NEEDED BY USER BEFORE STOPPING heading.
 4. **Clean up this session's SID binding** (plan v1 step 0.10, 2026-05-19): the
    binding file at PROJECT_ROOT/.active-agent-$MIND_SID was created by /start
    (or rebound by Step 0.5c above). The RUNNING branch's runner-session path
@@ -532,7 +567,8 @@ Output: "Agent has not been started yet. Type `/start <name>` to begin."
   `/stop` does the following in order:
   - arms its SESSION-SCOPED `sessions/<SID>/stop-requested` (g-115-7309), which fires
     the stop-hook's `worker-net-stop-requested-session` valve so the turn can end;
-  - releases every goal claim and team-state row the SID holds;
+  - gives back its board commitments, then releases every goal claim and team-state
+    row the SID holds, each world goal with its release post;
   - runs `/encode-session --relay`;
   - commits, pushes to its worker ref, and closes its telemetry;
   - writes `body-closing` last, so the stop-hook's genuine close stages its WM and
@@ -549,5 +585,7 @@ Output: "Agent has not been started yet. Type `/start <name>` to begin."
   the final action, so Phase -1.4 runs in the same user turn and the graceful stop
   (D1â€“D7) completes before the turn ends. Observer sessions skip the chain and leave
   the work for the runner's Stop-hook re-entry path.
+- Calls (IDLE branch steps 1.4 and 3.6, worker step 7.5): `core/scripts/stop-closeout.sh`, the
+  tidy-up a stop does by itself; the runner path reaches it at graceful-stop D7.02.
 - Does NOT call: /aspirations-consolidate directly (that's reached via Phase -1.4 D4)
 - Called by: User only. NEVER by Claude.

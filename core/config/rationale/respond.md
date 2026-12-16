@@ -56,6 +56,15 @@ configured cadence, surface a one-line nudge in the response inviting the
 user to run `/encode-session`. No forced writes. No blocking. The user can
 ignore the nudge; the counter resets on invocation.
 
+## Why Step 4.5 is not Step 6 (Step 4.5)
+
+**Why this is not Step 6**: Step 6 fires on user CORRECTIONS — the user says
+"X is actually Y." Step 4.5 fires on agent-detected GAPS — the tree didn't
+have it and the agent had to look elsewhere. Different signal, different
+encoding routing.
+
+Moved from the skill on 2026-12-15 (g-306-718): a skill at its size cap makes room for a new step by moving a reason here.
+
 ## Cross-references
 
 - `core/config/conventions/encoding-triggers.md` E5 row — Reader-Mode Observation Surfacing trigger catalog entry (Step 4b)

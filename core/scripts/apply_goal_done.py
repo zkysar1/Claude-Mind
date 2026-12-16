@@ -26,6 +26,9 @@ says the ask was taken up, so every rule below reads the BOARD, never the goal's
   M  members     a triage-aged-triggers digest ("decide: file the work, or reply that it is moot")
                  whose every carried trigger is disposed: it has an Apply goal (the work was
                  filed), or its own D, or its own T. A digest that carries no ids is never M.
+                 The carried triggers are its own post's AND those of the digests grooming merged
+                 or the filing gate folded into it (carried_trigger_ids on its progress_note): a
+                 survivor is not done while any of them is open (g-353-13722).
 
 DECISION PER KIND (live open population 2026-12-03: 338 sweep-filed goals). An ANSWER kind asks for an
 answer or a judgment (ANSWER_KINDS below), so its work is the addressee's reply: a reply OR a HANDLED
@@ -77,6 +80,7 @@ import time
 from pathlib import Path
 
 from _runtime_bash import bash_cmd  # guard-580: a bare "bash" argv can be the WSL stub on win32
+from gates.detector_repeat import carried_trigger_ids  # the notes a survivor's carried triggers are read back from
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
@@ -413,6 +417,7 @@ def classify(goal, idx, roster, status_of, apply_by_mid):
             v.update(basis="target-terminal", evidence=["affects %s is %s" % (target, st)])
         elif kind in DIGEST_KINDS:
             members = carried_ids(post)
+            members += [c for c in carried_trigger_ids(goal.get("progress_note")) if c not in members]
             if members:
                 rows = [(cid,) + _member_disposed(cid, idx, roster, status_of, apply_by_mid)
                         for cid in members]
@@ -520,6 +525,7 @@ def collect_index(goals, board_dir, archive="auto"):
             post = idx.posts.get(source_msg_id(g))
             if post:
                 carried.update(carried_ids(post))
+                carried.update(carried_trigger_ids(g.get("progress_note")))
     carried -= wanted
     if carried:
         load_board_index(board_dir, carried, idx=idx, archive=archive)

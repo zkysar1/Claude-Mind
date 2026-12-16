@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -32,6 +33,7 @@ import yaml
 
 import _rt  # canonical Python -> daemon client (post-cutover; see _rt.py)
 from _paths import AGENT_DIR, assert_agent_dir
+from storage_backend import LocalBackend
 
 # : fail loud at import time if MIND_AGENT unset; replaces the
 # opaque `None / "session"` TypeError class the next line would otherwise raise.
@@ -40,6 +42,13 @@ assert_agent_dir("pending-agents")
 PENDING_PATH = AGENT_DIR / "session" / "pending-agents.yaml"
 
 DEFAULT_TIMEOUT_MINUTES = 10
+
+# One read-change-write of this file takes milliseconds. A lock older than
+# _LOCK_STALE_SECONDS belongs to a dead holder and the next waiter breaks it;
+# the wait outlasts that, so a crashed writer delays the next one and never
+# fails it.
+_LOCK_STALE_SECONDS = 10
+_LOCK_TIMEOUT_SECONDS = 20
 
 
 def log(msg):
@@ -68,10 +77,14 @@ def read_data():
 
 
 def write_data(data):
-    """Atomic write to pending-agents.yaml."""
+    """Atomic write to pending-agents.yaml. Call with _tracker_lock() held."""
     PENDING_PATH.parent.mkdir(parents=True, exist_ok=True)
     data["last_updated"] = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    tmp = PENDING_PATH.with_suffix(".tmp")
+    # One tmp per process. Writers that shared one tmp name replaced each
+    # other's half-written file: the result had a torn tail and no longer
+    # parsed (measured 2026-12-15, ). The lock already keeps writers
+    # apart; this keeps a write whole if a stale-break ever lets two in.
+    tmp = PENDING_PATH.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(
         yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
@@ -82,6 +95,37 @@ def write_data(data):
 def delete_file():
     """Remove the tracking file entirely."""
     PENDING_PATH.unlink(missing_ok=True)
+
+
+@contextmanager
+def _tracker_lock():
+    """Hold the tracker's lock across one read-change-write.
+
+    Every writer below reads the whole list, changes its copy and writes it
+    back. With nothing held, writers started together each wrote back a copy
+    that lacked the others' changes and the last one won: six register calls
+    in one second left 2 of 6 rows (measured 2026-12-15, g-391-214). Callers
+    wrap the READ as well as the write, so a second writer reads only what
+    the first one wrote.
+
+    The lock is BOX-LOCAL on purpose. This file is machine-local (the sync
+    layer never ships it) and stop-hook Gate 2.5 runs has-pending at every
+    turn end: the fleet lock table would put a network round trip, and a
+    remote failure mode, on that path to order processes that all live on
+    this box. The path is derived at call time, so a test that redirects
+    PENDING_PATH takes its lock beside the redirected file.
+
+    Keep daemon calls OUT of the locked block (_clear_defers_for_removed
+    runs after it): a waiter breaks a lock older than _LOCK_STALE_SECONDS.
+    """
+    lock_path = PENDING_PATH.with_suffix(".lock")
+    backend = LocalBackend()
+    backend.acquire_lock(lock_path, timeout=_LOCK_TIMEOUT_SECONDS,
+                         stale_seconds=_LOCK_STALE_SECONDS)
+    try:
+        yield
+    finally:
+        backend.release_lock(lock_path)
 
 
 def prune_stale(agents):
@@ -234,28 +278,29 @@ def _clear_defers_for_removed(removed_rows):
 
 def cmd_register(args):
     """Add an agent entry to the tracking file."""
-    data = read_data()
-    # Prevent duplicate registration
-    for agent in data["agents"]:
-        if agent.get("agent_id") == args.id:
-            log(f"already registered: {args.id}")
-            return
-    entry = {
-        "agent_id": args.id,
-        "team_name": args.team,
-        "goal_id": args.goal,
-        "dispatched_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
-        "purpose": args.purpose,
-        "timeout_minutes": args.timeout,
-        # Owning BODY () — see background-jobs.py cmd_register for the
-        # full rationale. This store is agent-wide and carried no body key, so a
-        # WORKER body's dispatched agent made the REDUCER's stop-hook Gate 2.5
-        # ALLOW a turn-end it would otherwise BLOCK.
-        "owner_sid": (getattr(args, "body_sid", "") or os.environ.get("MIND_SID", "") or ""),
-    }
-    data["agents"].append(entry)
-    write_data(data)
-    log(f"registered: {args.id} (team={args.team}, goal={args.goal}, timeout={args.timeout}m)")
+    with _tracker_lock():
+        data = read_data()
+        # Prevent duplicate registration
+        for agent in data["agents"]:
+            if agent.get("agent_id") == args.id:
+                log(f"already registered: {args.id}")
+                return
+        entry = {
+            "agent_id": args.id,
+            "team_name": args.team,
+            "goal_id": args.goal,
+            "dispatched_at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "purpose": args.purpose,
+            "timeout_minutes": args.timeout,
+            # Owning BODY () — see background-jobs.py cmd_register for the
+            # full rationale. This store is agent-wide and carried no body key, so a
+            # WORKER body's dispatched agent made the REDUCER's stop-hook Gate 2.5
+            # ALLOW a turn-end it would otherwise BLOCK.
+            "owner_sid": (getattr(args, "body_sid", "") or os.environ.get("MIND_SID", "") or ""),
+        }
+        data["agents"].append(entry)
+        write_data(data)
+        log(f"registered: {args.id} (team={args.team}, goal={args.goal}, timeout={args.timeout}m)")
 
 
 def cmd_deregister(args):
@@ -265,18 +310,19 @@ def cmd_deregister(args):
     agent left on the goal it served (only when that defer names a background
     agent — see _clear_pending_agent_defer).
     """
-    data = read_data()
-    removed_rows = [a for a in data["agents"] if a.get("agent_id") == args.id]
-    data["agents"] = [a for a in data["agents"] if a.get("agent_id") != args.id]
-    if not removed_rows:
-        log(f"not found: {args.id}")
-        return
-    if not data["agents"]:
-        delete_file()
-        log(f"deregistered: {args.id} (no agents remaining, file deleted)")
-    else:
-        write_data(data)
-        log(f"deregistered: {args.id} ({len(data['agents'])} remaining)")
+    with _tracker_lock():
+        data = read_data()
+        removed_rows = [a for a in data["agents"] if a.get("agent_id") == args.id]
+        data["agents"] = [a for a in data["agents"] if a.get("agent_id") != args.id]
+        if not removed_rows:
+            log(f"not found: {args.id}")
+            return
+        if not data["agents"]:
+            delete_file()
+            log(f"deregistered: {args.id} (no agents remaining, file deleted)")
+        else:
+            write_data(data)
+            log(f"deregistered: {args.id} ({len(data['agents'])} remaining)")
     # Row is already persisted: the clear cannot leave the row behind, and a
     # clear failure must not undo the deregistration (fail-safe, ).
     _clear_defers_for_removed(removed_rows)
@@ -288,20 +334,21 @@ def cmd_deregister_team(args):
     g-115-11680: after the rows are gone, clear the stale defer each removed
     agent left on the goal it served — same rule as cmd_deregister, per row.
     """
-    data = read_data()
-    removed_rows = [a for a in data["agents"] if a.get("team_name") == args.team]
-    data["agents"] = [a for a in data["agents"] if a.get("team_name") != args.team]
-    after = len(data["agents"])
-    removed = len(removed_rows)
-    if removed == 0:
-        log(f"no agents found for team: {args.team}")
-        return
-    if not data["agents"]:
-        delete_file()
-        log(f"deregistered {removed} agents from team {args.team} (file deleted)")
-    else:
-        write_data(data)
-        log(f"deregistered {removed} agents from team {args.team} ({after} remaining)")
+    with _tracker_lock():
+        data = read_data()
+        removed_rows = [a for a in data["agents"] if a.get("team_name") == args.team]
+        data["agents"] = [a for a in data["agents"] if a.get("team_name") != args.team]
+        after = len(data["agents"])
+        removed = len(removed_rows)
+        if removed == 0:
+            log(f"no agents found for team: {args.team}")
+            return
+        if not data["agents"]:
+            delete_file()
+            log(f"deregistered {removed} agents from team {args.team} (file deleted)")
+        else:
+            write_data(data)
+            log(f"deregistered {removed} agents from team {args.team} ({after} remaining)")
     # Rows are already persisted: the clears cannot leave a row behind, and a
     # clear failure must not undo the deregistration (fail-safe, ).
     _clear_defers_for_removed(removed_rows)
@@ -309,21 +356,22 @@ def cmd_deregister_team(args):
 
 def cmd_list(args):
     """Print all registered agents (prunes stale before returning)."""
-    data = read_data()
-    agents = data.get("agents", [])
+    with _tracker_lock():
+        data = read_data()
+        agents = data.get("agents", [])
 
-    # Prune stale agents before returning — same as has-pending.
-    # Without this, Phase -0.5a could try to collect from agents that timed out.
-    if agents:
-        kept, pruned = prune_stale(agents)
-        if pruned > 0:
-            if kept:
-                data["agents"] = kept
-                write_data(data)
-            else:
-                delete_file()
-            log(f"list: pruned {pruned} stale agent(s), {len(kept)} remaining")
-            agents = kept
+        # Prune stale agents before returning — same as has-pending.
+        # Without this, Phase -0.5a could try to collect from agents that timed out.
+        if agents:
+            kept, pruned = prune_stale(agents)
+            if pruned > 0:
+                if kept:
+                    data["agents"] = kept
+                    write_data(data)
+                else:
+                    delete_file()
+                log(f"list: pruned {pruned} stale agent(s), {len(kept)} remaining")
+                agents = kept
 
     if args.json:
         # Required: when all agents were stale, delete_file() runs but data["agents"]
@@ -357,18 +405,19 @@ def cmd_has_pending(args):
     filtering first would silently DELETE the sibling body's registrations
     as a side effect of merely asking whether this body has work pending.
     """
-    data = read_data()
-    agents = data.get("agents", [])
-    if not agents:
-        sys.exit(1)
-    kept, pruned = prune_stale(agents)
-    if pruned > 0:
-        if kept:
-            data["agents"] = kept
-            write_data(data)
-        else:
-            delete_file()
-        log(f"pruned {pruned} stale agent(s), {len(kept)} remaining")
+    with _tracker_lock():
+        data = read_data()
+        agents = data.get("agents", [])
+        if not agents:
+            sys.exit(1)
+        kept, pruned = prune_stale(agents)
+        if pruned > 0:
+            if kept:
+                data["agents"] = kept
+                write_data(data)
+            else:
+                delete_file()
+            log(f"pruned {pruned} stale agent(s), {len(kept)} remaining")
     # Three-way — see background-jobs.py cmd_has_pending for the full rationale.
     # None = agent-wide (no filter asked for); "" = caller could not resolve its
     # own identity, so nothing is "mine"; <sid> = exact match.
@@ -385,30 +434,32 @@ def cmd_has_pending(args):
 
 def cmd_prune_stale(args):
     """Remove agents past their timeout_minutes."""
-    data = read_data()
-    agents = data.get("agents", [])
-    if not agents:
-        print("No agents to prune.")
-        return
-    kept, pruned = prune_stale(agents)
-    if pruned == 0:
-        print("No stale agents found.")
-        return
-    if kept:
-        data["agents"] = kept
-        write_data(data)
-    else:
-        delete_file()
-    print(f"Pruned {pruned} stale agent(s), {len(kept)} remaining.")
+    with _tracker_lock():
+        data = read_data()
+        agents = data.get("agents", [])
+        if not agents:
+            print("No agents to prune.")
+            return
+        kept, pruned = prune_stale(agents)
+        if pruned == 0:
+            print("No stale agents found.")
+            return
+        if kept:
+            data["agents"] = kept
+            write_data(data)
+        else:
+            delete_file()
+        print(f"Pruned {pruned} stale agent(s), {len(kept)} remaining.")
 
 
 def cmd_clear(args):
     """Delete the tracking file entirely."""
-    if PENDING_PATH.exists():
-        delete_file()
-        log("cleared all pending agents")
-    else:
-        log("no pending agents file to clear")
+    with _tracker_lock():
+        if PENDING_PATH.exists():
+            delete_file()
+            log("cleared all pending agents")
+        else:
+            log("no pending agents file to clear")
 
 
 # ---------------------------------------------------------------------------

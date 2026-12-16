@@ -123,8 +123,21 @@ def validate(entry, reasoning, signal_source, signal_evidence):
     return True, None
 
 
-def rewrite_stream(stream_path, line_idx, new_entry):
-    """Replace line line_idx in stream_path with new_entry (atomic via tmp+rename)."""
+class StubMovedError(RuntimeError):
+    """The stub find_stub saw is no longer awaiting_completion in the stream."""
+
+
+def rewrite_stream(stream_path, revision_id, new_entry):
+    """Replace the awaiting_completion row for revision_id with new_entry
+    (atomic via tmp+rename).
+
+    The row is found again by revision_id INSIDE the lock. find_stub read the
+    stream unlocked, and main() makes network calls (monitor, board, email)
+    before this runs, so a rotation in between shifts every line number: a
+    write by the earlier index would overwrite another revision's row. Raises
+    StubMovedError, writing nothing, when no such row is left (rotated out,
+    expired, or finalized by someone else meanwhile).
+    """
     from _fileops import acquire_lock, release_lock
 
     # The appenders' lock (locked_append_jsonl*): any other name excludes nobody.
@@ -133,6 +146,20 @@ def rewrite_stream(stream_path, line_idx, new_entry):
     try:
         with open(stream_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
+        line_idx = None
+        for idx, line in enumerate(lines):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if (isinstance(row, dict) and row.get("revision_id") == revision_id
+                    and row.get("status") == "awaiting_completion"):
+                line_idx = idx
+                break
+        if line_idx is None:
+            raise StubMovedError(
+                f"{revision_id} is no longer awaiting_completion in "
+                f"{stream_path.name}; nothing written")
         # Use ensure_ascii=False to preserve any unicode in reasoning
         lines[line_idx] = json.dumps(new_entry, ensure_ascii=False) + "\n"
         tmp = stream_path.with_suffix(stream_path.suffix + ".tmp-complete")
@@ -736,7 +763,11 @@ def main():
             print(json.dumps(new_entry, indent=2))
         return 0
 
-    rewrite_stream(stream_path, line_idx, new_entry)
+    try:
+        rewrite_stream(stream_path, args.revision_id, new_entry)
+    except StubMovedError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 7
     print(f"FINALIZED {args.revision_id} in {stream_path.name} (change_class={entry.get('change_class')})")
     if args.json_out:
         print(json.dumps(new_entry, indent=2))

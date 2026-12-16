@@ -12,10 +12,16 @@ code. Three defects sat behind it, each pinned below against a throwaway git rep
 
 WCLG_GATE_UNDER_TEST points the same tests at another copy of the gate: pointed at the
 copy from before g-353-02 they fail (the mutation proof, guard-1475).
+
+g-378-18588 closes the two ways left to hand a close commits it never wrote: a claim time
+that cannot be read opened the whole ledger, and a ledger row counted whoever wrote it. The
+record is now also read through the REAL aspirations-query.sh (only its daemon transport is
+a stub), so the gate cannot drift from the wrapper's flags unseen, as it did before g-353-02.
 """
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -42,6 +48,9 @@ _ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid
             GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
 _WHEN = datetime(2026, 12, 14, 3, 20)
+_CLAIM = datetime(2026, 12, 14, 3, 19)
+_SID = "unit-sid"
+_PEER = "peer-sid"
 
 
 def git(repo, *args, check=True):
@@ -100,7 +109,7 @@ def _detached_worktree(repo, tmp_path, ref):
 def test_merge_commit_is_never_selected(repo):
     w1, merge = _hand_resolved_merge(repo)
     ledger = [("core/x.py", _WHEN)]
-    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", ledger, None)
+    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", ledger, _CLAIM)
     assert merge not in shas, why
     assert shas == [w1], why
 
@@ -110,7 +119,7 @@ def test_commit_naming_another_goal_is_not_attributed_by_ledger_overlap(repo):
     own = commit_file(repo, "core/b.py", "b\n", "fix(g-222-22): this goal's work")
     bare = commit_file(repo, "core/c.py", "c\n", "chore: no goal id")
     ledger = [(f, _WHEN) for f in ("core/a.py", "core/b.py", "core/c.py")]
-    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", ledger, None)
+    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", ledger, _CLAIM)
     assert shas == [own, bare], why
 
 
@@ -175,11 +184,12 @@ def test_dry_run_selects_only_the_units_own_commit(repo, tmp_path):
     commit_file(repo, "core/a.py", "a\n", "feat(g-111-11): another goal's work")
     own = commit_file(repo, "core/b.py", "b\n", "fix(g-222-22): this goal's work")
     ledger = tmp_path / "ledger.jsonl"
-    ledger.write_text("".join(json.dumps({"file": f, "edit_ts": "2026-12-14T03:20:00"}) + "\n"
+    ledger.write_text("".join(json.dumps({"file": f, "edit_ts": "2026-12-14T03:20:00", "sid": _SID}) + "\n"
                               for f in ("core/x.py", "core/a.py", "core/b.py")), encoding="utf-8")
     p = subprocess.run(
         [sys.executable, str(GATE_PATH), "--goal", "g-222-22", "--source", "world",
          "--repo", str(repo), "--target-ref", "target", "--ledger", str(ledger),
+         "--sid", _SID, "--claim-ts", "2026-12-14T03:19:00",
          "--no-fetch", "--dry-run", "--json"],
         capture_output=True, text=True, cwd=str(tmp_path),
         env=dict(_ENV, PYTHONPATH=str(SCRIPTS)))
@@ -188,3 +198,146 @@ def test_dry_run_selects_only_the_units_own_commit(repo, tmp_path):
     assert out["verdict"] == "NOOP" and out["dry_run"] is True
     assert out["commits"][-1] == own
     assert len(out["commits"]) == 2, out["reason"]  # the work commit that edits core/x.py, and own
+
+
+# ── : what a close may be handed ─────────────────────────────────────────────────
+
+# Stand-in for core/scripts/_runtime.sh: exactly what aspirations-query.sh calls. rt_call logs its
+# arguments and prints the body the test chose, so the REAL wrapper parses the gate's flags and
+# no daemon is reached (the pattern of test_aspirations_query_field_hint.py).
+_STUB_RUNTIME = """#!/usr/bin/env bash
+rt_url_encode() { printf '%s' "$1"; }
+rt_call() {
+    echo "$*" >> "$AQ_STUB_LOG"
+    printf '%s' "$AQ_STUB_BODY"
+}
+rt_try_autospawn() { return 1; }
+rt_no_daemon_error() { echo "stub rt_no_daemon_error: $1" >&2; exit 1; }
+"""
+
+
+def _query_root(tmp_path):
+    """A throwaway project root holding the real aspirations-query.sh and its flag guard."""
+    scripts = tmp_path / "qroot" / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("aspirations-query.sh", "_argv_strict.sh"):
+        shutil.copy(SCRIPTS / name, scripts / name)
+    # newline: a CRLF stub would break a bash run on a Windows checkout.
+    with open(scripts / "_runtime.sh", "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(_STUB_RUNTIME)
+    return tmp_path / "qroot"
+
+
+def _record(**fields):
+    return dict({"id": "g-222-22", "source": "world", "status": "in-progress"}, **fields)
+
+
+def _ledger_file(tmp_path, rows):
+    path = tmp_path / "ledger.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def _row(file, sid=_SID):
+    return {"file": file, "edit_ts": "2026-12-14T03:20:00", "sid": sid, "goal_id": ""}
+
+
+def _dry_run(cwd, repo, ledger, *extra, body=None, log=None):
+    """The gate as iteration-close.sh runs it, dry, from cwd. A body is what the stubbed daemon
+    answers the record query with; without one, cwd holds no query wrapper at all."""
+    env = dict(_ENV, PYTHONPATH=str(SCRIPTS))
+    if body is not None:
+        env.update(AQ_STUB_BODY=json.dumps(body), AQ_STUB_LOG=str(log))
+    p = subprocess.run(
+        [sys.executable, str(GATE_PATH), "--goal", "g-222-22", "--source", "world",
+         "--repo", str(repo), "--target-ref", "target", "--ledger", str(ledger),
+         "--sid", _SID, "--no-fetch", "--dry-run", "--json", *extra],
+        capture_output=True, text=True, cwd=str(cwd), env=env)
+    assert p.returncode == 0, p.stderr or p.stdout
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+def test_goal_record_is_read_through_the_real_query_wrapper(tmp_path, monkeypatch):
+    root = _query_root(tmp_path)
+    log = tmp_path / "rt.log"
+    monkeypatch.setenv("AQ_STUB_BODY", json.dumps([_record(claimed_at="2026-12-14T03:19:18")]))
+    monkeypatch.setenv("AQ_STUB_LOG", str(log))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.chdir(root)
+    rec = gate._goal_record("g-222-22", "world")
+    assert rec is not None, "the real query wrapper refused the gate's flags"
+    assert rec["claimed_at"] == "2026-12-14T03:19:18"
+    sent = log.read_text(encoding="utf-8")
+    assert "goal_field_name=id" in sent and "goal_field_value=g-222-22" in sent, sent
+    assert "full=true" in sent, sent
+
+
+def test_goal_record_skips_the_superseded_pointer(tmp_path, monkeypatch):
+    root = _query_root(tmp_path)
+    body = [_record(status="superseded", started="2026-11-01T00:00:00"),
+            _record(started="2026-11-01T00:00:00", claimed_at="2026-12-14T03:19:18")]
+    monkeypatch.setenv("AQ_STUB_BODY", json.dumps(body))
+    monkeypatch.setenv("AQ_STUB_LOG", str(tmp_path / "rt.log"))
+    monkeypatch.setenv("STORAGE_BACKEND", "local")
+    monkeypatch.chdir(root)
+    rec = gate._goal_record("g-222-22", "world")
+    assert rec is not None and rec["claimed_at"] == "2026-12-14T03:19:18", rec
+
+
+def test_a_close_with_no_readable_claim_time_attributes_nothing(repo, tmp_path):
+    bare = [commit_file(repo, f"core/f{i}.py", "x", "chore: no goal id") for i in range(3)]
+    ledger = _ledger_file(tmp_path, [_row(f"core/f{i}.py") for i in range(3)])
+    # tmp_path holds no core/scripts/aspirations-query.sh, so the record cannot be read.
+    out = _dry_run(tmp_path, repo, ledger)
+    assert out["commits"] == [], out["reason"]
+    assert "claim time" in out["reason"], out["reason"]
+    # The control: the same repo and ledger with a claim time attribute all three, so the
+    # empty answer above is the missing claim time and nothing else.
+    out = _dry_run(tmp_path, repo, ledger, "--claim-ts", "2026-12-14T03:19:00")
+    assert out["commits"] == bare, out["reason"]
+
+
+def test_a_record_with_only_started_gives_no_claim_time(repo, tmp_path):
+    commit_file(repo, "core/b.py", "b", "chore: no goal id")
+    ledger = _ledger_file(tmp_path, [_row("core/b.py")])
+    root, log = _query_root(tmp_path), tmp_path / "rt.log"
+    out = _dry_run(root, repo, ledger, body=[_record(started="2026-12-14T03:00:00")], log=log)
+    assert out["commits"] == [], out["reason"]
+    assert "claim time" in out["reason"], out["reason"]
+    # The control: the same record with claimed_at, read through the same wrapper.
+    out = _dry_run(root, repo, ledger, body=[_record(started="2026-12-14T03:00:00",
+                                                     claimed_at="2026-12-14T03:19:00")], log=log)
+    assert len(out["commits"]) == 1, out["reason"]
+
+
+def test_selection_without_a_claim_time_attributes_nothing_by_ledger(repo):
+    own = commit_file(repo, "core/b.py", "b", "chore: no goal id")
+    rows = [("core/b.py", _WHEN)]
+    # The control: with a claim time the same row attributes the same commit, so the empty
+    # selection below comes from the missing claim time and not from rows that select nothing.
+    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", rows, _CLAIM)
+    assert shas == [own], why
+    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", rows, None)
+    assert shas == [], why
+
+
+def test_a_peer_sessions_rows_do_not_attribute_a_commit(repo, tmp_path):
+    mine = commit_file(repo, "core/b.py", "b", "chore: no goal id")
+    commit_file(repo, "core/c.py", "c", "chore: a peer's commit, no goal id")
+    commit_file(repo, "core/d.py", "d", "chore: nobody's row, no goal id")
+    ledger = _ledger_file(tmp_path, [
+        _row("core/b.py"),
+        _row("core/c.py", sid=_PEER),
+        {"file": "core/d.py", "edit_ts": "2026-12-14T03:20:00"},  # no session id at all
+    ])
+    rows = gate._edit_ledger_files(None, str(ledger), {_SID})
+    shas, why = gate._select_unit_commits(str(repo), "target", "g-222-22", rows, _CLAIM)
+    assert shas == [mine], why
+
+
+def test_no_session_id_means_no_ledger_row_counts(tmp_path):
+    ledger = _ledger_file(tmp_path, [_row("core/b.py")])
+    # The control: the session that wrote the row reads it back, so the empty read below comes
+    # from the missing session id and not from a ledger the reader cannot parse.
+    assert gate._edit_ledger_files(None, str(ledger), {_SID}) == [("core/b.py", _WHEN)]
+    assert gate._edit_ledger_files(None, str(ledger), set()) == []

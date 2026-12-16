@@ -10,6 +10,7 @@
 #   bash core/scripts/quiesce-ripeness-check.sh            # human summary
 #   bash core/scripts/quiesce-ripeness-check.sh --json     # machine payload
 #   bash core/scripts/quiesce-ripeness-check.sh --quiet    # emit ONLY when ripe
+#   bash core/scripts/quiesce-ripeness-check.sh --ack-report <key>   # the owner was told
 #
 # EXIT CODES ARE THE CONTRACT, and 0/1 are deliberately NOT pass/fail:
 #   0 = ripe (GO)      1 = not ripe (HOLD)      2 = could not evaluate
@@ -18,13 +19,16 @@
 # outcome. Conflating it with 2 is what would put a spurious red in the host
 # sweep every 24h until someone stopped reading the host sweep at all.
 #
-# A GO IS REPORTED ONCE (2026-11-23). --quiet prints the "QUIESCE WINDOW RIPE:"
-# banner only when the verdict, its counted members or its ready rows differ
-# from the key the last --update-verdict stamped; a standing GO prints one
-# "unchanged ... already reported" line instead. The exit code stays 0 for every
-# GO, because other callers read 0 as "ripe". The sweep notifies the owner on
-# the banner, so a GO that waits weeks for its window no longer re-sends the
-# same report on every run.
+# A GO IS REPORTED ONCE (2026-11-23), ONCE ITS SEND IS CONFIRMED ().
+# --quiet prints the "QUIESCE WINDOW RIPE:" banner while the verdict, its counted
+# members or its ready rows differ from the key stamped as reported; a standing GO
+# prints one "unchanged ... already reported" line instead, so a GO that waits
+# weeks for its window no longer re-sends the same report on every run. The sweep
+# notifies the owner AFTER this run, so --update-verdict only holds a new GO's key
+# as pending, and the banner ends with the --ack-report command that stamps it
+# after the send is confirmed. A notification that failed or was lost is therefore
+# reported again. --ack-report exits 0 (stamped), 1 (no report waits on that key)
+# or 2. A check's exit code stays 0 for every GO, because callers read 0 as "ripe".
 #
 # A READ THAT FAILED IS NOT A READ THAT FOUND NOTHING (). A scan or goal
 # lookup that fails, or prints anything but a list, leaves the read incomplete. A
@@ -44,7 +48,7 @@ PYLAUNCH="$(rt_python_launcher)" || PYLAUNCH=python3
 
 for a in "$@"; do
   case "$a" in
-    -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "${BASH_SOURCE[0]}"; exit 0 ;;
   esac
 done
 

@@ -25,16 +25,18 @@ Scope (v1): framework repo only. Cross-repo orphans are NOT detected;
     that requires a separate cross-repo scan or per-repo manifest.
 
 --pre-pass (g-115-13103): iteration-close do_verify asks before the domain
-    suite whether the status write's gate would refuse this close. It prints
-    the refusal on stderr and exits 3 if so, else exits 0 printing nothing.
-    It never exits 1, which a crash also returns (guard-5430).
+    suite whether the status write's gate would refuse this close, with the
+    --override it will pass. It prints the refusal on stderr and exits 3 if so,
+    else exits 0 printing nothing, and it writes no audit row. It never exits 1,
+    which a crash also returns (guard-5430).
 
 --worker-own (g-115-17097): iteration-close do_verify asks, for a WORKER Body's
-    close that is about to skip the status write's gate on an auto reason (a
-    completed deep close, or a drained one with --drain), whether the unit left
-    uncommitted the framework files it wrote since its claim. Exit 3 with the
-    refusal on stderr; else 0, silent on a clean pass, with one NOTE line when it
-    could not check.
+    close that is about to skip the status write's gate on an override (the auto
+    reason of a completed deep or drained close, or the closer's own, g-306-718),
+    whether the unit left uncommitted the framework files it wrote since its claim.
+    --override is the closer's text: it sets aside the files it names, no others.
+    Exit 3 with the refusal on stderr; else 0, silent on a clean pass, with one
+    NOTE line when it could not check.
 """
 
 import argparse
@@ -46,7 +48,8 @@ from datetime import timezone
 from pathlib import Path
 from typing import List
 
-from gates.uncommitted_work import evaluate, refusal_body, worker_unit_dirty
+from gates.uncommitted_work import (evaluate, files_named_in, refusal_body,
+                                    worker_unit_dirty)
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -185,6 +188,12 @@ def _worker_own(args) -> int:
               + " framework file(s) written since its claim carry no attributable writer "
               "(a Bash-recorder row with an empty goal_id or a candidates key), so they are "
               "not counted as this unit's: " + ", ".join(unattributed[:10]), file=sys.stderr)
+    named = files_named_in(args.override, own) if args.override else set()
+    if named:
+        own = [f for f in own if f not in named]
+        print("uncommitted-work-gate: NOTE: " + goal + ": " + str(len(named)) + " file(s) this unit "
+              "wrote are uncommitted and named by the override, so they are set aside: "
+              + ", ".join(sorted(named)[:10]), file=sys.stderr)
     if not own:
         return 0
     # Composed outside the fail-open handler, by concatenation; a failure while composing it
@@ -198,12 +207,15 @@ def _worker_own(args) -> int:
         lines += ["  " + f for f in own[:20]]
         if len(own) > 20:
             lines.append("  ... and " + str(len(own) - 20) + " more")
+        if args.override:
+            lines.append("The override does not name them, and an override covers only the files it "
+                         "names (g-306-718).")
         lines += ["A worker close assumes worker-loop Phase 3.8 committed this unit's files and "
                   "pushed its carrier ref; it did not.",
                   "Remedy: commit them (git add <the files>; git commit), push the carrier "
                   "(bash core/scripts/iteration-push.sh --push-worker-ref), then re-run this close.",
-                  "If a file is another session's work in this tree, close with "
-                  "--override-uncommitted naming whose files they are (guard-7750)."]
+                  "If a file above is another session's work in this tree, or is not meant to land, "
+                  "name that file in --override-uncommitted and say whose it is (guard-7750)."]
     except Exception as e:  # noqa: BLE001 — the message failed, never the refusal
         lines = ["uncommitted-work-gate: REFUSED: " + goal + " (" + str(len(own))
                  + " uncommitted framework file(s); message failed: " + repr(e) + ")"]
@@ -243,11 +255,16 @@ def main() -> int:
                         "(g-115-14780). Default: the budget a close gets inside "
                         "the daemon, so a pre-pass predicts the daemon's verdict. "
                         "0 = unbounded, for a full census.")
+    p.add_argument("--body-sid", default=None,
+                   help="Session id of the CLOSING Body (default: $MIND_SID). With "
+                        "--override: the closing Body's started_at (read from "
+                        "sessions/<sid>/body-manifest.yaml) tests an attribution claim "
+                        "(g-378-18695). Distinct from --worker-own's repeatable --sid.")
     p.add_argument("--worker-own", action="store_true",
                    help="iteration-close's check for a WORKER Body's close that skips the "
-                        "status write's gate on an auto reason (g-115-17097): exit 3 with the "
+                        "status write's gate on an override (g-115-17097): exit 3 with the "
                         "refusal on stderr when framework files this unit wrote since its claim "
-                        "are uncommitted, else 0.")
+                        "are uncommitted and --override does not name them, else 0.")
     p.add_argument("--drain", action="store_true",
                    help="With --worker-own: a close by the completed-not-closed drain, whose "
                         "closer ran none of the unit; the unit's sessions are the claim's alone.")
@@ -272,11 +289,17 @@ def main() -> int:
         repo_path=Path(args.repo_path),
         world_dir=_resolve_world_dir(),
         agent_name=os.environ.get("MIND_AGENT", "").strip(),
+        # : the CLOSING Body's sid, read HERE at the CLI boundary
+        # (the gate module reads no environment variables). --body-sid overrides
+        # for tests; $MIND_SID is injected into every Bash tool call.
+        sid=(args.body_sid or os.environ.get("MIND_SID", "").strip() or None),
         # BODY_ROLE is read HERE, at the CLI boundary, and passed in — the
         # gate module documents itself as reading no environment variables so
         # it stays safe to call from any daemon thread. --body-role overrides
         # it for tests and for callers that know their own role.
         body_role=args.body_role or os.environ.get("BODY_ROLE", "").strip() or None,
+        # The early pass asks; the status write decides and writes the audit row.
+        dry_run=args.pre_pass,
         **budget,
     )
 

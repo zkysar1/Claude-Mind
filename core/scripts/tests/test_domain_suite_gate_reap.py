@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "domain-suite-gate.py"
-pytestmark = pytest.mark.skipif(not Path("/proc").is_dir(), reason="the reaper scans /proc (Linux only)")
+# By platform, not by whether /proc exists: a Windows box can carry a stray C:\proc left by another test's writes.
+pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the reaper scans /proc (Linux only)")
 
 
 def _load():

@@ -65,6 +65,56 @@ def test_sums_nested_container_files_rather_than_reading_one(tmp_path):
     assert rec["verdict"] == "EXECUTED"
 
 
+# ------------------------------------------- class boundary ()
+def test_prefix_named_sibling_classes_are_not_counted(tmp_path, capsys):
+    """--class TestFoo counts TestFoo's own file and its nested container only.
+    Matching the class as a substring also took TestFooBar and TestFooBaz (4+1+2+3
+    = 10 tests in 4 files against the 5 in 2), and the helper still said EXECUTED."""
+    import json
+    rd = tmp_path / "test-results"
+    rd.mkdir()
+    _suite(rd / "TEST-p.TestFoo.xml", name="own", tests=4)
+    _suite(rd / "TEST-p.TestFooBar.xml", name="sibling one", tests=2)
+    _suite(rd / "TEST-p.TestFooBaz.xml", name="sibling two", tests=3)
+    _suite(rd / "TEST-p.TestFoo$Inner.xml", name="nested container", tests=1)
+
+    assert jtc.main(["--results-dir", str(rd), "--class", "TestFoo",
+                     "--class", "TestFooBar", "--json"]) == 0
+    foo, bar = json.loads(capsys.readouterr().out)["records"]
+    assert (foo["files"], foo["tests"]) == (2, 5)
+    assert set(foo["matched_files"]) == {"TEST-p.TestFoo.xml", "TEST-p.TestFoo$Inner.xml"}
+    assert (bar["files"], bar["tests"]) == (1, 2)
+
+
+def test_suffix_named_sibling_class_is_not_counted(tmp_path):
+    """The same substring over-match from the other end: --class TestFoo must
+    not take a class that merely ENDS with its name."""
+    rd = tmp_path / "test-results"
+    rd.mkdir()
+    _suite(rd / "TEST-p.TestFoo.xml", name="own", tests=4)
+    _suite(rd / "TEST-p.MyTestFoo.xml", name="sibling", tests=6)
+
+    rec = jtc.assess(str(rd), "TestFoo", None, None)
+    assert (rec["files"], rec["tests"]) == (1, 4)
+    assert rec["matched_files"] == ["TEST-p.TestFoo.xml"]
+
+
+def test_default_package_and_qualified_class_names_still_match(tmp_path):
+    """The class starts at the file's start or a package dot, so a class in the
+    default package and a package-qualified --class both resolve. A bare name
+    spans packages; a qualified name picks one."""
+    rd = tmp_path / "test-results"
+    rd.mkdir()
+    _suite(rd / "TEST-TestBare.xml", name="default package", tests=2)
+    _suite(rd / "TEST-p.TestFoo.xml", name="in p", tests=4)
+    _suite(rd / "TEST-q.TestFoo.xml", name="in q", tests=7)
+
+    assert jtc.assess(str(rd), "TestBare", None, None)["tests"] == 2
+    assert jtc.assess(str(rd), "TestFoo", None, None)["tests"] == 11
+    qualified = jtc.assess(str(rd), "p.TestFoo", None, None)
+    assert (qualified["files"], qualified["tests"]) == (1, 4)
+
+
 # ---------------------------------------------------------------- trap 3
 def test_absent_results_is_not_reported_as_zero_executed(tmp_path):
     """UP-TO-DATE writes no XML, so absence must NOT collapse into 'zero tests'."""
@@ -159,7 +209,8 @@ def test_unparseable_file_is_reported_not_silently_zeroed(tmp_path):
     rd = tmp_path / "test-results"
     rd.mkdir()
     _suite(rd / "TEST-com.example.TestMixed.xml", name="display", tests=3)
-    (rd / "TEST-com.example.TestMixedBroken.xml").write_text("<testsuite oops", encoding="utf-8")
+    # A nested container of TestMixed: a sibling named TestMixedBroken is not matched ().
+    (rd / "TEST-com.example.TestMixed$Broken.xml").write_text("<testsuite oops", encoding="utf-8")
     rec = jtc.assess(str(rd), "TestMixed", None, None)
     assert rec["tests"] == 3
     assert rec["unparseable"], "a swallowed parse error is indistinguishable from a zero"

@@ -4,6 +4,8 @@
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/stop-hook
 # = last fire of this hook.
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/stop-hook" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count Stop stop-hook; } 2>/dev/null || true
 
 # Stop hook — keeps the autonomous loop alive
 #

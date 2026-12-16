@@ -19,9 +19,9 @@ is an explicit argument, so the daemon can call it.
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
@@ -35,6 +35,8 @@ LEVEL_RANK = {name: i for i, name in enumerate(LEVELS)}
 OUTCOME_ID_RE = re.compile(r"^oc-\d{3,}$")
 ASP_ID_RE = re.compile(r"^asp-\d+$")
 LIVE_GOAL_STATUSES = frozenset({"pending", "in-progress"})
+# : the goal field naming the outcome a goal exists to raise.
+LINK_FIELD = "serves_outcome"
 # : the queue a lane entry belongs to. The ledger is fleet-wide state
 # (world/knowledge/outcomes.yaml), so an entry with no stated queue is a WORLD
 # entry; an agent-queue aspiration that shares a bare id is then NOT gated by it.
@@ -280,7 +282,8 @@ def live_goal_count(asp: Dict[str, Any]) -> int:
 
 def _parse_when(value) -> Optional[datetime]:
     if isinstance(value, datetime):
-        return value
+        # YAML parses a timestamp with a zone as aware; store times are naive UTC.
+        return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
     if isinstance(value, date):
         return datetime(value.year, value.month, value.day)
     s = str(value or "").strip()
@@ -294,13 +297,42 @@ def _parse_when(value) -> Optional[datetime]:
     return None
 
 
+def _newest_evidence(evidence) -> Optional[Tuple[Dict[str, Any], datetime]]:
+    """(entry, its date) for the latest-dated evidence entry; of two on one date,
+    the later in the list. An entry with no readable date is skipped."""
+    best = None
+    for item in evidence:
+        if not isinstance(item, dict):
+            continue
+        when = _parse_when(item.get("date"))
+        if when is not None and (best is None or when >= best[1]):
+            best = (item, when)
+    return best
+
+
+def _has_successor(outcome_id: str, lanes, since: datetime) -> bool:
+    """True when a live goal in these aspirations names the outcome in LINK_FIELD
+    and was filed at or after `since` (a date-only entry reads as its midnight, so
+    a goal filed that day counts). A goal with no readable created_at does not."""
+    for asp in lanes:
+        for g in asp.get("goals") or []:
+            if not isinstance(g, dict) or g.get("status") not in LIVE_GOAL_STATUSES:
+                continue
+            filed = _parse_when(g.get("created_at"))
+            if outcome_id in _id_list(g.get(LINK_FIELD)) and filed is not None and filed >= since:
+                return True
+    return False
+
+
 def census(outcomes, aspirations, *, now: Optional[datetime] = None,
            premature_days: int = 7) -> List[Dict[str, Any]]:
     """Per outcome: level against required, live (pending/in-progress) goal counts
-    per proven_by and gates lane, ORPHANED (open with zero live proving goals) and
-    PREMATURE (goals in a gates lane completed within premature_days while the
-    outcome is open). `aspirations` is every queue the caller loaded; an id held
-    by several queues counts in each."""
+    per proven_by and gates lane, ORPHANED (open with zero live proving goals),
+    NO SUCCESSOR (open, newest evidence entry below required_level, and no live
+    proving goal filed since names the outcome in LINK_FIELD) and PREMATURE (goals
+    in a gates lane completed within premature_days while the outcome is open).
+    `aspirations` is every queue the caller loaded; an id held by several queues
+    counts in each."""
     now = now or datetime.now()
     by_id: Dict[str, List[Dict[str, Any]]] = {}
     for a in aspirations or []:
@@ -310,6 +342,14 @@ def census(outcomes, aspirations, *, now: Optional[datetime] = None,
     for o in outcomes:
         prove_live = {a: sum(live_goal_count(r) for r in by_id.get(a, [])) for a in o["proven_by"]}
         gate_live = {a: sum(live_goal_count(r) for r in by_id.get(a, [])) for a in o["gates"]}
+        no_successor = None
+        newest = _newest_evidence(o["evidence"]) if o["open"] else None
+        if newest and level_rank(newest[0].get("level")) < o["required_rank"]:
+            entry, when = newest
+            proving_lanes = [r for a in o["proven_by"] for r in by_id.get(a, [])]
+            if not _has_successor(o["id"], proving_lanes, when):
+                no_successor = {"ref": str(entry.get("ref")), "date": str(entry.get("date")),
+                                "level": entry.get("level")}
         premature: List[str] = []
         if o["open"]:
             for a in o["gates"]:
@@ -325,6 +365,7 @@ def census(outcomes, aspirations, *, now: Optional[datetime] = None,
             "level": o["level"], "required_level": o["required_level"], "open": o["open"],
             "proven_by_live": prove_live, "gates_live": gate_live,
             "orphaned": bool(o["open"] and sum(prove_live.values()) == 0),
+            "no_successor": no_successor,
             "premature": premature,
         })
     return rows

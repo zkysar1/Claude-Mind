@@ -7,8 +7,9 @@ fields where today's date or current SID is the unambiguous right answer:
 
   - last_updated → today's date (always overwrite)
   - last_update_trigger.session → current MIND_SID (always ensure)
-  - last_update_trigger.source → in-flight goal_id from team-state
-                                 (fill only if missing)
+  - last_update_trigger.source → the goal THIS session is executing, per
+                                 _executing_goal.py (fill only if missing;
+                                 left unset when no goal is this session's)
   - RETIRED keys (`parent:`)   → removed (g-115-11490; _tree_fm_retired.py)
 
 Layer A NEVER touches semantic fields — those need LLM judgment and belong
@@ -205,19 +206,28 @@ def _set_nested_scalar(fm_text, parent, child, value, default_indent="  "):
 # ---------------------------------------------------------------------------
 
 
-def _read_in_flight_goal(agent):
-    """Read the agent's in_flight.goal_id from its team-state row; '' if absent.
-    g-328-27 sharding: row file first, core-file residual fallback."""
+def _read_in_flight_goal(agent, sid):
+    """The goal session `sid` is executing, for trigger.source; '' when that
+    cannot be told.
+
+    The agent-keyed in_flight row names the REDUCER's goal, so it answers only
+    when `sid` IS the reducer; a worker Body's own goal lives in its
+    in_flight_bodies.<sid> row, and an assistant or observer session has none.
+    Reading the agent-keyed row for every session put the loop's goal on tree
+    edits that other sessions of the same agent made (the defect g-378-18813
+    fixed for reasoning-bank stamps). _executing_goal.py holds the rule; this
+    is the same call tree.py _read_in_flight_goal_id makes (g-306-544)."""
     if not agent:
         return ""
     try:
-        from _team_state import read_agent_row
-        info = read_agent_row(Path(WORLD_DIR), agent,
-                              core_path=Path(WORLD_DIR) / "team-state.yaml") or {}
+        from _executing_goal import read_reducer_sid, resolve_executing_goal_id
+        from _paths import AGENT_DIR, SESSION_DIRNAME
+        state_dir = (AGENT_DIR / SESSION_DIRNAME) if AGENT_DIR else None
+        gid = resolve_executing_goal_id(
+            Path(WORLD_DIR), agent, sid, read_reducer_sid(state_dir),
+            core_path=Path(WORLD_DIR) / "team-state.yaml")
     except Exception:
         return ""
-    inflight = info.get("in_flight") or {}
-    gid = inflight.get("goal_id")
     return str(gid) if gid else ""
 
 
@@ -332,7 +342,7 @@ def main():
     # _paths read at module import (single process, no env mutation between
     # import and here). No need to dual-read from AGENT_NAME.
     agent = os.environ.get("MIND_AGENT", "").strip()
-    inflight_goal = _read_in_flight_goal(agent)
+    inflight_goal = _read_in_flight_goal(agent, sid)
 
     fm_text, body = _split_front_matter(text)
     fm_dict = _parse_fm(fm_text) if fm_text is not None else {}

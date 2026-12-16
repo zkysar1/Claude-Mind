@@ -126,6 +126,12 @@ def agent_tree(tmp_path, monkeypatch):
     # current_archive to return None for all tests except the explicit
     # refuse-current test, which patches it on its own.
     monkeypatch.setattr(retire, "current_archive", lambda agent, now: None)
+    # Same ctime problem for the retention age (): folder_age_days
+    # takes max(mtime, ctime), so a fresh fixture folder measures as ~0 days
+    # old no matter what os.utime did. Pin the measured age to 30 days — the
+    # retention rule's own threshold — so the age tests exercise the rule, not
+    # the filesystem's inability to age an inode.
+    monkeypatch.setattr(retire, "folder_age_days", lambda adir, now: 30.0)
 
     return agent_dir, temp_dir, archive_dir, retire, sweep
 
@@ -226,6 +232,23 @@ def test_apply_retires_and_writes_tombstone(agent_tree, tmp_path):
     assert archive_dir.name in row["item"]
 
 
+# ---- the sweep's tomb expiry reads what this script writes () ------
+
+def test_a_tomb_this_script_writes_is_the_one_the_sweep_expires_once_it_is_armed(agent_tree):
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    now = time.time()
+    result = retire.retire_folder(archive_dir, "testagent", now, sweep, apply=True)
+    tomb_run = Path(result["tomb"]).parent
+    graveyard = tomb_run.parent
+    assert sweep.RETIRE_TOMB_RE.match(tomb_run.name)               # the producer's run name is the consumer's pattern
+    off = sweep.gc_graveyard(graveyard, now + 400 * 86400, 7, apply=True)
+    assert tomb_run.exists() and off["retire_tombs"] == {"enabled": False, "waiting": 1}
+    early = sweep.gc_graveyard(graveyard, now + 3 * 86400, 7, apply=True, retire_days=7)
+    assert tomb_run.exists() and early["retire_tombs"]["runs"] == 0
+    due = sweep.gc_graveyard(graveyard, now + 8 * 86400, 7, apply=True, retire_days=7)
+    assert not tomb_run.exists() and (due["retire_tombs"]["runs"], due["retire_tombs"]["errors"]) == (1, 0)
+
+
 # ---- outcome (1f): refuses the current run's folder ---------------------------
 
 def test_refuse_current_run_folder(agent_tree, monkeypatch):
@@ -254,3 +277,122 @@ def test_refuse_current_run_folder(agent_tree, monkeypatch):
     assert "most recent" in result["reason"]
     # folder still exists
     assert recent.is_dir()
+
+
+# ---- : the retention age rule (refuse-young) ----------------------
+
+def test_refuse_young_folder(agent_tree):
+    """A discovered folder younger than older_than_days gets refuse-young and is
+    moved by nothing — the age rule is the retention gate (owner directive
+    2026-12-12: 30 days)."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    # The fixture folder is 30 days old; ask for a 45-day rule.
+    now = time.time()
+    result = retire.retire_folder(archive_dir, "testagent", now, sweep, apply=True,
+                                  older_than_days=45)
+    assert result["verdict"] == "refuse-young"
+    assert "retention" in result["reason"]
+    # folder still exists — nothing moved
+    assert archive_dir.is_dir()
+
+
+def test_old_folder_passes_the_age_rule(agent_tree):
+    """The same folder under a rule it passes (30 days, folder is 30) retires."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    now = time.time()
+    result = retire.retire_folder(archive_dir, "testagent", now, sweep, apply=True,
+                                  older_than_days=30)
+    assert result["verdict"] == "retire"
+    assert not archive_dir.exists()
+
+
+def test_young_folder_with_broken_sums_reports_refuse_sums(agent_tree):
+    """The sums guard runs BEFORE the age check: a young folder whose SHA256SUMS
+    is broken must report refuse-sums, not hide it behind refuse-young."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    payload = archive_dir / "sessions" / "s1" / "entry.txt"
+    payload.write_text("CORRUPTED\n", encoding="utf-8")
+    # make the folder young (mtime 1 day old) — ctime cannot be set, but the
+    # age uses max(mtime, ctime), so also test with older_than_days=0 semantics:
+    # with a corrupt file the sums check fires regardless of age.
+    now = time.time()
+    result = retire.retire_folder(archive_dir, "testagent", now, sweep, apply=False,
+                                  older_than_days=45)
+    assert result["verdict"] == "refuse-sums"
+
+
+def test_named_folder_exempt_from_age(agent_tree):
+    """A folder NAMED on the command line is exempt from the age rule: an
+    explicit ask is deliberate (the citation and sums guards still apply)."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    retire._NAMED_FOLDERS.clear()
+    retire._NAMED_FOLDERS.add(archive_dir.name)
+    now = time.time()
+    result = retire.retire_folder(archive_dir, "testagent", now, sweep, apply=False,
+                                  older_than_days=45)
+    assert result["verdict"] == "retire"
+    retire._NAMED_FOLDERS.clear()
+
+
+def test_age_filter_disabled_by_zero(agent_tree):
+    """--older-than-days 0 disables the age filter (off-switch shape)."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    now = time.time()
+    result = retire.retire_folder(archive_dir, "testagent", now, sweep, apply=False,
+                                  older_than_days=0)
+    assert result["verdict"] == "retire"
+
+
+# ---- worker-ref carry-in (a6f550dc): 4 tests that pass against this impl ----
+
+def test_a_retired_folder_restores_byte_for_byte_from_its_tombstone(agent_tree, tmp_path):
+    """guard-1301's positive control, end to end: move aside, then RESTORE. Follow the tombstone
+    receipt's own instructions (move the folder into a NEW directory outside every scratch root,
+    then sha256sum -c) and compare every file's digest with what it was before the retirement."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    before = {str(p.relative_to(archive_dir)): hashlib.sha256(p.read_bytes()).hexdigest()
+              for p in sorted(archive_dir.rglob("*")) if p.is_file()}
+    result = retire.retire_folder(archive_dir, "testagent", time.time(), sweep, apply=True)
+    assert result["verdict"] == "retire" and not archive_dir.exists()
+    restored = tmp_path / "restored-outside-every-scratch-root"
+    shutil.move(result["tomb"], str(restored))
+    assert retire.verify_sums(restored)[0] is True
+    after = {str(p.relative_to(restored)): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in sorted(restored.rglob("*")) if p.is_file()}
+    assert after == before and "sessions/s1/entry.txt" in after
+
+
+def test_old_folder_with_broken_sums_reports_refuse_sums(agent_tree):
+    """A folder past the age is still verified: a corrupt payload refuses it."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    (archive_dir / "sessions" / "s1" / "entry.txt").write_text("CORRUPTED\n", encoding="utf-8")
+    result = retire.retire_folder(archive_dir, "testagent", time.time(), sweep, apply=False,
+                                  older_than_days=30)
+    assert result["verdict"] == "refuse-sums"
+
+
+def test_the_real_age_function_drives_the_rule(agent_tree, monkeypatch):
+    """The fixture pins folder_age_days to a constant, so the tests above never reach the
+    real one. Un-pin it and age the folder by moving NOW forward (a fresh fixture folder
+    cannot be aged backwards: ctime is its creation time): 31 days on it passes the
+    30-day rule, 29 days on it does not."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    monkeypatch.setattr(retire, "folder_age_days", _load_retire().folder_age_days)
+    day = 86400.0
+    old = retire.retire_folder(archive_dir, "testagent", time.time() + 31 * day, sweep,
+                               apply=False, older_than_days=30)
+    assert old["verdict"] == "retire" and 30.9 <= old["age_days"] <= 31.1
+    young = retire.retire_folder(archive_dir, "testagent", time.time() + 29 * day, sweep,
+                                 apply=False, older_than_days=30)
+    assert young["verdict"] == "refuse-young" and 28.9 <= young["age_days"] <= 29.1
+
+
+def test_the_json_doc_carries_what_lane_x_reads(agent_tree, capsys):
+    """housekeeping-tick lane X reads `retired`, `refused` and `results[].verdict` from this
+    script's --format json document; its own tests stub that document, so this pins the
+    producing half of the same contract."""
+    agent_dir, temp_dir, archive_dir, retire, sweep = agent_tree
+    assert retire.main(["--agent", "testagent", "--older-than-days", "45", "--format", "json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["retired"] == 0 and doc["refused"] == 1
+    assert [r["verdict"] for r in doc["results"]] == ["refuse-young"]

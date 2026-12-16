@@ -328,3 +328,57 @@ def capture_resolution_response(response_text, *, world_dir=None):
     except Exception as e:
         print("[_confidence_ledger] WARN: hypothesis capture failed: %s" % e,
               file=_sys.stderr)
+
+
+# --- Measurement-based truth-event surface () -----------------------
+# The hypothesis-resolution surface above captures when a pipeline record with a
+# `tests_node` link resolves. This surface captures when a MEASUREMENT of a tree
+# node's claim confirms, corrects, or contradicts it — an independent path from
+# hypothesis resolution.
+
+MEASUREMENT_SOURCE = "measurement"
+
+
+def capture_measurement(node_key, verdict, *, evidence_ref,
+                       measurement=None, world_dir=None):
+    """Append a calibration row for a measurement of a tree node's claim.
+
+    `node_key` is the tree node whose claim was measured.
+    `verdict` is one of VERDICTS (survived/refuted/revised/unknown).
+    `evidence_ref` names the measurement source (command, document, test ID).
+    `measurement` is an optional dict with additional measurement details.
+
+    The node's confidence comes from the tree INDEX at this moment, and the row
+    records whether the key named a node at all (node_in_index flag).
+
+    This surface coordinates with g-115-400 (recurring calibration sweep): the
+    recurring goal READS the ledger to produce calibration tables; this surface
+    WRITES measurement-based events to it. They do not conflict.
+
+    Never raises (same contract as record_truth_event).
+    """
+    import sys as _sys
+    try:
+        if not node_key or not isinstance(node_key, str):
+            return
+        node_key = node_key.strip()
+        if not node_key:
+            return
+        if verdict not in VERDICTS:
+            verdict = "unknown"
+
+        root = world_dir if world_dir is not None else WORLD_DIR
+        found, confidence = _tree_index_lookup(
+            root / "knowledge" / "tree" / "_tree.yaml", node_key)
+
+        extra = {"node_in_index": found}
+        if measurement:
+            extra["measurement"] = measurement
+
+        record_truth_event(node_key, "tree", verdict, source=MEASUREMENT_SOURCE,
+                           evidence_ref=evidence_ref,
+                           declared_confidence=confidence,
+                           world_dir=world_dir, extra=extra)
+    except Exception as e:
+        print("[_confidence_ledger] WARN: measurement capture failed: %s" % e,
+              file=_sys.stderr)

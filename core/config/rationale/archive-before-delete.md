@@ -16,6 +16,8 @@ g-115-2692 — the scoped-identity case: a least-privilege storage identity deni
 
 (ZDS g-001-349: two live instances 2026-08-03, one of them IAM-policy rollback material 10h into a deletion window.)
 
+The ignore pattern is `agents/*/temp/*`, with only `.gitkeep` re-included, so nothing staged there reaches git.
+
 ## Why step 6 names the receipt file
 
 Until 2026-08-08 (g-115-3397) this step named no filename, so writers and readers disagreed: producers write `RECEIPT.json` (`_seed_engine.py`) and lowercase `receipt.json` (`history_vacuum_archive.py`), while the one reader (`temp-drain-purge.sh`) required `RECEIPT.md` **exactly** — a name zero producers write, so the protection fired only on hand-named receipts.
@@ -27,6 +29,10 @@ A comment line in a JSONL store breaks every parser that reads it: measured 2026
 ## The measured case behind the adjacent-backup anti-pattern (g-115-4471)
 
 Measured (g-115-4471): `seed-transplant`'s orphan sweep deleted destination files with a bare `unlink()` while a working `do_backup()` sat in the same script — but that backup archives the manifest INCLUDE-set (files about to be OVERWRITTEN), and the orphan set is the files about to be DELETED. The two are disjoint BY DEFINITION, so the recoverable operation had a backup and the unrecoverable one had none. The backup is what made the gap invisible: a reader asking "is this script careful about data?" finds a real archive routine and stops. Ask instead "does the backup's set intersect the set this step destroys?" — where the intersection is empty, coverage is zero no matter how good the backup is. (rb-6344; twin defect from the classification side: rb-4267.)
+
+## Why a standing owner retention policy is the archive decision (g-353-13713)
+
+On 2026-12-12 the owner set the fleet's backup rules (guard-8026): two copies only, a daily backup keeping the newest 3 plus the first of each month forever, deleted things kept 30 days in one off-site copy, old file versions kept 3 days and copied nowhere. Read literally, two clauses of this rule contradicted that policy: steps 2 and 3 would demand an archive of old versions the owner said to copy nowhere, and step 3(b) forbids an archive that any retention clock touches, while the owner's 30-day keep for deleted things IS such a clock. The policy names how many copies exist and for how long, so it sets the METHOD, not only the goal; that is what separates it from the one-off 'go ahead and purge' of the anti-pattern list, which still sets only the goal. What survives the clause: step 1 (enumerate what the change will remove, e.g. the versions a shortened lifecycle rule makes due at once) and step 6 (a receipt for the change). The 2026-12-12 MinIO step from 7 to 6 days is the worked case: 22,580 versions enumerated with a checksum, no copy, a receipt beside the enumeration.
 
 ## Cross-references
 

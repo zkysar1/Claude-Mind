@@ -19,10 +19,11 @@ DRY RUN IS THE DEFAULT (guard-5494, guard-1301). --apply is the only flag that
 changes anything. Each top-level entry of a scratch root gets exactly one
 verdict, the first that holds:
 
-  keep-symlink / keep-pinned / keep-unreadable   never followed / --keep NAME /
-                                                 a subtree could not be read
-  keep-young       newest mtime-or-ctime in the tree is inside --min-age-days
-                   (ctime too: cp -a and tar x keep old mtimes on new copies)
+  keep-symlink / keep-pinned / keep-unreadable   never followed / --keep NAME, or a
+                                                 .pin-<name> file beside it / a
+                                                 subtree could not be read
+  keep-young       newest mtime-or-ctime in the tree is inside --min-age-days (14 by
+                   default; ctime too: cp -a and tar x keep old mtimes on new copies)
   keep-live        a running process has its cwd, an open file or an argv path
                    inside the entry (/proc on Linux; psutil cwd+argv on Windows)
   archive-then-delete   old, and the entry is NAMED in a durable store, or holds
@@ -34,6 +35,16 @@ verdict, the first that holds:
   keep-cited-no-archive  the same, but it does not fit what is left of THIS
                    run's archive cap: it waits for the next run
   delete           old, uncited, not held, no unsaved git work
+
+A READ COUNTS AS USE, AND A PIN KEEPS (g-378-18312). The idle clock above is the newest
+mtime-or-ctime, which a read never moves, so scratch-reuse-touch.py (a PostToolUse hook,
+registered in core/config/hook-registry.json) touches the top-level entry when a tool
+call reads or runs it: an entry a later session still opens does not age out. A read that
+names no path the hook can resolve (a script that builds the path, a shell variable other
+than MIND_SID and MIND_AGENT) is invisible to it. To keep an entry past any idle window,
+create an empty file named .pin-<name> beside it (touch .pin-notes.md pins notes.md in the
+same folder): the sweep keeps the entry and the marker, and removing the marker unpins it.
+A marker whose entry is gone is an ordinary entry and is swept when old.
 
 A symlink or a Windows directory junction inside an entry is counted and removed
 as a link and never walked into, and an archive records a junction without
@@ -62,6 +73,11 @@ citation in a goal already evicted from the queue is invisible to it. On Windows
 the move is also the open-file check: Windows refuses to move a directory while
 any file under it is open or is a process's cwd (measured 2026-11-09), and a
 refused move keeps the entry.
+
+A scratch-retire-<agent>-<stamp> run is the tomb of scratch-archive-retire.py (housekeeping lane X, g-378-18297): a
+legacy temp/scratch-archive-* folder moved aside. --retire-tomb-days N deletes one N days after the time in its
+name; 0, the default and what lane S ships, leaves every tomb alone, and the graveyard report counts the waiting
+ones (guard-1301: the deletion is armed after a restore positive control on a real tomb).
 
 An archive-then-delete entry is moved first, then COPIED from its tombstone into
 core/logs/scratch-archive/<agent>/scratch-archive-<run>/<root>/<name>. That folder is
@@ -114,7 +130,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-DEFAULT_MIN_AGE_DAYS = 7.0
+DEFAULT_MIN_AGE_DAYS = 14.0  # was 7 until : at 7 days 181 of 221 reused entries were still there at their first later read, at 14 days 207 ()
+PIN_PREFIX = ".pin-"       # an empty file ".pin-<name>" beside an entry keeps <name> past any idle window ()
 GRAVEYARD_DAYS = 7.0       # a tombstoned entry stays recoverable this long
 RETAIN_DAYS = 30.0         # a held entry and an archive stay this long (the owner's 30-day sweep-archive precedent, )
 STALE_RUN_DAYS = 60.0      # a run whose RECEIPT still says IN-PROGRESS (its sweep died) is left alone this much longer
@@ -122,6 +139,9 @@ MIN_APPLY_S = 120.0         # a slow scan still leaves the apply phase this long
 DEFAULT_ARCHIVE_CAP_GIB = 2.0   # per agent and run: bounds the copy, which holds an entry's bytes twice until its graveyard run goes
 LOOSE_LABEL = "temp/scratch"    # root for files left directly in temp/scratch/, outside any <SID>
 RUN_RE = re.compile(r"^(scratch-sweep|scratch-hold)-.+-(\d{8}T\d{6})$")
+# scratch-archive-retire.py's tombs (housekeeping lane X, ). gc_graveyard leaves them alone unless it is given
+# retire_days: the deletion ships OFF (guard-1301) and is armed after a restore positive control on a real tomb.
+RETIRE_TOMB_RE = re.compile(r"^(scratch-retire)-.+-(\d{8}T\d{6})$")
 ARCHIVE_RE = re.compile(r"^scratch-archive-(\d{8}T\d{6})$")
 SCAN_WORKERS = 8           # threads reading the citation corpus: the cost is a file open, not CPU
 SCAN_BLOCK = 2 * 1024 * 1024
@@ -681,10 +701,19 @@ def git_risk(repo_dir: str, timeout: int = 60, held: list[str] | tuple = ()) -> 
 
 # -- verdicts -----------------------------------------------------------------
 
+def pin_target(name: str) -> str | None:
+    """The entry the marker file `name` keeps (".pin-notes.md" keeps "notes.md"), or None when `name` is no marker."""
+    if name.startswith(PIN_PREFIX) and len(name) > len(PIN_PREFIX):
+        return name[len(PIN_PREFIX):]
+    return None
+
+
 def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
              archive_ok: bool, cited: dict, cited_ok: bool, holders: dict, live_ok: bool,
              git_check=git_risk, archive_why: str | None = None) -> None:
     cutoff = now - min_age_days * 86400
+    present = {(e["scratch"], _norm(e["name"])) for e in entries}
+    pinned = {(e["scratch"], _norm(t)) for e in entries for t in [pin_target(e["name"])] if t}
     for e in entries:
         e["age_days"] = round((now - e["newest"]) / 86400, 1)
         e["cited_by"] = []
@@ -694,6 +723,10 @@ def annotate(entries: list[dict], *, now: float, min_age_days: float, keep: set,
             e["verdict"], e["reason"] = "keep-symlink", "top-level symlink is never followed"
         elif e["name"] in keep:
             e["verdict"], e["reason"] = "keep-pinned", "named by --keep"
+        elif (e["scratch"], _norm(e["name"])) in pinned:
+            e["verdict"], e["reason"] = "keep-pinned", "pinned by %s%s beside it" % (PIN_PREFIX, e["name"])
+        elif pin_target(e["name"]) and (e["scratch"], _norm(pin_target(e["name"]))) in present:
+            e["verdict"], e["reason"] = "keep-pinned", "the pin marker of %s" % pin_target(e["name"])
         elif e["unreadable"]:
             e["verdict"], e["reason"] = "keep-unreadable", "%d unreadable path(s)" % e["unreadable"]
         elif e["newest"] >= cutoff:
@@ -1342,11 +1375,24 @@ def _expire(base: Path, name_re, keep_days_of, now: float, apply: bool, deadline
 
 
 def gc_graveyard(base: Path, now: float, days: float, apply: bool,
-                 deadline: float | None = None, clock=time.monotonic) -> dict:
+                 deadline: float | None = None, clock=time.monotonic,
+                 retire_days: float | None = None) -> dict:
     """Delete graveyard runs past their keep time: scratch-sweep-* after days, scratch-hold-* after
-    RETAIN_DAYS. Dry run unless apply. Anything not named like a run is left alone."""
-    return _expire(base, RUN_RE, lambda m: RETAIN_DAYS if m.group(1) == "scratch-hold" else days,
-                   now, apply, deadline, clock)
+    RETAIN_DAYS. Dry run unless apply. Anything not named like a run is left alone.
+
+    scratch-retire-* tombs (scratch-archive-retire.py, lane X) are deleted after retire_days, and ONLY when it
+    is set: None leaves every tomb, however old, and `retire_tombs` reports how many wait (guard-1301)."""
+    out = _expire(base, RUN_RE, lambda m: RETAIN_DAYS if m.group(1) == "scratch-hold" else days,
+                  now, apply, deadline, clock)
+    if retire_days is None:
+        waiting = 0
+        if _real_dir(base):
+            waiting = sum(1 for d in base.iterdir() if RETIRE_TOMB_RE.match(d.name) and _real_dir(d))
+        out["retire_tombs"] = {"enabled": False, "waiting": waiting}
+    else:
+        out["retire_tombs"] = {"enabled": True, "keep_days": retire_days,
+                               **_expire(base, RETIRE_TOMB_RE, lambda m: retire_days, now, apply, deadline, clock)}
+    return out
 
 
 def gc_archives(base: Path, now: float, days: float, apply: bool,
@@ -1469,6 +1515,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--time-budget-s", type=float, default=0.0,
                     help="with --apply: start no new entry, and no graveyard deletion, after this many seconds "
                          "(the apply phase always gets MIN_APPLY_S, whatever the scans took); exit 4 (0 = no limit)")
+    ap.add_argument("--retire-tomb-days", type=float, default=0.0,
+                    help="with --apply: also delete scratch-retire-* graveyard tombs (scratch-archive-retire.py) older than this "
+                         "many days; 0 leaves them alone (the shipped state, guard-1301)")
     ap.add_argument("--keep", action="append", default=[], help="never touch this top-level entry name (repeatable)")
     ap.add_argument("--no-git-check", action="store_true", help="skip the uncommitted/unpushed check of git checkouts (they then count as clean)")
     ap.add_argument("--top", type=int, default=20)
@@ -1495,6 +1544,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
                         agents_root)
     now = now if now is not None else time.time()
     deadline = clock() + args.time_budget_s if args.time_budget_s > 0 else None
+    retire_days = args.retire_tomb_days if args.retire_tomb_days > 0 else None
     graveyard = Path(PROJECT_ROOT) / "core" / "logs" / "scratch-graveyard"
     archive_root = Path(PROJECT_ROOT) / "core" / "logs" / "scratch-archive"
     cutoff = now - args.min_age_days * 86400
@@ -1547,7 +1597,7 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
                  holders=c["holders"], live_ok=lstats["available"],
                  git_check=None if args.no_git_check else (lambda d: git_risk(d, held=held)))
         spend_cap(c["entries"], cap, args.archive_cap_gib)
-    gc = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=False)
+    gc = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=False, retire_days=retire_days)
     agc = gc_archives(archive_root, now, RETAIN_DAYS, apply=False)
     arch_why = next((c["why"] for c in ctxs if c["why"]), None)
     meta = {"mode": "APPLY" if args.apply else "DRY RUN (nothing changed)",
@@ -1585,7 +1635,8 @@ def main(argv: list[str] | None = None, *, now: float | None = None, clock=time.
     out = sys.stderr if as_json else sys.stdout
     if deadline is not None:                    # the scans may have used the whole budget: the apply phase still gets a window
         deadline = max(deadline, clock() + MIN_APPLY_S)
-    meta["graveyard"] = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=True, deadline=deadline, clock=clock)
+    meta["graveyard"] = gc_graveyard(graveyard, now, GRAVEYARD_DAYS, apply=True, deadline=deadline, clock=clock,
+                                     retire_days=retire_days)
     meta["archive_gc"] = gc_archives(archive_root, now, RETAIN_DAYS, apply=True, deadline=deadline, clock=clock)
     movable = {"sweep": ("delete", "archive-then-delete"), "hold": ("hold-then-delete",)}
     run_dirs: list = []

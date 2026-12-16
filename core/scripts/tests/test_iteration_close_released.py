@@ -293,4 +293,17 @@ def test_trap_still_offers_the_retry_for_another_status(tmp_path):
     err, probed = _trap(tmp_path, "blocked")
     assert "Retry: bash core/scripts/iteration-close.sh --phase verify" in err
     assert "Revert (mark pending)" not in err
-    assert probed
+
+
+def test_the_publish_runs_before_the_released_branch_so_released_units_are_not_stranded():
+    """: the worker carrier publish must run BEFORE the released branch returns,
+    so a unit that committed code and then released carries its commit to the carrier ref."""
+    body = _do_verify_body()
+    publish_at = body.find("--publish-worker")
+    assert publish_at != -1, "no --publish-worker call found in do_verify"
+    released_at = body.find('[[ "$GOAL_STATUS" == "released" ]]')
+    assert released_at != -1, "do_verify no longer branches on --status released"
+    assert publish_at < released_at, (
+        "the publish must run before the released branch (g-306-726): "
+        "a released unit's commits strand on no remote ref if the branch returns first"
+    )

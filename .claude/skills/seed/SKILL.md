@@ -25,7 +25,7 @@ parameters:
     description: "Absolute path to destination repo (required for plant/verify/diff)"
     required: false
   - name: flags
-    description: "--dry-run, --diff, --backup/--no-backup, --force, --manifest <path>, --fresh-git, --commit, --clean-cruft/--no-clean-cruft, --include-bench"
+    description: "--dry-run, --diff, --backup/--no-backup, --force, --manifest <path>, --fresh-git, --commit, --purity-baseline <rev>, --clean-cruft/--no-clean-cruft, --include-bench"
     required: false
 tools_used: [Bash, Read, Glob, Grep, Write, Edit]
 conventions: [session-state, external-paths]
@@ -103,7 +103,7 @@ destination, applying transformations at copy time.
 **Step 0**: Parse args and flags.
   - Positional arg: destination path (required)
   - Flags: `--dry-run`, `--diff`, `--backup`/`--no-backup` (default ON),
-    `--force`, `--manifest <path>`, `--fresh-git`, `--commit`,
+    `--force`, `--manifest <path>`, `--fresh-git`, `--commit`, `--purity-baseline <rev>`,
     `--clean-cruft`/`--no-clean-cruft` (default ON), `--include-bench`
 
 **Step 1**: Read manifest.
@@ -178,16 +178,20 @@ destination, applying transformations at copy time.
   `Bash: py -3 core/scripts/_seed_engine.py clean-cruft --dest <dest> --manifest <path>`
   For each pattern in `manifest.cruft_patterns`, removes matching files at destination.
 
-**Step 11**: Handle git.
+**Step 11**: Handle git (init only; the commit is Step 12.5).
   - If `--fresh-git`: `Bash: rm -rf <dest>/.git && git -C <dest> init`
   - Else: preserve existing `.git/`.
-  - If `--commit`: `Bash: git -C <dest> add -A && git -C <dest> commit -m "Seed transplant from <source> at <ISO-timestamp>" -m "size-budget-override: framework seed plant — hot-path files track the upstream versions"` (the second `-m` is the g-115-6470 hot-path size-budget trailer: a plant may legitimately grow the destination's hot-path files to the upstream sizes, and its `commit-msg` hook refuses growth without it)
-  - Before that `git add -A` (g-115-13015): `Bash: bash core/scripts/confidentiality-scan.sh --gate <dest> --source <source>`. Exit 12 (private data in the tree) or 13 (no readable verdict) REFUSES the commit with nothing staged, and nothing overrides it (`core/config/conventions/confidentiality-scan.md`). The scan also reads the deployment's own sentinels from the world overlay as an optional term source (g-115-13016); an absent list is a declared zero in its summary. The commit carries a neutral noreply author and committer identity.
+
 **Step 12**: Run post-copy actions.
   For each entry in `manifest.post_copy_actions`:
   - `type: command` → execute via Bash at `run_at` location (source or destination)
   - `type: message` → print to user
   - On failure: respect `on_failure` (warn or fail)
+
+**Step 12.5**: Commit (only with `--commit`), after the post-copy actions so their outputs land in the same commit. Two gates run first, both before `git add -A`, so a refusal leaves nothing staged. The planted files themselves stay in `<dest>`'s working tree, uncommitted: commit nothing there before re-planting.
+  - Step 12.4 (g-115-13015): `Bash: bash core/scripts/confidentiality-scan.sh --gate <dest> --source <source>`. Exit 12 (private data in the tree) or 13 (no readable verdict) REFUSES the commit, and nothing overrides it (`core/config/conventions/confidentiality-scan.md`). The scan also reads the deployment's own sentinels from the world overlay as an optional term source (g-115-13016); an absent list is a declared zero in its summary.
+  - Step 12.45: `Bash: bash core/scripts/seed-purity-gate.sh --gate <dest> --source <source> [--baseline <rev>]`. It counts every domain term (the source blocklist, the public deployment names including the source's own id, the brand stem) in the tree about to be staged and in `<dest>`'s HEAD: every file whole, its path included, exemption markers ignored. `--purity-baseline <rev>` replaces HEAD as the baseline; `promote-to-upstream.sh --pr` passes the commit its PR branch forked from. Exit 14 (a term's count would grow) or 15 (no readable verdict) REFUSES the commit, and nothing overrides it. A destination with no commit yet (e.g. `--fresh-git`, which is for a new seed only), or whose baseline never received a plant (neither it nor any commit before it holds `core/scripts/seed-transplant.sh`), has no baseline and passes, loudly. A shallow clone is refused with 15: its cut history can show neither that nor every deployment its registry ever declared public.
+  - Then: `Bash: git -C <dest> add -A && git -C <dest> commit -m "Seed transplant from <source> at <ISO-timestamp>" -m "size-budget-override: framework seed plant — hot-path files track the upstream versions"` (the second `-m` is the g-115-6470 hot-path size-budget trailer: a plant may legitimately grow the destination's hot-path files to the upstream sizes, and its `commit-msg` hook refuses growth without it). The commit carries a neutral noreply author and committer identity.
 
 **Step 13**: Run verification.
   Invoke `/seed verify <destination>` (sub-command below).

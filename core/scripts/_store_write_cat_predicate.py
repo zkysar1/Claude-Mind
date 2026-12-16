@@ -44,7 +44,7 @@ STORE_WRITE_WRAPPERS = frozenset(
         "mind-write.sh", "store-field-append.sh", "tree-update.sh",
         "tree-add-child-node.sh", "decision-rules-append.sh", "evolution-log-append.sh",
         "meta-log-append.sh", "pending-questions-add.sh", "team-belief-write.sh",
-        "team-state-update.sh", "experience-meta-update.sh",
+        "team-state-update.sh", "experience-meta-update.sh", "category-registry.sh",
     }
 )
 

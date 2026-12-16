@@ -576,10 +576,10 @@ The encoding threshold (>= 0.40) remains the quality floor. The budget is the ce
        FOR EACH conclusion WHERE outcome == "wrong":
            IF not already captured as guardrail or reasoning bank entry:
                Log: "JUDGMENT LESSON: concluded '{conclusion.conclusion}' but was wrong — {conclusion.outcome_source}"
-               # Encode directly to tree: find the relevant node, append to Key Insights
-               node=$(bash core/scripts/tree-find-node.sh --text "{conclusion category or related domain}" --leaf-only --top 1)
-               IF node found:
-                   Append to node's Key Insights: "Judgment correction: {conclusion.conclusion} was wrong — {outcome_source}"
+               # Encode directly to tree: the node registered for the conclusion's category, append to Key Insights
+               found=$(bash core/scripts/category-resolve.sh --label "{conclusion category}")
+               IF found.answer == "node":   # else the Log line above is the record: never text-match the label
+                   Append to Key Insights in found.file: "Judgment correction: {conclusion.conclusion} was wrong — {outcome_source}"
                    # T21 hook auto-bumps last_updated on the Append above.
        Log summary: "Judgment quality: {total} conclusions ({negative} negative), {correct} correct, {wrong} wrong, {pending} pending. Avg signals: {avg_signals:.1f}"
 

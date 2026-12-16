@@ -782,40 +782,39 @@ After resolving any hypothesis, update the memory tree:
 
 #### Tree Step 1: Recalculate Category Accuracy
 ```
-category = resolved_hypothesis.category  # e.g., "crypto", "sports-nhl", "politics"
-Recount: confirmed / total resolved in this category
+category = resolved_hypothesis.category
+bash core/scripts/tree-accuracy-sync.sh
+# Recounts confirmed / total resolved for every category and writes accuracy, sample_size and
+# confidence onto the node the registry names for it (accuracy_node, else tree_node), then
+# propagates. A category under unresolved_categories has no node: nothing was written for it.
+# Never set these fields by hand, and never look the node up by text.
 ```
 
 #### Tree Step 2: Update Affected Node (Dynamic Lookup)
 ```
-node=$(bash core/scripts/tree-find-node.sh --text "{category}" --leaf-only --top 1)
-# Returns: {key, score, file, depth, summary, node_type}
-
-Read node.file
-Update _tree.yaml via batch (accuracy, sample_size, confidence, capability_level):
-echo '{"operations": [
-  {"op": "set", "key": "<node.key>", "field": "accuracy", "value": <new-value>},
-  {"op": "set", "key": "<node.key>", "field": "sample_size", "value": <new-value>},
-  {"op": "set", "key": "<node.key>", "field": "confidence", "value": <new-value>},
-  {"op": "set", "key": "<node.key>", "field": "capability_level", "value": "<new-value>"}
-]}' | bash core/scripts/tree-update.sh --batch
+found=$(bash core/scripts/category-resolve.sh --label "{category}")
+IF found.accuracy_node is null:
+    Output: "no node for category {category} ({found.reason})"   # nothing for Tree Step 5 to propagate
+ELSE:
+    node=$(bash core/scripts/tree-read.sh --node {found.accuracy_node})   # node.key, node.file, the values the sync wrote
+    Read node.file
 ```
 
 #### Tree Step 3: Update Performance Tracking Node (Dynamic Lookup)
 ```
-# Use dynamic lookup — never hardcode paths at any depth.
-perf_node=$(bash core/scripts/tree-find-node.sh --text "performance-tracking" --top 1)
-If perf_node exists:
-    Read perf_node.file
+# Use the registry — never hardcode paths at any depth, never text-match the name.
+found=$(bash core/scripts/category-resolve.sh --label "performance-tracking")
+IF found.answer == "node":   # else skip: this world registered no such node
+    Read found.file
     Update outcome record, category outcome breakdown
 ```
 
 #### Tree Step 4: Update Accuracy Tracking Node (Dynamic Lookup)
 ```
-# Use dynamic lookup — never hardcode paths at any depth.
-acc_node=$(bash core/scripts/tree-find-node.sh --text "hypothesis-accuracy" --top 1)
-If acc_node exists:
-    Read acc_node.file
+# Use the registry — never hardcode paths at any depth, never text-match the name.
+found=$(bash core/scripts/category-resolve.sh --label "hypothesis-accuracy")
+IF found.answer == "node":   # else skip: this world registered no such node
+    Read found.file
     Update overall accuracy, category breakdown, batch data
 ```
 

@@ -1,6 +1,7 @@
 # Rationale — S4a unexplored-territory recalibration (g-115-3996)
 
-Referenced from `.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S4a.
+Referenced from Phase S4a in `core/config/strategic-scan-world-fallback.md`, the by-hand
+fallback of `.claude/skills/aspirations-strategic-scan/SKILL.md` Step 0.5.
 Why the predicate moved from a cross-namespace set difference to subtree staleness,
 and why the two obvious alternatives were rejected on measurement.
 

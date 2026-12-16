@@ -10,7 +10,6 @@ nothing would pass a bare clean case and prove nothing.
 """
 
 import os
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -107,14 +106,12 @@ def test_a_listed_path_that_does_not_exist_is_unscannable_rc_2(tmp_path):
 
 def test_a_broken_awk_makes_the_run_inconclusive_never_clean(tmp_path):
     clean = _repo(tmp_path, "clean", CLEAN)
-    shim = tmp_path / "shim"
-    shim.mkdir()
-    awk = shim / "awk"
-    awk.write_text("#!/bin/sh\nexit 127\n")
-    awk.chmod(awk.stat().st_mode | stat.S_IXUSR)
+    # a function through BASH_ENV and not a stub on PATH: Git Bash on Windows puts its own awk ahead of the inherited PATH
+    broken = tmp_path / "broken-awk.sh"
+    broken.write_bytes(b"awk() { return 127; }\n")
     ok = _run([clean])
     assert ok.returncode == 0, ok.stdout + ok.stderr   # positive control: same repo, real awk
-    r = _run([clean], env_extra={"PATH": str(shim) + os.pathsep + os.environ["PATH"]})
+    r = _run([clean], env_extra={"BASH_ENV": broken.as_posix()})
     assert r.returncode == 2, r.stdout + r.stderr
     assert "INCONCLUSIVE" in r.stdout
 

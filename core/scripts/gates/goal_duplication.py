@@ -10,6 +10,10 @@ missing-CORPUS gap surfaced by the 4-way l1-skew dup cluster
 g-115-743/776/778/779). See the CLI wrapper docstring for the full
 failure-mode catalog and rb-NNN crosslinks.
 
+A detector's repeat finding is its own check, `detector_repeat` (g-353-13709,
+gates/detector_repeat.py). It runs first, and unlike the others it survives a
+generic override: only a justification that names the survivor id clears it.
+
 Public API:
     evaluate(goal, *, override_duplication, agent_name, world_dir,
              project_root) -> dict
@@ -31,7 +35,8 @@ Return shape (matches the legacy CLI's `result` dict byte-for-byte):
 
 Side effects (both happen inside evaluate()):
     1. When override_duplication is set AND any checks failed: append to
-       <world_dir>/goal-duplication-overrides.jsonl via locked_append_jsonl.
+       <world_dir>/telemetry/goal-duplication-overrides-<YYYY-MM-DD>.jsonl (the
+       day segment; _goal_duplication_overrides) via locked_append_jsonl.
        Fail-silent — log failure surfaces on stderr but never propagates.
     2. Always: emit one _gate_log() telemetry record.
 
@@ -67,6 +72,9 @@ from typing import Optional
 import yaml  # type: ignore
 
 from _fileops import locked_append_jsonl  # type: ignore
+# The audit ledger's file names live in ONE module shared with its readers
+# (): a writer-only rename would leave every reader short, silently.
+from _goal_duplication_overrides import segment_path as _override_segment_path  # type: ignore
 # This gate runs on every goal filing and parses team-state.yaml up to three
 # times, plus the whole tree index for a measurement-verb goal: 8.95 s
 # pure-Python against 1.31 s through libyaml on a 2.36 MB _tree.yaml, identical
@@ -103,6 +111,17 @@ from _target_state import (  # type: ignore
     probe_target_state,
 )
 from gates.origin_signal import ALLOWED_PREFIXES  # type: ignore
+# This module is imported by every goal filing, and mind_api's aspirations_write imports it at module level, so
+# an import-time defect in a gate that guards five detector families must not take the whole filing path with
+# it (foxtrot's note 5 on ddef8c804a, ). Fail open and say so: the check reports why it is off.
+try:
+    from gates import detector_repeat as _detector_repeat  # type: ignore  ()
+    _DETECTOR_REPEAT_IMPORT_ERROR = ""
+except Exception as _exc:  # noqa: BLE001 - any import-time failure, not only ImportError
+    _detector_repeat = None
+    _DETECTOR_REPEAT_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"
+    print(f"[goal_duplication] detector_repeat unavailable ({_DETECTOR_REPEAT_IMPORT_ERROR}); "
+          "detector repeats will be filed, not folded", file=sys.stderr)
 
 
 # Default PROJECT_ROOT for callers that pass project_root=None.
@@ -3091,17 +3110,22 @@ def _check_pending_queue(goal, file_paths, keywords, source_name,
 
 def _log_override(world_dir: Optional[Path], agent_name: str, goal: dict,
                   justification: str, failing_checks: list) -> Optional[str]:
-    """Append to <world_dir>/goal-duplication-overrides.jsonl. Returns the
-    written path on success, None on missing world_dir or write failure.
-    Fail-silent on write errors."""
+    """Append to today's day segment of the override ledger,
+    <world_dir>/telemetry/goal-duplication-overrides-<YYYY-MM-DD>.jsonl (see
+    _goal_duplication_overrides for why it is segmented). Returns the written
+    path on success, None on missing world_dir or write failure. Fail-silent on
+    write errors."""
     if world_dir is None:
         print("[goal-duplication-gate] WARN: override granted but not logged "
               "(no WORLD_PATH resolved).", file=sys.stderr)
         return None
-    log_path = world_dir / "goal-duplication-overrides.jsonl"
+    # ONE clock read: the row's timestamp and its segment day cannot straddle
+    # midnight apart from each other.
+    now = dt.datetime.now()
+    log_path = _override_segment_path(world_dir, now.date())
     try:
         record = {
-            "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
+            "timestamp": now.isoformat(timespec="seconds"),
             "agent": agent_name or "unknown",
             "title": (goal.get("title") or "")[:200],
             "justification": justification,
@@ -3167,6 +3191,26 @@ def _saturation_topic_tokens(text: str) -> set:
     """
     return {t for t in re.findall(r"[a-z0-9]+", (text or "").lower())
             if t not in _STOPWORDS}
+
+
+# Where one segment of the description ends: a line break, or sentence
+# punctuation followed by whitespace.
+_SATURATION_SEGMENT_SPLIT_RE = re.compile(r"[\r\n]+|(?<=[.!?;])\s+")
+
+
+def _saturation_segments(goal):
+    """Token sets of the title and of each sentence or line of the description.
+
+    A topic is matched inside ONE of these, never across the whole text. Over
+    the whole text a long description holds `cost`, `add`, `next` and
+    `environment` by chance, each in a sentence about something else, and one
+    measurement verb anywhere then refused the filing (g-378-18800, rb-102878:
+    an Idea about character perception, refused as a re-measurement of adapter
+    cost). The words of a topic name it only where they stand together.
+    """
+    parts = [goal.get("title") or ""]
+    parts.extend(_SATURATION_SEGMENT_SPLIT_RE.split(goal.get("description") or ""))
+    return [toks for toks in map(_saturation_topic_tokens, parts) if toks]
 
 
 def _load_saturated_nodes(world_dir):
@@ -3238,8 +3282,9 @@ def _check_saturated_frontier(goal, world_dir):
     """Refuse a MEASUREMENT/AUDIT goal whose topic a tree node declares saturated.
 
     Two conjuncts, both required — the conjunction is what keeps precision:
-      1. every non-stopword token of some declared topic appears in the goal's
-         title+description, and
+      1. every non-stopword token of some declared topic appears in ONE segment
+         of the goal text (the title, or one sentence or line of the
+         description: `_saturation_segments`), and
       2. the goal reads as an origination of measurement work (measure /
          quantify / audit / baseline / benchmark).
 
@@ -3263,12 +3308,12 @@ def _check_saturated_frontier(goal, world_dir):
         return {"name": "saturated_frontier", "passed": True,
                 "reason": "no measurement/audit verb in goal text", "matches": []}
 
-    goal_tokens = _saturation_topic_tokens(blob)
+    segments = _saturation_segments(goal)
     matches = []
     for key, node_file, topics in _load_saturated_nodes(world_dir):
         for topic in topics:
             topic_tokens = _saturation_topic_tokens(topic)
-            if topic_tokens and topic_tokens <= goal_tokens:
+            if topic_tokens and any(topic_tokens <= seg for seg in segments):
                 matches.append({"node": key, "file": node_file, "topic": topic})
                 break
 
@@ -3406,6 +3451,7 @@ def _override_scope(failing_checks: list, justification: str) -> dict:
 _STRONG_STRATEGIES = frozenset({
     "target_state", "structural_overlap", "title_exact",
     "origin_signal", "origin_signal_completed", "post_id_twin",
+    "detector_repeat",  # : a trim cannot clear a repeat finding; reading the survivor can
 })
 _GOAL_ID_HIT_RE = re.compile(r"\bg-\d{2,4}-\d+\b")  # seq is open-ended: guard-1161
 
@@ -3500,8 +3546,9 @@ def _refusal_remedy(failing: list) -> dict:
         override_guidance = (
             "Reach for --override-duplication only if trimming would lose "
             "diagnostic content. The override is AUDITED to "
-            "world/goal-duplication-overrides.jsonl and erodes the gate for "
-            "every future filing — it is the fallback, not the peer of trimming."
+            "world/telemetry/goal-duplication-overrides-<date>.jsonl and "
+            "erodes the gate for every future filing — it is the fallback, "
+            "not the peer of trimming."
         )
     else:
         shape = "unclassified"
@@ -3534,6 +3581,41 @@ def _refusal_remedy(failing: list) -> dict:
     }
 
 
+def _check_detector_repeat(goal, world_dir, project_root, agent_name=""):
+    """A detector's repeat finding (): refused when every subject it names is already
+    carried by an OPEN goal of its family that still holds it, in the world queue or the filer's own. The
+    decision and the families live in gates/detector_repeat.py; this wrapper only supplies the open goals,
+    scanning the same queue files _check_pending_queue does. Fail-open: it sits on every filing."""
+    if _detector_repeat is None:
+        return {"name": "detector_repeat", "passed": True, "matches": [],
+                "reason": f"skipped (detector_repeat unavailable: {_DETECTOR_REPEAT_IMPORT_ERROR})"}
+    name = _detector_repeat.CHECK_NAME
+    try:
+        if _detector_repeat.family_of(goal) is None:
+            return {"name": name, "passed": True, "reason": "not a detector family", "matches": []}
+        source_paths = []
+        if world_dir is not None:
+            source_paths.append(("world", world_dir / "aspirations.jsonl"))
+        if project_root is not None:
+            env_root = os.environ.get("MIND_AGENTS_ROOT", "").strip()
+            agents_root = Path(env_root) if env_root else _agents_root()
+            if agents_root.is_dir():
+                for agent_dir in sorted(agents_root.iterdir()):
+                    if agent_dir.is_dir():
+                        source_paths.append((f"agent:{agent_dir.name}", agent_dir / "aspirations.jsonl"))
+
+        def open_goals():
+            for label, jp in source_paths:
+                for _asp_id, g in _iter_pending_goals_from_jsonl(
+                        jp, goal.get("id") or "", statuses=_detector_repeat.OPEN_STATUSES):
+                    yield label, g
+
+        return _detector_repeat.check(goal, open_goals(), filer_agent=agent_name)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "passed": True,
+                "reason": f"skipped (error: {type(exc).__name__}: {exc})", "matches": []}
+
+
 def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
              agent_name: str = "", world_dir: Optional[Path] = None,
              project_root: Optional[Path] = None) -> dict:
@@ -3562,6 +3644,7 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
     expected_paths = _expected_coverage_paths(goal, self_agent, world_dir)
 
     checks = [
+        _check_detector_repeat(goal, world_dir, project_root, self_agent),
         _check_recent_completions(goal, file_paths, keywords, self_agent,
                                   source_name, world_dir, expected_paths),
         _check_partner_in_flight(goal, file_paths, keywords, self_agent,
@@ -3587,6 +3670,16 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
         except Exception:
             override_scope = None
     if override_scope is not None and override_scope.get("blocks"):
+        would_block = True
+
+    # : a detector repeat is cleared only by a justification that names its survivor. The
+    # legacy mode above lets an override that names no goal id clear every check, and the filers that
+    # produce repeats carry exactly that (the sweep's --override-all, defer-drift-check's retry).
+    _named = set(_OVERRIDE_GOAL_ID_RE.findall(override_duplication or ""))
+    repeat_forced = bool(override_duplication) and _detector_repeat is not None and any(
+        c.get("name") == _detector_repeat.CHECK_NAME and c.get("survivor") not in _named
+        for c in failing)
+    if repeat_forced:
         would_block = True
 
     result = {
@@ -3651,7 +3744,7 @@ def evaluate(goal: dict, *, override_duplication: Optional[str] = None,
     if not failing:
         decision = "noop"
         trigger = None
-    elif override_duplication and not (
+    elif override_duplication and not repeat_forced and not (
             override_scope is not None and override_scope.get("blocks")):
         decision = "override"
         trigger = failing[0].get("name")

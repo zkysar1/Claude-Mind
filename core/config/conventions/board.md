@@ -155,6 +155,8 @@ collide with an existing row. Callers: the directive ACK reads in `aspirations-s
 `fresh-eyes-program`, `fresh-eyes-review` and `board-signal-classify.py` keep the SHOWN
 key.
 
+**Acknowledging a directive (g-370-12239).** Run `bash core/scripts/board-ack-directive.sh <directive-id>`, never a typed post. It posts the bare receipt (`Acknowledged directive <id>`, `--type status`, `--reply-to <id>`, tag `acknowledged,<agent>`) unless the directive's explicit addressee, a `requires_action_by:` tag, is someone else: another agent by `peer_surface.routing_tag_targets_agent`, or a `<goal-id>-holder` for a goal this agent does not hold. Then it posts nothing and writes the HANDLED receipt (`board.py mark-read --kind handled`), so the dedup read does not bring the directive back. A directive with no `requires_action_by:` tag, or one the script cannot read or resolve, is acked as before. `--check` prints the verdict and writes nothing. Why: `core/config/rationale/directive-receipt-by-script.md`.
+
 Counting answered directives: a (reader, directive) pair is answered when it has a reply OR
 a HANDLED receipt. The moot-target branch of the directive ACK (`aspirations-select` Phase
 2.07: every `target:` goal is already terminal) posts no reply and writes the HANDLED receipt

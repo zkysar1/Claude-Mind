@@ -14,6 +14,8 @@
 #
 # Fail-open: any failure here must NOT block the user prompt from being
 # processed. The hook returns 0 unconditionally.
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count UserPromptExpansion user-prompt-skill-record; } 2>/dev/null || true
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 source "$(cd "$(dirname "$0")" && pwd)/_hook_stdin.sh"

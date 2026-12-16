@@ -364,6 +364,67 @@ def test_route_missing_404_falls_through_to_the_cli(tmp_path):
     assert "no daemon answered" in (_model_context(r) or ""), (r.stdout, r.stderr)
 
 
+# --- : a script the store refused for its syntax -------------------
+# The backend refuses a *.sh under world/scripts that does not parse (bash -n), and the
+# daemon answers ok:false with the refusal's class, file and bash's message in
+# error_paths. Without its own arm that answer fell to the catch-all "push FAILED ...
+# re-push" text, which tells the writer to push the same bytes again.
+SYNTAX_MSG = ("script syntax REFUSED (g-374-17143): world/scripts/env-teardown.sh: line 6: "
+              "syntax error near unexpected token `fi' | line 6: `fi' (bash -n). The stored "
+              "copy is untouched, so no other box pulls this script. Fix the syntax and sa")
+
+
+def _syntax_body(msg=SYNTAX_MSG):
+    return {"ok": False, "pushed": 0, "conflicts": 0, "diverged_skipped": 0, "errors": 1,
+            "error_paths": [
+                {"path": "/w/world/scripts/other.sh", "phase": "put",
+                 "exc": "ConflictError", "msg": "unrelated"},
+                {"path": "/w/world/scripts/env-teardown.sh", "phase": "put",
+                 "exc": "ScriptSyntaxRefused", "msg": msg}]}
+
+
+def _script_target(tmp_path):
+    target = tmp_path / "world" / "scripts" / "env-teardown.sh"
+    target.parent.mkdir(parents=True)
+    target.write_text("#!/usr/bin/env bash\nfi\n", encoding="utf-8")
+    return target
+
+
+def test_a_script_refused_for_syntax_tells_the_writer_the_file_and_bashs_message(tmp_path):
+    target = _script_target(tmp_path)
+    r = _fake_daemon_run(tmp_path, _syntax_body(), target=target)
+    ctx = _model_context(r)
+    assert ctx, (r.stdout, r.stderr)
+    assert str(target) in ctx                                  # which file
+    assert "line 6: syntax error near unexpected token" in ctx  # what bash said
+    assert "previous version" in ctx                           # the store still has a good one
+    assert "Fix the syntax and save again" in ctx              # the one thing to do
+    # the message is cut at its own end marker, so no half sentence reaches the writer
+    assert "(bash -n)" not in ctx and "so no other box pulls" not in ctx.split("previous")[0]
+    # the catch-all arm's advice would be wrong here: the same bytes are refused again
+    assert "push FAILED" not in ctx and "curl" not in ctx and "Re-push" not in ctx
+    assert "[owncloud-push-on-write]" in r.stderr              # the terminal keeps its copy
+
+
+def test_a_syntax_refusal_cut_short_by_the_error_record_still_reaches_the_model(tmp_path):
+    """_record_error keeps 200 characters, so a long path can cut the message before its
+    end marker. The whole recorded text is then shown, never nothing."""
+    cut = "script syntax REFUSED (g-374-17143): world/scripts/env-teardown.sh: line 6: syntax err"
+    r = _fake_daemon_run(tmp_path, _syntax_body(cut), target=_script_target(tmp_path))
+    ctx = _model_context(r)
+    assert ctx and "line 6: syntax err" in ctx and "push FAILED" not in ctx, (r.stdout, r.stderr)
+
+
+def test_a_failed_push_with_no_syntax_refusal_still_gets_the_repush_recipe(tmp_path):
+    """The positive control for the arm above: the same ok:false body without a
+    ScriptSyntaxRefused entry still takes the catch-all arm and its recipe."""
+    body = _syntax_body()
+    body["error_paths"] = [e for e in body["error_paths"] if e["exc"] != "ScriptSyntaxRefused"]
+    r = _fake_daemon_run(tmp_path, body, target=_script_target(tmp_path))
+    ctx = _model_context(r)
+    assert ctx and "push FAILED" in ctx and "Re-push" in ctx, (r.stdout, r.stderr)
+
+
 # --- : PostToolUse wiring invariant ----------------------------------
 # Restores the coverage the  merge dropped when it retired
 # test_sync_governed_write.py. Distinct from the shim-behavior tests above

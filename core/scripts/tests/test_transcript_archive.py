@@ -521,3 +521,65 @@ def test_read_tail_returns_the_newest_bytes_across_pieces(dest, live, tmp_path, 
     e = _entry(dest, "nested/proj-two/ccc.jsonl")
     assert TA.read_tail(dest, e, 12) == p.read_bytes()[-12:]
     assert TA.read_tail(dest, e, 1000) == p.read_bytes()
+
+
+# ── the archive moved to a store of its own: the old store stays readable ───
+# (research finding 2026-12-11 early morning #1). Once TRANSCRIPT_S3_* point
+# the archive at a dedicated store, that store's index starts empty and nothing
+# copies the live store's prefix across, so a transcript archived before the
+# move -- and since deleted from disk, which no later run re-uploads -- could
+# be neither listed nor restored. `index` and `restore` now fall back to the
+# live store's index for a key the dedicated store does not hold.
+
+def _moved_stores(tmp_path, live, capsys):
+    """A = the live store the archive used before the move, B = the dedicated
+    store after it (the shape resolve() builds). One transcript is archived to
+    A and deleted from disk before B's first run."""
+    a_root, _ = live
+    old = tmp_path / "live-store"
+    new = tmp_path / "tx-store"
+    A = TA.LocalDestination(old, None)
+    B = TA.LocalDestination(new, None)
+    B.fallback = A
+    TA.do_archive(A, "BOX", tmp_path / "stage", None, False, True)
+    gone = a_root / "proj-two" / "ccc.jsonl"
+    body = gone.read_bytes()
+    gone.unlink()
+    TA.do_archive(B, "BOX", tmp_path / "stage", None, False, True)
+    capsys.readouterr()
+    return A, B, body
+
+
+def test_index_after_the_move_still_lists_what_the_old_store_holds(tmp_path, live, capsys):
+    A, B, _ = _moved_stores(tmp_path, live, capsys)
+    assert TA.do_index(B, "BOX", None, False) == 0
+    listing = json.loads(capsys.readouterr().out)
+    assert "nested/proj-two/ccc.jsonl" in listing["keys"]
+    # a file archived to both stores is listed once
+    assert listing["count"] == 4 and len(set(listing["keys"])) == 4
+    assert TA.do_index(B, "BOX", "nested/proj-two/ccc.jsonl", False) == 0
+    entry = json.loads(capsys.readouterr().out)
+    assert entry["archive_key"] == "transcripts/BOX/nested/proj-two/ccc.jsonl"
+
+
+def test_restore_after_the_move_reads_a_transcript_only_the_old_store_holds(
+        tmp_path, live, capsys):
+    A, B, body = _moved_stores(tmp_path, live, capsys)
+    out = tmp_path / "restored.jsonl"
+    assert TA.do_restore(B, "BOX", "nested/proj-two/ccc.jsonl", out) == 0
+    assert out.read_bytes() == body
+    # an unknown key still refuses, after both indexes are read
+    with pytest.raises(SystemExit, match="no index entry"):
+        TA.do_restore(B, "BOX", "nested/nope.jsonl", tmp_path / "x")
+
+
+def test_resolve_keeps_the_live_store_readable_behind_the_transcript_store(
+        tmp_path, monkeypatch):
+    _own_cloud(monkeypatch, _TX)
+    d, _ = TA.resolve(tmp_path / "repo")
+    fb = getattr(d, "fallback", None)
+    assert fb is not None, "the live store's old prefix must stay reachable"
+    assert (fb.bucket, fb.s3) == ("live-bucket", "live-client")
+    _own_cloud(monkeypatch, {})
+    d, _ = TA.resolve(tmp_path / "repo")
+    assert getattr(d, "fallback", None) is None

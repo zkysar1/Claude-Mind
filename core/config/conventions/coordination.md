@@ -397,8 +397,8 @@ ad-hoc reviews); the convention is not retroactive and not enforced.
 aspirations-add-goal --override-duplication "cross-agent review of <commit>: file overlap is intentional" ...
 ```
 
-Each override is logged to `world/goal-duplication-overrides.jsonl` for
-audit. Use when the upstream review-request lacks `affects:` tags, or for
+Each override is logged to `world/telemetry/goal-duplication-overrides-<date>.jsonl`
+(one day segment per day) for audit. Use when the upstream review-request lacks `affects:` tags, or for
 one-off cases where the convention does not apply.
 
 ## Dependency Chains (Goal Creation)

@@ -12,7 +12,8 @@ of a parked Body do work?
        `stamp` mode below writes) -- /start and /stop must always get through;
     3. the call is the park path itself: a Bash call that reads or writes the
        manifest through body-manifest.py or grep, tests stop-requested, posts the
-       park, records the stop reason, checks for a recovery yank, notifies,
+       park, gives back what the session holds on the board, records the stop
+       reason, checks for a recovery yank, notifies,
        writes the body-closing sentinel or runs the worker loop's preamble (its
        Phase -0 is the park check) -- or a lone echo, the turn's terminal,
        but only until the park's next re-poll is due (park_next_poll_at). Once it
@@ -93,6 +94,11 @@ PARK_PATH_MARKERS = (
     # : the preamble (2026-11-21) wraps Phase -0's park-due. Unlisted, it
     # refused the worker loop's own first step: 13 calls on 8 Bodies in two days.
     "worker-cycle-preamble.sh",
+    # : the park sequence's FIRST park gives back what the session holds
+    # on the board (body-claims-release.py --standing-only). A substring like its
+    # siblings, so a call that only names it passes too (guard-6989); that costs
+    # nothing here, because this gate catches a forgotten park check, not an adversary.
+    "body-claims-release.py",
 )
 
 # A typed slash command. Claude Code hands UserPromptSubmit the raw text

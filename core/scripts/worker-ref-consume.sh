@@ -30,7 +30,7 @@
 #       [--max-depth <N>] [--max-age-h <H>]                 #   (defaults 30 / 24; env
 #                                                           #   WORKER_REF_MAX_DEPTH /
 #                                                           #   WORKER_REF_MAX_AGE_H)
-#   bash core/scripts/worker-ref-consume.sh --merge <ref>   # merge ONE ref
+#   bash core/scripts/worker-ref-consume.sh --merge <ref> [--tip <sha>]  # merge ONE ref, or exactly the audited <sha> of it
 #   bash core/scripts/worker-ref-consume.sh --merge <ref> --hold  # merge ONE ref, queue ledgers held at HEAD
 #       [--tip <sha>] [--hold-path <p>]... [--dry-run]            #   the audited tip; more held files; build only
 #       [--wanted <p>]...                                         #   refuse if the result changes any other file
@@ -162,6 +162,14 @@
 # anywhere else is refused with nothing changed. The per-path report prints before the commit.
 # Rationale (WHY plumbing, why queue ledgers, what is not handled): core/config/rationale/worker-ref-drain-hold-route.md
 #
+# --merge <ref> --tip <sha> merges EXACTLY <sha>, the tip you audited, and not whatever the local ref reads when the
+# command runs (). The flag was parsed and then never read on this route: a ref that had moved since the audit
+# landed commits nobody audited, and the call still exited 0. <sha> is at least 12 hex chars and must be <ref> itself
+# or an ancestor of it; a sha the ref does not reach (a rewritten ref, another ref's tip, a typo) is REFUSED with nothing
+# merged. A ref that moved past <sha> is merged up to <sha> only: its later commits stay outstanding.
+# --tip is read by --carry, --port and --merge <ref> (plain or --hold) alone. On every other route it is REFUSED, not
+# ignored (exit 1; 4 for the drain modes, like every refusal of theirs): a flag that changes nothing reads as a pin.
+#
 # --port <ref> --wanted <p>... carries NAMED FILES of a LIVE ref onto HEAD without merging it (,
 # occurrence 294): HEAD's copies must still be the merge base's, the tree is built in a throw-away index, a
 # merge-tree simulation must show the carry adds no conflict for the ref's tip (with a deliberately conflicting
@@ -219,7 +227,7 @@ DO_VERIFY=0
 DO_POST=0
 DRAIN_MERGE=0   # --merge with no ref: the drain's merge step, --drain --merge --plan <file> ()
 PLAN_FILE=""; TESTED_TREE=""; SAVE_FILE=""
-DO_HOLD=0; DRY_RUN=0; HOLD_PATHS=(); WANTED_PATHS=(); PORT_REF=""; PORT_FROM=""
+DO_HOLD=0; DRY_RUN=0; ALLOW_LOSES_RECORDS=0; HOLD_PATHS=(); WANTED_PATHS=(); PORT_REF=""; PORT_FROM=""
 MAX_DEPTH="${WORKER_REF_MAX_DEPTH:-30}"
 MAX_AGE_H="${WORKER_REF_MAX_AGE_H:-24}"
 SELF_SID="${MIND_SID:-}"
@@ -302,6 +310,7 @@ while [ $# -gt 0 ]; do
                   if [ $# -ge 2 ] && [ "${2#-}" = "$2" ]; then MERGE_REF="$2"; shift 2
                   else DRAIN_MERGE=1; DO_FETCH=0; shift; fi;;
     --hold)       DO_HOLD=1; shift;;
+    --allow-loses-records) ALLOW_LOSES_RECORDS=1; shift;;
     --hold-path)  HOLD_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
     --wanted)     WANTED_PATHS+=("${2:-}"); shift $(( $# >= 2 ? 2 : 1 ));;
     --port)       PORT_REF="${2:-}"; shift $(( $# >= 2 ? 2 : 1 ));;
@@ -337,6 +346,16 @@ if [ "$DRAIN_MERGE" = 1 ]; then
   fi
 fi
 
+# --tip is the audited tip of ONE ref: --carry, --port and --merge <ref> (plain or --hold) read it. On any other route
+# nothing does, so it is REFUSED here instead of dropped (; the plain --merge route was one of them, and a flag
+# that changes nothing reads as a pin). The drain modes refuse with 4, a code outside their verdicts, like all of theirs.
+# Checked before --post, the repo check and the fetch, so a refused call costs no network and changes no state.
+if [ -n "$CARRY_TIP" ] && [ -z "$CARRY_REF$PORT_REF$MERGE_REF" ]; then
+  tip_rc=1; [ "$DO_DRAIN$DO_LANDED$DO_VERIFY$DO_POST" = 0000 ] || tip_rc=4
+  log "REFUSED: --tip <sha> is the audited tip of ONE ref and only applies to --carry <ref>, --port <ref> and --merge <ref>; this call would have ignored it, so nothing was done" >&2
+  exit "$tip_rc"
+fi
+
 # --post: the POST-MERGE CHECKS of the one-invocation  drain (header;  unit (c)).
 # It sits BEFORE the repo check and the fetch on purpose: that check exits 1, which is a STOP
 # verdict here, so a bad repo is reported by the module itself (UNMEASURED), and it never fetches.
@@ -367,8 +386,8 @@ fi
 if [ "$DO_HOLD" = 1 ] && [ -z "$MERGE_REF" ]; then
   log "REFUSED: --hold is a mode of --merge <ref>" >&2; exit 1
 fi
-if [ "$DO_HOLD" = 0 ] && [ -z "$PORT_REF" ] && { [ "$DRY_RUN" = 1 ] || [ "${#HOLD_PATHS[@]}" -gt 0 ] || [ "${#WANTED_PATHS[@]}" -gt 0 ]; }; then
-  log "REFUSED: --dry-run, --hold-path and --wanted only apply to --merge <ref> --hold (or, for --dry-run and --wanted, to --port <ref>)" >&2; exit 1
+if [ "$DO_HOLD" = 0 ] && [ -z "$PORT_REF" ] && { [ "$DRY_RUN" = 1 ] || [ "$ALLOW_LOSES_RECORDS" = 1 ] || [ "${#HOLD_PATHS[@]}" -gt 0 ] || [ "${#WANTED_PATHS[@]}" -gt 0 ]; }; then
+  log "REFUSED: --dry-run, --allow-loses-records, --hold-path and --wanted only apply to --merge <ref> --hold (or, for --dry-run and --wanted, to --port <ref>)" >&2; exit 1
 fi
 
 # Fetch every worker ref into the SAME namespace locally, so `refs/workers/...`
@@ -446,15 +465,42 @@ if [ -n "$MERGE_REF" ]; then
     for hp in ${HOLD_PATHS[@]+"${HOLD_PATHS[@]}"}; do hold_args+=(--hold-path "$hp"); done
     for wp in ${WANTED_PATHS[@]+"${WANTED_PATHS[@]}"}; do hold_args+=(--wanted "$wp"); done
     [ "$DRY_RUN" = 1 ] && hold_args+=(--dry-run)
+    [ "$ALLOW_LOSES_RECORDS" = 1 ] && hold_args+=(--allow-loses-records)
     [ "$AS_JSON" = 1 ] && hold_args+=(--json)
     $PYLAUNCH "$HOLD_PY" hold "${hold_args[@]}"
     hold_rc=$?
     [ "$hold_rc" = 3 ] && hold_rc=1
     exit "$hold_rc"
   fi
-  log "merging $MERGE_REF into $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
-  if git -C "$REPO" merge --no-edit "$MERGE_REF"; then
-    log "merged $MERGE_REF"; exit 0
+  # --tip <sha> pins the merge to the tip you audited (header; ). Without it, git merge of the ref takes whatever
+  # the local ref reads NOW, and a ref that moved since the audit lands commits nobody audited, with rc 0. With it, the
+  # commit merged is <sha> itself, resolved here, so a ref that moves after these checks cannot change what lands.
+  merge_label="$MERGE_REF"; merge_what="$MERGE_REF"
+  if [ -n "$CARRY_TIP" ]; then
+    merge_want="$(printf '%s' "$CARRY_TIP" | tr 'A-F' 'a-f')"
+    merge_now="$(git -C "$REPO" rev-parse "$MERGE_REF^{commit}" 2>/dev/null)" || merge_now=""
+    if ! [[ "$merge_want" =~ ^[0-9a-f]{12,64}$ ]]; then
+      log "REFUSED: --tip needs the tip you AUDITED, at least 12 hex chars ($MERGE_REF reads ${merge_now:0:12} now); nothing was merged" >&2
+      exit 1
+    fi
+    merge_what="$(git -C "$REPO" rev-parse --verify --quiet "${merge_want}^{commit}" 2>/dev/null)" || {
+      log "REFUSED: --tip $merge_want is not one commit of this repo (unknown, or ambiguous); $MERGE_REF reads ${merge_now:0:12} now; nothing was merged" >&2
+      exit 1; }
+    merge_anc=0
+    git -C "$REPO" merge-base --is-ancestor "$merge_what" "$MERGE_REF" || merge_anc=$?
+    if [ "$merge_anc" = 1 ]; then
+      log "REFUSED: --tip ${merge_what:0:12} is neither $MERGE_REF nor an ancestor of it ($MERGE_REF reads ${merge_now:0:12} now): the ref was rewritten, or the tip belongs to another ref; nothing was merged" >&2
+      exit 1
+    elif [ "$merge_anc" != 0 ]; then
+      log "REFUSED: git could not tell whether --tip ${merge_what:0:12} is an ancestor of $MERGE_REF (git merge-base rc=$merge_anc); nothing was merged" >&2
+      exit 1
+    fi
+    merge_label="$MERGE_REF at the audited tip ${merge_what:0:12}"
+    [ "$merge_what" = "$merge_now" ] || log "$MERGE_REF has moved on to ${merge_now:0:12}: only the audited tip is merged, the later commits stay outstanding"
+  fi
+  log "merging $merge_label into $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
+  if git -C "$REPO" merge --no-edit "$merge_what"; then
+    log "merged $merge_label"; exit 0
   fi
   # A merge git REFUSED to start (dirty tree it would overwrite) leaves no
   # MERGE_HEAD and nothing to resolve; calling it a conflict invites a reader to
@@ -736,7 +782,11 @@ if [ "$DRAIN_MERGE" = 1 ]; then
     if git -C "$REPO" merge-base --is-ancestor "$dm_tip" HEAD; then
       log "  already in HEAD: nothing to merge"
     else
-      "${BASH:-bash}" "${BASH_SOURCE[0]}" --no-fetch --merge "$dm_ref" --repo "$REPO"
+      # --tip pins the merge to the audited tip ( slice 2 / outcome 2): the assertion above
+      # read the local and origin refs at the plan's tip, but a ref can still move between that read
+      # and this merge. Passing --tip merges exactly $dm_tip, so a moved ref cannot land unaudited
+      # commits with rc 0 (the single-ref --merge <ref> --tip route, ).
+      "${BASH:-bash}" "${BASH_SOURCE[0]}" --no-fetch --merge "$dm_ref" --tip "$dm_tip" --repo "$REPO"
       dm_rc=$?
       [ "$dm_rc" -eq 0 ] || dm_stop "--merge refused it (rc=$dm_rc; its message is above)"
       git -C "$REPO" merge-base --is-ancestor "$dm_tip" HEAD \

@@ -70,6 +70,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580: never a bare "bash" argv
+from groom import CITE_RE, _cite_ids  # noqa: E402  the engine's own cite rules, so check cannot drift from them
 
 KIT_VERSION = 1
 KIT_CMD = "bash core/scripts/groom-kit.sh"
@@ -388,8 +389,18 @@ def lint_verdicts(manifest, verdicts, allow_partial=False, keep_min_chars=40):
             high = str((entries.get(gid) or {}).get("priority") or "").upper() == "HIGH"
             if not high and v.get("necessity") not in NECESSITY:
                 bad("PROMOTE_NECESSITY", gid, "a non-HIGH promote needs necessity in %s" % "|".join(NECESSITY))
-            if not v.get("cites"):
+            cites = v.get("cites")
+            if cites in (None, ""):
                 warnings.append({"code": "PROMOTE_NO_CITES", "id": gid, "detail": "cite the ids that show the need"})
+            elif not isinstance(cites, str):  # send() would pass str() of it, which the engine cannot split
+                bad("CITES_SHAPE", gid, "cites is a %s: write one comma-separated string of ids" % type(cites).__name__)
+            else:
+                ids = _cite_ids(cites)
+                odd = [c for c in ids if not CITE_RE.match(c)]
+                if odd or not ids:
+                    bad("CITES_SHAPE", gid, "%r: cites take goal, aspiration, board-message, rb or guard ids only" % (odd or cites))
+                if gid in ids:
+                    bad("CITES_SHAPE", gid, "a promote cannot cite the goal it promotes")
         text = "%s %s %s" % (ev, v.get("necessity") or "", v.get("cites") or "")
         if any(ord(ch) > 127 for ch in text):
             bad("NON_ASCII", gid, "evidence carries a non-ASCII character")
@@ -606,6 +617,16 @@ def outcome_of_rc(rc):
             ENGINE_CAP: "CAP", ENGINE_INVALID: "INVALID", ENGINE_DEFERRED: "DEFERRED"}.get(rc)
 
 
+def engine_said(r):
+    """The engine's own words for a send that did not exit 0. groom.py prints {"error": ..., "rc": ...} as its last
+    stderr line; read it from the whole stream, since the stored 300-character head can cut it."""
+    text = str(r.get("stderr") or "").strip() or str(r.get("stdout") or "").strip()
+    try:
+        return str(json.loads(text.splitlines()[-1])["error"])[:600]
+    except (IndexError, ValueError, KeyError, TypeError):
+        return text[-600:]
+
+
 def probe_landed(backend, since, agent, goal_id):
     """A FRESH ledger read by id: a row for this agent since the window start."""
     pooled, _ = pooled_rows(backend, since=since, agent=agent)
@@ -619,7 +640,8 @@ def send_with_policy(backend, v, source, dry_run, landed_probe, retries=1, sleep
     for attempt in range(1, retries + 2):
         r = backend.send(v, source, dry_run)
         attempts.append({"attempt": attempt, "rc": r.get("rc"), "sent_at": r.get("sent_at"), "seconds": r.get("seconds"),
-                         "stdout_head": str(r.get("stdout") or "")[:300], "stderr_head": str(r.get("stderr") or "")[:300]})
+                         "stdout_head": str(r.get("stdout") or "")[:300], "stderr_head": str(r.get("stderr") or "")[:300],
+                         "said": "" if r.get("rc") == 0 else engine_said(r)})
         rc = r.get("rc")
         if dry_run:
             outcome = "DRY_OK" if rc == 0 else "DRY_RC_%s" % rc
@@ -867,7 +889,7 @@ def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
         print("apply --dry-run: %d of %d engine validations rc 0; %d not sent this call%s" % (
             len(results) - len(bad), len(results), unsent, " (run again)" if unsent else ""))
         for r in bad:
-            print("  REFUSED %s: %s" % (r["id"], (r["attempts"][-1]["stderr_head"] or r["attempts"][-1]["stdout_head"]).strip()[:200]))
+            print("  REFUSED %s: %s" % (r["id"], r["attempts"][-1]["said"]))
         return RC_REFUSED if bad else (RC_REMAINING if unsent else RC_OK)
     pooled, stores = pooled_rows(backend, since=since, agent=agent)
     states = classify({normalize_verdict(v)["id"]: normalize_verdict(v) for v in verdicts}, pooled)
@@ -885,6 +907,9 @@ def cmd_apply(args, backend=None, sleep=time.sleep, clock=time.time):
               "ledger at a later iteration boundary and resend ONLY if still absent (--resend-unknown)" % ", ".join(unknown))
     if refused:
         print("apply: the engine refused %s (stale, cap, invalid or future-deferred): change the verdicts file" % ", ".join(refused))
+        for r in results:
+            if r["id"] in refused:
+                print("  REFUSED %s: %s" % (r["id"], r["attempts"][-1]["said"]))
     if unsent:
         print("apply: RESUME: run the same command again for the %d unsent verdict(s)" % unsent)
     write_json(out / "apply-report.json", {"at": now_stamp(), "states": states, "results": results, "held": held})

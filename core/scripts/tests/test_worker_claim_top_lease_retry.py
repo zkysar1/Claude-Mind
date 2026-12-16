@@ -12,13 +12,15 @@ NO-CLAIM line that names it as fleet load.
 Pinned: a lock timeout then a success claims the same row with the same deviation code, waits
 before the retry and says so on stderr; a lock timeout on every try stops after
 1 + _CLAIM_LOCK_RETRIES tries on that row, claims no other row and ends on the fleet-load line; a
-write_failed without the lock message is not retried and keeps the old line.
+write_failed without the lock message is not retried and keeps the old line. A sleep outside
+worker_execute (a child's reap poll) is not counted as a wait.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +42,16 @@ def _kept(*ids):
     return [{"goal_id": f"g-900-{i:02d}", "source": "world", "verdict": "undetermined"} for i in ids]
 
 
+class _OwnSleep:
+    """worker_execute's `time` name with only sleep replaced; every other attribute is the real module's."""
+
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 @pytest.fixture
 def run(tmp_path, monkeypatch, capsys):
     """Run claim-top over a stand-in walk and a claim wrapper that answers from a per-goal queue."""
@@ -51,12 +63,15 @@ def run(tmp_path, monkeypatch, capsys):
     assert str(we.agent_state_dir(AGENT)).startswith(str(tmp_path))  # guard-7706
     monkeypatch.setattr(we, "_resume_if_parked", lambda agent, sid: None)
     monkeypatch.setattr(we, "_walk_once", lambda top, agent: (0, json.dumps(_kept(1, 2)), ""))
-    # A claim's landed_hint runs a real `git log` on this checkout, and the patch below reaches
-    # the whole process: subprocess's reap poll sleeps too, so a slow reap filled `waits`
-    # (5 of 16 parallel runs red, 2026-11-26). The hint is not what these tests pin.
+    # A claim's landed_hint runs a real `git log` on this checkout; the hint is not what these
+    # tests pin.
     monkeypatch.setattr(we, "landed_hint", lambda goal_id, project_root=None: "")
+    # Replace worker_execute's own `time` name, never time.sleep itself: that patch reaches the
+    # whole process, and subprocess's reap poll sleeps through it whenever a child outlives its
+    # pipes, so a slow reap filled `waits` (5 of 16 parallel runs red, 2026-11-26, from
+    # landed_hint; again in a scoped run under load on 2026-12-14, with landed_hint stubbed).
     waits = []
-    monkeypatch.setattr(we.time, "sleep", waits.append)
+    monkeypatch.setattr(we, "time", _OwnSleep(waits.append))
     monkeypatch.setenv("MIND_SID", SID)
     monkeypatch.setenv("MIND_AGENT", AGENT)
 
@@ -101,6 +116,20 @@ def test_a_write_failed_without_the_lock_message_is_not_retried(run):
     assert claims == [("g-900-01", "")]
     assert waits == []
     assert out[-1] == "NO-CLAIM g-900-01 was refused (write_failed); its reason is above"
+
+
+def test_a_sleep_outside_worker_execute_is_not_a_wait(run, monkeypatch):
+    # A child's reap poll sleeps through the time module, not through worker_execute: it must not
+    # read as claim-top's retry wait.
+    def walk(top, agent):
+        time.sleep(0)
+        return 0, json.dumps(_kept(1, 2)), ""
+
+    monkeypatch.setattr(we, "_walk_once", walk)
+    rc, out, err, claims, waits = run({"g-900-01": [CLAIMED]})
+    assert rc == 0
+    assert out[-1] == "CLAIMED g-900-01"
+    assert waits == [], "only worker_execute's own sleeps are waits"
 
 
 def test_the_retry_budget_fits_the_worker_loop_call_timeout():

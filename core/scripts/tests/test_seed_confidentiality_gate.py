@@ -57,6 +57,9 @@ include:
     type: file
 transformations: []
 """
+# Every real manifest also plants .gitignore, which keeps the plant's own .seed-backup-*/ folders out of the commit and the
+# scan. Without it the scan reads an orphan receipt of local paths, which on Windows carry the account name ().
+REAL_PLANT_YAML = MANIFEST_YAML.replace("include:\n", "include:\n  - path: .gitignore\n    type: file\n")
 SKIP_PREFLIGHT = ("test fixture: source publishability is orthogonal to the "
                   "destination confidentiality gate under test")
 
@@ -65,7 +68,7 @@ def _git(dest: Path, *args, check=True):
     return subprocess.run(["git", "-C", dest.as_posix(), *args], capture_output=True, text=True, check=check)
 
 
-def _fixture(tmp_path: Path, files: dict | None = None):
+def _fixture(tmp_path: Path, files: dict | None = None, manifest_yaml: str = REAL_PLANT_YAML):
     dest = tmp_path / "dest"
     dest.mkdir(parents=True)
     _git(dest, "init", "-q")
@@ -79,7 +82,7 @@ def _fixture(tmp_path: Path, files: dict | None = None):
     _git(dest, "add", "-A")
     _git(dest, "commit", "-q", "-m", "pre-existing head")
     manifest = tmp_path / "manifest.yaml"
-    manifest.write_text(MANIFEST_YAML, encoding="utf-8")
+    manifest.write_text(manifest_yaml, encoding="utf-8")
     return dest, manifest
 
 
@@ -184,7 +187,8 @@ def test_an_owner_term_from_the_overlay_blocks_the_plant_and_removing_it_lets_it
     (world / "config" / "seed-local-scrub.yaml").write_text(
         "rules: []\nsentinels:\n  - zz-fixture-owner\n", encoding="utf-8")
     env = {"MIND_WORLD": world.as_posix()}
-    dest, manifest = _fixture(tmp_path, {"docs/notes.md": "written by ZZ-Fixture-Owner\n"})
+    # no .gitignore here: the refusal below is read from the plant's own orphan archive
+    dest, manifest = _fixture(tmp_path, {"docs/notes.md": "written by ZZ-Fixture-Owner\n"}, manifest_yaml=MANIFEST_YAML)
     _assert_refused(dest, _head(dest), _run_plant(dest, manifest, env))
     _git(dest, "rm", "-q", "docs/notes.md")
     _git(dest, "commit", "-q", "-m", "redact")

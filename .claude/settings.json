@@ -65,7 +65,7 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/hook-dispatcher.sh pre",
-            "timeout": 460
+            "timeout": 470
           }
         ]
       },
@@ -196,7 +196,7 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/user-prompt-retrieval-inject.sh",
-            "timeout": 25,
+            "timeout": 75,
             "statusMessage": "auto-retrieving context for this message..."
           }
         ]

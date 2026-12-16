@@ -23,7 +23,6 @@ reports success, and no test that only checks "prefetch was called" can tell.
 `test_prefetch_root_contains_the_node_bodies` is what discriminates.
 """
 
-import importlib
 import sys
 from pathlib import Path
 
@@ -157,7 +156,10 @@ def test_index_is_unchanged_when_the_listing_fails(world, monkeypatch):
 
 def test_local_backend_prefetch_is_a_real_no_op():
     """The default backend must not pay a filesystem sweep for this wiring."""
-    importlib.reload(storage_backend)
+    # Never reload storage_backend in place here. A reload gives the module a new LocalBackend
+    # class while every module that imported the old one keeps it, so the daemon store's
+    # isinstance check read the backend as not local for every later test in the process: the
+    # 2026-12-16 full run lost two rbguard erase tests to it (409 erase_not_local).
     lb = storage_backend.LocalBackend()
     stats = lb.prefetch(Path("."))
     assert stats["listed"] == 0 and stats["warmed"] == 0

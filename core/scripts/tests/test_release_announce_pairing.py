@@ -1,11 +1,13 @@
-"""test_release_announce_pairing.py — bind BOTH release producers to the REAL
-consumer (g-306-194, addendum).
+"""test_release_announce_pairing.py — bind EVERY release producer to the REAL
+consumer (g-306-194, addendum; producer C, g-378-18648).
 
 WHY THIS FILE EXISTS. Two independent places emit a "I released this goal" board
 post, and a THIRD place parses those posts to clear the claim/release lien:
 
     producer A  core/scripts/stranded-claim-sweep.py :: _announce_release
     producer B  .claude/skills/aspirations-consolidate/SKILL.md Step 8.9
+    producer C  core/scripts/body-claims-release.py :: announce_release
+                (a worker Body's /stop; its post carries the Body's session)
     consumer    core/scripts/goal-pickup-coordination-check.py
                 :: classify_board_mentions -> _released_ids
                 :: supersede_released_claims
@@ -85,13 +87,15 @@ class _CapturingRt:
     class RtError(Exception):
         pass
 
-    def __init__(self):
+    def __init__(self, reply="{}"):
         self.calls = []
+        self.reply = reply
 
     def rt_call(self, method, path, query=None, body=None, **kw):
         self.calls.append({"method": method, "path": path,
-                           "query": dict(query or {}), "body": body})
-        return "{}"
+                           "query": dict(query or {}), "body": body,
+                           "headers": dict(kw.get("headers") or {})})
+        return self.reply
 
 
 def _producer_a_post():
@@ -175,9 +179,35 @@ def _producer_b_post():
     }
 
 
+# ---------------------------------------------------------------- producer C
+
+BODY_SID = "1afa00ac-0000-4000-8000-0000000000aa"      # the stopping worker Body
+REDUCER_SID = "2bfb11bd-0000-4000-8000-0000000000bb"   # a live reducer, same agent
+
+
+def _producer_c_post():
+    """Run the REAL body-claims-release.announce_release and return what it
+    emitted, with the session its post carries (the X-Mind-Sid it sends)."""
+    bcr = _load("body_claims_release_pairing", "body-claims-release.py")
+    cap = _CapturingRt(reply='{"ok": true, "id": "msg-release"}')
+    result = bcr.announce_release(AUTHOR, BODY_SID, GOAL_ID, rt=cap)
+    assert result.get("posted") is True, result
+    assert len(cap.calls) == 1, cap.calls
+    call = cap.calls[0]
+    q = call["query"]
+    return {
+        "type": str(q.get("type") or ""),
+        "tags": [t for t in str(q.get("tags") or "").split(",") if t],
+        "text": str(call["body"] or ""),
+        "author": str(q.get("author") or ""),
+        "session_id": str(call["headers"].get("X-Mind-Sid") or ""),
+    }
+
+
 PRODUCERS = [
     pytest.param(_producer_a_post, id="A-stranded-claim-sweep._announce_release"),
     pytest.param(_producer_b_post, id="B-aspirations-consolidate-Step-8.9"),
+    pytest.param(_producer_c_post, id="C-body-claims-release.announce_release"),
 ]
 
 
@@ -369,3 +399,25 @@ def test_the_literal_pre_fix_step_8_9_post_pairs_nothing(producer):
     live, superseded = CONSUMER.supersede_released_claims(hits)
     assert superseded == []
     assert [h["kind"] for h in live] == ["claim"]
+
+
+
+def test_body_release_clears_its_own_session_claim_and_no_other():
+    """ + . Every Body of one agent posts under ONE author
+    name, so the session decides whose claim a release clears. The stopping
+    Body's post must clear its own claim and leave a live reducer's claim alone.
+    The stranded-claim sweep's signature in its text would widen the pairing to
+    every session of the agent; this is the test that sees it."""
+    post = _producer_c_post()
+    assert post["session_id"] == BODY_SID
+    messages = [
+        dict(_PRIOR_CLAIM, id="msg-claim-body", session_id=BODY_SID),
+        dict(_PRIOR_CLAIM, id="msg-claim-reducer", session_id=REDUCER_SID),
+        {"id": "msg-release", "author": post["author"], "timestamp": RELEASE_TS,
+         "type": post["type"], "text": post["text"], "tags": post["tags"],
+         "session_id": post["session_id"]},
+    ]
+    hits = CONSUMER.classify_board_mentions(GOAL_ID, READER, messages)
+    live, superseded = CONSUMER.supersede_released_claims(hits)
+    assert [h["id"] for h in superseded] == ["msg-claim-body"], (live, superseded)
+    assert [h["id"] for h in live if h["kind"] == "claim"] == ["msg-claim-reducer"]

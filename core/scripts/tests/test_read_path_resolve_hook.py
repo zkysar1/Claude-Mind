@@ -19,6 +19,7 @@ resolve, every other path passes through, and the hook stays fail-open.
   6  fail-open: garbage stdin, no PROJECT_ROOT, no agent, no conf, an unset root
   7  parity with _paths.resolve_file_path on the same two roots
   8  registry wiring: the LAST child of the Read entry (rb-12604); its path_needles are a necessary condition
+  9  a bare world or meta directory resolves for Grep and Glob, the tools that take a DIRECTORY (g-378-17922); Read is unchanged
 """
 
 from __future__ import annotations
@@ -67,6 +68,13 @@ def run_hook(project, file_path, tool="Read", agent="alpha", with_root=True, sid
         {"tool_name": tool, "tool_input": dict({"file_path": file_path}, **extra), "session_id": sid})
     return subprocess.run([sys.executable, str(HOOK_PY)], input=text, capture_output=True, text=True,
                           env=env, timeout=120)
+
+
+def run_dir_hook(project, path, tool="Grep", **kw):
+    """The hook body on a Grep or Glob payload: the directory travels in tool_input.path and there is no file_path key
+    (measured 2026-12-09, g-378-17410)."""
+    raw = json.dumps({"tool_name": tool, "tool_input": {"pattern": "x", "path": path}, "session_id": "sid-test"})
+    return run_hook(project, "", raw=raw, **kw)
 
 
 def rewritten(proc):
@@ -156,6 +164,45 @@ def test_a_root_that_is_the_projects_own_directory_is_a_no_op(project):
     assert rewritten(run_hook(project, lit(project, "world/x.md"))) is None
 
 
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("prefix", ["world", "meta"])
+def test_a_bare_root_resolves_for_the_tools_that_take_a_directory(project, tool, prefix):
+    """Grep and Glob take a DIRECTORY, so path=world names the root itself. With nothing after the prefix it was never
+    rewritten and the call answered 'Path not found' (g-378-17922). Every spelling of the bare root resolves, and the
+    other fields of the call travel with it."""
+    want = {"pattern": "x", "path": getattr(project, prefix)}
+    for spelling in (prefix, prefix + "/", project.root + "/" + prefix, project.root + "//" + prefix + "/",
+                     (project.root + "/" + prefix).replace("/", "\\")):
+        assert rewritten(run_dir_hook(project, spelling, tool=tool)) == want, spelling
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+@pytest.mark.parametrize("path", ["worldly", "metadata", "notworld", "WORLD", "agents/alpha/world", "../world", "world/../meta"])
+def test_a_directory_that_is_not_the_bare_root_passes_through_untouched(project, tool, path):
+    for spelling in (path, project.root + "/" + path):
+        proc = run_dir_hook(project, spelling, tool=tool)
+        assert rewritten(proc) is None and proc.stdout == "", spelling
+
+
+@pytest.mark.parametrize("tool", ["Grep", "Glob"])
+def test_a_bare_root_that_exists_literally_or_is_the_projects_own_directory_is_left_alone(project, tool):
+    (Path(project.root) / "world").mkdir()
+    assert rewritten(run_dir_hook(project, "world", tool=tool)) is None  # the literal directory exists: searched as before
+    assert rewritten(run_dir_hook(project, "meta", tool=tool)) == {"pattern": "x", "path": project.meta}  # its sibling does not
+    (Path(project.root) / "world").rmdir()
+    (Path(project.root) / "agents" / "alpha" / "local-paths.conf").write_text(
+        'WORLD_PATH="%s/world"\n' % project.root, encoding="utf-8")
+    assert rewritten(run_dir_hook(project, "world", tool=tool)) is None  # the configured root IS the project's own directory
+
+
+def test_a_bare_root_fails_open_without_project_root_agent_or_conf(project):
+    assert rewritten(run_dir_hook(project, "world", with_root=False)) is None
+    assert rewritten(run_dir_hook(project, "world", agent=None)) is None
+    assert rewritten(run_dir_hook(project, "world", agent="ghost")) is None
+    # the control: the same call with all three present resolves, so the three Nones above are the fail-open and not a dead hook
+    assert rewritten(run_dir_hook(project, "world")) == {"pattern": "x", "path": project.world}
+
+
 @pytest.mark.parametrize("tool", ["Write", "Edit", "MultiEdit", "Grep", "Bash"])
 def test_other_tools_are_never_rewritten(project, tool):
     # Write and Edit have their own gate (path-resolution-hook.py denies a literal virtual-prefix target on
@@ -232,9 +279,10 @@ def test_registered_last_on_grep_with_path_needles_as_a_necessary_condition():
     def fires(path):
         return hook_registry.can_fire(mine[0], json.dumps({"tool_name": "Grep", "tool_input": {"path": path}}).encode(), tool_name="Grep")
 
-    for path in ("world/", "meta/a/b/", "/opt/p/world/conventions", "world/conventions/"):
+    # the bare root is a path these two tools take, so the needle admits it as well ()
+    for path in ("world/", "meta/a/b/", "/opt/p/world/conventions", "world/conventions/", "world", "meta", "/opt/p/world", "C:\\p\\meta"):
         assert fires(path), path
-    for path in ("agents/alpha/", "/opt/p/core/scripts/", "worldly/", "metadata/"):
+    for path in ("agents/alpha/", "/opt/p/core/scripts/", "worldly/", "metadata/", "worldly", "metadata", "/opt/p/worldview"):
         assert not fires(path), path
 
 
@@ -249,9 +297,9 @@ def test_registered_last_on_glob_with_path_needles_as_a_necessary_condition():
     def fires(path):
         return hook_registry.can_fire(mine[0], json.dumps({"tool_name": "Glob", "tool_input": {"path": path}}).encode(), tool_name="Glob")
 
-    for path in ("world/", "meta/", "/opt/p/world/knowledge", "world/**"):
+    for path in ("world/", "meta/", "/opt/p/world/knowledge", "world/**", "world", "meta", "/opt/p/meta"):
         assert fires(path), path
-    for path in ("agents/alpha/", "/opt/p/core/", "notworld/", "metadata/"):
+    for path in ("agents/alpha/", "/opt/p/core/", "notworld/", "metadata/", "notworld", "metadata", "worldly"):
         assert not fires(path), path
 
 

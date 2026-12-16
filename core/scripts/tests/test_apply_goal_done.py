@@ -739,3 +739,66 @@ def test_sweep_prints_a_self_close_line_and_survives_a_failing_lane(sweep, capsy
 def test_wrapper_passes_the_flag():
     text = (CORE_SCRIPTS / "insight-trigger-sweep.sh").read_text(encoding="utf-8")
     assert 'insight-trigger-sweep.py" --self-close "$@"' in text
+
+
+# --- rule M reads what a survivor absorbed, not only its own post (, foxtrot's note 1) ----------------
+
+def _digest_carrying(tmp_path, own, progress_note, *, extra_posts=(), reads=(), extra_goals=()):
+    """A digest goal whose own post carries `own` and whose progress_note records what was merged or folded in."""
+    d = mid(9, "alpha")
+    post = mk_post(d, author="alpha", tags=["requires_action_by:echo", "action_type:triage-aged-triggers"]
+                   + [agd.OOW_TAG_PREFIX + c for c in own])
+    goal = mk_goal("g-100-09", d, kind="triage-aged-triggers", progress_note=progress_note)
+    board = write_board(tmp_path, [post, *extra_posts], reads)
+    idx = agd.collect_index([goal], board)            # the real index build, which must load the merged ids too
+    apply_by_mid = {}
+    for g in [goal, *extra_goals]:
+        apply_by_mid.setdefault(agd.source_msg_id(g), []).append(g)
+    return agd.classify(goal, idx, ROSTER, lambda _g: None, apply_by_mid)
+
+
+def _groom_merge_note(*triggers):
+    listing = "; ".join("%s action=fix severity=informs age=25.6h" % t for t in triggers)
+    return ("MERGED IN by grooming (2026-12-12T19:16:03): candidate g-100-02 (Apply: triage-aged-triggers) folds "
+            "into this goal. Evidence: Same holder echo (id overlap measured across the holder's digests: 0): "
+            "%s. Folding keeps them on the survivor. Not closed as moot.\nAuto-signed: test\n"
+            "[appended:groom-merge-g-100-02]" % listing)
+
+
+def _open_post(m):
+    return mk_post(m, author="foxtrot", tags=["requires_action_by:echo", "action_type:fix"])
+
+
+def test_a_digest_that_absorbed_another_stays_open_while_a_merged_in_trigger_is_undisposed(tmp_path):
+    """The measured failure:  closed on '1 of 1 carried triggers disposed' while holding 25 more."""
+    own, merged = mid(11, "foxtrot"), mid(12, "foxtrot")
+    posts = [_open_post(own), _open_post(merged)]
+    reads = [mk_handled(own, "echo", OTHER)]                          # only its own post's trigger is answered
+    held = _digest_carrying(tmp_path, [own], _groom_merge_note(merged), extra_posts=posts, reads=reads)
+    assert not held["closable"] and held["held"] == agd.HELD_DIGEST_OPEN
+    # the control: the same digest with no merged-in note is closed on its own member, as before
+    alone = _digest_carrying(tmp_path, [own], "", extra_posts=posts, reads=reads)
+    assert alone["closable"] and alone["basis"] == "digest-members"
+    assert "1 of 1 carried triggers disposed" in alone["evidence"][0]
+
+
+def test_a_digest_that_absorbed_another_closes_once_every_merged_in_trigger_is_disposed(tmp_path):
+    own, merged = mid(11, "foxtrot"), mid(12, "foxtrot")
+    v = _digest_carrying(tmp_path, [own], _groom_merge_note(merged),
+                         extra_posts=[_open_post(own), _open_post(merged)],
+                         reads=[mk_handled(own, "echo", OTHER), mk_handled(merged, "echo", OTHER)])
+    assert v["closable"] and v["basis"] == "digest-members"
+    assert "2 of 2 carried triggers disposed" in v["evidence"][0]
+
+
+def test_a_digest_the_gate_folded_into_is_held_by_its_fold_note_too(tmp_path):
+    """The gate's own note (marker digest-fold-*) carries triggers exactly as a groom merge does."""
+    from gates import detector_repeat as dr
+    own, folded = mid(11, "foxtrot"), mid(12, "foxtrot")
+    note = ("OCCURRENCE (2026-12-12T19:00:00): the triage-aged-triggers detector filed this finding again. "
+            "Subject: digest post %s: %s  from foxtrot on #coordination  action=fix  severity=informs  age=3h.\n"
+            "Auto-signed: test\n[appended:digest-fold-%s]" % (mid(8, "alpha"), folded, mid(8, "alpha")))
+    assert dr.carried_trigger_ids(note) == [folded]
+    v = _digest_carrying(tmp_path, [own], note, extra_posts=[_open_post(own), _open_post(folded)],
+                         reads=[mk_handled(own, "echo", OTHER)])
+    assert not v["closable"] and v["held"] == agd.HELD_DIGEST_OPEN

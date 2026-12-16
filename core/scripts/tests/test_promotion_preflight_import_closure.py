@@ -35,7 +35,8 @@ def _pair(tmp_path, source, target):
 
 
 def _run(s, t, *extra):
-    return subprocess.run([BASH, WRAPPER.as_posix(), "--source", str(s), "--target", str(t), *extra],
+    # --allow-non-git: these pairs are plain directories, which the gate otherwise refuses ().
+    return subprocess.run([BASH, WRAPPER.as_posix(), "--source", str(s), "--target", str(t), "--allow-non-git", *extra],
                           capture_output=True, text=True)
 
 
@@ -119,7 +120,7 @@ def test_the_flag_fails_loud_when_the_check_module_is_absent(tmp_path):
     s, t = _pair(tmp_path, *KEPT_PAIR)
     code = ("import runpy, sys; sys.modules['promotion_import_closure'] = None; "
             f"runpy.run_path({str(SCRIPTS / 'promotion-preflight.py')!r}, run_name='__main__')")
-    r = subprocess.run([sys.executable, "-c", code, "--source", str(s), "--target", str(t), "--import-closure"],
+    r = subprocess.run([sys.executable, "-c", code, "--source", str(s), "--target", str(t), "--import-closure", "--allow-non-git"],
                        capture_output=True, text=True)
     assert r.returncode == 1, r.stdout + r.stderr
     assert "--import-closure needs promotion_import_closure.py" in r.stderr

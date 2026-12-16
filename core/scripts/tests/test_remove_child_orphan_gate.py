@@ -50,52 +50,55 @@ except ImportError:
     print("PyYAML required: pip install pyyaml", file=sys.stderr)
     sys.exit(2)
 
-#  capture-restore pattern: stash env before module-level mutation.
-# : the MIND_WORLD override is NOT restored after the import —
-# it is HELD for the whole run (this file is pytest-invisible; it runs
-# standalone, one process, and exits after main()). The old restore-after-
-# import was the leak: it re-pointed the ambient world at the LIVE world
-# before the scenarios ran, so the sweep child that tree.py spawned without
-# an explicit env resolved the live world and ran `--apply` against it.
-# Holding the override means no code path in this process — including a
-# pre-fix sweep child — can reach the live world from the ambient.
-# (Under a pytest session, conftest's autouse _restore_env_per_test undoes
-# the held override before every other test, so there is no cross-test leak.)
-_ORIG_MIND_WORLD = os.environ.get("MIND_WORLD")
-_ORIG_MIND_AGENT = os.environ.get("MIND_AGENT")
+_TMP = _LIVE_WORLD = _tree_mod = None  # set by _load_tree_on_a_fixture_world()
 
-# : capture the CALLER's ambient world BEFORE the override below,
-# through _paths' OWN resolution (env > .mind-data > conf), so the live world
-# is right on every box shape: the invisible-half runner exports the live
-# MIND_WORLD; a bare run resolves .mind-data/world (or a legacy conf world).
-# Scenario 6 asserts the live world's stores are byte-unchanged across the
-# whole run.
-import _paths as _paths_boot  # noqa: E402
-_LIVE_WORLD = _paths_boot.WORLD_DIR
 
-_TMP = tempfile.mkdtemp(prefix="rmchild-orphan-test-")
-os.environ["MIND_WORLD"] = _TMP
-os.environ.pop("MIND_AGENT", None)
-# _paths is now cached with the LIVE world (imported above). The original
-# test imported tree.py FIRST, so _paths' fresh import ran AFTER this
-# override and resolved WORLD_DIR from MIND_WORLD=_TMP. Reproduce that
-# exactly: re-point the cached constant so every downstream
-# `from _paths import WORLD_DIR` (tree.py and its imports) sees the fixture
-# world. META_DIR needs no patch: it resolves independently of MIND_WORLD
-# (conf / .mind-data) and is identical before and after the override.
-_paths_boot.WORLD_DIR = Path(_TMP)
+def _load_tree_on_a_fixture_world():
+    """Point this process at a throwaway world and load tree.py against it. main() calls this first.
 
-_TREE_PATH = CORE_SCRIPTS / "tree.py"
-_spec = importlib.util.spec_from_file_location("tree_mod", _TREE_PATH)
-_tree_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_tree_mod)
+    NEVER at import (g-115-10737). This file holds no pytest test, but pytest
+    imports it when it collects the folder, and this setup then ran inside the
+    pytest process: the re-pointed _paths.WORLD_DIR stayed for every other test,
+    because conftest's _restore_env_per_test puts back env vars only. That turned
+    test_learning_routing_world_scope.py red.
 
-# NOTE: MIND_WORLD is deliberately NOT restored here. Scenario 5 temporarily
-# re-points it at world B and restores _TMP afterwards. MIND_AGENT is
-# restored so downstream helpers (wm, agent resolution) keep working inside
-# this process.
-if _ORIG_MIND_AGENT is not None:
-    os.environ["MIND_AGENT"] = _ORIG_MIND_AGENT
+    g-115-11522: the MIND_WORLD override is NOT restored afterwards. It is HELD
+    for the whole run (one process, which exits after main()), so no code path in
+    it, a pre-fix sweep child included, can reach the live world from the ambient.
+    An earlier version restored it after the import, and the sweep child that
+    tree.py spawned without an explicit env then ran `--apply` on the live world.
+    """
+    global _TMP, _LIVE_WORLD, _tree_mod
+    original_agent = os.environ.get("MIND_AGENT")
+
+    # : capture the CALLER's ambient world BEFORE the override below,
+    # through _paths' OWN resolution (env > .mind-data > conf), so the live world
+    # is right on every box shape: the invisible-half runner exports the live
+    # MIND_WORLD; a bare run resolves .mind-data/world (or a legacy conf world).
+    # Scenario 6 asserts the live world's stores are byte-unchanged across the
+    # whole run.
+    import _paths as paths_boot
+    _LIVE_WORLD = paths_boot.WORLD_DIR
+
+    _TMP = tempfile.mkdtemp(prefix="rmchild-orphan-test-")
+    os.environ["MIND_WORLD"] = _TMP
+    os.environ.pop("MIND_AGENT", None)
+    # _paths is now cached with the LIVE world (imported above). Re-point the
+    # cached constant so every downstream `from _paths import WORLD_DIR` (tree.py
+    # and its imports) sees the fixture world. META_DIR needs no patch: it resolves
+    # independently of MIND_WORLD (conf / .mind-data) and is identical before and
+    # after the override.
+    paths_boot.WORLD_DIR = Path(_TMP)
+
+    spec = importlib.util.spec_from_file_location("tree_mod", CORE_SCRIPTS / "tree.py")
+    _tree_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(_tree_mod)
+
+    # Scenario 5 temporarily re-points MIND_WORLD at world B and restores _TMP
+    # afterwards. MIND_AGENT is restored so downstream helpers (wm, agent
+    # resolution) keep working inside this process.
+    if original_agent is not None:
+        os.environ["MIND_AGENT"] = original_agent
 
 
 def _seed_tree() -> Path:
@@ -445,14 +448,15 @@ def _scenario_two_worlds_sweep_leaves_ambient_untouched() -> bool:
 
 
 def main() -> int:
+    _load_tree_on_a_fixture_world()
     tree_path = _seed_tree()
     if Path(_tree_mod.TREE_PATH) != tree_path:
         print(f"FAIL: tree-mod TREE_PATH = {_tree_mod.TREE_PATH}, "
               f"expected {tree_path}", file=sys.stderr)
         return 1
 
-    # Scenario 6 baseline: the live world (_LIVE_WORLD, captured at module
-    # top BEFORE this file's override) must be byte-unchanged across the
+    # Scenario 6 baseline: the live world (_LIVE_WORLD, captured
+    # BEFORE this file's override) must be byte-unchanged across the
     # whole run. The pre-fix child — spawned with no env from a process
     # whose ambient had been restored to the live world (this file's old
     # module-level shape) — resolved the live world and ran --apply against

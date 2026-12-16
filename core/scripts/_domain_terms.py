@@ -47,7 +47,8 @@ def _terms_of(text: str) -> list[str]:
 
 def static_terms(project_root) -> list[str]:
     p = Path(project_root) / BLOCKLIST_REL
-    return _terms_of(p.read_text(encoding="utf-8", errors="replace"))
+    # utf-8-sig: an editor's byte-order mark would otherwise glue itself to the first term
+    return _terms_of(p.read_text(encoding="utf-8-sig", errors="replace"))
 
 
 def _own_environment_id(root: Path) -> str:

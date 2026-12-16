@@ -8,6 +8,14 @@ The framework never learns what a job does: this file decides WHEN, runs the scr
 wrote, and records what came back. Whatever a job must hold fleet-wide (a lease, a claim) it holds itself. A
 tick on every box is what lets a job outlive the loss of any one box or session.
 
+THE FRAMEWORK'S OWN JOBS (g-306-710). core/config/core-tick-jobs.yaml takes the same entries, with scripts under
+core/scripts/, and ships with the framework, so a box that runs any loop ticks them with no world edit. A job that
+changes what every box does ships OFF (`enabled: false`). A world turns it on, and says where, with an entry of the
+same name and no `script`: that ADJUSTS the framework's job, the keys it gives replacing the framework's and the
+rest standing. An entry that gives a `script` replaces the job outright. An optional `boxes` key pins a job to the
+boxes it names (case and punctuation ignored): the way to try a cadence on one box before it is every box's. Box
+names belong in the world's entry, never in a framework file.
+
 WHY A TICK OF ITS OWN. Recurring work belongs in a framework tick, never an OS scheduler entry and never a
 fleet-shared recurring goal alone (guard-7851): a scheduler entry outlives the agents it serves, and a
 recurring goal runs only where a session claims it, behind the goal scorer. housekeeping-tick.py is the
@@ -22,6 +30,7 @@ THE REGISTRY (world/config/tick-jobs.yaml, read through _world_config; absent or
       interval_minutes: 15       # wall-clock minutes between STARTS on this box (1..10080)
       timeout_s: 600             # the run is killed after this long (10..3600; default 600)
       agents: [agent-a]          # optional: run only when the bound agent is listed
+      boxes: [box-a]            # optional: run only on a listed box (cold_snapshot.box_name; case and punctuation ignored)
       enabled: true              # optional (default true)
 A bad entry is skipped and named on stderr once; its neighbours still run. A wrong type is an error, never a
 default, and an unknown key is an error (a misspelt key must not become a silent default). The file is held to
@@ -39,8 +48,9 @@ CLI
                          that serves one job); a name with no usable entry is one stderr line and starts nothing
   --run --job NAME       execute one job synchronously (spawned by --tick) and record its verdict;
                          --show-output also prints the job's own stdout and stderr (never logged)
-  --validate             dry-parse every registered job's script args under a parse-only sentinel (no side effects)
-                         and exit non-zero on a refusal; run it BEFORE a registry edit lands
+  --validate             dry-parse the script args of every registered job whose script reads the WJT_VALIDATE
+                         sentinel (it parses, then exits 0 before any side effect); a job whose script does not is
+                         named and NOT run. Exits non-zero on a refusal; run it BEFORE a registry edit lands
   --force                with --tick: skip the interval gate (every other gate stays)
   --dry-run              with --tick: print the decisions; stamp and spawn nothing
   --status [--json]      this box's state per job
@@ -79,8 +89,10 @@ REGISTRY = "tick-jobs"                  # world/config/tick-jobs.yaml
 STATE_DIRNAME = "world-jobs-tick"
 _FALLBACK = "_registry_fell_back"       # the default handed to the loader, so its fallback is recognisable
 LEDGER_NAME = "world-jobs-tick.jsonl"
+CORE_REGISTRY_NAME = "core-tick-jobs.yaml"   # core/config/: the framework's own jobs (scripts under core/scripts/)
+CORE_WHERE = "core/scripts"                   # where a framework job's script must live, as the problems say it
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-JOB_KEYS = frozenset({"name", "script", "args", "interval_minutes", "timeout_s", "agents", "enabled"})
+JOB_KEYS = frozenset({"name", "script", "args", "interval_minutes", "timeout_s", "agents", "boxes", "enabled"})
 INTERVAL_MIN, INTERVAL_MAX = 1, 10080
 TIMEOUT_DEFAULT, TIMEOUT_MIN, TIMEOUT_MAX = 600, 10, 3600
 # A run that began longer ago than its own timeout plus this margin is dead, whatever the state says.
@@ -99,6 +111,7 @@ class Job(NamedTuple):
     timeout_s: int
     agents: tuple | None
     enabled: bool
+    boxes: tuple | None = None
 
 
 class Result(NamedTuple):
@@ -136,9 +149,16 @@ def _state_file(name: str) -> Path:
 
 
 # ------------------------------------------------------------------------------------ the registry ------
-def _resolve_script(rel, sdir: Path | None):
-    """(resolved path, None) or (None, why). The path must name a file INSIDE world/scripts: a registry is
-    world-writable, so it may only point at scripts the world already carries, never at an arbitrary file."""
+def _box_key(name: str) -> str:
+    """A box name as the `boxes` filter compares it: lower case, letters and digits only, so box-a, BOXA and box_a are
+    one box. Empty for a name with neither."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _resolve_script(rel, sdir: Path | None, where: str = "world/scripts"):
+    """(resolved path, None) or (None, why). The path must name a file INSIDE the directory its registry owns
+    (world/scripts for the world's, core/scripts for the framework's): a registry is hot-edited, so it may only
+    point at scripts already carried there, never at an arbitrary file."""
     if not isinstance(rel, str) or not rel:
         return None, "script is missing"
     if "\\" in rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
@@ -153,13 +173,13 @@ def _resolve_script(rel, sdir: Path | None):
         real = (sdir / rel).resolve(strict=True)
         root = sdir.resolve(strict=True)
     except (OSError, RuntimeError):
-        return None, f"script {rel} does not exist under world/scripts"
+        return None, f"script {rel} does not exist under {where}"
     if root not in real.parents or not real.is_file():
-        return None, f"script {rel} is not a file inside world/scripts"
+        return None, f"script {rel} is not a file inside {where}"
     return real, None
 
 
-def _parse_job(ent, sdir: Path | None):
+def _parse_job(ent, sdir: Path | None, where: str = "world/scripts"):
     """(Job, None) or (None, why)."""
     if not isinstance(ent, dict):
         return None, "not a mapping"
@@ -169,7 +189,7 @@ def _parse_job(ent, sdir: Path | None):
     name = ent.get("name")
     if not isinstance(name, str) or not NAME_RE.match(name):
         return None, "name must be kebab-case (a-z, 0-9, hyphen), 1-63 characters"
-    script, why = _resolve_script(ent.get("script"), sdir)
+    script, why = _resolve_script(ent.get("script"), sdir, where)
     if why:
         return None, why
     args = ent.get("args", [])
@@ -186,14 +206,21 @@ def _parse_job(ent, sdir: Path | None):
         if not isinstance(agents, list) or not agents or not all(isinstance(a, str) and a.strip() for a in agents):
             return None, "agents must be a non-empty list of agent names"
         agents = tuple(a.strip().lower() for a in agents)
+    boxes = ent.get("boxes")
+    if boxes is not None:
+        if not isinstance(boxes, list) or not boxes or not all(isinstance(b, str) and _box_key(b) for b in boxes):
+            return None, "boxes must be a non-empty list of box names"
+        boxes = tuple(_box_key(b) for b in boxes)
     enabled = ent.get("enabled", True)
     if not isinstance(enabled, bool):
         return None, "enabled must be true or false"
-    return Job(name, script, tuple(args), float(every), timeout, agents, enabled), None
+    return Job(name, script, tuple(args), float(every), timeout, agents, enabled, boxes), None
 
 
-def parse_jobs(cfg, sdir: Path | None):
-    """(jobs, problems) from the registry's parsed YAML. One bad entry never takes its neighbours down."""
+def parse_jobs(cfg, sdir: Path | None, where: str = "world/scripts", inherit: dict | None = None):
+    """(jobs, problems) from the registry's parsed YAML. One bad entry never takes its neighbours down. `inherit` maps a
+    framework job's name to its entry: an entry that names one and gives no `script` ADJUSTS that job, the keys it gives
+    replacing the framework's, and is read against core/scripts, where the script lives."""
     cfg = cfg if isinstance(cfg, dict) else {}
     problems = []
     extra = sorted(str(k) for k in cfg if k != "jobs")
@@ -207,7 +234,12 @@ def parse_jobs(cfg, sdir: Path | None):
     jobs, seen = [], set()
     for i, ent in enumerate(raw):
         label = f"job {ent['name']!r}" if isinstance(ent, dict) and isinstance(ent.get("name"), str) else f"jobs[{i}]"
-        job, why = _parse_job(ent, sdir)
+        name = ent.get("name") if isinstance(ent, dict) else None
+        base = inherit.get(name) if inherit and isinstance(name, str) and "script" not in ent else None
+        if base is not None:                     # no script, and a framework job of this name: adjust that job
+            job, why = _parse_job({**base, **ent}, SCRIPT_DIR, CORE_WHERE)
+        else:
+            job, why = _parse_job(ent, sdir, where)
         if why:
             problems.append(f"{label}: {why}")
         elif job.name in seen:
@@ -233,8 +265,9 @@ def _unusable_registry() -> list:
     return []
 
 
-def load_jobs():
-    """(jobs, problems). Never raises: a registry that cannot be read is no jobs and one problem."""
+def load_world_jobs(inherit=None):
+    """(jobs, problems) from the world's registry (`inherit`: see parse_jobs). Never raises: a registry that cannot be
+    read is no jobs and one problem."""
     try:
         from _world_config import load_world_config
         cfg = load_world_config(REGISTRY, default={_FALLBACK: True})
@@ -242,7 +275,51 @@ def load_jobs():
         return [], [f"registry unreadable: {type(exc).__name__}: {exc}"]
     if cfg.get(_FALLBACK):
         return [], _unusable_registry()
-    return parse_jobs(cfg, scripts_dir())
+    return parse_jobs(cfg, scripts_dir(), inherit=inherit)
+
+
+def core_registry_path() -> Path:
+    env = os.environ.get("WJT_CORE_REGISTRY")
+    return Path(env) if env else SCRIPT_DIR.parent / "config" / CORE_REGISTRY_NAME
+
+
+def load_core():
+    """(entries by name, jobs, problems) from the framework's own registry, core/config/core-tick-jobs.yaml, whose
+    scripts live under core/scripts/. Never raises. An absent file is nothing and no problem (a satellite box may not
+    carry one); a file it cannot use is ONE named problem, never a silent "no jobs". The entries are what a world entry
+    with no `script` adjusts."""
+    path = core_registry_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, [], []
+    except OSError as exc:
+        return {}, [], [f"core registry unreadable: {type(exc).__name__}"]
+    try:
+        import yaml
+        cfg = yaml.safe_load(text)
+    except Exception as exc:
+        return {}, [], [f"core registry could not be parsed: {type(exc).__name__}"]
+    if cfg is None:
+        return {}, [], []
+    if not isinstance(cfg, dict):
+        return {}, [], ["core registry is not a mapping"]
+    jobs, problems = parse_jobs(cfg, SCRIPT_DIR, CORE_WHERE)
+    entries = {}
+    for ent in cfg["jobs"] if isinstance(cfg.get("jobs"), list) else []:
+        if isinstance(ent, dict) and isinstance(ent.get("name"), str):
+            entries.setdefault(ent["name"], ent)
+    return entries, jobs, [f"core registry: {p}" for p in problems]
+
+
+def load_jobs():
+    """(jobs, problems): the world's jobs, then the framework's. A name both define is the world's: an entry with a
+    `script` replaces the framework's job outright, one without adjusts it (see parse_jobs), so a bad adjusting entry
+    leaves the framework's job as shipped. Never raises."""
+    entries, core_jobs, core_problems = load_core()
+    world_jobs, problems = load_world_jobs(entries)
+    taken = {j.name for j in world_jobs}
+    return world_jobs + [j for j in core_jobs if j.name not in taken], problems + core_problems
 
 
 # ---------------------------------------------------------------------------------------- state ------
@@ -284,7 +361,7 @@ def append_record(path: Path, record: dict) -> None:
 
 
 # ------------------------------------------------------------------------------------ the decision ------
-def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = False):
+def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = False, box: str = ""):
     """(due, reason). Cheapest gate first; --force skips the interval and nothing else."""
     if not job.enabled:
         return False, "disabled"
@@ -293,6 +370,11 @@ def decide(job: Job, state: dict, agent: str, now: _dt.datetime, force: bool = F
             return False, "not-applicable-unbound"
         if agent.lower() not in job.agents:
             return False, "other-agent"
+    if job.boxes is not None:                # a job pinned to boxes stands down where this box cannot be named
+        if not _box_key(box):
+            return False, "not-applicable-unknown-box"
+        if _box_key(box) not in job.boxes:
+            return False, "other-box"
     since = parse_naive_iso(state.get("running_since"))
     if since is not None and (now - since).total_seconds() < job.timeout_s + STALE_MARGIN_S:
         return False, "already-running"
@@ -311,6 +393,16 @@ def failing(jobs, states: dict) -> list:
             out.append({"job": j.name, "consecutive_failures": n, "last_verdict": s.get("last_verdict"),
                         "last_rc": s.get("last_rc"), "last_end": s.get("last_end")})
     return out
+
+
+def _this_box() -> str:
+    """This box as its report files name it (cold_snapshot.box_name: MACHINE_ID, else the hostname), or "" when that
+    cannot be read. Asked only when a job carries `boxes`; "" makes such a job stand down, never run anywhere."""
+    try:
+        from cold_snapshot import box_name
+        return box_name()
+    except Exception:
+        return ""
 
 
 def _spawn(job_name: str, source: str) -> bool:
@@ -346,7 +438,8 @@ def do_tick(args) -> int:
         if not jobs:
             print(f"[world-jobs-tick] WARN: --job {args.job}: no usable registry entry has that name", file=sys.stderr)
     states = {j.name: load_state(_state_file(j.name)) for j in jobs}
-    decisions = [(j, *decide(j, states[j.name], agent, now, args.force)) for j in jobs]
+    box = _this_box() if any(j.boxes for j in jobs) else ""
+    decisions = [(j, *decide(j, states[j.name], agent, now, args.force, box)) for j in jobs]
     if args.dry_run:                         # writes NOTHING: not a stamp, not the once-only warning below
         for p in problems:
             print(f"[world-jobs-tick] WARN: {p}; that entry does not run", file=sys.stderr)
@@ -476,19 +569,16 @@ def do_run(job_name: str, source: str, show_output: bool = False) -> dict:
     return record
 
 
-def _job_script_exists(job: Job) -> bool:
-    """True when the job's resolved script is a regular file (the registry may name one that was removed)."""
-    return job.script.is_file()
-
-
 def do_validate(args) -> int:
-    """--validate: dry-parse every registered job's script argument parser BEFORE a registry edit lands.
+    """--validate: dry-parse the script argument parser of each registered job BEFORE a registry edit lands.
 
     A registry edit reaches every box's tick runner within about two minutes, so a refused argv would otherwise
-    be discovered only by a failed run on each box. This mode runs each registered job's script with the registry's
-    argv under a parse-only sentinel (WJT_VALIDATE=1) and a short timeout, so the script's own argparse layer
-    refuses a bad flag pair (e.g. --batch-merge + --batch-plan in dev_sequencer_job.py) without executing side
-    effects. Exit 0 when every entry parses; exit 1 with one line per refusal when any entry is refused.
+    be discovered only by a failed run on each box. This mode runs the registry's argv under a parse-only
+    sentinel (WJT_VALIDATE=1) and a short timeout, so a script's own argparse layer refuses a bad flag pair
+    (e.g. --batch-merge + --batch-plan in dev_sequencer_job.py). Only a script that opts in is run: it names
+    WJT_VALIDATE and, on seeing it, parses its argv and exits 0 before any side effect. A script that does not
+    name it would run for real under the sentinel, so it is reported as not validatable and is never started.
+    Exit 0 when no entry is refused; exit 1 with one line per refusal when any entry is refused.
     """
     jobs, problems = load_jobs()
     if problems:
@@ -496,12 +586,16 @@ def do_validate(args) -> int:
             print(f"[world-jobs-tick] VALIDATE PROBLEM: {p}", file=sys.stderr)
         return 1
     if not jobs:
-        print("[world-jobs-tick] VALIDATE: no jobs registered (world/config/tick-jobs.yaml is absent or empty)")
+        print("[world-jobs-tick] VALIDATE: no jobs registered (world/config/tick-jobs.yaml and core/config/core-tick-jobs.yaml are absent or empty)")
         return 0
-    refused = []
+    refused, skipped = [], []
     for job in jobs:
-        if not _job_script_exists(job):
-            refused.append(f"{job.name}: script {job.script.name} does not exist")
+        try:
+            opted_in = "WJT_VALIDATE" in job.script.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            opted_in = False
+        if not opted_in:
+            skipped.append(job.name)
             continue
         # Build the command exactly as do_run would, but under the parse-only sentinel.
         cmd = command_for(job)
@@ -523,11 +617,18 @@ def do_validate(args) -> int:
             err_lines = [ln for ln in proc.stderr.strip().splitlines() if ln.strip()]
             first_err = err_lines[-1] if err_lines else "(no stderr)"
             refused.append(f"{job.name}: argv refused (rc {proc.returncode}): {first_err}")
+    for name in skipped:
+        print(f"[world-jobs-tick] VALIDATE NOT VALIDATABLE: {name}: its script does not read WJT_VALIDATE, "
+              "so it was not run and its argv is not checked")
     if refused:
         for r in refused:
             print(f"[world-jobs-tick] VALIDATE REFUSED: {r}", file=sys.stderr)
         return 1
-    print(f"[world-jobs-tick] VALIDATE: all {len(jobs)} registered job(s) parse OK")
+    if skipped:
+        print(f"[world-jobs-tick] VALIDATE: {len(jobs) - len(skipped)} of {len(jobs)} registered job(s) parse OK; "
+              f"{len(skipped)} not validatable, not run")
+    else:
+        print(f"[world-jobs-tick] VALIDATE: all {len(jobs)} registered job(s) parse OK")
     return 0
 
 
@@ -537,7 +638,8 @@ def do_status(as_json: bool) -> int:
     for j in jobs:
         s = load_state(_state_file(j.name))
         rows.append({"job": j.name, "enabled": j.enabled, "interval_minutes": j.interval_minutes,
-                     "agents": list(j.agents) if j.agents else None, "last_start": s.get("last_start"),
+                     "agents": list(j.agents) if j.agents else None, "boxes": list(j.boxes) if j.boxes else None,
+                     "last_start": s.get("last_start"),
                      "last_end": s.get("last_end"), "last_verdict": s.get("last_verdict"),
                      "last_rc": s.get("last_rc"), "consecutive_failures": s.get("consecutive_failures", 0),
                      "running_since": s.get("running_since"), "runs": s.get("runs", 0)})
@@ -545,10 +647,11 @@ def do_status(as_json: bool) -> int:
         print(json.dumps({"jobs": rows, "problems": problems}, indent=2))
         return 0
     if not rows and not problems:
-        print("world-jobs-tick: no jobs registered (world/config/tick-jobs.yaml is absent or empty)")
+        print("world-jobs-tick: no jobs registered (world/config/tick-jobs.yaml and core/config/core-tick-jobs.yaml are absent or empty)")
     for r in rows:
         print(f"{r['job']}: {'on' if r['enabled'] else 'OFF'} every {r['interval_minutes']:g} min"
-              f"{' for ' + ','.join(r['agents']) if r['agents'] else ''}; last start {r['last_start']}, "
+              f"{' for ' + ','.join(r['agents']) if r['agents'] else ''}"
+              f"{' on ' + ','.join(r['boxes']) if r['boxes'] else ''}; last start {r['last_start']}, "
               f"last end {r['last_end']}, verdict {r['last_verdict']} (rc {r['last_rc']}), "
               f"{r['consecutive_failures']} consecutive failure(s), {r['runs']} run(s)"
               f"{', RUNNING since ' + r['running_since'] if r['running_since'] else ''}")
@@ -561,8 +664,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--tick", action="store_true", help="decide, claim, spawn each due job's run detached")
     ap.add_argument("--validate", action="store_true",
-                    help="dry-parse every registered job's script args (sentinel WJT_VALIDATE=1, no side effects) "
-                         "before a registry edit lands; exit 0 when all parse, 1 with one line per refusal")
+                    help="dry-parse the script args of every registered job whose script reads the sentinel WJT_VALIDATE=1 "
+                         "(any other job is named and not run) before a registry edit lands; exit 0 when none is "
+                         "refused, 1 with one line per refusal")
     ap.add_argument("--run", action="store_true", help="execute one job synchronously (spawned by --tick)")
     ap.add_argument("--job", help="with --run: the registered job to execute; with --tick: decide only this job")
     ap.add_argument("--show-output", action="store_true", help="with --run: print the job's own stdout/stderr (never logged)")

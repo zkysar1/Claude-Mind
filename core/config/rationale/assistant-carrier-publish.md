@@ -38,9 +38,13 @@ or rebase is in progress; this HEAD was not published before (a marker file insi
 least one non-merge commit is on no origin remote-tracking ref and was not published before; the
 batch is smaller than `ITERATION_PUSH_BULK_ALARM` (a bulk push is never silent, guard-1145, so a
 larger batch is surfaced once per HEAD with the command to publish it by hand); the probe answers
-`noloop`, and every other answer publishes nothing. The hook adds one gate of its own: the session
-is bound to an agent whose mode is `assistant` (a loop's commits have their own path, and a
-reader session writes nothing). The hook always exits 0 and never returns a block (guard-141).
+`noloop`, and every other answer publishes nothing. The hook adds one gate of its own: the
+session's mode is `assistant` (a loop's commits have their own path, and a reader session writes
+nothing). That mode is the session's own, asked of `session-mode-get.sh`: a session its worker
+`/stop` landed answers with its binding's mode, and every other session with the agent-wide
+`agent-mode` file. The file belongs to the box and a worker stop never writes it, so read alone it
+left a landed assistant session unpublished wherever it still said `autonomous` (g-378-18674). The
+hook always exits 0 and never returns a block (guard-141).
 
 ## What it does not cover
 

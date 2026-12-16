@@ -199,6 +199,7 @@ def test_no_target_is_reducer_only_and_says_so(target):
     "widget-service/src/app/page.tsx",
     "/srv/product/widget-service/src/widget.ts",
     str(we.PROJECT_ROOT / "core" / "scripts" / "widget_census.py"),
+    "C:\\ext\\acme-service\\src\\Widget.java",
 ])
 def test_a_repository_file_is_the_goals_work_whatever_the_outcomes_name(target):
     """A Body asking about a code file got reducer-only and released whole code goals with
@@ -222,14 +223,31 @@ def test_a_store_file_with_a_code_like_name_still_takes_the_field_test(target):
 
 
 @pytest.mark.parametrize("target", [
+    "/ext/Custom-Root/pipeline.jsonl",
+    "/ext/checkout/agents/widget-agent/session/working-memory.yaml",
+    "/ext/Custom-Root/knowledge/tree/area/widget-notes.md",
+    "core/../world/knowledge/tree/area/widget-notes.md",
+])
+def test_a_store_file_is_not_admitted_by_where_it_sits_or_how_its_path_is_spelled(target):
+    """A world root may sit at any path and a ".." can climb out of a framework prefix, so
+    neither the root nor the spelling admits a store file: it stays on the field test."""
+    v = _v(["the widget behaves"], target)
+    assert v.deliverable is False, v.reason
+    assert "about this one write, never the goal" in v.reason
+
+
+@pytest.mark.parametrize("target", [
     ".claude/settings.local.json",
     "core/scripts/settings-structural-validator.py",
     "core/scripts/settings-structural-validator.sh",
+    str(we.PROJECT_ROOT / ".claude" / "settings.local.json"),
 ])
 def test_a_constitutional_anchor_is_refused_with_its_own_reason(target):
+    """No Body edits an anchor, so the refusal must not send a Body to release the goal."""
     v = _v(OUTCOMES + [f"{target} updated"], target)
     assert v.deliverable is False
     assert "constitutional anchor" in v.reason
+    assert "--reason-kind role" not in v.reason
 
 
 def test_absolute_store_paths_are_store_files_not_outside_files(monkeypatch):

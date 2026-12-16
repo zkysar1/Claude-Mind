@@ -73,6 +73,38 @@ not a slower cadence. So the bound moves from "the loops carry on" to "the outag
 or a monitor that wakes one), and the rest of the bound above still holds (one job, a lease, one box, the registry's agent filter, a line the census of scheduled lines
 names). A job that can publish its inputs where every box reads them does not need this variant: the loop callers become its fallback and the line above covers it.
 
+## Why the framework carries a registry of its own (g-306-710)
+
+The world's registry is the right home for what a world decides to run, and the wrong one for what the framework offers every
+deployment. A world file of this kind is written by the reducer alone (a worker's write of it is refused as reducer-only), and
+most boxes run workers only, so a job the framework builds could not be installed by the Body that builds it, and a deployment
+that registered nothing would not get it. The weekly repo-hygiene sweep is that job: it reads every clone a box holds, so it
+belongs on every box that holds clones, and those are the boxes that run loops. Three other homes were measured for it first. A
+precheck lane runs only where a reducer opens an iteration and is dropped under load (rb-11506@ayoai-mind, rb-9376@ayoai-mind).
+A recurring goal runs where one Body claims it, one box per occurrence: its five box-named reports in 53 days name four boxes. A
+monitor row names one host, so covering a fleet is a row per host to keep current (rb-506@ayoai-mind).
+
+## Why a framework job ships off, and a world adjusts it
+
+The sweep fetches in every clone and makes two forge calls per repo (146 calls and 102 s on the one box measured), and a cadence
+like that is tried on one box before it is every box's. A job that is on in the framework file starts on every box the moment the
+file lands, before any world could pin it, and a typo in a pin would leave it on everywhere. Shipping it off fails the other way:
+a malformed world entry is skipped and the job stays off.
+
+The world turns it on with an entry of the same name and no `script`. An entry that gives a script already replaces a framework
+job, but a world entry may only name a script under `world/scripts/`, so it cannot re-declare a framework job with a pin of its
+own. An adjusting entry states only what it changes, so the script, the interval and the timeout stay the framework's, in one place.
+
+## Why a job can be pinned to boxes, and why the pin is world data
+
+`agents` cannot pin a job to one box, because one agent's Bodies are on many boxes. A box-local arming marker could, but arming a
+box needs someone on it and leaves nothing to review, while a pin in the world's registry is one reviewed line every box reads, and
+the trial ends by deleting it. The pin matches the name the code gives the box, the one report files carry, and ignores case and
+punctuation because one fleet writes the same box as `box-a` in one record and `boxa` in another. A box that cannot be named stands
+the pinned job down, so a failed name read never runs it everywhere. The name itself is world data and never framework text: a box
+name in a framework file is a leak by an owner directive (guard-6792@ayoai-mind), and the hostname gate in `commit-msg` warns on a
+commit that adds one.
+
 ## Cross-references
 
 - `core/config/rationale/commons-lane-tick.md` — the sibling tick whose shape this follows (stamp first, detached run, fail-open).

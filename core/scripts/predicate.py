@@ -52,6 +52,7 @@ if hasattr(sys.stderr, "reconfigure"):
 # configured in <agent>/local-paths.conf. See .claude/rules/path-resolution.md.
 from _paths import (PROJECT_ROOT, WORLD_DIR, resolve_file_path,
                     agent_dir as _agent_dir, agents_root as _agents_root)
+from _proc_tree import run_with_tree_kill
 
 
 CLOCK_SKEW_GRACE_SECONDS = 60
@@ -993,8 +994,11 @@ def _eval_command_succeeds(p: dict, *, read_cache: bool = True) -> PredicateResu
     # raising -- a missing interpreter must not be worse than the bug.
     run_args, run_kwargs = _bash_run_args(run_command)
 
+    # run_with_tree_kill: on Windows the timeout must hold against Git Bash's own
+    # descendants, or one hung gate holds the whole selection ().
     try:
-        out = subprocess.run(
+        out = run_with_tree_kill(
+            subprocess.run,
             run_args,
             cwd=str(PROJECT_ROOT),
             capture_output=True,
@@ -1098,8 +1102,13 @@ def _eval_goal_completed_after(p: dict) -> PredicateResult:
                                reason=f"goal {goal_id} was shelved, not achieved "
                                       "(lastAchievedAt equals last_shelved_at)")
 
-    # Non-recurring: completed_date. Recurring: lastAchievedAt. Check both.
-    completed_ts_str = goal.get("completed_date") or goal.get("lastAchievedAt")
+    # Priority (): completed_at is the real completion instant the store
+    # records; it wins whenever present. Only fall back to completed_date (non-
+    # recurring) / lastAchievedAt (recurring) when completed_at is absent. The old
+    # code read completed_date first, so a goal with both fields read the date-only
+    # value and the end-of-day extension below inflated its observed instant by up
+    # to ~24h, opening a gate before the goal actually completed.
+    completed_ts_str = goal.get("completed_at") or goal.get("completed_date") or goal.get("lastAchievedAt")
     if not completed_ts_str:
         return PredicateResult(False, "goal_completed_after", pid,
                                observed_value={"status": goal.get("status")},
@@ -1115,8 +1124,9 @@ def _eval_goal_completed_after(p: dict) -> PredicateResult:
     # ~95% of the store) parses to midnight, so an intra-day same-day cutoff
     # spuriously FAILS the >= below even though the goal provably completed by
     # that day's end. Extend a date-only value to end-of-day (23:59:59) — the
-    # latest instant it could have completed — before comparison. Stays NAIVE
-    # local per guard-982.
+    # latest instant it could have completed — before comparison. This now applies
+    # only to the date-only FALLBACK: a present completed_at is a real instant and
+    # is never extended (). Stays NAIVE local per guard-982.
     if len(ts_str) == 10 and "T" not in ts_str and ":" not in ts_str:
         parsed = parsed.replace(hour=23, minute=59, second=59)
     completed_ts = _to_local_naive(parsed)
@@ -1164,6 +1174,8 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
 
     Extract modes:
       stdout_int   — parse first integer from stdout (tolerates trailing text)
+      exact_int    — stdout is one integer and nothing else, at exit 0; anything else is no reading
+                     (a risk line's default: an error text that holds a number is not a measurement)
       json_length  — stdout is a JSON array; observed_value = len(array)
       exit_code    — observed_value = script exit code
     """
@@ -1182,16 +1194,16 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
     if not _command_allowed(command):
         return _unevaluable("metric_threshold", pid,
                                reason=f"command not in allowlist (must start with one of: {ALLOWED_COMMAND_PREFIXES})")
-    if extract not in ("stdout_int", "json_length", "exit_code"):
+    if extract not in ("stdout_int", "exact_int", "json_length", "exit_code"):
         return _unevaluable("metric_threshold", pid,
-                               reason=f"unsupported extract mode '{extract}' (expected stdout_int|json_length|exit_code)")
+                               reason=f"unsupported extract mode '{extract}' (expected stdout_int|exact_int|json_length|exit_code)")
 
     run_command = _resolve_run_command(command)
     run_args, run_kwargs = _bash_run_args(run_command)
 
     try:
-        out = subprocess.run(run_args, cwd=str(PROJECT_ROOT),
-                             capture_output=True, timeout=timeout_s, **run_kwargs)
+        out = run_with_tree_kill(subprocess.run, run_args, cwd=str(PROJECT_ROOT),
+                                 capture_output=True, timeout=timeout_s, **run_kwargs)
     except subprocess.TimeoutExpired:
         return PredicateResult(False, "metric_threshold", pid, reason=f"timeout after {timeout_s}s")
     except OSError as e:
@@ -1212,6 +1224,10 @@ def _eval_metric_threshold(p: dict) -> PredicateResult:
         m = re.search(r"-?\d+", stdout_text)
         if m:
             try: value = int(m.group(0))
+            except ValueError: value = None
+    elif extract == "exact_int":
+        if out.returncode == 0 and stdout_text.lstrip("-").isdecimal():
+            try: value = int(stdout_text)
             except ValueError: value = None
     elif extract == "json_length":
         try:
@@ -1531,6 +1547,31 @@ def _eval_pr_merged(p: dict) -> PredicateResult:
     until a gh-capable evaluation observes the merge.
     """
     pid = p.get("id")
+
+    # A handoff-watch wake ENDS this wait the way it ends a command_succeeds or
+    # after_time wait (, the fourth occurrence of the HANDOFF MISSED
+    # (wait) class): wake() rewrites the stored wait with the wake marker
+    # `anchor=<wake time>` + `delay_seconds=0`, but this evaluator never read
+    # those fields, so the wait re-probed forever and its goal stayed hidden at
+    # its own TURN even after the wake ended the wait. A parseable anchor with a
+    # zero delay is the marker's signature (the same one command_succeeds honors
+    # since ); a woken wait passes here WITHOUT probing gh — the wake
+    # already decided the wait is over.
+    anchor_str = p.get("anchor")
+    delay = p.get("delay_seconds")
+    if isinstance(anchor_str, str) and anchor_str.strip():
+        try:
+            datetime.fromisoformat(anchor_str)
+        except (ValueError, TypeError):
+            pass
+        else:
+            if isinstance(delay, (int, float)) and not isinstance(delay, bool) and delay == 0:
+                return PredicateResult(
+                    passed=True, type="pr_merged", predicate_id=pid,
+                    observed_value=0,
+                    reason=f"woken by handoff-watch at {anchor_str} (delay_seconds=0); the wait is ended, the PR is not probed",
+                )
+
     repo = p.get("repo")
     pr = p.get("pr")
     if not isinstance(repo, str) or "/" not in repo:
@@ -1621,6 +1662,27 @@ def _eval_pr_ready(p: dict) -> PredicateResult:
     measurement) is evaluable=False.
     """
     pid = p.get("id")
+
+    # A handoff-watch wake ENDS this wait the way it ends command_succeeds,
+    # after_time, and pr_merged (): wake() rewrites the stored wait
+    # with the wake marker `anchor=<wake time>` + `delay_seconds=0`. A parseable
+    # anchor with a zero delay is the marker's signature; a woken wait passes
+    # here WITHOUT probing gh.
+    anchor_str = p.get("anchor")
+    delay = p.get("delay_seconds")
+    if isinstance(anchor_str, str) and anchor_str.strip():
+        try:
+            datetime.fromisoformat(anchor_str)
+        except (ValueError, TypeError):
+            pass
+        else:
+            if isinstance(delay, (int, float)) and not isinstance(delay, bool) and delay == 0:
+                return PredicateResult(
+                    passed=True, type="pr_ready", predicate_id=pid,
+                    observed_value=0,
+                    reason=f"woken by handoff-watch at {anchor_str} (delay_seconds=0); the wait is ended, the PR is not probed",
+                )
+
     repo = p.get("repo")
     pr = p.get("pr")
     if not isinstance(repo, str) or "/" not in repo:

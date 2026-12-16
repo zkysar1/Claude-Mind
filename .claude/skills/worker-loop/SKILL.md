@@ -154,8 +154,8 @@ THEN JUDGE THE ROLE from this record, no second read (g-375-110; WHY:
   tree/reasoning-bank/guardrails, RESOLVES a hypothesis, drains a capture
   lane, consumes worker refs, pushes main, or writes the agent-wide
   working-memory.yaml is REDUCER-ONLY. But a write whose target the goal's
-  `verification.outcomes` NAMES is its deliverable, not encoding (g-115-5582): a
-  FIELD test, never your call. Per write:
+  `verification.outcomes` NAMES is its deliverable (g-115-5582): a FIELD test, never
+  your call. Per STORE write:
   Bash: py -3 core/scripts/worker_execute.py deliverable-write --goal <goal-id> --target <path>
   `deliverable` (rc 0): write it. Else skip that ONE write; if the goal has no other
   work, release it unstarted, check it is pending, claim the NEXT row of the same walk:

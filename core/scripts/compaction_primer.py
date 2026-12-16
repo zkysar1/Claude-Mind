@@ -214,10 +214,10 @@ def report(session_dir, since=None, until=None, role="reducer"):
     """Share of compactions that landed with a goal in flight, over [since, until)."""
     path = Path(session_dir) / PLACEMENT_NAME
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except OSError:
-        text = ""
-    lines = [ln for ln in text.splitlines() if ln.strip()]
+        raw = b""
+    lines = [ln for ln in raw.decode("utf-8").splitlines() if ln.strip()]
     lo, hi = _parse_ts(since), _parse_ts(until)
     rows, bad = [], 0
     for ln in lines:
@@ -239,7 +239,7 @@ def report(session_dir, since=None, until=None, role="reducer"):
     armed = [r for r in rows if r.get("primer_armed")]
     known = len(mid) + len(boundary)
     return {
-        "path": str(path), "bytes": len(text.encode("utf-8")), "lines": len(lines), "bad_lines": bad,
+        "path": str(path), "bytes": len(raw), "lines": len(lines), "bad_lines": bad,  # the size on disk (CRLF on Windows)
         "role": role, "since": since, "until": until,
         "n": len(rows), "mid_goal": len(mid), "boundary": len(boundary), "unknown": len(rows) - known,
         "share_mid_goal": round(len(mid) / known, 4) if known else None,

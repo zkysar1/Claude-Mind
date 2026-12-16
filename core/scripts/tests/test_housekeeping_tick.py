@@ -389,6 +389,17 @@ def test_do_run_unbound_skips_lane_a_and_files_nothing(tmp_path, monkeypatch, ca
     assert "lane A verdict" not in capsys.readouterr().err
 
 
+def test_do_run_unbound_skips_lane_m_and_bound_runs_it(tmp_path, monkeypatch):
+    """: lane M reads the bound agent's diary, so an unbound tick must not call it."""
+    calls = []
+    monkeypatch.setattr(HK, "run_lane_m", lambda cfg, **k: (calls.append(1), {"verdict": "clean"})[1])
+    rec, _, _ = _lane_a_run(tmp_path, monkeypatch, agent=None)
+    assert calls == [] and rec["lane_m"]["verdict"] == "not-applicable-unbound"
+    assert "skipped" not in rec["lane_m"], "a skip key would feed the skip-streak detector"
+    rec, _, _ = _lane_a_run(tmp_path, monkeypatch, agent="zed")
+    assert calls == [1] and rec["lane_m"]["verdict"] == "clean"
+
+
 def test_do_run_bound_still_runs_lane_a(tmp_path, monkeypatch):
     # POSITIVE CONTROL for the test above: the same armed fixture, agent bound.
     rec, lane_a_calls, filed = _lane_a_run(tmp_path, monkeypatch, agent="testagent")
@@ -1477,7 +1488,7 @@ def test_lane_f_refuses_the_real_scanner_under_pytest(tmp_path, monkeypatch):
 
 
 def test_lane_f_is_not_gated_by_shadow(tmp_path):
-    """shadow arms DELETERS; lane F only reports. Parity here would be a bug."""
+    """shadow arms DELETERS; lane F's one stop has its own switch. Parity here would be a bug."""
     rp = tmp_path / "r.jsonl"
     out = HK.run_lane_f(dict(FCFG, shadow=True), state_path=tmp_path / "s.json",
                         scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
@@ -1496,14 +1507,73 @@ def _fake_scanner(tmp_path, monkeypatch, rp) -> Path:
     return argv_file
 
 
-def test_lane_f_default_command_runs_report_and_never_scan(tmp_path, monkeypatch):
-    """The property this lane must never lose: the default command is the
-    scanner's `report`, which kills nothing."""
+@pytest.mark.parametrize("switch, sub", [(False, "report"), (None, "report"),
+                                         ("false", "report"), (True, "reap-orphans")])
+def test_lane_f_command_is_report_or_the_one_reap_and_never_scan(tmp_path, monkeypatch,
+                                                                 switch, sub):
+    """The property this lane must never lose: it runs the scanner's `report`, which
+    kills nothing, or with its own switch on `reap-orphans`, which stops only console
+    helpers nothing live uses (owner approval 2026-12-15). Never `scan`."""
     rp = tmp_path / "r.jsonl"
     argv_file = _fake_scanner(tmp_path, monkeypatch, rp)
-    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json", report_path=rp)
-    assert argv_file.read_text(encoding="utf-8").split() == ["report"]
+    cfg = {k: v for k, v in FCFG.items() if k != "stale_reap_confident_orphans"}
+    if switch is not None:
+        cfg["stale_reap_confident_orphans"] = switch
+    out = HK.run_lane_f(cfg, state_path=tmp_path / "s.json", report_path=rp)
+    assert argv_file.read_text(encoding="utf-8").split() == [sub]
     assert out["verdict"] == "ok"
+
+
+def test_the_reap_switch_ships_on_and_the_lane_says_what_was_stopped(tmp_path):
+    assert HK.DEFAULTS["stale_reap_confident_orphans"] is True
+    rp = tmp_path / "r.jsonl"
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, dict(SCAN_OK, reaped=3)), report_path=rp)
+    assert out["reaped"] == 3
+
+
+def test_lane_f_runs_one_at_a_time_on_a_machine(tmp_path):
+    """Two sessions that start together must not both scan: the second would log
+    stops it did not make. A held lock answers `running` and stamps nothing."""
+    rp = tmp_path / "r.jsonl"
+    lock = tmp_path / HK.LANE_F_LOCK_NAME
+    lock.write_text("1 held\n", encoding="utf-8")
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert (out["verdict"], out["scope"]) == ("running", "machine")
+    assert not rp.exists(), "the scanner must not have started"
+    assert not (tmp_path / HK.MACHINE_STATE_NAME).exists()
+    lock.unlink()
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert out["verdict"] == "ok"
+    assert not lock.exists(), "a finished run leaves no lock"
+
+
+def test_lane_f_replaces_the_lock_of_a_run_that_was_killed(tmp_path):
+    rp = tmp_path / "r.jsonl"
+    lock = tmp_path / HK.LANE_F_LOCK_NAME
+    lock.write_text("1 held\n", encoding="utf-8")
+    old = HK.time.time() - HK.LANE_F_TIMEOUT - 60
+    HK.os.utime(lock, (old, old))
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert out["verdict"] == "ok"
+    assert not lock.exists()
+
+
+def test_lane_f_does_not_repeat_a_scan_that_finished_while_it_took_the_lock(tmp_path, monkeypatch):
+    rp = tmp_path / "r.jsonl"
+
+    def took(lock, ttl_s):
+        HK.save_state(tmp_path / HK.MACHINE_STATE_NAME, {"last_stale_scan": "2026-12-15T10:00:00"})
+        return None
+
+    monkeypatch.setattr(HK, "_take_lane_s_lock", took)
+    out = HK.run_lane_f(FCFG, state_path=tmp_path / "s.json",
+                        scan_cmd=_stub_scan(rp, SCAN_OK), report_path=rp)
+    assert out["verdict"] == "not-due"
+    assert not rp.exists(), "the scanner must not have started"
 
 
 def test_lane_f_needs_no_world(tmp_path, monkeypatch):
@@ -1904,6 +1974,25 @@ def test_lane_s_default_command_sweeps_every_agent_and_applies(tmp_path, monkeyp
     assert out["verdict"] == "ok"
 
 
+@pytest.mark.parametrize("keep_days, flag", [(None, None), (0, None), (7, "7.0")])
+def test_lane_s_default_command_asks_for_tomb_expiry_only_once_it_is_armed(tmp_path, monkeypatch, keep_days, flag):
+    """scratch_retire_tomb_keep_days ships 0: lane X's tombs stay until someone arms the deletion (guard-1301)."""
+    argv_file = tmp_path / "argv.json"
+    (tmp_path / "session-scratch-sweep.py").write_text(
+        "import json, sys\n"
+        f"open({str(argv_file)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+        f"print(json.dumps({SWEEP_DOC!r}))\n", encoding="utf-8")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(HK, "SCRIPT_DIR", tmp_path)
+    cfg = SCFG if keep_days is None else dict(SCFG, scratch_retire_tomb_keep_days=keep_days)
+    assert HK.run_lane_s(cfg, state_path=tmp_path / "s.json")["verdict"] == "ok"
+    argv = json.loads(argv_file.read_text(encoding="utf-8"))
+    if flag is None:
+        assert "--retire-tomb-days" not in argv
+    else:
+        assert argv[argv.index("--retire-tomb-days") + 1] == flag
+
+
 def test_lane_s_reports_a_stamp_that_did_not_land(tmp_path, monkeypatch):
     """save_state swallows a failed write: an unlanded stamp re-runs the sweep every tick."""
     monkeypatch.setattr(HK, "save_state", lambda *a, **k: None)
@@ -1997,6 +2086,12 @@ def test_the_shipped_config_turns_lane_s_on():
     assert cfg is not None
     assert cfg["scratch_sweep_interval_hours"] > 0, "lane S must run on a box that ships this config"
     assert HK.DEFAULTS["scratch_sweep_interval_hours"] > 0, "a box whose config lags still sweeps"
+
+
+def test_the_shipped_config_leaves_lane_x_tombs_alone():
+    """The tomb expiry deletes, so it ships OFF until a restore from a real tomb is verified (guard-1301)."""
+    assert HK.DEFAULTS["scratch_retire_tomb_keep_days"] == 0
+    assert not (HK.load_config() or {}).get("scratch_retire_tomb_keep_days")
 
 
 # ── Lane L: scratch leak census ─────────────────────────────────────────────

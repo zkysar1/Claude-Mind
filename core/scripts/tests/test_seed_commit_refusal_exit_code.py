@@ -66,8 +66,13 @@ PROMOTE_SH = CORE_SCRIPTS / "promote-to-upstream.sh"
 # looks for it by hardcoded path, independent of the manifest, so a fixture that
 # omits it can never reach Status: PASS and the positive control below would be
 # unable to distinguish "my fix broke the plant" from "the fixture was unbootable".
+# .gitignore is planted as every real manifest plants it: it ignores the plant's own
+# .seed-backup-*/ folders, whose receipt holds local paths (on Windows these carry the
+# account name, which the confidentiality scan reads).
 MANIFEST_YAML = """\
 include:
+  - path: .gitignore
+    type: file
   - path: .claude/rules/first-principles.md
     type: file
   - path: core/scripts/check-prerequisites.sh

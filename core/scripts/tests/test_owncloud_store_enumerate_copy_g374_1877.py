@@ -208,3 +208,53 @@ def test_a_differing_dest_endpoint_still_copies(
     assert rc == 0, err
     assert rep["copied"] == 1 and rep["skipped_already_present"] == 0
     assert dst.uploads == [("b", SRC_KEY)]
+
+@pytest.mark.parametrize("dest_url", [SRC_URL, SRC_URL + "/"])
+def test_two_equal_explicit_endpoints_are_refused(
+        monkeypatch, capsys, mod, dest_url):
+    """``--source-endpoint U --dest-endpoint U`` with one bucket is the same
+    store, exactly as passing neither is: every object would skip and the copy
+    would exit 0 having moved nothing. The refusal compared only the absence
+    of both flags, so this shape got past it (research finding 2026-12-09
+    evening #3). Endpoints compare normalized, as ``diff --deep`` does: a
+    trailing slash names the same store."""
+    src = _FakeS3({SRC_KEY: SRC_BYTES})
+    built = _wire(monkeypatch, mod, {(SRC_URL, "b"): src,
+                                     (SRC_URL + "/", "b"): src})
+    rc, rep, err = _run(monkeypatch, capsys, mod,
+                        ["copy", "--bucket", "b", "--prefix", SRC_PREFIX,
+                         "--source-endpoint", SRC_URL,
+                         "--dest-endpoint", dest_url])
+    assert rc == 2, (rc, rep, err)
+    assert "same store" in err and SRC_URL in err
+    assert built == []
+    assert src.uploads == []
+
+
+@pytest.mark.parametrize("source_url,dest_url", [
+    (SRC_URL, "HTTP://SRC.TEST:9000"),
+    ("https://s3.example.com", "https://S3.EXAMPLE.COM"),
+    ("https://s3.example.com", "https://s3.example.com:443"),
+    ("http://s3.example.com/", "http://s3.example.com:80"),
+])
+def test_equal_endpoints_in_other_spellings_are_refused(
+        monkeypatch, capsys, mod, source_url, dest_url):
+    """Scheme and host case and the scheme's default port do not change the
+    store, so these pairs are the same store too and the copy must refuse
+    before building a backend (research desk review, 2026-12-11)."""
+    built = _wire(monkeypatch, mod, {})
+    rc, rep, err = _run(monkeypatch, capsys, mod,
+                        ["copy", "--bucket", "b", "--prefix", SRC_PREFIX,
+                         "--source-endpoint", source_url,
+                         "--dest-endpoint", dest_url])
+    assert rc == 2, (rc, rep, err)
+    assert "same store" in err
+    assert built == []
+
+
+def test_norm_endpoint_keeps_what_names_a_different_store(mod):
+    n = mod._norm_endpoint
+    assert n(None) == n("") == ""
+    assert n("https://s3.example.com:8443") != n("https://s3.example.com")
+    assert n("http://s3.example.com") != n("https://s3.example.com")
+    assert n("https://s3.example.com/Bucket") != n("https://s3.example.com/bucket")

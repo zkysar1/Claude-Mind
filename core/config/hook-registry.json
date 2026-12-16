@@ -23,12 +23,14 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "no-sealed-surface-named"
           },
           {
             "type": "command",
@@ -61,7 +63,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           },
           {
             "type": "command",
@@ -76,17 +79,21 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "silent_when": "session-not-parked"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/bash-agent-inject.sh",
-            "timeout": 30
+            "timeout": 30,
+            "in_process": "bash-agent-inject",
+            "answers_on": []
           },
           {
             "type": "command",
@@ -306,7 +313,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "no-sealed-surface-named"
           },
           {
             "type": "command",
@@ -322,6 +330,15 @@
             "timeout": 10,
             "needles": [
               "tmux"
+            ]
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/mind-free-pr-gate.sh",
+            "timeout": 10,
+            "needles": [
+              "gh pr",
+              "git push"
             ]
           }
         ]
@@ -342,7 +359,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "silent_when": "session-not-parked"
           },
           {
             "type": "command",
@@ -405,7 +423,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "silent_when": "session-not-parked"
           },
           {
             "type": "command",
@@ -473,7 +492,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/parked-body-gate.sh",
-            "timeout": 15
+            "timeout": 15,
+            "silent_when": "session-not-parked"
           },
           {
             "type": "command",
@@ -551,7 +571,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           }
         ]
       },
@@ -571,7 +592,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           }
         ]
       },
@@ -591,7 +613,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           }
         ]
       },
@@ -617,18 +640,23 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/claimless-advisory-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "body-not-closing"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "no-sealed-surface-named"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh",
             "timeout": 30,
-            "path_needles": ["(^|/)world/", "(^|/)meta/"]
+            "path_needles": [
+              "(^|/)world(/|$)",
+              "(^|/)meta(/|$)"
+            ]
           }
         ]
       },
@@ -638,13 +666,17 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/sealed-surface-gate.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "no-sealed-surface-named"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/read-path-resolve-hook.sh",
             "timeout": 30,
-            "path_needles": ["(^|/)world/", "(^|/)meta/"]
+            "path_needles": [
+              "(^|/)world(/|$)",
+              "(^|/)meta(/|$)"
+            ]
           }
         ]
       }
@@ -661,6 +693,11 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/tree-write-fence.sh record",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/scratch-reuse-touch.sh",
             "timeout": 10
           }
         ]
@@ -776,7 +813,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/iteration-close-reminder.sh",
-            "timeout": 5
+            "timeout": 5,
+            "silent_when": "no-close-script-named"
           },
           {
             "type": "command",
@@ -786,11 +824,28 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/deploy-detect-hook.sh",
-            "timeout": 10
+            "timeout": 10,
+            "silent_when": "no-push-or-merge"
           },
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/context-reads-record-bash-fetch.sh",
+            "timeout": 10,
+            "silent_when": "no-fetch-command"
+          },
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/scratch-reuse-touch.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/scratch-reuse-touch.sh",
             "timeout": 10
           }
         ]
@@ -831,7 +886,8 @@
           {
             "type": "command",
             "command": "bash $CLAUDE_PROJECT_DIR/core/scripts/stop-signal-relay.sh",
-            "timeout": 5
+            "timeout": 5,
+            "silent_when": "no-stop-signal"
           },
           {
             "type": "command",

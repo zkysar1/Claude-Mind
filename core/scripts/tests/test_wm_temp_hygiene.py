@@ -349,6 +349,9 @@ def test_the_sweep_set_is_an_inclusion_list_and_never_touches_a_directory_or_a_s
     keep_names = ["working-memory.yaml.tmp", "working-memory.yaml.bak", "working-memory.yaml.a1b2c3d4.tmp.bak",
                   "working-memory.yaml.A1B2C3D4.tmp", "working-memory.yaml.a1b2c3d.tmp",
                   "working-memory.yaml.a1b2c3d45.tmp", "other.yaml.a1b2c3d4.tmp"]
+    target_name = "working-memory.yaml.t4rg_e7x.tmp"
+    # NTFS ignores letter case: two of these names that differ only in case would be one file.
+    assert len({n.lower() for n in keep_names + [target_name]}) == len(keep_names) + 1
     kept = {n: _orphan(d, n, body=n.encode()) for n in keep_names}
     (d / "working-memory.yaml.dirdirdi.tmp").mkdir()
     link = d / "working-memory.yaml.linklink.tmp"
@@ -356,7 +359,7 @@ def test_the_sweep_set_is_an_inclusion_list_and_never_touches_a_directory_or_a_s
         link.symlink_to(live)
     except OSError:
         link = None
-    target = _orphan(d, "working-memory.yaml.a1b2c3d4.tmp")
+    target = _orphan(d, target_name)
     report = h.sweep([d], tmp_path / "temp", apply=True, age_minutes=120)
     assert (report["status"], report["found"], report["removed"]) == ("swept", 1, 1)
     assert not target.exists()

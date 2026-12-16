@@ -13,7 +13,6 @@ utility functions.
 """
 
 import json
-import os
 import re
 import sys
 from datetime import datetime
@@ -28,32 +27,6 @@ from _paths import WORLD_DIR
 from _rb_helpers import is_universal_rb, sort_universal_rbs
 from _jsonl_helpers import set_nested_field
 
-def _read_in_flight_goal_id():
-    """Read agent_status.<MIND_AGENT>.in_flight.goal_id from team-state.yaml.
-
-    g-240-61 auto-population: rb entries attribute to their originating goal.
-    Callers that forget to pass `source_goal` left orphan entries (rb-416, rb-418)
-    which tripped aspiration-trajectory.py zero_learning_velocity detection.
-
-    Returns None if: team-state.yaml missing, agent unset, no in_flight block,
-    or any parse error. FAIL-OPEN — never block an rb add on attribution lookup.
-    """
-    try:
-        import yaml  # lazy import — only needed in the auto-populate path
-    except ImportError:
-        return None
-    agent = os.environ.get("MIND_AGENT")
-    if not agent:
-        return None
-    try:
-        #  sharding: row-first read (world/team-state/agents/<agent>.yaml)
-        # with core-file residual fallback for un-migrated deployments.
-        from _team_state import read_agent_row
-        status = read_agent_row(WORLD_DIR, agent,
-                                core_path=WORLD_DIR / "team-state.yaml") or {}
-        return (status.get("in_flight") or {}).get("goal_id")
-    except Exception:
-        return None
 # EXPERIENCE_REF_RE is the experience-store ID regex — single source of truth
 # lives in experience.py. Do not redefine it here; importing keeps the two
 # stores' ID format locked together by construction.

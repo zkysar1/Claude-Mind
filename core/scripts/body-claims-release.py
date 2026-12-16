@@ -4,6 +4,10 @@
 Called from the worker branch of /stop BEFORE the learning relay and the close,
 so a stopped Body's goals go back to the fleet at once instead of staying
 locked until the 4h claim lease expires or a reducer sweep notices them.
+With --standing-only it runs the board leg alone: the park sequence's first
+park and the reducer's graceful stop (D3.8) call it that way, because a parked
+or stopped session can no longer answer a board commitment, while a park keeps
+its goal claims to resume them.
 
 WHAT IT RELEASES, AND THROUGH WHICH EXISTING WRITER (no new write path)
 ----------------------------------------------------------------------
@@ -19,6 +23,23 @@ WHAT IT RELEASES, AND THROUGH WHICH EXISTING WRITER (no new write path)
                 goal. Running it here covers the row whose goal is already
                 terminal: there is no claim left to release, so the release
                 loop never reaches it, and the row keeps reading busy.
+  board         FIRST, the world's `body-standing-release` hook slot
+                (core/config/conventions/domain-hooks.md). A session can leave
+                a promise on a shared board that only a live session can
+                honour, and the fleet waits it out when nobody answers. The
+                slot gives back what THIS session posted; core knows nothing of
+                the board's vocabulary and only reads the slot's verdict. No
+                slot is a designed no-op (`no-slot`). WORLD_DIR unresolved is an
+                error, never `no-slot` (guard-2822: "could not look" is not
+                "nothing here").
+  releases      each released WORLD goal gets its matching release post
+                (guard-1610): typed release, tagged with the goal id, sent with
+                this SID, so goal-pickup-coordination-check.py pairs it with
+                this session's own claim post and no other. aspirations-release.sh
+                writes the queue only, so without the post the goal's claim post
+                stays an unpaired lien. An agent-queue goal is private and gets
+                no post, and a goal already terminal is not announced as back in
+                the queue.
 
 WHAT IT LEAVES, ON PURPOSE
 --------------------------
@@ -36,13 +57,18 @@ VERDICTS (one JSON object on stdout; the exit code carries the same answer)
   nothing-held  0  nothing to release, and the read-back is clean
   released      0  released N, and the read-back is clean
   dry-run       0  --dry-run: lists what would be released, changes nothing
-  residue       1  the read-back still shows a claim or a row (listed)
+                   (the slot runs with --dry-run too)
+  residue       1  something may still be held, and it is listed: still_claimed,
+                   body_row, unannounced (a world release whose post failed), or
+                   a `standing` verdict that is not clean (the slot's own
+                   residue, or a slot that could not answer)
   error         2  the claim query could not run. UNREADABLE IS NOT EMPTY: a
                    query that failed never reports nothing-held, because that
                    is the one answer that would end the stop's release check.
+                   With --standing-only: the slot could not answer.
 
 Usage:
-    py -3 core/scripts/body-claims-release.py --agent <name> --sid <sid> [--dry-run]
+    py -3 core/scripts/body-claims-release.py --agent <name> --sid <sid> [--dry-run] [--standing-only]
 """
 
 from __future__ import annotations
@@ -59,6 +85,16 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 from _runtime_bash import bash_cmd  # noqa: E402
+from _paths import WORLD_DIR  # noqa: E402
+
+# The world's hook slot (core/config/conventions/domain-hooks.md). Core never
+# names what the slot gives back: it runs the slot and reads its verdict.
+STANDING_SLOT = "scripts/body-standing-release.py"
+STANDING_TIMEOUT_S = 240
+STANDING_VERDICTS = ("nothing-held", "released", "dry-run", "residue", "error")
+STANDING_CLEAN = ("no-slot", "nothing-held", "released", "dry-run")
+# A goal in one of these is not back in the queue, so its release is not announced.
+TERMINAL = ("completed", "skipped", "expired", "superseded", "decomposed")
 
 
 class QueryError(RuntimeError):
@@ -142,21 +178,116 @@ def read_body_row(agent: str, sid: str) -> Any:
         raise QueryError(f"team-state-read.sh output is not JSON: {e}")
 
 
+def announce_release(agent: str, sid: str, goal_id: str, *,
+                     rt: Any = None) -> Dict[str, Any]:
+    """Post the matching release for one world goal (guard-1610).
+
+    The post is typed release with the goal id in its tags, and it is sent with
+    this SID in X-Mind-Sid, so supersede_released_claims pairs it with this
+    session's own claim and no other: a reducer or another Body of the same
+    agent keeps its claim. The text must never carry the stranded-claim sweep's
+    signature, which widens that pairing to every session of the agent.
+
+    Fail-open: the queue write has already landed. A failed post comes back as
+    posted=False with the error, and release_all reports it as residue.
+    """
+    text = (f"RELEASING {goal_id} -- the Body of {agent} in session {sid[:8]} "
+            "stopped on its box and gave back its claim, so the goal is back in "
+            "the world queue. Any agent may claim it now; read the goal's notes "
+            "and its board thread first.")
+    try:
+        if rt is None:
+            import _rt as rt  # lazy: tests inject a fake
+        resp = rt.rt_call("POST", "/v1/board/post",
+                          query={"channel": "coordination", "author": agent,
+                                 "type": "release", "tags": f"{goal_id},{agent}"},
+                          body=text,
+                          headers={"X-Mind-Agent": agent, "X-Mind-Sid": sid})
+        mid = json.loads(resp).get("id")
+    except Exception as e:  # noqa: BLE001 -- reported on the record, never swallowed
+        return {"goal_id": goal_id, "posted": False, "error": str(e)[:300]}
+    if not mid:
+        return {"goal_id": goal_id, "posted": False,
+                "error": f"no message id in the reply: {str(resp)[:200]}"}
+    return {"goal_id": goal_id, "posted": True, "id": mid}
+
+
+def standing_hook(world: Optional[Path] = None) -> Optional[Path]:
+    """The world's body-standing-release slot file, or None when it is absent."""
+    p = Path(world or WORLD_DIR) / STANDING_SLOT
+    return p if p.is_file() else None
+
+
+def release_standing(agent: str, sid: str, *, dry_run: bool = False) -> Dict[str, Any]:
+    """Run the world's body-standing-release slot and return its verdict.
+
+    The slot's LAST stdout line is one JSON object whose verdict is one of
+    STANDING_VERDICTS. Anything else (no line, not JSON, an unknown verdict, a
+    launch failure, no answer within STANDING_TIMEOUT_S) is an error, never a
+    clean answer.
+    """
+    if WORLD_DIR is None:
+        return {"verdict": "error", "stage": "slot",
+                "detail": "WORLD_DIR unresolved: the slot could not be looked for"}
+    hook = standing_hook()
+    if hook is None:
+        return {"verdict": "no-slot"}
+    cmd = [sys.executable, str(hook), "--agent", agent, "--sid", sid]
+    if dry_run:
+        cmd.append("--dry-run")
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              env=_env(agent, sid), timeout=STANDING_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return {"verdict": "error", "stage": "timeout",
+                "detail": f"no verdict within {STANDING_TIMEOUT_S}s"}
+    except OSError as e:
+        return {"verdict": "error", "stage": "launch", "detail": str(e)[:300]}
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    try:
+        doc = json.loads(lines[-1]) if lines else None
+    except json.JSONDecodeError:
+        doc = None
+    if not isinstance(doc, dict) or doc.get("verdict") not in STANDING_VERDICTS:
+        return {"verdict": "error", "stage": "unparseable", "rc": proc.returncode,
+                "stdout_tail": proc.stdout[-300:], "stderr": proc.stderr.strip()[-300:]}
+    doc["rc"] = proc.returncode
+    return doc
+
+
 def release_all(agent: str, sid: str, *,
                 query: Callable[[str, str], List[Dict[str, Any]]] = query_claims,
                 release: Callable[..., Dict[str, Any]] = release_goal,
                 clear: Callable[[str, str], Dict[str, Any]] = clear_rows,
                 read_row: Callable[[str, str], Any] = read_body_row,
-                dry_run: bool = False) -> Dict[str, Any]:
-    """Pure decision logic; the four I/O legs are injectable for tests."""
+                announce: Callable[[str, str, str], Dict[str, Any]] = announce_release,
+                standing: Callable[..., Dict[str, Any]] = release_standing,
+                dry_run: bool = False,
+                standing_only: bool = False) -> Dict[str, Any]:
+    """Pure decision logic; the six I/O legs are injectable for tests.
+
+    The board leg runs FIRST: a board commitment can stall the fleet within
+    minutes, while a held claim waits out a lease of hours.
+    """
+    board = standing(agent, sid, dry_run=dry_run)
+    if standing_only:
+        verdict = {"no-slot": "nothing-held"}.get(board.get("verdict"),
+                                                  board.get("verdict"))
+        return {"verdict": verdict if verdict in EXIT else "error", "standing": board}
+
     try:
         held = query(agent, sid)
     except QueryError as e:
-        return {"verdict": "error", "stage": "query", "detail": str(e)}
+        return {"verdict": "error", "stage": "query", "detail": str(e),
+                "standing": board}
     if dry_run:
-        return {"verdict": "dry-run", "would_release": held}
+        return {"verdict": "dry-run", "would_release": held, "standing": board}
 
     released = [release(agent, sid, h["goal_id"], h["source"]) for h in held]
+    announced = [announce(agent, sid, h["goal_id"])
+                 for h, r in zip(held, released)
+                 if r.get("rc") == 0 and h["source"] == "world"
+                 and h.get("status") not in TERMINAL]
     rows = clear(agent, sid)
 
     try:
@@ -164,15 +295,19 @@ def release_all(agent: str, sid: str, *,
         row = read_row(agent, sid)
     except QueryError as e:
         return {"verdict": "error", "stage": "read-back", "detail": str(e),
-                "released": released, "rows": rows}
+                "released": released, "announced": announced, "rows": rows,
+                "standing": board}
 
-    out = {"released": released, "rows": rows}
-    if after or row is not None:
+    out = {"released": released, "announced": announced, "rows": rows,
+           "standing": board}
+    unannounced = [a["goal_id"] for a in announced if not a.get("posted")]
+    if after or row is not None or unannounced or board.get("verdict") not in STANDING_CLEAN:
         out.update(verdict="residue",
                    still_claimed=[a["goal_id"] for a in after],
-                   body_row=row)
+                   body_row=row, unannounced=unannounced)
         return out
-    out["verdict"] = "released" if held else "nothing-held"
+    out["verdict"] = ("released" if held or board.get("verdict") == "released"
+                      else "nothing-held")
     return out
 
 
@@ -184,12 +319,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--agent", required=True)
     ap.add_argument("--sid", required=True)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--standing-only", action="store_true",
+                    help="run the board leg alone: goal claims and team-state rows stay")
     args = ap.parse_args(argv)
     if not args.sid.strip():
         print(json.dumps({"verdict": "error", "stage": "args",
                           "detail": "--sid is empty"}))
         return 2
-    result = release_all(args.agent, args.sid.strip(), dry_run=args.dry_run)
+    result = release_all(args.agent, args.sid.strip(), dry_run=args.dry_run,
+                         standing_only=args.standing_only)
     print(json.dumps(result))
     return EXIT[result["verdict"]]
 

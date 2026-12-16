@@ -12,7 +12,8 @@ for ~6 minutes (split-brain, tempdir tripwire dormant).
 The fix scrubs, inside rt_spawn's spawn subshell only:
   - test markers (PYTEST_*, MOTO_*) + MIND_ALLOW_TMP_OWNCLOUD_PUT
   - every storage/config key the daemon self-resolves from .env.local
-    (_N3_ALLOWED_EXACT minus RUNTIME_DIR)
+    (_N3_ALLOWED_EXACT minus RUNTIME_DIR and the keys the committed settings env
+    block delivers; test_daemon_env_scrub_parity.py pins that completeness)
 while KEEPING RUNTIME_DIR (sanctioned per-test daemon isolation) and the
 path context (WORLD_PATH/META_PATH arrive from the spawning shell by
 design — see _load_env_local docstring).
@@ -20,7 +21,9 @@ design — see _load_env_local docstring).
 The scrubbed list itself lives in core/scripts/_daemon_env_scrub.sh
 (g-115-8604), shared with mind-api-start.sh; this file pins the rt_spawn call
 site against it, and names the file so the impact-scoped tier selects it when
-that list changes (g-115-13327).
+that list changes (g-115-13327). It pins the names it lists, not the whole set:
+completeness against _N3_ALLOWED_EXACT is test_daemon_env_scrub_parity.py's
+(g-115-14103).
 
 Test strategy mirrors test_runtime_staleness_autorestart.py (rb-919): source
 the REAL _runtime.sh, override only the leaf primitives (rt_python_launcher
@@ -150,9 +153,11 @@ def test_test_markers_scrubbed():
 
 
 def test_storage_config_scrubbed():
-    """Every daemon-self-resolved storage key (_N3_ALLOWED_EXACT minus
-    RUNTIME_DIR) is scrubbed so .env.local is the single source of truth —
-    _load_env_local's setdefault would otherwise let the poker's value win."""
+    """The daemon-self-resolved storage keys named below are scrubbed so .env.local
+    is the single source of truth — _load_env_local's setdefault would otherwise
+    let the poker's value win. The names are the ones this test lists; that they
+    cover all of _N3_ALLOWED_EXACT is test_daemon_env_scrub_parity.py's pin
+    (g-115-14103)."""
     captured = _run_spawn(
         'export STORAGE_BACKEND="local"\n'
         'export STORAGE_S3_BUCKET="pytest-fake-bucket"\n'

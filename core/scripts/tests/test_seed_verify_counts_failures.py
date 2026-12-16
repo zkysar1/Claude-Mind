@@ -117,7 +117,12 @@ def _make_dest(tmp_path: Path, *, git: bool = True):
         _git(dest, "init", "-q")
         _git(dest, "config", "user.email", "seed-test@example.invalid")
         _git(dest, "config", "user.name", "seed-test")
-        _commit(dest, "plant")
+        _git(dest, "add", "-A")
+        # the INDEX carries the exec bit: on a core.fileMode=false clone (Windows) the chmod above never reaches it ()
+        for rel in [INCLUDE_RULE, EXEC_PATH, *SAMPLES]:
+            if (dest / rel).is_file() and _source_is_exec(rel):
+                _git(dest, "update-index", "--chmod=+x", rel)
+        _git(dest, "commit", "-q", "-m", "plant")
     manifest = tmp_path / "manifest.yaml"
     manifest.write_text(MANIFEST_YAML, encoding="utf-8")
     return dest, manifest

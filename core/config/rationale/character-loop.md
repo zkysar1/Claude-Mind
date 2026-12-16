@@ -167,7 +167,7 @@ one outstanding Mind aspire: offering the same goal again at once would have the
 supersede the aspire whose proof it waits for, and the engine writes no entry for a superseded goal.
 The hold is 30 minutes, the same pause `failed` takes, a starting value and not a measured one; after it the
 goal is due again and its row says `sent`, so the Mind can look for a late entry, act again, record
-`failed`, or record `done` without proof.
+`failed`, or record `done` without proof, which records a lapse ("Why a lapse is not a close").
 
 **Why the other goals wait too.** At first the hold covered only the goal that was sent, and another
 due goal was still offered at the next call. Two goals that fell due together then went out one right
@@ -228,17 +228,48 @@ only, as `aspirations-release.sh` sends its own: a worker Body's injected `BODY_
 otherwise change how every worker close is observed. On `complete_by` the header changes only what
 the observer records, never whether the close is allowed.
 
-**Why a plain `done` stays possible.** The engine writes no entry for an aspire that was superseded
-or whose time ran out, so a rule that refused every unproven `done` would leave such a goal unclosable.
-After its 30 minutes a plain `done` closes with no proof, and the counter counts it as unproven
-(would block, no table), so the rate is visible instead of hidden. Recording an expired wait as
-`failed` instead is the other reading, and is left open.
+**Why a lapse is not a close.** The engine writes no entry for an aspire that was superseded or whose
+time ran out, so a rule that refused every unproven `done` would leave such a goal stuck. Until
+2026-12-08 a plain `done` after the 30 minutes closed the goal with no proof and the counter counted
+it as unproven. That left the goal's own record saying achieved: a one-shot goal `completed`, a
+recurring goal's `lastAchievedAt` and counts moved on, and every reader of the goal (the selector, a
+report, the next cycle's due time) took the work as done when nothing showed it was. The owner picked
+the other reading (the research note "What closes a Mind goal whose proof never comes", option B):
+such a `done` records the goal not done. A one-shot goal is set `expired`, the store's end for a goal
+that ran out of time, so it leaves the queue without being called achieved. A recurring goal skips this
+cycle: it is deferred one interval and `lastAchievedAt` and its counts stay, so the next cycle comes
+round as usual and only the record of this one is honest. `failed` was not used: it defers 30 minutes
+and offers the goal again, so a goal whose proof never comes would loop, and its record would never
+say it lapsed.
+
+A recurring goal keeps its `body_aspire`, now with `lapsed_at`, so the store shows which send lapsed
+and the picker no longer holds anything for it. The mark is written before the deferral: a record cut
+short between them leaves a goal that is offered again, never a send a second plain `done` would lapse
+twice. A body-log entry that arrives after the lapse proves nothing, as for any goal with no send
+waiting: the cycle was recorded skipped, and the next cycle sends again. A one-shot goal that is no
+longer pending or in progress takes no plain `done` (exit 3): `aspirations-complete-by.sh` marks a
+goal completed whatever closed it, so a second `done` after the lapse would undo it.
+
+A lapse is not a close, so the close counter (`closure-would-block-report.py`), which counts the
+daemon's close observations, never sees one. Lapses are counted from the execution diary
+(`character-record: lapsed, no proof ...`) and from the goals (status `expired` with a `body_aspire`,
+or a `body_aspire` with `lapsed_at`). A lapse count beside the counter's unproven count needs a source
+of its own and is left for later. A plain `done` on a goal with no aspire sent still closes on the
+Mind's word, with no proof; that case is not a lapse and is out of this change's scope.
+
+Two side effects of `expired` come from the store, not from this loop (review, 2026-12-13). Update-goal's
+skip and expire encoding (E9) appends one sensory-buffer observation to the Mind's working memory for
+each one-shot lapse, the store's usual note of a goal that ended unachieved. Its protected-close gate
+refuses `expired` on a goal that carries `protect_class` from any write with no caller session, so
+such a goal cannot lapse (the record answers exit 5) until that field is cleared; the classes it marks
+(production health, promotion gates, money paths and the like) are not a game character's goals. A
+lapse asks for no kept line (`reflect`): nothing was measured, so there is nothing to compare.
 
 **What the engine would make exact.** Two changes in the engine (not made here) would retire the
 stand-ins above. If the aspire carried the queue goal's id and the goal entry returned it, the match
 would be by id, not by phrase and time, and two sends with the same phrase could be told apart. If the
 engine wrote an entry for a goal it superseded or whose time ran out, an unproven goal would have an
-outcome, and the 30-minute wait and the plain `done` after it would have no case left to cover.
+outcome, and the 30-minute wait and the lapse after it would have no case left to cover.
 
 **Why the record's budget grew.** A proven `done` reads the log (45 s), writes the note (75 s) and
 closes (75 s) before its diary line (10 s), 205 s in all, past the 120 s a Bash call gets by default.
@@ -602,7 +633,10 @@ disk would turn the one optional step into a row repeated on every call, with th
 `--first` runs at the start, but a Mind whose turn end was refused is handed the skill again and may
 run it again, and a start stamped there would keep putting the first ask off. `/start` writes
 `agent-state` once a run, a write this loop already depends on, so its time is the run's. Anything
-that wrote it mid-run would only delay an ask.
+that wrote it mid-run moves the run start. That once restarted the clock and emptied the keep state, so what
+the Mind did before the write was never asked about (g-391-214, finding M10). `_learn_state` now carries
+`offered_at` across a moved run start (g-391-218), so the 20 minutes run from the last ask and the acts since
+it still count; the journal record of the old run is dropped, because a new run starts a new one.
 
 **Why two stores.** The reasoning bank is where a later visit finds the line, by tag for the first
 context and by its words for a retrieval. The journal is the record of the day, and the only thing a
@@ -615,7 +649,37 @@ record of its own; whatever counts a Mind's growth by its journal records would 
 **Why a line the bank already holds is not a failure.** A character may learn the same small thing
 twice. The bank refuses the second copy, which is right, and the Mind's line is kept, which is what
 it asked for. Calling that "unknown" would tell the Mind its record is unconfirmed when nothing is
-wrong. A journal entry is written all the same: it did happen again.
+wrong. A journal entry is written all the same: it did happen again. That holds only when the record
+the bank names is the Mind's own kept line, with the same words and the same entry, so the loop reads
+that record before it answers (guard-6981).
+
+**Why any other refusal is told, and the line is not sent past the check.** The bank refuses any line
+whose title is 0.75 or more similar to ANY active record. Until g-391-218 every such refusal read
+"already kept", so a measured line that followed an unmeasured copy of the same words was reported
+kept and never stored, and so was a line that only read like another record (g-391-214, finding M4).
+The daemon would take such a line with `allow_near_dup`, and the loop does not use it: a refusal that
+names a record usually means the lesson or one near it is already there, a writer that resends by
+reflex manufactures duplicates (guard-6981), and duplicates crowd the few lines a recall hands back.
+Which of two near lines is the lesson is a judgment, and it is the Mind's. So the row quotes the
+record, says what the loop could read of it, and leaves two ways on: keep the lesson in other words,
+or leave it. A refusal with no way on would be a wedge (guard-5160). Upgrading the Mind's own
+unmeasured copy in place when the measured line arrives was the other choice; it would change a kept
+line, which nothing in this loop does.
+
+**Why "refused" is a state of its own.** `unknown` says a write may have landed, and its rule is to
+read the store and never resend. A refusal is the opposite fact: the bank answered, and this write
+put nothing in it. Folded into `unknown` it would forbid the one useful next step, saying the lesson
+in other words. Only when the bank cannot be read, so that the Mind's own copy cannot be told from
+another record, is the answer `unknown`, because then it is. A record outside the newest part of the
+bank the loop reads is named as that and not as "not yours": the loop did not read it.
+
+**Why a learn may run once more when the bank has not confirmed it.** A goal's record is never resent,
+because its write may have landed and a second one counts twice. A kept line differs: the bank does
+not write a line it holds twice, and the row then reads "already kept". So after a learn the bank did
+not confirm, one more run can only add what is missing there, and forbidding it loses a lesson to one
+call that timed out (g-391-218, finding M11). The journal has no such check and may show the line
+twice, which is why the row says once, and why a learn whose bank half is kept is not run again for
+the sake of its journal entry.
 
 **Why the environment is read from the body's binding.** The line is worth more with the world it
 came from, and the Mind cannot be relied on to write that down. The vessel writes a binding for every
@@ -645,7 +709,11 @@ as a wake or was found in the body log. An ask in that output needs no extra cal
 
 **Why consolidating waits for idle, once a run.** It must never come before a due goal, and a run
 that asks once pays for one model step. Offered lines are not offered again, so a line the Mind passes
-over fades instead of coming back every run; nothing is deleted.
+over fades instead of coming back every run; nothing is deleted. A line the Mind chose is not one it
+passed over: when its promote does not land, because the tree could not be read or the write did not
+report success, the line comes back off the offered record and a later run offers it again (g-391-218,
+finding M5). The same run does not ask twice, so a tree that stays unreadable costs one step a run and
+never a loop.
 
 **Why only lines that cite their entry, one node each.** A lesson kept for good should be one the
 body measured, which is what the citation says (g-391-71). The step asks the record's `body_entry`
@@ -824,7 +892,10 @@ is in the file (g-391-119, outcome 2), and that what the skill says the verb ans
 the earliest row that can list a call is the next one, and by then the counter has moved on. Reading the call at the row that
 lists it would put the lookup at a decision point it was not made at. So the call is kept with the turn the counter stood on when
 the Mind made it, and the reader reads it there. The verb never takes a turn itself: the counter rises at deliveries and at
-compactions, and a lookup in the middle of a step is neither.
+compactions, and a lookup in the middle of a step is neither. A compaction is counted by the next row and not when the hook
+logs it, so the stamp counts the compactions logged since the last count as that row will: a call made after one is kept at the
+turn the compaction took and not one turn early, where a reader that matches it to the turn of its answer found nothing
+(g-391-189, case X2 of the independent read g-391-188).
 
 **Why the calls leave the file only after the row landed, and why a call has no diary line of its own.** A row the diary refused
 leaves its calls for the next row, so a failed write loses nothing the Mind did, and the audit of every exit of the `called`
@@ -856,6 +927,125 @@ said is searched with, and what comes back is the Mind's own earlier line. What 
 perception's words into its query. The skill says to use its own words, and the words are kept as typed in the row, which is the
 same limit the kept line has (`.claude/rules/perception-reaction.md` rules 5 and 7). A test stages a whisper with sentinel words
 and shows that none reaches the answer, the state or any file the verb writes.
+
+## Why the recall reads the Mind's whole knowledge
+
+The recall step and the Mind's own verb searched two stores: the lines the Mind kept and the lessons it kept for good. A
+Mind's world holds more than those: the nodes of its tree, its guardrails and its conventions, and a fit in any of them is
+as much something the Mind knows as a kept line is. A recall that never looks there leaves the Mind to meet them by chance.
+g-391-125 asked for a bounded, relevance-ranked lookup over all three, used by the verb of g-391-119 and, behind the push
+switch, by the pushed recall.
+
+**Why all three are searched: what a game-character Mind's world carries (outcome 1 of g-391-125).** The bare seed
+(`init-world.sh` run into an empty directory) carries none of them: no guardrail, no convention, no reasoning-bank row, and
+a tree of one root and four empty first-level nodes. A Mind is not born from the bare seed. Its birth recipe, which lives
+with the vessel's provisioning outside this repository, plants one read-side guardrail (a mind perceives its environment and
+does not read it) and copies the two character hook-slot conventions into its conventions directory; the knowledge packs and
+the Mind's own note scripts add tree nodes, guardrails and lessons from then on. The continuity census of a demo character
+and of its control reads one guardrail and four tree nodes at every reading. So the world carries guardrails and conventions
+from birth, in small numbers, and no part of the build is "not applicable". The paths, the counts and the readings are in
+the g-391-125 closure narrative.
+
+**Why not `retrieve.sh` or the daemon's retrieval endpoint, which the goal's text names as the thing to reuse.** The call
+was measured before the choice was made. `retrieve.sh --category "<five words>" --depth shallow --read-only` took 3.63 s
+wall on a warm daemon and printed 9,223 bytes for words that fit nothing in the world it ran against. A row is handed out at every goal and every wake,
+and the proof reports what a row costs (`bytes_added`) and what a Mind-called recall costs per call (g-391-124, g-391-119):
+3.6 s on each would be a cost the push adds to the thing being measured, and a
+nine-kilobyte answer does not fit a field capped at three lines of 200 characters. The loop's contract for the recall is
+plain code, no model call and no daemon call, with one scorer for the push and the verb (rb-512, guard-2676). So the build
+reads the Mind's own stores directly, as the loop already reads its kept lines and its tree, and every source goes through
+`_recall_fit`. That departs from the goal's "reuse" and is logged on the decisions board.
+
+**Why one pool, one scorer and one cap, and what that costs.** A kept line, a lesson, a tree node, a guardrail and a
+convention compete in the one pool of `_recall_fit`, under its one scorer (the count of shared tokens, ties newest first)
+and its one cap (`RECALL_MAX_LINES` lines of at most `LEARN_MAX_CHARS` characters). So a row grows by no more than it grew
+by before, the best three fits show whatever their kind, and the row and the verb read the same candidates (`_wider`),
+because a parity claim is about the input and not only the matcher (rb-11405). Two scorers would rank on two scales, and a
+slot kept for each kind would show a guardrail that shares one word while a kept line that shares four sits below the cap.
+The price is displacement: a wider entry can take the place of a kept line, so a world that holds a better fit shows fewer
+of the Mind's own lines. The displaced line is still in the store, and the verb finds it when the Mind's words fit it. A
+text two sources hold shows once, as the kept line, because the kept line carries the world and the id the proof reads.
+
+**Why an entry is scored on what the row shows, and why the floor is one word.** A guardrail's rule can run to hundreds of
+characters (the planted one is 782). Scored whole, it would win a place on a word the row then cuts off at 200 characters,
+and the Mind would be handed a line that does not show why it fits. The text is collapsed and cut before it is scored, so a
+place is won by words the Mind can read. The floor stays what it was for kept lines, one shared token: a floor of two would
+also drop a guardrail that fits a two-word title.
+
+**Why a convention reads as its first heading and first paragraph, and a node as its summary.** The top of a convention says
+what it is for and the rest is procedure, so its first `CONVENTION_HEAD_BYTES` bytes, of at most `WIDER_MAX_FILES` files,
+bound the read and carry what a fit should rest on. The paragraph and not the first line, because the real conventions are
+hard-wrapped and a line is half a sentence (read on the two character templates a Mind's birth recipe installs). A tree node
+carries a one-line `summary` by its schema, which is what the tree's own index shows.
+
+**Why the routing nodes and the lessons branch are left out of the tree read.** The root and the first-level nodes of a tree
+say only what their branch is for (in a new Mind each reads that it is empty and will grow), so each would fit any goal that
+shares one of its generic words, and none is knowledge. `TREE_MIN_DEPTH` is 2, the first depth that holds knowledge; a node
+with no `depth` is read. The lessons are searched already, as lessons, with the reasoning-bank id of a promoted one: read
+again as nodes they would show twice under two ids.
+
+**Why the ids go in `pushed` and `hit_ids` and not in `store_has`.** The row records what its `recall` field carried, in
+order, by the id each entry came with: a reasoning-bank id, a guardrail's id, a node's key or a conventions file's name.
+`store_has` stays the lessons the store holds, read whether or not the push is on, because the storage check asks whether
+the lesson was there to be shown, and a list of every guardrail and convention at every row would make the row as large as
+the world. Two limits follow, and they are stated here and not fixed. A node outside the lessons is named by its bare key,
+so one whose key equals a lesson's id (a lesson's key starts with `lesson-` and its id is the key without it) would read as
+that lesson in `pushed`; the proof's reader then counts the point SHOWN, which takes it out of the organic count and adds
+nothing to it. And a reader that counts rows by a non-empty `pushed` (`recall-row-reader.py`: "rows at which the loop put at
+least one lesson in front of the Mind") now also counts a row whose only entries are wider ones; intersecting `pushed` with
+`store_has` tells them apart. That reader is the world's and outside this change; the item is relayed for filing.
+
+**Why the proof's classification is unchanged.** The pre-registration classifies the channel and not the kind of entry: the
+goal and wake `recall` field that the loop attaches is SHOWN, and a recall the Mind itself calls is the SELF-RECALLED rung,
+never pooled (tree nodes `one-body-continuity-proof-use-prereg-v4` and `-v5`, section B). The wider entries ride the same
+field and the same verb, so what the push surfaces from the tree, the guardrails and the conventions is SHOWN as a lesson
+is, and what the Mind finds there with its own words is SELF-RECALLED. Nothing in the pre-registration changes, and the ids
+tell a reader which entry it was.
+
+**Why the reads are bounded, and what an empty answer says.** A row cannot wait on an unbounded world (the bounded-scripts
+section below), so the guardrails are read from the newest `STORE_TAIL_BYTES` of the file as the reasoning bank is, a
+convention from its first `CONVENTION_HEAD_BYTES`, and the directory from its first `WIDER_MAX_FILES` names. A capped read
+must not pass for the whole (rb-101336), so the convention says the bounds out loud: no fit means no fit in what was read.
+
+**Why each store is read on its own.** A guardrails file that cannot be read must not cost the Mind its kept lines, its
+lessons or its conventions: recall never stops the loop. Each store has its own `try`, the loop names the one that failed on
+stderr in words of its own (the exception's type and message, as it does for the bank and the tree) and goes on, and tests plant the fault in
+the guardrails, in the conventions and in the tree and still find the others.
+
+**What the build claims and what it does not.** The scorer is lexical. A token search is keyed on the words it is given and
+has a recall ceiling (guard-4981), and a positive control whose query shares a token with its target proves only the lexical
+channel (guard-6079). So what the build shows is narrow: when the Mind's words and an entry's words overlap, the entry is
+found, ranked with the Mind's own lines and held inside the cap, and an entry that shares no word with the goal is absent
+(the tests plant both). Whether a shown entry changes what the Mind does is the proof's question (asp-391), and not this
+build's.
+
+**What it costs, measured (2026-12-12).** On a world made as the birth recipe makes one (one guardrail with the planted
+782-character rule, the two character conventions, a small tree with three lessons and six more nodes, and twelve kept
+lines), medians of 200 calls in one process, before and after this change:
+
+| Call | Before | After | Bytes before -> after |
+|---|---|---|---|
+| verb, "environment perceive world" | 8.28 ms | 8.96 ms | answer 15 -> 298 |
+| verb, "pump glade sluice frost" | 9.49 ms | 11.00 ms | answer 409 -> 475 |
+| verb, "goal execution step context" | 10.93 ms | 11.94 ms | answer 15 -> 604 |
+| goal row, "Find out what is in my environment" | 7.35 ms | 7.92 ms | row +0 -> +297 |
+| goal row, "Water the glade pump before the next leg" | 7.38 ms | 7.49 ms | row +394 -> +460 |
+| goal row, "Plan the next goal execution step" | 7.22 ms | 7.50 ms | row +0 -> +603 |
+
+In a fresh process, which is what a Bash call to `character-recall.sh` is, the median of 15 calls was 83.1 and 83.3 ms
+before and 83.9 and 83.5 ms after for two sets of words: the interpreter and its imports are the call, and the difference
+sits inside the spread (82 to 87 ms). The answers were 15 and 307 bytes before and 298 and 491 after. The worst case is the
+world this repository's own agents keep (2,985 tree nodes, a 3.7 MB tree file, 356 guardrails, 149 conventions), read in
+place and never written: a verb call took 4.42 to 4.53 s before and 4.48 to 4.58 s after (two calls each), because parsing
+the tree is 4.39 s of it and the lessons already paid that. The three wider stores added 29.5 ms after the parse, for 3,485
+candidates, and a goal row grew by at most 928 bytes, which is the cap of three lines.
+
+The same readings show what a world that large does to precision. The three goal titles each drew three wider entries, at a
+score of 2 or 3, where the old recall drew none; the words they shared were as generic as `environment`, `goal`, `step`,
+`plan`, `before` and `next`, and the digit groups of the goal's own id (`001`, `01`), which the scorer has always counted as
+tokens. So at that size the push is noisy, because the floor is one shared word. A Mind's world is a few entries today. If
+it grows toward that size, a floor or a weight by how rare a word is belongs in the one scorer all the sources share, and
+not in a rule per kind; the item is relayed for filing.
 
 ## Why every script the loop runs is bounded, with files and not pipes
 

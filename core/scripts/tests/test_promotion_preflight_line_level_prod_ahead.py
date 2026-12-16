@@ -154,10 +154,10 @@ def test_ambiguous_lane_no_git_blocks_without_strict(tmp_path):
         p = base / REL
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(body)
-    d = _json(src, tgt)          # NOTE: no --strict
+    d = _json(src, tgt, "--allow-non-git")          # NOTE: no --strict
     assert REL in d["ambiguous_core"], d["ambiguous_core"]
     assert REL in d["line_level_prod_ahead"], d["line_level_prod_ahead"]
-    assert _run(src, tgt).returncode == 2
+    assert _run(src, tgt, "--allow-non-git").returncode == 2
 
 
 def test_modified_line_is_not_prod_ahead_exit_0(tmp_path):

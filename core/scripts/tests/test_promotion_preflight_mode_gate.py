@@ -34,8 +34,8 @@ def _run(src: Path, tgt: Path, *extra: str) -> subprocess.CompletedProcess:
     )
 
 
-def _json(src: Path, tgt: Path) -> tuple[int, dict]:
-    p = _run(src, tgt, "--json")
+def _json(src: Path, tgt: Path, *extra: str) -> tuple[int, dict]:
+    p = _run(src, tgt, "--json", *extra)
     return p.returncode, json.loads(p.stdout)
 
 
@@ -201,11 +201,11 @@ def test_no_git_no_exec_bits_reports_unavailable_not_clean(tmp_path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(HOOK_BODY)
 
-    rc, d = _json(src, tgt)
+    rc, d = _json(src, tgt, "--allow-non-git")
     assert d["mode_bits_visible"] is False
     assert d["mode_differing"] == [] and d["mode_strip_risk"] == []
     assert rc == 0
-    assert "UNAVAILABLE" in _run(src, tgt).stdout
+    assert "UNAVAILABLE" in _run(src, tgt, "--allow-non-git").stdout
 
 
 # ── The surface the incident actually escaped through ──────────────────────

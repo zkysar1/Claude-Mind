@@ -30,8 +30,9 @@ guard-2306, guard-3461) stays the report's judgement over the bullets in Phase 2
 
 Usage:
   py -3 core/scripts/outcome_source_delta.py --now <outcome-metrics.yaml> [--prior <last-outcome-snapshot.yaml>]
-Prints one JSON object and exits 0. A file that cannot be read, or a malformed `field_roles`, exits 2 with the reason
-on stderr and prints no JSON: an unread file must never look like a flat delta.
+Prints one JSON object and exits 0. A file that cannot be read, a malformed `field_roles`, or a source whose value is
+not a mapping of fields exits 2 with the reason on stderr and prints no JSON: an unread file must never look like a flat
+delta.
 """
 from __future__ import annotations
 
@@ -105,6 +106,10 @@ def compute_outcome_delta(prior_doc: dict, now_doc: dict) -> dict:
     prior_src, now_src = prior_doc.get("sources") or {}, now_doc.get("sources") or {}
     if not isinstance(prior_src, dict) or not isinstance(now_src, dict):
         raise ValueError("sources must be a mapping of source name -> fields")
+    for side, src in (("prior", prior_src), ("live", now_src)):
+        for name, fields in src.items():
+            if fields is not None and not isinstance(fields, dict):  # None is a source left empty: not measured
+                raise ValueError(f"sources.{name} ({side} file) must be a mapping of field -> value, got {fields!r}")
     sources = {name: compute_source_delta(prior_src.get(name), now_src.get(name), roles.get(name))
                for name in dict.fromkeys([*now_src, *prior_src])}
     notes = []

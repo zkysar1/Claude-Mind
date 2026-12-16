@@ -48,6 +48,19 @@ sys.path.insert(0, str(CORE_SCRIPTS))
 import _rt  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _a_port_is_always_found(monkeypatch):
+    """These tests pin the except clauses, which run only after a port is found.
+
+    Without this, rt_call raises "daemon not reachable" before urlopen whenever no
+    daemon.port file is found (a clean worktree, a box with no daemon, or RT_DIR
+    naming a runtime dir that has none), and three of these tests fail. That
+    happened in the 2026-12-16 full-suite run. Port 1 is never contacted: every
+    test replaces urlopen first.
+    """
+    monkeypatch.setattr(_rt, "_port", lambda: "1")
+
+
 def _force_urlopen(monkeypatch, exc):
     """Make the urlopen inside rt_call raise `exc`."""
 

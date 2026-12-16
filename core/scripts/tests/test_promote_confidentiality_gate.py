@@ -207,16 +207,69 @@ def _plant_exits(rc: int):
 
 
 @requires_git
-@pytest.mark.parametrize("plant_rc,want_rc", [(12, 12), (13, 13), (7, 1)], ids=["blocked", "no-verdict", "other"])
+@pytest.mark.parametrize("plant_rc,want_rc", [(12, 12), (13, 13), (14, 14), (15, 15), (7, 1)],
+                         ids=["blocked", "no-verdict", "purity-blocked", "purity-no-verdict", "other"])
 def test_plant_refusal_codes_are_not_collapsed_into_a_generic_failure(tmp_path, plant_rc, want_rc):
     r, cap, bare, _tgt = _run(tmp_path, "--auto-merge", mutate_src=_plant_exits(plant_rc))
     out = r.stdout + r.stderr
     assert r.returncode == want_rc, f"plant exit {plant_rc} -> expected {want_rc}, got {r.returncode}\n{out[-3000:]}"
     if want_rc in (12, 13):
         assert "stopped by the confidentiality scan" in out
+    elif want_rc in (14, 15):
+        assert "stopped by the domain purity gate" in out
     else:
         assert "seed plant failed" in out
     _nothing_left_the_machine(cap, bare, out)
+
+
+# ---------------------------------------------------------------- the purity gate's baseline under --pr
+def _plant_records_its_args(src: Path) -> None:
+    """A plant that writes the arguments promote passed it, one per line, then refuses as the
+    purity gate would, so the run stops there."""
+    (_scripts(src) / "seed-transplant.sh").write_text(
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$TMPDIR/plant-args.txt"\nexit 14\n', encoding="utf-8")
+
+
+def _purity_baseline_passed(tmp_path: Path) -> str:
+    args = (tmp_path / "tmpdir" / "plant-args.txt").read_text(encoding="utf-8").splitlines()
+    assert "--purity-baseline" in args, f"promote --pr passed the plant no purity baseline: {args}"
+    return args[args.index("--purity-baseline") + 1]
+
+
+def _dated_commit(repo: Path, parent: str, message: str) -> str:
+    """A commit with parent's tree, dated like the target's init commit (the version/direction
+    classification must still see the source as newer)."""
+    env = {**os.environ, "GIT_AUTHOR_DATE": "2020-01-02T00:00:00+0000",
+           "GIT_COMMITTER_DATE": "2020-01-02T00:00:00+0000"}
+    r = subprocess.run([_GIT, "-C", str(repo), "commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", message],
+                       capture_output=True, text=True, check=True, env=env)
+    return r.stdout.strip()
+
+
+@requires_git
+def test_a_new_pr_branch_is_held_to_the_target_head(tmp_path):
+    r, _cap, _bare, tgt = _run(tmp_path, mutate_src=_plant_records_its_args)
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert _purity_baseline_passed(tmp_path) == _git(tgt, "rev-parse", "main").stdout.strip()
+
+
+@requires_git
+def test_a_reused_pr_branch_is_held_to_its_fork_point_not_its_tip(tmp_path):
+    """A commit that reached the branch without a plant must count as the next plant's growth,
+    and main moving on must not move the baseline: the fork point is neither tip."""
+    src = _setup_promote_source(tmp_path, "1.0.0")
+    _plant_records_its_args(src)
+    _recommit(src)
+    world = _mk_world(tmp_path, "frontier")
+    tgt, _bare = _mk_target_with_remote(tmp_path, "0.0.1")
+    fork = _git(tgt, "rev-parse", "main").stdout.strip()
+    _git(tgt, "update-ref", f"refs/heads/{BRANCH}", _dated_commit(tgt, fork, "a commit no plant made"))
+    _git(tgt, "update-ref", "refs/heads/main", _dated_commit(tgt, fork, "main moved on"))
+    _git(tgt, "push", "-q", "origin", "main")
+    shim, cap = _mk_gh_dispatch_shim(tmp_path)
+    r = _run_promote_pr(src, tgt, world, shim_dir=shim, gh_capture=cap)
+    assert r.returncode == 14, r.stdout + r.stderr
+    assert _purity_baseline_passed(tmp_path) == fork
 
 
 # ---------------------------------------------------------------- the merge decision defends itself

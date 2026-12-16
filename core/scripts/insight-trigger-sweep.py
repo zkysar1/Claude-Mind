@@ -1267,6 +1267,9 @@ def _emit_out_of_window_digest(target, triggers, already_noticed=frozenset()):
 
 
 _CONVERTED_ID_RE = re.compile(r'"(?:insight_trigger|board_post|review_request):([^"]+)"')
+# : a digest folded into an open goal leaves no goal of its own, so the goal it folded into carries
+# the converted-id record: the marker goal-field-append writes beside the occurrence note.
+_FOLDED_ID_RE = re.compile(r'\[appended:digest-fold-([^\]\s"\\]+)\]')
 # A conversion this sweep made, as the daemon audits its --override-all in
 # world/override-bypass-ledger.jsonl after the goal is written: the one trace left of
 # a goal evicted before eviction kept origin_signal ().
@@ -1281,6 +1284,8 @@ def load_converted_ids():
       - insight_trigger:<msg_id> — this sweeper's convention
       - board_post:<msg_id> — existing insight-trigger-gate.py convention
       - review_request:<msg_id> — board_triage's label for a review-request post (P4)
+      - [appended:digest-fold-<msg_id>] — a digest the duplication gate folded into an open goal, in the
+        goal's live progress_note or in the rotation archive that note's oldest blocks were moved to
     Dual recognition keeps the two routing mechanisms from filing duplicates
     if/when insight-trigger-gate.py gets fully wired into precheck.
 
@@ -1310,6 +1315,20 @@ def load_converted_ids():
             for line in f:
                 for m in pattern.finditer(line):
                     ids.add(m.group(1))
+                if "[appended:digest-fold-" in line:
+                    for m in _FOLDED_ID_RE.finditer(line):
+                        ids.add(m.group(1))
+    # goal-field-append rotates an oversize progress_note: its oldest blocks, fold markers included, move to this
+    # sink (rotate_oversize, _sink_path). A marker that left the live field is still the record that its digest was
+    # folded, so the sink is read too, or the sweep offers that digest again (foxtrot's note 4, ).
+    sink = WORLD_ASPS.parent / "audit-reports" / "goal-note-archive"
+    if sink.is_dir():
+        for archived in sorted(sink.glob("*.progress_note.md")):
+            try:
+                text = archived.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            ids.update(m.group(1) for m in _FOLDED_ID_RE.finditer(text))
     return ids
 
 
@@ -1498,6 +1517,26 @@ def _build_goal_payload(trigger):
     return payload
 
 
+def _fold_detector_repeat(refusal_text):
+    """The duplication gate refused this filing because an open goal already carries every subject it names
+    (its detector_repeat check, g-353-13709). The finding has an owner (guard-4986): append the occurrence note
+    there and answer as a filed trigger (rc 0, `folded_into`), so load_converted_ids retires the post. A note
+    that could not be appended answers rc 1, so the next run tries again. None for any other refusal."""
+    try:
+        from gates import detector_repeat as _dr
+        rep = _dr.extract_repeat(refusal_text)
+        if rep is None:
+            return None
+        ok, detail = _dr.fold(rep)
+    except Exception:  # noqa: BLE001 - a fold problem leaves the original refusal shape intact
+        return None
+    if ok:
+        return {"would_file": False, "rc": 0, "stdout": f"folded into {rep['survivor']}",
+                "stderr": "", "folded_into": rep["survivor"]}
+    return {"would_file": False, "rc": 1, "stdout": "",
+            "stderr": f"detector repeat of {rep['survivor']}; note not appended: {detail}"[:500]}
+
+
 def file_goal(trigger, *, dry_run=False):
     payload = _build_goal_payload(trigger)
     if dry_run:
@@ -1540,6 +1579,9 @@ def file_goal(trigger, *, dry_run=False):
         }
     except _rt.RtError as e:
         err_text = (e.body or str(e)).strip()
+        folded = _fold_detector_repeat(err_text)
+        if folded is not None:
+            return folded
         return {
             "would_file": False,
             "rc": getattr(e, "status", None) or 1,

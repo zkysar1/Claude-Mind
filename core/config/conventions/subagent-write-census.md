@@ -36,6 +36,10 @@ if [ -f "$CORE_ROOT/scripts/subagent-write-guard.sh" ] \
 | guardrails-add.sh | lessons (guardrails) |
 | guardrails-update-field.sh | lessons (guardrails) |
 
+Five writers got the same guard block after this census was measured:
+`aspirations-file-goalset.sh`, `goal-deferred-outcome-append.sh`, `goal-precondition-set.sh`,
+`tree-add-child-node.sh` and `category-registry.sh` (the category registry, g-395-02).
+
 The agent-side twins `agent-aspirations-add-goal.sh` and
 `agent-aspirations-update-goal.sh` are covered: they `exec bash` their world
 siblings with `--source agent`, so the guard fires at the sibling's entry.

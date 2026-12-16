@@ -176,6 +176,54 @@ def prune(data: dict, ttl_days: float, now: dt.datetime | None = None):
     return kept, expired
 
 
+CARRIER_PREFIX = "body-heartbeat-"
+
+
+def publish_via_daemon(carrier: Path, agent: str | None = None,
+                       sid: str | None = None) -> tuple[bool, str]:
+    """Publish ONE carrier through the daemon: (delivered, why-not). Never raises.
+
+    THE ROUTE A CARRIER DELIVERY FALLS BACK TO WHEN THE BACKEND WRITE IS REFUSED
+    (g-378-18648). The carrier sits in the agent dir and that write is
+    claim-fenced, so on every box that does not hold the agent's runner claim --
+    every worker box -- it is refused `no_claim`, every time. heartbeat-tick.sh
+    publishes the same carrier through this endpoint on each tick (g-375-40).
+    The endpoint admits exactly the carrier its X-Mind-Agent and X-Mind-Sid
+    headers name; both default to what the carrier's own path says
+    (agents/<agent>/session/body-heartbeat-<sid>.json).
+
+    Delivery is read as heartbeat-tick reads it: pushed or in_sync with no
+    errors, never a bare 200 (guard-5663), or a local-backend daemon, whose
+    files are the store. Two callers share this one reading so it cannot drift:
+    body-manifest's `_push_carrier` and `retry_one` below, which reads the
+    destination before it pushes (guard-3849). `orphan_carrier_repair.repair_one`
+    does NOT use it, on purpose: it picks carriers off local disk by age, and on
+    a worker box a carrier there can be a stale cached copy of a live peer
+    Body's, so its refusal stays fail-closed (guard-1562). A wedged daemon holds
+    the call for the client's RT_CURL_TIMEOUT (30 s by default).
+    """
+    name = carrier.name
+    if not (name.startswith(CARRIER_PREFIX) and name.endswith(".json")):
+        return False, "not a carrier file name"
+    try:
+        import _rt  # noqa: PLC0415
+        reply = json.loads(_rt.rt_call(
+            "POST", "/v1/admin/owncloud-sync-file",
+            query={"path": str(carrier)},
+            headers={"X-Mind-Agent": agent or carrier.parent.parent.name,
+                     "X-Mind-Sid": sid or name[len(CARRIER_PREFIX):-len(".json")]}))
+        if str(reply.get("reason") or "").startswith("non-own-cloud backend"):
+            return True, ""
+        pushed, in_sync, errors = (int(reply.get(k) or 0)
+                                   for k in ("pushed", "in_sync", "errors"))
+    except Exception as exc:  # noqa: BLE001 -- transport must never raise here
+        return False, f"{type(exc).__name__}: {exc}"
+    if errors == 0 and (pushed >= 1 or in_sync >= 1):
+        return True, ""
+    return False, (f"pushed={pushed} in_sync={in_sync} errors={errors} reason="
+                   f"{reply.get('reason') or reply.get('error') or 'none given'}")
+
+
 def retry_one(agent: str, sid: str, entry: dict, state_dir: Path,
               *, apply: bool = False) -> dict:
     """Re-deliver ONE carrier whose push was refused. Destination-checked.
@@ -190,8 +238,9 @@ def retry_one(agent: str, sid: str, entry: dict, state_dir: Path,
                             repair did not create. Refuse and drop.
       already-delivered  -- the authoritative copy already reads the repaired
                             state. The gap closed itself; nothing to do.
-      delivered          -- pushed and read back.
-      still-refused      -- the transport refused again. KEEP the breadcrumb.
+      delivered          -- delivered: by the backend write, or, when that is
+                            refused, through the daemon (`publish_via_daemon`).
+      still-refused      -- both refused again. KEEP the breadcrumb.
     """
     carrier = state_dir / f"body-heartbeat-{sid}.json"
     try:
@@ -235,11 +284,19 @@ def retry_one(agent: str, sid: str, entry: dict, state_dir: Path,
 
     try:
         backend.write_bytes(carrier, carrier.read_bytes())
+        via = "backend"
     except Exception as exc:  # noqa: BLE001 -- transport must not raise here
-        return {"sid": sid, "agent": agent, "verdict": "still-refused",
-                "retire": False, "push_error": f"{type(exc).__name__}: {exc}"}
+        refused = f"{type(exc).__name__}: {exc}"
+        # A worker box holds no runner claim, so the write above is refused
+        # there every time: publish through the daemon ().
+        delivered, why = publish_via_daemon(carrier, agent, sid)
+        if not delivered:
+            return {"sid": sid, "agent": agent, "verdict": "still-refused",
+                    "retire": False, "push_error": refused, "daemon_error": why}
+        via = "daemon"
     return {"sid": sid, "agent": agent, "verdict": "delivered", "retire": True,
-            "body_state": local.get("body_state"), "ts_preserved": True}
+            "body_state": local.get("body_state"), "ts_preserved": True,
+            "via": via}
 
 
 def retry_pending(agent: str, *, apply: bool = False,

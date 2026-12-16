@@ -8,7 +8,7 @@ Covers, against fixture worlds under tmp_path (no live world, no daemon):
     to required_level, and when outcome_alignment is disabled
   * the close gate predicate (gates/outcome_proof.py): refuses the proving lane
     while the outcome is open, allows it with the override and audits it
-  * outcome-ledger.py status (ORPHANED, PREMATURE), why, validate
+  * outcome-ledger.py status (ORPHANED, NO SUCCESSOR, PREMATURE), why, validate
   * the wiring: every aspiration-completion path calls the one predicate
 The HTTP lane of the close gate is mind_api/tests/test_outcome_proof_close_daemon.py.
 Run: STORAGE_BACKEND=local py -3 -m pytest core/scripts/tests/test_outcome_ledger.py -q
@@ -21,7 +21,7 @@ import importlib
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -434,6 +434,32 @@ def test_the_cli_status_write_is_refused_while_open(monkeypatch, tmp_path):
     assert live.read_bytes() == before
 
 
+def test_the_cli_status_write_checks_the_queue_it_writes(monkeypatch, tmp_path):
+    # --source agent points LIVE_PATH at the agent's own queue, so the CLI close
+    # gate must evaluate the agent queue, not a hard-coded "world" (finding
+    # 2026-12-09, "the outcome-ledger queue fix missed two readers", item 1).
+    world = tmp_path / "world"
+    world.mkdir()
+    live = tmp_path / "agent" / "aspirations.jsonl"
+    monkeypatch.setattr(aspirations, "LIVE_PATH", live)
+    monkeypatch.setattr(aspirations, "WORLD_DIR", world)
+    monkeypatch.setattr(aspirations, "META_DIR", tmp_path)
+    # An agent-queue lane gates the agent's own asp-901: the close is refused.
+    _write_ledger(world, _ledger(queue="agent"))
+    _write_queue(live, [{"id": "asp-901", "status": "active", "goals": []}])
+    before = live.read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        aspirations.cmd_update_asp_field(argparse.Namespace(
+            source="agent", asp_id="asp-901", field="status", value="completed"))
+    assert exc.value.code == 1
+    assert live.read_bytes() == before
+    # A world lane with the same bare id does not gate the agent queue's close.
+    _write_ledger(world, _ledger())
+    aspirations.cmd_update_asp_field(argparse.Namespace(
+        source="agent", asp_id="asp-901", field="status", value="completed"))
+    assert json.loads(live.read_text(encoding="utf-8"))["status"] == "completed"
+
+
 def test_every_completion_path_calls_the_one_predicate():
     src = (REPO_ROOT / "mind_api" / "src" / "endpoints" / "aspirations_write.py").read_text(
         encoding="utf-8")
@@ -641,3 +667,106 @@ def test_validate_cli_exit_codes(tmp_path, monkeypatch, capsys):
     (world / "knowledge" / "outcomes.yaml").unlink()
     assert olcli.main(["--world-dir", str(world), "validate"]) == 0
     assert "inert" in capsys.readouterr().out
+
+
+# ── : NO SUCCESSOR, an attempt fell short and nothing aims to raise it ─
+
+def _short_entry(day=date(2026, 12, 3), ref="g-901-07", level="instructed"):
+    return {"date": day, "ref": ref, "level": level, "note": "fell short"}
+
+
+def _successor(gid="g-901-09", status="pending", filed="2026-12-04T09:00:00", serves="oc-001"):
+    return _goal(gid, status=status, created_at=filed, serves_outcome=serves)
+
+
+def _row(evidence, lane=(), other=(), **ledger):
+    """The census row for oc-001: `lane` goals sit in its proving aspiration
+    asp-901, `other` goals in an aspiration it does not list."""
+    oc = ol.normalize(_ledger(evidence=evidence, **ledger)["outcomes"][0])
+    (row,) = ol.census([oc], [{"id": "asp-901", "goals": list(lane)},
+                              {"id": "asp-903", "goals": list(other)}], now=NOW)
+    return row
+
+
+def _status_with(tmp_path, capsys, goal):
+    """The printed status of a world whose newest evidence fell short and whose
+    proving lane holds one goal."""
+    world = tmp_path / "world"
+    world.mkdir()
+    _write_ledger(world, _ledger(evidence=[_short_entry()]))
+    _write_queue(world / "aspirations.jsonl",
+                 [{"id": "asp-901", "status": "active", "goals": [goal]}])
+    assert olcli.main(["--world-dir", str(world), "status"]) == 0
+    return capsys.readouterr().out.splitlines()
+
+
+def test_status_prints_no_successor_beside_a_lane_busy_with_other_work(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(olcli, "default_agent_dirs", lambda: [])
+    out = _status_with(tmp_path, capsys, _goal("g-901-08", created_at="2026-12-04T09:00:00"))
+    assert "  proven_by: asp-901 live=1" in out
+    assert not any("ORPHANED" in line for line in out)
+    assert ("  NO SUCCESSOR: newest evidence g-901-07 (2026-12-03) reads instructed, below "
+            "organic, and no live proving-lane goal filed since carries serves_outcome: oc-001"
+            ) in out
+
+
+def test_status_prints_no_such_line_when_a_linked_goal_was_filed_since(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(olcli, "default_agent_dirs", lambda: [])
+    out = _status_with(tmp_path, capsys, _successor())
+    assert "  proven_by: asp-901 live=1" in out
+    assert not any("NO SUCCESSOR" in line for line in out)
+
+
+@pytest.mark.parametrize("lane, other", [
+    pytest.param([_goal("g-901-08", created_at="2026-12-04T09:00:00")], [], id="no-link"),
+    pytest.param([_successor(serves="oc-002")], [], id="names-another-outcome"),
+    pytest.param([_successor(status="completed")], [], id="already-closed"),
+    pytest.param([_successor(filed="2026-12-02T23:59:59")], [], id="filed-before-the-entry"),
+    pytest.param([_goal("g-901-09", serves_outcome="oc-001")], [], id="no-filing-time"),
+    pytest.param([], [_successor()], id="outside-the-proving-lanes"),
+])
+def test_a_goal_that_is_not_a_successor_leaves_the_line_up(lane, other):
+    assert _row([_short_entry()], lane, other)["no_successor"] == {
+        "ref": "g-901-07", "date": "2026-12-03", "level": "instructed"}
+
+
+@pytest.mark.parametrize("goal", [
+    pytest.param(_successor(), id="pending"),
+    pytest.param(_successor(status="in-progress"), id="in-progress"),
+    pytest.param(_successor(filed="2026-12-03T00:00:00"), id="filed-the-day-of-the-entry"),
+])
+def test_a_successor_clears_the_line(goal):
+    assert _row([_short_entry()], [goal])["no_successor"] is None
+
+
+def test_the_newest_evidence_entry_decides():
+    short = _short_entry()
+    met = _short_entry(day=date(2026, 12, 4), ref="g-901-10", level="organic")
+    # A newer entry at the required level: nothing to chase, in either list order.
+    assert _row([short, met])["no_successor"] is None
+    assert _row([met, short])["no_successor"] is None
+    # A newer short entry brings the line back, and so does a later-listed one on
+    # the same date.
+    later = _short_entry(day=date(2026, 12, 5), ref="g-901-11")
+    assert _row([later, met])["no_successor"]["ref"] == "g-901-11"
+    tie = _short_entry(day=met["date"], ref="g-901-12")
+    assert _row([met, tie])["no_successor"]["ref"] == "g-901-12"
+
+
+def test_a_proven_outcome_and_one_with_no_evidence_get_no_line():
+    assert _row([_short_entry()], level="organic")["no_successor"] is None
+    assert _row([])["no_successor"] is None
+    assert _row([_short_entry()])["no_successor"]   # control: same entry, open outcome
+
+
+def test_a_zoned_evidence_time_compares_with_naive_goal_times():
+    at_noon = [_short_entry(day=datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc))]
+    assert _row(at_noon, [_successor(filed="2026-12-03T13:00:00")])["no_successor"] is None
+    assert _row(at_noon, [_successor(filed="2026-12-03T11:00:00")])["no_successor"]
+
+
+def test_the_link_field_is_one_the_goal_store_accepts():
+    import _goal_fields
+    assert _goal_fields.is_known(ol.LINK_FIELD)

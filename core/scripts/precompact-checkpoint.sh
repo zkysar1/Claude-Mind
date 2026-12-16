@@ -13,6 +13,8 @@
 # degraded-restore path. Bravo's 2026-05-05 hung-autocompact incident traced
 # back to this silent-since-creation failure. Fix mirrors postcompact-restore.sh:
 # resolve agent from stdin SID, export MIND_AGENT, then exec the python script.
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count PreCompact precompact-checkpoint; } 2>/dev/null || true
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 source "$CORE_ROOT/scripts/_platform.sh"

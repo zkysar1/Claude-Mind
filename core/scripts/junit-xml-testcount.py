@@ -6,8 +6,9 @@ zero tests executed is a FAILED measurement, not a pass" -- which was mandated
 but hand-rolled every time (gap-050, encountered twice by two different agents,
 each tripping a DIFFERENT silent trap).
 
-THE THREE TRAPS THIS EXISTS TO CLOSE. Each is silent, and each points the WRONG
-WAY -- they manufacture a false alarm or a false all-clear, never an error.
+THE THREE TRAPS THIS EXISTS TO CLOSE (gap-050, rb-5425). Each is silent, and
+each points the WRONG WAY -- they manufacture a false alarm or a false
+all-clear, never an error.
 
 1. NAME-ATTRIBUTE MATCHING (rb-5425 misread 1). The `name` attribute on
    <testsuite> carries the @DisplayName, NOT the class name. Matching on it
@@ -16,9 +17,11 @@ WAY -- they manufacture a false alarm or a false all-clear, never an error.
    had in fact run 2/2 green. So this tool keys on the FILENAME.
 
 2. NESTED CONTAINERS SPLIT ACROSS FILES (rb-5425 misread 2). Each @Nested class
-   gets its OWN result file, named by its display name, so the outer class's
-   file holds only part of the total. Measured: 3 reported against 5 declared.
-   So this tool SUMS every file matching the class, never reads one file.
+   gets its OWN result file, written `<Outer>$<Nested>` (guard-2697; the display
+   name lives only in the `name` attribute), so the outer class's file holds
+   only part of the total. Measured: 3 reported against 5 declared. So this tool
+   SUMS the class's own file and every `$` file under it, never reads one file,
+   and never takes a sibling class whose name merely contains it (g-115-15007).
 
 3. UP-TO-DATE WRITES NOTHING (gap-050 encounter 2). After `rm -rf` of the
    results dir, a re-run whose inputs are unchanged is UP-TO-DATE and writes no
@@ -69,10 +72,17 @@ def _int_attr(node, key: str) -> int:
 
 
 def result_files(results_dir: str, class_name: str | None) -> list[str]:
-    """Every result file for a class, matched by FILENAME (trap 1) so nested
-    containers come along (trap 2). With no class, every result file."""
-    pattern = "TEST-*.xml" if not class_name else f"TEST-*{class_name}*.xml"
-    return sorted(glob.glob(os.path.join(results_dir, pattern)))
+    """Every result file for a class, matched by FILENAME (trap 1) at the class
+    boundary: the class's own file plus its nested containers (trap 2), never a
+    sibling whose name merely contains it (g-115-15007). With no class, every
+    result file."""
+    files = glob.glob(os.path.join(results_dir, "TEST-*.xml"))
+    if class_name:
+        # TEST-[<package>.]<Class>[$<Nested>...].xml: the class starts at the
+        # file's start or a package dot and ends at the extension or a `$`.
+        own = re.compile(r"TEST-(?:.*\.)?" + re.escape(class_name) + r"(?:\$.*)?\.xml")
+        files = [f for f in files if own.fullmatch(os.path.basename(f))]
+    return sorted(files)
 
 
 def sum_files(paths: list[str]) -> dict:

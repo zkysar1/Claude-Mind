@@ -171,37 +171,43 @@ def _strip_py_prose(txt: str) -> str:
 def _scan_append_call_sites() -> dict:
     found: dict[str, set] = {}
     scanned = 0
+    # Pruned before descent, not filtered after. A linked worktree under .claude/worktrees is
+    # another checkout, not this tree (). core/logs is gitignored runtime output,
+    # not source: its scratch archives hold whole worktree copies (1.77M files, 46 GB on one
+    # box, measured 2026-12-16), and their prose read here as calls to slots named `at`, `are`.
+    pruned = {(".claude", "worktrees"), ("core", "logs")}
     for sub in _SCAN_ROOTS:
         root = PROJECT_ROOT / sub
         if not root.exists():
             continue
-        for f in root.rglob("*"):
-            if f.suffix not in (".sh", ".py", ".md") or not f.is_file():
-                continue
-            # A linked worktree under .claude/worktrees is another checkout, not
-            # this tree ().
-            if f.relative_to(PROJECT_ROOT).parts[:2] == (".claude", "worktrees"):
-                continue
-            # : the rotated goal-note archive is archived PROSE (a goal's old
-            # progress notes, which quote the `wm-append.sh slot` placeholder), never a call
-            # site, and every note rotation adds more of it. Skipped by directory name; the
-            # rule files and conventions where a `.md` block IS the call site stay scanned.
-            if "goal-note-archive" in f.parts:
-                continue
-            # : world audit-reports are agent-written narrative ("wm-append.sh and
-            # ..." in a README read as a call site for a slot named `and`), and every new
-            # report adds more. Scripts and conventions, where a call is real, stay scanned.
-            if "audit-reports" in f.parts:
-                continue
-            scanned += 1
-            try:
-                txt = f.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if f.suffix == ".py":
-                txt = _strip_py_prose(txt)
-            for m in _APPEND_CALL.finditer(txt):
-                found.setdefault(m.group(1), set()).add(str(f.relative_to(PROJECT_ROOT)))
+        for dirpath, dirnames, filenames in os.walk(root):
+            here = Path(dirpath)
+            rel = here.relative_to(PROJECT_ROOT).parts
+            dirnames[:] = [d for d in dirnames if rel + (d,) not in pruned]
+            for name in filenames:
+                f = here / name
+                if f.suffix not in (".sh", ".py", ".md") or not f.is_file():
+                    continue
+                # : the rotated goal-note archive is archived PROSE (a goal's old
+                # progress notes, which quote the `wm-append.sh slot` placeholder), never a call
+                # site, and every note rotation adds more of it. Skipped by directory name; the
+                # rule files and conventions where a `.md` block IS the call site stay scanned.
+                if "goal-note-archive" in f.parts:
+                    continue
+                # : world audit-reports are agent-written narrative ("wm-append.sh and
+                # ..." in a README read as a call site for a slot named `and`), and every new
+                # report adds more. Scripts and conventions, where a call is real, stay scanned.
+                if "audit-reports" in f.parts:
+                    continue
+                scanned += 1
+                try:
+                    txt = f.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if f.suffix == ".py":
+                    txt = _strip_py_prose(txt)
+                for m in _APPEND_CALL.finditer(txt):
+                    found.setdefault(m.group(1), set()).add(str(f.relative_to(PROJECT_ROOT)))
     return {"slots": found, "scanned": scanned}
 
 
@@ -367,3 +373,14 @@ def test_scan_skips_a_linked_worktree_under_dot_claude(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "PROJECT_ROOT", tmp_path)
     slots = _scan_append_call_sites()["slots"]
     assert "zzrealslot" in slots and "zzworktreeslot" not in slots
+
+
+def test_scan_skips_the_runtime_output_under_core_logs(tmp_path, monkeypatch):
+    """An archived scratch tree under core/logs is runtime output; its copies of calls are not call sites."""
+    (tmp_path / "core" / "logs" / "scratch-archive" / "w1").mkdir(parents=True)
+    (tmp_path / "core" / "logs" / "scratch-archive" / "w1" / "a.sh").write_text("echo x | bash core/scripts/wm-append" + ".sh zzlogslot\n")  # split: this file is itself scanned
+    (tmp_path / "core" / "scripts").mkdir(parents=True)
+    (tmp_path / "core" / "scripts" / "b.sh").write_text("echo x | bash core/scripts/wm-append" + ".sh zzrealslot\n")
+    monkeypatch.setattr(sys.modules[__name__], "PROJECT_ROOT", tmp_path)
+    slots = _scan_append_call_sites()["slots"]
+    assert "zzrealslot" in slots and "zzlogslot" not in slots

@@ -70,7 +70,11 @@ def _ts(value) -> datetime | None:
 def _held_goals(sid: str, agent: str, query_cmd: str | None) -> list:
     """The goals the store says this session holds, each a full record. Raises on any failure."""
     if query_cmd:
-        out = subprocess.run(query_cmd, shell=True, capture_output=True, text=True, timeout=QUERY_TIMEOUT_S)
+        # Route through the resolved bash (guard-580): on Windows shell=True is cmd.exe,
+        # where ';' does not chain commands and a stub like 'touch X; cat Y' silently
+        # fails (). [BASH, "-c", cmd] works on both POSIX and Windows.
+        from _runtime_bash import BASH
+        out = subprocess.run([BASH, "-c", query_cmd], capture_output=True, text=True, timeout=QUERY_TIMEOUT_S)
     else:
         from _runtime_bash import bash_cmd  # never a bare "bash" argv (guard-580); imported here so a failure fails open
         env = dict(os.environ, MIND_AGENT=agent, MIND_SID=sid)

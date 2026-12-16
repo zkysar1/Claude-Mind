@@ -254,11 +254,20 @@ def is_agent_only_row(row: dict, agent_name: str) -> bool:
     """
     if not isinstance(row, dict) or not agent_name:
         return False
-    if (row.get("not_due_release_at") or row.get("locus_release_boxes")
-            or row.get("other_release_boxes")):
+    if _recently_let_go(row):
         return False
     return (str(row.get("intended_agent") or "").strip() == agent_name
             or row.get("source") == "agent")
+
+
+def _recently_let_go(row: dict) -> bool:
+    """Does the row carry a recent not-due, locus or other release?
+
+    The floor's nominee tests leave such a row out: promoting it would hand the
+    reducer straight back a row a Body just let go for a reason that is not role.
+    """
+    return bool(row.get("not_due_release_at") or row.get("locus_release_boxes")
+                or row.get("other_release_boxes"))
 
 
 #: How long a role release keeps a goal out of the selector's hoists, in hours.
@@ -384,6 +393,21 @@ def is_role_released_row(row: dict) -> bool:
     the exact shape it had before g-115-13107.
     """
     return isinstance(row, dict) and bool(row.get("role_release_at"))
+
+
+def is_role_released_nominee(row: dict) -> bool:
+    """May the reducer-only floor promote this row as reducer work? ()
+
+    True for a row a worker Body declined on role grounds inside the window and
+    did not also let go as not-due, locus or other. Every worker walk drops such a
+    row (worker_execute `_walk_drop` returns "role"), and while the floor
+    nominated only declared reducer-only rows it had no taker on either side:
+    g-378-18064 took one worker role release on 2026-12-13 ("the deliverable is
+    governed store writes") and sat pending and unclaimed into 2026-12-15 while
+    worker Bodies parked for want of work. `split_reducer_bound` already keeps
+    these rows for a reducer as its work; this makes the floor agree.
+    """
+    return is_role_released_row(row) and not _recently_let_go(row)
 
 
 #: The same day as a role release: it bounds what a WRONG locus release costs (one
@@ -565,7 +589,8 @@ def goal_not_due_release_at(goal, now: datetime.datetime, *, pull_enabled: bool 
 
     Two kinds of site ask whether a goal sits inside a not-due release's hold: the selector, when it
     scores the goal, and the update-goal writers, when a defer clear is about to end that hold
-    (g-391-49). One reader keeps their inputs from drifting apart: a copy that read fewer of them
+    (g-391-49) or a deferred_until clear would bring back one its old date had ended (g-378-18689).
+    One reader keeps their inputs from drifting apart: a copy that read fewer of them
     would end holds the selector keeps, or leave ones it would end. A record with no verification
     block, or one that is not a dict, reads as having no stored waits, because the daemon calls this
     inside the write lock and a raise there would fail the clear.

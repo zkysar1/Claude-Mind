@@ -10,7 +10,7 @@ blocklist at all.
 
 WHY THIS EXISTS (g-115-10049 outcome 2)
 ---------------------------------------
-`core/config/domain-term-blocklist.txt` is 32 HAND-TYPED terms. A hand-typed
+`core/config/domain-term-blocklist.txt` is ~30 HAND-TYPED terms. A hand-typed
 list cannot answer "what are we NOT looking for?", so the wall's coverage was
 unmeasurable: every clean scan was clean with respect to a list nobody could
 audit. The input contract for this census is fixed by outcome 3
@@ -90,7 +90,7 @@ hiding one would make this census disagree with the wall it measures.
 WHY A SIBLING SCRIPT AND NOT `domain-leak-check.sh --census`
 ------------------------------------------------------------
 The goal permits either. The scanner greps RECURSIVELY ONCE PER TERM PER SCAN
-DIR: at 32 terms that is already a >2min full-tree scan (which is why --staged
+DIR: at ~30 terms that is already a >2min full-tree scan (which is why --staged
 exists). A census runs hundreds of candidates, so the scanner's shape is
 O(terms x corpus) and would take hours. This script inverts the loop -- one pass
 over the corpus, every term tested against each file's token set -- and measures

@@ -94,6 +94,9 @@ agents/*/aspirations.jsonl merge=ayoai-ledger
 # shell scripts above and fix the checkout, never the comparator (guard-987, rb-8573).
 # The sibling ledgers share the mechanism and wait for a measured case.
 agents/*/aspirations.jsonl text eol=lf
+# Its counter file is the measured sibling case (g-115-16059): on a Windows checkout all five
+# agents' copies held CRs where the store held none, and a real merge wrote CRLF.
+agents/*/aspirations-meta.json text eol=lf
 
 # Agent-namespace counters that two loops rewrite (g-115-10746). A reducer handover
 # (cc-04 to cc-07, 2026-09-23) found both paths unrouted: cc-07's integrate aborted

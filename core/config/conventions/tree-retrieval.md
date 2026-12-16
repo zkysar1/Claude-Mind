@@ -86,6 +86,24 @@ universal entries arrive under `meta_lessons` (see above).
 Each tree node entry includes `match_channel` (how it was matched) and `match_score`
 (relevance score). Response `meta` includes `retrieval_channels` (list of channels used).
 
+Each tree node entry also carries `confidence` and `level_basis`, both read
+from the index row as stored (g-395-12). `confidence` is the stored number, or
+`null` when the index holds none: retrieval never prints an unknown confidence
+as `0`, and ranking gives it no boost (guard-1033@ayoai-mind). `level_basis`
+says what the node's `capability_level` rests on. It is computed on every read
+by `tree_match.level_basis` and never stored:
+
+| `level_basis` | The node as stored |
+|---|---|
+| `measured` | an `accuracy` with a `sample_size` of 3 or more (where `tree-accuracy-sync.py` starts writing confidence from accuracy) |
+| `declared` | the creation pair for the level with no such sample, or a `REFERENCE` level |
+| `inherited` | a level and no confidence: what `add-child` leaves when it copies the parent's level |
+| `unknown` | any other confidence with no such sample: propagated or set by a writer, the record does not say which |
+| `null` | no stored level |
+
+`tree-read.sh --node` prints the same `level_basis`; `--summary` does not
+carry it.
+
 **Matching strategies** (applied in order, results merged):
 1. **Exact key**: category string equals a node key — **literal, case-folded
    equality only (`tree_match.py`, `_match_nodes` strategy 1 — pre-fix the test
@@ -280,8 +298,10 @@ concluding the ranker is broken:
   `selected = [scored[0]]`, so the first pick is always the max-relevance
   item regardless of diversity. Verified across 8 unrelated queries: 0 of 8
   disagreed with the true top-1 read from `--top 50`. This is what makes
-  `tree-find-node.sh --leaf-only --top 1` — the encoding-target selector in
-  `aspirations-state-update` Step 8 — safe structurally rather than by luck.
+  `tree-find-node.sh --leaf-only --top 1` safe structurally rather than by luck
+  wherever a step takes the first hit. (It was the encoding-target selector in
+  `aspirations-state-update` Step 8 until that step moved to the category
+  registry: `category-registry.md`.)
 - **(c) The no-op boundary lands exactly at `N = len(matched)`.** Positive
   control on a corpus matching exactly 25 nodes: `--top 23` → 9 inversions,
   `--top 24` → 9, `--top 25` → 0, `--top 26` → 0. So a list measured at

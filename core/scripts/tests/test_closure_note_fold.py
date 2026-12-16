@@ -368,6 +368,9 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
         f'GOAL_ID="{GID}"; SOURCE="world"; OUTCOME="deep"; GOAL_STATUS="$T_STATUS"',
         'DRAIN=""; KEY_FINDING=""; OVERRIDE_UNCOMMITTED=""; OVERRIDE_MISSING_ARTIFACT=""',
         'OVERRIDE_RESIDUAL=""; OUTCOME_NOTE_FILE="$T_ONF"; NOTE_STAGED=0',
+        # do_verify derives the deliverable sha before the status write reads it ();
+        # this harness runs neither, so it plays a close that found no commit of its own.
+        '_close_commit_sha=""',
         f'NARRATIVE_FILE="{narrative.as_posix()}"' if fold else 'NARRATIVE_FILE=""',
         'AGENT="$T_AGENT"; IS_RECURRING="$T_IS_REC"',
         'SUMMARY="one line"; OVERRIDE_CLOSURE_EVIDENCE=""',
@@ -390,6 +393,10 @@ def _close(tmp_path: Path, repo, *, fold=True, blocks=("stage", "status", "stamp
         _extract("_narrative_blocked_line"),
         '_probe_is_recurring() { printf "%s" "$T_IS_REC"; }',
         '_append_recent_completion() { printf "APPEND %s\\n" "$1" >> "$T_LOG"; }',
+        # : do_verify's stamp region (appended below via _stamp_region) now
+        # calls _repair_utilization_pending (guarded on BODY_ROLE=worker + completed).
+        # The sandbox has no helper; stub it silently so the region runs to completion.
+        '_repair_utilization_pending() { return 0; }',
         f"SCRIPT_DIR={shlex.quote(scripts.as_posix())}",
         f"CORE_ROOT={shlex.quote(core.as_posix())}",
         preamble,

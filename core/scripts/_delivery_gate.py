@@ -36,8 +36,12 @@ forever precisely because nothing would ever re-derive it. Probe fresh, always.
 Callers must not add a cache in front of this.
 """
 
+import argparse
 import importlib.util
 import os
+import re
+import subprocess
+import sys
 
 DELIVERED = "delivered"   # reachable from the target ref — release the dependent
 PENDING = "pending"       # DEFINITIVELY not reachable — hold the dependent
@@ -93,11 +97,16 @@ def blocker_deliverable_sha(goal):
 
 
 def blocker_delivery_state(goal, repo=".", target_ref="origin/main",
-                           script_dir=None, prober=None):
+                           script_dir=None, prober=None, do_fetch=True):
     """(state, detail) for ONE blocker goal. Probes fresh; caches nothing.
 
     state is DELIVERED / PENDING / UNKNOWN. Only PENDING holds a dependent.
     `prober` is injectable so tests can drive every branch without a git fixture.
+    `do_fetch=False` keeps the probe to LOCAL refs: the daemon asks from inside the
+    goal store's write lock, and the prober's fetch can run for minutes. Stale local
+    refs can only make a landed blocker read PENDING (a temporary hold the read-time
+    sweep releases after its own fetching probe), never make a stranded one read
+    DELIVERED.
     """
     sha = blocker_deliverable_sha(goal)
     if not sha:
@@ -108,7 +117,10 @@ def blocker_delivery_state(goal, repo=".", target_ref="origin/main",
         return UNKNOWN, "commit-reachability prober unavailable"
 
     try:
-        result = mod.triage(repo, sha, target_ref=target_ref)
+        # The kwarg is passed only when it differs from the prober's own default, so a
+        # prober written before the option existed still answers the fetching ask.
+        extra = {} if do_fetch else {"do_fetch": False}
+        result = mod.triage(repo, sha, target_ref=target_ref, **extra)
     except Exception as exc:
         return UNKNOWN, f"reachability probe raised: {exc}"
 
@@ -126,7 +138,7 @@ def blocker_delivery_state(goal, repo=".", target_ref="origin/main",
 
 
 def held_blocker_ids(goal_lookup, blocked_by, repo=".", target_ref="origin/main",
-                     script_dir=None, prober=None):
+                     script_dir=None, prober=None, do_fetch=True):
     """Of `blocked_by`, which entries must STAY because delivery is pending.
 
     `goal_lookup` maps goal-id -> goal record (missing id -> no record -> the
@@ -142,8 +154,87 @@ def held_blocker_ids(goal_lookup, blocked_by, repo=".", target_ref="origin/main"
             continue
         state, detail = blocker_delivery_state(
             blocker, repo=repo, target_ref=target_ref,
-            script_dir=script_dir, prober=prober)
+            script_dir=script_dir, prober=prober, do_fetch=do_fetch)
         if state == PENDING:
             held.append(bid)
             details[bid] = detail
     return held, details
+
+
+# A registered `commit_sha` is a git object name, abbreviated or whole. One shape for every
+# writer of it: the update-goal wrapper, both goal-store writers and the close path.
+_COMMIT_SHA_RE = re.compile(r"[0-9a-fA-F]{7,64}")
+
+# A goal id is letters, digits and hyphens. It is spliced into a regular expression below,
+# so nothing else may reach it.
+_GOAL_ID_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+
+
+def normalize_commit_sha(raw):
+    """(sha, error) for a `commit_sha` that rides a status write.
+
+    sha is the lower-case hex of 7 to 64 characters, or None with `error` saying why.
+    """
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not _COMMIT_SHA_RE.fullmatch(text):
+        return None, "commit_sha must be a 7 to 64 character hex git object name"
+    return text.lower(), None
+
+
+def unit_deliverable_sha(goal_id, repo=".", target_ref="origin/main"):
+    """The sha a worker's close registers as the goal's `commit_sha`, or None.
+
+    The registered sha is the checkout's HEAD, the tip the carrier ref carries, and it
+    claims "this goal's deliverable lives at or below this commit". That holds only when
+    THIS unit left a commit of its own that has not reached `target_ref`: a non-merge
+    commit in `target_ref..HEAD` whose message names the goal. A unit that committed
+    nothing (a verdict, a measurement, a product-repo unit) has no deliverable here, and
+    HEAD is then whatever the last merge left: the gate read that merge head as the
+    goal's stranded work and held the goal's dependents behind commits that were never
+    its own (g-115-14750).
+
+    None on EVERY doubt (no such ref, not a git repo, an unreadable id, a git error, a
+    timeout): an unregistered sha reads UNKNOWN and releases, this module's fail direction.
+    """
+    if not isinstance(goal_id, str) or not _GOAL_ID_RE.fullmatch(goal_id):
+        return None
+    if not isinstance(target_ref, str) or not target_ref or target_ref.startswith("-"):
+        return None
+    # Id boundaries: a hyphen or alphanumeric on either side makes it another id
+    # ( is not , and a -b suffixed id is not its parent).
+    pattern = rf"(^|[^0-9A-Za-z-]){goal_id}([^0-9A-Za-z-]|$)"
+    try:
+        own = subprocess.run(
+            ["git", "-C", str(repo), "log", f"{target_ref}..HEAD", "--no-merges",
+             "-E", f"--grep={pattern}", "--format=%H", "-n", "1"],
+            capture_output=True, text=True, timeout=20)
+        if own.returncode != 0 or not own.stdout.strip():
+            return None
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=20)
+    except Exception:
+        return None
+    sha = head.stdout.strip() if head.returncode == 0 else ""
+    return sha if _COMMIT_SHA_RE.fullmatch(sha) else None
+
+
+def main(argv=None):
+    """`unit-sha --goal G [--repo R]`: print the sha a worker close registers, or nothing.
+
+    Always exits 0 once the arguments parse: nothing printed IS the answer "register none".
+    """
+    ap = argparse.ArgumentParser(description="Delivery-gate helpers.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    us = sub.add_parser("unit-sha", help="print the sha a worker close registers, or nothing")
+    us.add_argument("--goal", required=True)
+    us.add_argument("--repo", default=".")
+    us.add_argument("--target-ref", default="origin/main")
+    args = ap.parse_args(argv)
+    sha = unit_deliverable_sha(args.goal, args.repo, args.target_ref)
+    if sha:
+        print(sha)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

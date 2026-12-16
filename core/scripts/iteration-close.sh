@@ -1630,6 +1630,19 @@ import json, os
 print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
                   "content": "released, not closed: " + os.environ.get("REL_REASON", "")}))
 ' | bash "$SCRIPT_DIR/execution-diary.sh" append || true
+    # : name the unit's own commits and whether each reached a remote ref.
+    # The publish above (moved to before this branch) should have carried them; this
+    # check makes the outcome observable so a stranded commit is never silently inherited.
+    if [[ "${BODY_ROLE:-}" == "worker" ]]; then
+        local _head_sha _ref_sha
+        _head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+        _ref_sha="$(git rev-parse --verify -q "refs/workers/${AGENT:-}/${MIND_SID:-}" 2>/dev/null || true)"
+        if [[ -n "$_head_sha" && -n "$_ref_sha" && "$_head_sha" != "$_ref_sha" ]]; then
+            echo "[iteration-close] released: HEAD ${_head_sha:0:12} is ahead of carrier ref ${_ref_sha:0:12} (publish may have failed; commits may be stranded)"
+        elif [[ -n "$_head_sha" && -z "$_ref_sha" ]]; then
+            echo "[iteration-close] released: no carrier ref exists for HEAD ${_head_sha:0:12} (publish may have failed)"
+        fi
+    fi
     echo "[iteration-close] released: $GOAL_ID is back in the pool (status pending, claim and in_flight cleared, release_negatives appended). Nothing completed: no goals_completed bump, no recurring counter, no terminal status."
     if [[ "${BODY_ROLE:-}" == "worker" ]]; then
         echo "[iteration-close] NEXT (worker Body): no hand-off row (worker-loop Phase 4b is for completed units only), no spark, state-update or learning-gate. Continue to worker-loop Phase 5."
@@ -1661,9 +1674,11 @@ print(json.dumps({"entry_type": "decision", "goal_id": os.environ["REL_GID"],
 # missing or empty one stages nothing, so both read here what they read after the suite,
 # and both run (2026-11-25: 26 of 70 narrative-file closes on 11 worker Bodies named a
 # file no earlier call had written). So does a readable one that a stored note blocks
-# (_narrative_blocked_by_stored_note); uncommitted work when the status
-# write will not enforce it (a recurring goal, a caller override, or the auto-override
-# do_verify decided). It is a function so the tests can source it.
+# (_narrative_blocked_by_stored_note); uncommitted work for a recurring goal, whose close
+# never consults that gate. Uncommitted work is asked WITH the override the status write
+# will carry, the caller's or do_verify's own (): no override text waives a commit
+# that names this goal, and its refusal must not cost the suite either. It is a function so
+# the tests can source it.
 #
 # The residual-work gate is the fourth (). It runs inside the status write and
 # files a carrier goal when it refuses, so it cannot be called early; its read-only twin,
@@ -1695,10 +1710,12 @@ _prepass_cheap_gates() {
             </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
         if [[ $rc -eq 1 ]]; then refused=1; noted=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }close-review-gate"; fi
     fi
-    if [[ -z "$OVERRIDE_UNCOMMITTED" && -z "${AUTO_OVERRIDE_UNCOMMITTED:-}" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
-            && "$(_probe_is_recurring)" != "true" ]]; then
+    if [[ -f "$SCRIPT_DIR/uncommitted-work-gate.py" && "$(_probe_is_recurring)" != "true" ]]; then
+        local uw_override="${OVERRIDE_UNCOMMITTED:-${AUTO_OVERRIDE_UNCOMMITTED:-}}"
+        args=(--goal-id "$GOAL_ID" --pre-pass)
+        [[ -n "$uw_override" ]] && args+=(--override "$uw_override")
         rc=0
-        python3 "$(_winpath "$SCRIPT_DIR/uncommitted-work-gate.py")" --goal-id "$GOAL_ID" --pre-pass \
+        python3 "$(_winpath "$SCRIPT_DIR/uncommitted-work-gate.py")" "${args[@]}" \
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" || rc=$?
         if [[ $rc -eq 3 ]]; then refused=1; _GATE_REFUSED+="${_GATE_REFUSED:+ and }uncommitted-work-gate"; fi
     fi
@@ -1942,6 +1959,21 @@ do_verify() {
     # And a close this session already fully landed is not run a second time ().
     _refuse_own_landed_close || exit 3
 
+    # Worker carrier publish (, ). The worker auto-override below records
+    # that worker-loop Phase 3.8 pushed HEAD to refs/workers/<agent>/<sid>; this makes that true
+    # for the commits only git can carry, whether or not the LLM ran the step (measured: 48
+    # carrier pushes in 275 closes, and 3 of 3 own code commits left on no remote ref).
+    # Publish-only: no fetch, no merge, HEAD not moved, nothing at all while a merge is open.
+    # ANY status including released (: the released branch used to return before this
+    # call, stranding a released unit's commits on no remote ref). Never a drain, whose HEAD
+    # holds the drainer's work. Stdout is at most one WORKER-PUBLISH-FAILED line, and stderr is
+    # left to reach the loop, like the reducer's push. The push is capped at 30 s (a normal one
+    # takes about a second): an unreachable remote must not hold the close, and the next close
+    # retries.
+    if [[ "${BODY_ROLE:-}" == "worker" && -z "$DRAIN" ]]; then
+        ITERATION_PUSH_TIMEOUT_S=30 bash "$SCRIPT_DIR/iteration-push.sh" --repo "$PROJECT_ROOT" --publish-worker || true
+    fi
+
     # A unit that did not finish takes its own short path (): every gate below
     # guards a COMPLETION, and the status write below would end the goal.
     if [[ "$GOAL_STATUS" == "released" ]]; then
@@ -2007,19 +2039,6 @@ do_verify() {
             >>"$CORE_ROOT/logs/iteration-close-stderr.log" 2>&1 || true
     fi
 
-    # Worker carrier publish (). The worker auto-override below records that
-    # worker-loop Phase 3.8 pushed HEAD to refs/workers/<agent>/<sid>; this makes that true for
-    # the commits only git can carry, whether or not the LLM ran the step (measured: 48 carrier
-    # pushes in 275 closes, and 3 of 3 own code commits left on no remote ref). Publish-only:
-    # no fetch, no merge, HEAD not moved, nothing at all while a merge is open. Any status, as
-    # with the sweep above; never a drain, whose HEAD holds the drainer's work. Stdout is at most
-    # one WORKER-PUBLISH-FAILED line, and stderr is left to reach the loop, like the reducer's push.
-    # The push is capped at 30 s (a normal one takes about a second): an unreachable remote must not
-    # hold the close, and the next close retries.
-    if [[ "${BODY_ROLE:-}" == "worker" && -z "$DRAIN" ]]; then
-        ITERATION_PUSH_TIMEOUT_S=30 bash "$SCRIPT_DIR/iteration-push.sh" --repo "$PROJECT_ROOT" --publish-worker || true
-    fi
-
     #  auto-override: for deep-outcome iterations, iteration-commit.sh
     # fires unconditionally in do_state_update (this same invocation, next
     # phase). In-flight framework code is therefore already scheduled to be
@@ -2056,20 +2075,25 @@ do_verify() {
             AUTO_OVERRIDE_UNCOMMITTED="auto: iteration-commit.sh scheduled in state-update (g-280-03 wiring)"
         fi
     fi
-    # : a WORKER close about to skip the uncommitted-work gate on an auto reason
-    # CHECKS the reason's premise first. Three of ten sampled worker closes (2026-12-05)
-    # landed completed with the change uncommitted on the Body's disk. rc 3: a framework
+    # : a WORKER close about to skip the uncommitted-work gate on an override
+    # CHECKS the override's premise first. Three of ten sampled worker closes (2026-12-05)
+    # landed completed with the change uncommitted on the Body's disk. The closer's own
+    # reason is checked like the auto one (): it covers the files it names, and a
+    # reason naming two leftovers passed a close whose own three files were never committed
+    # (, 2026-12-15). rc 3: a framework
     # file this unit wrote since its claim is uncommitted, so the close is refused, unless a
     # co-resident Body holds the tree lock (tree-lock.sh rc 1, the one case where worker-loop
     # Phase 3.8 leaves the files uncommitted on purpose). Any other rc is the check's own
     # fault: WARN and keep the reason. A drained close runs it too, told so, as the
     # domain-suite gate is (the unit's sessions are then the claim's, not the closer's), so
     # --drain is no way around it. A recurring goal is not checked, as in _prepass_cheap_gates.
-    if [[ "${BODY_ROLE:-}" == "worker" && -n "$AUTO_OVERRIDE_UNCOMMITTED" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
+    if [[ "${BODY_ROLE:-}" == "worker" && "$GOAL_STATUS" == "completed" && -f "$SCRIPT_DIR/uncommitted-work-gate.py" \
+          && -n "${OVERRIDE_UNCOMMITTED:-$AUTO_OVERRIDE_UNCOMMITTED}" \
           && "$(_probe_is_recurring)" != "true" ]]; then
         local _wog_rc=0
         local -a _wog_args=(--goal-id "$GOAL_ID" --source "$SOURCE" --worker-own)
         [[ -n "$DRAIN" ]] && _wog_args+=(--drain)
+        [[ -n "$OVERRIDE_UNCOMMITTED" ]] && _wog_args+=(--override "$OVERRIDE_UNCOMMITTED")
         python3 "$(_winpath "$SCRIPT_DIR/uncommitted-work-gate.py")" "${_wog_args[@]}" \
             </dev/null >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _wog_rc=$?
         if [[ $_wog_rc -eq 3 ]]; then
@@ -2082,7 +2106,7 @@ do_verify() {
                 _GATE_REFUSED="uncommitted-work-gate"
                 return 1
             fi
-            AUTO_OVERRIDE_UNCOMMITTED+="; a co-resident Body holds the tree lock, so worker-loop Phase 3.8 left this unit's files uncommitted (g-115-17097)"
+            [[ -z "$AUTO_OVERRIDE_UNCOMMITTED" ]] || AUTO_OVERRIDE_UNCOMMITTED+="; a co-resident Body holds the tree lock, so worker-loop Phase 3.8 left this unit's files uncommitted (g-115-17097)"
         elif [[ $_wog_rc -ne 0 ]]; then
             echo "[iteration-close] WARN uncommitted-work-gate --worker-own rc=$_wog_rc (gate fault, fail-open) — uncommitted work was NOT checked for $GOAL_ID" >&2
         fi
@@ -2111,8 +2135,12 @@ do_verify() {
         local -a _wclg_args=(--goal "$GOAL_ID" --source "$SOURCE" --repo "$PROJECT_ROOT")
         [[ -n "${MIND_SID:-}" ]] && _wclg_args+=(--sid "$MIND_SID")
         [[ -n "${AGENT:-}" ]] && _wclg_args+=(--agent "$AGENT")
-        python3 "$(_winpath "$SCRIPT_DIR/worker-code-landing-gate.py")" "${_wclg_args[@]}" \
-            >>"$CORE_ROOT/logs/iteration-close-stderr.log" || _wclg_rc=$?
+        local _wclg_out=""
+        _wclg_out="$(python3 "$(_winpath "$SCRIPT_DIR/worker-code-landing-gate.py")" "${_wclg_args[@]}")" || _wclg_rc=$?
+        printf '%s\n' "$_wclg_out" >>"$CORE_ROOT/logs/iteration-close-stderr.log"
+        if [[ $_wclg_rc -eq 0 && "$_wclg_out" == *'"tests_skipped": true'* ]]; then
+            echo "[iteration-close] WARN worker-code-landing-gate landed $GOAL_ID's commits with NO test re-run on the target base (no --test-cmd is wired); the unit's own tests were not re-checked there (g-378-18670)." >&2
+        fi
         if [[ $_wclg_rc -eq 1 ]]; then
             # The gate's verdict refusal. Append the reason to the goal so the
             # next reader sees WHY the close was refused and the worker ref stays
@@ -2121,8 +2149,11 @@ do_verify() {
             _wclg_reason="$(tail -n 40 "$CORE_ROOT/logs/iteration-close-stderr.log" \
                 | grep -o '"reason": *"[^"]*"' | tail -n 1 | sed 's/^"reason": *"//; s/"$//')" || _wclg_reason=""
             [[ -z "$_wclg_reason" ]] && _wclg_reason="worker-code-landing-gate refused the close (rc=1); see iteration-close-stderr.log"
+            local _wclg_marker=""
+            _wclg_marker="wclg-refused-$(printf '%s' "$_wclg_reason" | cksum | cut -d' ' -f1)"
             printf '%s' "[worker-code-landing] $GOAL_ID close refused: $_wclg_reason. The commits stay on refs/workers/<agent>/<sid>; worker-ref-consume.sh remains the landing path." \
-                | bash "$SCRIPT_DIR/goal-field-append.sh" --source "$SOURCE" "$GOAL_ID" outcome_note --value-stdin >/dev/null 2>&1 || true
+                | bash "$SCRIPT_DIR/goal-field-append.sh" --source "$SOURCE" "$GOAL_ID" outcome_note "$_wclg_marker" --value-stdin >/dev/null 2>&1 \
+                || echo "[iteration-close] WARN the refusal reason could not be appended to $GOAL_ID's outcome_note (g-378-18670)" >&2
             echo "[iteration-close] ✖ REFUSED — WORKER CODE LANDING (g-306-705): goal $GOAL_ID stays open. The reason is appended to its outcome_note; the commits stay on the worker ref. Fix the landing (or let the reducer consume the ref), then re-run this close." >&2
             _GATE_REFUSED="worker-code-landing-gate"
             return 1
@@ -2324,6 +2355,23 @@ do_verify() {
             --set "intent_outcome=$OUTCOME"
     fi
 
+    # : the DELIVERABLE SHA of a worker close, derived ONCE and BEFORE either
+    # branch below, because it must travel IN the terminal status write. The daemon's
+    # delivery gate reads the registered commit_sha inside the cascade that releases this
+    # goal's dependents; the stamp queued further down is flushed AFTER that write, so the
+    # gate read nothing and the dependents were released on status alone (seen on a
+    # worker's first close: one goal's close freed its dependent while its commit sat only
+    # on a carrier ref). unit_deliverable_sha answers with the checkout's HEAD ONLY when
+    # this unit left a commit of its own that has not reached origin/main, and with
+    # nothing otherwise, so a unit that committed nothing registers no sha instead of its
+    # box's merge HEAD (). Empty on every doubt: no sha fails OPEN, the way it
+    # did before the gate existed. Same BODY_ROLE condition as the stamp it feeds.
+    local _close_commit_sha=""
+    if [[ -n "${BODY_ROLE:-}" && "$GOAL_STATUS" == "completed" ]]; then
+        _close_commit_sha="$(python3 "$(_winpath "$SCRIPT_DIR/_delivery_gate.py")" unit-sha \
+            --goal "$GOAL_ID" --repo "$PROJECT_ROOT" 2>/dev/null || true)"
+    fi
+
     # CRITICAL — recurring goals MUST go through aspirations-complete-by.sh (cmd_complete_by).
     # status=completed is BLOCKED for recurring goals. The LIVE guard is the DAEMON's, at
     # mind_api/src/endpoints/aspirations_write.py ~L2195 (400 invalid_status_transition) —
@@ -2471,6 +2519,12 @@ do_verify() {
         # catch, so it must stay caller-asserted and audited, never inferred.
         if [[ "$GOAL_STATUS" == "completed" && -n "$OVERRIDE_RESIDUAL" ]]; then
             update_cmd+=(--override-residual "$OVERRIDE_RESIDUAL")
+        fi
+        # : the deliverable sha rides THIS write (derived above), so the
+        # delivery gate that runs inside it can read it. Absent when this unit left no
+        # commit of its own; the wrapper refuses it on anything but a completed status.
+        if [[ -n "$_close_commit_sha" ]]; then
+            update_cmd+=(--commit-sha "$_close_commit_sha")
         fi
         # : fold the closure note into the SAME locked RMW as the
         # status flip when the caller provided one (one PUT, and the
@@ -2641,12 +2695,15 @@ do_verify() {
     # would resolve to a bogus verdict rather than no verdict.
     #
     # Non-fatal like every stamp above: status is already committed.
-    if [[ -n "${BODY_ROLE:-}" && "$GOAL_STATUS" == "completed" ]]; then
-        local _deliverable_sha
-        _deliverable_sha="$(git -C "$PROJECT_ROOT" rev-parse HEAD 2>/dev/null || true)"
-        if [[ -n "$_deliverable_sha" ]]; then
-            _queue_close_stamp commit_sha "$_deliverable_sha"
-        fi
+    #
+    # : the sha is derived ONCE, above the status write, and travels IN that
+    # write (--commit-sha): a stamp flushed after it is too late for the gate that runs
+    # inside it. This queued copy is the SAME value. It stays for a daemon that predates
+    # the companion key and ignores it silently (guard-5505); there it is what registers
+    # the sha, as late as it always was. Empty when this unit left no commit of its own
+    # (), so nothing is stamped and the gate fails open.
+    if [[ -n "$_close_commit_sha" ]]; then
+        _queue_close_stamp commit_sha "$_close_commit_sha"
     fi
 
     # : stamp the STRUCTURED own-unit verification verdict. Sits beside
@@ -2790,6 +2847,28 @@ if missing:
                  else
                      echo "[iteration-close]   an unwritten stamp stays absent = unknown." >&2
                  fi; }
+    fi
+
+    # : a WORKER-completed close repairs the Body's utilization manifest HERE.
+    # The helper was called from _verify_released, do_state_update and do_learning_gate,
+    # but a worker Body runs NO phase after verify-own-unit (state-update and
+    # learning-gate are reducer-only), so every worker-completed unit left its
+    # body-retrieval-session.json at utilization_pending=true with no method recorded —
+    # measured on  (2026-11-14) and re-measured on  (2026-12-09, the
+    # occ22 measurement in this goal's progress_note). The reducer side is settled: no
+    # reducer step composes another session's manifest path, so nothing else can repair
+    # it later. Same contract as every other call site: guarded on completed status,
+    # fail-open (the helper always returns 0; a feedback blip must never abort the
+    # close), idempotent (already-repaired manifests no-op on one JSON read), and it
+    # bumps NO completion counter — no goals_completed, no recurring tally, no
+    # outcome_class. Gated on BODY_ROLE=worker because the reducer reaches the same
+    # repair via do_state_update one phase later, and role-conditional inside do_verify
+    # is the established pattern in this file (see the  sweep and the
+    # --no-supersede branch above). Sited after the status write and its stamp flush:
+    # the close must have landed before its bookkeeping runs, matching _verify_released,
+    # which repairs only after the release read back.
+    if [[ "${BODY_ROLE:-}" == "worker" && "$GOAL_STATUS" == "completed" ]]; then
+        _repair_utilization_pending
     fi
 
     # : land the verify narrative on the GOAL RECORD. Until now
@@ -3329,8 +3408,14 @@ do_state_update() {
     # in-turn spark ALREADY fired for this goal and, if so, does not write the
     # sentinel at all. That makes the in-turn path timing-free and leaves the
     # sentinel doing only its real job: covering the bg-timeout path where no
-    # in-turn fire happened. Sound because a NON-recurring goal closes exactly
-    # once, so any recorded fire is necessarily THIS close's.
+    # in-turn fire happened. Sound for a single-unit close, when any recorded
+    # fire is necessarily THIS close's —  corrected the second half
+    # of that argument: a goal RELEASED at an earlier unit and completed later
+    # closes more than once, and a spark fired during the earlier unit still
+    # sits inside the 90-min prune window at the final close. The gate below
+    # therefore reads the closing occurrence's claim time and passes it, and
+    # the payload carries it as `occurrence_started_at` so the read-side check
+    # can floor the consumption window at it.
     # PRECISION (fresh-eyes F-1, same day): "no timing window" is exact WITHIN an
     # iteration, not unconditionally. spark_fired_session is pruned at
     # DEFAULT_PRUNE_MIN=90, so an entry older than 90min is dropped — but the ONLY
@@ -3347,15 +3432,45 @@ do_state_update() {
     local _su_is_recurring
     _su_is_recurring="$(_probe_is_recurring)"
     if [[ "$OUTCOME" == "deep" && "$_su_is_recurring" != "true" ]]; then
-        local _sp_expires _sp_setat _sp_payload _sp_gate _sp_verdict _sp_gap
+        local _sp_expires _sp_setat _sp_payload _sp_gate _sp_verdict _sp_gap _sp_claimed
         _sp_expires="$(python3 -c "from datetime import datetime, timedelta; print((datetime.now() + timedelta(minutes=60)).isoformat(timespec='seconds'))" 2>/dev/null || true)"
         _sp_setat="$(python3 -c "from datetime import datetime; print(datetime.now().isoformat(timespec='seconds'))" 2>/dev/null || true)"
+
+        # Closing occurrence's claim time (). Read the RAW record via
+        # the canonical goal read (aspirations-query.sh --goal-field id <gid>
+        # --full, the same surface worker Execute uses), which returns one JSON
+        # record — no source probe needed. A claim rewrites claimed_at fresh, so
+        # this is THIS occurrence's start, not an earlier unit's. Anything
+        # unreadable, or not a full ISO timestamp, leaves it empty: the write
+        # gate and the payload then fall back to today's behavior (fail-open;
+        # the empty sentinel field keeps the consumer's producer default window).
+        _sp_claimed="$(bash "$SCRIPT_DIR/aspirations-query.sh" --goal-field id "$GOAL_ID" --full 2>/dev/null \
+                    | python3 -c '
+import json, sys
+from datetime import datetime
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+rec = data if isinstance(data, dict) else (data[0] if data else {})
+claimed = rec.get("claimed_at")
+if isinstance(claimed, str) and "T" in claimed:
+    try:
+        datetime.fromisoformat(claimed)
+        print(claimed)
+    except ValueError:
+        pass
+' 2>/dev/null || true)"
 
         # Write-side gate + UNCENSORED gap measurement in one pass. Prints
         # "write|skip-write[<TAB>gap_seconds]". bash->bash->python is fine here
         # (the rb-225/rb-247 hang is python SPAWNING bash, not this direction).
+        # : --claimed-at floors the entry at the closing occurrence's
+        # claim time — an entry stamped before it belongs to an earlier unit and
+        # must NOT suppress this close's sentinel. Absent/empty keeps today's
+        # presence-only behavior (fail-open).
         _sp_gate="$(bash "$SCRIPT_DIR/wm-read.sh" spark_fired_session --json 2>/dev/null \
-                    | python3 "$(_winpath "$SCRIPT_DIR/spark-fire-dedup.py")" fired "$GOAL_ID" --set-at "$_sp_setat" 2>/dev/null || true)"
+                    | python3 "$(_winpath "$SCRIPT_DIR/spark-fire-dedup.py")" fired "$GOAL_ID" --set-at "$_sp_setat" ${_sp_claimed:+--claimed-at "$_sp_claimed"} 2>/dev/null || true)"
         [[ -z "$_sp_gate" ]] && _sp_gate="write"   # fail-open
         _sp_verdict="${_sp_gate%%$'\t'*}"
         _sp_gap=""
@@ -3414,8 +3529,21 @@ except OSError:
         elif [[ -n "$_sp_expires" ]]; then
             # python3 (not py -3) is correct inside this .sh — it sources _paths.sh.
             # Values pass via env (guard-165), never interpolated into the source.
-            _sp_payload="$(GID="$GOAL_ID" OUT="$OUTCOME" SRC="$SOURCE" SUM="${SUMMARY:-}" EXP="$_sp_expires" SETAT="$_sp_setat" python3 -c '
+            _sp_payload="$(GID="$GOAL_ID" OUT="$OUTCOME" SRC="$SOURCE" SUM="${SUMMARY:-}" EXP="$_sp_expires" SETAT="$_sp_setat" CLM="$_sp_claimed" python3 -c '
 import json, os
+from datetime import datetime
+# Validate the claim time HERE too (), not only at the read site
+# above: this is the single write site of the field, and an unvalidated pass-
+# through would render a garbage value into a sentinel the consumer floors on.
+# Empty on anything unreadable -> the consumer keeps the producer default window.
+_clm = os.environ.get("CLM", "")
+if _clm and "T" in _clm:
+    try:
+        datetime.fromisoformat(_clm)
+    except ValueError:
+        _clm = ""
+else:
+    _clm = ""
 print(json.dumps({
     "goal_id":    os.environ["GID"],
     "outcome":    os.environ["OUT"],
@@ -3427,6 +3555,12 @@ print(json.dumps({
     # drop its lower bound for this path only. recurring-close.sh writes no
     # producer field and keeps the bounded behavior, which is correct there.
     "producer":   "nonrecurring-state-update",
+    # : the claim time of the closing occurrence. The consumer floors the
+    # consumption window at it for BOTH producers, so a spark stamped by an
+    # earlier unit of a goal that was released and later completed is not read
+    # as the fire of this close. Empty when unreadable -> the consumer keeps the
+    # producer default window (unbounded for this producer), as before.
+    "occurrence_started_at": _clm,
 }))
 ' 2>/dev/null || true)"
             if [[ -n "$_sp_payload" ]]; then
@@ -4947,11 +5081,14 @@ do_learning_gate() {
     # retrieval-session.json when intelligent retrieval fires (Phase 4). A bare
     # `retrieve.sh --category` consult (the code-review-protocol step-4 pre-apply
     # consult passes no --goal) ALSO writes this file via retrieve.py's 
-    # in-flight-goal inference WHENEVER agent_status.<agent>.in_flight is set — so
-    # the step-4 consult is NOT invisible to the pre-apply-consult drift gate
-    # below; it sets perf=true too. The narrow residual where a consulted
-    # framework-deep close still reads perf=false needs BOTH no Phase-4 --goal
-    # retrieval AND in_flight unset at consult time, and is fail-safe (worst case:
+    # in-flight-goal inference when agent_status.<agent>.in_flight names a live
+    # goal AND the consult runs in the REDUCER's own session (: the
+    # row names the loop's goal, so any other session's consult infers no goal
+    # and does not write this file) — so the loop's step-4 consult is NOT
+    # invisible to the pre-apply-consult drift gate below; it sets perf=true too.
+    # The narrow residual where a consulted framework-deep close still reads
+    # perf=false needs BOTH no Phase-4 --goal retrieval AND no reducer-session
+    # consult while in_flight named the goal, and is fail-safe (worst case:
     # one forced, harmless consult next precheck).  verified this
     # empirically (in_flight=null -> inference returns None -> no write). Recurring
     # / routine goals skip that path entirely, so the PRIOR goal's file persists

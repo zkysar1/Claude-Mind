@@ -46,7 +46,7 @@ import hook_registry as hr  # noqa: E402
 import test_hook_dispatcher as T  # noqa: E402  (BEHAVIORS, DENY and Rig: the children the differential tests use)
 
 LAB_CHILD = TESTS / "hook_dispatch_lab_child.py"
-DISPATCHER_FILES = ("hook-dispatcher.sh", "hook_dispatch.py", "hook_registry.py", "_python_launcher.sh")
+DISPATCHER_FILES = ("hook-dispatcher.sh", "hook-dispatch-entry.py", "hook_dispatch.py", "hook_registry.py", "_python_launcher.sh")
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 SYSTEM_PROMPT = ("You are a test fixture. Make exactly the one tool call the user asks for, with exactly the input "
                  "given, and nothing else. When the result arrives, reply with the single word done.")

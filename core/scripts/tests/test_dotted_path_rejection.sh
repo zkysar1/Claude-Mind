@@ -42,6 +42,10 @@ export STORAGE_BACKEND=local
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/../_paths.sh"
+# python3 rather than `py -3` below: _paths.sh leaves python3 working on every platform
+# (native on Linux, a shim where the Windows Store stub would shadow it), while `py`
+# exists only where the Windows launcher is installed, so all seven calls were rc=127
+# "py: command not found" on a Linux box with no `py` ().
 
 # Set up isolated test world/meta dirs to avoid touching live state.
 TMP=$(mktemp -d)
@@ -128,12 +132,12 @@ cat >"$SIG_JSONL" <<'EOF'
 EOF
 
 # ─── Case 1: aspirations.py positive flat-write ─────────────────────────
-out=$(py -3 "$CORE_ROOT/scripts/aspirations.py" --source world update-goal g-test-01 priority HIGH 2>&1)
+out=$(python3 "$CORE_ROOT/scripts/aspirations.py" --source world update-goal g-test-01 priority HIGH 2>&1)
 rc=$?
 assert_pass "1 (asp flat priority)" "$rc" 0 "$out" || true
 
 # Verify the write actually landed.
-new_priority=$(py -3 -c "
+new_priority=$(python3 -c "
 import json
 for line in open(r'$ASP_JSONL'):
     asp = json.loads(line)
@@ -150,12 +154,12 @@ else
 fi
 
 # ─── Case 2: aspirations.py negative dotted-write ───────────────────────
-out=$(py -3 "$CORE_ROOT/scripts/aspirations.py" --source world update-goal g-test-01 verification.outcomes '["x"]' 2>&1)
+out=$(python3 "$CORE_ROOT/scripts/aspirations.py" --source world update-goal g-test-01 verification.outcomes '["x"]' 2>&1)
 rc=$?
 assert_pass "2 (asp dotted)" "$rc" 1 "$out" "BLOCKED" || true
 
 # Verify outcomes did NOT get the literal dotted key.
-has_dotted=$(py -3 -c "
+has_dotted=$(python3 -c "
 import json
 for line in open(r'$ASP_JSONL'):
     asp = json.loads(line)
@@ -172,12 +176,12 @@ else
 fi
 
 # ─── Case 3: aspirations.py positive full-nested-JSON ───────────────────
-out=$(py -3 "$CORE_ROOT/scripts/aspirations.py" --source world update-goal g-test-01 verification '{"outcomes":["a"],"checks":[],"preconditions":[]}' 2>&1)
+out=$(python3 "$CORE_ROOT/scripts/aspirations.py" --source world update-goal g-test-01 verification '{"outcomes":["a"],"checks":[],"preconditions":[]}' 2>&1)
 rc=$?
 assert_pass "3 (asp nested-JSON)" "$rc" 0 "$out" || true
 
 # Verify nested write landed correctly.
-nested_landed=$(py -3 -c "
+nested_landed=$(python3 -c "
 import json
 for line in open(r'$ASP_JSONL'):
     asp = json.loads(line)
@@ -195,7 +199,7 @@ else
 fi
 
 # ─── Case 7: spot-check experience.py (only surviving CLI update-field) ──
-out=$(py -3 "$CORE_ROOT/scripts/experience.py" update-field exp-test content.subkey x 2>&1)
+out=$(python3 "$CORE_ROOT/scripts/experience.py" update-field exp-test content.subkey x 2>&1)
 rc=$?
 assert_pass "7 (exp dotted)" "$rc" 1 "$out" "BLOCKED" || true
 

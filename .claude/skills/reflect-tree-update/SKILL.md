@@ -21,16 +21,28 @@ This sub-skill implements the shared Tree Update Protocol used by `/reflect-on-o
 
 ## Step 1: Identify Affected Node (Dynamic Lookup)
 
-Use dynamic lookup to find the right node — never hardcode category->path:
+Ask the category registry for the node — never hardcode category->path, never search the tree
+for the label (`core/config/conventions/category-registry.md`, "The node a step works on"):
 ```
-node=$(bash core/scripts/tree-find-node.sh --text "{hypothesis.category}" --leaf-only --top 1)
-# Returns: {key, score, file, depth, summary, node_type}
+found=$(bash core/scripts/category-resolve.sh --label "{hypothesis.category}")
+IF found.answer == "node":
+    node = {key: found.tree_node, file: found.file}
+ELSE:   # no-node or no-category
+    Output: "no node for category {hypothesis.category} ({found.reason})"
+    bash core/scripts/retrieve.sh --category "<the insight in one line>" --depth shallow
+    IF one of the tree nodes it returns is where the insight belongs:
+        node=$(bash core/scripts/tree-read.sh --node <its key>)   # say in the output that it came from a search
+    ELSE:
+        echo '{"node_key": null, "reason": "no node for category {hypothesis.category}: <insight in one line>", "source_goal": "<goal-id>", "priority": "MEDIUM", "created": "<today ISO>"}' | bash core/scripts/wm-append.sh knowledge_debt
+        bash core/scripts/wm-read.sh knowledge_debt --json   # read-back: verify the row landed; if absent, say so instead of reporting it recorded
+        IF the append exits non-zero: Output the insight in one line and "knowledge_debt NOT recorded" so it is not lost
+        STOP — no tree update in this run
 target_file = node.file
 ```
-Also update performance nodes as needed:
-- Pattern/violation discovery → `bash core/scripts/tree-find-node.sh --text "pattern-extraction" --top 1`
-- Calibration insight → `bash core/scripts/tree-find-node.sh --text "calibration-analysis" --top 1`
-- Accuracy change → `bash core/scripts/tree-find-node.sh --text "hypothesis-accuracy" --top 1`
+Also update performance nodes as needed, each by the same lookup (answer not `node`: skip it):
+- Pattern/violation discovery → `bash core/scripts/category-resolve.sh --label "pattern-extraction"`
+- Calibration insight → `bash core/scripts/category-resolve.sh --label "calibration-analysis"`
+- Accuracy change → `bash core/scripts/category-resolve.sh --label "hypothesis-accuracy"`
 
 ## Step 2: Update Target Node (Depth-Generic)
 
@@ -69,14 +81,12 @@ Behavior depends on whether the target node is a leaf or interior node:
    to the same fact across multiple sections. Use Edit with replace_all where the
    old string is unambiguous, or fix each occurrence individually. Do not leave
    stale values in historical context — add "(now {new_value})" annotations instead.
-6. Recalculate accuracy, sample_size, and confidence, then batch update:
+6. Count the article:
    echo '{"operations": [
-     {"op": "set", "key": "<node-key>", "field": "accuracy", "value": <new-value>},
-     {"op": "set", "key": "<node-key>", "field": "sample_size", "value": <new-value>},
-     {"op": "set", "key": "<node-key>", "field": "confidence", "value": <new-value>},
      {"op": "increment", "key": "<node-key>", "field": "article_count"}
    ]}' | bash core/scripts/tree-update.sh --batch
-   (confidence formula: base_accuracy - max(0, (20 - sample_size) / 20) * 0.3)
+   Do not set accuracy, sample_size or confidence here: `tree-accuracy-sync.sh` recounts them
+   from the resolved hypotheses and writes them onto the category's `accuracy_node`.
 7. Check growth triggers:
    Read core/config/tree.yaml for split_threshold
    Decompose is STRUCTURAL, not line-count (g-306-13; board msg-20260619-075228-bravo-086).

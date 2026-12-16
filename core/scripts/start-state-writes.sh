@@ -200,6 +200,7 @@ got="$(_cw session-state-get.sh)"
 echo "[start-state-writes] agent-state <- RUNNING (read-back ok)"
 
 # ── diary baseline (fail-open, as in the skill) ──────────────────────────────
+# Rationale (WHY /start writes this diary entry, why after the state flip, why non-fatal): core/config/rationale/start-diary-baseline.md
 printf '%s' '{"entry_type":"state_update","content":"loop start: /start flipped IDLE->RUNNING (loop-exhaustion-fence streak baseline)","phase":"start"}' \
     | _cw execution-diary.sh append \
     || echo "WARN: diary baseline append failed (non-fatal)" >&2

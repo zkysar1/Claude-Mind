@@ -17,7 +17,8 @@ THE CONTRACT PINNED HERE (g-375-06 outcome 2):
      measured 3,829 bytes on the real run.
   3. Without --top, the output is byte-identical to the previous print, so the
      full-ranking consumers (iteration-open, backlog-report, priority-review,
-     sprint-planning) are unaffected.
+     sprint-planning) are unaffected. Its stderr, which was empty, carries the
+     ranking summary and nothing else (g-353-13582).
   4. `why` names the hoist, then the largest breakdown terms by magnitude.
   5. The CLI wiring works: --top reaches cmd_select, and --top 0 is refused.
   6. Each brief row names the priority score_goal resolved, which a Body's walk
@@ -32,6 +33,7 @@ import importlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -135,11 +137,37 @@ def test_top_ten_of_a_realistic_ranking_fits_in_four_kilobytes():
     assert "showing 10 of 2578" in err, "the slice must say it is a slice (guard-3211)"
 
 
+# : a full print puts a ranking summary on stderr, ahead of the list. The assertion
+# below used to demand an EMPTY stderr; it now names what stderr may hold, the summary's own
+# lines and nothing else, so a traceback or the --top slice note still fails it (guard-3474).
+_SUMMARY_LINE = re.compile(
+    r"^\[goal-selector\] \d+ candidates; ranked list follows on stdout$"
+    r"|^\d+ \S+ (?:-|\d+\.\d\d) \S+$"
+    r"|^\.\.\. \d+ more candidates, listed on stdout only$")
+
+
+def _stderr_is_only_the_summary(err):
+    lines = err.splitlines()
+    return bool(lines) and all(_SUMMARY_LINE.match(line) for line in lines)
+
+
 def test_without_top_the_output_is_the_previous_full_print():
     full = _ranking(30)
     out, err = _emit(full, None)
     assert out == json.dumps(full, indent=2, ensure_ascii=False) + "\n"
-    assert err == ""
+    assert _stderr_is_only_the_summary(err), err
+    assert err.splitlines()[0] == "[goal-selector] 30 candidates; ranked list follows on stdout"
+
+
+def test_the_narrowed_stderr_predicate_can_still_reject():
+    """The self-control for the assertion above (guard-3474): it accepts the summary and nothing
+    else, so a traceback, the --top slice note and an empty stderr all fail it."""
+    full = _ranking(30)
+    _, err = _emit(full, None)
+    assert _stderr_is_only_the_summary(err)
+    assert not _stderr_is_only_the_summary(err + "Traceback (most recent call last):\n")
+    assert not _stderr_is_only_the_summary(_emit(full, 10)[1])
+    assert not _stderr_is_only_the_summary("")
 
 
 def test_why_names_the_hoist_then_the_largest_terms_by_magnitude():

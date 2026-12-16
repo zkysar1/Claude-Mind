@@ -2,15 +2,16 @@
 
 Pins the origin_goal_id instrumentation added to the reasoning-bank and
 tree-node write paths for the Gate D SPILL-1 spillover analysis: every encoding
-write records the EXECUTING goal id (team-state in_flight.goal_id), distinct
-from source_goal's SEMANTIC-source meaning (a caller may override source_goal
+write records the EXECUTING goal id (the requesting session's own in_flight
+goal, g-306-544), distinct from source_goal's SEMANTIC-source meaning (a caller may override source_goal
 to a different goal). SPILL-1 needs to know which experiment-arm goal produced
 a given piece of knowledge — that is origin_goal_id.
 
 Two write paths, two verification styles:
   - reasoning-bank: store_registry._rb_inject_source_goal (the daemon rb
-    StoreSpec prepare hook) — unit-tested in-process with a mock ctx + a
-    seeded team-state.yaml. The rb validator has no unknown-field gate, so the
+    StoreSpec prepare hook) — unit-tested in-process with a mock ctx (its
+    x-mind-sid header and state dir name the requesting session) + a seeded
+    team-state.yaml. The rb validator has no unknown-field gate, so the
     additive default field needs only RB_DEFAULT_FIELDS + the prepare inject.
   - tree-node: tree.py cmd_add_child + _read_in_flight_goal_id — end-to-end via
     subprocess (real argparse + stdin + locked YAML write), the path the
@@ -76,16 +77,28 @@ def _reducer_agent_dir(tmp_path: Path, reducer_sid: str) -> Path:
 
 
 class _MockPaths:
-    def __init__(self, agent_name, world):
+    def __init__(self, agent_name, world, state_dir=None):
         self.agent_name = agent_name
         self.world = world
+        self.state_dir = state_dir
 
 
 class _MockCtx:
-    """Minimal ctx exposing the two attrs _rb_inject_source_goal reads:
-    ctx.paths.agent_name and ctx.paths.world (a Path)."""
-    def __init__(self, agent_name, world):
-        self.paths = _MockPaths(agent_name, world)
+    """Minimal ctx exposing what _rb_inject_source_goal reads: ctx.paths.agent_name,
+    ctx.paths.world (a Path), ctx.paths.state_dir (holds running-session-id) and
+    ctx.headers, lower-cased as server.py builds them; x-mind-sid names the
+    requesting session (g-306-544)."""
+    def __init__(self, agent_name, world, sid=None, state_dir=None):
+        self.paths = _MockPaths(agent_name, world, state_dir)
+        self.headers = {"x-mind-sid": sid} if sid else {}
+
+
+def _rb_ctx(tmp_path: Path, sid="sid-reducer", agent="zeta"):
+    """ctx for an rb write on a box whose reducer session is `sid-reducer`. The
+    default sid IS the reducer; pass another sid for a worker Body or an observer,
+    or sid=None for a request that carries no session header at all."""
+    state_dir = _reducer_agent_dir(tmp_path, "sid-reducer") / "session"
+    return _MockCtx(agent, tmp_path, sid=sid, state_dir=state_dir)
 
 
 def _minimal_rb(**overrides):
@@ -117,10 +130,12 @@ def test_rb_default_field_is_null():
 
 def test_rb_prepare_injects_origin_from_in_flight(tmp_path):
     """One rb add carries the field: the prepare hook auto-populates
-    origin_goal_id (and source_goal) from team-state in_flight.goal_id."""
+    origin_goal_id (and source_goal) from team-state in_flight.goal_id — for the
+    REDUCER's request (g-306-544: its sid equals running-session-id, so the
+    agent-keyed row is its own)."""
     _seed_team_state(tmp_path, "zeta", "g-325-06")
     rec = {}
-    _rb_inject_source_goal(_MockCtx("zeta", tmp_path), rec)
+    _rb_inject_source_goal(_rb_ctx(tmp_path), rec)
     assert rec["origin_goal_id"] == "g-325-06"
     assert rec["source_goal"] == "g-325-06"
 
@@ -130,7 +145,7 @@ def test_rb_prepare_origin_caller_wins(tmp_path):
     different in_flight goal."""
     _seed_team_state(tmp_path, "zeta", "g-325-06")
     rec = {"origin_goal_id": "g-caller-11"}
-    _rb_inject_source_goal(_MockCtx("zeta", tmp_path), rec)
+    _rb_inject_source_goal(_rb_ctx(tmp_path), rec)
     assert rec["origin_goal_id"] == "g-caller-11"
     # source_goal was NOT caller-set, so it still auto-populates independently
     assert rec["source_goal"] == "g-325-06"
@@ -142,7 +157,7 @@ def test_rb_prepare_source_and_origin_independent(tmp_path):
     (executing goal) auto-injected — they are not the same field."""
     _seed_team_state(tmp_path, "zeta", "g-325-06")
     rec = {"source_goal": "g-semantic-source-99"}
-    _rb_inject_source_goal(_MockCtx("zeta", tmp_path), rec)
+    _rb_inject_source_goal(_rb_ctx(tmp_path), rec)
     assert rec["source_goal"] == "g-semantic-source-99"
     assert rec["origin_goal_id"] == "g-325-06"
 
@@ -152,7 +167,7 @@ def test_rb_prepare_both_caller_set_no_read(tmp_path):
     early-returns without consulting team-state — explicit null is preserved."""
     _seed_team_state(tmp_path, "zeta", "g-325-06")
     rec = {"source_goal": "g-a", "origin_goal_id": None}
-    _rb_inject_source_goal(_MockCtx("zeta", tmp_path), rec)
+    _rb_inject_source_goal(_rb_ctx(tmp_path), rec)
     assert rec["source_goal"] == "g-a"
     assert rec["origin_goal_id"] is None
 
@@ -161,7 +176,7 @@ def test_rb_prepare_fail_open_no_team_state(tmp_path):
     """Fail-open: no team-state.yaml -> no injection, no error; the field is
     left for apply_defaults to default to null."""
     rec = {}
-    _rb_inject_source_goal(_MockCtx("zeta", tmp_path), rec)  # no team-state written
+    _rb_inject_source_goal(_rb_ctx(tmp_path), rec)  # no team-state written
     assert "origin_goal_id" not in rec
     assert "source_goal" not in rec
 
@@ -170,8 +185,41 @@ def test_rb_prepare_no_in_flight_goal(tmp_path):
     """in_flight present but no goal_id -> no injection (absent-goal case)."""
     _seed_team_state(tmp_path, "zeta", None)
     rec = {}
-    _rb_inject_source_goal(_MockCtx("zeta", tmp_path), rec)
+    _rb_inject_source_goal(_rb_ctx(tmp_path), rec)
     assert "origin_goal_id" not in rec
+
+
+def test_rb_prepare_observer_session_gets_no_stamp(tmp_path):
+    """The defect this pins (measured 2026-12-15): an assistant session's rb add
+    was stamped with the goal the agent's LOOP was executing, because the hook read
+    the agent-keyed in_flight row whoever asked. A session that is neither the
+    reducer nor a Body with a row of its own gets NO stamp: an omitted stamp is
+    recoverable, a wrong one is not (guard-6256)."""
+    _seed_team_state(tmp_path, "zeta", "g-325-06")
+    rec = {}
+    _rb_inject_source_goal(_rb_ctx(tmp_path, sid="sid-observer"), rec)
+    assert "origin_goal_id" not in rec
+    assert "source_goal" not in rec
+
+
+def test_rb_prepare_worker_body_gets_its_own_goal_not_the_reducers(tmp_path):
+    """A worker Body's rb add is stamped with the goal in ITS in_flight_bodies row,
+    never the reducer's agent-keyed goal (g-306-544)."""
+    _seed_team_state(tmp_path, "zeta", "g-325-06", bodies={"sid-body": "g-325-77"})
+    rec = {}
+    _rb_inject_source_goal(_rb_ctx(tmp_path, sid="sid-body"), rec)
+    assert rec["origin_goal_id"] == "g-325-77"
+    assert rec["source_goal"] == "g-325-77"
+
+
+def test_rb_prepare_no_session_header_gets_no_stamp(tmp_path):
+    """A request with no x-mind-sid header cannot be told from any other session
+    of the agent, so it gets no stamp even when the reducer has an in_flight goal."""
+    _seed_team_state(tmp_path, "zeta", "g-325-06")
+    rec = {}
+    _rb_inject_source_goal(_rb_ctx(tmp_path, sid=None), rec)
+    assert "origin_goal_id" not in rec
+    assert "source_goal" not in rec
 
 
 def test_rb_validator_accepts_origin_goal_id():

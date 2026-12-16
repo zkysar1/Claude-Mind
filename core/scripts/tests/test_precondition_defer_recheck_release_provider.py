@@ -8,6 +8,7 @@ those defers; the sweep applies its verdicts under guards that do not depend on 
     note text and marker;
   - a note lands once per marker, through the field's compare-and-swap (the sha256 header), in the block goal-field-append.py composes;
   - a clear is written only after the note that keeps the defer text is on the goal, and then ONCE (defer_reason -> None);
+  - a note write that raises fails that one goal, writes nothing for it, and the sweep goes on with the next;
   - a goal the structured path cleared, and a goal with a future deferred_until, never reach the provider;
   - dry-run writes nothing and reports would_*.
 
@@ -78,10 +79,11 @@ def verdict(g, action="clear", **over):
 class Daemon:
     """The two daemon calls the sweep makes, recorded in one ordered list."""
 
-    def __init__(self, goals, note_error=None, confirm=True, clear_error=False, clear_raises=None):
+    def __init__(self, goals, note_error=None, confirm=True, clear_error=False, clear_raises=None, confirm_clear=True, note_raises=None):
         self.goals, self.events = goals, []
         self.note_error, self.confirm, self.clear_error = note_error, confirm, clear_error
-        self.clear_headers, self.clear_raises = [], clear_raises or {}
+        self.clear_headers, self.clear_raises, self.confirm_clear, self.stderr = [], clear_raises or {}, confirm_clear, ""
+        self.note_raises = note_raises or {}
 
     def read(self, source="world", active=False, **kw):
         asps = [{"id": "asp-9", "goals": self.goals}] if source == "world" else []
@@ -102,7 +104,11 @@ class Daemon:
                 raise _rt.RtError("refused", status=409, body='{"error":"gate_refused"}')
             self.clear_headers.append(dict(headers or {}))
             self.events.append(("clear", query["id"], json.loads(body), query["source"]))
-            return json.dumps({"ok": True})
+            if not self.confirm_clear:     # a daemon that predates the field precondition ignores the header and answers 200 (guard-5505)
+                return json.dumps({"ok": True})
+            return json.dumps({"ok": True, "precondition": {"checked": True, "sha256": headers[HEADER]}})
+        if query["id"] in self.note_raises:
+            raise self.note_raises[query["id"]]  # as clear_raises does for the clear: a plain exception out of the client, not an RtError
         if self.note_error:
             raise _rt.RtError("refused", status=409, body=json.dumps({"error": "field_precondition_failed", "detail": "stale"}))
         self.events.append(("note", query["id"], json.loads(body), dict(query), dict(headers)))
@@ -125,7 +131,9 @@ def run(monkeypatch, capsys, tmp_path, goals, verdicts, apply=True, stub=STUB, *
     monkeypatch.setattr(_rt, "rt_call", daemon.rt_call)
     monkeypatch.setattr(sys, "argv", ["precondition-defer-recheck.py", "--metrics-log", str(metrics)] + (["--apply"] if apply else []))
     assert SWEEP.main() == 0
-    result = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    daemon.stderr = captured.err      # kept for the loud-failure assertions: this read consumes both streams
+    result = json.loads(captured.out)
     rows = [json.loads(ln) for ln in metrics.read_text().splitlines()] if metrics.exists() else []
     seen_path = tmp_path / "scripts" / "seen.json"
     return result, daemon, rows, (json.loads(seen_path.read_text()) if seen_path.exists() else None)
@@ -222,7 +230,20 @@ def test_a_clear_that_fails_is_loud_and_not_logged(monkeypatch, capsys, tmp_path
     row = [d for d in result["details"] if d["goal_id"] == "g-9-1" and d["action"].startswith("release")][0]
     assert row["action"] == "release_clear_failed" and "gate_refused" in row["error"]
     assert not [r for r in rows if r["type"] == "precondition_defer_cleared"]
-    assert "release clear FAILED for g-9-1" in capsys.readouterr().err or True
+    assert "release clear FAILED for g-9-1" in daemon.stderr      # this line ended in "or True" and could not fail
+
+
+def test_a_clear_the_daemon_does_not_confirm_is_reported_failed_not_cleared(monkeypatch, capsys, tmp_path):
+    # review finding of : _clear_defer sent the compare header and never read the echo, so a daemon that ignored the header
+    # would have wiped the defer unchecked and the sweep would have logged a clear
+    g = goal()
+    result, daemon, rows, _ = run(monkeypatch, capsys, tmp_path, [g], [verdict(g)], confirm_clear=False)
+    rel = result["release_provider"]
+    assert rel["failed"] == ["g-9-1"] and rel["cleared"] == [] and result["cleared"] == 0
+    row = [d for d in result["details"] if d["goal_id"] == "g-9-1" and d["action"].startswith("release")][0]
+    assert row["action"] == "release_clear_failed" and "did not confirm its compare" in row["error"]
+    assert not [r for r in rows if r["type"] == "precondition_defer_cleared"]
+    assert "release clear FAILED for g-9-1" in daemon.stderr
 
 
 def test_a_non_json_reply_on_the_clear_fails_one_goal_and_the_sweep_goes_on(monkeypatch, capsys, tmp_path):
@@ -276,6 +297,24 @@ def test_a_note_conflict_blocks_the_clear_and_nothing_is_written(monkeypatch, ca
     assert daemon.events == [] and not [r for r in rows if r["type"] == "precondition_defer_cleared"]
     row = [d for d in result["details"] if d["goal_id"] == "g-9-1" and d["action"].startswith("release")][0]
     assert row["action"] == "release_clear_failed" and "field_precondition_failed" in row["error"]
+
+
+@pytest.mark.parametrize("action,done", [("clear", "cleared"), ("note", "noted")])
+def test_a_note_write_that_raises_fails_one_goal_and_the_sweep_goes_on(monkeypatch, capsys, tmp_path, action, done):
+    # review note D1 of : the apply half's catch covers the NOTE write as well as the clear, and only the clear had a test. The
+    # exception is not an RtError, which _append_goal_note catches itself, so only the catch in _run_release_provider stands between one
+    # goal's bad reply and a stopped sweep
+    g1, g2 = goal("g-9-1"), goal("g-9-2")
+    result, daemon, rows, _ = run(monkeypatch, capsys, tmp_path, [g1, g2],
+                                  [verdict(g1, action), verdict(g2, action, marker="release-test-2")],
+                                  note_raises={"g-9-1": ConnectionResetError("reset by peer")})
+    rel = result["release_provider"]
+    assert rel["failed"] == ["g-9-1"] and rel[done] == ["g-9-2"]
+    row = [d for d in result["details"] if d["goal_id"] == "g-9-1" and d["action"].startswith("release")][0]
+    assert row["action"] == "release_%s_failed" % action and "ConnectionResetError" in row["error"]
+    assert [e[:2] for e in daemon.events if e[1] == "g-9-1"] == []                  # nothing written for the goal whose note write raised
+    assert "release %s NOT applied for g-9-1" % action in daemon.stderr
+    assert [r["goal_id"] for r in rows if r["type"] == "precondition_defer_cleared"] == (["g-9-2"] if action == "clear" else [])
 
 
 def test_a_compare_the_daemon_did_not_confirm_blocks_the_clear(monkeypatch, capsys, tmp_path):

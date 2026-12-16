@@ -36,9 +36,10 @@ from gates.defer_routing_target import GATE_ID, evaluate, log_decision  # noqa: 
 
 ROSTER = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "omni", "zeta"]
 
-# The pin columns are abridged from the live pin-001 and keep its shape: an in-lane list
-# that includes "promotion" and an out-of-lane list that includes "server" is what makes
-# the  text `ambiguous` instead of out-of-lane (test_defer_routing_target.py).
+# The pin columns are abridged (and genericized) from the live pin-001 and keep its
+# shape: an in-lane list that includes "promotion" and an out-of-lane list that includes
+# "server" is what makes the  text `ambiguous` instead of out-of-lane
+# (test_defer_routing_target.py).
 REGISTRY = """
 ## Standing User Grants
 
@@ -51,7 +52,7 @@ REGISTRY = """
 
 | id | agent | in lane | out of lane | set | source | authority | review |
 |----|-------|---------|-------------|-----|--------|-----------|--------|
-| pin-001 | foxtrot | RUN WORLDS: agent-initiated no-player sessions on dev+ppe+prod; in-session verification; session-log capture; Studio-host provisioning; promotion per grant-008; own agent hygiene | ALL CODE work: server Lua, client Lua, workflows, analyzers, env-server, framework scripts, EFS log analysis, web-API probes | 2026-08-06 | user directive | user directive only | 2026-11-04 |
+| pin-001 | foxtrot | RUN WORLDS: agent-initiated no-player sessions on dev+ppe+prod; in-session verification; session-log capture; Studio-host provisioning; promotion per grant-008; own agent hygiene | ALL CODE work: server Lua, client Lua, workflows, analyzers, env-server, framework scripts, shared-filesystem log analysis, web-API probes | 2026-08-06 | user directive | user directive only | 2026-11-04 |
 
 ## Something Else
 """
@@ -62,7 +63,7 @@ IN_LANE = ("precondition_unmet: routed to foxtrot to run a no-player session on 
            "with in-session verification.")
 OWNER_PHRASE = ("precondition_unmet: the digest cannot send until an upstream owner "
                 "restores handle reservations in product-accounts.")
-AMBIGUOUS = ("precondition_unmet: the dev->main promotion of Ayoai-Environment-Server "
+AMBIGUOUS = ("precondition_unmet: the dev->main promotion of Acme-Environment-Server "
              "is routed to foxtrot under grant-007.")
 UNKNOWN_GRANT = "precondition_unmet: authorised under grant-099, awaiting the window."
 OUT_OF_LANE = "precondition_unmet: routed to foxtrot — rewrite the framework scripts."

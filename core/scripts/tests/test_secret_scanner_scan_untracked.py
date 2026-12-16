@@ -548,10 +548,11 @@ def test_real_lister_emits_lf_where_the_platform_text_mode_would_emit_crlf(tmp_p
 
     # Positive control: the emulation really produces a CR on this interpreter, so a clean
     # result below is the lister overriding it and not the emulation being inert.
-    ctrl = subprocess.run(["python3", "-"], input=b"print('x')\n", capture_output=True, env=env)
+    # python3 through bash, as the lister runs it: Windows gives CreateProcess no python3 to find
+    ctrl = subprocess.run([BASH, "-c", "python3 -"], input=b"print('x')\n", capture_output=True, env=env)
     assert ctrl.returncode == 0 and ctrl.stdout == b"x\r\n", (ctrl.stdout, ctrl.stderr)
-    plain = subprocess.run(["python3", "-c", "print('x')"], capture_output=True, env=env)
-    assert plain.stdout == b"x\n"          # control: the shim stays out of every other interpreter
+    plain = subprocess.run([BASH, "-c", "python3 -c \"print('x')\""], capture_output=True, env=env)
+    assert plain.stdout == b"x" + os.linesep.encode()  # control: the shim stays out of every other interpreter
 
     ok = subprocess.run([BASH, str(REAL_LISTER), "list", str(present)], capture_output=True, env=env)
     assert ok.returncode == 0, ok.stderr

@@ -316,16 +316,41 @@ def lane_worktree(repo):
     return out
 
 
-OWNER_RE = re.compile(r"[:/]([^/:]+)/[^/]+?(?:\.git)?$")
+# A FORGE remote names exactly `<owner>/<repo>`: `https://host/owner/repo(.git)`,
+# `ssh://user@host/owner/repo` or `user@host:owner/repo`. Anything else is a PATH --
+# a mirror (`mirror:/srv/pool/Mind.git`), a local directory, a `file://` URL -- and the
+# directory above the repo is not an owner. The pattern this replaces took the last
+# two path segments of ANY url, so on a box whose origin is a mirror it read the
+# mirror's parent directory as the home owner and every fleet repo as third-party:
+# the fleet totals covered one repo from 2026-09-11 on ().
+FORGE_URL_RE = re.compile(
+    r"^(?:(?:https?|ssh|git)://(?:[^/@]+@)?[^/]+/|[^/@:]+@[^/:]+:)"
+    r"(?P<owner>[^/:]+)/(?P<repo>[^/]+?)(?:\.git)?/?$")
+
+
+def forge_remote(repo):
+    """(owner, repo name) of this clone's forge remote, or (None, None).
+
+    Offline -- parses URLs, no API. `origin` first, then the other remotes in name
+    order: on a box whose origin is a mirror path, the forge sits on a second remote.
+    """
+    names = ["origin"]
+    rc, so, _ = git(repo, "remote", timeout=30)
+    if rc == 0:
+        names += sorted(n for n in so.split() if n != "origin")
+    for name in names:
+        rc, so, _ = git(repo, "remote", "get-url", name, timeout=30)
+        if rc != 0:
+            continue
+        m = FORGE_URL_RE.match(so.strip())
+        if m:
+            return m.group("owner"), m.group("repo")
+    return None, None
 
 
 def repo_owner(repo):
-    """The origin remote's owner, or None. Offline -- parses the URL, no API."""
-    rc, so, _ = git(repo, "remote", "get-url", "origin", timeout=30)
-    if rc != 0:
-        return None
-    m = OWNER_RE.search(so.strip())
-    return m.group(1) if m else None
+    """The forge owner of this clone, or None. Offline -- parses URLs, no API."""
+    return forge_remote(repo)[0]
 
 
 def _default_branch(repo):
@@ -588,8 +613,11 @@ def lane_open_prs(repo, stale_days=14):
 
 def sweep_repo(repo, open_ids, goal_text, goal_index_ok, do_fetch, stale_days,
                home_owner=None):
+    owner, remote_name = forge_remote(repo)
     rec = {"repo": str(repo), "name": repo.name, "fetched": False,
-           "fetch_error": None, "owner": repo_owner(repo),
+           "fetch_error": None, "owner": owner,
+           # owner/name of the forge remote: the scope a PR number is unique in.
+           "remote": ("%s/%s" % (owner, remote_name)) if owner else None,
            "third_party": None}
     # THIRD-PARTY CLONES ARE IN THE ENUMERATED ESTATE AND ARE NOT OURS TO TIDY.
     # Measured on the first full run: 2 of 59 repos belong to an upstream
@@ -627,7 +655,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", help="JSONL report path (default: "
-                                  "world/audit-reports/repo-hygiene-<date>.jsonl)")
+                                  "world/audit-reports/repo-hygiene-<date>-<box>.jsonl)")
     ap.add_argument("--no-fetch", action="store_true",
                     help="skip the mandatory `git fetch --prune`. Marked in the "
                          "report -- an unfetched run's branch verdicts are STALE.")
@@ -647,12 +675,28 @@ def main(argv=None):
     except Exception:  # noqa: BLE001
         project_root = Path(__file__).resolve().parent.parent.parent
     repos, roster_note = enumerate_repos(project_root)
+    roster = list(repos)
     if args.repo:
         want = {r.lower() for r in args.repo}
         repos = [r for r in repos if r.name.lower() in want]
 
     open_ids, goal_text, goal_note = load_open_goal_ids(project_root)
+    # The Mind repo's own forge remote names the fleet's owner. A box with no forge
+    # remote on it at all falls back to the owner most of the enumerated estate
+    # shares, taken over the whole roster so a --repo filter cannot skew it. It is
+    # never left at None while any repo names an owner: None switches the
+    # third-party filter off and re-admits the upstream clones ().
     home_owner = repo_owner(project_root)
+    home_owner_source = "project-root remote"
+    if not home_owner:
+        owners = {}
+        for r in roster:
+            o = repo_owner(r)
+            if o:
+                owners[o] = owners.get(o, 0) + 1
+        home_owner = max(owners, key=owners.get) if owners else None
+        home_owner_source = ("plurality of enumerated repos" if home_owner
+                             else "none found")
     goal_index_ok = bool(open_ids)
 
     out_path = Path(args.out) if args.out else None
@@ -660,8 +704,12 @@ def main(argv=None):
         try:
             sys.path.insert(0, str(project_root / "core" / "scripts"))
             from _paths import WORLD_DIR  # type: ignore
+            from cold_snapshot import box_name  # type: ignore
             stamp = args.date or "undated"
-            out_path = Path(WORLD_DIR) / "audit-reports" / ("repo-hygiene-%s.jsonl" % stamp)
+            # One file per box. A report holds one box's clones, and a name every box
+            # shares makes two boxes write one key of the store they share ().
+            out_path = (Path(WORLD_DIR) / "audit-reports"
+                        / ("repo-hygiene-%s-%s.jsonl" % (stamp, box_name().lower())))
         except Exception:  # noqa: BLE001
             out_path = project_root / "repo-hygiene.jsonl"
 
@@ -678,6 +726,42 @@ def main(argv=None):
 
     ours = [r for r in records if not r.get("third_party")]
     foreign = [r for r in records if r.get("third_party")]
+    # PRs belong to a REMOTE, not to a clone: a second checkout or a linked worktree
+    # of one remote lists the same PRs again, so they are counted once per remote.
+    fleet_prs = {}
+    for r in ours:
+        scope = r.get("remote") or r["repo"]
+        for pr in r["open_prs"]:
+            fleet_prs[(scope, pr.get("number"))] = pr
+    # --stale-days counts against the report's own --date; this script makes no
+    # clock call, so with no parsable date the stale count is None, never 0.
+    stale_prs = None
+    try:
+        report_day = datetime.strptime(args.date or "", "%Y-%m-%d").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        report_day = None
+    if report_day is not None:
+        stale_prs = 0
+        for pr in fleet_prs.values():
+            try:
+                updated = datetime.fromisoformat(
+                    str(pr.get("updatedAt") or "").replace("Z", "+00:00"))
+                if (report_day - updated).days > args.stale_days:
+                    stale_prs += 1
+            except (TypeError, ValueError):
+                continue
+    # An inversion must be LOUD: the one this replaces printed open_prs 0 for
+    # three months while the per-repo rows held up to 200 fleet PRs.
+    warnings = []
+    if not home_owner:
+        warnings.append("no forge owner found for this estate: the third-party "
+                        "filter is OFF and every repo counts as the fleet's")
+    elif len(foreign) * 2 > len(records):
+        warnings.append("%d of %d repos read third-party against home_owner %s "
+                        "(%s): the fleet totals cover the other %d only"
+                        % (len(foreign), len(records), home_owner,
+                           home_owner_source, len(ours)))
     totals = {
         "repos": len(records),
         "third_party_repos_excluded_from_candidates": len(foreign),
@@ -701,7 +785,8 @@ def main(argv=None):
             if isinstance(s, dict) and s.get("stale_or_provisioning")),
         "prunable_worktrees": sum(len(r["worktree"]["prunable"]) for r in records),
         "junk_files": sum(len(r["junk"]) for r in records),
-        "open_prs": sum(len(r["open_prs"]) for r in ours),
+        "open_prs": len(fleet_prs),
+        "open_prs_stale": stale_prs,
         "behind_repos": sum(1 for r in records
                             if (r["freshness"].get("behind") or 0) > 0),
         # guard-1996's shape requires HEAD to be ON the default branch. Without
@@ -720,7 +805,8 @@ def main(argv=None):
         "dirty_repos": sum(1 for r in records if (r["freshness"].get("dirty") or 0) > 0),
     }
     summary = {"phase": "A (report-only)", "report": str(out_path),
-               "home_owner": home_owner,
+               "home_owner": home_owner, "home_owner_source": home_owner_source,
+               "warnings": warnings,
                "third_party": [r["name"] for r in foreign],
                "fetched_this_run": not args.no_fetch,
                "roster_note": roster_note, "goal_index_note": goal_note,
@@ -740,6 +826,10 @@ def main(argv=None):
         print("[repo-hygiene] --no-fetch: branch verdicts below are STALE for "
               "anything pushed from another box (guard-1250).")
     print("[repo-hygiene] report: %s" % out_path)
+    print("[repo-hygiene] home_owner: %s (%s); third-party repos: %d of %d"
+          % (home_owner, home_owner_source, len(foreign), len(records)))
+    for w in warnings:
+        print("[repo-hygiene] WARNING: %s" % w)
     for k, v in totals.items():
         print("  %-22s %s" % (k, v))
     print("[repo-hygiene] 'false_ahead_repos' counts repos reporting ahead>0 "

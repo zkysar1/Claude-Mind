@@ -517,9 +517,18 @@ Branch on decision:
   "description":"<copy briefing observations + recommended_action>"}`.
 - **`no_change`** — silent no-op. Phase 8 cadence stamp still fires.
 
+**Then act on `program`, the second half of the answer, whatever the branch above was.** The branches edit a
+text or file one idea; `program.verdict` says whether something the Program depends on is in trouble, which the
+helper reads itself from the risk list. Do what `program.do` says now, before Phase 5.6: `refocus` (the answer to
+each line in trouble comes before other work), `look` (the list cannot vouch for the plan: repair it), `hold`
+(nothing). How: `core/config/conventions/risk-lines.md` "What a review does".
+
+An edit of the Program in this pass changes what the list was checked against: re-read the lines of the part you
+edited and run `bash core/scripts/risk-lines.sh derived` again.
+
 ALWAYS log the decision to `agents/<agent>/journal` (one-line tagged
 `fresh-eyes-program-decision`) and post to the `reasoning` board summarizing
-decision + rationale. The audit trail is the guardrail's evidence path.
+decision + `program.verdict` + rationale. The audit trail is the guardrail's evidence path.
 
 ## Phase 5.6: Encode Non-Routed Observations
 

@@ -18,6 +18,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 GATE = CORE_SCRIPTS / "domain-suite-gate.py"
 CHECKER = CORE_SCRIPTS / "world-core-ref-check.py"
@@ -39,6 +41,13 @@ PRESENT_NAME_SCRIPT = (
     "def main():\n"
     "    return aspirations.list_aspirations()\n"
 )
+
+
+@pytest.fixture(autouse=True)
+def _own_retained_dir(tmp_path, monkeypatch):
+    """The gate keeps its run logs and its no-verdict notes under DOMAIN_SUITE_LOG_DIR, read when it is imported. These
+    tests run a real suite, so without this one a green run would delete a box's live notes (g-353-13680)."""
+    monkeypatch.setenv("DOMAIN_SUITE_LOG_DIR", str(tmp_path / "retained"))
 
 
 def _load_gate(name: str):

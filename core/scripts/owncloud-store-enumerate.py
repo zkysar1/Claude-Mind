@@ -136,6 +136,27 @@ def _is_multipart(etag: str) -> bool:
     return _MULTIPART in _etag(etag)
 
 
+def _norm_endpoint(url: str | None) -> str:
+    """An endpoint URL as a store identity: "" for unset (the incumbent),
+    otherwise scheme and host lowercased, the scheme's default port dropped
+    and trailing slashes stripped. The path keeps its case."""
+    if not url:
+        return ""
+    from urllib.parse import urlsplit, urlunsplit
+    try:
+        parts = urlsplit(url.strip())
+        scheme = parts.scheme.lower()
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return url.strip().rstrip("/")
+    if not scheme or not host:
+        return url.strip().rstrip("/")
+    if port is not None and port != {"https": 443, "http": 80}.get(scheme):
+        host = f"{host}:{port}"
+    return urlunsplit((scheme, host, parts.path.rstrip("/"), parts.query, ""))
+
+
 class _endpoint:
     """Set (or clear) STORAGE_S3_ENDPOINT_URL for the duration of a backend
     construction, then restore it exactly.
@@ -342,11 +363,15 @@ def cmd_copy(args) -> int:
     # same-bucket archive case (pass neither --source-endpoint nor --dest-endpoint)
     # stays legal; the restore leg and the DR argv differ in endpoint or bucket.
     # Checked BEFORE any backend is built: the refusal is about the call shape,
-    # not about what the stores hold.
-    if (not args.dest_prefix and not args.source_endpoint and not args.dest_endpoint
-            and src_bucket == dst_bucket):
+    # not about what the stores hold. The endpoints compare normalized, so two
+    # explicit flags that name one store are refused too, not only the
+    # both-absent case: scheme and host case, a default port and a trailing
+    # slash are spelling, not a different store (research desk, 2026-12-11).
+    src_ep = _norm_endpoint(args.source_endpoint)
+    dst_ep = _norm_endpoint(args.dest_endpoint)
+    if not args.dest_prefix and src_ep == dst_ep and src_bucket == dst_bucket:
         print("FATAL: source and destination resolve to the same store "
-              f"(endpoint (incumbent), bucket {src_bucket!r}) and no --dest-prefix "
+              f"(endpoint {src_ep or '(incumbent)'}, bucket {src_bucket!r}) and no --dest-prefix "
               "was given: every object would skip and the copy would move "
               "nothing while reporting success. Pass --dest-endpoint / "
               "--dest-bucket, or --dest-prefix for a same-bucket archive.",

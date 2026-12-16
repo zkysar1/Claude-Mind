@@ -85,6 +85,7 @@ here.
 | adjudication lane resolutions | `adjudication-lane.py::cmd_resolve` → `_capture_confidence_truth_event` | live |
 | guardrail retire/revise verdicts | `guardrail-retire.sh` step 3 → `guardrail_retire.truth_event_for` | live |
 | hypothesis resolutions that test a tree node | `pipeline-move.sh` / `pipeline-add.sh` `_calibration_capture` → `capture_resolution_response` → `hypothesis_truth_event` | live (g-306-553) |
+| measurement-confirmed / corrected / contradicted tree claims | `_confidence_ledger.py::capture_measurement` (source `measurement`) | live (g-395-09) |
 
 ### guardrail-retire, and the two things a reader must not re-derive
 

@@ -24,7 +24,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -33,6 +33,7 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 from _paths import AGENT_DIR, PROJECT_ROOT, CORE_ROOT  # type: ignore
+from _runtime_bash import bash_cmd  # type: ignore
 
 try:
     import yaml  # type: ignore
@@ -216,9 +217,13 @@ def _validate_claim(phase, condition, schema, iter_outcome_class, claim_zone):
     return False, "schema allows it but no verifier"
 
 
-def _count_false_claims(audit_path):
+def _count_false_claims(audit_path, window_days=None):
+    """False-claim rows in the audit log. window_days (): count only rows stamped within that many days, so a long-fixed validator miss stops breaching the threshold; None counts the whole file. A row with no readable timestamp is counted (the uncertain direction keeps the signal)."""
     if not audit_path.exists():
         return 0
+    cutoff = None
+    if window_days:
+        cutoff = (datetime.now() - timedelta(days=window_days)).strftime("%Y-%m-%dT%H:%M:%S")
     n = 0
     with open(audit_path, "r", encoding="utf-8") as f:
         for line in f:
@@ -227,33 +232,42 @@ def _count_false_claims(audit_path):
             except json.JSONDecodeError:
                 continue
             if rec.get("valid") is False:
+                ts = str(rec.get("timestamp") or "")
+                if cutoff and len(ts) >= 19 and ts[:19] < cutoff:
+                    continue
                 n += 1
     return n
 
 
+OPEN_STATUSES = ("candidate", "pending", "in-progress", "blocked")
+
+
+def _open_goal_in_query_output(text):
+    """True when aspirations-query output holds a goal whose title names false-abbreviation-claims and whose status is still open. A completed or skipped one does not count: a new breach after its investigation closed must be able to file again."""
+    try:
+        rows = json.loads(text)
+    except (ValueError, TypeError):
+        return False
+    if isinstance(rows, dict):
+        rows = rows.get("goals") or rows.get("results") or []
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and "false-abbreviation-claims" in str(row.get("title", "")) and row.get("status") in OPEN_STATUSES:
+            return True
+    return False
+
+
 def _existing_investigate_goal_present():
-    """Check if Investigate: false-abbreviation-claims already exists
-    pending/in-progress. Uses aspirations-query via subprocess."""
-    bash = "bash"
+    """True when an open Investigate: false-abbreviation-claims goal exists, in ANY open status (, guard-4938).
+    The query takes no --goal-status: a status filter is blind to the candidate tier, where agent-filed goals park until a groom verdict."""
     try:
         p = subprocess.run(
-            [bash, (Path(CORE_ROOT) / "scripts" / "aspirations-query.sh").as_posix(),
-             "--goal-status", "pending"],
+            bash_cmd((Path(CORE_ROOT) / "scripts" / "aspirations-query.sh").as_posix(),
+                     "--title-contains", "false-abbreviation-claims"),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=15,
         )
-        if p.returncode == 0 and p.stdout.strip():
-            if "false-abbreviation-claims" in p.stdout:
-                return True
-        # Also in-progress
-        p2 = subprocess.run(
-            [bash, (Path(CORE_ROOT) / "scripts" / "aspirations-query.sh").as_posix(),
-             "--goal-status", "in-progress"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=15,
-        )
-        if p2.returncode == 0 and "false-abbreviation-claims" in (p2.stdout or ""):
-            return True
+        if p.returncode == 0:
+            return _open_goal_in_query_output(p.stdout)
     except Exception:  # noqa: BLE001
         pass
     return False
@@ -328,7 +342,8 @@ def main():
             except Exception:  # noqa: BLE001
                 pass
 
-    cumulative_false = _count_false_claims(audit_path) + (
+    window_days = (schema.get("abbreviation_audit") or {}).get("false_claim_window_days", 30)
+    cumulative_false = _count_false_claims(audit_path, window_days) + (
         false_count if not args.apply else 0  # in --apply we already wrote them
     )
 

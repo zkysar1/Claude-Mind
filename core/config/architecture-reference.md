@@ -255,6 +255,7 @@ world/               # Collective domain state (shared across agents, external p
   .history/          # Self-contained file version history (copy-on-write snapshots)
   changelog.jsonl    # Auto-appended audit trail of all writes
   conventions/       # Domain-specific conventions
+  config/categories.yaml # Category registry: label to id to tree node
   forged-skills.yaml # Forged skills registry (shared across agents)
   skill-relations.yaml # Skill relationship graph (shared across agents)
   scripts/           # Domain-specific scripts (shared across agents)
@@ -280,6 +281,7 @@ agents/              # Parent directory holding all agent dirs (configurable, se
 | Hypothesis pipeline | `world/pipeline.jsonl` |
 | Experience archive | `agents/<agent>/experience.jsonl`, `agents/<agent>/experience/` |
 | Memory/Knowledge tree | `world/knowledge/tree/_tree.yaml` |
+| Category registry | `world/config/categories.yaml`, `core/scripts/category-resolve.sh`, `core/scripts/category-registry.sh` |
 | Pattern signatures | `world/pattern-signatures.jsonl` |
 | Reasoning bank | `world/reasoning-bank.jsonl` |
 | Guardrails | `world/guardrails.jsonl` |

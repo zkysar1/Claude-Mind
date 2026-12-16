@@ -1047,6 +1047,8 @@ resp, _idx = json.JSONDecoder().raw_decode(_src)
 _residual = _src[_idx:].strip()
 if _residual:
     print(_residual, file=sys.stderr)
+# On Windows a text stream turns every newline into CR LF; stdout is the goal JSON and stays LF ().
+sys.stdout.reconfigure(newline='\n')
 goal = resp.get('goal')
 if goal is not None:
     print(json.dumps(goal, indent=2, ensure_ascii=False))

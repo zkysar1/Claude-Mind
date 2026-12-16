@@ -414,6 +414,7 @@ def _cases():
         ("personal-id", "email", f"z {_j('dave', '@', 'my-company', '.dev')}", f"By: {_j('noreply', '@', 'anthropic.com')}"),
         ("personal-id", "email", f"{_j('e.f', '@', 'proton-ish', '.me')}", f"<{'a1b2c3d4' * 6}{_j('@', 'mail-svc', '.example.net')}>"),
         ("personal-id", "email", f"{_j('gil', '@', 'real-company', '.co')}", f"{_j('t', '@', 'fixture.invalid')} {_j('t', '@', 'x.test')} {_j('t', '@', 'host.local')}"),
+        ("personal-id", "email", "+" + _j("hal", "@", "patch-mail", ".org"), _j("+", "@", "pytest.mark.parametrize") + '("a", [1])\n' + _j("-", "@", "functools.lru_cache")),
         ("network-cloud-id", "tailnet-ipv4", f"ssh {_j('100', '.64.1.2')}", f"ping {_j('100', '.63.1.2')} {_j('10', '.0.0.5')}"),
         ("network-cloud-id", "tailnet-ipv4", f"{_j('100', '.127.255.254')}", f"version {_j('100', '.64.1')}"),
         ("network-cloud-id", "private-ipv4", f"db at {_j('10', '.63.163.9')}", f"fixture {_j('10', '.0.0.1')} {_j('192', '.168.1.20')} {_j('172', '.16.0.4')}"),

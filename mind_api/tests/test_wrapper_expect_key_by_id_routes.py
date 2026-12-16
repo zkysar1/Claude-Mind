@@ -122,3 +122,38 @@ def test_a_replace_by_the_old_id_is_refused_and_by_the_new_id_with_the_key_is_wr
     assert "precondition_checked record-key=" + a["content_key"] in r.stderr, r.stderr
     assert _by_id(path, moved)["description"] == "replaced description"
     assert _by_id(path, a["id"]) == holder_before, "the other record was overwritten"
+
+
+def test_a_record_outcome_by_the_old_id_is_refused_and_by_the_new_id_with_the_key_is_written(
+        running_daemon):
+    """record_outcome (pattern_signatures_write.py) is a by-id write outside store.py, and used to
+    bump the outcome counters of whichever record kept the id, with no displacer check and no
+    expect_key (mind-code-findings 2026-12-10 midday). It must refuse the same way."""
+    project_root, _ = running_daemon
+    moved = "sig-9002"
+    path, a, b = _pair(project_root, "pattern-signatures-add.sh", "pattern-signatures.jsonl", moved, [
+        {"name": "author outcome pattern about herbs", "description": "a probe",
+         "conditions": ["c-a"], "expected_outcome": "o-z"},
+        {"name": "other outcome pattern about routers", "description": "another probe",
+         "conditions": ["c-b"], "expected_outcome": "o-y"}])
+    holder_before = _by_id(path, a["id"])
+    before = path.read_bytes()
+
+    # no key: the old id names two records, so the outcome cannot choose
+    r = _run_wrapper(project_root, "pattern-signatures-record-outcome.sh", [a["id"], "CONFIRMED"])
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert "displaced_id_unasserted" in r.stderr, r.stderr
+    # the author's key on the old id: refused, and says where the record went
+    r = _run_wrapper(project_root, "pattern-signatures-record-outcome.sh",
+                     [a["id"], "CONFIRMED", "--expect-key", a["content_key"]])
+    assert r.returncode == 1, (r.returncode, r.stdout, r.stderr)
+    assert "expect_key_mismatch" in r.stderr and moved in r.stderr, r.stderr
+    assert path.read_bytes() == before, "a refusal changed the store"
+
+    # the same key on the id the record moved to: written, with the proof the compare ran
+    r = _run_wrapper(project_root, "pattern-signatures-record-outcome.sh",
+                     [moved, "CONFIRMED", "--expect-key", a["content_key"]])
+    assert r.returncode == 0, (r.returncode, r.stderr)
+    assert "precondition_checked record-key=" + a["content_key"] in r.stderr, r.stderr
+    assert _by_id(path, moved)["outcome_stats"]["total"] == 1
+    assert _by_id(path, a["id"]) == holder_before, "the other record was credited"

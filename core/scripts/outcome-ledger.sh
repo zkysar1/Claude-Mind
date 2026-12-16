@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # outcome-ledger.sh -- read-only view of the outcome ledger (world/knowledge/outcomes.yaml).
 #
-#   outcome-ledger.sh status [--json]   level vs required, live goals per lane, ORPHANED, PREMATURE
+#   outcome-ledger.sh status [--json]   level vs required, live goals per lane, ORPHANED, NO SUCCESSOR, PREMATURE
 #   outcome-ledger.sh why <goal-id>     the outcome a goal serves, and through which lane
 #   outcome-ledger.sh validate          schema, unknown aspiration ids, depends_on cycles (exit 1 on errors)
 #

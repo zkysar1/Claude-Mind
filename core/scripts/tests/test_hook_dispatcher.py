@@ -384,6 +384,73 @@ def test_every_parallel_child_gets_the_payload_bytes_unchanged(rig):
     assert len(rig.calls()) == 3
 
 
+def test_writers_at_the_same_moment_leave_every_call_record_whole(rig):
+    """The children of a parallel batch write the call log at the same moment. Six writers are held until all are ready,
+    then each appends 60 records of differing length: every record must be there once and whole. Without the lock the
+    Windows append takes, a record was lost or cut down to a blank line (the red this was written for: JSONDecodeError
+    on '' in test_every_parallel_child_gets_the_payload_bytes_unchanged, on a loaded box)."""
+    rig.reset()
+    code = ("import os, sys, time\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import hook_dispatch_child as child\n"
+            "log, name = sys.argv[2], sys.argv[3]\n"
+            "open(log + '.ready.' + name, 'w').close()\n"
+            "while not os.path.exists(log + '.go'):\n"
+            "    time.sleep(0.002)\n"
+            "for i in range(60):\n"
+            "    child.append_record(log, {'name': name, 'i': i, 'pad': 'x' * (i % 9)})\n")
+    names = ["w%d" % n for n in range(6)]
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(TESTS), str(rig.log), name]) for name in names]
+    try:
+        give_up = time.time() + 60
+        while not all(os.path.exists("%s.ready.%s" % (rig.log, name)) for name in names):
+            assert time.time() < give_up, "the writers never started"
+            time.sleep(0.01)
+        Path("%s.go" % rig.log).write_text("", encoding="utf-8")
+        assert [proc.wait(timeout=120) for proc in procs] == [0] * 6
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+    assert sorted((c["name"], c["i"]) for c in rig.calls()) == sorted((name, i) for name in names for i in range(60))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a POSIX append is one write that lands whole, and takes no lock")
+def test_a_writer_waits_for_the_call_log_lock(rig):
+    """What the test above cannot show on every run: with the lock held here, a record does not arrive. The writer says it
+    is ready on the line before it appends, so the wait that follows is spent at the lock and not on starting up."""
+    import msvcrt
+    import hook_dispatch_child as child
+    rig.reset()
+    ready = Path("%s.ready" % rig.log)
+    code = ("import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import hook_dispatch_child as child\n"
+            "open(sys.argv[3], 'w').close()\n"
+            "child.append_record(sys.argv[2], {'name': 'held'})\n")
+    fd = os.open(str(rig.log), os.O_WRONLY | os.O_APPEND)
+    proc = None
+    try:
+        os.lseek(fd, child.LOCK_AT, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        proc = subprocess.Popen([sys.executable, "-c", code, str(TESTS), str(rig.log), str(ready)])
+        give_up = time.time() + 60
+        while not ready.exists():
+            assert time.time() < give_up and proc.poll() is None, "the writer never got as far as the append"
+            time.sleep(0.01)
+        with pytest.raises(subprocess.TimeoutExpired):
+            proc.wait(timeout=2)
+        assert rig.log.read_text(encoding="utf-8") == ""
+        os.lseek(fd, child.LOCK_AT, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        assert proc.wait(timeout=60) == 0
+    finally:
+        os.close(fd)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+    assert rig.names() == ["held"]
+
+
 def test_a_child_that_never_reads_its_payload_does_not_break_the_dispatcher(rig):
     big = {"command": "x" * 1_000_000}
     for semantics in ("sequential", "parallel"):
@@ -437,12 +504,12 @@ def _ledger(rig):
     return {"%s/%s" % (day.name, f.name): f.stat().st_size for day in base.iterdir() for f in day.iterdir()}
 
 
-def _counted_call(rig, blocks, semantics, tool="Bash", event="PreToolUse"):
+def _counted_call(rig, blocks, semantics, tool="Bash", event="PreToolUse", tool_input=None):
     """One call through dispatch and _note, the way main runs them: (launched, anomalies)."""
     (rig.root / "core" / "logs").mkdir(parents=True, exist_ok=True)
     env = {"CLAUDE_PROJECT_DIR": str(rig.root), "PATH": os.environ["PATH"]}
     key = "pre" if event == "PreToolUse" else "post"
-    raw = json.dumps(payload_for(tool, None, event, cwd=str(rig.root))).encode()
+    raw = json.dumps(payload_for(tool, tool_input, event, cwd=str(rig.root))).encode()
     launched = {}
     _, _, _, anomalies = hd.dispatch(key, raw, rig.registry(blocks, event), env, semantics, launched=launched)
     hd._note(env, key, anomalies, launched)
@@ -555,6 +622,87 @@ def test_a_call_that_ends_in_an_internal_error_counts_no_launch(rig, monkeypatch
     assert [r["kind"] for r in _anomaly_rows(rig)] == ["internal-error"] and _ledger(rig) == {}
 
 
+# --------------------------------------------------------------------------- the rule reads ()
+#
+# A Read of .claude/rules/<name>.md is counted twice in the ledger: the tool's own entry, which says only that a Read happened and stays
+# as it was, and an entry named for the rule. The post call counts it, so a Read that failed or was denied is not one.
+
+
+def _read_rule(rig, name, event="PostToolUse"):
+    """One Read of <project>/.claude/rules/<name>.md through dispatch and _note: (launched, anomalies)."""
+    path = str(rig.root / ".claude" / "rules" / (name + ".md"))
+    return _counted_call(rig, [("Read", ["ok"])], "parallel", tool="Read", event=event, tool_input={"file_path": path})
+
+
+def test_a_post_read_of_a_rule_file_adds_one_byte_to_that_rules_own_file_beside_the_tools_unchanged_entry(rig):
+    launched, _ = _read_rule(rig, "verify-before-assuming")
+    assert launched == {"tool": "Read", "n": 1, "rule": "verify-before-assuming"}
+    assert _ledger(rig) == {"%s/post.1.Read" % _today(): 1, "%s/rule.1.verify-before-assuming" % _today(): 1}
+
+
+def test_a_read_moves_only_the_counter_of_the_rule_it_opened(rig):
+    for name in ("verify-before-assuming", "verify-before-assuming", "no-scratchpad"):
+        _read_rule(rig, name)
+    day = _today()
+    assert _ledger(rig) == {day + "/post.1.Read": 3, day + "/rule.1.verify-before-assuming": 2, day + "/rule.1.no-scratchpad": 1}
+    before = _ledger(rig)
+    _read_rule(rig, "self")
+    after = _ledger(rig)
+    assert {k: v for k, v in after.items() if before.get(k) != v} == {day + "/post.1.Read": 4, day + "/rule.1.self": 1}
+
+
+def test_the_pre_call_of_a_read_counts_no_rule(rig):
+    launched, _ = _read_rule(rig, "self", event="PreToolUse")
+    assert launched == {"tool": "Read", "n": 1}
+    assert _ledger(rig) == {"%s/pre.1.Read" % _today(): 1}
+
+
+def test_only_a_read_of_a_plain_named_markdown_file_in_the_projects_own_rules_folder_names_a_rule(rig):
+    root, rules = rig.root, rig.root / ".claude" / "rules"
+    cases = [
+        ("Read", {"file_path": str(root / "README.md")}),  # not in the rules folder
+        ("Read", {"file_path": str(rules / "sub" / "x.md")}),  # a folder down
+        ("Read", {"file_path": str(rules.parent / "x.md")}),  # beside the folder, not in it
+        ("Read", {"file_path": str(root.parent / "other" / ".claude" / "rules" / "x.md")}),  # another project's rules
+        ("Read", {"file_path": str(rules / "x.txt")}),  # not markdown
+        ("Read", {"file_path": str(rules / ".md")}),  # no name
+        ("Read", {"file_path": str(rules / "a b.md")}),  # not a plain name: the name becomes a file name
+        ("Read", {"file_path": str(rules / ("x" * 81 + ".md"))}),
+        ("Read", {"file_path": 7}), ("Read", {"file_path": ""}), ("Read", {}),
+        ("Edit", {"file_path": str(rules / "x.md")}), ("Write", {"file_path": str(rules / "x.md")}),
+        ("Bash", {"command": "cat .claude/rules/x.md"}),
+    ]
+    for tool, tool_input in cases:
+        launched, _ = _counted_call(rig, [("NoSuchTool", ["ok"])], "parallel", tool=tool, event="PostToolUse", tool_input=tool_input)
+        assert "rule" not in launched, (tool, tool_input)
+    assert not [name for name in _ledger(rig) if "/rule." in name]
+
+
+def test_a_relative_path_is_taken_against_the_cwd_of_the_call(rig):
+    launched, _ = _counted_call(rig, [("Read", ["ok"])], "parallel", tool="Read", event="PostToolUse",
+                                tool_input={"file_path": ".claude/rules/self.md"})  # the payload's cwd is the project
+    assert launched["rule"] == "self"
+    raw = json.dumps(payload_for("Read", {"file_path": ".claude/rules/self.md"}, "PostToolUse", cwd=str(rig.root / "core"))).encode()
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root), "PATH": os.environ["PATH"]}
+    elsewhere = {}
+    hd.dispatch("post", raw, rig.registry([("Read", ["ok"])], "PostToolUse"), env, "parallel", launched=elsewhere)
+    assert elsewhere == {"tool": "Read", "n": 1}  # the same relative path from another folder is another file
+
+
+def test_the_read_rule_tool_keeps_its_aggregate_entry_and_names_no_rule(rig):
+    launched, _ = _counted_call(rig, [("read_rule", ["ok"])], "parallel", tool="read_rule", event="PostToolUse",
+                                tool_input={"name": "self"})
+    assert launched == {"tool": "read_rule", "n": 1}
+    assert _ledger(rig) == {"%s/post.1.read_rule" % _today(): 1}
+
+
+def test_mutation_proof_a_dispatcher_that_names_no_rule_leaves_the_rule_counter_still(rig, monkeypatch):
+    monkeypatch.setattr(hd, "_rule_read", lambda *args, **kwargs: None)
+    launched, _ = _read_rule(rig, "self")
+    assert launched == {"tool": "Read", "n": 1}
+    assert _ledger(rig) == {"%s/post.1.Read" % _today(): 1}  # the first test above asserts the rule's file on the real function
+
+
 # --------------------------------------------------------------------------- the wrapper
 
 
@@ -588,6 +736,19 @@ def test_a_real_dispatcher_process_counts_the_children_it_started_in_the_ledger(
         done = _wrapper(["pre"], env, json.dumps(payload_for(cwd=str(rig.root))).encode())
         assert done.returncode == 0, done.stderr
     assert _ledger(rig) == {"%s/pre.2.Bash" % _today(): 2}
+
+
+def test_a_real_dispatcher_process_counts_a_read_of_a_rule_file(rig):
+    (rig.root / "core" / "logs").mkdir(parents=True)
+    reg = rig.root / "registry.json"
+    reg.write_text(json.dumps(rig.registry([("Read", ["ok"])], "PostToolUse")), encoding="utf-8")
+    env = {"CLAUDE_PROJECT_DIR": str(rig.root), "HOOK_DISPATCHER_REGISTRY": str(reg), "HOOK_DISPATCHER_SEMANTICS": "parallel"}
+    body = json.dumps(payload_for("Read", {"file_path": str(rig.root / ".claude" / "rules" / "self.md")}, "PostToolUse",
+                                  cwd=str(rig.root))).encode()
+    for _ in range(2):
+        done = _wrapper(["post"], env, body)
+        assert done.returncode == 0, done.stderr
+    assert _ledger(rig) == {"%s/post.1.Read" % _today(): 2, "%s/rule.1.self" % _today(): 2}
 
 
 def test_two_calls_of_one_session_leave_rows_a_reader_can_tell_apart(rig):

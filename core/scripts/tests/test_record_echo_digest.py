@@ -96,6 +96,15 @@ class TestDigest:
         out = _digest("Ünïcode warning\n" + _echo(_record(title="Café")) + "\n", "--label", "[x]")
         assert out == "Ünïcode warning\n", repr(out)
 
+    def test_a_record_echoed_with_crlf_line_ends_is_removed(self):
+        # A native Windows python prints with CRLF, so the opening line reads "{\r". Spelled out
+        # here so that a Linux run holds the same contract.
+        text = ("warning: one\n" + _echo(_record()) + "\n").replace("\n", "\r\n")
+        assert BODY in text  # positive control: the fixture carries the record
+        out = _digest(text, "--label", "[x]", "--expect-status", "completed")
+        assert BODY[:100] not in out, "the goal record was printed"
+        assert "warning: one" in out and f"{GID} status=completed" in out, repr(out[:400])
+
     def test_empty_input_prints_nothing(self):
         assert _digest("", "--label", "[x]", "--expect-status", "completed") == ""
 

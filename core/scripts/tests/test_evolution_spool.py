@@ -426,7 +426,7 @@ def test_the_completer_rewrites_under_the_appenders_lock(box, monkeypatch):
 
     monkeypatch.setattr(_fileops, "acquire_lock", recording)
     _fileops.locked_append_jsonl_many(box, [_row("a")])
-    complete.rewrite_stream(box, 0, _row("a", status="final"))
+    complete.rewrite_stream(box, "a", _row("a", status="final"))
 
     assert len(taken) == 2 and taken[0] == taken[1]
     assert _rows(box)[0]["status"] == "final"

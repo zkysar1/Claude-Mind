@@ -243,6 +243,7 @@ def test_a_timeout_fails_open_with_a_warning(tmp_path):
     assert not (world / "domain-suite-baseline.json").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs a catchable SIGTERM: Windows can only TerminateProcess the runner, so its EXIT trap never runs")
 def test_a_timeout_lets_the_runner_name_the_unit_it_was_on(tmp_path):
     # : the gate used to SIGKILL a timed-out runner, which no trap can
     # catch, so the runner's EXIT-trap trailer never reached the log. That line
@@ -329,13 +330,14 @@ def test_failing_ids_reads_both_output_shapes():
 def _private_file(tmp_path: Path) -> Path:
     """A deployment's .env.local beside its world: mode 0600, credential-shaped name."""
     p = tmp_path / ".env.local"
-    p.write_text("TOKEN=real\n", encoding="utf-8")
+    p.write_bytes(b"TOKEN=real\n")  # write_text writes CRLF on Windows, which no identical rewrite can match
     p.chmod(0o600)
     return p
 
 
 def _clobbering_hook(secret: Path) -> str:
-    return f"#!/usr/bin/env bash\nprintf 'TOKEN=placeholder\\n' > {secret}\nexit 0\n"
+    # as_posix, quoted: bash strips the backslashes of a native Windows path, and the write then misses the file.
+    return f"#!/usr/bin/env bash\nprintf 'TOKEN=placeholder\\n' > '{secret.as_posix()}'\nexit 0\n"
 
 
 def test_a_green_suite_that_rewrites_a_credential_file_refuses_the_close(tmp_path):
@@ -364,7 +366,7 @@ def test_the_credential_tripwire_is_not_lifted_by_an_override(tmp_path):
 
 def test_a_suite_that_only_reads_a_credential_file_passes(tmp_path):
     secret = _private_file(tmp_path)
-    hook = f"#!/usr/bin/env bash\ncat {secret} > /dev/null\nexit 0\n"
+    hook = f"#!/usr/bin/env bash\ncat '{secret.as_posix()}' > /dev/null\nexit 0\n"
     world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook=hook)
     rc, doc, _ = _run(tmp_path, world, "--since", OLD)
     assert rc == 0 and doc["decision"] == "pass"
@@ -751,7 +753,7 @@ def test_baseline_pull_cannot_clobber_the_only_good_copy():
     must NOT gate a genuinely synced store."""
     sys.path.insert(0, str(CORE_SCRIPTS))
     import owncloud_sync as ocs
-    root = Path("/nonexistent-world")
+    root = Path("/nonexistent-world").resolve()  # backend roots are absolute; on Windows that needs a drive
 
     class _Be:
         _roots = [(root, "world")]
@@ -908,7 +910,7 @@ def test_a_suite_that_only_touches_a_credential_file_no_longer_blocks(tmp_path):
     reproducible cause — the state that blocked every world/scripts close. Contents
     are provably intact, so it must warn and PASS."""
     secret = _private_file(tmp_path)
-    identical = "#!/usr/bin/env bash\nprintf 'TOKEN=real\\n' > %s\nexit 0\n" % secret
+    identical = "#!/usr/bin/env bash\nprintf 'TOKEN=real\\n' > '%s'\nexit 0\n" % secret.as_posix()
     world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook=identical)
     rc, doc, err = _run(tmp_path, world, "--since", OLD)
     assert rc == 0, "a byte-identical rewrite must not refuse the close"
@@ -1263,6 +1265,10 @@ def test_the_report_says_which_finished_reds_are_not_in_the_baseline():
 
 # A runner shaped like the real one, stopped by the gate's clock in unit 3. The `sleep` sits in a command
 # substitution as every real unit does, so the gate's SIGTERM reaches the EXIT trap ().
+# The clock is _STALL_SECONDS and the sleep outlasts it. The runner must have printed its two verdicts by
+# then: with a 1 s clock it had not in 2 of 8 runs on an idle 8-core Windows box and in 8 of 8 with every
+# core busy, and with 2, 3, 5 and 10 s it had in 24 of 24 under that load (2026-12-15).
+_STALL_SECONDS = 10
 _STALLED_RUNNER = (
     "#!/usr/bin/env bash\n"
     "UNIT=0; LAST_UNIT='(none started)'\n"
@@ -1272,7 +1278,7 @@ _STALLED_RUNNER = (
     "UNIT=1; LAST_UNIT='test-a.sh (shell)'; echo '[1/4] PASS test-a.sh'\n"
     "UNIT=2; LAST_UNIT='test-b.sh (shell)'; echo '[2/4] FAIL test-b.sh (rc=1)'\n"
     "UNIT=3; LAST_UNIT='test-slow.sh (shell)'\n"
-    "out=$(sleep 5 2>&1)\n"
+    "out=$(sleep 30 2>&1)\n"
     "echo '[3/4] PASS test-slow.sh'\n"
 )
 
@@ -1281,12 +1287,14 @@ def test_a_timeout_says_what_the_part_that_ran_established(tmp_path):
     world = _world(tmp_path, {"test_green.py": GREEN_TEST}, hook=_STALLED_RUNNER)
     seeded = json.dumps({"recorded_at": "2026-11-01T00:00:00", "failing": []})
     (world / "domain-suite-baseline.json").write_text(seeded, encoding="utf-8")
-    rc, doc, err = _run(tmp_path, world, "--since", OLD, "--timeout", "1")
+    rc, doc, err = _run(tmp_path, world, "--since", OLD, "--timeout", str(_STALL_SECONDS))
     # Still a fail-open: the verdict did not change, only what the close is told.
-    assert rc == 0 and doc["decision"] == "error" and "exceeded 1s" in doc["reason"]
+    assert rc == 0 and doc["decision"] == "error" and f"exceeded {_STALL_SECONDS}s" in doc["reason"]
+    # The trailer comes from the runner's EXIT trap, which needs a catchable SIGTERM: Windows has none.
+    trapped = os.name != "nt"
     assert doc["partial"] == {
         "planned": 4, "finished": 2, "passed": 1, "failed": 1, "skipped": 0, "not_certified": 2,
-        "trailer": True, "stopped_in": "test-slow.sh (shell)", "failing": ["test-b.sh"],
+        "trailer": trapped, "stopped_in": "test-slow.sh (shell)" if trapped else None, "failing": ["test-b.sh"],
         "new_failing": ["test-b.sh"],
     }
     lines = err.splitlines()
@@ -1294,7 +1302,7 @@ def test_a_timeout_says_what_the_part_that_ran_established(tmp_path):
     partial = next(i for i, ln in enumerate(lines) if ln.startswith("  PARTIAL RUN: 2 of 4 unit(s) finished"))
     retained = next(i for i, ln in enumerate(lines) if "Full run log (retained)" in ln)
     assert warn < partial < retained
-    assert "It stopped in test-slow.sh (shell)." in lines[partial]
+    assert ("It stopped in test-slow.sh (shell)." in lines[partial]) is trapped
     assert "1 not in this box's baseline: test-b.sh." in err
     # A timeout is still not a verdict: it neither seeds nor moves the baseline.
     assert (world / "domain-suite-baseline.json").read_text(encoding="utf-8") == seeded
@@ -1309,7 +1317,7 @@ def test_a_timeout_records_how_far_the_run_got_on_the_gate_firing(tmp_path, monk
     mod = _gate_mod("dsg_partial_7")
     seen: list[dict] = []
     monkeypatch.setattr(mod, "_gate_log", lambda *a, **k: seen.append(k))
-    assert mod.evaluate("g-999-01", "world", datetime(2000, 1, 1), None, 1, world) == 0
+    assert mod.evaluate("g-999-01", "world", datetime(2000, 1, 1), None, _STALL_SECONDS, world) == 0
     assert seen and seen[-1]["extra"]["units_finished"] == 2 and seen[-1]["extra"]["units_planned"] == 4, seen
 
 

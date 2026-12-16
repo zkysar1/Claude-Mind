@@ -173,6 +173,8 @@ PARK_PATH_COMMANDS = (
     ' --channel coordination --type finding --tags reducer-stall,body-parked',
     'python3 core/scripts/stop-reason-record.py --path worker-body-parked --reason x --agent a',
     'py -3 core/scripts/recovery_yank.py check --agent "$MIND_AGENT"',
+    'py -3 core/scripts/body-claims-release.py --agent "$MIND_AGENT" --sid "$MIND_SID"'
+    ' --standing-only || true',
     'touch "agents/$MIND_AGENT/sessions/$MIND_SID/body-closing"',
     # The turn's terminal.
     'echo "parked; wakeup armed"',

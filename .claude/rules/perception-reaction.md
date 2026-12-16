@@ -43,10 +43,12 @@ runtime narration: the raw slices are the whole message.
    the execution diary with this command — never through a body/finding
    channel, whose files are the member's surface:
    ```
-   echo '{"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> envelope=<id> changed=<delta vs my last belief> decision=<act|fold|ignore> reason=<why>"}' | bash core/scripts/execution-diary.sh append
+   echo '{"entry_type":"decision","goal_id":"<unit>","content":"perception-reaction: unit=<unit> envelope=<id> changed=<delta vs my last belief> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>"}' | bash core/scripts/execution-diary.sh append
    ```
-   `envelope=` copies the frame's second line — omit it on an older frame
-   that has none — and `reason=` stays last, since it runs to end of line.
+   `envelope=` copies the frame's second line (omit it on an older frame
+   that has none); `used=` names the slices and body-log entries you read,
+   comma-joined with no spaces, else `none`; `reason=` stays last (it runs
+   to end of line).
    ALWAYS write a line: an unstated ignore is indistinguishable from never
    having read it. One line may cover a RUN of same-kind deliveries.
 
@@ -94,6 +96,5 @@ runtime narration: the raw slices are the whole message.
 - `.claude/rules/verify-before-assuming.md` — a perception is not a
   verification signal; `.claude/rules/retrieve-before-deciding.md` point 6
   is where rule 2's comparison comes from
-- `.claude/rules/knowledge-freshness.md` / `core/config/conventions/learning-routing.md`
+- `core/config/conventions/learning-routing.md`
   — where a MEASURED fact goes, and why a perception is not one
-- Origin: ZDS-Mind tree node `perception-bridge-pearl` § 18.4; filed as g-373-09.

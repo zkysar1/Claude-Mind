@@ -116,7 +116,8 @@ flags are never read.
 
 2. **Key Insights composition (Step 8c)** — 1–3 sentences of qualitative
    insight for the target tree node's "Key Insights" section. Find the node
-   via `tree-find-node.sh --text "<goal.category>" --leaf-only --top 1`. This
+   via `category-resolve.sh --label "<goal.category>"` (answer `node`: its `file`;
+   otherwise `conventions/category-registry.md`, "The node a step works on"). This
    is the core LLM-irreducible step.
 
 3. **Curator gate (Step c.5)** — score the insight 0–1 on three dimensions:

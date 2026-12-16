@@ -183,6 +183,48 @@ def test_cli_demand_check_reads_board_jsonl(tmp_path):
     assert json.loads(r.stdout)["unconsumed_count"] == 1
 
 
+# ---- a HANDLED receipt consumes a post as a reply does ----------------------
+# aspirations-select Phase 2.07 closes a moot directive with `board.py mark-read
+# --kind handled` and posts no reply; board.md counts that pair as answered. The
+# gate read replies only, so one such directive deferred from-self generation for
+# the whole 168 h window (finding 2026-12-11 overnight, item 1).
+def test_a_handled_receipt_consumes_a_post_like_a_reply(tmp_path):
+    cal = G.load_calendar(_write(tmp_path, FIXTURE))
+    posts = [_post("p1", "directive", "bravo@env", tags=TO_ALPHA)]
+    assert G.demand_check(posts, "alpha@env", cal)["decision"] == "defer"   # control
+    got = G.demand_check(posts, "alpha@env", cal, handled={"p1"})
+    assert got["decision"] == "allow" and got["unconsumed_count"] == 0, got
+    # another agent's receipt is not mine: the caller hands in its own receipts only
+    assert G.demand_check(posts + [_post("p2", "question", "bravo@env", tags=TO_ALPHA)],
+                          "alpha@env", cal, handled={"p1"})["unconsumed_count"] == 1
+
+
+def test_cli_demand_check_reads_the_callers_handled_receipts(tmp_path):
+    """The CLI asks board.py for the caller's HANDLED receipts in each channel the posts came from."""
+    import types
+    cal = _write(tmp_path, FIXTURE)
+    feed = tmp_path / "posts.jsonl"
+    feed.write_text("\n".join(json.dumps(dict(p, channel="coordination")) for p in
+                              [_post("msg-1", "directive", "bravo@env", tags=TO_ALPHA)]), encoding="utf-8")
+    asked = []
+
+    def receipts(channel, reader_agent, kind=None):
+        asked.append((channel, reader_agent, kind))
+        return {"msg-1"} if (channel, reader_agent, kind) == ("coordination", "alpha", "handled") else set()
+
+    real = sys.modules.get("board")
+    sys.modules["board"] = types.SimpleNamespace(_load_read_msg_ids=receipts)
+    try:
+        rc = G.main(["demand-check", "--calendar", str(cal), "--posts-file", str(feed),
+                     "--author", "alpha@env", "--json"])
+    finally:
+        if real is None:
+            sys.modules.pop("board", None)
+        else:
+            sys.modules["board"] = real
+    assert rc == 0 and asked == [("coordination", "alpha", "handled")], asked
+
+
 # ---- : demand is ADDRESSED demand, not every actionable post -------
 def _flood(n, author="alpha@env", typ="escalation"):
     """The measured 2026-09-11 shape: a reducer's own worker Bodies escalating merge wedges at it."""

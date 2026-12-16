@@ -89,7 +89,7 @@ and the cross-pulled goal never lands back in the sibling's `aspirations.jsonl`.
 # cross-agent execution" and quietly write the goal back to the WRONG queue.
 # The wrapper resolves through _checkpoint_path(), so reader and writer cannot
 # diverge.
-Bash: cross_agent_owner=$(bash core/scripts/loop-state-save.sh read 2>/dev/null | py -3 -c "import json,sys; d=json.load(sys.stdin); print((d or {}).get('cross_agent_owner','') or '')" 2>/dev/null || echo "")
+Bash: cross_agent_owner=$(bash core/scripts/loop-state-save.sh read 2>/dev/null | $(command -v py >/dev/null && echo "py -3" || echo python3) -c "import json,sys; d=json.load(sys.stdin); print((d or {}).get('cross_agent_owner','') or '')" 2>/dev/null || echo "")
 
 IF cross_agent_owner is non-empty:
     # ENV_PREFIX applies ONLY to subprocess calls whose AGENT_DIR resolves

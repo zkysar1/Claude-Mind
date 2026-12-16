@@ -117,9 +117,11 @@ import argparse
 import contextlib
 import contextvars
 import fnmatch
+import functools
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -404,6 +406,17 @@ def _is_eager_pull_excluded(basename: str, prefix: str) -> bool:
     return any(fnmatch.fnmatch(basename, g) for g in _EAGER_PULL_EXCLUDE_GLOBS)
 
 
+@functools.lru_cache(maxsize=16)
+def _any_glob(globs: tuple):
+    return re.compile("|".join("(?:%s)" % fnmatch.translate(os.path.normcase(g)) for g in globs)).match
+
+
+def _matches_any(basename: str, globs: tuple) -> bool:
+    """any(fnmatch.fnmatch(basename, g) for g in globs), as one compiled pattern: the sweep asks this for every file on every
+    pass, and one call per glob was a fifth of its time (19 s of 99 s over 239k files on a Windows box, 2026-12-15)."""
+    return bool(globs) and _any_glob(tuple(globs))(os.path.normcase(basename)) is not None
+
+
 def _is_machine_local(basename: str, prefix: str, *, full_path=None, root_path=None) -> bool:
     """True iff this file is per-machine and must NOT be mirrored to S3.
     `prefix` is the logical root prefix ('world' / 'meta' / 'agents').
@@ -411,11 +424,8 @@ def _is_machine_local(basename: str, prefix: str, *, full_path=None, root_path=N
     classification via the session manifest — callers that have the resolved
     path pass them; the 2-arg form keeps the basename-only policy (used by
     tests and any caller without path context)."""
-    if basename in _EXCLUDE_NAMES:
+    if basename in _EXCLUDE_NAMES or _matches_any(basename, _EXCLUDE_GLOBS):
         return True
-    for g in _EXCLUDE_GLOBS:
-        if fnmatch.fnmatch(basename, g):
-            return True
     # log_script_decision writes world/<script-name>-log.jsonl per machine; scope
     # the *-log.jsonl exclusion to the world root so meta/evolution-log.jsonl and
     # meta/meta-log.jsonl (domain audit) still sync.
@@ -3013,7 +3023,7 @@ _SWEEP_STATS_LOG = (Path(__file__).resolve().parents[1] / "logs"
 # forensic signal under heartbeat noise.
 _BORING_STATS = frozenset({"scanned", "in_sync", "skipped_unchanged",
                            "pruned_agents", "pruned_agent_names",
-                           "push_paths", "roots_pull_only"})
+                           "push_paths", "roots_pull_only", "listing", "pass_cpu_s"})
 
 # Self-trim bounds ( fresh-eyes F2): the live 2-min sweep cadence
 # logs a line for every active-session push heartbeat (~720/day observed
@@ -3388,7 +3398,48 @@ def _root_gate_allows(root_gate, root_path, prefix) -> bool:
         return True
 
 
-def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_gate=None):
+def _walk(root, listing):
+    """os.walk(root), with the mtime each folder's own listing gives its files beside their names: (dirpath, dirnames,
+    filenames, {name: mtime_ns}). Without ``listing`` it is os.walk and the dict is empty. A symlink, and an entry the
+    listing cannot describe, has no mtime there.
+
+    On Windows a listing already holds the mtime, where asking the file is an open of its own: 56 s of CPU in a 99 s pass
+    over 239k files (2026-12-15). What the listing cannot tell there: a folder's entry follows the file only once the
+    file is next opened or closed (an append through a handle still held stayed out of the listing for 90 s of polls,
+    NTFS, 2026-12-15). So sweep()'s caller passes ``listing`` on some passes only, and the others ask every file. On
+    POSIX the entry's stat is an lstat of its own, so a listing pass there asks every file as well."""
+    if not listing:
+        for dirpath, dirnames, filenames in os.walk(root):
+            yield dirpath, dirnames, filenames, {}
+        return
+    stack = [os.fspath(root)]
+    while stack:
+        folder = stack.pop()
+        dirnames, filenames, links, mtimes = [], [], set(), {}
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    (dirnames if is_dir else filenames).append(entry.name)
+                    try:
+                        if entry.is_symlink():
+                            links.add(entry.name)
+                        elif not is_dir:
+                            mtimes[entry.name] = entry.stat(follow_symlinks=False).st_mtime_ns
+                    except OSError:
+                        pass
+        except OSError:
+            continue  # a folder that cannot be listed is left out, as os.walk leaves it out
+        yield folder, dirnames, filenames, mtimes
+        stack.extend(os.path.join(folder, d) for d in reversed(dirnames) if d not in links)
+
+
+def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_gate=None, listing=False):
+    # listing: take "unchanged since its baseline" from the folder listing where it says so (see _walk). Only the daemon's
+    # periodic thread passes it, and not on every pass; everything else asks each file for its mtime.
     # root_gate (): optional callable (root_path, prefix) -> bool, passed ONLY by
     # the daemon's periodic sweep thread (owncloud_sweep_owner.SweepOwnerGate.allows).
     # False = another live daemon on this box owns that root's push sweep, so the root is
@@ -3448,7 +3499,10 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_g
              # Prefixes of the roots the sweep-owner gate skipped this pass
              # (). Kept in _BORING_STATS: a pilot clone that never owns
              # world/meta would otherwise log a row every tick.
-             "roots_pull_only": []}
+             "roots_pull_only": [],
+             # Which kind of pass this was, and the CPU its thread spent on it (set before the row is logged).
+             "listing": bool(listing and not full), "pass_cpu_s": None}
+    began_cpu = time.thread_time()
     # Manifest saves this process lost since its last sweep, through this
     # pass's own save below ().
     stats["manifest_saves_lost"] = _take_manifest_saves_lost()
@@ -3471,8 +3525,8 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_g
         if root_gate is not None and not _root_gate_allows(root_gate, root_path, prefix):
             stats["roots_pull_only"].append(prefix)
             continue
-        top = os.fspath(root_path)  # every dirpath os.walk yields starts with it
-        for dirpath, dirnames, filenames in os.walk(root_path):
+        top = os.fspath(root_path)  # every dirpath the walk yields starts with it
+        for dirpath, dirnames, filenames, listed in _walk(root_path, listing and not full):
             dirnames[:] = [d for d in dirnames if not _is_excluded_dir(d)]
             # H4a: at the agents-root level, prune agent dirs this machine does
             # NOT own — the local copy of a peer's dir is a stale cache of THEIR
@@ -3523,16 +3577,18 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_g
                 if _is_machine_local(fn, prefix, full_path=full_path,
                                      root_path=root_path):
                     continue
-                try:
-                    st = os.lstat(long_path(full_path))
-                except OSError:
-                    st = None  # gone mid-walk: scanned with no mtime, as before
-                if st is not None and stat.S_ISLNK(st.st_mode):
-                    continue
-                stats["scanned"] += 1
                 rel_key = f"{prefix}/{rel_dir}/{fn}" if rel_dir else f"{prefix}/{fn}"
-                mtime_ns = st.st_mtime_ns if st is not None else None
                 base_mtime, base_md5 = _manifest_entry(manifest.get(rel_key))
+                mtime_ns = listed.get(fn)
+                if mtime_ns is None or mtime_ns != base_mtime:  # only "unchanged" is taken from the listing
+                    try:
+                        st = os.lstat(long_path(full_path))
+                    except OSError:
+                        st = None  # gone mid-walk: scanned with no mtime, as before
+                    if st is not None and stat.S_ISLNK(st.st_mode):
+                        continue
+                    mtime_ns = st.st_mtime_ns if st is not None else None
+                stats["scanned"] += 1
                 # manifest skip: unchanged (same mtime) since last confirmed sync
                 if (not full and use_manifest and mtime_ns is not None
                         and base_mtime == mtime_ns):
@@ -3642,6 +3698,7 @@ def sweep(be, *, only_root, dry_run, use_manifest, full, only_agent=None, root_g
     if only_root in (None, "agents") and "agents" not in stats["roots_pull_only"]:
         stats["temp_move_propagation"] = propagate_temp_moves(
             be, dry_run=dry_run, owned=owned, only_agent=only_agent)
+    stats["pass_cpu_s"] = round(time.thread_time() - began_cpu, 1)
     if not dry_run:
         _log_sweep_stats(stats, source="sweep")
     return stats

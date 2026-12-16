@@ -151,7 +151,8 @@ def _presence_tick_pre_tool(ctx, env: dict) -> Result:
 # --- presence-tick on PostToolUse ( u6) ---------------------------------------------------------
 #
 # presence-tick.py main() for a PostToolUse payload: the same liveness tick, then the record. The record's
-# goal_id is the agent's team-state row, its seq the next number in a counter file, and it is appended to
+# goal_id is the goal the calling session executes (_executing_goal's rule over the agent's team-state row,
+# ), its seq the next number in a counter file, and it is appended to
 # world/presence/<agent>.jsonl, followed by one row in world/changelog.jsonl. The launcher runs the script
 # with STORAGE_BACKEND=local () because both files are machine-local, and under this daemon's own
 # backend those writes would be lock-table round trips plus a whole-object rewrite of a 12 MB file
@@ -167,9 +168,13 @@ _LOCK_POLL_S = 0.005
 
 # The goal_id read parses the whole team-state core file (116 KB, about 48 ms of pure-Python YAML on a fleet box)
 # and the agent's row beside it. Done per call in this process it would hold the interpreter lock that long
-# on every tool call of every Body. The answer is a function of those two files, so it is kept while neither
-# changes (inode, size and mtime_ns of each) and for at most the TTL, as a bound on a rewrite that left all
-# three unchanged. On a miss it is computed by read_agent_row itself, the function the script calls.
+# on every tool call of every Body. The row's in_flight and in_flight_bodies are a function of those two files,
+# so they are kept while neither changes (inode, size and mtime_ns of each) and for at most the TTL, as a bound
+# on a rewrite that left all three unchanged. On a miss they are read by read_agent_row itself, the function the
+# scripts call. The goal is picked from them on every call, for the calling session, by the rule the scripts use
+# (core/scripts/_executing_goal.py): its own in_flight_bodies row, else in_flight when it is the session the
+# loop runs in (running-session-id), else none. The agent-keyed in_flight alone named the loop's goal on a chat
+# session's or a worker's records ().
 # The TTL is only that bound: production writers replace each file atomically (new inode, new mtime), so a
 # change is seen by the signature, not by the clock. At 30 s the clock, not a change, forced 11 of the 43
 # Post calls in an 8-minute live window to parse again (plan section 12 item 4); it is 300 s since u7.
@@ -187,28 +192,36 @@ def _file_sig(p: Path):
     return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _presence_goal_id(world: Path, agent: str) -> str:
-    """Step 4 of presence-tick.py: the goal_id on the agent's team-state row, "" when there is none."""
+def _agent_flight(world: Path, agent: str) -> dict:
+    """The in_flight and in_flight_bodies of the agent's team-state row, {} when it has none or it cannot be read."""
     import _team_state
     core = world / "team-state.yaml"
     try:
         sig = (_file_sig(_team_state.row_path(world, agent)), _file_sig(core))
     except ValueError:                      # read_agent_row answers {} for a name that has no row path
-        return ""
+        return {}
     key, now = (str(world), agent), time.monotonic()
     hit = _goal_ids.get(key)
     if hit is not None and hit[0] == sig and now - hit[1] < _GOAL_ID_TTL_S:
         return hit[2]
     try:
         status = _team_state.read_agent_row(world, agent, core_path=core) or {}
-        goal_id = (status.get("in_flight") or {}).get("goal_id", "") or ""
-    except Exception:                       # the script's own fail-open: no goal_id is not a lost record
-        return ""
+        flight = {k: status[k] for k in ("in_flight", "in_flight_bodies") if k in status}
+    except Exception:                       # the scripts' own fail-open: no goal_id is not a lost record
+        return {}
     with _goal_ids_lock:
         if key not in _goal_ids and len(_goal_ids) >= _GOAL_ID_CAP:
             _goal_ids.pop(next(iter(_goal_ids)))
-        _goal_ids[key] = (sig, now, goal_id)
-    return goal_id
+        _goal_ids[key] = (sig, now, flight)
+    return flight
+
+
+def _executing_goal_id(world: Path, agent: str, sid: str, state_dir: Path) -> str:
+    """The goal session `sid` executes, "" when it executes none: Step 4 of presence-tick.py and the goal of
+    uncommitted-edits-record.sh, both by core/scripts/_executing_goal.py (g-378-18813)."""
+    import _executing_goal
+    return _executing_goal.executing_goal_from_row(
+        _agent_flight(world, agent), sid, _executing_goal.read_reducer_sid(state_dir)) or ""
 
 
 class _Busy(Exception):
@@ -293,7 +306,7 @@ def _presence_tick_post_tool(ctx, env: dict) -> Optional[Result]:
     world = ctx.paths.world
     presence_dir = world / "presence"
     presence_path, seq_file = presence_dir / f"{agent}.jsonl", presence_dir / f".seq-{agent}"
-    goal_id = _presence_goal_id(world, agent)
+    goal_id = _executing_goal_id(world, agent, sid, ctx.paths.state_dir)
     try:
         _validate_no_surrogates({"tool": tool_name, "goal_id": goal_id, "session_id": sid}, presence_path)
     except ValueError:
@@ -677,12 +690,14 @@ def _lock_symmetry_lint_post_tool(ctx, env: dict) -> Optional[Result]:
 # This handler serves every call that is not a tree node: it appends the row the script appends, with the script's bytes, and answers the
 # silent pass. A tree node is declined (409) before anything is written, so the script does BOTH halves of that call, as it always did. So is
 # any call the handler cannot read the way the script does: a tool_input or file_path that is not a plain string, a path that is not absolute
-# or carries a backslash or a control character, a session with no binding under the envelope's agent, a goal id that is not a string, and
+# or carries a backslash or a control character, a session with no binding under the envelope's agent, and
 # a path outside the daemon's project root that resolves into it (a project reached through a link: the script's PROJECT_ROOT is the link's
-# name, this process's the target's).
+# name, this process's the target's). On Windows the payload carries a drive-letter path (C:\... or C:/...), which is read as the record
+# script reads it, with forward slashes and the drive as /c, and matched against the project root spelled the same way ().
 #
-# The script reads MIND_SID, for a worker's goal id, when the hook is given one; the harness gives a hook none, and the launcher does not
-# hop when it is set. test_hook_eval_tree_sync_check.py drives the REAL script (hop off, the environment a hook gets) and this handler through
+# The row's goal_id is the goal the EDITING session executes, keyed on the payload's session id, by the rule both twins import from
+# core/scripts/_executing_goal.py (): the agent-keyed in_flight alone stamped a chat session's and a worker's edits with the
+# loop's goal. test_hook_eval_tree_sync_check.py drives the REAL script (hop off, the environment a hook gets) and this handler through
 # the same calls over one staged project and compares the log byte for byte.
 
 _TREE_NODE = re.compile(r".*knowledge/tree/.*\.md", re.S)       # the script's `case "$file_path" in *knowledge/tree/*.md)`
@@ -691,10 +706,49 @@ _EDIT_LOG = "uncommitted-edits.jsonl"
 
 
 def _edit_row(rel: str, mtime: int, edit_ts: str, goal_id: str, sid: str) -> bytes:
-    """The line uncommitted-edits-record.sh printf's: its format, its escaping of a quote (a path with a backslash never gets here), and nothing else."""
+    """The line uncommitted-edits-record.sh printf's: its format, its escaping of a quote (a path with a backslash never gets here), and nothing else.
+    `"rec":2` is the recorder version marker g-353-13742 adds to EVERY row, so the gate can prove a session ran under a recorder that logs world scripts."""
     esc = rel.replace('"', '\\"')
-    row = '{"file":"%s","mtime":%d,"edit_ts":"%s","goal_id":"%s","sid":"%s"}\n' % (esc, mtime, edit_ts, goal_id, sid)
+    row = '{"file":"%s","mtime":%d,"edit_ts":"%s","goal_id":"%s","sid":"%s","rec":2}\n' % (esc, mtime, edit_ts, goal_id, sid)
     return row.encode("utf-8")
+
+
+def _world_script_row(abs_path: str, mtime: int, edit_ts: str, goal_id: str, sid: str) -> bytes:
+    """The line uncommitted-edits-record.sh printf's for a WORLD SCRIPT outside the project root ():
+    the absolute path in `file` (own_writes matches it against the scripts dir, which has no project-root prefix),
+    plus `"world_script":true` and the `"rec":2` version marker. Byte-identical to the script's branch."""
+    esc = abs_path.replace('"', '\\"')
+    row = '{"file":"%s","mtime":%d,"edit_ts":"%s","goal_id":"%s","sid":"%s","world_script":true,"rec":2}\n' % (esc, mtime, edit_ts, goal_id, sid)
+    return row.encode("utf-8")
+
+
+def _msys_form(p: str) -> str:
+    """`C:\\a\\b` or `C:/a/b` as `/c/a/b`: the form uncommitted-edits-record.sh matches against its PROJECT_ROOT, a Git Bash `pwd`."""
+    p = p.replace("\\", "/")
+    return "/" + p[0].lower() + p[2:] if p[1:2] == ":" else p
+
+
+def _append_row(path: Path, row: bytes) -> None:
+    """One whole row at the end of the file, whoever else is appending.
+
+    POSIX: O_APPEND and one write(2). Windows: the C runtime's O_APPEND seeks and then writes, so concurrent appends overwrite each
+    other (8 threads on one file lost 968 of 4,000 rows), and its os.open is text mode, which writes CRLF. A handle opened for
+    FILE_APPEND_DATA alone is the atomic append (4,000 of 4,000, also with a Git Bash `>>` appending to the same file; g-115-15991).
+    """
+    if os.name == "nt":
+        import _winapi
+        # FILE_APPEND_DATA, shared with every reader, writer and rename, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL
+        handle = _winapi.CreateFile(str(path), 0x0004, 0x0007, _winapi.NULL, 4, 0x0080, _winapi.NULL)
+        try:
+            _winapi.WriteFile(handle, row)
+        finally:
+            _winapi.CloseHandle(handle)
+        return
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+    try:
+        os.write(fd, row)
+    finally:
+        os.close(fd)
 
 
 def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
@@ -707,6 +761,9 @@ def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
         return None
     if not file_path:
         return PASS                                  # the script's `[ -z "$file_path" ] && exit 0`
+    native_path = file_path                          # the payload's spelling: what this process can stat ()
+    if os.name == "nt" and _WINDOWS_DRIVE_RE.match(file_path):
+        file_path = _msys_form(file_path)
     if not file_path.startswith("/") or "\\" in file_path or any(ord(c) < 32 or ord(c) == 127 for c in file_path):
         return None
     if _TREE_NODE.fullmatch(file_path):
@@ -714,39 +771,62 @@ def _tree_sync_check_post_tool(ctx, env: dict) -> Optional[Result]:
     paths = ctx.paths
     if not AGENTS_PARENT_DIR or not (paths.session_dir(sid) / "binding.yaml").is_file():
         return None                                  # no binding: the script's agent would be another one, or none
-    root = str(paths.project_root)
+    row_sid = sid if _ROW_SID.fullmatch(sid) else ""  # the script blanks any other id before it reads the goal and writes the row
+    root = _msys_form(str(paths.project_root)) if os.name == "nt" else str(paths.project_root)
     if not file_path.startswith(root + "/"):         # the script's `/*) exit 0` for a path outside its PROJECT_ROOT
-        return None if os.path.realpath(file_path).startswith(os.path.realpath(root) + "/") else PASS
+        # : a path outside the root may still be a WORLD SCRIPT — the one outside-root class the
+        # close-time domain-suite gate must attribute. The script records it (absolute `file` +
+        # "world_script":true + "rec":2) when it sits under the resolved WORLD_DIR/scripts; this handler must
+        # emit the SAME row or the parity test's byte-compare fails. Every other outside-root path is dropped.
+        ws_dir = _msys_form(str(paths.world)) if os.name == "nt" else str(paths.world)
+        if ws_dir and file_path.startswith(ws_dir.rstrip("/") + "/scripts/"):
+            try:
+                mtime = int(os.path.getmtime(native_path))
+            except Exception:
+                return PASS                          # a path with no file has no mtime: the script's `print(0)`
+            if mtime == 0:
+                return PASS
+            goal_id = _executing_goal_id(paths.world, env["agent"], row_sid, paths.state_dir)
+            goal_text = json.dumps(goal_id, ensure_ascii=False).replace('"', "")
+            if goal_text == "null":
+                goal_text = ""
+            try:
+                row = _world_script_row(file_path, mtime, datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                                        goal_text, row_sid)
+            except UnicodeEncodeError:
+                return None
+            try:
+                assert_not_cruft(paths.state_dir, "mkdir (hooks_eval edit log)")
+                paths.state_dir.mkdir(parents=True, exist_ok=True)
+                _append_row(paths.state_dir / _EDIT_LOG, row)
+            except OSError:
+                pass
+            return PASS
+        real = os.path.normcase(os.path.realpath(native_path))
+        return None if real.startswith(os.path.normcase(os.path.realpath(paths.project_root)) + os.sep) else PASS
     rel = file_path[len(root) + 1:]
     if not rel:
         return None
     if rel.startswith("/") or rel.split("/", 1)[0] == AGENTS_PARENT_DIR or rel.startswith(("world/", "meta/")):
         return PASS                                  # not a neutral path
     try:
-        mtime = int(os.path.getmtime(file_path))
+        mtime = int(os.path.getmtime(native_path))
     except Exception:
         return PASS                                  # a path with no file (a broken link too) has no mtime: the script's `except Exception: print(0)`
     if mtime == 0:
         return PASS
-    goal_id = _presence_goal_id(paths.world, env["agent"])
-    if not isinstance(goal_id, str):
-        return None
-    goal_text = json.dumps(goal_id, ensure_ascii=False).replace('"', "")      # team-state-read.sh --json | tr -d '"'
+    goal_id = _executing_goal_id(paths.world, env["agent"], row_sid, paths.state_dir)
+    goal_text = json.dumps(goal_id, ensure_ascii=False).replace('"', "")      # the script's json.dumps(gid).replace('"', "")
     if goal_text == "null":
         goal_text = ""
     try:
-        row = _edit_row(rel, mtime, datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), goal_text,
-                        sid if _ROW_SID.fullmatch(sid) else "")
+        row = _edit_row(rel, mtime, datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), goal_text, row_sid)
     except UnicodeEncodeError:
         return None
     try:
         assert_not_cruft(paths.state_dir, "mkdir (hooks_eval edit log)")
         paths.state_dir.mkdir(parents=True, exist_ok=True)
-        fd = os.open(paths.state_dir / _EDIT_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
-        try:
-            os.write(fd, row)
-        finally:
-            os.close(fd)
+        _append_row(paths.state_dir / _EDIT_LOG, row)
     except OSError:
         pass                                         # the script's `>> "$log_path" 2>/dev/null || true`: a row that cannot be made is lost
     return PASS
@@ -871,7 +951,9 @@ def _names_a_file_outside(payload, root: str) -> bool:
     file_path = tool_input.get("file_path") if isinstance(tool_input, dict) else None
     if not isinstance(file_path, str) or not os.path.isabs(file_path):
         return False
-    return not file_path.startswith(root.rstrip("/") + "/")
+    # a Windows path carries backslashes and either case, and a ".." must not read as under the root
+    base = os.path.normcase(os.path.normpath(root)).rstrip(os.sep) + os.sep
+    return not os.path.normcase(os.path.normpath(file_path)).startswith(base)
 
 
 def _bash_targets_leave_the_root(payload, root: str) -> bool:

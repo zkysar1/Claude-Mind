@@ -26,9 +26,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict
 
-import yaml
-
 from _paths import CONFIG_DIR, META_DIR
+# libyaml first, the pure scanner when it refuses (_yaml_load says why). The 236 KB
+# aspirations.yaml took 0.42 s to parse pure-Python against 0.02 s (one box,
+# 2026-12-16, ), and one start of the goal picker reads it through here 15
+# times or more.
+from _yaml_load import safe_load as _yaml_safe_load
 
 
 def _apply_override(cfg: Dict[str, Any], in_file_path: str, entry: Any) -> None:
@@ -65,7 +68,7 @@ def merged_config(config_filename: str) -> Dict[str, Any]:
     """
     base_path = CONFIG_DIR / config_filename
     with open(base_path, "r", encoding="utf-8") as f:
-        cfg = yaml.safe_load(f) or {}
+        cfg = _yaml_safe_load(f) or {}
 
     stem = Path(config_filename).stem
     prefix = f"{stem}."
@@ -75,7 +78,7 @@ def merged_config(config_filename: str) -> Dict[str, Any]:
         return cfg
 
     with open(overrides_path, "r", encoding="utf-8") as f:
-        override_doc = yaml.safe_load(f) or {}
+        override_doc = _yaml_safe_load(f) or {}
 
     overrides = override_doc.get("overrides", {}) or {}
     for dotted_key, entry in overrides.items():

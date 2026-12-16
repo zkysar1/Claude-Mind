@@ -58,6 +58,13 @@ def delta(prior, now):
     return osd.compute_outcome_delta(prior, now)
 
 
+def with_source(d, name, value):
+    """A copy of a live-file document with one source's value replaced wholesale."""
+    out = copy.deepcopy(d)
+    out["sources"][name] = value
+    return out
+
+
 # --- outcome 1: a box relocation alone does not set moved -------------------------------------------------------
 
 def test_a_box_path_flipping_alone_is_not_movement():
@@ -200,6 +207,29 @@ def test_a_malformed_field_roles_fails_loudly(roles):
         delta({}, doc(roles=roles))  # a first report is no excuse
 
 
+# --- a source that is not a mapping of fields fails the same way () -----------------------------------
+
+@pytest.mark.parametrize("bad", [5, 0, "ok", ["a", "b"], True])
+def test_a_non_mapping_source_value_fails_loudly_on_either_side(bad):
+    """`sources: {git: 5}` died with a TypeError (rc 1) at dict.fromkeys([*now, *prior]) once both files held the
+    source, and read as an "initial reading" when only the live file did: neither is the documented exit 2."""
+    with pytest.raises(ValueError, match="sources.git"):
+        delta(doc(), with_source(doc(), "git", bad))
+    with pytest.raises(ValueError, match="sources.git"):
+        delta(with_source(doc(), "git", bad), doc())
+    with pytest.raises(ValueError, match="sources.git"):
+        delta({}, with_source(doc(), "git", bad))  # a first report is no excuse
+
+
+@pytest.mark.parametrize("empty", [None, {}])
+def test_an_empty_source_is_absence_not_an_error(empty):
+    """The control for the check above: it must not turn a source the producer left empty into a failure."""
+    live = delta(doc(), with_source(doc(), "git", empty))["sources"]["git"]
+    assert live["available"] is False and live["moved"] is False and "not measured" in live["delta_summary"]
+    prior = delta(with_source(doc(), "git", empty), doc())["sources"]["git"]
+    assert prior["available"] is True and prior["moved"] is False and "initial reading" in prior["delta_summary"]
+
+
 # --- the CLI the skill calls -------------------------------------------------------------------------------------
 
 def _cli(*args):
@@ -241,6 +271,16 @@ def test_the_cli_fails_visibly_instead_of_printing_a_flat_delta(tmp_path, make):
 def test_an_unreadable_prior_is_an_error_not_a_first_report(tmp_path):
     p = _cli("--prior", str(tmp_path / "gone.yaml"), "--now", _yaml(tmp_path / "now.yaml", doc()))
     assert p.returncode == 2 and p.stdout == ""
+
+
+@pytest.mark.parametrize("with_prior", [True, False])
+def test_the_cli_exits_2_on_a_non_mapping_source_value_and_never_a_traceback(tmp_path, with_prior):
+    args = ["--now", _yaml(tmp_path / "now.yaml", with_source(doc(), "git", 5))]
+    if with_prior:
+        args += ["--prior", _yaml(tmp_path / "prior.yaml", doc())]
+    p = _cli(*args)
+    assert p.returncode == 2 and p.stdout == "" and p.stderr.startswith("outcome_source_delta:")
+    assert "Traceback" not in p.stderr and "sources.git" in p.stderr
 
 
 # --- the seam with the skill: the helper the skill calls must exist (rb-1976) -------------------------------------

@@ -312,8 +312,10 @@ RB_DEFAULT_FIELDS = {
     "source_goal": None,
     # origin_goal_id (): the EXECUTING goal id at write time, for the
     # Gate D spillover analysis (distinct from source_goal, the semantic source a
-    # caller may override). Auto-injected from team-state in_flight by the prepare
-    # hook; defaults null when no goal is executing. Additive — pre-
+    # caller may override). Auto-injected by the prepare hook from the REQUESTING
+    # session's executing goal (, _executing_goal.py): a worker's own
+    # in_flight_bodies row, the loop's in_flight for the loop's own session; null
+    # for any other session or when no goal is executing. Additive — pre-
     # readers ignore it (the rb validator has no unknown-field gate).
     "origin_goal_id": None,
     # poignancy (, BRD Gap 1a; Generative Agents 2304.03442): optional
@@ -801,14 +803,21 @@ def validate_guard_record(ctx, rec, *, skip_id: bool = False) -> None:
 
 
 def _rb_inject_source_goal(ctx, rec):
-    """Auto-populate source_goal AND origin_goal_id from team-state.yaml
-    in_flight.goal_id (one read, sets both). source_goal is the SEMANTIC source
-    (a caller may override it to a different goal); origin_goal_id (g-325-06) is
-    the EXECUTING goal at write time, for the Gate D spillover analysis (SPILL-1:
-    which experiment-arm goal produced this knowledge). Each is caller-wins — an
-    explicit value (including null) is preserved independently. Verbatim base
-    logic from reasoning-bank.py _read_in_flight_goal_id + rb_add lines ~600-603.
-    Reads from ctx.paths (not os.environ)."""
+    """Auto-populate source_goal AND origin_goal_id with the goal the REQUESTING
+    SESSION is executing (one resolution, sets both). source_goal is the SEMANTIC
+    source (a caller may override it to a different goal); origin_goal_id
+    (g-325-06) is the EXECUTING goal at write time, for the Gate D spillover
+    analysis (SPILL-1: which experiment-arm goal produced this knowledge). Each is
+    caller-wins — an explicit value (including null) is preserved independently.
+
+    Per-session, through the shared resolver (_executing_goal.py, g-306-544), the
+    same one world/tree_write._resolve_origin_goal_id uses. The agent-keyed
+    team-state in_flight row names the REDUCER's goal, so reading it directly
+    stamped a worker Body's or an assistant session's write with a goal that
+    session never held (guard-6256). The requester is the x-mind-sid header
+    (rt_call forwards it): a Body gets its own in_flight_bodies goal, the reducer
+    gets the agent-keyed goal, anyone else gets no stamp, since an omitted stamp is
+    recoverable where a wrong one is not. Reads from ctx (not os.environ)."""
     need_source = "source_goal" not in rec
     need_origin = "origin_goal_id" not in rec
     if not need_source and not need_origin:
@@ -828,7 +837,8 @@ def _rb_inject_source_goal(ctx, rec):
     # agent's live status is its ROW file — materialize + read that first, with
     # core-file residual fallback.
     try:
-        from _team_state import read_agent_row, row_path as _ts_row_path
+        from _team_state import row_path as _ts_row_path
+        from _executing_goal import read_reducer_sid, resolve_executing_goal_id
     except ImportError:
         return
     try:
@@ -845,8 +855,11 @@ def _rb_inject_source_goal(ctx, rec):
         except Exception:
             pass
     try:
-        status = read_agent_row(ctx.paths.world, agent_name, core_path=path) or {}
-        goal_id = (status.get("in_flight") or {}).get("goal_id")
+        sid = (ctx.headers.get("x-mind-sid") or "").strip()
+        goal_id = resolve_executing_goal_id(
+            ctx.paths.world, agent_name, sid,
+            read_reducer_sid(getattr(ctx.paths, "state_dir", None)),
+            core_path=path)
         if goal_id:
             if need_source:
                 rec["source_goal"] = goal_id

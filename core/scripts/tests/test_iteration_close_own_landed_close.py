@@ -88,7 +88,10 @@ def _real_script_tree(tmp_path, reply):
     for f in core.iterdir():
         if f.is_file() and f.name not in {"iteration-close.sh", "aspirations-query.sh", "board-post.sh",
                                           "goal-store-resolve.py", "_runtime_bash.py"}:
-            os.symlink(f, scripts / f.name)
+            try:
+                os.symlink(f, scripts / f.name)
+            except OSError:  # Windows without the symlink privilege (WinError 1314): a copy finds its siblings in this tree
+                shutil.copy(f, scripts / f.name)
     for name in ("iteration-close.sh", "goal-store-resolve.py", "_runtime_bash.py"):
         shutil.copy(core / name, scripts / name)
     (tmp_path / "reply.json").write_text(__import__("json").dumps(reply), encoding="utf-8")

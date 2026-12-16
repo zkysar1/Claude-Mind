@@ -64,7 +64,7 @@ Every `--override-all` use writes ONE record to
 - `context.caller`, `context.goal_id`, `context.asp_id` — pivot keys
 
 Per-gate overrides continue to land in their gate-specific ledger files
-(`world/goal-duplication-overrides.jsonl`, etc.) AND in `gate-firings.jsonl`
+(`world/telemetry/goal-duplication-overrides-<date>.jsonl`, etc.) AND in `gate-firings.jsonl`
 as `decision=override`. The bulk-override ledger is additive — it correlates
 the per-gate firings under one token, not replaces them.
 

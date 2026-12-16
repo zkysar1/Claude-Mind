@@ -18,6 +18,13 @@
 #     caller sees non-zero exit and proceeds (fail open). Silencing errors
 #     here would mean a corrupt blocked_sleep_until value silently sleeps
 #     forever.
+#   - A worker Body never gets the block (). blocked_sleep_until is
+#     the REDUCER's timer: the compact hook carries no MIND_SID, so wm-read.sh
+#     opens the agent-wide working-memory.yaml, and a Body that compacted while
+#     the reducer slept was handed the reducer's sleep-then-Skill(aspirations)
+#     order beside its own worker banner. The gate keys on the forked
+#     sessions/<SID>/working-memory.yaml, the predicate body_state_path and
+#     postcompact-restore use for "non-reducer Body".
 #
 # Call sites:
 #   1. SessionStart(matcher:compact) hook — fires after postcompact-restore.sh
@@ -41,6 +48,17 @@ if [ -z "$AGENT_NAME" ]; then
     [ -z "$AGENT" ] && exit 0
     export MIND_AGENT="$AGENT"
     source "$CORE_ROOT/scripts/_paths.sh"
+fi
+
+# Worker-Body gate (): a Body owns no idle timer, so it prints nothing.
+# The session id is the hook's (parsed from stdin above) or an LLM call's
+# MIND_SID; with neither, the role cannot be told and the script behaves as
+# before. Deliberately NO stdin read here: an unbounded read of a never-EOF stdin
+# wedged a hand-run for 46 h (). ROLE_SID stays a shell variable:
+# exporting MIND_SID would mark every write of this run as a subagent's ().
+ROLE_SID="${SID:-${MIND_SID:-}}"
+if [ -n "$ROLE_SID" ] && [ -f "$(agent_session_dir "$AGENT_NAME" "$ROLE_SID")/working-memory.yaml" ]; then
+  exit 0
 fi
 
 [ -f "$AGENT_DIR/session/stop-requested" ] && exit 0

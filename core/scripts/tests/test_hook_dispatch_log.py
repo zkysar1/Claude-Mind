@@ -114,11 +114,11 @@ def test_a_partial_last_line_waits_for_the_writer_to_finish_it(tmp_path):
     log = tmp_path / "l.jsonl"
     whole = json.dumps(row(ts="2026-11-03T10:00:00")) + "\n"
     second = json.dumps(row(ts="2026-11-03T10:00:01")) + "\n"
-    log.write_text(whole + second[:20], encoding="utf-8")
+    log.write_bytes((whole + second[:20]).encode())  # bytes: the offsets asserted below count the newline as one byte
     rows, bad, off, _ = hdl.read_new(log, 0)
     assert len(rows) == 1 and bad == 0 and off == len(whole.encode())
-    with open(log, "a", encoding="utf-8") as fh:
-        fh.write(second[20:])
+    with open(log, "ab") as fh:
+        fh.write(second[20:].encode())
     rows, bad, off, _ = hdl.read_new(log, off)
     assert [r["ts"] for r in rows] == ["2026-11-03T10:00:01"] and bad == 0
 
@@ -416,6 +416,108 @@ def test_the_report_puts_the_days_gating_timeouts_beside_the_children_the_ledger
     assert out["launches"]["by_day"]["2026-11-04"]["pre"] == {"calls": 2, "children_started": 38}
 
 
+# --------------------------------------------------------------------------- the two kinds of ledger file that are not tool calls ()
+#
+# <Event>.1.<script> is one byte per firing of a session-level hook script (written from bash, _hook_launch_count.sh) and rule.1.<name> is one
+# byte per Read of a rule file (written by the dispatcher, hook_dispatch._rule_read). They share the day folders with the tool calls and are
+# read under keys of their own, so the tool-call tables read as they did. test_hook_launch_count.py drives the bash writer into this reader.
+
+PLANTED = {"2026-11-10": {"Stop.1.stop-hook": 4, "Stop.1.assistant-carrier-hook": 4, "PreCompact.1.precompact-serialize": 1,
+                          "SessionStart.1.sessionstart-orchestrator": 2, "rule.1.verify-before-assuming": 3, "rule.1.self": 1,
+                          "pre.19.Bash": 7},
+           "2026-11-11": {"Stop.1.stop-hook": 5, "rule.1.verify-before-assuming": 2}}
+
+
+def _plant(root, spec=PLANTED):
+    for day, files in spec.items():
+        _write_launches(root, files, day=day)
+
+
+def test_a_planted_day_of_hook_and_rule_files_reads_back_its_exact_counts(tmp_path):
+    root = _checkout(tmp_path)
+    _plant(root)
+    out = hdl.read_launches(str(root))
+    assert out["session_hooks"] == {"files": 5, "by_hook": {
+        "Stop/stop-hook": {"calls": 9, "first_day": "2026-11-10", "by_day": {"2026-11-10": 4, "2026-11-11": 5}},
+        "Stop/assistant-carrier-hook": {"calls": 4, "first_day": "2026-11-10", "by_day": {"2026-11-10": 4}},
+        "PreCompact/precompact-serialize": {"calls": 1, "first_day": "2026-11-10", "by_day": {"2026-11-10": 1}},
+        "SessionStart/sessionstart-orchestrator": {"calls": 2, "first_day": "2026-11-10", "by_day": {"2026-11-10": 2}}}}
+    assert out["rule_reads"] == {"files": 3, "by_rule": {
+        "verify-before-assuming": {"calls": 5, "first_day": "2026-11-10", "by_day": {"2026-11-10": 3, "2026-11-11": 2}},
+        "self": {"calls": 1, "first_day": "2026-11-10", "by_day": {"2026-11-10": 1}}}}
+
+
+def test_the_tool_call_tables_read_as_they_did_with_the_two_kinds_beside_them(tmp_path):
+    root = _checkout(tmp_path)
+    _plant(root)
+    bare = _checkout(tmp_path / "bare")
+    _write_launches(bare, {"pre.19.Bash": 7}, day="2026-11-10")
+    out, without = hdl.read_launches(str(root)), hdl.read_launches(str(bare))
+    assert (out["files"], out["unparsed"]) == (1, 0)
+    assert out["by_event"] == {"pre": {"calls": 7, "children_started": 133, "by_tool": {
+        "Bash": {"calls": 7, "children_started": 133, "widths": {"19": 7}}}}}
+    assert out["by_day"] == {"2026-11-10": {"pre": {"calls": 7, "children_started": 133}}}
+    assert [out[k] for k in ("files", "unparsed", "by_day", "by_event")] == [without[k] for k in ("files", "unparsed", "by_day", "by_event")]
+    assert without["session_hooks"] == {"files": 0, "by_hook": {}} and without["rule_reads"] == {"files": 0, "by_rule": {}}
+
+
+def test_since_opens_the_window_for_the_two_kinds_too(tmp_path):
+    root = _checkout(tmp_path)
+    _plant(root)
+    out = hdl.read_launches(str(root), since="2026-11-11")
+    assert out["session_hooks"]["by_hook"] == {"Stop/stop-hook": {"calls": 5, "first_day": "2026-11-11", "by_day": {"2026-11-11": 5}}}
+    assert out["rule_reads"]["by_rule"] == {"verify-before-assuming": {"calls": 2, "first_day": "2026-11-11", "by_day": {"2026-11-11": 2}}}
+    assert hdl.report(str(root), since="2026-11-11")["launches"]["session_hooks"] == out["session_hooks"]
+
+
+def test_the_command_line_prints_both_kinds_with_per_name_totals(tmp_path, capsys):
+    root = _checkout(tmp_path)
+    _plant(root)
+    assert hdl.main(["--root", str(root), "--since", "2026-11-10"]) == 0
+    launches = json.loads(capsys.readouterr().out)["launches"]
+    assert launches["session_hooks"]["by_hook"]["Stop/stop-hook"]["calls"] == 9
+    assert launches["rule_reads"]["by_rule"]["verify-before-assuming"]["calls"] == 5
+    assert launches["rule_reads"]["by_rule"]["self"]["calls"] == 1
+
+
+def test_names_neither_writer_produces_stay_unparsed_beside_the_two_kinds(tmp_path):
+    root = _checkout(tmp_path)
+    _write_launches(root, {"Stop.1.stop-hook": 2, "stop.1.stop-hook": 3, "STOP.1.stop-hook": 3, "Stop.1.stop-hook.bak": 3, "Stop.1.": 3,
+                           "Stop.x.stop-hook": 3, "Rule.1.self": 3, "rule.1.a.b": 3, "Sideways.1.x": 3, "rule.12345.self": 3})
+    # : on a case-insensitive filesystem the three case variants of Stop.1.stop-hook collide into one file,
+    # so the number of files that exist is 8, not the 10 named above. Derive the expectation from the names that exist,
+    # not from the literal list: Linux keeps 9 (no collision, the original number); Windows gets 8 (one collision).
+    day_dir = root / "core" / "logs" / "hook-launches" / "2026-11-03"
+    actual_names = {f.name for f in day_dir.iterdir()}
+    expected_unparsed = len(actual_names) - 1  # one parsed file (the Stop.1.stop-hook that survives), rest unparsed
+    # The collision changes what the surviving file HOLDS too: each later case variant overwrites the one file, so it ends
+    # with the last variant's 3 calls, not the 2 written first (measured on Windows 2026-12-15). Linux keeps 2.
+    expected_calls = 2 if "stop.1.stop-hook" in actual_names else 3
+    out = hdl.read_launches(str(root))
+    assert (out["files"], out["unparsed"]) == (0, expected_unparsed)
+    assert out["session_hooks"] == {"files": 1, "by_hook": {
+        "Stop/stop-hook": {"calls": expected_calls, "first_day": "2026-11-03", "by_day": {"2026-11-03": expected_calls}}}}
+    assert out["rule_reads"] == {"files": 0, "by_rule": {}}
+
+
+def test_the_rule_entry_the_real_writer_left_is_read_back_by_name(tmp_path):
+    root = _checkout(tmp_path)
+    for _ in range(2):
+        hd._note({"CLAUDE_PROJECT_DIR": str(root)}, "post", [], {"tool": "Read", "n": 0, "rule": "self"})
+    out, day = hdl.read_launches(str(root)), time.strftime("%Y-%m-%d")
+    assert out["rule_reads"]["by_rule"] == {"self": {"calls": 2, "first_day": day, "by_day": {day: 2}}}
+    assert out["by_event"]["post"]["by_tool"]["Read"]["calls"] == 2  # the tool's own entry is still written
+
+
+def test_mutation_proof_a_reader_that_knows_only_the_tool_events_leaves_the_two_kinds_unparsed(tmp_path, monkeypatch):
+    root = _checkout(tmp_path)
+    _plant(root)
+    monkeypatch.setattr(hdl, "_LAUNCH_NAME_RE", hdl.re.compile(r"(%s)\.([0-9]{1,4})\.([^.]{1,80})" % "|".join(hdl.EVENTS)))
+    out = hdl.read_launches(str(root))
+    assert out["session_hooks"]["by_hook"] == {} and out["rule_reads"]["by_rule"] == {}
+    assert out["unparsed"] == 8  # the 5 hook files and 3 rule files the old pattern cannot read, none of them dropped
+
+
 # --------------------------------------------------------------------------- the real dispatcher process
 
 
@@ -436,7 +538,7 @@ def _call_dispatcher(root, reg):
                 "HOOK_DISPATCHER_SEMANTICS": "parallel", "MIND_SID": "sid-e2e"})
     payload = {"session_id": "s-1", "cwd": str(root), "hook_event_name": "PreToolUse", "tool_name": "Bash",
                "tool_input": {"command": "echo hi"}, "tool_use_id": "t-1"}
-    return subprocess.run([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "pre"], input=json.dumps(payload).encode(),
+    return subprocess.run([BASH, (SCRIPTS / "hook-dispatcher.sh").as_posix(), "pre"], input=json.dumps(payload).encode(),
                           capture_output=True, env=env, timeout=60)
 
 
@@ -471,7 +573,7 @@ def test_two_real_dispatcher_processes_in_one_second_read_as_two_calls(tmp_path)
     body = json.dumps({"session_id": "s-1", "cwd": str(root), "hook_event_name": "PreToolUse", "tool_name": "Bash",
                        "tool_input": {"command": "echo hi"}, "tool_use_id": "t-1"}).encode()
     # both processes exist before either answers, so their pids cannot be one recycled number
-    procs = [subprocess.Popen([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "pre"], stdin=subprocess.PIPE,
+    procs = [subprocess.Popen([BASH, (SCRIPTS / "hook-dispatcher.sh").as_posix(), "pre"], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env) for _ in range(2)]
     for proc in procs:
         _, err = proc.communicate(body, timeout=60)

@@ -135,7 +135,7 @@ def take(session_dir, sid, now=None):
         written_at = float(record["written_at"])
         message = str(record["message"])
         owner = str(record["sid"])
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):  # gone, or (Windows) another call is renaming it right now: not ours to drop
         return None
     except (OSError, ValueError, KeyError, TypeError):
         _drop(path)
@@ -151,13 +151,28 @@ def take(session_dir, sid, now=None):
         pass  # no diary to compare with: the fence's own anchor for that case is its first turn-end, so deliver
     if not sid or owner != sid:
         return None
-    # Atomic claim: two tool calls of one turn run their hooks at once, and only the one whose rename wins
-    # may deliver. The loser finds the file gone and says nothing.
-    claimed = session_dir / ("%s.taken.%d" % (NOTICE_FILENAME, os.getpid()))
+    # Atomic claim: two tool calls of one turn run their hooks at once, and only one may deliver. The rename alone does
+    # not decide it: on Windows, overlapping renames of one file were seen to succeed for several callers. So an exclusive
+    # create picks one caller first. The marker is named for this notice, so a caller that dies holding it blocks no later one.
+    marker = session_dir / ("%s.claim-%r" % (NOTICE_FILENAME, written_at))
     try:
-        os.replace(path, claimed)
+        os.close(os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except OSError:
         return None
+    claimed = session_dir / ("%s.taken.%d" % (NOTICE_FILENAME, os.getpid()))
+    try:
+        for _ in range(4):
+            try:
+                os.replace(path, claimed)
+                break
+            except PermissionError:  # Windows: a losing call still has the file open to read
+                time.sleep(0.01)
+        else:
+            os.replace(path, claimed)
+    except OSError:
+        return None
+    finally:
+        _drop(marker)
     _drop(claimed)
     return message
 

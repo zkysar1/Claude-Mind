@@ -233,6 +233,18 @@ def test_investigate_text_names_an_action_for_each_pc_status_it_can_carry():
         assert f"pc={status} ->" in desc
 
 
+def test_investigate_text_cites_guard_3208_and_resolves_by_branch():
+    """The RE-GATE remedy text must name the resolves_by branch and cite
+    guard-3208: a goal re-gated from this audit must know never to set
+    deferred_until from resolves_by (the inverted-window trap, guard-3208).
+    Pin: both the guard id and the resolves_by mention appear in the
+    description the audit Investigate carries."""
+    mod = _import()
+    desc = mod._build_investigate([mod._classify_drift(_goal(), NOW)])["description"]
+    assert "guard-3208" in desc
+    assert "resolves_by" in desc
+
+
 # ── on-schedule-expiry discrimination () ─────────────────────────
 
 def test_on_schedule_expiry_classified_and_suppressed():

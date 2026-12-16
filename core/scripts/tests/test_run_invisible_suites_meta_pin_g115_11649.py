@@ -133,9 +133,19 @@ def test_a_mode_that_dispatches_nothing_creates_no_pinned_dir(mode, tmp_path):
                                     (signal.SIGINT, 130)])
 def test_a_signalled_run_still_removes_the_pinned_dir(sig, rc, tmp_path):
     live, probe, runner_tmp, out = _setup(tmp_path)
+
+    def signals_at_default():
+        # This test's own precondition. A suite launched through nohup, or as a background job of a
+        # non-interactive shell, hands its children SIGHUP (and SIGINT) already ignored, and bash cannot
+        # trap a signal ignored at entry: the runner then ignores the signal sent below and exits 0.
+        # The 2026-12-16 full-suite run read returncode 0 for SIGHUP that way (rb-102077).
+        for s in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):
+            signal.signal(s, signal.SIG_DFL)
+
     proc = subprocess.Popen([BASH, RUNNER.as_posix(), "--files", probe.as_posix()], text=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            env=_env(live, runner_tmp, out, PROBE_SLEEP="2"))
+                            env=_env(live, runner_tmp, out, PROBE_SLEEP="2"),
+                            preexec_fn=signals_at_default)
     try:
         deadline = time.time() + 120
         while not out.exists() and proc.poll() is None and time.time() < deadline:

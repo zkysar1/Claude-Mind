@@ -16,9 +16,19 @@ WHAT IT DOES, in order (each step is cheap until the last):
   1. Resolve the unit's commits: `git rev-list --no-merges <target>..HEAD` restricted to
      commits whose diff touches a framework path (core/, .claude/, CLAUDE.md),
      then attributed to THIS unit two ways: the commit message names the goal id,
-     or the commit touches a file the closing session wrote since the claim
-     (the per-agent edit ledger, uncommitted-edits.jsonl — same attribution
-     source as domain-suite-gate.py step 2b). No attributed commit -> noop rc 0:
+     or the commit touches a file the closing session itself wrote since the claim (the
+     per-agent edit ledger, uncommitted-edits.jsonl, rows stamped with the session id, read as
+     domain-suite-gate.py step 2b reads them but for the closing session's own id alone: a
+     wider set makes that gate run more often and would land more commits here). A row of
+     another session, or of none, is someone else's file. The ledger's own goal_id stamp
+     is not used: until g-378-18813 (2026-12-15) the recorder took the agent-wide in-flight goal,
+     the reducer's, before the Body's own, and rows written before a box ran that fix keep that
+     stamp; a change seen in a Bash command carries none (measured g-378-18588: 60 of one
+     worker's 196 stamped rows named a goal it never claimed, and 554 of its 750 rows carried
+     none). When the claim time is not readable (no
+     live record with claimed_at, no --claim-ts) NOTHING is attributed: the ledger window
+     cannot be bounded, and the whole ledger is every edit the agent ever made (g-378-18588:
+     43 commits handed to a unit that wrote none). No attributed commit -> noop rc 0:
      the close proceeds on today's carrier path. A merge commit is never selected
      (it cannot be cherry-picked without -m, and what it brought in is another
      side's work), and a commit whose message names ANOTHER goal belongs to that
@@ -31,7 +41,8 @@ WHAT IT DOES, in order (each step is cheap until the last):
      pick) is skipped, and when every selected commit is skipped the verdict is
      NOOP (g-353-02).
   5. Re-run the unit's own tests there (--test-cmd, the caller's scoped command,
-     e.g. pytest's file list), bounded. With --discriminating-test, prove it in
+     e.g. pytest's file list), bounded; iteration-close.sh passes none today, so the step
+     is idle in the close path (g-378-18588). With --discriminating-test, prove it in
      BOTH directions on that base: green with the commits, and red when the
      commits are reverted in the worktree and re-applied (guard-1780 mutation
      proof, measured on the target base rather than the worker's base).
@@ -145,7 +156,13 @@ def _goal_record(goal_id: str, source: str) -> dict | None:
     used to pass. The claim time was therefore never readable and every close ran on the
     WIDE ledger window, so a unit that changed no code was handed other units' commits
     (g-353-02). `source` stays in the signature: the query searches both stores, and a
-    record whose own `source` matches is preferred when the id exists in both.
+    record whose own `source` matches is preferred when the id exists in both. A
+    `superseded` copy, the pointer a re-homed goal leaves under its old prefix (its `started`
+    is from the goal's first life and it has no `claimed_at`), is never the record
+    (g-378-18588; domain-suite-gate.claim_record skips it the same way).
+
+    The query path is relative to the cwd: iteration-close.sh runs the gate from the project
+    root. From any other cwd the record reads as unreadable, and main() attributes nothing.
     """
     try:
         p = subprocess.run(
@@ -162,14 +179,26 @@ def _goal_record(goal_id: str, source: str) -> dict | None:
         return None
     if isinstance(rec, list):
         cands = [r for r in rec if isinstance(r, dict)
-                 and goal_id in (r.get("id"), r.get("goal_id"))]
+                 and goal_id in (r.get("id"), r.get("goal_id"))
+                 and r.get("status") != "superseded"]
         rec = next((r for r in cands if r.get("source") == source),
                    cands[0] if cands else None)
     return rec if isinstance(rec, dict) else None
 
 
-def _edit_ledger_files(agent: str | None, ledger: str | None) -> list[tuple[str, datetime]]:
-    """(path, edit_ts) rows from this agent's edit ledger, oldest first."""
+def _edit_ledger_files(agent: str | None, ledger: str | None,
+                       sids: set[str]) -> list[tuple[str, datetime]]:
+    """(path, edit_ts) rows the closing session wrote, from this agent's edit ledger, oldest first.
+
+    A row counts only when its `sid` is one of `sids`, the closing session's own id. The ledger
+    is shared by every Body of the agent and by the sync sweeps, so a row stamped with another
+    session, or with none, is someone else's file. domain-suite-gate.unit_sessions also adds the
+    sessions the claim names; a wider set makes that gate run more often (safe there) and would
+    land more commits here, so this gate keeps the narrow one. The `goal_id` stamp cannot say
+    whose a row is: until g-378-18813 (2026-12-15) the recorder took the agent-wide in-flight
+    goal, the reducer's, before the Body's own, and older rows keep that stamp; a change seen in
+    a Bash command carries none (g-378-18588). No session id, no row counts.
+    """
     if ledger:
         path = Path(ledger)
     elif agent:
@@ -192,7 +221,8 @@ def _edit_ledger_files(agent: str | None, ledger: str | None) -> list[tuple[str,
                 if not isinstance(row, dict):
                     continue
                 f, ts = row.get("file"), _parse_iso(row.get("edit_ts"))
-                if isinstance(f, str) and ts is not None:
+                sid = row.get("sid")
+                if isinstance(sid, str) and sid in sids and isinstance(f, str) and ts is not None:
                     rows.append((f, ts))
     except OSError:
         return []
@@ -221,8 +251,9 @@ def _commit_message(repo: str, sha: str) -> str:
 
 def _ledger_files_since(repo: str, shas: list[str], ledger_rows: list[tuple[str, datetime]],
                         claim_ts: datetime | None) -> set[str]:
-    """Files touched by `shas`, restricted to ledger rows at/after the claim (or all
-    ledger rows when no claim time is readable — the wide window, said on the row)."""
+    """Files touched by `shas`, restricted to ledger rows at/after the claim. With no claim time
+    no row counts: the window cannot be bounded, and the whole ledger is every edit the agent
+    ever made (g-378-18588)."""
     files: set[str] = set()
     for sha in shas:
         rc, out, _ = _git(repo, "show", "--pretty=format:", "--name-only", sha)
@@ -232,7 +263,7 @@ def _ledger_files_since(repo: str, shas: list[str], ledger_rows: list[tuple[str,
         return set()
     cutoff = claim_ts.timestamp() if claim_ts else None
     ledger_paths = {p for p, ts in ledger_rows
-                    if cutoff is None or ts.timestamp() >= cutoff - 300}
+                    if cutoff is not None and ts.timestamp() >= cutoff - 300}
     # Normalize: ledger rows are project-root-relative; git paths are too.
     return {f for f in files if f in ledger_paths}
 
@@ -255,7 +286,8 @@ def _select_unit_commits(repo: str, target_ref: str, goal_id: str,
         if not _commits_touching(repo, sha, FRAMEWORK_PATHS):
             continue
         msg = _commit_message(repo, sha)
-        msg_match = bool(re.search(re.escape(goal_id), msg))
+        # Digit boundary:  must not select a commit naming  ().
+        msg_match = bool(re.search(r"(?<![\w-])" + re.escape(goal_id) + r"(?!\d)", msg))
         # A commit whose message names ANOTHER goal is that goal's unit: a ledger overlap
         # alone must not move it onto this close. A pull rewrote a file such a commit also
         # touched, and the next unit was handed it ().
@@ -371,7 +403,8 @@ def main() -> int:
     ap.add_argument("--sid", default=os.environ.get("MIND_SID", ""))
     ap.add_argument("--agent", default=os.environ.get("MIND_AGENT", ""))
     ap.add_argument("--claim-ts", default=None,
-                    help="ISO claim time; without it the ledger window is wide")
+                    help="ISO claim time; without it, and without a claimed_at on the goal record, "
+                         "nothing is attributed")
     ap.add_argument("--ledger", default=None)
     ap.add_argument("--test-cmd", nargs="+", default=None,
                     help="argv run in the worktree (the unit's own scoped tests)")
@@ -400,10 +433,18 @@ def main() -> int:
     rec = _goal_record(args.goal, args.source)
     claim_ts = _parse_iso(args.claim_ts)
     if claim_ts is None and rec:
-        claim_ts = _parse_iso(rec.get("claimed_at") or rec.get("started"))
-    ledger_rows = _edit_ledger_files(args.agent, args.ledger)
-    shas, why = _select_unit_commits(repo, args.target_ref, args.goal,
-                                     ledger_rows, claim_ts)
+        # `claimed_at` alone: `started` is stamped once, at the goal's FIRST claim, so for a
+        # goal that was released and re-claimed, or a recurring one, it opens the window early.
+        claim_ts = _parse_iso(rec.get("claimed_at"))
+    if claim_ts is None:  # no claim time, no window: attribute nothing ()
+        shas, why = [], (f"the claim time of {args.goal} is not readable (no live record with "
+                         "claimed_at, and no --claim-ts), so no window can be bounded; "
+                         "nothing is attributed to this close")
+    else:
+        sids = {args.sid.strip()} - {""}  # the closing session's own writes, see _edit_ledger_files
+        shas, why = _select_unit_commits(
+            repo, args.target_ref, args.goal,
+            _edit_ledger_files(args.agent, args.ledger, sids), claim_ts)
     if not shas:
         result["verdict"] = NOOP
         result["reason"] = why
@@ -456,6 +497,8 @@ def main() -> int:
             return 1 if verdict in (CONFLICT,) else 3
 
         # ── 5. Re-run the unit's own tests on the target base ────────────────
+        # Say so when nothing re-ran: the caller's wiring may pass no --test-cmd ().
+        result["tests_skipped"] = not (args.test_cmd or args.discriminating_test)
         if args.test_cmd:
             rc, out, err = _run_tests(wt, args.test_cmd, args.test_timeout)
             if rc != 0:

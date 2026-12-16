@@ -247,6 +247,27 @@ def test_update_formation_quality_failed(pipeline_daemon):
     assert "validation_failed" in body
 
 
+def test_update_body_id_mismatch_refused(pipeline_daemon):
+    """A body carrying ANOTHER record's id returns 400 id_mismatch and writes
+    nothing (mind-code-findings 2026-12-10). Before the check, the target
+    record was replaced by a second copy of the other id: the target vanished
+    and two records shared one id. Mirrors store.py replace's id_mismatch."""
+    project_root, port = pipeline_daemon
+    live = project_root / "world" / "pipeline.jsonl"
+    before = live.read_text(encoding="utf-8")
+
+    other = _rec(id="2026-05-12_test-resolved", stage="active")
+    status, body = _post_expect_error(
+        port, "/v1/pipeline/update",
+        {"id": "2026-05-12_test-active"},
+        json.dumps(other).encode("utf-8"))
+    assert status == 400, body
+    assert "id_mismatch" in body
+    assert live.read_text(encoding="utf-8") == before
+    ids = [r["id"] for r in _read_jsonl(live)]
+    assert ids == ["2026-05-12_test-active", "2026-05-12_test-resolved"]
+
+
 # NOTE ( / rb-2239): update() now probes the ARCHIVE when the id is
 # absent from live, so multi-field-corrupt archived records have an atomic
 # whole-record repair path. The former `test_update_does_not_search_archive`

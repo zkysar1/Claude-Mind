@@ -1,7 +1,8 @@
 # Rationale: Execution-Diary Baseline at /start
 
-Referenced from `.claude/skills/start/SKILL.md` (the IDLE → RUNNING sequence,
-the Bash step directly after the `session-state-set.sh RUNNING` halt). Why
+Referenced from `core/scripts/start-state-writes.sh` (the diary baseline step, the
+last write, after the `session-state-set.sh RUNNING` flip and its read-back; the step
+moved there from `.claude/skills/start/SKILL.md` in g-374-2960). Why
 /start appends one execution-diary entry the moment the loop is RUNNING.
 
 ## Why a diary entry, and why at /start

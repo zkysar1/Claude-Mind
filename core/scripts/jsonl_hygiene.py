@@ -525,8 +525,31 @@ def hygiene_one(path: Path, *, mode: str, by: str, max_lines=None,
         live_cut = [0]
 
         def _keep_newest(fresh):
-            live_cut[0] = max(len(fresh) - keep, 0)
-            return fresh[-keep:] if len(fresh) > keep else fresh
+            if keep > 0:
+                live_cut[0] = max(len(fresh) - keep, 0)
+                return fresh[-keep:]
+            # keep 0 (all aged out, or max_lines 0): drop the snapshot's records
+            # and nothing else. fresh[-0:] is the whole list, so the old slice
+            # kept everything; [] would also drop a record appended between the
+            # snapshot and the lock, which no policy has judged yet (research
+            # desk, 2026-12-11). Match them as records, never by count: when a
+            # peer cap already removed some of the front after this snapshot, a
+            # count reaches into records appended later, and cap keeps no
+            # archive to recover them from (research desk, 2026-12-12). Same
+            # canonical-form front match as rotate's _drop_front below.
+            left = {}
+            for rec in oldest:
+                key = json.dumps(rec, sort_keys=True)
+                left[key] = left.get(key, 0) + 1
+            cut = 0
+            for rec in fresh:
+                key = json.dumps(rec, sort_keys=True)
+                if left.get(key, 0) <= 0:
+                    break
+                left[key] -= 1
+                cut += 1
+            live_cut[0] = cut
+            return fresh[cut:]
         _cap_last_timeout = None
         for _cap_attempt in range(_ROTATE_LIVE_LOCK_RETRIES):
             try:

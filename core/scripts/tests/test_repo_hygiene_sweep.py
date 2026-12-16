@@ -398,3 +398,143 @@ def test_cli_refuses_an_apply_flag():
     assert rc.returncode != 0, (
         "--apply must be REFUSED by argparse, not silently accepted")
     assert "unrecognized arguments" in (rc.stderr or ""), rc.stderr
+
+# ---------------------------- : the owner inversion and the totals ---
+
+def _clone(tmp_path, name, **remotes):
+    """A real, empty git repo carrying only remote URLs: nothing is fetched."""
+    repo = tmp_path / name
+    repo.mkdir()
+    subprocess.run([GIT, "init", "-q", str(repo)], check=True)
+    for remote, url in remotes.items():
+        subprocess.run([GIT, "-C", str(repo), "remote", "add", remote, url],
+                       check=True)
+    return repo
+
+
+def test_repo_owner_reads_no_owner_out_of_a_mirror_path(tmp_path):
+    """The incident. `mirror:/srv/pool/Mind.git` was read as owner `pool`, so every
+    fleet repo (64 of 65) compared unequal and was classed third-party."""
+    repo = _clone(tmp_path, "mind", origin="mirror:/srv/pool/Mind.git")
+    assert rhs.repo_owner(repo) is None
+
+
+def test_repo_owner_falls_through_a_mirror_origin_to_the_forge_remote(tmp_path):
+    repo = _clone(tmp_path, "mind", origin="mirror:/srv/pool/Mind.git",
+                  github="https://forge.example/fleetacct/Mind.git")
+    assert rhs.repo_owner(repo) == "fleetacct"
+
+
+@pytest.mark.parametrize("url", [
+    "https://forge.example/fleetacct/Thing.git",
+    "https://forge.example/fleetacct/Thing",
+    "git@forge.example:fleetacct/Thing.git",
+    "ssh://git@forge.example/fleetacct/Thing.git",
+])
+def test_repo_owner_positive_controls_for_the_forge_forms(tmp_path, url):
+    assert rhs.repo_owner(_clone(tmp_path, "thing", origin=url)) == "fleetacct"
+
+
+@pytest.mark.parametrize("url", [
+    "/srv/pool/Mind.git",
+    "file:///srv/pool/Mind.git",
+    "git@mirror:/srv/pool/Mind.git",
+    "git@host:a/b/c.git",
+])
+def test_repo_owner_refuses_a_path_that_is_not_owner_slash_repo(tmp_path, url):
+    assert rhs.repo_owner(_clone(tmp_path, "mind", origin=url)) is None
+
+
+FLEET = "https://forge.example/fleetacct/%s.git"
+PR_NEW = {"number": 1, "title": "new", "updatedAt": "2026-12-13T10:00:00Z",
+          "isDraft": False, "headRefName": "a"}
+PR_OLD = {"number": 2, "title": "old", "updatedAt": "2026-11-01T10:00:00Z",
+          "isDraft": True, "headRefName": "b"}
+ESTATE = [("svc", {"origin": FLEET % "Svc"}),
+          ("svc-second-checkout", {"origin": FLEET % "Svc"}),
+          ("upstream", {"origin": "https://forge.example/otherorg/Up.git"})]
+ESTATE_PRS = {"svc": [PR_NEW, PR_OLD], "svc-second-checkout": [PR_NEW, PR_OLD],
+              "upstream": [dict(PR_OLD, number=7)]}
+
+
+def _run_main(monkeypatch, capsys, tmp_path, root_remotes, argv, out=True):
+    """main() over real clones; every lane but the owner parse is stubbed."""
+    import types
+    root = _clone(tmp_path, "root", **root_remotes)
+    repos = [_clone(tmp_path, name, **remotes) for name, remotes in ESTATE]
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(
+        PROJECT_ROOT=str(root), WORLD_DIR=str(tmp_path / "world")))
+    monkeypatch.setattr(rhs, "enumerate_repos", lambda root: (list(repos), None))
+    monkeypatch.setattr(rhs, "load_open_goal_ids", lambda root: (set(), "", None))
+    monkeypatch.setattr(rhs, "_gh_merged_heads", lambda repo: (set(), None))
+    monkeypatch.setattr(rhs, "lane_worktree", lambda repo: {"prunable": []})
+    monkeypatch.setattr(rhs, "lane_branches", lambda *a, **k: {
+        "merged_candidates": [], "unmerged_report": [], "kept": []})
+    monkeypatch.setattr(rhs, "lane_stash", lambda repo: [])
+    monkeypatch.setattr(rhs, "lane_freshness", lambda repo: {})
+    monkeypatch.setattr(rhs, "lane_junk", lambda repo: [])
+    monkeypatch.setattr(
+        rhs, "lane_open_prs",
+        lambda repo, stale_days=14: (list(ESTATE_PRS[repo.name]), None))
+    out_args = ["--out", str(tmp_path / "report.jsonl")] if out else []
+    rc = rhs.main(["--no-fetch", *out_args, *argv])
+    return rc, capsys.readouterr().out
+
+
+def test_main_counts_the_fleet_when_the_mind_origin_is_a_mirror(
+        monkeypatch, capsys, tmp_path):
+    """Known answer: 2 fleet PRs (one remote, two clones), 1 of them stale, one
+    upstream clone held out. The unfixed script answered home_owner `pool`, three
+    third-party repos and open_prs 0."""
+    rc, out = _run_main(
+        monkeypatch, capsys, tmp_path,
+        {"origin": "mirror:/srv/pool/Mind.git", "github": FLEET % "Mind"},
+        ["--json", "--date", "2026-12-14"])
+    summary = json.loads(out)
+    assert rc == 0
+    assert summary["home_owner"] == "fleetacct"
+    assert summary["third_party"] == ["upstream"]
+    assert summary["totals"]["open_prs"] == 2
+    assert summary["totals"]["open_prs_stale"] == 1
+    assert summary["warnings"] == []
+
+
+def test_main_takes_the_plurality_owner_when_the_mind_repo_names_none(
+        monkeypatch, capsys, tmp_path):
+    rc, out = _run_main(monkeypatch, capsys, tmp_path,
+                        {"origin": "mirror:/srv/pool/Mind.git"},
+                        ["--json", "--date", "2026-12-14"])
+    summary = json.loads(out)
+    assert summary["home_owner"] == "fleetacct"
+    assert summary["home_owner_source"].startswith("plurality")
+    assert summary["third_party"] == ["upstream"]
+
+
+def test_main_says_so_when_most_of_the_estate_reads_third_party(
+        monkeypatch, capsys, tmp_path):
+    """An inversion must be loud: the old one printed open_prs 0 for months."""
+    rc, out = _run_main(monkeypatch, capsys, tmp_path,
+                        {"origin": "https://forge.example/someoneelse/Mind.git"},
+                        ["--date", "2026-12-14"])
+    assert "WARNING: 3 of 3 repos read third-party" in out
+
+
+def test_main_reports_no_stale_count_without_a_report_date(
+        monkeypatch, capsys, tmp_path):
+    rc, out = _run_main(monkeypatch, capsys, tmp_path, {"origin": FLEET % "Mind"},
+                        ["--json"])
+    assert json.loads(out)["totals"]["open_prs_stale"] is None
+
+
+def test_the_default_report_file_carries_the_box_name(monkeypatch, capsys, tmp_path):
+    """A report holds one box's clones, so two boxes must not share one file name:
+    the date-only default made every box write one key of the store they share."""
+    import types
+
+    monkeypatch.setitem(sys.modules, "cold_snapshot",
+                        types.SimpleNamespace(box_name=lambda: "Rack-Box.07"))
+    rc, _ = _run_main(monkeypatch, capsys, tmp_path, {"origin": FLEET % "Mind"},
+                      ["--json", "--date", "2026-12-14"], out=False)
+    reports = sorted(p.name for p in (tmp_path / "world" / "audit-reports").iterdir())
+    assert rc == 0
+    assert reports == ["repo-hygiene-2026-12-14-rack-box.07.jsonl"]

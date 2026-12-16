@@ -88,7 +88,9 @@ it. It is stamped in `agents/<id>/session/character-learn.json` (`run`, `offered
 `journal_session`) before it is handed out, and not handed out when the stamp does not land: a Mind
 that ignores it is not asked again for 20 minutes, and no call can repeat it. `--peek` names it and
 stamps nothing. The step is optional and never stops the loop: a state file that is missing,
-unreadable, odd or another run's reads as nothing asked yet, and any other failure is named on stderr
+unreadable or odd reads as nothing asked yet, another run's file keeps its `offered_at` and nothing else
+(so a rewrite of `agent-state` in the middle of a run neither restarts the 20 minutes nor hides what the
+Mind did before it), and any other failure is named on stderr
 and skips this one. It is handed out only while the daemon answers (below), because the line is kept
 through it: while it does not, the call goes on to the goals and the row is not spent. Nothing worth
 keeping is an answer: the Mind runs next again.
@@ -146,7 +148,11 @@ replaced (section 4). A goal that names a `skill` is still offered: the check-up
 where the proof is found. A `wait` row in that time carries `sent`. Only a send on a goal the picker
 would offer (an id, status pending or in progress) holds the others, and one whose `sent_at` is more
 than 60 s (`PROOF_SKEW_S`) ahead of now holds none of them. A `body_aspire` that is not an
-object, has no phrase, or a `sent_at` that does not read as a time holds nothing. A timestamp with a numeric offset (`+01:00`) is converted to the
+object, has no phrase, or a `sent_at` that does not read as a time holds nothing, and neither does
+one that carries `lapsed_at`, which a lapse writes (section 4): that send is answered. A `done --body-entry`
+that cites the body's real entry for that phrase still reads it, because the lapse was the Mind's omission and
+not the body's act: the entry proves the send, the goal closes on it and the `deferred_until` the lapse wrote
+is cleared (`_lapsed_send`). A timestamp with a numeric offset (`+01:00`) is converted to the
 process's zone; a trailing `Z` is dropped and the time read as written, the same instant under the
 posture below. One that does not parse, or is out of range, reads as absent. The clock is the process's wall clock, naive UTC by
 the framework's posture (`architecture-reference.md`, "Timestamp Posture"), the clock the fleet's
@@ -211,7 +217,8 @@ files, so a storage backend other than local is an `error` (section 8, "Premises
 |---|---|---|
 | `sent` | `aspirations-update-goal.sh --source <queue> <goal-id> body_aspire '{"phrase": "<line>", "sent_at": "<now>"}'`: the line is the goal phrase the aspire sent; the picker holds the goal 30 minutes (section 3) | one execution-diary line |
 | `done --body-entry <logId>:<seq>` | the entry is read and checked (below); `aspirations-update-goal.sh ... outcome_note "<evidence>"`, then `aspirations-complete-by.sh <goal-id> <agent> --source <queue> --key-finding "<line>"` with `X-Mind-Body-Role: character` | one execution-diary line |
-| `done` | `aspirations-complete-by.sh` as above: a recurring goal advances `lastAchievedAt` and its counts; a one-shot goal closes. Refused while an aspire sent for the goal waits for its proof | one execution-diary line |
+| `done` | `aspirations-complete-by.sh` as above: a recurring goal advances `lastAchievedAt` and its counts; a one-shot goal closes. Refused while an aspire sent for the goal waits for its proof; once that wait is over, a lapse (below) | one execution-diary line |
+| `done`, a lapse | no close. A one-shot goal: `aspirations-update-goal.sh --source <queue> <goal-id> status expired`. A recurring goal: `body_aspire` again with `"lapsed_at": "<now>"` added, then `deferred_until <now + its interval>` (past every date when no date holds the sum); `lastAchievedAt` and its counts are not written | one execution-diary line, `character-record: lapsed, no proof for the aspire sent <sent_at> (...)` |
 | `failed` | `aspirations-update-goal.sh --source <queue> <goal-id> deferred_until <now + 30 min>` | one execution-diary line |
 
 `--source` is the queue character-next.sh printed with the goal. Without it the id must name a
@@ -221,14 +228,46 @@ No other goal field changes. What the Mind keeps beyond its goals is one line at
 line", below) and the lessons it keeps for good ("Consolidating", below).
 
 **The recall step.** A `goal` row and a `woke` row each carry a `recall` field: up to 3 lines of what
-the Mind learned that fit the moment. For a `goal` row they are its kept lines (`--learn`) and the
-lessons kept for good in its knowledge tree (the children of `lived-lessons`, named by `node`),
-scored by token overlap with the goal's title and id (stop words and one-character tokens ignored),
-best first, ties newest first; a line both kept and in the tree shows once. For a `woke` row they are
-scored the same way against what was delivered, not the newest ("What a wake recalls against", below; g-391-123). The
+the Mind learned or holds that fit the moment. For a `goal` row they are its kept lines (`--learn`), the
+lessons kept for good in its knowledge tree (the children of `lived-lessons`, named by `node`) and what the
+rest of its world holds ("The wider recall", below; g-391-125), scored by token overlap with the goal's title
+and id (stop words and one-character tokens ignored), best first, ties newest first; a line both kept and in
+the tree shows once. For a `woke` row they are scored the same way against what was delivered, not the newest ("What a wake recalls against", below; g-391-123). The
 `recall` field is absent when nothing fits or nothing is kept. A bank or tree that cannot be read is
 named on stderr and the row prints without what it would have added: recall never stops the loop.
 The scoring is plain code: no model call, no daemon call.
+
+**The wider recall.** Besides its kept lines and its lessons, the recall reads what the rest of the Mind's world holds
+(g-391-125; rationale: "Why the recall reads the Mind's whole knowledge"): the nodes of its knowledge tree that are not
+lessons, its guardrails and its conventions. A game-character Mind's world has all three stores from its birth (a tree, one
+planted guardrail and the two hook-slot conventions; the rationale gives the census) and they grow as it learns, so none is
+left out. They compete in the one pool of the recall step, under its one scorer and its one cap: the best 3 entries show
+whatever their kind, so a guardrail that fits better than a kept line takes the line's place, a kind with no fit takes no
+place, and a text two sources hold shows once, as the kept line when it is one. An entry has the keys a kept line's always
+had (`at`, `line`, `world`, `score`) plus one that names its source and carries its id: `node` (a tree node: its key),
+`guardrail` (a guardrail: its id) or `convention` (a conventions file: its name). `world` is `null` for all three, as it is
+for a lesson only the tree holds. Each is read as one line of at most 200 characters (`LEARN_MAX_CHARS`), spaces collapsed,
+and is scored on that line, so a word the row does not show cannot win it a place:
+
+| Source | Read from | `line` | `at` | Not read |
+|---|---|---|---|---|
+| tree node (`node`) | the tree nodes the lessons are read from | the node's `summary` | its `last_updated` | the lessons and `lived-lessons` itself; a node whose `depth` is under `TREE_MIN_DEPTH` (2), the routing nodes that only say what a branch is for; a node with no `summary`. A node with no `depth` is read |
+| guardrail (`guardrail`) | `guardrails.jsonl` in the Mind's world, its newest `STORE_TAIL_BYTES` (1 MiB), as the reasoning bank is read | the `rule` | `created` | one with `status: retired`, with no `id` or with no text `rule` |
+| convention (`convention`) | the first `WIDER_MAX_FILES` (200) `.md` files by name in the Mind's `conventions/`, each for its first `CONVENTION_HEAD_BYTES` (2048) bytes only | `<first heading>: <the first paragraph of prose under it>`, a hard-wrapped paragraph read whole, front matter left out | the file's last change, as a date | a name that is not a `.md` file, a file that cannot be read, a file with neither a heading nor prose |
+
+The reads are bounded, so what they find is a lower bound: an empty answer is no proof that the Mind's world holds nothing
+that fits (a convention is read at its start only, and a guardrail older than the newest 1 MiB of its file and the 201st
+conventions file are not seen), and a fit is a shared word, never a shared meaning. Each store is read on its own: one that
+cannot be read is named on stderr (`character-loop: the guardrails could not be read (<exception name>: <message>)`, and the
+same for `the conventions`, `the nodes` and `the tree`) and costs the row only what that store would have added. With
+`recall_push: off` a row reads none of these stores and carries no `recall` ("The recall switch", below); the Mind's own
+recall verb ("The Mind's own recall", below) reads them whatever the switch says. The fixed words of a wake row's note,
+`no kept line fits what was delivered`, are unchanged and now say that no entry of any source fits.
+
+What the push surfaces from these stores is classed with the rest of the field: the pre-registration classifies the channel
+and not the kind of entry, so the goal and wake `recall` field is SHOWN, and what the Mind finds there with its own words is
+the SELF-RECALLED rung (tree nodes `one-body-continuity-proof-use-prereg-v4` and `-v5`, section B). The decision-point row
+names each entry the field carried by its id ("The decision-point row", below).
 
 **What a wake recalls against.** The call that waits cannot see what woke the Mind, but the vessel stages the perception
 frame it will hand the Mind with that call's result at the workspace root, and the loop reads it (g-391-123): `.observation`
@@ -245,7 +284,7 @@ falls back to the newest lines:
 
 | What the call found | The row | The decision-point row's `note` |
 |---|---|---|
-| a kept line or a lesson shares a word with the frame | `recall` with up to 3 entries, best fit first, ties newest first | none |
+| a kept line, a lesson or any entry of the wider recall shares a word with the frame | `recall` with up to 3 entries, best fit first, ties newest first | none |
 | a frame was read and nothing fits | no `recall` field | `no kept line fits what was delivered` |
 | no frame could be read: none is staged, or every staged slot is unreadable | no `recall` field | `no delivered frame could be read` |
 
@@ -298,9 +337,10 @@ something (it never opens the `learn` row). `peek` writes no row and counts no t
 | `turn` | the decision turn of this row's delivery (below) |
 | `goal_id` | the goal's id; `null` on a wake |
 | `push_on` | whether the push was on at this row, as the switch line records it |
-| `pushed` | the reasoning-bank ids of the lines the row's `recall` field carried, in its order; `[]` when it carried none. A lesson only the tree holds is named by its node key without `lesson-` |
+| `pushed` | the ids of the entries the row's `recall` field carried, in its order; `[]` when it carried none: a kept line's or a lesson's reasoning-bank id (a lesson only the tree holds is named by its node key without `lesson-`) and, from the wider recall ("The wider recall", above), a guardrail's id, a tree node's key and a convention's file name. A reader that asks whether a lesson was shown looks its id up here; one that only counts the non-empty lists also counts a row that carried wider entries alone, and tells it apart by intersecting `pushed` with `store_has` |
 | `called` | what the Mind looked up for itself since the last row: a list of `{query, hit_ids, turn, ...}`, one per call to the Mind's own recall verb ("The Mind's own recall", below), `[]` when it made none, or the string `unknown` when the calls it made could not be read (the `note` says so). A call carries what it cost as the numbers `tokens_in`, `tokens_out` and `latency_ms`, each left out when it was not measured (the reader averages over the calls that have one, and a call without it is not a zero); the first two are estimates. The loop lists the calls made through that verb and no others: a lookup made another way is not seen. A row is written before the Mind acts on it, so a call is read at the `turn` it carries, as the use reader reads it, and not at the row that lists it; `unknown` is never a measured zero |
-| `store_has` | the ids of the lessons the store holds at this row: every kept line (the reasoning-bank rows tagged `kept-line`, not retired, this agent's) and every lesson kept for good in the tree, read whether or not the push is on, so a storage check reads the store that was there |
+| `calls_lost` | whether the calls this row should list could not be read (`g-391-192`): `true` exactly when `called` is the string `unknown`, `false` on every other row, so a reader names a lost call by the field alone and needs no note-text rule. The `note` still carries the fixed words that say *why*; the field says it is lost. A row written before the field existed carries none, and a reader falls back to the `note`'s text for those |
+| `store_has` | the ids of the lessons the store holds at this row: every kept line (the reasoning-bank rows tagged `kept-line`, not retired, this agent's) and every lesson kept for good in the tree, read whether or not the push is on, so a storage check reads the store that was there; the wider recall's entries are not listed, so a row stays small whatever the world holds |
 | `bytes_added` | the bytes the `recall` field added to the printed row: its line with the field, less its line without, in UTF-8; `0` when the row carries none |
 | `last_compaction_turn` | the turn of the Mind's last compaction in this run; `null` when none was seen |
 | `consolidate_turn` | the turn of the last `consolidate` row of this run; `null` when none was handed out |
@@ -327,13 +367,13 @@ runs it over the rows written). A change of shape moves the parser and both read
 **The Mind's own recall.** `bash core/scripts/character-recall.sh <words>` is a lookup the Mind starts itself, in its own
 words (g-391-119; rationale: "Why the Mind looks up its own lessons"). The skill names it as something the Mind can do, in
 one line with no lesson in it, and asks nothing of it: no call is required and none is a gate. It searches what a row's
-`recall` searches ("The recall step", above), the kept lines and the lessons kept for good, scored the same way against the
+`recall` searches ("The recall step" and "The wider recall", above), which is the kept lines, the lessons kept for good and what the rest of the Mind's world holds, scored the same way against the
 words given: best fit first, ties newest first, at most 3 entries. It answers whether or not `recall_push` is on, because the
 switch decides what a row carries and not what the Mind may ask for. It reads no delivered frame and no body note, so no
 perception's words are searched with; the words are the Mind's own, kept as given (spaces collapsed, at most 200 characters).
 
 It prints one JSON line, `{"recall": [<entries>]}`, the entries as a row's `recall` carries them (`at`, `line`, `world`,
-`score`, and `node` for a lesson only the tree holds), an empty list when nothing fits, and exits 0. When it could not look it
+`score`, and the key that names where an entry came from when it is not a kept line: `node`, `guardrail` or `convention`), an empty list when nothing fits, and exits 0. When it could not look it
 exits 3 with `{"recall": false, "state": "not-looked-up", "detail": "<why>"}`: no agent is bound, the words are blank, the
 storage backend is not the local one (section 8), or a store could not be read. Nothing is kept of a call that was not looked
 up. No words at all is a usage error (2), and a crash is 1, as for the other wrappers.
@@ -341,8 +381,10 @@ up. No words at all is a usage error (2), and a crash is 1, as for the other wra
 Each answered call is kept in `agents/<id>/session/character-recall.json`: `{"run": <when the run began, as
 character-turn.json keys it>, "calls": [{"query", "hit_ids", "turn", "tokens_in", "tokens_out", "latency_ms"}]}`.
 `hit_ids` are the ids of the entries it answered with, in order (a lesson only the tree holds is named by its node key without
-`lesson-`, as `pushed` names it). `turn` is the decision counter as it stands: the verb never takes a turn of its own, since
-only a delivery does, so a call is read at the turn of the step the Mind made it in. `tokens_in` and `tokens_out` are
+`lesson-`, a guardrail by its id, other tree knowledge by its node key and a convention by its file name, as `pushed` names them). `turn` is the decision counter as it stands: the verb never takes a turn of its own, since
+only a delivery does, so a call is read at the turn of the step the Mind made it in. A compaction the hook has logged and no
+row has counted yet is counted in it, as the next row will count it, so a call made after a compaction carries the turn that
+compaction took (g-391-189). `tokens_in` and `tokens_out` are
 estimates, the characters of the words and of the printed answer divided by 4 and rounded up, because this loop has no model
 usage to read; they count what the call carried and leave out the command line and the tool's framing. `latency_ms` is the
 lookup's own time in whole milliseconds, taken before the call is written down.
@@ -353,8 +395,7 @@ removes nothing. A file of another run reads as no calls, as the counter's does.
 JSON, not an object, a call with a field of the wrong type) makes the row say `unknown` with the note `the recall calls could
 not be read`, and the file starts over empty after that row, so a damaged file costs one row. A call made while the earlier
 ones are unreadable is not written over them: stderr says it was not kept, and the next row says `unknown`. A call that cannot
-be kept never stops the lookup: it still answers, and stderr says why it was not kept. A search of the whole tree, the
-guardrails and the conventions is g-391-125 and not this verb, and a lookup made any other way is not seen in `called`.
+be kept never stops the lookup: it still answers, and stderr says why it was not kept. A lookup made any other way is not seen in `called`.
 
 **Reflecting on a measured outcome.** A record of a proven `done`, or of a `failed`, carries
 `reflect`: the ask to compare the outcome with what was expected and to keep what it taught with
@@ -369,7 +410,9 @@ ones it would still want weeks from now: `bash core/scripts/character-record.sh 
 `execution` the first time) with `tree-add-child-node.sh`, and names each node's file. Only a line
 whose record carries its entry can be kept for good. The text of a line is never asked: a line kept with
 `--not-an-act` is never offered, whatever it ends with, and neither is a line kept before the field
-existed (g-391-98). What is not chosen stays in the reasoning bank and is not offered again. The step
+existed (g-391-98). What is not chosen stays in the reasoning bank and is not offered again. A line the
+Mind chose whose promote did not land (the tree could not be read, or its write did not report success)
+is taken back off that record and offered again on a later run, and `detail` names it. The step
 costs at most one model step a run and the promote call.
 
 The record reads the output of every write as UTF-8: a byte that is no text is replaced, never an
@@ -380,8 +423,8 @@ and 2 a usage error, so each of these is told from a malfunction):
 
 | Exit | `state` | Meaning |
 |---|---|---|
-| 0 | none | recorded: `{"recorded": "sent", "done" or "failed", "goal_id", "source", "wrote", "diary": true}`, and `"proof": "<logId>:<seq>"` on a proven `done`; `"reflect"` on a proven `done` or a `failed` |
-| 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, a `sent` names no phrase, or the write script could not start |
+| 0 | none | recorded: `{"recorded": "sent", "done", "failed" or "lapsed", "goal_id", "source", "wrote", "diary": true}`, and `"proof": "<logId>:<seq>"` on a proven `done`; `"reflect"` on a proven `done` or a `failed` |
+| 3 | `not-sent` | nothing was sent, so the goal is not written: no agent is bound, the queues could not be read, the id is in no queue or in both, a `sent` names no phrase, a plain `done` names a one-shot goal no longer pending or in progress (one a lapse expired: complete-by would mark it completed), or the write script could not start |
 | 4 | `diary-missing` | the goal write landed and its diary line did not (`recorded` still names the outcome) |
 | 5 | `unknown` | a write was sent and did not report success, by a non-zero exit or by not ending within 75 s: the goal may or may not be written; a write that landed before it is named |
 | 6 | `no-proof` | a `done` the body log does not back, and nothing was sent: the cited entry is not the body's done for the aspire sent or cannot be read, or no entry is cited while that aspire's wait is open. `detail` says which |
@@ -394,7 +437,7 @@ daemon's own comment calls harmful (g-115-8502). So after any non-zero exit the 
 repeat the act and does not run the record again: it runs character-next.sh, which reads the goal
 as the store now holds it. The skill says so in one paragraph. Exit 6 is the one exception: nothing
 was sent, so a `done` may be recorded again once its cause is gone (the entry is in the log, or the
-wait has ended), or the goal recorded `failed`.
+wait has ended, when it lapses), or the goal recorded `failed`.
 
 **The body's proof.** An aspire is the Mind's request, and the world accepting it says nothing about
 whether the body achieved it. So the Mind records an aspire `sent`, never `done`, and the goal waits
@@ -408,8 +451,9 @@ reads that one entry as the Mind would, from the workspace root:
   whose `logId` is the one cited and whose `reset` is `false` (a new body is a new log);
 - the entry it prints is seq `<seq>` (an entry the log no longer keeps is named so);
 - the entry is `kind` goal, `outcome` done (failed or stuck: record `failed`), `origin` mind;
-- its `title` is the phrase sent, whitespace aside; or, when the entry is `truncated` and its title
-  ends in an ellipsis (the vessel cuts a title past 64 characters to 63), a start of the phrase at
+- its `title` is the phrase sent, both read through NFKC, case-folded, with punctuation as spaces and
+  whitespace collapsed (a capital, a full stop or a typographic apostrophe does not turn a true proof into no
+  proof); or, when the entry is `truncated` and its title ends in an ellipsis (the vessel cuts a title past 64 characters to 63), a start of the phrase at
   least 8 characters long;
 - its `t` reads as a time no earlier than 60 s before `sent_at` (two machines' clocks); an older
   entry is an earlier aspire's.
@@ -418,7 +462,16 @@ The engine keeps one outstanding Mind aspire and writes no entry for an aspire s
 next one or one whose time runs out, so a goal whose proof never comes stays unproven, and after its
 30 minutes is due again with `sent` on its row. While an aspire waits, the picker offers no goal
 that names no skill (section 3); only an urgent answer, or a skill that aspires, can still supersede
-it. A plain `done` is refused while those 30 minutes run, and after them closes with no proof.
+it. A plain `done` is refused while those 30 minutes run. After them it is a lapse, not a close:
+the goal is recorded not done (a one-shot goal expires; a recurring goal skips this cycle and is due
+again one interval later, with `lastAchievedAt` and its counts as they were). A body-log entry that
+comes after a recurring goal's lapse proves nothing: that send is answered, and the next cycle sends
+again. A plain `done` on a goal with no aspire sent still closes on the Mind's word, with no proof.
+A one-shot goal that carries `protect_class` cannot lapse: update-goal's protected-close gate refuses
+`expired` from a write with no caller session, this one included, so the record answers exit 5 and
+the goal stays as it was until its `protect_class` is cleared (a recurring lapse writes no status and
+is not refused).
+Why: `core/config/rationale/character-loop.md`, "Why a lapse is not a close".
 
 **The evidence note.** A proven `done` writes the goal's `outcome_note` before it closes the goal,
 so the report-only check the daemon runs on every close (`gates/closure_would_block.py`, called
@@ -437,7 +490,9 @@ so a stale proof is never graded again.
 **Counting the closes.** The loop claims nothing, so its closes have no claim holder.
 `aspirations-complete-by.sh` sends `X-Mind-Body-Role: character` when `BODY_ROLE=character` is set
 (that literal only: a worker Body's `BODY_ROLE=worker` sends nothing), which the record sets on its close; the close counter (`closure-would-block-report.py`) counts those
-closes apart, with how many had no evidence table and how many would block.
+closes apart, with how many had no evidence table and how many would block. A lapse is not a close,
+so the counter never sees one: a lapse is counted from the execution diary (`character-record: lapsed`)
+or from the goals themselves (status `expired` with a `body_aspire`; a `body_aspire` with `lapsed_at`).
 
 **The kept line.** `bash core/scripts/character-record.sh --learn --body-entry <logId>:<seq> "<one line>"`
 (or `--not-an-act` in place of the entry) names no goal. The rule (g-391-71, from g-391-65): An embodied character writes to its store only from a measurement of its own act: the vessel's body-log goal entry (outcome, verdict, cited as logId:seq) or the act's own reply. A frame is never the source. The character's encoding loop is the kept line, and a kept line about an act cites the entry that measured it.
@@ -465,10 +520,27 @@ kept line, the same one after that. With an index that cannot be read it is left
 The JSON line and the exit codes are the ones above, with no `goal_id` and no `source`: 0 is
 `{"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}`; 3 (`not-sent`) is no
 line, no agent bound, or neither write started; 4 (`diary-missing`) is a line kept with no diary line;
-5 (`unknown`) is a write that did not report success, with `wrote` naming the half that landed. The
-reasoning bank refuses a line it already holds (`near_duplicate`): that is not a failure, and `wrote`
-reads `reasoning bank (already kept as rb-N), journal`. `journal-append.sh` exits 0 over an entry it
-skipped and over an index record that did not land, so its output is read too.
+5 (`unknown`) is a write that did not report success, with `wrote` naming the half that landed; and
+7 (`refused`), on `--learn` only, is a line the reasoning bank answered and did not take.
+`journal-append.sh` exits 0 over an entry it skipped and over an index record that did not land, so
+its output is read too.
+
+The reasoning bank refuses a line 0.75 or more like ANY active record (`near_duplicate`) and names
+that record, so the loop reads the record before it answers. The Mind's own kept line with the same
+words and the same entry is not a failure: `wrote` reads
+`reasoning bank (already kept as rb-N), journal`, with `without this reaction: a kept line is never
+changed` inside the brackets when the call cites a reaction that record does not carry. Every other
+record is exit 7: the line is not kept, no diary line is written, the journal half is still written,
+and `detail` quotes the record and says what the loop could read of it (the Mind's own line in other
+words, its own copy that cites no entry, a record that is not one of its kept lines, or one outside
+the part of the bank the loop reads). The loop never sends a refused line past the bank's check: the
+Mind keeps the lesson in other words or leaves it. When the bank cannot be read to tell which case
+it is, the answer is 5.
+
+After exit 3, or exit 5 with no reasoning bank in `wrote`, a `--learn` may be run once more for the
+same line, and `detail` says so: the bank does not write a line it holds twice, so the second run
+can only add what is missing there (the journal may show the line twice). With the bank half kept it
+is not run again.
 
 A kept line is the Mind's own act and what came of it. A perception's text, what someone said, a
 whisper, a note recalled with `body.sh past` or `body.sh log`, and a player's or visitor's name never
@@ -497,7 +569,10 @@ for a `done` that writes its evidence note first, so the skill gives every `reco
 ## 5. The first context: `bash core/scripts/character-next.sh --first`
 
 Iteration 1 reads it, sends exactly one aspire, records the goal that aspire served as `sent`
-with the goal phrase it sent (section 4), and goes to the loop. Nothing else loads before the first aspire. It prints, capped:
+with the goal phrase it sent (section 4), and goes to the loop. Nothing else loads before the first aspire.
+The aspire step names its target, a key from the body's own units list and never a queue name (`world`
+or `agent`); the record step says its `--source` is the goal's queue and belongs to that call alone
+(g-391-47: a Mind typed `world` as the key and the body sent nothing). It prints, capped:
 
 | Part | Source | Cap |
 |---|---|---|
@@ -536,6 +611,21 @@ as it exempts `aspirations` and `worker-loop`, so that re-delivery is never refu
 After a compaction, `postcompact-restore.sh` reads the selector; for `game-character` the
 restore prints three lines that name `Skill('character-loop')` and `character-next.sh` in place
 of the fleet's banner (no deadman re-arm, no in-flight goal anchor).
+
+**The wake-skip sentence.** The skill body opens at Iteration 1, headed "once, right after
+`/start`", and the harness delivers that body again at a refused turn end and at a fired wake-up,
+not only at `/start`. A fired wake-up delivers it framed by the harness's wake note, which says to
+re-arm a wake-up and carry on from where the plan stands, and names no resume point. A stop-hook
+refusal names one (the `character-next.sh` call in its reason), and the body arrives with it all
+the same. Nothing in the body told a wake from a `/start`, and `character-next.sh --first` only
+prints the first context: it writes nothing a later call could read as "Iteration 1 ran". A wake
+whose context no longer shows that Iteration 1 ran, as after a compaction, could therefore run it
+again, and a repeat costs the model's part: one more aspire in the world and one more record. A
+wake-up is the way back in on a served run (rb-11349@ayoai-mind), so this is not a rare path. The fix
+is the re-entry point, not progress tracking (rb-1768@ayoai-mind): one sentence under the Iteration 1
+heading tells a Mind that arrives from a wake-up or a stop-hook refusal, rather than from `/start`,
+to skip Iteration 1 and run The loop. `test_the_skill_tells_a_wake_arrival_to_skip_iteration_1` pins
+it (g-374-2393, from g-374-2371).
 
 Known gap: the loop-exhaustion fence in the same hook counts refused turn ends while the
 execution diary stands still (pause at 4, stop at 10, once still for 900 s). This profile writes

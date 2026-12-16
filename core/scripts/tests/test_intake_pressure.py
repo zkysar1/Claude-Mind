@@ -58,6 +58,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -596,9 +597,34 @@ def test_the_merge_keeps_the_newest_reading_in_both_orders():
     assert handler(older, newer) == newer and handler(newer, older) == newer
 
 
-def test_the_starvation_failsafe_and_the_drain_never_read_pressure():
-    """I1: the two ways out of a parked queue must not depend on the signal that parks it."""
-    assert "intake_pressure" not in (SCRIPTS / "precheck-eval.py").read_text(encoding="utf-8")
+def test_the_starvation_failsafe_and_the_drain_never_read_pressure(tmp_path, monkeypatch):
+    """I1: the two ways out of a parked queue must not depend on the signal that parks it.
+
+    precheck-eval.py does read pressure, on one path: a worker Body's park, which is not a way out of a
+    parked queue (g-353-13743 constraint 4). So the fail-safe is pinned by what it answers under each
+    reading, and the park is the control that the reading reached the code."""
+    pe = ip._load("precheck-eval.py", "precheck_eval_for_i1")
+    waiting = {"goal_id": "g-901-02", "id": "g-901-02", "asp_id": "asp-901", "source": "world",
+               "status": "candidate", "priority": "MEDIUM", "created_at": _at(48)}
+    monkeypatch.setattr(pe, "_live_candidates", lambda: ([dict(waiting)], None))
+    monkeypatch.setattr(ip, "load_config", lambda root: {"enabled": True})
+    census = tmp_path / "select-census.json"
+    stamp = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None).strftime(STAMP_FMT)
+    census.write_text(json.dumps({"eligible": 0, "undetermined": 0, "ts": stamp}), encoding="utf-8")
+    config = {"pipeline_low_water_mark": 3, "candidate_tier": {"enabled": True, "auto_promote_batch": 5}}
+    queue = [_asp("asp-901", [_g("g-901-02", "candidate")])]
+
+    def depth(state, **worker):
+        monkeypatch.setattr(ip, "current_state", lambda *a, **k: {"state": state})
+        args = SimpleNamespace(apply=False, worker_census=None, agent=None)
+        vars(args).update(worker)
+        return pe.cmd_pipeline_depth(args, config, queue)
+
+    assert depth(ip.PRESSURED) == depth(ip.NORMAL)
+    assert depth(ip.PRESSURED)["would_promote"] == ["g-901-02"]
+    park = {"worker_census": str(census), "agent": "agent-a"}
+    assert depth(ip.NORMAL, **park)["would_promote"] == ["g-901-02"]
+    assert depth(ip.PRESSURED, **park).get("intake_pressure") == "pressured"
     src = (SCRIPTS / "groom.py").read_text(encoding="utf-8")
     drain = src[src.index("def cmd_drain("):]
     drain = drain[:drain.index("\ndef ", 1)]

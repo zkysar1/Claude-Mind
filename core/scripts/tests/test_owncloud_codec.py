@@ -97,7 +97,7 @@ def test_decode_plain_stored_archive_key_comes_back_as_stored():
     carry no gzip claim is the archive itself; its gzip magic is its own
     content, not the transport codec's, so decode must hand the bytes back."""
     archive = gzip.compress(PLAIN, mtime=0)
-    for key in ("ayoai-mind/agents/alpha/experience/exp-x/module-health.yaml.gz",
+    for key in ("acme-mind/agents/alpha/experience/exp-x/module-health.yaml.gz",
                 "a/b/bundle.TGZ", "x.gz"):
         assert codec.decode(archive, key=key) == archive
         assert codec.decode(archive, content_encoding="", metadata={}, key=key) == archive
@@ -115,7 +115,7 @@ def test_decode_non_archive_key_and_no_key_still_gunzip_without_headers():
     """The magic stays authoritative everywhere else, so a stripped-header
     copy of an encoded store keeps decoding (the case the docstring names)."""
     gz = codec.encode(PLAIN)
-    assert codec.decode(gz, key="ayoai-mind/world/aspirations.jsonl") == PLAIN
+    assert codec.decode(gz, key="acme-mind/world/aspirations.jsonl") == PLAIN
     assert codec.decode(gz, key="") == PLAIN
     assert codec.decode(gz) == PLAIN
 
@@ -136,7 +136,7 @@ def test_decode_claims_gzip_without_magic_raises_loudly():
     # The message names the key so the operator can find the object.
     with pytest.raises(codec.CodecError, match="world/aspirations.jsonl"):
         codec.decode(PLAIN, content_encoding="gzip",
-                     key="ayoai-mind/world/aspirations.jsonl")
+                     key="acme-mind/world/aspirations.jsonl")
 
 
 def test_decode_response_reads_body_and_headers():
@@ -202,7 +202,7 @@ def test_content_matches_multipart_never_matches():
 def test_should_encode_default_off_even_for_allowlisted_rel():
     assert codec.flag_enabled({}) is False
     assert codec.flag_envs({}) == frozenset()
-    assert codec.should_encode("world/aspirations.jsonl", "ayoai-mind", env={}) is False
+    assert codec.should_encode("world/aspirations.jsonl", "acme-mind", env={}) is False
 
 
 @pytest.mark.parametrize("v", ["1", "true", "TRUE", "yes", "on", " on ", "1,true"])
@@ -212,8 +212,8 @@ def test_legacy_boolean_flag_names_no_env_and_enables_nothing(v):
     e = {"OWNCLOUD_GZIP_STORES": v}
     assert codec.flag_envs(e) == frozenset()
     assert codec.flag_enabled(e) is False
-    assert codec.env_enabled("ayoai-mind", e) is False
-    assert codec.should_encode("world/aspirations.jsonl", "ayoai-mind", env=e) is False
+    assert codec.env_enabled("acme-mind", e) is False
+    assert codec.should_encode("world/aspirations.jsonl", "acme-mind", env=e) is False
 
 
 @pytest.mark.parametrize("v", ["", "0", "false", "off", "no"])
@@ -223,39 +223,39 @@ def test_flag_falsy_variants(v):
     only ever match a deployment literally called 'false'. Not a concern in
     practice; pinned so the behavior is at least deliberate."""
     e = {"OWNCLOUD_GZIP_STORES": v}
-    assert codec.env_enabled("ayoai-mind", e) is False
-    assert codec.should_encode("world/aspirations.jsonl", "ayoai-mind", env=e) is False
+    assert codec.env_enabled("acme-mind", e) is False
+    assert codec.should_encode("world/aspirations.jsonl", "acme-mind", env=e) is False
 
 
 def test_flag_names_env_ids_and_scopes_the_encode():
-    e = {"OWNCLOUD_GZIP_STORES": "ayoai-mind"}
-    assert codec.flag_envs(e) == frozenset({"ayoai-mind"})
+    e = {"OWNCLOUD_GZIP_STORES": "acme-mind"}
+    assert codec.flag_envs(e) == frozenset({"acme-mind"})
     assert codec.flag_enabled(e) is True
-    assert codec.env_enabled("ayoai-mind", e) is True
-    assert codec.env_enabled("Ayoai-Mind", e) is True          # case-insensitive
+    assert codec.env_enabled("acme-mind", e) is True
+    assert codec.env_enabled("Acme-Mind", e) is True           # case-insensitive
     assert codec.env_enabled("claude-mind", e) is False        # peer NOT named
     assert codec.env_enabled(None, e) is False
     assert codec.env_enabled("", e) is False
     # The cross-deployment hazard, spelled out: same rel, peer env -> plain.
-    assert codec.should_encode("world/aspirations.jsonl", "ayoai-mind", env=e) is True
+    assert codec.should_encode("world/aspirations.jsonl", "acme-mind", env=e) is True
     assert codec.should_encode("world/aspirations.jsonl", "claude-mind", env=e) is False
     # Multiple envs, comma or space separated, legacy tokens ignored.
-    e2 = {"OWNCLOUD_GZIP_STORES": "ayoai-mind, claude-mind 1"}
-    assert codec.flag_envs(e2) == frozenset({"ayoai-mind", "claude-mind"})
+    e2 = {"OWNCLOUD_GZIP_STORES": "acme-mind, claude-mind 1"}
+    assert codec.flag_envs(e2) == frozenset({"acme-mind", "claude-mind"})
     assert codec.env_enabled("claude-mind", e2) is True
     assert codec.env_enabled("zds-mind", e2) is False
     # Star = every env (only correct once every peer has attested).
-    e3 = {"OWNCLOUD_GZIP_STORES": "ayoai-mind,*"}
+    e3 = {"OWNCLOUD_GZIP_STORES": "acme-mind,*"}
     assert codec.flag_envs(e3) == frozenset({"*"})
     assert codec.env_enabled("zds-mind", e3) is True
 
 
 def test_should_encode_requires_env_and_allowlist_together():
-    on = {"OWNCLOUD_GZIP_STORES": "ayoai-mind"}
-    assert codec.should_encode("world/aspirations.jsonl", "ayoai-mind", env=on) is True
-    assert codec.should_encode("world/knowledge/tree/_tree.yaml", "ayoai-mind", env=on) is False
-    assert codec.should_encode("agents/alpha/experience.jsonl", "ayoai-mind", env=on) is False
-    assert codec.should_encode("world/aspirations.jsonl", "ayoai-mind", env={}) is False
+    on = {"OWNCLOUD_GZIP_STORES": "acme-mind"}
+    assert codec.should_encode("world/aspirations.jsonl", "acme-mind", env=on) is True
+    assert codec.should_encode("world/knowledge/tree/_tree.yaml", "acme-mind", env=on) is False
+    assert codec.should_encode("agents/alpha/experience.jsonl", "acme-mind", env=on) is False
+    assert codec.should_encode("world/aspirations.jsonl", "acme-mind", env={}) is False
     assert codec.should_encode("world/aspirations.jsonl", "claude-mind", env=on) is False
 
 
@@ -313,7 +313,7 @@ def test_board_pattern_is_deferred_not_forgotten():
                                  allowlist=(codec.BOARD_PATTERN_DEFERRED,)) is True
     assert codec.rel_allowlisted("world/board/sub/x.jsonl",
                                  allowlist=(codec.BOARD_PATTERN_DEFERRED,)) is False
-    assert codec.should_encode("world/board/coordination.jsonl", "ayoai-mind",
+    assert codec.should_encode("world/board/coordination.jsonl", "acme-mind",
                                env={"OWNCLOUD_GZIP_STORES": "*"}) is False
 
 
@@ -385,14 +385,14 @@ def test_retrieval_trace_admission_is_pinned():
     matters."""
     assert "world/retrieval-trace.jsonl" in codec.DEFAULT_ALLOWLIST
     assert codec.rel_allowlisted("world/retrieval-trace.jsonl") is True
-    assert codec.should_encode("world/retrieval-trace.jsonl", "ayoai-mind",
-                               env={"OWNCLOUD_GZIP_STORES": "ayoai-mind"}) is True
+    assert codec.should_encode("world/retrieval-trace.jsonl", "acme-mind",
+                               env={"OWNCLOUD_GZIP_STORES": "acme-mind"}) is True
     # Env-scoping still governs it like every other admitted store: admission
     # is necessary, never sufficient.
-    assert codec.should_encode("world/retrieval-trace.jsonl", "ayoai-mind",
+    assert codec.should_encode("world/retrieval-trace.jsonl", "acme-mind",
                                env={}) is False
     assert codec.should_encode("world/retrieval-trace.jsonl", "claude-mind",
-                               env={"OWNCLOUD_GZIP_STORES": "ayoai-mind"}) is False
+                               env={"OWNCLOUD_GZIP_STORES": "acme-mind"}) is False
     # Its date segments are admitted too ( — without it the segmented
     # writer PUTs plain at ~10x), by EXACT date shape, NOT the reasoning-bank
     # `-*` glob: a same-stem sibling must still not ride in.

@@ -84,8 +84,9 @@ Schema, script API, or protocol details for any subsystem — read from `core/co
 | `tree-retrieval.md` | Retrieval engine, tree scripts |
 | `goal-schemas.md` | Goal verification, scoring |
 | `goal-selection.md` | Mandatory goal-selector.sh |
+| `risk-lines.md` | What the Program depends on: deriving, states, refocus/look/hold |
 | `session-state.md` | State machine, session scripts, two-tier layout, background jobs |
-| `agent-dir-resolution.md` | Sync-site tables, cross-agent glob consumers — **read BEFORE changing constants or adding agent-dir globs** |
+| `agent-dir-resolution.md` | Sync-site tables, cross-agent glob consumers (see above) |
 | `infrastructure.md` | Error response, infra health, knowledge reconciliation |
 | `secrets.md` | Credentials, env-read.sh |
 | `working-memory.md` | WM schema, wm-*.sh API |
@@ -112,7 +113,7 @@ Schema, script API, or protocol details for any subsystem — read from `core/co
 | `encoding-triggers.md` | Encoding/tree-update trigger catalog |
 | `python-invocation.md` | Windows Python shim, `py -3` fallback |
 | `gate-overrides.md` | `--override-all`, flag precedence, audit ledger |
-| `audit-baselines.md` | `meta/audit-baselines.yaml` schema, verdicts (seeded/stable/ratcheted/regressed), /verify-learning integration |
+| `audit-baselines.md` | `meta/audit-baselines.yaml` schema, verdicts, /verify-learning integration |
 | `temp-store.md` | Agent temp store, temp-vs-scratch lifecycle |
 | `artifact-reference-integrity.md` | D3 decision: dangling-ref remedy is FOLDING |
 | `domain-recipe-seed-purity.md` | Domain-specific upgrade recipes in the seed |
@@ -122,6 +123,7 @@ Schema, script API, or protocol details for any subsystem — read from `core/co
 | `world-contract.md` | ENVIRONMENT_ID / COMMONS_POLICY, cross-world guardrails |
 | `cross-deployment-channel.md` | **This world is not alone.** Peer deployments, `environments/*.yaml` registry, live board channel, `peer-board-post.sh` |
 | `hot-path-size-budget.md` | Always-loaded prose may not GROW; CLAUDE.md + unscoped rules stay ≤150k chars: `commit-msg` refuses both; `hot-path-size-gate.sh --check --no-ratchet` reports |
+| `category-registry.md` | Category registry: label to id to tree node |
 
 Additional files exist in `core/config/conventions/` beyond those listed. On-demand specs: `core/config/{hypothesis,knowledge}-conventions.md`, `core/config/architecture-reference.md`, `core/config/verification-checklist{,-domain-specific}.md`, `core/config/status-output.md`.
 
@@ -171,9 +173,6 @@ Shared purpose: `world/program.md`. Agent identity: `agents/<agent>/self.md` (YA
 
 ### Code Change Verification (MANDATORY)
 After ANY code change: read the project's CLAUDE.md, run tests, fix errors. Never declare ready until build passes.
-
-### Knowledge Reconciliation
-See `.claude/rules/knowledge-freshness.md`.
 
 ### Tool Usage + Write Permissions
 

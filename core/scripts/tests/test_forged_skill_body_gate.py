@@ -11,6 +11,7 @@ body is worthless if it also refuses a correct one — that would make every
 forge un-registerable, which is a worse failure than the phantom row. So every
 refusal case below has a positive control that differs by ONE property.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -151,25 +152,32 @@ def test_override_is_audited_and_permits(tmp_path):
 
 
 def _gate_call_sites(project_root):
-    """Every file under core/ and .claude/ of `project_root` that names the gate."""
+    """Every source file under core/ and .claude/ of `project_root` that names the gate."""
     hits = []
+    # Pruned before descent, not filtered after. A linked worktree under .claude/worktrees is
+    # another checkout, not this tree: a stale copy of a call site there must not count as
+    # wired (). core/logs is gitignored runtime output, not source: its scratch
+    # archives hold whole worktree copies, and on a long-lived box (1.77M files, 46 GB,
+    # measured 2026-12-16) reading them hung this test past the full suite's chunk timeout.
+    pruned = {(".claude", "worktrees"), ("core", "logs")}
     for root in (project_root / "core", project_root / ".claude"):
         if not root.is_dir():
             continue
-        for p in root.rglob("*"):
-            if not p.is_file() or p.suffix in {".pyc"} or "__pycache__" in p.parts:
-                continue
-            # A linked worktree under .claude/worktrees is another checkout, not this
-            # tree: a stale copy of a call site there must not count as wired ().
-            if p.relative_to(project_root).parts[:2] == (".claude", "worktrees"):
-                continue
-            if p.name == Path(__file__).name or p.name == GATE.name:
-                continue
-            try:
-                if "forged-skill-body-gate" in p.read_text(encoding="utf-8", errors="ignore"):
-                    hits.append(p.relative_to(project_root).as_posix())
-            except OSError:
-                continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            here = Path(dirpath)
+            rel = here.relative_to(project_root).parts
+            dirnames[:] = [d for d in dirnames if d != "__pycache__" and rel + (d,) not in pruned]
+            for name in filenames:
+                p = here / name
+                if p.suffix == ".pyc" or not p.is_file():
+                    continue
+                if name == Path(__file__).name or name == GATE.name:
+                    continue
+                try:
+                    if "forged-skill-body-gate" in p.read_text(encoding="utf-8", errors="ignore"):
+                        hits.append(p.relative_to(project_root).as_posix())
+                except OSError:
+                    continue
     return hits
 
 
@@ -191,3 +199,12 @@ def test_wired_scan_skips_a_linked_worktree_under_dot_claude(tmp_path):
     (tmp_path / ".claude" / "skills").mkdir(parents=True)
     (tmp_path / ".claude" / "skills" / "b.md").write_text("forged-skill-body-gate.sh\n")
     assert _gate_call_sites(tmp_path) == [".claude/skills/b.md"]
+
+
+def test_wired_scan_skips_the_runtime_output_under_core_logs(tmp_path):
+    """A copy of a call site inside an archived scratch tree under core/logs is not a wiring."""
+    (tmp_path / "core" / "logs" / "scratch-archive" / "w1").mkdir(parents=True)
+    (tmp_path / "core" / "logs" / "scratch-archive" / "w1" / "a.md").write_text("forged-skill-body-gate.sh\n")
+    (tmp_path / "core" / "scripts").mkdir(parents=True)
+    (tmp_path / "core" / "scripts" / "b.sh").write_text("bash forged-skill-body-gate.sh\n")
+    assert _gate_call_sites(tmp_path) == ["core/scripts/b.sh"]

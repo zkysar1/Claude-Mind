@@ -11,6 +11,9 @@ Subcommands:
   scan       Same as report; with --auto-kill, kill candidates that pass
              every safety check (report freshness, max-kills cap, cooldown,
              graceful-first)
+  reap-orphans  Report, then stop the confident orphans (CONFIDENT_ORPHAN_LABELS)
+             that a second reading of the process table still lists. Graceful
+             request only. Housekeeping lane F runs it on every box.
 
 Detection tiers:
   Tier A — Registered jobs past their type-specific lifetime (via each agent's
@@ -28,8 +31,9 @@ Detection tiers:
            was killed: on Windows nothing ends it (rb-101849); and tool-pipeline,
            a grep/find/cut-style stage still running after the Bash call that
            piped it timed out (guard-7453).
-           The last four name no repo, so they are listed and never auto-killed
-           (REPORT_ONLY_LABELS).
+           The last four name no repo, so `scan --auto-kill` lists them and never
+           kills them (REPORT_ONLY_LABELS). `reap-orphans` stops one of the four,
+           console-helper (CONFIDENT_ORPHAN_LABELS).
 
 The engine is generic. A deployment adds its own process types through the world
 overlay world/config/stale-scanner.yaml (domain-overlay-pattern.md). With no
@@ -110,13 +114,31 @@ _TOOL_PIPELINE_LABEL = "tool-pipeline"
 _PARENT_GATED_LABELS = {_HOOK_PYTHON_LABEL, _INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL,
                         _TAIL_DEVNULL_LABEL, _TOOL_PIPELINE_LABEL}
 
-# Listed, never auto-killed: nothing on these command lines ties them to this
+# Listed, never killed by `scan --auto-kill`: nothing on these command lines ties them to this
 # repo, and guard-725 limits an automatic reap to this repo's own orphans. They
 # also stay out of MAX_KILLS_PER_RUN, or a pile of them (11 helpers on one box,
 # ) would hold that gate shut for every other candidate, the floor
 #  removed for foreign orphans.
 REPORT_ONLY_LABELS = {_INLINE_PYTHON_LABEL, _CONSOLE_HELPER_LABEL, _TAIL_DEVNULL_LABEL,
                       _TOOL_PIPELINE_LABEL}
+
+# Stopped by `reap-orphans`, which housekeeping lane F runs on every box (owner
+# approval 2026-12-15, after five by-hand reaps of this class: 356, 4, 4 and 20
+# helpers among them, none a wrong stop). What makes a label confident is what
+# the process is NOT: a console helper whose parent is gone and whose console no
+# live process uses serves nothing that runs, whichever repo started it, and that
+# is the question guard-725 asks. The other report-only labels have no such
+# proof: a detached `tail -f /dev/null`, `py -c` or `find` can be somebody's on
+# purpose. A label joins this set only with evidence of that kind.
+CONFIDENT_ORPHAN_LABELS = {_CONSOLE_HELPER_LABEL}
+# Oldest first, the rest wait for the next run: a wrong signature can then stop
+# at most this many per run, and a pile still drains (rb-1620).
+MAX_CONFIDENT_KILLS_PER_RUN = 10
+CONFIDENT_KILL_WAIT_SECONDS = 10
+# The image a confident label must still carry when it is stopped. The request
+# names it, so taskkill itself refuses a pid the system has since given to
+# another program.
+_CONFIDENT_IMAGE = {_CONSOLE_HELPER_LABEL: "cygwin-console-helper.exe"}
 
 _PYTHON_NAME = re.compile(r"^(python\.exe|py\.exe|python3?)$", re.I)
 _CORE_SCRIPTS = re.compile(r"core[\\/]+scripts", re.I)
@@ -870,7 +892,8 @@ def orphan_is_foreign(cmdline):
 
 
 def identify_candidates(all_procs, this_agent_registry, all_registries,
-                         do_not_kill, thresholds, never_reap=None, spared=None):
+                         do_not_kill, thresholds, never_reap=None, spared=None,
+                         only_pids=None):
     """Return list of candidate dicts (tier, pid, type, elapsed, reason, cmdline, ...).
 
     Tier A: this agent's registered jobs past their type-specific lifetime
@@ -889,7 +912,8 @@ def identify_candidates(all_procs, this_agent_registry, all_registries,
       spared is a list, each pid skipped this way is appended to it, so the
       report says the protection fired instead of going silent.
     Tier B: OS-level orphans matching known signatures, excluding any pid
-      registered by any agent and excluding do_not_kill.
+      registered by any agent and excluding do_not_kill. With only_pids, just
+      those pids are judged: the second reading before a reap.
     """
     never_reap = never_reap or set()
     candidates = []
@@ -945,6 +969,8 @@ def identify_candidates(all_procs, this_agent_registry, all_registries,
     for proc in all_procs:
         pid = proc.get("ProcessId")
         if not pid or pid in do_not_kill:
+            continue
+        if only_pids is not None and pid not in only_pids:
             continue
         cmdline = proc.get("CommandLine") or ""
         name = proc.get("Name") or ""
@@ -1083,14 +1109,20 @@ def is_alive(pid):
         return None
 
 
-def kill_candidate(cand):
+def kill_candidate(cand, force=True, wait=None, image=None):
     """Kill with graceful-first, then forceful. Returns outcome dict.
+
+    force=False sends the graceful request only: a process still there after
+    `wait` seconds (GRACEFUL_KILL_WAIT_SECONDS when None) is left alone,
+    outcome "survived". `image` limits the graceful request on Windows to a
+    process of that image name.
 
     DO NOT collapse into a single forceful kill. Graceful taskkill /PID
     (no /F) allows the target to clean up child processes — skipping it
     orphans spawned subshells, file handles on a shared filesystem, and
     control sockets. Only escalate to /F after the 30s grace window expires."""
     pid = cand["pid"]
+    wait = GRACEFUL_KILL_WAIT_SECONDS if wait is None else wait
     result = {
         "pid": pid,
         "type": cand.get("type"),
@@ -1104,14 +1136,18 @@ def kill_candidate(cand):
     # loop waiting, and ends as "unverified", never as a kill ().
     if IS_WINDOWS:
         try:
-            subprocess.run(["taskkill", "/PID", str(pid)], capture_output=True, timeout=15)
+            only = ["/FI", f"IMAGENAME eq {image}"] if image else []
+            subprocess.run(["taskkill", "/PID", str(pid)] + only, capture_output=True, timeout=15)
         except Exception as e:
             result["graceful_error"] = str(e)
-        for _ in range(GRACEFUL_KILL_WAIT_SECONDS):
+        for _ in range(wait):
             if is_alive(pid) is False:
                 result["outcome"] = "graceful"
                 return result
             time.sleep(1)
+        if not force:
+            result["outcome"] = "unverified" if is_alive(pid) is None else "survived"
+            return result
         try:
             subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=15)
             # Poll for OS state update — see FORCEFUL_KILL_WAIT_SECONDS docstring.
@@ -1134,11 +1170,14 @@ def kill_candidate(cand):
         os.kill(pid, signal.SIGTERM)
     except Exception as e:
         result["graceful_error"] = str(e)
-    for _ in range(GRACEFUL_KILL_WAIT_SECONDS):
+    for _ in range(wait):
         if is_alive(pid) is False:
             result["outcome"] = "graceful"
             return result
         time.sleep(1)
+    if not force:
+        result["outcome"] = "unverified" if is_alive(pid) is None else "survived"
+        return result
     try:
         os.kill(pid, signal.SIGKILL)
         # Poll for OS state update — same rationale as Windows path above.
@@ -1164,7 +1203,7 @@ def ensure_log_dir():
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def write_report(candidates, do_not_kill_size, total_procs, degraded=None, spared=0):
+def write_report(candidates, do_not_kill_size, total_procs, degraded=None, spared=0, reaped=0):
     ensure_log_dir()
     entry = {
         "timestamp": now_iso(),
@@ -1177,6 +1216,8 @@ def write_report(candidates, do_not_kill_size, total_procs, degraded=None, spare
         entry["do_not_kill_degraded"] = degraded
     if spared:
         entry["registered_spared"] = spared
+    if reaped:
+        entry["reaped"] = reaped
     with REPORT_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
     return entry
@@ -1214,6 +1255,8 @@ def print_report(entry):
     if entry.get("registered_spared"):
         print(f"Spared {entry['registered_spared']} registered job(s) past their threshold: "
               f"a protect set names them, so they are never candidates.")
+    if entry.get("reaped"):
+        print(f"Stopped {entry['reaped']} confident orphan(s) this run; this is what is left.")
     c = entry["candidates"]
     if not c:
         print("No stale candidates.")
@@ -1232,13 +1275,14 @@ def print_report(entry):
 # Subcommands
 # ---------------------------------------------------------------------------
 
-def assess():
-    """One scan: judge the table, write and print the report. Returns what a kill
-    decision needs: candidates, the do-not-kill set, and why that set is short."""
+def _judge(only_pids=None):
+    """One reading of the process table: candidates, the do-not-kill set, why that
+    set is short, the table's size and the spared count. With only_pids, Tier B
+    judges just those pids and Tier A is skipped: the second reading before a reap."""
     cfg = load_config()
     all_procs = get_all_processes()
     all_regs = read_all_agent_registries()
-    this_reg = read_this_agent_registry()
+    this_reg = None if only_pids is not None else read_this_agent_registry()
     dnk = build_do_not_kill(all_procs, all_regs)
     hook_pids, degraded = protect_hook_pids(all_procs)
     dnk |= hook_pids
@@ -1247,8 +1291,15 @@ def assess():
                               and is_protected_signature(p.get("CommandLine") or "")}
     spared = []
     cands = identify_candidates(all_procs, this_reg, all_regs, dnk, cfg["thresholds"],
-                                never_reap=never_reap, spared=spared)
-    print_report(write_report(cands, len(dnk), len(all_procs), degraded, spared=len(spared)))
+                                never_reap=never_reap, spared=spared, only_pids=only_pids)
+    return cands, dnk, degraded, len(all_procs), len(spared)
+
+
+def assess():
+    """One scan: judge the table, write and print the report. Returns what a kill
+    decision needs: candidates, the do-not-kill set, and why that set is short."""
+    cands, dnk, degraded, total, spared = _judge()
+    print_report(write_report(cands, len(dnk), total, degraded, spared=spared))
     return cands, dnk, degraded
 
 
@@ -1295,6 +1346,83 @@ def cmd_scan(args):
         print(f"  pid={cand['pid']} ({cand['type']}) -> {result.get('outcome', '?')}")
 
 
+def _same_process_now(cand):
+    """The last look before one stop: True only when the pid still holds the image
+    its label expects and the start time the readings saw. Every other answer, a
+    probe that failed included, is False. The stops of a run go one after another
+    and each can wait CONFIDENT_KILL_WAIT_SECONDS, so the second reading is old by
+    the time the later ones are sent."""
+    image = _CONFIDENT_IMAGE.get(cand.get("type"))
+    if not (IS_WINDOWS and image and cand.get("launched_at")):
+        return False
+    out = _ps_run("Get-CimInstance Win32_Process -Filter 'ProcessId=%d' | ForEach-Object "
+                  "{ $_.Name + '|' + $_.CreationDate.ToString('o') }" % int(cand["pid"]),
+                  timeout=15)
+    name, _, born = out.partition("|")
+    born = _parse_creation_date(born.strip())
+    return (born is not None and name.strip().lower() == image.lower()
+            and born.isoformat() == cand["launched_at"])
+
+
+def cmd_reap_orphans(args):
+    """Report, then stop the confident orphans (CONFIDENT_ORPHAN_LABELS).
+
+    The stop is decided on a SECOND reading of the process table, taken after the
+    report. A candidate is stopped only when that reading lists it again with the
+    same pid, start time and label: every gate runs twice (parent gone, age, the
+    do-not-kill set, the console probe), and a pid the system reused in between
+    is refused. The oldest MAX_CONFIDENT_KILLS_PER_RUN go first and the rest
+    wait for the next run. Each stop then looks once more at its own pid
+    (_same_process_now) and names the expected image in the request, which is the
+    graceful one only. When anything
+    was stopped, a second report record holds what is left, so the latest record
+    describes the box as this run left it.
+    """
+    cands, dnk, degraded, total, spared = _judge()
+    print_report(write_report(cands, len(dnk), total, degraded, spared=spared))
+    confident = sorted((c for c in cands if c["type"] in CONFIDENT_ORPHAN_LABELS
+                        and c.get("tier") == "B-orphan"),
+                       key=lambda c: c.get("launched_at") or "")
+    if not confident:
+        return
+    if degraded:
+        log(f"do-not-kill set incomplete ({degraded}). Not stopping anything.")
+        return
+    chosen = confident[:MAX_CONFIDENT_KILLS_PER_RUN]
+    again, dnk2, degraded2, _total, _spared = _judge(only_pids={c["pid"] for c in chosen})
+    if degraded2:
+        log(f"do-not-kill set incomplete on the second reading ({degraded2}). "
+            f"Not stopping anything.")
+        return
+    same = {(c["pid"], c.get("launched_at"), c["type"]) for c in again}
+    print(f"\nStopping up to {len(chosen)} of {len(confident)} confident orphan(s):")
+    gone = set()
+    for cand in chosen:
+        if (cand["pid"], cand.get("launched_at"), cand["type"]) not in same:
+            print(f"  pid={cand['pid']} ({cand['type']}) -> left: the second reading "
+                  f"does not list it")
+            continue
+        if not _same_process_now(cand):
+            print(f"  pid={cand['pid']} ({cand['type']}) -> left: it is no longer the "
+                  f"process the two readings saw")
+            continue
+        result = kill_candidate(cand, force=False, wait=CONFIDENT_KILL_WAIT_SECONDS,
+                                image=_CONFIDENT_IMAGE.get(cand["type"]))
+        result["lane"] = "reap-orphans"
+        try:
+            append_kill_log(result, len(dnk2))
+        except Exception as e:      # the request is sent: say so, and go on to the rest
+            log(f"kill log not written ({e}): {json.dumps(result)}")
+        print(f"  pid={cand['pid']} ({cand['type']}) -> {result.get('outcome', '?')}")
+        if result.get("outcome") == "graceful":
+            gone.add(cand["pid"])
+    if gone:
+        left = [c for c in cands if c["pid"] not in gone]
+        print()
+        print_report(write_report(left, len(dnk), total - len(gone), degraded,
+                                  spared=spared, reaped=len(gone)))
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -1307,10 +1435,13 @@ def build_parser():
     scan = sub.add_parser("scan", help="Scan and optionally kill (with --auto-kill)")
     scan.add_argument("--auto-kill", action="store_true",
                       help="Kill candidates (gated by config flag + report freshness + caps)")
+    sub.add_parser("reap-orphans",
+                   help="Report, then stop the confident orphans a second reading still lists")
     return p
 
 
-DISPATCH = {"report": cmd_report, "reconcile": cmd_reconcile, "scan": cmd_scan}
+DISPATCH = {"report": cmd_report, "reconcile": cmd_reconcile, "scan": cmd_scan,
+            "reap-orphans": cmd_reap_orphans}
 
 
 def main():

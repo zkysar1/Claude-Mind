@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -659,6 +660,13 @@ def _install_fake_backend(monkeypatch, backend):
     mod = types.ModuleType("storage_backend")
     mod.get_backend = lambda: backend
     monkeypatch.setitem(sys.modules, "storage_backend", mod)
+    # The daemon leg () is not under test here: refuse it, so a
+    # refused write still reads as undelivered and no test reaches a live daemon.
+    def _refuse(*a, **k):
+        raise RuntimeError("daemon leg stubbed out in this test")
+    rt = types.ModuleType("_rt")
+    rt.rt_call = _refuse
+    monkeypatch.setitem(sys.modules, "_rt", rt)
     return backend
 
 
@@ -735,3 +743,86 @@ def test_delivery_failure_never_breaks_a_close(tmp_path, monkeypatch, capsys):
     assert _read(tmp_path, "alpha", SID_A)["body_state"] == "merged"
     assert _carrier_doc(tmp_path, "alpha", SID_A)["body_state"] == "merged"
     assert "carrier push FAILED" in capsys.readouterr().err
+
+
+class _FakeRt:
+    """The daemon leg: records the publish call and answers with `reply`."""
+
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def rt_call(self, method, path, query=None, body=None, headers=None):
+        self.calls.append({"method": method, "path": path,
+                           "query": dict(query or {}), "headers": dict(headers or {})})
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return json.dumps(self.reply)
+
+
+def _install_fake_rt(monkeypatch, rt):
+    import sys
+    import types
+    mod = types.ModuleType("_rt")
+    mod.rt_call = rt.rt_call
+    monkeypatch.setitem(sys.modules, "_rt", mod)
+    return rt
+
+
+def _carrier_file(tmp_path, agent="alpha", sid=SID_A):
+    c = tmp_path / "agents" / agent / "session" / f"body-heartbeat-{sid}.json"
+    c.parent.mkdir(parents=True, exist_ok=True)
+    c.write_text('{"body_state": "closed-pending-merge"}\n', encoding="utf-8")
+    return c
+
+
+def test_refused_write_is_delivered_through_the_daemon_endpoint(tmp_path, monkeypatch):
+    """: on a worker box the backend write is refused no_claim, and the
+    carrier still reaches the store through the endpoint every tick publishes by."""
+    _install_fake_backend(monkeypatch, _FakeBackend(fail=True))
+    rt = _install_fake_rt(monkeypatch, _FakeRt({"pushed": 1, "in_sync": 0, "errors": 0}))
+    _mk_agent(tmp_path, "alpha", running_sid=SID_B)
+    bm.write_manifest(SID_A, "alpha", role="worker", project_root=tmp_path)
+    _write_carrier(tmp_path, "alpha", SID_A, body_state="active")
+
+    assert bm._mirror_state_to_carrier(SID_A, "alpha", "closed-pending-merge",
+                                       project_root=tmp_path) is True
+    (c,) = rt.calls
+    assert (c["method"], c["path"]) == ("POST", "/v1/admin/owncloud-sync-file")
+    assert c["query"]["path"].endswith(f"body-heartbeat-{SID_A}.json")
+    assert c["headers"] == {"X-Mind-Agent": "alpha", "X-Mind-Sid": SID_A}
+
+
+@pytest.mark.parametrize("reply,delivered", [
+    ({"pushed": 1, "in_sync": 0, "errors": 0}, True),
+    ({"pushed": 0, "in_sync": 1, "errors": 0}, True),
+    ({"backend": "local", "ok": True, "pushed": 0,
+      "reason": "non-own-cloud backend — local files are the store"}, True),
+    ({"pushed": 0, "in_sync": 0, "errors": 0, "reason": "not_governed"}, False),
+    ({"pushed": 1, "in_sync": 0, "errors": 1}, False),
+    ({"ok": True}, False),                      # a 200 is not a push (guard-5663)
+    (RuntimeError("daemon not reachable"), False),
+])
+def test_daemon_leg_reads_the_verdict_never_the_status(tmp_path, monkeypatch, capsys,
+                                                       reply, delivered):
+    _install_fake_backend(monkeypatch, _FakeBackend(fail=True))
+    _install_fake_rt(monkeypatch, _FakeRt(reply))
+    assert bm._push_carrier(_carrier_file(tmp_path)) is delivered
+    if not delivered:
+        assert "carrier push FAILED" in capsys.readouterr().err
+
+
+def test_accepted_backend_write_never_calls_the_daemon(tmp_path, monkeypatch):
+    be = _install_fake_backend(monkeypatch, _FakeBackend())
+    rt = _install_fake_rt(monkeypatch, _FakeRt({"pushed": 1}))
+    assert bm._push_carrier(_carrier_file(tmp_path)) is True
+    assert rt.calls == [] and len(be.writes) == 1
+
+
+def test_a_file_that_is_not_a_carrier_never_reaches_the_daemon(tmp_path, monkeypatch):
+    _install_fake_backend(monkeypatch, _FakeBackend(fail=True))
+    rt = _install_fake_rt(monkeypatch, _FakeRt({"pushed": 1}))
+    other = tmp_path / "agents" / "alpha" / "session" / "notes.json"
+    other.parent.mkdir(parents=True)
+    other.write_text("{}\n", encoding="utf-8")
+    assert bm._push_carrier(other) is False
+    assert rt.calls == []

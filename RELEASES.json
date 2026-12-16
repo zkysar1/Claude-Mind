@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.139",
+    "previous_version": "2.12.138",
+    "date": "2026-12-16",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "568 framework files in 308 commits past v2.12.138, cut at tested ref aafb4b5e7f; carries the character-loop keep-step fixes of g-391-218 (commits 5264d62634, ca1eda7c7b, b29d126183 and c653a613c2; 24 commits to character-loop.py in all); deployment-shaped census of the tested ref in six legs (control 4 of 4 seeded probes red in each): five pytest legs with 58930 tests, 842 skipped and 221 red (538 files 12459 tests 2 red; 544 files 14931 tests 12 red; 542 files 13816 tests 17 red; 538 files 12561 tests 2 red; 278 files 5163 tests 188 red), 26 files red under the invisible-suite runner, all 26 red at v2.12.138 too, and an 87-file leg with 81 pass, 5 red and 1 skipped, the same 5 red at v2.12.138; the 55 pytest-red files re-run alone at this ref gave 218 red tests in 53 files and 2 files green alone (red only beside concurrent legs, recorded on g-378-18415); in the 51 of those files that exist at v2.12.138, 212 of the 213 red tests are red there in the same shape; the 6 red tests new at this release sit in 3 mind_api wrapper test files and fail with the daemon unreachable (recorded on g-115-17046): on the planted tree those 3 files pass 47 of 47 when the runner does not export RUNTIME_DIR and show 9 red when it does, so the red follows the runner environment; the mechanism inside the wrapper is not established; three fix commits on the tested ref: 07aa735029 removes a tracked stray log that failed the seed top-level allowlist; f05cc40586 and aafb4b5e7f put neutral sample names in four test files so the plant passes its confidentiality and purity gates, and those files are green in the deployment shape; final plant rehearsal at this ref: 4907 files planted, confidentiality scan clean over 4911 files, purity gate pass, plan triage SEED_MOTION 3522 of 3522 with 0 authored residue; the 62 added and 180 modified test files run on a committed copy of the planted tree in a fresh world: mind_api 17 files with 508 pass, 9 red (the wrapper tests above) and 20 skipped; gates 29 pass; core 224 files with 10955 pass, 8 red and 103 skipped, of which 2 pass when re-run alone on a quiet box and 6 are in test_signal_liveness_canary.py, whose capability row names a phrase that a fresh world does not list (the row and the 6 tests are unchanged since v2.12.138; their state on the v2.12.138 plant was not measured); origin was 24 commits past the tested ref at the cut, 20 framework files among them, none in this tag.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.138",
     "previous_version": "2.12.137",
     "date": "2026-12-14",

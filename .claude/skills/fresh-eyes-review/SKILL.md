@@ -803,17 +803,16 @@ Branch on decision:
 - **`no_change`** — silent no-op. Phase 8 cadence stamp still fires so
   counter resets to next window.
 
+**Whatever the branch, then do what `program.do` says** (`program.verdict`: refocus, look or hold;
+`core/config/conventions/risk-lines.md` "What a review does").
+
 ALWAYS log the decision to `agents/<agent>/journal` (one-line tagged
 `fresh-eyes-decision`) and append a single board post to the `reasoning`
-channel summarizing decision + rationale. The audit trail is the
+channel summarizing decision + `program.verdict` + rationale. The audit trail is the
 guardrail's evidence path. **Post the board line AFTER Phase 5.6's
 write-time N re-probe has allocated N, carrying the N the row actually got —
 or carry no N.** The Phase-2 probe's max+1 is PROVISIONAL until written
-(g-115-8055): on 2026-09-02 two user-forced passes in two windows on ONE box
-(alpha, sessions 823b7471 and f056c8f8) both announced "N=123" here at
-15:12/15:13; one minted it at 15:15, the other's re-probe refused the
-duplicate and its reading was folded into the N=123 block as a collision
-note. Before a user-forced pass, `board-read.sh --channel reasoning --since
+(g-115-8055; the collision it came from: `core/config/rationale/fresh-eyes-series-index-probe.md`). Before a user-forced pass, `board-read.sh --channel reasoning --since
 30m` for a sibling's fresh-eyes line — same box, same cadence stamp,
 identical inputs.
 

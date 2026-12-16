@@ -48,6 +48,7 @@ Exit codes:
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -60,7 +61,7 @@ if hasattr(sys.stderr, "reconfigure"):
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from _paths import WORLD_DIR, AGENT_DIR  # noqa: E402
+from _paths import WORLD_DIR, AGENT_DIR, PROJECT_ROOT  # noqa: E402
 from aspirations import read_jsonl  # noqa: E402
 
 
@@ -144,7 +145,18 @@ def _delivery_hold(completed_id):
     blocker = _fetch_goal(completed_id)
     if not blocker:
         return False, "predecessor record not found"
-    state, detail = dg.blocker_delivery_state(blocker)
+    repo = str(PROJECT_ROOT)
+    # : verify calls this BEFORE the close's status write, and a worker's
+    # close registers the deliverable sha IN that write, so the record holds none yet:
+    # the gate would read UNKNOWN and release the dependent on the very sha it is about
+    # to be asked about. Ask by the close's own rule (_delivery_gate.unit_deliverable_sha:
+    # the checkout's HEAD, only when this unit left an unlanded commit of its own) when
+    # the record has no sha and a Body is calling. No such commit: no sha, fail open.
+    if not dg.blocker_deliverable_sha(blocker) and os.environ.get("BODY_ROLE"):
+        sha = dg.unit_deliverable_sha(completed_id, repo=repo)
+        if sha:
+            blocker = dict(blocker, commit_sha=sha)
+    state, detail = dg.blocker_delivery_state(blocker, repo=repo)
     return state == dg.PENDING, detail
 
 

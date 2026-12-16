@@ -27,6 +27,9 @@ agents/*/aspirations.jsonl merge=ayoai-ledger
 # The agent queue is checked out with LF on every box: the own-cloud cache compares the copy with
 # the store byte for byte, so CRLF makes identical records read as both-diverged.
 agents/*/aspirations.jsonl text eol=lf
+# Its counter file is the measured sibling case (g-115-16059): on a Windows checkout the counters
+# held CRs where the store held none, and a real merge wrote CRLF.
+agents/*/aspirations-meta.json text eol=lf
 
 # Counters that two loops rewrite.
 agents/*/aspirations-meta.json merge=ayoai-ledger

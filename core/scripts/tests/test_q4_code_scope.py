@@ -247,6 +247,26 @@ def test_the_code_scope_composes_with_the_authored_scope(tmp_path):
 ENV = {**os.environ, "MIND_SID": "no-such-session", "STORAGE_BACKEND": "local"}
 
 
+@pytest.fixture(autouse=True)
+def _own_tracker(tmp_path, monkeypatch):
+    """Every run in this file reads a tracker the file wrote, not the launching agent's.
+
+    Q4 answers SKIPPED until the session's manifest holds something, and the session
+    named here has no tracker of its own, so the read falls to the agent-wide one.
+    Left alone that is the tracker of whichever agent launched pytest: the two PASS
+    assertions below held on a box where an earlier test had left a line in it and
+    read SKIPPED on a fresh checkout (g-378-18781). The one line written here is a
+    retrieval no fixture cites: it makes the manifest readable and vouches for nothing.
+    """
+    agent = tmp_path / "agent"
+    (agent / "session").mkdir(parents=True)
+    tracker = agent / "session" / "context-reads.txt"
+    tracker.write_text("#prov:retrieval|2026-01-01T00:00:00|an-unrelated-topic\n", encoding="utf-8")
+    monkeypatch.setattr("_paths.AGENT_DIR", agent)            # the in-process runs
+    monkeypatch.setitem(ENV, "MIND_AGENT_DIR", str(agent))   # the subprocess runs
+    return tracker
+
+
 def test_the_cli_summary_says_the_artifact_was_sampled_on_comments_only(tmp_path):
     path = tmp_path / "A.java"
     path.write_text(JAVA_SOURCE.replace(CLAIM, CITED), encoding="utf-8")
@@ -283,3 +303,17 @@ def test_the_preflight_q4_line_carries_the_coverage_of_a_code_artifact(tmp_path)
     assert on_code["state"] == "PASS" and "1 code artifact(s) sampled on comments and docstrings only" in on_code["summary"]
     assert "(8 of 11 lines kept)" in on_code["summary"]
     assert on_prose["state"] == "PASS" and "code artifact" not in on_prose["summary"]
+
+
+def test_CONTROL_the_verdicts_here_rest_on_the_tracker_this_file_wrote(tmp_path, _own_tracker):
+    """Empty that tracker and the cited artifact reads SKIPPED, in process and through
+    the wrapper the preflight calls. On a box whose agent holds a tracker of its own
+    this is the test that goes red if a run falls back to reading it."""
+    cited = f"// {CITED}\nint y = 2;\n"
+    path, held = _run(tmp_path, "A.java", cited)
+    assert (held["verdict"], held["provenance_manifest"]) == ("pass", "readable")
+    assert vp.check_q4(GOAL, [path], None, _real)["state"] == "PASS"
+    _own_tracker.write_text("", encoding="utf-8")
+    _p, emptied = _run(tmp_path, "A.java", cited)
+    assert (emptied["verdict"], emptied["provenance_manifest"]) == ("skipped", "unreadable-or-empty")
+    assert vp.check_q4(GOAL, [path], None, _real)["state"] == "SKIPPED"

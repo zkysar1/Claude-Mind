@@ -326,6 +326,43 @@ def test_the_hook_publishes_nothing_outside_an_assistant_noloop_box(tmp_path, mo
     assert _carrier(origin) == _tip(box), _out(control)
 
 
+def _land(box, mode):
+    """Make SID a session its worker /stop landed in `mode`: a forked working memory beside a binding of that mode
+    (the rule is _session_binding.landed_mode_in). A mode outside reader and assistant is a Body that has not stopped."""
+    sdir = box / "agents" / AGENT / "sessions" / SID
+    (sdir / "working-memory.yaml").write_text("slots: {}\n", encoding="utf-8", newline="\n")
+    (sdir / "binding.yaml").write_text(
+        f"session_id: {SID}\nagent: {AGENT}\nmode: {mode}\nstarted_at: '2026-01-01T00:00:00'\n"
+        "started_by: worker-stop\n", encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize("agent_wide,own,publishes", [
+    ("autonomous", "assistant", True),    # the box's file still names the mode the worker ran in
+    ("assistant", "reader", False),       # landed by /stop --reader: a reader writes nothing
+    ("autonomous", "autonomous", False),  # a worker Body that has not stopped: its close publishes for it
+], ids=["landed-assistant", "landed-reader", "worker-not-landed"])
+def test_a_session_its_worker_stop_landed_is_judged_by_its_own_mode(tmp_path, agent_wide, own, publishes):
+    """A worker /stop lands its session by writing that session's binding and never the agent-wide agent-mode file,
+    which belongs to the box (g-378-18674). Read from that file alone, a landed assistant session on a box where it
+    still said autonomous published nothing at any turn end: no loop runs there and its worker Body is closed
+    (measured 2026-12-14: one unpublished commit, the hook pushed nothing, the same publish run directly pushed it)."""
+    origin, box = _box(tmp_path, mode=agent_wide)
+    _land(box, own)
+    assert _real_pusher_verdict(box) == "noloop"
+    _commit_file(box, "work.txt", "w\n", "work")
+
+    r = _hook(box, _stop_payload())
+
+    assert r.returncode == 0 and r.stdout == "", _out(r)
+    if publishes:
+        assert _carrier(origin) == _tip(box), _out(r)
+        return
+    assert _carrier(origin) == "", _out(r)
+    _land(box, "assistant")
+    control = _hook(box, _stop_payload())
+    assert _carrier(origin) == _tip(box), _out(control)
+
+
 @pytest.mark.parametrize("payload", [
     "not json",
     "",

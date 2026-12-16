@@ -837,7 +837,7 @@ def test_the_walk_starts_on_the_standard_library_alone():
     import subprocess
     env = {k: v for k, v in os.environ.items() if not k.startswith("MIND_")}
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import pace_forecast as pf; "
-            "names = ('body_hold', 'worker_execute', 'worker_stall', '_paths', '_gate_log'); "
+            "names = ('body_hold', 'worker_execute', 'worker_stall', '_paths', '_gate_log', '_ranking_summary'); "
             "print(sorted(m for m in names if m in sys.modules)); "
             "pf.live_sessions([], 'a', None); print('body_hold' in sys.modules)")
     r = subprocess.run([sys.executable, "-c", code, str(CORE_SCRIPTS)], env=env,

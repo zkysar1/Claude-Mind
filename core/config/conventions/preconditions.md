@@ -622,15 +622,16 @@ preconditions: [entry]}`; any other non-object is refused with rc 4 (g-115-16247
 `--dry-run` also serves as a read-only check of a stored entry (`action: unchanged`).
 
 **Writing the defer without freezing the goal.** `aspirations-update-goal.sh <goal>
-defer_reason "precondition_unmet: ..."` also reads any date in that text and stores it as
+defer_reason "precondition_unmet: ..."` also reads a date in that text and stores it as
 `deferred_until` (guard-4474@ayoai-mind) when none is stored or the stored one has lapsed; a
 `deferred_until` still in the future is kept (caller-supplied wins, g-115-5131), so moving a wait
 LATER needs its own `deferred_until` write (measured 2026-12-10 on g-353-13669).
 `precondition-defer-recheck` skips a goal whose
 `deferred_until` is still in the future, so the stored precondition could pass and never
-clear the defer. The write prints nothing about it, and the due-by guard of the date
-reader misses the field-name form `resolves_by <date>` (measured 2026-11-21 on g-382-323:
-the write set `deferred_until` to the hypothesis deadline; fix tracked by g-115-15507).
+clear the defer. The write prints nothing about it. The date reader skips a date the text
+names as its safety net (`net <date>`, `safety net <date>`, `<date> net`; the stored wait
+enforces its own net, g-378-17293) and a due date (`by <date>`, `resolves_by <date>`,
+`<date> deadline`; g-115-1783, g-115-15507). Any other date still becomes the gate.
 After the defer write, read `deferred_until` back and null it unless you meant that gate:
 `aspirations-update-goal.sh --source <src> <goal> deferred_until null`. On a
 hypothesis-resolution goal the date is never `resolves_by` (guard-3208@ayoai-mind).

@@ -47,6 +47,16 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
      instead, a seat-turn wait (dev-sequencer-waits-gate.sh). The one override is
      --force-defer "<who lands the PR and why>", passed on to the daemon. An unchanged
      entry is never refused: it introduces nothing.
+  4c. Refuses an entry whose command reads the board by a tag (--tag, --board-tag or
+     --holder-tag) that nothing defines: not a goal id or pr-<n>, not named in any
+     convention, and carried by no post on the channels the wait reads in the last 90
+     days. Such a wait opens only if a poster happens to use the word (g-370-12294;
+     g-374-1538 waited on 'prod-reading', which no post had carried). The refusal says
+     to key the wait on where the answer lands: a reply to the ask, or, for a PR review,
+     pr-verdict-head-wait.sh. Override: --override-undefined-tag "<why a post will carry
+     it>". A check that cannot read the board or the conventions allows the entry, and an
+     unchanged entry is never refused. Each wait it is asked about leaves one gate-firings
+     row (block, override, pass or fail_open); a wait with no board tag leaves none.
   5. Re-reads just before the write and refuses if verification moved. The daemon's
      field-sha256 compare covers text fields only, so this re-read is the guard here;
      a writer landing in the gap between it and the write is not caught.
@@ -59,7 +69,7 @@ WHAT IT DOES, in order; each step refuses rather than guesses:
 
 Usage:
   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
-      (--entry-file <path> | --entry-stdin) [--dry-run]
+      (--entry-file <path> | --entry-stdin) [--dry-run] [--override-undefined-tag "<why>"]
   bash core/scripts/goal-precondition-set.sh [--source world|agent] <goal-id> \\
       --retire-id <id> [--retire-id <id> ...] [--dry-run]
 
@@ -344,6 +354,97 @@ def own_pr_wait_refusal(goal_id: str, source: str, entry: dict) -> "str | None":
     return verdict["reason"] if verdict.get("refuse") else None
 
 
+# --- step 4c: a board tag nothing defines () --------------------------------------
+# A wait keyed on a board tag that no convention defines and no post has carried opens only if a
+# poster happens to use the word.  waited on 'prod-reading' (no post in 90 days, no
+# safety time), so no selector could offer it again.
+_TAG_FLAG = re.compile(r"--(?:tag|board-tag|holder-tag)(?:=|\s+)(?:\"([^\"]*)\"|'([^']*)'|([^\s\"';|&)]+))")
+_CHANNEL_FLAG = re.compile(r"--(?:board-)?channel(?:=|\s+)[\"']?([a-z][\w-]*)")
+_FAMILIES = (re.compile(r"g-\d+-[\w.-]+"),   # a goal id (board.md Tag Taxonomy: {goal-id})
+             re.compile(r"pr-\d+"))          # a pull request number
+CARRIED_SINCE = "90d"
+CONVENTION_DIRS = (SCRIPTS.parent / "config" / "conventions",)
+
+
+def board_tags(entry: dict) -> "list[str]":
+    """The board tags the entry's command filters on (--tag, --board-tag, --holder-tag), in order, once each."""
+    out: list = []
+    for m in _TAG_FLAG.finditer(str(entry.get("command") or "")):
+        t = next((g for g in m.groups() if g is not None), "").strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def _convention_text() -> str:
+    """Every convention file's text, framework and domain. World conventions resolve through _paths."""
+    dirs = list(CONVENTION_DIRS)
+    try:
+        import _paths
+        world = getattr(_paths, "WORLD_DIR", None) or getattr(_paths, "WORLD_PATH", None)
+        if world:
+            dirs.append(Path(world) / "conventions")
+    except Exception:
+        pass
+    parts = []
+    for d in dirs:
+        for f in sorted(Path(d).rglob("*.md")) if Path(d).is_dir() else []:
+            parts.append(f.read_text(encoding="utf-8", errors="replace"))
+    if not parts:
+        raise OSError("no convention file was read")
+    return "\n".join(parts)
+
+
+def _board_carried(tag: str, channels: "list[str]") -> bool:
+    """True when a post on one of `channels` carried `tag` in the last CARRIED_SINCE."""
+    for ch in channels:
+        res = _gfa._run(bash_cmd(SCRIPTS / "board-read.sh", "--channel", ch, "--tag", tag,
+                                 "--since", CARRIED_SINCE, "--json"), timeout=120)
+        if res.returncode != 0:
+            raise OSError(f"board-read.sh rc={res.returncode} on {ch}")
+        if any(ln.startswith("{") for ln in (res.stdout or "").splitlines()):
+            return True
+    return False
+
+
+def tag_defined(tag: str, conventions: str) -> bool:
+    """A tag is defined by a family pattern, or by a convention that names it (a 'prefix:' tag by its
+    prefix): whole words only, so 'run' in a convention does not define 'run-result'."""
+    if any(f.fullmatch(tag) for f in _FAMILIES):
+        return True
+    word = tag.split(":", 1)[0] + ":" if ":" in tag else tag
+    return re.search(r"(?<![\w-])" + re.escape(word) + (r"" if word.endswith(":") else r"(?![\w-])"),
+                     conventions) is not None
+
+
+def board_tag_verdict(entry: dict) -> "tuple[str, str | None]":
+    """The gate's decision on this wait, with its detail. ("noop", None): the command filters on no board
+    tag, so the gate is not asked. ("pass", None): a family pattern or a convention defines every tag, or
+    a post carried it in the last CARRIED_SINCE on a channel the wait reads. ("block", why): a tag nothing
+    defines. ("fail_open", error): the conventions or the board could not be read, so the wait is
+    allowed (guard-142)."""
+    tags = board_tags(entry)
+    if not tags:
+        return "noop", None
+    try:
+        conventions = _convention_text()
+        open_tags = [t for t in tags if not tag_defined(t, conventions)]
+        channels = list(dict.fromkeys(_CHANNEL_FLAG.findall(str(entry.get("command") or "")))) or ["coordination"]
+        unknown = [t for t in open_tags if not _board_carried(t, channels)]
+    except Exception as exc:
+        return "fail_open", f"{type(exc).__name__}: {exc}"
+    if not unknown:
+        return "pass", None
+    return "block", (f"the wait keys on board tag(s) {', '.join(repr(t) for t in unknown)}, which no convention defines "
+            f"and no post on {', '.join(channels)} carried in the last {CARRIED_SINCE}: nothing posts it, so the "
+            "wait opens only if a poster happens to use the word, or on its safety time, or never "
+            "(g-370-12294; g-374-1538 waited on 'prod-reading' with no safety time). Key the wait on where the "
+            "answer lands instead: a reply to the ask (its reply_to id), or, for a review of a pull request, "
+            "a wait that reads the review at the pull request's current head (world/conventions/"
+            "independent-pr-read.md, requester side). If the tag is real, define it in a convention first, "
+            "or pass --override-undefined-tag \"<why>\".")
+
+
 def _evaluate(entry: dict) -> dict:
     r = _predicate.evaluate(entry, command_cache=False)
     return {"passed": bool(r.passed), "evaluable": bool(r.evaluable), "reason": r.reason}
@@ -407,9 +508,14 @@ def main(argv=None) -> int:
     ap.add_argument("--force-defer", metavar="WHO_AND_WHY",
                     help="override the own-pull-request refusal: one line saying who lands the PR "
                          "and why no Body of this goal has to run the merge")
+    ap.add_argument("--override-undefined-tag", metavar="WHY",
+                    help="override the board-tag refusal: one line saying why a post will carry the tag")
     a = ap.parse_args(argv)
     if a.force_defer is not None and (not a.force_defer.strip() or "\n" in a.force_defer):
         _die(RC_USAGE, "--force-defer needs one line saying who lands the pull request and why")
+    if a.override_undefined_tag is not None and (not a.override_undefined_tag.strip()
+                                                 or "\n" in a.override_undefined_tag):
+        _die(RC_USAGE, "--override-undefined-tag needs one line saying why a post will carry the tag")
     if a.retire_id:
         return _retire(a)
 
@@ -477,6 +583,25 @@ def main(argv=None) -> int:
             print(cap["message"], file=sys.stderr)
             _die(RC_CAP, f"{a.goal_id}: the goal is at its stored-wait cap. NOTHING WAS WRITTEN.",
                  live=cap["live_old"], cap=cap["cap"])
+    if action != "unchanged":
+        decision, detail = board_tag_verdict(entry)
+        if decision == "block" and a.override_undefined_tag is not None:
+            decision = "override"
+        if decision != "noop":  # one row per introduced wait that filters on a board tag
+            try:
+                import _gate_log
+                _gate_log.log("precondition-undefined-tag", decision, caller="goal-precondition-set",
+                              payload=entry, trigger_matched=",".join(board_tags(entry)),
+                              override_reason=a.override_undefined_tag if decision == "override" else None,
+                              gate_error=detail if decision == "fail_open" else None,
+                              extra={"goal_id": a.goal_id})
+            except Exception:
+                pass
+        if decision == "fail_open":
+            print(f"NOTE: the board-tag check could not run ({detail}); allowing.", file=sys.stderr)
+        if decision == "block":
+            print(detail, file=sys.stderr)
+            _die(RC_USAGE, f"{a.goal_id}: the wait keys on a board tag nothing defines. NOTHING WAS WRITTEN.")
     out = {"ok": True, "goal": a.goal_id, "entry_id": entry["id"], "action": action,
            "holds_now": not ev["passed"], "evaluation": ev, "written": False}
     if ev["passed"]:

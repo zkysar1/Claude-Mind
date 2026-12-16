@@ -535,8 +535,11 @@ def test_real_repo_union_scope_is_evidence_gated(tmp_path):
         assert value == paths[path.replace("\\", "/")], line
 
 
-def test_real_repo_queue_ledger_is_pinned_to_lf(tmp_path):
-    """The agent queue ledger is checked out with LF on every box ().
+@pytest.mark.parametrize("path", ["agents/alpha/aspirations.jsonl",
+                                  "agents/alpha/aspirations-meta.json"])
+def test_real_repo_queue_ledger_is_pinned_to_lf(path, tmp_path):
+    """The agent queue ledger and its counter file are checked out with LF on every box
+    (g-378-13965; the counter file, g-115-16059).
 
     `* text=auto` plus core.autocrlf=true (the Git-for-Windows default) writes CRLF into
     the working copy on every update git makes to the file. The own-cloud cache layer
@@ -545,8 +548,7 @@ def test_real_repo_queue_ledger_is_pinned_to_lf(tmp_path):
     comparator stays byte-faithful (guard-987).
     """
     r = subprocess.run(
-        ["git", "-C", str(_release_routed_repo(tmp_path)), "check-attr", "text", "eol", "--",
-         "agents/alpha/aspirations.jsonl"],
+        ["git", "-C", str(_release_routed_repo(tmp_path)), "check-attr", "text", "eol", "--", path],
         capture_output=True, text=True, timeout=30,
     )
     assert r.returncode == 0, r.stderr
@@ -678,6 +680,15 @@ def test_selfheal_untracked_crossagent_clears_and_merges(tmp_path):
     assert kept.read_bytes() == b"untracked-local\n"
 
 
+def _run_push_shadowed(shim_dir: Path, repo: Path, *flags: str) -> subprocess.CompletedProcess:
+    """iteration-push as alpha with shim_dir first on PATH, set inside the shell: Git for Windows'
+    bash.exe puts its own bin dirs ahead of an inherited PATH, so a shim there never runs (guard-4445)."""
+    return subprocess.run(
+        [BASH, "-c", 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec bash "$@"', "_", shim_dir.as_posix(),
+         str(PUSH_SH), "--repo", str(repo), *flags],
+        capture_output=True, text=True, timeout=120, env={**os.environ, "MIND_AGENT": "alpha"})
+
+
 def test_selfheal_clears_nothing_unless_every_unproven_copy_is_kept(tmp_path):
     """Every copy is made before anything is cleared: when one cannot be, the heal
     defers and not even the file already copied is cleared (user directive 2026-12-03)."""
@@ -695,11 +706,7 @@ def test_selfheal_clears_nothing_unless_every_unproven_copy_is_kept(tmp_path):
     shim.write_text('#!/bin/sh\ncase "$*" in *new.jsonl*) exit 1 ;; esac\n'
                     'PATH=/usr/bin:/bin exec cp "$@"\n', encoding="utf-8", newline="\n")
     shim.chmod(0o755)
-    env = {**os.environ, "MIND_AGENT": "alpha",
-           "PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"}
-
-    r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--strict")],
-                       capture_output=True, text=True, timeout=120, env=env)
+    r = _run_push_shadowed(shim.parent, a, *_default_flags("--strict"))
     assert r.returncode == 1, r.stderr
     assert "could not keep a copy of agents/bravo/new.jsonl" in r.stderr, r.stderr
     assert "merge DEFERRED" in r.stderr, r.stderr
@@ -728,11 +735,7 @@ def test_selfheal_restores_a_locally_deleted_crossagent_file(tmp_path):
                     f'esac\nexec "{Path(shutil.which("git")).as_posix()}" "$@"\n',
                     encoding="utf-8", newline="\n")
     shim.chmod(0o755)
-    env = {**os.environ, "MIND_AGENT": "alpha",
-           "PATH": f"{shim.parent}{os.pathsep}{os.environ['PATH']}"}
-
-    r = subprocess.run([BASH, str(PUSH_SH), "--repo", str(a), *_default_flags("--strict")],
-                       capture_output=True, text=True, timeout=120, env=env)
+    r = _run_push_shadowed(shim.parent, a, *_default_flags("--strict"))
     assert flag.exists(), r.stderr                       # the refusal happened
     assert r.returncode == 0, r.stderr
     assert "self-heal: clearing 1 tracked + 0 untracked" in r.stderr, r.stderr
@@ -5423,3 +5426,236 @@ def test_ff_only_noloop_tick_leaves_an_edited_candidate_to_its_own_put_back(tmp_
     assert (a / edited).read_text(encoding="utf-8") == "row edited on this box\n", out[-3000:]
     assert all((a / p).read_text(encoding="utf-8") == _UA_ROWS[p] for p in _UA_FILES[1:]), out[-3000:]
     assert "kept=5 removed=5 restored=5 failed=0" in _ua_count_line(a)
+
+
+# --------------------------------------------------------------------------- #
+# post-commit-tree check () vs a DETERMINISTIC collision merge
+# (, ZDS omni-2999). iteration-push's post-commit-tree check re-runs
+# merge-tree and compares against the commit-tree it already made: a driver whose
+# output is not a function of the inputs (the old wall-clock displaced_at stamp)
+# made the second tree differ, so EVERY retry of a merge holding an id collision
+# was refused. The stamp is now derived from the record's own created/created_at,
+# so the collision merge is deterministic and the check passes — while a genuinely
+# nondeterministic driver is still refused.
+# --------------------------------------------------------------------------- #
+def _collision_goal(id_: str, title: str, created_at: str) -> str:
+    return json.dumps({"id": "asp-378", "status": "active",
+                       "last_selected": "2026-12-14T00:00:00", "selection_count": 1,
+                       "sessions_active": 1,
+                       "goals": [{"id": id_, "title": title, "created_at": created_at,
+                                  "status": "pending", "recurring": False,
+                                  "last_modified": created_at}]},
+                      ensure_ascii=True) + "\n"
+
+
+def _collision_pair(tmp_path: Path):
+    """origin/A/B with the store present in the BASE and modified by BOTH sides
+    (A: alpha work, B: bravo work) under the SAME id (g-378-02) — a concurrent-
+    allocation id collision. The driver runs ONLY on a both-modified conflict, so
+    the base must carry the store and each side must change it; an add/add shape
+    would never invoke the driver and the merge would be vacuous."""
+    origin, a, b = _clone_pair(tmp_path)
+    # Base carries the store (empty goals), present in all three.
+    _seed_and_sync(a, b, {"agents/alpha/aspirations.jsonl":
+                          json.dumps({"id": "asp-378", "status": "active",
+                                      "last_selected": "2026-12-14T00:00:00",
+                                      "selection_count": 1, "sessions_active": 1,
+                                      "goals": []}, ensure_ascii=True) + "\n"})
+    _install_ledger_attrs(a, "agents/*/aspirations.jsonl")
+    _install_ledger_driver(a)
+    # B advances upstream with the bravo-work goal under the contested id.
+    _commit_file(b, "agents/alpha/aspirations.jsonl",
+                 _collision_goal("g-378-02", "bravo work", "2026-12-14T10:00:05"),
+                 "B: bravo work under g-378-02")
+    _must(b, "push", "-q", "origin", "main")
+    # A holds the alpha-work goal under the same id, plus a local commit so it is
+    # both ahead AND behind (the tree-merge shape, not a fast-forward).
+    _commit_file(a, "core/scripts/g378.sh", "echo g378\n", "A: framework work")
+    _commit_file(a, "agents/alpha/aspirations.jsonl",
+                 _collision_goal("g-378-02", "alpha work", "2026-12-14T10:00:00"),
+                 "A: alpha work under g-378-02")
+    return origin, a, b
+
+
+def test_post_commit_tree_check_passes_for_a_deterministic_collision_merge(tmp_path):
+    """Outcome 2 (positive): the post-commit-tree check PASSES for a merge holding
+    an id collision, because displaced_at is now derived from the record's own
+    created_at (an input), so both merge-tree runs compute the same tree."""
+    usage = _git(tmp_path, "merge-tree", "-h")
+    if "--write-tree" not in (usage.stdout + usage.stderr):
+        pytest.skip("this git lacks merge-tree --write-tree, so the tree shape never runs")
+    origin, a, b = _collision_pair(tmp_path)
+    r = _run_push_env(a, "alpha", *_default_flags("--strict", "--no-push"))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-3000:]
+    assert "post-commit-tree check" not in out, out[-3000:]
+    # The merge landed: origin's tip is an ancestor of HEAD.
+    assert _git(a, "merge-base", "--is-ancestor", _tip(origin, "main"), "HEAD").returncode == 0
+    merged = (a / "agents/alpha/aspirations.jsonl").read_text(encoding="utf-8")
+    goals = [g for line in merged.splitlines() if line.strip()
+             for g in json.loads(line).get("goals", [])]
+    by_title = {g["title"]: g for g in goals}
+    assert {"alpha work", "bravo work"} <= set(by_title), merged
+    moved = by_title["bravo work"]
+    assert moved["id"] != "g-378-02", merged          # re-id'd off the contested id
+    assert moved["displaced_at"] == "2026-12-14T10:00:05", merged
+
+
+def test_post_commit_tree_check_refuses_a_nondeterministic_driver(tmp_path):
+    """Outcome 2 (negative): a driver whose output genuinely varies between two
+    runs makes the two merge-tree trees differ, so the post-commit-tree check
+    refuses the land. The variance is a per-invocation counter (robust); a wall
+    clock is NOT used because the two merge-tree calls usually land in the same
+    second and would compute the same stamp. The driver runs the real ledger
+    merge, then re-stamps displaced_at — git passes the merged file as %A ($2);
+    %O ($1) is the base, %B ($3) theirs, %P ($4) the pathname, so restamping $4
+    would be a no-op."""
+    usage = _git(tmp_path, "merge-tree", "-h")
+    if "--write-tree" not in (usage.stdout + usage.stderr):
+        pytest.skip("this git lacks merge-tree --write-tree, so the tree shape never runs")
+    origin, a, b = _collision_pair(tmp_path)
+    # A genuinely nondeterministic driver: run the real merge, then re-stamp
+    # displaced_at with a counter value that increments on every invocation.
+    # Two merge-tree runs advance the counter, so the two trees differ.
+    nondet = tmp_path / "nondet-driver.sh"
+    counter = tmp_path / "nondet-count.txt"
+    nondet.write_text(
+        "#!/usr/bin/env bash\n"
+        f'bash "{CORE_SCRIPTS.as_posix()}/git-merge-ayoai-ledger.sh" "$@" || exit 1\n'
+        f"python3 - \"$2\" '{counter.as_posix()}' <<'PY'\n"
+        "import json, sys\n"
+        "p, cp = sys.argv[1], sys.argv[2]\n"
+        "try:\n"
+        "    n = int(open(cp).read().strip())\n"
+        "except (OSError, ValueError):\n"
+        "    n = 0\n"
+        "n += 1\n"
+        "open(cp, 'w').write(str(n))\n"
+        "lines = open(p, encoding='utf-8').read().splitlines()\n"
+        "out = []\n"
+        "for ln in lines:\n"
+        "    if not ln.strip():\n"
+        "        continue\n"
+        "    r = json.loads(ln)\n"
+        "    for g in r.get('goals', []):\n"
+        "        if g.get('displaced_from'):\n"
+        "            g['displaced_at'] = '2026-01-01T%02d:00:00' % (n % 60)\n"
+        "    out.append(json.dumps(r, ensure_ascii=True))\n"
+        "open(p, 'w', encoding='utf-8', newline='\\n').write('\\n'.join(out) + '\\n')\n"
+        "PY\n",
+        encoding="utf-8", newline="\n")
+    nondet.chmod(0o755)
+    _must(a, "config", "merge.nondet.driver", f"bash {nondet.as_posix()} %O %A %B %P")
+    _must(a, "config", "merge.nondet.name", "test nondeterministic merge")
+    _commit_file(a, ".gitattributes", "agents/*/aspirations.jsonl merge=nondet\n",
+                 "attrs: route to the nondeterministic driver")
+    r = _run_push_env(a, "alpha", *_default_flags("--strict", "--no-push"))
+    out = r.stdout + r.stderr
+    # The merge did NOT land, and the post-commit-tree check is the reason.
+    assert _git(a, "merge-base", "--is-ancestor", _tip(origin, "main"), "HEAD").returncode != 0
+    assert "post-commit-tree check" in out, out[-3000:]
+
+
+# --------------------------------------------------------------------------- #
+#  / guard-1963 / guard-4129: merge-tree's tree id is its first STDOUT
+# line. The merge path read it from a 2>&1 capture, so a merge driver's stderr (the
+# [_paths] WARN a checkout with no local-paths.conf prints) came first and was taken
+# as the tree: the row-loss guard counted every row lost and every merge on that box
+# was refused. A driver's STDOUT also lands before the id, so the line must prove to
+# be a tree before anything uses it. The ff-only tick read `git status` the same way,
+# so a warning git printed on stderr read as a dirty path. Each test plants its own
+# noise, so none depends on whether this checkout has a local-paths.conf.
+# --------------------------------------------------------------------------- #
+def _route_collision_store_to(a: Path, tmp_path: Path, name: str, body: str) -> None:
+    """Route the collision pair's store to a wrapper driver `name` that runs `body`
+    and then the real ledger driver. The attrs commit keeps A ahead AND behind."""
+    drv = tmp_path / f"{name}-driver.sh"
+    drv.write_text("#!/usr/bin/env bash\n" + body +
+                   f'exec bash "{CORE_SCRIPTS.as_posix()}/git-merge-ayoai-ledger.sh" "$@"\n',
+                   encoding="utf-8", newline="\n")
+    drv.chmod(0o755)
+    _must(a, "config", f"merge.{name}.driver", f"bash {drv.as_posix()} %O %A %B %P")
+    _must(a, "config", f"merge.{name}.name", f"test {name} merge driver")
+    _commit_file(a, ".gitattributes", f"agents/*/aspirations.jsonl merge={name}\n",
+                 f"attrs: route to the {name} driver")
+
+
+def test_merge_driver_stderr_is_not_taken_as_the_tree_id(tmp_path):
+    """A driver that writes to stderr leaves the merge intact: the tree id is read
+    from stdout alone, so the row-loss guard counts against the real merged tree."""
+    usage = _git(tmp_path, "merge-tree", "-h")
+    if "--write-tree" not in (usage.stdout + usage.stderr):
+        pytest.skip("this git lacks merge-tree --write-tree, so the tree shape never runs")
+    origin, a, b = _collision_pair(tmp_path)
+    _route_collision_store_to(a, tmp_path, "noisyerr",
+                              "echo '[_paths] WARN: planted driver noise on stderr' >&2\n")
+    r = _run_push_env(a, "alpha", *_default_flags("--strict", "--no-push"))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out[-3000:]
+    assert "would drop append-only ledger rows" not in out, out[-3000:]
+    assert "not a tree id" not in out, out[-3000:]
+    assert _git(a, "merge-base", "--is-ancestor", _tip(origin, "main"), "HEAD").returncode == 0, out[-3000:]
+    merged = (a / "agents/alpha/aspirations.jsonl").read_text(encoding="utf-8")
+    assert "alpha work" in merged and "bravo work" in merged, merged
+
+
+def test_merge_driver_stdout_before_the_tree_id_refuses_the_merge(tmp_path):
+    """A driver that writes to stdout puts its line ahead of the tree id even with
+    stderr kept apart. The first line is not a tree, so the merge is refused with that
+    reason, never counted by the row-loss guard against a tree that does not exist."""
+    usage = _git(tmp_path, "merge-tree", "-h")
+    if "--write-tree" not in (usage.stdout + usage.stderr):
+        pytest.skip("this git lacks merge-tree --write-tree, so the tree shape never runs")
+    origin, a, b = _collision_pair(tmp_path)
+    _route_collision_store_to(a, tmp_path, "noisyout", "echo 'planted driver noise on stdout'\n")
+    before = _tip(a)
+    r = _run_push_env(a, "alpha", *_default_flags("--strict", "--no-push"))
+    out = r.stdout + r.stderr
+    assert "not a tree id" in out, out[-3000:]
+    assert "would drop append-only ledger rows" not in out, out[-3000:]
+    assert _tip(a) == before, out[-3000:]
+    assert _git(a, "merge-base", "--is-ancestor", _tip(origin, "main"), "HEAD").returncode != 0
+
+
+def test_ff_only_tick_ignores_a_warning_git_status_prints_on_stderr(tmp_path):
+    """The dirty list is `git status`'s stdout alone. Read through 2>&1, a warning on
+    stderr became a dirty path ("tree dirty (1 tracked path(s): ning: ...") and a clean
+    clone that was only behind never fast-forwarded. A git shim plants the warning; its
+    marker file proves it ran, so a PATH that never reached the shim cannot pass."""
+    origin, a, b = _clone_pair(tmp_path)
+    _commit_file(b, "up1.txt", "1\n", "B: up1")
+    _must(b, "push", "-q", "origin", "main")
+    origin_before = _origin_tip(origin)
+    real_git = shutil.which("git")
+    assert real_git, "no git on PATH to wrap"
+    marker = tmp_path / "shim-saw-status"
+    shim = tmp_path / "shim" / "git"
+    shim.parent.mkdir()
+    shim.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = status ]; then\n'
+        "    echo 'warning: planted git noise on stderr' >&2\n"
+        f"    : > '{marker.as_posix()}'\n"
+        "    break\n"
+        "  fi\n"
+        "done\n"
+        f"exec '{Path(real_git).as_posix()}' \"$@\"\n",
+        encoding="utf-8", newline="\n")
+    shim.chmod(0o755)
+    env = dict(os.environ)
+    for k in ("MIND_SID", "MIND_AGENT", "BODY_WM_PATH"):
+        env.pop(k, None)
+    # PATH is set inside the shell: Git for Windows' bash.exe puts its own bin dirs
+    # ahead of an inherited PATH, so a shim there never runs (guard-4445).
+    r = subprocess.run(
+        [BASH, "-c", 'PATH="$(cd "$1" && pwd):$PATH"; shift; exec bash "$@"', "_",
+         shim.parent.as_posix(), str(PUSH_SH), "--repo", str(a), "--ff-only",
+         "--fetch-interval-min", "0", "--strict"],
+        capture_output=True, text=True, timeout=120, env=env)
+    out = r.stdout + r.stderr
+    assert marker.exists(), "the git shim never saw a status call: " + out[-3000:]
+    assert r.returncode == 0, out[-3000:]
+    assert "tree dirty" not in out, out[-3000:]
+    assert "ff-only tick: fast-forwarded 1 commit(s)" in out, out[-3000:]
+    assert _tip(a) == origin_before, out[-3000:]

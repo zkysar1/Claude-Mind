@@ -323,7 +323,7 @@ def _dispatch(command, registry, project):
     env = dict(os.environ)
     env.pop("CLAUDECODE", None)
     env.update({"CLAUDE_PROJECT_DIR": str(project), "HOOK_DISPATCHER_REGISTRY": str(registry), "HOOK_DISPATCHER_SEMANTICS": "parallel"})
-    return subprocess.run([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "pre"], input=json.dumps(payload).encode(),
+    return subprocess.run([BASH, (SCRIPTS / "hook-dispatcher.sh").as_posix(), "pre"], input=json.dumps(payload).encode(),
                           capture_output=True, env=env, timeout=60)
 
 
@@ -356,7 +356,7 @@ def test_the_live_dispatcher_lists_the_gate_among_the_children_a_bash_call_runs(
     env.pop("CLAUDECODE", None)
     env.update({"CLAUDE_PROJECT_DIR": str(ROOT), "HOOK_DISPATCHER_SEMANTICS": "parallel"})
     env.pop("HOOK_DISPATCHER_REGISTRY", None)
-    done = subprocess.run([BASH, str(SCRIPTS / "hook-dispatcher.sh"), "explain", "pre", "Bash"], capture_output=True, env=env, timeout=60)
+    done = subprocess.run([BASH, (SCRIPTS / "hook-dispatcher.sh").as_posix(), "explain", "pre", "Bash"], capture_output=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
     commands = [child["command"] for child in json.loads(done.stdout)["children"]]
     assert GATE_COMMAND in commands

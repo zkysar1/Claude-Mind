@@ -115,6 +115,10 @@ ASSISTANT_PUBLISH=0
 WORKER_PUBLISH=0
 WORKER_REF_AGENT="${MIND_AGENT:-}"
 WORKER_REF_SID="${MIND_SID:-}"
+# : worker modes (--no-push / --push-worker-ref) integrate origin/main
+# into the current branch when it is not main, so a checkout left on a feature
+# branch keeps receiving main's commits. Default ON; opt out with the env var.
+WORKER_MAIN_INTEGRATE="${ITERATION_PUSH_WORKER_MAIN_INTEGRATE:-1}"
 
 # --- Network bound for every push () -------------------------------
 # Each `git push` below is a NETWORK call that carried NO bound of its own. git
@@ -385,7 +389,7 @@ _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 #
 # Returns 0 when pushed / dry-run / not requested; 1 on unresolved identity or push failure.
 _ip_push_worker_ref() {
-  local _ip_wref_head _ip_pull_own _ip_pull_this
+  local _ip_wref_head _ip_pull_own _ip_pull_this _ip_wref_err _ip_wref_prc _ip_wref_why _ip_wref_tip
   [ "$PUSH_WORKER_REF" = 1 ] || return 0
   # Idempotence guard: the deferral seam and the seam block below are mutually
   # exclusive today, but a future seam must not be able to double-push.
@@ -410,7 +414,11 @@ _ip_push_worker_ref() {
   # agents/ still carries health-ledger lines and experience notes that neither origin/main nor the
   # stores hold, and this ref is their only route off the box. Measured 2026-12-10; pinned by
   # core/scripts/tests/test_iteration_push_worker_ref_agents_only_head.py.
-  if $IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" >/dev/null 2>&1; then
+  # git's own words are kept for the failure lines below (): discarded, a carrier another
+  # writer had advanced logged only "push FAILED" at every tick, for 27 hours, on one fleet box.
+  _ip_wref_err="$($IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" 2>&1 >/dev/null)" \
+    && _ip_wref_prc=0 || _ip_wref_prc=$?
+  if [ "$_ip_wref_prc" = 0 ]; then
     # Delivered means the store the reducer reads, not whatever origin is (_ip_origin_is_primary).
     _ip_origin_is_primary || { _IP_WREF_RC=1; return 1; }
     log "--push-worker-ref: pushed HEAD ($(git -C "$REPO" rev-parse --short "${_ip_wref_head:-HEAD}" 2>/dev/null)) -> REMOTE $WREF"
@@ -454,6 +462,22 @@ _ip_push_worker_ref() {
     _IP_WREF_RC=0; return 0
   fi
   log "--push-worker-ref: push FAILED for $WREF — this Body's framework edits and local commits have NOT reached the reducer"
+  # The reason, with credentials stripped from any URL git quotes: its rejected-ref and error lines, else
+  # its first line. rc 124 is the push timeout, which prints nothing of its own.
+  _ip_wref_why="$(printf '%s\n' "$_ip_wref_err" | sed -E 's#://[^/@[:space:]]+@#://#g' \
+    | grep -E '\[(remote )?rejected\]|^(error|fatal|remote):' | head -3 | tr -s ' \n' ' ')"
+  [ -n "$_ip_wref_why" ] || \
+    _ip_wref_why="$(printf '%s\n' "$_ip_wref_err" | sed -E 's#://[^/@[:space:]]+@#://#g' | awk 'NF' | head -1)"
+  log "  rc=$_ip_wref_prc; git said: ${_ip_wref_why:-(nothing)}"
+  case "$_ip_wref_err" in
+    *"(fetch first)"*|*"(non-fast-forward)"*)
+      # Never force over it (the no-force note above). Read the numstat before the merge: a paired '1 1' on a
+      # one-line-per-record store is guard-6539@ayoai-mind's alarm (a stale Body's line would revert queue state),
+      # and that guard's set check, not the numstat, decides whether a record dies.
+      _ip_wref_tip="$($IP_TMO git -C "$REPO" ls-remote origin "$WREF" 2>/dev/null | awk 'NR==1{print substr($1,1,12)}')"
+      log "  origin's $WREF holds ${_ip_wref_tip:-<unread>}, which this HEAD does not contain: another writer pushed to it, or HEAD was reset or amended. Do not force over it."
+      log "  To land both: git fetch origin $WREF; git log --oneline HEAD..FETCH_HEAD; git diff --numstat HEAD...FETCH_HEAD (a paired '1 1' on a one-line-per-record store is an alarm, not a verdict: settle it with guard-6539@ayoai-mind's set check); then git merge FETCH_HEAD. worker-own-merge.sh refuses this carrier until then." ;;
+  esac
   _IP_WREF_RC=1; return 1
 }
 
@@ -842,6 +866,39 @@ if [ "$NO_FETCH" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
     FETCH_RC=$?
     if [ "$FETCH_RC" -ne 0 ]; then
       log "fetch FAILED (rc=${FETCH_RC}) — fail-soft, using last-known origin ref: $(printf '%s' "$FETCH_OUT" | tail -n 1)"
+    fi
+  fi
+fi
+
+# --- Worker-mode main-integration () --------------------------------
+# A worker checkout on a feature branch that also exists on origin fetches and
+# merges THAT branch every iteration and never main. The box stopped taking main
+# without an error. For --no-push and --push-worker-ref modes, when the current
+# branch is not main, also fetch origin/main and set UPSTREAM=origin/main so the
+# integrate block below merges main's commits into the feature branch. When the
+# feature branch is ahead of main (local work), warn but do not block — the
+# worker's own commits are carried by the carrier ref, not by this integrate.
+if [ "$NO_PUSH" = 1 ] || [ "$PUSH_WORKER_REF" = 1 ]; then
+  if [ "$BRANCH" != "main" ] && [ "$WORKER_MAIN_INTEGRATE" = 1 ]; then
+    # Fetch origin/main so the integrate block has a fresh ref to merge.
+    if [ "$NO_FETCH" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+      FETCH_MAIN_OUT="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO" fetch origin main 2>&1)"
+      FETCH_MAIN_RC=$?
+      if [ "$FETCH_MAIN_RC" -ne 0 ]; then
+        log "worker-mode: fetch origin/main FAILED (rc=${FETCH_MAIN_RC}) — fail-soft, using last-known origin/main ref: $(printf '%s' "$FETCH_MAIN_OUT" | tail -n 1)"
+      fi
+    fi
+    if git -C "$REPO" rev-parse --verify "origin/main" >/dev/null 2>&1; then
+      # Warn if the feature branch is ahead of main (local work exists).
+      LOCAL_AHEAD_MAIN="$(git -C "$REPO" rev-list --count "origin/main..$BRANCH" 2>/dev/null || echo 0)"
+      case "$LOCAL_AHEAD_MAIN" in ''|*[!0-9]*) LOCAL_AHEAD_MAIN=0;; esac
+      if [ "$LOCAL_AHEAD_MAIN" -gt 0 ]; then
+        log "worker-mode: $BRANCH is ${LOCAL_AHEAD_MAIN} commit(s) ahead of origin/main — local work exists; the carrier ref carries it, this integrate only brings main's commits in"
+      fi
+      UPSTREAM="origin/main"
+      log "worker-mode: integrating origin/main into $BRANCH (g-378-17867)"
+    else
+      log "worker-mode: origin/main ref not available — falling back to origin/$BRANCH"
     fi
   fi
 fi
@@ -1406,9 +1463,13 @@ if [ "$FF_ONLY" = 1 ]; then
   if [ -e "$GITDIR/MERGE_HEAD" ]; then
     log "ff-only tick: a merge is in progress (MERGE_HEAD) — log only"; soft_exit 0
   fi
-  _FF_DIRTY="$(git -C "$REPO" --no-optional-locks status --porcelain --untracked-files=no 2>&1)"; _FF_ST_RC=$?
+  # The dirty list is status's STDOUT alone (guard-1963): under 2>&1 a warning git
+  # printed on stderr read as a dirty path, and a clean tree's tick deferred.
+  _FF_ERRF="$(mktemp 2>/dev/null)" || _FF_ERRF=""
+  _FF_DIRTY="$(git -C "$REPO" --no-optional-locks status --porcelain --untracked-files=no 2>"${_FF_ERRF:-/dev/null}")"; _FF_ST_RC=$?
+  _FF_ERR=""; [ -n "$_FF_ERRF" ] && { _FF_ERR="$(cat "$_FF_ERRF" 2>/dev/null)"; rm -f "$_FF_ERRF"; }
   if [ "$_FF_ST_RC" -ne 0 ]; then
-    log "ff-only tick: git status failed rc=${_FF_ST_RC} — log only: $(printf '%s' "$_FF_DIRTY" | tail -n 1)"; soft_exit 1
+    log "ff-only tick: git status failed rc=${_FF_ST_RC} — log only: $(printf '%s' "${_FF_ERR:-$_FF_DIRTY}" | tail -n 1)"; soft_exit 1
   fi
   _FF_BEHIND="$(git -C "$REPO" rev-list --count "HEAD..$UPSTREAM" 2>/dev/null || echo "")"
   _FF_AHEAD="$(git -C "$REPO" rev-list --count "$UPSTREAM..HEAD" 2>/dev/null || echo "")"
@@ -1608,8 +1669,35 @@ _ip_log_conflict_paths() {
 IP_MERGE_CONFLICT=0
 IP_CONFLICT_PATHS=""
 _ip_merge_conflicted() { [ "${IP_MERGE_CONFLICT:-0}" = 1 ] || [ -f "$GITDIR/MERGE_HEAD" ]; }
+# _ip_row_loss_guard:  outcome 2. Counts append-only agent-ledger rows that are
+# in local ($_head), absent from the merged result ($_tree), and absent from the last
+# common origin head (merge-base of $_head and $_up), BEFORE the merge commit lands. The
+# 2026-12-14 incident: a hold-route landing kept main's blob for six ledgers and left the
+# carrier's 103 appended rows out; at this box's next merge of main the rows were in local
+# and in the last common origin head but absent from the merged result, so the virtual base
+# of the two merge bases read their absence as a deletion — 0 conflicts, silent. This guard
+# counts exactly that shape and stops the merge above zero.
+# Returns 0 when it REFUSES (a counted loss: MERGE_OUT/MERGE_RC set, caller must not commit);
+# returns 1 when the merge may proceed — no counted loss, OR an unreadable blob (logged, not
+# blocked, mirroring the hold route's "unreadable is held/reported, never refused on an
+# unknown count"), OR no common base to compare against.
+_ip_row_loss_guard() {  # $1=head $2=merged_tree $3=upstream_id
+  local _head="$1" _tree="$2" _up="$3" _base _out _rc
+  _base="$(git -C "$REPO" merge-base "$_head" "$_up" 2>/dev/null)" || _base=""
+  [ -z "$_base" ] && return 1   # no common base: nothing to compare against, proceed
+  _out="$(python3 "$SCRIPT_DIR/row-loss-guard.py" --repo "$REPO" --head "$_head" \
+          --merged-tree "$_tree" --base "$_base" 2>&1)"
+  _rc=$?
+  case "$_rc" in
+    3) MERGE_OUT="error: row-loss-guard (g-378-18698) — the merge would drop append-only ledger rows that the last common origin head (${_base:0:12}) does not contain:
+$_out
+— refusing to land the merge commit; will retry next iteration. A hold-route landing left these rows off main: restore each with its declared merge driver against the single base before merging."; MERGE_RC=1; return 0;;
+    4) log "row-loss-guard: could not count (unreadable) — proceeding; the merge is not stopped on an unknown count (g-378-18698)"; return 1;;
+    *) return 1;;
+  esac
+}
 _ip_merge_upstream() {
-  local _head _out _rc _tree _commit _staged _usage _up_id _chk _ctree
+  local _head _out _rc _tree _commit _staged _usage _up_id _chk _ctree _err _errf _said
   IP_MERGE_CONFLICT=0
   IP_CONFLICT_PATHS=""
   _head="$(git -C "$REPO" rev-parse --verify -q HEAD)"
@@ -1648,17 +1736,33 @@ _ip_merge_upstream() {
           "$(printf '%s\n' "$_staged" | awk '{print "\t" $0}')")"
         MERGE_RC=2
       else
-        _out="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO" merge-tree --write-tree --name-only "$_head" "$_up_id" 2>&1)"
+        # The tree id is merge-tree's first STDOUT line. Under 2>&1 a merge driver's
+        # stderr (the [_paths] WARN of a checkout with no local-paths.conf) came first
+        # and was taken as the tree, so every merge there was refused (,
+        # guard-1963). A driver's stdout lands before the id too, so the line must
+        # prove to be a tree before anything uses it (guard-4129).
+        _errf="$(mktemp 2>/dev/null)" || _errf=""
+        _out="$(GIT_TERMINAL_PROMPT=0 git -C "$REPO" merge-tree --write-tree --name-only "$_head" "$_up_id" 2>"${_errf:-/dev/null}")"
         _rc=$?
+        _err=""; [ -n "$_errf" ] && { _err="$(cat "$_errf" 2>/dev/null)"; rm -f "$_errf"; }
         _tree="$(printf '%s\n' "$_out" | head -n 1)"
+        # git's words for a refusal: stderr first, as 2>&1 printed them, and no trailing
+        # newline, so a caller's tail -n 1 still reads the last line.
+        _said="$_out"
+        if [ -n "$_err" ]; then _said="$_err"; [ -n "$_out" ] && _said="$_said"$'\n'"$_out"; fi
         if [ "$_rc" -eq 1 ]; then
           IP_MERGE_CONFLICT=1
           IP_CONFLICT_PATHS="$(printf '%s\n' "$_out" | sed -n '2,/^$/p' | sed '/^$/d' | LC_ALL=C sort -u)"
-          MERGE_OUT="$_out"
+          MERGE_OUT="$_said"
           MERGE_RC=1
         elif [ "$_rc" -ne 0 ]; then
-          MERGE_OUT="$_out"
+          MERGE_OUT="$_said"
           MERGE_RC="$_rc"
+        elif [ -z "$_tree" ] || [ "$(git -C "$REPO" rev-parse --verify -q "${_tree}^{tree}" 2>/dev/null)" != "$_tree" ]; then
+          MERGE_OUT="error: merge-tree's first stdout line is not a tree id (a merge driver printing to stdout?) — refusing to integrate (g-378-18698); will retry next iteration"
+          MERGE_RC=1
+        elif _ip_row_loss_guard "$_head" "$_tree" "$_up_id"; then
+          : # the guard REFUSED: MERGE_OUT/MERGE_RC set, no commit ( outcome 2)
         elif ! _commit="$(git -C "$REPO" commit-tree "$_tree" -p "$_head" -p "$_up_id" \
                             -m "Merge remote-tracking branch '$UPSTREAM'" 2>&1)"; then
           MERGE_OUT="$_commit"

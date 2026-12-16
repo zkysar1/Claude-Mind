@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import _paths
 import aspirations
 import coordination_merge
 import groom
@@ -141,6 +142,7 @@ class FakeDaemon:
 def daemon(tmp_path, monkeypatch):
     monkeypatch.setenv("GATE_LOG_ALLOW_PYTEST", "1")  # let ct.append_ledger write (to tmp)
     monkeypatch.setattr(groom, "WORLD_DIR", str(tmp_path))
+    monkeypatch.setattr(_paths, "agents_root", lambda: tmp_path / "agents")  # no real agent ledger
     monkeypatch.setattr(groom, "AGENT_NAME", AGENT)
     monkeypatch.setattr(groom, "_now", lambda: NOW)
     monkeypatch.setattr(groom, "load_config", lambda: (dict(groom.SPEC_DEFAULTS), "test"))
@@ -192,6 +194,22 @@ def test_promote_cap_is_unexceedable_by_construction(daemon):
     assert [r["verdict"] for r in rows] == ["promote"] * 3 and malformed == 0
     # a refused promote writes NOTHING
     assert not [c for c in d.calls if c[1] in ("g-200-04", "g-200-05")]
+
+
+def test_an_agent_store_promote_spends_the_cap(daemon, tmp_path):
+    """A promote made with --source agent is ledgered by the daemon in the agent's own store
+    (agents/<name>/candidate-grooming-ledger.jsonl), not the world file. The caps count it
+    (finding 2026-12-09 evening, item 2: 12 such rows read as used 0)."""
+    agent_store = tmp_path / "agents" / AGENT
+    agent_store.mkdir(parents=True)
+    for i in range(1, 4):
+        assert ct.append_ledger(agent_store, goal_id=f"g-201-0{i}", new_status="pending",
+                                agent=AGENT, verdict="promote", evidence={"note": "agent store"})
+    assert groom.read_ledger()[0] == []   # the world file holds none of them
+    assert groom.promote_budget(dict(groom.SPEC_DEFAULTS), AGENT, NOW)["used"] == 3
+    d = daemon([{"id": "asp-200", "status": "active", "goals": [_goal("g-200-01")]}])
+    assert _promote("g-200-01") == groom.RC_CAP
+    assert d.asps[0]["goals"][0]["status"] == "candidate" and not d.calls
 
 
 def test_no_argument_can_mint_a_fresh_budget(daemon):

@@ -6,12 +6,14 @@ fleet's /boot + /prime + aspirations loop. Six commands, each reached through a 
 
   next    (character-next.sh)           one decision per call, printed as ONE JSON line:
             {"next": "goal", "goal": {...}}    the next due goal: run it, then record it. Plus "recall": the kept
-                                               lines and kept-for-good lessons that fit it, when any do
+                                               lines, kept-for-good lessons and what the Mind's tree, guardrails and
+                                               conventions hold that fit it, when any do
             {"next": "learn", "since": <iso>}  keep one line of what the Mind did since then (record --learn),
                                                or nothing, then run next again. Asked LEARN_FIRST_MINUTES into a
-                                               run, then at most every LEARN_EVERY_MINUTES, before any goal
+                                               run, then at most every LEARN_EVERY_MINUTES, before any goal, and
+                                               only when the diary shows the Mind did something since
             {"next": "woke"}                   a wake signal broke the wait: answer what was delivered. Plus
-                                               "recall": the kept lines that fit what was delivered,
+                                               "recall": the same kinds of entry that fit what was delivered,
                                                when any do
             {"next": "consolidate", "lines": [{"id", "at", "line"}], "do": <text>}
                                                nothing is due: once a run, the lessons never offered before, to be
@@ -44,18 +46,20 @@ fleet's /boot + /prime + aspirations loop. Six commands, each reached through a 
           kept. A failure in it ends in the same error line, as in next.
   record  (character-record.sh)         the light record of one goal run: sent, done or failed. sent
           notes the aspire the Mind just sent for the goal, and the goal then waits for the body's proof;
-          done closes it, citing the body log's goal entry (--body-entry) when an aspire waits for one.
-          One JSON line and an exit code say what happened: 0 recorded, 3 nothing sent, 4 the goal written
-          but not its diary line, 5 the write sent and its outcome unknown, 6 no proof: a done that the
-          body log does not back, nothing written (record() says why).
+          done closes it, citing the body log's goal entry (--body-entry) when an aspire waits for one;
+          a done that cites none once that wait is over records a lapse instead of a close (record() says
+          what it writes). One JSON line and an exit code say what happened: 0 recorded, 3 nothing sent,
+          4 the goal written but not its diary line, 5 the write sent and its outcome unknown, 6 no proof: a
+          done that the body log does not back, nothing written (record() says why).
   learn   (character-record.sh --learn)  keeps one line in the Mind's own reasoning bank and journal, with
           the same JSON line and exit codes (learn() says what each means).
   promote (character-record.sh --promote) keeps named kept lines for good, one knowledge-tree node each
           (promote() says what each exit code means).
-  recall  (character-recall.sh)         the Mind's own lookup: the words it gives in, the kept lines and kept-for-good
-          lessons that share one out, as the entries a row's `recall` carries, whether or not the push is on. One JSON
-          line, exit 0 looked up or 3 not looked up (recall() says why). Each call is kept, and the next goal or wake
-          row's decision-point row lists it as `called` (character-loop.md, "The Mind's own recall").
+  recall  (character-recall.sh)         the Mind's own lookup: the words it gives in, the kept lines, kept-for-good
+          lessons and the rest of what its tree, guardrails and conventions hold that share one out, as the entries a
+          row's `recall` carries, whether or not the push is on. One JSON line, exit 0 looked up or 3 not looked up
+          (recall() says why). Each call is kept, and the next goal or wake row's decision-point row lists it as
+          `called` (character-loop.md, "The Mind's own recall").
 
 The contract (selector, entry, commands, first context, the seams with the vessel and the
 harness) is core/config/conventions/character-loop.md. Why the code looks this way is
@@ -70,6 +74,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -117,11 +122,12 @@ RC_NOT_SENT = 3       # the record sent nothing: the goal is not written
 RC_DIARY_MISSING = 4  # the goal write landed, the diary line did not
 RC_UNKNOWN = 5        # the write was sent and did not report success: the goal may or may not be written
 RC_NO_PROOF = 6       # a done the body log does not back: nothing is written
+RC_REFUSED = 7        # a line to keep that the reasoning bank answered and did not take: it is not kept
 # An aspire the Mind sent for a goal (record `sent`) holds that goal out of the picker this long while the body
 # log's proof is awaited, and a plain done (one citing no entry) is refused for as long. After it, the goal is due
 # again: the Mind sees the unproven send on the goal line and may cite a late entry, act again, record failed, or
-# record done with no proof, which the close counter counts as unproven (rationale: "Why done waits for the
-# body's proof").
+# record done with no proof, which records a lapse and closes nothing: a one-shot goal expires, a recurring goal
+# skips this cycle (rationale: "Why done waits for the body's proof", "Why a lapse is not a close").
 PENDING_PROOF_MINUTES = 30
 # A goal entry stamped this much before the send it is cited for still counts: the body's clock and the Mind's
 # are two machines' clocks. An entry older than that is an earlier aspire's.
@@ -177,7 +183,7 @@ LEARN_FIRST_MINUTES = 10
 LEARN_EVERY_MINUTES = 20
 # In the agent's session directory: {"run": when this run began, "offered_at": when learn was last handed out,
 # "journal_session": the journal record its kept lines go under, "recall_push": the value last written to the diary
-# (RECALL_PUSH_KEY)}. Another run's file reads as none.
+# (RECALL_PUSH_KEY)}. Another run's file keeps only its offered_at ( M10).
 LEARN_STATE = "character-learn.json"
 # The reasoning-bank tag `first` finds the kept lines by, and the name their journal entries carry where a goal's id
 # would stand (journal-append.sh requires one; /stop passes it encode-session the same way).
@@ -190,6 +196,15 @@ LEARN_TAG = "kept-line"
 LEARN_PROVENANCE_ACT = "act"
 LEARN_PROVENANCE_NOT_ACT = "not-act"
 LEARN_MAX_CHARS = 200
+# What a learn says when the reasoning bank has not confirmed the line (, finding M11). The rule that stops a
+# goal's record being sent twice does not fit a kept line: the bank refuses a second copy of a line it holds, and learn
+# reads that refusal as kept already (_bank_wrote), so one more run can only add what is missing there. The journal has
+# no such check, which is why the allowance is one run and says so.
+LEARN_ONCE_MORE = ("The reasoning bank has not confirmed the line, so you may run this learn once more: a line the "
+                   "bank already holds is not written twice (the journal may show it twice). If it fails again, go on "
+                   "without it")
+# How much of the record a refused line collided with is quoted back to the Mind.
+REFUSED_QUOTE_CHARS = 120
 KEPT_MAX_LINES = 5
 # The recall step (, audit rank 5): at each goal pick and each wake the row carries the kept
 # lines that fit the moment -- for a goal, scored by token overlap with its title and id (relevance, not
@@ -197,6 +212,15 @@ KEPT_MAX_LINES = 5
 # (DELIVERED_SLOTS), the only way this call can see what was delivered. Bounded, and the row prints with no `recall`
 # field when nothing fits or the bank cannot be read (fail-open).
 RECALL_MAX_LINES = 3
+# What the recall reads besides the kept lines and the lessons (): the tree nodes outside the lessons
+# branch, the guardrails and the conventions of the Mind's world, scored by the same overlap and held to the same
+# RECALL_MAX_LINES and LEARN_MAX_CHARS. Plain reads, no model call and no daemon call, each bounded: a tree node
+# counts from depth TREE_MIN_DEPTH (the root and the first level only say what the tree is for), and a convention is
+# read for its first CONVENTION_HEAD_BYTES, of at most WIDER_MAX_FILES files.
+# rationale: "Why the recall reads the Mind's whole knowledge"
+TREE_MIN_DEPTH = 2
+WIDER_MAX_FILES = 200
+CONVENTION_HEAD_BYTES = 2048
 # What a wake recalls against (): the perception envelope the vessel stages in the workspace root and the
 # harness hands the model with the result of this call, deleting it then. `.observation` is the latest change,
 # farewell or heartbeat frame and `.observation-urgent` the queued urgent events (Zak-Code, src/zakcode/session/
@@ -241,6 +265,13 @@ RECALL_CHARS_PER_TOKEN = 4
 RECALL_COST_FIELDS = ("tokens_in", "tokens_out", "latency_ms")
 # What the decision-point row's `note` says when the calls could not be read (`called` is then CALLED_UNKNOWN).
 CALLS_UNREADABLE = "the recall calls could not be read"
+# The explicit field that names a lost call (): the decision-point row always carries `calls_lost`, True when
+# the recall-call state could not be read (called is then CALLED_UNKNOWN) and False on every other row. The note text
+# CALLS_UNREADABLE still says WHY; the field says it is LOST, so a reader needs no note-text rule (use_diary_row.py).
+CALLS_LOST_KEY = "calls_lost"
+# The count of recall calls dropped because a new run began before a row listed them ( M13). The next row
+# carries calls_lost_n: the number of orphaned calls the previous run left behind. 0 or absent when none were lost.
+CALLS_LOST_N_KEY = "calls_lost_n"
 # The decision-turn counter, in the agent's session directory: {"run", "turn", "compactions", "last_compaction_turn",
 # "consolidate_turn"}. The turn rises by 1 at each goal, wake, consolidate and learn row, each first context and each
 # compaction; another run's file reads as a counter at zero. A compaction is a row of COMPACTION_LOG, which the
@@ -294,6 +325,8 @@ BODIES_DIR = "../bodies"
 # already holds, the journal having written its entry, and the entry's index record missing.
 NEAR_DUPLICATE_RE = re.compile(r'"error"\s*:\s*"near_duplicate"')
 NEAREST_ID_RE = re.compile(r'"nearest_id"\s*:\s*"(rb-\d+)"')
+NEAR_SIMILARITY_RE = re.compile(r'"similarity"\s*:\s*(\d+(?:\.\d+)?)')
+NEAR_EXISTING_RE = re.compile(r'"existing"\s*:\s*("(?:[^"\\]|\\.)*")')
 BANK_ID_RE = re.compile(r'"id"\s*:\s*"(rb-\d+)"')
 JOURNAL_OK = "[journal-append] ok"
 JOURNAL_INDEX_MISSED = "journal index add failed"
@@ -467,10 +500,12 @@ def _blocked_by(goal):
 def _unproven_send(goal):
     """(phrase, sent_at) of the aspire the Mind last sent for this goal (its body_aspire, which record `sent`
     writes), while nothing has closed the goal since; else None. Closed since: a one-shot goal no longer pending or
-    in progress, a recurring goal whose lastAchievedAt is at or after the send. A body_aspire of the wrong shape,
-    or with a sent_at that does not read as a time, is no send (the fleet's fail-open: it holds nothing)."""
+    in progress, a recurring goal whose lastAchievedAt is at or after the send. A send that carries lapsed_at
+    (which record writes on a recurring goal's send when a plain done lapses it) is answered: its cycle was
+    skipped, and the next send replaces the whole body_aspire. A body_aspire of the wrong shape, or with a sent_at
+    that does not read as a time, is no send (the fleet's fail-open: it holds nothing)."""
     send = goal.get("body_aspire")
-    if not isinstance(send, dict):
+    if not isinstance(send, dict) or send.get("lapsed_at") is not None:
         return None
     phrase, sent_at = send.get("phrase"), _when(send.get("sent_at"))
     if not isinstance(phrase, str) or not phrase.strip() or sent_at is None:
@@ -480,6 +515,21 @@ def _unproven_send(goal):
         if last is not None and last >= sent_at:
             return None
     elif str(goal.get("status") or "").lower() not in OPEN_STATUSES:
+        return None
+    return " ".join(phrase.split()), sent_at
+
+
+def _lapsed_send(goal):
+    """(phrase, sent_at) of a recurring goal's send that a plain done lapsed ( M2), else None. The lapse
+    was the Mind's omission, not the body's act, so a done that cites the body log's real entry still reads that
+    send: the entry is the body's proof, and record() clears the deferral the lapse wrote when it closes. Unlike
+    _unproven_send, a send carrying lapsed_at IS answered here — that is the whole point — and a one-shot goal is
+    not considered: a lapse set it expired, not lapsed_at, so its body_aspire carries no lapsed_at."""
+    send = goal.get("body_aspire")
+    if not isinstance(send, dict) or send.get("lapsed_at") is None:
+        return None
+    phrase, sent_at = send.get("phrase"), _when(send.get("sent_at"))
+    if not isinstance(phrase, str) or not phrase.strip() or sent_at is None:
         return None
     return " ".join(phrase.split()), sent_at
 
@@ -808,11 +858,15 @@ def _offer(first, peek):
 
 def _tail(path, size):
     """The records in the newest `size` bytes of a JSONL file, oldest first; none when it is missing. A line that is
-    not a JSON object is left out, as the first one is when the cut falls inside it."""
+    not a JSON object is left out, as the first one is when the cut falls inside it. `size=None` reads the whole
+    file (g-391-218 M9): a kept line older than the tail still exists for recall."""
     try:
         with open(path, "rb") as fh:
-            fh.seek(max(0, fh.seek(0, os.SEEK_END) - size))
-            lines = fh.read().split(b"\n")
+            if size is None:
+                lines = fh.read().split(b"\n")
+            else:
+                fh.seek(max(0, fh.seek(0, os.SEEK_END) - size))
+                lines = fh.read().split(b"\n")
     except FileNotFoundError:
         return []
     records = []
@@ -836,14 +890,27 @@ def _run_started():
 
 
 def _learn_state(run):
-    """The keep step's state for the run that began at `run`. A file that is missing, unreadable, odd or from another
-    run reads as a run in which nothing was asked or kept yet."""
+    """The keep step's state for the run that began at `run`. A file that is missing, unreadable or odd reads as a run
+    in which nothing was asked yet. A file from another run keeps its `offered_at` (the last ask's timestamp) so a
+    mid-run rewrite of agent-state neither restarts the ten minutes nor hides earlier acts (g-391-218 M10); its
+    `journal_session` is dropped because a new run starts a new journal record."""
     fresh = {"run": _iso(run)}
     try:
         state = json.loads(_session_file(LEARN_STATE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return fresh
-    return state if isinstance(state, dict) and state.get("run") == fresh["run"] else fresh
+    if not isinstance(state, dict):
+        return fresh
+    if state.get("run") == fresh["run"]:
+        return state
+    if not isinstance(state.get("run"), str):
+        return fresh  # an odd file names no run of its own: nothing asked yet
+    # Another run's file: carry offered_at forward, drop journal_session (new run = new journal record).
+    carried = {"run": fresh["run"]}
+    offered = state.get("offered_at")
+    if offered is not None:
+        carried["offered_at"] = offered
+    return carried
 
 
 def _save_learn_state(state):
@@ -1078,18 +1145,22 @@ def _environment():
     return newest[1].strip() if newest else None
 
 
+INACTIVE_STATUSES = frozenset(("retired", "superseded", "archived"))  # the store's own inactive set (store_dupe_warn.py)
+
+
 def _kept_records(measured=False):
-    """[(created, line, world, id)] of the lines this Mind kept with --learn and has not retired, newest first: the
-    SAME filter `first` shows them by (LEARN_TAG, not retired, encoded_by none or this agent), read the same
+    """[(created, line, world, id)] of the lines this Mind kept with --learn and is still active, newest first: the
+    SAME filter `first` shows them by (LEARN_TAG, not inactive, encoded_by none or this agent), read the same
     way. With `measured`, only those whose record carries a body-log entry (KEPT_ENTRY_FIELD, which `learn` writes
     after it reads the entry): the text of a line is never asked, so one that merely ends like a citation is not
-    among them (g-391-98). Empty when there is no bank; any other read error reaches the caller, which says so on
-    stderr."""
+    among them (g-391-98). Reads the whole bank (g-391-218 M9): a kept line older than the newest STORE_TAIL_BYTES
+    still exists for recall, so a Mind that shares a large world does not lose its own lessons to the tail bound.
+    Empty when there is no bank; any other read error reaches the caller, which says so on stderr."""
     here, kept = _environment(), []
-    for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES):
+    for record in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", None):  # read the whole bank (M9)
         tags, line, entry = record.get("tags"), record.get("title"), record.get(KEPT_ENTRY_FIELD)
         if (isinstance(tags, list) and LEARN_TAG in tags and isinstance(line, str)
-                and record.get("status") != "retired" and record.get("encoded_by") in (None, AGENT_NAME)
+                and record.get("status") not in INACTIVE_STATUSES and record.get("encoded_by") in (None, AGENT_NAME)
                 and (not measured or (isinstance(entry, str) and entry.strip()))):
             kept.append((str(record.get("created") or ""), line, record.get("environment"), record.get("id")))
     kept.reverse()  # the file's newest first, so two lines of one time stay newest first through the sort
@@ -1124,23 +1195,42 @@ were will with your you my me i""".split())
 
 
 def _recall_tokens(text):
-    """The meaningful tokens of a text: lowercase word characters, stop words and one-character tokens out."""
-    return {t for t in _RECALL_TOKEN_RE.findall(str(text).lower()) if t not in _RECALL_STOP and len(t) > 1}
+    """The meaningful tokens of a text: lowercase word characters, stop words and one-character tokens out, and
+    digit-only tokens out (a goal id's digits, a count or a time are not what a line is about; g-391-218 M7).
+    Plural tokens of four or more letters are folded to their singular form (strip a final 's' or 'es'), so a lesson
+    worded as 'furs' or 'millers' matches a goal that says 'fur' or 'miller' (g-391-218 M8)."""
+    tokens = set()
+    for t in _RECALL_TOKEN_RE.findall(str(text).lower()):
+        if t in _RECALL_STOP or len(t) <= 1 or t.isdigit():
+            continue
+        if len(t) >= 4 and t.endswith("es"):
+            tokens.add(t[:-2])  # folds "furs" -> "fur", "millers" -> "miller"
+        elif len(t) >= 4 and t.endswith("s"):
+            tokens.add(t[:-1])
+        else:
+            tokens.add(t)
+    return tokens
 
 
-def _recall_view(goal, kept, lessons=()):
-    """The kept lines and kept-for-good lessons that fit a goal: _recall_fit over the tokens of its title and id."""
-    return _recall_fit(_recall_tokens(goal.get("title")) | _recall_tokens(goal.get("id")), kept, lessons)
+def _recall_view(goal, kept, lessons=(), wider=()):
+    """What fits a goal among the kept lines, the lessons kept for good and the wider knowledge: _recall_fit over the
+    tokens of its title and id."""
+    return _recall_fit(_recall_tokens(goal.get("title")) | _recall_tokens(goal.get("id")), kept, lessons, wider)
 
 
-def _recall_fit(tokens, kept, lessons=()):
-    """The kept lines and kept-for-good lessons that fit a moment, relevance-first: each scored by how many of the
-    moment's `tokens` it shares (a goal's title and id, or what a wake delivered), ties broken newest first, at most
-    RECALL_MAX_LINES. Each is {at, line, world, score}, plus `node` when the knowledge tree holds it; world is the
-    environment key or None. A lesson both kept and in the tree shows once. Empty when nothing shares a token: a
-    moment recalls nothing rather than everything, and the row prints with no `recall` field then. Each entry comes
-    with its lesson's reasoning-bank id, as [(entry, id)]: the decision-point row records the id, and the row handed
-    out does not carry it."""
+def _recall_fit(tokens, kept, lessons=(), wider=()):
+    """What fits a moment among the kept lines, the lessons kept for good and the wider knowledge (_wider),
+    relevance-first: each scored by how many of the moment's `tokens` it shares (a goal's title and id, or what a wake
+    delivered), ties broken newest first, at most RECALL_MAX_LINES in all, whatever their sources, so a guardrail that
+    fits better than a kept line takes its place. A tie is settled by date alone, whatever the source, and a
+    convention's date is its file's mtime (_conventions): at equal score a newer convention, guardrail or node takes
+    the slot of an older kept line. Each is {at, line, world, score}, plus the key of its source when
+    it is not a kept line: `node` (a lesson or other knowledge in the tree), `guardrail` or `convention`; world is the
+    environment key or None. A lesson both kept and in the tree shows once, and so does any text two sources share.
+    Empty when nothing shares a token: a moment recalls nothing rather than everything, and the row prints with no
+    `recall` field then. Each entry comes with its id, as [(entry, id)]: a lesson's reasoning-bank id, a guardrail's
+    id, a tree node's key or a convention's file name. The decision-point row records the id, and the row handed out
+    does not carry it."""
     if not tokens:
         return []
     found = {}  # the line's text -> (created, entry, id)
@@ -1152,13 +1242,19 @@ def _recall_fit(tokens, kept, lessons=()):
             at = str(node.get("last_updated") or "")
             created, row, rb_id = found.get(text) or (at, _recall_row(at, text, None), _lesson_id(key))
             found[text] = (created, {**row, "node": key}, rb_id)
+    for kind, ident, text, at in wider:  # text is already collapsed and cut at LEARN_MAX_CHARS, as a row shows it
+        found.setdefault(text, (at, {**_recall_row(at, text, None), kind: ident}, ident))
     scored = []
     for text, (created, row, rb_id) in found.items():
         score = len(_recall_tokens(text) & tokens)
         if score:
-            scored.append((score, created, {**row, "score": score}, rb_id))
-    scored.sort(key=lambda s: s[:2], reverse=True)  # the best fit first, then the newest
-    return [(row, rb_id) for _, _, row, rb_id in scored[:RECALL_MAX_LINES]]
+            # A kept line or lesson (no wider source key) is the Mind's own; at equal score it wins over a wider
+            # entry (convention, guardrail, node) so the lesson the Mind learned is not displaced by a wider entry
+            # that merely shares one word ( M6).
+            own = "guardrail" not in row and "convention" not in row and "node" not in row
+            scored.append((score, own, created, {**row, "score": score}, rb_id))
+    scored.sort(key=lambda s: s[:3], reverse=True)  # the best fit, then the Mind's own lesson, then the newest
+    return [(row, rb_id) for _, _, _, row, rb_id in scored[:RECALL_MAX_LINES]]
 
 
 def _recall_row(created, line, world):
@@ -1283,21 +1379,24 @@ def _recall_point(goal=None):
     said on stderr and the row prints without the field: recall never stops the loop), and what the decision-point
     row records of it: {"push_on", "pushed" (the ids shown), "store_has" (the ids of the lessons the store holds),
     "notes"}. A goal is scored against its title and id; a wake against what was delivered (_delivered_tokens), by the
-    same scoring (_recall_fit): a wake with no readable frame, or one no kept line fits, shows nothing, and `notes` says
-    which (WAKE_NO_FRAME, WAKE_NOTHING_FITS). The store is read when the push is off too: the row's storage check
-    reads `store_has` in a run whose rows carry no recall; the delivered frame is not."""
+    same scoring (_recall_fit): a wake with no readable frame, or one nothing fits, shows nothing, and `notes` says
+    which (WAKE_NO_FRAME, WAKE_NOTHING_FITS). The lessons are read when the push is off too: the row's storage check
+    reads `store_has` in a run whose rows carry no recall; the delivered frame is not, nor is the wider knowledge
+    (_wider), which `store_has` never lists: it holds the lessons alone, so the row stays small."""
     pushed, why = _recall_pushed()
     facts = {"push_on": pushed, "pushed": [], "store_has": [], "notes": [why] if why else []}
     try:
-        kept, lessons = _kept_records(), _lessons()
+        nodes = _tree_read()
+        kept, lessons = _kept_records(), _lessons(nodes)
         facts["store_has"] = _lesson_ids(kept, lessons)
         if not pushed:
             return None, facts
+        wider = _wider(nodes)
         if goal is not None:
-            shown = _recall_view(goal, kept, lessons)
+            shown = _recall_view(goal, kept, lessons, wider)
         else:
             tokens, problem = _delivered_tokens()
-            shown = _recall_fit(tokens, kept, lessons)
+            shown = _recall_fit(tokens, kept, lessons, wider)
             if problem or not shown:
                 facts["notes"].append(problem or WAKE_NOTHING_FITS)
     except Exception as exc:
@@ -1340,6 +1439,19 @@ def _compactions_since(run):
     return count
 
 
+def _count_compactions(run, state):
+    """`state`, the decision-turn counter (_turn_state), raised by the compactions logged since its last count: each
+    takes a turn ahead of the row that follows, the last of them is `last_compaction_turn`, and `compactions` becomes
+    the total counted. The one place a compaction is counted: _tick writes the result, and _keep_recall_call only reads
+    it, so a call made after a compaction is stamped with the turn the next row will count it at."""
+    seen = _compactions_since(run)
+    if seen > state["compactions"]:
+        state["turn"] += seen - state["compactions"]
+        state["last_compaction_turn"] = state["turn"]
+    state["compactions"] = seen
+    return state
+
+
 def _tick(consolidate=False):
     """Count one more decision turn and return the counter's state, or None (said on stderr) when it could not be
     kept. The turn rises by 1 at each goal, wake, consolidate and learn row and each first context, and by 1 at each
@@ -1348,12 +1460,7 @@ def _tick(consolidate=False):
     turn as the consolidate row's. Nothing that goes wrong here stops the loop."""
     try:
         run = _run_started()
-        state = _turn_state(run)
-        seen = _compactions_since(run)
-        if seen > state["compactions"]:
-            state["turn"] += seen - state["compactions"]
-            state["last_compaction_turn"] = state["turn"]
-        state["compactions"] = seen
+        state = _count_compactions(run, _turn_state(run))
         state["turn"] += 1
         if consolidate:
             state["consolidate_turn"] = state["turn"]
@@ -1401,22 +1508,31 @@ def _note_point(peek, kind, goal_id, facts, row):
         except ValueError:  # a state that cannot be read as calls is neither a none nor a count: the row says so
             calls, unread = [], True
             notes.append(CALLS_UNREADABLE)
+        # Read the count of calls lost to a previous run change ( M13).
+        try:
+            lost_n = _lost_n(state["run"])
+        except ValueError:
+            lost_n = 0
         point = {
             "v": POINT_ROW_VERSION, "kind": kind, "turn": state["turn"], "goal_id": goal_id if kind == "goal" else None,
             "push_on": facts["push_on"], "pushed": facts["pushed"],
-            "called": CALLED_UNKNOWN if unread else calls, "store_has": facts["store_has"],
+            "called": CALLED_UNKNOWN if unread else calls, CALLS_LOST_KEY: unread, "store_has": facts["store_has"],
             "bytes_added": len(_decision_text(row).encode("utf-8")) - len(_decision_text(without).encode("utf-8")),
             "last_compaction_turn": state["last_compaction_turn"], "consolidate_turn": state["consolidate_turn"],
             "run": state["run"],
         }
+        if lost_n:
+            point[CALLS_LOST_N_KEY] = lost_n
         if notes:
             point["note"] = "; ".join(notes)
         landed, why = _diary({"entry_type": "observation",
                               "content": POINT_DIARY_PREFIX + json.dumps(point, separators=(",", ":"))})
         if not landed:
             print(f"character-loop: the decision-point diary row was not written ({why})", file=sys.stderr)
-        elif calls or unread:  # listed, so out of the state; an unreadable state starts over
+        elif calls or unread or lost_n:  # listed, so out of the state; an unreadable state starts over
             _forget_recall_calls(state["run"], len(calls))
+            if lost_n:  # clear the lost count now that the row has named it (M13)
+                _save_recall_calls(state["run"], _recall_calls(state["run"]) if not unread else [])
     except Exception as exc:
         print(f"character-loop: the decision-point diary row was not written ({type(exc).__name__}: {exc})",
               file=sys.stderr)
@@ -1442,19 +1558,28 @@ def _is_call(call):
             and all(whole(call[field]) for field in RECALL_COST_FIELDS if field in call))
 
 
+def _read_recall_state():
+    """The raw JSON object from the recall-calls state file, or None when missing/unreadable. Raises ValueError when
+    the file is there but is not a valid JSON object (caller decides what to do)."""
+    try:
+        state = json.loads(_session_file(RECALL_CALLS_STATE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{RECALL_CALLS_STATE} could not be read ({type(exc).__name__})") from None
+    if not isinstance(state, dict):
+        raise ValueError(f"{RECALL_CALLS_STATE} is not an object")
+    return state
+
+
 def _recall_calls(run):
     """The calls the Mind made to `recall` in the run that began at `run` (its ISO text) that no row has listed yet,
     oldest first, each as the row carries it: {"query", "hit_ids", "turn", "tokens_in", "tokens_out", "latency_ms"}.
     [] when the file is missing or is another run's. A file that is there and cannot be read as calls raises
     ValueError: the row then says `unknown`, because a list it could not read is neither a none nor a count."""
-    try:
-        state = json.loads(_session_file(RECALL_CALLS_STATE).read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    state = _read_recall_state()
+    if state is None:
         return []
-    except (OSError, ValueError) as exc:  # unreadable, or not UTF-8 or JSON
-        raise ValueError(f"{RECALL_CALLS_STATE} could not be read ({type(exc).__name__})") from None
-    if not isinstance(state, dict):
-        raise ValueError(f"{RECALL_CALLS_STATE} is not an object")
     if state.get("run") != run:
         return []
     calls = state.get("calls")
@@ -1463,10 +1588,31 @@ def _recall_calls(run):
     return calls
 
 
-def _save_recall_calls(run, calls):
+def _lost_n(run):
+    """The count of calls lost to a run change ( M13): 0 when the state file is this run's, the stored count
+    when it is the same run (accumulated across multiple run changes within a run), or the stored count plus the
+    orphaned calls when the file is another run's (not yet cleared). Raises ValueError on an unreadable state."""
+    state = _read_recall_state()
+    if state is None:
+        return 0
+    stored = state.get(CALLS_LOST_N_KEY, 0)
+    if not isinstance(stored, int) or stored < 0:
+        stored = 0
+    if state.get("run") != run:
+        # Another run's file: count its calls as additionally lost.
+        calls = state.get("calls")
+        if isinstance(calls, list):
+            stored += len(calls)
+    return stored
+
+
+def _save_recall_calls(run, calls, lost_n=0):
     """True when the calls landed on disk; else it is said on stderr."""
     try:
-        _session_file(RECALL_CALLS_STATE).write_text(json.dumps({"run": run, "calls": calls}), encoding="utf-8")
+        obj = {"run": run, "calls": calls}
+        if lost_n:
+            obj[CALLS_LOST_N_KEY] = lost_n
+        _session_file(RECALL_CALLS_STATE).write_text(json.dumps(obj), encoding="utf-8")
     except OSError as exc:
         print(f"character-loop: {RECALL_CALLS_STATE} could not be written ({type(exc).__name__}: {exc})",
               file=sys.stderr)
@@ -1485,19 +1631,27 @@ def _forget_recall_calls(run, listed):
 
 
 def _keep_recall_call(call):
-    """Keep one call until a row lists it, stamped with the turn the loop stands on: the counter's own, read and never
-    raised (_tick alone counts), so the call is read at the decision point the Mind made it at. It never raises: a
-    lookup that answered is not undone by a call that could not be kept, and the failure is said on stderr. Earlier
-    calls that cannot be read are not written over: the next row says `unknown`, and this call is lost with them."""
+    """Keep one call until a row lists it, stamped with the turn the loop stands on: the counter's own, with the
+    compactions logged since its last count counted as the next row will count them (_count_compactions), read and never
+    written (_tick alone counts), so the call is read at the decision point the Mind made it at, after a compaction too.
+    It never raises: a lookup that answered is not undone by a call that could not be kept, and the failure is said on
+    stderr. When the state file holds another run's calls, they are counted into `calls_lost_n` (g-391-218 M13) so
+    the next decision-point row names the loss rather than overwriting them silently."""
     try:
         began = _run_started()
         run = _iso(began)
+        # Detect orphaned calls from another run and carry the count forward (M13).
         try:
-            calls = _recall_calls(run)
+            lost_n = _lost_n(run)
         except ValueError as exc:
             print(f"character-loop: this recall call was not kept: {exc}", file=sys.stderr)
             return
-        _save_recall_calls(run, [*calls, {**call, "turn": _turn_state(began)["turn"]}])
+        try:
+            calls = _recall_calls(run)
+        except ValueError:
+            # Already handled above; but _recall_calls re-reads, so use the same logic.
+            calls = []
+        _save_recall_calls(run, [*calls, {**call, "turn": _count_compactions(began, _turn_state(began))["turn"]}], lost_n)
     except Exception as exc:
         print(f"character-loop: this recall call was not kept ({type(exc).__name__}: {exc})", file=sys.stderr)
 
@@ -1507,16 +1661,17 @@ def _not_looked_up(detail):
 
 
 def recall(words):
-    """The Mind's own lookup (rationale: "Why the Mind looks up its own lessons"): the kept lines and the lessons kept
-    for good that share a word with `words`, scored as a row's recall is (_recall_fit: at most RECALL_MAX_LINES, the
-    best fit first, then the newest), whether or not the push is on, because the switch gates what a row carries and
-    never what the Mind asks for. The words are the Mind's own and are read as typed, at most RECALL_QUERY_MAX_CHARS of
+    """The Mind's own lookup (rationale: "Why the Mind looks up its own lessons"): the kept lines, the lessons kept for
+    good and the rest of what its tree, guardrails and conventions hold (_wider) that share a word with `words`, scored
+    as a row's recall is (_recall_fit: at most RECALL_MAX_LINES, the best fit first, then the newest), whether or not
+    the push is on, because the switch gates what a row carries and never what the Mind asks for. The words are the
+    Mind's own and are read as typed, at most RECALL_QUERY_MAX_CHARS of
     them; this reads no delivered frame and no body note, so no perception reaches the answer. One JSON line and an
     exit code:
 
-      0 looked up      {"recall": [{"at", "line", "world", "score"[, "node"]}, ...]}: the entries a row's `recall`
-                       carries, an empty list when nothing fits. The call is kept for the next goal or wake row to
-                       list (_note_point)
+      0 looked up      {"recall": [{"at", "line", "world", "score"[, "node" | "guardrail" | "convention"]}, ...]}:
+                       the entries a row's `recall` carries, an empty list when nothing fits. The call is kept for the
+                       next goal or wake row to list (_note_point)
       3 not looked up  {"recall": false, "state": "not-looked-up", "detail"}: no agent is bound, no words were given,
                        the storage backend is not local, or the stores could not be read. Nothing is kept of the call
 
@@ -1531,7 +1686,8 @@ def recall(words):
         problem = _storage_problem()  # the stores are read directly, as the picker reads its queues
         if problem:
             return _not_looked_up(problem)
-        shown = _recall_fit(_recall_tokens(query), _kept_records(), _lessons())
+        nodes = _tree_read()
+        shown = _recall_fit(_recall_tokens(query), _kept_records(), _lessons(nodes), _wider(nodes))
     except Exception as exc:
         return _not_looked_up(f"the kept lines could not be read ({type(exc).__name__}: {exc})")
     latency_ms = round((time.monotonic() - started) * 1000)
@@ -1540,6 +1696,98 @@ def recall(words):
                        "tokens_out": _estimate_tokens(answer), "latency_ms": latency_ms})
     print(answer)
     return 0
+
+
+# --- the wider recall: what the Mind's world holds besides its own lines () -----------
+
+def _knowledge(nodes):
+    """[(key, text, at)] of the tree `nodes` that carry knowledge: all but the lessons kept for good (the recall holds
+    those already), the node that holds them (LESSONS_NODE) and the routing nodes, those whose depth is under
+    TREE_MIN_DEPTH. A node with no depth reads as knowledge and one with no summary as nothing. `text` is the summary
+    as a row shows it: spaces collapsed, cut at LEARN_MAX_CHARS."""
+    found = []
+    for key, node in nodes.items():
+        depth = node.get("depth")
+        if node.get("parent") == LESSONS_NODE or key == LESSONS_NODE or (
+                isinstance(depth, int) and not isinstance(depth, bool) and depth < TREE_MIN_DEPTH):
+            continue
+        text = " ".join(str(node.get("summary") or "").split())[:LEARN_MAX_CHARS]
+        if text:
+            found.append((str(key), text, str(node.get("last_updated") or "")))
+    return found
+
+
+def _guardrails():
+    """[(id, text, at)] of the guardrails of the Mind's world that are still active (not retired, superseded or
+    archived), read from the newest STORE_TAIL_BYTES of guardrails.jsonl as the reasoning bank is (an older one is
+    not seen). `text` is the rule as a row shows it; a record with no id or no rule is left out. [] when there is no
+    file; any other read error reaches the caller."""
+    found = []
+    for record in _tail(Path(WORLD_DIR) / "guardrails.jsonl", STORE_TAIL_BYTES):
+        ident, rule = record.get("id"), record.get("rule")
+        if isinstance(ident, str) and ident and isinstance(rule, str) and record.get("status") not in INACTIVE_STATUSES:
+            text = " ".join(rule.split())[:LEARN_MAX_CHARS]
+            if text:
+                found.append((ident, text, str(record.get("created") or "")))
+    return found
+
+
+def _convention_text(head):
+    """The words a convention is recalled by, out of the start of its file: its first heading and the first paragraph
+    of prose under it (a hard-wrapped paragraph reads whole), as "heading: prose", the front matter left out, spaces
+    collapsed, cut at LEARN_MAX_CHARS. "" when the start says neither."""
+    lines = head.splitlines()
+    if lines and lines[0].strip() == "---":  # front matter: skip to its close, or read nothing when the head ends first
+        close = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+        lines = lines[close + 1:] if close else []
+    title, prose = "", []
+    for line in map(str.strip, lines):
+        if line.startswith("#"):
+            if prose:
+                break
+            title = title or line.lstrip("#").strip()
+        elif line:
+            prose.append(line)
+        elif prose:
+            break
+    return " ".join(": ".join(part for part in (title, " ".join(prose)) if part).split())[:LEARN_MAX_CHARS]
+
+
+def _conventions():
+    """[(file name, text, at)] of the conventions of the Mind's world: the first WIDER_MAX_FILES `.md` files of its
+    conventions directory by name, each read for its first CONVENTION_HEAD_BYTES only (_convention_text), `at` the day
+    the file was last changed. A file that cannot be read, or says nothing, is left out; [] when there is no
+    directory."""
+    folder, found = Path(WORLD_DIR) / "conventions", []
+    try:
+        names = sorted(e.name for e in os.scandir(folder) if e.name.endswith(".md") and e.is_file())
+    except FileNotFoundError:
+        return found
+    for name in names[:WIDER_MAX_FILES]:
+        try:
+            with open(folder / name, "rb") as fh:
+                head = fh.read(CONVENTION_HEAD_BYTES).decode("utf-8", "replace")
+                changed = _iso(datetime.fromtimestamp(os.fstat(fh.fileno()).st_mtime))
+        except OSError:
+            continue
+        text = _convention_text(head)
+        if text:
+            found.append((name, text, changed))
+    return found
+
+
+def _wider(nodes):
+    """[(kind, id, text, at)] of what the recall reads besides the Mind's kept lines and lessons: the knowledge in its
+    tree `nodes` (kind "node"), its guardrails ("guardrail") and its conventions ("convention"), `kind` being the key an
+    entry names its source by. A row and the verb read the same candidates. Each store is read on its own: one that
+    cannot be read is said on stderr and leaves the others, so the recall never stops for the want of one."""
+    found = []
+    for kind, read in (("node", lambda: _knowledge(nodes)), ("guardrail", _guardrails), ("convention", _conventions)):
+        try:
+            found += [(kind, *item) for item in read()]
+        except Exception as exc:
+            print(f"character-loop: the {kind}s could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
+    return found
 
 
 # --- consolidating: the lessons worth keeping for good ----------------------------------------
@@ -1556,15 +1804,19 @@ def _tree_nodes():
     return {k: n for k, n in nodes.items() if isinstance(n, dict)} if isinstance(nodes, dict) else {}
 
 
-def _lessons():
-    """[(key, node)] of the lessons kept for good, the children of LESSONS_NODE; [] when the tree cannot be read,
-    which is said on stderr: the recall still shows the kept lines."""
+def _tree_read():
+    """The Mind's knowledge-tree nodes (_tree_nodes), read once for a recall; {} when the tree cannot be read, which is
+    said on stderr: the recall still shows the kept lines and what the other stores hold."""
     try:
-        return [(k, n) for k, n in _tree_nodes().items() if n.get("parent") == LESSONS_NODE]
+        return _tree_nodes()
     except Exception as exc:
-        print(f"character-loop: the lessons in the tree could not be read ({type(exc).__name__}: {exc})",
-              file=sys.stderr)
-        return []
+        print(f"character-loop: the tree could not be read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return {}
+
+
+def _lessons(nodes):
+    """[(key, node)] of the lessons kept for good among the tree `nodes`: the children of LESSONS_NODE."""
+    return [(k, n) for k, n in nodes.items() if n.get("parent") == LESSONS_NODE]
 
 
 def _consolidate_state():
@@ -1581,7 +1833,8 @@ def _consolidate_state():
 def _ask_to_consolidate(peek):
     """Print the `consolidate` row and return its exit code, or None and the call goes on to the wait. Asked when
     nothing is due, once a run, and only about lessons never offered before: kept lines whose record carries the
-    body-log entry that measured them. Offered means offered, promoted or not. Like `learn` it is optional, so
+    body-log entry that measured them. Offered means offered, promoted or not, except a lesson whose promote did not
+    land, which promote() takes back off the list (_offer_again). Like `learn` it is optional, so
     nothing that goes wrong here stops the loop, and it is stamped before it is handed out so no call can repeat it."""
     try:
         run = _iso(_run_started())
@@ -1612,6 +1865,26 @@ def _ask_to_consolidate(peek):
                  "do": CONSOLIDATE_DO})
 
 
+def _offer_again(ids):
+    """Take `ids` back off the consolidate step's offered list, and say so in words for a row's `detail` ("" when none
+    of them was on it, or the list could not be written): a lesson the Mind chose, whose promote did not land, was not
+    passed over, so a later run offers it again (g-391-218, finding M5). It never raises: what promote reports does
+    not turn on it."""
+    try:
+        state = _consolidate_state()
+        back = [i for i in dict.fromkeys(ids) if i in state["offered"]]
+        if not back:
+            return ""
+        left = [i for i in state["offered"] if i not in back]
+        _session_file(CONSOLIDATE_STATE).write_text(json.dumps({"run": state["run"], "offered": left}),
+                                                    encoding="utf-8")
+    except Exception as exc:
+        print(f"character-loop: {CONSOLIDATE_STATE} could not be written ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+        return ""
+    return f"; {', '.join(back)} will be offered again on a later run"
+
+
 def _add_node(parent, key, summary, content):
     """One knowledge-tree child node, through tree-add-child-node.sh: None when it landed, else why not."""
     argv = bash_cmd(SCRIPTS / "tree-add-child-node.sh", "--parent", parent, "--key", key, "--summary", summary,
@@ -1635,16 +1908,18 @@ def promote(ids):
       3 nothing sent       {"recorded": false, "state": "not-sent", "refused" or "detail"}
       4 diary line missing the nodes are written, the diary line is not
       5 outcome unknown    a write did not report success: {"state": "unknown", "promoted": [...], "detail"}
-    """
+
+    A lesson named here that is not kept for good because a read or a write failed (the read behind exit 3, the write
+    behind exit 5) goes back on the consolidate step's offer, and `detail` says so (_offer_again)."""
     try:
         kept = {i: (c, line, w) for c, line, w, i in _kept_records(measured=True) if i}
         nodes = _tree_nodes()
     except Exception as exc:
         return emit({"recorded": False, "state": "not-sent",
-                     "detail": f"the kept lines or the tree could not be read: {type(exc).__name__}: {exc}"},
-                    rc=RC_NOT_SENT)
-    promoted, refused = [], []
-    for rb_id in dict.fromkeys(ids):
+                     "detail": f"the kept lines or the tree could not be read: {type(exc).__name__}: {exc}"
+                               f"{_offer_again(ids)}"}, rc=RC_NOT_SENT)
+    promoted, refused, asked = [], [], list(dict.fromkeys(ids))
+    for at, rb_id in enumerate(asked):
         found = kept.get(rb_id)
         if found is None:
             refused.append({"id": rb_id,
@@ -1667,8 +1942,8 @@ def promote(ids):
             except Exception as exc:
                 failure = f"{type(exc).__name__}: {exc}"
             if failure:
-                return emit({"recorded": False, "state": "unknown", "promoted": promoted, "detail": failure},
-                            rc=RC_UNKNOWN)
+                return emit({"recorded": False, "state": "unknown", "promoted": promoted,
+                             "detail": f"{failure}{_offer_again(asked[at:])}"}, rc=RC_UNKNOWN)
         promoted.append({"id": rb_id, "node": key, "file": (nodes.get(key) or {}).get("file")})
     if not promoted:
         return emit({"recorded": False, "state": "not-sent", "refused": refused}, rc=RC_NOT_SENT)
@@ -1796,15 +2071,25 @@ def _read_entry(log_id, seq):
     return entry
 
 
+def _phrase_key(text):
+    """A phrase as it is compared ( M3): NFKC, case-folded, punctuation as spaces, spaces collapsed.
+    The proof is the body's act for that aspire, not a string match, so a capital, a full stop or a typographic
+    apostrophe the Mind typed into the title does not turn a true proof into "no proof"."""
+    return " ".join(re.sub(r"[^\w\s]", " ", unicodedata.normalize("NFKC", str(text)).casefold()).split())
+
+
 def _title_matches(entry, phrase):
-    """True when the entry's title is the phrase sent, whitespace aside, or, for a title the vessel cut to fit
-    (it ends in an ellipsis and the entry says truncated), a start of it TITLE_PREFIX_MIN_CHARS or more long."""
-    title, phrase = " ".join(str(entry.get("title") or "").split()), " ".join(phrase.split())
+    """True when the entry's title is the phrase sent (compared through _phrase_key,  M3), or, for a
+    title the vessel cut to fit (it ends in an ellipsis and the entry says truncated), a start of it
+    TITLE_PREFIX_MIN_CHARS or more long."""
+    raw = str(entry.get("title") or "").rstrip()
+    cut = raw.endswith(TITLE_ELLIPSIS)
+    title, phrase = _phrase_key(raw.rstrip(TITLE_ELLIPSIS)), _phrase_key(phrase)
     if title and title == phrase:
         return True
-    if entry.get("truncated") is not True or not title.endswith(TITLE_ELLIPSIS):
+    if entry.get("truncated") is not True or not cut:
         return False
-    stem = title[:-len(TITLE_ELLIPSIS)].strip()
+    stem = title
     return len(stem) >= TITLE_PREFIX_MIN_CHARS and phrase.startswith(stem)
 
 
@@ -1892,16 +2177,19 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
     closes), sent with X-Mind-Body-Role character so the close counter can count it. With `body_entry`
     (<logId>:<seq>), the body log's entry for the unproven send is read and checked (_read_entry, _check_entry)
     and the evidence written as the goal's outcome_note first (_proof_note). Without it, a done is refused while
-    an unproven send's wait is open, and otherwise closes with no proof; a proof note this loop left from an
-    earlier cycle is first replaced by a no-proof line, so the counter never grades a stale proof.
+    an unproven send's wait is open. Once that wait is over, it records a lapse and closes nothing: a one-shot
+    goal is set expired; a recurring goal's body_aspire gets lapsed_at and its deferred_until moves one interval
+    out, so this cycle is skipped and lastAchievedAt and its counts stay as they were. The row says "lapsed".
+    A done on a goal with no send waiting closes with no proof; a proof note this loop left from an earlier
+    cycle is first replaced by a no-proof line, so the counter never grades a stale proof.
     failed: deferred_until FAILED_RETRY_MINUTES out. Then one execution-diary line. One JSON line says what
     happened, and the exit code is the same fact:
 
-      0 recorded           {"recorded": "sent"|"done"|"failed", "goal_id", "source", "wrote", "diary": true},
-                           and "proof": "<logId>:<seq>" on a proven done
+      0 recorded           {"recorded": "sent"|"done"|"failed"|"lapsed", "goal_id", "source", "wrote",
+                           "diary": true}, and "proof": "<logId>:<seq>" on a proven done
       3 nothing sent       {"recorded": false, "state": "not-sent", "goal_id", "detail"}: the queues
-                           could not be read, the goal is in no queue or in both, a sent names no phrase, or the
-                           write could not start
+                           could not be read, the goal is in no queue or in both, a sent names no phrase, a plain
+                           done names a one-shot goal no longer open (one a lapse expired), or the write could not start
       4 diary line missing {"recorded": <outcome>, "state": "diary-missing", ..., "diary": false, "detail"}:
                            the goal write landed (a retry would close a recurring cycle twice)
       5 outcome unknown    {"recorded": false, "state": "unknown", "goal_id", "source", "detail"}: a write
@@ -1913,7 +2201,7 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
 
     Whatever the code, a caller never repeats the act and never runs the record again: a write that may
     have landed is checked by reading the store, which the next call of the loop does. A no-proof done may be
-    recorded again once its cause is gone (the entry is in the log, or the wait has ended).
+    recorded again once its cause is gone: the entry is in the log, or the wait has ended (then it lapses).
     `source` (world or agent, the queue character-next.sh named) picks the queue. Without it the id
     must name a goal in one queue only: the record never guesses between two goals."""
     try:
@@ -1927,16 +2215,27 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
         return _not_sent(goal_id, f"{goal_id} is a goal in both the world and the agent queue: run it again with "
                                   f"--source world or --source agent (character-next.sh named the source)")
     source, goal = matches[0]
+    status = str(goal.get("status") or "").lower()
+    if outcome == "done" and body_entry is None and not goal.get("recurring") and status not in OPEN_STATUSES:
+        # complete-by would mark it completed whatever closed it, so a lapse's expired would not hold (a cited
+        # entry is refused below: a closed goal has no send waiting for proof)
+        return _not_sent(goal_id, f"{goal_id} is {status or 'without a status'}, a one-shot goal no longer open: "
+                                  f"a done would mark it completed, so nothing was sent")
     if outcome == "sent" and not note:
         return _not_sent(goal_id, "a sent record names the aspire it sent: character-record.sh --source <source> "
                                   f"{goal_id} sent \"<the goal phrase of your aspire>\"")
     now = _now()
     send = _unproven_send(goal)
     proof, evidence = None, None
+    lapsed_send = False  # a send this record reads back after a lapse ( M2); False unless set below
     if outcome == "done" and body_entry is not None:
+        lapsed_send = send is None and _lapsed_send(goal) is not None
+        send = send or _lapsed_send(goal)
         if send is None:
             return _no_proof(goal_id, source, f"no aspire sent for {goal_id} waits for proof, so no body-log entry "
-                                              f"can prove it: after an aspire, record sent \"<its phrase>\"")
+                                              f"can be linked to it. Do not record sent now for an act your body has "
+                                              f"already finished (an entry older than the send is refused): record "
+                                              f"done with no --body-entry, which closes on your word")
         try:
             log_id, seq = _entry_ref(body_entry)
             written = _check_entry(_read_entry(log_id, seq), send, log_id, seq)
@@ -1951,9 +2250,13 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
                 f"{_iso(_proof_window_end(send))}: record done --body-entry <logId>:<seq> once your body log shows "
                 f"its goal entry with outcome done, or failed \"<why>\" if it shows failed or stuck"))
         note_now = goal.get("outcome_note")
-        if isinstance(note_now, str) and note_now.strip() and _note_is_ours(goal):
+        if send is None and isinstance(note_now, str) and note_now.strip() and _note_is_ours(goal):
             evidence = (f"{NO_PROOF_PREFIX}character-record.sh recorded done at {_iso(now)}Z on the Mind's word, "
                         f"citing no body-log entry.")
+    # A done that cites no entry once its send's wait is over closes nothing: the goal is not done (rationale:
+    # "Why a lapse is not a close").
+    lapsed = outcome == "done" and proof is None and send is not None
+    kind = "lapse" if lapsed else outcome  # names the write in what the record tells
     writes = []  # (argv, env, what it wrote), sent in order; each must succeed before the next is sent
     window = dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S))
     try:
@@ -1961,16 +2264,31 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
             value = json.dumps({"phrase": note, "sent_at": _iso(now)}, ensure_ascii=False)
             writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
                                     "body_aspire", value), window, f"body_aspire sent_at {_iso(now)}"))
+        elif lapsed and goal.get("recurring"):
+            # The send is marked first, so a cut-short record leaves no send that a later plain done would lapse
+            # again. An interval too large for a date defers the goal past every date: no date holds its next cycle.
+            marked = json.dumps(dict(goal["body_aspire"], lapsed_at=_iso(now)), ensure_ascii=False)
+            until = _iso(_add_hours(now, _interval_hours(goal)) or datetime.max.replace(microsecond=0))
+            writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
+                                    "body_aspire", marked), window, f"body_aspire lapsed_at {_iso(now)}"))
+            writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
+                                    goal_id, "deferred_until", until), window, f"deferred_until {until}"))
+        elif lapsed:
+            writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
+                                    goal_id, "status", "expired"), window, "status expired"))
         elif outcome == "done":
-            told = []  # what the complete-by label adds: a note left alone, an aspire closed with no proof
+            told = []  # what the complete-by label adds: a note left as another writer wrote it
+            if lapsed_send:
+                #  M2: a plain done lapsed a recurring goal's send (deferred_until one interval out);
+                # the body entry now proves the act, so clear the deferral the lapse wrote before closing.
+                writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
+                                        "deferred_until", "null"), window, "deferred_until cleared"))
             if evidence is not None and _note_is_ours(goal):
                 what = f"outcome_note (proof {proof})" if proof else "outcome_note (no proof)"
                 writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source, goal_id,
                                         "outcome_note", evidence), window, what))
             elif evidence is not None:
                 told.append("outcome_note left as another writer wrote it")
-            if proof is None and send is not None:
-                told.append(f"no proof for the aspire sent {_iso(send[1])}")
             head = (SCRIPTS / "aspirations-complete-by.sh", goal_id, AGENT_NAME, "--source", source)
             closer = dict(window, BODY_ROLE=CLOSER_ROLE)
             try:
@@ -1983,28 +2301,29 @@ def record(goal_id, outcome, note, source=None, body_entry=None):
             writes.append((bash_cmd(SCRIPTS / "aspirations-update-goal.sh", "--source", source,
                                     goal_id, "deferred_until", until), window, f"deferred_until {until}"))
     except ValueError as exc:  # win32 only: bash_cmd refuses an argument Windows would corrupt
-        return _not_sent(goal_id, f"the {outcome} write for {goal_id} was not sent: {exc}")
+        return _not_sent(goal_id, f"the {kind} write for {goal_id} was not sent: {exc}")
     landed = []
     for argv, env, what in writes:
         try:
             code, text = _run(argv, WRITE_TIMEOUT_S, env=env)
         except OSError as exc:  # the script did not start
             if not landed:
-                return _not_sent(goal_id, f"the {outcome} write for {goal_id} could not be started: "
+                return _not_sent(goal_id, f"the {kind} write for {goal_id} could not be started: "
                                           f"{type(exc).__name__}: {exc}")
             code, text = 127, f"{type(exc).__name__}: {exc}"
         if code != 0:
             how = f"did not finish within {WRITE_TIMEOUT_S} s" if code is None else f"exited {code}"
             before = f" ({', '.join(landed)} landed before it)" if landed else ""
             return emit({"recorded": False, "state": "unknown", "goal_id": goal_id, "source": source,
-                         "detail": f"the {outcome} write for {goal_id} {how}, so the goal may or may not be "
+                         "detail": f"the {kind} write for {goal_id} {how}, so the goal may or may not be "
                                    f"written{before}: {' '.join(text.split())[-600:]}"}, rc=RC_UNKNOWN)
         landed.append(what)
     wrote = ", ".join(landed)
+    said = f"lapsed, no proof for the aspire sent {_iso(send[1])}" if lapsed else outcome
     entry = {"entry_type": "decision", "goal_id": goal_id,
-             "content": f"character-record: {outcome} ({wrote}): {note}".rstrip(": ")}
+             "content": f"character-record: {said} ({wrote}): {note}".rstrip(": ")}
     landed_diary, why = _diary(entry)
-    row = {"recorded": outcome, "goal_id": goal_id, "source": source, "wrote": wrote}
+    row = {"recorded": "lapsed" if lapsed else outcome, "goal_id": goal_id, "source": source, "wrote": wrote}
     if proof:
         row["proof"] = proof
     reflect = _reflect_ask(outcome, proof)
@@ -2029,16 +2348,65 @@ def _journal_session(state):
     return 1 + max((n for n in numbers if isinstance(n, int)), default=0)
 
 
-def _bank_wrote(code, out):
-    """What the reasoning-bank write did, in words, or None when it did not report success. A line the bank refuses as
-    one it already holds is kept already: that is not a failure."""
+class _Refused(Exception):
+    """The reasoning bank answered and did not take the line: the message says which record the line is too much like.
+    The line is not kept."""
+
+
+def _bank_wrote(code, out, kept):
+    """What the reasoning-bank write of the record `kept` did, in words, or None when it did not report success.
+
+    The bank refuses a line whose title is 0.75 or more like ANY active record, and names that record. The line is
+    kept already only when the record it names is this Mind's own kept line with the same words and the same entry: a
+    second copy, or a write that landed and was sent twice (guard-6981). A reaction the first copy does not carry is
+    then said not to be on it. Every other refusal raises _Refused: this write put nothing in the bank, and the
+    message names and quotes the record it collided with and says what the loop could read of it (the Mind's own line
+    in other words, its own copy that cites no entry, a record that is not one of its kept lines, or one outside the
+    newest STORE_TAIL_BYTES, which no caller of _kept_records ever sees), so the Mind can tell a lesson it already
+    holds from one that only reads like another (g-391-218, finding M4). The loop does not send a refused line past
+    the check itself (the daemon's allow_near_dup): which of two near lines is the lesson is the Mind's call, and it
+    can keep the lesson in other words. When the bank cannot be read to tell which case this is, the answer is None,
+    as for any write whose outcome is not known: "already kept" and "not kept" would each be a guess."""
     if code == 0:
         found = BANK_ID_RE.search(out)
         return f"reasoning bank {found.group(1)}" if found else "reasoning bank"
-    if code is not None and NEAR_DUPLICATE_RE.search(out):
-        found = NEAREST_ID_RE.search(out)
-        return f"reasoning bank (already kept{' as ' + found.group(1) if found else ''})"
-    return None
+    if code is None or not NEAR_DUPLICATE_RE.search(out):
+        return None
+    found, score = NEAREST_ID_RE.search(out), NEAR_SIMILARITY_RE.search(out)
+    if not found:
+        raise _Refused("the reasoning bank refused the line as a near duplicate and named no record. The line is NOT "
+                       "kept. Keep it in other words of your own, or leave it")
+    near = found.group(1)
+    scored = f"it scores {float(score.group(1)):.2f} against" if score else "it is too much like"
+    try:
+        own = {i: " ".join(line.split()) for _, line, _, i in _kept_records()}
+        named = [r for r in _tail(Path(WORLD_DIR) / "reasoning-bank.jsonl", STORE_TAIL_BYTES)
+                 if r.get("id") == near]
+    except Exception:
+        return None
+    record = named[-1] if named else {}
+    if near in own:
+        if own[near] == kept["title"] and record.get(KEPT_ENTRY_FIELD) == kept.get(KEPT_ENTRY_FIELD):
+            if kept.get(KEPT_REACTION_FIELD) in (None, record.get(KEPT_REACTION_FIELD)):
+                return f"reasoning bank (already kept as {near})"
+            return f"reasoning bank (already kept as {near}, without this reaction: a kept line is never changed)"
+        what = f'your kept line {near} ("{own[near][:REFUSED_QUOTE_CHARS]}")'
+        if kept.get(KEPT_ENTRY_FIELD) and not record.get(KEPT_ENTRY_FIELD):
+            raise _Refused(f"the reasoning bank did not take the line: {scored} {what}, which cites no body-log entry "
+                           "and so can never be kept for good. The measured line is NOT kept: to keep it, say it in "
+                           "other words of your own with the same --body-entry")
+    else:
+        try:
+            said = " ".join(json.loads(NEAR_EXISTING_RE.search(out).group(1)).split())[:REFUSED_QUOTE_CHARS]
+        except (AttributeError, ValueError):
+            said = ""
+        quote = f' ("{said}")' if said else ""
+        whose = ("which is not one of your kept lines" if named else
+                 "which is outside the part of the bank the loop reads, so it is never handed back to you")
+        what = f"{near}{quote}, {whose}"
+    raise _Refused(f"the reasoning bank did not take the line: {scored} {what}. The line is NOT kept. If it says "
+                   "something that record does not, keep it in other words of your own; if that record already says "
+                   "it, leave it")
 
 
 def _journal_wrote(code, out):
@@ -2053,8 +2421,8 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     journal (journal-append.sh, the writer of the day's page, its index and a host's view of it), then one diary line.
     The two writes are independent, so one that fails does not stop the other. One JSON line and an exit code:
 
-      0 kept               {"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}; a line the
-                           bank already holds reads "reasoning bank (already kept as rb-N)"
+      0 kept               {"recorded": "learn", "wrote": "reasoning bank rb-N, journal", "diary": true}; the Mind's
+                           own line sent a second time reads "reasoning bank (already kept as rb-N)"
       3 nothing sent       {"recorded": false, "state": "not-sent", "detail"}: no line, or neither write could start
       4 diary line missing {"recorded": "learn", "state": "diary-missing", "wrote", "diary": false, "detail"}
       5 outcome unknown    {"recorded": false, "state": "unknown", "wrote", "detail"}: a write did not report success,
@@ -2064,6 +2432,10 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
                            measured the act it is about (body_entry) nor that it is not about an act (not_an_act), a
                            reaction is cited without the act it is a reaction to, or the entry cited is not a goal entry
                            of the Mind's own; nothing is written
+      7 refused            {"recorded": false, "state": "refused", "wrote", "detail"}: the bank answered and did not
+                           take the line, which is 0.75 or more like a record that is not this line. `detail` names
+                           and quotes that record; `wrote` names the journal when that half landed. The line is
+                           not kept, and no diary line says it is
 
     A line about an act cites the body-log goal entry that measured it (g-391-71): the entry is read as record() reads
     one, must be a goal entry with origin mind, and its `<logId>:<seq>` is kept at the end of the line and in the
@@ -2074,10 +2446,18 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     A reaction (g-391-181) is the member's answer to the act the line is about. It arrives as the envelope's id and is
     kept beside the entry citation, never in place of it and never as words: a reaction alone proves nothing, a quoted
     reaction is not the Mind's own words, and neither the whisper nor the player's name can be checked from an id, so
-    they stay with the skill's rule and the convention. A later reaction replaces the kept line, and the kept line
-    stays in the Mind's own stores (.claude/skills/character-loop.md, "Keep it light").
+    they stay with the skill's rule and the convention. The kept line stays in the Mind's own stores
+    (.claude/skills/character-loop/SKILL.md, "Keep it light").
 
-    As with record(), a caller never runs it again for the same line."""
+    NOTHING REPLACES a kept line. The one bank writer is reasoning-bank-add.sh, and it refuses a line whose title is
+    0.75 or more similar to ANY active record, not only to the Mind's own copy. _bank_wrote reads that refusal against
+    the record it names: the Mind's own copy of this line is "already kept", and any other record is exit 7, the line
+    not kept and the Mind told which record it collided with (g-391-218, finding M4; until then every such refusal
+    read "already kept", and a measured line that followed an unmeasured copy of the same words was never stored).
+
+    A caller runs it again for the same line only when the bank half is not confirmed kept, which `detail` says
+    (LEARN_ONCE_MORE, finding M11): after `not-sent`, or `unknown` with no reasoning bank in `wrote`. After `refused`
+    it may keep the lesson in other words."""
     line = " ".join(line.encode("utf-8", "replace").decode("utf-8").split())
     if not line:
         return emit({"recorded": False, "state": "not-sent",
@@ -2147,9 +2527,10 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     if session:
         entry += ("--session", session)
     window = dict(os.environ, RT_CURL_TIMEOUT=str(RECORD_CURL_TIMEOUT_S))
-    wrote, missed, sent = [], [], False
+    wrote, missed, sent, refused = [], [], False, None
     for half, script, args, text, read in (
-            ("reasoning-bank", "reasoning-bank-add.sh", (), json.dumps(kept), _bank_wrote),
+            ("reasoning-bank", "reasoning-bank-add.sh", (), json.dumps(kept),
+             lambda code, out: _bank_wrote(code, out, kept)),
             ("journal", "journal-append.sh", entry, None, _journal_wrote)):
         try:
             code, out = _run(bash_cmd(SCRIPTS / script, *args), WRITE_TIMEOUT_S, text=text, env=window)
@@ -2157,7 +2538,11 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
             missed.append(f"the {half} write could not be started: {type(exc).__name__}: {exc}")
             continue
         sent = True
-        what = read(code, out)
+        try:
+            what = read(code, out)
+        except _Refused as exc:  # the bank answered: the line is not in it. The journal half is still written
+            refused = str(exc)
+            continue
         if what:
             wrote.append(what)
         else:
@@ -2167,10 +2552,15 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
     if session and "journal" in wrote and state.get("journal_session") != session:
         _save_learn_state({**state, "journal_session": session})
     said, detail = ", ".join(wrote), "; ".join(missed)
+    if refused:
+        return emit({"recorded": False, "state": "refused", "wrote": said, "detail": "; ".join([refused, *missed])},
+                    rc=RC_REFUSED)
+    again = "" if any(w.startswith("reasoning bank") for w in wrote) else f". {LEARN_ONCE_MORE}"
     if missed and not sent:
-        return emit({"recorded": False, "state": "not-sent", "detail": detail}, rc=RC_NOT_SENT)
+        return emit({"recorded": False, "state": "not-sent", "detail": f"{detail}{again}"}, rc=RC_NOT_SENT)
     if missed:
-        return emit({"recorded": False, "state": "unknown", "wrote": said, "detail": detail}, rc=RC_UNKNOWN)
+        return emit({"recorded": False, "state": "unknown", "wrote": said, "detail": f"{detail}{again}"},
+                    rc=RC_UNKNOWN)
     landed, why = _diary({"entry_type": "decision", "content": f"{LEARN_DIARY_PREFIX}({said}): {line}"})
     if not landed:
         return emit({"recorded": "learn", "state": "diary-missing", "wrote": said, "diary": False,
@@ -2203,7 +2593,7 @@ def main(argv=None):
     pro = sub.add_parser("promote")
     pro.add_argument("ids", nargs="+", metavar="rb-N", help="kept lines to keep for good")
     rcl = sub.add_parser("recall")
-    rcl.add_argument("words", nargs="+", metavar="word", help="words of your own to look up in what you kept")
+    rcl.add_argument("words", nargs="+", metavar="word", help="words of your own to look up in what you kept and know")
     args = parser.parse_args(argv)
     if args.cmd == "record" and args.body_entry is not None and args.outcome != "done":
         parser.error("--body-entry goes with done only")

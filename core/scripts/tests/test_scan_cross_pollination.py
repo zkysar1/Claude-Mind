@@ -18,8 +18,9 @@ import pytest
 CORE_SCRIPTS = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = CORE_SCRIPTS.parent.parent
 SCRIPT = CORE_SCRIPTS / "scan-cross-pollination.py"
-SKILL = (PROJECT_ROOT / ".claude" / "skills"
-         / "aspirations-strategic-scan" / "SKILL.md")
+# The S4b body moved with the other world-scoped phases into the by-hand fallback
+# file that the skill's Step 0.5 reads when the fleet snapshot fails.
+SKILL = PROJECT_ROOT / "core" / "config" / "strategic-scan-world-fallback.md"
 
 
 def _load():
@@ -116,13 +117,12 @@ def test_skill_no_longer_uses_the_recency_sample_for_s4b():
     comes back for S4b, the 100%-admit defect is back with it."""
     text = SKILL.read_text(encoding="utf-8")
     s4b = text[text.index("# S4b: Cross-pollination"):]
-    s4b = s4b[:s4b.index("## Phase S4.5")]
     assert "--recent" not in s4b
     assert "times_helpful" not in s4b
 
 
 def test_rationale_file_is_present_for_the_pointer_in_the_skill():
-    """The SKILL.md carries a `Rationale (...): <path>` pointer instead of the
+    """The S4b body carries a `Rationale (...): <path>` pointer instead of the
     measurement narrative; a dangling pointer loses the whole justification."""
     text = SKILL.read_text(encoding="utf-8")
     m = re.search(r"# Rationale \([^)]*\): (core/config/rationale/\S+\.md)", text)

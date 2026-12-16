@@ -25,6 +25,9 @@ bash core/scripts/promotion-preflight.sh --source <incoming_repo> --target <repo
   **target-ahead** (differing) framework file. For EACH: back-port it UP to the
   source (or explicitly discard with sign-off) **before** the overwrite. Never
   promote past an exit-2 without resolving it.
+- **Exit 3** — refused: `--source` or `--target` is not the top of a git work
+  tree, so nothing was measured (g-360-10). `--allow-non-git` compares plain
+  directories anyway, and the figures are then unverified.
 
 ## Gate scope and exclusions
 

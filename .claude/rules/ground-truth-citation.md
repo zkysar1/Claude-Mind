@@ -66,5 +66,7 @@ these rules are the guarantee.
 
 - `core/config/conventions/ground-truth-citation.md` — mechanism, the incident,
   gate policy, file map (`load-conventions.sh ground-truth-citation`)
+- `core/config/conventions/claim-kinds.md` — what KIND a claim is and the
+  evidence its kind obliges; this rule says where it came from (g-395-06)
 - `.claude/rules/verify-before-assuming.md` — the sibling positive-claim classes
 - g-357-42 (the close-time half), g-357-43 (the provenance ledger this reads)

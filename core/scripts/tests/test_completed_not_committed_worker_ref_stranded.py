@@ -35,6 +35,7 @@ EXCLUDED, named rather than implied:
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -191,7 +192,7 @@ def test_detector_names_worker_ref_commits_off_landing(repo):
     14:58Z were goal commits on refs/workers/** off origin/main; the fixture
     reproduces that shape with real refs, and the detector must name them."""
     work, shas = repo
-    entries, content_free, unreadable, _quiet, _drain = (
+    entries, content_free, unreadable, _quiet, _drain, _carry = (
         cnc.build_worker_ref_stranded(
             [work], {str(work): "origin/main"}, GOALS,
             cnc.dt.datetime(2026, 12, 9, 15, 0, 0), 24.0))
@@ -209,7 +210,7 @@ def test_landed_commit_stays_quiet(repo):
     appears in the landing..<ref> range, so it cannot be reported — a landed
     commit stays quiet."""
     work, shas = repo
-    entries, _, _, _, _ = cnc.build_worker_ref_stranded(
+    entries, _, _, _, _, _ = cnc.build_worker_ref_stranded(
         [work], {str(work): "origin/main"}, GOALS,
         cnc.dt.datetime(2026, 12, 9, 15, 0, 0), 24.0)
     assert all(e["sha"] != shas["landed"] for e in entries)
@@ -221,11 +222,11 @@ def test_fresh_commit_inside_ceiling_stays_quiet(repo):
     not named. Lowering the ceiling below the commit's age names it: the
     ceiling is STATED, not implicit (outcome 1)."""
     work, shas = repo
-    quiet, _, _, _, _ = cnc.build_worker_ref_stranded(
+    quiet, _, _, _, _, _ = cnc.build_worker_ref_stranded(
         [work], {str(work): "origin/main"}, GOALS,
         cnc.dt.datetime(2026, 12, 9, 15, 0, 0), 24.0)
     assert all(e["goal_id"] != "g-391-46" for e in quiet)
-    loud, _, _, _, _ = cnc.build_worker_ref_stranded(
+    loud, _, _, _, _, _ = cnc.build_worker_ref_stranded(
         [work], {str(work): "origin/main"}, GOALS,
         cnc.dt.datetime(2026, 12, 9, 15, 0, 0), 0.5)
     assert any(e["goal_id"] == "g-391-46" for e in loud)
@@ -452,7 +453,7 @@ def test_detector_replays_1458_state_with_default_settings(tmp_path):
     cnc._resolve_drain_time = lambda gid, ga, rec: monkey_drain
     cnc._read_carrier_consumer_goal = lambda: "g-306-284"
     try:
-        entries, content_free, unreadable, quiet, drain_at = (
+        entries, content_free, unreadable, quiet, drain_at, _carry = (
             cnc.build_worker_ref_stranded(
                 [work], {str(work): "origin/main"}, DRAIN_GOALS, now, 24.0))
     finally:
@@ -496,3 +497,178 @@ def test_mutation_arm_removed_rows_disappear_and_return():
         f"quiet reasons: {quiet_off}"
     assert all("no drain" not in q["reason"] for q in quiet_off), \
         f"quiet reasons read unmeasured as no-drain: {quiet_off}"
+
+
+# ── : the CARRY arm ───────────────────────────────────────────────
+# The two readers that disagreed: worker-ref-consume.sh --check excludes a
+# tip under a live CARRY hold (worker_ref_carries.py, state=held), while the
+# sweep's tier-3 lane named the same commits anyway and stamped the drain's
+# pull_signal. A held tip is a DELIBERATE placement decision — the sweep must
+# not name it, and the report must say WHY the lane stayed quiet for it.
+# Every state except `held` is NOT held and falls through to the detector.
+
+def _carry_ledger(tmp_path):
+    path = tmp_path / "worker-ref-carries.jsonl"
+    return str(path)
+
+
+def _hold_records(tip_sha, ref=REF, disposition="carry",
+                  expires_at="2026-12-09T23:00:00", owner_goal="g-306-722"):
+    return [{
+        "ts": "2026-12-09T14:00:00", "disposition": disposition, "ref": ref,
+        "tip_sha": tip_sha, "owner_goal": owner_goal,
+        "reason": "placement hold awaiting external gate",
+        "expires_at": expires_at, "recorded_by": "fixture", "sid": "sid-0001",
+    }]
+
+
+def test_carried_tip_is_not_named_and_report_states_why(tmp_path, monkeypatch):
+    """OUTCOME 1 (held). A live hold on the ref's exact current tip: the
+    detector names NOTHING for that ref, and carry_quiet carries the hold's
+    owner/reason/expiry so the report says why the lane stayed quiet."""
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture@example.invalid")
+    _run(work, "config", "user.name", "fixture")
+    _run(work, "remote", "add", "origin", str(origin))
+    base = _commit(work, "base.txt", "chore: base", "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin", "main")
+    _run(work, "checkout", "-q", "-b", "wk", base)
+    shas = {"worker_goal": _commit(
+        work, "held.txt", "fix(g-391-49): deliberately held tip",
+        "2026-12-08T00:00:00Z")}
+    _run(work, "push", "-q", "origin",
+         "wk:refs/workers/fixture-agent/sid-0001")
+    _run(work, "checkout", "-q", "main")
+    cnc._fetch_origin([work])
+    ledger = _carry_ledger(tmp_path)
+    monkeypatch.setenv("WORKER_REF_CARRY_LEDGER", ledger)
+    with open(ledger, "w") as f:
+        for rec in _hold_records(shas["worker_goal"]):
+            f.write(json.dumps(rec) + "\n")
+    now = cnc.dt.datetime(2026, 12, 9, 15, 0, 0)
+    entries, _cf, unreadable, _quiet, _drain, carry_quiet = (
+        cnc.build_worker_ref_stranded(
+            [work], {str(work): "origin/main"}, GOALS, now, 24.0))
+    assert unreadable == []
+    assert entries == [], f"held tip was named anyway: {entries}"
+    assert len(carry_quiet) == 1
+    cq = carry_quiet[0]
+    assert cq["ref"] == REF
+    assert cq["tip"] == shas["worker_goal"]
+    assert cq["owner_goal"] == "g-306-722"
+    assert cq["expires_at"] == "2026-12-09T23:00:00"
+    assert "placement hold" in cq["reason"]
+
+
+def test_carried_state_matrix_voided_lapsed_released_none(tmp_path,
+                                                           monkeypatch):
+    """OUTCOME 2 (the state matrix). Only `held` suppresses. voided (the ref
+    moved — the hold is on a different tip), lapsed (TTL passed), released
+    (an explicit release is the latest record) and none (no record) all fall
+    through: the detector names the commit as before."""
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture@example.invalid")
+    _run(work, "config", "user.name", "fixture")
+    _run(work, "remote", "add", "origin", str(origin))
+    base = _commit(work, "base.txt", "chore: base", "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin", "main")
+    _run(work, "checkout", "-q", "-b", "wk", base)
+    tip = _commit(work, "held.txt", "fix(g-391-49): matrix tip",
+                  "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin",
+         "wk:refs/workers/fixture-agent/sid-0001")
+    _run(work, "checkout", "-q", "main")
+    cnc._fetch_origin([work])
+    ledger = _carry_ledger(tmp_path)
+    monkeypatch.setenv("WORKER_REF_CARRY_LEDGER", ledger)
+    now = cnc.dt.datetime(2026, 12, 9, 15, 0, 0)
+
+    def run_with(records):
+        with open(ledger, "w") as f:
+            for rec in records:
+                f.write(json.dumps(rec) + "\n")
+        entries, _cf, unreadable, _quiet, _drain, carry_quiet = (
+            cnc.build_worker_ref_stranded(
+                [work], {str(work): "origin/main"}, GOALS, now, 24.0))
+        return entries, carry_quiet
+
+    # held: suppressed (the control — proves the matrix discriminates)
+    entries, carry_quiet = run_with(_hold_records(tip))
+    assert entries == [] and len(carry_quiet) == 1
+    # voided: the hold is on a DIFFERENT tip (the ref moved) — not held
+    entries, carry_quiet = run_with(_hold_records("b" * 40))
+    assert any(e["goal_id"] == "g-391-49" for e in entries), \
+        f"voided hold suppressed the ref: {entries}"
+    assert carry_quiet == []
+    # lapsed: TTL passed before `now` — not held
+    entries, carry_quiet = run_with(
+        _hold_records(tip, expires_at="2026-12-09T14:30:00"))
+    assert any(e["goal_id"] == "g-391-49" for e in entries), \
+        f"lapsed hold suppressed the ref: {entries}"
+    assert carry_quiet == []
+    # released: an explicit release is the latest record — not held
+    entries, carry_quiet = run_with(
+        _hold_records(tip) + [{
+            "ts": "2026-12-09T14:40:00", "disposition": "release",
+            "ref": REF, "reason": "placement finished",
+            "recorded_by": "fixture", "sid": "sid-0001"}])
+    assert any(e["goal_id"] == "g-391-49" for e in entries), \
+        f"release did not clear the hold: {entries}"
+    assert carry_quiet == []
+    # none: no record at all — not held
+    entries, carry_quiet = run_with([])
+    assert any(e["goal_id"] == "g-391-49" for e in entries)
+    assert carry_quiet == []
+
+
+def test_unreadable_carries_ledger_fails_open_toward_detector(tmp_path,
+                                                               monkeypatch):
+    """OUTCOME 3 (fail-open). A ledger that exists but cannot be read is NOT
+    an empty ledger: nothing is treated as held (every ref falls through to
+    the detector) and the blindness is stated on stderr, never silent."""
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    _run(work, "config", "user.email", "fixture@example.invalid")
+    _run(work, "config", "user.name", "fixture")
+    _run(work, "remote", "add", "origin", str(origin))
+    base = _commit(work, "base.txt", "chore: base", "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin", "main")
+    _run(work, "checkout", "-q", "-b", "wk", base)
+    tip = _commit(work, "held.txt", "fix(g-391-49): fail-open tip",
+                  "2026-12-08T00:00:00Z")
+    _run(work, "push", "-q", "origin",
+         "wk:refs/workers/fixture-agent/sid-0001")
+    _run(work, "checkout", "-q", "main")
+    cnc._fetch_origin([work])
+    # A DIRECTORY where the ledger file should be: read_text raises OSError.
+    ledger_dir = tmp_path / "worker-ref-carries.jsonl"
+    ledger_dir.mkdir()
+    monkeypatch.setenv("WORKER_REF_CARRY_LEDGER", str(ledger_dir))
+    now = cnc.dt.datetime(2026, 12, 9, 15, 0, 0)
+    entries, _cf, unreadable, _quiet, _drain, carry_quiet = (
+        cnc.build_worker_ref_stranded(
+            [work], {str(work): "origin/main"}, GOALS, now, 24.0))
+    assert unreadable == []
+    assert carry_quiet == [], "unreadable ledger must hold NOTHING"
+    assert any(e["goal_id"] == "g-391-49" and e["sha"] == tip
+               for e in entries), f"fail-open lost the finding: {entries}"
+
+
+def test_carries_ledger_reader_missing_is_empty_readably(tmp_path,
+                                                          monkeypatch):
+    """The missing-ledger state: a box that never recorded a hold has no
+    ledger file. That reads as ([], True) — empty, not unreadable — so the
+    detector behaves exactly as before the ledger existed."""
+    monkeypatch.setenv("WORKER_REF_CARRY_LEDGER",
+                       str(tmp_path / "no-such-ledger.jsonl"))
+    records, readable = cnc._read_carries_ledger()
+    assert readable is True
+    assert records == []

@@ -17,13 +17,15 @@ THE CONTRACT PINNED HERE:
      stderr when it could not check (its own faults included) or set a peer's file aside. The
      claim time is naive UTC whatever the box's TZ. It logs a firing for a refusal and for a
      check that could not run, never for a pass (one firing append can cost seconds).
-  3. do_verify asks that question whenever a worker's close is about to skip the status write's
-     gate on an auto reason (a completed deep close, or a drained close, which tells the check
-     --drain so the closer's own writes are a peer's), and refuses on rc 3, unless a co-resident
-     Body holds the tree lock (allowed, and the override reason says so). It keeps the reason on
-     rc 0, and on any other rc after a WARN. A reducer, a recurring goal, a routine or
-     non-completed undrained close and a caller's own override never run it.
+  3. do_verify asks that question whenever a worker's completed close is about to skip the
+     status write's gate on an override: an auto reason (a deep close, or a drained close, which
+     tells the check --drain so the closer's own writes are a peer's) or the closer's own text,
+     which it passes on (g-306-718). It refuses on rc 3, unless a co-resident Body holds the
+     tree lock (allowed, and an auto reason says so). It keeps the override on rc 0, and on any
+     other rc after a WARN. A reducer, a recurring goal, a non-completed close and a routine
+     close with no override never run it.
   4. With --drain the gate counts the claim's sessions alone, as the domain-suite gate does.
+  5. --override sets aside the files it names and no others.
 
 HOW THESE TESTS RUN THE REAL CODE. The gate tests build throwaway git repos and run the real
 function and the real CLI. The wiring tests extract the real auto-override block from do_verify at
@@ -354,6 +356,26 @@ def test_worker_own_fails_open_when_no_claim_time_can_be_read(tmp_path):
     assert p.returncode == 0 and "fail-open" in _err(p), p.stderr
 
 
+def test_an_override_sets_aside_the_files_it_names_and_no_others(tmp_path):
+    """The  shape (2026-12-15): the text named two leftovers of earlier units, and the
+    waiver also passed the files holding the unit's own fix, which were never committed."""
+    repo = _repo(tmp_path)
+    leftovers = ["core/scripts/precheck-x.sh", "core/scripts/tests/test_x.py"]
+    fix = ["core/scripts/recorder.sh", "mind_api/src/endpoints/hook_x.py"]
+    for rel in leftovers + fix:
+        _write(repo, rel, "x = 1\n")
+    since = ("--since", _iso(time.time() - 600), "--sid", ME)
+    text = "precheck-x.sh and test_x.py are untracked files of earlier goals, not part of this one"
+    p = _uwg(repo, *since, "--override", text)
+    err = _err(p)
+    assert p.returncode == 3, err
+    assert sorted(ln.strip() for ln in err.splitlines() if ln.startswith("  ")) == sorted(fix), err
+    assert "named by the override" in err and "covers only the files it names" in err, err
+    # The control: a text that names every file passes, and says what it set aside.
+    p = _uwg(repo, *since, "--override", text + "; " + ", ".join(fix) + " are a peer's")
+    assert p.returncode == 0 and "4 file(s)" in _err(p), _err(p)
+
+
 def _load_cli():
     spec = importlib.util.spec_from_file_location("_uwg_cli_under_test", UWG)
     mod = importlib.util.module_from_spec(spec)
@@ -540,13 +562,29 @@ def test_only_the_checks_own_refusal_code_refuses_and_a_fault_warns(tmp_path, co
     ({"role": ""}, "auto: iteration-commit.sh scheduled in state-update"),
     ({"role": "", "drain": "1"}, "auto: drained close"),
     ({"recurring": "true"}, WORKER_REASON),
-    ({"ov_unc": "a partner's files, named"}, ""),
+    ({"role": "", "ov_unc": "a partner's files, named"}, ""),
     ({"outcome": "routine"}, ""),
     ({"status": "blocked"}, ""),
+    ({"status": "blocked", "ov_unc": "a partner's files, named"}, ""),
 ])
-def test_the_check_runs_only_when_a_workers_close_skips_the_gate_on_an_auto_reason(tmp_path, kw, reason):
+def test_the_check_runs_only_when_a_workers_completed_close_skips_the_gate(tmp_path, kw, reason):
     rc, auto, named, rows, _ = _run_block(tmp_path, uwg=3, **kw)
     assert (rc, named, rows) == (0, "", []) and auto.startswith(reason) and (reason or auto == "")
+
+
+@pytest.mark.parametrize("outcome", ["deep", "routine"])
+def test_a_workers_own_override_is_checked_and_the_check_is_told_its_text(tmp_path, outcome):
+    """: a typed reason is no way around the check. It is passed on, and it is never
+    rewritten, so the status write and its audit row carry what the closer wrote."""
+    text = "core/scripts/a.py is an earlier leftover"
+    rc, auto, named, rows, _ = _run_block(tmp_path, ov_unc=text, outcome=outcome, uwg=0)
+    assert (rc, auto, named) == (0, "", "")
+    assert [r["argv"] for r in rows] == [["--goal-id", "g-999-01", "--source", "world", "--worker-own",
+                                          "--override", text]]
+    rc, auto, named, _, err = _run_block(tmp_path, ov_unc=text, outcome=outcome, uwg=3)
+    assert (rc, auto, named) == (1, None, "uncommitted-work-gate") and "REFUSED" in err
+    rc, auto, named, _, _ = _run_block(tmp_path, ov_unc=text, outcome=outcome, uwg=3, tl=1)
+    assert (rc, auto, named) == (0, "", "")
 
 
 @pytest.mark.parametrize("outcome", ["deep", "routine"])

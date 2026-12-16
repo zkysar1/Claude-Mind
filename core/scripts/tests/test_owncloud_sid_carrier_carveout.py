@@ -354,6 +354,12 @@ class _FakeSelf:
         # here so this test can reach the layer it is about.
         return None
 
+    def _assert_script_parses(self, path, body):
+        # The publish-time bash -n gate () sits between the tripwire and
+        # the consult and judges only a *.sh under world/scripts; this test is about
+        # the consult, so the gate is neutralised the same way.
+        return None
+
     def _s3_key(self, path):
         raise _ReachedPut(str(path))
 

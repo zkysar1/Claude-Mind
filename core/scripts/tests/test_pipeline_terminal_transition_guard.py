@@ -427,5 +427,66 @@ def test_update_field_refusal_names_the_correction_route_in_a_shape_that_RUNS(tm
     assert "--field" not in body, "must not resurrect the refused flag form"
 
 
+# --------------------------------------------------------------------------
+# The THIRD write path: whole-record update (mind-code-findings 2026-12-10).
+# update() writes the body in place of the stored record, so a body carrying
+# `stage: active` walked a resolved record back to a live stage — the same
+# launder  closed on update_field — and a later move to resolved then
+# overwrote the recorded outcome. update() must consult the same predicate.
+# A resend with the stage UNCHANGED stays legal: that is the rb-2239 whole-
+# record repair (test_update_unchanged_roundtrip_with_stamp_succeeds resends a
+# resolved record as resolved), not a transition.
+# --------------------------------------------------------------------------
+
+def _update(world: Path, rid: str, body: dict):
+    return pipeline_write.update(FakeCtx(
+        world, {"id": rid}, body=json.dumps(body).encode()))
+
+
+def test_update_cannot_launder_resolved_BACK_to_active(tmp_path):
+    rid = "2026-07-01_up-launder"
+    world = _seed(tmp_path, [_rec(rid, "resolved", outcome="CONFIRMED",
+                                  outcome_date="2026-07-02")])
+    before = json.dumps(_live(world, rid), sort_keys=True)
+
+    resp = _update(world, rid, _rec(rid, "active", outcome="CONFIRMED",
+                                    outcome_date="2026-07-02"))
+
+    assert resp.status == 400, getattr(resp, "body", resp)
+    assert "invalid_stage_transition" in resp.body.decode(), resp.body
+    after = json.dumps(_live(world, rid), sort_keys=True)
+    assert after == before, "the verdict must survive the refused update"
+
+
+def test_update_backward_from_archived_is_refused(tmp_path):
+    rid = "2026-07-01_up-backward"
+    world = _seed(tmp_path, [_rec(rid, "archived", outcome="CONFIRMED",
+                                  archived_date="2026-07-03")])
+    resp = _update(world, rid, _rec(rid, "resolved", outcome="CONFIRMED",
+                                    archived_date="2026-07-03"))
+    assert resp.status == 400, getattr(resp, "body", resp)
+    assert "invalid_stage_transition" in resp.body.decode(), resp.body
+    assert _live(world, rid)["stage"] == "archived"
+
+
+def test_update_FORWARD_stage_change_STILL_SUCCEEDS(tmp_path):
+    rid = "2026-07-01_up-forward"
+    world = _seed(tmp_path, [_rec(rid, "active")])
+    resp = _update(world, rid, _rec(rid, "resolved", outcome="CONFIRMED"))
+    assert resp.status == 200, getattr(resp, "body", resp)
+    assert _live(world, rid)["stage"] == "resolved"
+
+
+def test_update_resend_of_a_resolved_record_at_the_SAME_stage_STILL_SUCCEEDS(tmp_path):
+    """rb-2239 repair: a whole-record resend that leaves `stage` unchanged is
+    not a transition, so the re-resolve refusal must not reach it."""
+    rid = "2026-07-01_up-repair"
+    world = _seed(tmp_path, [_rec(rid, "resolved", outcome="CONFIRMED")])
+    resp = _update(world, rid, _rec(rid, "resolved", outcome="CONFIRMED",
+                                    rationale="repaired by test"))
+    assert resp.status == 200, getattr(resp, "body", resp)
+    assert _live(world, rid)["rationale"] == "repaired by test"
+
+
 if __name__ == "__main__":
     sys.exit(__import__("pytest").main([__file__, "-q"]))

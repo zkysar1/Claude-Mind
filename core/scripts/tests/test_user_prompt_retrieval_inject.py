@@ -13,10 +13,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from _runtime_bash import bash_cmd  # noqa: E402  guard-580: never bare "bash"
+import _proc_tree  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "user-prompt-retrieval-inject.sh"
 
@@ -299,24 +301,57 @@ def test_dedup_never_exits_2(tmp_path):
 
 
 def test_latency_budget_is_bounded_in_source():
-    """Outcome 2's untested half.
+    """SOURCE PIN of the budget and of the call shape that enforces it.
 
-    SOURCE PIN, AND WEAKER THAN A TIMING ASSERTION — labelled so rather than
-    reported as if it measured anything. It pins the declared ceiling, not
-    observed latency; a real timing test would need a deliberately-slow
-    daemon and would be flaky on a loaded box. Measured on cc-08 2026-09-03,
-    this script's exact invocation ran 957/1037/1575 ms, so 5s is ~3.2x the
-    observed max while capping user-visible dead air.
+    Band 30-60 s (g-378-18788). The floor is the measurement: on one fleet box every
+    one of 40 `retrieval-failed` firings was a /v1/retrieve the daemon answered
+    200 in 5.0-23.8 s, and one cold Windows concept-index rebuild alone took
+    24.4 s, so a budget back under 30 s re-creates those failures. The ceiling
+    keeps the dead air before the model starts bounded.
 
-    The regression this blocks is the one that was live until 2026-09-03:
-    the ceiling silently sitting at 18s, where a pathological retrieval
-    stalls the user's prompt for 18 seconds before the model even starts.
+    The call must go through run_with_tree_kill: a bare subprocess.run bounds
+    nothing on Windows (guard-4375), which is how the old 5 s budget turned into
+    the settings-grant kill the owner saw ("timed out after 25s").
     """
     src = SCRIPT.read_text(encoding="utf-8")
     m = re.search(r"^RETRIEVE_TIMEOUT_S\s*=\s*(\d+)", src, re.M)
     assert m, "the latency budget must be a named constant, not an inline literal"
-    assert 2 <= int(m.group(1)) <= 8, "budget outside the measured-safe band"
-    assert "timeout=RETRIEVE_TIMEOUT_S" in src, "the constant must be the one in force"
+    assert 30 <= int(m.group(1)) <= 60, "budget outside the measured-safe band"
+    assert "timeout=budget_s" in src, "the budget must be the timeout in force"
+    assert re.search(r"run_with_tree_kill\(\s*subprocess\.run,", src), \
+        "the retrieval must run through run_with_tree_kill (guard-4375)"
+    assert not re.search(r"subprocess\.run\(", src), \
+        "a bare subprocess.run call does not bound the retrieval on Windows"
+
+
+def _hook_grants(doc):
+    """Every `timeout` on a hook entry whose command runs this script, at any depth."""
+    if isinstance(doc, dict):
+        if SCRIPT.name in str(doc.get("command", "")) and "timeout" in doc:
+            yield doc["timeout"]
+        for v in doc.values():
+            yield from _hook_grants(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from _hook_grants(v)
+
+
+def test_settings_timeout_covers_the_budget():
+    """ORDERING PIN (). Claude Code kills the hook at its settings grant
+    and discards everything it printed. The grant must cover the stdin bound, the
+    retrieval budget, the Windows reap grace and ~15 s of startup (bash, python,
+    imports), or the notice the hook prints for a slow retrieval never arrives.
+    Both copies are pinned: settings-hooks-required.json is the floor
+    deployment_migrate.py raises downstream settings to."""
+    src = SCRIPT.read_text(encoding="utf-8")
+    budget = int(re.search(r"^RETRIEVE_TIMEOUT_S\s*=\s*(\d+)", src, re.M).group(1))
+    stdin_bound = int(re.search(r"hook_stdin_read stdin_payload (\d+)", src).group(1))
+    need = stdin_bound + budget + _proc_tree._REAP_GRACE_S + 15
+    root = Path(__file__).resolve().parents[3]
+    for rel in (".claude/settings.json", "core/config/settings-hooks-required.json"):
+        grants = list(_hook_grants(json.loads((root / rel).read_text(encoding="utf-8"))))
+        assert len(grants) == 1, "%s: expected one grant for the hook, found %r" % (rel, grants)
+        assert grants[0] >= need, "%s grants %s s; the hook needs %s s" % (rel, grants[0], need)
 
 
 # --- fire log () ---------------------------------------------------
@@ -385,3 +420,74 @@ def test_fire_log_fault_never_changes_the_injection(tmp_path):
     r = _run_env("fire-sid-0004", env)
     assert r.returncode == 0
     assert "system/alpha" in _ctx(r)
+
+
+# --- slow and failed retrievals () ---------------------------------
+#
+# These run the REAL retrieval call against a stand-in for retrieve.sh
+# (MIND_PROMPT_HOOK_RETRIEVE_SCRIPT) with a short budget
+# (MIND_PROMPT_HOOK_RETRIEVE_TIMEOUT_S, which can only shorten it).
+
+def _slow_retrieval_env(tmp_path, sid, script_body, budget="2"):
+    env = _assistant_tree(tmp_path, sid)
+    env.pop("MIND_PROMPT_HOOK_FAKE_RETRIEVAL", None)   # the real call, not the seam
+    fake = tmp_path / "fake-retrieve.sh"
+    fake.write_text("#!/usr/bin/env bash\n" + script_body, encoding="utf-8")
+    env["MIND_PROMPT_HOOK_RETRIEVE_SCRIPT"] = str(fake)
+    env["MIND_PROMPT_HOOK_RETRIEVE_TIMEOUT_S"] = budget
+    return env
+
+
+def test_a_slow_retrieval_ends_at_the_budget_and_injects_a_notice(tmp_path):
+    """The budget holds, and a retrieval that runs out of time is NOT silent: the
+    model is told it has no Tier-1 context and how to get it. The stand-in sleeps
+    past the budget and leaves a grandchild holding the pipes, the shape that made
+    subprocess.run overrun its timeout on Windows (guard-4375)."""
+    sid = "slow-sid-0001"
+    env = _slow_retrieval_env(tmp_path, sid, "sleep 15 &\nsleep 15\n")
+    t0 = time.monotonic()
+    r = _run_env(sid, env)
+    took = time.monotonic() - t0
+    assert r.returncode == 0
+    assert took < 10, "the 2 s budget did not bound the retrieval (%.1f s)" % took
+    ctx = _ctx(r)
+    assert ctx.startswith("[auto-retrieval pre-pass] DID NOT COMPLETE"), ctx
+    assert "(timeout after " in ctx and "retrieve.sh --category" in ctx, ctx
+    (rec,) = _fire_records(tmp_path)
+    assert (rec["outcome"], rec["fail"]) == ("retrieval-failed", "timeout")
+    assert 1500 <= rec["elapsed_ms"] < 10000, rec
+    assert rec["bytes_injected"] == len(ctx.encode("utf-8"))
+
+
+def test_the_retrieval_never_spawns_the_daemon_and_bounds_its_client(tmp_path):
+    """RT_NO_AUTOSPAWN=1: on Windows a daemon started inside the job that a timeout
+    terminates would die with it. RT_CURL_TIMEOUT follows the budget, so a curl
+    orphaned by a POSIX timeout ends with it. The seam only SHORTENS the budget:
+    999 is clamped to RETRIEVE_TIMEOUT_S."""
+    src = SCRIPT.read_text(encoding="utf-8")
+    budget = int(re.search(r"^RETRIEVE_TIMEOUT_S\s*=\s*(\d+)", src, re.M).group(1))
+    seen = tmp_path / "seen-env.txt"
+    canned = tmp_path / "canned.json"
+    canned.write_text(FAKE, encoding="utf-8")
+    body = ("echo \"$RT_NO_AUTOSPAWN|$RT_CURL_TIMEOUT|$MIND_RETRIEVAL_AUTO\" > '%s'\n"
+            "cat '%s'\n" % (seen.as_posix(), canned.as_posix()))
+    for asked, want in (("7", "1|7|1"), ("999", "1|%d|1" % budget)):
+        sid = "env-sid-%s" % asked
+        ctx = _ctx(_run_env(sid, _slow_retrieval_env(tmp_path, sid, body, budget=asked)))
+        assert seen.read_text(encoding="utf-8").strip() == want
+        assert "system/alpha" in ctx          # the stand-in's JSON was injected
+    recs = _fire_records(tmp_path)
+    assert [x["outcome"] for x in recs] == ["index", "index"]
+    assert all(isinstance(x["elapsed_ms"], int) for x in recs), recs
+
+
+def test_unusable_retrieval_output_is_named_in_the_notice(tmp_path):
+    """A retrieval that ends without usable JSON says why, instead of going silent."""
+    cases = (("bad-sid-0001", "echo 'no json here'\nexit 7\n", "rc=7"),
+             ("bad-sid-0002", "exit 0\n", "empty output"),
+             ("bad-sid-0003", "echo 'not json'\n", "unparseable output"))
+    for sid, body, why in cases:
+        ctx = _ctx(_run_env(sid, _slow_retrieval_env(tmp_path, sid, body, budget="10")))
+        assert ctx.startswith("[auto-retrieval pre-pass] DID NOT COMPLETE"), ctx
+        assert "(%s after " % why in ctx, ctx
+    assert [x["fail"] for x in _fire_records(tmp_path)] == [c[2] for c in cases]

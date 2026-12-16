@@ -16,7 +16,8 @@ Four things are pinned, each against its control (guard-1082):
      world is skipped) would drop that row and silently fail the gate OPEN for every own write.
   4. Goal attribution (g-115-14319), the last section: one worker session runs many units, so a
      window opened before the current claim holds that session's rows for OTHER units. The log's
-     own goal stamp cannot say which (on a worker it is the reducer's in-flight goal, or nothing),
+     own goal stamp cannot say which (until g-378-18813 a worker's rows carried the reducer's
+     in-flight goal, or nothing, and rows written before a box ran that fix keep it),
      so the gate reads the session's claim breadcrumbs from the execution diary and drops a row
      made before this claim only when that timeline puts it on another goal; every other row stays.
 
@@ -140,7 +141,7 @@ def test_own_writes_matches_any_of_the_units_sessions(monkeypatch, tmp_path):
     assert mine == {"a.py", "b.py"}
 
 
-@pytest.mark.parametrize("case", ["no-sids", "no-log", "log-is-none", "world-outside-root"])
+@pytest.mark.parametrize("case", ["no-sids", "no-log", "log-is-none", "world-outside-root-unproven"])
 def test_own_writes_answers_none_with_a_reason_when_the_log_cannot_speak(monkeypatch, tmp_path, case):
     # Skipping the suite needs POSITIVE evidence. Each blind spot the function can see must keep the wide trigger.
     g = _gate(monkeypatch, tmp_path)
@@ -151,7 +152,10 @@ def test_own_writes_answers_none_with_a_reason_when_the_log_cannot_speak(monkeyp
         "no-sids": ("sids", set(), "no session id"),
         "no-log": ("ledger", tmp_path / "missing.jsonl", "no edit log"),
         "log-is-none": ("ledger", None, "no edit log"),
-        "world-outside-root": ("project_root", tmp_path / "elsewhere", "outside the project root"),
+        # : the outside-root case is no longer a permanent blind spot — the recorders log a
+        # world-script row with an absolute `file` and "world_script":true, so the gate CAN attribute. But the
+        # narrowed answer needs a capability proof (a rec:2 row); with none, the wide trigger stands.
+        "world-outside-root-unproven": ("project_root", tmp_path / "elsewhere", "no rec:2 row"),
     }[case]
     args[expect[0]] = expect[1]
     (tmp_path / "elsewhere").mkdir(exist_ok=True)
@@ -181,6 +185,70 @@ def test_own_writes_control_the_same_inputs_attribute_when_nothing_is_blind(monk
     ledger = _ledger(tmp_path / "ledger.jsonl", [_row("pkg/config.py", SID, SINCE_EPOCH + 30)])
     mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, root)
     assert mine == {"pkg/config.py"} and why == ""
+
+
+# ─── 1b. the outside-root branch: attribution + capability proof () ──
+
+def _outside_scripts(tmp_path: Path) -> tuple[Path, Path]:
+    """(project root, scripts dir) with the world OUTSIDE the root — the shape own_writes' outside branch handles.
+
+    The root must NOT contain the scripts dir: own_writes computes in-root prefixes with
+    scripts_dir.relative_to(root), and only a root that does not contain scripts takes the outside branch.
+    """
+    root = tmp_path / "project-root"
+    root.mkdir()
+    scripts = tmp_path / "outside-world" / "scripts"
+    (scripts / "tests").mkdir(parents=True)
+    return root, scripts
+
+
+def test_outside_root_attributes_a_world_script_row_once_the_recorder_is_proven(monkeypatch, tmp_path):
+    # A world outside the project root, one world-script row for this unit (absolute `file`), and a neutral
+    # rec:2 row that proves the session ran under a recorder that logs world scripts -> the branch answers
+    # the narrowed set, not None.
+    g = _gate(monkeypatch, tmp_path)
+    root, scripts = _outside_scripts(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", [
+        {**_row("tests/written.py", SID, SINCE_EPOCH + 40), "file": str(scripts / "tests" / "written.py"), "world_script": True, "rec": 2},
+        {**_row("pkg/neutral.py", SID, SINCE_EPOCH + 30), "rec": 2},   # a neutral rec:2 row proves the recorder is new
+    ])
+    mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, root)
+    assert why == "" and mine == {"tests/written.py"}
+
+
+def test_outside_root_neutral_row_proves_the_recorder_without_being_a_world_script(monkeypatch, tmp_path):
+    # The capability proof is a NEUTRAL row, not a world-script one: a session that edited a framework file
+    # under the new recorder proved it would have logged any world-script write too.
+    g = _gate(monkeypatch, tmp_path)
+    root, scripts = _outside_scripts(tmp_path)
+    neutral = {**_row("pkg/neutral.py", SID, SINCE_EPOCH + 30), "rec": 2}   # the proof, no world_script
+    ledger = _ledger(tmp_path / "ledger.jsonl", [neutral])
+    mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, root)
+    assert why == "" and mine == set()
+
+
+def test_outside_root_without_a_proof_keeps_the_wide_trigger(monkeypatch, tmp_path):
+    # The control: same world-script row but NO rec:2 row anywhere -> a pre-change recorder's log reads as
+    # "wrote nothing" unless the proof says otherwise, so the wide trigger stands (None).
+    g = _gate(monkeypatch, tmp_path)
+    root, scripts = _outside_scripts(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", [
+        {**_row("tests/written.py", SID, SINCE_EPOCH + 40), "file": str(scripts / "tests" / "written.py"), "world_script": True},
+    ])
+    mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, root)
+    assert mine is None and "no rec:2 row" in why
+
+
+def test_outside_root_proof_must_be_the_units_own_session(monkeypatch, tmp_path):
+    # A rec:2 row from a session OUTSIDE this unit's sids proves nothing about this unit's recorder.
+    g = _gate(monkeypatch, tmp_path)
+    root, scripts = _outside_scripts(tmp_path)
+    ledger = _ledger(tmp_path / "ledger.jsonl", [
+        {**_row("tests/written.py", SID, SINCE_EPOCH + 40), "file": str(scripts / "tests" / "written.py"), "world_script": True},
+        {**_row("pkg/neutral.py", SID_PEER, SINCE_EPOCH + 30), "rec": 2},   # peer's proof does not speak for this unit
+    ])
+    mine, why = g.own_writes(scripts, SINCE, {SID}, ledger, root)
+    assert mine is None and "no rec:2 row" in why
 
 
 def test_own_writes_tolerates_garbage_rows_and_still_counts_the_good_one(monkeypatch, tmp_path):
@@ -305,7 +373,7 @@ def test_a_write_from_before_the_claim_is_not_this_units_even_when_the_file_is_n
     assert rc == 0 and doc["decision"] == "noop" and not marker.exists()
 
 
-@pytest.mark.parametrize("blind", ["no-session-id", "no-log", "world-outside-root"])
+@pytest.mark.parametrize("blind", ["no-session-id", "no-log", "world-outside-root-unproven"])
 def test_every_blind_spot_the_gate_can_see_keeps_the_wide_trigger_and_says_why(monkeypatch, tmp_path, capsys, blind):
     marker = tmp_path / "ran.marker"
     if blind == "no-session-id":
@@ -317,7 +385,7 @@ def test_every_blind_spot_the_gate_can_see_keeps_the_wide_trigger_and_says_why(m
     ledger = _ledger(tmp_path / "ledger.jsonl", [_row("tests/test_peer.py", SID_PEER, time.time())])  # peers only
     if blind == "no-log":
         ledger = tmp_path / "missing.jsonl"
-    if blind == "world-outside-root":
+    if blind == "world-outside-root-unproven":
         root = tmp_path / "elsewhere"
         root.mkdir()
     rc, doc, err = _evaluate(g, world, root, ledger, capsys)
@@ -379,9 +447,10 @@ def _recorder_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def _record_write(repo: Path, target: Path, sid: str) -> subprocess.CompletedProcess:
+def _record_write(repo: Path, target: Path, sid: str, **extra_env: str) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items() if not k.startswith(_FRAMEWORK_ENV_PREFIXES) and k != "PROJECT_ROOT"}
     env["MIND_AGENT"] = "alpha"
+    env.update(extra_env)
     # The path as bash spells it: Git Bash mounts the Windows temp dir at /tmp, so the C:/ form of a
     # sandbox under it never matches the /tmp/... root the recorder resolves.
     seen = subprocess.run([BASH, "-c", 'cd "$1" && pwd', "_", target.parent.as_posix()],
@@ -417,28 +486,44 @@ def test_the_real_recorder_records_a_world_script_write_and_the_gate_attributes_
     assert other == set()
 
 
-def test_the_real_recorder_records_nothing_for_a_world_outside_the_root_and_the_gate_knows_it(monkeypatch, tmp_path):
-    # The documented blind spot (rb-12528 precondition b, other half): a world outside the project root is
-    # dropped by the recorder, so an empty answer would mean "nothing recorded". The gate must answer None.
+def test_the_real_recorder_records_a_world_script_write_when_the_world_sits_outside_the_root(monkeypatch, tmp_path):
+    # : a world outside the project root used to be dropped by the recorder, so the gate could not
+    # attribute it. The recorder now logs a world-script write as a row with an ABSOLUTE `file` and
+    # "world_script":true + "rec":2, and the gate matches it. The control pair (one unit wrote a script, one
+    # wrote none) is the fixture tests further down.
     g = _gate(monkeypatch, tmp_path)
     repo = _recorder_repo(tmp_path)
     outside = tmp_path / "outside-world" / "scripts"
-    outside.mkdir(parents=True)
-    target = outside / "written.py"
-    target.write_text("x = 1\n", encoding="utf-8")
+    (outside / "tests").mkdir(parents=True)
+    target = outside / "tests" / "written_by_the_unit.py"
+    target.write_text("def test_x():\n    assert True\n", encoding="utf-8")
 
-    r = _record_write(repo, target, SID)
+    # The fixture repo's local-paths.conf is empty, so _paths.sh would resolve WORLD_DIR to the LIVE conf and
+    # the write would fall into the recorder's in-root world branch (dropped). Point MIND_WORLD (the env
+    # _paths.sh reads — NOT bare WORLD_DIR, which it re-derives) at the fixture world, so the out-of-root path
+    # is what gets tested.
+    r = _record_write(repo, target, SID, MIND_WORLD=str(tmp_path / "outside-world"))
     assert r.returncode == 0, r.stderr
     ledger = repo / "agents" / "alpha" / "session" / "uncommitted-edits.jsonl"
-    assert not ledger.exists() or ledger.read_text(encoding="utf-8").strip() == ""
+    rows = [json.loads(ln) for ln in ledger.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(rows) == 1, rows
+    assert rows[0]["file"] == str(target), rows          # the ABSOLUTE path, not a project-root-relative one
+    assert rows[0]["world_script"] is True, rows
+    assert rows[0]["rec"] == 2, rows
+    assert rows[0]["sid"] == SID, rows
+
     mine, why = g.own_writes(outside, datetime.now() - timedelta(hours=1), {SID}, ledger, repo)
-    assert mine is None
-    assert "outside the project root" in why or "no edit log" in why
+    assert why == "" and mine == {"tests/written_by_the_unit.py"}
+    # Control: a foreign session has no proof of its own (the rec:2 row belongs to SID), so its query keeps the
+    # wide trigger — it cannot read this log as "wrote nothing" for a world it never wrote.
+    other, _why = g.own_writes(outside, datetime.now() - timedelta(hours=1), {SID_PEER}, ledger, repo)
+    assert other is None and "no rec:2 row" in _why
 
 
 # ─── 4. goal attribution: one session, many units () ────────────
-# The edit log's own goal_id cannot attribute a worker's writes: the recorder stamps the reducer's in-flight goal, or
-# nothing (measured: the stamp agreed with the session's claim record for 0 of 372 stamped rows). So the gate reads the
+# The edit log's own goal_id cannot attribute a worker's writes: until  (2026-12-15) the recorder stamped the
+# reducer's in-flight goal, or nothing (measured: the stamp agreed with the session's claim record for 0 of 372 stamped
+# rows), and rows written before a box ran that fix keep that stamp. So the gate reads the
 # session's CLAIM record, the breadcrumb aspirations-claim.sh leaves in the execution diary at every claim, and drops
 # a row only on that positive evidence. The rows below are unstamped, like nearly all of a worker's.
 
@@ -554,8 +639,9 @@ def test_the_goal_stamp_on_a_row_rescues_it_only_when_it_names_the_closing_goal(
 
 
 def test_a_stamp_naming_another_goal_drops_nothing_by_itself(monkeypatch, tmp_path):
-    # Worker stamps are the reducer's in-flight goal (0 of 372 agreed with the claim record on a fleet box), so a stamp
-    # may not exclude a row. Only the claim record may, and where it says the row was the goal's own, it wins.
+    # Worker stamps named the reducer's in-flight goal until  (0 of 372 agreed with the claim record on a
+    # fleet box), and those rows remain, so a stamp may not exclude a row. Only the claim record may, and where it says
+    # the row was the goal's own, it wins.
     g = _gate(monkeypatch, tmp_path)
     root, _world, scripts = _tree(tmp_path)
     ledger = _ledger(tmp_path / "ledger.jsonl", [

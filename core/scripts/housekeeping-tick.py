@@ -66,9 +66,11 @@ LANES
      set that key to 0 to turn the archiver off. Gated by TWO stamps: that
      per-binding one (primary) and a MACHINE stamp in core/logs/, because the
      archive's effect is per machine (g-374-79).
-  F  this machine's stale-process report: the scanner's `report`
-     subcommand, never `scan --auto-kill`. REPORT-ONLY, it kills nothing, so
-     it is NOT gated by `shadow`. Gated by the MACHINE stamp alone at
+  F  this machine's stale-process report, and one reap: the scanner's
+     `reap-orphans` subcommand, never `scan --auto-kill`. It stops only console
+     helpers that nothing live uses (owner approval 2026-12-15) and has its own
+     switch, stale_reap_confident_orphans; with that off it runs `report` and
+     kills nothing. NOT gated by `shadow`. Gated by the MACHINE stamp alone at
      stale_scan_interval_hours (default 6; 0 turns it off), because a process
      table belongs to the box. Its consumer is `--stale-notice`, which
      sessionstart-orchestrator prints when the box's latest report lists
@@ -92,13 +94,25 @@ LANES
   S  session scratch for EVERY agent on this machine (`session-scratch-sweep.py
      --all-agents --apply`; user directives 2026-11-09 "one temp home" and
      2026-12-12 "no scratch files left behind"). Entries in temp/scratch/<SID>/
-     and in the two retired homes, untouched for 7 days, move to a graveyard and
+     and in the two retired homes, untouched for 14 days (a read counts as a
+     touch, a .pin-<name> file keeps one: g-378-18312), move to a graveyard and
      are deleted 7 days later; cited ones are copied into a box-local archive
      first, which is deleted after 30 days. It deletes and is NOT gated by
      `shadow`: it has its own switch, the MACHINE stamp at
      scratch_sweep_interval_hours (default 12; 0 turns it off), because shadow
      ships true on every box, and a lane gated by it never applied on 27 of the
-     32 machines probed (the docstring on run_lane_s says why that is safe).
+     32 machines probed (the docstring on run_lane_s says why that is safe). Lane X's scratch-retire-* tombs are
+     deleted by the same sweep after scratch_retire_tomb_keep_days (default 0: left alone, guard-1301).
+  X  temp/scratch-archive-* folders of EVERY agent on this machine, past the
+     retention age (`scratch-archive-retire.py --apply --older-than-days
+     <scratch_archive_retire_age_days>`, default 30; g-378-18297, owner
+     directive 2026-12-12 "no scratch files left behind unswept"). Each folder
+     older than the age moves into the scratch graveyard behind a tombstone
+     receipt OUTSIDE temp/, cited or unverifiable ones refused (fail closed);
+     younger ones are refused-young and retried on a later run. It is a
+     move-aside, never a hard delete, and is NOT gated by `shadow` (lane S's
+     reason); the MACHINE stamp at scratch_archive_retire_interval_hours
+     (default 24; 0 turns it off) is its only switch.
   T  throwaway agent dirs that tests left under the agents root (g-115-9955): a
      dir there with no self.md whose name marks a test throwaway (a leading "_",
      the convention every live creator follows, or a legacy name), untouched for
@@ -178,6 +192,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 # NOT dead, despite no call site since  routed Lane B's base to
@@ -229,6 +244,7 @@ LANE_D_TIMEOUT = int(os.environ.get("HK_LANE_D_TIMEOUT") or 1800)
 LANE_E_TIMEOUT = int(os.environ.get("HK_LANE_E_TIMEOUT") or 120)
 # The scanner's report ran 50.8 s over 283 processes on a Windows box (2026-11-05).
 LANE_F_TIMEOUT = int(os.environ.get("HK_LANE_F_TIMEOUT") or 300)
+LANE_F_LOCK_NAME = "stale-scan.lock"
 LANE_G_TIMEOUT = int(os.environ.get("HK_LANE_G_TIMEOUT") or 600)
 # Lane S reads the whole citation corpus and walks every scratch root on the box; the
 # sweep itself starts no new entry after LANE_S_TIMEOUT - 300 s (its --time-budget-s).
@@ -241,10 +257,15 @@ LANE_O_LOCK_NAME = "temp-archive.lock"
 # item after LANE_R_TIMEOUT - 300 s (its --time-budget-s), or up to 120 s later when its census ran long.
 LANE_R_TIMEOUT = int(os.environ.get("HK_LANE_R_TIMEOUT") or 1800)
 LANE_W_TIMEOUT = int(os.environ.get("HK_LANE_W_TIMEOUT") or 600)
+# Lane X reads the citation corpus once per agent (scratch-archive-retire.py); each
+# agent's archives are small relative to the sweep's, so the timeout stays moderate.
+LANE_X_TIMEOUT = int(os.environ.get("HK_LANE_X_TIMEOUT") or 900)
 # Lane S's lock, beside the machine stamps: one sweep of a machine at a time.
 LANE_S_LOCK_NAME = "scratch-sweep.lock"
 # Lane R's lock, beside it: one temp archive run of a machine at a time.
 LANE_R_LOCK_NAME = "temp-stale-archive.lock"
+# Lane X's lock, beside it: one scratch-archive retirement run of a machine at a time.
+LANE_X_LOCK_NAME = "scratch-archive-retire.lock"
 # The MACHINE-scoped last-fire stamps of lanes D, F, G, R and S (); see
 # _machine_state_path.
 MACHINE_STATE_NAME = "housekeeping-tick-machine-state.json"
@@ -279,17 +300,33 @@ DEFAULTS = {
     # Lane F. This machine's stale-process report, once per window per BOX.
     # 0 disables, the same off-switch shape lanes D and E use.
     "stale_scan_interval_hours": 6,
+    # Lane F's one reap: console helpers a dead parent left, on a console no live
+    # process uses, stopped gracefully after a second reading of the process table
+    # (owner approval 2026-12-15). It has THIS switch, not `shadow`, as lane S has
+    # its own. False: the lane reports and stops nothing.
+    "stale_reap_confident_orphans": True,
     # Lane G. This machine's machine-local stores, once per window per BOX.
     # 0 disables, the same off-switch shape lanes D, E and F use.
     "local_store_sweep_interval_hours": 24,
     # Lane S. This machine's session scratch, every agent on it, once per window per BOX. It moves
-    # entries idle for 7 days aside, and it has THIS switch, not `shadow` (owner directive
+    # entries idle for 14 days aside, and it has THIS switch, not `shadow` (owner directive
     # 2026-12-12). 0 disables, the same off-switch shape lanes D-G and W use.
     "scratch_sweep_interval_hours": 12,
     # Lane R. This machine's stale temp items of agents whose main session runs on another machine,
     # once per window per BOX: moved into a box-local archive, never deleted ().
     # 0 disables, the same off-switch shape lanes D-G and S use.
     "temp_stale_archive_interval_hours": 24,
+    # Lane X. This machine's temp/scratch-archive-* folders of EVERY agent, once per window per BOX:
+    # those older than scratch_archive_retire_age_days move into the graveyard behind a tombstone
+    # receipt (, owner directive 2026-12-12). 0 disables, the same off-switch shape
+    # lanes D-G, S and R use.
+    "scratch_archive_retire_interval_hours": 24,
+    "scratch_archive_retire_age_days": 30,
+    # Lane S. A scratch-retire-* tomb (lane X's) is deleted from the graveyard this many days after the time in its
+    # name, by the sweep that deletes scratch-sweep-* runs (passed as --retire-tomb-days). 0 leaves tombs alone: it
+    # ships OFF because the deletion lands with a restore positive control still owed on a real tomb (guard-1301,
+    # ).
+    "scratch_retire_tomb_keep_days": 0,
     # Lane W. Working-memory temps this many minutes old or older, in the bound agent's dirs, are
     # archived and removed on every executed tick. 0 disables, the same off-switch shape lanes D-G use.
     "wm_temp_sweep_age_minutes": 120,
@@ -756,6 +793,42 @@ def run_lane_b(shadow: bool, cfg: dict, scratch_root: Path | None = None,
 
 # ── Lane C: recursive temp census (report-only) ─────────────────────────────
 
+def _is_junction(entry: os.DirEntry) -> bool:
+    """A Windows directory junction: a link, which Python reports as a plain
+    folder, so that os.walk goes into its target (guard-7887). Never true on a
+    system whose stat result has no reparse tag."""
+    tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", None)
+    return tag is not None and tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _tree_census(d: Path) -> tuple[int, int]:
+    """(file_count, total_bytes) under d, for a REPORT. On Windows the listing
+    of a folder already holds every entry's size; _tree_stats asks the system
+    about each file and folder again, at 8 to 10 times the processor time
+    (measured over 10,355 files, 2026-12-15: a tick held one core for 8 to 47
+    minutes on a box with 2.8 million temp files). A listing can lag behind a
+    file that is still being written, so a lane that deletes uses _tree_stats.
+    A folder that is a link or a junction is neither entered nor counted."""
+    files = total = 0
+    stack = [str(d)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                for e in it:
+                    try:
+                        if not e.is_dir():
+                            size = e.stat().st_size
+                            files += 1
+                            total += size
+                        elif not (e.is_symlink() or _is_junction(e)):
+                            stack.append(e.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return files, total
+
+
 def run_lane_c(agents_root_fn=None) -> list[dict]:
     rows: list[dict] = []
     ar = agents_root_fn if agents_root_fn is not None else agents_root
@@ -766,7 +839,7 @@ def run_lane_c(agents_root_fn=None) -> list[dict]:
             tdir = adir / "temp"
             if not tdir.is_dir():
                 continue
-            files, nbytes, _ = _tree_stats(tdir)
+            files, nbytes = _tree_census(tdir)
             try:
                 depth1 = sum(1 for c in tdir.iterdir() if c.is_file())
                 subdirs = sum(1 for c in tdir.iterdir() if c.is_dir())
@@ -1228,7 +1301,7 @@ def run_lane_f(cfg: dict, state_path: Path | None = None,
                scan_cmd: list[str] | None = None,
                report_path: Path | None = None,
                now: _dt.datetime | None = None) -> dict:
-    """This machine's stale-process report. REPORT-ONLY: never kills, never raises.
+    """This machine's stale-process report, and its one reap. Never raises.
 
     WHY IT LIVES HERE (owner, 2026-11-05: recurring work belongs in the
     framework, not in an OS scheduler on one machine). The scanner's other
@@ -1238,12 +1311,16 @@ def run_lane_f(cfg: dict, state_path: Path | None = None,
     sessions was never scanned at all. This tick already runs on every box, at
     session start and at iteration close.
 
-    REPORT-ONLY is the line this lane must not cross. It runs the scanner's
-    `report` subcommand, which appends one record and kills nothing. Reaping
-    stays with `scan --auto-kill` under its own caps, or with a person on the
-    box (guard-725). NOT gated by `shadow`: shadow arms deleters and this lane
-    deletes nothing (lanes D and E, same reasoning). Off-switch:
-    stale_scan_interval_hours set to 0.
+    ONE REAP, and no other (owner approval 2026-12-15, after five by-hand reaps
+    of the class on a box where no autonomous runner lives, so nothing reaped).
+    With stale_reap_confident_orphans on, the lane runs the scanner's
+    `reap-orphans`: the report, then a graceful stop of console helpers whose
+    parent is gone and whose console no live process uses, each read again on a
+    second process table first. Every other label stays with `scan --auto-kill`
+    under its own caps, or with a person on the box (guard-725). With the switch
+    off or absent the lane runs `report`, which kills nothing. NOT gated by
+    `shadow`: the reap has its own switch, as lane S has. Off-switch for the
+    whole lane: stale_scan_interval_hours set to 0.
 
     ONE STAMP, at the effect's scope. A process table belongs to the machine,
     so the gate is the MACHINE stamp alone; a per-binding gate would scan one
@@ -1274,54 +1351,77 @@ def run_lane_f(cfg: dict, state_path: Path | None = None,
         return {"verdict": "skipped-under-pytest"}
     if scan_cmd is None:
         from _runtime_bash import bash_cmd                  # guard-580
-        scan_cmd = bash_cmd(str(SCRIPT_DIR / "stale-jobs-scan.sh"), "report")
+        scan_cmd = bash_cmd(str(SCRIPT_DIR / "stale-jobs-scan.sh"),
+                            "reap-orphans" if cfg.get("stale_reap_confident_orphans") is True
+                            else "report")
     rp = report_path or (SCRIPT_DIR.parent / "logs" / STALE_REPORT_NAME)
+    # One scan of a machine at a time, as lanes S, R, X and O hold: two sessions
+    # that start together would both send stops, and the second would log stops
+    # it did not make. The lock is held through the stamp.
+    lock = msp.parent / LANE_F_LOCK_NAME
     try:
-        before = rp.stat().st_size
-    except OSError:
-        before = 0
+        holder = _take_lane_s_lock(lock, LANE_F_TIMEOUT)
+    except OSError as exc:
+        return {"verdict": "lock-error", "error": str(exc)[:200]}
+    if holder is not None:
+        return {"verdict": "running", "scope": "machine", **holder}
     try:
-        proc = subprocess.run(scan_cmd, capture_output=True, text=True,
-                              timeout=LANE_F_TIMEOUT, cwd=str(PROJECT_ROOT))
-    except subprocess.TimeoutExpired:
-        return {"verdict": "timeout", "timeout_s": LANE_F_TIMEOUT}
-    except Exception as exc:
-        return {"verdict": "spawn-error", "error": str(exc)[:200]}
-    try:
-        grew = rp.stat().st_size > before
-    except OSError:
-        grew = False
-    recs = _tail_records(rp, 1) if grew else []
-    if not recs:
-        return {"verdict": "no-new-record", "rc": proc.returncode,
-                "stderr": (proc.stderr or "").strip()[-400:]}
-    entry = recs[-1]
-    cands = [c for c in (entry.get("candidates") or []) if isinstance(c, dict)]
-    count = entry.get("candidate_count")
-    if not isinstance(count, int):
-        count = len(cands)
-    out = {
-        "verdict": "candidates" if count else "ok",
-        "rc": proc.returncode,
-        "report_ts": entry.get("timestamp"),
-        "total_processes_scanned": entry.get("total_processes_scanned"),
-        "do_not_kill_size": entry.get("do_not_kill_size"),
-        "candidate_count": count,
-        "candidates": [
-            dict({k: c.get(k) for k in ("tier", "type", "pid", "elapsed_hours",
-                                         "threshold_hours")},
-                 cmdline=str(c.get("cmdline") or "")[:120])
-            for c in cands[:10]],
-    }
-    # Same re-read idiom as lane D's machine stamp: save_state swallows a failed
-    # write, so read it back and say so rather than retry silently every tick.
-    stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
-    fresh = load_state(msp)
-    fresh["last_stale_scan"] = stamp
-    save_state(msp, fresh)
-    if load_state(msp).get("last_stale_scan") != stamp:
-        out["machine_stamp"] = "unwritten"
-    return out
+        if load_state(msp).get("last_stale_scan") != last:
+            # Another run stamped between this run's gate and its lock.
+            return {"verdict": "not-due", "scope": "machine", "interval_hours": interval}
+        try:
+            before = rp.stat().st_size
+        except OSError:
+            before = 0
+        try:
+            proc = subprocess.run(scan_cmd, capture_output=True, text=True,
+                                  timeout=LANE_F_TIMEOUT, cwd=str(PROJECT_ROOT))
+        except subprocess.TimeoutExpired:
+            return {"verdict": "timeout", "timeout_s": LANE_F_TIMEOUT}
+        except Exception as exc:
+            return {"verdict": "spawn-error", "error": str(exc)[:200]}
+        try:
+            grew = rp.stat().st_size > before
+        except OSError:
+            grew = False
+        recs = _tail_records(rp, 1) if grew else []
+        if not recs:
+            return {"verdict": "no-new-record", "rc": proc.returncode,
+                    "stderr": (proc.stderr or "").strip()[-400:]}
+        entry = recs[-1]
+        cands = [c for c in (entry.get("candidates") or []) if isinstance(c, dict)]
+        count = entry.get("candidate_count")
+        if not isinstance(count, int):
+            count = len(cands)
+        out = {
+            "verdict": "candidates" if count else "ok",
+            "rc": proc.returncode,
+            "report_ts": entry.get("timestamp"),
+            "total_processes_scanned": entry.get("total_processes_scanned"),
+            "do_not_kill_size": entry.get("do_not_kill_size"),
+            "candidate_count": count,
+            "candidates": [
+                dict({k: c.get(k) for k in ("tier", "type", "pid", "elapsed_hours",
+                                             "threshold_hours")},
+                     cmdline=str(c.get("cmdline") or "")[:120])
+                for c in cands[:10]],
+        }
+        if isinstance(entry.get("reaped"), int):
+            out["reaped"] = entry["reaped"]
+        # Same re-read idiom as lane D's machine stamp: save_state swallows a failed
+        # write, so read it back and say so rather than retry silently every tick.
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+        fresh = load_state(msp)
+        fresh["last_stale_scan"] = stamp
+        save_state(msp, fresh)
+        if load_state(msp).get("last_stale_scan") != stamp:
+            out["machine_stamp"] = "unwritten"
+        return out
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
 
 
 def stale_notice(report_path: Path | None = None,
@@ -1353,9 +1453,10 @@ def stale_notice(report_path: Path | None = None,
             f"({entry.get('timestamp')}) listed {count} stale candidate(s): "
             f"{', '.join(kinds) or 'unlabelled'}. Review: "
             f"bash core/scripts/stale-jobs-scan.sh report. "
-            f"Stop none without the user's go-ahead; the scan-stale-jobs "
-            f"skill's capped --auto-kill is the only unattended path, and only "
-            f"this repo's own orphans are ever reaped (guard-725).")
+            f"Stop none without the user's go-ahead. Unattended, two reaps "
+            f"exist and no other: the scan-stale-jobs skill's capped "
+            f"--auto-kill of this repo's own orphans (guard-725), and this "
+            f"pass's stop of console helpers that nothing live uses.")
 
 
 def _lane_g_unmeasured(verdict: str, **detail) -> dict:
@@ -1543,6 +1644,9 @@ def run_lane_s(cfg: dict, state_path: Path | None = None,
         sweep_cmd = [sys.executable, str(SCRIPT_DIR / "session-scratch-sweep.py"),
                      "--all-agents", "--apply", "--format", "json",
                      "--time-budget-s", str(max(60, LANE_S_TIMEOUT - 300))]
+        keep = float(cfg.get("scratch_retire_tomb_keep_days") or 0)
+        if keep > 0:                            # lane X's tombs: deleted only once this is armed (guard-1301)
+            sweep_cmd += ["--retire-tomb-days", str(keep)]
     lock = msp.parent / LANE_S_LOCK_NAME
     try:
         holder = _take_lane_s_lock(lock, LANE_S_TIMEOUT)
@@ -1719,6 +1823,133 @@ def run_lane_r(cfg: dict, state_path: Path | None = None,
     return out
 
 
+def run_lane_x(cfg: dict, state_path: Path | None = None,
+               retire_cmd_fn=None, now: _dt.datetime | None = None) -> dict:
+    """Retire this machine's temp/scratch-archive-* folders of every agent that are past the
+    retention age (scratch-archive-retire.py --apply, one agent at a time).
+
+    WHY. session-scratch-sweep.py writes temp/scratch-archive-<run>/ folders and nothing else
+    ever retired them (g-378-18201 landed the retiring step, g-378-18297 wires it here). The
+    owner's directive of 2026-12-12: "no scratch files left behind unswept". A folder older
+    than scratch_archive_retire_age_days (default 30) moves into
+    core/logs/scratch-graveyard/scratch-retire-<agent>-<stamp>/ behind a tombstone receipt
+    OUTSIDE temp/, verified by SHA256SUMS first, cited folders refused (fail closed). A
+    move-aside, never a hard delete.
+
+    The effect is per machine (the folders are machine-local: temp/scratch is never synced,
+    owncloud_sync.py _is_machine_local), so the lane runs on the MACHINE stamp alone, as
+    lanes F, G, R and S do. It is NOT gated by `shadow`, which holds back deleters: the
+    folders are already swept-aside archives, the move is a move-aside with a receipt, and
+    shadow ships true on every box so a gated lane never applies. Off-switch:
+    scratch_archive_retire_interval_hours set to 0.
+
+    The verdict comes from each agent's exit code and JSON (0 ok, 4 an agent had a refusal —
+    cited or young folders stay for a later run, 3 refused). A run retires what it can and
+    stamps when it measured something; a refusal-only run still stamps (the refusals are the
+    script's own verdicts, not a lane failure) unless the script could not be parsed. A run
+    that measured nothing (no agent on the box, or every agent empty) is "not-applicable"
+    and stamps. Never raises."""
+    interval = float(cfg.get("scratch_archive_retire_interval_hours") or 0)
+    if interval <= 0:
+        return {"verdict": "disabled"}
+    age_days = float(cfg.get("scratch_archive_retire_age_days") or 30)
+    now = now or _dt.datetime.now()
+    msp = _machine_state_path(state_path)
+    last = load_state(msp).get("last_scratch_archive_retire")
+    if last:
+        parsed = parse_naive_iso(str(last))
+        if parsed is not None and (now - parsed).total_seconds() < interval * 3600:
+            return {"verdict": "not-due", "scope": "machine", "last": last,
+                    "interval_hours": interval}
+    if retire_cmd_fn is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        # Same chokepoint as lanes D-G, R and S (): a test that did not ASK
+        # for this lane must never move the real archives.
+        return {"verdict": "skipped-under-pytest"}
+    agents = _lane_x_agents()
+    if not agents:
+        return {"verdict": "not-applicable", "scope": "machine",
+                "note": "no agent dirs under the agents root"}
+    per_agent: dict[str, dict] = {}
+    retired_total = refused_total = 0
+    worst_rc = 0
+    for agent in agents:
+        if retire_cmd_fn is not None:
+            cmd = retire_cmd_fn(agent, age_days)
+        else:
+            cmd = [sys.executable, str(SCRIPT_DIR / "scratch-archive-retire.py"),
+                   "--agent", agent, "--apply", "--format", "json",
+                   "--older-than-days", str(age_days)]
+        lock = msp.parent / LANE_X_LOCK_NAME
+        try:
+            holder = _take_lane_s_lock(lock, LANE_X_TIMEOUT)
+        except OSError as exc:                      # a mover that cannot show it runs alone does not run
+            return _lane_g_unmeasured("lock-error", error=str(exc)[:200])
+        if holder is not None:
+            return {"verdict": "running", "scope": "machine", **holder}
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=LANE_X_TIMEOUT, cwd=str(PROJECT_ROOT))
+        except subprocess.TimeoutExpired:
+            return _lane_g_unmeasured("timeout", timeout_s=LANE_X_TIMEOUT)
+        except Exception as exc:
+            return _lane_g_unmeasured("spawn-error", error=str(exc)[:200])
+        finally:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+        try:
+            doc = json.loads((proc.stdout or "").strip() or "{}")
+        except (json.JSONDecodeError, TypeError):
+            per_agent[agent] = {"verdict": "retire-error",
+                                "rc": proc.returncode,
+                                "stderr": (proc.stderr or "").strip()[-200:]}
+            worst_rc = max(worst_rc, 1)
+            continue
+        retired_total += int(doc.get("retired") or 0)
+        refused_total += int(doc.get("refused") or 0)
+        if proc.returncode not in (0, 4):
+            worst_rc = max(worst_rc, 1)
+        per_agent[agent] = {"rc": proc.returncode,
+                            "retired": doc.get("retired", 0),
+                            "refused": doc.get("refused", 0),
+                            "folders": [r.get("verdict") for r in (doc.get("results") or [])][:10]}
+    out = {"scope": "machine", "agents": per_agent,
+           "retired": retired_total, "refused": refused_total, "age_days": age_days}
+    if worst_rc:
+        out["verdict"] = "partial"          # an agent's folders stayed (cited or young); the next run retries
+    elif retired_total:
+        out["verdict"] = "ok"
+    else:
+        out["verdict"] = "not-applicable"   # nothing on this box was past the age this run
+    if out["verdict"] == "partial" and not retired_total:
+        out["skipped"] = "no-progress"      # refusals that never clear must reach the streak
+    if out["verdict"] in ("ok", "not-applicable") and not out.get("skipped"):
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%S")
+        fresh = load_state(msp)
+        fresh["last_scratch_archive_retire"] = stamp
+        save_state(msp, fresh)
+        if load_state(msp).get("last_scratch_archive_retire") != stamp:
+            out["machine_stamp"] = "unwritten"
+    return out
+
+
+def _lane_x_agents() -> list[str]:
+    """Agent names with a dir under the agents root, sorted. Never raises.
+    Enumeration is enumerate_agent_confs() (the repo's agent-discovery idiom,
+    _paths.py:54) narrowed to agents that actually hold a temp/ dir."""
+    try:
+        from _paths import enumerate_agent_confs
+        names = set()
+        for conf in enumerate_agent_confs():
+            agent_dir = conf.parent                  # agents/<name>/local-paths.conf
+            if (agent_dir / "temp").is_dir():
+                names.add(agent_dir.name)
+        return sorted(names)
+    except Exception:
+        return []
+
+
 # ── Lane W: working-memory temps () ──────────────────────────────
 
 def run_lane_w(cfg: dict, agent: str, sweep_cmd: list[str] | None = None) -> dict:
@@ -1893,7 +2124,8 @@ def _new_files(root: Path, cutoff: float) -> tuple[int, float, str | None]:
                 for e in it:
                     try:
                         if e.is_dir(follow_symlinks=False):
-                            stack.append(Path(e.path))
+                            if not _is_junction(e):
+                                stack.append(Path(e.path))
                         elif e.is_file(follow_symlinks=False):
                             m = e.stat(follow_symlinks=False).st_mtime
                             if m > cutoff:
@@ -2303,6 +2535,24 @@ def file_future_clock_ledger_investigate(reason: str, detail: str) -> dict:
         reason, detail)
 
 
+def _fold_detector_repeat(refusal_text: str):
+    """The duplication gate refused this filing because an open goal already carries every subject it names
+    (its detector_repeat check, g-353-13709): the finding HAS an owner, so append the occurrence note to
+    that goal and report the filing as suppressed, not failed (guard-4986). None for any other refusal."""
+    try:
+        from gates import detector_repeat as _dr
+        rep = _dr.extract_repeat(refusal_text)
+        if rep is None:
+            return None
+        ok, detail = _dr.fold(rep)
+    except Exception:  # noqa: BLE001 - a fold problem must leave the original failure shape intact
+        return None
+    out = {"filed": False, "suppressed": "detector-repeat", "survivor": rep["survivor"], "folded": ok}
+    if not ok:
+        out["fold_error"] = detail[:200]
+    return out
+
+
 def _add_goal(payload: dict) -> dict:
     try:
         from _runtime_bash import bash_cmd               # guard-580
@@ -2321,6 +2571,9 @@ def _add_goal(payload: dict) -> dict:
     except Exception as exc:
         return {"filed": False, "error": str(exc)[:200]}
     if result.returncode != 0:
+        folded = _fold_detector_repeat((result.stderr or "") + "\n" + (result.stdout or ""))
+        if folded is not None:
+            return folded
         return {"filed": False, "rc": result.returncode,
                 "stderr": (result.stderr or "").strip()[:300]}
     return {"filed": True}
@@ -2442,6 +2695,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     lane_s = run_lane_s(cfg, sweep_cmd=sweep_cmd)       # the whole machine: bound agent or not
     lane_o = run_lane_o(cfg)                            # every agent on this machine: bound or not
     lane_r = run_lane_r(cfg, archive_cmd=temp_archive_cmd)   # the whole machine too
+    lane_x = run_lane_x(cfg)                            # scratch-archive retirement, every agent
     if not agent:
         # Same reason as lane A: the sweep covers ONE agent's dirs.
         lane_w = {"verdict": "not-applicable-unbound",
@@ -2449,7 +2703,14 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
     else:
         lane_w = run_lane_w(cfg, agent)
     lane_l = run_lane_l(cfg, lane_b.get("root"))
-    lane_m = run_lane_m(cfg)
+    if not agent:
+        # Lane M reads the BOUND agent's execution diary through execution-diary.sh, which exits 1
+        # with no MIND_AGENT: an unbound tick skipped it 20 of 20 ticks as skipped=error
+        # (). Not a skip key on purpose, same as lanes A and W.
+        lane_m = {"verdict": "not-applicable-unbound",
+                  "note": "no bound agent, so no execution diary to scan"}
+    else:
+        lane_m = run_lane_m(cfg)
     verdict = lane_a.get("verdict") or "ok"
     record = {
         "ts": _dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
@@ -2468,6 +2729,7 @@ def do_run(cfg: dict, source: str, investigate_fn=None,
         "lane_s": lane_s,
         "lane_o": lane_o,
         "lane_r": lane_r,
+        "lane_x": lane_x,
         "lane_w": lane_w,
         "lane_l": lane_l,
         "lane_m": lane_m,

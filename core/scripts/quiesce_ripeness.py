@@ -407,7 +407,8 @@ def _stamp_slot(lines: List[str]) -> Optional[int]:
     return None
 
 
-def render_stamp(result: Dict[str, Any], now_iso: str, key: Optional[str] = None) -> str:
+def render_stamp(result: Dict[str, Any], now_iso: str, key: Optional[str] = None,
+                 pending: Optional[str] = None) -> str:
     """One line recording that an evaluation HAPPENED, and what it said.
 
     Written on GO **and on HOLD**. The hold case is the load-bearing one and the
@@ -420,10 +421,13 @@ def render_stamp(result: Dict[str, Any], now_iso: str, key: Optional[str] = None
 
     `key` (from `notify_decision`) rides at the end of the line as an HTML
     comment, invisible when the markdown renders, so the next run can tell a GO
-    it already reported from a new one.
+    it already reported from a new one. `pending`, in a second comment, is a GO
+    key reported but not yet acknowledged.
     """
     counts = result["counts"]
     tail = f" <!-- report-key: {key} -->" if key is not None else ""
+    if pending is not None:
+        tail += f" <!-- pending-report-key: {pending} -->"
     return (
         f"**Last evaluated: {now_iso} — {result['verdict']}** — {result['reason']}. "
         f"({counts['ready']} ready / {result['total_ready_minutes']} min, "
@@ -442,7 +446,14 @@ def render_stamp(result: Dict[str, Any], now_iso: str, key: Optional[str] = None
 # notifies only when that content changes: the verdict, the counted members, or
 # the ready rows. Content, never a time window (rb-9388): a TTL cannot tell a
 # report that was handled from one that merely waited long enough.
+#
+# A GO'S KEY COUNTS AS REPORTED ONLY ONCE THE SEND IS CONFIRMED (). The
+# sweep notifies the owner AFTER the checker runs, so stamping the key in that run
+# silenced a notification that failed or was lost: every later run said "already
+# reported" and the owner was never told. A run that reports a GO holds its key as
+# pending, and `--ack-report <key>`, run after the send is confirmed, stamps it.
 REPORT_KEY_RE = re.compile(r"<!-- report-key: (.*?) -->")
+PENDING_KEY_RE = re.compile(r"\s*<!-- pending-report-key: (.*?) -->")
 
 
 def report_key(result: Dict[str, Any]) -> str:
@@ -466,6 +477,36 @@ def previous_report_key(markdown: str) -> Optional[str]:
         return None
     m = REPORT_KEY_RE.search(lines[i + 1])
     return m.group(1) if m else None
+
+
+def pending_report_key(markdown: str) -> Optional[str]:
+    """The key the stamp line holds as reported but not yet acknowledged, or None."""
+    lines = markdown.splitlines()
+    i = _stamp_slot(lines)
+    if i is None or i + 1 >= len(lines):
+        return None
+    m = PENDING_KEY_RE.search(lines[i + 1])
+    return m.group(1) if m else None
+
+
+ACK_DONE = "acknowledged"
+ACK_ALREADY = "already acknowledged"
+ACK_NOT_PENDING = "not pending"
+
+
+def apply_ack(markdown: str, key: str) -> Tuple[str, Optional[str]]:
+    """Return (outcome, new text or None for no change). A pending key that matches
+    becomes the report key, which is what stops the next run reporting that GO again.
+    Any other key changes nothing."""
+    if pending_report_key(markdown) != key:
+        return (ACK_ALREADY if previous_report_key(markdown) == key else ACK_NOT_PENDING), None
+    lines = markdown.splitlines(keepends=True)
+    i = _stamp_slot(lines)
+    body = lines[i + 1].rstrip("\r\n")
+    end = lines[i + 1][len(body):]
+    body = REPORT_KEY_RE.sub("", PENDING_KEY_RE.sub("", body)).rstrip()
+    lines[i + 1] = f"{body} <!-- report-key: {key} -->{end}"
+    return ACK_DONE, "".join(lines)
 
 
 def notify_decision(
@@ -871,6 +912,23 @@ def stamp_convention(conv: Any, stamp: str) -> str:
     as found (guard-7127). The write is machine-local on purpose, exactly as before:
     how the stamp then reaches the shared store is the sync layer's business.
     """
+    def change(current: str) -> Tuple[str, Optional[str]]:
+        updated = apply_stamp(current, stamp)
+        if updated is None:
+            return STAMP_TARGET_NOT_FOUND, None
+        return ("unchanged" if updated == current else "written"), updated
+
+    return _rewrite_convention(conv, change)
+
+
+def acknowledge_report(conv: Any, key: str) -> str:
+    """Stamp a pending GO key as reported, the same locked way the stamp is written."""
+    return _rewrite_convention(conv, lambda current: apply_ack(current, key))
+
+
+def _rewrite_convention(conv: Any, change: Callable[[str], Tuple[str, Optional[str]]]) -> str:
+    """Re-read the convention under its lock and publish what `change` makes of it,
+    with one atomic replace. `change` returns (outcome, new text or None)."""
     path = Path(conv)
     lock = path.with_suffix(".lock")
     try:
@@ -880,17 +938,14 @@ def stamp_convention(conv: Any, stamp: str) -> str:
         acquire_lock(lock)
         try:
             current = path.read_bytes().decode("utf-8")
-            updated = apply_stamp(current, stamp)
-            if updated is None:
-                return STAMP_TARGET_NOT_FOUND
-            if updated == current:
-                return "unchanged"
-            LocalBackend().write_bytes(path, updated.encode("utf-8"))
+            outcome, updated = change(current)
+            if updated is not None and updated != current:
+                LocalBackend().write_bytes(path, updated.encode("utf-8"))
         finally:
             release_lock(lock)
     except Exception as e:  # never let a stamp failure change the verdict
         return "write failed: %s" % e
-    return "written"
+    return outcome
 
 
 def _now_iso() -> str:
@@ -905,6 +960,7 @@ def _print_report(res: Dict[str, Any], mode: str) -> None:
             print("QUIESCE WINDOW RIPE: %s" % res["reason"])
             for r in res["ready"]:
                 print("  %s %s (%s min)" % (r["qid"], r["goal_id"] or "-", r["est_minutes"]))
+            _print_ack_command(res)
         elif res["verdict"] == "GO":
             print("quiesce ripeness: GO, unchanged since the last stamp (same members and ready rows) "
                   "-- already reported, do not notify again")
@@ -915,6 +971,7 @@ def _print_report(res: Dict[str, Any], mode: str) -> None:
         if res["verdict"] == "GO":
             print("  notify      : %s" % ("yes -- new or changed since the last stamp" if res["notify"]
                                           else "no -- same members and ready rows as the last stamp, already reported"))
+            _print_ack_command(res)
         print("  ready       : %d row(s), %d min (floor %d)" % (c["ready"], res["total_ready_minutes"], res["batch_floor_minutes"]))
         print("  rows parsed : %d (tombstoned %d, not-ready %d, stale-row %d, unverifiable %d)"
               % (c["rows_parsed"], c["tombstoned"], c["not_ready"], c["stale_row"], c["unverifiable"]))
@@ -937,8 +994,14 @@ def _print_report(res: Dict[str, Any], mode: str) -> None:
             print("  master      : marker names %s -- no master excluded" % ", ".join(m["ids"]))
 
 
+def _print_ack_command(res: Dict[str, Any]) -> None:
+    if res.get("ack_command"):
+        print("  until this is run the next check reports the same GO again. After the owner "
+              "notification is confirmed sent: %s" % res["ack_command"])
+
+
 def _run(argv: List[str], query: Optional[Query], now: Optional[Callable[[], str]]) -> int:
-    mode, update, conv, script = "human", False, None, None
+    mode, update, conv, script, ack = "human", False, None, None, None
     it = iter(argv)
     for a in it:
         if a == "--json":
@@ -951,8 +1014,24 @@ def _run(argv: List[str], query: Optional[Query], now: Optional[Callable[[], str
             conv = next(it, None)
         elif a == "--query-script":
             script = next(it, None)
+        elif a == "--ack-report":
+            ack = next(it, "")
     if not conv or not Path(conv).is_file():
         print("quiesce-ripeness: convention not found: %s" % conv, file=sys.stderr)
+        return 2
+    if ack is not None:
+        if not ack:
+            print("quiesce-ripeness: --ack-report needs the key the GO report printed", file=sys.stderr)
+            return 2
+        outcome = acknowledge_report(conv, ack)
+        if outcome in (ACK_DONE, ACK_ALREADY):
+            print("quiesce ripeness: %s -- this GO is not reported again until it changes" % outcome)
+            return 0
+        if outcome == ACK_NOT_PENDING:
+            print("quiesce ripeness: nothing acknowledged -- no report is waiting on that key; "
+                  "the next check reports the current GO")
+            return 1
+        print("quiesce-ripeness: acknowledgement failed: %s" % outcome, file=sys.stderr)
         return 2
     if query is None:
         if not script:
@@ -997,8 +1076,16 @@ def _run(argv: List[str], query: Optional[Query], now: Optional[Callable[[], str
     # ---- notify: a GO is reported once, then again only when it changes --------
     prev_key = previous_report_key(md)
     notify, stamp_key = notify_decision(res, prev_key, degraded=degraded)
+    # The sweep sends the notification after this run, so a reported GO's key waits
+    # as pending until --ack-report (). A read that cannot be trusted
+    # leaves both keys as it found them.
+    pending, held = pending_report_key(md), None
+    if not degraded and res["verdict"] != "CANNOT-EVALUATE":
+        held = stamp_key if notify else None
+        pending, stamp_key = held, (prev_key if notify else stamp_key)
     res["notify"] = notify
     res["report_key"] = stamp_key
+    res["pending_report_key"] = pending
     res["previous_report_key"] = prev_key
 
     # ---- stamp: written on GO **and** HOLD --------------------------------------
@@ -1006,7 +1093,9 @@ def _run(argv: List[str], query: Optional[Query], now: Optional[Callable[[], str
     # ambiguity this wiring closed: a never-wired evaluator and a standing hold both
     # leave the file untouched, and nothing tells them apart.
     if update:
-        res["stamp"] = stamp_convention(conv, render_stamp(res, (now or _now_iso)(), stamp_key))
+        res["stamp"] = stamp_convention(conv, render_stamp(res, (now or _now_iso)(), stamp_key, pending))
+        if held and res["stamp"] in ("written", "unchanged"):
+            res["ack_command"] = "bash core/scripts/quiesce-ripeness-check.sh --ack-report '%s'" % held
 
     _print_report(res, mode)
     if mode != "json" and "stamp" in res and res["stamp"] not in ("written", "unchanged"):

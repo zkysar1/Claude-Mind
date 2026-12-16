@@ -56,3 +56,11 @@ The check that the correction is right: rule-1 enrichment quoted against the
 `rc<3` bases — the stratum neither the Step 3.6 write nor its exclusion touches
 — makes the two arms CONVERGE (+30.24pp pool / +29.02pp union, versus +31.84 /
 +29.35 against the ALL bases).
+
+## Why the caveat sits in the skill, not only in a guardrail
+
+A guardrail cannot outvote the instrument it guards. guard-2129 sits in the
+guardrail store, while Step 3 of the skill is the instrument that prints the
+rates, so the warning has to sit where the numbers are made. The sentence moved
+here from the skill (g-393-12), which keeps the pointer back to this file from
+adding bytes to the injected skill.

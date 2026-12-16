@@ -11,8 +11,18 @@ Lambda
 DynamoDB
 CloudWatch
 EFS
-boto3
 API Gateway
+# boto3 is deliberately NOT listed (2026-12-11): it is the SDK the framework's own cloud
+# storage backend is written in, so it lives in executable framework code, like S3 (also
+# not listed here). Listed, it counted a new test's import-skip line as a domain leak.
+# At seed time seed-manifest.yaml's word list W1 still rewrites it, but only inside comments
+# of core .py/.sh and mind_api .py files; markdown and other prose are not rewritten.
+# seed-purity-gate: keep-case DynamoDB
+#   The line above is read by seed-purity-gate.py alone; every other reader skips comments.
+#   That gate ignores case, so without it the gate would also count the lowercase service id
+#   the storage code hands the SDK (80 mentions in the seed, one in nearly every storage
+#   test), and each new storage test would refuse a promotion. With it, DynamoDB counts
+#   only as spelled above (2026-12-11).
 
 # Project-specific terms
 NPC

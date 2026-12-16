@@ -1464,6 +1464,49 @@ def test_dsg_probe_points_the_gate_at_its_own_throwaway_world(monkeypatch):
     assert not world.parent.exists()
 
 
+def test_dsg_probe_runs_as_no_session_so_the_closing_sessions_edit_log_cannot_decide_it(
+        tmp_path, monkeypatch):
+    """: the gate keeps only the files the CLOSING unit's sessions wrote (,
+    g-353-13742), read from the closing session's identity and its edit log. The probe's fixture
+    is nobody's write, so a probe run AS a session whose log carries a rec:2 row (the proof that
+    the recorder is new, which every productive session has) read "noop" and the row went DEAD on
+    a healthy gate; three canary runs in a row filed this goal. pytest strips the session id
+    (conftest), so every other test in this section ran the wide-trigger branch and stayed green.
+
+    Driven against a relocated copy of the real gate whose project root, and so whose edit log,
+    is this test's own, with the identity set and the log proving the recorder. The spy runs the
+    SAME fixture twice: as the row does (identity dropped), and with the identity kept. The kept
+    arm is the control: it must read the noop, or this test reaches nothing (guard-3167)."""
+    sid, agent = "dsg-probe-session-0001", "zzz-dsg-identity-agent"
+    root = tmp_path / "proj"
+    scripts = root / "core" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("domain-suite-gate.py", "_paths.py"):
+        (scripts / name).write_bytes((SCRIPTS / name).read_bytes())
+    log = root / "agents" / agent / "session" / "uncommitted-edits.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"sid": sid, "mtime": time.time(), "file": "core/scripts/x.py",
+                               "rec": 2}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(canary, "SCRIPT_DIR", scripts, raising=True)
+    monkeypatch.setenv("PYTHONPATH", str(SCRIPTS))
+    monkeypatch.setenv("MIND_AGENT", agent)
+    monkeypatch.setenv("MIND_SID", sid)
+    real, seen = canary._probe, {}
+
+    def _spy(argv, stdin_text=None, drop_env=(), extra_env=None):
+        seen["drop_env"] = tuple(drop_env)
+        seen["kept"] = real(argv, stdin_text, (), extra_env)      # the control: identity inherited
+        return real(argv, stdin_text, drop_env, extra_env)        # the row's own call
+    monkeypatch.setattr(canary, "_probe", _spy, raising=True)
+    dead, detail = _row(DSG_ROW)["assertion"]()
+    assert dead is False and "could not COLLECT" in detail, detail
+    assert {"MIND_AGENT", "MIND_SID"} <= set(seen["drop_env"]), seen["drop_env"]
+    kept = canary._domain_suite_verdict(seen["kept"][1]) or {}
+    assert kept.get("decision") == "noop", kept
+    assert "none written by this unit's sessions" in str(kept.get("reason")), kept
+
+
 def test_probe_extra_env_reaches_the_child_but_cannot_unset_the_liveness_marker():
     rc, out, _err = canary._probe(
         [sys.executable, "-c",

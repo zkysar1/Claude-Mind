@@ -57,6 +57,7 @@ from gates.residual_work import ACTIVE_STATUSES  # type: ignore  (the closing si
 from _drain_title import (  # type: ignore  ( owner-scope drain SSOT)
     _DRAIN_GOAL_TITLE_PREFIX, _DRAIN_GOAL_TITLE_INFIX, is_drain_action_title)
 import temp_decisions  # type: ignore  (the temp/ review census, 2026-10-05)
+import intake_pressure  # type: ignore  (spec §3a pressure, per-worker park path, )
 
 try:
     import yaml  # type: ignore
@@ -531,6 +532,78 @@ def cmd_pipeline_depth(args, config, compact):
 
 STARVATION_PROMOTED_BY = "starvation-failsafe"
 
+#: worker_execute.CENSUS_MAX_AGE_S: the supply-gap park gate's own freshness bound.
+#: A census older than this is not this Body's walk any more ().
+WORKER_CENSUS_MAX_AGE_S = 1800
+
+#: The ledger trigger field names the per-worker park-time firing (,
+#: contract constraint 1). It rides the promote's progress_note companion, NOT
+#: ledger_evidence: CALLER_EVIDENCE_KEYS is a closed list (promoted_by, cites),
+#: and the §5 row already records the companion as evidence.progress_note
+#: (candidate_transition.append_ledger), so metric (e) and groom.py's cap can
+#: split park-time firings from fleet-wide ones with no whitelist widening.
+WORKER_TRIGGER_PREFIX = "STARVATION worker-census"
+
+
+def _worker_census_scope(path, agent, now):
+    """(scope, None) from a worker Body's select-census.json, else (None, why).
+
+    The census is the claim path's own record of what this Body's walk kept
+    (worker_execute.write_select_census). Its kept rows, eligible + undetermined,
+    are the population that decides a park; the fleet-wide count in
+    _pipeline_depth_tiered never falls under lwm while hundreds of goals are
+    pending but reducer-only, role-released or claimed (g-378-18628).
+    """
+    if not agent:
+        return None, "--worker-census needs --agent"
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, f"census unreadable: {type(e).__name__}: {e}"
+    if not isinstance(doc, dict):
+        return None, "census is not a JSON object"
+    ts = _parse_iso(doc.get("ts"))
+    kept = [doc.get("eligible"), doc.get("undetermined")]
+    if ts is None or any(isinstance(k, bool) or not isinstance(k, int) for k in kept):
+        return None, "census lacks ts or integer eligible/undetermined"
+    # The census ts is stamped naive UTC (write_select_census); _parse_iso
+    # normalises an offset spelling to naive UTC, so compare against a naive UTC
+    # now, never the local-clock _now() (a UTC-offset box would misjudge age).
+    age = (datetime.now(timezone.utc).replace(tzinfo=None) - ts).total_seconds()
+    if age < 0 or age > WORKER_CENSUS_MAX_AGE_S:
+        return None, f"census {int(age)} s old (max {WORKER_CENSUS_MAX_AGE_S})"
+    return {"agent": agent, "kept": sum(kept), "age_s": int(age)}, None
+
+
+def _worker_takeable(g, agent):
+    """A candidate this agent's worker Bodies could take once pending (stored fields).
+
+    intended_agent unset, "either", or this agent; executable_by_role not reducer.
+    A candidate stamped executable_by_role=reducer, or routed to another agent,
+    is never promoted by a worker's park (g-353-13743 constraint 3).
+    """
+    if str(g.get("intended_agent") or "").strip() not in ("", "either", agent):
+        return False
+    return str(g.get("executable_by_role") or "").strip().lower() != "reducer"
+
+
+def _worker_pressure_pressured(now):
+    """True while the fleet's intake pressure reads PRESSURED (spec §3a).
+
+    The per-worker park trigger is NOT fleet starvation and does not inherit the
+    fleet-wide fail-safe's I1 exemption (g-353-13743 constraint 4): while
+    pressured, it promotes nothing non-HIGH. Fail open to False (pressure reads
+    normal) when the reading cannot be taken, matching intake_pressure's own I1.
+    """
+    try:
+        pcfg = intake_pressure.load_config(PROJECT_ROOT)
+        if not pcfg.get("enabled"):
+            return False
+        st = intake_pressure.current_state(WORLD_DIR, pcfg, now)
+        return st.get("state") == intake_pressure.PRESSURED
+    except Exception:  # noqa: BLE001 - a consumer must never fail on this (I1)
+        return False
+
 
 def _live_candidates():
     """Every candidate-status goal, read LIVE through §2's grooming read path.
@@ -555,21 +628,35 @@ def _live_candidates():
     return [r for r in records if isinstance(r, dict)], None
 
 
-def _promote_candidate(goal_id, source):
+def _promote_candidate(goal_id, source, trigger=None):
     """candidate -> pending through the status-update path, which owns the
     §2 transition table and appends the §5 ledger row. Returns (rc, error).
 
     The row is stamped promoted_by=starvation-failsafe through the status
     write's ledger channel (g-353-166), so spec §4 holds on the ledger itself
     and groom.py's promote cap can exclude these rows from a grooming budget.
+
+    `trigger` (a per-worker park-time promote, g-353-13743) rides the promote's
+    progress_note companion as one line naming the trigger and the agent, so the
+    §5 row's evidence.progress_note carries it and metric (e) / groom.py's cap
+    can split park-time firings from fleet-wide ones. It is NOT a ledger_evidence
+    key: CALLER_EVIDENCE_KEYS is a closed list (promoted_by, cites). The fleet-
+    wide path passes no trigger and its write is byte-identical to g-353-66's.
     """
+    evidence = json.dumps({"promoted_by": STARVATION_PROMOTED_BY})
+    argv = ["aspirations-update-goal.sh", "--source", source, goal_id,
+            "status", "pending", "--ledger-evidence", evidence]
+    if trigger:
+        # The companion is a DICT body key the CLI reads from the value argument
+        # (aspirations.py cmd_update_goal: {"value", "ledger_evidence",
+        # "progress_note"}); the wrapper passes a positional value through.
+        body = {"value": "pending",
+                "ledger_evidence": {"promoted_by": STARVATION_PROMOTED_BY},
+                "progress_note": f"{WORKER_TRIGGER_PREFIX}: {trigger}"}
+        argv = ["aspirations-update-goal.sh", "--source", source, goal_id,
+                "status", json.dumps(body)]
     try:
-        _out, err, rc = _run_script(
-            ["aspirations-update-goal.sh", "--source", source, goal_id,
-             "status", "pending",
-             "--ledger-evidence",
-             json.dumps({"promoted_by": STARVATION_PROMOTED_BY})],
-            timeout=60)
+        _out, err, rc = _run_script(argv, timeout=60)
     except Exception as e:  # noqa: BLE001 — one failed write must not stop the batch
         return -1, f"{type(e).__name__}: {e}"
     return rc, (err or "").strip()[-300:]
@@ -610,6 +697,21 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
             elif status == "pending" and _ready(g, completed_ids, now):
                 executable += 1
 
+    # Per-worker park-time trigger (): a fresh select census replaces
+    # the fleet-wide executable count with the rows THIS Body's walk kept, and the
+    # promote is scoped to candidates this agent's workers can take. A stale,
+    # unreadable or malformed census falls back to the fleet-wide count (today's
+    # behaviour) and reports worker_census_error.
+    scope = None
+    census_error = None
+    if getattr(args, "worker_census", None):
+        scope, why = _worker_census_scope(args.worker_census,
+                                          getattr(args, "agent", None), now)
+        if scope is None:
+            census_error = why
+        else:
+            executable = scope["kept"]
+
     result = {
         "subcommand": "pipeline-depth",
         "candidate_tier": "on",
@@ -618,6 +720,11 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
         "groomable_count": groomable,
         "threshold": lwm,
     }
+    if scope is not None:
+        result.update({"executable_source": "worker-census",
+                       "worker_agent": scope["agent"], "census_age_s": scope["age_s"]})
+    elif getattr(args, "worker_census", None):
+        result["worker_census_error"] = census_error
     if executable >= lwm:
         result["summary"] = (f"pipeline-depth: healthy ({executable} executable, "
                              f"{groomable} groomable candidate(s))")
@@ -636,6 +743,11 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
     active_keys = {(a.get("source") or "world", a.get("id")) for a in active}
     live = [g for g in live
             if ((g.get("source") or "world"), g.get("asp_id")) in active_keys]
+    # Per-worker scope (): only candidates this agent's worker Bodies
+    # could take. A reducer-stamped candidate, or one routed to another agent, is
+    # never promoted by a worker's park.
+    if scope is not None:
+        live = [g for g in live if _worker_takeable(g, scope["agent"])]
     result["groomable_count"] = groomable = len(live)  # the live read decides
     if groomable == 0:
         result["flags"] = ["thin_pipeline"]
@@ -648,10 +760,27 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
         (g for g in live if _ready(g, completed_ids, now)),
         key=lambda g: (str(g.get("created_at") or ""),
                        str(g.get("goal_id") or g.get("id") or "")))
+    # §3a ( constraint 4): the per-worker park trigger is NOT fleet
+    # starvation and does not inherit the fleet-wide fail-safe's I1 exemption.
+    # While intake pressure reads pressured, promote nothing non-HIGH (HIGH is
+    # never parked, owner 2026-10-28). The fleet-wide path never reads pressure.
+    pressured = _worker_pressure_pressured(now) if scope is not None else False
+    if pressured:
+        promotable = [g for g in promotable
+                      if str(g.get("priority") or "").upper() == "HIGH"]
+        if not promotable:
+            result["flags"] = ["thin_pipeline"]
+            result["intake_pressure"] = "pressured"
+            result["summary"] = (f"pipeline-depth: starving ({executable} executable < {lwm}, "
+                                 f"{groomable} groomable) but intake is pressured and no HIGH "
+                                 f"candidate is takeable — nothing promoted (§3a)")
+            return result
     picks = [(str(g.get("goal_id") or g.get("id")), g.get("source") or "world")
              for g in promotable[:k]]
     result.update({"promotable_count": len(promotable), "promote_limit": k,
                    "promoted_by": STARVATION_PROMOTED_BY})
+    if scope is not None:
+        result["worker_trigger"] = f"worker-census, agent: {scope['agent']}"
 
     if not getattr(args, "apply", False):
         result["flags"] = ["starvation_promoted"]
@@ -662,8 +791,9 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
         return result
 
     promoted, failed = [], []
+    trigger = result.get("worker_trigger")
     for gid, src in picks:
-        rc, perr = _promote_candidate(gid, src)
+        rc, perr = _promote_candidate(gid, src, trigger=trigger)
         if rc == 0:
             promoted.append(gid)
         else:
@@ -671,13 +801,16 @@ def _pipeline_depth_tiered(args, ct, active, completed_ids, now, lwm):
     result["promoted"] = promoted
     if failed:
         result["promote_failed"] = failed
-    log_script_decision("precheck-eval", {
+    decision = {
         "subcommand": "pipeline-depth",
         "promoted_by": STARVATION_PROMOTED_BY,
         "executable": executable, "threshold": lwm, "groomable": groomable,
         "promote_limit": k, "promoted": promoted,
         "failed": [f["goal_id"] for f in failed],
-    })
+    }
+    if scope is not None:
+        decision["trigger"] = trigger
+    log_script_decision("precheck-eval", decision)
     if picks and not promoted:
         result["flags"] = ["thin_pipeline"]
         result["failsafe_error"] = f"all {len(picks)} promotion write(s) failed"
@@ -2473,6 +2606,13 @@ def main():
                              "Default is dry-run — emits flags the LLM should act on.")
     parser.add_argument("--compact-path", type=str, default=None,
                         help="Override path to aspirations-compact.json (for tests).")
+    parser.add_argument("--worker-census", default=None,
+                        help="pipeline-depth only: a worker Body's select-census.json; its kept "
+                             "rows (eligible + undetermined) replace the fleet-wide executable "
+                             "count and the promote is scoped to candidates that agent's workers "
+                             "can take (g-353-13743, g-378-18628).")
+    parser.add_argument("--agent", default=None,
+                        help="pipeline-depth --worker-census: the parking Body's agent.")
     args = parser.parse_args()
 
     try:

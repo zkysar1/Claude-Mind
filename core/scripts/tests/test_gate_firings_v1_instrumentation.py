@@ -6,14 +6,20 @@ for any of them was an unmeasured zero. Each test below drives one gate through 
 point and reads the row back from a tmp store: the positive control a zero needs. The three
 defer-family gates the daemon enforces are in mind_api/tests/test_gate_firings_defer_family.py.
 
-ONE ROW PER JUDGED DECISION for the two hooks (g-393-17, audit g-378-17391 reopen): each hook
-logs the decision it took — block, override, fail_open, and the allow (pass) when it judged and
-allowed. What it does NOT log is an invocation whose trigger never matched: the taxonomy's own
-line (noop counts invocations; a gate invoked on every Bash call that logged each would drown the
-store — the measured 2026-12-08..10 mix is ~95% noop/pass, already every-decision for the other
-gates). test_a_clean_call_leaves_no_row pins the no-trigger case; test_an_allowed_write_leaves_a_
-pass_row pins the allow. The cost argument for events-only (rb-3728: one append was a 4-10s
-whole-object RMW) is fixed by the spool lane (g-115-2405: O(1) lockless append).
+ONE ROW PER DECISION THE HOOKS TAKE (g-393-17, audit g-378-17391 reopen): each hook gate logs every
+decision it takes through _gate_log, in that module's taxonomy: block, override, fail_open, pass (a
+trigger matched and the gate allowed) and noop (the gate was invoked and no trigger of its own
+matched). A noop is not a fire (count(decision != noop) is the retirement signal) but it is the
+invocation count a zero is read against, so a gate that ran and found nothing is told apart from a
+gate nobody ran (guard-502, rb-5595). The first version wrote events only; the second labelled two
+allows pass though neither held a trigger match: owner-proof-write-gate for every judged write and
+destructive-op-gate for every call its word-list prefilter hit (measured 2026-12-11: none of 179
+prefilter hits held a destructive operation). The write-lane test and
+test_a_prefilter_hit_that_holds_no_destructive_operation_is_a_noop_not_a_pass pin the correction.
+Unlogged by design: a call the dispatcher's needle test (hook_registry.can_fire) never hands to the
+guard (92.8% of 7,665 recorded Bash calls: the needles are necessary conditions of every trigger),
+a non-Bash payload and an empty command, which hold no decision to count. The spool lane (g-115-2405:
+O(1) lockless append) removed the cost objection of rb-3728 (a 4-10s whole-object RMW per row).
 """
 from __future__ import annotations
 
@@ -65,6 +71,11 @@ def rows(meta, gate_id=None):
     return out
 
 
+def events(meta, gate_id=None):
+    """The rows the retirement signal counts: every decision but noop (the _gate_log taxonomy)."""
+    return [r for r in rows(meta, gate_id) if r["decision"] != "noop"]
+
+
 # --- the Bash hook: four gates, one choke point ------------------------------------------------
 
 @pytest.fixture
@@ -100,18 +111,20 @@ OVERRIDE_WRITE = "STORE_WRITE_GUARD_OVERRIDE=restore-from-history " + STORE_WRIT
 ])
 def test_a_refusal_leaves_one_block_row_under_its_own_gate_id(guard, env, meta, cmd, gate_id, kind):
     _eval(guard, env, cmd)
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["gate_id"], row["decision"], row["caller"]) == (gate_id, "block", "bash-store-write-guard")
     assert row["extra"]["kind"] == kind
     assert (row["agent"], row["session_id"]) == ("alpha", SID)
     assert row["payload_hash"] == _gate_log._hash_payload(cmd)
+    # the gate that refused did not also count the call as one it found nothing in
+    assert [r for r in rows(meta, gate_id) if r["decision"] == "noop"] == []
 
 
 def test_an_honored_override_leaves_an_override_row_that_never_names_the_token(guard, env, meta, monkeypatch):
     monkeypatch.setattr(guard, "running_agents", lambda root: [])
     monkeypatch.setattr(guard, "box_busy_verdict", lambda root, env=None: "NONE_SEEN")
     _eval(guard, env, OVERRIDE_WRITE)
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["gate_id"], row["decision"], row["extra"]["kind"]) == ("bash-store-write-guard", "override", "override")
     assert row["override_reason"] and "OVERRIDE" not in row["override_reason"]
 
@@ -122,7 +135,7 @@ def test_a_refused_override_is_a_block_not_an_override(guard, env, meta, monkeyp
     monkeypatch.setattr(guard, "running_agents", lambda root: running)
     monkeypatch.setattr(guard, "box_busy_verdict", lambda root, env=None: box)
     _eval(guard, env, OVERRIDE_WRITE)
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["decision"], row["extra"]["kind"]) == ("block", kind)
     assert not row.get("override_reason")
 
@@ -153,24 +166,45 @@ def _stub_destructive(monkeypatch, verdict=None, raises=None):
 def test_a_destructive_refusal_leaves_a_block_row_under_the_destructive_gate(guard, env, meta, monkeypatch):
     _stub_destructive(monkeypatch, _Verdict(True))
     _eval(guard, env, "rm -rf agents/zeta")
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["gate_id"], row["decision"], row["extra"]["kind"]) == ("destructive-op-gate", "block", "deny-destructive")
     assert row["trigger_matched"] == "recursive delete agents/zeta"
 
 
-def test_a_destructive_gate_that_judged_and_allowed_leaves_a_pass_row(guard, env, meta, monkeypatch):
-    #  (audit ): the allow is a decision. A prefilter hit whose
-    # verdict is not refuse is the destructive gate's allow — a pass row, not silence.
-    _stub_destructive(monkeypatch, _Verdict(False))
+def test_the_destructive_gate_logs_pass_only_for_a_delete_whose_archive_it_verified(guard, env, meta, monkeypatch):
+    # : pass is "a trigger matched and the gate allowed". This gate's one such outcome is a
+    # recursive delete of governed data whose archive it re-read, which it reports as a verified: note.
+    _stub_destructive(monkeypatch, _Verdict(False, ["verified:agents/zeta:archive receipt read"]))
     _eval(guard, env, "rm -rf agents/zeta")
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["gate_id"], row["decision"], row["extra"]["kind"]) == ("destructive-op-gate", "pass", "allow-destructive")
+    assert row["trigger_matched"] == "verified:agents/zeta:archive receipt read"
+    assert [r for r in rows(meta, "destructive-op-gate") if r["decision"] == "noop"] == []
+
+
+@pytest.mark.parametrize("notes", [[], ["partial_parse"], ["unresolved_target:agents/zeta"]])
+def test_a_prefilter_hit_that_holds_no_destructive_operation_is_a_noop_not_a_pass(guard, env, meta, monkeypatch, notes):
+    # The prefilter is a word list ("worth building a context for"), not the trigger. Measured
+    # 2026-12-11: none of 179 prefilter hits among recorded Bash calls held a destructive operation,
+    # so a pass row per hit counted fires of a gate that fired on none.
+    _stub_destructive(monkeypatch, _Verdict(False, notes))
+    _eval(guard, env, "echo remove the old notes")
+    [row] = rows(meta, "destructive-op-gate")
+    assert (row["decision"], row["extra"]["kind"]) == ("noop", "noop-destructive")
+    assert events(meta) == []
+
+
+def test_a_call_the_destructive_prefilter_skips_is_a_noop(guard, env, meta, monkeypatch):
+    monkeypatch.setitem(sys.modules, "destructive_op_gate", SimpleNamespace(prefilter=lambda cmd: False))
+    _eval(guard, env, "echo hi")
+    [row] = rows(meta, "destructive-op-gate")
+    assert (row["decision"], row["extra"]["kind"]) == ("noop", "noop-destructive")
 
 
 def test_the_destructive_gates_own_fail_open_note_is_a_fail_open_row(guard, env, meta, monkeypatch):
     _stub_destructive(monkeypatch, _Verdict(False, ["fail_open: registry unreadable"]))
     _eval(guard, env, "rm -rf agents/zeta")
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["gate_id"], row["decision"]) == ("destructive-op-gate", "fail_open")
     assert row["gate_error"] == "fail_open: registry unreadable"
 
@@ -178,7 +212,7 @@ def test_the_destructive_gates_own_fail_open_note_is_a_fail_open_row(guard, env,
 def test_a_fault_in_a_check_is_a_fail_open_row_for_that_gate(guard, env, meta, monkeypatch):
     _stub_destructive(monkeypatch, raises=RuntimeError("boom"))
     _eval(guard, env, "rm -rf agents/zeta")
-    [row] = rows(meta)
+    [row] = events(meta)
     assert (row["gate_id"], row["decision"], row["gate_error"]) == ("destructive-op-gate", "fail_open", "RuntimeError")
 
 
@@ -189,12 +223,11 @@ def test_a_fault_in_the_shell_python_check_is_that_gates_fail_open_row(guard, en
     monkeypatch.setitem(sys.modules, "shell_runs_python", SimpleNamespace(find=boom, refusal=lambda *a: ""))
     _stub_destructive(monkeypatch, _Verdict(False))
     _eval(guard, env, "echo hi")
-    # : "echo hi" matches the destructive gate's prefilter too, so it now also
-    # leaves that gate's allow row (the audit's "every decision"). This test is about the
-    # shell-python fault row; assert it by gate_id, not by position.
     [row] = rows(meta, "shell-runs-python-gate")
     assert (row["decision"], row["gate_error"]) == ("fail_open", "ValueError")
-    assert any(r["gate_id"] == "destructive-op-gate" and r["decision"] == "pass" for r in rows(meta))
+    # the fault stops that one check: the destructive check still ran and counted the call
+    [dest] = rows(meta, "destructive-op-gate")
+    assert (dest["decision"], dest["extra"]["kind"]) == ("noop", "noop-destructive")
 
 
 def test_a_fault_in_the_guard_itself_is_its_fail_open_row(guard, env, meta, monkeypatch):
@@ -208,10 +241,62 @@ def test_a_fault_in_the_guard_itself_is_its_fail_open_row(guard, env, meta, monk
     assert "payload_hash" not in row
 
 
-@pytest.mark.parametrize("cmd", ["echo hi", "ls agents", "git status", "bash core/scripts/foo.sh", "cat world/guardrails.jsonl | wc -l"])
-def test_a_clean_call_leaves_no_row(guard, env, meta, cmd):
+CLEAN = ["echo hi", "ls agents", "git status", "bash core/scripts/foo.sh", "cat world/guardrails.jsonl | wc -l"]
+NOOP_KINDS = {"bash-store-write-guard": "noop-store-write-guard",
+              "shell-runs-python-gate": "noop-shell-python",
+              "destructive-op-gate": "noop-destructive"}
+
+
+@pytest.mark.parametrize("cmd", CLEAN)
+def test_a_clean_call_leaves_one_noop_row_per_gate_that_judged_it_and_no_event(guard, env, meta, cmd):
+    # : the call reached the guard and matched no trigger of its three gates. Each gate was
+    # invoked, so each counts it: the denominator a zero is read against. None of them fired.
     _eval(guard, env, cmd)
+    got = rows(meta)
+    assert len(got) == 3
+    assert {r["gate_id"]: r["extra"]["kind"] for r in got} == NOOP_KINDS
+    for r in got:
+        assert (r["decision"], r["caller"]) == ("noop", "bash-store-write-guard")
+        assert r.get("trigger_matched") is None
+        assert (r["agent"], r["session_id"]) == ("alpha", SID)
+        assert r["payload_hash"] == _gate_log._hash_payload(cmd)
+    assert events(meta) == []
+
+
+@pytest.mark.parametrize("cmd, want", [
+    (STORE_WRITE, [("bash-store-write-guard", "block"), ("owner-proof-write-gate", "noop")]),
+    (HAND_PARSER, [("bash-store-write-guard", "block")]),
+    (PROOF_WRITE, [("owner-proof-write-gate", "block")]),
+    (SHELL_PY, [("bash-store-write-guard", "noop"), ("shell-runs-python-gate", "block")]),
+    ("echo hi", [("bash-store-write-guard", "noop"), ("destructive-op-gate", "noop"), ("shell-runs-python-gate", "noop")]),
+])
+def test_each_call_leaves_exactly_the_rows_of_the_gates_that_judged_it(guard, env, meta, cmd, want):
+    # One decision, one row; a gate that did not judge the call writes none. A store write is read by
+    # the owner-proof lane (none of its files here: a noop) and refused by the store guard; a parse hit
+    # and an owner-proof hit refuse before the lanes after them run; a shell handed a .py is refused
+    # before the destructive check.
+    _eval(guard, env, cmd)
+    assert sorted((r["gate_id"], r["decision"]) for r in rows(meta)) == want
+
+
+@pytest.mark.parametrize("payload", [
+    {"tool_name": "Read", "tool_input": {"file_path": "world/guardrails.jsonl"}},
+    {"tool_name": "Bash", "tool_input": {"command": "   "}},
+    {"tool_name": "Bash", "tool_input": {}},
+    "not-a-payload",
+])
+def test_a_payload_with_no_command_to_judge_leaves_no_row(guard, env, meta, payload):
+    # No command, no decision: a non-Bash tool or an empty command is no invocation of any gate.
+    guard.evaluate(payload, env)
     assert rows(meta) == []
+
+
+def test_a_noop_is_a_store_row_only_and_the_local_log_keeps_events(guard, env, meta):
+    local = Path(env["PROJECT_ROOT"]) / "core" / "logs" / "hook-fires" / "store-write-guard.jsonl"
+    _eval(guard, env, "echo hi")
+    assert len(rows(meta)) == 3 and not local.exists()
+    _eval(guard, env, STORE_WRITE)  # the positive control: an event is listed in the local log
+    assert [json.loads(line)["kind"] for line in local.read_text(encoding="utf-8").splitlines()] == ["deny"]
 
 
 # --- the Write lane of the owner-proof gate, through the hook process ---------------------------
@@ -233,19 +318,21 @@ def _write_hook(tmp_path, target):
     return r.returncode, decision
 
 
-def test_the_write_lane_leaves_a_block_row_on_a_deny_and_a_pass_row_on_an_admitted_write(tmp_path, meta):
+def test_the_write_lane_leaves_a_block_row_on_a_deny_and_a_noop_row_on_an_admitted_write(tmp_path, meta):
     assert _write_hook(tmp_path, "/nonexistent-ayoai-proof-dir/aspirations.jsonl") == (0, "deny")
     [row] = rows(meta, "owner-proof-write-gate")
     assert (row["decision"], row["caller"], row["trigger_matched"]) == ("block", "path-resolution-hook", "aspirations.jsonl")
     assert row["extra"] == {"kind": "deny-proof"}
-    #  (audit ): the allow is a decision too — a judged-and-allowed
-    # write leaves a pass row, not silence.
+    # A write the lane judged and admitted is the lane finding no owner-proof file: a noop row, the
+    # judged-write count a zero is read against. Every owner-proof path is refused above, so this lane
+    # has no trigger-matched-and-allowed outcome and never writes a pass row: pass counts as fired.
     assert _write_hook(tmp_path, str(tmp_path / "notes.md")) == (0, "approve")
-    deny_rows, pass_rows = rows(meta, "owner-proof-write-gate"), rows(meta, "owner-proof-write-gate")
-    assert [r for r in pass_rows if r["decision"] == "block"] == [row]
-    [allow] = [r for r in pass_rows if r["decision"] == "pass"]
-    assert (allow["caller"], allow["extra"]["kind"]) == ("path-resolution-hook", "allow-proof")
-    assert allow["trigger_matched"] == "notes.md"
+    lane = rows(meta, "owner-proof-write-gate")
+    assert [r for r in lane if r["decision"] == "block"] == [row]
+    [noop] = [r for r in lane if r["decision"] == "noop"]
+    assert (noop["caller"], noop["extra"]["kind"]) == ("path-resolution-hook", "noop-proof")
+    assert noop.get("trigger_matched") is None
+    assert [r for r in lane if r["decision"] == "pass"] == []
 
 
 # --- the generation-phase gate: it logs its own verdicts -----------------------------------------

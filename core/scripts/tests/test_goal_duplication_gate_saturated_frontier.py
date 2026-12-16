@@ -123,6 +123,32 @@ def test_partial_topic_overlap_does_not_fire(saturated_world):
         saturated_world)
 
 
+def test_topic_tokens_scattered_over_sentences_do_not_fire(saturated_world):
+    """A topic's tokens, each in a different sentence about something else, are
+    not the topic. Whole-text matching refused a perception Idea this way
+    (g-378-18800, rb-102878): a long description holds `cost`, `add`, `next`
+    and `environment` by chance, and one `Measure` anywhere completes the pair.
+    """
+    assert not _fired(
+        {"title": "Idea: line of sight in character perception",
+         "description": "The owner wrote: just trying to add, is on sight. "
+                        "Geometry lives in the client, and the server is "
+                        "environment-agnostic. The next step is a design note. "
+                        "Not known: the cost at full size. Measure before "
+                        "designing."},
+        saturated_world)
+
+
+def test_topic_inside_one_description_sentence_still_fires(saturated_world):
+    """The other direction of the same change: the title is silent and one
+    sentence of the description holds the whole topic."""
+    assert _fired(
+        {"title": "Adapter follow-up",
+         "description": "Background first. Then measure the cost to add the "
+                        "next environment for the fifth adapter."},
+        saturated_world)
+
+
 # --- Fail-open paths ---------------------------------------------------------
 
 def test_no_world_dir_skips(saturated_world):

@@ -214,6 +214,7 @@ SUPPLEMENTARY_CAPS = {"shallow": 20, "medium": 40, "deep": 80}
 
 # Matching engine imported from shared module
 from tree_match import (
+    level_basis,
     build_concept_index, _match_nodes, _include_siblings,
     _include_parents, _whole_branch_expand, _score_and_limit, _compute_match_score,
     CHANNEL_SCORES, COSINE_BONUS_WEIGHT, _mmr_rerank, safe_num, _yaml_loader,
@@ -273,44 +274,6 @@ def _goal_id_is_terminal(goal_id):
     return False
 
 
-def _body_role():
-    """`worker` | `reducer` | `unknown` — which Body this retrieval is FOR.
-
-    DERIVED INLINE rather than imported from `worker_retrospective.body_role`,
-    which is a documented convention and not laziness: that function's own
-    docstring records the same predicate as "derived independently at
-    journal-append.sh, stop-hook.sh, post-recovery-edit-gate.py,
-    worker_reducer_liveness and reducer_self_fence — DELIBERATELY NOT SHARED, so
-    no module can quietly change another's meaning of 'which Body is this'".
-    This is the sixth site. Two further reasons specific to HERE:
-
-      * CONTEXT (guard-2485). `body_role()` resolves the agent dir through
-        `agent_dir(agent)`. Inside the daemon that is WRONG: the endpoint swaps
-        `_r.AGENT_DIR` per request under its lock, so the requesting agent's dir
-        is the module global — not whatever `agent_dir()` derives from process
-        state. Reading AGENT_DIR is the only form that is correct on both the
-        CLI and the daemon path.
-      * SIGNATURE. `body_role()` defaults its sid from `os.environ["MIND_SID"]`
-        and the daemon process env holds the DAEMON's sid, not the caller's.
-        The endpoint now swaps MIND_SID from the `x-mind-sid` header exactly
-        as Decision #58 already swaps MIND_AGENT for this very function; that
-        swap is what makes the env read correct here.
-
-    Three-way ON PURPOSE (guard-2913 — an unevaluated check is not a passed
-    one). The caller folds `unknown` into the reducer branch, but it does so
-    explicitly at the call site rather than here, so the fold stays visible.
-    """
-    sid = os.environ.get("MIND_SID", "")
-    if not sid or AGENT_DIR is None:
-        return "unknown"
-    try:
-        if (AGENT_DIR / "sessions" / sid / "working-memory.yaml").exists():
-            return "worker"
-    except OSError:
-        return "unknown"
-    return "reducer"
-
-
 def _infer_in_flight_goal_id():
     """Infer the agent's current in-flight goal_id from team-state.yaml.
 
@@ -328,6 +291,11 @@ def _infer_in_flight_goal_id():
     goal_mismatch. This is a READ-SIDE validation: it never writes or clears the
     row, so the evidence g-306-233 still needs stays intact (guard-2835 rule 4
     and guard-2260 forbid remedying a stale row with a background sweep).
+
+    And returns None unless the CALLING session is the agent's reducer
+    (g-378-18813): the row names the reducer's goal, so a worker Body, an
+    assistant or observer session, or a caller with no sid must not take it as
+    its own. See the comment above the final check.
     """
     agent = os.environ.get("MIND_AGENT")
     if not agent or WORLD_DIR is None:
@@ -370,34 +338,44 @@ def _infer_in_flight_goal_id():
     # mis-stamped one makes consumers act on another goal's identity.
     if _goal_id_is_terminal(gid):
         return None
-    # : the in_flight row is AGENT-keyed with NO sid — worker-loop
-    # Phase 4a states the sharing outright ("a worker and its reducer share one
-    # row") — so on a WORKER Body this row names the REDUCER's goal, running on
-    # another box. Measured 2026-08-19 (alpha worker, SID d1aec55b): a
-    # worker executing  stamped its manifest with , the
-    # reducer's goal on another box. That is MISATTRIBUTION, strictly worse than the
-    # missing attribution the  note above prefers, and it was harmless
-    # only while the consumers were blind — fixing their path is what arms it.
+    # : the in_flight row is AGENT-keyed with NO sid, and only the
+    # reducer writes it (team-state-in-flight.sh stamps it only when this box's
+    # running-session-id equals the claiming MIND_SID). So it names the
+    # REDUCER's goal, and only the reducer session may read it back as its own:
+    # rule 2 of _executing_goal, whose reader this uses (guard-2611: identical
+    # predicate on both sides, whitespace stripped alike).
     #
-    # Gating on a sid comparison CANNOT work and is the tempting wrong fix: the
-    # row carries {goal_id, title, claimed_at, phase} and no sid at all, so any
-    # `claimed_by_sid == MIND_SID` test compares against a field that does not
-    # exist and silently never fires. On a worker the inference is unsound in
-    # PRINCIPLE, not merely stale, so the fix is not to infer.
+    # Every other session that read it took a goal it was not executing:
+    #   * a WORKER Body (, measured 2026-08-19: alpha worker SID
+    #     d1aec55b, executing , stamped its manifest with ,
+    #     the reducer's goal on another box);
+    #   * an assistant or observer session, on the reducer's box or any other
+    #     (the row lives in the shared world, so a chat session on a box where
+    #     the agent runs no loop read the loop's goal from another box);
+    #   * a caller that sent no sid.
+    # The  gate stopped only the first and let the other two through
+    # as "reducer", failing open so that sid-less callers kept 's goal
+    # stamp. That premise no longer holds: bash-agent-inject exports MIND_SID
+    # into every Bash call of a bound session, so the loop's own retrieves always
+    # carry its sid, and the one hook that retrieves for a session
+    # (user-prompt-retrieval-inject.sh) passes --read-only. A caller with no sid
+    # is never the loop.
     #
-    # Returning None routes the caller to the no-goal path — the same fail-safe
-    # the terminal-goal check above already chose. Downstream that also trips
-    # the  auto-read-only gate, so a --goal-less retrieval on a worker
-    # stops bumping utilization counters as well as not stamping the manifest.
-    # That is the intended trade and worth stating: a lost count beats a count
-    # attributed to another Body's goal.
+    # Returning None routes the caller to the no-goal path, the same fail-safe
+    # the terminal-goal check above chose. Downstream it also trips the 
+    # auto-read-only gate: no counter bumps under the loop's goal, and no write
+    # of the agent-wide retrieval-session.json, which is the loop's own manifest
+    # on the reducer's box. A lost count beats a count attributed to a goal the
+    # caller was not executing.
     #
-    # FAIL OPEN. Only "worker" suppresses. "unknown" (no MIND_SID, no AGENT_DIR,
-    # OSError) falls through WITH "reducer" to the current behaviour, because
-    # unknown fires whenever MIND_SID is unset — folding it into the worker
-    # branch would disable goal-stamping fleet-wide and regress , the
-    # fix this inference exists to serve.
-    if _body_role() == "worker":
+    # The state dir comes from the module global AGENT_DIR, never a resolver:
+    # the daemon swaps _r.AGENT_DIR per request (guard-2485), and swaps
+    # MIND_SID from the x-mind-sid header, so both name the requester.
+    from _executing_goal import read_reducer_sid
+    from _paths import SESSION_DIRNAME
+    sid = (os.environ.get("MIND_SID") or "").strip()
+    state_dir = (AGENT_DIR / SESSION_DIRNAME) if AGENT_DIR is not None else None
+    if not sid or sid != read_reducer_sid(state_dir):
         return None
     return gid
 
@@ -946,8 +924,14 @@ def load_tree_nodes(categories, depth, read_only=False):
             "file": node.get("file", ""),
             "summary": node.get("summary", ""),
             "depth": node.get("depth", 0),
-            "confidence": node.get("confidence", 0),
+            # An unknown confidence prints as null, never as 0: a reader
+            # cannot tell "measured at zero" from "nobody measured this"
+            # otherwise. level_basis says what the level rests on. Both are
+            # read from the index as stored; nothing is written back
+            # ().
+            "confidence": node.get("confidence"),
             "capability_level": node.get("capability_level", ""),
+            "level_basis": level_basis(node),
             "match_channel": channel,
             "match_score": round(base_score, 2),
             "utility_weight": round(util_weight, 3),
@@ -1784,15 +1768,12 @@ def _tree_embedding_scores(categories, nodes):
     return out
 
 def _sort_by_utility(entries, counters=None):
-    """In-place sort by utilization.utilization_score desc, provenance weight
-    desc (M-5), then created desc.
+    """In-place sort by utilization.utilization_score desc, then created desc.
 
     Generic counterpart to `sort_universal_rbs` — applies to any record with
     the standard `utilization` sub-object schema (RB, guardrails, pattern
-    signatures). M-5 adds provenance as a secondary sort key so DIRECT-provenance
-    entries surface above HEARSAY at equal (poignancy-weighted) utility. Tie-break
-    by `created` ensures fresh entries surface above older ones at equal
-    utility + provenance. Mutates and returns the list.
+    signatures). Tie-break by `created` ensures fresh entries surface above
+    older ones at equal utility. Mutates and returns the list.
 
     Poignancy blend (g-306-08): when enabled, utilization_score is MULTIPLIED by
     the poignancy factor (1.0 .. poignancy_weight_max). Multiplicative (not
@@ -1833,21 +1814,6 @@ def _sort_by_utility(entries, counters=None):
     cfg = _load_retrieval_config()
     blend = cfg.get("poignancy_blend_enabled", False)
 
-    # M-5 provenance weights — duplicated from tree_match.PROVENANCE_WEIGHTS to
-    # avoid import-cycle risk (retrieve.py already imports from tree_match;
-    # tree_match must not import from retrieve). The enum is stable (M-1).
-    _PROV_WEIGHTS = {
-        "DIRECT": 1.0, "INFERRED": 0.7,
-        "SYNTHESIZED": 0.8, "HEARSAY": 0.5,
-    }
-    _PROV_DEFAULT = 0.9
-
-    def _prov_w(entry):
-        prov = entry.get("provenance")
-        if not prov:
-            return _PROV_DEFAULT
-        return _PROV_WEIGHTS.get(str(prov).upper(), _PROV_DEFAULT)
-
     def _key(r):
         # No `or {}` guard: utilization_of documents that it returns {} rather
         # than None precisely so callers can .get() directly (see its docstring).
@@ -1857,17 +1823,19 @@ def _sort_by_utility(entries, counters=None):
         util = safe_num(
             _utilization_of(r, counters).get("utilization_score", 0) or 0,
             0.0, rid=r.get("id", ""), field="utilization_score")
-        # M-5: provenance is the secondary key (a trust signal — DIRECT over
-        # HEARSAY at equal utility). When the poignancy blend is on, the
-        # poignancy factor stays a lower-priority key so it still orders the
-        # large util*pf==0 mass within equal provenance.
+        # The M-5 provenance secondary key is retired (, 2026-12-15):
+        # no store record carries a provenance key (measured: 0 of 15,453 RB
+        # records, 0 of the guardrails), so _prov_w() was a constant 0.9 for
+        # every entry and removing the middle key is ordering-neutral. When the
+        # poignancy blend is on, the poignancy factor stays a lower-priority
+        # key so it still orders the large util*pf==0 mass.
         # str() on created: a non-string value would make this sort key a
         # mixed-type tuple against sibling records and crash the sort (same
         #  class — the record must cost itself, not the query).
         if blend:
             pf = _poignancy_weight(r, cfg)
-            return (util * pf, _prov_w(r), pf, str(r.get("created", "") or ""))
-        return (util, _prov_w(r), str(r.get("created", "") or ""))
+            return (util * pf, pf, str(r.get("created", "") or ""))
+        return (util, str(r.get("created", "") or ""))
 
     entries.sort(key=_key, reverse=True)
     return entries

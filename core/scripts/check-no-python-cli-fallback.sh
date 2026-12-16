@@ -118,7 +118,14 @@ else
         [ -f "$f" ] || continue
         scanned=$((scanned + 1))
         if scan "$f" "$(cat "$f")"; then
+            # : print on BOTH streams. stderr keeps the existing
+            # log-readers (the monitor's write_log records out and err), stdout
+            # lets the registry's alert_patterns mechanism read the hit line --
+            # the runner's classify() only ever receives stdout, so a hit that
+            # prints only to stderr is invisible to the verdict (a widened
+            # pass_rcs [0,1] would then read PASS and silence the detector).
             echo "AUDIT HIT: $f matches a Python-CLI-fallback pattern." >&2
+            echo "AUDIT HIT: $f matches a Python-CLI-fallback pattern."
             rc=1
         fi
     done < <(git ls-files 'core/scripts/*.sh')

@@ -479,15 +479,25 @@ def _clear_defer(source, goal_id, expect_defer_reason=None):
 
     expect_defer_reason (g-370-12256, independent read item c): the defer text the caller judged. When given, the write carries its sha256
     in the daemon-side field compare, so a defer re-written between the judgment and this write is refused (409, nothing written) instead
-    of wiped. The typed client takes no headers, so that branch calls rt_call, as _append_goal_note does."""
+    of wiped. The reply's precondition echo must confirm the compare ran (guard-5505), else the clear is reported failed, as the note path
+    does. The typed client takes no headers, so that branch calls rt_call, as _append_goal_note does."""
     try:
         if expect_defer_reason is None:
             _rt.aspirations_update_goal(goal_id, "defer_reason", None, source=source)
         else:
-            _rt.rt_call("POST", "/v1/aspirations/update-goal",
-                        query={"id": goal_id, "field": "defer_reason", "source": source},
-                        body=json.dumps(None),
-                        headers={_EXPECT_FIELD_SHA_HEADER: hashlib.sha256(expect_defer_reason.encode("utf-8")).hexdigest()})
+            expect = hashlib.sha256(expect_defer_reason.encode("utf-8")).hexdigest()
+            raw = _rt.rt_call("POST", "/v1/aspirations/update-goal",
+                              query={"id": goal_id, "field": "defer_reason", "source": source},
+                              body=json.dumps(None), headers={_EXPECT_FIELD_SHA_HEADER: expect})
+            try:
+                echo = (json.loads(raw or "{}") or {}).get("precondition")
+            except (ValueError, AttributeError):
+                echo = None
+            if not (isinstance(echo, dict) and echo.get("checked") is True and echo.get("sha256") == expect):
+                # A daemon that predates the field precondition ignores the header and answers 200 (guard-5505), so the defer may be
+                # cleared without the compare having run. The note that keeps its before-state is already on the goal: report the clear
+                # as failed, loudly, rather than as the compare-guarded write it was meant to be (close review of ).
+                return False, "the daemon did not confirm its compare on defer_reason, so the clear may have overwritten a peer's text"
     except _rt.RtError as e:
         return False, "defer_reason: %s" % (e.body or e)
     return True, None

@@ -1526,6 +1526,14 @@ def _cli_session_mode():
         agent=os.environ.get("MIND_AGENT", "").strip() or None)
 
 
+def _cli_session_dir():
+    """This process's session directory when bound to MIND_AGENT, else None (P7): where
+    its owner-prompt log lives (_owner_prompt)."""
+    return _session_binding.session_dir(
+        os.environ.get("MIND_SID", ""), CORE_ROOT.parent,
+        agent=os.environ.get("MIND_AGENT", "").strip() or None)
+
+
 def _cli_owner_cite_check(source: str, asp_id=None):
     """The daemon's _owner_cite_check, over this script's stores (P7): a (proves, why)
     pair. A goal or booking cite binds to the store the goal is filed into and to its
@@ -1534,11 +1542,8 @@ def _cli_owner_cite_check(source: str, asp_id=None):
     store = AGENT_DIR if source == "agent" else WORLD_DIR
 
     def check(goal):
-        session = _session_binding.session_dir(
-            os.environ.get("MIND_SID", ""), CORE_ROOT.parent,
-            agent=os.environ.get("MIND_AGENT", "").strip() or None)
         return _owner_cite.check(goal, project_root=CORE_ROOT.parent, store_dir=store,
-                                 asp_id=asp_id, session_dir=session)
+                                 asp_id=asp_id, session_dir=_cli_session_dir())
     return check
 
 
@@ -1835,12 +1840,13 @@ def cmd_update_asp_field(args):
         if field == "status" and value in ("completed", "retired") and asp.get("status") not in ("completed", "retired"):
             # Outcome-ledger close gate: this writer is a close path for both
             # status=completed AND status=retired (), so it calls the one
-            # predicate every path shares (gates/outcome_proof.py). This is the
-            # world queue (LIVE_PATH); no override here; its remedy names the
+            # predicate every path shares (gates/outcome_proof.py). The queue is
+            # the one --source pointed LIVE_PATH at (main()), so an agent write is
+            # gated by agent lanes only; no override here; its remedy names the
             # wrappers that carry one.
             proof = _outcome_proof_close_eval(asp_id, world_dir=WORLD_DIR, meta_dir=META_DIR,
                                               caller="aspirations.py:update-asp-field",
-                                              source="world",
+                                              source=getattr(args, "source", "world"),
                                               action="retire" if value == "retired" else "complete")
             if proof["would_block"]:
                 print(f"REFUSED: {proof['message']} {proof['remedy']}", file=sys.stderr)
@@ -1878,6 +1884,7 @@ def cmd_update_goal(args):
     companion_ledger_evidence = None
     companion_ledger_verdict = None
     companion_progress = None
+    companion_commit_sha = None
     if field == "status" and isinstance(value, dict) and "value" in value:
         _cn = value.get("outcome_note")
         companion_note = _cn if isinstance(_cn, str) else None
@@ -1894,6 +1901,20 @@ def cmd_update_goal(args):
         if _cp_err:
             print(_cp_err, file=sys.stderr)
             sys.exit(1)
+        # : the deliverable sha rides the terminal status write so the
+        # delivery gate in the cascade below reads it (twin of the daemon's
+        # companion in aspirations_write.py::update_goal, guard-742).
+        _csha = value.get("commit_sha")
+        if _csha is not None:
+            from _delivery_gate import normalize_commit_sha as _norm_commit_sha
+            companion_commit_sha, _cs_err = _norm_commit_sha(_csha)
+            if _cs_err:
+                print(_cs_err, file=sys.stderr)
+                sys.exit(1)
+            if value.get("value") != "completed":
+                print(f"commit_sha rides only a status=completed write, not "
+                      f"{value.get('value')!r}", file=sys.stderr)
+                sys.exit(1)
         value = value["value"]
 
     # MALFORMED-JSON REFUSAL (). CLI twin of the daemon check in
@@ -1970,7 +1991,9 @@ def cmd_update_goal(args):
     # _run_update_goal_gates, through the same helper: never the stamp, and an owner
     # head enters origin_signal after filing only from an interactive session.
     _owner_refusal = _owner_field_refusal(
-        field, value, _cli_session_mode() if field == "origin_signal" else None)
+        field, value,
+        _cli_session_mode() if field in ("origin_signal", "owner_approval") else None,
+        session_dir=_cli_session_dir() if field == "owner_approval" else None)
     if _owner_refusal:
         print(f"REFUSED: {_owner_refusal}", file=sys.stderr)
         sys.exit(1)
@@ -3158,6 +3181,8 @@ def cmd_update_goal(args):
         # anchor-persist cascade below records the ORIGINAL cadence, not the
         # incoming (possibly already-extended) value.
         _prev_interval_hours = goal.get("interval_hours")
+        # : the deferred_until this write replaces, for the not-due hold check below.
+        _prev_deferred_until = goal.get("deferred_until")
         # : the stamped goal fields (blocked_by, blocked_since) as they stand
         # BEFORE the write; the stamp below covers the field write and the blocked_since
         # cascades. Byte-parallel with the daemon's update_goal (guard-742).
@@ -3406,6 +3431,20 @@ def cmd_update_goal(args):
                     print(f"{goal_id}: defer cleared inside the not-due release of {_held_at}: "
                           f"deferred_until set to {goal['last_modified']} so the goal is due "
                           f"at once (g-391-49)", file=sys.stderr)
+        # A deferred_until clear that leaves no defer_reason never restarts a not-due hold its old
+        # value had ended (); the daemon copy's comment has the reasoning. Byte-parallel
+        # with the daemon's update_goal (guard-742).
+        if (field == "deferred_until" and value in (None, "")
+                and not goal.get("defer_reason")):
+            _now = datetime.now()
+            _held_at = reducer_selection_policy.goal_not_due_release_at(goal, _now)
+            if _held_at and reducer_selection_policy.goal_not_due_release_at(
+                    dict(goal, deferred_until=_prev_deferred_until), _now) is None:
+                goal["deferred_until"] = goal["last_modified"]
+                print(f"{goal_id}: deferred_until cleared inside the not-due release of {_held_at}, "
+                      f"which its old value {_prev_deferred_until} had ended: deferred_until set to "
+                      f"{goal['last_modified']} so the hold does not restart (g-378-18689)",
+                      file=sys.stderr)
         # CRITICAL — root-cause fix for the recurring-shape-leak bug. Do NOT remove this
         # cascade or move it to a caller. When recurring flips to falsy, interval_hours
         # and lastAchievedAt MUST drop here, at the data primitive, so any future caller
@@ -3437,6 +3476,10 @@ def cmd_update_goal(args):
         if (field == "status" and value != "skipped"
                 and goal.get("skip_kind") is not None):
             goal["skip_kind"] = None
+        # : register the deliverable sha in THIS write, ahead of the cascade.
+        if (companion_commit_sha is not None
+                and field == "status" and value == "completed"):
+            goal["commit_sha"] = companion_commit_sha
         # Clear blocked_by refs when goal reaches a terminal status.
         # Claim-clearing invariant (convention Rule 3): terminal transition clears claim.
         # Keyed off TERMINAL_GOAL_STATUSES so any future terminal status auto-enrolls.

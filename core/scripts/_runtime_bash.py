@@ -34,6 +34,8 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import string
+import subprocess
 import sys
 from pathlib import Path
 
@@ -94,12 +96,12 @@ BASH = resolve_bash()
 #              'a:b', 'a{b}c' as 'abc'; and '{a,b}' brace-EXPANDS into TWO
 #              arguments, so argc GROWS.
 #
-# What makes this worth refusing rather than logging: the program then reports
-# a DIFFERENT argument as missing than the one that was corrupted (observed:
-# "ERROR: Missing --reason" when --inject-goal was the mangled flag), and the
-# same command run by hand succeeds because an interactive shell quotes for
-# itself. Hand-works/harness-fails plus a wrong-flag error is the fingerprint,
-# and it cost a full investigation before the mechanism was found.
+# What made this expensive: the program then reports a DIFFERENT argument as
+# missing than the one that was corrupted (observed: "ERROR: Missing --reason"
+# when --inject-goal was the mangled flag), and the same command run by hand
+# succeeds because an interactive shell quotes for itself. Hand-works/harness-
+# fails plus a wrong-flag error is the fingerprint, and it cost a full
+# investigation before the mechanism was found.
 #
 # Predicate measured over 25 shapes: 0 false positives, 0 false negatives.
 # Whitespace is protective for BOTH classes (Python quotes those), so it is
@@ -142,6 +144,29 @@ def _win_arg_corrupts(value: str) -> bool:
     return any(ch in value for ch in _WIN_ARG_UNSAFE)
 
 
+# --- the transport () ----------------------------------------------
+# bash_cmd carries an argument list holding any class above instead of refusing
+# it: every argument goes as plain ASCII, each byte outside _WIN_LITERAL written
+# \xHH, and _WIN_DECODE_STUB (one line of bash builtins) turns them back and
+# execs the script. Such a word has no whitespace, quote, brace, glob character
+# or leading ~, so list2cmdline does not quote it and MSYS neither re-parses,
+# globs nor cuts it. The stub decodes only the first $1 words, so an argument a
+# caller appends to the returned list arrives as it would without the stub.
+# Measured 2026-12-08 (Windows 10, Git Bash): 29 shapes of every class arrive
+# byte for byte; the same list sent plain arrives as 2 arguments.
+_WIN_LITERAL = frozenset(string.ascii_letters + string.digits + "-_./:,=+")
+_WIN_DECODE_STUB = ('n=$1; s=$2; shift 2; a=(); for x in "${@:1:n}"; do printf -v v %b "$x"; '
+                    'a+=("$v"); done; exec "$BASH" "$s" "${a[@]}" "${@:n+1}"')
+_WIN_CMDLINE_MAX = 32767  # CreateProcess command-line limit, terminating NUL included
+
+
+def _win_encode(value: str) -> str:
+    """The plain ASCII word that _WIN_DECODE_STUB turns back into ``value``."""
+    return "".join(
+        c if c in _WIN_LITERAL else "".join("\\x%02x" % b for b in c.encode("utf-8", "surrogatepass"))
+        for c in value)
+
+
 def bash_cmd(script, *args) -> "list[str]":
     """Build a ``subprocess.run`` argv that invokes a ``.sh`` wrapper safely.
 
@@ -149,58 +174,32 @@ def bash_cmd(script, *args) -> "list[str]":
     and passes the script path via ``Path(script).as_posix()`` (guard-581 —
     ``str(WindowsPath)`` yields backslash separators that bash treats as escape
     introducers and strips, silently producing a nonexistent path). Extra args
-    are stringified and appended verbatim.
+    are stringified and passed through.
 
-    On win32 ONLY, raises ``ValueError`` for an argument Windows would corrupt
-    in transit (see the guard above). This is a no-op on Linux/macOS, where the
-    argv list is delivered to execve untouched. The script path itself is not
-    checked — ``as_posix()`` output is the established contract (guard-581).
+    On win32 ONLY, when Windows would corrupt one of them in transit (see the
+    guard above), the argv runs ``_WIN_DECODE_STUB``, which hands the script
+    every argument byte for byte: ``[BASH, "-c", stub, "bash_cmd", count,
+    script, <encoded args>]``. Raises ``ValueError`` only when that command line
+    is longer than Windows takes. ``MIND_BASH_ALLOW_UNSAFE_ARGS`` passes the
+    arguments plain, for a caller that wants Windows to re-process them. This is
+    a no-op on Linux/macOS, where the argv list is delivered to execve
+    untouched. The script path itself is not checked — ``as_posix()`` output is
+    the established contract (guard-581).
 
     The caller keeps its own ``subprocess.run`` kwargs (``capture_output``,
     ``text``, ``input``, ``cwd``, ``env``, ``timeout``, …).
     """
     argv = [str(a) for a in args]
-    if sys.platform == "win32" and not os.environ.get("MIND_BASH_ALLOW_UNSAFE_ARGS"):
-        for i, value in enumerate(argv):
-            if not _win_arg_corrupts(value):
-                continue
-            shown = value if len(value) <= 120 else value[:117] + "..."
-            if _win_arg_truncated(value):
-                bad = "%d characters" % len(value)
-                where = "over 8,186 characters, with whitespace, a glob character or a leading ~"
-                mode = "TRUNCATE this value to its first 8,186 characters (argc unchanged, rc=0)"
-            elif any(ch.isspace() for ch in value):
-                bad = "\\\\"
-                where = "a run of 2+ backslashes, in a value that has whitespace"
-                mode = "COLLAPSE each backslash pair in that run to one"
-            else:
-                bad = "".join(sorted({c for c in value if c in _WIN_ARG_UNSAFE}))
-                where = "quote/brace characters, with no whitespace in the value"
-                mode = ("TRUNCATE argv — this and EVERY FOLLOWING argument are lost"
-                        if ('"' in value or "'" in value)
-                        else "MANGLE this value (braces are stripped; {a,b} expands into extra args)")
-            raise ValueError(
-                "bash_cmd: argument %d would be silently corrupted by Windows and "
-                "was REFUSED rather than passed.\n"
-                "  argument : %r\n"
-                "  offending: %s   (%s)\n"
-                "  effect   : Windows would %s\n"
-                "\n"
-                "  WHY YOU ARE SEEING THIS RATHER THAN A CONFUSING ERROR LATER:\n"
-                "    Unrefused, the program receives different arguments than you passed and\n"
-                "    blames the WRONG ONE — e.g. reporting a missing --reason when a JSON\n"
-                "    --flag value was the corrupted argument. The same command run by hand\n"
-                "    works, because an interactive shell quotes for itself.\n"
-                "\n"
-                "  FIX (in preference order):\n"
-                "    1. Pass the payload on STDIN — subprocess.run(..., input=payload).\n"
-                "       This is already the house convention for JSON (guard-2037).\n"
-                "    2. Write it to a temp file and pass the PATH.\n"
-                "    3. If the value is genuinely meant to be shell-expanded, set\n"
-                "       MIND_BASH_ALLOW_UNSAFE_ARGS=1 to accept the corruption knowingly.\n"
-                "\n"
-                "  Do NOT 'fix' this by adding a space to the value — that changes the data.\n"
-                "  Detail: guard-5633, g-115-8409, g-115-11460, g-115-11615."
-                % (i + 1, shown, bad, where, mode)
-            )
-    return [BASH, Path(script).as_posix(), *argv]
+    path = Path(script).as_posix()
+    if (sys.platform != "win32" or os.environ.get("MIND_BASH_ALLOW_UNSAFE_ARGS")
+            or not any(_win_arg_corrupts(a) for a in argv)):
+        return [BASH, path, *argv]
+    cmd = [BASH, "-c", _WIN_DECODE_STUB, "bash_cmd", str(len(argv)), path, *map(_win_encode, argv)]
+    length = len(subprocess.list2cmdline(cmd))
+    if length >= _WIN_CMDLINE_MAX:
+        raise ValueError(
+            "bash_cmd: these arguments make a command line of %d characters; Windows takes under %d.\n"
+            "  Pass the large value on STDIN (subprocess.run(..., input=payload), the house convention\n"
+            "  for JSON, guard-2037) or write it to a file and pass the path. Detail: guard-5633, g-115-4284."
+            % (length, _WIN_CMDLINE_MAX))
+    return cmd

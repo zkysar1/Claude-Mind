@@ -248,6 +248,29 @@ case $_dc_rc in
     *) echo "[board-post] WARN: outbound data-class gate could not run (rc=$_dc_rc) -- posting UNCHECKED." >&2;;
 esac
 
+# --- Warn when the DEV sequencer would not place a READY (, ) ---
+# The sequencer's order is computed from the coordination channel alone, from the first 300
+# characters (REPO_PR_RE in dev-sequencer-order.py). A READY it cannot read, or a type=ready post
+# on another channel, is accepted here and listed nowhere: PR 1451 and PR 1456 sat unplaced that
+# way. Same classify() as the report's UNPLACED READY line, so the two cannot disagree. A WARN,
+# never a refusal: a repo with no DEV plane (Ayoai-Operator) is a legitimate READY with no place,
+# and a failed check must not stop a post. Fail-open and quiet on any error.
+if [ "$MSG_TYPE" = "ready" ] && [ "$CHANNEL" != "coordination" ]; then
+    echo "[board-post] WARN: type=ready on channel '$CHANNEL': the DEV sequencer reads the coordination channel only, so this post is in no order. Post it on coordination." >&2
+elif [ "$CHANNEL" = "coordination" ] && { [ "$MSG_TYPE" = "ready" ] || [[ "$BODY" =~ ^[[:space:]]*READY([^[:alnum:]_]|$) ]]; }; then
+    _rc_world="$( . "$CORE_ROOT/scripts/_paths.sh" >/dev/null 2>&1 && printf '%s' "${WORLD_PATH:-}" )" || _rc_world=""
+    _rc_py="$_rc_world/scripts/dev-sequencer-order.py"
+    _rc_tmp="$(mktemp 2>/dev/null)" || _rc_tmp=""
+    if [ -n "$_rc_world" ] && [ -f "$_rc_py" ] && [ -n "$_rc_tmp" ]; then
+        printf '%s' "$BODY" > "$_rc_tmp"
+        _rc_pyp="$_rc_py"; _rc_tmpp="$_rc_tmp"
+        if command -v cygpath >/dev/null 2>&1; then _rc_pyp="$(cygpath -m "$_rc_py" || printf '%s' "$_rc_py")"; _rc_tmpp="$(cygpath -m "$_rc_tmp" || printf '%s' "$_rc_tmp")"; fi
+        _rc_msg="$($(rt_python_launcher) "$_rc_pyp" ready-check --draft-text "$_rc_tmpp" 2>/dev/null)" && _rc_rc=0 || _rc_rc=$?
+        if [ "$_rc_rc" = 3 ] && [ -n "$_rc_msg" ]; then echo "[board-post] WARN (READY not placeable): $_rc_msg" >&2; fi
+    fi
+    [ -n "$_rc_tmp" ] && rm -f "$_rc_tmp"
+fi
+
 # Build query string -------------------------------------------------------
 QUERY="channel=$(rt_url_encode "$CHANNEL")"
 [ -n "$AUTHOR" ]   && QUERY+="&author=$(rt_url_encode "$AUTHOR")"

@@ -45,7 +45,7 @@ silently. The cost is an UNCLASSIFIED bucket, which is reported rather than
 guessed into a neighbour.
 
 THE IDENTIFIER'S OWN DEFINITION IS NOT A CALL (g-115-14746). A line that DECLARES
-the identifier ('function f', 'def f', 'class F', 'fn f', 'const f =', or a member
+the identifier ('function f', 'def f', 'class F:', 'fn f', 'const f =', or a member
 header led by a modifier such as 'public ... f(') classifies 'declaration', so a
 symbol that is only defined reads LATENT; and the JS/TS test conventions
 ('__tests__/', '*.test.*', '*.spec.*') classify 'test'. The definition shapes are
@@ -53,10 +53,15 @@ NARROW on purpose: a rule that is too wide turns a real call into a declaration,
 which silently turns a LIVE verdict into LATENT (the direction that hides a
 caller). A shape no rule names stays 'live', an over-report that names itself,
 and a line that mentions the identifier twice is never read as a pure
-definition. Known limits, each pinned by a test: a bare method shorthand
-('f(x) {'), a shell function ('f() {') and a typed header with no modifier or
-keyword ('bool f(int x) {') stay live; so do an import and a re-export, which a
-rename would break.
+definition. A type keyword (class, interface, enum, struct, trait) names a
+definition only when a tail follows the name that opens its body or header ('{',
+'<', '(', a single ':', 'extends', 'implements'): 'struct stat st;', 'enum mode m;'
+and 'sizeof(struct stat)' USE the type (g-378-17922). Known limits, each pinned
+by a test: a bare method shorthand ('f(x) {'), a shell function ('f() {') and a
+typed header with no modifier or keyword ('bool f(int x) {') stay live; so does a
+type keyword whose body opens on the next line ('public class F' alone, which a
+line-local rule cannot see past) or that has no body ('struct F;'); so do an
+import and a re-export, which a rename would break.
 """
 
 from __future__ import annotations
@@ -94,7 +99,13 @@ DECLARATION_MARKERS = re.compile(
 # only the hit's own line (guard-2340) and is NARROW on purpose: a rule that is
 # too wide classifies a real call as a declaration, and that silently turns a
 # LIVE verdict into LATENT (guard-1723). A shape no rule names stays "live".
-_DEFINITION_KEYWORDS = r"(?:def|class|interface|enum|struct|trait|fn|fun|func)"
+_DEFINITION_KEYWORDS = r"(?:def|fn|fun|func)"
+# A type keyword also opens a USE of the type ('struct stat st;', 'enum mode m;', 'sizeof(struct stat)'), so it names a
+# definition only when what follows the name opens its body or header: '{', an adjacent '<' (generics) or '(' (a base
+# list, a constructor), a single ':' (a base, or Python's) or 'extends' / 'implements' (). A body that opens
+# on the NEXT line goes unseen: a rule reads only its own line (guard-2340) and the miss is a 'live' over-report.
+_TYPE_KEYWORDS = r"(?:class|interface|enum|struct|trait)"
+_TYPE_TAIL = r"(?=\s*\{|<|\(|\s*:(?!:)|\s+(?:extends|implements)\b)"
 # Modifiers that can only open a member definition. "async", "export", "default"
 # and "open" are absent on purpose: each also opens a CALL ("async with f(x):",
 # "export default f(Component);", "open f(path)").
@@ -110,12 +121,14 @@ def _definition_patterns(identifier: str) -> tuple[re.Pattern[str], tuple[re.Pat
     word = re.compile(r"(?<![\w$])" + re.escape(identifier) + r"(?![\w$])")
     name = word.pattern
     shapes = (
-        # function f / def f / class F / fn f ..., with an optional qualifier
+        # function f / def f / fn f ..., with an optional qualifier
         # ("def self.f", "function M:f", "fun Type.f") and "function* f".
         re.compile(
             r"(?<![\w$.])(?:function(?:\s*\*\s*|\s+)|" + _DEFINITION_KEYWORDS + r"\s+)"
             r"(?:[\w$]+[.:])*" + name
         ),
+        # class F: / struct S { / enum E<T> / interface I extends J: a type keyword plus the name AND a tail.
+        re.compile(r"(?<![\w$.])" + _TYPE_KEYWORDS + r"\s+(?:[\w$]+[.:])*" + name + _TYPE_TAIL),
         # const f = / let f / var f / local f: the variable being declared. A
         # require or import binding is a consumer of the symbol, not its definition.
         re.compile(

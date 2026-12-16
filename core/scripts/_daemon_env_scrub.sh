@@ -22,7 +22,8 @@
 #     No daemon should ever carry a test session's flags.
 #   - every storage/config key the daemon self-resolves from .env.local / the
 #     environment registry (_N3_ALLOWED_EXACT in mind_api/src/__main__.py,
-#     minus RUNTIME_DIR). mind_api's _load_env_local uses setdefault
+#     minus RUNTIME_DIR and minus the keys the committed settings env block
+#     delivers, see PRECEDENCE below). mind_api's _load_env_local uses setdefault
 #     ("explicit launch env wins"), so an inherited var BLOCKS the .env.local
 #     value — which is what makes an inherited STORAGE_BACKEND decisive rather
 #     than merely advisory (guard-2617: the DAEMON resolves the backend, so
@@ -69,7 +70,9 @@
 #     BY DESIGN and are not self-resolved from .env.local.
 #
 # Adding a key to the daemon's self-resolved set (_N3_ALLOWED_EXACT) means
-# adding it HERE too, once. `test_runtime_spawn_env_scrub.py` and
+# adding it HERE too, once. `test_daemon_env_scrub_parity.py` pins this list
+# against that set, derived from the daemon's source, so a key added there alone
+# turns it red (). `test_runtime_spawn_env_scrub.py` and
 # `test_daemon_start_env_scrub.py` pin the two call sites against this list.
 #
 # WHAT IS FILLED IN (): daemon_overlay_settings_env exports each key
@@ -89,6 +92,25 @@
 #     exactly the environment its test built.
 #   - fail-open: a missing or malformed settings file fills nothing.
 # `test_daemon_env_settings_overlay.py` pins it at both call sites.
+#
+# PRECEDENCE for a key that is BOTH in _N3_ALLOWED_EXACT and in the committed
+# settings env block (RETRIEVAL_TRACE_SEGMENTED, TREE_RETRIEVAL_SPOOLED and
+# UTILIZATION_COUNTERS_SPOOLED today; test_daemon_env_scrub_parity.py computes the
+# set). Such a key is exempt from the scrub, because a scrubbed key is never filled.
+# The daemon then holds, in this order (decided in , no behaviour change):
+#   1. the spawning shell's value, when that shell carries the key at all (an empty
+#      value included);
+#   2. otherwise the committed settings value, which the overlay above exports before
+#      the daemon starts;
+#   3. otherwise the .env.local value, because _load_env_local only fills a key that is
+#      still absent.
+# So once the overlay has run, .env.local cannot override the committed value for these
+# keys; a differing non-empty .env.local value draws the loader's "inherited env
+# OVERRIDES .env.local" warning () and changes nothing. The committed block
+# is the fleet-wide declaration of a flip (), and a per-box override belongs in
+# the launch env, where an inherited value wins. The .env.local entry still matters
+# where the overlay stands down: a pytest parent, no python launcher, or a settings
+# file that is unreadable or malformed.
 
 # daemon_env_key_is_credential <name> — exit 0 when <name> is a credential the
 # daemon must never inherit. The subset of the scrubbed set that
@@ -134,6 +156,11 @@ daemon_env_key_is_scrubbed() {
         PYTEST_*|MOTO_*) return 0 ;;
         GIT_INDEX_FILE|GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_OBJECT_DIRECTORY|GIT_ALTERNATE_OBJECT_DIRECTORIES|GIT_PREFIX|GIT_NAMESPACE) return 0 ;;
         MIND_ALLOW_TMP_OWNCLOUD_PUT|STORAGE_BACKEND|STORAGE_S3_BUCKET|STORAGE_S3_ENDPOINT_URL|STORAGE_DDB_SESSIONS_TABLE|STORAGE_DDB_LOCK_TABLE|ENVIRONMENT_ID|MACHINE_ID|MACHINE_MULTI|OWNCLOUD_SYNC_INTERVAL|OWNCLOUD_CACHE_TTL|OWNCLOUD_OBJECT_CACHE_TOKEN|MIND_API_TOKEN|MIND_API_BIND|MIND_API_PORT) return 0 ;;
+        # : the keys the daemon also reads from .env.local that the arm above
+        # never listed (the object-cache pair, its two size knobs, the pull cadence, the
+        # sweep-owner and park switches, the designated minter). RUNTIME_DIR stays out, and
+        # so does every key the committed settings env block delivers (PRECEDENCE, above).
+        OWNCLOUD_OBJECT_CACHE|OWNCLOUD_OBJECT_CACHE_TIMEOUT|OWNCLOUD_PULL_EVERY_N|OWNCLOUD_EXACT_EVERY_N|OWNCLOUD_SWEEP_OWNER|OWNCLOUD_PARK_WITHOUT_AGENT|MIND_API_CACHE_MAX_BYTES|MIND_API_CACHE_MAX_OBJECT_BYTES|MIND_API_DESIGNATED_MINTER) return 0 ;;
         MIND_AGENT|MIND_SID|MIND_GOAL_ID) return 0 ;;
     esac
     return 1

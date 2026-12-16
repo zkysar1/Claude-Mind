@@ -19,8 +19,12 @@ measured on Windows with an argv-echo script (0 false positives, 0 false
 negatives over the 25 shapes, then over 14 backslash shapes on 2026-09-29).
 They are kept as data so a future change to the predicate is checked against
 observed behaviour rather than against intuition.
+
+bash_cmd carries every one of these shapes (g-115-4284). The round-trip tests run
+real bash with sys.platform forced to win32, so a Linux box runs them too.
 """
 import os
+import subprocess
 import sys
 
 import pytest
@@ -95,43 +99,46 @@ def test_whitespace_is_what_exposes_a_backslash_run():
     assert _win_arg_corrupts("a" + B * 2 + "b c") is True
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="guard is win32-only by design")
-def test_refuses_a_corrupting_argument_and_names_the_remedy():
+def _received(tmp_path, monkeypatch, *args, appended=()):
+    """What a script receives when bash_cmd builds its argv on win32."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("MIND_BASH_ALLOW_UNSAFE_ARGS", raising=False)
+    script = tmp_path / "echo argv.sh"
+    script.write_bytes(b'for a in "$@"; do printf \'%s\\0\' "$a"; done\n')
+    proc = subprocess.run(bash_cmd(script, *args) + list(appended), capture_output=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    return [part.decode("utf-8") for part in proc.stdout.split(b"\0")[:-1]]
+
+
+def test_every_measured_shape_arrives_byte_for_byte(tmp_path, monkeypatch):
+    values = CORRUPTING + SAFE + ["tab" + chr(9) + "here", "two" + chr(10) + "lines" + chr(10),
+                                  "caf" + chr(0xE9) + " " + chr(0x2014), "~home", "@file", "100%", "%b", "-n", "--"]
+    assert _received(tmp_path, monkeypatch, *values) == values
+
+
+def test_values_msys_would_cut_arrive_whole(tmp_path, monkeypatch):
+    values = ["rb-1773", "content", "word " * 2000, "x" * 9000 + ' "q"']
+    assert _received(tmp_path, monkeypatch, *values) == values
+
+
+def test_the_inject_goal_call_arrives_as_its_8_arguments(tmp_path, monkeypatch):
+    values = ["--target", "peer", "--inject-goal", '{"title":"probe","priority":"LOW"}',
+              "--reason", "r", "--shared", "--dry-run"]
+    assert _received(tmp_path, monkeypatch, *values) == values
+
+
+def test_arguments_a_caller_appends_are_not_decoded(tmp_path, monkeypatch):
+    extra = ["--dir", "C:" + B + "new" + B + "table"]
+    assert _received(tmp_path, monkeypatch, "{a:b}", appended=extra) == ["{a:b}"] + extra
+
+
+def test_a_command_line_windows_cannot_take_names_the_stdin_remedy(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("MIND_BASH_ALLOW_UNSAFE_ARGS", raising=False)
     with pytest.raises(ValueError) as exc:
-        bash_cmd("core/scripts/x.sh", "--inject-goal", '{"title":"probe"}', "--reason", "r")
+        bash_cmd("x.sh", "word " * 8000)
     msg = str(exc.value)
-    # The message must carry the fix, not merely the complaint -- that is the
-    # whole point of refusing here rather than letting the program misreport.
-    assert "input=payload" in msg, "must name the stdin remedy"
-    assert "guard-5633" in msg, "must cite the guardrail"
-    assert "--inject-goal" not in msg.splitlines()[0], "must name the OFFENDING arg, not the flag before it"
-    assert "argument 2" in msg, "must identify which argument by position"
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="guard is win32-only by design")
-def test_failure_modes_are_described_distinctly():
-    """Quotes truncate argv; braces mangle a value. Saying the wrong one misleads."""
-    with pytest.raises(ValueError) as q:
-        bash_cmd("x.sh", '{"a":"b"}')
-    assert "TRUNCATE" in str(q.value)
-    with pytest.raises(ValueError) as b:
-        bash_cmd("x.sh", "{a:b}")
-    assert "MANGLE" in str(b.value)
-    assert "TRUNCATE" not in str(b.value)
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="guard is win32-only by design")
-def test_backslash_run_refusal_names_its_own_class():
-    """A collapse is neither a truncation nor a mangle, and the quote/brace
-    wording would send the reader after the wrong characters (rb-11407)."""
-    with pytest.raises(ValueError) as exc:
-        bash_cmd("x.sh", "--path", B * 2 + "srv" + B + "my share")
-    msg = str(exc.value)
-    assert "COLLAPSE" in msg and "TRUNCATE" not in msg and "MANGLE" not in msg
-    assert "a run of 2+ backslashes, in a value that has whitespace" in msg
-    assert "quote/brace" not in msg
-    assert "argument 2" in msg, "must identify which argument by position"
-    assert "input=payload" in msg and "g-115-11460" in msg
+    assert "input=payload" in msg and "guard-5633" in msg and "32767" in msg
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="guard is win32-only by design")
@@ -187,20 +194,6 @@ def test_predicate_flags_a_value_msys_would_cut(value):
 ])
 def test_predicate_leaves_a_long_value_msys_delivers_whole(value):
     assert not _win_arg_corrupts(value)
-
-
-def test_long_spaced_value_is_refused_on_win32_and_points_at_stdin(monkeypatch):
-    # The refusal runs only on win32 and dev is POSIX, so drive the branch
-    # through sys.platform rather than skipping it everywhere it is read.
-    monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.delenv("MIND_BASH_ALLOW_UNSAFE_ARGS", raising=False)
-    with pytest.raises(ValueError) as exc:
-        bash_cmd("x.sh", "rb-1773", "content", "word " * 2000)
-    msg = str(exc.value)
-    assert "argument 3" in msg
-    assert "8,186" in msg and "TRUNCATE" in msg
-    assert "input=payload" in msg and "g-115-11615" in msg
-    assert "COLLAPSE" not in msg and "quote/brace" not in msg
 
 
 def test_value_at_the_cut_still_builds_on_win32(monkeypatch):

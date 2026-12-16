@@ -370,6 +370,22 @@ If yes, create a companion hypothesis goal alongside the sub-goals:
 3. Move to active: `bash core/scripts/pipeline-move.sh <id> active`
 4. This is optional — only create when a genuine testable prediction exists. Do not force hypotheses.
 
+### Step 5.7: Children Carry The Parent
+
+The children must together deliver what the parent promised. Check it before anything is written:
+
+```
+Bash: echo '{"parent": <the parent goal>, "children": [<each child as it will be filed>]}' | bash core/scripts/aspiration-plan-check.sh --children --output human
+# rc 0 = every outcome of the parent is carried, and every child has an outcome of its own
+# rc 1 = the output names each outcome no child carries, and each child without an outcome
+IF rc == 1:
+    Write the missing outcome on the child that delivers it, or add the child that was forgotten. Re-run.
+    The wording differs but a child does deliver it: add "carried_by": {"<n>": "<child title start>"}.
+    The parent's outcome is no longer wanted: add "withdrawn": {"<n>": "<why>"}.
+    # <n> is the 1-based position of that outcome in the parent's verification.outcomes.
+Keep the last line of the output (it starts PLAN-CHECK:) and each withdrawn reason for Step 6.4.
+```
+
 ## Step 6: Write Decomposition
 
 ```
@@ -389,7 +405,7 @@ If yes, create a companion hypothesis goal alongside the sub-goals:
    symptom reads "overlap with pending PARENT" but the real blocker is the
    siblings). Passing it consciously here IS the review g-115-1446 intends —
    /decompose KNOWS these are distinct deliverables of one parent — and the
-   override is audit-logged to world/goal-duplication-overrides.jsonl with the
+   override is audit-logged to world/telemetry/goal-duplication-overrides-<date>.jsonl with the
    justification, so a genuinely-duplicate child still surfaces there for review:
    echo '<sub-goal-json>' | bash core/scripts/aspirations-add-goal.sh <aspiration-id> --source {goal.source} --override-duplication "decomposition child of <parent-goal-id> — distinct deliverable that legitimately shares parent+sibling vocabulary; structural_overlap expected (g-115-1446 backstop preserved via this audit-logged override; g-115-2702)"
 2. Re-point the parent's dependents FIRST. goal-selector.py counts a
@@ -407,7 +423,8 @@ If yes, create a companion hypothesis goal alongside the sub-goals:
 4. Record the children on the parent's own record. The children already carry
    parent_goal, and the goal-field allowlist (core/scripts/_goal_fields.py)
    refuses `decomposed_into`, so append one line naming the child ids (plus the
-   Step 5.6 plan when it applied) to progress_note. The line must not start
+   Step 5.6 plan when it applied, and the Step 5.7 PLAN-CHECK line with each withdrawn
+   reason) to progress_note. The line must not start
    with `{` or `[`:
    Bash: printf '%s\n' "Decomposed into <child-ids> ..." | bash core/scripts/goal-field-append.sh --source {goal.source} <parent-goal-id> progress_note DECOMPOSED-<date>-<agent> --value-stdin
    # --source = the parent goal's queue from selector output (Source Routing

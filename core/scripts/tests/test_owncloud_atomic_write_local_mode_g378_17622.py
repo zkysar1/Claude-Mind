@@ -24,7 +24,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
 
-boto3 = pytest.importorskip("boto3")
+pytest.importorskip("boto3")
 
 import owncloud_backend  # noqa: E402
 from owncloud_backend import _atomic_write_local  # noqa: E402

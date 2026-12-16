@@ -26,12 +26,16 @@
 # acknowledgements; loop-continuation sentinels (<<…>> prompts); sessions
 # whose live agent-mode is autonomous (the loop has its own retrieval
 # discipline and its continuation prompts are machine-generated); no
-# resolvable session→agent binding; retrieval failure.
+# resolvable session→agent binding. A retrieval that fails or runs out of
+# time is NOT silent: it injects a short notice telling the model it has no
+# Tier-1 context for the message yet (see the retrieval block below).
 #
 # The user's text is NEVER shell-interpolated (guard-165 class): it travels
 # via env into python and via argv-list into subprocess.
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count UserPromptSubmit user-prompt-retrieval-inject; } 2>/dev/null || true
 trap 'exit 1' ERR
-# Bounded stdin (, rb-1568). The grant is 25 s; a trip leaves the payload empty, which the python below skips silently (exit 0).
+# Bounded stdin (, rb-1568). The grant is 75 s; a trip leaves the payload empty, which the python below skips silently (exit 0).
 source "$(cd "$(dirname "$0")" && pwd)/_hook_stdin.sh"
 hook_stdin_read stdin_payload 8
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
@@ -214,49 +218,108 @@ env['MIND_AGENT'] = agent
 # coverage. See DELIBERATE_RETRIEVAL_KINDS in context-reads.py.
 env['MIND_RETRIEVAL_AUTO'] = '1'
 
-# HARD LATENCY BUDGET. This hook runs BEFORE the model starts thinking, so
-# every second here is dead air the user watches. The ceiling is therefore a
-# UX bound, not a correctness bound -- blowing it costs one un-injected
-# message, which is exactly the pre-hook state and never an error.
+# LATENCY BUDGET: 45 s (; it was 5 s). This hook runs BEFORE the
+# model starts thinking, so every second here is dead air -- but a pre-pass
+# that does not finish leaves the model answering without its stores, and the
+# owner ranks that above latency (2026-12-15: "Fetching context is extremely
+# important, we cannot have that failing, or else our agents are dumber").
 #
-# MEASURED (alpha worker Body, uname -r 6.8.0-138-generic,
-# own-cloud, 2026-09-03) on this script's exact invocation -- same flags, warm
-# daemon: 957ms / 1037ms / 1575ms across three unrelated queries. 5s is ~3.2x
-# the observed max, while capping worst-case dead air at 5s.
+# WHY 5 s FAILED. It came from three warm-daemon timings (957 / 1037 / 1575 ms,
+# 2026-09-03). Joined against the daemon's access log on one fleet box (2026-12-14T13:14
+# to 12-15T11:37), all 40 `retrieval-failed` firings had a matching /v1/retrieve
+# the daemon answered 200 in 5.0-23.8 s, and the 20 successes took 1.3-4.6 s:
+# every failure was a slow success the budget threw away. On a Windows desktop
+# one cold concept-index rebuild alone measured 24.4 s (4.3 s warm; the cache
+# block in mind_api/src/endpoints/retrieve.py), before the bash hop.
 #
-# It was 18s until now, against a goal () that specified "~2s": an
-# 18s ceiling means a pathological retrieval blocks the user's prompt for 18
-# seconds, which defeats the point of having a budget at all. 2s exactly was
-# NOT taken -- it leaves only 27% headroom over the measured max, so ordinary
-# jitter (cold daemon, contention, a slower box) would silently stop injecting
-# on the boxes that need it most. The number is a measurement, not the spec's
-# literal value, and the spec's "~" is read as licensing that.
-RETRIEVE_TIMEOUT_S = 5
+# WHY IT NOW HOLDS ON WINDOWS. On a Windows timeout CPython's subprocess.run
+# kills the child, then waits in communicate() with NO timeout until every Git
+# Bash grandchild holding the pipes exits (guard-4375, ), so the old
+# 5 s bounded nothing there and the settings grant killed the whole hook
+# ("timed out after 25s ... output was discarded"). run_with_tree_kill
+# (_proc_tree.py) ends the process tree through a job object and reaps for at
+# most _REAP_GRACE_S; on POSIX it is the plain stdlib run.
+#
+# ORDERING. The settings.json grant must cover the stdin bound, this budget,
+# the reap grace and startup: test_settings_timeout_covers_the_budget pins it.
+# A retrieval that still fails injects a notice below, never silence.
+RETRIEVE_TIMEOUT_S = 45
+
+
+def _budget_s():
+    """RETRIEVE_TIMEOUT_S, or a SHORTER value from the test seam
+    MIND_PROMPT_HOOK_RETRIEVE_TIMEOUT_S. The seam can never lengthen it."""
+    try:
+        v = float(os.environ.get('MIND_PROMPT_HOOK_RETRIEVE_TIMEOUT_S')
+                  or RETRIEVE_TIMEOUT_S)
+    except ValueError:
+        v = RETRIEVE_TIMEOUT_S
+    return min(float(RETRIEVE_TIMEOUT_S), max(1.0, v))
+
 
 # Test seam, same family as MIND_PROMPT_HOOK_DRYRUN above: supply the
 # retrieval JSON directly so the dedup lattice below can be exercised
 # hermetically. Without it a dedup test needs a live daemon AND a stable
 # corpus, which makes it an integration test that cannot pin the branch.
 _fake = os.environ.get('MIND_PROMPT_HOOK_FAKE_RETRIEVAL')
+elapsed_ms = None
 if _fake:
     try:
         data = json.loads(_fake)
     except Exception:
         sys.exit(0)
 else:
+    import math, time
+    budget_s = _budget_s()
+    # POSIX kills only the bash child on a timeout; its curl would run on to
+    # RT_CURL_TIMEOUT, so that ends with the budget too.
+    env['RT_CURL_TIMEOUT'] = str(int(math.ceil(budget_s)))
+    # Never start the daemon from here: on Windows it would join the job that a
+    # timeout terminates. A down daemon fails fast, and the notice below sends
+    # the model to retrieve.sh, which starts it.
+    env['RT_NO_AUTOSPAWN'] = '1'
+    # Test seam: a stand-in for retrieve.sh (slow, failing or env-echoing).
+    retrieve = (os.environ.get('MIND_PROMPT_HOOK_RETRIEVE_SCRIPT')
+                or os.path.join(scripts_dir, 'retrieve.sh'))
+    fail, data, t0 = None, None, time.monotonic()
     try:
-        r = subprocess.run(
-            bash_cmd(os.path.join(scripts_dir, 'retrieve.sh'),
-                     '--category', query, '--depth', 'shallow',
+        from _proc_tree import run_with_tree_kill
+        r = run_with_tree_kill(
+            subprocess.run,
+            bash_cmd(retrieve, '--category', query, '--depth', 'shallow',
                      '--read-only', '--include-framework'),
-            capture_output=True, text=True, timeout=RETRIEVE_TIMEOUT_S, env=env,
+            capture_output=True, text=True, timeout=budget_s, env=env,
             cwd=os.environ.get('PROJECT_ROOT') or None)
-        out = r.stdout
-        data = json.loads(out[out.find('{'):])
-    except Exception:
+        out = r.stdout or ''
+        try:
+            data = json.loads(out[out.find('{'):])
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            fail = ('rc=%d' % r.returncode if r.returncode
+                    else 'empty output' if not out.strip()
+                    else 'unparseable output')
+    except subprocess.TimeoutExpired:
+        fail = 'timeout'
+    except Exception as exc:
+        fail = type(exc).__name__
+    elapsed_ms = int((time.monotonic() - t0) * 1000)
+    if fail:
+        # NOT silent (): silence reads to the model exactly like a
+        # message that needed no knowledge, so it answers from amnesia.
+        notice = ('[auto-retrieval pre-pass] DID NOT COMPLETE for this message '
+                  '(%s after %.1f s), so nothing from the stores was injected '
+                  'and you have no Tier-1 context for it yet. Before answering '
+                  'anything that needs learned knowledge, retrieve it yourself: '
+                  'bash core/scripts/retrieve.sh --category "<the topic in a few '
+                  'words>" --depth shallow --include-framework'
+                  % (fail, elapsed_ms / 1000.0))
+        print(json.dumps({'hookSpecificOutput': {
+            'hookEventName': 'UserPromptSubmit', 'additionalContext': notice}}))
         _fire_log(root, {'sid': sid, 'agent': agent, 'mode': mode or None,
-                         'outcome': 'retrieval-failed', 'query_len': len(query),
-                         'bytes_injected': 0})
+                         'outcome': 'retrieval-failed', 'fail': fail,
+                         'elapsed_ms': elapsed_ms, 'query_len': len(query),
+                         'bytes_injected': len(notice.encode('utf-8'))})
         sys.exit(0)
 
 def _clip(s, n):
@@ -380,6 +443,6 @@ _fire_log(root, {'sid': sid, 'agent': agent, 'mode': mode or None,
                  'query_len': len(query),
                  'bytes_injected': len(injected.encode('utf-8')),
                  'fresh': len(fresh_ids), 'repeat': len(repeat_ids),
-                 'embedding_channel': ec})
+                 'embedding_channel': ec, 'elapsed_ms': elapsed_ms})
 PY
 exit 0

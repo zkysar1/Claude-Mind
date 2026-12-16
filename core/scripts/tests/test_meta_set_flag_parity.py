@@ -38,7 +38,7 @@ for _p in (str(_SCRIPTS), str(_TESTS)):
         sys.path.insert(0, _p)
 
 from _inprocess_meta import InProcessMeta  # noqa: E402
-from _runtime_bash import bash_cmd  # noqa: E402
+from _runtime_bash import BASH  # noqa: E402
 
 GEN = "aspiration-generation-strategy.yaml"
 SEL = "goal-selection-strategy.yaml"
@@ -107,8 +107,14 @@ def _run(sandbox, *argv):
     env["METASET_STUB_LOG"] = log.as_posix()
     env["METASET_STUB_BODY"] = body.as_posix()
     env["METASET_STUB_PYTHON"] = Path(sys.executable).as_posix()
+    # The arguments reach the wrapper through a NUL-separated file. Handed over as argv, a native
+    # Windows python's quoting is parsed again by MSYS bash, which mangles an argument that holds a
+    # double quote and no space, such as '"beta"' (guard-5633, rb-100508).
+    argfile = log.parent / "argv.nul"
+    argfile.write_bytes(b"".join(a.encode("utf-8") + b"\0" for a in argv))
     r = subprocess.run(
-        bash_cmd(scripts / "meta-set.sh", *argv),
+        [BASH, "-c", 'mapfile -d "" -t a < "$1"; exec "$BASH" "$0" "${a[@]}"',
+         (scripts / "meta-set.sh").as_posix(), argfile.as_posix()],
         capture_output=True, text=True, input="", env=env,
         cwd=str(scripts.parent.parent), timeout=60)
     calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []

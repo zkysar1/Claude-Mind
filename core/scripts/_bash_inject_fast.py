@@ -15,6 +15,9 @@ guess: the equivalence rules are listed in tests/test_bash_agent_inject_fast_pat
 Exit 0 means the call was served or handed over. Any other exit means nothing was served: the wrapper then runs the unchanged path itself.
 That includes a syntax error or a missing C module here, which fail before stdin is read.
 
+The hook dispatcher asks decide() itself, on every system, in its own process (hook_inprocess.py): there a call that is not one for this
+module starts bash-agent-inject.sh as a child. Windows differs in two lines of decide(), the shim's folder and the argv limit.
+
 The layout constants and the three limits below are hand-mirrored (importing _session_binding, _shared_tick or _bash_inflight would cost the
 imports this file exists to avoid): the constants by check-agents-parent-dir-sync.py, the limits by the test.
 """
@@ -40,6 +43,7 @@ GOAL_ID_MAX_AGE_SEC = 6 * 3600           # bash-agent-inject.py
 SHARED_HEARTBEAT_INTERVAL_S = 600        # _shared_tick.py
 INFLIGHT_DIRNAME = ".bash-inflight"      # _bash_inflight.py DIRNAME
 INFLIGHT_SLACK_S = 60.0                  # _bash_inflight.py SLACK_S
+ARGV_MAX_COMMAND = 7634                  # bash-agent-inject.py _ARGV_MAX_COMMAND: a longer command is refused on a Windows host
 
 _FLAT_MAX_LINES = 16                     # session-binding-read.sh's bound on a binding.yaml it reads in bash
 _SEP = " \t\n\r"                         # JSON whitespace
@@ -126,7 +130,8 @@ def _stdin_timed_out(bound):
         os.write(2, ("WARN: hook stdin did not reach EOF within %.0fs -- approving with no mutation. The payload may have arrived in full "
                      "but the writer never closed the pipe (guard-664 class).\n" % bound).encode("utf-8"))
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        log = root + "/core/logs/hook-stdin-timeouts.jsonl"
+        # HOOK_STDIN_TIMEOUT_LOG names another file, as in hook_helpers and _hook_stdin.sh ().
+        log = os.environ.get("HOOK_STDIN_TIMEOUT_LOG") or root + "/core/logs/hook-stdin-timeouts.jsonl"
         if os.path.isdir(os.path.dirname(log)):
             def jstr(v):
                 return "null" if v is None else _esc(v)
@@ -360,29 +365,37 @@ def _goal_clause(ck_dir, own_sid=None):
     return ""
 
 
-def _tick_due(agent_dir, sid, landed, root):
-    """_shared_tick.maybe_tick's decision for the Bash hook (full_allowed): True when it would spawn a tick, which this module does not do.
-    maybe_tick swallows every exception, so every exception here is 'no tick'."""
+def _tick_stamp(agent_dir, sid, root):
+    """The file whose age _shared_tick.maybe_tick goes by: the agent's for the session that runs its loop, one of its own for any other."""
+    state = agent_dir + "/" + _SESSION_DIRNAME
+    running = ""
+    try:
+        running = _read_bytes(state + "/running-session-id").decode("utf-8").strip()
+    except OSError:
+        pass
+    return state + "/claim-renewal-last" if running == sid else root + "/core/logs/heartbeat-hook/" + sid
+
+
+def _tick_due(agent_dir, sid, landed, root, env):
+    """_shared_tick.maybe_tick's decision for the Bash hook (full_allowed), and the time of the stamp it went by (None when it looked at none): True
+    when it would spawn a tick, which this module does not do. maybe_tick swallows every exception, so every exception here is 'no tick'."""
+    since = None
     try:
         state = agent_dir + "/" + _SESSION_DIRNAME
         if not _isreg(state + "/body-heartbeat-" + sid + ".json") or landed:
-            return False
-        if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("MIND_DIARY_SHARED_TICK_TEST"):
-            return False
-        running = ""
+            return False, None
+        if env.get("PYTEST_CURRENT_TEST") and not env.get("MIND_DIARY_SHARED_TICK_TEST"):
+            return False, None
+        stamp = _tick_stamp(agent_dir, sid, root)
         try:
-            running = _read_bytes(state + "/running-session-id").decode("utf-8").strip()
+            since = os.stat(stamp).st_mtime
+            if time.time() - since < SHARED_HEARTBEAT_INTERVAL_S:
+                return False, since
         except OSError:
             pass
-        stamp = state + "/claim-renewal-last" if running == sid else root + "/core/logs/heartbeat-hook/" + sid
-        try:
-            if time.time() - os.stat(stamp).st_mtime < SHARED_HEARTBEAT_INTERVAL_S:
-                return False
-        except OSError:
-            pass
-        return True
+        return True, since
     except Exception:
-        return False
+        return False, since
 
 
 def _stop_pending(agent_dir, worker, mode):
@@ -414,23 +427,23 @@ def _write_memo(root, sid, agent):
         pass
 
 
-def _env_ms(name, default):
+def _env_ms(name, default, env=None):
     try:
-        return float(os.environ.get(name) or default)
+        return float((os.environ if env is None else env).get(name) or default)
     except ValueError:
         return default
 
 
-def _timeout_s(timeout_ms):
-    cap = _env_ms("BASH_MAX_TIMEOUT_MS", 600000)
+def _timeout_s(timeout_ms, env=None):
+    cap = _env_ms("BASH_MAX_TIMEOUT_MS", 600000, env)
     try:
         ms = float(timeout_ms)
     except (TypeError, ValueError):
-        ms = _env_ms("BASH_DEFAULT_TIMEOUT_MS", 120000)
+        ms = _env_ms("BASH_DEFAULT_TIMEOUT_MS", 120000, env)
     return min(ms, cap) / 1000.0
 
 
-def _read_window(path):
+def _read_window(path, env=None):
     """_bash_inflight._read: (start, expires) of one window; None when it is gone; a half-written one reads as just opened."""
     try:
         w = _loads(_read_bytes(path).decode("utf-8"))
@@ -443,10 +456,10 @@ def _read_window(path):
         m = os.stat(path).st_mtime
     except Exception:
         return None
-    return m, m + _env_ms("BASH_MAX_TIMEOUT_MS", 600000) / 1000.0 + INFLIGHT_SLACK_S
+    return m, m + _env_ms("BASH_MAX_TIMEOUT_MS", 600000, env) / 1000.0 + INFLIGHT_SLACK_S
 
 
-def _open_window(session_dir, command, timeout_ms):
+def _open_window(session_dir, command, timeout_ms, env=None):
     """_bash_inflight.open_window(session_dir, command_key(command), timeout_ms): this command is running from now, and this session's
     expired windows are dropped."""
     try:
@@ -460,14 +473,14 @@ def _open_window(session_dir, command, timeout_ms):
                 raise
         now = time.time()
         for name in os.listdir(d):
-            w = _read_window(d + "/" + name)
+            w = _read_window(d + "/" + name, env)
             if w is not None and w[1] < now:
                 try:
                     os.unlink(d + "/" + name)
                 except FileNotFoundError:
                     pass
         key = _sha1(command.encode("utf-8", "surrogatepass")).hexdigest()[:20]
-        body = '{"start": %s, "expires": %s}' % (_jfloat(now), _jfloat(now + _timeout_s(timeout_ms) + INFLIGHT_SLACK_S))
+        body = '{"start": %s, "expires": %s}' % (_jfloat(now), _jfloat(now + _timeout_s(timeout_ms, env) + INFLIGHT_SLACK_S))
         fd = os.open(d + "/" + key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666)
         try:
             os.write(fd, body.encode("utf-8"))
@@ -481,8 +494,12 @@ def _open_window(session_dir, command, timeout_ms):
 # the call
 # ---------------------------------------------------------------------------------------------------------------------------------
 
-def _serve(data):
-    """Decide the whole call, then write its effects and its answer. Raises _Fall (or anything else) only BEFORE the first write."""
+def decide(data, script, env):
+    """(stdout bytes, commit, unlike) for this payload, and nothing written yet. script names bash-agent-inject.py in the checkout the hook was started
+    from, env is the environment it would run in. commit() leaves the two files the unchanged hook leaves (the resolved-agent memo and this command's
+    in-flight window) and never raises. unlike() is for a caller that let the unchanged hook run all the same: it names what that run left on disk
+    that commit() would not have left so, or ''. Raises _Fall, or anything else, for a call that is the unchanged hook's."""
+    began = time.time()
     doc = _loads(data.decode("utf-8", "replace"))
     if type(doc) is not dict:
         raise _Fall
@@ -493,14 +510,25 @@ def _serve(data):
     sid = doc.get("session_id", "") or ""
     if type(command) is not str or type(sid) is not str or not _is_uuid(sid):
         raise _Fall
-    if doc.get("agent_id"):
-        raise _Fall               # a subagent's call: the full path adds its MIND_SUBAGENT_ID clause ()
 
-    # SCRIPT_DIR and the project root, as bash-agent-inject.py derives them (Path(__file__).resolve().parent, twice up).
-    script_dir = os.path.dirname(os.path.realpath(os.path.dirname(os.path.abspath(__file__)) + "/bash-agent-inject.py"))
-    root = os.path.dirname(os.path.dirname(script_dir))
-    if root in ("", "/") or not script_dir.startswith("/"):
+    # SCRIPT_DIR and the project root, as bash-agent-inject.py derives them (Path(__file__).resolve().parent, twice up), and the shim's folder as
+    # its prefix names it: on Windows in the /c/ form, the only one MSYS bash looks a program up in.
+    if not _isreg(script):
         raise _Fall
+    script_dir = os.path.dirname(os.path.realpath(script))
+    shim_home = script_dir
+    if os.name == "nt":
+        script_dir = script_dir.replace("\\", "/")
+        if script_dir[:1] not in _ALPHA or script_dir[1:3] != ":/":
+            raise _Fall           # a network or a device path
+        shim_home = "/" + script_dir[0].lower() + script_dir[2:]
+        if not (_isreg(script_dir + "/.python-shim/python3") and _isreg(script_dir + "/.python-shim/python")):
+            raise _Fall           # the prefix names a folder of two programs that _paths.sh makes, and the unchanged hook sources it
+    elif sys.platform in ("cygwin", "msys") or not script_dir.startswith("/"):
+        raise _Fall               # a python of MSYS has a Windows host's argv limit and other paths, and nothing here was measured on one
+    root = os.path.dirname(os.path.dirname(script_dir))
+    if not root or root.endswith("/"):
+        raise _Fall               # a checkout at the top of a drive or of the file system
     agents = root + "/" + _AGENTS_PARENT_DIR
 
     # who this session is: exactly one binding.yaml for it among the agent dirs the resolver counts
@@ -551,12 +579,16 @@ def _serve(data):
     worker = forked and not landed
     body_clause = ('export BODY_WM_PATH="%s"; export BODY_ROLE=worker; ' % wm) if worker else ""
     goal_clause = "" if landed else (_goal_clause(sdir) if worker else _goal_clause(agent_dir + "/" + _SESSION_DIRNAME, sid))
+    # a subagent's call carries its parent's session id, and names the subagent beside it ()
+    sub_id = doc.get("agent_id")
+    sub_clause = ("export MIND_SUBAGENT_ID=%s; " % sub_id) if type(sub_id) is str and 1 <= len(sub_id) <= 64 and _SAFE_ID.issuperset(sub_id) else ""
 
-    if _tick_due(agent_dir, sid, landed, root) or _stop_pending(agent_dir, worker, mode):
+    due, since = _tick_due(agent_dir, sid, landed, root, env)
+    if due or _stop_pending(agent_dir, worker, mode):
         raise _Fall
 
-    prefix = ('export PATH="%s/.python-shim:$PATH"; export MIND_AGENT=%s; %s%sexport MIND_SID=%s;'
-              % (script_dir, agent, body_clause, goal_clause, sid))
+    prefix = ('export PATH="%s/.python-shim:$PATH"; export MIND_AGENT=%s; %s%s%sexport MIND_SID=%s;'
+              % (shim_home, agent, body_clause, goal_clause, sub_clause, sid))
     rest = command[len(prefix):] if command.startswith(prefix) else command
     if "MIND_SID=" in rest or "BODY_WM_PATH=" in rest:
         raise _Fall               # a pasted prefix may name another session: the full path decides ()
@@ -564,17 +596,49 @@ def _serve(data):
         new_command, out = command, ""
     else:
         new_command = prefix + " " + command
+        if os.name == "nt" and ((env.get("MIND_ARGV_CAP") or "").strip() or len(new_command.encode("utf-8", "replace")) > ARGV_MAX_COMMAND):
+            raise _Fall           # the argv gate of a Windows host may refuse this command, in words of its own
         out = ('{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": {"command": %s'
                % _esc(new_command))
         for key in ("description", "timeout", "run_in_background"):
             if key in tool_input:
                 out += ', "%s": %s' % (key, _dump_value(tool_input[key]))
         out += "}}}\n"
-    payload = out.encode("ascii")
 
+    def commit():
+        _write_memo(root, sid, agent)
+        _open_window(sdir, new_command, tool_input.get("timeout"), env)
+
+    def unlike():
+        # Spelled out here once more, not shared with commit(): a path or a key that is wrong in one of the two then shows on the first call.
+        off = []
+        try:
+            memo = _read_bytes(root + "/core/logs/bash-inject-resolved/" + sid)
+        except OSError:
+            memo = None
+        if memo != agent.encode("utf-8"):
+            off.append("memo")
+        window = _read_window("%s/%s/%s" % (sdir, INFLIGHT_DIRNAME, _sha1(new_command.encode("utf-8", "surrogatepass")).hexdigest()[:20]), env)
+        lasts = _timeout_s(tool_input.get("timeout"), env) + INFLIGHT_SLACK_S
+        if window is None or window[0] < began or abs(window[1] - window[0] - lasts) > 1:
+            off.append("window")
+        try:
+            ticked = os.stat(_tick_stamp(agent_dir, sid, root)).st_mtime
+        except Exception:         # no stamp, or a session id no tick goes by
+            ticked = None
+        # decide() said that no tick was due. One that became due while the unchanged hook ran comes a whole interval after the last.
+        if ticked is not None and (0 < ticked - since < SHARED_HEARTBEAT_INTERVAL_S if since is not None else ticked > began - 0.05):
+            off.append("tick")
+        return " ".join(off)
+
+    return out.encode("ascii"), commit, unlike
+
+
+def _serve(data):
+    """Decide the whole call, then write its effects and its answer. Raises _Fall (or anything else) only BEFORE the first write."""
+    payload, commit, _ = decide(data, os.path.dirname(os.path.abspath(__file__)) + "/bash-agent-inject.py", os.environ)
     # ---- nothing above this line wrote anything ----
-    _write_memo(root, sid, agent)
-    _open_window(sdir, new_command, tool_input.get("timeout"))
+    commit()
     try:
         view = memoryview(payload)
         while view:

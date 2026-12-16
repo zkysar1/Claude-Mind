@@ -46,6 +46,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ITER_CLOSE = PROJECT_ROOT / "core" / "scripts" / "iteration-close.sh"
 PATHS_SH = PROJECT_ROOT / "core" / "scripts" / "_paths.sh"
 
+# The goal-record status write inside do_verify (mirrors STATUS_WRITE in
+# test_post_status_stamps_are_non_fatal.py). The repair call must sit AFTER it.
+STATUS_WRITE_MARKER = '"$GOAL_ID" status "$GOAL_STATUS"'
+
 
 # ---------------------------------------------------------------- structural
 
@@ -112,6 +116,58 @@ def test_learning_gate_keeps_backstop_call():
     body = lines[lg_start - 1:lg_end]
     assert any(re.match(r"\s*_repair_utilization_pending\s*$", t) for t in body), (
         "do_learning_gate lost its backstop call to _repair_utilization_pending"
+    )
+
+
+def test_worker_completed_close_repairs_utilization_in_do_verify():
+    """ REGRESSION GUARD: a worker Body runs no phase after
+    verify-own-unit, so the repair must be CALLED inside do_verify's completed
+    path — guarded on BODY_ROLE=worker (the reducer reaches it via do_state_update
+    one phase later) and on GOAL_STATUS=completed.
+
+    Removing the call leaves every worker-completed unit's
+    body-retrieval-session.json at utilization_pending=true forever: measured on
+    g-363-75 (2026-11-14) and g-363-372 (2026-12-09). The released path is
+    covered by test_iteration_close_released.py and must not be touched here."""
+    lines = ITER_CLOSE.read_text(encoding="utf-8").splitlines()
+    dv_start, dv_end = _func_span(lines, "do_verify")
+    body = lines[dv_start - 1:dv_end]
+
+    calls = [i for i, t in enumerate(body)
+             if re.match(r"\s*_repair_utilization_pending\s*$", t)]
+    assert calls, (
+        "REGRESSION (g-115-15170): do_verify no longer calls _repair_utilization_pending. "
+        "A worker Body's completed close never repairs its Body manifest: every "
+        "worker-executed unit is left utilization_pending=true with no method."
+    )
+
+    # The guard: the call must sit under a `worker` + `completed` condition. The
+    # worker role is load-bearing twice over — a reducer would double-count through
+    # do_state_update, and a released/skipped/blocked close is not a completion whose
+    # retrieval was consumed.
+    guarded = False
+    for i in calls:
+        window = body[max(0, i - 12):i]
+        text = "\n".join(window)
+        if ('"${BODY_ROLE:-}" == "worker"' in text
+                and '"$GOAL_STATUS" == "completed"' in text):
+            guarded = True
+            break
+    assert guarded, (
+        "the _repair_utilization_pending call in do_verify is not guarded on "
+        'BODY_ROLE=worker AND GOAL_STATUS=completed — a reducer close would '
+        "double-repair via do_state_update, or a non-completed close would "
+        "score retrieval that was never consumed"
+    )
+
+    # Ordering: after the status write. _verify_released repairs only after its
+    # release read back; do_verify must not score a manifest before the close it
+    # records has landed.
+    status_at = next(i for i, t in enumerate(body)
+                     if STATUS_WRITE_MARKER in t and not t.lstrip().startswith("#"))
+    assert min(calls) > status_at, (
+        "the repair call runs BEFORE the status write in do_verify: a close that "
+        "aborts past the write must not have scored retrieval already"
     )
 
 

@@ -491,9 +491,22 @@ LANES = (
     # re-fired on every box for a standing reading. The audit refreshes detached; this reads a cache.
     _lane("displaced-id-audit", "0.5k.18", "displaced-id-ratchet.py", timeout=100, est_s=3,
           reserve=True),
+    # Held for its cadence, not for a goal. The sweep reads every clone on the box and lists
+    # each repo's PRs, and has no due-check of its own, so un-held it would run at every
+    # iteration open that has room for it. Its cadence lives elsewhere (): the world
+    # jobs tick starts it once a week on each box where a world has turned on its entry in
+    # core/config/core-tick-jobs.yaml, from the reducer's close and from every worker's pass,
+    # so a box that runs no reducer gets it too and a battery dropped under load cannot
+    # starve it. Cost, for whoever un-holds this lane: est_s here is 60; one run with fetch
+    # took 102 s on a Linux box (73 repos, 146 forge calls), a run on a Windows desktop 10 min
+    # 38 s (2026-12-14, 83 clones, no fetch, a second run beside it), and this battery has
+    # 100 s for all its lanes. The first reason for the hold, one report file name shared by
+    # every box (), ended when the file took the box's name.
     _lane("repo-hygiene-sweep", "0.5k.19", "repo-hygiene-sweep.sh", est_s=60,
-          hold="held until g-115-8556 lands (guard-5885); the table Invocation is the "
-               "manual path"),
+          hold="held: it has no due-check, so un-held it would run at every iteration open; "
+               "the world jobs tick runs it weekly where a world turns on its entry in "
+               "core/config/core-tick-jobs.yaml (g-306-710); the table Invocation is "
+               "the manual path"),
     _lane("stalled-goal-ratchet", "0.5k.20", "stalled-goal-ratchet.sh",
           timeout=150, est_s=25, dry_args=("--dry-run",),
           hold="held: its reading is the tick's, stalled-goal-ratchet-tick.sh, which "

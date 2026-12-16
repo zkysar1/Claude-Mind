@@ -511,13 +511,23 @@ session's own record: the execution diary, by `execution-diary.sh append`
 and never a body/finding channel, whose files are the member's surface:
 
 ```
-perception-reaction: unit=<unit> changed=<delta vs my last belief> decision=<act|fold|ignore> reason=<why>
+perception-reaction: unit=<unit> changed=<delta vs my last belief> decision=<act|fold|ignore> used=<slices|logId#seq|none> reason=<why>
 ```
 
 `changed=` is required, not decorative: a decision with no stated delta is the
 uncompared reaction the rule forbids, and it is what distinguishes a reaction
 from a restatement. `decision=ignore` with a reason is a first-class outcome —
 an unstated ignore is indistinguishable from never having read the percept.
+
+`used=` names what the reaction read to decide (g-391-102): the slices by wire
+name and the body-log entries as `logId#seq`, comma-joined with no spaces, or
+`none` when it used no slice or entry. It sits between `decision=` and
+`reason=`. Before it existed, the only trace of what a reaction used was a slice
+name the mind happened to write in prose: 1 of 12 joined reactions across the
+three g-391-75 DEV legs named a slice, none a body-log entry. The checker reads
+past the field and never requires it (guard-3274@ayoai-mind), so a line without it still
+counts. The leg kit (`urgent-leg-read.py`, version 5) reads it, and a line
+without it reads `absent`, which is not `none`.
 
 ### 9.3 The checker
 

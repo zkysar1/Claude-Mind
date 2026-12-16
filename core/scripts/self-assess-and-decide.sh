@@ -44,8 +44,12 @@
 #     "rationale": "<short string explaining the trigger>",
 #     "recommended_action": "<short string suggesting what to do next>",
 #     "review_type": "<echoed from --review-type>",
-#     "version": "v0-2026-05-17"
+#     "program": {"verdict": "refocus" | "look" | "hold", "why": [..], "do": "<what to do now>"},
+#     "version": "v1-2026-12-15"
 #   }
+# "decision" is about the text the review reads. "program" is about the plan: whether something the Program depends
+# on is in trouble. It is read here, from the risk list, never taken from the envelope: a caller cannot forget it.
+# Convention: core/config/conventions/risk-lines.md
 #
 # Exit codes: 0 on success (any decision). 2 on input error.
 #
@@ -111,7 +115,7 @@ ESCALATION_ASP="$(bash "$SCRIPT_DIR/escalation-target.sh" --asp)" || ESCALATION_
 
 # Hand off to Python via env vars (rb-774-class lesson: never interpolate
 # bash variables into a python heredoc; pass via env, single-quote source).
-export SIGNALS_JSON REVIEW_TYPE ESCALATION_ASP
+export SIGNALS_JSON REVIEW_TYPE ESCALATION_ASP SCRIPT_DIR
 
 "$PY" - <<'PYEOF'
 import json
@@ -132,7 +136,7 @@ except Exception as exc:
         "rationale": f"input error: {exc}",
         "recommended_action": "fix the signals envelope and re-run",
         "review_type": review_type,
-        "version": "v0-2026-05-17",
+        "version": "v1-2026-12-15",
         "error": True,
     }
     json.dump(err, sys.stdout)
@@ -278,12 +282,37 @@ else:
     )
     recommended = "silent no-op; cadence will re-fire at next interval"
 
+# Every rule above weighs a text: drift, age, an order. None can see that something the Program depends on is getting
+# worse, and no answer above changes what is worked on. So the plan gets its own verdict beside the decision, and a
+# list that cannot be read is "look", never silence.
+# Rationale (WHY beside the decision, not inside it): core/config/rationale/risk-lines.md
+DO = {
+    "refocus": "this comes before other work: run bash core/scripts/risk-lines.sh answer, claim an answer nobody "
+               "holds, and lead this review's board line with the trouble",
+    "look": "repair the risk list before this review closes: core/config/conventions/risk-lines.md, What a review does",
+    "hold": "nothing: every risk line was read and holds",
+}
+try:
+    sys.path.insert(0, os.environ["SCRIPT_DIR"])
+    from datetime import datetime, timezone
+
+    import _risk_lines
+    from storage_backend import get_backend
+    now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    plan = _risk_lines.verdict(*_risk_lines.read_world(os.environ["WORLD_PATH"], now, get_backend().refresh), now)
+    verdict, why = plan["verdict"], plan["trouble"] + plan["look"]
+except Exception as exc:
+    verdict, why = "look", [f"The risk list could not be read ({type(exc).__name__}: {exc})."]
+if decision == "no_change" and verdict != "hold":
+    recommended = "leave the text as it is, and do what program.do says"
+
 out = {
     "decision": decision,
     "rationale": rationale,
     "recommended_action": recommended,
     "review_type": review_type,
-    "version": "v0-2026-05-17",
+    "program": {"verdict": verdict, "why": why, "do": DO[verdict]},
+    "version": "v1-2026-12-15",
 }
 json.dump(out, sys.stdout)
 sys.stdout.write("\n")

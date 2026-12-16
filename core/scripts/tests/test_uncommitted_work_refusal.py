@@ -9,13 +9,13 @@ line. The Body re-ran the close four times, then tried a bare
 --override-uncommitted.
 
 THE CONTRACT PINNED HERE:
-  1. That shape yields a refusal of at most 2 KB, as the daemon serializes it.
+  1. That shape yields a refusal of at most 2.5 KB, as the daemon serializes it.
   2. The blocking commit is named ONCE, with its repo, branch and subject, and
      none of the stale SHAs appear.
-  3. The remedy fits the kind: a pushed commit is told to merge its PR, and is
-     offered the audited "PR #<n> open" override. A local-only commit is told
-     to push and is offered NO override, because it has no PR that could be
-     open (guard-5593).
+  3. The remedy fits the kind: a pushed commit is told to merge its PR. One that names
+     the closing goal is then offered the exits of test_close_needs_a_landing.py, and
+     another goal's is offered the audited override. A local-only commit of another
+     goal is told to push and is offered NO override (guard-5593).
   4. Nothing that decides is cut (guard-3416): every dirty file is listed.
   5. What did not block becomes a count, and the full census stays one
      command away.
@@ -54,7 +54,7 @@ def _finding(repo, stranded=(), stale=(), ref="origin/dev", dirty_tracked=()):
             "landed_stranded_commits": [], "landed_via": {}, "refspec_complete": True}
 
 
-def _g37061_result():
+def _g37061_result(own=True):
     """48 checkouts: the repo and 11 worktrees carry the blocking commit, and
     629 stale SHAs spread over all 48 (at most 20 per repo, as the gate caps)."""
     repos = [_finding(MAIN, [SHA], _stale(0, 13))]
@@ -68,7 +68,8 @@ def _g37061_result():
             "override_applied": None,
             "undelivered_framework_files": ["core/scripts/foo.py"],
             "delivery_would_block": False, "body_role": "worker",
-            "stranded_repos": repos, "stranded_would_block": True}
+            "stranded_repos": repos, "stranded_would_block": True,
+            "own_stranded_repos": repos[:12] if own else []}
 
 
 def _describe(remote):
@@ -88,14 +89,14 @@ def _serialized(body):
     return json.dumps(body, ensure_ascii=False).encode("utf-8")
 
 
-def test_the_g37061_shape_fits_in_2kb_and_names_the_commit_once():
+def test_the_g37061_shape_fits_in_2500_bytes_and_names_the_commit_once():
     result = _g37061_result()
     raw = json.dumps(result).encode("utf-8")
     body = refusal_body("g-370-61", result, describe=_describe(True),
                         main_checkout=_main)
     out = _serialized(body)
     assert len(raw) > 20_000, "fixture lost its census bulk"
-    assert len(out) <= 2048, f"refusal is {len(out)} bytes"
+    assert len(out) <= 2560, f"refusal is {len(out)} bytes"
     text = out.decode("utf-8")
     assert text.count(SHA[:10]) == 1, "the blocking commit must be named once"
     assert not any(s in text for f in result["stranded_repos"]
@@ -103,7 +104,7 @@ def test_the_g37061_shape_fits_in_2kb_and_names_the_commit_once():
     (commit,) = body["blocking"]["commits"]
     assert commit == {"sha": SHA[:10], "repo": MAIN, "checkouts_holding_it": 12,
                       "subject": SUBJECT, "branch": BRANCH, "pushed": True,
-                      "must_reach": "origin/dev"}
+                      "names_this_goal": True, "must_reach": "origin/dev"}
 
 
 def test_the_refusal_leads_with_the_verdict_and_ends_the_census_in_counts():
@@ -124,22 +125,33 @@ def test_the_refusal_leads_with_the_verdict_and_ends_the_census_in_counts():
     assert "undelivered_framework_files" not in body["gate_output"]
 
 
-def test_a_pushed_commit_is_told_to_merge_and_offered_the_audited_override():
+def test_this_goals_pushed_commit_is_told_to_merge_and_offered_the_exits():
     body = refusal_body("g-370-61", _g37061_result(), describe=_describe(True),
                         main_checkout=_main)
     remedy = " ".join(body["remedy"])
     assert "Merge the PR" in remedy and "origin/dev" in remedy
-    assert "A branch with no PR needs one opened first" in remedy
-    assert '--override-uncommitted "PR #<n> open"' in remedy
+    assert "keep it open" in remedy and '"carried-by: <its goal id>"' in remedy
+    assert '"never-lands: <why>"' in remedy and "another goal's commit only" not in remedy
     assert "a bare --override-uncommitted is ignored" in remedy
 
 
-def test_a_local_only_commit_is_told_to_push_and_offered_no_override():
-    result = _g37061_result()
+def test_another_goals_pushed_commit_is_offered_the_audited_override():
+    body = refusal_body("g-370-61", _g37061_result(own=False), describe=_describe(True),
+                        main_checkout=_main)
+    remedy = " ".join(body["remedy"])
+    assert "Merge the PR" in remedy and "origin/dev" in remedy
+    assert "A branch with no PR needs one opened first" in remedy
+    assert '--override-uncommitted "<whose it is>"' in remedy and "carried-by:" not in remedy
+    assert "a bare --override-uncommitted is ignored" in remedy
+
+
+def test_another_goals_local_only_commit_is_told_to_push_and_offered_no_override():
+    result = _g37061_result(own=False)
     body = refusal_body("g-370-61", result, describe=_describe(False),
                         main_checkout=_main)
     remedy = " ".join(body["remedy"])
     assert "Push the branch holding each LOCAL-only commit" in remedy
+    assert "Never push a commit whose publication still needs" in remedy
     assert "--override-uncommitted" not in remedy, (
         "a local-only commit has no PR that could be open (guard-5593)")
     assert body["blocking"]["commits"][0]["pushed"] is False

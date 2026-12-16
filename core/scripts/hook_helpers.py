@@ -259,7 +259,11 @@ def _read_stdin_bounded(timeout_s=None):
             _root = os.path.dirname(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             )
-            _log = os.path.join(_root, "core", "logs", "hook-stdin-timeouts.jsonl")
+            # HOOK_STDIN_TIMEOUT_LOG names another file, as in the bash twin
+            # _hook_stdin.sh. The default is the live checkout's log, so a test
+            # that trips this read names a tmp file ().
+            _log = os.environ.get("HOOK_STDIN_TIMEOUT_LOG") or os.path.join(
+                _root, "core", "logs", "hook-stdin-timeouts.jsonl")
             if os.path.isdir(os.path.dirname(_log)):
                 with open(_log, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps({

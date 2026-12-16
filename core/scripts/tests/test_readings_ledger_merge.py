@@ -524,7 +524,7 @@ def test_readings_ledger_merge_sweep_lane_converges_with_no_persistent_conflict(
     be = MergeBackend([(lane, "world")])
     f = lane / "readings" / name
     f.parent.mkdir()
-    f.write_text(append(base, mine), encoding="utf-8")
+    f.write_bytes(append(base, mine).encode())     # write_text writes CRLF on Windows
     be.s3[str(f)] = append(base, peer).encode()
 
     stats = _three_sweeps(be, f, _md5(base.encode()))
@@ -549,7 +549,7 @@ def test_readings_ledger_merge_sweep_lane_control_without_the_handler_reproduces
     be = MergeBackend([(lane, "world")])
     f = lane / "readings" / name
     f.parent.mkdir()
-    f.write_text(append(base, mine), encoding="utf-8")
+    f.write_bytes(append(base, mine).encode())     # write_text writes CRLF on Windows
     be.s3[str(f)] = append(base, peer).encode()
 
     stats = _three_sweeps(be, f, _md5(base.encode()))

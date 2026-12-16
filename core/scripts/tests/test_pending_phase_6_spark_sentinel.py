@@ -775,10 +775,12 @@ def test_already_fired_non_dict_false():
 
 
 def test_already_fired_ignores_elapsed_time_entirely():
-    """THE POINT OF THE FIX. A fire 10 hours before set_at still suppresses the
-    write, because a non-recurring goal closes exactly once — there is no prior
-    close to mis-match. Any timestamp comparison reintroduces the uncalibratable
-    bound. If someone adds one back, this test goes red."""
+    """THE POINT OF THE  FIX, WITH ITS PREMISE NARROWED ():
+    with NO claimed_at the write gate stays presence-only — a fire 10 hours
+    before set_at still suppresses the write, and any timestamp comparison
+    without a claim to compare against reintroduces the uncalibratable bound.
+    The multi-unit hazard is pinned separately by
+    test_already_fired_an_entry_older_than_the_claim_does_not_suppress."""
     ancient = (datetime.now() - timedelta(hours=10)).isoformat(timespec="seconds")
     assert spark_fire_dedup.already_fired_this_close({"g-A": ancient}, "g-A") is True
 
@@ -1346,15 +1348,37 @@ def test_an_absent_or_unparseable_occurrence_floor_keeps_the_bounded_window():
             assert out == want, f"floor={floor!r}, {minutes_early}m early: expected {want}"
 
 
-def test_the_nonrecurring_producer_keeps_its_unbounded_lookback_when_a_floor_is_passed():
-    """ precedence: the non-recurring path drops the lower bound
-    entirely, so a floor later than the stamp must not re-introduce one."""
+def test_the_nonrecurring_producer_floors_at_the_occurrence_when_one_is_passed():
+    """ precedence: the occurrence floor now applies to the
+    non-recurring producer too. The unbounded default stays the fallback for a
+    sentinel with NO floor (old sentinels — pinned by the control below), but
+    with a floor a stamp from before the closing occurrence's claim belongs to
+    an earlier unit and must FIRE.
+
+    This test previously pinned the OLD precedence (floor ignored, stamp before
+    the floor still skipped) under the name
+    test_the_nonrecurring_producer_keeps_its_unbounded_lookback_when_a_floor_is_passed.
+    That precedence lost the owed spark of a goal released at an earlier unit
+    and completed later, which is the defect g-374-17259 fixes."""
     set_at = datetime(2026, 7, 28, 3, 17, 45)
     stamp = datetime(2026, 7, 28, 2, 53, 45)
     rc, out = _run_dedup_cli(
         ["check", "g-115-3597", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
          "--producer", spark_fire_dedup.NONRECURRING_PRODUCER,
          "--occurrence-start", (stamp + timedelta(minutes=10)).isoformat(timespec="seconds")],
+        json.dumps({"g-115-3597": stamp.isoformat(timespec="seconds")}))
+    assert (out, rc) == ("fire", 0)
+
+
+def test_the_nonrecurring_producer_without_a_floor_keeps_its_unbounded_lookback():
+    """The fallback half: with NO floor the unbounded default still skips a
+    stamp hours before set_at — the pre-g-374-17259 behavior for old sentinels
+    that carry no occurrence_started_at field."""
+    set_at = datetime(2026, 7, 28, 3, 17, 45)
+    stamp = datetime(2026, 7, 28, 2, 53, 45)
+    rc, out = _run_dedup_cli(
+        ["check", "g-115-3597", "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+         "--producer", spark_fire_dedup.NONRECURRING_PRODUCER],
         json.dumps({"g-115-3597": stamp.isoformat(timespec="seconds")}))
     assert (out, rc) == ("skip", 1)
 
@@ -1440,6 +1464,143 @@ def test_phase_0_5c_2_passes_the_occurrence_floor_to_the_check():
     invocation = body[idx:idx + 500]
     assert "--occurrence-start" in invocation and "occurrence_started_at" in invocation, \
         "Phase -0.5c.2 must forward the sentinel's occurrence_started_at (g-115-9998)"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+#  — a goal that closed in more than one unit must not lose the
+# owed spark of its closing unit.
+#
+# A non-recurring goal RELEASED at an earlier unit and completed later closes
+# more than once. The spark that ran in the earlier unit left a
+# worker-spark-replay row (and, inside the 90-min prune window, a
+# spark_fired_session entry). The check then read the earlier unit's stamp as
+# THIS close's fire (the non-recurring producer's unbounded default has no
+# lower bound) and returned skip — the owed spark was dropped. The write gate
+# had the same hazard: any entry suppressed the sentinel regardless of which
+# unit left it.
+#
+# The fix: iteration-close.sh reads the closing occurrence's claim time and
+# (a) passes it to the write gate as --claimed-at and (b) writes it into the
+# sentinel as occurrence_started_at; the check floors the consumption window
+# at it for BOTH producers. The fixtures below are the multi-unit shape the
+# record describes (earlier unit's row before the closing claim; closing
+# claim before set_at), not a measured incident.
+# ══════════════════════════════════════════════════════════════════════════
+
+def _nr_check_args(gid, set_at, floor, extra=()):
+    return ["check", gid, "--sentinel-set-at", set_at.isoformat(timespec="seconds"),
+            "--producer", spark_fire_dedup.NONRECURRING_PRODUCER,
+            "--occurrence-start", floor.isoformat(timespec="seconds")] + list(extra)
+
+
+def test_multi_unit_earlier_unit_row_owes_the_closing_close_a_fire(tmp_path):
+    """THE REGRESSION PIN, mutation-proven against the pre-fix code.
+
+    Arm 1 (the defect): the goal was released at an earlier unit, whose spark
+    ran and left a worker-spark-replay row BEFORE the closing occurrence's
+    claim. spark_fired_session is empty (the record was pruned away by the
+    gap between units). With the floor at the closing claim, the earlier row
+    falls outside the window and the owed spark FIRES. The pre-fix code
+    ignored the floor for the non-recurring producer, read the old row as
+    this close's fire, and returned skip.
+
+    Arm 2 (the control): a row AFTER the closing claim is this close's own
+    fire and must still skip — the floor separates, it does not suppress.
+    """
+    claim = datetime(2026, 12, 15, 7, 0, 0)
+    set_at = datetime(2026, 12, 15, 9, 0, 0)
+    earlier_unit_row = claim - timedelta(minutes=40)   # released-and-sparked earlier unit
+    this_close_row = claim + timedelta(minutes=95)    # this close's own spark
+    for row_ts, want, want_rc in ((earlier_unit_row, "fire", 0), (this_close_row, "skip", 1)):
+        diary = _diary(tmp_path, [_replay_row("g-374-17259", row_ts.isoformat(timespec="seconds"))])
+        rc, out = _run_dedup_cli(
+            _nr_check_args("g-374-17259", set_at, claim, ["--diary-file", diary]), "null")
+        assert (out, rc) == (want, want_rc), f"row at {row_ts}: expected {want}"
+
+
+def test_multi_unit_write_gate_an_entry_older_than_the_claim_does_not_suppress():
+    """The write-side twin (): iteration-close.sh passes the closing
+    claim as --claimed-at, so an entry stamped by an earlier unit must NOT
+    suppress this close's sentinel. Absent/garbled/tz-aware claimed-at keeps
+    the presence-only behavior (the fail-open fallback, pinned here too)."""
+    claim = datetime(2026, 12, 15, 7, 0, 0)
+    earlier_entry = (claim - timedelta(minutes=40)).isoformat(timespec="seconds")
+    later_entry = (claim + timedelta(minutes=95)).isoformat(timespec="seconds")
+    for entry, want in ((earlier_entry, "write"), (later_entry, "skip-write")):
+        rc, out = _run_dedup_cli(
+            ["fired", "g-374-17259", "--claimed-at", claim.isoformat(timespec="seconds")],
+            json.dumps({"g-374-17259": entry}))
+        assert out.split("\t")[0] == want
+    # Legacy fallbacks: no --claimed-at, empty, date-only, tz-aware, garbage all
+    # keep the presence-only behavior (any entry suppresses).
+    for bad in (None, "", "2026-12-15", "2026-12-15T07:00:00+00:00", "not-a-timestamp"):
+        args = ["fired", "g-374-17259"]
+        if bad is not None:
+            args += ["--claimed-at", bad]
+        rc, out = _run_dedup_cli(args, json.dumps({"g-374-17259": earlier_entry}))
+        assert out.split("\t")[0] == "skip-write", f"claimed-at={bad!r} must keep presence-only"
+
+
+def test_already_fired_an_entry_older_than_the_claim_does_not_suppress():
+    """Unit-level pin of the write-gate floor: an entry before claimed_at is an
+    earlier unit's fire (False -> write the sentinel, the safe direction); an
+    entry at or after it is this close's (True)."""
+    claim = datetime(2026, 12, 15, 7, 0, 0)
+    m = spark_fire_dedup.already_fired_this_close
+    assert m({"g-A": (claim - timedelta(minutes=40)).isoformat(timespec="seconds")},
+             "g-A", claimed_at=claim) is False
+    assert m({"g-A": claim.isoformat(timespec="seconds")}, "g-A", claimed_at=claim) is True
+    assert m({"g-A": (claim + timedelta(minutes=1)).isoformat(timespec="seconds")},
+             "g-A", claimed_at=claim) is True
+    # Non-datetime / tz-aware claimed_at keeps the presence-only fallback.
+    assert m({"g-A": (claim - timedelta(minutes=40)).isoformat(timespec="seconds")},
+             "g-A", claimed_at="2026-12-15T07:00:00") is True
+
+
+def test_the_nonrecurring_sentinel_writer_stamps_the_claim_time(tmp_path):
+    """Outcome 2, writer half: iteration-close.sh's do_state_update reads the
+    closing occurrence's claim time from the goal record and carries it in the
+    sentinel as occurrence_started_at. The statement is extracted from
+    iteration-close.sh and run in bash, mirroring the recurring writer's test
+    shape — a quoting defect in the inline python is caught too."""
+    src = ITERATION_CLOSE_SH.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r'(_sp_payload="\$\(GID="\$GOAL_ID".*?\|\| true\)")', src, re.S)
+    assert m, "iteration-close.sh no longer builds the sentinel payload with an inline python block"
+    statement = m.group(1)
+    # The claim time reaches the payload through the CLM env var (guard-165:
+    # values via env, never interpolated into the source).
+    assert 'CLM="$_sp_claimed"' in statement, \
+        "the payload builder must pass the claim time via the CLM env var"
+
+    def run_with(claim):
+        env = dict(os.environ, GOAL_ID="g-374-17259", OUTCOME="deep", SOURCE="agent",
+                   SUMMARY="s", _sp_expires="2026-12-15T10:00:00",
+                   _sp_setat="2026-12-15T09:00:00", _sp_claimed=claim)
+        r = subprocess.run([BASH_PATH, "-c", statement + '\nprintf "%s" "$_sp_payload"'],
+                           capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout, "the writer built no payload (its python died inside the shell string)"
+        return json.loads(r.stdout)
+
+    payload = run_with("2026-12-15T07:58:19")
+    assert payload["occurrence_started_at"] == "2026-12-15T07:58:19"
+    assert payload["producer"] == "nonrecurring-state-update"
+    assert payload["set_at"] == "2026-12-15T09:00:00", "the existing fields are untouched"
+    # Unreadable claim time -> empty field; the consumer keeps the producer's
+    # default window (fail-open, as before ).
+    for bad in ("", "yesterday", "2026-12-15"):
+        assert run_with(bad)["occurrence_started_at"] == "", repr(bad)
+
+
+def test_the_write_site_reads_the_claim_and_passes_it_to_the_gate():
+    """WIRING (guard-3448 class): the fix is inert unless do_state_update
+    (a) reads the goal record's claimed_at and (b) forwards it to the write
+    gate as --claimed-at. A passing unit test says nothing about that."""
+    src = ITERATION_CLOSE_SH.read_text(encoding="utf-8", errors="replace")
+    assert "aspirations-query.sh" in src and "--goal-field id" in src, \
+        "do_state_update must read the goal record through the canonical goal read"
+    assert 'fired "$GOAL_ID" --set-at "$_sp_setat" ${_sp_claimed:+--claimed-at "$_sp_claimed"}' in src, \
+        "the write gate must forward the claim time as --claimed-at (g-374-17259)"
 
 
 # ══════════════════════════════════════════════════════════════════════════

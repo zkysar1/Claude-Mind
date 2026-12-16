@@ -364,7 +364,7 @@ def test_recap_call_site_runs_after_every_boost_and_before_the_sort():
 
     recap_call = "reapply_substantive_demotion_cap(scored, RECURRING_CONFIG)"
     boost_calls = [
-        "apply_starvation_boost(scored, STARVATION_CONFIG)",
+        "apply_starvation_boost(scored, STARVATION_CONFIG, RECURRING_CONFIG)",
         "apply_pull_boost(scored, PULL_CONFIG)",
         "apply_fan_in_boost(scored, all_aspirations, FAN_IN_CONFIG)",
     ]

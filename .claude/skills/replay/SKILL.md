@@ -329,9 +329,8 @@ alone is a survivorship filter (a few percent of the union, and records migrate 
 as they age), and `--replay-candidates` is not the corpus either. **Name the population on
 every rate you write down** — the same by-month split runs in OPPOSITE directions on the
 pool and on the corpus, with no error to warn you.
-
-A guardrail cannot outvote the instrument it guards: guard-2129 sits in the guardrail
-store, and this paragraph is the instrument.
+Pool is nested in corpus, so compare in-pool with not-in-pool:
+`core/config/rationale/replay-nested-population-partition.md`.
 
 **The method, in the order it must run.** Each step below has either manufactured or
 destroyed a finding here; skipping one yields a confident number with no meaning.

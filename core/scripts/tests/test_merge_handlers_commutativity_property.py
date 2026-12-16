@@ -187,6 +187,19 @@ def _build_forged_skills():
             _yaml_doc(order_doc), _yaml_doc(order_doc, reverse=True))
 
 
+def _build_category_registry():
+    shared = {"id": "cat-00000001", "label": "shared", "definition": None}
+    side_a = {"schema_version": 1, "categories": [
+        {**shared, "aliases": ["from-a"], "updated": T_OLD, "only_a": 1},
+        {"id": "cat-0000000a", "label": "a-side", "definition": None, "updated": T_OLD}]}
+    side_b = {"schema_version": 1, "categories": [
+        {**shared, "aliases": ["from-b"], "updated": T_OLD, "only_b": 2},
+        {"id": "cat-0000000b", "label": "b-side", "definition": None, "updated": T_NEW}]}
+    order_doc = {"schema_version": 1, "categories": [{**shared, "updated": T_OLD}]}
+    return (_yaml_doc(side_a), _yaml_doc(side_b),
+            _yaml_doc(order_doc), _yaml_doc(order_doc, reverse=True))
+
+
 def _build_skill_relations():
     doc_a = {"last_updated": None,
              "forged_relations": [
@@ -285,6 +298,7 @@ _BUILDERS_BY_FN = {
     "merge_team_state_shard": _build_team_state,
     "merge_module_health": _build_module_health,
     "merge_forged_skills": _build_forged_skills,
+    "merge_category_registry": _build_category_registry,
     "merge_skill_relations": _build_skill_relations,
     "merge_outcome_metrics": _build_outcome_metrics,
     "merge_cost_snapshot": _build_cost_snapshot,

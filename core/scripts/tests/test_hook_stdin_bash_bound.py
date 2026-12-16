@@ -178,6 +178,9 @@ def _driver(tmp_path, cap, prelude=""):
 
 def _run_driver(tmp_path, kind, payload=b"", cap=8, prelude="", **env_extra):
     args, out = _driver(tmp_path, cap, prelude)
+    # A trip with no log named appends to the live checkout's core/logs/hook-stdin-timeouts.jsonl, the helper's default. This file
+    # left 11 fake rows there per run (), so a test that names no log gets one under tmp_path.
+    env_extra.setdefault("HOOK_STDIN_TIMEOUT_LOG", str(_log_path(tmp_path)))
     env = _env(HSR_HELPER=HELPER, HSR_OUT=str(out), **env_extra)
     rc, elapsed, stdout, stderr = _spawn(args, kind, payload, env=env)
     return rc, elapsed, out.read_bytes() if out.exists() else None, stderr.decode("utf-8", "replace")
@@ -306,31 +309,36 @@ def test_without_a_timeout_binary_the_read_is_the_plain_substitution(tmp_path):
 
 
 def _fake_timeout(tmp_path):
-    bindir = tmp_path / "fakebin"
-    bindir.mkdir()
+    """A BASH_ENV file whose `timeout` notes the call and fails 99. A function and not a stub on PATH: Git Bash on Windows
+    puts its own directories ahead of the inherited PATH (guard-4445)."""
     marker = tmp_path / "timeout-was-called"
-    fake = bindir / "timeout"
-    fake.write_text('#!/bin/sh\n: > "%s"\nexit 99\n' % marker, encoding="utf-8")
-    fake.chmod(0o755)
-    return bindir, marker
+    rc = tmp_path / "fake-timeout.sh"
+    rc.write_bytes(('timeout() { : > "%s"; return 99; }\n' % marker.as_posix()).encode("utf-8"))
+    return rc.as_posix(), marker
 
 
 def test_any_nonzero_timeout_status_degrades_to_empty(tmp_path):
-    bindir, marker = _fake_timeout(tmp_path)
+    fake, marker = _fake_timeout(tmp_path)
     # The bounded branch is off on an MSYS host, so name a host where it is on.
-    rc, _elapsed, got, err = _run_driver(
-        tmp_path, "closed", b'{"a": 1}', prelude="OSTYPE=linux-gnu", PATH=str(bindir) + os.pathsep + os.environ["PATH"]
-    )
+    rc, _elapsed, got, err = _run_driver(tmp_path, "closed", b'{"a": 1}', prelude="OSTYPE=linux-gnu", BASH_ENV=fake)
     assert marker.exists(), "the fake timeout was never called, so this test did not exercise the bounded branch"
     assert rc == 0 and got == b"" and "rc=99" in err and "RC=0 LEN=0 AFTER" in err
 
 
+def test_a_trip_with_no_log_named_writes_under_tmp_path_never_the_checkout(tmp_path):
+    # The helper's default log is the live checkout's: 88 rows on one box came from this file, hook "bash", sid and agent null
+    # (). The fake timeout trips on every host, so this runs where the socket cases are skipped.
+    fake, marker = _fake_timeout(tmp_path)
+    rc, _elapsed, got, _err = _run_driver(tmp_path, "closed", b'{"a": 1}', prelude="OSTYPE=linux-gnu", BASH_ENV=fake)
+    assert marker.exists() and rc == 0 and got == b""
+    lines = _log_path(tmp_path).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and json.loads(lines[0])["timeout_s"] == 8, lines
+
+
 @pytest.mark.parametrize("ostype", ["msys", "cygwin"])
 def test_msys_and_cygwin_hosts_never_call_timeout(tmp_path, ostype):
-    bindir, marker = _fake_timeout(tmp_path)
-    rc, _elapsed, got, err = _run_driver(
-        tmp_path, "closed", b"hello\n", prelude="OSTYPE=%s" % ostype, PATH=str(bindir) + os.pathsep + os.environ["PATH"]
-    )
+    fake, marker = _fake_timeout(tmp_path)
+    rc, _elapsed, got, err = _run_driver(tmp_path, "closed", b"hello\n", prelude="OSTYPE=%s" % ostype, BASH_ENV=fake)
     assert not marker.exists(), "timeout was called on a %s host, where it bounds nothing" % ostype
     assert rc == 0 and got == b"hello" and "WARN" not in err
 

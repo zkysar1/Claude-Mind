@@ -119,8 +119,10 @@ if [ "$_loop" = 1 ] && [ "$_news_due" = 0 ]; then exit 0; fi
 source "$CORE_ROOT/scripts/_platform.sh" 2>/dev/null || exit 0
 
 if [ "$_news_due" = 1 ]; then
+    # The session dir is asked again here: $_sess was built before _platform.sh turned PROJECT_ROOT into a Windows path, and
+    # Windows Python reads the /c/... form as C:\c\..., so the news never printed there ().
     _news="$(python3 "$CORE_ROOT/scripts/held_goal_news.py" --agent "$AGENT_NAME" --sid "$session_id" \
-              --session-dir "$_sess" 2>/dev/null || true)"
+              --session-dir "$(agent_session_dir "$AGENT_NAME" "$session_id")" 2>/dev/null || true)"
 fi
 
 # One PostToolUse answer per call, so the news and the pulse share it.

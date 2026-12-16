@@ -330,3 +330,50 @@ def test_invalid_source(running_daemon):
     status, body = _post_raw(port, source="invalid")
     assert status == 400
     assert body["error"] == "invalid_source"
+
+
+def _merge_module():
+    """core/scripts/coordination_merge, the own-cloud goal merge."""
+    import sys
+    scripts = str(Path(__file__).resolve().parents[2] / "core" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import coordination_merge
+    return coordination_merge
+
+
+def test_case2_reopen_is_stamped_and_survives_a_merge(running_daemon):
+    """Case 2 moves a goal that is not recurring OUT of completed, which is a
+    reopen (g-115-15270): it must stamp reopened_at as update_goal does, or the
+    merge's terminal-dominates rule lets a peer copy still marked completed
+    close the recovered goal again.
+
+    Mutation expectation: RED when Case 2's stamp is removed (reopened_at
+    absent, and the merge with the stale copy gives completed).
+    """
+    project_root, port = running_daemon
+    world = project_root / "world"
+    _write_jsonl(world / "aspirations.jsonl", [
+        _make_asp("asp-001", "active", goals=[
+            _make_goal("g-001-01", "completed",
+                       recurring=False, interval_hours=24,
+                       lastAchievedAt="2026-05-01T00:00:00",
+                       completed_at="2026-05-01T00:00:00",
+                       last_modified="2026-05-01T00:00:00"),
+        ]),
+    ])
+    stale = (world / "aspirations.jsonl").read_bytes()
+
+    resp = _post(port)
+    assert resp["recovered"] == 1
+
+    fresh = (world / "aspirations.jsonl").read_bytes()
+    goal = _read_jsonl(world / "aspirations.jsonl")[0]["goals"][0]
+    assert goal["status"] == "pending"
+    assert goal.get("reopened_at"), "Case 2 reopen carries no reopened_at stamp"
+
+    cm = _merge_module()
+    for merged in (cm.merge_aspirations(fresh, stale),
+                   cm.merge_aspirations(stale, fresh)):
+        g = json.loads(merged.decode("utf-8").splitlines()[0])["goals"][0]
+        assert g["status"] == "pending"

@@ -20,7 +20,8 @@ The spec file is a JSON object {behavior-name: behavior}. A behavior may set:
                     environment, so a test can read what the dispatcher handed its children
 
 Every call appends {name, stdin_md5, tool_input} to calls.jsonl beside the spec file, so a test
-can read the order the children ran in and what each was handed.
+can read the order the children ran in and what each was handed (append_record: each record whole,
+also when the children of a parallel batch write at the same moment).
 """
 
 import hashlib
@@ -29,6 +30,40 @@ import os
 import subprocess
 import sys
 import time
+
+
+LOCK_AT = 0x7FFF0000  # Windows: the byte the writers lock. Far past any record, so the lock never stands in a reader's way.
+
+
+def append_record(path, doc):
+    """Append ``doc`` to ``path`` as one JSON line, whole. The children of a parallel batch write this file at the same
+    moment. On POSIX one write to a file opened for appending lands whole at the end. On Windows the C runtime seeks to the
+    end and then writes, so two children could land on one offset: a record lost, or cut down to a blank line. There the
+    write is made under a byte-range lock, which the system drops if the child dies."""
+    data = (json.dumps(doc) + "\n").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            give_up = time.time() + 60
+            os.lseek(fd, LOCK_AT, os.SEEK_SET)
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.time() > give_up:
+                        raise
+                    time.sleep(0.001)
+            try:
+                os.write(fd, data)  # opened for appending: the runtime seeks to the end of the file first
+            finally:
+                os.lseek(fd, LOCK_AT, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            os.write(fd, data)
+    finally:
+        os.close(fd)
 
 
 def main():
@@ -42,8 +77,8 @@ def main():
     except ValueError:
         payload = {}
     tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
-    with open(os.path.join(os.path.dirname(spec_path), "calls.jsonl"), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"name": name, "stdin_md5": hashlib.md5(raw).hexdigest(), "tool_input": tool_input}) + "\n")
+    append_record(os.path.join(os.path.dirname(spec_path), "calls.jsonl"),
+                  {"name": name, "stdin_md5": hashlib.md5(raw).hexdigest(), "tool_input": tool_input})
     if behavior.get("grandchild"):
         sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         with open(os.path.join(os.path.dirname(spec_path), "grandchild.pid"), "w", encoding="utf-8") as fh:

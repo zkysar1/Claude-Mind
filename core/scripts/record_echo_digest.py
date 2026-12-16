@@ -20,7 +20,9 @@ was the only place that showed it. Without --expect-status a removed record prin
 nothing: the caller reports the write in its own line.
 
 Only an object that opens on a line that is exactly "{", closes on the next line
-that is exactly "}", parses, and carries an id and a status is removed. Anything
+that is exactly "}", parses, and carries an id and a status is removed. A trailing
+CR on those two lines is ignored: a native Windows python prints the record with
+CRLF line ends. Anything
 else is printed unchanged, so this never hides output that is not a goal record.
 Always exits 0: the caller has already judged the write by its exit code.
 """
@@ -38,8 +40,8 @@ def split_records(text: str) -> tuple[list[str], list[tuple[dict, int]]]:
     records: list[tuple[dict, int]] = []
     i = 0
     while i < len(lines):
-        if lines[i] == "{":
-            end = next((j for j in range(i + 1, len(lines)) if lines[j] == "}"), None)
+        if lines[i].rstrip("\r") == "{":
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].rstrip("\r") == "}"), None)
             if end is not None:
                 block = "\n".join(lines[i:end + 1])
                 try:

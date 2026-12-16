@@ -46,13 +46,30 @@ if "data" not in box:
                      " this script, or redirect stdin from /dev/null. (g-115-10615)\n" % t_s)
     sys.exit(3)
 try:
-    print(json.loads(box["data"]).get("session_id", ""))
+    d = json.loads(box["data"])
+    print(d.get("session_id", ""))
+    # : the payload second line is transcript_path, transported so
+    # the .py can tell a delegated (subagent) compaction from this session
+    # own. The payload session_id CANNOT: measured 2026-11-14, a delegates
+    # compaction runs the whole chain under the PARENT session id. Empty when
+    # the field is absent -- the .py fails open to the banner as before.
+    # (No apostrophes in this block: it lives inside single quotes.)
+    tp = d.get("transcript_path", "")
+    print(tp if isinstance(tp, str) else "")
 except Exception:
+    print("")
     print("")
 ') || SID_RC=$?
 if [ "$SID_RC" -eq 3 ]; then
     exit 3
 fi
+# Two lines: session_id first, transcript_path second. Windows Python ends each
+# with CRLF, so the CRs go (same trim as sessionstart-orchestrator.sh's parse).
+_SS_OUT="${SID//$'\r'/}"
+SID="${_SS_OUT%%$'\n'*}"
+TPATH=""
+case "$_SS_OUT" in *$'\n'*) TPATH="${_SS_OUT#*$'\n'}" ;; esac
+TPATH="${TPATH//$'\r'/}"
 
 # No session_id -> nothing to key a restore on. Say so on stderr (stdout is the
 # context-injection channel). Before  this exit wrote 0 bytes, the
@@ -141,6 +158,11 @@ export MIND_AGENT="$AGENT"
 # restores the reducer's checkpoint. (This comment read "Inert today" while the
 # guard still refused every body.)
 export MIND_SID="$SID"
+# : the payload's transcript_path, for the .py's delegate check (a
+# subagent's compaction arrives under the PARENT's session_id, so session_id
+# alone cannot tell them apart). Exported empty when the payload carries none;
+# the .py then fails open to the banner it printed before the fix.
+export MIND_TRANSCRIPT_PATH="$TPATH"
 # Loop profile (): a game-character Mind is restored onto Skill(character-loop), never the
 # fleet loop. One reader, fleet on any error; same hand-off as stop-hook.sh. Contract:
 # core/config/conventions/character-loop.md.

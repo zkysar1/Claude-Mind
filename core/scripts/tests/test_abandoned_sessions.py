@@ -753,6 +753,14 @@ def refused_pushes(monkeypatch):
     mod.get_backend = lambda: _Backend()
     monkeypatch.setitem(sys.modules, "storage_backend", mod)
     monkeypatch.setitem(sys.modules, "body_manifest", bm)
+
+    # The daemon leg () refuses too: these tests turn the case where
+    # NOTHING delivers the carrier, and no test may reach a live daemon.
+    def _refuse(*a, **k):
+        raise RuntimeError("daemon leg refused in this test")
+    rt = type(sys)("_rt")
+    rt.rt_call = _refuse
+    monkeypatch.setitem(sys.modules, "_rt", rt)
     return attempts
 
 

@@ -638,6 +638,22 @@ def _write(data: bytes) -> None:
     out.flush()
 
 
+def _announce_ranking(rows) -> None:
+    """The order of the list `walk` is about to print, as a short summary on stderr ().
+
+    A Body's harness keeps the first 2,000 characters of an output past its inline limit, and the
+    ranking passes it at about a dozen rows. Imported here, not at the top: this module starts on
+    the standard library alone (the test that pins it names `_ranking_summary`), and a missing
+    or broken helper must cost one stderr line, never the pick.
+    """
+    try:
+        from _ranking_summary import emit_ranking_summary
+        emit_ranking_summary("pace-walk", rows)
+    except Exception as exc:  # noqa: BLE001 -- an advisory line must never cost the pick
+        print(f"[pace-walk] WARNING: no ranking summary ({type(exc).__name__}: {exc})",
+              file=sys.stderr)
+
+
 def walk_main(raw: bytes) -> int:
     """`walk`, the reducer's pace pass (aspirations-select Phase 2).
 
@@ -647,6 +663,10 @@ def walk_main(raw: bytes) -> int:
     selector's own all-blocked report) passes through untouched: there is nothing to pick. Empty
     or unparseable input exits 3 and prints nothing to stdout, so a failed selector run can never
     read as an empty queue; the selector's own stderr, printed above, says why it failed.
+
+    On stderr, ahead of the list, it prints a short summary of the order it emits
+    (_ranking_summary), because a Body's harness shows only the first 2,000 characters of a long
+    output (g-353-13582). A pass-through and the all-blocked report get none: they are not rankings.
     """
     text = raw.decode("utf-8", errors="replace")
     if not text.strip():
@@ -665,6 +685,7 @@ def walk_main(raw: bytes) -> int:
         return 0
     agent = os.environ.get("MIND_AGENT") or ""
     sid = os.environ.get("MIND_SID") or ""
+    shown = ranked  # the rows `out` carries, in its order; None when `out` is the all-yielded report
     try:
         pace = WalkPace(agent, sid, caller=WALK_CALLER)
         kept, census = reducer_view(ranked, pace)
@@ -672,14 +693,18 @@ def walk_main(raw: bytes) -> int:
         if census["pace_yielded"]:
             report = kept if kept else all_yielded_report(ranked, census, pace.basis)
             out = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+            shown = kept if kept else None
     except Exception as exc:  # noqa: BLE001 -- the forecast must never cost the pick
         # Every row is shown, as before the forecast existed, and no census is written. Only a
         # census an earlier walk wrote, for the same scorer top and inside the claim gate's
         # freshness window, can then sanction a claim past that top.
+        _announce_ranking(ranked)
         print(f"[pace-walk] WARNING: the HIGH-goal pace forecast failed "
               f"({type(exc).__name__}: {exc}); every row is shown", file=sys.stderr)
         _write(raw)
         return 0
+    if shown is not None:
+        _announce_ranking(shown)
     if pace.basis is not None:
         # The forecast ran on a HIGH row: say what it decided and why, BEFORE
         # the ranking, which can run long enough for a reader's view to cut what follows it.

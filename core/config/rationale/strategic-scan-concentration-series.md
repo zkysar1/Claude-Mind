@@ -1,6 +1,6 @@
 # Rationale: S3 axis 2 concentration series and the 2026-11-23 stale-pointer corrections
 
-Referenced from `.claude/skills/aspirations-strategic-scan/SKILL.md` (S3 method rule (2) and the S1, S2a, S2b and S4a notes). On 2026-11-23 (zeta) the skill was corrected against what was read that day; the corrections grew the skill past its size budget (hot-path-size-gate, g-115-6470), so the SKILL keeps the imperative of each correction and this file keeps the figures and the text each correction superseded, verbatim. In each section the first block is the longer corrected text as first written (the skill now carries a shortened form of it) and the second block is the text both versions replaced (HEAD before 2026-11-23).
+Referenced from `.claude/skills/aspirations-strategic-scan/SKILL.md` (the S1 note) and from `core/config/strategic-scan-world-fallback.md`, where the S3 method rule (2) and the S2a, S2b and S4a notes moved on 2026-12-08. On 2026-11-23 (zeta) the skill was corrected against what was read that day; the corrections grew the skill past its size budget (hot-path-size-gate, g-115-6470), so the SKILL keeps the imperative of each correction and this file keeps the figures and the text each correction superseded, verbatim. In each section the first block is the longer corrected text as first written (the skill now carries a shortened form of it) and the second block is the text both versions replaced (HEAD before 2026-11-23).
 
 The series behind rule (2) (axis 2 fired in every row until 2026-10-29 14:07 at 70.9%, read 68.8% at 18:10 that day, and every later ledger figure is under 70%: 188 quoted, maximum 69.1%; 52.4% = 872 of 1,665 on 2026-11-23) lives in the g-115-5494 progress note `measured-zeta-20261123-axis2-series`. The threshold is `strategic_scan.concentration_threshold`: read it from config, never from this prose (guard-2805). A non-fire is a population reading, not the concentration resolving: asp-115 pending plus in-progress fell from 3,082 (10-27) to 872 (11-23) while its candidate tier holds 2,095 (60.9% with candidates counted, 2,969 of 4,873), so quote the absolute, the share and the candidate count together. A raw shape signal still cannot drive create-aspiration (rb-8710).
 
@@ -170,4 +170,4 @@ Text it replaced (HEAD before 2026-11-23):
 - g-115-5494: the axis 2 series note
 - g-115-14798: the one open goal naming the S2b signal
 - `strategic-scan-axis2-grouping-key.md`: the sibling extraction for S3 axis 2
-- `.claude/skills/aspirations-strategic-scan/SKILL.md`: the consumer of this rationale
+- `.claude/skills/aspirations-strategic-scan/SKILL.md` and `core/config/strategic-scan-world-fallback.md`: the consumers of this rationale

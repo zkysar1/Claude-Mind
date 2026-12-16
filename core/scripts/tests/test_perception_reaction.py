@@ -569,6 +569,39 @@ def test_a_legacy_line_without_an_envelope_still_counts():
     assert d["envelope"] == "" and d["decision"] == "ignore"
 
 
+def test_a_used_field_is_accepted_and_never_required():
+    """: a reaction line may say what it used, between decision= and reason=."""
+    [d] = pr.find_decisions(
+        "perception-reaction: unit=door envelope=env-1a2b3c4d5e6f changed=opened "
+        "decision=fold used=discoveryPerception,bl-a#97 reason=the door is the goal in hand")
+    assert (d["unit"], d["changed"], d["decision"]) == ("door", "opened", "fold")
+    assert d["reason"] == "the door is the goal in hand" and d["envelope"] == "env-1a2b3c4d5e6f"
+    [legacy] = pr.find_decisions(
+        "perception-reaction: unit=door changed=opened decision=fold reason=the door is the goal in hand")
+    assert legacy["reason"] == d["reason"]  # guard-3274: accepted, never required
+    r = pr.analyze(_transcript(
+        "perception-reaction: unit=door changed=opened decision=fold used=none reason=nothing read"))
+    assert r["verdict"] == "pass", r
+
+
+def test_the_rules_own_example_line_is_a_decision_the_checker_reads():
+    """ (guard-920): the line the rule tells a mind to write is one the checker accepts."""
+    rule = (pathlib.Path(pr.__file__).resolve().parents[2] / ".claude" / "rules"
+            / "perception-reaction.md").read_text(encoding="utf-8")
+    start = rule.index('"content":"perception-reaction:') + len('"content":"')
+    line = rule[start:rule.index('"}\'', start)]
+    for placeholder, value in (("<unit>", "door"), ("<id>", "env-1a2b3c4d5e6f"),
+                               ("<delta vs my last belief>", "opened"), ("<act|fold|ignore>", "fold"),
+                               ("<slices|logId#seq|none>", "discoveryPerception"),
+                               ("<why>", "it bears on the goal")):
+        assert placeholder in line, f"the rule's line no longer carries {placeholder}"
+        line = line.replace(placeholder, value)
+    [d] = pr.find_decisions(line)
+    assert (d["unit"], d["envelope"], d["changed"], d["decision"], d["reason"]) == (
+        "door", "env-1a2b3c4d5e6f", "opened", "fold", "it bears on the goal")
+    assert "decision=fold used=discoveryPerception reason=" in d["line"]
+
+
 def test_an_envelope_mentioned_in_the_reason_is_not_the_join_key():
     [d] = pr.find_decisions(
         "perception-reaction: unit=door changed=none decision=ignore "

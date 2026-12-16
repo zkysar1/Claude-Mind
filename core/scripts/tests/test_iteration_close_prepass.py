@@ -18,7 +18,8 @@ THE CONTRACT PINNED HERE:
      a gate the close would skip or whose input can still change after the suite.
   4. The auto uncommitted-work override is decided before the suite and stays out of
      OVERRIDE_UNCOMMITTED until the status write, because the retry line repeats that
-     variable.
+     variable. The early uncommitted-work check is told the override the status write will
+     carry (g-306-718): no override waives a commit that names the closing goal.
 
 HOW THESE TESTS RUN THE REAL CODE. The gate tests run each real script as a subprocess
 against a tmp world (STORAGE_BACKEND=local, guard-955). The wiring tests extract the real
@@ -458,11 +459,8 @@ def test_only_a_gates_own_refusal_code_refuses(tmp_path, kw):
     ({"narrative": "narrative.md"}, ["closure-evidence-gate.py", "close-review-gate.py"]),
     ({"ov_ce": "why"}, ["closure-evidence-gate.py"]),
     ({"ov_nm": "why"}, ["close-review-gate.py"]),
-    ({"ov_unc": "why"}, ["uncommitted-work-gate.py"]),
-    ({"auto_unc": "auto: a reason"}, ["uncommitted-work-gate.py"]),
     ({"recurring": "true"}, ["uncommitted-work-gate.py"]),
-], ids=["narrative-file", "closure-override", "note-marker-override", "uncommitted-override",
-        "auto-override", "recurring"])
+], ids=["narrative-file", "closure-override", "note-marker-override", "recurring"])
 def test_a_gate_the_close_would_skip_is_skipped_before_the_suite(tmp_path, kw, skipped):
     if "narrative" in kw:   # a file the close can read: its note is staged after the suite
         written = tmp_path / kw["narrative"]
@@ -546,6 +544,19 @@ def test_closure_evidence_gets_the_summary_and_the_note_that_will_land(tmp_path)
 
 # ─── 4. the auto uncommitted-work override, decided early, applied late ───
 
+@pytest.mark.parametrize("kw, told", [
+    ({}, None),
+    ({"ov_unc": "PR #7 open"}, "PR #7 open"),
+    ({"auto_unc": "auto: a reason"}, "auto: a reason"),
+], ids=["none", "typed", "automatic"])
+def test_the_early_check_is_told_the_override_the_status_write_will_carry(tmp_path, kw, told):
+    rc, rows, err = _wire(tmp_path, uwg=3, **kw)
+    assert rc == 1 and "uncommitted-work-gate" in err, err
+    assert "domain-suite-gate.py" not in _names(rows), "the suite call must not run"
+    argv = next(r["argv"] for r in rows if r["gate"] == "uncommitted-work-gate.py")
+    assert argv == ["--goal-id", "g-999-01", "--pre-pass"] + (["--override", told] if told else [])
+
+
 def test_the_auto_override_is_decided_before_the_domain_suite_gate():
     lines = _do_verify_body().splitlines()
     dsg = next(i for i, ln in enumerate(lines) if ln.strip() == DSG_IF)
@@ -624,7 +635,7 @@ def test_the_residual_gate_is_told_the_note_that_rides_the_close(tmp_path):
     note.write_text("the note that rides the status write", encoding="utf-8")
     rc, rows, err = _wire(tmp_path, rwg=0, note_file=note.as_posix())
     row = _row(rows, RWG)
-    assert _flag(row, "--outcome-note-file") == note.as_posix()
+    assert Path(_flag(row, "--outcome-note-file")) == note  # the gate is given cygpath's form
     assert row["note"] == "the note that rides the status write"
     # The control: no note rides, so the twin reads the stored one itself and is passed no file.
     rc, rows, err = _wire(tmp_path, rwg=0)
@@ -654,7 +665,7 @@ def test_a_narrative_is_judged_as_the_note_the_producer_stages_for_it(tmp_path):
     assert _flag(call, "--prefix") == "[worker-loop] close:"
     assert stage.endswith("/temp/scratch/sid-1/closure-note-prestaged-g-999-01.txt")
     gate = _row(rows, RWG)
-    assert _flag(gate, "--outcome-note-file") == stage
+    assert Path(_flag(gate, "--outcome-note-file")) == Path(stage)
     assert gate["note"] == "the text the status write will carry"
     assert narrative in _flag(gate, "--note-source")
     assert not Path(stage).exists(), "the early stage file is removed once the gate has read it"

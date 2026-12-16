@@ -18,7 +18,10 @@
 #         goal closes), sent as X-Mind-Body-Role character. With --body-entry, the body log's goal entry
 #         for the waiting aspire (outcome done, origin mind, its phrase, written after the send) is read
 #         and checked, and the evidence row is written to outcome_note first. Without it, done is refused
-#         while an aspire's 30-minute wait is open (exit 6), and otherwise closes with no proof.
+#         while an aspire's 30-minute wait is open (exit 6). After that wait it records a lapse and closes
+#         nothing ("recorded": "lapsed"): a one-shot goal is set expired, a recurring goal skips this cycle
+#         (deferred_until one interval out; lastAchievedAt and its counts stay). With no aspire sent, done
+#         closes with no proof.
 # failed: deferred_until 30 minutes out, so the loop does not pick the goal straight back.
 # --learn: keeps the line in the Mind's own reasoning bank and journal, with no goal (character-next.sh asks for
 #         one with its learn row). --learn comes first, then one of its two flags. A line about an act cites the
@@ -34,9 +37,12 @@
 # All:    one execution-diary line. Prints one JSON line, and the exit code is the same fact:
 #         0 recorded | 3 nothing sent | 4 written, diary line missing | 5 write sent, outcome unknown
 #         | 6 no proof: the body log does not back this done, nothing written
+#         | 7 refused (--learn only): the reasoning bank answered and did not take the line, so it is not kept
 #         (1 is a crash and 2 a usage error). After 3, 4 or 5 do not repeat the act and do not run this
 #         command again: a write that may have landed is checked by reading the store, never by resending.
-#         After 6 the detail says what would prove it, or when the wait ends.
+#         After 6 the detail says what would prove it, or when the wait ends. A --learn is the exception to
+#         both: its detail says when it may be run once more (the bank has not confirmed the line), and after
+#         7 the lesson may be kept in other words.
 # --source is the queue character-next.sh named; without it an id found in both queues is refused.
 # Contract: core/config/conventions/character-loop.md. Code: character-loop.py.
 set -euo pipefail

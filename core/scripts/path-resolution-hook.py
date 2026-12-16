@@ -464,15 +464,15 @@ def main():
             pass
         emit_deny(_opp)
     elif _opp_judged:
-        # : the gate judged this write and allowed it — a pass row, not
-        # silence (audit : outcome 1 asks for a row "for every
-        # decision"). An import-time fault above already logged fail_open, so the
-        # judged-and-allowed path is the only allow this lane can take.
+        # : the gate judged this write and no owner-proof path matched: a noop row, the
+        # invocation count a zero is read against. This lane has no trigger-matched-and-allowed
+        # outcome (every owner-proof path is refused above), so it writes no pass row: pass counts
+        # as fired in the retirement signal, and an ordinary write is not the gate firing.
+        # An import-time fault above already logged fail_open.
         try:
             import _gate_log
-            _gate_log.log("owner-proof-write-gate", "pass", caller="path-resolution-hook",
-                          trigger_matched=Path(str(file_path)).name, payload=str(file_path),
-                          extra={"kind": "allow-proof"})
+            _gate_log.log("owner-proof-write-gate", "noop", caller="path-resolution-hook",
+                          payload=str(file_path), extra={"kind": "noop-proof"})
         except Exception:
             pass
 

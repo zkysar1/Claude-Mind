@@ -171,7 +171,7 @@ def _rows():
         ("invalid_yaml_parked_fails_open", parked + ": : [\n", None, work, "approve", False),
         ("empty_manifest", "", None, work, "approve", False),
         ("list_manifest", "- a\n- b\n", None, work, "approve", False),
-        ("active_with_crlf", _manifest().replace("\n", "\r\n"), None, _payload(), "approve", False),
+        ("active_with_crlf", _manifest().replace("\n", "\r\n"), None, _payload(), "approve", True),
         ("active_with_trailing_space", _manifest().replace("'active'", "'active' "), None, _payload(), "approve", False),
         ("state_twice_parked_then_active", parked + "body_state: 'active'\n", None, work, "approve", False),
         ("state_twice_active_then_parked", _manifest() + PARKED + "body_state: 'parked'\n", None, work, "deny", False),

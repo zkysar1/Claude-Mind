@@ -12,6 +12,8 @@
 # When the error is a provider usage-limit rejection it also records the reset on the
 # Body's liveness carrier (body_block_stamp.py, ).
 
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count StopFailure stop-failure-hook; } 2>/dev/null || true
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 source "$CORE_ROOT/scripts/_hook_stdin.sh"
@@ -74,8 +76,52 @@ if [ -n "$HOOK_AGENT" ]; then
     # publish it, so the claim survives the wait. Ahead of the insight capture below because
     # the grant is 5 s and this is the half that matters. Fail-open: nothing recorded means
     # today's verdict.
-    printf '%s' "$STDIN_JSON" | python3 "$CORE_ROOT/scripts/body_block_stamp.py" \
-        --agent "$HOOK_AGENT" --sid "$HOOK_SID" >&2 || true
+    _BBS_OUT=$(printf '%s' "$STDIN_JSON" | python3 "$CORE_ROOT/scripts/body_block_stamp.py" \
+        --agent "$HOOK_AGENT" --sid "$HOOK_SID" 2>&1) || true
+    printf '%s\n' "$_BBS_OUT" >&2
+    # A long usage-limit block ends the session for good enough: the reset body_block_stamp
+    # just stamped is further away than the sequencer's place window (PLACE_MINUTES), so this
+    # Body can no longer answer a billed place it may be handed. Give its standing
+    # DEV-sequencer commitments back NOW, detached, so the hook stays inside its 5 s grant
+    # (). A short rate limit keeps the kit standing; the gate compares the stamped
+    # reset against the window the sequencer itself reads, never a second copy of the number.
+    _BBS_RESET_EPOCH=$(printf '%s\n' "$_BBS_OUT" | sed -n 's/.*reset-epoch=\([0-9]\{1,\}\).*/\1/p' | head -1)
+    if [ -n "$_BBS_RESET_EPOCH" ]; then
+        _BBS_WINDOW_MIN=$(python3 -c "
+import sys
+from pathlib import Path
+sys.path.insert(0, '$CORE_ROOT/scripts')
+try:
+    from _paths import WORLD_DIR
+    p = Path(WORLD_DIR) / 'scripts' / 'dev-sequencer-order.py'
+    if p.is_file():
+        text = p.read_text(encoding='utf-8')
+        import re
+        m = re.search(r'^PLACE_MINUTES\s*=\s*(\d+)', text, re.M)
+        if m:
+            print(m.group(1)); sys.exit(0)
+except Exception:
+    pass
+print(35)
+" 2>/dev/null || echo 35)
+        case "$_BBS_WINDOW_MIN" in (*[!0-9]*|'') _BBS_WINDOW_MIN=35;; esac
+        _BBS_NOW_EPOCH=$(date +%s)
+        _BBS_RESET_MIN=$(( (_BBS_RESET_EPOCH - _BBS_NOW_EPOCH) / 60 ))
+        if [ "$_BBS_RESET_MIN" -gt "$_BBS_WINDOW_MIN" ]; then
+            _BBS_LOG_DIR="$(agent_dir "$HOOK_AGENT")/logs"
+            mkdir -p "$_BBS_LOG_DIR" 2>/dev/null || true
+            if command -v setsid >/dev/null 2>&1; then
+                setsid python3 "$CORE_ROOT/scripts/body-claims-release.py" \
+                    --agent "$HOOK_AGENT" --sid "$HOOK_SID" --standing-only \
+                    </dev/null >>"$_BBS_LOG_DIR/standing-release.log" 2>&1 &
+            else
+                python3 "$CORE_ROOT/scripts/body-claims-release.py" \
+                    --agent "$HOOK_AGENT" --sid "$HOOK_SID" --standing-only \
+                    </dev/null >>"$_BBS_LOG_DIR/standing-release.log" 2>&1 &
+            fi
+            disown 2>/dev/null || true
+        fi
+    fi
     # Best-effort insight capture
     printf '%s' "$STDIN_JSON" | MIND_AGENT="$HOOK_AGENT" python3 "$CORE_ROOT/scripts/capture-insights.py" 2>/dev/null || true
 fi

@@ -33,6 +33,7 @@ sys.path.insert(0, str(TESTS))
 
 import hook_dispatch as hd  # noqa: E402
 import hook_registry as hr  # noqa: E402
+from _gate_log import _under_temp_root  # noqa: E402
 from _runtime_bash import BASH  # noqa: E402
 from test_hook_dispatcher import Rig, payload_for  # noqa: E402
 
@@ -347,7 +348,7 @@ def _equivalence_cases():
     cases = []
     for gate, (wrapper, _body, rows, _needles) in sorted(cheap.GATES.items()):
         for command, must_deny, *rest in rows:
-            cases.append(pytest.param(gate, wrapper.name, cheap._payload(command, *rest), must_deny, cheap._gate_env(gate), cheap._norm,
+            cases.append(pytest.param(gate, wrapper.name, cheap._payload(command, *rest), must_deny, cheap._gate_env, cheap._norm,
                                       id="%s:%s" % (gate, command[:40].replace("\n", " "))))
     return cases
 
@@ -359,11 +360,19 @@ def _one_hook_registry(script, with_needles):
     return {"schema": 1, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}
 
 
+def _assert_gate_children_cannot_reach_the_real_meta(env):
+    """The real gates log each firing (_gate_log.py). A child stays out of the real meta store only when its env carries pytest's marker
+    and its meta dir is under the temp root. pytest sets the marker while a test runs, never at collection, so an env copied at
+    collection time sent every suite run's fixture firings into the real gate-firings file (g-378-18029)."""
+    assert env.get("PYTEST_CURRENT_TEST"), "the gate env has no pytest marker: build it inside the test, not at collection"
+    meta = env.get("MIND_META")
+    assert meta and _under_temp_root(meta), "the gate env's meta dir is not under the temp root: %r" % meta
+
+
 @pytest.mark.parametrize("gate,script,payload,must_deny,gate_env,norm", _equivalence_cases())
-def test_the_dispatcher_answers_the_same_with_the_needles_as_without(gate, script, payload, must_deny, gate_env, norm):
-    # gate_env was copied at collection, before pytest named a test, so it has no PYTEST_CURRENT_TEST. Without that marker
-    # every hook started here writes its verdict into the real gate-firings store (_gate_log stays quiet only under it).
-    env = {**gate_env, "CLAUDE_PROJECT_DIR": str(ROOT), "PYTEST_CURRENT_TEST": os.environ["PYTEST_CURRENT_TEST"]}
+def test_the_dispatcher_answers_the_same_with_the_needles_as_without(gate, script, payload, must_deny, gate_env, norm, tmp_path):
+    env = {**gate_env(gate), "CLAUDE_PROJECT_DIR": str(ROOT), "MIND_META": tmp_path.as_posix()}
+    _assert_gate_children_cannot_reach_the_real_meta(env)
     with_n = hd.dispatch("pre", payload, _one_hook_registry(script, True), env, "parallel")
     without = hd.dispatch("pre", payload, _one_hook_registry(script, False), env, "parallel")
     assert with_n[0] == without[0] == 0

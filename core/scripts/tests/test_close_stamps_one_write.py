@@ -34,6 +34,9 @@ WHAT THEY PIN:
      goal's close does not. A lost store lock (write_failed) is retried once after a
      pause and any other refusal is final. The failure message tells a recurring
      goal's reader that an unwritten stamp is last run's value, not absent.
+  6. THE DELIVERABLE SHA (g-378-18223). A worker close derives the sha once, from the checkout's
+     own unlanded non-merge commit that names the goal, and the status write carries it
+     (--commit-sha); a unit that committed nothing registers none, not its box's merge HEAD.
 
 WHICH MUTATION REDDENS WHICH CASE (guard-2435). One mutation shows a file is not vacuous;
 it cannot show that each case is load-bearing. Measured 2026-10-14 on an isolated copy of
@@ -74,6 +77,14 @@ g-115-9104, measured 2026-10-25 the same way (isolated copy, restore byte-verifi
   retry pause removed (`time.sleep(2)`)                 lost_store_lock_is_retried
   recurring note dropped from the failure message       failed_flush_on_a_recurring_goal
   one-shot note dropped from the failure message        failed_flush_on_a_one_shot_goal
+
+g-378-18223, measured 2026-12-12 the same way (a scratch copy of the tree, restore byte-verified
+by mutation-partition-proof.sh; the sabotage that reddens the other new files is in theirs):
+
+  derive line replaced by `git rev-parse HEAD`          a_worker_that_left_no_commit
+  own-commit test removed from unit_deliverable_sha     a_worker_that_left_no_commit
+  `--commit-sha` left off the status write              the_status_write_carries_the_sha
+  flag guard -> `if true` (an empty sha is always sent)  the_status_write_carries_no_sha
 
 No single-line mutation isolates `not_completed_clears_nothing`: it pins the `completed` guard
 that the verdict block shares with its neighbours, in combination with IS_RECURRING.
@@ -191,6 +202,29 @@ def _region() -> str:
     return "\n".join(lines[heads[0]:ends[0]])
 
 
+def _derive_block() -> str:
+    """The sha derivation that sits ABOVE the status write (), extracted whole:
+    from the `local` that declares it to the `fi` that closes its one `if`."""
+    lines = _lines()
+    heads = [i for i, ln in enumerate(lines) if ln.strip() == 'local _close_commit_sha=""']
+    assert len(heads) == 1, f"expected one derivation block, found {len(heads)}; re-anchor this test"
+    end = next(i for i in range(heads[0], len(lines)) if lines[i] == "    fi")
+    return "\n".join(lines[heads[0]:end + 1])
+
+
+def _status_write_block() -> str:
+    """The status write's argv assembly: from `update_cmd=(` to the `fi` that closes the
+    NOTE_STAGED branch holding the write itself."""
+    lines = _lines()
+    heads = [i for i, ln in enumerate(lines) if ln.strip().startswith('update_cmd=("bash"')]
+    assert len(heads) == 1, f"expected one update_cmd assembly, found {len(heads)}; re-anchor this test"
+    write = next(i for i in range(heads[0], len(lines))
+                 if lines[i].strip() == '_write_digest "[iteration-close] status write:" '
+                                        '"$GOAL_STATUS" "${update_cmd[@]}"')
+    end = next(i for i in range(write, len(lines)) if lines[i].strip() == "fi")
+    return "\n".join(lines[heads[0]:end + 1])
+
+
 def _flush_block() -> str:
     """Only the flush: from its `if` to the end of the section."""
     region = _region().splitlines()
@@ -199,17 +233,41 @@ def _flush_block() -> str:
     return "\n".join(region[starts[0]:])
 
 
+def _git(root, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root,
+                          check=True, capture_output=True, text=True, timeout=60).stdout.strip()
+
+
 @pytest.fixture(scope="module")
 def repo(tmp_path_factory):
-    """A throwaway repository with one commit: the close reads `git rev-parse HEAD` in it."""
+    """A throwaway repository the close derives its sha from (): one commit that
+    has reached origin/main, then one of THIS unit's own that has not. It names the goal,
+    which is how the close tells the unit's work from whatever else sits on the box."""
     root = tmp_path_factory.mktemp("close-stamps-repo")
-    for cmd in (["git", "init", "-q"],
-                ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
-                 "--allow-empty", "-m", "init"]):
-        subprocess.run(cmd, cwd=root, check=True, capture_output=True, timeout=60)
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True,
-                         capture_output=True, text=True, timeout=60).stdout.strip()
-    return root, sha
+    _git(root, "init", "-q")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "init")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(root, "commit", "-q", "--allow-empty", "-m", f"fix({GOAL}): this unit's own change")
+    return root, _git(root, "rev-parse", "HEAD")
+
+
+@pytest.fixture(scope="module")
+def merge_head_repo(tmp_path_factory):
+    """The  shape: HEAD is a LOCAL merge of origin/main, and the one unlanded
+    non-merge commit under it belongs to another unit. This unit committed nothing."""
+    root = tmp_path_factory.mktemp("close-stamps-merge-head")
+    _git(root, "init", "-q")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "init")
+    _git(root, "branch", "-m", "trunk")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "chore(g-111-1): another unit's work")
+    _git(root, "checkout", "-q", "-b", "side", "refs/remotes/origin/main")
+    _git(root, "commit", "-q", "--allow-empty", "-m", "upstream change")
+    _git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(root, "checkout", "-q", "trunk")
+    _git(root, "merge", "-q", "--no-ff", "-m", "Merge remote-tracking branch 'origin/main'",
+         "refs/remotes/origin/main")
+    return root, _git(root, "rev-parse", "HEAD")
 
 
 def _sandbox(tmp_path: Path):
@@ -218,6 +276,10 @@ def _sandbox(tmp_path: Path):
     scripts.mkdir()
     core_scripts.mkdir(parents=True)
     (scripts / "_rt.py").write_text(_RT_STUB, encoding="utf-8")
+    # Real bytes, not a stand-in: the section derives its sha by running this module.
+    (scripts / "_delivery_gate.py").write_text(
+        (Path(__file__).resolve().parents[1] / "_delivery_gate.py").read_text(encoding="utf-8"),
+        encoding="utf-8")
     (scripts / "aspirations-update-goal.sh").write_text(_PERFIELD_STUB, encoding="utf-8")
     (scripts / "_runtime.sh").write_text(_RUNTIME_STUB, encoding="utf-8")
     (core_scripts / "loop-state-save.sh").write_text(_LSS_STUB, encoding="utf-8")
@@ -233,6 +295,12 @@ def _run(tmp_path: Path, body: str, preamble: str, **env):
         _extract_winpath_def(),
         _extract("_queue_close_stamp"),
         '_append_recent_completion() { printf "APPEND %s\\n" "$1" >> "$T_LOG"; }',
+        # : do_verify now calls _repair_utilization_pending (guarded on
+        # BODY_ROLE=worker + completed) inside the extracted stamp region. The sandbox
+        # has no helper, so stub it silently: these tests count STORE REWRITES and the
+        # repair is not one; the call's presence is pinned structurally in
+        # test_utilization_repair_ordering.py.
+        '_repair_utilization_pending() { return 0; }',
         f"SCRIPT_DIR={shlex.quote(scripts.as_posix())}",
         f"CORE_ROOT={shlex.quote(core.as_posix())}",
         "IS_RECURRING=false",  # do_verify declares it before the stamps; a preamble may override
@@ -263,7 +331,8 @@ def _close(tmp_path, repo, *, status="completed", role="worker", drain="", key_f
         f"PROJECT_ROOT={shlex.quote(root.as_posix())}",
         'if [ -n "$T_ROLE" ]; then BODY_ROLE="$T_ROLE"; fi',
     ])
-    return _run(tmp_path, _region(), preamble, T_STATUS=status, T_ROLE=role,
+    return _run(tmp_path, _derive_block() + "\n" + _region(), preamble,
+                T_STATUS=status, T_ROLE=role,
                 T_DRAIN=drain, T_KF=key_finding,
                 T_RECURRING="true" if recurring else "false", **env)
 
@@ -302,6 +371,46 @@ def test_the_values_are_the_ones_the_guards_decide(tmp_path, repo):
     assert fields["completed_by_harness"] == "claude-code"
     assert fields["commit_sha"] == repo[1] and re.fullmatch(r"[0-9a-f]{40}", fields["commit_sha"])
     assert fields["verify_verdict"] == VERDICT, "the verdict must arrive as a JSON object"
+
+
+def test_a_worker_that_left_no_commit_of_its_own_registers_no_sha(tmp_path, merge_head_repo):
+    """, settled by . HEAD here is a local merge of origin/main and the
+    only unlanded non-merge commit under it is another unit's. The close used to register that
+    merge head as this goal's deliverable; the delivery gate then read it as stranded work and
+    held the goal's dependents behind commits that were never theirs to wait for."""
+    p, records = _close(tmp_path, merge_head_repo)
+    assert p.returncode == 0 and "AFTER" in p.stdout, p.stdout + p.stderr
+    fields = _batch(records)["fields"]
+    assert "commit_sha" not in fields, f"registered {fields.get('commit_sha')} for a unit with no commit"
+    assert set(fields) == WORKER_STAMPS - {"commit_sha"}, "the other stamps must still land"
+
+
+def _status_write(tmp_path, sha):
+    """Run the REAL argv assembly of the status write with the derived sha as given."""
+    preamble = "\n".join([
+        f'GOAL_ID="{GOAL}"; SOURCE="world"; GOAL_STATUS="completed"',
+        'OVERRIDE_UNCOMMITTED=""; OVERRIDE_MISSING_ARTIFACT=""; OVERRIDE_RESIDUAL=""',
+        'OUTCOME_NOTE_FILE=""; NOTE_STAGED=0',
+        '_close_commit_sha="$T_SHA"',
+        '_write_digest() { printf "STATUSWRITE %s\\n" "$*" >> "$T_LOG"; }',
+    ])
+    p, records = _run(tmp_path, _status_write_block(), preamble, T_SHA=sha)
+    assert p.returncode == 0 and "AFTER" in p.stdout, p.stdout + p.stderr
+    (rec,) = [r for r in records if r.startswith("STATUSWRITE ")]
+    return rec
+
+
+def test_the_status_write_carries_the_sha_the_close_derived(tmp_path):
+    """ outcome 1, the call-shape half: the sha is IN the status write's argv, because
+    the stamp queued after it is flushed too late for the gate that runs inside that write."""
+    sha = "a1b2c3d" + "0" * 33
+    rec = _status_write(tmp_path, sha)
+    assert rec.endswith(f"{GOAL} status completed --commit-sha {sha}"), rec
+
+
+def test_the_status_write_carries_no_sha_when_the_close_derived_none(tmp_path):
+    rec = _status_write(tmp_path, "")
+    assert "--commit-sha" not in rec and rec.endswith(f"{GOAL} status completed"), rec
 
 
 def test_a_reducer_close_stamps_the_outcome_and_the_verdict_and_never_writes_more_than_once(

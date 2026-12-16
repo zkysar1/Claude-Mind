@@ -716,12 +716,23 @@ def _post_env(payload: dict, **over) -> dict:
 
 
 def _in_flight(goal_id: str) -> str:
+    """The agent's loop's claim: the goal of the session the loop runs in, never a worker's ()."""
     return f"in_flight:\n  goal_id: {goal_id}\n"
+
+
+def _body(goal_id: str) -> str:
+    """WORKER's own claim, the goal its presence records name."""
+    return f"in_flight_bodies:\n  {WORKER}:\n    goal_id: {goal_id}\n"
 
 
 def _core(goal_id: str, last_active: str) -> str:
     return (f"agent_status:\n  {AGENT}:\n    last_active: '{last_active}'\n"
             f"    in_flight:\n      goal_id: {goal_id}\n")
+
+
+def _core_body(goal_id: str, last_active: str) -> str:
+    return (f"agent_status:\n  {AGENT}:\n    last_active: '{last_active}'\n"
+            f"    in_flight_bodies:\n      {WORKER}:\n        goal_id: {goal_id}\n")
 
 
 def _stamped(last_active: str) -> str:
@@ -795,6 +806,8 @@ def _daemon_call(port: int, payload: dict) -> int:
 
 # (name, what the scenario stages, the tools called in turn,
 #  what the SCRIPT's own run must leave: presence lines, counter text, changelog lines, ticks, last goal_id)
+# The calls are WORKER's. "running" names the session the agent's loop runs in, REDUCER when absent; the loop's
+# own session is not ticked here (full_allowed=False), so a scenario that makes WORKER the loop's expects 0 ticks.
 POST_SCENARIOS = [
     ("the-first-call-creates-the-store", {}, ["Read"], (1, "1", 1, 1, "")),
     ("the-counter-continues", {"seq": "41", "presence": '{"seq": 41}\n'}, ["Edit", "Grep"], (3, "43", 2, 1, "")),
@@ -802,21 +815,32 @@ POST_SCENARIOS = [
     ("a-counter-that-is-not-a-number-restarts-at-one", {"seq": "not-a-number"}, ["Read"], (1, "1", 1, 1, "")),
     ("an-empty-counter-restarts-at-one", {"seq": ""}, ["Read"], (1, "1", 1, 1, "")),
     ("a-counter-with-a-newline-is-read", {"seq": "7\n"}, ["Read"], (1, "8", 1, 1, "")),
-    ("goal-id-from-the-row", {"row": _in_flight("g-9-9")}, ["Read"], (1, "1", 1, 1, "g-9-9")),
-    ("goal-id-from-the-core-when-there-is-no-row", {"core": _core("g-8-8", "2026-10-01T00:00:00")},
+    ("goal-id-from-the-row", {"row": _body("g-9-9")}, ["Read"], (1, "1", 1, 1, "g-9-9")),
+    ("goal-id-from-the-core-when-there-is-no-row", {"core": _core_body("g-8-8", "2026-10-01T00:00:00")},
      ["Read"], (1, "1", 1, 1, "g-8-8")),
     ("the-newer-of-row-and-core-wins-the-core",
-     {"row": _in_flight("g-1-1") + _stamped("2026-10-01T00:00:00"), "core": _core("g-2-2", "2026-10-02T00:00:00")},
+     {"row": _body("g-1-1") + _stamped("2026-10-01T00:00:00"), "core": _core_body("g-2-2", "2026-10-02T00:00:00")},
      ["Read"], (1, "1", 1, 1, "g-2-2")),
     ("the-newer-of-row-and-core-wins-the-row",
-     {"row": _in_flight("g-1-1") + _stamped("2026-10-02T00:00:00"), "core": _core("g-2-2", "2026-10-01T00:00:00")},
+     {"row": _body("g-1-1") + _stamped("2026-10-02T00:00:00"), "core": _core_body("g-2-2", "2026-10-01T00:00:00")},
      ["Read"], (1, "1", 1, 1, "g-1-1")),
     ("a-row-without-in-flight-gives-no-goal-id", {"row": _stamped("2026-10-02T00:00:00")},
      ["Read"], (1, "1", 1, 1, "")),
-    ("an-in-flight-that-is-not-a-mapping-gives-no-goal-id", {"row": "in_flight: [1, 2]\n"},
+    ("an-in-flight-that-is-not-a-mapping-gives-no-goal-id", {"row": "in_flight: [1, 2]\n", "running": WORKER},
+     ["Read"], (1, "1", 1, 0, "")),
+    ("a-body-row-that-is-not-a-mapping-gives-no-goal-id", {"row": f"in_flight_bodies:\n  {WORKER}: [1, 2]\n"},
      ["Read"], (1, "1", 1, 1, "")),
-    ("a-corrupt-row-falls-back-to-the-core", {"row": "in_flight: [unclosed\n", "core": _core("g-3-3", "2026-10-01T00:00:00")},
+    ("a-corrupt-row-falls-back-to-the-core",
+     {"row": "in_flight: [unclosed\n", "core": _core_body("g-3-3", "2026-10-01T00:00:00")},
      ["Read"], (1, "1", 1, 1, "g-3-3")),
+    # : the loop's claim names the loop's own session's records and no other session's
+    ("the-loops-goal-is-not-a-workers", {"row": _in_flight("g-7-7")}, ["Read"], (1, "1", 1, 1, "")),
+    ("the-loops-goal-names-the-loops-own-session", {"row": _in_flight("g-7-7"), "running": WORKER},
+     ["Read"], (1, "1", 1, 0, "g-7-7")),
+    ("a-workers-own-row-beside-the-loops-goal", {"row": _in_flight("g-7-7") + _body("g-6-6")},
+     ["Read"], (1, "1", 1, 1, "g-6-6")),
+    ("the-core-loop-goal-is-not-a-workers", {"core": _core("g-5-5", "2026-10-01T00:00:00")},
+     ["Read"], (1, "1", 1, 1, "")),
     ("no-tool-name-records-nothing", {}, [""], (0, None, 0, 0, None)),
     ("a-non-ascii-tool-name-is-escaped-alike", {}, ["Lé-ツ"], (1, "1", 1, 1, "")),
     ("calls-in-one-window-tick-once", {}, ["Read", "Grep", "Bash"], (3, "3", 3, 1, "")),
@@ -828,6 +852,8 @@ def test_the_daemon_records_exactly_as_presence_tick_does_on_post_tool_use(
         post_world, monkeypatch, name, setup, tools, expect):
     root, port, world, ticks = post_world
     rows, counter, changes, nticks, goal_id = expect
+    (root / "agents" / AGENT / "session" / "running-session-id").write_text(setup.get("running", REDUCER),
+                                                                           encoding="utf-8")
 
     def drive(send):
         _reset_world(world, setup)
@@ -855,7 +881,7 @@ def test_the_daemon_records_exactly_as_presence_tick_does_on_post_tool_use(
 def test_the_counter_and_the_stream_continue_across_the_script_and_the_daemon(post_world, monkeypatch):
     """A call the daemon declines, or one it is down for, is the script's: the two must share one sequence."""
     root, port, world, _ = post_world
-    _reset_world(world, {"row": _in_flight("g-5-5")})
+    _reset_world(world, {"row": _body("g-5-5")})
     for send, tool in [(lambda p: _script_call(monkeypatch, p), "Read"), (lambda p: _daemon_call(port, p), "Edit"),
                        (lambda p: _script_call(monkeypatch, p), "Grep"), (lambda p: _daemon_call(port, p), "Bash")]:
         assert send(_post_payload(tool)) == 0
@@ -876,7 +902,7 @@ def test_a_record_has_the_scripts_fields_in_the_scripts_order_and_a_changelog_ro
     row = json.loads(_lines((world / "changelog.jsonl").read_text(encoding="utf-8"))[0])
     assert list(row) == ["timestamp", "agent", "file", "action", "summary", "lines_changed"], row
     assert (row["agent"], row["file"], row["action"], row["summary"], row["lines_changed"]) == (
-        "system", str(Path(_PRESENCE)), "edit", "", 1)      # native separators, as _fileops.append_changelog writes them
+        "system", _PRESENCE, "edit", "", 1)      # forward slashes, as _fileops.changelog_rel_path writes them ()
 
 
 def _ctx(root: Path):
@@ -984,7 +1010,7 @@ def test_the_handler_writes_with_localbackend_never_through_the_daemons_backend(
 
     monkeypatch.setattr(storage_backend, "get_backend", lambda: Poison())
     monkeypatch.setattr(fileops, "get_backend", lambda: Poison())
-    _reset_world(world, {"row": _in_flight("g-4-4")})
+    _reset_world(world, {"row": _body("g-4-4")})
     assert he._presence_tick_post_tool(_ctx(root), _post_env(_post_payload("Read"))) == he.PASS
     assert json.loads(_lines((world / _PRESENCE).read_text(encoding="utf-8"))[0])["goal_id"] == "g-4-4"
     assert len(_lines((world / "changelog.jsonl").read_text(encoding="utf-8"))) == 1
@@ -999,11 +1025,14 @@ def test_presence_is_exempt_from_history_snapshots_so_the_handler_takes_none(pos
 
 @pytest.fixture
 def goal_ids(tmp_path, monkeypatch):
-    """A bare world and a spy on the function the script itself calls: (world, calls to read_agent_row)."""
+    """A bare world and a spy on the function the script itself calls: (world, calls to read_agent_row).
+    Beside the world, the agent state dir that makes REDUCER the session the agent's loop runs in (_gid)."""
     import _team_state
     he._goal_ids.clear()
     world = tmp_path / "goal-world"
     world.mkdir()
+    (tmp_path / "goal-state").mkdir()
+    (tmp_path / "goal-state" / "running-session-id").write_text(REDUCER + "\n", encoding="utf-8")
     calls: list = []
     real = _team_state.read_agent_row
 
@@ -1023,6 +1052,12 @@ def _write_row(world: Path, text: str) -> Path:
     return row
 
 
+def _gid(world: Path, agent: str = AGENT, sid: str = REDUCER) -> str:
+    """The goal session `sid` executes, read through the memo. These tests stage the loop's claim (in_flight),
+    and REDUCER is the loop's session (the goal_ids fixture), so by default this reads that claim."""
+    return he._executing_goal_id(world, agent, sid, world.parent / "goal-state")
+
+
 def _bump(path: Path) -> None:
     """Move mtime on, so a rewrite of equal size cannot hide behind a coarse clock."""
     t = path.stat().st_mtime + 5
@@ -1032,15 +1067,30 @@ def _bump(path: Path) -> None:
 def test_the_goal_id_is_read_once_while_neither_file_changes(goal_ids):
     world, calls = goal_ids
     _write_row(world, _in_flight("g-1-1"))
-    assert [he._presence_goal_id(world, AGENT) for _ in range(5)] == ["g-1-1"] * 5
+    assert [_gid(world) for _ in range(5)] == ["g-1-1"] * 5
     assert len(calls) == 1
+
+
+def test_the_remembered_row_names_each_calling_session_its_own_goal(goal_ids):
+    """The memo keeps the row, never a goal: the goal is picked per call for the calling session, and the
+    loop's session is read on every call. A memo of the first answer would hand it to every later session
+    (g-378-18813), and a memo of running-session-id would keep naming the loop's goal on a session the loop
+    has left."""
+    world, calls = goal_ids
+    other = "sid-hooks-eval-other-0003"
+    _write_row(world, _in_flight("g-1-1") + _body("g-2-2"))
+    assert [_gid(world, sid=s) for s in (REDUCER, WORKER, other, WORKER, REDUCER)] == [
+        "g-1-1", "g-2-2", "", "g-2-2", "g-1-1"]
+    (world.parent / "goal-state" / "running-session-id").write_text(other + "\n", encoding="utf-8")
+    assert [_gid(world, sid=s) for s in (REDUCER, WORKER, other)] == ["", "g-2-2", "g-1-1"]
+    assert len(calls) == 1, "neither team-state file changed, so the row is read once"
 
 
 @pytest.mark.parametrize("change", ["row-rewritten", "core-appears", "core-rewritten", "row-removed"])
 def test_a_change_to_either_file_is_read_again(goal_ids, change):
     world, calls = goal_ids
     row = _write_row(world, _in_flight("g-1-1") + _stamped("2026-10-01T00:00:00"))
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     if change == "row-rewritten":
         row.write_text(_in_flight("g-2-2") + _stamped("2026-10-01T00:00:00"), encoding="utf-8")
         _bump(row)
@@ -1051,7 +1101,7 @@ def test_a_change_to_either_file_is_read_again(goal_ids, change):
     elif change == "core-rewritten":
         core = world / "team-state.yaml"
         core.write_text(_core("g-3-3", "2026-10-09T00:00:00"), encoding="utf-8")
-        assert he._presence_goal_id(world, AGENT) == "g-3-3"
+        assert _gid(world) == "g-3-3"
         core.write_text(_core("g-4-4", "2026-10-09T00:00:00"), encoding="utf-8")
         _bump(core)
         expected = "g-4-4"
@@ -1059,7 +1109,7 @@ def test_a_change_to_either_file_is_read_again(goal_ids, change):
         row.unlink()
         expected = ""
     before = len(calls)
-    assert he._presence_goal_id(world, AGENT) == expected
+    assert _gid(world) == expected
     assert len(calls) == before + 1, "the change must not be served from the memo"
 
 
@@ -1067,7 +1117,7 @@ def test_the_memo_expires_after_its_ttl(goal_ids, monkeypatch):
     world, calls = goal_ids
     _write_row(world, _in_flight("g-1-1"))
     monkeypatch.setattr(he, "_GOAL_ID_TTL_S", 0.0)
-    assert [he._presence_goal_id(world, AGENT) for _ in range(3)] == ["g-1-1"] * 3
+    assert [_gid(world) for _ in range(3)] == ["g-1-1"] * 3
     assert len(calls) == 3
 
 
@@ -1083,13 +1133,13 @@ def test_a_memo_older_than_the_old_ttl_is_served_while_the_files_stand(goal_ids,
     bounds a rewrite it could not see. The control at the end: the same shifted clock still reads a change."""
     world, calls = goal_ids
     row = _write_row(world, _in_flight("g-1-1"))
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     _clock_ahead(monkeypatch, 120.0)
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     assert len(calls) == 1, "120 s is older than the 30 s the memo used to live and nothing was written"
     row.write_text(_in_flight("g-2-2"), encoding="utf-8")
     _bump(row)
-    assert he._presence_goal_id(world, AGENT) == "g-2-2"
+    assert _gid(world) == "g-2-2"
     assert len(calls) == 2
 
 
@@ -1098,12 +1148,12 @@ def test_the_memo_still_expires_at_the_ttl_in_force(goal_ids, monkeypatch):
     300 s bound from none. This one reads the constant itself: held just inside it, read again just past it."""
     world, calls = goal_ids
     _write_row(world, _in_flight("g-1-1"))
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     _clock_ahead(monkeypatch, he._GOAL_ID_TTL_S - 1.0)
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     assert len(calls) == 1
     _clock_ahead(monkeypatch, he._GOAL_ID_TTL_S + 1.0)
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     assert len(calls) == 2
 
 
@@ -1111,7 +1161,7 @@ def test_the_memo_is_capped(goal_ids, monkeypatch):
     world, calls = goal_ids
     monkeypatch.setattr(he, "_GOAL_ID_CAP", 3)
     for i in range(10):
-        he._presence_goal_id(world, f"agent-{i}")
+        _gid(world, f"agent-{i}")
     assert len(he._goal_ids) == 3 and all(k[1].startswith("agent-") for k in he._goal_ids)
     assert len(calls) == 10
 
@@ -1126,9 +1176,9 @@ def test_a_failed_read_is_an_empty_goal_id_and_is_not_remembered(goal_ids, monke
         raise RuntimeError("read failed")
 
     monkeypatch.setattr(_team_state, "read_agent_row", boom)
-    assert he._presence_goal_id(world, AGENT) == "" and not he._goal_ids
+    assert _gid(world) == "" and not he._goal_ids
     monkeypatch.setattr(_team_state, "read_agent_row", good)
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
 
 
 def test_a_file_that_changes_during_the_read_is_not_remembered_as_current(goal_ids, monkeypatch):
@@ -1145,9 +1195,9 @@ def test_a_file_that_changes_during_the_read_is_not_remembered_as_current(goal_i
         return result
 
     monkeypatch.setattr(_team_state, "read_agent_row", rewriting)
-    assert he._presence_goal_id(world, AGENT) == "g-1-1"
+    assert _gid(world) == "g-1-1"
     monkeypatch.setattr(_team_state, "read_agent_row", inner)
-    assert he._presence_goal_id(world, AGENT) == "g-2-2"
+    assert _gid(world) == "g-2-2"
 
 
 def test_exactly_the_audited_pairs_are_served():

@@ -779,9 +779,12 @@ def _lane_team_state(item, agent, now_iso, root):
         "key_finding": finding,
         "via": MARKER_SOURCE,
     })
+    # The value goes on stdin: on Windows bash_cmd refuses an argv value that holds quotes or backslashes
+    # (), and a goal title can hold both.
     return _run(bash_cmd(str(root / "core" / "scripts" / "team-state-update.sh"),
                          "--field", "recent_completions",
-                         "--operation", "append", "--value", value))
+                         "--operation", "append", "--value-stdin"),
+                stdin=value)
 
 
 def _lane_journal(item, agent, now_iso, root):

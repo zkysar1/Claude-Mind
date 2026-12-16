@@ -80,7 +80,7 @@ source "$CORE_ROOT/scripts/_argv_strict.sh"
 # fresh-eyes F-002). These were two copies until the review: the helper's own
 # comment asserted they came from one, which was simply false, and two strings
 # that must agree are the drift surface the refusal exists to remove.
-_ACCEPTED_FLAGS="--source --force-defer --override-agent-match --override-uncommitted --cross-lane --override-missing-artifact --override-residual --override-shrink --blocker-ref --force-unstructured-defer --override-blocker-gate --allow-new-field --value-stdin --override-narrative-replace --outcome-note --outcome-note-file --ledger-evidence --ledger-verdict --expect-sha256"
+_ACCEPTED_FLAGS="--source --force-defer --override-agent-match --override-uncommitted --cross-lane --override-missing-artifact --override-residual --override-shrink --blocker-ref --force-unstructured-defer --override-blocker-gate --allow-new-field --value-stdin --override-narrative-replace --outcome-note --outcome-note-file --ledger-evidence --ledger-verdict --commit-sha --expect-sha256"
 
 # --- Parse args -----------------------------------------------------------
 SOURCE_VAL="world"
@@ -99,6 +99,7 @@ OUTCOME_NOTE=""
 OUTCOME_NOTE_FILE=""
 LEDGER_EVIDENCE=""
 LEDGER_VERDICT=""
+COMMIT_SHA=""
 EXPECT_SHA256=""
 declare -a PASSTHROUGH=()
 declare -a PASSTHROUGH_SOURCE=()
@@ -203,6 +204,20 @@ while [[ $# -gt 0 ]]; do
                 exit 2
             fi
             if [ "$1" = "--ledger-evidence" ]; then LEDGER_EVIDENCE="$2"; else LEDGER_VERDICT="$2"; fi
+            shift 2;;
+        --commit-sha)
+            # : the deliverable sha of a worker's close, riding the terminal
+            # status write as a body key (the way --outcome-note does) so the daemon
+            # registers it in the SAME write that releases the goal's dependents, where
+            # its delivery gate can read it. Stamped afterwards it never could be. Valid
+            # only with <field>=status and the value completed; refused otherwise below.
+            # An empty value is refused: it would send no sha while the caller believes
+            # one was registered.
+            if [ -z "${2-}" ]; then
+                echo "Error: --commit-sha needs a value (a 7 to 64 character hex git sha); an empty one would register nothing silently." >&2
+                exit 2
+            fi
+            COMMIT_SHA="$2"
             shift 2;;
         --expect-sha256)
             # : compare-and-swap precondition. The daemon refuses the
@@ -422,6 +437,16 @@ if { [ -n "$LEDGER_EVIDENCE" ] || [ -n "$LEDGER_VERDICT" ]; } && [ "$FIELD" != "
     echo "Error: --ledger-evidence/--ledger-verdict ride only a status write (g-353-166)." >&2
     exit 1
 fi
+if [ -n "$COMMIT_SHA" ]; then
+    if [ "$FIELD" != "status" ] || [ "$VALUE" != "completed" ]; then
+        echo "Error: --commit-sha rides only a status completed write (g-378-18223)." >&2
+        exit 1
+    fi
+    if ! [[ "$COMMIT_SHA" =~ ^[0-9a-fA-F]{7,64}$ ]]; then
+        echo "Error: --commit-sha must be a 7 to 64 character hex git sha, got '$COMMIT_SHA'." >&2
+        exit 2
+    fi
+fi
 
 # : A WORKER BODY'S NOTE IS SIGNED HERE, the way goal-field-append.py and
 # closure-evidence-write.sh sign the notes they write (; why the writer
@@ -466,7 +491,13 @@ fi
 # every note write whose stored head opens with '[' dies rc 1 on Windows (2026-11-30).
 _scripts_dir="$CORE_ROOT/scripts"
 if command -v cygpath >/dev/null 2>&1; then _scripts_dir="$(cygpath -m "$_scripts_dir")"; fi
-ENCODED_VALUE=$(printf '%s' "$VALUE" | MIND_NOTE_STAMP="$NOTE_STAMP" MIND_NOTE_FIELD="$FIELD" MIND_SCRIPTS_DIR="$_scripts_dir" MIND_COMPANION_NOTE="$OUTCOME_NOTE" MIND_COMPANION_LEDGER_EVIDENCE="$LEDGER_EVIDENCE" MIND_COMPANION_LEDGER_VERDICT="$LEDGER_VERDICT" $(rt_python_launcher) -c '
+# Setting a category the registry does not hold: says so and how to register it; never blocks
+# (). A tree that does not carry the helper stays quiet.
+if [ "$FIELD" = "category" ] && [ -f "$_scripts_dir/category_label_advise.py" ]; then
+    # shellcheck disable=SC2046
+    $(rt_python_launcher) "$_scripts_dir/category_label_advise.py" --store goals --label "$VALUE" || true
+fi
+ENCODED_VALUE=$(printf '%s' "$VALUE" | MIND_NOTE_STAMP="$NOTE_STAMP" MIND_NOTE_FIELD="$FIELD" MIND_SCRIPTS_DIR="$_scripts_dir" MIND_COMPANION_NOTE="$OUTCOME_NOTE" MIND_COMPANION_LEDGER_EVIDENCE="$LEDGER_EVIDENCE" MIND_COMPANION_LEDGER_VERDICT="$LEDGER_VERDICT" MIND_COMPANION_COMMIT_SHA="$COMMIT_SHA" $(rt_python_launcher) -c '
 import json, sys
 v = sys.stdin.read()
 if v == "true":
@@ -510,6 +541,8 @@ import os
 _n = os.environ.get("MIND_COMPANION_NOTE", "")
 _le = os.environ.get("MIND_COMPANION_LEDGER_EVIDENCE", "")
 _lv = os.environ.get("MIND_COMPANION_LEDGER_VERDICT", "")
+# : the deliverable sha rides the same body, under commit_sha.
+_cs = os.environ.get("MIND_COMPANION_COMMIT_SHA", "")
 # : a worker Body note ends with the signature line bash put in
 # MIND_NOTE_STAMP (empty for anyone else, and for a writer that signed its own
 # value). A note whose last line already is that line is left as it is, so a
@@ -523,7 +556,7 @@ def _signed(t):
     return b + "\n\n" + _stamp
 if os.environ.get("MIND_NOTE_FIELD") in ("progress_note", "outcome_note") and isinstance(r, str):
     r = _signed(r)
-if _n or _le or _lv:
+if _n or _le or _lv or _cs:
     r = {"value": r}
     if _n:
         r["outcome_note"] = _signed(_n)
@@ -534,6 +567,8 @@ if _n or _le or _lv:
             r["ledger_evidence"] = _le
     if _lv:
         r["ledger_verdict"] = _lv
+    if _cs:
+        r["commit_sha"] = _cs.lower()
 sys.stdout.write(json.dumps(r))
 ')
 

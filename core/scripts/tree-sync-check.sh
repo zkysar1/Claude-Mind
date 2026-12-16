@@ -39,12 +39,15 @@
 set -u
 
 # Daemon fast path ( u32): one loopback call BEFORE anything else. The daemon appends the row uncommitted-edits-record.sh
-# appends and answers 200 only when it did that and this body would print nothing. It stands aside when MIND_SID is set: the chained record
-# then has a worker's goal-id fallback the daemon does not read (a hook's own environment has no MIND_*). On any other outcome (daemon
-# down, timeout, a tree node, a payload it cannot read, a token configured, flag off) the body below runs exactly as it always did, on the
-# same stdin. HOOKS_DAEMON_ENABLED=0 turns the hop off. Contract: core/scripts/_hook_eval.sh.
+# appends and answers 200 only when it did that and this body would print nothing. It stands aside when MIND_SID is set, as it did when
+# the chained record read a worker's goal from that variable. The record now keys on the payload's session id, as the daemon does
+# (), so the variable changes no row; the condition stays so that change does not widen what a daemon still on the old handler
+# serves (a hook's own environment has no MIND_*). On any other outcome (daemon down, timeout, a tree node, a payload it cannot read, a
+# token configured, flag off) the body below runs exactly as it always did, on the same stdin. HOOKS_DAEMON_ENABLED=0 turns the hop off.
+# Contract: core/scripts/_hook_eval.sh.
 if [ "${HOOKS_DAEMON_ENABLED:-1}" != 0 ] && [ -z "${MIND_SID:-}" ]; then
-    source "${BASH_SOURCE[0]%/*}/_hook_eval.sh" 2>/dev/null && hook_eval_try tree-sync-check PostToolUse && exit 0
+    # HOOK_EVAL_ON_MSYS=1: the daemon reads a Windows payload path as the record below does, so a Git Bash run may hop too ().
+    source "${BASH_SOURCE[0]%/*}/_hook_eval.sh" 2>/dev/null && HOOK_EVAL_ON_MSYS=1 hook_eval_try tree-sync-check PostToolUse && exit 0
 fi
 
 # CRITICAL — `_paths.sh` MUST be sourced before any python3 call below.
@@ -149,9 +152,9 @@ case "$file_path" in
 
         # Layer A: mutate mechanical front-matter fields (fail-open).
         # $agent was already resolved above (hoisted for the chained
-        # uncommitted-edits-record.sh call, ). The script can look up
-        # the in-flight goal for trigger.source via $agent. Each step is
-        # conditional — never aborts the hook.
+        # uncommitted-edits-record.sh call, ). The script looks up the
+        # editing session's goal for trigger.source via $agent and $session_id
+        # (). Each step is conditional — never aborts the hook.
         #
         # Layer A reports on stderr, and an exit-0 hook's stderr never reaches
         # the model (guard-1680): with it discarded, a REFUSED sync (scalar

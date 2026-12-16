@@ -9,6 +9,13 @@
 #   seed-transplant.sh <destination> [--dry-run] [--diff] [--no-backup]
 #                       [--force] [--manifest <path>] [--fresh-git] [--commit]
 #                       [--no-clean-cruft] [--remove-registry-entries <file>]
+#                       [--purity-baseline <rev>]
+#
+# --purity-baseline <rev>: the commit the domain purity gate (Step 12.45) compares the planted
+#   tree with, instead of the destination's HEAD. promote-to-upstream.sh --pr passes the commit
+#   its PR branch forked from, so a commit that reached a re-used branch without a plant counts
+#   as growth instead of hiding in the baseline. A rev that names no commit refuses (exit 15).
+#   Absent = the destination's HEAD.
 #
 # --remove-registry-entries <file> (env SEED_REMOVE_REGISTRY_ENTRIES): a deployment-local
 #   list, one repo-relative path per line, of deployment registry entries to REMOVE at the
@@ -31,8 +38,12 @@
 #         data, so NOTHING was staged or committed — 
 #   13    confidentiality scan COULD NOT RUN, or returned anything other than
 #         clean/blocked; a verdict that cannot be read is not a pass — 
+#   14    domain purity gate BLOCKED: the plant would raise a domain term's count
+#         above the destination's HEAD, so NOTHING was staged or committed
+#   15    domain purity gate COULD NOT RUN, or returned anything other than
+#         pass/blocked; a verdict that cannot be read is not a pass
 #   20/21 --plan verdicts only (REVIEW REQUIRED / DO NOT PROMOTE) — 
-# 9 through 13 sit above the pre-existing 2-8 range and clear of the plan
+# 9 through 15 sit above the pre-existing 2-8 range and clear of the plan
 # verdicts so a refusal can never be read as a usage error or as a blast-radius
 # verdict.
 set -e
@@ -56,6 +67,7 @@ NO_CLEAN_CRUFT=0
 SKIP_PREFLIGHT_JUSTIFICATION=""
 PLAN=0
 REMOVE_REGISTRY_FILE="${SEED_REMOVE_REGISTRY_ENTRIES:-}"
+PURITY_BASELINE=""
 
 # Parse args
 while [ $# -gt 0 ]; do
@@ -76,6 +88,14 @@ while [ $# -gt 0 ]; do
             REMOVE_REGISTRY_FILE="${2:-}"
             if [ -z "$REMOVE_REGISTRY_FILE" ] || [[ "$REMOVE_REGISTRY_FILE" == --* ]]; then
                 echo "ERROR: --remove-registry-entries requires a file path" >&2
+                exit 2
+            fi
+            shift
+            ;;
+        --purity-baseline)
+            PURITY_BASELINE="${2:-}"
+            if [ -z "$PURITY_BASELINE" ] || [[ "$PURITY_BASELINE" == --* ]]; then
+                echo "ERROR: --purity-baseline requires a commit" >&2
                 exit 2
             fi
             shift
@@ -567,6 +587,34 @@ if [ $DO_COMMIT -eq 1 ] && [ -e "$DEST/.git" ]; then
         *)  echo "[seed-transplant] REFUSE: the confidentiality scan could not produce a verdict (rc=$SCAN_RC, g-115-13015)." >&2
             echo "  A verdict that cannot be read is not a pass. Nothing was staged or committed." >&2
             exit 13 ;;
+    esac
+    # Step 12.45: Domain purity of the STAGED destination tree. The scan above refuses PRIVATE
+    # data and deliberately lets public deployment names and domain vocabulary through, and every
+    # other domain check reads the SOURCE before the transforms, skips the source's own id and
+    # honors the exemption marker. This gate compares the tree `git add -A` is about to stage with
+    # the destination's own HEAD (or --purity-baseline) and refuses a plant that raises ANY domain
+    # term's count: the backlog already in the seed is tolerated, a new mention is not. A destination
+    # with no commit yet, or whose baseline never received a plant, has no baseline and passes,
+    # loudly. The wrapper's --gate mode owns the exit-code mapping (0 / 14 BLOCKED / 15 everything
+    # else), so a missing or crashing gate can only ever refuse here. There is no flag to skip it.
+    echo "[seed-transplant] Comparing the staged tree's domain vocabulary with the destination at ${PURITY_BASELINE:-HEAD} (seed-purity-gate)..."
+    set +e
+    bash "$SCRIPT_DIR/seed-purity-gate.sh" --gate "$DEST" --source "$PROJECT_ROOT" \
+        ${PURITY_BASELINE:+--baseline "$PURITY_BASELINE"}
+    PURITY_RC=$?
+    set -e
+    case $PURITY_RC in
+        0)  echo "  PASS: see the gate's verdict above" ;;
+        14) echo "[seed-transplant] REFUSE: the plant would add domain vocabulary to the seed (seed-purity-gate BLOCKED)." >&2
+            echo "  Nothing was staged or committed, but the planted files are still in $DEST's working tree" >&2
+            echo "  (git -C \"$DEST\" status --short): commit nothing there. Pay for each new mention listed above" >&2
+            echo "  at the SOURCE (remove it, remove an older one, or add a seed-manifest transform that scrubs it)" >&2
+            echo "  and re-plant." >&2
+            exit 14 ;;
+        *)  echo "[seed-transplant] REFUSE: the domain purity gate could not produce a verdict (rc=$PURITY_RC)." >&2
+            echo "  A verdict that cannot be read is not a pass. Nothing was staged or committed, but the planted" >&2
+            echo "  files are still in $DEST's working tree (git -C \"$DEST\" status --short): commit nothing there." >&2
+            exit 15 ;;
     esac
     echo "[seed-transplant] Committing planted files at destination..."
     # SAFE bare add-A + commit (reviewed ): $DEST is a fresh/re-init'd

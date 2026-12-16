@@ -99,7 +99,7 @@ def test_override_row_records_which_half_it_waived(tmp_path, framework_repo):
     _git(clone, "push", "-q", "-u", "origin", "feature")
     _git(clone, "checkout", "-q", "master")
     world = _world_with_manifest(tmp_path, [str(clone)])
-    res = evaluate(goal_id="g-test-halves", override="auto: test waiver",
+    res = evaluate(goal_id="g-test-halves", override="never-lands: a test waiver",
                    repo_path=framework_repo, world_dir=world)
     assert res["would_block"] is False
     row = json.loads((world / "uncommitted-work-overrides.jsonl").read_text().splitlines()[-1])

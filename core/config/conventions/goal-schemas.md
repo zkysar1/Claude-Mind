@@ -502,6 +502,93 @@ to drift-detector denominators (excluded, not penalized).
 
 ---
 
+# Owner Approval Field (`owner_approval`, g-378-18048)
+
+```json
+{
+  "id": "g-115-123",
+  "owner_approval": {
+    "ref": "msg-20261210-182123-agent-693",
+    "quote": "yes, go ahead and run the update",
+    "approved_at": "2026-12-10T18:21:23"
+  }
+}
+```
+
+`owner_approval` says the owner approved THIS goal by name, in their own words, so the
+strategic-focus floor may treat it as focus work although it sits outside the directive's
+lanes. It is optional and no marker means no statement: a goal without one is ranked exactly
+as before.
+
+## Why it exists
+
+`apply_strategic_focus_floor` (`goal-selector.py`) keeps one directive-lane goal at index 0
+whenever the scorer's top eligible pick is not lane work, and the lanes are the `asp-NNN` ids
+in the owner's directive text. A goal the owner approved by name that sits outside those lanes
+could not be selected while any lane goal was claimable. The only way to run it was to append
+its aspiration to the owner's own directive and take the note out again afterwards, which edits
+the owner's words. The marker records the approval on the goal and leaves the directive alone.
+
+## Shape
+
+Exactly `ref`, `quote`, `approved_at` and an optional `cite`; any other key is refused.
+`ref` is the id of a record on the `decisions` board channel (`msg-...`). `quote` is the
+owner's own words, 12 to 600 characters once whitespace collapses; it is compared with the
+record's text case-folded and whitespace-collapsed. `approved_at` is `YYYY-MM-DDTHH:MM:SS`,
+UTC. `cite` is `prompt:<id>`, see "Who may write it". `core/scripts/_owner_approval.py` is the
+one definition of the shape, the lapse and the record check; the writers and the selector both
+call it. The field is registered in `core/scripts/_goal_fields.py` as known and as structured,
+so JSON text that does not parse is refused at write time.
+
+## What the selector honors
+
+A marker is honored only when all of these hold: the shape is whole; `approved_at` is at most
+`owner_approval.ttl_days` old (`core/config/aspirations.yaml`, default 14) and no more than
+1 h ahead of the reader's clock; and `ref` resolves on this box to a `decisions` record whose
+text contains `quote`. Otherwise the selector ignores it, prints one `WARN` line naming the
+reason, and the goal competes as it did before. A marker only ever adds a goal to the floor's
+nominees; it never excludes one.
+
+An honored goal is a nominee, ranked with the lane rows by `lane_nominee_rank` (priority, then
+score). Every exclusion of the floor still applies to it: recurring goals, `Resolve hypothesis:`
+goals, owner-`PARKED` goals, goals routed to another agent, and a reducer-only goal for a worker
+Body. The drain-lane and deadline yields still come first, and a lane goal the scorer already
+holds at the top is honored as before. When the scorer's own top eligible pick is an honored
+goal, the floor stands down and the later floors read that as a prior hoist. With no honored
+marker in the pool the floor returns what it returned before, because the status keys below are
+sparse: `owner_approved` (the honored goal ids), `owner_approval_ignored` (`{goal_id: reason}`),
+`yielded_to_owner_approval` with `owner_approval_goal` and `owner_approval_ref`, and
+`picked_by_owner_approval` with `owner_approval_ref`. The floor banner names the ref, and the
+inert-lane banner says the floor can still promote an approved goal.
+
+## Who may write it
+
+A board record is no proof of who spoke (P7 review, 2026-12-01: the board takes a post's author
+from its caller), so `ref` is an auditable pointer and the trust anchor is the write path:
+
+- update-goal from an interactive session (binding mode `assistant` or `reader`, bound to the
+  writing agent): a chat body recording the owner's words after the owner said them;
+- update-goal from any session with `cite: "prompt:<id>"`, naming a message the owner typed
+  into THAT session (`owner-prompts.jsonl`, at most 24 h old, containing the quote);
+- a clear (`null`, `""` or `{}`) from any session, since it only takes an approval away.
+
+The loop never approves a goal on its own. add-goal drops a marker its caller supplies, and a
+whole-aspiration `goals` rewrite keeps the stored value and drops a new one. Both update-goal
+twins (the daemon and the CLI) call `_goal_source.owner_field_refusal` with the writing
+session's directory. The session id and the agent are still the caller's headers, the same limit
+the P7 stamp has. To set it, post the owner's words on the `decisions` channel first
+(`board-post.sh --channel decisions --type decision`, body on stdin), then
+`aspirations-update-goal.sh <goal-id> owner_approval '<json>'` with the id of the record posted.
+
+## Not covered
+
+No scoring weight changes, and lane parsing and the other floors are untouched. A lapsed marker
+is renewed by writing a new one with the owner's current words. A record posted on another box
+that has not synced yet reads as unresolved, so the marker is ignored with a warning until it
+arrives.
+
+---
+
 # Filed-By Agent Field (g-318-01, 2026-06-13)
 
 Optional `filed_by_agent` field records **which agent filed (added) this goal**,
@@ -917,7 +1004,7 @@ Goals that should not execute until a specific future time use these fields:
 
 To defer a goal with a time gate that releases when the time passes: set `deferred_until` ALONE: `aspirations-update-goal.sh <goal-id> deferred_until "2026-03-13T20:00:00"`. Adding a `defer_reason` records why but delays the release to the later of the time and the reason's `defer_reason_timeout_hours` expiry (see Precedence above); clear it (`defer_reason null`) at the time if the goal must release exactly then. `defer-date-extractor.py` reads `YYYY-MM-DD` and `YYYY-MM-DDTHH:MM[:SS][Z]` and keeps the time of day.
 To defer indefinitely (until condition resolves): `aspirations-update-goal.sh <goal-id> defer_reason "Dependency not available"` (no `deferred_until` needed).
-To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`. A clear also ends a fleet-wide not-due hold on the goal (g-391-49): a Body's `--reason-kind not-due` release holds a non-recurring goal out of every box's walk for 12 h (`reducer_selection_policy.latest_not_due_release_at`), and when that hold still stands at the clear, the write sets `deferred_until` to its own moment, so the goal is offered at once, and prints one line naming the release it discharged (the daemon returns it in `warnings[]`; the wrapper prints it to stderr). A goal with no such hold keeps every field it had. Shared by the daemon's update-goal and `cmd_update_goal`, and pinned by `test_defer_clear_discharges_not_due_hold.py`.
+To un-defer: `aspirations-update-goal.sh <goal-id> defer_reason null`. A clear also ends a fleet-wide not-due hold on the goal (g-391-49): a Body's `--reason-kind not-due` release holds a non-recurring goal, or a recurring goal while a live `pull_signal` bypasses its schedule (g-353-13714), out of every box's walk for 12 h (`reducer_selection_policy.latest_not_due_release_at`), and when that hold still stands at the clear, the write sets `deferred_until` to its own moment, so the goal is offered at once, and prints one line naming the release it discharged (the daemon returns it in `warnings[]`; the wrapper prints it to stderr). A goal with no such hold keeps every field it had. A `deferred_until null` write gets the same discharge when the goal carries no `defer_reason` and the date it clears was what ended such a hold (g-378-18689): left null, the 12 h hold would come back, so the write sets `deferred_until` to its own moment and prints one line naming the release and the old date. Otherwise it writes null: a hold the old date had not ended stays in force, and a goal still carrying a `defer_reason` is discharged by that field's own clear. Shared by the daemon's update-goal and `cmd_update_goal`, and pinned by `test_defer_clear_discharges_not_due_hold.py`.
 
 Compatible with all goal types including recurring. A recurring goal with `deferred_until` delays only its first execution; subsequent cycles use `interval_hours` normally.
 
@@ -1553,6 +1640,12 @@ corresponding dimension. Introduced to close three feedback-loop gaps
   was refused `unknown_goal_field`. Distinct from `outcome_signal_source`, which locates
   the number a goal moves.
 
+- `serves_outcome`: optional string (g-391-63), the id (`oc-NNN`) of the outcome-ledger
+  entry this goal exists to raise. Set it on the goal that takes up the next proof attempt.
+  Read by `outcome-ledger.sh status`, which prints `NO SUCCESSOR` for an outcome whose
+  newest evidence is below its required level until a live proving-lane goal filed since
+  carries it (`outcome-ledger.md` § "Successor link").
+
 ## Aspiration-level fields
 
 - `internal_infrastructure`: boolean — opt-out from the outcome-pointer
@@ -1571,6 +1664,7 @@ corresponding dimension. Introduced to close three feedback-loop gaps
 | `outcome_signal_source` | goal authors | `outcome-metrics-collect.sh`, `agent-completion-report` |
 | `internal_infrastructure` | aspiration authors | `aspirations-precheck` outcome-pointer gate (Tranche C) |
 | `product_outcome` | goal authors (optional) | `groom.py` bite rows and `promote_order` (promotion criterion) |
+| `serves_outcome` | goal authors (the next proof attempt) | `_outcome_ledger.census` (`outcome-ledger.sh status`) |
 
 ## Set via
 
@@ -1580,6 +1674,7 @@ Per goal-schemas convention, all are writable via `aspirations-update-goal.sh`:
 aspirations-update-goal.sh <goal-id> work_class strategic
 aspirations-update-goal.sh <goal-id> user_thread_id "msg-abc-123"
 aspirations-update-goal.sh <goal-id> outcome_signal_source "ci:workflow/deploy.yml"
+aspirations-update-goal.sh <goal-id> serves_outcome oc-001
 ```
 
 Aspiration-level `internal_infrastructure` is set via

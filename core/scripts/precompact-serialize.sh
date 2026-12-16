@@ -16,6 +16,8 @@
 # Released by: core/scripts/session-save-id.sh when source=compact match succeeds
 # Stale recovery: lock older than 5 minutes is treated as orphaned and removed
 # Fail-open: any error path exits 0 — never block compaction
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh).
+{ source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count PreCompact precompact-serialize; } 2>/dev/null || true
 set -euo pipefail
 source "$(cd "$(dirname "$0")" && pwd)/_paths.sh"
 

@@ -270,6 +270,17 @@ if [ "${BODY_ROLE:-}" = "worker" ] && [ -n "$BODY" ]; then
     fi
 fi
 
+# A category label the registry does not hold: says so and how to register it; never blocks
+# (). It reads what the caller wrote: a goal filed with no category gets one from the
+# daemon afterwards, and that one is not checked here. A tree that does not carry the helper
+# stays quiet.
+if [ -n "$BODY" ] && [ -f "$CORE_ROOT/scripts/category_label_advise.py" ]; then
+    _cla_py="$CORE_ROOT/scripts/category_label_advise.py"
+    if command -v cygpath >/dev/null 2>&1; then _cla_py="$(cygpath -m "$_cla_py" || printf '%s' "$_cla_py")"; fi
+    # shellcheck disable=SC2046
+    printf '%s' "$BODY" | $(rt_python_launcher) "$_cla_py" --store goals || true
+fi
+
 QUERY="asp_id=${ASP_ID}&source=${SOURCE_VAL}"
 
 declare -a HEADER_ARGS=()

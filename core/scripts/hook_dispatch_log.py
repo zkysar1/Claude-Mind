@@ -39,6 +39,12 @@ budget" is a day's `gating_timeouts_by_day` over that day's `launches.by_day.<da
 whole days, because the first day of a ledger starts part way through. `absent` is a dispatcher that predates the
 ledger or never ran here, and no reading.
 
+The ledger also holds two kinds of file that are not tool calls (g-393-34): `<Event>.1.<script>`, one byte per firing of
+one of the nine session-level hook scripts (SessionStart, PreCompact x2, UserPromptSubmit x2, UserPromptExpansion, Stop x2,
+StopFailure; written from bash by _hook_launch_count.sh), and `rule.1.<name>`, one byte per Read of `.claude/rules/<name>.md`
+(hook_dispatch._rule_read). `launches.session_hooks.by_hook` and `launches.rule_reads.by_rule` list them with a total and a first
+day each. A rule the harness loads into the context is not a Read, so an always-loaded rule has no count here by construction.
+
 usage: hook_dispatch_log.py [--root DIR] [--since YYYY-MM-DD]
 """
 import argparse
@@ -53,6 +59,11 @@ LAUNCH_REL = ("core", "logs", "hook-launches")
 SENTINEL_REL = ("core", "logs", "hook-fires")
 SENTINEL_PREFIX = "hook-dispatcher-"
 EVENTS = ("pre", "post")
+# The other two kinds of ledger file. HOOK_EVENTS are the events of the session-level hook scripts (core/config/settings-hooks-required.json
+# names them; test_hook_launch_count.py holds the two lists together) and RULE_CLASS heads a rule file's reads. EVENTS stays the two tool
+# events: the census under audit-reports//scripts/ carries its own copy of them, and test_hook_dispatch_log.py pins the pair.
+HOOK_EVENTS = ("SessionStart", "PreCompact", "UserPromptSubmit", "UserPromptExpansion", "Stop", "StopFailure")
+RULE_CLASS = "rule"
 # The two ways a row names its call (call_key). The first element of a call key is its bucket.
 CALL_KEYS = ("pid", "no-pid")
 
@@ -67,7 +78,7 @@ MAX_READ_BYTES = 8 * 1024 * 1024
 _SCRIPT_RE = re.compile(r"([^\s/\\]+\.(?:sh|py|js|ps1|cmd|bat))\b")
 # The launch ledger's names (hook_dispatch._count_launch): a day folder, and <event>.<children started>.<tool> inside it.
 _DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_LAUNCH_NAME_RE = re.compile(r"(%s)\.([0-9]{1,4})\.([^.]{1,80})" % "|".join(EVENTS))
+_LAUNCH_NAME_RE = re.compile(r"(%s)\.([0-9]{1,4})\.([^.]{1,80})" % "|".join(EVENTS + HOOK_EVENTS + (RULE_CLASS,)))
 
 
 def child_name(command):
@@ -165,9 +176,18 @@ def read_launches(root, since=None):
     and a day folder that cannot be listed, are counted in `unparsed` and never dropped; an entry beside the day
     folders that is not a day is not looked at. A call the harness killed before the dispatcher answered writes
     nothing, and two dispatchers appending in the same instant on Windows may lose a byte (inferred, not measured on
-    a Windows host), so a count is a minimum by that much."""
+    a Windows host), so a count is a minimum by that much.
+
+    Two more kinds of file share the day folders and are reported under keys of their own, so the tool-call tables read as they
+    did: `session_hooks.by_hook["<Event>/<script>"]` (one byte per firing of a session-level hook script, written from bash by
+    _hook_launch_count.sh) and `rule_reads.by_rule["<name>"]` (one byte per Read of `.claude/rules/<name>.md`, written by
+    hook_dispatch._rule_read). A name carries `calls`, `first_day` and `by_day`, all inside the window `since` opens, and each
+    section's `files` counts its own files: the top-level `files` and `unparsed` stay the tool-call files and the names no reader
+    knows. A name that is absent is a zero only for the days its counter existed: a box that has not pulled the counter yet has no
+    byte for it either, which is no reading, so read the other names' `first_day` beside an absent one."""
     base = os.path.join(root, *LAUNCH_REL)
-    out = {"status": "ok", "days": [], "files": 0, "unparsed": 0, "by_day": {}, "by_event": {}}
+    out = {"status": "ok", "days": [], "files": 0, "unparsed": 0, "by_day": {}, "by_event": {},
+           "session_hooks": {"files": 0, "by_hook": {}}, "rule_reads": {"files": 0, "by_rule": {}}}
     try:
         days = sorted(d for d in os.listdir(base) if _DAY_RE.fullmatch(d) and (not since or d >= since))
     except FileNotFoundError:
@@ -195,6 +215,16 @@ def read_launches(root, since=None):
             else:
                 found.append((day, m.group(1), int(m.group(2)), m.group(3), calls))
     for day, event, n, tool, calls in sorted(found):
+        if event not in EVENTS:  # a hook script's firings or a rule file's reads: one byte each, so `n` says nothing here
+            if event == RULE_CLASS:
+                section, table, key = out["rule_reads"], "by_rule", tool
+            else:
+                section, table, key = out["session_hooks"], "by_hook", "%s/%s" % (event, tool)
+            section["files"] += 1
+            per_name = section[table].setdefault(key, {"calls": 0, "first_day": day, "by_day": {}})  # sorted: the first file met is the first day
+            per_name["calls"] += calls
+            per_name["by_day"][day] = per_name["by_day"].get(day, 0) + calls
+            continue
         out["files"] += 1
         started = calls * n
         per_event = out["by_event"].setdefault(event, {"calls": 0, "children_started": 0, "by_tool": {}})

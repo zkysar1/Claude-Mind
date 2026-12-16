@@ -1,7 +1,8 @@
 # S3 axis 2: why the aspiration id comes from the PARENT
 
-Rationale for `.claude/skills/aspirations-strategic-scan/SKILL.md` Phase S3,
-axis 2 (aspiration concentration).
+Rationale for Phase S3, axis 2 (aspiration concentration), whose by-hand body is in
+`core/config/strategic-scan-world-fallback.md` (the fallback of
+`.claude/skills/aspirations-strategic-scan/SKILL.md` Step 0.5).
 
 ## The defect
 

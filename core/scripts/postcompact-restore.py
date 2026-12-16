@@ -60,6 +60,118 @@ ITERATION_CKPT_PATH = body_state_path(AGENT_DIR.name, "iteration-checkpoint.json
 _STATE_DIR = body_state_path(AGENT_DIR.name, "binding.yaml").parent
 BODY_DIR = None if _STATE_DIR == agent_state_dir(AGENT_DIR.name) else _STATE_DIR
 
+
+# --- the delegate check () -------------------------------------------------
+#
+# A subagent that compacts runs the whole SessionStart(compact) chain under the
+# PARENT's session id (measured 2026-11-14: the payload's session_id does NOT
+# tell a fork from its parent), so until this fix the parent's loop banner --
+# the worker ACTION, or on the reducer branch the deadman re-arm and the goal
+# anchor -- was injected into the delegate's fresh context. ~10 recurrences in
+# six weeks (the goal record); benign only because the spawn brief overrode the
+# hook, and once the banner outranked the brief.
+#
+# The discriminator is the payload's transcript_path (postcompact-restore.sh
+# transports it as MIND_TRANSCRIPT_PATH): the delegate's OWN transcript, whose
+# entries are marked isSidechain (landing-decompose.py skips exactly those
+# entries when parsing a parent transcript; a 2026-12-08 sighting read the mark
+# on a SessionStart:compact attachment inside a reviewer subagent's transcript)
+# and whose entries carry the DELEGATE's own sessionId while the payload
+# carries the parent's.
+#
+# TAIL rule, not whole-file: a parent transcript HOLDS sidechain entries from
+# its Task children mid-file, so "any isSidechain entry" misfires on the Body;
+# the LAST parseable entry is the compaction's own witness. Bounded read
+# (64 KiB tail), and fail-open on every axis -- no path, no file, no parseable
+# entry: this session is treated as the Body and the banner prints as before.
+# The limitation is recorded: a payload without transcript_path cannot be
+# classified at all (outcome 1 of  measured the field set).
+DELEGATE_TAIL_BYTES = 64 * 1024
+
+
+def _delegate_transcript_evidence(path_str, own_sid):
+    """True when the transcript's tail proves THIS compaction is a delegate's.
+
+    path_str: the payload's transcript_path (possibly empty). own_sid: the
+    session_id the hook payload carried (the parent's, when a delegate
+    compacts). Any missing or unreadable input returns False -- fail open.
+    """
+    if not path_str:
+        return False
+    try:
+        size = os.path.getsize(path_str)
+        with open(path_str, "rb") as fh:
+            if size > DELEGATE_TAIL_BYTES:
+                fh.seek(size - DELEGATE_TAIL_BYTES)
+            tail = fh.read()
+    except OSError as e:
+        log(f"delegate check: transcript unreadable ({e}) -- treating as the Body")
+        return False
+    try:
+        text = tail.decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 -- decode of a bounded tail cannot be fatal
+        return False
+    lines = text.splitlines()
+    # A tail slice that started mid-file has one partial line at its front.
+    if size > DELEGATE_TAIL_BYTES and lines:
+        lines = lines[1:]
+    for line in reversed(lines):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # not the last witness; keep walking back
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("isSidechain") is True:
+            return True
+        entry_sid = entry.get("sessionId")
+        if own_sid and entry_sid and entry_sid != own_sid:
+            return True
+        return False
+    return False
+
+
+def _is_delegated_compaction():
+    """This compaction belongs to a subagent, not to this session itself."""
+    try:
+        return _delegate_transcript_evidence(
+            (os.environ.get("MIND_TRANSCRIPT_PATH") or "").strip(),
+            (os.environ.get("MIND_SID") or "").strip())
+    except Exception as e:  # noqa: BLE001 -- a hook must fail open, not crash
+        log(f"delegate check failed ({e}) -- treating as the Body")
+        return False
+
+
+def _delegate_banner():
+    """What a DELEGATE (subagent) gets instead of the loop banner ().
+
+    Names what happened and forbids the loop action, so a delegate that reads
+    it has the hook's voice on its side instead of fighting the banner with its
+    brief. Never an ACTION the delegate could read as work: no loop re-entry,
+    no deadman re-arm, no goal resume -- it returns to the task its brief gave
+    it, which is all its context still holds.
+    """
+    return [
+        "=== CONTEXT RESTORED (post-compaction, DELEGATED session) ===",
+        "",
+        "This compaction belongs to a subagent (delegate) running under this",
+        "session's identity -- the SessionStart hook fired for YOUR transcript,",
+        "not for the session itself. The loop banners this hook prints for the",
+        "session do not apply to you, and none was printed above.",
+        "",
+        "ACTION: none from the loop. Do NOT load Skill(worker-loop) or",
+        "Skill(aspirations), do NOT re-arm any deadman net, do NOT claim or",
+        "close goals, and do NOT resume any in-flight goal named by any banner",
+        "or summary in this context. Return to the task your spawn brief gave",
+        "you; that is your whole contract. The session itself resumes its loop",
+        "through its own compaction or session start, in its own context.",
+        "===========================================",
+    ]
+
+
 # Slots to skip in the "additional slots" section (already shown in dedicated sections)
 #  / zeta allowlist audit 8d: DEDICATED_SECTION_SLOTS + SCALAR_SLOTS_FULL
 # are a curated DISPLAY-FORMATTING subset of WM state, NOT a mirror of wm.py
@@ -791,6 +903,20 @@ def _resident_action(checkpoint):
 
 
 def main():
+    # The delegate check comes FIRST (): a subagent's compaction
+    # runs this whole chain under the parent's session id, so EVERY branch
+    # below -- the worker banner, the game-character banner, the resident and
+    # reducer banners, the degraded minimal anchor -- would otherwise inject a
+    # loop imperative into a context that holds no loop. Measured recurrences:
+    # the worker variant ~10 times in six weeks, the reducer variant from
+    # 2026-11-09 (a fork that became a shadow orchestrator and wrote to the
+    # shared store). Fail-open: without affirmative delegate evidence the
+    # code below runs exactly as before.
+    if _is_delegated_compaction():
+        log("delegate restore: a subagent's compaction -- no loop banner")
+        print("\n".join(_delegate_banner()))
+        return
+
     # Read iteration-checkpoint FIRST — surface in-flight goal anchor even
     # when compact-checkpoint.yaml is missing (PreCompact hook failed, or
     # first-iteration session). Separate code path from the full restore.

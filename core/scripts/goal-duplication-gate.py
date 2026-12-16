@@ -29,7 +29,7 @@ Exit codes:
 
 Override:
   --override-duplication "<justification>"
-  Audited to world/goal-duplication-overrides.jsonl.
+  Audited to the day segment world/telemetry/goal-duplication-overrides-<date>.jsonl.
 
 Input (stdin JSON or --goal-json file):
     {
@@ -128,7 +128,7 @@ def main(argv=None) -> int:
     ap.add_argument("--override-duplication", default=None,
                     dest="override_duplication",
                     help="Justification for bypassing the gate. Appends to "
-                         "world/goal-duplication-overrides.jsonl.")
+                         "world/telemetry/goal-duplication-overrides-<date>.jsonl.")
     ap.add_argument("--output", default="json", choices=["json", "human"])
     args = ap.parse_args(argv)
 

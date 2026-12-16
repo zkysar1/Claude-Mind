@@ -350,7 +350,8 @@ def test_team_state_lane_does_not_double_escape_quotes_or_backslashes(monkeypatc
     seen = _capture(monkeypatch)
     item = wr.decide(["g-306-1"], {"g-306-1": _rec("g-306-1", title=title)})["plan"][0]
     wr._lane_team_state(item, "zeta", "2026-08-07T00:00:00", Path("/nonexistent"))
-    payload = json.loads(_flag(seen["argv"], "--value"))
+    assert "--value-stdin" in seen["argv"] and "--value" not in seen["argv"]   # never on the command line
+    payload = json.loads(seen["stdin"])
     assert payload["key_finding"] == f"[{wr.MARKER_SOURCE}] {title}"
     assert "\\\\" not in payload["key_finding"]
     assert '\\"' not in payload["key_finding"]
@@ -362,7 +363,7 @@ def test_team_state_lane_value_is_pure_ascii(monkeypatch):
     item = wr.decide(["g-306-1"],
                      {"g-306-1": _rec("g-306-1", title="em\u2014dash and \u201csmart\u201d")})["plan"][0]
     wr._lane_team_state(item, "zeta", "2026-08-07T00:00:00", Path("/nonexistent"))
-    raw = _flag(seen["argv"], "--value")
+    raw = seen["stdin"]
     raw.encode("ascii")                                  # raises if non-ASCII leaked
     assert json.loads(raw)["key_finding"].endswith("em\u2014dash and \u201csmart\u201d")
 
@@ -371,7 +372,7 @@ def test_team_state_lane_collapses_newlines(monkeypatch):
     seen = _capture(monkeypatch)
     item = wr.decide(["g-306-1"], {"g-306-1": _rec("g-306-1", title="a\nb")})["plan"][0]
     wr._lane_team_state(item, "zeta", "2026-08-07T00:00:00", Path("/nonexistent"))
-    assert "\n" not in json.loads(_flag(seen["argv"], "--value"))["key_finding"]
+    assert "\n" not in json.loads(seen["stdin"])["key_finding"]
 
 
 def test_lane_argv_flags_match_each_wrapper_surface(monkeypatch):

@@ -359,6 +359,10 @@ def test_real_endpoint_accepts_the_body_without_any_override(sb, tmp_path, monke
     tmp = tmp_path / "ep"
     tmp.mkdir()
     world = _make_world(tmp)
+    # The duplication gate reads every agent queue under the agents root. Unset, that root is the
+    # checkout's own tracked agents/, and a goal there can overlap this body:  did on
+    # 2026-12-16, and the gate refused the filing with 400.
+    monkeypatch.setenv("MIND_AGENTS_ROOT", str(tmp / "no-agent-queues"))
     with DaemonFixture(world) as df:
         status, out = _post(df.port, body)
         assert status == 200, f"the real add-goal gates refused the writer's body: {status} {out[:600]}"

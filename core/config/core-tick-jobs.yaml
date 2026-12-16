@@ -1,0 +1,26 @@
+# The framework's own jobs for the wall-clock tick, core/scripts/world-jobs-tick.py (). The entries are the world's
+# (schema and rules: core/config/conventions/world-tick-jobs.md), and a script named here lives under core/scripts/. Every
+# box that runs a loop ticks these with no world edit. A job that changes what every box does ships OFF: a world turns it on,
+# and says where, with an entry of the same name and no `script` (an entry that gives a script replaces the job instead).
+jobs:
+  # The weekly repo-hygiene sweep (owner directive 2026-12-14): one run per box per week, report-only, writing
+  # world/audit-reports/repo-hygiene-<date>-<box>.jsonl. Measured 2026-12-15 on one Linux box with fetch on: 102 s for
+  # 73 repos and 146 forge calls (2 per repo), exit 0. timeout_s leaves room for a slow forge or a loaded box. It ships off
+  # because a new cadence is tried on one box before it is every box's: a world entry of this name with `enabled: true` and
+  # `boxes` starts that trial, and deleting its `boxes` line is the rollout. Making the sweep the framework default is
+  # deleting the `enabled: false` line below, announced to the owner.
+  - name: repo-hygiene-sweep
+    script: repo-hygiene-sweep.sh
+    interval_minutes: 10080
+    timeout_s: 1800
+    enabled: false
+
+  # The program risk list: takes the readings that are due (whichever box gets there first; the others see its row),
+  # records the lines whose state changed and files the answer a line asks for (conventions/risk-lines.md). It ships off
+  # for the same reason as the sweep above: one box first, then the fleet, then this default.
+  - name: risk-lines-tick
+    script: risk-lines.sh
+    args: [tick]
+    interval_minutes: 30
+    timeout_s: 900
+    enabled: false

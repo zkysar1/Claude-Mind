@@ -15,6 +15,8 @@ That table is the canonical reader-facing reference; keep the two locked.
 """
 from __future__ import annotations
 
+import _owner_approval
+
 VALID_GOAL_SOURCES = frozenset({
     "user", "agent-self", "recurring-cycle",
     "cycle-detector", "forge-skill",
@@ -128,6 +130,10 @@ def apply_default(goal):
 # The stamp is the add path's alone: a caller-supplied owner_ask_provenance is dropped,
 # update-goal refuses to write it, and after filing an owner head enters origin_signal
 # only from an interactive session (owner_field_refusal, guard_goals_rewrite).
+# owner_approval () is gated the same way, by who WRITES it and not by the board
+# record it points at: update-goal accepts it from an interactive session, or with a prompt
+# cite proving the owner's own message in the writing session (_owner_approval.write_refusal);
+# add-goal drops a caller's value and a whole-aspiration rewrite keeps the stored one.
 INTERACTIVE_MODES = ("assistant", "reader")
 
 
@@ -184,21 +190,28 @@ def _cite_result(goal, cite_check):
 
 def apply_owner_provenance(goal, session_mode, cite_check=None, user_context=False):
     """Mutate `goal`: stamp owner_ask_provenance on an owner-labelled goal and drop
-    any value the caller supplied, so the stamp is never self-asserted."""
+    any value the caller supplied, so the stamp is never self-asserted. An owner_approval
+    the caller supplied goes too: an approval is set on a goal that exists (update-goal)."""
     goal.pop("owner_ask_provenance", None)
+    goal.pop(_owner_approval.FIELD, None)
     prov = owner_ask_provenance(goal, session_mode, cite_check, user_context)
     if prov is not None:
         goal["owner_ask_provenance"] = prov
 
 
-def owner_field_refusal(field, value, session_mode, prev=None):
+def owner_field_refusal(field, value, session_mode, prev=None, session_dir=None, now=None):
     """Why update-goal may not write `field` = `value`, or None. Both update-goal twins
     (aspirations_write.update_goal, aspirations.cmd_update_goal) call it before the lock,
     with no `prev`. guard_goals_rewrite passes the stored origin_signal as `prev`: an
-    owner head may then be retyped as another of its own class from any session."""
+    owner head may then be retyped as another of its own class from any session.
+    `session_dir` (the writing session's directory when it is bound to the writing agent)
+    and `now` serve owner_approval's prompt cite and are read for no other field."""
     if field == "owner_ask_provenance":
         return ("owner_ask_provenance is the add path's reading of what it saw at filing; "
                 "update-goal never writes it (P7)")
+    if field == _owner_approval.FIELD:
+        return _owner_approval.write_refusal(
+            value, (session_mode or "").strip() in INTERACTIVE_MODES, session_dir, now)
     if (field == "origin_signal" and infer(value) == "user"
             and (session_mode or "").strip() not in INTERACTIVE_MODES
             and not _same_owner_class(prev, value)):
@@ -223,8 +236,9 @@ CANDIDATE_REWRITE_EXITS = ("candidate", "completed", "skipped", "expired", "supe
 
 def guard_goals_rewrite(queue_goals, new_goals, session_mode):
     """A whole-aspiration 'goals' rewrite is an edit path too. Each goal already on the
-    queue keeps its stored stamp, a new goal keeps none of its own (add-goal routing
-    stamps it), an existing goal moves into an owner head only from an interactive
+    queue keeps its stored stamp and its stored owner_approval, a new goal keeps none of
+    its own (add-goal routing stamps the first; update-goal sets the second), an existing
+    goal moves into an owner head only from an interactive
     session (or from another owner head of its class), and a candidate never leaves the
     tier for an open status. Mutates new_goals; returns why the rewrite is refused, or
     None. Both update-aspiration twins call it inside the lock, before routing a new goal."""
@@ -235,10 +249,13 @@ def guard_goals_rewrite(queue_goals, new_goals, session_mode):
             continue
         prev = stored.get(g.get("id"))
         g.pop("owner_ask_provenance", None)
+        g.pop(_owner_approval.FIELD, None)
         if prev is None:
             continue
         if "owner_ask_provenance" in prev:
             g["owner_ask_provenance"] = prev["owner_ask_provenance"]
+        if _owner_approval.FIELD in prev:
+            g[_owner_approval.FIELD] = prev[_owner_approval.FIELD]
         if g.get("origin_signal") != prev.get("origin_signal"):
             why = owner_field_refusal("origin_signal", g.get("origin_signal"), session_mode,
                                       prev=prev.get("origin_signal"))

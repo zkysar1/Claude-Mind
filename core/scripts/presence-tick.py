@@ -212,14 +212,21 @@ def main() -> int:
     if pre_tool:
         return 0  # tick only: the presence record is written once, when the call ends
 
-    # Step 4: Optional goal_id from the agent's team-state row (
-    # sharding: row file first, core-file residual fallback).
+    # Step 4: Optional goal_id: the goal THIS session executes, keyed on the
+    # payload's session id (). The agent-keyed in_flight is the
+    # running loop's claim, and alone it named the loop's goal on a chat
+    # session's or a worker's records. _executing_goal reads the row with
+    # read_agent_row ( sharding: row file first, core-file residual
+    # fallback). The state dir comes from the bound agent, not AGENT_DIR: this
+    # hook runs without MIND_AGENT.
     goal_id = ""
     try:
-        from _team_state import read_agent_row
-        status = read_agent_row(Path(WORLD_DIR), agent,
-                                core_path=Path(WORLD_DIR) / "team-state.yaml") or {}
-        goal_id = (status.get("in_flight") or {}).get("goal_id", "") or ""
+        from _executing_goal import read_reducer_sid, resolve_executing_goal_id
+        from _paths import agent_state_dir
+        goal_id = resolve_executing_goal_id(
+            Path(WORLD_DIR), agent, session_id,
+            read_reducer_sid(agent_state_dir(agent)),
+            core_path=Path(WORLD_DIR) / "team-state.yaml") or ""
     except Exception:
         pass
 

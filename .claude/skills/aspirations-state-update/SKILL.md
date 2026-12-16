@@ -185,17 +185,16 @@ IF outcome_class == "routine":
     # Step 8r: Routine accumulation check (every 5th routine for this goal)
     # Over time, accumulated routine executions can reveal trends worth encoding.
     IF goal.achievedCount >= 5 AND goal.achievedCount % 5 == 0:
-        node=$(bash core/scripts/tree-find-node.sh --text "{goal.category}" --leaf-only --top 1)
-        IF node found:
-            Read node.file
+        found=$(bash core/scripts/category-resolve.sh --label "{goal.category}")
+        IF found.answer == "node":   # else skip; never text-match the label
+            Read found.file
             # Check: does the pattern of routine execution reveal a trend?
             # e.g., "always succeeds", "timing is consistent", "never produces findings"
             IF routine execution pattern reveals an encodable trend:
                 Append one-line trend observation to node's Key Insights
-                # T21 PostToolUse hook (tree-front-matter-sync.py) bumps
-                # both the .md front matter AND _tree.yaml last_updated
-                # automatically — no explicit register call needed.
-                Log: "ROUTINE ACCUMULATION: {goal.category} trend encoded to {node.key}"
+                # T21 PostToolUse hook (tree-front-matter-sync.py) bumps both the .md
+                # front matter AND _tree.yaml last_updated: no explicit register call.
+                Log: "ROUTINE ACCUMULATION: {goal.category} trend encoded to {found.tree_node}"
 
     RETURN  # Remaining deep-only steps (5-8.75) still skipped
 # ── End routine outcome learning path ─────────────────────────────
@@ -257,9 +256,12 @@ IF outcome_class == "routine":
    and conventions must remain domain-agnostic per
    `.claude/rules/domain-free-examples.md`.
 
-   - Find target node:
-     node=$(bash core/scripts/tree-find-node.sh --text "{goal.category}" --leaf-only --top 1)
-     # Returns: {key, score, file, depth, summary, node_type}
+   - Find target node (core/config/conventions/category-registry.md, "The node a step works on"):
+     found=$(bash core/scripts/category-resolve.sh --label "{goal.category}")
+     IF found.answer == "node": node = {key: found.tree_node, file: found.file}
+     ELSE: Output "no node for category {goal.category}: {found.reason}", then do what that
+       section says: a node found by the insight's words (name it as searched), or knowledge
+       debt with node_key null, and then skip the tree writes of this step.
    - Read node.file
    - Navigate to node.file (use `Edit` to update — never `Write` on existing node files)
    # MR-Search episode chain encoding (Priority 1):

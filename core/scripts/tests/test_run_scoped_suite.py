@@ -108,6 +108,39 @@ def test_select_matches_an_underscore_module_by_name_only_in_a_load_call(mod):
     assert per_file["core/scripts/foo_bar.py"] == {Path("t/test_x.py")}
 
 
+@pytest.mark.parametrize("text", [
+    pytest.param("from pkg.sub.foo_bar import thing\n", id="from-dotted-module"),
+    pytest.param("import pkg.sub.foo_bar as fb\n", id="import-dotted-module"),
+    pytest.param("def t():\n    from pkg.sub.foo_bar import thing\n", id="indented"),
+    pytest.param("from pkg.sub import foo_bar\n", id="from-package-import"),
+    pytest.param("from pkg.sub import other, foo_bar as fb\n", id="package-import-list"),
+    pytest.param("from pkg.sub import (\n    other,\n    foo_bar,\n)\n",
+                 id="package-import-parens"),
+    pytest.param('m = importlib.import_module("pkg.sub.foo_bar")', id="import-module-dotted"),
+])
+def test_select_maps_a_module_reached_by_its_dotted_package_path(mod, text):
+    # : a change to a package module selected none of the 8 test files
+    # that reach it only these ways, the test file of the changed function among them.
+    idx = {Path("t/test_x.py"): text, Path("t/test_y.py"): "unrelated"}
+    per_file, unmapped = mod.select(["mind_api/src/foo_bar.py"], idx)
+    assert per_file["mind_api/src/foo_bar.py"] == {Path("t/test_x.py")}
+    assert unmapped == []
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("from pkg.sub.foo_bar_baz import thing\n", id="longer-module"),
+    pytest.param("from pkg.sub import foo_bar_baz\n", id="longer-listed-name"),
+    pytest.param("from pkg.sub import (\n    other,\n)\nfoo_bar = 1\n", id="after-the-parens"),
+    pytest.param("from pkg.sub import other\nfoo_bar = 1\n", id="next-line"),
+    pytest.param('m = importlib.import_module("pkg.sub.foo_bar_baz")', id="longer-dotted-load"),
+])
+def test_select_by_dotted_package_path_needs_the_whole_module_name(mod, text):
+    idx = {Path("t/test_x.py"): text}
+    per_file, unmapped = mod.select(["mind_api/src/foo_bar.py"], idx)
+    assert per_file["mind_api/src/foo_bar.py"] == set()
+    assert unmapped == ["mind_api/src/foo_bar.py"]
+
+
 def test_select_reports_unmapped_when_nothing_references_the_file(mod):
     """The load-bearing case: an unreferenced file must surface, not vanish."""
     idx = {Path("t/test_alpha.py"): "totally unrelated"}

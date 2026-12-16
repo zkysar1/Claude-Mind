@@ -2,6 +2,9 @@
 # IRREDUCIBLY LOCAL -- per-Bash-call latency budget / hook / session-state critical path. Keep local: never add MCP or remote-service indirection here (a localhost daemon hop, where already present, is the maximum).
 # Entry sentinel for hook-fire-audit ().
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/sessionstart-orchestrator" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+# Launch ledger (): count this firing before anything that can fail (see _hook_launch_count.sh). The detached tail the chain
+# starts at its end (`--maintenance`, below) is this file started a second time, not a second firing, so it counts nothing.
+{ [[ ${1-} != --maintenance ]] && source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count SessionStart sessionstart-orchestrator; } 2>/dev/null || true
 
 # sessionstart-orchestrator.sh — SINGLE entry point for all SessionStart hooks.
 #

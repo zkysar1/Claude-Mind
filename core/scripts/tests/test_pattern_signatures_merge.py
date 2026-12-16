@@ -185,14 +185,9 @@ def test_collision_earlier_created_keeps_id_other_displaced_unpadded():
     the CURRENT allocator's unpadded form."""
     a = [_sig("sig-33", name="first pattern", created="2026-07-01")]
     b = [_sig("sig-33", name="second pattern", created="2026-07-02")]
-    # _merged_pair compares two FRESH collision merges, byte-equal for one
-    # clock reading: the re-id stamps displaced_at from the clock ().
-    real = cm._displacement_stamp
-    cm._displacement_stamp = lambda: "2026-07-20T00:00:00"
-    try:
-        out = _merged_pair(a, b)
-    finally:
-        cm._displacement_stamp = real
+    # displaced_at is the displaced record's own created (), an input
+    # of the merge, so the collision merge is byte-deterministic with no clock.
+    out = _merged_pair(a, b)
     by_name = {r["name"]: r["id"] for r in out}
     assert by_name["first pattern"] == "sig-33"
     assert by_name["second pattern"] == "sig-34"

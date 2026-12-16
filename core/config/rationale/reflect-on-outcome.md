@@ -229,6 +229,15 @@ this goal's scope — it is the same root cause (address a record by a derived
 id instead of the resolved one) but the Step 7.7f owner-scoping does not reach
 it.
 
+Measured exception (2026-12-15, alpha, g-353-176): the read half works for any
+owner, the write half does not. On a box that does not hold the owner's runner
+claim, `experience-update-field.sh` answers `{"error":"no_claim"}` (the claim
+fence; its own text says STRUCTURAL, no retry lands), so "the write cannot reach
+any record the read could not see" is true of its SCOPE and not of its success.
+The counter is advisory, so Step 7.7f logs "not delivered" and goes on: no relay
+goal and no remote write, because either costs more than the counter is worth
+(the `rb-101613` posture for `experience-add.sh`).
+
 ## Cross-references
 
 - `rb-335`, `g-306-36` — bi-temporal reader origin

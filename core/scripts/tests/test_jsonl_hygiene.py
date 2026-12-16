@@ -155,6 +155,87 @@ def test_cap_age(tmp_path):
     assert [r["t"] for r in _read(p)] == [_NEW, _NEW]
 
 
+def test_cap_that_drops_every_record_empties_the_store(tmp_path):
+    """keep = 0 (every record past retention, or max_lines 0) must empty the store.
+    The in-lock keep used fresh[-keep:], and fresh[-0:] is the WHOLE list, so the
+    store kept every record while the report said capped / dropped N / kept 0."""
+    p = tmp_path / "ts.jsonl"
+    _write(p, [{"t": _OLD}] * 5)
+    rep = jh.hygiene_one(p, mode="cap", by="age", retention_days=30,
+                         ts_field="t", apply=True)
+    assert (rep["action"], rep["dropped"], rep["kept"]) == ("capped", 5, 0)
+    assert _read(p) == []
+    assert rep["live_dropped"] == 5
+
+    q = tmp_path / "log.jsonl"
+    _write(q, [{"i": i} for i in range(3)])
+    rep = jh.hygiene_one(q, mode="cap", by="lines", max_lines=0, apply=True)
+    assert (rep["action"], rep["kept"]) == ("capped", 0)
+    assert _read(q) == []
+
+
+def test_cap_to_zero_keeps_a_record_appended_after_the_snapshot(
+        tmp_path, monkeypatch):
+    """keep = 0 must drop what the snapshot judged, not a record a writer
+    appended between the snapshot and the lock: that one is new and no policy
+    has looked at it (research desk review, 2026-12-11)."""
+    p = tmp_path / "ts.jsonl"
+    _write(p, [{"t": _OLD}] * 5)
+    real = jh._snapshot
+
+    def snapshot_then_append(path):
+        items = real(path)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": _NEW}) + "\n")
+        return items
+    monkeypatch.setattr(jh, "_snapshot", snapshot_then_append)
+    rep = jh.hygiene_one(p, mode="cap", by="age", retention_days=30,
+                         ts_field="t", apply=True)
+    assert (rep["action"], rep["dropped"], rep["kept"]) == ("capped", 5, 0)
+    assert _read(p) == [{"t": _NEW}]
+    assert rep["live_dropped"] == 5
+
+
+def _cap_zero_after_peer(tmp_path, monkeypatch, peer_store):
+    """Snapshot three old records, then let a peer rewrite the store before the
+    cap takes its lock. keep is 0, so the cap judged exactly those three."""
+    p = tmp_path / "ts.jsonl"
+    old = [{"t": _OLD, "i": i} for i in range(3)]
+    _write(p, old)
+    real = jh._snapshot
+
+    def snapshot_then_peer(path):
+        items = real(path)
+        _write(path, peer_store(old))
+        return items
+    monkeypatch.setattr(jh, "_snapshot", snapshot_then_peer)
+    rep = jh.hygiene_one(p, mode="cap", by="age", retention_days=30,
+                         ts_field="t", apply=True)
+    return rep, _read(p)
+
+
+def test_cap_to_zero_keeps_appends_after_a_peer_emptied_the_store(
+        tmp_path, monkeypatch):
+    """A peer cap emptied the store, then two records were appended. Dropping
+    by count removed both, with no archive to recover them from (research desk
+    review, 2026-12-12)."""
+    new = [{"t": _NEW, "i": 10}, {"t": _NEW, "i": 11}]
+    rep, live = _cap_zero_after_peer(tmp_path, monkeypatch, lambda old: new)
+    assert live == new
+    assert (rep["dropped"], rep["live_dropped"]) == (3, 0)
+
+
+def test_cap_to_zero_after_a_peer_dropped_part_of_the_front(
+        tmp_path, monkeypatch):
+    """A peer dropped one old record, then one was appended: only the two old
+    records this cap judged leave the store."""
+    new = {"t": _NEW, "i": 10}
+    rep, live = _cap_zero_after_peer(tmp_path, monkeypatch,
+                                     lambda old: old[1:] + [new])
+    assert live == [new]
+    assert rep["live_dropped"] == 2
+
+
 def test_rotate_age_archives_old(tmp_path):
     p = tmp_path / "ts.jsonl"
     _write(p, [{"t": _OLD}, {"t": _OLD}, {"t": _NEW}])

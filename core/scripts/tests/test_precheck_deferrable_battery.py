@@ -213,6 +213,28 @@ def test_the_stalled_goal_ratchet_is_held_because_its_tick_reads_it(capsys):
     assert "stalled-goal-ratchet" not in {x["name"] for x in rep["dropped"] + rep["blind"]}
 
 
+def test_the_repo_hygiene_sweep_is_held_because_the_jobs_tick_runs_it(capsys):
+    """: the sweep's cadence is the world jobs tick's, from the framework's own registry. The lane has
+    no due-check, so a hold naming a registry entry that is missing, off the lane's script, or ticked by no loop
+    leaves the sweep with no cadence at all and still reads as a held lane. The hold, the registry entry, both
+    tick callers and the tier-table row must agree, and a run must hold the lane, not run or drop it."""
+    import yaml
+    lane = BY_NAME["repo-hygiene-sweep"]
+    assert lane["hold"] and "core-tick-jobs.yaml" in lane["hold"]
+    reg = yaml.safe_load((_SCRIPTS.parent / "config" / "core-tick-jobs.yaml").read_text(encoding="utf-8"))
+    job = next(j for j in reg["jobs"] if j["name"] == "repo-hygiene-sweep")
+    assert job["script"] == lane["script"] and (_SCRIPTS / job["script"]).is_file()
+    for caller in ("iteration-close.sh", "worker-cycle-preamble.sh"):
+        assert "world-jobs-tick.py" in (_SCRIPTS / caller).read_text(encoding="utf-8"), caller
+    row = next(r for r in io_mod.parse_tier_table() if r["sweep"] == "repo-hygiene-sweep")
+    assert "HOLD" in row["invocation"] and "tick" in row["invocation"]
+    rep = _run(capsys, apply=True)
+    held = {h["name"]: h for h in rep["held"]}
+    assert held["repo-hygiene-sweep"]["standing"] is True
+    assert "repo-hygiene-sweep" not in rep["executed"]
+    assert "repo-hygiene-sweep" not in {x["name"] for x in rep["dropped"] + rep["blind"]}
+
+
 def test_every_json_spec_key_exists_with_its_type_in_the_measured_shapes():
     """The positive control for the specs (guard-2421). A spec naming a key the lane does
     not emit, or typing it wrongly, can never fire -- and reads as a clean lane."""

@@ -31,7 +31,7 @@ sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 pytest.importorskip("moto")
-boto3 = pytest.importorskip("boto3")
+pytest.importorskip("boto3")
 
 import mirror_drift as md  # noqa: E402
 import owncloud_sync as ocs  # noqa: E402
@@ -78,7 +78,7 @@ def box(cloud, monkeypatch, tmp_path):
     be = OwnCloudBackend(
         env_id=ENV_ID, bucket=BUCKET, lock_table=LOCKS, sessions_table=SESSIONS,
         root_map=[(cloud["world"], "world"), (agents, "agents")], machine_id="m1",
-        region=REGION, s3=cloud["s3"], ddb=boto3.client("dynamodb", region_name=REGION))
+        region=REGION, s3=cloud["s3"], ddb=cloud["ddb"])
     monkeypatch.setattr(ocs, "_owned_agents_with_provenance",
                         lambda be=None: (set(), "live-claims"))
     return {"be": be, "s3": cloud["s3"], "agents": agents, "world": cloud["world"]}

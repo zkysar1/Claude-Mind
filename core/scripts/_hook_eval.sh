@@ -26,7 +26,10 @@
 # byte at a time: measured 3 / 14 / 101 / 430 ms for 1 / 10 / 100 / 300 KB against 3 / 4 / 7 / 11 ms for this, and a
 # PostToolUse payload can carry whole files, so the byte-wise read made the hop slower than the 51 ms body it replaces.
 # Where `timeout` is missing or cannot run, nothing was taken and there is no hop. On MSYS/Cygwin there is none either:
-# a Windows pipe read cannot be interrupted, so `timeout` would not bound it.
+# a Windows pipe read cannot be interrupted, so `timeout` would not bound it. The one exception is a launcher that sets
+# HOOK_EVAL_ON_MSYS=1, saying its handler reads a Windows payload, while the hook dispatcher runs it: the dispatcher
+# closes each child's stdin after the payload and says so in HOOK_DISPATCHER_STDIN_EOF=1, so the read ends at EOF
+# (, ).
 # Putting stdin back is THIS file's job, not the launcher's: whenever the call is not served, hook_eval_try re-opens
 # fd 0 on the exact bytes it took, so the launcher's body needs no replay code and cannot disagree with the helper
 # about it (a two-file contract lost real hook input once while the pair was being edited). The bytes live in a shell
@@ -123,7 +126,7 @@ _hook_eval_attempt() {
     # cwd travels in the envelope as a JSON string; one that would need escaping is not worth a hop.
     [[ $cwd == /* && $cwd != *[\"\\]* && ! $cwd =~ [[:cntrl:]] ]] || return 1
     [[ $tmo =~ ^[1-9][0-9]*$ ]] || tmo=8       # timeout reads 0 as "no bound at all"
-    [[ $OSTYPE != msys* && $OSTYPE != cygwin* ]] || return 1
+    [[ $OSTYPE != msys* && $OSTYPE != cygwin* ]] || [[ ${HOOK_EVAL_ON_MSYS:-} == 1 && ${HOOK_DISPATCHER_STDIN_EOF:-} == 1 ]] || return 1
     # A window the last failure opened and the daemon has not outlived (see SKIP WINDOW above).
     [[ $win =~ ^[1-9][0-9]{0,5}$ ]] || win=30
     skip="${port_file%/*}/hook-eval-skip"

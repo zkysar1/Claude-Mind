@@ -436,16 +436,8 @@ def _setup_full_record_env(tmp: Path) -> Path:
         dst = core_scripts / fname
         dst.write_bytes(src.read_bytes())
         dst.chmod(0o755)
-    # Stub team-state-read.sh so the goal_id lookup returns null without
-    # needing a full team-state.yaml file.
-    team_state_shim = core_scripts / "team-state-read.sh"
-    team_state_shim.write_text(
-        "#!/usr/bin/env bash\n"
-        "# null-everywhere shim for record-script tests\n"
-        "echo null\n"
-        "exit 0\n"
-    )
-    team_state_shim.chmod(0o755)
+    # The goal_id lookup (_executing_goal.py, ) is not copied in, so
+    # it fails open to an empty goal_id; no test here reads the recorder's stamp.
     # Seed alpha's local-paths.conf — _paths.sh sources this when MIND_AGENT
     # is set. Empty values are fine; the script doesn't read them.
     (repo / "agents" / "alpha" / "local-paths.conf").write_text(

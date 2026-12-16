@@ -88,7 +88,8 @@ def _locked_modify(ctx, modifier: Callable[[List[Dict[str, Any]]], None],
     """Replicate _fileops.locked_modify_jsonl with header-agent attribution.
 
     Returns a 400/500 Response on failure, or None on success (caller builds
-    the success Response).
+    the success Response). A modifier that returns a Response refuses the
+    write: it is returned as is and nothing is written.
     """
     from ..server import Response
 
@@ -102,9 +103,11 @@ def _locked_modify(ctx, modifier: Callable[[List[Dict[str, Any]]], None],
         with file_locks.locked(live_path):
             items = _read_jsonl(live_path)
             try:
-                modifier(items)
+                refusal = modifier(items)
             except ValueError as e:
                 return Response.error(400, "modify_failed", str(e))
+            if refusal is not None:
+                return refusal
             for item in items:
                 _validate_no_surrogates(item, live_path)
             history.snapshot(live_path, base_dir, agent, summary=summary)
@@ -125,8 +128,17 @@ def record_outcome(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/pattern-signatures/record-outcome?rec_id=<sig-id>&outcome=<CONFIRMED|CORRECTED>
 
     Mirrors pattern-signatures.py cmd_record_outcome.
+
+    Optional &expect_key=<content key>: the same identity assertion store.py's
+    by-id writes take (g-115-11557, g-115-15964). An id names a record only
+    until the next cross-box merge re-ids a collision (displaced_from), so an
+    outcome by the old id would credit the OTHER record. Checked in the lock
+    by store.py's own _identity_check, so the refusals are the same.
     """
     from ..server import Response
+    from ..endpoints.store import (
+        _identity_answer, _identity_check, _parse_expect_key)
+    from ..store_registry import STORE_REGISTRY
 
     rec_id = (ctx.query.get("rec_id") or "").strip()
     if not rec_id:
@@ -136,14 +148,22 @@ def record_outcome(ctx) -> "Response":  # type: ignore[name-defined]
         return Response.error(
             400, "invalid_outcome",
             f"Invalid outcome: {outcome} (must be CONFIRMED or CORRECTED)")
+    spec = STORE_REGISTRY["pattern-signatures"]
+    expect_key, err = _parse_expect_key(ctx, spec)
+    if err:
+        return err
 
     written: Dict[str, Any] = {}
 
-    def _modifier(items: List[Dict[str, Any]]) -> None:
+    def _modifier(items: List[Dict[str, Any]]):
         result = _find_record_by_id(items, rec_id)
         if result is None:
             raise ValueError(f"Record {rec_id} not found")
         idx, rec = result
+        refusal, written["displacers"] = _identity_check(
+            spec, rec_id, f"a {outcome} outcome", items, rec, expect_key)
+        if refusal is not None:
+            return refusal
         stats = rec.get("outcome_stats",
                         {"total": 0, "confirmed": 0, "accuracy": 0.0})
         stats["total"] = stats.get("total", 0) + 1
@@ -155,11 +175,13 @@ def record_outcome(ctx) -> "Response":  # type: ignore[name-defined]
         rec["last_matched"] = date.today().isoformat()
         items[idx] = rec
         written["rec"] = rec
+        return None
 
     err = _locked_modify(ctx, _modifier, f"patsig-record-outcome {rec_id} {outcome}")
     if err is not None:
         return err
-    return Response.json({"ok": True, "record": written["rec"]})
+    return Response.json(_identity_answer(
+        written["rec"], rec_id, written["displacers"], expect_key))
 
 
 # ---------------------------------------------------------------------------

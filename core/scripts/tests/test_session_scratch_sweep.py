@@ -754,7 +754,7 @@ def test_an_over_cap_entry_does_not_stall_the_younger_cited_entries_behind_it(tm
     # : the cap loop added a row's bytes to the running total BEFORE testing them, so a refused row
     # stayed in the total and every younger row after it was refused too, on every tick (a head-of-line stall).
     env = Env(tmp_path)
-    for name, size, days in (("huge", 256 * 1024, 30), ("small-a", 32 * 1024, 20), ("small-b", 32 * 1024, 10)):
+    for name, size, days in (("huge", 256 * 1024, 30), ("small-a", 32 * 1024, 20), ("small-b", 32 * 1024, 16)):
         d = env.scratch / name
         d.mkdir()
         (d / "blob.bin").write_bytes(os.urandom(size))          # random: no filesystem compresses it away
@@ -1227,7 +1227,7 @@ def test_entry_changed_after_enumeration_is_not_moved(tmp_path):
 @pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
 def test_limit_entries_takes_the_oldest_first(tmp_path, monkeypatch, capsys):
     env = Env(tmp_path)
-    env.entry("newer", days_old=10)
+    env.entry("newer", days_old=16)
     env.entry("oldest", days_old=30)
     env.entry("middle", days_old=20)
     assert env.run(monkeypatch, "--apply", "--limit-entries", "2") == 0
@@ -1420,6 +1420,55 @@ def test_graveyard_gc_keeps_a_hold_run_for_the_retention_and_an_interrupted_run_
     assert not dead.exists() and later["in_progress_kept"] == 0
 
 
+def test_graveyard_gc_leaves_a_lane_x_tomb_alone_unless_it_is_given_a_retire_age(tmp_path):
+    """Lane X's tombs (scratch-retire-*) are not the sweep's runs: with no retire_days nothing deletes one."""
+    base = tmp_path / "gy"
+    base.mkdir()
+    ancient = _mk_run(base, "scratch-retire-alpha-" + _stamp(400))
+    for apply in (False, True):
+        gc = SW.gc_graveyard(base, NOW, 7, apply=apply)
+        assert ancient.exists() and gc["runs"] == 0
+        assert gc["retire_tombs"] == {"enabled": False, "waiting": 1}
+    assert SW.gc_graveyard(tmp_path / "absent", NOW, 7, apply=True)["retire_tombs"] == {"enabled": False, "waiting": 0}
+
+
+def test_graveyard_gc_gives_a_lane_x_tomb_its_own_window_and_leaves_the_sweep_windows_alone(tmp_path):
+    base = tmp_path / "gy"
+    base.mkdir()
+    receipt = "RETIRED (moved aside, not deleted)"                      # the status scratch-archive-retire.py writes
+    old = _mk_run(base, "scratch-retire-alpha-" + _stamp(20), receipt)
+    mid = _mk_run(base, "scratch-retire-alpha-" + _stamp(10), receipt)
+    dead = _mk_run(base, "scratch-retire-bravo-" + _stamp(20), "IN-PROGRESS")
+    sweep = _mk_run(base, "scratch-sweep-alpha-" + _stamp(10))           # past the sweep's 7 days, inside the tomb window
+    nameless = base / "scratch-retire-notes"                              # not named like a tomb: left alone
+    nameless.mkdir()
+    dry = SW.gc_graveyard(base, NOW, 7, apply=False, retire_days=14)
+    assert (dry["runs"], dry["retire_tombs"]["runs"]) == (1, 1)
+    assert old.exists() and sweep.exists()
+    done = SW.gc_graveyard(base, NOW, 7, apply=True, retire_days=14)
+    tombs = done["retire_tombs"]
+    assert (done["runs"], tombs["runs"], tombs["errors"], tombs["in_progress_kept"]) == (1, 1, 0, 1)
+    assert (tombs["enabled"], tombs["keep_days"]) == (True, 14)
+    assert not old.exists() and not sweep.exists()
+    assert mid.exists() and dead.exists() and nameless.exists()
+
+
+def test_main_expires_lane_x_tombs_only_when_asked_with_retire_tomb_days(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("fresh", days_old=1)                                        # nothing old enough to judge: no scan runs
+    env.graveyard.mkdir(parents=True)
+    tomb = _mk_run(env.graveyard, "scratch-retire-alpha-" + _stamp(10), "RETIRED (moved aside, not deleted)")
+    assert env.run(monkeypatch, "--format", "json", "--retire-tomb-days", "7") == 0       # a dry run counts and keeps
+    dry = json.loads(capsys.readouterr().out)["meta"]["graveyard"]["retire_tombs"]
+    assert tomb.exists() and (dry["enabled"], dry["runs"], dry["applied"]) == (True, 1, False)
+    assert env.run(monkeypatch, "--apply", "--format", "json") == 0                        # the flag is the only way in
+    off = json.loads(capsys.readouterr().out)["meta"]["graveyard"]["retire_tombs"]
+    assert tomb.exists() and off == {"enabled": False, "waiting": 1}
+    assert env.run(monkeypatch, "--apply", "--format", "json", "--retire-tomb-days", "7") == 0
+    on = json.loads(capsys.readouterr().out)["meta"]["graveyard"]["retire_tombs"]
+    assert not tomb.exists() and (on["enabled"], on["keep_days"], on["runs"], on["errors"]) == (True, 7, 1, 0)
+
+
 def test_archives_are_deleted_after_the_retention_and_never_while_in_progress(tmp_path):
     base = tmp_path / "arch"
     a = base / "alpha"
@@ -1505,6 +1554,116 @@ def test_help_is_safe_and_unknown_flags_are_refused():
     bad = subprocess.run([sys.executable, script, "--bogus"], capture_output=True, text=True)
     assert bad.returncode == 2
 
+
+# -- the idle window and pins () -----------------------------------
+
+def _doc(env, monkeypatch, capsys, *argv):
+    """The sweep's one JSON document; a dry run unless argv carries --apply."""
+    assert env.run(monkeypatch, "--format", "json", "--top", "100", *argv) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def _by_name(doc):
+    return {e["name"]: e for e in doc["entries"]}
+
+
+def _pin(env, name, days_old=20):
+    marker = env.scratch / (".pin-" + name)               # the documented marker name (temp-store.md), spelled out
+    marker.write_text("", encoding="utf-8")
+    set_age(marker, days_old)
+    return marker
+
+
+def test_the_default_idle_window_is_14_days(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("ten-days", days_old=10)
+    env.entry("sixteen-days", days_old=16)
+    doc = _doc(env, monkeypatch, capsys)                 # no --min-age-days: the default decides
+    got = _by_name(doc)
+    assert doc["meta"]["min_age_days"] == 14.0
+    assert got["ten-days"]["verdict"] == "keep-young" and got["sixteen-days"]["verdict"] == "delete"
+
+
+def test_an_explicit_min_age_days_still_overrides_the_default(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("ten-days", days_old=10)
+    doc = _doc(env, monkeypatch, capsys, "--min-age-days", "7")
+    assert doc["meta"]["min_age_days"] == 7.0 and _by_name(doc)["ten-days"]["verdict"] == "delete"
+
+
+def test_a_pin_marker_keeps_its_entry_and_itself_while_an_unpinned_one_goes(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("notes")
+    _pin(env, "notes")
+    env.entry("other")
+    got = _by_name(_doc(env, monkeypatch, capsys))
+    assert got["notes"]["verdict"] == "keep-pinned" and got[".pin-notes"]["verdict"] == "keep-pinned"
+    assert got["notes"]["reason"] == "pinned by .pin-notes beside it"
+    assert got[".pin-notes"]["reason"] == "the pin marker of notes"
+    assert got["other"]["verdict"] == "delete"
+
+
+@pytest.mark.skipif(not HAVE_LIVE, reason="needs /proc or psutil")
+def test_a_pinned_entry_survives_every_run(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    kept = env.entry("notes")
+    marker = _pin(env, "notes")
+    gone = env.entry("other")
+    for _ in range(2):                                   # the second run finds the pin still honored
+        assert env.run(monkeypatch, "--apply") == 0
+    capsys.readouterr()
+    assert kept.exists() and marker.exists() and not gone.exists()
+
+
+def test_removing_the_marker_lets_the_entry_go(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("notes")
+    marker = _pin(env, "notes")
+    marker.unlink()
+    assert _by_name(_doc(env, monkeypatch, capsys))["notes"]["verdict"] == "delete"
+
+
+def test_a_marker_with_no_entry_is_an_ordinary_old_entry(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _pin(env, "vanished")
+    assert _by_name(_doc(env, monkeypatch, capsys))[".pin-vanished"]["verdict"] == "delete"
+
+
+def test_a_pin_holds_only_in_its_own_root(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    _pin(env, "notes")                                   # beside no "notes" of its own root
+    _add_entry(env.temp / "scratch" / "sid-bbb", "notes")
+    verdict = {(e["session"], e["name"]): e["verdict"] for e in _doc(env, monkeypatch, capsys)["entries"]}
+    assert verdict[("temp/scratch/sid-bbb", "notes")] == "delete"
+    assert verdict[("temp/scratch/sid-aaa", ".pin-notes")] == "delete"
+
+
+def test_a_pin_holds_for_a_loose_file_in_the_home_too(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    home = env.temp / "scratch"
+    for name in ("loose.txt", ".pin-loose.txt", "loose-other.txt"):
+        (home / name).write_text("x", encoding="utf-8")
+        set_age(home / name, 20)
+    verdict = {e["name"]: e["verdict"] for e in _doc(env, monkeypatch, capsys)["entries"]
+               if e["session"] == SW.LOOSE_LABEL}
+    assert verdict == {"loose.txt": "keep-pinned", ".pin-loose.txt": "keep-pinned", "loose-other.txt": "delete"}
+
+
+def test_a_name_that_only_ends_like_an_entry_pins_nothing(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("notes")
+    env.entry("data-notes")                              # not a marker: it does not start with the marker prefix
+    got = _by_name(_doc(env, monkeypatch, capsys))
+    assert got["notes"]["verdict"] == "delete" and got["data-notes"]["verdict"] == "delete"
+
+
+def test_a_bare_pin_prefix_is_no_marker(tmp_path, monkeypatch, capsys):
+    env = Env(tmp_path)
+    env.entry("x")
+    (env.scratch / ".pin-").write_text("", encoding="utf-8")
+    set_age(env.scratch / ".pin-", 20)
+    got = _by_name(_doc(env, monkeypatch, capsys))
+    assert got["x"]["verdict"] == "delete" and got[".pin-"]["verdict"] == "delete"
 
 
 # -- : entries the sweep could not archive -------------------------

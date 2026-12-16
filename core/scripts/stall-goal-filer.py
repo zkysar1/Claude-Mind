@@ -338,7 +338,7 @@ def main() -> int:
         # recent completions reference the same framework context (return-protocol,
         # loop-stall, etc.). The override is justified by the genuine stall_tag,
         # which is unique per (sid, first_block_ts) and not synthesizable from
-        # prose. Audit trail lands in world/goal-duplication-overrides.jsonl.
+        # prose. Audit trail lands in world/telemetry/goal-duplication-overrides-<date>.jsonl.
         override_just = (
             f"stall-warning {tag} for agent {agent}: auto-filed by stall-goal-filer "
             f"because the duplication gate over-fires on stall context keyword overlap "

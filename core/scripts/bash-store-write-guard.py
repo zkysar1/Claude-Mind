@@ -596,10 +596,12 @@ def box_busy_verdict(root: Path, env=None) -> str:
     """
     try:
         from _paths import AGENTS_PARENT_DIR
+        from _proc_tree import run_with_tree_kill  # a timeout that also holds on Windows (guard-4375)
         from _runtime_bash import bash_cmd  # never a bare "bash": System32 WSL stub on win32 (guard-580, guard-581)
 
         agents = root / AGENTS_PARENT_DIR if AGENTS_PARENT_DIR else root
-        proc = subprocess.run(
+        proc = run_with_tree_kill(
+            subprocess.run,
             bash_cmd(SCRIPT_DIR / "box-busy.sh", "--agents-root", agents.as_posix(), "--json"),
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -679,16 +681,20 @@ def _log(kind: str, cmd: str, hits, env=None) -> None:
         _gate_row(row[0], row[1], kind, cmd, hits, env)
 
 
-#  (audit  reopen): the gate-firings row each locally logged kind also writes,
-# ONE ROW PER JUDGED DECISION — including the allow (decision taxonomy: noop = no trigger matched,
-# pass = trigger matched and the gate allowed; see _gate_log's taxonomy). The prior events-only
-# choice (log block/override/fail_open, nothing on a clean call) was voided: declared outcome 1 asks
-# for a row "for every decision". The cost argument that motivated events-only no longer holds:
-# rb-3728 measured a 4-10s whole-object S3 RMW per append, but the spool lane () made the
-# hot path O(1) lockless append, and the measured store mix (2026-12-08..10: ~95% of rows are noop
-# or pass) shows the fleet already logs every-decision for its gates. Growth stays bounded by
-# date-segmentation + G5 retention. No trigger matched (the gate never judged) still logs nothing —
-# the taxonomy's own line. test_gate_firings_v1_instrumentation.py is the positive control.
+#  (audit  reopen): the gate-firings row each locally logged kind also writes, so
+# the local log and the store cannot disagree about an event. A row says what the gate DID, in
+# _gate_log's taxonomy (rb-5595): block (a refusal), override (an honored override), fail_open (a
+# fault), pass (a trigger matched and the gate allowed) and noop (the gate was invoked and no trigger
+# of its own matched). The retirement signal is count(decision != noop), so the noop row is the
+# invocation count a zero is read against: a window with noop rows and no events is a gate that ran
+# and found nothing, and a window with no rows at all is a gate nobody can tell from a dead one
+# (guard-502: every branch calls the logger). Noop rows go through _gate_row alone, never _log: the
+# local hook-fires log keeps events.
+# Which calls reach this body is decided before it. The dispatcher reads the wrapper's needles
+# (hook_registry.can_fire, ) and a payload holding none of them never starts the wrapper;
+# the needles are necessary conditions of every trigger below (test_hook_bash_cheap_exit.py), so
+# such a call is one these gates could not have acted on, and it leaves no row. A noop row counts
+# the calls that reached the gates, not every Bash call.
 _GATE_ROWS = {
     "deny": ("bash-store-write-guard", "block"),
     "deny-parse": ("bash-store-write-guard", "block"),
@@ -699,9 +705,8 @@ _GATE_ROWS = {
     "deny-shell-python": ("shell-runs-python-gate", "block"),
     "deny-destructive": ("destructive-op-gate", "block"),
     "fail-open-destructive": ("destructive-op-gate", "fail_open"),
-    # allow rows: the decision the gate DID judge, recorded under the gate that judged it.
-    "allow-store-write-guard": ("bash-store-write-guard", "pass"),
-    "allow-shell-python": ("shell-runs-python-gate", "pass"),
+    # the destructive gate's one trigger-matched-and-allowed outcome: a delete of governed data
+    # whose archive it re-read and verified (a `verified:` note in its verdict)
     "allow-destructive": ("destructive-op-gate", "pass"),
 }
 _OVERRIDE_WHY = "the override was honored: no agent RUNNING and box-busy.sh read NONE_SEEN"
@@ -749,6 +754,8 @@ def _destructive_check(payload, cmd, env=None):
         import destructive_op_gate as dog
 
         if not dog.prefilter(cmd):
+            # : no word the gate could act on: invoked, nothing to judge — a noop row.
+            _gate_row("destructive-op-gate", "noop", "noop-destructive", cmd, [], env)
             return None
         root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
         agent = env.get("MIND_AGENT") or ""
@@ -773,10 +780,16 @@ def _destructive_check(payload, cmd, env=None):
         # The gate could not judge: one fail_open row, not a fail_open AND an allow.
         _log("fail-open-destructive", cmd, [[fail_open_note]], env)
         return None
-    # : the gate judged (its prefilter matched, no findings, no fail-open
-    # note) and allowed — a pass row, not silence (audit : "every
-    # decision"). One decision, one row.
-    _log("allow-destructive", cmd, [], env)
+    # : the gate judged and refused nothing. Its one trigger-matched-and-allowed outcome is a
+    # delete of governed data whose archive it verified (a "verified:" note): a pass row. Anything
+    # else is the prefilter's word list matching a command that holds no destructive operation on
+    # governed data (prefilter() is "worth building a context for", not the trigger): a noop row.
+    # One decision, one row.
+    verified = next((n for n in verdict.notes if n.startswith("verified:")), None)
+    if verified is not None:
+        _log("allow-destructive", cmd, [[verified]], env)
+    else:
+        _gate_row("destructive-op-gate", "noop", "noop-destructive", cmd, [], env)
     return None
 
 
@@ -791,17 +804,15 @@ def _shell_python_check(payload, cmd, env=None):
 
         hits = srp.find(cmd)
         if not hits:
-            # : no Python-source trigger matched — the gate never judged
-            # this call, so the taxonomy's own line says log nothing (noop is for
-            # invocations, and this gate is invoked on every Bash call).
+            # : no Python-source trigger matched: invoked, nothing to judge — a noop row.
+            _gate_row("shell-runs-python-gate", "noop", "noop-shell-python", cmd, [], env)
             return None
         text = srp.refusal(hits, payload.get("cwd") or "")
     except Exception as exc:
         _gate_row("shell-runs-python-gate", "fail_open", "fault", cmd, [], env, type(exc).__name__)
         return None
-    # This gate has exactly one non-fault outcome: a hit is always refused. There is
-    # no allow path here, so no allow row — the audit's "every decision" is the
-    # decisions this gate takes (block, fail_open), each already logged.
+    # This gate has exactly one trigger outcome: a hit is always refused. It has no allow path, so
+    # its rows are block, fail_open and, with no trigger, noop.
     _log("deny-shell-python", cmd, [list(h) for h in hits], env)
     return deny_result(text)
 
@@ -823,9 +834,9 @@ def evaluate(payload, env):
         if not hits:
             parses = direct_store_parses(cmd)
             if not parses:
-                # No store-write and no store-parse trigger: this guard never judged the
-                # call, so (per the taxonomy) it logs nothing here. The two sub-gates below
-                # log their own decisions if their triggers match.
+                # No store-write and no store-parse trigger: this guard was invoked and judged
+                # nothing — a noop row. The two sub-gates below log their own decision, noop included.
+                _gate_row("bash-store-write-guard", "noop", "noop-store-write-guard", cmd, [], env)
                 return (_shell_python_check(payload, cmd, env) or _destructive_check(payload, cmd, env)
                         or PASS_RESULT)
             # No override for a parse: the reader wrapper always exists for a
@@ -838,6 +849,8 @@ def evaluate(payload, env):
             # refusal would let a tool write the record a cite then counts as the owner's.
             _log("deny-proof", cmd, proof, env)
             return deny_result(build_proof_reason(proof))
+        # The owner-proof lane read these write targets and none is an owner-proof file: a noop row.
+        _gate_row("owner-proof-write-gate", "noop", "noop-owner-proof", cmd, [], env)
         if OVERRIDE_TOKEN in cmd:
             root = Path(env.get("PROJECT_ROOT") or SCRIPT_DIR.parent.parent)
             running = running_agents(root)

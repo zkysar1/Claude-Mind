@@ -10,7 +10,7 @@ learns the same thing. The registry now carries the scope as `path_needles` and 
     paths (Windows and mixed separators, case, suffixes, newlines, non-ASCII) and seeded random compositions, and declines to judge
     what it cannot read (not JSON, no file_path, a path that is not a string, one over PATH_LIMIT, a lone surrogate), which leaves
     the child in.
-  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries and the Read rewrite (`read-path-resolve-hook.sh`, g-115-8127)
+  * THE REGISTRY. Only the three PreToolUse `tree-write-fence.sh check` entries and the Read, Grep and Glob rewrite (`read-path-resolve-hook.sh`, g-115-8127, g-378-17410)
     declare path needles, and the port reads them. The rewrite's needle is a necessary condition of the hook, proved over its own corpus.
   * THE DISPATCHER. A child whose path needles the path lacks is not started, under both harness semantics; the sequential chain
     judges each child on the path the earlier rewrites left; a hook that declares raw needles too is left out when either says so.
@@ -205,18 +205,28 @@ READ_SPELLINGS = [lambda rel: rel, lambda rel: "./" + rel, lambda rel: READ_ROOT
                   lambda rel: (READ_ROOT + "/" + rel).replace("/", "\\"), lambda rel: "/other/" + rel]
 
 
-def test_the_read_rewrite_does_nothing_for_a_path_its_needles_lack():
-    """`(^|/)(world|meta)/` is a NECESSARY condition of read-path-resolve-hook.py, not its decision (): wherever the hook would act
-    on a path, the needle admits it, so the dispatcher never leaves out a call the hook would have rewritten. The hook's own `virtual_parts`
-    answers "would it act", over the fence corpus plus the spellings a Read arrives in."""
-    spec = next(r for r in hr.select_children(REGISTRY, "PreToolUse", "Read") if r["command"] == READ_RESOLVE)
+@pytest.mark.parametrize("tool", ["Read", "Grep", "Glob"])
+def test_the_read_rewrite_does_nothing_for_a_path_its_needles_lack(tool):
+    """The path needles of read-path-resolve-hook.py (Read: `(^|/)(world|meta)/`; Grep and Glob: `(^|/)world(/|$)` and `(^|/)meta(/|$)`) are a
+    NECESSARY condition of the hook, not its decision (g-115-8127): wherever the hook would act on a path, the needles admit it, so the
+    dispatcher never leaves out a call the hook would have rewritten. The hook's own `virtual_parts` answers "would it act", over the fence
+    corpus plus the spellings a Read arrives in. Grep and Glob take a DIRECTORY, so for them the bare root is a path the hook acts on and their
+    needles end in `(/|$)` to admit it (g-378-17922); a Read of the bare root is not rewritten."""
+    spec = next(r for r in hr.select_children(REGISTRY, "PreToolUse", tool) if r["command"] == READ_RESOLVE)
     loaded = importlib.util.spec_from_file_location("read_path_resolve_hook", SCRIPTS / "read-path-resolve-hook.py")
     hook = importlib.util.module_from_spec(loaded)
     loaded.loader.exec_module(hook)
     paths = sorted(set(_paths()) | {spell(rel) for rel in READ_RELS for spell in READ_SPELLINGS})
-    acts = {p for p in paths if hook.virtual_parts(p, READ_ROOT) is not None}
-    admitted = {p for p in paths if hr.can_fire(spec, _file_payload(p, tool="Read"))}
+    directory = {} if tool == "Read" else {"directory": True}
+
+    def payload(p):
+        return _file_payload(p, tool="Read") if tool == "Read" else json.dumps({"tool_input": {"path": p}}).encode()
+
+    acts = {p for p in paths if hook.virtual_parts(p, READ_ROOT, **directory) is not None}
+    admitted = {p for p in paths if hr.can_fire(spec, payload(p), tool_name=tool)}
     assert acts <= admitted, sorted(acts - admitted)[:5]
+    bare = {"world", "meta/", READ_ROOT + "/world", READ_ROOT + "/meta/"}
+    assert (bare <= acts) if directory else not (bare & acts), "only a tool that takes a directory acts on the bare root"
     assert len(acts) >= 8, "a corpus the hook never acts on proves nothing"
     assert acts < admitted and len(paths) - len(admitted) >= 200, "a necessary condition admits more than the hook acts on, and still declines most paths"
 
@@ -237,7 +247,7 @@ def test_select_children_carries_path_needles_and_nothing_else_changes():
         rows = hr.select_children(REGISTRY, "PreToolUse", tool)
         declared = {r["command"]: r["path_needles"] for r in rows if "path_needles" in r}
         assert declared == {FENCE_CHECK: NEEDLES}, tool
-        assert all(set(r) <= {"command", "timeout", "needles", "path_needles"} for r in rows)
+        assert all(set(r) <= {"command", "timeout", "needles", "path_needles", "silent_when", "in_process", "answers_on"} for r in rows)
     bare = {"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "bash $CLAUDE_PROJECT_DIR/x.sh", "timeout": 5}]}]}}
     assert hr.select_children(bare, "PreToolUse", "Edit") == [{"command": "bash $CLAUDE_PROJECT_DIR/x.sh", "timeout": 5}]
 

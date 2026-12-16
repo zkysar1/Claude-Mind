@@ -58,10 +58,16 @@ file selects a test file when any of these holds:
 
     (a) the test text contains the changed file's basename, or its sibling
         wrapper name (foo.py <-> foo.sh, with _ / - normalised both ways)
-    (b) the test imports the module stem (`import foo` / `from foo import ...`)
+    (b) the test imports the module stem (`import foo` / `from foo import ...`),
+        also at the end of a dotted package path (`from pkg.foo import ...`,
+        `import pkg.foo`) or among the names a package import lists
+        (`from pkg import a, foo`). Only the bare form matched until 2026-12-15,
+        so a package module's tests were left out (g-378-18813: 8 files for one
+        mind_api/src module, the test file of the changed function among them)
     (c) the test is named test_<stem>.py or test_<stem>_*.py
     (d) the test loads the file by name: `import_module("<stem>")` or
-        `__import__("<stem>")`, or, for a hyphen name, the bare name as one
+        `__import__("<stem>")`, the name possibly ending a dotted package path
+        (`import_module("pkg.<stem>")`), or, for a hyphen name, the bare name as one
         whole quoted string, which a helper such as `_load("foo-bar")` turns
         into a path. A hyphen name has no import statement, so until (d) a test
         loading it this way was silently left out (g-391-34: 13 files for
@@ -205,9 +211,11 @@ def _variants(changed: str) -> tuple[set[str], str]:
 def _by_name_re(changed: str) -> "re.Pattern[str]":
     """Rule (d), a load by name. For a hyphen name the quoted bare name is enough,
     since the name is what the loading helper is handed. An underscore name is
-    matched only inside the load call: its bare string is too common a word."""
+    matched only inside the load call: its bare string is too common a word. The
+    call may name the module by its dotted package path ("pkg.sub.name")."""
     stem = Path(changed).stem
-    pattern = rf"(?:import_module|__import__)\(\s*['\"]{re.escape(stem.replace('-', '_'))}['\"]"
+    pattern = (rf"(?:import_module|__import__)\(\s*['\"](?:[\w.]*\.)?"
+               rf"{re.escape(stem.replace('-', '_'))}['\"]")
     if "-" in stem:
         pattern += rf"|['\"]{re.escape(stem)}['\"]"
     return re.compile(pattern)
@@ -223,7 +231,16 @@ def select(changed_files: list[str], idx: dict[Path, str]) -> tuple[dict[str, se
     unmapped: list[str] = []
     for changed in changed_files:
         names, alt = _variants(changed)
-        import_re = re.compile(rf"^\s*(?:from|import)\s+{re.escape(alt)}\b", re.M)
+        # Rule (b), an import statement. The module may end a dotted package path
+        # ("from pkg.sub.name import x", "import pkg.sub.name") or be one of the
+        # names a package import lists ("from pkg.sub import a, name"). Matching
+        # only the bare "import name" left out every test that reaches a package
+        # module those ways: 8 test files for one such module ().
+        mod_re = re.escape(alt)
+        import_re = re.compile(
+            rf"^\s*(?:from|import)\s+(?:[\w.]*\.)?{mod_re}\b"
+            rf"|^\s*from\s+[\w.]+\s+import\s*(?:\([^)]*?|[^\n]*?)\b{mod_re}\b",
+            re.M)
         by_name_re = _by_name_re(changed)
         hits: set[Path] = set()
         for t, txt in idx.items():

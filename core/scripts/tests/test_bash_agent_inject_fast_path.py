@@ -68,6 +68,9 @@ HOLD = 1                                            # seconds; HOOK_STDIN_TIMEOU
 TS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 AGO_RE = re.compile(r"was set \d+s ago")
 
+_WINDOWS_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA",
+                "PROGRAMFILES")
+
 _SHIM = """#!/bin/sh
 case "$1" in
     -c) echo "LAUNCH -c" >> "$SHIM_LOG" ;;
@@ -78,6 +81,11 @@ exec "$REAL_PYTHON" "$@"
 _TICK_STUB = """#!/bin/bash
 printf 'tick %s agent=%s sid=%s\\n' "$*" "$MIND_AGENT" "$MIND_SID" >> "$(dirname "$0")/../logs/tick.log"
 """
+
+
+def put_text(path: Path, text: str) -> None:
+    """These characters and no others: on Windows Path.write_text puts a carriage return before every newline, which none of these files has."""
+    path.write_bytes(text.encode("utf-8"))
 
 
 def load_module(name: str, path: Path):
@@ -145,7 +153,7 @@ class Stage:
             for old_s, new_s in patch.get(name, ()):
                 assert old_s in text, f"mutant text not found in {name}: {old_s!r}"
                 text = text.replace(old_s, new_s, 1)
-            (scripts / name).write_text(text, encoding="utf-8")
+            put_text(scripts / name, text)
             (scripts / name).chmod(0o755)
         self._exe(scripts / "heartbeat-tick.sh", _TICK_STUB)
         self.shim_dir = base / "shim"
@@ -157,13 +165,15 @@ class Stage:
 
     @staticmethod
     def _exe(path: Path, text: str) -> None:
-        path.write_text(text)
+        put_text(path, text)
         path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     def env(self, extra: dict | None = None) -> dict:
         """What the harness gives a PreToolUse[Bash] hook: PATH, HOME, locale and the settings env; no MIND_* and no PROJECT_ROOT (guard-1742)."""
-        e = {"PATH": f"{self.shim_dir}:{os.environ['PATH']}", "HOME": os.environ.get("HOME", "/"), "LANG": os.environ.get("LANG", "C.UTF-8"),
+        e = {"PATH": f"{self.shim_dir}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ.get("HOME", "/"), "LANG": os.environ.get("LANG", "C.UTF-8"),
              "TZ": "UTC", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "SHIM_LOG": str(self.launch_log), "REAL_PYTHON": sys.executable}
+        if os.name == "nt":                           # what every Windows process is started with; python3 is the hook's own .python-shim there
+            e.update({k: os.environ[k] for k in _WINDOWS_ENV if k in os.environ}, PATH=os.environ["PATH"])
         e.update(extra or {})
         return e
 
@@ -189,7 +199,7 @@ class Stage:
         """A resolvable agent dir: its session dir and a local-paths.conf that names the sandbox's own world and meta."""
         a = self.root / "agents" / agent
         (a / "session").mkdir(parents=True, exist_ok=True)
-        (a / "local-paths.conf").write_text(f"WORLD_PATH={self.root}/world\nMETA_PATH={self.root}/meta\n")
+        put_text(a / "local-paths.conf", f"WORLD_PATH={self.root.as_posix()}/world\nMETA_PATH={self.root.as_posix()}/meta\n")
 
     def old_news(self) -> None:
         """Every file written so far counts as old: a rewrite by the hook then always moves its mtime."""
@@ -207,14 +217,14 @@ class Stage:
     def bind(self, sid: str, agent: str = AGENT, text: str | None = None, mode: str = "autonomous") -> Path:
         d = self.sdir(sid, agent)
         d.mkdir(parents=True, exist_ok=True)
-        (d / "binding.yaml").write_text(
-            text if text is not None else
-            f"session_id: {sid}\nagent: {agent}\nmode: {mode}\nstarted_at: '2026-10-19T10:00:00'\nstarted_by: claude-code\n")
+        put_text(d / "binding.yaml",
+                 text if text is not None else
+                 f"session_id: {sid}\nagent: {agent}\nmode: {mode}\nstarted_at: '2026-10-19T10:00:00'\nstarted_by: claude-code\n")
         return d / "binding.yaml"
 
     def put(self, path: Path, text: str = "", age: float | None = None) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        put_text(path, text)
         if age is not None:
             os.utime(path, (self.t0 - age, self.t0 - age))
         return path
@@ -318,10 +328,13 @@ class Stage:
 
 
 def expected_prefix(st: Stage, sid: str = SID_A, agent: str = AGENT, body: bool = False, goal: str | None = None) -> str:
-    """The text bash-agent-inject must put before a command, built from first principles."""
-    s = f'export PATH="{st.root}/core/scripts/.python-shim:$PATH"; export MIND_AGENT={agent}; '
+    """The text bash-agent-inject must put before a command, built from first principles. Windows has two spellings of the root in it: MSYS bash
+    looks a program up only in the /c/ form, and a path handed to a Windows program has to be in the C:/ form."""
+    root = st.root.as_posix()
+    on_path = "/" + root[0].lower() + root[2:] if os.name == "nt" else root
+    s = f'export PATH="{on_path}/core/scripts/.python-shim:$PATH"; export MIND_AGENT={agent}; '
     if body:
-        s += f'export BODY_WM_PATH="{st.root}/agents/{agent}/sessions/{sid}/working-memory.yaml"; export BODY_ROLE=worker; '
+        s += f'export BODY_WM_PATH="{root}/agents/{agent}/sessions/{sid}/working-memory.yaml"; export BODY_ROLE=worker; '
     if goal:
         s += f"export MIND_GOAL_ID={goal}; "
     return s + f"export MIND_SID={sid};"
@@ -493,6 +506,15 @@ def _checks(*fs):
     def go(st: Stage, run: Run, fx: dict) -> list:
         return [p for f in fs for p in f(st, run, fx)]
     return go
+
+
+def _from_subagent(sub_id):
+    """doc: the call as a subagent's. The harness names it in agent_id, beside its parent's session id."""
+    return lambda st, s, c: compact({**envelope(s.sid, c, s.extra), "agent_id": sub_id, "agent_type": "general-purpose"})
+
+
+def _names_no_subagent(st: Stage, run: Run, fx: dict) -> list:
+    return ["MIND_SUBAGENT_ID in the answer"] if "MIND_SUBAGENT_ID" in run.out else []
 
 
 def _prefixed_command(st: Stage) -> str:
@@ -723,13 +745,19 @@ SCENARIOS = [
     Scn("a command that is null", doc=lambda st, s, c: b'{"session_id":"%s","tool_input":{"command":null}}' % s.sid.encode(), expect=_expect_prefix()),
     Scn("a document with no tool_input", doc=lambda st, s, c: b'{"session_id":"%s"}' % s.sid.encode(), expect=_expect_prefix()),
     Scn("a payload with NaN and a repeated key", doc=lambda st, s, c: b'{"session_id":"%s","x":NaN,"tool_input":{"command":"a","command":"b"}}' % s.sid.encode()),
-    # ---- a subagent's call (): the payload's agent_id becomes MIND_SUBAGENT_ID, on the unchanged path ----
-    Scn("a subagent's call names its agent id", served=False,
-        doc=lambda st, s, c: compact({**envelope(s.sid, c, s.extra), "agent_id": "a1b2c3d4", "agent_type": "general-purpose"}),
+    # ---- served: a subagent's call (): the payload's agent_id becomes MIND_SUBAGENT_ID ----
+    Scn("a subagent's call names its agent id", doc=_from_subagent("a1b2c3d4"),
         expect=_expect_in(f"export MIND_SUBAGENT_ID=a1b2c3d4; export MIND_SID={SID_A};")),
-    Scn("a subagent id the shell must not see", served=False,
-        doc=lambda st, s, c: compact({**envelope(s.sid, c, s.extra), "agent_id": "a;rm -rf x"}),
-        expect=_checks(_expect_prefix(), lambda st, run, fx: ["MIND_SUBAGENT_ID in the answer"] if "MIND_SUBAGENT_ID" in run.out else [])),
+    Scn("a subagent of a worker that holds a goal", prepare=_worker_ckpt(60), doc=_from_subagent("a1b2c3d4"),
+        expect=_expect_in(f"export BODY_ROLE=worker; export MIND_GOAL_ID=g-12-34; export MIND_SUBAGENT_ID=a1b2c3d4; export MIND_SID={SID_A};")),
+    Scn("a subagent id of 64 characters, of every kind it may hold", doc=_from_subagent("Az09._-" + "x" * 57),
+        expect=_expect_in("export MIND_SUBAGENT_ID=Az09._-" + "x" * 57 + "; ")),
+    *[Scn(f"a subagent id left out: {name}", doc=_from_subagent(sub_id), expect=_checks(_expect_prefix(), _names_no_subagent)) for name, sub_id in (
+        ("the shell must not see it", "a;rm -rf x"), ("65 characters", "x" * 65), ("empty", ""), ("a letter outside ASCII", "a\xe91"),
+        ("a newline at its end", "a1b2\n"), ("null", None), ("a number", 12345), ("a list", ["a1b2"]), ("true", True))],
+    Scn("a subagent's command already carrying its prefix", doc=_from_subagent("a1b2c3d4"), command=lambda st: _prefixed_command(st).replace(
+        "export MIND_SID=", "export MIND_SUBAGENT_ID=a1b2c3d4; export MIND_SID="), expect=_expect_no_output),
+    Scn("a subagent's command carrying its parent's prefix", served=False, doc=_from_subagent("a1b2c3d4"), command=_prefixed_command),
     # ---- the wrapper's own switches ----
     Scn("--full runs only the unchanged hook", served=False, launches=["P"], args=("--full",)),
 ]
@@ -929,6 +957,20 @@ def test_a_stdin_that_never_reaches_eof_ends_at_the_bound_with_the_unchanged_hoo
     assert '"reason": "stdin_no_eof_within_bound"' in new[3] and '"timeout_s": 1.0' in new[3]
 
 
+def test_a_named_log_takes_the_trip_line_on_both_paths(base):
+    """HOOK_STDIN_TIMEOUT_LOG names the trip log for every writer, as in _hook_stdin.sh, so a test can keep it out of the checkout ()."""
+    st = make_stage(base)
+    named = st.base / "named-hook-stdin-timeouts.jsonl"
+    env = {"HOOK_STDIN_TIMEOUT_S": str(HOLD), "HOOK_STDIN_TIMEOUT_LOG": named.as_posix()}
+    for args in ((), ("--full",)):
+        if named.exists():
+            named.unlink()
+        rc, _elapsed, out, default_log = _held_open(st, args, b"", env)
+        assert rc == 0 and out == b"" and default_log is None, (args, default_log)
+        lines = named.read_text(encoding="utf-8").splitlines() if named.exists() else []
+        assert len(lines) == 1 and '"reason": "stdin_no_eof_within_bound"' in lines[0], (args, lines)
+
+
 def test_a_bound_the_hook_cannot_parse_falls_back_to_eight_seconds(base):
     st = make_stage(base)
     for bad in ("abc", ""):
@@ -947,6 +989,7 @@ def test_the_mirrored_constants_equal_their_sources():
     assert fast.SHARED_HEARTBEAT_INTERVAL_S == stick.SHARED_HEARTBEAT_INTERVAL_S
     assert fast.INFLIGHT_DIRNAME == bif.DIRNAME and fast.INFLIGHT_SLACK_S == bif.SLACK_S
     assert fast._RESERVED_AGENTS == frozenset(sb._RESERVED_AGENT_NAMES)
+    assert fast.ARGV_MAX_COMMAND == old.ARGV_CAP_BYTES - old.ARGV_WRAPPER_BYTES - old.ARGV_SAFETY_MARGIN
     reader = (CORE_SCRIPTS / "session-binding-read.sh").read_text(encoding="utf-8")
     assert f'"$_lines" -gt {fast._FLAT_MAX_LINES} ]' in reader      # the bound session-binding-read.sh puts on a binding.yaml it reads in bash
 
@@ -994,8 +1037,11 @@ def test_age_is_the_datetime_difference(tz, monkeypatch):
         stamps += ["2026-03-08T01:59:59", "2026-03-08T03:00:00", "2026-11-01T00:30:00", "2026-11-01T01:30:00", "2026-11-01T02:30:00", "2024-02-29T12:00:00",
                    "1970-01-01T00:00:00", "2000-12-31T23:59:59", "0001-01-01T00:00:00", "9999-12-31T23:59:59"]
         for sel in stamps:
-            want = (datetime.now() - datetime.strptime(sel, "%Y-%m-%dT%H:%M:%S")).total_seconds()
-            assert abs(fast._age_s(sel) - want) < 0.05, (tz, sel, fast._age_s(sel), want)
+            then = datetime.strptime(sel, "%Y-%m-%dT%H:%M:%S")
+            low = (datetime.now() - then).total_seconds()
+            age = fast._age_s(sel)
+            high = (datetime.now() - then).total_seconds()  # between two readings of the clock, however far apart a busy box puts them
+            assert low - 0.001 <= age <= high + 0.001, (tz, sel, low, age, high)
     finally:
         monkeypatch.undo()
         time.tzset()
@@ -1130,8 +1176,8 @@ def test_window_functions_are_bash_inflights(tmp_path):
 # =============================================================================================================================
 
 MUTANTS = [
-    ("the memo is not written", {FAST: [("    _write_memo(root, sid, agent)\n", "")]}, ["a memo from an earlier call is rewritten", "a bound session, nothing else"]),
-    ("the window is not opened", {FAST: [("    _open_window(sdir, new_command, tool_input.get(\"timeout\"))\n", "")]}, ["a bound session, nothing else"]),
+    ("the memo is not written", {FAST: [("        _write_memo(root, sid, agent)\n", "")]}, ["a memo from an earlier call is rewritten", "a bound session, nothing else"]),
+    ("the window is not opened", {FAST: [("        _open_window(sdir, new_command, tool_input.get(\"timeout\"), env)\n", "")]}, ["a bound session, nothing else"]),
     ("the window is keyed by the original command", {FAST: [("_open_window(sdir, new_command,", "_open_window(sdir, command,")]},
      ["a bound session, nothing else", "a command that names a session path"]),
     ("the checkpoint may be a day old", {FAST: [("GOAL_ID_MAX_AGE_SEC = 6 * 3600 ", "GOAL_ID_MAX_AGE_SEC = 30 * 3600 ")]}, ["a reducer, checkpoint 6 h 10 min old"]),
@@ -1145,11 +1191,11 @@ MUTANTS = [
      ["a worker, fresh checkpoint", "a worker, its own checkpoint stamped by a sibling session"]),
     ("the checkpoint age ignores the zone", {FAST: [("lt = time.localtime(t)", "lt = time.gmtime(t)")]},
      ["a worker, checkpoint stamp written in a zone 5 h 30 min ahead", "a worker, checkpoint stamp 7 h old in a zone 5 h 30 min ahead"]),
-    ("a tick is never due", {FAST: [("        return True\n    except Exception:\n        return False\n\n\ndef _stop_pending", "        return False\n    except Exception:\n        return False\n\n\ndef _stop_pending")]},
+    ("a tick is never due", {FAST: [("        return True, since\n", "        return False, since\n")]},
      ["a worker whose tick is due (no stamp)", "a reducer whose tick is due"]),
     ("a landed worker still ticks", {FAST: [("if not _isreg(state + \"/body-heartbeat-\" + sid + \".json\") or landed:", "if not _isreg(state + \"/body-heartbeat-\" + sid + \".json\"):")]},
      ["a landed worker never ticks"]),
-    ("the tick ignores the pytest guard", {FAST: [("        if os.environ.get(\"PYTEST_CURRENT_TEST\") and not os.environ.get(\"MIND_DIARY_SHARED_TICK_TEST\"):\n            return False\n", "")]},
+    ("the tick ignores the pytest guard", {FAST: [("        if env.get(\"PYTEST_CURRENT_TEST\") and not env.get(\"MIND_DIARY_SHARED_TICK_TEST\"):\n            return False, None\n", "")]},
      ["a tick under pytest is suppressed"]),
     ("a pending stop is never announced", {FAST: [("        return _isreg(agent_dir + \"/\" + _SESSION_DIRNAME + \"/stop-requested\")", "        return False")]},
      ["a stop is pending for a reducer"]),

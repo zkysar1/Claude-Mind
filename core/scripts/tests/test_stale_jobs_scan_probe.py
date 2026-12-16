@@ -954,3 +954,205 @@ class ReportOnlyLabelsTest(unittest.TestCase):
         """Negative control: the same count of reapable orphans kills nothing."""
         over_the_cap = range(10, 10 + sjs.MAX_KILLS_PER_RUN + 1)
         self.assertEqual(self._kill(self._cands("hook-python", over_the_cap)), [])
+
+
+class ConfidentOrphanReapTest(unittest.TestCase):
+    """reap-orphans: the one unattended stop of a label nothing ties to this repo
+    (owner approval 2026-12-15, after five by-hand reaps of console helpers). It
+    stops a helper only when a SECOND reading of the process table lists the same
+    process again, sends the graceful request only, and touches no other label."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.logs = Path(tmp.name)
+        for patcher in (mock.patch.object(sjs, "LOG_DIR", self.logs),
+                        mock.patch.object(sjs, "REPORT_FILE", self.logs / "r.jsonl"),
+                        mock.patch.object(sjs, "KILL_LOG", self.logs / "k.jsonl")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _reap(self, first, second=None, members=None, degraded=None, outcome="graceful",
+              same=None):
+        """One reap-orphans over two readings of the table: the pids it asked to
+        stop, the keyword arguments of each request, and the report records."""
+        tables = [first, first if second is None else second]
+        readings = list(degraded) if isinstance(degraded, list) else [degraded, degraded]
+        stopped, kwargs = [], []
+
+        def kill(cand, **kw):
+            stopped.append(cand["pid"])
+            kwargs.append(kw)
+            return {"pid": cand["pid"], "outcome": outcome}
+
+        with mock.patch.object(sjs, "get_all_processes", side_effect=lambda: tables.pop(0)), \
+                mock.patch.object(sjs, "read_all_agent_registries", return_value=[]), \
+                mock.patch.object(sjs, "read_this_agent_registry", return_value=None), \
+                mock.patch.object(sjs, "protect_hook_pids",
+                                  side_effect=lambda procs: (set(), readings.pop(0))), \
+                mock.patch.object(sjs, "_same_process_now",
+                                  side_effect=same or (lambda cand: True)), \
+                mock.patch.object(sjs, "_console_members",
+                                  side_effect=members or (lambda pid: {pid})), \
+                mock.patch.object(sjs, "kill_candidate", side_effect=kill), \
+                mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch("sys.stderr", io.StringIO()):
+            sjs.cmd_reap_orphans(mock.Mock())
+        records = [json.loads(line) for line in
+                   (self.logs / "r.jsonl").read_text(encoding="utf-8").splitlines()]
+        return stopped, kwargs, records
+
+    def test_an_orphaned_helper_is_stopped_with_the_graceful_request_only(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        stopped, kwargs, records = self._reap([helper])
+        self.assertEqual(stopped, [7001])
+        self.assertEqual(kwargs, [{"force": False, "wait": sjs.CONFIDENT_KILL_WAIT_SECONDS,
+                                   "image": HELPER_NAME}])
+        self.assertEqual([r["candidate_count"] for r in records], [1, 0])
+        self.assertEqual(records[-1]["reaped"], 1)
+        logged = json.loads((self.logs / "k.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual((logged["pid"], logged["lane"]), (7001, "reap-orphans"))
+
+    def test_a_pid_reused_between_the_two_readings_is_left_alone(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        reused = _proc(7001, 6001, 1.5, HELPER, HELPER_NAME)
+        stopped, _, records = self._reap([helper], second=[reused])
+        self.assertEqual(stopped, [])
+        self.assertEqual(len(records), 1, "nothing stopped, so no second record")
+
+    def test_a_console_that_gains_a_live_process_is_left_alone(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        answers = [{7001}, {7001, 8000}]
+        stopped, _, _ = self._reap([helper], second=[helper, _parent(8000, 0.1)],
+                                   members=lambda pid: answers.pop(0))
+        self.assertEqual(stopped, [])
+
+    def test_a_console_the_second_probe_cannot_read_is_left_alone(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        answers = [{7001}, None]
+        stopped, _, _ = self._reap([helper], members=lambda pid: answers.pop(0))
+        self.assertEqual(stopped, [])
+
+    def test_no_other_label_is_ever_stopped(self):
+        """Each is a candidate on the report (the control), and none is touched:
+        not the other report-only labels, and not hook-python, which belongs to
+        scan --auto-kill."""
+        others = [_proc(7003, 6001, 2.0, '"C:\\Git\\usr\\bin\\tail.exe" -f /dev/null', "tail.exe"),
+                  _proc(7004, 6001, 2.0, "grep -c x store.jsonl", "grep.exe"),
+                  _proc(7005, 6001, 2.0, 'py.exe -c "import time"', "py.exe"),
+                  _make_hook_python_proc(7006, 6001, 2.0)]
+        stopped, _, records = self._reap(others)
+        self.assertEqual(sorted(c["type"] for c in records[0]["candidates"]),
+                         ["hook-python", "inline-python", "tail-devnull", "tool-pipeline"])
+        self.assertEqual(stopped, [])
+
+    def test_the_cap_takes_the_oldest_and_leaves_the_rest_on_the_report(self):
+        cap = sjs.MAX_CONFIDENT_KILLS_PER_RUN
+        helpers = [_proc(7100 + i, 6001, 2.0 + i, HELPER, HELPER_NAME) for i in range(cap + 2)]
+        stopped, _, records = self._reap(helpers)
+        self.assertEqual(stopped, [7100 + i for i in range(cap + 1, 1, -1)])
+        self.assertEqual((records[-1]["reaped"], records[-1]["candidate_count"]), (cap, 2))
+        self.assertEqual({c["pid"] for c in records[-1]["candidates"]}, {7100, 7101})
+
+    def test_an_incomplete_do_not_kill_set_stops_nothing(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        stopped, _, records = self._reap([helper], degraded="protect_hook failed")
+        self.assertEqual(stopped, [])
+        self.assertEqual(records[0]["candidate_count"], 1)
+
+    def test_a_helper_that_outlives_the_request_stays_on_the_report(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        stopped, _, records = self._reap([helper], outcome="survived")
+        self.assertEqual(stopped, [7001])
+        self.assertEqual([r["candidate_count"] for r in records], [1])
+
+    def test_force_false_never_sends_the_forceful_kill(self):
+        calls = []
+        with mock.patch.object(sjs, "IS_WINDOWS", True), \
+                mock.patch.object(sjs.subprocess, "run",
+                                  side_effect=lambda argv, **kw: calls.append(argv)), \
+                mock.patch.object(sjs, "is_alive", return_value=True), \
+                mock.patch.object(sjs.time, "sleep"):
+            result = sjs.kill_candidate({"pid": 4242, "type": "console-helper", "tier": "B"},
+                                        force=False, wait=3)
+        self.assertEqual(result["outcome"], "survived")
+        self.assertEqual(calls, [["taskkill", "/PID", "4242"]])
+
+    def test_a_pid_that_changed_hands_after_the_second_reading_is_left_alone(self):
+        """The stops run one at a time, each up to CONFIDENT_KILL_WAIT_SECONDS long,
+        so every stop looks once more right before its own request."""
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        stopped, _, records = self._reap([helper], same=lambda cand: False)
+        self.assertEqual(stopped, [])
+        self.assertEqual(len(records), 1, "nothing stopped, so no second record")
+
+    def test_the_last_look_compares_image_and_start_time(self):
+        stamp = "2026-12-15T09:30:05.1234560"
+        cand = {"pid": 4242, "type": "console-helper",
+                "launched_at": sjs._parse_creation_date(stamp).isoformat()}
+        answers = {"same": HELPER_NAME + "|" + stamp,
+                   "other start": HELPER_NAME + "|2026-12-15T09:31:05.1234560",
+                   "other image": "notepad.exe|" + stamp,
+                   "no answer": ""}
+        seen = {}
+        for name, out in answers.items():
+            with mock.patch.object(sjs, "IS_WINDOWS", True), \
+                    mock.patch.object(sjs, "_ps_run", return_value=out):
+                seen[name] = sjs._same_process_now(cand)
+        self.assertEqual(seen, {"same": True, "other start": False, "other image": False,
+                                "no answer": False})
+        with mock.patch.object(sjs, "IS_WINDOWS", True), \
+                mock.patch.object(sjs, "_ps_run", return_value=answers["same"]):
+            self.assertFalse(sjs._same_process_now(dict(cand, type="tail-devnull")),
+                             "a label with no expected image is never confirmed")
+        with mock.patch.object(sjs, "IS_WINDOWS", False), \
+                mock.patch.object(sjs, "_ps_run", return_value=answers["same"]):
+            self.assertFalse(sjs._same_process_now(cand), "no such process off Windows")
+
+    def test_the_stop_request_names_the_image_it_expects(self):
+        """taskkill then refuses a pid that now belongs to another program."""
+        calls = []
+        with mock.patch.object(sjs, "IS_WINDOWS", True), \
+                mock.patch.object(sjs.subprocess, "run",
+                                  side_effect=lambda argv, **kw: calls.append(argv)), \
+                mock.patch.object(sjs, "is_alive", return_value=False), \
+                mock.patch.object(sjs.time, "sleep"):
+            result = sjs.kill_candidate({"pid": 4242, "type": "console-helper", "tier": "B-orphan"},
+                                        force=False, wait=1, image=HELPER_NAME)
+        self.assertEqual(result["outcome"], "graceful")
+        self.assertEqual(calls, [["taskkill", "/PID", "4242", "/FI",
+                                  "IMAGENAME eq " + HELPER_NAME]])
+
+    def test_a_kill_log_that_cannot_be_written_does_not_end_the_run(self):
+        helpers = [_proc(7001, 6001, 3.0, HELPER, HELPER_NAME),
+                   _proc(7002, 6001, 2.0, HELPER, HELPER_NAME)]
+        with mock.patch.object(sjs, "append_kill_log", side_effect=OSError("disk full")):
+            stopped, _, records = self._reap(helpers)
+        self.assertEqual(stopped, [7001, 7002])
+        self.assertEqual(records[-1]["reaped"], 2)
+
+    def test_an_incomplete_do_not_kill_set_on_the_second_reading_stops_nothing(self):
+        helper = _proc(7001, 6001, 2.0, HELPER, HELPER_NAME)
+        stopped, _, records = self._reap([helper], degraded=[None, "protect_hook failed"])
+        self.assertEqual(stopped, [])
+        self.assertEqual(len(records), 1)
+
+    def test_a_registered_job_with_that_label_never_takes_a_slot(self):
+        """The label alone is not the proof: a registered job belongs to scan --auto-kill."""
+        registered = {"tier": "A-registered", "pid": 7001, "type": "console-helper",
+                      "launched_at": "2026-12-15T09:30:05", "elapsed_hours": 9.0,
+                      "threshold_hours": 1, "cmdline": HELPER, "reason": "past its lifetime"}
+        stopped = []
+
+        def kill(cand, **kw):
+            stopped.append(cand["pid"])
+            return {"pid": cand["pid"], "outcome": "graceful"}
+
+        with mock.patch.object(sjs, "_judge",
+                               return_value=([registered], set(), None, 1, 0)) as judge, \
+                mock.patch.object(sjs, "_same_process_now", return_value=True), \
+                mock.patch.object(sjs, "kill_candidate", side_effect=kill), \
+                mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch("sys.stderr", io.StringIO()):
+            sjs.cmd_reap_orphans(mock.Mock())
+        self.assertEqual((judge.call_count, stopped), (1, []))

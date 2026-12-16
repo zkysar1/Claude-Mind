@@ -1082,6 +1082,14 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
 
     rec = _normalize_record(rec)
 
+    # The body replaces the record named by ?id=, so its own id must BE that
+    # id: a body carrying another record's id made the target disappear and
+    # left two records under one id. Same refusal as store.py replace.
+    if rec.get("id") != rec_id:
+        return Response.error(
+            400, "id_mismatch",
+            f"body id={rec.get('id')!r} does not match target {rec_id!r}")
+
     try:
         _validate_record(rec)
         _validate_formation_quality(rec)
@@ -1143,6 +1151,25 @@ def update(ctx) -> "Response":  # type: ignore[name-defined]
                     f"pipeline-update-field.sh <id> <field> <value> "
                     f"--override-reason '<why>' (audited in outcome_detail, "
                     f"g-115-10788).")
+
+            # Terminal-verdict guard (/), the third write
+            # path: the SAME predicate move() and update_field() call, on the
+            # stage ON DISK vs the body's stage. Only a stage CHANGE is a
+            # transition: an unchanged-stage resend is the rb-2239 repair
+            # round-trip, and the predicate refuses resolved->resolved.
+            if rec.get("stage") != stored.get("stage"):
+                refusal = _terminal_transition_refusal(
+                    str(stored.get("stage") or ""), str(rec.get("stage")))
+                if refusal is not None:
+                    return Response.error(
+                        400, "invalid_stage_transition",
+                        f"{refusal} This is the whole-record update path, "
+                        f"which has no override either. If the recorded "
+                        f"verdict is WRONG, correct the VERDICT rather than "
+                        f"the stage: pipeline-update-field.sh <id> outcome "
+                        f"<v> (three positionals, no flags). If the "
+                        f"hypothesis deserves a fresh look, form a NEW record "
+                        f"so both readings survive.")
 
             idx = found[0]
             items[idx] = rec

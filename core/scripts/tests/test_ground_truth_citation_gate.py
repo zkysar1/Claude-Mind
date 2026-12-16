@@ -702,3 +702,133 @@ def test_g8858_a_rate_unit_in_a_sentence_is_not_a_citation():
     for r in (True, False):
         assert _kinds(analyze(text, retrieved=lambda k, v: r)) == [
             "missing-citation"], r
+
+
+# ── Kind-specific evidence obligations (, Phase 4b) ─────────────────
+#
+# The gate records WHERE a claim came from; a kind tag records what KIND of
+# claim it is, and the kind decides the evidence it must carry. A tagged
+# cluster is adjudicated by its kind's obligation list (claim-kinds.md), and
+# that check REPLACES the source-token adjudication for the cluster. Untagged
+# clusters keep the behaviour pinned above, bit-for-bit.
+
+def test_g395_07_kind_tagged_claim_missing_its_evidence_draws_advisory():
+    """Outcome 1, positive arm: a tagged claim carrying neither its evidence nor
+    a source token draws ``missing-evidence-for-kind``, and the advisory NAMES
+    what the kind requires."""
+    text = ("## Findings\n\n"
+            "[measured] the preamble is fast, 2026 runs confirmed.\n")
+    findings = analyze(text, retrieved=None)
+    assert _kinds(findings) == ["missing-evidence-for-kind"], findings
+    assert "instrument, date, box, n" in findings[0].detail, findings[0].detail
+
+
+def test_g395_07_correctly_shaped_tagged_claim_draws_no_advisory():
+    """Outcome 1, control arm: a tagged claim whose evidence is present draws
+    nothing -- and NOT via the source-token path either, because the tag's own
+    qualifier segments carry the evidence. If a tag could only pass by being
+    cited, the kind check would be decoration on top of the old check."""
+    text = ("## Findings\n\n"
+            "[measured|instrument=worker-cycle-preamble.sh|box=cc-04|n=38]\n"
+            "Measured 2026-12-15 on cc-04 with worker-cycle-preamble.sh, n=38 runs.\n")
+    assert analyze(text, retrieved=None) == [], analyze(text, retrieved=None)
+
+
+def test_g395_07_author_declaration_tagged_decision_with_who_when_where_is_clean():
+    """Outcome 2, verbatim: a declaration by the author tagged as a decision
+    draws NO uncited advisory -- the tag replaces the citation question for the
+    cluster, and who/when/where is the decision's evidence."""
+    text = ("## Decisions\n\n"
+            "[decision|who=alpha|when=2026-12-15|where=decisions board "
+            "msg-20261215-012345-alpha-1]\n"
+            "alpha is the owner and decided on 2026-12-15 to keep the reducer "
+            "live on cc-04.\n")
+    assert analyze(text, retrieved=None) == [], analyze(text, retrieved=None)
+
+
+def test_g395_07_every_kind_is_checked_against_its_own_obligations():
+    """All seven kinds fire with their own obligation names, and all seven pass
+    with the evidence each kind requires. The vocabulary is closed: a tag for a
+    kind not in the table is not silently treated as legal."""
+    from ground_truth_citation import _KIND_OBLIGATIONS
+    # entity-bearing prose is required for a cluster to form at all -- the
+    # gate's standing cost control, unchanged for tagged claims.
+    missing = {
+        "definition": "[definition] the reducer is a background process that runs 24 hours per day, 2026.",
+        "convention": "[convention] tags are lowercase kebab-case across the 2026 store.",
+        "decision": "[decision] the reducer stays live on cc-04, 2026 runs confirmed.",
+        "measured": "[measured] the preamble is fast, 2026 runs confirmed.",
+        "derived": "[derived] the reducer stays live because 2026 data shows it.",
+        "generalisation": "[generalisation] most nodes support the claim, 2026 data shows.",
+        "reported": "[reported] some page claims the sky is blue, 2026 reports.",
+    }
+    for kind, text in missing.items():
+        findings = analyze(text, retrieved=None)
+        assert _kinds(findings) == ["missing-evidence-for-kind"], (kind, findings)
+        obligation = _KIND_OBLIGATIONS[kind][0]
+        assert obligation in findings[0].detail, (kind, findings[0].detail)
+    # the control arm, per kind
+    complete = {
+        "definition": "[definition] the reducer is `core/scripts/reducer-daemon.py`, 24/7.",
+        "convention": ("[convention|per=claim-kinds.md@2026-12-14] the tag grammar "
+                       "is claim-kinds.md per 2026-12-14."),
+        "decision": ("[decision|who=alpha|when=2026-12-15|where=decisions board]\n"
+                     "alpha is the owner and decided on 2026-12-15 to keep the "
+                     "reducer live on cc-04."),
+        "measured": ("[measured|instrument=worker-cycle-preamble.sh|box=cc-04|n=38]\n"
+                     "Measured 2026-12-15 on cc-04 with worker-cycle-preamble.sh, "
+                     "n=38 runs."),
+        "derived": ("[derived|per=rb-102842] the reducer stays live, 2026 data, "
+                    "per rb-102842."),
+        "generalisation": ("[generalisation|support=9|exceptions=0|population=the fleet]\n"
+                           "support=9 exceptions=0 population is the 2026-12 fleet "
+                           "of nodes."),
+        "reported": ("[reported] some page claims the sky is blue, 2026 reports "
+                     "(per https://example.invalid/page)."),
+    }
+    for kind, text in complete.items():
+        assert analyze(text, retrieved=None) == [], (kind, analyze(text, retrieved=None))
+
+
+def test_g395_07_untagged_claims_keep_the_existing_behaviour():
+    """The tagged path REPLACES the source-token adjudication only for kind-tagged
+    clusters. Without this control, a kind-tag feature could have quietly broken
+    the gate that predates it."""
+    # bare, no tag -> missing-citation (unchanged)
+    text = "## Findings\n\nAcme Corporation reported revenue of $4.2 billion in 2024.\n"
+    assert _kinds(analyze(text, retrieved=_retrieved)) == ["missing-citation"]
+    # cited -> clean (unchanged)
+    text2 = ("## Findings\n\nAcme Corporation reported revenue of $4.2 billion in "
+             "2024. See " + FETCHED + ".\n")
+    assert analyze(text2, retrieved=_retrieved) == []
+
+
+def test_g395_07_a_wrong_kind_tag_is_ignored_not_policed():
+    """A tag outside the seven kinds is not a longer version of a legal tag; it
+    is a wrong one, and is IGNORED here. The cluster falls back to the existing
+    source-token behaviour -- the gate polices evidence, not the spelling of a
+    tag."""
+    text = ("## Findings\n\n[narrative] Acme Corporation reported revenue of "
+            "$4.2 billion in 2024.\n")
+    assert _kinds(analyze(text, retrieved=_retrieved)) == ["missing-citation"]
+
+
+def test_g395_07_the_qualifier_numbers_are_not_citations():
+    """The tag's qualifier segments carry numbers ("support=9", "exceptions=0",
+    "n=38") that would read as entity signals on a line that has already
+    declared its kind. The tag span is masked out of the entity/assertion and
+    source-token scans, so a tag never becomes a citation and never drags the
+    cluster into the wrong adjudication. Non-vacuity: the SAME numbers in the
+    prose, untagged, do read as entity signals."""
+    from ground_truth_citation import _extract_kind_tags
+    tagged = ("[measured|support=9|n=38]\n"
+              "Acme Corporation reported revenue of $4.2 billion in 2024.\n")
+    # tag extracted, cluster formed (the tag line itself is the fact line),
+    # and the source-token scan finds NO tokens from the qualifier numbers.
+    tags = _extract_kind_tags(tagged)
+    assert [k for k, _t, _s, _e in tags] == ["measured"]
+    # the tag's own line is exempt from the source-token scan; the prose line
+    # below it is untagged and still flagged -- the tag did not rescue the
+    # cluster.
+    findings = analyze(tagged, retrieved=_retrieved)
+    assert _kinds(findings) == ["missing-evidence-for-kind"], findings

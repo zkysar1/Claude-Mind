@@ -160,7 +160,8 @@ def evaluate(payload, env):
 
     lines = [
         "[ground-truth-citation-gate] ADVISORY (g-357-45): "
-        f"{len(findings)} entity-fact cluster(s) in this write lack usable provenance.",
+        f"{len(findings)} entity-fact cluster(s) in this write lack usable "
+        "provenance or kind evidence.",
         f"  file: {file_path}",
     ]
     for f in findings[:6]:
@@ -173,7 +174,9 @@ def evaluate(payload, env):
         "key, board msg-id, or goal-id), or tag the claim "
         "'[UNVERIFIED -- model prior]'. A bare publication name is NOT a source "
         "(coach g-012-02). A citation this session never fetched is DECORATIVE "
-        "and is flagged at the same severity as none.")
+        "and is flagged at the same severity as none. A [kind] tag (claim-kinds.md) "
+        "carries its own evidence obligation: add what the kind requires, or drop "
+        "the tag.")
     msg = "\n".join(lines)
 
     decision = "deny" if env.get(

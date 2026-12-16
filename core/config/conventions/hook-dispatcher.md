@@ -66,16 +66,24 @@ changing either.
   resident restart are the owner's. Tables, gates and caveats:
   `world/audit-reports/hook-tax-plan/pilot-results-20261030.md`; the report to
   the owner is board msg-20261030-201929-alpha-477.
+- **The dispatcher's own start trimmed, 2026-12-14 (g-378-18700):** the engine runs
+  from cached bytecode through `hook-dispatch-entry.py`, four modules load where
+  they are used, and Windows starts the interpreter without the `py` launcher. An
+  empty slot went from 177 ms to 108 ms on the owner's Windows desktop and from
+  74 ms to 45 ms on Linux (Overhead, "The dispatcher's own start").
 
 ## Files
 
 | File | Role |
 |---|---|
-| `core/scripts/hook-dispatcher.sh` | The command settings.json names. Resolves the interpreter and `exec`s the engine with `-S` (standard library only). |
+| `core/scripts/hook-dispatcher.sh`, `core/scripts/hook-dispatch-entry.py` | The command settings.json names, and the short file it starts. The script resolves the interpreter and `exec`s the entry with `-S` (standard library only); the entry imports the engine, so the engine runs from its cached bytecode ("The dispatcher's own start", below). |
 | `core/scripts/hook_dispatch.py` | The engine: select, run, fold, answer. `explain pre\|post TOOL` prints the children a call would run. |
 | `core/scripts/hook_registry.py` | Matching rules, the alias table, the builder (`check`, `candidate --out-dir`), and the accessor every reader of the hook list goes through (`effective_settings`, below). |
+| `core/scripts/hook_inprocess.py`, `core/scripts/tests/test_hook_inprocess.py` | The `in_process` answerers: a child's whole answer worked out in the dispatcher's process ("Answers worked out here", below), and the test that holds each one against its real launcher. |
+| `core/scripts/hook_silent.py`, `core/scripts/tests/test_hook_dispatch_silent.py` | The `silent_when` checks: one launcher's cheap exit each, read in the dispatcher's process ("Silent checks", below), and the test that runs every real launcher beside its check. |
 | `core/scripts/deployment_migrate.py` (`deployment-migrate.sh`), `core/config/settings-hooks-required.json` | Moves a deployment's own `.claude/settings.json` onto this layout when a release is installed ("Moving a deployment onto the dispatcher layout", below). The JSON file lists the hooks the release needs on the non-tool events, with timeout floors. |
 | `core/scripts/tests/test_hook_dispatcher.py` with `hook_dispatch_child.py` and `hook_dispatch_zak_driver.py` | The tests, a scripted child, and the driver that runs scenarios through the real Zak-Code `HookManager`. Those tests skip when `/opt/zak-code/.venv/bin/python` is absent (`ZAKCODE_CHECKOUT` overrides). |
+| `core/scripts/tests/test_hook_dispatcher_start.py` | The tests of the start: the entry beside the engine file, the modules a call loads, the interpreter note, and every note the script must refuse. |
 | `core/scripts/tests/hook_dispatch_cc_lab.py` with `hook_dispatch_lab_child.py` | The Claude Code lab: the same children through a real headless `claude -p`, as slots and behind the dispatcher. Spends model tokens, so it is not part of the suite. Re-run it on a new Claude Code version before trusting the parallel fold on it. |
 
 ## What it does to the slot count
@@ -226,6 +234,9 @@ same words in an edit's body are not a path.
   Read side: `read-path-resolve-hook.sh` (g-115-8127) declares `(^|/)(world|meta)/`. That is a
   necessary condition and not the decision: the configured world root has a `world/` segment
   too, and the hook leaves that path alone. A Read of any other path never starts it.
+  The Grep and Glob entries (g-378-17410) declare `(^|/)world(/|$)` and `(^|/)meta(/|$)` on
+  `tool_input.path`: those two tools take a directory, so the bare root (`world`, `meta`) is a path
+  they carry (g-378-17922).
 - What it will not decide. An empty or unreadable list; a payload that is not JSON; no
   `tool_input.file_path`, or one that is not a non-empty string; a path over `PATH_LIMIT` (4096
   characters, which bounds the backtracking of a `.*`); a lone surrogate. The child then runs. A hook
@@ -280,6 +291,91 @@ windows.
   about a day of sessions.
 - Reading the effect. Presence records about a minute apart in a busy session are this window, not a slow
   writer (guard-4146@ayoai-mind). `test_hook_dispatch_throttle.py` pins the behaviour.
+
+### Silent checks: leaving out a child whose launcher would exit at once
+
+A hook entry may carry `"silent_when": "<check>"`. The check is a function in `core/scripts/hook_silent.py` that
+reads, in the dispatcher's own process, the cheap exit that launcher takes before it sources the path helpers or starts
+python. When the check says the launcher would take that exit for this call, the child is not started
+(`hook_dispatch.passes_in_silence`, 2026-12-14). Needles cover a gate whose cheap exit is "the payload lacks these
+expressions"; a check covers a cheap exit that also reads files.
+
+- Which hooks. Seven launchers, on every block that runs them: `parked-body-gate.sh` (the session has one binding and
+  no parked Body manifest), `claimless-advisory-gate.sh` (no Body of the session is closing),
+  `sealed-surface-gate.sh` (its needle cache is current and the payload matches none of it), `stop-signal-relay.sh`
+  (no agent holds a stop or stall signal file), and `iteration-close-reminder.sh`, `deploy-detect-hook.sh` and
+  `context-reads-record-bash-fetch.sh` (the payload lacks the words their first `case` looks for).
+- Why. Where starting a process is slow, these children were started on nearly every call only to exit. Measured on a
+  loaded Windows box (2026-12-14), the same payloads with the old and the new registry in turn: a plain shell call
+  started 4 children before it and 7 after it, and now starts 1 and 3; a file read started 5 and 5, now 3 and 4. The
+  dispatcher gave the same answer either way. The wall of one call moved little, because in the parallel reading the
+  wall is the slowest child that still runs; what falls is the number of processes started while the box is busy,
+  which is what ran children out of their timeouts.
+- What a check may say. True only when the launcher would exit 0 with nothing on stdout. A payload it cannot read (a
+  NUL byte, or text that is not UTF-8 where the launcher matches text), a file it cannot read, an unknown check name,
+  a command other than the one the check answers for, or an error all run the child. A check never writes and never
+  starts a process. Where it reads less exactly than the launcher, it leans toward running the child.
+- One command each. A check answers for one exact command string (`PREDICATES`). The same script with an argument is
+  another command and always runs.
+- What is lost. A child left out does not touch its `core/logs/hook-fires/<name>` file, as with needles and the
+  throttle. `hook-fire-audit.sh` reads none of the seven.
+- No window beside a check. `min_interval_s` is ignored on an entry that declares `silent_when`.
+- Changing a launcher. Its cheap exit and its check change in the same change. `test_hook_dispatch_silent.py` runs
+  each real launcher beside its check in a scratch project: a call the check leaves out must be one the launcher
+  answers with exit 0, empty output and no python started, and each launcher has a control call that reaches python.
+- What that comparison found on its first run against a live box. `parked-body-gate.sh` compared the `body_state`
+  line byte for byte, so a manifest written with CRLF line ends never matched and the launcher started python on every
+  shell, write and edit call on Windows. It now reads CRLF as LF. A check that mirrors a launcher exactly also shows
+  when the launcher's cheap exit is not being taken.
+
+### Answers worked out here: a child the dispatcher speaks for
+
+Needles, windows and silent checks leave out a child that has nothing to say. `bash-agent-inject.sh` has something to say on
+every shell call: it puts the agent's identity before the command. So its process was the one start no call could save, and
+every command waited for it (g-378-18700, 2026-12-15).
+
+A hook entry may carry `"in_process": "<name>"` and `"answers_on": [<kinds of box>]`. The name is an answerer in
+`core/scripts/hook_inprocess.py`: a function that works out, in the dispatcher's own process, all that its child would print
+for this call. Where `answers_on` names the kind of box the call is on, that answer is the child's and no process starts
+(`hook_dispatch.child_result`). Everywhere else the child runs as ever and the two are compared. The kinds are `windows` and
+`posix`, and `sequential-windows` and `sequential-posix` for the harness that runs its hooks in turn.
+
+- What an answerer may say. Only an answer it can show to be the child's: exit 0, the same stdout, nothing on stderr. It reads
+  and never writes; it hands back the writes the child would have made, and they are made only when its answer is used. For
+  any other call it declines, and the child is started. `bash-agent-inject` declines a session without exactly one plain
+  binding, a command the F4 gate might refuse, a command near the Windows argument limit, a pasted
+  identity prefix, a heartbeat that is due, a stop that is pending, a Windows checkout without the two programs of
+  `.python-shim` (the child makes them, by sourcing `_paths.sh`) and an interpreter of MSYS. It is the same `decide()` that
+  answers the launcher's common call on Linux (`_bash_inject_fast.py`), so the rules are written once.
+- One command each, as with a check: the string beside the name in `ANSWERERS`. A name nothing has, another command, an error
+  in the answerer, something that is no answer and one still running after 2 seconds all start the child (`in-process-failed`).
+  Once an answer is used its child is never started, so a call cannot leave its traces twice; writes that fail there are
+  `in-process-commit`.
+- What is compared. The exit code, stdout and stderr, and what the child left on disk beside what the answerer would have left:
+  for `bash-agent-inject` the resolved-agent memo, the command's in-flight window and the stamp of the heartbeat tick. On Linux
+  the child is that same `decide()` on every common call, so a `match` there is a reading of the environment the dispatcher
+  hands over, not of the rules; `test_hook_inprocess.py` holds the rules against the unchanged hook.
+- The tally. An asked call adds one byte to `core/logs/hook-soak/<name>.v<version>.<kind>.<verdict>`, so
+  `ls -l core/logs/hook-soak` reads it: `answered`, `declined` and `failed`; `commit-failed` beside an `answered`; and for a
+  compared call `match`, `mismatch` or `unpaired` (the child gave no verdict to compare with). An entry nothing answers for is
+  a `failed` of the name `unknown`. The anomaly log describes the first 200 calls of each `failed`, `commit-failed` and
+  `mismatch` tally, and none where the tally cannot be written. A mismatch says both lengths, the byte where the two part and
+  which file is unlike, never the text, because a command can hold a secret. Two calls that end in one moment can add one byte
+  between them on Windows. A call made by a test run (`PYTEST_CURRENT_TEST` in its environment) is counted nowhere, so a suite
+  that drives the live dispatcher adds nothing to the evidence. Version is the answerer's number in `ANSWERERS`: raise it when
+  what the answerer decides changes, and the tally starts again.
+- When a kind of box goes on the list. A new answerer goes in with `"answers_on": []`. A kind is added once 5,000 real calls
+  on a box of that kind read `match` and none reads `mismatch`. A mismatch is explained and fixed first, never averaged away.
+- Going back is one edit: take the kind off the list. The next call starts the child again.
+- What is lost. Everything else a start of the child does. A hook that touches its `core/logs/hook-fires/<name>` file no longer
+  does, as with a child left out (`bash-agent-inject.sh` has none). The launch ledger counts the processes a call started, so an
+  answered child lowers the number in that file's name.
+- What it saves. The PreToolUse slot on an ordinary shell command, on a Windows box at full load (2026-12-15, 20 rounds, the arms
+  interleaved): median 2.45 s as it was, 2.20 s while comparing, 1.73 s while answering; lower quartile 1.79, 1.73 and 0.86 s;
+  an empty `bash` beside them 0.18 s. Comparing costs nothing that shows.
+- Changing the launcher, `bash-agent-inject.py` or `decide()`. They change together. `test_hook_inprocess.py` runs the answerer
+  beside the real launcher over the whole corpus of `test_bash_agent_inject_fast_path.py`, on Windows too, and compares the
+  answers and the files both leave. It caught each of 78 bugs planted on Windows and 69 on Linux.
 
 ## Reading the hook list
 
@@ -396,6 +492,25 @@ which hooks are registered, for which tool, or which scripts they run reads
    the live tree adds its calls to the real counts (the pgrep gate's dispatcher test did, two
    bytes of `pre.1.Bash` a run, until g-115-13874).
 
+**Two other kinds of file in the ledger** (g-393-34). The day folders also hold counts of what is not a tool call, in the same name shape
+and with the same one-byte-a-call rule, so `ls -l` still reads them. (a) `<Event>.1.<script>`: one byte per firing of one of the nine hook
+scripts on the non-tool events (SessionStart, PreCompact x2, UserPromptSubmit x2, UserPromptExpansion, Stop x2, StopFailure;
+`core/config/settings-hooks-required.json` lists them). They never pass through the dispatcher, so each runs
+`core/scripts/_hook_launch_count.sh` as its first executable line, before `set -e` and before anything that can fail: a firing that
+crashes, exits non-zero or outruns its grant is still counted, and a count says the script STARTED and nothing about what it decided
+(guard-5298@ayoai-mind). It is bash builtins after the first call of a day (one `mkdir` makes the day folder), prints nothing, always returns 0 and counts
+nothing under pytest (a test runs the real scripts, and its bytes would read as hooks that fired). Two scripts count only part of their
+calls: `parked-body-gate.sh` only with its `stamp` argument (a bare call is a dispatcher child, counted in the tool tables) and
+`sessionstart-orchestrator.sh` only without `--maintenance` (its detached tail is the same file started a second time: unguarded, every
+SessionStart read as two). A firing the harness kills before bash starts the script writes nothing, so a count is a minimum. (b) `rule.1.<name>`:
+one byte per post call of a Read of `<project>/.claude/rules/<name>.md` (`_rule_read`), beside the tool's own `post.<n>.Read`, which is
+unchanged. It counts explicit Reads and nothing else: a rule the harness loads into the context is no tool call, so the always-loaded rules and
+the path-scoped ones have no use count here by construction, and the Zak-Code harness's `read_rule` tool keeps its aggregate entry and names no
+rule. `hook_dispatch_log.py` reads both under `launches.session_hooks.by_hook["<Event>/<script>"]` and `launches.rule_reads.by_rule["<name>"]`
+(total, first day, per day) and leaves the tool tables as they were; a reader that predates it counts the files as `unparsed`, never drops them. A
+name that is absent is a zero only for the days its counter existed: a box that has not pulled the counter has no byte either, so read the
+first day of the other names beside it. `test_hook_launch_count.py` holds the nine to `settings-hooks-required.json`.
+
 **Semantics** (`detect_semantics`): `HOOK_DISPATCHER_SEMANTICS` =
 `parallel`/`claude-code`/`sequential`/`zakcode` wins; else `CLAUDECODE` set means
 parallel; else sequential. An unknown harness gets the deterministic one. A
@@ -480,6 +595,9 @@ Under both:
 | Registry missing or unparseable | exit 1, no registry hook ran | stderr `cannot read the hook registry … NO hook ran for this call`; `registry-unreadable` |
 | Engine error | exit 1 | stderr `internal error … NO hook result for this call`; `internal-error` |
 | Wrapper cannot find `_python_launcher.sh` | exit 1 | stderr `… NO hook ran for this call` |
+| The tree holds the wrapper and no `hook-dispatch-entry.py` (caught between two versions) | the wrapper starts the engine file, as it did before the entry existed; the call is answered | |
+| Windows: the noted interpreter cannot be started | the launcher starts the engine and the note is rewritten; the call is answered | the shell's own line on stderr |
+| Windows: the noted interpreter starts and then fails (a damaged install) | every slot call ends with that interpreter's exit code and no hook runs, until the note is a day old. The launcher is not tried: the wrapper has handed the call over | the interpreter's own error on stderr. Delete `core/logs/hook-dispatcher-python` and the next start goes through the launcher |
 | stdin does not reach EOF in 8 s | exit 0, no hook ran | stderr; `stdin-no-eof` |
 | Payload not JSON, or no tool name | exit 0, nothing selected | `payload-not-json`, `payload-without-tool-name` |
 | Child cannot start, times out, or exits other than 0 or 2 | see the fold; the rest still run | `spawn`, `timeout`, `exit` |
@@ -583,6 +701,103 @@ live hooks, on a shared box.
   +90 ms per call repays itself only if the slope gain is larger. The live hooks'
   own cost was not measured here (replaying them writes ledgers and spools); it
   adds to both arrangements alike.
+
+### The dispatcher's own start (g-378-18700, 2026-12-14)
+
+Every tool call starts the dispatcher twice, once for the pre slot and once for the
+post slot, before any child runs. Three things were taken out of that start:
+
+- **The engine runs from cached bytecode.** An interpreter compiles a script named
+  on its command line from source on every start, and runs an imported module from
+  the bytecode cached beside it. The engine is the long file, so the wrapper starts
+  `hook-dispatch-entry.py`, which imports it.
+- **A module is loaded where it is used.** `hashlib` (a throttle stamp),
+  `subprocess` (a child is started), `argparse` (the registry's command line) and
+  `importlib.util` (the builder) are imported inside the functions that need them.
+  A call that starts no child loads none of the four.
+- **Windows starts the interpreter without the `py` launcher.** `py -3` is a
+  process that finds the interpreter and starts it. A Windows start that used no
+  note (through `py -3`, or `python3` where there is no `py`) ends by writing
+  `core/logs/hook-dispatcher-python`: the time in epoch seconds, a tab, the
+  interpreter's absolute path with forward slashes, a line end. The wrapper reads
+  that line with shell built-ins and starts the interpreter itself when the time is
+  digits only and at most ten of them, the note is between 0 and 86,400 seconds
+  old, the path has the form `X:/…` and the shell calls it runnable, and the entry
+  file is there. The path is always absolute (guard-5772@ayoai-mind). Any other
+  note, or none, leaves the launcher in, and that start writes the note again: the
+  path is resolved afresh once a day, and at once when the noted interpreter is
+  gone. A noted interpreter that passes the checks and still cannot be started (a
+  folder, a damaged or an empty file) leaves the launcher to do it as well
+  (`shopt -s execfail`): a failed `exec` otherwise ends the script, and for an
+  empty file ends it with exit 0 and nothing run. That same call puts the note
+  right. An interpreter that is still installed stays in use until its note is a
+  day old. One that starts and then fails (a damaged install) is not seen by the
+  wrapper: every slot call ends with that interpreter's error and no hook runs,
+  until the note is a day old or is deleted (Failure behaviour). Where the shell
+  never calls the noted path runnable, every start goes through the launcher and
+  writes the note again (the "no usable note" row below, plus one small file
+  write). The note is not a trust boundary: whoever can write it can write the
+  scripts beside it, and the checks are for a damaged note. Linux and macOS start
+  `python3` directly and never read or write one.
+
+Measured on the owner's Windows desktop (8 cores, processor load 12%): 40 interleaved
+rounds after 2 warm-ups, an empty registry and one pre payload, every start exiting 0
+with nothing on stdout.
+
+| start | median | p25 to p75 | min |
+|---|---|---|---|
+| before: the engine file through the launcher | 177 ms | 176 to 179 | 174 |
+| after, the note in use | 108 ms | 107 to 109 | 105 |
+| after, no usable note (the launcher) | 144 ms | 142 to 145 | 141 |
+| floor: `bash -c true` | 37 ms | 37 to 38 | 36 |
+| floor: the interpreter, `-S -c pass` | 31 ms | 31 to 32 | 30 |
+| floor: `py -3 -S -c pass` | 55 ms | 54 to 56 | 53 |
+
+A tool call saves about 138 ms there (69 ms a slot). The same harness an hour
+earlier, with the box under heavy load (25 rounds), read medians of 584 ms before and
+217 ms after: a process start costs more under load, so the saving grows with it. On
+Linux there is no launcher to leave out, and the entry and the lazy imports took the
+same slot from 74 ms to 45 ms (a WSL2 kernel on the same box, idle, the trees on its
+own filesystem, 40 rounds; floors 5 ms for bash and 15 ms for the interpreter).
+
+What the change adds to the failure picture:
+
+- Cached bytecode is used while the source file still has the modification time, to
+  the second, and the size it had when it was compiled. An edit of the engine that
+  keeps both (the same length, saved within the same second as the edit before it)
+  runs the old code (guard-5498@ayoai-mind): when a test contradicts the source,
+  delete `core/scripts/__pycache__/hook_dispatch*.pyc`. With no writable cache
+  folder, or with `PYTHONDONTWRITEBYTECODE` set, the engine is compiled on every
+  start, as it was before.
+- A tree caught between two versions still answers. The wrapper new and no entry:
+  the wrapper starts the engine file (Failure behaviour). The entry new and the
+  engine old: the entry asks for the note only once the call is answered, and an
+  engine that cannot write one is passed over.
+- The entry puts its own folder on the module path, as the engine does. An
+  interpreter run with `-P` or `PYTHONSAFEPATH` leaves the script's folder off it,
+  and the entry could not otherwise import the engine.
+- A test that starts the real wrapper from the real tree reads and writes that
+  tree's own note, as it does the sentinels. A test that needs one start or the
+  other copies the files first, as `test_hook_dispatcher_start.py` does.
+- On Windows the wrapper names its own folder in drive form (`C:/…`) before it
+  hands the entry to the interpreter, which is a native program. Named by a shell
+  path (`/c/…`) while `MSYS_NO_PATHCONV=1` was inherited (`_platform.sh` exports
+  it), the interpreter was handed that path as written, could not open it and
+  exited 2, which blocks the tool call. So it was for the engine file before the
+  entry existed. A harness launch names the wrapper in drive form (132 of 132
+  launches sampled on the owner's Windows desktop, 2026-12-14), so no call is
+  known to have met it. The conversion is made by the shell and starts no
+  process, and it is left out where `/c/` is not that drive.
+
+`test_hook_dispatcher_start.py` pins the start. Twenty-two deliberate mutations each
+turn a named test red, twenty-one on Windows and the platform check on Linux: in the entry
+the note marker left on the command line, the note never written, its own folder
+left off the path, and the note call left unguarded; each of the four modules loaded
+at the top again; the note written for a path the wrapper would refuse; the
+temporary file left behind; and in the wrapper the age, the future time, the time
+field, its length, the path form, the runnable check, a failed start ending the
+script, the fall-back to the engine file, the note never used, its own folder left in
+shell form, the drive letter left as written, and the platform never checked.
 
 ## Claude Code lab (2026-10-28, CLI 2.1.287)
 

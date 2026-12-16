@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -355,11 +356,15 @@ def _needle():
 
 def _bash_stays(needle, payloads):
     """True per payload when bash's own helper does NOT leave (the needle matched), read through the real hook_bash_cannot_fire."""
-    script = f'source "{HELPER.as_posix()}"; if hook_bash_cannot_fire "$1"; then echo LEFT; else echo STAY; fi'
+    # the needle comes from a file, not argv: Git Bash on Windows rewrites backslashes in a command-line argument
+    script = f'source "{HELPER.as_posix()}"; IFS= read -r needle < "$1"; if hook_bash_cannot_fire "$needle"; then echo LEFT; else echo STAY; fi'
     out = []
-    for p in payloads:
-        r = subprocess.run([BASH, "-c", script, "probe", needle], input=p, capture_output=True, timeout=60)
-        out.append(r.stdout.decode().split()[0] == "STAY")
+    with tempfile.TemporaryDirectory() as d:
+        needle_file = Path(d) / "needle"
+        needle_file.write_bytes(needle.encode("utf-8") + b"\n")
+        for p in payloads:
+            r = subprocess.run([BASH, "-c", script, "probe", needle_file.as_posix()], input=p, capture_output=True, timeout=60)
+            out.append(r.stdout.decode().split()[0] == "STAY")
     return out
 
 

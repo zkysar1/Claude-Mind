@@ -1,6 +1,7 @@
 # Why S4b samples by category and scores utilization_score_v2
 
-Rationale for Phase S4b of `.claude/skills/aspirations-strategic-scan/SKILL.md`.
+Rationale for Phase S4b, whose by-hand body is in `core/config/strategic-scan-world-fallback.md`
+(the fallback of `.claude/skills/aspirations-strategic-scan/SKILL.md` Step 0.5).
 Recalibrated 2026-08-30 (g-115-3853; alpha, uname -r
 6.8.0-137-generic). Read this before changing the S4b sample or predicate.
 

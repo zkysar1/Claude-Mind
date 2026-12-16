@@ -279,13 +279,20 @@ any of these should refine its list from a measurement.
 
 ## What this deliberately does not do
 
-- It does not key the PRECHECK-SKILL verdict on findings new since the skill's last stamp. That
-  verdict still counts a collapsed finding as present; changing what loads the skill is a
-  safety-sensitive loop decision of its own. Carried by g-378-14174.
+- It does not key the PRECHECK-SKILL verdict on findings new since the skill's last stamp. The
+  verdict's findings reason counts the findings printed in full: one the ledger collapses to an
+  UNCHANGED row no longer makes the skill due on its own, while a finding with no ledger state
+  (a cadence entry, an unfingerprinted lane), a moved one and an expired one still do
+  (g-378-14174, 68fe511157, 2026-11-20). Letting the stamp decide what loads the skill is a
+  safety-sensitive loop decision of its own, and no goal was found carrying it (2026-12-14:
+  g-378-14174 is skipped and gone from the store, and no goal description names it).
 - It does not classify flags into holding and actionable (g-115-7285), and so it does not
   fingerprint precheck-eval.
-- It does not fingerprint the sentinel battery or the entry checks. Carried by g-378-14174, which
-  measures which of their lanes repeat before adding any list. The deferrable battery's lanes
+- It does not fingerprint the sentinel battery or the entry checks (neither
+  `precheck-sentinel-battery.py` nor `orchestrator-entry-battery.py` holds a fingerprint list,
+  read 2026-12-14). Measuring which of their lanes repeat has to come before adding any list;
+  that measurement was assigned to g-378-14174, which is skipped and gone from the store, so no
+  goal carries it now. The deferrable battery's lanes
   were the third battery to get one (g-115-14266); their lists come from the single two-pass
   survey above, and a lane the survey never saw fire sits at the whole-report default.
 - It does not re-measure the per-iteration context cost from the banner. That needs a reducer

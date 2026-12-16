@@ -59,6 +59,8 @@ from _fileops import locked_append_jsonl  # type: ignore
 # (). Same sys.path story as _fileops above — both live in our parent.
 from _spawn_failures import note_child_exit  # type: ignore
 from _split_repo import is_split_repo, split_repo_names  # type: ignore
+from gates.residual_work import ACTIVE_STATUSES  # type: ignore
+from goal_id_patterns import GOAL_ID_ANCHORED_WIDE  # type: ignore
 
 
 # Framework-code patterns — paths matching ANY of these regexes block
@@ -72,6 +74,9 @@ FRAMEWORK_INCLUDE_PATTERNS = [
     re.compile(r"^\.claude/skills/[^/]+/.+\.(py|sh|md)$"),
     re.compile(r"^\.claude/rules/.+\.md$"),
     re.compile(r"^CLAUDE\.md$"),
+    # The daemon's source (): one of the five files of the  fix
+    # that was never committed, and no check counted it.
+    re.compile(r"^mind_api/(src|tests|scripts)/.+\.py$"),
 ]
 
 
@@ -151,11 +156,13 @@ def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
     whose mtime moved during any Bash call under that call's session with an empty goal_id, so a
     peer agent's Bash session is credited as the unit's; (2) a newest row with a BLANK sid names
     no session, so the mtime alone decided `own`. With `ledgers`, a file whose newest row ANYWHERE
-    (this unit's ledger first, then the co-resident ones) names another session and a goal_id is a
-    `peer`; and a newest row that is a Bash-recorder row — empty goal_id, or a `candidates` key
-    the recorder writes when several in-flight windows credit the same mtime — never proves the
-    unit wrote the file, so it is set aside as `unattributed` even when its sid names the unit.
-    A row that names the unit's session AND a goal_id keeps the old `own` reading.
+    (this unit's ledger first, then the co-resident ones) names another session is a `peer`, with
+    or without a goal_id; and a newest row that is a Bash-recorder row — an empty goal_id with no
+    sid, or a `candidates` key the recorder writes when several in-flight windows credit the same
+    mtime — never proves the unit wrote the file, so it is set aside as `unattributed` even when
+    its sid names the unit. A row that names the unit's session keeps the old `own` reading, with
+    or without a goal_id: the Write/Edit recorder stamps no goal for a session that holds no claim
+    (g-378-18813), so an empty goal_id alone never marks a Bash row.
     """
     cut = since_epoch - slack_s
     out: Dict[str, List[str]] = {"own": [], "peer": [], "older": [],
@@ -206,9 +213,10 @@ def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
                         # or NO sid at all (attribute() returns "" when no
                         # window credits the write). The Write/Edit recorder
                         # (uncommitted-edits-record.sh) never writes a
-                        # candidates key, and its goal_id is best-effort — empty
-                        # on most rows, including worker Body edits ()
-                        # — so an empty goal_id alone does NOT identify a
+                        # candidates key, and its goal_id is empty whenever the
+                        # editing session holds no claim (; empty on
+                        # most rows before that, ) — so an empty
+                        # goal_id alone does NOT identify a
                         # Bash row: only the candidates key or the missing sid
                         # does. A row with a named sid and no goal_id keeps the
                         # pre-fix reading (a session outside sids is a peer).
@@ -236,6 +244,28 @@ def worker_unit_dirty(repo_path: Path, since_epoch: float, sids: set,
             out["peer"].append(rel)
         else:
             out["own"].append(rel)
+    return out
+
+
+def files_named_in(text: Optional[str], files: Iterable[str]) -> set:
+    """Which of files an override's text names: by repo path, by its last two path
+    parts, or by file name when no other listed file shares it.
+
+    An override waives what it names and nothing else (g-306-718). Measured 2026-12-15:
+    a worker close named two leftovers of earlier units, and the waiver also passed the
+    three files holding its own fix, which were never committed."""
+    files = list(files)
+    t = (text or "").replace("\\", "/").lower()
+    bases = [f.rsplit("/", 1)[-1].lower() for f in files]
+    out = set()
+    for f, base in zip(files, bases):
+        path = f.lower()
+        forms = [(r"(?<![\w.-])", path), (r"(?<![\w./-])", "/".join(path.split("/")[-2:]))]
+        if bases.count(base) == 1:
+            forms.append((r"(?<![\w./-])", base))
+        if any(re.search(before + re.escape(form) + r"(?![\w-]|\.\w)", t)
+               for before, form in forms):
+            out.add(f)
     return out
 
 
@@ -734,6 +764,110 @@ def _landed_by_content(repo: Path, ref: str,
     return landed
 
 
+# Landing-ref commits read per squash-listing probe, newest first ().
+# The matching squash is the newest commit that lists the subject, so the cap only
+# bites on a subject reused many times, and an unread hit leaves the commit armed.
+_SQUASH_LIST_MATCH_CAP = 20
+
+
+def _listed_in_landed_squash(repo: Path, ref: str,
+                             candidates: List[str]) -> Dict[str, str]:
+    """Which of `candidates` (own-attributed commits off `ref`) are LISTED by
+    subject in the message of a commit that landed on `ref` after them
+    (g-115-10704).
+
+    WHY. _landed_by_content releases a commit only when a patch test passes on a
+    commit it probes, and it probes only its candidates. A commit from the middle
+    of a squash-merged branch passes none of them (its range is a prefix of the
+    squash's patch), and the branch's tip releases it only when the tip is a
+    candidate too. Measured over the 31 h to 2026-12-09 (world audit-reports/
+    g-115-10704/census-20261209): one of nine armed rows was a commit
+    squash-merged under a new sha 19.6 h before the close it refused. The
+    hosting service's squash message names every commit of the branch by subject
+    (`* <subject>`) and a one-commit squash carries it as its title
+    (`<subject> (#N)`), so the squash names the commit without a sha.
+
+    THREE CONDITIONS, all required, each against a different false release:
+    1. a LINE of a `ref` commit's message is the subject: the whole line,
+       optionally after a `* ` or `- ` bullet and before a ` (#N)` suffix. Not a
+       substring: a longer subject, a quoted `Revert "<subject>"` title and a
+       prose mention would all pass one.
+    2. that commit's committer time is not before the candidate's. A squash lands
+       after the commits it squashes, so an older commit reusing the subject
+       (a recurring goal's cycles repeat theirs) cannot release it.
+    3. every path the candidate changed is among the paths that commit changed. A
+       later unrelated commit reusing the subject (1 and 2 hold) would have to
+       rewrite the same files as well.
+
+    FALSE NEGATIVES, in the safe direction (the commit stays armed): a service
+    that squashes with the pull-request title alone lists no subjects; a path the
+    squash netted out (changed, then restored inside the branch); a subject that
+    spans two lines; a merge, a root or an empty commit on either side (diff-tree
+    lists no paths for it); a squash past _SQUASH_LIST_MATCH_CAP hits; a candidate
+    past _LANDED_PROBE_CAP.
+
+    FALSE POSITIVES. A release needs a `ref` commit that lists the identical
+    subject, lands later and rewrites every path the candidate rewrote. One whose
+    work did not stay is a squash that was later reverted: the squash still lists
+    the subject (the revert's own `Revert "..."` title is refused by 1). The
+    same trade _landed_by_content makes for a branch merged and then reverted.
+
+    TRI-STATE, fail-closed: a git error or timeout, or an unreadable subject,
+    time or path set, leaves the commit OUT of the result. An error never
+    releases a commit.
+
+    Returns {candidate sha: the `ref` commit that lists it}. A released commit is
+    REPORTED, never dropped (guard-1760).
+    """
+    def _git(*args: str) -> Optional[str]:
+        # UTF-8 explicitly: a subject is free text (see describe_commit).
+        try:
+            r = subprocess.run(["git", "-C", str(repo), *args],
+                               capture_output=True, text=True, timeout=15,
+                               encoding="utf-8", errors="replace")
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def _paths(sha: str) -> Optional[set]:
+        out = _git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
+                   "--no-renames", sha)
+        return None if out is None else {p for p in out.split("\0") if p}
+
+    listed: Dict[str, str] = {}
+    for probes, sha in enumerate(candidates):
+        if probes >= _LANDED_PROBE_CAP:
+            break
+        meta = _git("log", "-1", "--format=%ct%x00%s", sha)
+        if meta is None:
+            continue
+        when, _, subject = meta.rstrip("\n").partition("\0")
+        subject = subject.strip()
+        mine = _paths(sha)
+        if not when.isdigit() or not subject or not mine:
+            continue
+        line = re.compile(r"^(?:[*-]\s+)?" + re.escape(subject)
+                          + r"(?:\s+\(#\d+\))?$")
+        hits = _git("log", ref, f"--max-count={_SQUASH_LIST_MATCH_CAP}", "-F",
+                    f"--grep={subject}", "--format=%H%x1f%ct%x1f%B%x1e", "--")
+        if hits is None:
+            continue
+        for rec in hits.split("\x1e"):
+            parts = rec.strip("\n").split("\x1f", 2)
+            if len(parts) != 3 or not parts[1].isdigit():
+                continue
+            lander, landed_at, message = parts
+            if int(landed_at) < int(when):
+                continue
+            if not any(line.match(ln.rstrip()) for ln in message.splitlines()):
+                continue
+            theirs = _paths(lander)
+            if theirs is not None and mine <= theirs:
+                listed[sha] = lander
+                break
+    return listed
+
+
 # Wall-clock budget for the cross-repo scan inside ONE status write ().
 # A close is one HTTP request, and its client gives up at RT_CURL_TIMEOUT (90 s,
 # core/scripts/_runtime.sh), but the scan ran serially over every delivery
@@ -815,7 +949,8 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                        report: Optional[dict] = None,
                        sids: Optional[set] = None,
                        edit_log: Optional[Path] = None,
-                       since_ts: Optional[float] = None) -> List[dict]:
+                       since_ts: Optional[float] = None,
+                       left_here: Optional[Dict[str, str]] = None) -> List[dict]:
     """The 'built but never connected' probe ( /  class).
 
     For each delivery repo, two ways work can be DONE-looking without having
@@ -862,7 +997,8 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
 
         Age-bounded so one crusty historical branch does not veto every close
         forever; older strandings are reported in `stale_stranded_commits`
-        (visibility without a veto).
+        (visibility without a veto). A commit naming `goal_id` has no age bound
+        (g-306-718): it can only be this goal's own.
 
         NOT the `ahead`-count this goal originally prescribed. Measured the
         same run: `rev-list --count <default_ref>..HEAD` reads 1 on four of the
@@ -902,7 +1038,7 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
     if budget_s <= 0:
         for repo in roots:
             finding = _scan_one(repo, fresh_hours, goal_id, world_dir,
-                               sids=sids, edit_log=edit_log, since_ts=since_ts)
+                               sids=sids, edit_log=edit_log, since_ts=since_ts, left_here=left_here)
             probed += 1
             if finding is not None:
                 findings.append(finding)
@@ -917,7 +1053,8 @@ def get_stranded_repos(roots: List[Path], fresh_hours: int = 48,
                     if stop.is_set():
                         return
                     finding = _scan_one(repo, fresh_hours, goal_id, world_dir,
-                                       sids=sids, edit_log=edit_log, since_ts=since_ts)
+                                       sids=sids, edit_log=edit_log, since_ts=since_ts,
+                                       left_here=left_here)
                     with lock:
                         box["probed"] += 1
                         if finding is not None:
@@ -954,13 +1091,14 @@ def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
               world_dir: Optional[Path],
               sids: Optional[set] = None,
               edit_log: Optional[Path] = None,
-              since_ts: Optional[float] = None) -> Optional[dict]:
+              since_ts: Optional[float] = None,
+              left_here: Optional[Dict[str, str]] = None) -> Optional[dict]:
     """One checkout's finding, or None. The body of the scan loop, moved here
     whole (g-115-14780) and kept in step with it since: the report condition
     carries stale_dirty_tracked (g-115-12811). Fail-open per checkout."""
     try:
-        finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir,
-                                  sids=sids, edit_log=edit_log, since_ts=since_ts)
+        finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir, sids=sids,
+                                  edit_log=edit_log, since_ts=since_ts, left_here=left_here)
         if finding is not None and (finding["dirty_tracked"]
                                     or finding["stranded_commits"]):
             # One retry after a targeted default-branch refresh, so a
@@ -974,8 +1112,8 @@ def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
                  "--quiet", "--no-tags", "--prune"],
                 capture_output=True, text=True, timeout=30,
             )
-            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir,
-                                      sids=sids, edit_log=edit_log, since_ts=since_ts)
+            finding = _check_one_repo(repo, fresh_hours, goal_id, world_dir, sids=sids,
+                                      edit_log=edit_log, since_ts=since_ts, left_here=left_here)
         if finding is not None and (finding["dirty_tracked"]
                                     or finding["stale_dirty_tracked"]
                                     or finding["stranded_commits"]
@@ -990,11 +1128,40 @@ def _scan_one(repo: Path, fresh_hours: int, goal_id: str,
     return None
 
 
+def _named_in_subject(repo: Path, shas: List[str], goal_id: str) -> List[str]:
+    """Those of `shas` whose SUBJECT line holds "(goal_id)" ().
+
+    `git log --grep` reads the whole message, and a squash lists the subjects of the commits
+    it carried in its body. The weekly promotion commit of a split repo names hundreds of
+    goals that way, sits on the production branch and never reaches the landing ref, so it
+    read as every one of those goals' own unlanded commit (one close in three weeks while the
+    age bound still hid the older ones). A commit that carried the work is not the work. A
+    commit git cannot describe is dropped: a repository that cannot be read never refuses a
+    close."""
+    kept: List[str] = []
+    needle = f"({goal_id})"
+    for i in range(0, len(shas), 200):
+        chunk = shas[i:i + 200]
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(repo), "show", "-s", "--format=%H%x1f%s", *chunk],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        except (subprocess.TimeoutExpired, OSError):
+            continue
+        if r.returncode != 0:
+            continue
+        named = {ln.split("\x1f", 1)[0] for ln in r.stdout.splitlines()
+                 if "\x1f" in ln and needle in ln.split("\x1f", 1)[1]}
+        kept += [s for s in chunk if s in named]
+    return kept
+
+
 def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
                     world_dir: Optional[Path] = None,
                     sids: Optional[set] = None,
                     edit_log: Optional[Path] = None,
-                    since_ts: Optional[float] = None) -> Optional[dict]:
+                    since_ts: Optional[float] = None,
+                    left_here: Optional[Dict[str, str]] = None) -> Optional[dict]:
     default_ref = _repo_landing_ref(repo, world_dir)
     if default_ref is None:
         print(f"[uncommitted-gate] {repo}: no origin default ref — skipping",
@@ -1076,12 +1243,26 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
     # -F keeps the parens literal rather than a regex group. No goal_id (a
     # bare probe) attributes nothing: the reporting-only direction, never a
     # wider block.
-    fresh_attributed = set(
-        _rev_list(off_default + since + ["-F", f"--grep=({goal_id})"])
-    ) if goal_id else set()
+    # NO AGE BOUND (). The window keeps other goals' old branches out of this
+    # close; a commit that names this goal is this goal's own however old it is. Of 124
+    # goals called done before their pull request merged (2026-11-01 to 12-15), 14 had a
+    # pull request already older than the window, so the gate passed them unseen.
+    own = _rev_list(off_default + ["-F", f"--grep=({goal_id})"]) if goal_id else []
+    # --grep read the whole message; the goal's own commit names it in its SUBJECT. The sweep
+    # named above still reads the whole message.
+    own = _named_in_subject(repo, own, goal_id)
+    # What an earlier close left to this goal is its own too, whatever the message says.
+    # rc 1 is "not on the ref"; a commit this checkout does not hold is another repo's.
+    for sha in left_here or {}:
+        if sha not in own and subprocess.run(
+                ["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, default_ref],
+                capture_output=True, timeout=15).returncode == 1:
+            own.append(sha)
+    own_set = set(own)
 
-    blocking = [c for c in fresh_off_default
-                if c in fresh_local_only or c in fresh_attributed]
+    # This goal's own first, so the report caps below never cut them.
+    blocking = own + [c for c in fresh_off_default
+                      if c in fresh_local_only and c not in own_set]
 
     # CONTENT-FREE DIVERGENCE (). This lane reasons purely over the
     # commit GRAPH (`rev-list ... --not default_ref`) and never compares TREES,
@@ -1127,16 +1308,23 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
     # rebase-merged FEATURE-branch commit, the commonest phantom. The
     # discriminators, their order, and their FP/FN behaviour are documented in
     # _landed_by_content. Released commits are reported, never dropped.
+    # What the patch tests leave of this goal's own commits is then read against the
+    # squash messages (, _listed_in_landed_squash).
     landed: Dict[str, str] = {}
     if blocking:
         landed = _landed_by_content(repo, default_ref, blocking)
-        blocking = [c for c in blocking if c not in landed]
-    landed_commits = [c for c in fresh_off_default if c in landed]
+        left = [c for c in blocking if c in own_set and c not in landed]
+        if left:
+            landed.update((c, f"listed by {lander[:10]}") for c, lander in
+                          _listed_in_landed_squash(repo, default_ref, left).items())
+    landed_commits = [c for c in blocking if c in landed]
+    blocking = [c for c in blocking if c not in landed]
 
     unattributed = [c for c in fresh_off_default
                     if c not in set(blocking) and c not in set(content_free)
                     and c not in landed]
-    stale = [c for c in _rev_list(off_default) if c not in set(fresh_off_default)]
+    seen = own_set | set(fresh_off_default)
+    stale = [c for c in _rev_list(off_default) if c not in seen]
     
     # WRITER ATTRIBUTION (). Split dirty files into own/peer using the
     # edit log: only files written by the closing unit's sessions should block.
@@ -1151,6 +1339,10 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
         "peer_dirty_tracked": peer_dirty,  # reported, not blocking
         "stale_dirty_tracked": stale_dirty,
         "stranded_commits": blocking[:20],
+        # The part of `stranded_commits` THIS goal has to land (its message names the goal,
+        # or an earlier close left it here), which no override text waives unless it says
+        # who lands it (see evaluate).
+        "stranded_attributed_commits": [c for c in blocking if c in own_set][:20],
         "stale_stranded_commits": stale[:20],
         "unattributed_unmerged": unattributed[:20],
         "content_free_stranded_commits": content_free[:20],
@@ -1160,11 +1352,192 @@ def _check_one_repo(repo: Path, fresh_hours: int, goal_id: str = "",
     }
 
 
+# ---------------------------------------------------------------------------
+# The override evidence check ()
+# ---------------------------------------------------------------------------
+# Incident: a worker Body wrote two SKILL.md files, then closed 72 goals with
+# --override-uncommitted saying they "belong to another session" — one of them
+# that Body's own earlier unit ("this unit changed no files", which was false).
+# The gate refused each close and the free-text reason waived every refusal.
+# The mtime evidence alone falsified the FIRST waiver: the files changed on
+# 2026-12-13 and the Body started on 2026-12-11. So an override whose reason
+# attributes a dirty path to another session, or says the unit changed no
+# files, is tested against the evidence the gate can read: the path's mtime
+# against the closing Body's started_at (sessions/<sid>/body-manifest.yaml)
+# and the edit records naming the path. Fail-open: no Body start or no
+# evidence at all checks nothing and waives as before.
+
+_OVERRIDE_PEER_RE = re.compile(r"another\s+session|another\s+agent|other\s+session|other\s+agent"
+                               r"|another\s+body|peer\s+session|not\s+this\s+(unit|body|session)",
+                               re.IGNORECASE)
+_OVERRIDE_NO_CHANGES_RE = re.compile(
+    r"changed?\s+no\s+files?|no\s+files?\s+(were|was)\s+changed?|changed?\s+nothing",
+    re.IGNORECASE)
+
+
+def _body_started_at(agent_name: str, sid: str, repo_path: Path) -> Optional[float]:
+    """The closing Body's started_at as an epoch, or None when unreadable.
+
+    Tries the per-session manifest first (sessions/<sid>/body-manifest.yaml);
+    falls back to a `started_at` line in the agent-level manifest when the
+    session dir carries none (older layouts). A naive timestamp is read as UTC,
+    matching the fleet's TZ posture. Fail-open: anything unreadable is None.
+    """
+    if not agent_name or not sid:
+        return None
+    repo_root = Path(repo_path).resolve()
+    candidates = [repo_root / "agents" / agent_name / "sessions" / sid / "body-manifest.yaml",
+                  repo_root / "agents" / agent_name / "body-manifest.yaml"]
+    for man in candidates:
+        try:
+            text = man.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        m = re.search(r"^started_at:\s*['\"]?([^'\"\n]+)", text, re.MULTILINE)
+        if not m:
+            continue
+        raw = m.group(1).strip()
+        try:
+            parsed = dt.datetime.fromisoformat(raw)
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.timestamp()
+    return None
+
+
+def _ledger_naming(agent_name: str, repo_path: Path, files: List[str]) -> Dict[str, dict]:
+    """{rel_path: newest edit row naming it} across this agent's edit logs.
+
+    Reads the closing agent's agent-level ledger (session/uncommitted-edits.jsonl)
+    and its per-session ledgers when present. A row "names" a path when its `file`
+    matches the repo-relative path (normalised). Newest wins on mtime.
+    Fail-open: unreadable logs contribute nothing.
+    """
+    out: Dict[str, dict] = {}
+    if not agent_name:
+        return out
+    repo_root = Path(repo_path).resolve()
+    wanted = {f.replace("\\", "/") for f in files}
+    logs: List[Path] = [repo_root / "agents" / agent_name / "session" / "uncommitted-edits.jsonl"]
+    sess_dir = repo_root / "agents" / agent_name / "sessions"
+    if sess_dir.is_dir():
+        try:
+            for sub in sorted(sess_dir.iterdir()):
+                p = sub / "uncommitted-edits.jsonl"
+                if p.is_file():
+                    logs.append(p)
+        except OSError:
+            pass
+    for lg in logs:
+        try:
+            with open(lg, "rb") as fh:
+                for raw in fh:
+                    try:
+                        row = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    f = row.get("file")
+                    if not isinstance(f, str):
+                        continue
+                    f = f.replace("\\", "/")
+                    # Match both absolute and repo-relative forms.
+                    rel = f
+                    if f.startswith("/"):
+                        try:
+                            rel = str(Path(f).relative_to(repo_root))
+                        except ValueError:
+                            continue
+                    if rel not in wanted:
+                        continue
+                    mt = row.get("mtime")
+                    if not isinstance(mt, (int, float)) or isinstance(mt, bool):
+                        continue
+                    cur = out.get(rel)
+                    if cur is None or mt > cur.get("_mt", -1.0):
+                        row["_mt"] = float(mt)
+                        out[rel] = row
+        except OSError:
+            continue
+    return out
+
+
+def _check_override_evidence(override: str, dirty: List[str], repo_path: Path,
+                             agent_name: str, sid: str) -> dict:
+    """Test an override's attribution claim against mtime + edit-record evidence.
+
+    Returns:
+        {"falsified": bool, "evidence": [str, ...], "checked": bool}
+    `checked` is False when the reason names no attributable claim (a normal
+    override, e.g. "PR #N open") or the evidence is unreadable — those waive as
+    before. `falsified` True means at least one dirty file's mtime is AFTER the
+    Body started_at and no other session's edit record names it — the claim is
+    false; the caller must refuse.
+    """
+    out: Dict[str, object] = {"falsified": False, "evidence": [], "checked": False}
+    ev: List[str] = []
+    reason = (override or "").strip()
+    if not dirty:
+        return out
+    peer_claim = bool(_OVERRIDE_PEER_RE.search(reason))
+    no_changes = bool(_OVERRIDE_NO_CHANGES_RE.search(reason))
+    if not (peer_claim or no_changes):
+        return out  # an ordinary override ("PR #N open") — nothing to falsify
+    out["checked"] = True
+    started = _body_started_at(agent_name, sid, repo_path)
+    if started is None:
+        ev.append("no Body started_at could be read — attribution claim NOT checked (fail-open)")
+        out["evidence"] = ev
+        return out
+    ev.append(f"Body started_at: {dt.datetime.fromtimestamp(started, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}")
+    named = _ledger_naming(agent_name, repo_path, dirty)
+    repo_root = Path(repo_path).resolve()
+    falsified = False
+    for rel in dirty:
+        try:
+            mtime = (repo_root / rel).lstat().st_mtime
+        except OSError:
+            continue
+        mt_str = dt.datetime.fromtimestamp(mtime, dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        row = named.get(rel)
+        row_sid = (row or {}).get("sid", "")
+        row_ts = (row or {}).get("edit_ts", "")
+        after_start = mtime >= started
+        # An edit record naming a DIFFERENT session proves another writer.
+        named_other = bool(row_sid) and row_sid != sid
+        if after_start and not named_other:
+            falsified = True
+            ev.append(f"FALSIFIED {rel}: mtime {mt_str} is AFTER the Body started, and no "
+                      f"other session's edit record names it — it is this Body's work.")
+        elif named_other:
+            ev.append(f"OK {rel}: newest edit record names session {row_sid} at {row_ts} "
+                      f"(mtime {mt_str}) — another session's work.")
+        elif after_start:
+            ev.append(f"UNATTRIBUTED {rel}: mtime {mt_str} is after the Body started but no "
+                      f"edit record names any session — cannot prove another writer; treated "
+                      f"as falsified when the reason says another session owns it.")
+            falsified = True
+        else:
+            ev.append(f"OK {rel}: mtime {mt_str} is BEFORE the Body started — not this Body's "
+                      f"work; the attribution stands.")
+    if peer_claim and no_changes:
+        ev.append("The reason both attributes the files to another session AND says this unit "
+                  "changed no files; the two are contradictory.")
+    out["falsified"] = falsified
+    out["evidence"] = ev
+    return out
+
+
 def _log_override(world_dir: Path, agent_name: str, goal_id: str,
                   justification: str, dirty_files: List[str],
                   halves: Optional[dict] = None,
                   blockers: Optional[List[str]] = None,
-                  attribution: Optional[dict] = None) -> None:
+                  attribution: Optional[dict] = None,
+                  override_evidence: Optional[dict] = None,
+                  own_commits: Optional[dict] = None) -> None:
     """Append to <world_dir>/uncommitted-work-overrides.jsonl.
 
     Fail-open: errors print to stderr; the gate never blocks on
@@ -1187,6 +1560,12 @@ def _log_override(world_dir: Path, agent_name: str, goal_id: str,
     }
     if attribution is not None:
         record["worker_attribution"] = attribution
+    if override_evidence is not None:
+        record["override_evidence"] = override_evidence
+    # : who lands the commits that name this goal (landing_answer), so the
+    # list of work closed before it landed is one read of this ledger.
+    if own_commits is not None:
+        record["own_commits"] = own_commits
     #  / guard-5593: record WHICH half the override waived, so a
     # census can count what each half alone would have refused. Absent on rows
     # written before this field existed: absence means "not recorded", not False.
@@ -1200,6 +1579,184 @@ def _log_override(world_dir: Path, agent_name: str, goal_id: str,
               file=sys.stderr)
 
 
+def _gate_block_log(goal_id: str, evidence: dict, override: str) -> None:
+    """Audit row for an override the evidence falsified ().
+
+    Best-effort: a failure to write never turns a refusal into a pass.
+    """
+    record = {
+        "ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "gate": "uncommitted-work-override-evidence",
+        "verdict": "refused-falsified-override",
+        "goal_id": goal_id,
+        "justification": override[:400],
+        "evidence": evidence.get("evidence", [])[:40],
+        "dirty_files": evidence.get("dirty_files", []),
+    }
+    try:
+        from _gate_log import log as _glog
+        _glog("uncommitted-work-gate", "block",
+              caller="evaluate (override-evidence check)",
+              trigger_matched="falsified-override", extra=record)
+    except Exception:  # noqa: BLE001 — audit is best-effort, never the refusal
+        pass
+
+
+def _own_commit_block_log(goal_id: str, override: Optional[str], problem: str,
+                          commits: List[str]) -> None:
+    """Count a refusal an override could not lift, so the rule can be tuned from the
+    gate firings. Best-effort, like _gate_block_log."""
+    try:
+        from _gate_log import log as _glog
+        _glog("uncommitted-work-gate", "block", caller="evaluate (who lands it)",
+              trigger_matched="own-commit-unlanded",
+              extra={"goal_id": goal_id, "justification": (override or "")[:400],
+                     "problem": problem, "commits": commits[:20]})
+    except Exception:  # noqa: BLE001 — audit is best-effort, never the refusal
+        pass
+
+
+# , . A goal whose own commit is not on the branch it must
+# reach is not done, so no override text waives a commit whose message names the
+# closing goal, whoever wrote the text: the automatic "auto: ..." reasons of
+# iteration-close.sh (a drained close included) or a typed one ("PR #7 open"). The
+# closer answers the one question that matters, who lands it, in a form the gate
+# can check:
+#   carried-by: <goal id>   another OPEN goal lands it, and its record says so
+#   never-lands: <why>      dropped or replaced; nobody will land it
+# Anything else is refused, and the remedy is to land it now or to keep the goal
+# open. Every other finding (dirty files, another goal's commit) is waived as before.
+# Rationale (WHY, with the measured closes): core/config/rationale/close-needs-a-landing.md
+_CARRIED_BY_RE = re.compile(r"\bcarried-by:\s*(\S+)", re.IGNORECASE)
+_NEVER_LANDS_RE = re.compile(r"\bnever-lands:\s*([^\s<][^\n]{11,})", re.IGNORECASE)
+
+
+def _carrier_record(gid: str, world_dir: Optional[Path],
+                    agent_name: str) -> Optional[dict]:
+    """The record of goal gid in the world queue or the closing agent's own, or None
+    when neither holds it. Raises when no queue could be read at all."""
+    from _fresh_read import refresh_for_read
+    stores: List[Path] = []
+    if world_dir is not None:
+        stores.append(Path(world_dir) / "aspirations.jsonl")
+    if agent_name:
+        from _paths import agent_dir
+        stores.append(Path(agent_dir(agent_name)) / "aspirations.jsonl")
+    needle = json.dumps(gid)
+    read_any = False
+    for p in stores:
+        refresh_for_read(p, label="uncommitted-work-gate carrier")
+        if not p.is_file():
+            continue
+        with open(p, encoding="utf-8") as fh:
+            read_any = True
+            for line in fh:
+                if needle not in line:
+                    continue
+                for g in json.loads(line).get("goals") or []:
+                    if g.get("id") == gid:
+                        return g
+    if not read_any:
+        raise OSError("no goal queue could be read")
+    return None
+
+
+def _left_here(goal_id: str, world_dir: Optional[Path]) -> Dict[str, str]:
+    """{sha: goal} of the commits earlier closes left to goal_id ("carried-by: <goal_id>"
+    in their audit rows). Without this the promise to land them ends where the goal that
+    made it closes. A ledger that cannot be read vetoes nothing, and says so."""
+    out: Dict[str, str] = {}
+    if not goal_id or world_dir is None:
+        return out
+    ledger = Path(world_dir) / "uncommitted-work-overrides.jsonl"
+    needle = json.dumps(goal_id)
+    try:
+        from _fresh_read import refresh_for_read
+        refresh_for_read(ledger, label="uncommitted-work-gate left-here")
+        if not ledger.is_file():
+            return out
+        with open(ledger, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if needle not in line or '"carried-by"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                own = row.get("own_commits") or {}
+                if own.get("carrier") == goal_id:
+                    for c in own.get("commits") or []:
+                        out.setdefault(str(c).rsplit(":", 1)[-1], str(row.get("goal_id")))
+    except Exception as exc:  # noqa: BLE001 — a gate that cannot probe must not veto
+        print(f"[uncommitted-gate] NOTE: the commits left to {goal_id} by earlier closes were "
+              f"NOT read ({type(exc).__name__}: {exc})", file=sys.stderr)
+    return out
+
+
+def _on_a_remote_branch(repo: str, sha: str) -> Optional[bool]:
+    """Whether a remote-tracking branch holds the commit. None when git cannot say."""
+    try:
+        r = subprocess.run(["git", "-C", repo, "for-each-ref", "--count=1", "--contains", sha,
+                            "--format=%(refname)", "refs/remotes"],
+                           capture_output=True, text=True, timeout=15)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return bool(r.stdout.strip()) if r.returncode == 0 else None
+
+
+def landing_answer(override: Optional[str], goal_id: str, commits: List[tuple],
+                   world_dir: Optional[Path], agent_name: str = "") -> dict:
+    """What an override says about commits, the (repo, sha) pairs whose messages name goal_id.
+
+    Returns {"ok", "kind", "carrier", "why", "problem"}. ok is False when the text
+    gives no answer, or one the goal queue or the repo contradicts, and problem says which.
+    A queue or a repo that cannot be read never refuses: the answer stands, and for the
+    queue it is marked unchecked."""
+    out: dict = {"ok": False, "kind": None, "carrier": None, "why": None, "problem": None}
+    text = (override or "").strip()
+    m = _CARRIED_BY_RE.search(text)
+    if m:
+        gid = m.group(1).strip("\"'.,;:()<>")
+        out.update(kind="carried-by", carrier=gid)
+        if not GOAL_ID_ANCHORED_WIDE.match(gid):
+            out["problem"] = f"'{gid}' is not a goal id"
+            return out
+        if gid == goal_id:
+            out["problem"] = f"{gid} is the goal being closed, and a closed goal lands nothing"
+            return out
+        # Whoever takes the carrier works on another box, where an unpushed commit does
+        # not exist.
+        local = [sha[:10] for repo, sha in commits if _on_a_remote_branch(repo, sha) is False]
+        if local:
+            out["problem"] = (f"{', '.join(local)} is only on this box's disk, so {gid} cannot "
+                              "land it; push its branch first")
+            return out
+        try:
+            rec = _carrier_record(gid, world_dir, agent_name)
+        except Exception as exc:  # noqa: BLE001 — an unreadable queue is not a wrong answer
+            out.update(ok=True, why=f"carrier NOT checked: {type(exc).__name__}: {exc}"[:200])
+            return out
+        if rec is None:
+            out["problem"] = f"no goal {gid} is in the world queue or this agent's own"
+        elif rec.get("status") not in ACTIVE_STATUSES:
+            out["problem"] = f"{gid} is {rec.get('status')}, so nobody will land this from it"
+        else:
+            blob = json.dumps(rec, ensure_ascii=False)
+            if goal_id in blob or any(sha[:7] in blob for _, sha in commits):
+                out["ok"] = True
+            else:
+                out["problem"] = (f"{gid} names neither {goal_id} nor the commit, so whoever "
+                                  "takes it cannot know this work waits there; write the pull "
+                                  f"request and {goal_id} into its progress_note first")
+        return out
+    m = _NEVER_LANDS_RE.search(text)
+    if m:
+        out.update(ok=True, kind="never-lands", why=m.group(1).strip()[:400])
+        return out
+    out["problem"] = "it does not say who lands them"
+    return out
+
+
 def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
              world_dir: Optional[Path], agent_name: str = "",
              body_role: Optional[str] = None,
@@ -1207,8 +1764,12 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
              sids: Optional[set] = None,
              edit_log: Optional[Path] = None,
              since_ts: Optional[float] = None,
-             worker_attribution: Optional[dict] = None) -> dict:
-    """Run the gate. Pure function for the decision; explicit side effect on override.
+             worker_attribution: Optional[dict] = None,
+             sid: Optional[str] = None,
+             dry_run: bool = False) -> dict:
+    """Run the gate. Pure function for the decision; explicit side effect on override
+    (the audit row), which dry_run=True leaves out: the early pass asks what the status
+    write will decide, and the status write writes the row.
 
     `worker_attribution` (g-378-18291) is the worker_unit_dirty() split a worker
     close ran under ({"own": [...], "peer": [...], "unattributed": [...]}). When
@@ -1280,15 +1841,17 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
     # Scanned only when the domain declares delivery repos; blocks REGARDLESS
     # of body role: the worker commit-not-push contract () covers the
     # framework repo's carrier-ref flow, while product repos are push+PR+merge
-    # for every role. Overridable like everything else here — a goal that
-    # legitimately closes with a PR still open passes
-    # --override-uncommitted "PR #N open", which puts the pointer on the audit
-    # ledger instead of leaving the stranding silent.
+    # for every role. Overridable like everything else here, with one exception
+    # (): a commit that names this goal, or that an earlier close left to it,
+    # is waived only by an override that says who lands it (landing_answer, below).
     scan: dict = {}
-    stranded = get_stranded_repos(_delivery_repo_roots(world_dir),
+    roots = _delivery_repo_roots(world_dir)
+    left_here = _left_here(goal_id or "", world_dir) if roots else {}
+    stranded = get_stranded_repos(roots,
                                   goal_id=goal_id or "", world_dir=world_dir,
                                   budget_s=scan_budget_s, report=scan,
-                                  sids=sids, edit_log=edit_log, since_ts=since_ts)
+                                  sids=sids, edit_log=edit_log, since_ts=since_ts,
+                                  left_here=left_here)
     stranded_blocks = any(f["dirty_tracked"] or f["stranded_commits"]
                           for f in stranded)
     for f in stranded:
@@ -1339,10 +1902,79 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                   f"({', '.join(via)}) -- squash- or rebase-merged under a new "
                   f"sha, so reporting, not blocking.", file=sys.stderr)
 
-    would_block = (bool(dirty) or delivery_blocks or stranded_blocks) \
-        and effective_override is None
+    # OVERRIDE EVIDENCE CHECK (). An override whose reason attributes
+    # a dirty path to another session, or says the unit changed no files, is
+    # tested against the path's mtime vs the closing Body's started_at and the
+    # edit records naming the path. A claim the evidence falsifies is REFUSED,
+    # with the evidence printed — the free-text reason no longer waives it.
+    override_evidence: Optional[dict] = None
+    if effective_override is not None and dirty:
+        try:
+            override_evidence = _check_override_evidence(
+                effective_override, dirty, repo_path, agent_name, sid or "")
+        except Exception as exc:  # noqa: BLE001 — the check fails open, never crashes a close
+            override_evidence = {"falsified": False, "checked": False,
+                                 "evidence": [f"check error: {exc}"]}
+        if override_evidence.get("falsified"):
+            lines = [f"uncommitted-work-gate: REFUSED: the --override-uncommitted reason for "
+                     f"{goal_id} is falsified by the evidence on this box:"]
+            lines += [f"  {e}" for e in override_evidence.get("evidence", [])]
+            lines += ["Reason given: " + effective_override.strip()[:200],
+                      "Remedy: commit the files (or revert them), or pass an override the "
+                      "evidence supports — the dirty files above changed AFTER this Body "
+                      "started and no other session's edit record names them, so they are "
+                      "this unit's work (g-378-18695)."]
+            print("\n".join(lines), file=sys.stderr)
+            try:
+                _gate_block_log(goal_id, override_evidence, effective_override)
+            except Exception:  # noqa: BLE001 — the audit row is best-effort, never the refusal
+                pass
+            return {
+                "would_block": True,
+                "dirty_framework_files": dirty,
+                "repo_path": str(repo_path),
+                "goal_id": goal_id,
+                "override_applied": None,
+                "override_refused": True,
+                "override_evidence": override_evidence,
+                "undelivered_framework_files": undelivered,
+                "delivery_would_block": delivery_blocks,
+                "body_role": role,
+                "stranded_repos": stranded,
+                "stranded_would_block": stranded_blocks,
+                "scan_incomplete": (scan if scan.get("probed", 0) < scan.get("total", 0)
+                                    else None),
+            }
+        for e in (override_evidence or {}).get("evidence", []):
+            print(f"[uncommitted-gate] NOTE override-evidence: {e}", file=sys.stderr)
 
-    if effective_override is not None and (dirty or undelivered or stranded):
+    # The commits this goal has to land and that have not landed (the census cut to
+    # stranded_attributed_commits, the dirty_tracked arm dropped), and what the override
+    # says about them. One list is both the decision and what refusal_body shows, so the
+    # two cannot disagree.
+    own_stranded = [dict(f, stranded_commits=f["stranded_attributed_commits"],
+                         dirty_tracked=[])
+                    for f in stranded if f.get("stranded_attributed_commits")]
+    answer: Optional[dict] = None
+    if own_stranded and effective_override is not None:
+        answer = landing_answer(
+            effective_override, goal_id,
+            sorted({(f["repo"], c) for f in own_stranded for c in f["stranded_commits"]}),
+            world_dir, agent_name)
+    own_stranded_blocks = bool(own_stranded) and not (answer or {}).get("ok")
+    if own_stranded_blocks and answer is not None and not dry_run:
+        _own_commit_block_log(goal_id, effective_override, answer["problem"],
+                              [f"{f['repo']}:{c}" for f in own_stranded
+                               for c in f["stranded_commits"]])
+
+    would_block = own_stranded_blocks or (
+        (bool(dirty) or delivery_blocks or stranded_blocks)
+        and effective_override is None)
+
+    # A refused close waived nothing, so it writes no row. The row is written by the
+    # retry whose override is accepted, and it says what that one waived.
+    if effective_override is not None and not own_stranded_blocks and not dry_run \
+            and (dirty or undelivered or stranded):
         if world_dir is None:
             print("[uncommitted-gate] WARN: no WORLD_DIR — skipping override log",
                   file=sys.stderr)
@@ -1358,7 +1990,18 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
                 # : name the worker attribution the close ran under,
                 # so the audit row says which files were set aside as peer or
                 # unattributed, not only what was waived.
-                attribution=worker_attribution)
+                attribution=worker_attribution,
+                # : name the override-evidence verdict so an auditor
+                # sees whether the attribution claim was checked and held.
+                override_evidence=(None if override_evidence is None else {
+                    "checked": override_evidence.get("checked", False),
+                    "falsified": False,
+                    "evidence": (override_evidence.get("evidence") or [])[:10]}),
+                own_commits=(None if answer is None else {
+                    "kind": answer["kind"], "carrier": answer["carrier"],
+                    "why": answer["why"],
+                    "commits": sorted(f"{f['repo']}:{c}" for f in own_stranded
+                                      for c in f["stranded_commits"])[:40]}))
 
     # The three pre-existing keys keep their exact names and semantics — the
     # daemon endpoints and aspirations.py read them positionally by name, and
@@ -1369,12 +2012,20 @@ def evaluate(*, goal_id: str, override: Optional[str], repo_path: Path,
         "dirty_framework_files": dirty,
         "repo_path": str(repo_path),
         "goal_id": goal_id,
-        "override_applied": effective_override,
+        "override_applied": None if own_stranded_blocks else effective_override,
+        "override_evidence": override_evidence,
         "undelivered_framework_files": undelivered,
         "delivery_would_block": delivery_blocks,
         "body_role": role,
         "stranded_repos": stranded,
         "stranded_would_block": stranded_blocks,
+        # , : the commits naming this goal that have not landed,
+        # when they refuse the close; the override that did not say who lands them (None
+        # when there was no override); and what it said.
+        "own_stranded_repos": own_stranded if own_stranded_blocks else [],
+        "override_not_accepted": effective_override if own_stranded_blocks else None,
+        "landing_answer": answer,
+        "left_here": left_here,      # {sha: the goal whose close left it to this one}
         # : None when the whole cross-repo census ran; else what the
         # budget cut off, so a verdict never reads as covering checkouts it did
         # not probe (guard-1760: report what the gate ran, never only what it
@@ -1443,10 +2094,21 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
     only after evaluate() returned would_block. A failure in here must never
     become an approval (guard-3803), so the endpoint falls back to the raw
     payload on any exception."""
-    repos = result.get("stranded_repos") or []
-    dirty = result.get("dirty_framework_files") or []
-    delivery_blocks = bool(result.get("delivery_would_block"))
-    undelivered = result.get("undelivered_framework_files") or []
+    # , : an override that did not say who lands this goal's own
+    # commits still carried everything else (dirty files, another goal's commits), so
+    # the refusal then names only those commits.
+    own_repos = result.get("own_stranded_repos") or []
+    own = {sha for f in own_repos for sha in f.get("stranded_commits") or []}
+    left_here = result.get("left_here") or {}
+    scoped = result.get("override_not_accepted") is not None
+    if scoped:
+        repos = own_repos
+        dirty, delivery_blocks, undelivered = [], False, []
+    else:
+        repos = result.get("stranded_repos") or []
+        dirty = result.get("dirty_framework_files") or []
+        delivery_blocks = bool(result.get("delivery_would_block"))
+        undelivered = result.get("undelivered_framework_files") or []
 
     holders: Dict[str, List[dict]] = {}
     for f in repos:
@@ -1463,21 +2125,30 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
             "subject": info.get("subject") or "",
             "branch": (remote or info.get("local_branches") or ["?"])[0],
             "pushed": bool(remote),
+            "names_this_goal": sha in own and sha not in left_here,
+            **({"left_to_this_goal_by": left_here[sha]} if sha in left_here else {}),
             "must_reach": fs[0].get("default_ref") or "the default branch",
         })
     tracked = {f["repo"]: f["dirty_tracked"] for f in repos if f.get("dirty_tracked")}
     local = [c for c in commits if not c["pushed"]]
     pushed = [c for c in commits if c["pushed"]]
+    mine = [c for c in commits if c["names_this_goal"] or "left_to_this_goal_by" in c]
+    pushed_other = [c for c in pushed if c not in mine]
 
     def _refs(cs):
         return ", ".join(sorted({c["must_reach"] for c in cs}))
 
     # One line per blocking KIND, and an override is offered only where the
-    # gate's design says it is legitimate (guard-5593): another goal's dirty
-    # files, or a PR deliberately left open. A local-only commit has no PR that
-    # could be open, so it gets no override line.
+    # gate's design says it is legitimate (guard-5593: the closer copies what this
+    # text offers). Landing comes first and keeping the goal open second, because
+    # both leave the work with an owner; the two override forms say who the owner is.
     blocking: dict = {}
     kinds, remedy = [], []
+    if scoped:
+        said = (result.get("landing_answer") or {}).get("problem") \
+            or "it does not say who lands them"
+        remedy.append(f"The override was not accepted for the commit(s) {goal_id} has to land: "
+                      f"{said}. It carried everything else.")
     if dirty:
         blocking["dirty_framework_files"] = dirty
         kinds.append(f"{len(dirty)} uncommitted framework file(s)")
@@ -1494,18 +2165,38 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
         kinds.append(f"{len(commits)} commit(s) not on the branch they must reach")
     if local:
         remedy.append(f"Push the branch holding each LOCAL-only commit, open its PR "
-                      f"into {_refs(local)}, merge it, then retry.")
+                      f"into {_refs(local)}, merge it, then retry. Never push a commit whose "
+                      "publication still needs someone's approval (a held draft, a write-up "
+                      "for a public repository) just to pass this check: that decision "
+                      "belongs to the goal that owns it.")
     if pushed:
         remedy.append(f"Merge the PR of each pushed commit's branch into "
                       f"{_refs(pushed)}, then retry. A branch with no PR needs one "
-                      "opened first. Only if the PR is meant to stay open: retry "
-                      "with --override-uncommitted \"PR #<n> open\" (audited).")
+                      "opened first."
+                      + (" For another goal's commit only: retry with "
+                         "--override-uncommitted \"<whose it is>\" (audited)."
+                         if pushed_other else ""))
+    if mine:
+        remedy += [
+            f"Cannot merge it now (a review, an approval, a merge turn, a date)? Then {goal_id} "
+            "is not done: "
+            f"keep it open. Release it (aspirations-release.sh {goal_id} --source <world|agent> "
+            "--reason \"<why>\" --reason-kind not-due) and defer it on what OPENS the merge, "
+            "never on the merge itself: a goal waiting for its own merge is hidden from everyone "
+            "who could do it.",
+            f"Another open goal lands it? Push the branch, write the PR and {goal_id} into that "
+            "goal's progress_note, then retry with --override-uncommitted \"carried-by: <its goal "
+            "id>\".",
+            "It will never land, or its content already reached the branch another way (a "
+            "squash this gate could not match, the same change in another pull request)? Close "
+            "its PR if one is open, then retry with --override-uncommitted "
+            "\"never-lands: <why>\"."]
     if tracked:
         blocking["dirty_tracked"] = tracked
         kinds.append(f"modified tracked files in {len(tracked)} checkout(s)")
         remedy.append("Commit and deliver the modified tracked files, or revert "
                       "them, then retry.")
-    if dirty or pushed:
+    if dirty or pushed or mine:
         remedy.append("An override needs a justification VALUE: a bare "
                       "--override-uncommitted is ignored and the close stays refused.")
 
@@ -1519,8 +2210,18 @@ def refusal_body(goal_id: str, result: dict, describe=describe_commit,
         not_blocking["unpushed_framework_files"] = len(undelivered)
     if repos:
         not_blocking["checkouts_with_findings"] = len(repos)
-    omit = {"stranded_repos"} | ({"undelivered_framework_files"}
-                                 if not delivery_blocks else set())
+    if scoped:
+        full = result.get("stranded_repos") or []
+        not_blocking["carried_by_the_override"] = {
+            "dirty_framework_files": len(result.get("dirty_framework_files") or []),
+            "other_stranded_commits": sum(
+                len(f.get("stranded_commits") or [])
+                - len(f.get("stranded_attributed_commits") or []) for f in full),
+            "dirty_tracked_files": sum(len(f.get("dirty_tracked") or [])
+                                       for f in full),
+        }
+    omit = {"stranded_repos", "own_stranded_repos"} | (
+        {"undelivered_framework_files"} if not delivery_blocks else set())
     # : a capped scan must not read as the whole census. The verdict
     # is the first thing a caller reads, so the caveat goes there.
     scan = result.get("scan_incomplete")

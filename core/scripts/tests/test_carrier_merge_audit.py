@@ -258,6 +258,162 @@ def test_aspirations_are_audited_per_goal_not_per_line():
     assert bad["lines"] == {"pre": 1, "tip": 1, "merged": 1, "base": 1}
 
 
+# --------------------------------------- mirror ledger: one check body edited ()
+MIRROR = cma.MIRROR_LEDGER
+
+
+def chk(x, k, raw):
+    """One line of the mirror ledger: no id and no goals list, and the check id `x` that every
+    line of one check shares."""
+    return {"k": k, "raw": raw, "s": 1, "x": x}
+
+
+KEEP = [chk("OK1", "check", "keep-a"), chk("OK1", "prose", "keep-b")]
+OLD_FS2 = [chk("FS2", "check", "old-a"), chk("FS2", "prose", "old-b"),
+           chk("FS2", "prose", "old-c"), chk("FS2", "prose", "old-d")]
+NEW_FS2 = [chk("FS2", "why", "new-a"), chk("FS2", "prose", "new-b"), chk("FS2", "check", "new-c")]
+
+
+def mirror_audit(pre, tip, merged, base=cma.UNKNOWN):
+    return cma.audit(pre, tip, merged, base, MIRROR)
+
+
+def test_an_in_place_rewrite_of_one_check_body_clears_and_names_the_check_and_counts():
+    """The measured shape ( occ430): the tip replaces 4 lines of check FS2 with 3 and main
+    never touched the file since the base, so every deleted line is main's untouched copy."""
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*KEEP, *NEW_FS2)
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "CLEARS", rep
+    assert rep["rewritten"] == {"FS2": [4, 3]}, rep
+    assert rep["died"] == {"main_lost": 0, "tip_deleted": 0, "tip_only": 0}, rep
+    assert (rep["invented"], rep["twins"], rep["tip_adds"]) == (0, 0, 3), rep
+    text = cma.render(rep)
+    assert text[0] == "audit %s: CLEARS" % MIRROR, text
+    assert any("rewritten check body" in ln and "FS2 -4 +3" in ln for ln in text), text
+    assert not any("NON-DISCRIMINATING" in ln for ln in text), text
+
+
+def test_the_same_edit_on_any_other_path_still_reads_as_a_loss():
+    """CONTROL (guard-1562): the reclassification covers the one ledger measured to carry a check
+    id, so identical bytes at another path keep the old reading."""
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*KEEP, *NEW_FS2)
+    rep = run_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["tip_deleted"] == 4, rep
+    assert "rewritten" not in rep, rep
+
+
+def test_without_the_base_a_rewrite_cannot_be_told_from_a_loss():
+    """CONTROL: only the base says main never touched the deleted lines."""
+    pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*KEEP, *NEW_FS2)
+    rep = mirror_audit(pre, tip, merged)
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["main_lost"] == 4, rep
+    assert "rewritten" not in rep, rep
+
+
+def test_a_check_removed_with_no_replacement_stays_not_cleared():
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*KEEP)
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["died"]["tip_deleted"] == 4 and "rewritten" not in rep, rep
+    assert len(rep["samples"]["tip_deleted"]) == 4, rep
+
+
+def test_a_replacement_the_merge_never_delivered_does_not_excuse_the_deleted_lines():
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = jl(*KEEP, *NEW_FS2)
+    merged = jl(*KEEP)
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["died"] == {"main_lost": 0, "tip_deleted": 4, "tip_only": 3}, rep
+    assert "rewritten" not in rep, rep
+
+
+def test_one_rewritten_check_does_not_excuse_a_check_the_tip_deleted():
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*NEW_FS2)
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["rewritten"] == {"FS2": [4, 3]} and rep["died"]["tip_deleted"] == 2, rep
+    text = cma.render(rep)
+    assert any("FS2 -4 +3" in ln for ln in text), text
+    assert any("NOT CLEARED because" in ln for ln in text), text
+
+
+def test_a_replaced_line_with_no_check_id_is_never_reclassified():
+    """Only a line that carries a check id can be one body of a rewritten check ():
+    replacing a header line is a deletion plus an addition and stays NOT CLEARED beside the
+    excused rewrite."""
+    old_head, new_head = {"k": "outside", "raw": "header-1"}, {"k": "outside", "raw": "header-2"}
+    base = pre = jl(old_head, *KEEP, *OLD_FS2)
+    tip = merged = jl(new_head, *KEEP, *NEW_FS2)
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED", rep
+    assert rep["rewritten"] == {"FS2": [4, 3]} and rep["died"]["tip_deleted"] == 1, rep
+    assert "header-1" in rep["samples"]["tip_deleted"][0], rep
+
+
+def test_deleting_some_lines_of_a_check_without_adding_any_stays_not_cleared():
+    """A replacement is a NEW line of the check. The lines of FS2 the tip left untouched are not one,
+    or every partial delete would read as a rewrite."""
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*KEEP, *OLD_FS2[:2])
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["tip_deleted"] == 2, rep
+    assert "rewritten" not in rep, rep
+
+
+def test_new_lines_under_another_check_id_do_not_replace_a_deleted_check():
+    """A rewrite replaces lines of the SAME check: a check removed beside a new check of another id
+    is a loss plus an addition."""
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = merged = jl(*KEEP, chk("NEW9", "check", "n-1"), chk("NEW9", "prose", "n-2"))
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "NOT CLEARED" and rep["died"]["tip_deleted"] == 4, rep
+    assert "rewritten" not in rep, rep
+
+
+def test_main_work_in_the_same_check_still_counts_beside_a_rewrite():
+    """Main appended a line to FS2 while the Body rewrote it. The rewrite is excused; losing main's
+    line is not."""
+    mine = chk("FS2", "prose", "main-added")
+    base = jl(*KEEP, *OLD_FS2)
+    pre = jl(*KEEP, *OLD_FS2, mine)
+    tip = jl(*KEEP, *NEW_FS2)
+    kept = mirror_audit(pre, tip, jl(*KEEP, *NEW_FS2, mine), base)
+    assert kept["verdict"] == "CLEARS" and kept["rewritten"] == {"FS2": [4, 3]}, kept
+    lost = mirror_audit(pre, tip, jl(*KEEP, *NEW_FS2), base)
+    assert lost["verdict"] == "NOT CLEARED" and lost["died"]["main_lost"] == 1, lost
+    assert lost["rewritten"] == {"FS2": [4, 3]}, lost
+
+
+def test_the_positive_control_still_dies_on_a_rewrite():
+    """The control (merged = pre) must keep dying on exactly the records the tip adds, or the
+    reclassification would leave the audit unable to fail."""
+    base = pre = jl(*KEEP, *OLD_FS2)
+    tip = jl(*KEEP, *NEW_FS2)
+    rep = mirror_audit(pre, tip, tip, base)
+    ctl = mirror_audit(pre, tip, pre, base)
+    assert rep["verdict"] == "CLEARS" and rep["tip_adds"] == 3, rep
+    assert ctl["verdict"] == "NOT CLEARED" and sum(ctl["died"].values()) == rep["tip_adds"], ctl
+    assert "rewritten" not in ctl, ctl
+
+
+def test_several_rewritten_checks_are_all_named_and_the_list_is_capped():
+    old = [chk("C%d" % i, "check", "old") for i in range(1, 8)]
+    new = [chk("C%d" % i, "check", "new") for i in range(1, 8)]
+    base = pre = jl(*old)
+    tip = merged = jl(*new)
+    rep = mirror_audit(pre, tip, merged, base)
+    assert rep["verdict"] == "CLEARS" and sorted(rep["rewritten"]) == ["C%d" % i for i in range(1, 8)], rep
+    line = next(ln for ln in cma.render(rep) if "rewritten check body" in ln)
+    assert "7 check(s)" in line and "C1 -1 +1" in line and "C5 -1 +1" in line, line
+    assert "C6" not in line and line.endswith("(+2 more)"), line
+
+
 # ------------------------------------------------------------ tip adds ()
 def _ctr(i, n):
     """A record carrying a usage counter, the one key a DRIFT difference may touch."""
@@ -584,6 +740,35 @@ def test_cli_json_carries_the_tip_adds_figure_the_text_prints_and_the_control_di
     assert rep["tip_adds"] == 1 == sum(control["died"].values()), (rep, control)
     assert TIP_ADDS % 1 in text.splitlines(), text
     assert "NON-DISCRIMINATING" not in text
+
+
+def test_cli_clears_an_in_place_check_rewrite_through_real_git_objects(tmp_path):
+    """The path string the consumers pass, a clean merge-tree result and the JSON the drain plan
+    reads: main appends a line while the tip rewrites check FS2."""
+    work = _init(tmp_path)
+    ctx = [chk("CTX", "prose", "ctx-%d" % i) for i in range(3)]
+    _write(work, MIRROR, _lines(*KEEP, *OLD_FS2, *ctx))
+    _commit(work, "base")
+    _git(work, "checkout", "-q", "-b", "tip")
+    _write(work, MIRROR, _lines(*KEEP, *NEW_FS2, *ctx))
+    tip = _commit(work, "tip rewrites check FS2")
+    _git(work, "checkout", "-q", "main")
+    _write(work, MIRROR, _lines(*KEEP, *OLD_FS2, *ctx, chk("MAIN", "check", "main-appended")))
+    pre = _commit(work, "main appends a check")
+    merged = _git(work, "merge-tree", pre, tip).splitlines()[0]
+
+    def run(merged_rev, *extra):
+        return _run([sys.executable, str(CLI), "--repo", str(work), "--path", MIRROR,
+                     "--pre", pre, "--tip", tip, "--merged", merged_rev, *extra])
+
+    text = run(merged).stdout
+    assert text.splitlines()[0] == "audit %s: CLEARS" % MIRROR, text
+    assert "FS2 -4 +3" in text, text
+    rep = json.loads(run(merged, "--json").stdout)
+    assert rep["verdict"] == "CLEARS" and rep["rewritten"] == {"FS2": [4, 3]}, rep
+    # CONTROL: main's own commit as the merge result never delivers the rewrite.
+    ctl = run(pre).stdout
+    assert "NOT CLEARED" in ctl.splitlines()[0] and "rewritten" not in ctl, ctl
 
 
 def test_cli_without_a_common_base_still_reports_with_an_unknown_base(tmp_path):

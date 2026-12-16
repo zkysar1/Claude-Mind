@@ -422,3 +422,62 @@ def test_wiring_future_gate_is_kept_when_the_reason_is_rewritten():
                                    "re-derived today: partner still silent", _REF)
         assert rc == 0, f"rc={rc}\nstdout={out}\nstderr={err}"
         assert _read_goal(world, "g-100-01")["deferred_until"] == "2037-06-01T00:00:00"
+
+
+# ---- : a date the reason names as its safety NET is not a not-before ----
+# A net is the latest moment a wait may last, and the stored wait enforces it itself.
+# Copied into deferred_until it became a not-before: goal-selector and
+# precondition-defer-recheck skipped the goal until then, so a wait that passed early could
+# not wake it. Measured 2026-12-14: 11 pending world goals carried deferred_until == their net.
+
+_NOW_NET = "2026-12-01T12:00:00"
+
+
+def test_a_net_date_is_not_a_not_before():
+    for text in ("precondition_unmet: waits on the PR 123 merge; net 2026-12-20T17:40Z",
+                 "precondition_unmet: stored wait pc-1, safety net 2026-12-22T12:00:00",
+                 "precondition_unmet: fix commit on origin/main (net 2026-12-16)",
+                 "precondition_unmet: wait re-keyed to a 2026-12-18 net",
+                 "precondition_unmet: waits on the reply; Net: 2026-12-20",
+                 "precondition_unmet: waits on the reply; safety net Dec 20, 2026"):
+        r = run_extractor(text, now=_NOW_NET)
+        assert r["matched"] is False, (text, r)
+
+
+def test_a_real_not_before_still_pairs_beside_a_net():
+    r = run_extractor("precondition_unmet: re-census at/after 2026-12-15T06:00Z; "
+                      "net 2026-12-20T17:40Z", now=_NOW_NET)
+    assert (r["matched"], r["deferred_until"]) == (True, "2026-12-15T06:00:00"), r
+    # a parenthesised net after a date leaves that date alone
+    r = run_extractor("re-probe at 2026-12-15T06:00Z (net 2026-12-16)", now=_NOW_NET)
+    assert (r["matched"], r["deferred_until"]) == (True, "2026-12-15T06:00:00"), r
+
+
+def test_net_must_be_the_whole_word():
+    for text in ("network cutover after 2026-12-20", "subnet 2026-12-20 opens",
+                 "2026-12-20 network window"):
+        r = run_extractor(text, now=_NOW_NET)
+        assert (r["matched"], r["deferred_until"]) == (True, "2026-12-20T00:00:00"), (text, r)
+
+
+def test_regate_derives_no_gate_from_a_net():
+    from datetime import datetime
+    sys.path.insert(0, str(CORE_SCRIPTS))
+    from gates.defer_date import regate
+    now = datetime(2026, 12, 1, 12, 0, 0)
+    text = "precondition_unmet: waits on the PR 123 merge; net 2026-12-20T17:40Z"
+    assert regate(None, text, now)["action"] == "none"
+    # a lapsed gate under a net-only reason is cleared, never replaced by the net
+    r = regate("2026-11-20T00:00:00", text, now)
+    assert (r["action"], r["deferred_until"]) == ("clear", None)
+
+
+def test_wiring_a_net_in_a_precondition_defer_sets_no_gate():
+    with tempfile.TemporaryDirectory() as tmpd:
+        world = _make_test_aspirations(Path(tmpd))
+        reason = "precondition_unmet: partner agent has not responded; net 2037-03-01T17:40Z"
+        rc, out, err = _run_update(world, "g-100-01", "defer_reason", reason, _REF)
+        assert rc == 0, f"rc={rc}\nstdout={out}\nstderr={err}"
+        g = _read_goal(world, "g-100-01")
+        assert g["defer_reason"] == reason
+        assert g["deferred_until"] is None

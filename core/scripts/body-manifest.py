@@ -692,18 +692,38 @@ def _push_carrier(carrier: Path) -> bool:
     box stays up), never to a failed close. Broad `Exception` matches
     `push_staged_files`, whose contract is the same -- transport must never
     raise into a caller that is closing.
+
+    THE BACKEND WRITE IS CLAIM-FENCED, AND A WORKER BOX HOLDS NO CLAIM
+    (g-378-18648). The carrier sits in the agent dir, so on every box that does
+    not hold the agent's runner claim the write is refused `no_claim`, and a
+    worker close never delivered its carrier. Measured 2026-12-14 on box B by
+    backend-cat.sh head: LOCAL-AHEAD, the store still `active` (stamped 11:15:56)
+    beside the local `closed-pending-merge` (11:16:06), while the same close's
+    staged WM, a world path, landed and the stop-hook logged `result=marked`.
+    So a refused write falls through to `carrier_push_retry.publish_via_daemon`,
+    the daemon route heartbeat-tick.sh publishes this carrier by on every tick
+    (g-375-40). That function holds the endpoint contract and how its reply is
+    read, so the retry lane reads delivery the same way.
     """
     try:
         from storage_backend import get_backend
         get_backend().write_bytes(carrier, carrier.read_bytes())
         return True
     except Exception as exc:  # noqa: BLE001 — transport must never raise here
-        print(f"body-manifest: carrier push FAILED for {carrier} "
-              f"({type(exc).__name__}: {exc}) — body_state mirrored LOCALLY "
-              "only; peers will keep reading this Body's previous state until "
-              "the periodic sync runs, and never if this box goes quiet first",
-              file=sys.stderr)
-        return False
+        refused = f"{type(exc).__name__}: {exc}"
+    try:
+        from carrier_push_retry import publish_via_daemon  # noqa: PLC0415
+        delivered, why = publish_via_daemon(carrier)
+        if delivered:
+            return True
+    except Exception as exc:  # noqa: BLE001 — transport must never raise here
+        why = f"{type(exc).__name__}: {exc}"
+    print(f"body-manifest: carrier push FAILED for {carrier} "
+          f"(backend: {refused}; daemon: {why}) — body_state mirrored LOCALLY "
+          "only; peers will keep reading this Body's previous state until "
+          "the periodic sync runs, and never if this box goes quiet first",
+          file=sys.stderr)
+    return False
 
 
 def _mirror_state_to_carrier(sid: str, agent: str, new_state: str,
@@ -943,6 +963,74 @@ def supply_gap_check(sid: str, agent: str, decline_args=(),
         if below:
             summary += f"; {below} pinned-lane row(s) below the cut"
     return refusals, summary, pace_yielded
+
+
+#: The supply-gap park's own board post (). Candidate grooming's supply class cites a
+#: worker park post by its message id (groom.py check_necessity), so a park with no post is
+#: invisible to it. The model used to write this post from the convention, and on 2026-12-14 a
+#: worker parked at 11:09Z with none, so the first park now writes it.
+PARK_POST_TAGS = "supply-gap,body-parked"
+PARK_POST_TIMEOUT_SECONDS = 60
+_PARK_POST_MAX_REASONS = 6
+_PARK_POST_IDS_PER_REASON = 3
+_PARK_POST_REASON_CHARS = 160
+
+
+def supply_park_post_text(sid: str, summary: str, decline_args=()) -> str:
+    """The supply-gap park's post: the reason, the census line, and one count per distinct
+    decline reason, so a reader sees at once when one pasted reason covers every row."""
+    declines = {}
+    for arg in decline_args or ():
+        goal_id, _, reason = str(arg).partition("=")
+        declines[goal_id.strip()] = reason   # last wins, as in supply_gap_check
+    groups = {}
+    for goal_id, reason in declines.items():
+        # One line, and no @ token: board-post.sh has hung on one (rb-2590).
+        reason = " ".join(reason.split()).replace("@", "(at)")
+        if len(reason) > _PARK_POST_REASON_CHARS:
+            reason = reason[:_PARK_POST_REASON_CHARS - 3] + "..."
+        groups.setdefault(reason, []).append(goal_id)
+    text = (f"SELECT returned no eligible goal; this Body (sid {sid[:8]}) PARKED awaiting supply "
+            f"(re-poll on the park orbit). {summary}.")
+    if groups:
+        ranked = sorted(groups.items(), key=lambda kv: -len(kv[1]))   # ties keep first-seen order
+        parts = []
+        for reason, ids in ranked[:_PARK_POST_MAX_REASONS]:
+            more = len(ids) - _PARK_POST_IDS_PER_REASON
+            shown = ", ".join(ids[:_PARK_POST_IDS_PER_REASON]) + (f", +{more} more" if more > 0 else "")
+            parts.append(f'{len(ids)} x "{reason}" ({shown})')
+        rest = ranked[_PARK_POST_MAX_REASONS:]
+        if rest:
+            parts.append(f"+{len(rest)} more reason(s) over {sum(len(i) for _, i in rest)} row(s)")
+        text += f" Declines by reason ({len(groups)} distinct): " + "; ".join(parts) + "."
+    return text
+
+
+def _post_park_finding(agent: str, text: str) -> tuple:
+    """(posted, message id or why not) for the supply-gap park's coordination post.
+
+    Fail-open by contract: the park is written before this runs, so a failure is returned for
+    the caller to print, never raised. MIND_AGENT is set from --agent, not inherited: the
+    hook-injected binding may not reach a child process (guard-1322), and board-post.sh takes
+    the author and its paths from it. Under pytest it posts nothing, since a test reaching the
+    real script would write to the live coordination channel (guard-708); tests stub it.
+    """
+    import subprocess
+    from _runtime_bash import bash_cmd  # guard-580/581: never a bare "bash" argv[0]
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False, "not posted under pytest"
+    try:
+        proc = subprocess.run(
+            bash_cmd(str(SCRIPT_DIR / "board-post.sh"), "--channel", "coordination",
+                     "--type", "finding", "--tags", PARK_POST_TAGS),
+            input=text, capture_output=True, text=True, timeout=PARK_POST_TIMEOUT_SECONDS,
+            env=dict(os.environ, MIND_AGENT=agent))
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, f"board-post.sh {type(e).__name__}"
+    lines = (proc.stdout or "").strip().splitlines()
+    if proc.returncode != 0 or not lines:
+        return False, f"board-post.sh rc={proc.returncode}: {(proc.stderr or '').strip()[:200]}"
+    return True, lines[-1].strip()
 
 
 def resume_body(sid: str, agent: str, project_root: Path | None = None) -> str:
@@ -2140,6 +2228,22 @@ def main(argv=None):
                     print(waiter_line)
             if summary:
                 print(summary)
+            # : a first supply-gap park writes its own board post. Fail-open: the
+            # park above is the verdict, and nothing here changes it or the exit code.
+            if args.supply_gap and result == "parked":
+                text = None
+                try:
+                    text = supply_park_post_text(args.sid, summary, args.decline)
+                    posted, detail = _post_park_finding(args.agent, text)
+                except Exception as e:  # noqa: BLE001 -- the verdict must stand
+                    posted, detail = False, f"{type(e).__name__}: {e}"
+                if posted:
+                    print(f"park-post: {detail}")
+                else:
+                    print(f"park-post: FAILED ({detail}); post the next line once by hand: "
+                          f"board-post.sh --channel coordination --type finding --tags {PARK_POST_TAGS}")
+                    if text:
+                        print(text)
         elif args.cmd == "resume":
             print(resume_body(args.sid, args.agent))
         elif args.cmd == "park-expired":

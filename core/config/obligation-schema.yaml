@@ -154,6 +154,9 @@ abbreviation_audit:
     - phase_name_from_obligations_above
     - one_of_the_abbreviated_allowed_when_conditions
   false_claim_threshold: 3
+  # : the threshold counts false rows stamped within this many days. An
+  # unwindowed cumulative count could never clear once a validator miss was fixed.
+  false_claim_window_days: 30
   false_claim_response: >
     Auto-file a single `Investigate: false-abbreviation-claims` goal
     (HIGH, category framework-maintenance) per session. Reset the counter

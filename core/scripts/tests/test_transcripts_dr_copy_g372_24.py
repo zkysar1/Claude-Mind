@@ -285,7 +285,7 @@ def test_a_transcript_store_of_its_own_is_the_copy_source(dr, monkeypatch):
     import cold_snapshot
     monkeypatch.setattr(cold_snapshot, "resolve_cold_target", lambda _e: dict(_PINNED))
     _pin_live(monkeypatch, _TX)
-    monkeypatch.setattr(dr, "_resolve_prefix", lambda: "ayoai-mind/transcripts/")
+    monkeypatch.setattr(dr, "_resolve_prefix", lambda: "example-mind/transcripts/")
     seen = {}
 
     def _fake_run(argv, **_kw):

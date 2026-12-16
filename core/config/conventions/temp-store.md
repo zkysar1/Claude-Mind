@@ -160,7 +160,7 @@ agent on the machine, on every housekeeping tick (bound to an agent or not), onc
 2026-12-12: "there should be no scratch files left behind (not swept)" (g-115-13702 built
 the lane). It covers `temp/scratch/` and drains the two
 retired homes. Each top-level entry gets one verdict (the sweep's header lists
-them all): kept while its newest mtime-or-ctime is within 7 days or a running
+them all): kept while its newest mtime-or-ctime is within 14 days or a running
 process holds it; ARCHIVED first when a durable store names it, it holds a git
 checkout with uncommitted or unpushed work, or the citation scan could not be
 verified; otherwise removed. Nothing is removed in place: `--apply` moves each
@@ -175,14 +175,38 @@ gated by `housekeeping_tick.shadow`, which ships true on every box: gated by it,
 never applied on 27 of the 32 machines probed on 2026-12-12, and a laptop worker box held 287
 entries, 16.2 GB, none removed (rb-101777@ayoai-mind).
 
+**A read counts as use, and a pin keeps (g-378-18312).** The idle clock is the newest
+mtime-or-ctime, which reading a file never moves (access time cannot stand in for it:
+83% of reused and 78% of never-reused idle files showed access time inside 7 days,
+g-378-18076). So the PostToolUse hook `core/scripts/scratch-reuse-touch.py`, registered in
+`core/config/hook-registry.json` (the dispatcher gives every harness that runs this
+repo's hooks the same list), touches the top-level entry when a tool call reads or runs
+it. It reads the path written in the call, with `$MIND_SID` and `$MIND_AGENT` taken as
+the session's own; a read through any other shell variable, or of a path a script builds,
+is invisible to it, and so is a read through a helper that makes no tool call of its own (a
+REPL's file reader) or of a path spelled with backslashes; a listing, a write or a copy into
+an entry does not count as use. That is why the window is 14 days and not the 7 it was. To keep an
+entry past any window, create an empty file named `.pin-<name>` beside it (`touch
+.pin-notes.md` pins `notes.md` in the same folder): the sweep keeps the entry and the
+marker, shows them as `keep-pinned`, and lets go when the marker is removed. A pin is the
+one standing exemption from "no scratch files left behind", so it stays visible in the
+sweep's totals.
+
 Four things keep it from stalling or hiding:
 
 - **The archive is box-local and expires.** An archive is deleted after 30 days and is
   not in `temp/`: it never syncs and `/drain-temp` never reviews it, so a cited entry's
   only other copy is on the machine itself (guard-8018@ayoai-mind). Archives that older code wrote
-  to `temp/scratch-archive-<run>/` (synced) stay where they are: nothing retires them
-  automatically, because a delete of a synced temp file can come back from a peer's
-  stale copy (guard-7748@ayoai-mind). g-378-18201 owns them.
+  to `temp/scratch-archive-<run>/` are retired by housekeeping lane X once they pass
+  `scratch_archive_retire_age_days` (30): each folder moves to
+  `core/logs/scratch-graveyard/scratch-retire-<agent>-<stamp>/` behind a `RECEIPT.md`
+  outside `temp/` (g-378-18297). This file once called them synced and so unsafe to
+  delete (guard-7748@ayoai-mind); a listing of the shared store's `agents/<agent>/temp/`
+  prefix for five agents on 2026-12-14 held no `scratch-archive-*` key, so the folders sit
+  on the box that wrote them. Why the store holds none was not established. A tomb stays
+  until `scratch_retire_tomb_keep_days` (housekeeping config, default 0, off) is set: the
+  lane S sweep then deletes it that many days after the stamp in its name. Arm it only
+  after a restore from a real tomb has been verified (guard-1301@ayoai-mind).
 - **No entry stays for good because of its size.** An entry the archive cannot take
   (bigger than one run's 2 GiB cap, or an archive home that is unusable) is moved aside
   whole into a `scratch-hold-<agent>-<run>` graveyard run, kept 30 days. The dry runs

@@ -136,6 +136,8 @@ def _stage(tmp_path: Path) -> Path:
         (core / name).write_text((SCRIPTS / name).read_text(encoding="utf-8"), encoding="utf-8")
     (core / "_paths.sh").write_text(STUB_PATHS, encoding="utf-8")
     (core / "_platform.sh").write_text("", encoding="utf-8")
+    # The close tail stamps the Body's progress through python: another collaborator, so a stub.
+    (core / "body_progress.py").write_text("", encoding="utf-8")
     (core / "aspirations-query.sh").write_text(STUB_QUERY, encoding="utf-8")
     for name in STUBBED:
         (core / name).write_text(STUB_OK, encoding="utf-8")
@@ -165,6 +167,9 @@ def _close(running_daemon, tmp_path: Path):
         "QGID": CLOSED,
         "RT_PORT_FILE": str(lifecycle.port_file(project_root)),
         "STORAGE_BACKEND": "local",
+        # A real close gets this from _platform.sh, which is stubbed here. Without it a Windows
+        # python writes cp1252 and cannot print the advisory's marker (rb-100144).
+        "PYTHONIOENCODING": "utf-8",
     }
     proc = subprocess.run(
         [BASH, script.as_posix(), "--phase", "verify", "--goal", CLOSED,

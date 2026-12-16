@@ -67,92 +67,9 @@ Write each. Report count per store in the final summary.
 
 ### Phase 1b: Insight Curation (closes the `/prime` surface from Part B)
 
-`capture-insights.py` writes to `agents/<agent>/insights.jsonl` during sparks and
-execution reflections. `/prime` Phase 4 surfaces the top 5 unprocessed
-entries with a curation-debt suffix at ≥50. This step is the curation side
-of that pipeline: the felt-sense sweep reads the backlog, distills the
-keepers into the durable stores (tree / reasoning bank / guardrails /
-experience), and marks the queue processed so the `/prime` surface
-recovers a clean baseline.
+`Bash: insights-read.sh --count`. On `0`, report `insights=examined=0/0 curated=0 dropped=0 cleared_queue=0` and SKIP. The queue fills only when a session emits `✶ Insight` blocks: `capture-insights.py`, called from the Stop hook, extracts them from the last assistant message. A deployment whose output style does not emit them never fills the queue.
 
-```
-Bash: insights-read.sh --count        # debt signal for the report
-Bash: insights-read.sh                # JSON array of unprocessed entries
-
-IF unprocessed_count == 0:
-    insights_curated = 0
-    SKIP — nothing to do.
-
-# Examine up to 30 most recent unprocessed entries. Bound to cap per-sweep
-# context cost at ~12KB (30 × ~400 char snippets). Older entries get
-# cleared in the bulk mark-processed below without per-item review —
-# acceptable tradeoff because an insight that survived uncurated across a
-# prior 75-goal cadence is lower-signal by construction.
-#
-# insights-read.sh returns entries in FILE ORDER (append order, oldest
-# first) — the LLM MUST sort by timestamp desc before slicing to 30, else
-# the curation pass reviews the OLDEST (weakest) entries.
-window = sort entries by timestamp desc, take first 30
-
-insights_curated = {tree: 0, reasoning_bank: 0, guardrails: 0, experience: 0, dropped: 0}
-
-FOR each entry in window:
-    content = entry.content.strip()
-
-    # LLM classifies content into one of five routes per
-    # core/config/conventions/learning-routing.md. This is a judgment, not
-    # a function call — the LLM reads the entry and picks the best-fit
-    # store. When in doubt, drop (user rule: fail-open, don't protect).
-    #   - tree           : domain fact / architectural observation
-    #   - reasoning_bank : recurring ABC chain / lesson / meta-pattern
-    #   - guardrails     : rule with trigger-condition that catches drift
-    #   - experience     : rich execution trace with full context
-    #   - drop           : already captured elsewhere / too thin / stale
-
-    route = LLM judgment on content against routing table above
-
-    IF route == "tree":
-        # /tree add signature: <parent> <key> <summary>. The entry's content
-        # becomes the node body (written by /tree add after shell form).
-        # Parent = best-fit tree category per the existing _tree.yaml;
-        # key = kebab-case slug derived from the insight's core claim;
-        # summary = one-line distillation of the entry.
-        /tree add {parent} {key} {summary}
-        insights_curated.tree += 1
-    ELIF route == "reasoning_bank":
-        Bash: reasoning-bank-add.sh with summary + ABC-chain derived from entry.
-              applies_to: <any|framework|domain|specific>  # REQUIRED. Felt-sense
-                # findings about Self/role tend to be framework (multi-agent
-                # protocols, tree stewardship) or any (cross-cutting principles
-                # like "don't pattern-match — reason"); domain-tied findings
-                # (this agent's deployment specifics) → domain; one-off
-                # impressions → specific.
-        insights_curated.reasoning_bank += 1
-    ELIF route == "guardrails":
-        Bash: guardrails-add.sh with rule + trigger_condition derived from entry
-        insights_curated.guardrails += 1
-    ELIF route == "experience":
-        Bash: experience-add.sh with trace fields derived from entry
-        insights_curated.experience += 1
-    ELSE:  # drop
-        insights_curated.dropped += 1
-
-# Bulk clear: marks ALL unprocessed as processed (window AND older
-# unreviewed). Semantics of processed=true: "examined OR decided
-# not-worth-examining this sweep." An insight still lives in insights.jsonl
-# forever — the flag only controls whether /prime surfaces it next boot.
-#
-# Why bulk instead of per-id: insights-read.sh has no --mark-ids API
-# (intentional — the queue is a backlog, not a selection). Older
-# unreviewed entries that miss the 30-item window get cleared too. This
-# is acceptable because (a) prior /prime cycles already surfaced them as
-# curation debt and nothing actionable emerged, (b) the jsonl file retains
-# them, readable via `insights-read.sh --all` if retrospectively needed.
-Bash: insights-read.sh --mark-processed
-
-# For the Phase 8 report line:
-# insights=examined={len(window)}/{unprocessed_count} curated={tree+rb+guards+exp} dropped={dropped} cleared_queue={unprocessed_count}
-```
+On a nonzero count: `Bash: insights-read.sh` (a JSON array in FILE order, so sort by timestamp desc yourself), take the newest 30, and route each by `core/config/conventions/learning-routing.md` § "Phase 1b Classification — Worked Examples" (tree / reasoning_bank / guardrails / experience / drop; in doubt, drop), writing through the store's own script (`/tree add`, `reasoning-bank-add.sh` with `applies_to`, `guardrails-add.sh`, `experience-add.sh`). Then `Bash: insights-read.sh --mark-processed`: it marks EVERY entry processed, including entries beyond the 30 (cleared unreviewed) and any appended since your read, so compare `--count` before and after. Report line: `insights=examined={len(window)}/{unprocessed_count} curated={tree+rb+guards+exp} dropped={dropped} cleared_queue={unprocessed_count}`.
 
 ## Phase 2: Out-of-Cycle Completions
 
@@ -402,6 +319,15 @@ FOR each goal in the in-progress / pending-with-agent-participants query:
                                   than a fifth reason, because that is what it
                                   is; the mandated tally line stays four-wide.
 
+    # An ABSENT or unparseable last_modified HOLDS the row too (g-391-201 carried none on 2026-12-15): the sweep keeps
+    # such a row ("cannot age", stranded-claim-sweep.py lines 3515-3523), and the clause below reads false on a null.
+    IF goal.origin_signal starts with "chat-goal:" AND (goal.last_modified is absent, unparseable, or under 24 h old):
+        skipped_partner += 1;  SKIP — an interactive seat's live work. It carries no claim,
+                               so the claim tests cannot see it; stranded-claim-sweep.py
+                               holds it 24 h from last_modified (INTERACTIVE_HOLD_MINUTES,
+                               rb-102703@ayoai-mind). Counted as partner, so the
+                               four-wide tally still sums to n.
+
     IF (claimed_by is null) OR (claimed_by == "$MIND_AGENT" AND claimed_by_sid == "$MIND_SID"):
         # Safe to consider for out-of-cycle close. Verify the goal is
         # actually done (verification.outcomes satisfied) before marking.
@@ -487,7 +413,8 @@ So before (or alongside) the canonical re-probe, read the standing-grant table
 and check whether any grant has retired this blocker's stated reason:
 
 ```
-Bash: bash core/scripts/world-cat.sh conventions/capability-routing.md
+Bash: bash core/scripts/world-cat.sh conventions/capability-routing.md | grep -n -i -E '<two or three distinctive words of each blocker reason>' | cut -c1-700; echo "bytes-read: $(bash core/scripts/world-cat.sh conventions/capability-routing.md | wc -c)"
+# Filter inside the pipe: the file is 280 KB. Zero hits with bytes-read > 0 is ONE signal: repeat with a second keyword set before concluding no grant applies.
 ```
 
 Look for a grant whose scope names the blocker's condition. Grants sometimes say
@@ -532,10 +459,11 @@ reason the Origin note below gives:
    requires: `N candidates — M mutated, F skipped (foreign sid), A skipped
    (absent sid), P skipped (partner)`. A silent gate and an idle gate are
    indistinguishable.
-5. Additionally check `participants` — a goal routed to a single named partner
-   (e.g. `participants: ['foxtrot']`) is that partner's work whether or not it
-   is currently claimed, and unblocking it hands them a pending goal they did
-   not re-open. Same g-115-683 race class.
+5. Additionally check `intended_agent` — a goal routed to one named partner
+   (e.g. `intended_agent: foxtrot`; `either` is a pool, not a partner) is that
+   partner's work whether or not it is currently claimed, and unblocking it
+   hands them a pending goal they did not re-open. Same g-115-683 race class.
+   Count it as `skipped (partner)`.
 
 The query feeding this phase MUST pass `--full`; the six-key default omits both
 `claimed_by` and `claimed_by_sid`, which inverts every clause above to "null →

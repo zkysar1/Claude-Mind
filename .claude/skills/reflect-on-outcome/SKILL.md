@@ -1155,8 +1155,6 @@ For each reasoning bank entry (rb-NNN) or guardrail (guard-NNN) that was loaded:
   If context_quality.least_valuable_source references this item's layer:id:
     bash core/scripts/reasoning-bank-increment.sh {id} utilization.times_noise    # or guardrails-increment.sh for guard-NNN
 
-  The increment scripts automatically recalculate utilization_score.
-
   Read back updated record to check retirement candidacy:
   If utilization_score < 0.20 AND retrieval_count >= 5:
     Log: "LOW UTILIZATION: {entry_id} — score {utilization_score} after {retrieval_count} retrievals — candidate for retirement"
@@ -1178,6 +1176,7 @@ else:
     s['times_noise']  = s.get('times_noise', 0) + 1
 print(json.dumps(s))")
     MIND_AGENT={owner} bash core/scripts/experience-update-field.sh {exp-id} retrieval_stats "$updated"
+    # no_claim: advisory; log "not delivered", go on (rb-101613)
 ```
 
 ## Step 8: Spark Check
@@ -1493,9 +1492,10 @@ inline when possible, flag for investigation when not.
 
 ```
 IF "surprise" in signals OR "mistake" in signals:
-    # Load the tree node for this goal's category
-    node=$(bash core/scripts/tree-find-node.sh --text "{goal.category}" --leaf-only --top 1)
-    IF node found:
+    # The node registered for this goal's category (none: skip; never text-match the label)
+    found=$(bash core/scripts/category-resolve.sh --label "{goal.category}")
+    IF found.answer == "node":
+        node = {key: found.tree_node, file: found.file}
         Read node.file
 
         # Compare execution outcome against node's "Key Insights" section

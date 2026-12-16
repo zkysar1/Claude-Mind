@@ -194,20 +194,20 @@ with open(os.environ["WORLD_DIR"] + "/curation-log.jsonl", "a") as f:
 '
 ```
 
-Pattern follows guard-165 (env-var injection, single-quoted python source):
-- `WORLD_DIR="$WORLD_DIR"` re-exports the shell variable for THIS invocation
-  only. `_paths.sh` deliberately doesn't export it; the prefix is the
-  per-call bridge. Without this prefix `os.environ["WORLD_DIR"]` raises
-  KeyError because shell vars from `source` are NOT inherited by children.
-- `python3 -c '...'` uses single-quotes so bash does no expansion inside
-  the python source. Don't interpolate `$WORLD_DIR` into the python text
-  directly — paths can contain quotes/backslashes that break the parse,
-  and the env-var path stays robust as the value's character set widens.
-- `MIND_AGENT` is auto-injected by the PreToolUse[Bash] hook, so it does
-  NOT need a prefix.
+Pattern follows guard-165 (env-var injection, single-quoted python source): the
+`WORLD_DIR="$WORLD_DIR"` prefix is required because `_paths.sh` does not export
+it. `MIND_AGENT` is injected by the PreToolUse[Bash] hook and needs no prefix.
 
 If `world/curation-log.jsonl` doesn't exist, the open-with-append creates it.
 The file is append-only audit trail — never edit existing entries.
+
+`world/curation-log.jsonl` is MACHINE-LOCAL (per box): `_is_machine_local` in
+`core/scripts/owncloud_sync.py` matches it through the world-root `*-log.jsonl`
+rule, so the sync neither pushes nor pulls it. `backend-cat.sh head` therefore
+reports `[DRIFT — local mirror differs from store]` for it permanently (the
+remote copy is a frozen leftover): expected, not a fault, nothing to reconcile.
+A box's log never shows a peer's sweep; the fleet-visible record is the
+`progress_note` on g-115-348.
 
 ### Phase 5 — Journal entry
 

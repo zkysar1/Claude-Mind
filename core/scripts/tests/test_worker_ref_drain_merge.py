@@ -326,6 +326,28 @@ def test_help_names_the_mode():
     assert r.returncode == 0 and "--drain --merge --plan <file>" in r.stdout
 
 
+def test_the_drain_merge_pins_every_cleared_row_to_its_audited_tip(fx):
+    """ slice 2 / outcome 2: --drain --merge --plan passes --tip to the inner --merge for
+    every cleared row, so the merge lands exactly the audited tip even if the ref moves between the
+    assertion and the merge. The single-ref route logs 'merging <ref> at the audited tip <sha>' only
+    when --tip is set (worker-ref-consume.sh merge_label); that line rides the drain's stdout, so its
+    presence per cleared row is the pass-through's signature. Mutation control: drop --tip from the
+    inner call and the string disappears."""
+    ta, tb, path, saved = _two_tips(fx)
+    r = fx.merge(path)
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    # each cleared tip's audited sha is named in its pinned merge line; the label rides the
+    # drain's stdout for both the 'merging' and the 'merged' line, so assert the pinned form
+    # per row rather than a total count. Mutation control: drop --tip from the inner call and
+    # every "at the audited tip" line collapses to the bare ref and these assertions fail.
+    assert "merging %s at the audited tip %s" % (REF_A, ta[:12]) in out, out
+    assert "merged %s at the audited tip %s" % (REF_A, ta[:12]) in out, out
+    assert "merging %s at the audited tip %s" % (REF_B, tb[:12]) in out, out
+    assert "merged %s at the audited tip %s" % (REF_B, tb[:12]) in out, out
+    assert out.count("at the audited tip") >= 4, out
+
+
 # ------------------------------------------------------------------ merge_rows
 
 def _doc(merge=(), refused=(), **kw):

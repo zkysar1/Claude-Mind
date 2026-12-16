@@ -57,7 +57,10 @@ def _same_session(a, b):
 def _run(agent, env_cmd, script, *args):
     override = os.environ.get(env_cmd)
     if override:
-        out = subprocess.run(override, shell=True, capture_output=True, text=True, timeout=READ_TIMEOUT_S)
+        # Route through the resolved bash (guard-580): on Windows shell=True is cmd.exe,
+        # where ';' does not chain commands. [BASH, "-c", cmd] works on both platforms.
+        from _runtime_bash import BASH
+        out = subprocess.run([BASH, "-c", override], capture_output=True, text=True, timeout=READ_TIMEOUT_S)
     else:
         from _runtime_bash import bash_cmd  # never a bare "bash" argv (guard-580)
         out = subprocess.run(bash_cmd(SCRIPT_DIR / script, *args), capture_output=True, text=True,

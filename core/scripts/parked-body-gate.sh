@@ -4,6 +4,8 @@
 # bash-builtin only, fail-open. mtime of core/logs/hook-fires/parked-body-gate
 # = last fire of this hook.
 { _HF_DIR="${BASH_SOURCE[0]%/*}/../.." ; mkdir -p "$_HF_DIR/core/logs/hook-fires" 2>/dev/null && : > "$_HF_DIR/core/logs/hook-fires/parked-body-gate" 2>/dev/null ; unset _HF_DIR ; } 2>/dev/null || true
+# Launch ledger (): the UserPromptSubmit firing is the `stamp` call. A bare call is a dispatcher child, which the dispatcher's ledger counts.
+{ [[ ${1-} == stamp ]] && source "${BASH_SOURCE[0]%/*}/_hook_launch_count.sh" && hook_launch_count UserPromptSubmit parked-body-gate; } 2>/dev/null || true
 
 # PreToolUse[Bash|Write|Edit|MultiEdit] hook (no argument) and UserPromptSubmit
 # hook (argument `stamp`) — a PARKED worker Body does no work until its park
@@ -59,6 +61,7 @@ _pbg_unparked() {
     [ "$_n" -eq 0 ] && return 0      # no Body manifest for this session: not a parked Body
     while IFS= read -r _line || [ -n "$_line" ]; do
         (( ++_i > 64 )) && return 1
+        _line=${_line%$'\r'}    # CRLF line ends (a manifest written on Windows) read the same as LF
         case $_line in
             body_state:*) _ns=$((_ns + 1)); _st=$_line ;;
         esac

@@ -141,6 +141,27 @@ def test_harm_per_iteration(tmp_path):
     assert out["agents"]["delta"]["harm_per_iteration"] == 2.0
 
 
+def test_dup_overrides_read_from_day_segments(tmp_path):
+    """: the dup-override ledger is a frozen legacy file PLUS telemetry/
+    day segments. A reader that opened only the legacy name would report the window
+    short and call it whole, so rows in BOTH count and a stem-sharing sibling that
+    is not a segment does not."""
+    world, meta = _seed(
+        tmp_path,
+        snaps=[_snap("delta", IN_WINDOW, 0.7), _snap("alpha", IN_WINDOW, 0.9)],
+        dups=[{"timestamp": IN_WINDOW, "agent": "delta", "title": "legacy"}],
+    )
+    tel = world / "telemetry"
+    _write_jsonl(tel / "goal-duplication-overrides-2026-06-13.jsonl", [
+        {"timestamp": IN_WINDOW_2, "agent": "delta", "title": "segment-1"},
+        {"timestamp": IN_WINDOW_2, "agent": "alpha", "title": "segment-2"}])
+    _write_jsonl(tel / "goal-duplication-overrides-archive.jsonl", [
+        {"timestamp": IN_WINDOW_2, "agent": "delta", "title": "not-a-segment"}])
+    out = _run(world, meta)
+    assert out["agents"]["delta"]["harm"]["dup_override_count"] == 2   # legacy + segment
+    assert out["agents"]["alpha"]["harm"]["dup_override_count"] == 1   # segment only
+
+
 def test_agent_filter(tmp_path):
     world, meta = _seed(tmp_path, snaps=[
         _snap("delta", IN_WINDOW, 0.7), _snap("alpha", IN_WINDOW, 0.9)])

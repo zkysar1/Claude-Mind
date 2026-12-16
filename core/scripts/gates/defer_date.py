@@ -138,6 +138,30 @@ def _is_due_context(text: str, start: int, end: int) -> bool:
     return bool(_DUE_BEFORE.search(before) or _DUE_AFTER.match(after))
 
 
+# ---- Safety-net disambiguation () -----------------------------
+#
+# A precondition_unmet defer names its safety NET: the latest moment the wait may
+# last ("net 2026-12-20T17:40Z", "safety net 2026-12-22", "a 2026-12-18 net"). The
+# stored wait enforces the net itself. Copied into deferred_until it became a
+# NOT-BEFORE: goal-selector and precondition-defer-recheck skip a goal while
+# deferred_until is in the future, so a wait that passed early could not wake it
+# (measured 2026-11-29 on four goals, 2026-12-14 on eleven).
+#
+# Only a date the text NAMES as the net is skipped: the word "net" just before it
+# (optional colon) or just after it, with only whitespace between. Every other date
+# in the reason ("re-census at/after X", "until X") still pairs, so a measured time
+# window keeps its gate. "network", "subnet" and "X (net Y)" leave X alone.
+_NET_BEFORE = re.compile(r"(?<![A-Za-z0-9])net:?\s+$", re.IGNORECASE)
+_NET_AFTER = re.compile(r"^\s+(?:safety\s+)?net\b", re.IGNORECASE)
+
+
+def _is_net_context(text: str, start: int, end: int) -> bool:
+    """True if the date at text[start:end] is named as a safety net ("net X",
+    "X net"): an upper bound on a wait, never a not-before. See g-378-17293."""
+    return bool(_NET_BEFORE.search(text[max(0, start - 30):start])
+                or _NET_AFTER.match(text[end:end + 15]))
+
+
 # ---- Extraction ----------------------------------------------------------
 
 def extract(text: str, now: Optional[datetime] = None) -> dict:
@@ -160,7 +184,9 @@ def extract(text: str, now: Optional[datetime] = None) -> dict:
     for m in ISO_DATE.finditer(text):
         # : skip due-by dates ("by X", "X deadline") — they are
         # due dates, not start-after dates, and must not become deferred_until.
-        if _is_due_context(text, m.start(), m.end()):
+        # : skip a date named as a safety net ("net X") the same way.
+        if (_is_due_context(text, m.start(), m.end())
+                or _is_net_context(text, m.start(), m.end())):
             continue
         try:
             dt = datetime(
@@ -173,7 +199,8 @@ def extract(text: str, now: Optional[datetime] = None) -> dict:
             continue
 
     for m in MONTH_DAY_YEAR.finditer(text):
-        if _is_due_context(text, m.start(), m.end()):
+        if (_is_due_context(text, m.start(), m.end())
+                or _is_net_context(text, m.start(), m.end())):
             continue
         mo = MONTHS.get(m.group("month").lower())
         if mo is None:
@@ -186,7 +213,8 @@ def extract(text: str, now: Optional[datetime] = None) -> dict:
             continue
 
     for m in DAY_MONTH_YEAR.finditer(text):
-        if _is_due_context(text, m.start(), m.end()):
+        if (_is_due_context(text, m.start(), m.end())
+                or _is_net_context(text, m.start(), m.end())):
             continue
         mo = MONTHS.get(m.group("month").lower())
         if mo is None:

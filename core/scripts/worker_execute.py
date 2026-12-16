@@ -2410,56 +2410,59 @@ def _turn_open_hint(goal_id) -> str:
 
     Best-effort by contract: a board read that fails returns "" and never breaks
     claim-top (a wake-signal miss costs one sleep cycle; a turn-hint miss must not
-    cost a claim).
+    cost a claim). The one exception is the SECOND read, of the replies: by then the TURN is
+    known and only its start is not, so a failed second read keeps an OPEN line (g-370-12268)
+    and drops a LAPSED one (g-391-168).
     """
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     script = Path(__file__).resolve().parent / "board-read.sh"
-    since = (datetime.now(timezone.utc) - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%S")
-    try:
-        proc = subprocess.run(bash_cmd(str(script), "--channel", "coordination",
-                                       "--since", since,
-                                       "--tag", "target:%s" % goal_id, "--json"),
-                              capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    if proc.returncode != 0:
-        return ""
-    try:
-        posts = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
-    except ValueError:
+
+    def read(since, *tag):
+        """The coordination posts since `since` (one tag filter after it, or none), or None when
+        the read failed."""
+        try:
+            proc = subprocess.run(bash_cmd(str(script), "--channel", "coordination", "--since", since,
+                                           *tag, "--json"),
+                                  capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        try:
+            return [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+        except ValueError:
+            return None
+
+    def started(rows, turn):
+        # A TURN RESULT is posted after the turn ran, so it counts as a start too ().
+        return any((p.get("text") or "").lstrip().startswith(("TURN STARTED", "TURN RESULT"))
+                   and p.get("reply_to") == turn.get("id") for p in rows)
+
+    posts = read((datetime.now(timezone.utc) - timedelta(hours=26)).strftime("%Y-%m-%dT%H:%M:%S"),
+                 "--tag", "target:%s" % goal_id)
+    if posts is None:
         return ""
     turn = next((p for p in reversed(posts)
                  if (p.get("text") or "").lstrip().startswith("TURN:")
                  and goal_id in (p.get("text") or "")), None)
     if turn is None:
         return ""
-
-    def _started_by(post_list):
-        return any((p.get("text") or "").lstrip().startswith(("TURN STARTED", "TURN RESULT"))
-                   and p.get("reply_to") == turn.get("id") for p in post_list)
-
-    if _started_by(posts):
+    if started(posts, turn):
         return ""   # the turn is already started: nothing to surface
-    # The holder's TURN STARTED / TURN RESULT replies carry the goal id and pr-N tags
-    # but NOT target:<goal>, so the read above drops them (measured : a false
-    # TURN LAPSED printed for a TURN whose holder had started and whose PR had merged).
-    # Read again keyed on the bare goal-id tag and re-check; if that read fails, surface
-    # nothing -- a false LAPSED costs a re-post-READY for a merged PR, a missed hint
-    # costs one cycle.
-    try:
-        proc2 = subprocess.run(bash_cmd(str(script), "--channel", "coordination",
-                                        "--since", since,
-                                        "--tag", goal_id, "--json"),
-                               capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    if proc2.returncode != 0:
-        return ""
-    try:
-        replies = [json.loads(line) for line in proc2.stdout.splitlines() if line.startswith("{")]
-    except ValueError:
-        return ""
-    if _started_by(replies):
+    # : that read holds only the posts tagged target:<goal>, and a holder's TURN STARTED
+    # reply carries no such tag (the replies of the turns started 2026-12-12 05:58 and 06:16 had
+    # none), so a turn that was started and finished read as open, or as lapsed once its start-by
+    # had passed, and a claimant was told to re-post READY for a PR that had merged. The replies
+    # are read again, untagged, from the TURN's own time: a failed second read keeps an OPEN line
+    # and drops a LAPSED one (below).
+    # Untagged and not keyed on the goal id ( keyed on it): a reply is tied to its TURN by
+    # reply_to alone and its tags vary. Of the 27 TURN STARTED / TURN RESULT replies in the first 13.5
+    # hours of 2026-12-13, 11 carried target:<goal> and the goal id, 2 target: only, 9 the goal id only
+    # and 5 neither (no tags, or one slash-joined tag such as dev-plane-order/pr-1447/): a read
+    # keyed on the goal id finds 9 of the 14 the target: read cannot see, and leaves a started TURN
+    # reading as open or lapsed for the other 5.
+    replies = read(str(turn["timestamp"])[:19]) if turn.get("timestamp") else None
+    if replies is not None and started(replies, turn):
         return ""
     expires = ""
     for tag in turn.get("tags") or []:
@@ -2467,6 +2470,11 @@ def _turn_open_hint(goal_id) -> str:
             expires = str(tag)[len("expires:"):]
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     if expires and expires < now:
+        if replies is None:
+            # : with the replies unread, a TURN that was started and merged cannot be told
+            # from one that was not, and a false LAPSED costs a re-post-READY for a merged PR where a
+            # missed hint costs one cycle. An OPEN line stays: its start-by is still ahead.
+            return ""
         return (f"[select-walk] TURN LAPSED for {goal_id}: its TURN {turn.get('id')} (opened "
                 f"{(turn.get('timestamp') or '')[:19]}) ended unstarted (post-execution rule b). "
                 f"Re-post READY for its PR to keep its place in the order (rule g); a holder that "
@@ -2484,6 +2492,71 @@ def _turn_open_hint(goal_id) -> str:
             f"Your turn has come: post the TURN STARTED reply to that post FIRST, ids and times "
             f"only, before any read (post-execution rule a/b; the head re-read, trial merge and "
             f"suite come after it), or give the turn up before its start-by (rule b).")
+
+
+def _open_turn_allow_early_reason(goal_id):
+    """The --allow-early reason string for a not-yet-due recurring goal whose merge
+    TURN is OPEN, or None when no such TURN exists (g-370-12306).
+
+    The daemon claim endpoint refuses a recurring goal whose interval has not
+    elapsed with 409 recurring_not_due unless allow_early is set (measured
+    2026-12-13: aspirations_write.py _recurring_not_due). Half 1 of the fix lets
+    the selector ADMIT such a goal when its TURN is open; this is the claim-side
+    half — claim_top calls it on exactly that refusal, and a returned reason lets
+    the retry go through. The reason names the TURN post so the claim's history
+    summary records WHY an early claim happened.
+
+    Mirrors _turn_open_hint's board read and open-ness test (same seam, same
+    expired/started rules), deliberately NOT sharing its code: the hint returns
+    DISPLAY text for a held goal, this returns a CLAIM justification for an
+    unheld one, and the two must not drift into each other's contract.
+    Best-effort by contract: a board read that fails returns None and the claim
+    proceeds exactly as before (fail-open to the pre-fix refusal)."""
+    from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
+    script = Path(__file__).resolve().parent / "board-read.sh"
+    try:
+        proc = subprocess.run(bash_cmd(str(script), "--channel", "coordination",
+                                       "--since", (datetime.now(timezone.utc) - timedelta(hours=26)
+                                                   ).strftime("%Y-%m-%dT%H:%M:%S"),
+                                       "--tag", "target:%s" % goal_id, "--json"),
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        posts = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+    except ValueError:
+        return None
+    # Parse via the turn_open SSOT (): the same recogniser the selector's
+    # floor and the daemon's claim gate use, so "is a TURN open?" has one answer.
+    # The reason string keeps the post id and start-by the tests pin.
+    try:
+        from turn_open import parse_open_turns as _parse_open_turns
+    except Exception:  # pragma: no cover - fail open to the pre-fix refusal
+        return None
+    try:
+        now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+        open_posts = {gid: p for gid, p in _parse_open_turns(posts, now_dt)}
+    except Exception:  # pragma: no cover - a parse fault returns None, the claim proceeds
+        return None
+    turn = next((p for p in reversed(posts)
+                 if (p.get("text") or "").lstrip().startswith("TURN:")
+                 and goal_id in (p.get("text") or "")), None)
+    if turn is None:
+        return None
+    if goal_id not in open_posts:
+        return None   # lapsed, started, or malformed: no open turn to justify
+    return (f"open merge TURN {turn.get('id')} for {goal_id} "
+            f"(start-by {_expires_tag(turn) or 'n/a'}): claim-top allowed the early claim on the "
+            f"selector's open-turn admission (g-370-12306)")
+
+
+def _expires_tag(post):
+    for tag in post.get("tags") or []:
+        if str(tag).startswith("expires:"):
+            return str(tag)[len("expires:"):]
+    return ""
 
 
 def _print_field_span(record, field, span):
@@ -2938,12 +3011,20 @@ def _walk_once(top, agent):
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _claim_once(goal_id, agent, source, deviation):
-    """(rc, stdout, stderr) of one aspirations-claim.sh run, as worker-loop Phase 2 runs it."""
+def _claim_once(goal_id, agent, source, deviation, allow_early=None):
+    """(rc, stdout, stderr) of one aspirations-claim.sh run, as worker-loop Phase 2 runs it.
+
+    allow_early (g-370-12306): the stated reason that lets a recurring goal whose
+    interval has NOT elapsed be claimed anyway — the daemon refuses such a claim
+    409 recurring_not_due unless allow_early is set. Only claim_top passes it, and
+    only after the board shows an OPEN, unstarted merge TURN for the goal (the
+    reason string names that TURN)."""
     from _runtime_bash import bash_cmd  # guard-580: never a bare "bash" argv
     args = [goal_id, agent, "--source", source, "--start"]
     if deviation:
         args += ["--deviation", deviation]
+    if allow_early:
+        args += ["--allow-early", allow_early]
     proc = subprocess.run(bash_cmd(str(_CLAIM), *args), capture_output=True, text=True,
                           timeout=600)
     return proc.returncode, proc.stdout, proc.stderr
@@ -3135,6 +3216,42 @@ def _claim_top_after_walk(top, agent, sid, dry_run, rc, out, banners):
             print(f"CLAIMED {goal_id}")
             return 0
         why = _refusal_code(cerr) or _refusal_code(cout)
+        # Open-turn early allowance (): the daemon refuses a recurring
+        # goal whose interval has not elapsed with 409 recurring_not_due unless
+        # allow_early is set. When the board shows an OPEN, unstarted merge TURN
+        # for the goal — the event Half 1 of the fix admits on the selector side —
+        # retry the SAME row once with --allow-early naming that TURN. Without
+        # this the claim is refused at the chokepoint and the walk moves on, which
+        # is how the PR 1445 TURNs lapsed unstarted (, measured
+        # 2026-12-13). Best-effort: no open TURN -> fall through to the normal
+        # refusal handling exactly as before.
+        if why == "recurring_not_due":
+            early = _open_turn_allow_early_reason(goal_id)
+            if early:
+                print(f"[worker_execute] claim of {goal_id}: recurring_not_due, but an open "
+                      f"merge TURN names it — retrying once with --allow-early", file=sys.stderr)
+                crc, cout, cerr = _claim_once(goal_id, agent, source, code, allow_early=early)
+                for _ in range(_CLAIM_LOCK_RETRIES):
+                    if crc == 0 or not _lock_timeout(cout, cerr):
+                        break
+                    time.sleep(_CLAIM_LOCK_RETRY_WAIT_S)
+                    crc, cout, cerr = _claim_once(goal_id, agent, source, code,
+                                                  allow_early=early)
+                if cerr:
+                    print(cerr.rstrip("\n"), file=sys.stderr)
+                if crc == 0:
+                    hint = "" if row.get("recurring") else landed_hint(goal_id)
+                    plan = NEW_UNIT_PLAN_LINE.format(gid=goal_id)
+                    if cout.strip():
+                        room = ENTRY_BRIEF_TARGET - sum(len(s) + 1 for s in (banners, cerr, hint, plan) if s)
+                        print(_claim_output(cout.strip(), source, room))
+                    if hint:
+                        print(hint)
+                    _resume_if_parked(agent, sid)
+                    print(plan)
+                    print(f"CLAIMED {goal_id}")
+                    return 0
+                why = _refusal_code(cerr) or _refusal_code(cout)
         refused.append(f"{goal_id} {why or f'rc={crc}'}")
         if why in _CLAIM_HOLDER_CODES:
             if goal_id == scorer_top:

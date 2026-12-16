@@ -15,6 +15,7 @@ except the report on stdout. Sources (all verified present at build time):
     - meta/gate-firings.jsonl              {agent, gate_id, decision}  -> blocks
     - world/override-bypass-ledger.jsonl   {agent, ...}                -> override usage
     - world/goal-duplication-overrides.jsonl {agent, ...}             -> dup-override usage
+      (+ world/telemetry/ day segments, via _goal_duplication_overrides.ledger_paths)
   contribution + harm (best-effort)
     - git log                              feat/fix(g-NNN) commits + "Revert" commits,
                                             attributed via a goal-id -> claimed_by map
@@ -398,7 +399,15 @@ def main(argv=None):
         for _p in store_paths:
             gate_firings.extend(_load_jsonl(_p))
     overrides = list(_load_jsonl(world_dir / "override-bypass-ledger.jsonl")) if world_dir else []
-    dup_overrides = list(_load_jsonl(world_dir / "goal-duplication-overrides.jsonl")) if world_dir else []
+    # The audit ledger is a legacy file plus telemetry/ day segments: read it through
+    # the one path seam (_goal_duplication_overrides), never by file name, or every
+    # row written after the cutover is silently missing from the window.
+    dup_overrides = []
+    if world_dir:
+        sys.path.insert(0, str(PROJECT_ROOT / "core" / "scripts"))
+        from _goal_duplication_overrides import ledger_paths  # type: ignore
+        for _p in ledger_paths(world_dir):
+            dup_overrides.extend(_load_jsonl(_p))
 
     contribution = aggregate_contribution(snapshots, cutoff)
     harm = aggregate_harm(gate_firings, overrides, dup_overrides, cutoff)

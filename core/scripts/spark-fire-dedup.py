@@ -83,10 +83,13 @@ DEFAULT_PRUNE_MIN = 90
 # between-phase reasoning inflated that gap to 10m08s (fire 23:03:24 vs set_at
 # 23:13:32, ), 8s past the old 10-min bound -> false re-fire (caught
 # manually, no double-spark). 15 covers that with ~5min margin. Safe in BOTH
-# directions: a NON-recurring goal closes exactly ONCE, so there is no genuine
-# second close to suppress (the lower bound is purely a recurring-goal concern),
-# and recurring intervals are hours (>> 15min), so widening never suppresses a
-# genuine SECOND deep-close of a recurring goal either.
+# directions: a NON-recurring goal was assumed to close exactly once, which a
+# goal released at an earlier unit and completed later falsifies (:
+# measured on ). The in-turn path is still timing-free WITHIN the
+# closing occurrence — the claim-time floor below is what separates an earlier
+# unit's fire from this close's — and recurring intervals are hours
+# (>> 15min), so widening never suppresses a genuine SECOND deep-close of a
+# recurring goal either.
 MAX_BG_CLOSE_DURATION_MIN = 15
 
 #  / : the bound above was outgrown FOUR times (~10m08s ->
@@ -107,11 +110,24 @@ MAX_BG_CLOSE_DURATION_MIN = 15
 # which is what produced the deceptive +7s/+9s/+20s pile-up (read at the time as
 # a tight central tendency; it is censoring). Calibrating from it is impossible
 # in principle, not merely imprecise.
-# THE STRUCTURAL FACT that removes the need for a number: a NON-recurring goal
-# closes exactly ONCE, so there is no genuine second close to suppress -- the
-# lower bound is purely a recurring-goal concern. On that path ANY recorded fire
-# for the goal_id is necessarily THIS close's fire, so the correct lower bound is
-# not 15 or 20 minutes but ABSENT. Passing lookback_minutes=None expresses that.
+# The structural fact that removes the need for a number: on the NON-recurring
+# path the lower bound is not 15 or 20 minutes but ABSENT — passing
+# lookback_minutes=None expresses that.
+#
+#  CORRECTED the justification that used to sit here. This block
+# argued "a NON-recurring goal closes exactly ONCE, so there is no genuine
+# second close to suppress". A goal released at an earlier unit and completed
+# later DOES close more than once: it was released unstarted/partial, its
+# claim went away, and the closing occurrence carries a NEW claim time. A
+# recorded fire from the earlier unit (WM record, or a worker-spark-replay
+# diary row) would then read as THIS close's fire and suppress the owed spark
+# (measured: , foxtrot 2026-12-15). The unbounded lookback stays the
+# right default for a sentinel with no floor — a redundant fire is the safe
+# direction — but the sentinel now carries the closing occurrence's claim time
+# (`occurrence_started_at`, written by iteration-close.sh do_state_update the
+# same way recurring-close.sh does it, ), and cmd_check applies that
+# floor for BOTH producers. With the floor present, an earlier unit's stamp
+# falls below it and fires.
 UNBOUNDED_LOOKBACK = None
 # Sentinel payload `producer` value written by iteration-close.sh do_state_update
 # (the non-recurring producer). recurring-close.sh writes NO producer field, and
@@ -237,14 +253,20 @@ def fired_in_consumption_window(fired_map, goal_id, set_at,
     not count as this close's consumption.
 
     A lookback_minutes of None (UNBOUNDED_LOOKBACK) drops the lower bound
-    entirely — used for the NON-recurring producer, where a goal closes exactly
-    once so any recorded fire IS this close's (g-115-3351; see the constant's
-    comment for why no finite bound is calibratable there).
+    entirely — the NON-recurring producer's default, whose Phase-6-to-Phase-8
+    gap is the LLM's unbounded span and no constant can bound it (g-115-3351;
+    see the constant's comment for why no finite bound is calibratable there).
+    g-374-17259: the "no lower bound is needed" half of that argument assumed a
+    non-recurring goal closes exactly once; a goal released and later completed
+    closes more than once, so the unbounded default is safe (redundant fire =
+    safe direction) but NOT sufficient — the sentinel's occurrence floor below
+    is what separates an earlier unit's fire from this close's.
 
-    An `occurrence_start` datetime (g-115-9998) is the floor in place of
-    set_at - lookback_minutes: the recurring occurrence's claim time, before
-    which a recorded fire belongs to an earlier occurrence and after which it
-    is this close's however long the pre-close span ran.
+    An `occurrence_start` datetime is the floor in place of
+    set_at - lookback_minutes: the closing occurrence's claim time, before
+    which a recorded fire belongs to an earlier occurrence or unit and after
+    which it is this close's however long the pre-close span ran. Applied for
+    BOTH producers (g-115-9998 recurring; g-374-17259 non-recurring).
 
     A `consumed_at` datetime (g-115-13639) lifts the UPPER bound to the moment the
     sentinel is consumed when that is later than set_at + lookahead_minutes, and
@@ -366,9 +388,10 @@ def diary_fired_at(lines, goal_id):
     return latest
 
 
-def already_fired_this_close(fired_map, goal_id):
-    """WRITE-SIDE dedup (): True iff goal_id has a parseable entry in
-    the spark_fired_session map at all — no time comparison of any kind.
+def already_fired_this_close(fired_map, goal_id, claimed_at=None):
+    """WRITE-SIDE dedup (): True iff goal_id has a recorded fire that
+    belongs to THIS close — a parseable entry at or after the closing
+    occurrence's claim time.
 
     Consulted by iteration-close.sh do_state_update BEFORE it writes the
     pending_phase_6_spark sentinel on the NON-recurring path (g-115-3351). When
@@ -378,11 +401,17 @@ def already_fired_this_close(fired_map, goal_id):
     (covering the bg-timeout path where no in-turn fire happened).
 
     This is the fix that ELIMINATES the window rather than widening it a fourth
-    time (g-115-3351). It is sound precisely because a non-recurring goal
-    closes exactly once:
+    time (g-115-3351). g-374-17259 narrowed its premise: the original argument
+    was "sound precisely because a non-recurring goal closes exactly once, so
     there is no earlier close of this goal_id whose fire could be mistaken for
-    this one. That is why no timestamp is compared here, and why adding one back
-    would re-introduce the uncalibratable bound (see UNBOUNDED_LOOKBACK).
+    this one" — but a goal released at an earlier unit and completed later DOES
+    have one, and an entry left by that earlier unit (inside the 90-min prune
+    window) would suppress this close's sentinel and lose its spark on the
+    bg-timeout path. So when `claimed_at` (this occurrence's claim time) is a
+    usable datetime, an entry stamped BEFORE it belongs to an earlier unit: the
+    answer is False → write the sentinel (the safe direction). Absent,
+    unparseable, tz-aware or negative-`claimed_at` falls back to the
+    presence-only behavior, which is exactly the pre-g-374-17259 semantics.
 
     Fail-safe direction is INVERTED relative to the read-side helpers, and the
     inversion is deliberate: here a False (write the sentinel) is the safe
@@ -393,7 +422,13 @@ def already_fired_this_close(fired_map, goal_id):
     """
     if not isinstance(fired_map, dict):
         return False
-    return _parse_dt(fired_map.get(goal_id)) is not None
+    ts = _parse_dt(fired_map.get(goal_id))
+    if ts is None:
+        return False
+    floor = claimed_at if isinstance(claimed_at, datetime) else None
+    if floor is not None and ts < floor:
+        return False  # entry predates this occurrence's claim: earlier unit's fire
+    return True
 
 
 def gap_seconds(fired_map, goal_id, set_at):
@@ -518,21 +553,31 @@ def cmd_check(args):
         # wall-clock that broke the 5-min window (rb-1674) AND the proactive
         # before-set_at fire that broke the strict >= test (rb-2615).
         # : the NON-recurring producer gets an UNBOUNDED lower bound.
-        # Its gap is the LLM's whole Phase-6 span, which no constant can bound;
-        # and it needs no lower bound at all, because a non-recurring goal
-        # closes exactly once (no prior close to mis-match). Any other producer
-        # — recurring-close.sh, or a pre- sentinel with no producer
-        # field — keeps the bounded MAX_BG_CLOSE_DURATION_MIN behavior, which is
-        # correct for it: there the lookback models a bounded script runtime.
+        # Its gap is the LLM's whole Phase-6 span, which no constant can bound.
+        #  corrected the second half of that argument ("a
+        # non-recurring goal closes exactly once" — a goal released at an
+        # earlier unit and completed later closes more than once): the unbounded
+        # bound stays the default because a redundant fire is the safe direction,
+        # and the occurrence floor below is what separates an earlier unit's
+        # stamp from this close's. Any other producer — recurring-close.sh, or a
+        # pre- sentinel with no producer field — keeps the bounded
+        # MAX_BG_CLOSE_DURATION_MIN behavior, which is correct for it: there the
+        # lookback models a bounded script runtime.
         producer = (getattr(args, "producer", None) or "").strip()
         nonrecurring = producer == NONRECURRING_PRODUCER
         lookback = UNBOUNDED_LOOKBACK if nonrecurring else MAX_BG_CLOSE_DURATION_MIN
-        # : the occurrence floor. A date-only value means midnight, an
-        # unsafe-early floor; a tz-aware one cannot be compared with the naive
-        # stamps. Either keeps the bounded window.
+        #  introduced the occurrence floor for the RECURRING path;
+        #  applies it to BOTH producers. A non-recurring goal
+        # released at an earlier unit and completed later closes more than
+        # once, so its sentinel now carries the closing occurrence's claim time
+        # too (iteration-close.sh do_state_update) and a stamp from the earlier
+        # unit must NOT count as this close's fire. A date-only value means
+        # midnight, an unsafe-early floor; a tz-aware one cannot be compared
+        # with the naive stamps. Either keeps the producer's default window
+        # (unbounded for non-recurring, bounded MAX_BG for recurring).
         floor = None
         raw_floor = getattr(args, "occurrence_start", None)
-        if not nonrecurring and isinstance(raw_floor, str) and "T" in raw_floor:
+        if isinstance(raw_floor, str) and "T" in raw_floor:
             floor = _parse_dt(raw_floor)
             if floor is not None and floor.tzinfo is not None:
                 floor = None
@@ -559,17 +604,29 @@ def cmd_check(args):
 def cmd_fired(args):
     """WRITE-SIDE gate (). stdin = spark_fired_session map.
 
-    Prints `skip-write` when the goal already has a recorded in-turn fire (so
-    iteration-close.sh do_state_update must NOT write the pending_phase_6_spark
-    sentinel), else `write`. Callers compare the STRING, not the exit code, so
-    the decision survives any `set -e` / pipeline-status handling in bash.
+    Prints `skip-write` when the goal already has a recorded in-turn fire that
+    belongs to THIS close (so iteration-close.sh do_state_update must NOT write
+    the pending_phase_6_spark sentinel), else `write`. Callers compare the
+    STRING, not the exit code, so the decision survives any `set -e` /
+    pipeline-status handling in bash.
+
+    `--claimed-at` (g-374-17259) is the closing occurrence's claim time: an
+    entry stamped BEFORE it belongs to an earlier unit of a goal that was
+    released and later completed, and must not suppress this close's sentinel.
+    Absent, unparseable or tz-aware keeps the presence-only behavior.
 
     Also prints the measured gap (set_at - fired_at) when --set-at is supplied
     and an entry exists, as `write|skip-write<TAB>gap_seconds`, so the caller can
     emit the uncensored telemetry without a second parse of the map.
     """
     fired = _read_stdin_map()
-    already = already_fired_this_close(fired, args.goal_id)
+    claimed = None
+    raw_claimed = getattr(args, "claimed_at", None)
+    if isinstance(raw_claimed, str) and "T" in raw_claimed:
+        parsed = _parse_dt(raw_claimed)
+        if parsed is not None and parsed.tzinfo is None:
+            claimed = parsed
+    already = already_fired_this_close(fired, args.goal_id, claimed_at=claimed)
     gap = gap_seconds(fired, args.goal_id, _parse_dt(getattr(args, "set_at", None)))
     verdict = "skip-write" if already else "write"
     sys.stdout.write(verdict if gap is None else f"{verdict}\t{gap:.0f}")
@@ -601,16 +658,21 @@ def main(argv=None):
                     help="sentinel payload's `producer` field. When it is "
                          f"'{NONRECURRING_PRODUCER}' the consumption window's LOWER bound is "
                          "DROPPED (g-115-3351): that path's gap is the LLM's unbounded Phase-6 "
-                         "span, and a non-recurring goal closes exactly once so any recorded "
-                         "fire is necessarily this close's. Absent/other (recurring-close.sh, "
-                         "or a pre-g-115-3351 sentinel) keeps the bounded behavior.")
+                         "span, so no constant bounds it. A sentinel with no occurrence floor "
+                         "therefore treats any recorded fire as this close's — safe, but it "
+                         "cannot separate an earlier unit's fire on a goal that was released "
+                         "and later completed (g-374-17259); --occurrence-start does that. "
+                         "Absent/other (recurring-close.sh, or a pre-g-115-3351 sentinel) keeps "
+                         "the bounded behavior.")
     pc.add_argument("--occurrence-start", default=None,
-                    help="ISO timestamp of when THIS occurrence of a recurring goal was claimed "
-                         "(sentinel payload `occurrence_started_at`, g-115-9998). When valid it is "
-                         "the window's FLOOR in place of set_at - MAX_BG_CLOSE_DURATION_MIN: a spark "
-                         "for this close is stamped after the claim, one from an earlier occurrence "
-                         "before it, however long the LLM's pre-close span ran. Empty, date-only or "
-                         "unparseable keeps the bounded window; ignored for the non-recurring producer.")
+                    help="ISO timestamp of when THIS occurrence of the goal was claimed "
+                         "(sentinel payload `occurrence_started_at`, g-115-9998 recurring; "
+                         "g-374-17259 non-recurring). When valid it is the window's FLOOR in "
+                         "place of the producer's default lower bound, for BOTH producers: a "
+                         "spark for this close is stamped after the claim, one from an earlier "
+                         "occurrence or unit before it, however long the LLM's pre-close span "
+                         "ran. Empty, date-only, tz-aware or unparseable keeps the producer's "
+                         "default window (unbounded for the non-recurring producer).")
     pc.add_argument("--consumed-at", default=None,
                     help="ISO timestamp of the moment the sentinel is being consumed (g-115-13639). "
                          "When later than set_at + the window's lookahead it replaces that upper "
@@ -636,6 +698,11 @@ def main(argv=None):
                     help="ISO timestamp to measure the gap against (normally now). When supplied "
                          "and an entry exists, the gap in seconds is appended after a TAB so the "
                          "caller can log the UNCENSORED distribution.")
+    pf.add_argument("--claimed-at", default=None,
+                    help="ISO timestamp of the closing occurrence's claim (g-374-17259). An entry "
+                         "stamped BEFORE it belongs to an earlier unit of a goal that was released "
+                         "and later completed, and must not suppress this close's sentinel. Absent, "
+                         "unparseable or tz-aware keeps the presence-only behavior.")
     pf.set_defaults(func=cmd_fired)
     args = p.parse_args(argv)
     try:

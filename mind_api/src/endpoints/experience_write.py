@@ -1037,12 +1037,13 @@ def meta_update(ctx) -> "Response":  # type: ignore[name-defined]
 def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
     """POST /v1/experience/archive-sweep
 
-    Mirrors experience.py cmd_archive_sweep: snapshot LIVE (unlocked) and pick
-    stale candidates (already-archived; OR unused-after-30d w/ retrieval_count
-    0; OR low-utility-after-90d w/ utility<0.2; protected if retrieval>=5 AND
-    utility>=0.5). Phase 1 appends candidates to ARCHIVE under its lock (in-lock
-    dedup vs existing ids); phase 2 rewrites LIVE filtering archived_ids against
-    a FRESH in-lock read (concurrent appends preserved); then _update_meta.
+    Mirrors experience.py cmd_archive_sweep's selection, but picks under the
+    LIVE lock: read LIVE in-lock and pick stale candidates (already-archived;
+    OR unused-after-30d w/ retrieval_count 0; OR low-utility-after-90d w/
+    utility<0.2; protected if retrieval>=5 AND utility>=0.5). Phase 1 appends
+    those in-lock copies to ARCHIVE under its lock (in-lock dedup vs existing
+    ids); phase 2 rewrites LIVE from the same in-lock read minus archived_ids;
+    the live lock is held throughout, then _update_meta.
     Both file writes carry history+changelog (base=agent, post-G1
     resolve_base_dir → AGENT_DIR), matching the CLI's locked_modify_jsonl."""
     from ..server import Response
@@ -1051,75 +1052,111 @@ def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
     if err:
         return err
 
-    items = _read_jsonl(_live_path(ctx))
     today = date.today()
-    to_archive: List[dict] = []
-    for rec in items:
-        if rec.get("archived", False):
-            to_archive.append(rec)
-            continue
-        created_str = rec.get("created", "")
-        try:
-            created_date = date.fromisoformat(created_str[:10])
-        except (ValueError, TypeError):
-            continue
-        age_days = (today - created_date).days
-        stats = rec.get("retrieval_stats", {})
-        retrieval_count = stats.get("retrieval_count", 0)
-        # : both utility_ratio conjuncts replaced by a last_retrieved
-        # recency test. THIS is the copy that executes (daemon-only wrappers),
-        # so the CLI twin in core/scripts/experience.py must never move without
-        # it — an edit to the CLI alone is inert at runtime while reading as a
-        # correct fix in the diff (guard-742/547 class). Rationale, measurements
-        # and the guard-4000 reason for recency-over-count are on the CLI twin;
-        # not duplicated here so the two cannot disagree.
-        if (retrieval_count >= PROTECT_MIN_RETRIEVAL_COUNT
-                and _retrieved_within(stats, today, ARCHIVE_UNUSED_AFTER_DAYS)):
-            continue
-        if age_days >= ARCHIVE_UNUSED_AFTER_DAYS and retrieval_count == 0:
-            rec["archived"] = True
-            rec["archived_date"] = today.isoformat()
-            to_archive.append(rec)
-            continue
-        if (age_days >= ARCHIVE_LOW_UTILITY_AFTER_DAYS
-                and not _retrieved_within(stats, today, ARCHIVE_LOW_UTILITY_AFTER_DAYS)):
-            rec["archived"] = True
-            rec["archived_date"] = today.isoformat()
-            to_archive.append(rec)
-            continue
 
-    if not to_archive:
-        return Response.json({"ok": True, "archived": 0})
+    # The candidate pick runs on the in-lock read inside _live_cycle below, so a
+    # write landing before the sweep holds the live lock is seen, and the archive
+    # gets the copy that phase 2 removes (pipeline's sweep picks under its live lock).
+    def _pick(items: List[dict]) -> List[dict]:
+        to_archive: List[dict] = []
+        for rec in items:
+            if rec.get("archived", False):
+                to_archive.append(rec)
+                continue
+            created_str = rec.get("created", "")
+            try:
+                created_date = date.fromisoformat(created_str[:10])
+            except (ValueError, TypeError):
+                continue
+            age_days = (today - created_date).days
+            stats = rec.get("retrieval_stats", {})
+            retrieval_count = stats.get("retrieval_count", 0)
+            # : both utility_ratio conjuncts replaced by a last_retrieved
+            # recency test. THIS is the copy that executes (daemon-only wrappers),
+            # so the CLI twin in core/scripts/experience.py must never move without
+            # it — an edit to the CLI alone is inert at runtime while reading as a
+            # correct fix in the diff (guard-742/547 class). Rationale, measurements
+            # and the guard-4000 reason for recency-over-count are on the CLI twin;
+            # not duplicated here so the two cannot disagree.
+            if (retrieval_count >= PROTECT_MIN_RETRIEVAL_COUNT
+                    and _retrieved_within(stats, today, ARCHIVE_UNUSED_AFTER_DAYS)):
+                continue
+            if age_days >= ARCHIVE_UNUSED_AFTER_DAYS and retrieval_count == 0:
+                rec["archived"] = True
+                rec["archived_date"] = today.isoformat()
+                to_archive.append(rec)
+                continue
+            if (age_days >= ARCHIVE_LOW_UTILITY_AFTER_DAYS
+                    and not _retrieved_within(stats, today, ARCHIVE_LOW_UTILITY_AFTER_DAYS)):
+                rec["archived"] = True
+                rec["archived_date"] = today.isoformat()
+                to_archive.append(rec)
+                continue
+        return to_archive
 
-    archived_ids = {r["id"] for r in to_archive}
     base = ctx.paths.agent
     agent = _agent_name(ctx)
     archive_p = _archive_path(ctx)
     live_p = _live_path(ctx)
-    # Phase 1: append candidates to ARCHIVE under archive's lock. The read is
+    # Phase 1: append candidates to ARCHIVE under archive's lock, taken inside
+    # the live lock (live -> archive, the only nesting of the two). The read is
     # INSIDE the cycle (invariant 3) so a retry re-derives `existing` from the
     # peer's landed archive — the in-lock dedup is what keeps the re-append
     # idempotent, and it only holds if the set is rebuilt each attempt.
-    def _archive_cycle():
-        arch_items = _read_jsonl(archive_p)
+    #
+    # `added` holds the ids an earlier attempt of THIS sweep appended and
+    # landed. When the live write then conflicts, the retry re-picks from the
+    # peer's live; a record that is no longer picked must not stay in the
+    # archive, so each attempt first takes back what the sweep itself added
+    # and then appends the current picks. Rows the archive held before the
+    # sweep are never touched (research desk review, 2026-12-11).
+    #
+    # Only a copy whose record is still in live is taken back. A racing sweep
+    # that read our copy archives nothing and drops the record from live; our
+    # copy is then the only one left, and taking it back would lose the record
+    # from both files (research desk review, 2026-12-12).
+    added: set = set()
+
+    def _archive_cycle(to_archive, live_ids):
+        arch_items = [r for r in _read_jsonl(archive_p)
+                      if not (r.get("id") in added and r.get("id") in live_ids)]
         existing = {r.get("id") for r in arch_items}
+        appended = set()
         for r in to_archive:
             if r["id"] not in existing:
                 arch_items.append(r)
+                appended.add(r["id"])
         for it in arch_items:
             _validate_no_surrogates(it, archive_p)
         history.snapshot(archive_p, base, agent,
                          summary="experience-archive-sweep")
         _atomic_write_jsonl(archive_p, arch_items)
+        added.clear()
+        added.update(appended)
         changelog.append(base, agent, archive_p, "edit",
                          summary="experience-archive-sweep",
                          lines_changed=len(arch_items))
         _jsonl_cache().invalidate(archive_p)
 
     # Phase 2: rewrite LIVE filtering archived_ids, fresh in-cycle read so a
-    # retry preserves concurrent appends that landed after the conflict.
+    # retry preserves concurrent appends that landed after the conflict. The
+    # pick and phase 1 run on that same read, under the live lock, so no live
+    # write can land between choosing a record, archiving it and dropping it.
     def _live_cycle():
         live_items = _read_jsonl(live_p)
+        live_ids = {r.get("id") for r in live_items}
+        to_archive = _pick(live_items)
+        if not to_archive:
+            if added & live_ids:
+                # An earlier attempt archived records this retry no longer
+                # picks but live still holds: take those copies back, and
+                # leave live as it is.
+                file_locks.locked_rmw(archive_p,
+                                      lambda: _archive_cycle([], live_ids))
+            return 0
+        archived_ids = {r["id"] for r in to_archive}
+        file_locks.locked_rmw(archive_p,
+                              lambda: _archive_cycle(to_archive, live_ids))
         remaining = [r for r in live_items
                      if r.get("id") not in archived_ids]
         for it in remaining:
@@ -1131,6 +1168,7 @@ def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
                          summary="experience-archive-sweep",
                          lines_changed=len(remaining))
         _jsonl_cache().invalidate(live_p)
+        return len(to_archive)
 
     #  — NOT the same class as add()/update_field(), and NOT fixable
     # by the  shape. These are TWO SEQUENTIAL fenced writes: phase 1
@@ -1143,13 +1181,14 @@ def archive_sweep(ctx) -> "Response":  # type: ignore[name-defined]
     # passes and does NOT cover this: it proves the RETRY works, not that
     # exhaustion cleans up. Unreproduced as of 2026-08-09 (read, not run).
     try:
-        file_locks.locked_rmw(archive_p, _archive_cycle)
-        file_locks.locked_rmw(live_p, _live_cycle)
+        archived = file_locks.locked_rmw(live_p, _live_cycle)
     except OSError as e:
         return Response.error(500, "write_failed", str(e))
 
+    if not archived:
+        return Response.json({"ok": True, "archived": 0})
     _update_meta(ctx)
-    return Response.json({"ok": True, "archived": len(to_archive)})
+    return Response.json({"ok": True, "archived": archived})
 
 
 # ---------------------------------------------------------------------------

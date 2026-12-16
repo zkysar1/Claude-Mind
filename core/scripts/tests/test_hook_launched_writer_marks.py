@@ -293,12 +293,13 @@ def test_add_goal_keeps_a_real_ambient_mark(stub_writer, monkeypatch):
     assert seen.read_text() == "ambient-session"
 
 
-# ---------------------------------------------------------------- 4. the ten guarded wrappers
+# ---------------------------------------------------------------- 4. the guarded wrappers
 
 WRITER_WRAPPERS = (
     "board-post.sh", "aspirations-claim.sh", "aspirations-release.sh", "aspirations-add-goal.sh",
     "aspirations-update-goal.sh", "goal-field-append.sh", "reasoning-bank-add.sh",
     "reasoning-bank-update-field.sh", "guardrails-add.sh", "guardrails-update-field.sh",
+    "category-registry.sh",
 )
 GUARD_SH = "subagent-write-guard.sh"
 
@@ -308,7 +309,7 @@ def _sandbox(tmp_path, wrapper, with_guard):
     scripts = tmp_path / "core" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy2(SCRIPT_DIR / wrapper, scripts / wrapper)
-    # goal-field-append.sh is the one wrapper that sources a helper BEFORE its guard line
+    # goal-field-append.sh and category-registry.sh source a helper BEFORE their guard line
     shutil.copy2(SCRIPT_DIR / "_paths.sh", scripts / "_paths.sh")
     if with_guard:
         shutil.copy2(SCRIPT_DIR / GUARD_SH, scripts / GUARD_SH)

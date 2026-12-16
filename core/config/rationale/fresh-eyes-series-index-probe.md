@@ -214,6 +214,10 @@ fixing only the first leaves the collision intact:
    sees it. That is exactly how the 89a/89b collision was minted. (guard-5322,
    guard-1876: a measured verdict about mutable data has a shelf life.)
 
+### The board line waits for the write-time N
+
+The Phase-2 probe's max+1 is provisional until written: on 2026-09-02 two user-forced passes in two windows on ONE box (alpha, sessions 823b7471 and f056c8f8) both announced "N=123" here at 15:12/15:13; one minted it at 15:15, the other's re-probe refused the duplicate and its reading was folded into the N=123 block as a collision note. So the Phase 5.5 board line is posted after Phase 5.6 has allocated N, or carries no N. (Moved from the skill on 2026-12-15, g-306-718.)
+
 ## Historical: the alpha shard's in-file ORDERING block (relocated 2026-09-10, N=148)
 
 Relocated VERBATIM out of the header of

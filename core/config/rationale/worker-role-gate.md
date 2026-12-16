@@ -437,3 +437,30 @@ warns when claim-top is chained behind another command; it is advisory (`permiss
 allow`), mirroring the piped-wrapper gate triad — a warning, never a hard block. The
 predicate lives in `_chained_claim_top_predicate.py`; override token
 `CHAINED_CLAIM_TOP_OVERRIDE`.
+
+## Why a repository file is not a store write (g-378-17707)
+
+**The defect.** Every doubt about a store write resolves to reducer-only, and "not a
+`.md` file" was one of the doubts. A code file is not a `.md` file, so a Body that
+asked about a script or a test got `reducer-only`, followed the sentence that tells
+it to release a goal whose whole work is that write, and released with
+`--reason-kind role`. That hides the goal from every worker for 24 h. The filing
+goal's census: one idle Body with 32 goals hidden this way, at least 16 of them code
+work.
+
+**The ruling.** A repository file is the worker's work whatever the outcomes name,
+and the verdict is given from the path alone, without reading the goal. It is
+admitted by identity: a framework path of this checkout (`core/`, `.claude/`,
+`mind_api/`, `CLAUDE.md`), code under the world store's `scripts/`, or a file with a
+source suffix outside the stores (a product repository's code). The suffix list
+leaves out `.jsonl`, `.yaml` and `.json` on purpose: the governed stores, working
+memory and the tree index are written in them. "Not a known store" is not the test,
+so a path nobody recognizes stays on the store route and stays reducer-only: a
+non-code file in a product repository (a manifest, a README) is not admitted either
+and takes the field test. The constitutional anchor files answer reducer-only with
+their own reason, because no Body edits them and a release to the reducer does not
+get one edited.
+
+**What it does not change.** The governed JSONL stores, working memory and an
+undeclared `.md` store file answer reducer-only as before, and a `.md` store file the
+outcomes name is still the worker's (g-115-5582).

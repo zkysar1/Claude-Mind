@@ -50,6 +50,34 @@ An outcome is OPEN while `level` ranks below `required_level`. An unknown `level
 counts as unproven and an unknown or missing `required_level` as sustained, so a
 typo keeps the outcome open; `validate` names both.
 
+## Successor link
+
+A proof attempt can fall short of `required_level` while its proving lane still holds live
+goals that do not aim to raise the level. `ORPHANED` stays quiet then, so
+`outcome-ledger.sh status` prints one more line:
+
+```
+  NO SUCCESSOR: newest evidence g-101-07 (2026-12-05) reads instructed, below organic, and no live proving-lane goal filed since carries serves_outcome: oc-001
+```
+
+It prints for an OPEN outcome whose newest evidence entry (latest `date`; of two on one
+date, the later in the list) is below `required_level`, until some goal meets all four:
+
+- it is in one of the outcome's `proven_by` aspirations;
+- its status is `pending` or `in-progress`;
+- its `serves_outcome` field names the outcome;
+- its `created_at` is on or after the entry's date.
+
+The goal that takes up the next attempt carries the link. Put `"serves_outcome": "oc-001"`
+in the goal when filing it, or set it afterwards:
+
+```bash
+bash core/scripts/aspirations-update-goal.sh --source world <goal-id> serves_outcome oc-001
+```
+
+Only the field counts; the goal's wording is never read. A goal filed before the newest
+entry does not count even with the field set, because it was planned without that result.
+
 ## Consumers
 
 Every consumer reads through `core/scripts/_outcome_ledger.py`; none parses the file itself.
@@ -58,7 +86,7 @@ Every consumer reads through `core/scripts/_outcome_ledger.py`; none parses the 
 |---|---|---|
 | `goal-selector.py` criterion `outcome_alignment` | `proven_by`, `gates` | proving-lane goal +`prove_weight`; gated-lane goal -`gate_penalty` (recurring and `Unblock:` goals exempt); the row carries `outcome_alignment_reason` naming the outcome; the strategic-focus floor yields to a proving top pick, and the owned-redetection and reducer-only floors then yield to that yield (g-391-24); a banner reports an unreadable ledger, a criterion that is OFF, an ORPHANED outcome (zero live proving goals in the loaded queues) and a STARVED one (live proving goals, none of which the scorer returned for this runner: blocked, deferred, not yet due, claimed elsewhere or another lane's) |
 | `gates/outcome_proof.py` (`outcome-proof-close-gate`) | `proven_by` | refuses to complete a proving aspiration, naming the outcome, its level against the required one, and its acceptance |
-| `outcome-ledger.sh` | everything | `status [--json]`, `why <goal-id>`, `validate` |
+| `outcome-ledger.sh` | everything | `status [--json]` (levels, lane counts, `ORPHANED`, `NO SUCCESSOR`, `PREMATURE`), `why <goal-id>`, `validate` |
 
 Config: `outcome_alignment` in `core/config/aspirations.yaml` (`enabled`, `prove_weight`,
 `gate_penalty`, with the sizing arithmetic) and meta weight `outcome_alignment` (seed
@@ -93,6 +121,8 @@ refusal names the wrappers that do.
 - Raise `level` only with an evidence entry whose `ref` names the measured artifact
   (a goal id, a commit, a tree node). Lowering it when a regression is observed is
   as valid as raising it.
+- When an entry leaves the outcome below `required_level`, give the goal that takes up
+  the next attempt `serves_outcome` (Successor link, above).
 - Never move an aspiration out of `proven_by` to get a close past the gate; that
   is what the audited override is for.
 - After every edit: `bash core/scripts/outcome-ledger.sh validate` must exit 0.

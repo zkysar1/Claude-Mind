@@ -53,6 +53,11 @@ a tip that predates a record main added is expected and never counted.
               control CLEARS too, so a CLEARS says nothing about the tip's records and the read prints
               NON-DISCRIMINATING. The caption is withheld under NOT CLEARED, where the audit has found
               something and "nothing here could have died" would disclaim it (g-306-582).
+    rewritten (the mirror ledger only, MIRROR_LEDGER) `tip_deleted` lines that share a check id `x`
+              while the tip also adds lines of that same check that reach the merge result: one
+              check body edited in place, which a line count reads as deletes plus adds. Those
+              lines leave `died` and the report names each check id with -N +M (g-306-680). A
+              check whose lines all died with no replacement arriving stays `tip_deleted`.
 Only `CLEARS` means died, invented, twins and content changes are all zero.
 Anything else is `NOT CLEARED` and names the records. `UNMEASURED` means the
 audit could not run (unreadable object, over budget): never read it as clear.
@@ -66,6 +71,8 @@ KEYING (per record, so one run handles any ledger):
     record that is only re-serialised reads as the same record, and an edited
     one reads as one died plus one invented.
 A line that is not valid JSON is keyed by its bytes and counted as unparsed.
+The mirror ledger is keyed this way too: the check id `x` its lines share is read only to name a
+`rewritten` check, never to key a line, so two edits of different lines of one check stay two records.
 
 Multiplicity is not an edit: a duplicate line that the merge collapsed is
 reported in the duplicate-line counts and is not a loss (guard-6539 measured
@@ -98,6 +105,13 @@ MAX_BLOB_BYTES = 64 * 1024 * 1024
 COUNTER_KEYS = frozenset({"retrieval_stats"})
 
 SAMPLE_N = 5
+
+# The one ledger whose lines share a check id: `x` ties the several lines of one check body
+# together, so editing that body replaces some of them (). Of the *.jsonl files directly
+# under core/config and the world and meta stores, only this one carries an `x` key (measured
+# ), so audit() reclassifies this path alone and widens only after another ledger is
+# measured (guard-1562).
+MIRROR_LEDGER = "core/config/verify-learning-checks.jsonl"
 
 # `base` argument of audit(): the merge base could not be determined. Distinct
 # from None, which means "the base exists and the path is absent in it".
@@ -204,6 +218,16 @@ def _fields(a, b):
     return sorted(k for k in set(oa) | set(ob) if oa.get(k) != ob.get(k))
 
 
+def _check_id(record):
+    """The `x` (check id) of one canonical record string, else None."""
+    try:
+        obj = json.loads(record)
+    except ValueError:
+        return None
+    x = obj.get("x") if isinstance(obj, dict) else None
+    return str(x) if _scalar_id(x) else None
+
+
 def _sample(indexes, keys, with_fields=None):
     out = []
     for k in keys[:SAMPLE_N]:
@@ -240,6 +264,26 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
         tip_adds.append(k)
         if k not in M.recs:
             died_tip_only.append(k)
+
+    # One check body edited in place on the mirror ledger: some lines of check x died and the tip's
+    # new lines of x (absent from the base) reached the merge result. Not a loss; a check with no
+    # replacement arriving stays in died_tip_deleted. The tip's lines are counted against the base,
+    # not against PRE, so main holding the same new line does not hide the replacement.
+    rewritten = {}
+    if died_tip_deleted and B is not None and path.replace("\\", "/") == MIRROR_LEDGER:
+        gone, came = {}, {}
+        for k in died_tip_deleted:
+            x = _check_id(P.recs[k][0])
+            if x is not None:
+                gone.setdefault(x, []).append(k)
+        for k, rt in T.recs.items():
+            if k in M.recs and k not in B.recs:
+                x = _check_id(rt[0])
+                if x in gone:
+                    came[x] = came.get(x, 0) + 1
+        for x in sorted(came):
+            rewritten[x] = [len(gone[x]), came[x]]
+        died_tip_deleted = [k for k in died_tip_deleted if _check_id(P.recs[k][0]) not in rewritten]
 
     invented = [k for k in M.recs if k not in P.recs and k not in T.recs]
     twins = [k for k, rm in M.recs.items()
@@ -309,6 +353,7 @@ def audit(pre, tip, merged, base=UNKNOWN, path=""):
         "died": {"main_lost": len(died_main), "tip_deleted": len(died_tip_deleted),
                  "tip_only": len(died_tip_only)},
         "tip_adds": len(tip_adds),
+        **({"rewritten": rewritten} if rewritten else {}),
         "invented": len(invented),
         "twins": len(twins),
         "changed": {"delivered": delivered, "drift": drift,
@@ -351,6 +396,13 @@ def render(rep):
     # Only under CLEARS: beside a NOT CLEARED the audit has found something ().
     if rep["tip_adds"] == 0 and rep["verdict"] == "CLEARS":
         out.append("  NON-DISCRIMINATING: nothing here could have died")
+    rw = rep.get("rewritten")
+    if rw:
+        names = sorted(rw)
+        shown = ", ".join("%s -%d +%d" % (_clean(x, 40), rw[x][0], rw[x][1]) for x in names[:SAMPLE_N])
+        more = " (+%d more)" % (len(names) - SAMPLE_N) if len(names) > SAMPLE_N else ""
+        out.append("  rewritten check body, an in-place edit and not a loss, %d check(s): %s%s"
+                   % (len(names), shown, more))
     notes = {"main_lost": "died, main-lost",
              "tip_deleted": "died, tip-deleted (main's copy untouched since the base)",
              "tip_only": "died, tip-only", "invented": "invented", "twins": "twins",

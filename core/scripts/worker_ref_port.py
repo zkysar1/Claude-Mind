@@ -339,11 +339,16 @@ def run_port(repo, ref, paths, audited_tip=None, source=None, dry_run=False, emi
                     text="dry run: the tree is built, no commit was made and HEAD did not move")
     rc, out, _ = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
     branch = out.decode("utf-8", "replace").strip() if rc == 0 else "HEAD"
-    msg = ("Carry %d file(s) from worker ref %s (source %s, tip %s) into %s\n\nFiles: %s\n\nThe ref is NOT merged: its "
+    # The source's subject is in the message: a stored vcs_commits_since predicate greps the message alone, so a goal id
+    # that only the source's subject names would never match this commit ().
+    rc, out, _ = git(repo, "log", "-1", "--format=%s", src)
+    subject = " ".join(out.decode("utf-8", "replace").split()) if rc == 0 else ""
+    msg = ("Carry %d file(s) from worker ref %s (source %s, tip %s) into %s\n\n%s\n\nFiles: %s\n\nThe ref is NOT merged: its "
            "other commits stay on it and the ref stays live. Checked before this commit: HEAD's copies equalled the merge "
            "base's, and a merge-tree of the ref's tip onto this commit adds no conflict (rb-12650). Landed by "
            "worker-ref-consume.sh --port (g-115-13759).\n" % (
-               len(carried), ref, src[:12], tip[:12], branch, ", ".join(names)))
+               len(carried), ref, src[:12], tip[:12], branch, ("Source: %s %s" % (src[:12], subject)).rstrip(),
+               ", ".join(names)))
     commit, why = commit_tree(repo, new_tree, pre, msg)
     if commit is None:
         return _refuse("commit-tree-failed", "commit-tree gave no commit (%s)" % why, **done)

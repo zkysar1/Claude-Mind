@@ -2009,7 +2009,7 @@ def test_collector_reads_the_persisted_declaration_statefile():
             "# daemon-declaration.env — written by mind_api daemon start\n"
             "DECLARED_AT=2026-12-09T07:32:38\n"
             "STORAGE_BACKEND=own-cloud\n"
-            "ENVIRONMENT_ID=ayoai-mind\n"
+            "ENVIRONMENT_ID=acme-mind\n"
             "MACHINE_ID=zeta-box\n", encoding="utf-8")
         _, script = _render_collector(root)
         p = subprocess.run([BASH, "-s"], input=script, capture_output=True,
@@ -2019,7 +2019,7 @@ def test_collector_reads_the_persisted_declaration_statefile():
             "the state file must be the PRIMARY declaration source: %r" % (fields,))
         assert fields.get("daemon_logline_readable") == "yes"
         assert fields.get("logline_STORAGE_BACKEND") == "own-cloud"
-        assert fields.get("logline_ENVIRONMENT_ID") == "ayoai-mind"
+        assert fields.get("logline_ENVIRONMENT_ID") == "acme-mind"
         assert fields.get("logline_MACHINE_ID") == "zeta-box"
         # The verdict lane must now take the logline arm, not resolved-nolog.
         got, arm = fcp._daemon_lane(fields, "STORAGE_BACKEND")
@@ -2039,7 +2039,7 @@ def test_collector_falls_back_to_the_logline_when_no_statefile():
         # No daemon-declaration.env — only a spawn.log carrying the logline.
         (root / "mind_api" / "state" / "spawn.log").write_text(
             "[runtime] resolved STORAGE_BACKEND=own-cloud "
-            "ENVIRONMENT_ID=ayoai-mind MACHINE_ID=zeta-box\n", encoding="utf-8")
+            "ENVIRONMENT_ID=acme-mind MACHINE_ID=zeta-box\n", encoding="utf-8")
         _, script = _render_collector(root)
         p = subprocess.run([BASH, "-s"], input=script, capture_output=True,
                            text=True, timeout=60)
@@ -2049,7 +2049,7 @@ def test_collector_falls_back_to_the_logline_when_no_statefile():
             % (fields,))
         assert fields.get("daemon_logline_readable") == "yes"
         assert fields.get("logline_STORAGE_BACKEND") == "own-cloud"
-        assert fields.get("logline_ENVIRONMENT_ID") == "ayoai-mind"
+        assert fields.get("logline_ENVIRONMENT_ID") == "acme-mind"
 
 
 def test_collector_reports_absent_when_neither_source_available():

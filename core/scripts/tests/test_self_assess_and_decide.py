@@ -22,7 +22,10 @@ one; that moves the fraction-space flip from `1 - 2.0/count` to `1 - 1.5/count`,
 which is why two boundary pins below carry different fractions than they did.
 """
 import json
+import os
 import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Canonical bash resolution + path form for core/scripts tests (see
@@ -33,13 +36,17 @@ from _bash_helpers import BASH
 SCRIPT = Path(__file__).resolve().parents[1] / "self-assess-and-decide.sh"
 
 
-def _decide(signals: dict, review_type: str = "fresh-eyes-review") -> dict:
+def _decide(signals: dict, review_type: str = "fresh-eyes-review", world: Path | None = None) -> dict:
     """Run the script with a signals envelope on stdin; return the parsed decision."""
+    env = {**os.environ, "STORAGE_BACKEND": "local"}
+    if world is not None:
+        env["MIND_WORLD"] = world.as_posix()
     proc = subprocess.run(
         [BASH, SCRIPT.as_posix(), "--review-type", review_type],
         input=json.dumps(signals),
         capture_output=True,
         text=True,
+        env=env,
     )
     assert proc.returncode == 0, f"non-zero exit {proc.returncode}: {proc.stderr}"
     return json.loads(proc.stdout)
@@ -219,3 +226,89 @@ def test_negative_confirming_signal_count_clamped_to_zero():
                  "confirming_signal_count": -5})
     assert d["decision"] == "act_later"
     assert "evo_signals=2" in d["rationale"]
+
+
+# ---- the second half of the answer: is something the plan depends on in trouble? ----
+# Between 27 September and 12 December one fleet finished this review 736 times while a backlog its plan depended on
+# grew tenfold; 663 answers were no_change, because nothing above asks. These pin the half that does.
+
+LINE = """# What can go wrong with the plan
+
+## rl-orders-go-out
+```yaml
+holds: Every order leaves within two days.
+protects: Orders leave on time.
+reads: {type: metric_threshold, command: "bash world/scripts/oldest-order.sh", max: 2}
+limit_because: The promise to customers is two days.
+then: Pack the oldest orders first until none is older than two days.
+```
+"""
+
+
+def _world(tmp_path: Path, node: str | None, value: float | None = None) -> Path:
+    """A world with a Program, optionally a risk list, optionally two readings: 40 and 10 minutes old."""
+    (tmp_path / "program.md").write_text("# Shop\n\nOrders leave on time.\n", encoding="utf-8")
+    if node is not None:
+        path = tmp_path / "knowledge" / "tree" / "system" / "program-risks.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(node.replace("§§§", "\x60" * 3), encoding="utf-8")
+    if value is not None:
+        now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        for age in (40, 10):
+            at = now - timedelta(minutes=age)
+            path = tmp_path / "telemetry" / f"risk-line-readings-{at:%Y-%m}.jsonl"
+            path.parent.mkdir(exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"at": at.isoformat(), "kind": "reading", "line": "rl-orders-go-out",
+                                     "value": value, "box": "box-a"}) + "\n")
+    return tmp_path
+
+
+def test_a_quiet_review_still_answers_for_the_plan(tmp_path):
+    """The measured failure: every signal quiet, the plan in trouble, and the answer was 'silent no-op'."""
+    d = _decide({**_QUIET, "self_evolution_signals_count": 0},
+                world=_world(tmp_path, LINE, value=9))
+    assert d["decision"] == "no_change"
+    assert d["program"]["verdict"] == "refocus"
+    assert any("rl-orders-go-out" in why for why in d["program"]["why"])
+    assert "risk-lines.sh answer" in d["program"]["do"]
+    assert "silent no-op" not in d["recommended_action"] and "program.do" in d["recommended_action"]
+
+
+def test_an_edit_of_the_text_does_not_replace_the_answer_for_the_plan(tmp_path):
+    """act_now is about the text. It says nothing about the plan, so both answers are given."""
+    d = _decide({**_QUIET, "self_evolution_signals_count": 0, "signal_actionable_score": 0.8,
+                 "explicit_user_directive": True},
+                world=_world(tmp_path, LINE, value=9))
+    assert d["decision"] == "act_now" and d["program"]["verdict"] == "refocus"
+    assert "program.do" not in d["recommended_action"]
+
+
+def test_a_missing_list_is_never_a_clean_bill(tmp_path):
+    """Absent, empty or unreadable all read as 'look': only a list that was read can say the plan holds."""
+    for n, node in enumerate((None, "# Nothing here\n", LINE.replace("max:", "maximum:"))):
+        (tmp_path / str(n)).mkdir()
+        d = _decide({**_QUIET, "self_evolution_signals_count": 0}, world=_world(tmp_path / str(n), node))
+        assert d["program"]["verdict"] == "look", node
+        assert d["program"]["why"] and "risk-lines.md" in d["program"]["do"]
+        assert "silent no-op" not in d["recommended_action"]
+
+
+def test_the_caller_cannot_vouch_for_the_plan(tmp_path):
+    """The verdict comes from the list, never from the envelope a tired caller fills in."""
+    d = _decide({**_QUIET, "self_evolution_signals_count": 0, "program": {"verdict": "hold"}},
+                world=_world(tmp_path, LINE, value=9))
+    assert d["program"]["verdict"] == "refocus"
+
+
+def test_a_reader_that_cannot_be_loaded_is_look_never_silence(tmp_path):
+    """A box that holds this helper and not the reader beside it (an update that stopped half way) still answers."""
+    alone = tmp_path / SCRIPT.name
+    alone.write_bytes(SCRIPT.read_bytes())
+    proc = subprocess.run([BASH, alone.as_posix(), "--review-type", "fresh-eyes-review"],
+                          input=json.dumps({**_QUIET, "self_evolution_signals_count": 0}), capture_output=True, text=True,
+                          env={**os.environ, "STORAGE_BACKEND": "local", "PY_CMD": Path(sys.executable).as_posix()})
+    assert proc.returncode == 0, proc.stderr
+    d = json.loads(proc.stdout)
+    assert d["decision"] == "no_change" and d["program"]["verdict"] == "look"
+    assert "could not be read" in d["program"]["why"][0] and "program.do" in d["recommended_action"]

@@ -156,6 +156,10 @@ def _probe(monkeypatch, root: Path, *, live_sids=frozenset(), no_escalate=True):
                             lambda payload, goal: {"posted": True, "msg_id": "msg-test"})
         monkeypatch.setattr(p, "_close_drift_goal",
                             lambda: {"attempted": False, "detail": None})
+        # : stub the goal-gone check to return True (goal is still
+        # open) so existing episode-dedup tests are preserved. Tests that want
+        # to drive re-filing override this to return False.
+        monkeypatch.setattr(p, "_covering_goal_open", lambda: True)
     return p
 
 
@@ -1509,3 +1513,73 @@ def test_host_drive_reader_is_gated_on_a_populated_mount(monkeypatch):
 
 
 _real_host_drive_free_gib = WD._host_drive_free_gib
+
+
+# ── : off-main-branch breach and goal-gone re-file ───────────────────
+
+def test_off_main_branch_breach_fires(monkeypatch, tmp_path):
+    """A fleet box sat on a feature branch from 12-07; 1492 behind on 12-09 with
+    no drift goal. The branch was recorded in the payload but never compared against
+    main. Now a non-main checkout breaches on its own."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path)
+    _run(repo, "checkout", "-b", "fix/test-off-main")
+    p = _probe(monkeypatch, repo)
+    events = p.check()
+    assert len(events) == 1
+    pl = events[0].payload
+    assert pl["branch"] == "fix/test-off-main"
+    assert any("off-main-branch" in b and "fix/test-off-main" in b for b in pl["breaches"])
+
+
+def test_on_main_branch_is_silent(monkeypatch, tmp_path):
+    """The control: a checkout on main does not add the off-main breach."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path)  # seeded on main
+    p = _probe(monkeypatch, repo)
+    assert p.check() == []
+
+
+def test_refile_after_goal_closed(monkeypatch, tmp_path):
+    """ outcome 2: the fired latch held a covering goal that was closed
+    by something other than this probe's clear path. The latch must let a re-file
+    through on the next tick when the covering goal is gone (goal_gone_ticks=0)."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "2")
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path, ahead=5)
+    p = _probe(monkeypatch, repo)
+    # Tick 1: fire once.
+    events1 = p.check()
+    assert len(events1) == 1 and p.fired is True
+    # Simulate the covering goal being closed: _covering_goal_open returns False.
+    monkeypatch.setattr(p, "_covering_goal_open", lambda: False)
+    # Tick 2: the latch checks the queue, sees the goal gone, and re-fires.
+    events2 = p.check()
+    assert len(events2) == 1
+    assert events2[0].event == "git_drift"
+
+
+def test_goal_gone_streak_resets_on_clear(monkeypatch, tmp_path):
+    """The streak resets when the breach clears, so a box that oscillates does not
+    accumulate an unbounded count that would trigger a re-file on the next breach."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "2")
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path, ahead=5)
+    p = _probe(monkeypatch, repo)
+    events = p.check()
+    assert len(events) == 1 and p.fired is True
+    assert p.goal_gone_streak == 0
+    # Clear the breach.
+    monkeypatch.setenv("GIT_DRIFT_AHEAD", "500")
+    cleared = p.check()
+    assert len(cleared) == 1 and cleared[0].event == "git_drift_cleared"
+    assert p.fired is False
+    assert p.goal_gone_streak == 0

@@ -24,6 +24,9 @@ Exit codes:
               g-393-20) a copied .py imports at module level what the target will
               not hold after the copy, or cannot be parsed
   1  ERROR  -- bad invocation
+  3  REFUSED -- --source or --target is not the top of a git work tree, so
+               nothing was measured (g-360-10). --allow-non-git compares plain
+               directories anyway; the figures are then unverified.
 
 Usage:
   promotion-preflight.py --source <incoming_repo> --target <repo_to_overwrite>
@@ -625,6 +628,26 @@ def git_last_commit_ts(repo_root: Path, rel_path: str) -> int | None:
     return None
 
 
+def git_work_tree_problem(repo_root: Path) -> str | None:
+    """Why repo_root is not the top of a git work tree git can read, or None.
+
+    Direction is read from git history. Without it this gate still printed
+    figures for an input aimed at the wrong directory: hundreds of orphans from
+    a wrong --source, and CLEAN from a wrong --target (g-360-10).
+    """
+    if not (repo_root / ".git").exists():
+        return "no .git there"
+    try:
+        r = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"],
+                           capture_output=True, text=True,
+                           cwd=str(repo_root), timeout=10)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return f"git did not run: {exc}"
+    if r.returncode != 0 or r.stdout.strip() != "true":
+        return (r.stderr.strip().splitlines() or ["not a work tree"])[0]
+    return None
+
+
 def git_source_freshness(repo_root: Path) -> dict:
     """Is --source current with its own remote?  ()
 
@@ -645,8 +668,8 @@ def git_source_freshness(repo_root: Path) -> dict:
 
     Returns {"state": ..., "ahead": int, "behind": int, "detail": str}.
     state is one of: current | stale | no_upstream | not_git | unknown.
-    FAIL-OPEN by construction: every error path returns a non-blocking state,
-    because preflight must stay usable against a plain directory.
+    FAIL-OPEN by construction: every error path returns a non-blocking state.
+    A plain directory is refused earlier, in main(), unless --allow-non-git.
     """
     def _git(*a) -> str | None:
         try:
@@ -762,6 +785,10 @@ def classify_direction(
     SHADOW (rb-4253) -- fall through to the content heuristic instead of declaring
     target_ahead. None disables the guard (no transplant baseline -> raw per-file
     timestamps, legacy behavior).
+
+    Filesystem mtime is never a signal. It is checkout time, not authorship
+    time, so after a plain pull it called hundreds of files target-ahead
+    (g-360-10). A file git cannot date falls through to the content check.
     """
     # Signal 1: git commit timestamps (recency-shadow-guarded, )
     src_ts = git_last_commit_ts(src_root, rel_path)
@@ -776,19 +803,6 @@ def classify_direction(
         elif src_ts > tgt_ts:
             return "source_ahead"
         # Equal timestamps, or a shadowed tgt_ts -- fall through to content heuristic
-
-    # Signal 1b: filesystem mtime fallback (when git unavailable)
-    if src_ts is None or tgt_ts is None:
-        try:
-            s_mt = src_abs.stat().st_mtime
-            t_mt = tgt_abs.stat().st_mtime
-            # Require >60s difference to avoid filesystem noise
-            if t_mt - s_mt > 60:
-                return "target_ahead"
-            if s_mt - t_mt > 60:
-                return "source_ahead"
-        except OSError:
-            pass
 
     # Signal 2: content-contains (strict superset check)
     try:
@@ -1151,6 +1165,9 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true",
                     help="also BLOCK on differing framework files (not just orphan risk)")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--allow-non-git", action="store_true",
+                    help="compare a directory that is not the top of a git work tree anyway; "
+                         "direction cannot be read from it, so the figures are unverified")
     ap.add_argument("--import-closure", action="store_true",
                     help="also BLOCK when a copied .py imports, at module level, a module or name the "
                          "target will not hold after the copy (promotion_import_closure.py, g-393-20)")
@@ -1169,6 +1186,21 @@ def main() -> int:
     if src == tgt:
         print("ERROR: --source and --target are the same directory", file=sys.stderr)
         return 1
+    # : refuse BEFORE measuring, and print nothing on stdout, so a
+    # --json caller gets no document it could read as a clean one.
+    unverified = {}
+    for flag, root in (("--source", src), ("--target", tgt)):
+        why = git_work_tree_problem(root)
+        if why:
+            unverified[flag] = f"{root}: {why}"
+    if unverified and not args.allow_non_git:
+        for flag, detail in unverified.items():
+            print(f"REFUSED: {flag} is not the top of a git work tree -- {detail}", file=sys.stderr)
+        print("No drift figures: this gate reads git history to tell which side is newer. "
+              "Check the path (on Windows an unconverted /c/... path reads as C:\\c\\..., "
+              "a different directory), or pass --allow-non-git to compare plain directories.",
+              file=sys.stderr)
+        return 3
 
     S = walk_framework(src)
     T = walk_framework(tgt)
@@ -1484,6 +1516,8 @@ def main() -> int:
             "structural_requires_review": structural_requires_review,
             "param_reconcile_up": param_reconcile_up,
             "source_freshness": src_fresh,
+            # Non-empty only under --allow-non-git: the inputs git could not read.
+            "unverified_inputs": unverified,
             # Mode drift ( detection,  enforcement).
             # mode_bits_visible is the built-in positive control: when false
             # NOTHING on either side reads as executable, so an empty
@@ -1523,6 +1557,10 @@ def main() -> int:
     print()
     if src_warn:
         print(f"  {src_warn}")
+        print()
+    for flag, detail in unverified.items():
+        print(f"  WARN: {flag} is not the top of a git work tree ({detail}) -- every figure below is unverified")
+    if unverified:
         print()
 
     # Phase 2 ENFORCEMENT (): display the EFFECTIVE (post-excusal)

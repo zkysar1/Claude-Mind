@@ -225,7 +225,8 @@ def _tool_inputs():
         ("fp-null", "Edit", {"file_path": None}, ("sid",), ("sid_fp",)),
         ("fp-number", "Edit", {"file_path": 5}, ("sid",), ("sid_fp",)),
         ("fp-array", "Edit", {"file_path": ["/a"]}, ("sid",), ("sid_fp",)),
-        ("fp-backslash", "Edit", {"file_path": "C:\\Users\\x\\repo\\core\\config\\a.md", "old_string": "a"}, ("sid",), ("sid_fp",)),
+        # : Windows paths with doubled backslashes are now served (decoded to single backslashes)
+        ("fp-backslash", "Edit", {"file_path": "C:\\Users\\x\\repo\\core\\config\\a.md", "old_string": "a"}, FP, ()),
         ("fp-quote", "Edit", {"file_path": '/opt/x/a"b.md'}, ("sid",), ("sid_fp",)),
         ("fp-tab", "Edit", {"file_path": "/opt/x/a\tb.md"}, ("sid",), ("sid_fp",)),
         ("fp-newline", "Edit", {"file_path": "/opt/x/a\nb.md"}, ("sid",), ("sid_fp",)),
@@ -472,8 +473,8 @@ MUTANTS = [
     ("cut at the LAST tool_input token", "pre=${head%%'\"tool_input\"'*}", "pre=${head%'\"tool_input\"'*}"),
     ("prefix structure unchecked", "[[ $pre =~ $_HP_RE_PRE && $pre != *[![:print:]]* ]] || return 1", "true"),
     ("document need not close", "[[ ${payload: -1} == \"}\" || ${payload: -2} == $'}\\n' ]] || return 1", "true"),
-    ("path may hold a backslash", "_HP_RE_POST=\"^$_HP_WS:$_HP_WS\"'\\{'\"$_HP_WS\"'\"file_path\"'\"$_HP_WS:$_HP_WS\"'\"([^\"\\\\]*)\"'",
-     "_HP_RE_POST=\"^$_HP_WS:$_HP_WS\"'\\{'\"$_HP_WS\"'\"file_path\"'\"$_HP_WS:$_HP_WS\"'\"([^\"]*)\"'"),
+    ("path may hold a backslash", "_HP_RE_POST=\"^$_HP_WS:$_HP_WS\"'\\{'\"$_HP_WS\"'\"file_path\"'\"$_HP_WS:$_HP_WS\"'\"((\\\\\\\\|[^\"\\\\])*)\"",
+     "_HP_RE_POST=\"^$_HP_WS:$_HP_WS\"'\\{'\"$_HP_WS\"'\"file_path\"'\"$_HP_WS:$_HP_WS\"'\"([^\"]*)\""),
     ("path may hold a control character", "[[ $fp != *[![:print:]]* ]] || return 1", "true"),
     ("sid may hold a control character", "[[ $sid != *[![:print:]]* && $sid != *'|'* ]] || return 1", "[[ $sid != *'|'* ]] || return 1"),
     ("sid may hold a pipe", "[[ $sid != *[![:print:]]* && $sid != *'|'* ]] || return 1", "[[ $sid != *[![:print:]]* ]] || return 1"),
@@ -494,6 +495,61 @@ def test_each_load_bearing_line_of_the_helper_is_pinned(label, old, new, corpus,
     assert BASH and subprocess.run([BASH, "-n", mutant.as_posix()]).returncode == 0, "the mutant does not parse: it proves nothing"
     results = run_helper(mutant, corpus_map(corpus), tmp_path / "run")
     assert violations(results, corpus), f"mutant survived: {label}"
+
+
+def test_windows_backslash_paths_are_served_g378_18696(tmp_path):
+    """Windows paths with doubled backslashes (the wire format) are now served as decoded single-backslash paths."""
+    # A typical Windows path in JSON wire format
+    payload = dump(envelope("Edit", {"file_path": "C:\\Users\\x\\repo\\core\\config\\a.md", "old_string": "a", "new_string": "b"}))
+    cases = {"windows-path": payload}
+    results = run_helper(HELPER, cases, tmp_path, shapes=("sid_fp",))
+    kind, info = results[("windows-path", "sid_fp")]
+    assert kind == "FAST", f"windows path refused: {kind}"
+    # The served value should have single backslashes (JSON-decoded)
+    sid_part, fp_part = info.split("|", 1)
+    assert sid_part == SID
+    assert fp_part == "C:\\Users\\x\\repo\\core\\config\\a.md", f"unexpected fp: {fp_part!r}"
+    # And the reference (python) should agree
+    ref = reference("pre-edit-context-gate.sh", payload)
+    assert info == ref, f"helper {info!r} != python {ref!r}"
+
+
+def test_windows_backslash_in_read_path_is_served_g378_18696(tmp_path):
+    """A ranged Read with a Windows path is served with the partial flag."""
+    payload = dump(envelope("Read", {"file_path": "C:\\Users\\x\\a.md", "offset": 10, "limit": 50}))
+    cases = {"windows-read": payload}
+    results = run_helper(HELPER, cases, tmp_path, shapes=("partial_sid_fp",))
+    kind, info = results[("windows-read", "partial_sid_fp")]
+    assert kind == "FAST", f"windows read refused: {kind}"
+    # partial=1, then sid, then fp
+    parts = info.split("|")
+    assert len(parts) == 3
+    assert parts[0] == "1", f"expected partial=1, got {parts[0]}"
+    assert parts[1] == SID
+    assert parts[2] == "C:\\Users\\x\\a.md", f"unexpected fp: {parts[2]!r}"
+
+
+def test_single_backslash_in_path_is_still_refused_g378_18696(tmp_path):
+    """A path with a RAW single backslash (invalid JSON escape) is still refused."""
+    # A wire form with a single backslash: invalid JSON (\U is not a valid escape), but the reader
+    # sees it byte-wise. The capture stops at the lone backslash, the anchored regex fails, python decodes.
+    payload = b'{"session_id":"' + SID.encode() + b'","tool_input":{"file_path":"C:\\Users\\x"}}'
+    cases = {"single-backslash": payload}
+    results = run_helper(HELPER, cases, tmp_path, shapes=("sid_fp",))
+    kind, info = results[("single-backslash", "sid_fp")]
+    assert kind == "SLOW", f"single backslash served, should be refused: {kind} {info!r}"
+
+
+def test_doubled_backslash_sid_decodes_for_the_sid_shape_only_g378_18696(tmp_path):
+    """A sid holding `\\` on the wire serves decoded for the sid shape (retrieval-pulse-hook splits on nothing);
+    the file shapes still refuse it because the prefix proof (_HP_RE_PRE) admits no escape before "tool_input"."""
+    payload = dump(envelope("Read", {"file_path": "/opt/x/a.md"}, sid="ab\\cd"))
+    cases = {"sid-backslash": payload}
+    results = run_helper(HELPER, cases, tmp_path, shapes=("sid", "sid_fp"))
+    assert results[("sid-backslash", "sid")] == ("FAST", "ab\\cd")
+    assert results[("sid-backslash", "sid_fp")][0] == "SLOW"
+    ref = reference("retrieval-pulse-hook.sh", payload)
+    assert results[("sid-backslash", "sid")][1] == ref
 
 
 # =============================================================================================================================
@@ -700,7 +756,8 @@ def scenarios(hook: str) -> list[Scn]:
     if not pulse:
         out.append(Scn("no file_path", _raw(dump(envelope("NotebookEdit", {"notebook_path": "/x.ipynb"}))), mode=mode, args=args))
         out.append(Scn("empty file_path", mk(abs_path=""), mode=mode, args=args, must_serve=True, zero=True))
-        out.append(Scn("native backslash path", _raw(dump(envelope(tool, {"file_path": "C:\\repo\\core\\scripts\\s.sh"}))), mode=mode, args=args))
+        # : Windows paths with doubled backslashes are now served, so this is no longer an unserved shape
+        # out.append(Scn("native backslash path", _raw(dump(envelope(tool, {"file_path": "C:\\repo\\core\\scripts\\s.sh"}))), mode=mode, args=args))
         out.append(Scn("unicode path", mk(abs_path="/tmp/caf\u00e9.md"), mode=mode, args=args))
     rel_in = PATHS[IN[hook]]
     plain = bash_payload if pulse else mk(rel_in)
@@ -852,12 +909,17 @@ def test_every_hook_keeps_the_binding_read_before_platform_sh():
             assert not platform or binding.start() < platform[0].start(), f"{hook}: the binding read moved after _platform.sh"
 
 
-def test_the_one_output_that_changes_is_a_warning_nobody_reads(tmp_path):
-    """context-reads-{gate,invalidate} source _paths.sh without sending its stderr to /dev/null. With two agents provisioned and
+def test_the_one_output_that_changes_is_the_first_agent_warning(tmp_path):
+    """context-reads-invalidate sources _paths.sh without sending its stderr to /dev/null. With two agents provisioned and
     MIND_AGENT unset (always so for a Read or Edit hook, which never gets the inject) _paths.sh then warns about the first-agent
-    fallthrough on every call. A hook that now leaves BEFORE sourcing _paths.sh no longer prints it; a hook that goes on prints it as
-    before. Nothing reads it: an exit-0 hook's stderr becomes a transcript record that never enters context, and no script parses the
-    text (it is emitted only by _paths.sh). Pinned so the difference is exactly this one line and nothing else."""
+    fallthrough on every call. A hook that leaves BEFORE sourcing _paths.sh no longer prints it; the invalidate hook, going on,
+    prints it as before, and nothing reads it there: an exit-0 hook's stderr becomes a transcript record that never enters context,
+    and no script parses the text (it is emitted only by _paths.sh and by its python twin).
+    The read gate is not that case (g-378-18651): on a block it exits 2, and then its stderr IS the text the reader is shown, so
+    every refused read opened with a warning about a hook miss that had not happened. The gate drops what _paths.sh says, with
+    the payload front-end and without it. A session no agent is bound to still reaches context-reads.py with no agent named, and
+    that script's own loader prints the notice (test_paths_fallthrough_parity.py pins that the two loaders warn alike). The
+    invalidate rows are the control: same stage, same two confs, and there the warning is printed."""
     old = Stage(tmp_path, "old2", with_helper=False)
     new = Stage(tmp_path, "new2", with_helper=True)
     for st in (old, new):
@@ -873,8 +935,15 @@ def test_the_one_output_that_changes_is_a_warning_nobody_reads(tmp_path):
         o = old.run(hook, build(rel)(str(old.root)))
         n = new.run(hook, build(rel)(str(new.root)))
         assert (o.rc, o.out) == (n.rc, n.out), f"{hook} {rel}: exit code or stdout changed"
-        assert warn in o.err, f"{hook} {rel}: the old hook no longer prints the warning, so this test has nothing to pin"
+        if hook == "context-reads-gate.sh":
+            assert warn not in o.err + n.err, f"{hook} {rel}: the read gate prints the first-agent warning"
+        else:
+            assert warn in o.err, f"{hook} {rel}: the old hook no longer prints the warning, so this test has nothing to pin"
         if leaves_early:
             assert n.err == "" and n.launches == 0, f"{hook} {rel}: expected a silent early exit, got {n.err!r}"
         else:
             assert n.err == o.err, f"{hook} {rel}: stderr changed on a path that goes on"
+    # A session no agent is bound to: the gate names no agent to context-reads.py, whose own loader then prints the notice.
+    unbound = dump(envelope("Read", {"file_path": f"{new.root}/core/config/c.md"}, sid="0f8fad5b-d9cb-469f-a165-70867728950e"))
+    calls = new.run("context-reads-gate.sh", unbound).calls
+    assert len(calls) == 1 and calls[0].endswith(" AGENT="), f"an unbound session was handed an agent: {calls!r}"

@@ -5,9 +5,8 @@ seams it exposes, _is_windows() (the platform branch) and _kernel32() (the Win32
 in for kernel32 (rb-12761: a platform branch the Linux suite never takes hides defects, so take it). The recorder
 reads back what the gate handed it, so a wrong flag, class, handle or order is a red test and not a shrug.
 
-What this cannot show is that Windows honours the calls. The same shape was measured on the owner's desktop
-(world/scripts/billing_accuracy_guard.py _kill_on_close_job, 2026-11-07, rb-101179); a run of the gate itself on
-Windows is the goal's remaining step.
+What the fakes cannot show is that Windows honours the calls. The last case does, and runs only on Windows: it
+stalls the gate before the job is made and checks that nothing the runner started outlives the run.
 """
 
 from __future__ import annotations
@@ -16,7 +15,10 @@ import ctypes
 import importlib.util
 import os
 import shutil
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -161,7 +163,23 @@ def _record_job_and_rmtree(monkeypatch, events, job_result="closer"):
 
     monkeypatch.setattr(gate, "_is_windows", lambda: True)
     monkeypatch.setattr(gate, "_kill_on_close_job", fake_job)
+    monkeypatch.setattr(gate, "_resume_process", lambda proc: events.append(("resume",)))
     monkeypatch.setattr(gate.shutil, "rmtree", recording_rmtree)
+    return _record_creation_flags(monkeypatch)
+
+
+def _record_creation_flags(monkeypatch):
+    """Records each Popen's creationflags and drops them: POSIX Popen refuses them, and a runner really started
+    suspended would never run beside the fake resume above."""
+    flags = []
+
+    class Recording(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            flags.append(kwargs.pop("creationflags", None))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(gate.subprocess, "Popen", Recording)
+    return flags
 
 
 def test_on_windows_the_job_is_asked_for_the_live_runner_and_closed_after_a_timeout(quiet_gate, monkeypatch):
@@ -191,10 +209,116 @@ def test_on_windows_a_run_whose_job_could_not_be_made_still_completes(quiet_gate
     rc, *_ = gate.run_suite(_scripts(quiet_gate, "echo '[1/1] PASS x.sh'"), 30, "g-test")
     assert rc == 0
     assert [e[0] for e in events].count("close") == 0
+    assert [e[0] for e in events].count("resume") == 1  # no job is no reason to leave the runner frozen
+
+
+def test_on_windows_the_runner_starts_suspended_and_resumes_only_once_it_is_jobbed(quiet_gate, monkeypatch):
+    events = []
+    flags = _record_job_and_rmtree(monkeypatch, events)
+    rc, *_ = gate.run_suite(_scripts(quiet_gate, "echo '[1/1] PASS x.sh'"), 30, "g-test")
+    assert rc == 0
+    assert flags == [0x00000004]  # CREATE_SUSPENDED
+    kinds = [e[0] for e in events]
+    assert kinds.count("resume") == 1 and kinds.index("job") < kinds.index("resume")
+
+
+def test_a_resume_that_fails_ends_the_job_and_raises(quiet_gate, monkeypatch):
+    events = []
+    _record_job_and_rmtree(monkeypatch, events)
+
+    def refuse(proc):
+        raise OSError("NtResumeProcess failed")
+
+    monkeypatch.setattr(gate, "_resume_process", refuse)
+    with pytest.raises(OSError, match="NtResumeProcess"):
+        gate.run_suite(_scripts(quiet_gate, "sleep 3"), 30, "g-test")
+    assert [e[0] for e in events].count("close") == 1
+
+
+class FakeNtdll:
+    def __init__(self, status=0):
+        self.status, self.seen = status, []
+
+    def NtResumeProcess(self, handle):
+        self.seen.append(handle)
+        return self.status
+
+
+def test_resume_hands_ntdll_the_runner_handle_and_raises_on_a_bad_status(monkeypatch):
+    proc = FakeProc()
+    proc._handle = 777
+    ok = FakeNtdll()
+    monkeypatch.setattr(gate, "_ntdll", lambda: ok)
+    gate._resume_process(proc)
+    assert ok.seen == [777]
+    monkeypatch.setattr(gate, "_ntdll", lambda: FakeNtdll(status=-1073741790))  # STATUS_ACCESS_DENIED
+    with pytest.raises(OSError, match="0xc0000022"):
+        gate._resume_process(proc)
 
 
 def test_off_windows_the_job_path_is_never_taken(quiet_gate, monkeypatch):
     monkeypatch.setattr(gate, "_is_windows", lambda: False)
     monkeypatch.setattr(gate, "_kill_on_close_job", lambda proc: pytest.fail("a job was asked for off Windows"))
+    monkeypatch.setattr(gate, "_resume_process", lambda proc: pytest.fail("a resume off Windows"))
+    flags = _record_creation_flags(monkeypatch)
     rc, *_ = gate.run_suite(_scripts(quiet_gate, "echo '[1/1] PASS x.sh'"), 30, "g-test")
     assert rc == 0
+    assert flags == [0]
+
+
+def _windows_pid_alive(pid):
+    """OpenProcess + GetExitCodeProcess: os.kill(pid, 0) is no liveness probe on Windows (guard-668)."""
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    code = ctypes.c_uint32()
+    ok = k32.GetExitCodeProcess(handle, ctypes.byref(code))
+    k32.CloseHandle(handle)
+    return bool(ok) and code.value == 259  # STILL_ACTIVE
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real kernel32 and ntdll: a suspended runner jobbed on Windows")
+def test_nothing_the_runner_starts_outlives_the_run_even_when_the_gate_stalls_first(quiet_gate, monkeypatch):
+    """A gate preempted between launch and assignment: without the suspended start the runner had already started
+    its children outside the job, and they outlived the run (measured 2026-12-07)."""
+    scripts = quiet_gate / "scripts"
+    scripts.mkdir()
+    (scripts / gate.RUNNER_HOOK).write_bytes(
+        b"sleep 61 &\na=$!\nsleep 61 &\nb=$!\nsleep 1\n"
+        b"{ cat /proc/$a/winpid; echo; cat /proc/$b/winpid; } > pids\ntouch ready\nwait\n")
+    real = gate._kill_on_close_job
+
+    def stalled(proc):
+        time.sleep(1.0)
+        return real(proc)
+
+    monkeypatch.setattr(gate, "_kill_on_close_job", stalled)
+    pids, alive_mid_run = [], []
+
+    def peek():
+        for _ in range(300):  # up to 15 s: MSYS starts slowly on a loaded box
+            if (scripts / "ready").exists():
+                break
+            time.sleep(0.05)
+        pids.extend(int(p) for p in (scripts / "pids").read_text().split())
+        alive_mid_run.extend(_windows_pid_alive(p) for p in pids)
+
+    watcher = threading.Thread(target=peek)
+    watcher.start()
+    try:
+        rc, *_ = gate.run_suite(scripts, 10, "g-test")
+        watcher.join()
+        time.sleep(0.5)  # the job ends its processes asynchronously
+        assert rc is None
+        assert alive_mid_run == [True, True]  # positive control: the probe sees them while they run
+        assert [_windows_pid_alive(p) for p in pids] == [False, False]
+    finally:
+        watcher.join()
+        for pid in pids:
+            if _windows_pid_alive(pid):
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=60)

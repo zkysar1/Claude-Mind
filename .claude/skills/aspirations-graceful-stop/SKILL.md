@@ -283,6 +283,9 @@ IF rc != 0: Output: "[runner-claim] WARN: stop-time lease renewal failed (rc=<rc
 # D3.7: A booked run writes its last progress note and releases its hold
 # (core/config/conventions/booked-run.md). No booking = no-op. FAIL-OPEN.
 Bash: MIND_AGENT=<agent> bash core/scripts/booked-run.sh tick --apply --final --json
+# D3.8: Give back this session's board commitments (the world's body-standing-release
+# slot, core/config/conventions/domain-hooks.md; g-378-18648). No slot = no-op. FAIL-OPEN.
+Bash: MIND_AGENT=<agent> py -3 core/scripts/body-claims-release.py --agent <agent> --sid "$MIND_SID" --standing-only || true
 # D4: Consolidation
 # A host-served run that compacted during this stop defers it (g-374-17021): this
 # call then writes the handoff itself. Load no consolidate, tree or curriculum
@@ -340,7 +343,7 @@ Bash: rm -f agents/<agent>/session/running-session-id agents/<agent>/session/asp
 Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && bash core/scripts/session-summary-write.sh --sid "$SID" --agent "<agent>" --reason graceful-stop >/dev/null || true
 # D6.55 (g-115-9957): close THIS Body's carrier; no forked WM = every other
 # close skips it. Rationale (WHY): core/config/rationale/reducer-carrier-graceful-close.md
-Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && py -3 core/scripts/body-manifest.py close-body-late --sid "$SID" --agent "<agent>" --graceful >/dev/null 2>&1 || true
+Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && $(command -v py >/dev/null && echo "py -3" || echo python3) core/scripts/body-manifest.py close-body-late --sid "$SID" --agent "<agent>" --graceful >/dev/null 2>&1 || true
 # D6.6 (session-telemetry WP3, 2026-06-03): Finalize the durable per-session
 # telemetry record at world/telemetry/session-records/<agent>/<SID>.json with
 # status=completed, ended_reason=graceful-stop. The record lives under world/
@@ -353,7 +356,7 @@ Bash: MIND_AGENT=<agent> SID=$(cat agents/<agent>/session/latest-session-id 2>/d
 # the writer must work even when the daemon is dead). guard-165: SID/agent/mode
 # pass through ENV VARS, python source single-quoted — never interpolated.
 # Fire-and-forget (|| true): telemetry must never block the graceful stop.
-Bash: SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); TMODE=$(cat agents/<agent>/session/stop-target-mode 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && TSID="$SID" TAGENT="<agent>" TMODE="$TMODE" py -3 -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="graceful-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true
+Bash: SID=$(cat agents/<agent>/session/latest-session-id 2>/dev/null | tr -d '\r\n'); TMODE=$(cat agents/<agent>/session/stop-target-mode 2>/dev/null | tr -d '\r\n'); [ -n "$SID" ] && TSID="$SID" TAGENT="<agent>" TMODE="$TMODE" $(command -v py >/dev/null && echo "py -3" || echo python3) -c 'import os,sys; sys.path.insert(0,"core/scripts"); from _session_telemetry import write_close; write_close(sid=os.environ["TSID"], agent=os.environ["TAGENT"], status="completed", ended_reason="graceful-stop", mode_at_end=(os.environ.get("TMODE") or None))' >/dev/null 2>&1 || true
 # D6.65 (g-115-4134): the push line below sends every unpushed commit now (batch
 # limits at zero): no later iteration will. Keep it BEFORE the D6.7 store flush (its
 # merge rewrites tracked agent files). Do NOT add --strict.
@@ -471,6 +474,11 @@ Mode set to reader (read-only). Chat and query knowledge freely — no writes al
 Type `/start --mode assistant` for user-directed edits, or `/start` to resume autonomous.
 EOF
 fi && echo "" && echo "═══ Stop verified ═══════════════════════════════" && echo "  state=$_STATE  |  mode=$_MODE  |  residual session files=$_RESID" && if [ "$_RESID" -gt 0 ]; then echo "  (residuals from D6 deny — /start's defensive sweep cleans on next session entry)"; fi && echo "═══════════════════════════════════════════════════"
+# D7.02 (g-378-18892): the stop tidies up by itself and asks nothing; its block says
+# what to write. No block (call cut off)? Write in front of D7.05: "NEEDED BY USER BEFORE
+# STOPPING: 1. The stop's tidy-up did not finish."
+# Rationale (WHY a stop tidies and how): core/config/rationale/stop-closeout.md
+Bash, with a 600000 ms timeout: MIND_AGENT=<agent> bash core/scripts/stop-closeout.sh --agent <agent> --path runner || true
 # D7.05: stand the deadman net down. The loop's sentinel wake-up outlives the
 # stop and fires "re-enter the loop" into the IDLE agent otherwise (coach,
 # 2026-09-24 06:38Z: armed 17:45Z, /stop typed 21:23Z, prompt 06:38Z). The gate
@@ -504,6 +512,6 @@ which produces no user-visible output when the file exists).
 ## Chaining
 
 - **Called by**: `/aspirations` orchestrator Phase -1.4 (fresh stop, when `stop-requested` exists); `/start`'s hand-off; the stop-pending Bash hook; the Session Start Protocol IDLE branch with `--resume` (FW-11, when a `stop-checkpoint.json` is detected after an autocompact-interrupted stop)
-- **Calls**: `stop-bounded.sh` (GS-1 and D4); `aspirations-verify`, `aspirations-state-update` (for in-flight obligation completion); `aspirations-consolidate` OR `load-consolidation-housekeeping.sh` (D4); `stop-checkpoint.sh` (write at GS-0 / clear at D7, re-clear at D7.1); many scripts for D1-D7
+- **Calls**: `stop-bounded.sh` (GS-1 and D4); `aspirations-verify`, `aspirations-state-update` (for in-flight obligation completion); `aspirations-consolidate` OR `load-consolidation-housekeeping.sh` (D4); `stop-checkpoint.sh` (write at GS-0 / clear at D7, re-clear at D7.1); `stop-closeout.sh` (D7.02, the tidy-up); many scripts for D1-D7
 - **Reads**: iteration-checkpoint.json, stop-checkpoint.json, stop-target-mode, handoff context
 - **Writes**: agent-state (IDLE), agent-mode (target), stop-checkpoint.json (write/clear), various session signals

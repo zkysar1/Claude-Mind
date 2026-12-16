@@ -107,6 +107,15 @@ export MIND_LOCK_LEASE_RENEW=0
 # unset because a daemon this half spawns runs _load_env_local, which only fills a
 # variable that is ABSENT. A suite that exercises the gate sets it for itself.
 export MIND_API_DESIGNATED_MINTER=""
+# Same class, sixth pin (): the embedding index. Both pytest conftests point
+# MIND_EMBEDDING_INDEX_DIR at a path that never exists (core/scripts/tests since
+# , mind_api/tests since ), so a retrieve call in a test cannot read
+# the box's real index and load the encoder stack inside the test process. No file in this
+# half reaches the embedding channel today (0 of 87 listed files, measured 2026-12-16); the
+# export keeps a future one from doing so on a box that has built the index. Unconditional,
+# like the conftest pins: a suite that needs an index builds its own and sets the variable
+# for itself.
+export MIND_EMBEDDING_INDEX_DIR="$TESTS_DIR/_no_such_embedding_index"
 
 PER_FILE_TIMEOUT="${PER_FILE_TIMEOUT:-300}"
 
