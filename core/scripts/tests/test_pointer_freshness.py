@@ -209,6 +209,36 @@ def test_open_goal_exists():
         assert pf.open_goal_exists(sig, world, None) is False
 
 
+def test_open_goal_records_with_prefix_reads_a_lease_family(tmp_path):
+    """: the prefix reader returns every OPEN member of a key family from
+    both queues (the release path for leases keyed per subject); the exact reader
+    keeps its exact semantics on the same store."""
+    pre = "investigate:git-drift-carrier-"
+    world, agent = tmp_path / "world", tmp_path / "agent"
+    world.mkdir()
+    agent.mkdir()
+    (world / "aspirations.jsonl").write_text(json.dumps({"id": "asp-a", "goals": [
+        {"id": "g-cand", "origin_signal": pre + "aaaa1111", "status": "candidate"},
+        {"id": "g-pend", "origin_signal": pre + "bbbb2222", "status": "pending"},
+        {"id": "g-done", "origin_signal": pre + "cccc3333", "status": "skipped"},
+        {"id": "g-inner", "origin_signal": "x-" + pre + "dddd4444", "status": "pending"},
+        {"id": "g-other", "origin_signal": "investigate:something", "status": "pending"},
+        {"id": "g-none", "status": "pending"},
+    ]}) + "\n", encoding="utf-8")
+    (agent / "aspirations.jsonl").write_text(json.dumps({"id": "asp-b", "goals": [
+        {"id": "g-agent", "origin_signal": pre + "eeee5555", "status": "in-progress"},
+    ]}) + "\n", encoding="utf-8")
+
+    got = {(g["id"], g["_source"])
+           for g in pf.open_goal_records_with_prefix(pre, world, agent)}
+    assert got == {("g-cand", "world"), ("g-pend", "world"), ("g-agent", "agent")}
+    # The exact reader on the same store: one member by its whole key, none by
+    # the bare prefix, so the refactor left its matching exact.
+    assert [g["id"] for g in pf.open_goal_records(pre + "bbbb2222", world, agent)] \
+        == ["g-pend"]
+    assert pf.open_goal_records(pre, world, agent) == []
+
+
 # ── drift: files once, then dedupes ──────────────────────────────────────
 
 def test_scan_drift_files_once_then_dedupes(monkeypatch):

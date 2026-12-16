@@ -137,6 +137,76 @@ This is the row a gate checks. Restated as obligations, one per kind:
 - **reported** — the source locator, fetched in session. A locator nobody
   opened this session is decorative (the ground-truth rule's own finding).
 
+## Tie-breaks and stated homes
+
+The g-395-18 agreement study (60-line draw, three readers) measured 76 kind
+disagreements on its draw, 37 of them `measured` against `reported`, and found
+three shapes the kind table did not answer. Each now has a stated home.
+
+### Measured against reported: does the row SHOW an instrument, or only NAME a source?
+
+A reading copied into a node from another record is `measured` when the row
+shows the instrument (the command or script that produced the figure) or the
+date of the read; it is `reported` when it only names a source. A goal id, a
+script run, a child node or the queue named as provenance does not by itself
+make a row `reported`: the tag follows what the row carries, not what it cites.
+Worked examples — both from the g-395-18 draw (sample-60.txt, lines 5 and 7),
+the two shapes where the analyst tagged `reported` and both cold readers
+tagged `measured` (g-395-18 outcome note):
+
+**Tie-break example A (draw line 5)** — `system/system-constraints-loop/goal-lifecycle-mechanics/close-review-yield-2026-09/close-review-yield-2026-11`
+    > **Re-read 2026-11-24** (`close-review-queue.py stats`, g-375-20 occurrence 264, zeta, a fleet box,
+
+    `[measured|world|one-case]` — the row shows the instrument
+    (`close-review-queue.py stats`), the date (2026-11-24) and the box (genericized;
+    the node itself names it).
+    The goal id and occurrence number are provenance riding on an instrument
+    reading, not a substitute for one.
+
+**Tie-break example B (draw line 7)** — `system/system-constraints-loop/selection-and-scoring/recurring-starvation-is-out-competition/recurring-starvation-remedy-mechanics`
+    > **Baseline read 2026-10-05T02:3x, so the opt-in has a stated starting
+    > point.** `g-115-10181`: achievedCount 14, lastAchievedAt
+    > 2026-10-04T21:30:07, `interval_hours` 48 (original 24). `g-250-107`:
+    > achievedCount 26, lastAchievedAt 2026-10-04T23:20:53, `interval_hours`
+    > 81.0 (original 54.0). Both `dispatch_lane` `always-run`, pending,
+    > unclaimed (source: g-115-10181, g-250-107; each read by id with
+    > `aspirations-query.sh --goal-field id <goal> --full`).
+
+    `[measured|world|one-case]` — the row shows the date of the read
+    (2026-10-05T02:3x) and the instrument that took it
+    (`aspirations-query.sh --goal-field id <goal> --full`, named in the row).
+    A reader who tags this `reported` because it cites two goal ids has
+    applied cite-not-carry: the figures came from an instrument the row names.
+
+The converse is example 8 above (`reported`): a cause told by a reasoning-bank
+entry and a commit sha, with no instrument the row shows. A locator nobody
+opened this session is decorative; so is a figure whose instrument the row
+does not show.
+
+### IF ... THEN operating rules are `convention` rows
+
+An operating rule — "IF <condition> THEN <action>" — is stipulation, not
+world: it is true because someone wrote it down, and a later decision by
+someone with authority changes it. It takes the `convention` kind
+(`[convention|stipulation|every-case]`) and carries the convention obligation:
+the scheme it operates under, named, with its date or id (for a tree rule, the
+node, convention or goal that authored it). The g-395-18 draw's five
+prescription lines (10, 40, 45, 52, 56) were tagged `convention` by both cold
+readers on four of them and by the analyst on none; this section settles the
+split — the kind exists, rule rows use it, and its evidence obligation is what
+makes a rule checkable rather than ambient.
+
+### Name-lists with no locator are model-prior, not `reported`
+
+A list of names with no source locator — a literature list, a set of
+components recalled from training — is not `reported`: `reported` requires a
+locator fetched in session, and there is none to fetch. Such a line carries
+the ground-truth rule's `[UNVERIFIED -- model prior]` tag (the `model-prior`
+member of known-by, § 2), and no kind tag claims it is sourced. The g-395-18
+draw's two such lines (39 and 58) were tagged `reported` by all three readers,
+one of them calling it "model-prior in substance, placed under reported by
+stretching". This section ends the stretch.
+
 ## Ten worked examples
 
 Each example is a real claim line from a node of this world, tagged. The node

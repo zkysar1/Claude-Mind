@@ -86,7 +86,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from _paths import META_DIR  # type: ignore  # noqa: E402
 from _fileops import locked_modify_yaml  # type: ignore  # noqa: E402
-from _ratchet_delta import box_name, describe, since_last_reading  # type: ignore  # noqa: E402
+from _ratchet_delta import box_name, describe, reading_is_news, since_last_reading  # type: ignore  # noqa: E402
 from _goal_fields import GOAL_KNOWN_FIELDS, GOAL_STRAY_FIELDS  # noqa: E402
 from _runtime_bash import bash_cmd  # noqa: E402
 from aspirations import VALID_GOAL_STATUSES  # noqa: E402
@@ -270,14 +270,22 @@ def main():
         # Read this box's previous reading BEFORE the new row is appended.
         host = box_name()
         captured["since"] = since_last_reading(history, cur, host, now_iso)
-        history.append({
+        row = {
             "recorded_at": now_iso,
             "drift_total": cur,
             "verdict": verdict,
             "goals_scanned": current["goals_scanned"],
             "stray_occurrences": current["stray_occurrences"],
             "hostname": host,
-        })
+        }
+        if (not reading_is_news(history, host, cur, verdict, now_iso,
+                                breakdown=row)
+                and new_baseline == prior):
+            # Non-news reading, unmoved baseline: write NOTHING (). The
+            # STABLE/REGRESSED line and the since-last-reading line still print.
+            captured.update(verdict=verdict, new_baseline=new_baseline, message=message)
+            return baselines
+        history.append(row)
         baselines[KEY] = {
             "baseline": new_baseline,
             "last_recorded": now_iso,
@@ -312,7 +320,9 @@ def main():
                                                  box_name(), now_iso))
     else:
         try:
-            locked_modify_yaml(BASELINES_PATH, _modify, initial={})
+            # skip_if_unchanged: a non-news reading with an unmoved baseline returns the data
+            # untouched and nothing is written — no rewrite, no snapshot, no changelog ().
+            locked_modify_yaml(BASELINES_PATH, _modify, initial={}, skip_if_unchanged=True)
         except Exception as e:
             print(f"WARN: could not persist baseline to {BASELINES_PATH}: {e}",
                   file=sys.stderr)

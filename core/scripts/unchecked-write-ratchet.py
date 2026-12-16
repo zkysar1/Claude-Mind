@@ -61,7 +61,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 from _paths import META_DIR  # type: ignore
 from _fileops import locked_modify_yaml  # type: ignore
-from _ratchet_delta import box_name, describe, since_last_reading  # type: ignore
+from _ratchet_delta import box_name, describe, reading_is_news, since_last_reading  # type: ignore
 
 try:
     import yaml  # type: ignore  # noqa: F401  (locked_modify_yaml needs it present)
@@ -207,20 +207,30 @@ def main():
         # is appended, so the new row is never its own predecessor.
         host = box_name()
         captured["since"] = since_last_reading(history, current, host, now_iso)
+        breakdown = {
+            "unverified": current,
+            "verified": verified,
+            "call_sites": call_sites,
+            "write_wrappers": pop.get("write_wrappers"),
+            "skill_files": pop.get("skill_files"),
+            "head": prov.get("head"),
+            "dirty": prov.get("dirty"),
+        }
+        if (not reading_is_news(history, host, current, verdict, now_iso,
+                                breakdown=breakdown)
+                and new_baseline == prior_baseline):
+            # This reading repeats this box's newest row and the baseline does not move:
+            # write NOTHING — no row, no last_recorded/last_verdict bump, no rewrite of
+            # the shared file (). The STABLE/REGRESSED line and the since-last-
+            # reading line above still print, and the exit code is unchanged.
+            captured.update(verdict=verdict, new_baseline=new_baseline, message=message)
+            return baselines
         history.append({
             "recorded_at": now_iso,
             "drift_total": current,
             "verdict": verdict,
             "hostname": host,
-            "breakdown": {
-                "unverified": current,
-                "verified": verified,
-                "call_sites": call_sites,
-                "write_wrappers": pop.get("write_wrappers"),
-                "skill_files": pop.get("skill_files"),
-                "head": prov.get("head"),
-                "dirty": prov.get("dirty"),
-            },
+            "breakdown": breakdown,
         })
         history = history[-50:]
         if verdict == "regressed" and not any(
@@ -252,7 +262,10 @@ def main():
         return baselines
 
     try:
-        locked_modify_yaml(BASELINES_PATH, _modify, initial={})
+        # skip_if_unchanged: when _modify returned the data untouched (a non-news
+        # reading with an unmoved baseline), nothing is written — no rewrite of the
+        # shared file, no history snapshot, no changelog line ().
+        locked_modify_yaml(BASELINES_PATH, _modify, initial={}, skip_if_unchanged=True)
     except Exception as e:
         print(f"WARN: could not persist baseline to {BASELINES_PATH}: {e}",
               file=sys.stderr)

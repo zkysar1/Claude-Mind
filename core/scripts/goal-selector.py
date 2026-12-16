@@ -7865,6 +7865,8 @@ def _risk_answer_goal_ids(all_aspirations, now=None):
         if bad:
             for asp in all_aspirations or []:
                 for goal in asp.get("goals") or []:
+                    if not isinstance(goal, dict):
+                        continue  # one bad row must not cost the floor for every other answer
                     gid = str(goal.get("id") or "")
                     for ln in bad:
                         if gid and _rl.is_answer(ln, gid, goal.get("origin_signal")):

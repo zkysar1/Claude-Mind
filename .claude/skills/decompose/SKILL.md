@@ -375,10 +375,13 @@ If yes, create a companion hypothesis goal alongside the sub-goals:
 The children must together deliver what the parent promised. Check it before anything is written:
 
 ```
-Bash: echo '{"parent": <the parent goal>, "children": [<each child as it will be filed>]}' | bash core/scripts/aspiration-plan-check.sh --children --output human
+Bash: bash core/scripts/aspiration-plan-check.sh --children --output human <<'JSON'
+{"parent": <the parent goal>, "children": [<each child as it will be filed>]}
+JSON
 # rc 0 = every outcome of the parent is carried, and every child has an outcome of its own
-# rc 1 = the output names each outcome no child carries, and each child without an outcome
-IF rc == 1:
+# rc 3 = the output names each outcome no child carries, and each child without an outcome
+# any other rc = the check did not run. That is never a pass and never a finding: fix the call and re-run.
+IF rc == 3:
     Write the missing outcome on the child that delivers it, or add the child that was forgotten. Re-run.
     The wording differs but a child does deliver it: add "carried_by": {"<n>": "<child title start>"}.
     The parent's outcome is no longer wanted: add "withdrawn": {"<n>": "<why>"}.

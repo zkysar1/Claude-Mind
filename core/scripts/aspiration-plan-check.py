@@ -11,7 +11,9 @@
         What the open projects of this world say they lean on, line by line, and the
         dependencies they name that the risk list does not hold yet.
 
-Exit codes: 0 pass (or not checked) | 1 would block | 2 usage / error.
+Exit codes: 0 pass (or not checked) | 3 would block, the only verdict | 2 the check did not run
+(usage, unreadable input, an unexpected error). 1 is never returned on purpose: python itself exits 1
+on a crash or a failed import, so a caller that read 1 as a verdict would take a broken check for one.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ from gates.aspiration_plan import (  # noqa: E402
 from gates.aspiration_supply import read_jsonl  # noqa: E402
 
 TAG = "[aspiration-plan-check]"
+WOULD_BLOCK = 3  # the one verdict code (see the exit codes above)
 
 
 def _now() -> datetime:
@@ -101,7 +104,7 @@ def _show(result: dict, human: bool) -> None:
         print(result["line"])
 
 
-def main(argv=None) -> int:
+def _run(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--children", action="store_true", help="check a decomposition: stdin is {parent, children}")
     ap.add_argument("--leans", action="store_true", help="list what the open projects lean on")
@@ -147,7 +150,19 @@ def main(argv=None) -> int:
         active, bad = risk_list(world, _now())
         result = evaluate(doc, active_lines=active, in_trouble=bad, config=_config())
     _show(result, args.output == "human")
-    return 1 if result["would_block"] else 0
+    return WOULD_BLOCK if result["would_block"] else 0
+
+
+def main(argv=None) -> int:
+    try:
+        rc = _run(argv)
+    except Exception as exc:  # a crash must never look like a verdict
+        print("%s unexpected %s: %s" % (TAG, type(exc).__name__, exc), file=sys.stderr)
+        rc = 2
+    if rc == 2:
+        print("%s the check did NOT run. That is not a pass and not a block: fix the call and run it again." % TAG,
+              file=sys.stderr)
+    return rc
 
 
 if __name__ == "__main__":

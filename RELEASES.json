@@ -1,5 +1,16 @@
 [
   {
+    "version": "2.12.140",
+    "previous_version": "2.12.139",
+    "date": "2026-12-16",
+    "breaking": false,
+    "cross_world": false,
+    "summary": "38 framework files in 238 commits past v2.12.139, cut at tested ref 60356877b3; carries commit 8c19428a0d of g-391-263 (learn() in the character loop keeps contractions and possessives and refuses a line that names a player or a whisper) and the 20 framework files that sat past the tested ref when v2.12.139 was cut; deployment-shaped census of the tested ref in six legs (control 4 of 4 seeded probes red in each): five pytest legs with 59022 tests, 842 skipped and 222 red (539 files 12502 tests 2 red; 545 files 14965 tests 12 red; 542 files 13816 tests 18 red; 539 files 12576 tests 2 red; 278 files 5163 tests 188 red), 26 files red under the invisible-suite runner, and an 87-file leg with 81 pass, 5 red and 1 skipped; compared by red test id with the v2.12.139 census, all 221 ids red there are red again, the 26 files and the 5 files are the same files, and 1 red id is new: test_audit_names_a_path_regex_that_costs_too_much_on_a_long_line in test_sealed_surface_gate.py, which failed at its own CPU-time control while five legs and a mutation replay ran on the box; that file run alone through the same runner is green at v2.12.139 and at this ref, 156 of 156 tests each, and no commit between the two tested refs touches the test, the audit, the gate or the predicate (recorded on g-360-42; why a CPU-time control moves under load is not established); promotion preflight against the staging head clean; plant rehearsal of this ref on the staging head: 4913 files planted, confidentiality scan clean over 4917 files, purity gate pass, seed preflight 7 of 7, domain-leak check clean; the 14 test files that differ from the v2.12.139 plant (3 new, 11 changed) run on a committed copy of the planted tree in a fresh world: 1168 tests, 0 red, 6 skipped; the 9 wrapper reds and 6 canary reds named in the v2.12.139 message sit in files this release does not change and were not re-run on this plant; origin was 11 commits past the tested ref at the cut, 4 framework files among them, none in this tag.",
+    "upgrade_recipe": null,
+    "rollback_recipe": null,
+    "min_source": null
+  },
+  {
     "version": "2.12.139",
     "previous_version": "2.12.138",
     "date": "2026-12-16",

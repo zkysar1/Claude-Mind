@@ -99,7 +99,15 @@ def _run(args, world) -> int:
         "set": lambda rows: set_fields(rows, args.category, args.definition, nodes, **links),
         "alias": lambda rows: add_aliases(rows, args.category, args.name),
     }
-    result = write(path, edits[args.cmd])
+    def edit(rows):
+        result = edits[args.cmd](rows)
+        # The answer below names the node of this category. Asked here, a tree index that cannot
+        # be read stops the command before the write; asked after it, the change had landed and
+        # the exit said that it had not.
+        resolve(Index(rows), result["category"], nodes)
+        return result
+
+    result = write(path, edit)
     _say({**result, **_found(Index(read(path)[0]), result["category"], nodes)})
     return 0
 

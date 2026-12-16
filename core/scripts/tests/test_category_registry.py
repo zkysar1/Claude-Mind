@@ -479,6 +479,23 @@ def test_a_store_that_cannot_be_read_exits_2_and_answers_nothing(world, run):
     assert (code, out) == (2, []) and "cannot parse" in err
 
 
+@pytest.mark.parametrize("change", [("set", "--category", "release-notes", "--definition", SAYS),
+                                    ("alias", "--category", "release-notes", "--name", "notes")])
+def test_a_change_that_cannot_be_answered_exits_2_and_writes_nothing(world, run, change):
+    """The answer to a change names the node of its category, so a tree index that cannot be read
+    is met before the write. Met after it, the change landed and the exit said that it had not."""
+    registry = world / "config" / "categories.yaml"
+    registry.write_bytes(document(*ROWS))
+    before = registry.read_bytes()
+    (world / "knowledge" / "tree" / "_tree.yaml").unlink()
+    code, out, err = run(*change)
+    assert (code, out) == (2, []) and "tree index" in err
+    assert registry.read_bytes() == before
+    # The control: a category without a node asks the index nothing, and its change lands.
+    code, (changed,), _ = run("set", "--category", "framework-loop", "--definition", SAYS)
+    assert (code, changed["definition"]) == (0, SAYS)
+
+
 def test_the_check_exits_1_only_when_it_finds_something(world, run):
     registry = world / "config" / "categories.yaml"
     registry.write_bytes(document(*ROWS[:2]))

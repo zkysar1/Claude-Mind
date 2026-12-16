@@ -1079,12 +1079,14 @@ IF the pool is now empty:
     # another batch — the portfolio has not changed since the first pass.
 ```
 
-## Step 5.8: Plan Check (project or initiative, any origin)
+## Step 5.8: Plan Check
 
 ```
-FOR EACH accepted candidate of scope project or initiative (its "plan" block: aspirations.md "Project plan"):
-    Bash: echo '<candidate-json incl. plan and goals>' | bash core/scripts/aspiration-plan-check.sh --output human
-    # rc 1: repair the plan once, re-run. Still rc 1, or adds_to_line_in_trouble (never repaired,
+FOR EACH accepted project or initiative, any origin ("plan" block and exit codes: aspirations.md "Project plan"):
+    Bash: bash core/scripts/aspiration-plan-check.sh --output human <<'JSON'
+    <candidate-json incl. plan and goals>
+    JSON
+    # rc 3 (would block): repair the plan once, re-run. Still rc 3, or adds_to_line_in_trouble (never repaired,
     # the project waits): remove the candidate and name it, with the line, in the final report.
 ```
 

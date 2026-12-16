@@ -66,6 +66,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -156,10 +157,17 @@ def _probe(monkeypatch, root: Path, *, live_sids=frozenset(), no_escalate=True):
                             lambda payload, goal: {"posted": True, "msg_id": "msg-test"})
         monkeypatch.setattr(p, "_close_drift_goal",
                             lambda: {"attempted": False, "detail": None})
+        monkeypatch.setattr(p, "_close_box_goal",
+                            lambda payload: {"attempted": False, "detail": None})
         # : stub the goal-gone check to return True (goal is still
         # open) so existing episode-dedup tests are preserved. Tests that want
         # to drive re-filing override this to return False.
-        monkeypatch.setattr(p, "_covering_goal_open", lambda: True)
+        monkeypatch.setattr(p, "_covering_goal_open", lambda *a: True)
+    # : the fleet-lease sweep reads the queue at _paths.WORLD_DIR, which is
+    # the LIVE world unless a test pins it, so it is stubbed in both modes; section 17
+    # runs it for real against a tmp queue.
+    monkeypatch.setattr(p, "_retire_cleared_fleet_leases",
+                        lambda root, cfg: {"attempted": False, "detail": None})
     return p
 
 
@@ -1456,6 +1464,140 @@ def test_the_probe_remembers_the_fleet_sid_it_filed_against_and_forgets_it_on_cl
     assert p.fleet_sid is None
 
 
+# ── 16.  — the box goal retires on the box's OWN axes ────────────────
+#
+# Section 15 made the carrier a fleet lease, but the box-pinned goal still closed
+# only when every axis, the fleet carrier included, was under its clear mark. With
+# the deepest carrier over its threshold for days, clean boxes kept their box goals
+# open and their Bodies claimed them and handed them back with nothing to do (on
+# 2026-12-16, 12 open box-pinned drift goals carried 41 hand-backs). The box goal
+# now retires once this box's own axes are clear, and the latch asks about the
+# lease the current breach files under, so a held fleet lease does not read "gone".
+
+_BOX_SIGNAL = "investigate:git-drift-detected-testagent-on-cc-test"
+
+
+def _box_goal(claimed_by=None):
+    return {"id": "g-box", "status": "pending", "origin_signal": _BOX_SIGNAL,
+            "claimed_by": claimed_by}
+
+
+def _shared_queue(monkeypatch, tmp_path, queue: dict) -> list:
+    """One queue keyed by origin_signal behind the REAL covering check, filer and
+    closers: add-goal and status writes change it, git still runs for real, and
+    every other call is recorded. Nothing reaches a real queue (guard-1094)."""
+    import pointer_freshness as pf
+    monkeypatch.setitem(sys.modules, "_paths",
+                        types.SimpleNamespace(WORLD_DIR=str(tmp_path / "world")))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    monkeypatch.setattr(WD, "_lane_pin_box_local_surface", lambda *a: None)
+    monkeypatch.setattr(pf, "open_goal_exists", lambda sig, *a: sig in queue)
+    monkeypatch.setattr(pf, "open_goal_records",
+                        lambda sig, *a: [dict(queue[sig])] if sig in queue else [])
+    real_run = subprocess.run
+    calls: list[list] = []
+
+    def runner(argv, **kw):
+        if argv[0] == "git":
+            return real_run(argv, **kw)
+        calls.append(list(argv))
+        if argv[1].endswith("aspirations-add-goal.sh"):
+            sig = json.loads(kw["input"])["origin_signal"]
+            queue[sig] = {"id": "g-new", "status": "pending", "origin_signal": sig}
+            return types.SimpleNamespace(returncode=0, stdout='{"id": "g-new"}', stderr="")
+        if argv[1].endswith("aspirations-update-goal.sh") and argv[3] == "status":
+            for sig in [s for s, g in queue.items() if g["id"] == argv[2]]:
+                del queue[sig]
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(WD.subprocess, "run", runner)
+    return calls
+
+
+def _measured(monkeypatch, tmp_path, queue: dict, *, ahead=0, behind=0, carrier_max=150):
+    """The REAL check() at the default thresholds on pinned readings, one live
+    carrier `s1`, and a latch still holding a box goal an earlier episode filed."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_TICKS_TO_FILE", "1")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path)
+    calls = _shared_queue(monkeypatch, tmp_path, queue)
+    p = _probe(monkeypatch, repo, no_escalate=False)
+    monkeypatch.setattr(p, "_ahead_behind", lambda root: {
+        "ahead": ahead, "behind": behind, "ahead_basis": "origin/main", "error": None})
+    monkeypatch.setattr(p, "_carrier_depths", lambda root: {
+        "skipped": False, "reason": None, "max_unconsumed": carrier_max,
+        "refs": [{"ref": "refs/workers/alpha/s1", "sid": "s1", "agent": "alpha",
+                  "unconsumed": carrier_max}]})
+    p.fired, p.fleet_sid, p.filed_priority, p.consecutive_breach = True, None, "HIGH", 4
+    return p, calls
+
+
+def _status_writes(calls: list) -> list:
+    return [(c[2], c[4]) for c in calls
+            if c[1].endswith("aspirations-update-goal.sh") and c[3] == "status"]
+
+
+def test_a_clean_box_retires_its_box_goal_and_hands_the_carrier_to_the_fleet_lease(
+        monkeypatch, tmp_path):
+    queue = {_BOX_SIGNAL: _box_goal()}
+    p, calls = _measured(monkeypatch, tmp_path, queue)
+    events = p.check()
+    assert _BOX_SIGNAL not in queue and _status_writes(calls) == [("g-box", "skipped")]
+    note = next(c[4] for c in calls if c[1].endswith("aspirations-update-goal.sh")
+                and c[3] == "outcome_note")
+    assert "fleet-wide live-carrier depth (deepest 150 unconsumed)" in note, note
+    assert "every git/capacity metric is back" not in note, "the carrier is still deep"
+    assert _FLEET_SIGNAL in queue and p.fleet_sid == "s1"
+    assert [e.event for e in events] == ["git_drift_box_cleared", "git_drift"]
+
+
+def test_a_held_fleet_lease_keeps_the_latch_quiet_on_the_next_tick(monkeypatch, tmp_path):
+    queue = {_BOX_SIGNAL: _box_goal()}
+    p, calls = _measured(monkeypatch, tmp_path, queue)
+    p.check()
+    before = len(calls)
+    assert p.check() == [], "the fleet lease still covers the breach"
+    assert calls[before:] == [], "no re-file, no write while the lease is open"
+
+
+@pytest.mark.parametrize("ahead,behind", [
+    (22, 0),     # ahead under its threshold 25 but over its clear mark 20
+    (0, 45),     # behind under 50 but over its clear mark 40
+    (None, 0),   # unreadable: cannot say the box is clean
+])
+def test_a_box_goal_stays_while_this_boxs_own_axes_are_not_clear(monkeypatch, tmp_path,
+                                                                 ahead, behind):
+    queue = {_BOX_SIGNAL: _box_goal()}
+    p, calls = _measured(monkeypatch, tmp_path, queue, ahead=ahead, behind=behind)
+    p.check()
+    assert _BOX_SIGNAL in queue and _status_writes(calls) == []
+
+
+def test_in_the_carrier_band_the_box_goal_retires_and_the_fleet_lease_stays(
+        monkeypatch, tmp_path):
+    """90 is under the carrier threshold but over its clear mark 80: the box goal
+    goes, and the fleet lease this box remembers is not this path's to close."""
+    queue = {_BOX_SIGNAL: _box_goal(),
+             _FLEET_SIGNAL: {"id": "g-fleet", "status": "pending",
+                             "origin_signal": _FLEET_SIGNAL}}
+    p, calls = _measured(monkeypatch, tmp_path, queue, carrier_max=90)
+    p.fleet_sid = "s1"
+    events = p.check()
+    assert _status_writes(calls) == [("g-box", "skipped")]
+    assert _FLEET_SIGNAL in queue
+    assert [e.event for e in events] == ["git_drift_box_cleared"]
+
+
+def test_a_claimed_box_goal_is_never_retired(monkeypatch, tmp_path):
+    """guard-3437 (2): a claimed goal is someone's live work."""
+    queue = {_BOX_SIGNAL: _box_goal(claimed_by="alpha")}
+    p, calls = _measured(monkeypatch, tmp_path, queue)
+    events = p.check()
+    assert _BOX_SIGNAL in queue and _status_writes(calls) == []
+    assert "git_drift_box_cleared" not in [e.event for e in events]
+
+
 # ----------------------------------------------------------- host drive ()
 
 @pytest.fixture(autouse=True)
@@ -1558,7 +1700,7 @@ def test_refile_after_goal_closed(monkeypatch, tmp_path):
     events1 = p.check()
     assert len(events1) == 1 and p.fired is True
     # Simulate the covering goal being closed: _covering_goal_open returns False.
-    monkeypatch.setattr(p, "_covering_goal_open", lambda: False)
+    monkeypatch.setattr(p, "_covering_goal_open", lambda *a: False)
     # Tick 2: the latch checks the queue, sees the goal gone, and re-fires.
     events2 = p.check()
     assert len(events2) == 1
@@ -1583,3 +1725,204 @@ def test_goal_gone_streak_resets_on_clear(monkeypatch, tmp_path):
     assert len(cleared) == 1 and cleared[0].event == "git_drift_cleared"
     assert p.fired is False
     assert p.goal_gone_streak == 0
+
+
+# ── 17.  — a fleet lease retires on its OWN carrier ──────────────────
+#
+# A fleet lease covers one carrier, the sid at the end of its key, but it closed only
+# through _close_drift_goal: on a box that remembered that sid, once EVERY metric was
+# clear. While any carrier stayed deep that never ran, and on 2026-12-16 four of the
+# five open leases covered carriers deleted from origin or holding 47 and 0 unconsumed.
+# On a tick whose two fetches succeeded, each lease now retires when its own ref is gone
+# or at or below the clear mark. Real git throughout: each carrier is a real ref on a
+# real remote, and the deleted one leaves a stale DEEP copy on this box that only the
+# probe's own pruning fetch removes.
+
+_SID_CONSUMED = "aaaaaaaa-0000-4000-8000-000000000001"  # the 36-char session uuid shape
+_SID_AT_MARK = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"      # the 32-char hex shape
+_SID_BAND = "cccccccc-0000-4000-8000-000000000003"
+_SID_DEEP = "dddddddd-0000-4000-8000-000000000004"
+_SID_GONE = "eeeeeeee-0000-4000-8000-000000000005"
+
+
+def _push_carrier(repo: Path, sid: str, depth: int) -> None:
+    """Publish refs/workers/alpha/<sid> holding `depth` commits origin/main lacks."""
+    _run(repo, "checkout", "-q", "--detach", "origin/main")
+    for i in range(depth):
+        name = f"c-{sid[:8]}-{i}.txt"
+        (repo / name).write_text(f"{i}\n", encoding="utf-8")
+        _run(repo, "add", name)
+        _run(repo, *_GIT_ID, "commit", "-q", "-m", f"carrier {sid[:8]} {i}")
+    _run(repo, "push", "-q", "origin", f"HEAD:refs/workers/alpha/{sid}")
+    _run(repo, "checkout", "-q", "main")
+
+
+def _lease(gid: str, sid: str, **kw) -> dict:
+    return dict({"id": gid, "status": "candidate", "priority": "MEDIUM",
+                 "title": f"Investigate: fleet-wide worker carrier ref alpha/{sid[:8]} is "
+                          f"unconsumed",
+                 "origin_signal": f"investigate:git-drift-carrier-{sid}"}, **kw)
+
+
+def _lease_queue(monkeypatch, tmp_path, goals: list) -> list:
+    """A REAL queue file under a pinned WORLD_DIR, scanned by the REAL readers. The
+    update-goal writes are recorded and applied to it, git runs for real, and nothing
+    reaches a real queue (guard-1094)."""
+    world = tmp_path / "world"
+    world.mkdir(exist_ok=True)
+    queue = world / "aspirations.jsonl"
+
+    def save() -> None:
+        queue.write_text(json.dumps({"id": "asp-378", "goals": goals}) + "\n",
+                         encoding="utf-8")
+    save()
+    monkeypatch.setitem(sys.modules, "_paths", types.SimpleNamespace(WORLD_DIR=str(world)))
+    monkeypatch.setitem(sys.modules, "_runtime_bash", types.SimpleNamespace(BASH="bash"))
+    real_run = subprocess.run
+    calls: list[list] = []
+
+    def runner(argv, **kw):
+        if argv[0] == "git":
+            return real_run(argv, **kw)
+        calls.append(list(argv))
+        if argv[1].endswith("aspirations-update-goal.sh"):
+            for g in goals:
+                if g["id"] == argv[2]:
+                    g[argv[3]] = argv[4]
+            save()
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(WD.subprocess, "run", runner)
+    return calls
+
+
+def _fleet_world(monkeypatch, tmp_path, goals: list):
+    """A real repo whose remote holds five carriers under threshold 5 (clear mark 4):
+    consumed 0, at the mark 4, in the band 5, deep 6, and one at 7 that this box
+    fetched before origin deleted it. No Body is live, so no axis breaches."""
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("GIT_DRIFT_UNCONSUMED", "5")
+    monkeypatch.setenv("GIT_DRIFT_DISK_PCT", "100")
+    repo = _seed_repo(tmp_path)
+    for sid, depth in ((_SID_CONSUMED, 0), (_SID_AT_MARK, 4), (_SID_BAND, 5),
+                       (_SID_DEEP, 6), (_SID_GONE, 7)):
+        _push_carrier(repo, sid, depth)
+    _run(repo, "fetch", "-q", "origin", "+refs/workers/*:refs/workers/*")
+    _run(repo, "push", "-q", "origin", f":refs/workers/alpha/{_SID_GONE}")
+    calls = _lease_queue(monkeypatch, tmp_path, goals)
+    monkeypatch.setattr(WD, "_live_body_sids", lambda _w: set())
+    monkeypatch.setattr(WD, "_box_id", lambda: "cc-test")
+    return repo, WD.GitDriftProbe(_Ctx(repo)), calls
+
+
+def _writes(calls: list, field: str) -> list:
+    return [(c[2], c[4]) for c in calls
+            if c[1].endswith("aspirations-update-goal.sh") and c[3] == field]
+
+
+def test_each_fleet_lease_retires_on_its_own_carrier(monkeypatch, tmp_path):
+    goals = [_lease("g-consumed", _SID_CONSUMED), _lease("g-mark", _SID_AT_MARK),
+             _lease("g-band", _SID_BAND), _lease("g-deep", _SID_DEEP),
+             _lease("g-gone", _SID_GONE)]
+    repo, p, calls = _fleet_world(monkeypatch, tmp_path, goals)
+    # The deleted carrier's stale copy is on this box at depth 7, over the threshold:
+    # only the probe's own pruning fetch can make its lease retire.
+    assert subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q",
+                           f"refs/workers/alpha/{_SID_GONE}"],
+                          capture_output=True).returncode == 0
+
+    events = p.check()
+
+    assert sorted(_writes(calls, "status")) == [
+        ("g-consumed", "skipped"), ("g-gone", "skipped"), ("g-mark", "skipped")]
+    assert all(c[1].endswith("aspirations-update-goal.sh") for c in calls), calls
+    for gid in ("g-consumed", "g-gone", "g-mark"):  # the note lands first
+        assert [c[3] for c in calls if c[2] == gid] == ["outcome_note", "status"], gid
+    notes = dict(_writes(calls, "outcome_note"))
+    assert "holds 0 commit(s)" in notes["g-consumed"], notes["g-consumed"]
+    assert "holds 4 commit(s)" in notes["g-mark"] and "clear mark of 4 " in notes["g-mark"]
+    assert "no ref for its carrier sid exists on origin" in notes["g-gone"]
+    assert {g["id"]: g["status"] for g in goals} == {
+        "g-consumed": "skipped", "g-mark": "skipped", "g-band": "candidate",
+        "g-deep": "candidate", "g-gone": "skipped"}
+    assert [e.event for e in events] == ["git_drift_fleet_lease_retired"]
+    assert events[0].payload["fleet_lease_sweep"]["kept"] == ["cccccccc=5", "dddddddd=6"]
+
+    # The next fetch tick re-reads both survivors and writes nothing.
+    monkeypatch.setenv("GIT_DRIFT_FETCH_THROTTLE_MIN", "0")
+    before = len(calls)
+    assert p.check() == [] and calls[before:] == []
+
+
+@pytest.mark.parametrize("shape", ["throttled", "fetch-failed"])
+def test_no_lease_is_touched_without_a_fresh_successful_fetch(monkeypatch, tmp_path, shape):
+    """The consumed carrier reads 0 on this box's refs either way, so a missing gate
+    would retire its lease. "throttled" holds fetch_ok from an earlier fetch tick, as a
+    long-lived probe does, so only `fetched` stops it; "fetch-failed" runs a fetch that
+    fails, so only `fetch_ok` stops it."""
+    goals = [_lease("g-consumed", _SID_CONSUMED)]
+    repo, p, calls = _fleet_world(monkeypatch, tmp_path, goals)
+    if shape == "throttled":
+        p.last_fetch_ts, p.fetch_ok = time.time(), True
+    else:
+        _run(repo, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    assert p.check() == []
+    assert calls == [] and goals[0]["status"] == "candidate"
+    if shape == "fetch-failed":
+        assert p.fetch_ok is False
+
+
+@pytest.mark.parametrize("status,claimed_by", [
+    ("candidate", "bravo"), ("pending", "bravo"), ("in-progress", None), ("blocked", None)])
+def test_a_lease_someone_holds_is_never_retired(monkeypatch, tmp_path, status, claimed_by):
+    """guard-3437: only an unclaimed pending or candidate lease is retired, however
+    consumed its carrier. The free lease in the same store is the positive control."""
+    goals = [_lease("g-held", _SID_CONSUMED, status=status, claimed_by=claimed_by),
+             _lease("g-free", _SID_GONE)]
+    _, p, calls = _fleet_world(monkeypatch, tmp_path, goals)
+    events = p.check()
+    assert _writes(calls, "status") == [("g-free", "skipped")]
+    assert goals[0]["status"] == status
+    assert any(h.startswith("g-held:") for h in events[0].payload["fleet_lease_sweep"]["held"])
+
+
+def test_only_a_key_the_filer_writes_is_acted_on(monkeypatch, tmp_path):
+    """rb-4012: a prefix hit is not a lease. No tail below is a whole carrier sid and
+    none has a ref, so each would read as a deleted carrier if the sweep trusted the
+    prefix. The well-formed lease for the deleted carrier is the positive control."""
+    pre = "investigate:git-drift-carrier-"
+    odd = [{"id": f"g-odd{i}", "status": "candidate", "origin_signal": pre + tail}
+           for i, tail in enumerate(("NOT-A-SID-0000", "abc", _SID_GONE + ":x",
+                                     _SID_GONE + "/extra"))]
+    goals = odd + [_lease("g-free", _SID_GONE)]
+    _, p, calls = _fleet_world(monkeypatch, tmp_path, goals)
+    p.check()
+    assert _writes(calls, "status") == [("g-free", "skipped")]
+
+
+def test_a_depth_it_cannot_read_keeps_the_lease(monkeypatch, tmp_path):
+    """An unreadable count is not a zero. The lease at the clear mark is the control."""
+    goals = [_lease("g-consumed", _SID_CONSUMED), _lease("g-mark", _SID_AT_MARK)]
+    _, p, calls = _fleet_world(monkeypatch, tmp_path, goals)
+    real_git = WD._git
+
+    def git(root, *args, **kw):
+        if args[:1] == ("rev-list",) and _SID_CONSUMED in args[-1]:
+            return 128, "", "fatal: simulated unreadable ref"
+        return real_git(root, *args, **kw)
+    monkeypatch.setattr(WD, "_git", git)
+    events = p.check()
+    assert _writes(calls, "status") == [("g-mark", "skipped")]
+    assert "aaaaaaaa=unreadable" in events[0].payload["fleet_lease_sweep"]["kept"]
+
+
+def test_a_sweep_failure_does_not_kill_the_tick(monkeypatch, tmp_path):
+    goals = [_lease("g-consumed", _SID_CONSUMED)]
+    repo, p, calls = _fleet_world(monkeypatch, tmp_path, goals)
+    import pointer_freshness as pf
+
+    def boom(*a, **k):
+        raise RuntimeError("queue unreadable")
+    monkeypatch.setattr(pf, "open_goal_records_with_prefix", boom)
+    assert p.check() == [] and calls == []
+    out = p._retire_cleared_fleet_leases(repo, WD._git_drift_config())
+    assert out["closed"] == [] and out["detail"] == "error: RuntimeError: queue unreadable"

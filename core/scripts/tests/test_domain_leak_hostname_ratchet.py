@@ -373,7 +373,7 @@ def test_an_unexpected_failure_exits_2_and_writes_nothing(hn, monkeypatch, capsy
 
 def test_failed_persist_reports_error_not_the_computed_verdict(hn, monkeypatch, capsys, tmp_path):
     """ family contract: never claim a write that did not land."""
-    def _boom(path, modifier_fn, initial=None):
+    def _boom(path, modifier_fn, initial=None, **kw):
         modifier_fn(dict(initial or {}))      # populate `captured` first
         raise OSError("simulated write failure AFTER the modifier ran")
 

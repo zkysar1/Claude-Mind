@@ -367,6 +367,64 @@ fi
 # seeds it itself on its first completed call, at the HEAD that call sees, and says so in the log.
 _IP_ER_WATERMARK="$GITDIR/iteration-push-experience-reconcile-watermark"
 
+# --- Carrier heal () ----------------------------------------------
+# A carrier push refused as not a fast-forward is healed ONCE when origin's tip is this clone's own
+# work: a commit a local branch holds that HEAD never merged. Measured 2026-12-16 on one fleet Body:
+# it pushed a second worktree's branch to its own carrier, and every publish from its main checkout
+# was refused after that until a hand merge. The tip is already on the carrier, so merging it into
+# HEAD publishes nothing new; the carrier can fast-forward again.
+# Only a --push-worker-ref run heals, since it merges into HEAD anyway (fetch+integrate). A seat
+# publish (a close never moves HEAD) and the publish-only degrade under a held tree lock never do;
+# they name the branch and the remedy instead. Refused, each with its reason logged and nothing
+# moved: a tip this clone lacks or no local branch holds (another writer, or a reset: the lines after
+# the refusal name the remedy), a git operation in progress, and a merge that conflicts or changes a
+# store path (agents/, .mind-data/). A merge git itself refuses (a staged change, a commit-msg hook)
+# is logged in git's words and aborted.
+_ip_heal_own_carrier() {  # $1 = git's words from the refused push; 0 = merged into HEAD, push again
+  local _tip _own _br _op _mt _mrc _ch _out
+  case "$1" in *"(fetch first)"*|*"(non-fast-forward)"*) ;; *) return 1;; esac
+  _tip="$($IP_TMO git -C "$REPO" ls-remote origin "$WREF" 2>/dev/null | awk 'NR==1{print $1}')"
+  if [ -z "$_tip" ] || ! git -C "$REPO" cat-file -e "${_tip}^{commit}" 2>/dev/null; then
+    log "--push-worker-ref: heal skipped: origin's tip (${_tip:0:12}) is not a commit of this clone"; return 1
+  fi
+  _own="$(git -C "$REPO" for-each-ref --contains "$_tip" --format='%(refname:short)' refs/heads/ 2>/dev/null | head -1)"
+  if [ -z "$_own" ]; then
+    log "--push-worker-ref: heal skipped: no local branch holds ${_tip:0:12}, so it is not this clone's own unmerged work"; return 1
+  fi
+  _br="$(git -C "$REPO" symbolic-ref -q --short HEAD 2>/dev/null)" || _br=HEAD
+  if [ "$ASSISTANT_PUBLISH" = 1 ] || [ "$WORKER_PUBLISH" = 1 ] || [ "${_IP_WREF_NO_HEAL:-0}" = 1 ]; then
+    log "--push-worker-ref: heal not attempted: origin's tip ${_tip:0:12} is local branch $_own, which $_br never merged, and this run never moves HEAD (a seat publish, or publish-only under a held tree lock). To land it: merge $_own into $_br and publish again (a worker's next --push-worker-ref does both)"
+    return 1
+  fi
+  for _op in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+    if [ -e "$GITDIR/$_op" ]; then log "--push-worker-ref: heal skipped: a git operation is in progress ($_op)"; return 1; fi
+  done
+  _mt="$(git -C "$REPO" merge-tree --write-tree HEAD "$_tip" 2>/dev/null)"; _mrc=$?
+  if [ "$_mrc" = 1 ]; then
+    log "--push-worker-ref: heal skipped: merging ${_tip:0:12} (local branch $_own) into $_br conflicts"; return 1
+  elif [ "$_mrc" != 0 ]; then
+    log "--push-worker-ref: heal skipped: git merge-tree could not compute the merge (rc=$_mrc)"; return 1
+  fi
+  # --no-renames: a store file renamed out of agents/ must still read as a store path the merge changes.
+  _ch="$(git -C "$REPO" diff --no-renames --name-only HEAD "${_mt%%$'\n'*}" 2>/dev/null)" \
+    || { log "--push-worker-ref: heal skipped: could not list what the merge changes"; return 1; }
+  case $'\n'"$_ch" in
+    *$'\n'agents/*|*$'\n'.mind-data/*)
+      log "--push-worker-ref: heal skipped: the merge would change a store path under agents/ or .mind-data/"; return 1;;
+  esac
+  if ! _out="$(git -C "$REPO" merge --no-ff --no-edit \
+       -m "Merge this session's carrier tip ${_tip:0:12} (local branch $_own) into $_br" "$_tip" 2>&1)"; then
+    log "--push-worker-ref: heal failed: git merge said: $(printf '%s\n' "$_out" | awk 'NF' | head -3 | tr -s ' \n' ' ')"
+    if [ -e "$GITDIR/MERGE_HEAD" ]; then
+      git -C "$REPO" merge --abort >/dev/null 2>&1 \
+        || log "--push-worker-ref: heal: git merge --abort FAILED: a merge is still open in $REPO"
+    fi
+    return 1
+  fi
+  log "--push-worker-ref: heal: merged origin's $WREF tip ${_tip:0:12} (local branch $_own) into $_br as $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null); pushing again"
+  return 0
+}
+
 # NOTE ON PLACEMENT (): this helper is defined ABOVE the tree-lock gate rather
 # than beside its other call site, because the gate itself now calls it. PURE RELOCATION —
 # the body below is byte-identical to where it previously lived, and every variable it
@@ -418,6 +476,12 @@ _ip_push_worker_ref() {
   # writer had advanced logged only "push FAILED" at every tick, for 27 hours, on one fleet box.
   _ip_wref_err="$($IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" 2>&1 >/dev/null)" \
     && _ip_wref_prc=0 || _ip_wref_prc=$?
+  # Refused because origin's tip is this clone's own unmerged side branch: merge it once, push again.
+  if [ "$_ip_wref_prc" != 0 ] && _ip_heal_own_carrier "$_ip_wref_err"; then
+    _ip_wref_head="$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null)" || _ip_wref_head=""
+    _ip_wref_err="$($IP_TMO git -C "$REPO" push origin "${_ip_wref_head:-HEAD}:$WREF" 2>&1 >/dev/null)" \
+      && _ip_wref_prc=0 || _ip_wref_prc=$?
+  fi
   if [ "$_ip_wref_prc" = 0 ]; then
     # Delivered means the store the reducer reads, not whatever origin is (_ip_origin_is_primary).
     _ip_origin_is_primary || { _IP_WREF_RC=1; return 1; }
@@ -741,8 +805,9 @@ if [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
     # canonical-invocation trap (probe-with-canonical-code-path.md).
     #
     # So the exempt path is CONSTRUCTED here rather than assumed: call ONLY the carrier
-    # push and exit. _ip_push_worker_ref touches no working tree — it resolves identity and
-    # runs one `git push origin HEAD:refs/workers/<agent>/<sid>` — so the publish half is
+    # push and exit. _ip_push_worker_ref touches no working tree here — it resolves identity and
+    # runs one `git push origin HEAD:refs/workers/<agent>/<sid>`, and _IP_WREF_NO_HEAL switches
+    # off its one merge, the carrier heal () — so the publish half is
     # genuinely safe while the integrate half never runs. The three merge sites below stay
     # gated by construction, because control never reaches them (guard-3448: the gate keeps
     # its breadth; nothing is relaxed, one safe action is hoisted ABOVE it).
@@ -751,7 +816,7 @@ if [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
     # which is what the unmodified gate already did — minus the starvation.
     if [ "$PUSH_WORKER_REF" = 1 ]; then
       log "tree-lock: held — DEGRADING --push-worker-ref to PUBLISH-ONLY (carrier push only; no fetch, no merge, HEAD not moved). ${_TL_OUT}"
-      _ip_push_worker_ref; _TL_WREF_RC=$?
+      _IP_WREF_NO_HEAL=1; _ip_push_worker_ref; _TL_WREF_RC=$?
       soft_exit "$_TL_WREF_RC"
     fi
     log "tree-lock: a co-resident Body holds this working tree — skip, retry next iteration. ${_TL_OUT}"
@@ -790,7 +855,7 @@ if [ -f "$SCRIPT_DIR/tree-lock.sh" ]; then
   if [ "$_TL_RC" -eq 0 ] && _TL_SELF="$(bash "$SCRIPT_DIR/tree-lock.sh" held-by-me --project-root "$REPO" 2>&1)"; then
     if [ "$PUSH_WORKER_REF" = 1 ]; then
       log "tree-lock: held by THIS session (its own suite is in flight) — DEGRADING --push-worker-ref to PUBLISH-ONLY (carrier push only; no fetch, no merge, HEAD not moved). ${_TL_SELF}"
-      _ip_push_worker_ref; _TL_WREF_RC=$?
+      _IP_WREF_NO_HEAL=1; _ip_push_worker_ref; _TL_WREF_RC=$?
       soft_exit "$_TL_WREF_RC"
     fi
     if [ "$NO_PUSH" = 1 ]; then

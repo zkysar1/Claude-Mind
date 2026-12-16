@@ -3711,6 +3711,10 @@ class GitDriftProbe(Probe):
         # (), so the clear path can retire it by its exact key.
         self.fleet_sid: Optional[str] = None
         self.last_fetch_ts = 0.0
+        # : True when BOTH fetches of the last fetch tick exited 0, so
+        # refs/workers mirrors origin (the second one prunes) and origin/main is
+        # current. Read only on the tick that fetched; not persisted.
+        self.fetch_ok = False
         # Where this box's commits actually GO when `remote.origin.pushurl`
         # points somewhere other than the fetch URL: {"url": masked, "tip": sha}
         # resolved on the fetch cadence, or None when pushes go to origin itself.
@@ -3735,9 +3739,10 @@ class GitDriftProbe(Probe):
         if throttle_s > 0 and (now - self.last_fetch_ts) < throttle_s:
             return False
         self.last_fetch_ts = now
-        _git(root, "fetch", "--quiet", "origin", "main", timeout=30.0)
-        _git(root, "fetch", "--quiet", "--prune", "origin",
-             "+refs/workers/*:refs/workers/*", timeout=45.0)
+        rc_main = _git(root, "fetch", "--quiet", "origin", "main", timeout=30.0)[0]
+        rc_refs = _git(root, "fetch", "--quiet", "--prune", "origin",
+                       "+refs/workers/*:refs/workers/*", timeout=45.0)[0]
+        self.fetch_ok = rc_main == 0 and rc_refs == 0
         self.push_basis = self._resolve_push_basis(root)
         return True
 
@@ -3979,6 +3984,46 @@ class GitDriftProbe(Probe):
         payload["carrier_sid"] = _deep["sid"] if payload["carrier_only"] else None
         payload["carrier_agent"] = _deep.get("agent") if payload["carrier_only"] else None
 
+        # : each fleet lease retires on its OWN carrier, read fresh, so it
+        # runs only on a tick whose two fetches both succeeded. Not gated on `fired`
+        # (guard-3437): any box that reads the carrier under its clear mark retires it.
+        side_events: list[Event] = []
+        if fetched and self.fetch_ok:
+            swept = self._retire_cleared_fleet_leases(root, cfg)
+            payload["fleet_lease_sweep"] = swept
+            if swept.get("closed"):
+                side_events.append(Event(
+                    probe=self.name, event="git_drift_fleet_lease_retired",
+                    severity="info", payload=dict(payload),
+                    summary=(f"git drift: fleet carrier lease(s) retired, each one's own "
+                             f"carrier gone or under its clear mark ({swept.get('detail')})")))
+
+        # : the box-pinned goal is THIS box's lease and its remedy is
+        # box-local; only the reducer's consume cadence lowers the fleet-wide carrier.
+        # The box goal closed only when every axis, the carrier included, was under its
+        # clear mark, so a clean box kept it open while any carrier stayed deep and its
+        # Bodies claimed and handed it back with nothing to do. Retire it once this
+        # box's own axes are clear; a carrier breach is the fleet lease's. Not gated
+        # on `fired` (guard-3437): a box goal from an earlier episode must close too.
+        ratio = cfg["clear_ratio"]
+        box_clear = (branch == "main"
+                     and all(b.startswith("live-carrier-unconsumed=") for b in breaches)
+                     and ab["ahead"] is not None and ab["behind"] is not None
+                     and ab["ahead"] <= cfg["ahead_threshold"] * ratio
+                     and ab["behind"] <= cfg["behind_threshold"] * ratio)
+        if (box_clear and carrier["max_unconsumed"] is not None
+                and carrier["max_unconsumed"] > cfg["unconsumed_threshold"] * ratio):
+            retired = self._close_box_goal(payload)
+            payload["box_goal_closed"] = retired
+            if retired.get("closed"):
+                side_events.append(Event(
+                    probe=self.name, event="git_drift_box_cleared", severity="info",
+                    payload=dict(payload),
+                    summary=(f"git drift: every box-local metric is back at or below its "
+                             f"clear mark, so the box goal is retired; the fleet carrier "
+                             f"depth ({carrier['max_unconsumed']}) stays with the fleet "
+                             f"lease ({retired.get('detail')})")))
+
         if breaches:
             self.consecutive_breach += 1
             payload["consecutive_breach"] = self.consecutive_breach
@@ -4005,7 +4050,7 @@ class GitDriftProbe(Probe):
             # the goal this latch is holding has gone, the latch must let a
             # re-file through on the next tick (goal_gone_ticks, default 0).
             if self.fired:
-                if self._covering_goal_open():
+                if self._covering_goal_open(payload):
                     self.goal_gone_streak = 0
                 else:
                     self.goal_gone_streak += 1
@@ -4034,7 +4079,7 @@ class GitDriftProbe(Probe):
                 # same finding is the 14-posts-from-13-boxes noise ().
                 if not (payload["carrier_only"] and goal.get("dedup")):
                     payload["board"] = self._post_board_alert(payload, goal)
-                return [Event(
+                return side_events + [Event(
                     probe=self.name, event="git_drift", severity="critical",
                     payload=payload,
                     summary=(f"{self.name}: {self.ctx.agent_name}'s box breached "
@@ -4043,19 +4088,18 @@ class GitDriftProbe(Probe):
                              f"{'; '.join(breaches)} "
                              f"({goal.get('goal_id') or goal.get('error')})"),
                 )]
-            return []
+            return side_events
 
         # : the clear mark. Under every threshold but still above
         # threshold x clear_ratio on ahead, behind or live-carrier depth, the
         # streak restarts and the open goal and the latch are kept, so a box
         # hovering at a threshold does not close and re-file at each crossing.
-        ratio = cfg["clear_ratio"]
         if any(v is not None and v > cfg[t] * ratio
                for v, t in ((ab["ahead"], "ahead_threshold"),
                             (ab["behind"], "behind_threshold"),
                             (carrier["max_unconsumed"], "unconsumed_threshold"))):
             self.consecutive_breach = 0
-            return []
+            return side_events
 
         cleared = self._close_drift_goal()
         self.fleet_sid = None
@@ -4066,19 +4110,22 @@ class GitDriftProbe(Probe):
         self.goal_gone_streak = 0
         if was_fired or cleared.get("closed"):
             payload["closed"] = cleared
-            return [Event(
+            return side_events + [Event(
                 probe=self.name, event="git_drift_cleared", severity="info",
                 payload=payload,
                 summary=("git drift cleared — every metric back at or below its clear mark"
                          + (f" ({cleared.get('detail')})" if cleared.get("detail") else "")),
             )]
-        return []
+        return side_events
 
     # ---- escalation ------------------------------------------------------
 
     # Fleet-scoped lease for a carrier-only breach (): one goal per
     # deepest live carrier, whichever box saw it first.
     _CARRIER_SIGNAL_PREFIX = "investigate:git-drift-carrier-"
+    # The sid tail of a fleet lease key, whole (rb-4012): a 36-char session uuid or
+    # a 32-char hex id, the two shapes refs/workers/<agent>/<sid> carried 2026-12-16.
+    _CARRIER_SID_RE = re.compile(r"[0-9a-f][0-9a-f-]{7,63}")
 
     def _origin_signal(self, payload: Optional[dict] = None) -> str:
         if payload and payload.get("carrier_only") and payload.get("carrier_sid"):
@@ -4097,16 +4144,21 @@ class GitDriftProbe(Probe):
         return (f"investigate:git-drift-detected-"
                 f"{self.ctx.agent_name}-on-{_box_id()}")
 
-    def _covering_goal_open(self) -> bool:
-        """True if an open goal still covers this box's drift signal.
+    def _covering_goal_open(self, payload: Optional[dict] = None) -> bool:
+        """True if an open goal still covers this tick's drift signal.
 
         g-378-17867: the fired latch can outlast the goal it was holding when
         that goal is closed by something other than this probe's clear path
         (a human retiring it, a fleet-wide cleanup, the selector's triage).
         Checking the queue directly lets the latch know when its covering
         goal has gone so a re-file can happen.
+
+        g-378-18904: ask under the key THIS tick's breach would file under. Asked
+        about the box key alone, a latch holding a fleet carrier lease read "gone"
+        on every tick and re-ran the filer's dedup; a clean box now hands its
+        carrier breach to that lease, so that would be every clean box.
         """
-        origin_signal = self._origin_signal()
+        origin_signal = self._origin_signal(payload)
         try:
             from _paths import WORLD_DIR
             import importlib
@@ -4322,20 +4374,120 @@ class GitDriftProbe(Probe):
         be unclosable by this mechanism forever, which is the same
         filed-never-closed defect one level up.
         """
-        origin_signal = self._origin_signal()
+        signals = [self._origin_signal()]
+        # : the fleet carrier lease this box filed or deduped
+        # against is retired by its exact key (no second scan on a box that
+        # never had one). Every box reads the same refs, so whichever box sees
+        # the carrier back under the clear mark retires it.
+        if self.fleet_sid:
+            signals.append(self._origin_signal(
+                {"carrier_only": True, "carrier_sid": self.fleet_sid}))
+        return self._retire_drift_goals(signals, (
+            "agent-watchdog GitDriftProbe re-measured this box and every "
+            "git/capacity metric is back at or below its clear mark, so the drift this "
+            "goal was filed for is gone. No investigation was performed — the "
+            "condition resolved. The probe is retiring this goal as `skipped`; "
+            "if the status still reads open, that write did not land and the "
+            "goal is safe to close by hand (g-115-6128)."))
+
+    def _close_box_goal(self, payload: dict) -> dict:
+        """Release the BOX lease alone while the fleet carrier stays deep ().
+
+        The same guards as _close_drift_goal (exact box key, retirable only), and
+        the fleet lease is never touched here: the carrier is still over its clear
+        mark, and that lease is what covers it.
+        """
+        return self._retire_drift_goals([self._origin_signal()], (
+            "agent-watchdog GitDriftProbe re-measured this box: ahead, behind, branch "
+            "and disk are all back at or below their clear marks, so the box-local "
+            "drift this goal was filed for is gone. Still over its clear mark is the "
+            "fleet-wide live-carrier depth (deepest "
+            f"{payload.get('carrier_max_unconsumed')} unconsumed), which no act on this "
+            "box can lower: while it is over its threshold the probe keeps one "
+            f"fleet-scoped goal for it (origin_signal {self._CARRIER_SIGNAL_PREFIX}"
+            "<sid>), and the reducer's consume cadence clears it. No investigation was "
+            "performed. The probe is retiring this box-pinned goal as `skipped`; if the "
+            "status still reads open, that write did not land and the goal is safe to "
+            "close by hand (g-378-18904)."))
+
+    def _retire_cleared_fleet_leases(self, root: Path, cfg: dict) -> dict:
+        """Retire each open fleet lease whose OWN carrier is gone or under its clear mark.
+
+        A fleet lease covers one carrier, the sid at the end of its key, yet it closed
+        only through _close_drift_goal: on a box that remembered that sid, once EVERY
+        metric there was clear. While any carrier stayed deep that never ran, and leases
+        outlived their carriers (2026-12-16: 4 of the 5 open, two carriers deleted from
+        origin and two at 47 and 0 unconsumed, beside one at 195). Each lease now closes
+        on the carrier it was filed for, as the box lease does (g-378-18904; this
+        sweep: g-378-18930).
+
+        The caller runs this only on a tick whose two fetches succeeded, so refs/workers
+        mirrors origin. A lease retires when no ref for its sid exists, or when the
+        deepest one is at or below the clear mark. It decides on the ref, never on Body
+        liveness, a box-local read (rb-12126), and a depth it cannot read keeps the
+        lease. Only a key the filer writes is acted on (guard-3437), and
+        _retire_drift_goals closes only retirable goals.
+        """
+        closed, held, kept, notes = [], [], [], []
         try:
             from _paths import WORLD_DIR
             import importlib
             pf = importlib.import_module("pointer_freshness")
-            open_goals = pf.open_goal_records(origin_signal, WORLD_DIR, self.ctx.agent_dir)
-            # : the fleet carrier lease this box filed or deduped
-            # against is retired by its exact key (no second scan on a box that
-            # never had one). Every box reads the same refs, so whichever box sees
-            # the carrier back under the clear mark retires it.
-            if self.fleet_sid:
-                open_goals += pf.open_goal_records(
-                    self._origin_signal({"carrier_only": True, "carrier_sid": self.fleet_sid}),
-                    WORLD_DIR, self.ctx.agent_dir)
+            leases = {}  # sid -> the lease key as stored, which the close then matches
+            for g in pf.open_goal_records_with_prefix(
+                    self._CARRIER_SIGNAL_PREFIX, WORLD_DIR, self.ctx.agent_dir):
+                sid = g["origin_signal"][len(self._CARRIER_SIGNAL_PREFIX):]
+                if self._CARRIER_SID_RE.fullmatch(sid):
+                    leases[sid] = g["origin_signal"]
+            if not leases:
+                return {"attempted": False, "detail": None}
+            rc, out, err = _git(root, "for-each-ref", "--format=%(refname)", "refs/workers/")
+            if rc != 0:
+                return {"attempted": False, "detail": f"for-each-ref rc={rc}: {err[:120]}"}
+            refs_by_sid: dict = {}
+            for refname in (ln.strip() for ln in out.splitlines() if ln.strip()):
+                refs_by_sid.setdefault(refname.rsplit("/", 1)[-1], []).append(refname)
+            clear_mark = cfg["unconsumed_threshold"] * cfg["clear_ratio"]
+            for sid in sorted(leases):
+                depths = []
+                for refname in refs_by_sid.get(sid, []):
+                    rc2, cnt, _ = _git(root, "rev-list", "--count", f"origin/main..{refname}")
+                    depths.append(int(cnt) if rc2 == 0 and cnt.isdigit() else None)
+                if None in depths or (depths and max(depths) > clear_mark):
+                    kept.append(f"{sid[:8]}="
+                                f"{'unreadable' if None in depths else max(depths)}")
+                    continue
+                reading = (f"its carrier ref holds {max(depths)} commit(s) origin/main does "
+                           f"not, at or below the clear mark of {clear_mark:g} "
+                           f"(git_drift.unconsumed_threshold x clear_ratio), so the carrier "
+                           f"depth this fleet lease was filed for is gone" if depths else
+                           "no ref for its carrier sid exists on origin any more, so there "
+                           "is no carrier left for this fleet lease to cover")
+                res = self._retire_drift_goals([leases[sid]], (
+                    "agent-watchdog GitDriftProbe re-read this goal's own carrier after "
+                    f"a fetch that pruned refs/workers: {reading}. No investigation was "
+                    "performed. The probe is retiring this goal as `skipped`; if the "
+                    "status still reads open, that write did not land and the goal is "
+                    "safe to close by hand (g-378-18930)."))
+                closed += res.get("closed") or []
+                held += res.get("held") or []
+                if res.get("detail"):
+                    notes.append(f"{sid[:8]} {res['detail']}")
+        except Exception as e:  # noqa: BLE001 — a sweep failure must not kill the tick
+            notes.append(f"error: {type(e).__name__}: {e}")
+        notes += [f"kept {k}" for k in kept]
+        return {"attempted": True, "closed": closed, "held": held, "kept": kept,
+                "detail": "; ".join(notes) or None}
+
+    def _retire_drift_goals(self, signals: list, note: str) -> dict:
+        """Close as `skipped` every retirable open goal under one of `signals`."""
+        try:
+            from _paths import WORLD_DIR
+            import importlib
+            pf = importlib.import_module("pointer_freshness")
+            open_goals = []
+            for sig in signals:
+                open_goals += pf.open_goal_records(sig, WORLD_DIR, self.ctx.agent_dir)
             if not open_goals:
                 return {"attempted": False, "detail": None}
             closed, held = [], []
@@ -4348,15 +4500,9 @@ class GitDriftProbe(Probe):
                     held.append(f"{gid}:{g.get('status')}"
                                 f"{'/claimed' if g.get('claimed_by') else ''}")
                     continue
-                # Stated as an OBSERVATION and written BEFORE the status write, so
-                # a partial failure leaves an open goal carrying a TRUE sentence
-                # rather than a false claim that it was closed.
-                note = ("agent-watchdog GitDriftProbe re-measured this box and every "
-                        "git/capacity metric is back at or below its clear mark, so the drift this "
-                        "goal was filed for is gone. No investigation was performed — the "
-                        "condition resolved. The probe is retiring this goal as `skipped`; "
-                        "if the status still reads open, that write did not land and the "
-                        "goal is safe to close by hand (g-115-6128).")
+                # The note is stated as an OBSERVATION and written BEFORE the status
+                # write, so a partial failure leaves an open goal carrying a TRUE
+                # sentence rather than a false claim that it was closed.
                 ok = True
                 for field, value in (("outcome_note", note), ("status", "skipped")):
                     proc = subprocess.run(

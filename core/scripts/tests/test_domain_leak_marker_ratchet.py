@@ -126,7 +126,7 @@ def test_a_void_census_does_not_seed_when_there_is_no_baseline_yet(dlmr, monkeyp
 
 def test_failed_persist_reports_error_not_the_computed_verdict(dlmr, monkeypatch, capsys, tmp_path):
     """ family contract: never claim a write that did not land."""
-    def _boom(path, modifier_fn, initial=None):
+    def _boom(path, modifier_fn, initial=None, **kw):
         modifier_fn(dict(initial or {}))      # populate `captured` first
         raise OSError("simulated write failure AFTER the modifier ran")
 

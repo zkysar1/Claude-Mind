@@ -3190,6 +3190,87 @@ def test_a_line_that_quotes_someone_is_refused_even_with_a_reaction(mind, keep, 
     assert keep.seen == []
 
 
+@pytest.mark.parametrize("line", [
+    "the mill didn't open when I knocked, so I try the east door first next time",
+    "it's better to read note-k7 first",
+    "the member's answer showed me to open the east door first",
+    "walk to the river\u2019s edge",
+    "don't guess, measure: the member's door opens on the third knock",
+], ids=["contraction (didn't)", "contraction (it's)", "possessive (member's)", "curly possessive (river's)",
+        "contraction + possessive together"])
+def test_a_contraction_or_possessive_is_kept_even_with_a_reaction(mind, keep, monkeypatch, capsys, line):
+    """An apostrophe inside a word is not a quotation mark ( F2): it delimits no quoted span, so a line
+    the Mind says in its own words — with a contraction or a possessive — is kept beside a cited reaction, exactly
+    as a line with no mark at all is. Before the fix _quoted() read any apostrophe as a quote and refused these."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == 0
+    kept = json.loads(keep.seen[0].text)
+    assert kept["content"] == line + " [rowan-1.a:7]" and kept["reaction"] == REACT
+
+
+@pytest.mark.parametrize("line", [
+    "the member said 'do it' and left",
+    "'the first stone' was where I looked",
+    "he whispered 'open the east door'",
+], ids=["mid-span", "opens at line start", "whisper-quoted span"])
+def test_a_paired_single_quoted_span_is_refused_even_with_a_reaction(mind, keep, monkeypatch, capsys, line):
+    """A single mark that delimits a quoted span — an opening at a word boundary and a closing after it — is a
+    quotation, not an apostrophe inside a word (g-391-263 F2). The paired span repeats someone's words, so the
+    reaction rule's third condition refuses it; the contraction/possessive cases above are the complement."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == cl.RC_NO_PROOF
+    detail = _row(capsys)["detail"]
+    assert "quotation mark" in detail and "own words" in detail
+    assert keep.seen == []
+
+
+@pytest.mark.parametrize("line", [
+    "Bob told me to open the east door first, so I open it first next time",
+    "Alice said the gate opens at dawn",
+    "Carol reminded me to read note-k7 before the third knock",
+], ids=["a player's name and what they told the Mind", "a player's name and what they said",
+        "a player's name and what they reminded"])
+def test_a_line_that_names_a_player_is_refused_even_with_a_reaction(mind, keep, monkeypatch, capsys, line):
+    """A line that names a player and repeats what that person said or told the Mind is not the Mind's own lesson
+    (g-391-263 F1): the reaction rule's refusal reaches the line's own words, not only its quotation marks. Before
+    the fix nothing read a line for a player's name, so this was kept (rc 0); now it is refused."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == cl.RC_NO_PROOF
+    detail = _row(capsys)["detail"]
+    assert "names a player" in detail and "own words" in detail
+    assert keep.seen == []
+
+
+@pytest.mark.parametrize("line", [
+    "he whispered to me that the mill opens on the third knock",
+    "a whisper told me to read note-k7 before the third stone",
+    "the member whispered the answer and I wrote it down",
+], ids=["whispered named as private", "a whisper named", "whispered without a quote"])
+def test_a_line_that_names_a_whisper_is_refused_even_with_a_reaction(mind, keep, monkeypatch, capsys, line):
+    """A whisper is private (perception-reaction rule 7), so a kept line that names the whisper it came from repeats
+    the member's words instead of saying the lesson (g-391-263 F1). Before the fix nothing read a line for a whisper,
+    so this was kept; now it is refused. An unmarked whisper's text carries no marker and stays with the rule."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == cl.RC_NO_PROOF
+    detail = _row(capsys)["detail"]
+    assert "whisper" in detail and "own words" in detail
+    assert keep.seen == []
+
+
+@pytest.mark.parametrize("line", [
+    "the key is under the third stone",
+    "the mill opens on the third knock, and it did",
+    "we read note-k7 first and the gate was open",
+], ids=["unmarked whisper text", "the Mind's own report", "pronoun subject"])
+def test_a_line_with_no_player_or_whisper_marker_is_still_kept(mind, keep, monkeypatch, capsys, line):
+    """The F1 refusal reads the line's own words, so a line that names no player and no whisper — including the text
+    of an unmarked whisper, which carries no marker — is still kept (g-391-263 F1). The recognition scope is stated
+    in learn()'s docstring."""
+    _entry_read(monkeypatch, ENTRY)
+    assert cl.learn(line, body_entry="rowan-1.a:7", reaction=REACT) == 0
+    assert json.loads(keep.seen[0].text)["content"] == line + " [rowan-1.a:7]"
+
+
 def test_a_quoted_line_with_no_reaction_is_kept_unchanged(mind, keep):
     """The refusal is the reaction rule's, not the loop's: a line the Mind keeps on its own act is the Mind's to
     write, and the code checks the reaction only."""

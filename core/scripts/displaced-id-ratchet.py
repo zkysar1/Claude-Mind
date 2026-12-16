@@ -39,6 +39,7 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 from _paths import META_DIR  # type: ignore
 from _fileops import locked_modify_yaml  # type: ignore
+from _ratchet_delta import box_name, describe, reading_is_news, since_last_reading  # type: ignore
 
 BASELINES_PATH = META_DIR / "audit-baselines.yaml"
 KEY = "displaced_id_stale_citations"
@@ -143,18 +144,33 @@ def main():
         return 2
     now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     cap = {}
+    host = box_name()
 
     def _modify(b):
         if not isinstance(b, dict):
             b = {}
         entry = b.get(KEY) or {}
-        v, nb = verdict_for(entry.get("baseline"), cur["total"])
+        prior_baseline = entry.get("baseline")
+        v, nb = verdict_for(prior_baseline, cur["total"])
         hist = entry.get("history") or []
-        hist.append({"recorded_at": now_iso, "drift_total": cur["total"], "verdict": v,
-                     "breakdown": dict(cur["breakdown"])})
+        # The hostname is part of the row (the SPEC GAP: this lane wrote rows with NO
+        # hostname, so a per-box reading_is_news found no earlier row for any box and
+        # called every run news; ). The merge content-unions rows, so rollout
+        # order is free and a box's first run after the change is news.
+        row = {"recorded_at": now_iso, "drift_total": cur["total"], "verdict": v,
+               "hostname": host, "breakdown": dict(cur["breakdown"])}
+        captured_since = since_last_reading(hist, cur["total"], host, now_iso)
+        if (not reading_is_news(hist, host, cur["total"], v, now_iso,
+                                breakdown=row["breakdown"])
+                and nb == prior_baseline):
+            # Non-news reading, unmoved baseline: write NOTHING (). The
+            # reading line still prints and the exit code is unchanged.
+            cap.update(verdict=v, baseline=nb, since=captured_since)
+            return b
+        hist.append(row)
         b[KEY] = {"baseline": nb, "last_recorded": now_iso, "last_verdict": v,
                   "history": hist[-50:]}
-        cap.update(verdict=v, baseline=nb)
+        cap.update(verdict=v, baseline=nb, since=captured_since)
         return b
 
     if a.dry_run:
@@ -168,7 +184,9 @@ def main():
         cap.update(verdict="dry-run", baseline=prior)
     else:
         try:
-            locked_modify_yaml(BASELINES_PATH, _modify, initial={})
+            # skip_if_unchanged: a non-news reading with an unmoved baseline returns the data
+            # untouched and nothing is written — no rewrite, no snapshot, no changelog ().
+            locked_modify_yaml(BASELINES_PATH, _modify, initial={}, skip_if_unchanged=True)
         except Exception as e:
             print("[displaced-id-ratchet] ERROR: baseline not persisted: %s" % e)
             return 2

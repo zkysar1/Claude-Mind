@@ -241,6 +241,27 @@ def open_goal_records(origin_signal: str, world_dir, agent_dir) -> list:
     name the goal it deduped against also cannot CLOSE that goal when the
     condition clears -- which is how box-scoped watchdog goals outlived their
     condition by 7-17 days (g-115-4868)."""
+    return _open_goal_records_matching(lambda sig: sig == origin_signal,
+                                       world_dir, agent_dir)
+
+
+def open_goal_records_with_prefix(prefix: str, world_dir, agent_dir) -> list:
+    """Every OPEN goal whose origin_signal STARTS WITH `prefix`; otherwise the
+    contract of open_goal_records.
+
+    For a release path whose lease is a FAMILY of keys, one per subject (the
+    git-drift fleet carrier lease is keyed per carrier sid): the exact-key reader
+    cannot name a lease whose subject the caller no longer knows, and a lease
+    nobody can name is never released (g-378-18930). A bare startswith collides on
+    structured ids (rb-4012), so the caller checks each key's tail before acting."""
+    return _open_goal_records_matching(
+        lambda sig: isinstance(sig, str) and sig.startswith(prefix),
+        world_dir, agent_dir)
+
+
+def _open_goal_records_matching(match, world_dir, agent_dir) -> list:
+    """The queue read behind open_goal_records and open_goal_records_with_prefix:
+    every OPEN goal whose origin_signal satisfies `match`, tagged with `_source`."""
     out = []
     candidates = []
     if world_dir:
@@ -264,11 +285,11 @@ def open_goal_records(origin_signal: str, world_dir, agent_dir) -> list:
                     # goals (which carry origin_signal) are nested in a "goals"
                     # array -- NOT at the top level. Drill in.
                     for goal in obj.get("goals", []):
-                        if (goal.get("origin_signal") == origin_signal
+                        if (match(goal.get("origin_signal"))
                                 and goal.get("status") in OPEN_STATUSES):
                             out.append(dict(goal, _source=source))
                     # Defensive: also honor a flat goal-shaped line.
-                    if (obj.get("origin_signal") == origin_signal
+                    if (match(obj.get("origin_signal"))
                             and obj.get("status") in OPEN_STATUSES):
                         out.append(dict(obj, _source=source))
         except OSError:

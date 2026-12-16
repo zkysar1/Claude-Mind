@@ -75,7 +75,9 @@ def carriers(text: str, goals: Sequence[Dict[str, Any]], cfg: Dict[str, Any]) ->
     want = tokens(text)
     if not want:
         return []
-    need = max(int(cfg["min_shared_words"]), int(math.ceil(float(cfg["min_share"]) * len(want))))
+    # A text with fewer distinctive words than the floor is carried by sharing all of them:
+    # without the cap a one-word outcome could never be carried, not even by its own copy.
+    need = min(len(want), max(int(cfg["min_shared_words"]), int(math.ceil(float(cfg["min_share"]) * len(want)))))
     shared = [(max([len(want & tokens(o)) for o in outcomes(goal)] or [0]), i) for i, goal in enumerate(goals)]
     return [i for n, i in sorted(shared, key=lambda pair: (-pair[0], pair[1])) if n >= need]
 
@@ -84,7 +86,8 @@ def _named(pointer: Any, goals: Sequence[Dict[str, Any]]) -> List[int]:
     """The goals a pointer names: a position (1 is the first) or the start of a title."""
     if isinstance(pointer, bool):
         return []
-    if isinstance(pointer, int) or (isinstance(pointer, str) and pointer.strip().isdigit()):
+    # isdecimal, not isdigit: isdigit also says yes to characters int() refuses (a superscript two).
+    if isinstance(pointer, int) or (isinstance(pointer, str) and pointer.strip().isdecimal()):
         n = int(pointer)
         return [n - 1] if 1 <= n <= len(goals) else []
     start = _text(pointer).casefold()

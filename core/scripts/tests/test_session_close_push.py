@@ -121,7 +121,9 @@ def _session_commit(repo: Path) -> str:
 
 
 def _run(repo: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-    e = {k: v for k, v in os.environ.items() if not k.startswith("ITERATION_PUSH_")}
+    # git reads GIT_COMMITTER_* before user.name, so a committer exported by whoever runs the suite
+    # would replace the box identity the tests assert (measured: %cn read the caller's name)
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("ITERATION_PUSH_", "GIT_COMMITTER_"))}
     e.update(env or {})
     return subprocess.run([BASH, str(SCRIPT), "--repo", str(repo), *args],
                           capture_output=True, text=True, timeout=180, env=e)

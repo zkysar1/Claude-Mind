@@ -170,8 +170,12 @@ def test_skipped_audit_leaves_existing_baseline_untouched(ratchet, monkeypatch):
 
 
 def test_history_is_bounded(ratchet, monkeypatch):
-    for _ in range(60):
-        _run(ratchet, _audit(464, 73), monkeypatch)
+    """The 50-row window still trims — but under the non-news suppression ()
+    identical repeats write NOTHING, so identical runs no longer churn the window. The
+    loop alternates the count so every run is a NEWS reading (each differs from the row
+    appended before it) and the window fills the old way; the bound is what is pinned."""
+    for i in range(60):
+        _run(ratchet, _audit(464 + (i % 2), 73), monkeypatch)
     assert len(_read(ratchet)[ratchet.KEY]["history"]) == 50
 
 
@@ -216,15 +220,20 @@ def test_regression_message_names_a_command_the_audit_accepts(ratchet, monkeypat
 
 def test_regression_message_names_a_revision_once_the_baseline_reading_left_the_window(
         ratchet, monkeypatch, capsys):
-    """`--new-since baseline` needs a retained history row that read the baseline. A regression
-    left standing for 50 runs pushes that row out and the command refuses, so the REGRESSED line
-    says what to type instead (g-115-14836); while the row is retained it stays silent."""
+    """`--new-since baseline` needs a retained history row that read the baseline. A standing
+    regression pushes that row out of the 50-row window and the command refuses, so the REGRESSED
+    line says what to type instead (g-115-14836); while the row is retained it stays silent.
+
+    Under the non-news write suppression (g-374-17111) identical repeats write NOTHING, so the
+    churn that pushes the baseline-reading row out must be NEWS readings: the loop alternates
+    the count, and every alternate still reads a regression against the unmoved 464 baseline.
+    """
     _run(ratchet, _audit(464, 73), monkeypatch)
     capsys.readouterr()
     _run(ratchet, _audit(466, 71), monkeypatch)
     assert "--new-since REV" not in capsys.readouterr().out
-    for _ in range(60):
-        _run(ratchet, _audit(466, 71), monkeypatch)
+    for i in range(60):
+        _run(ratchet, _audit(467 + (i % 2), 70 - (i % 2)), monkeypatch)
     capsys.readouterr()
     _run(ratchet, _audit(466, 71), monkeypatch)
     out = capsys.readouterr().out

@@ -77,8 +77,10 @@ The trouble ends when the line reads inside its limit, never because a goal clos
 
 The goal picker puts an open answer first. While its line is in trouble the answer ranks above every other goal on each
 Body that may claim it, except a goal whose own deadline is within a day or whose merge turn is open
-(`apply_risk_answer_floor` in `goal-selector.py`; `aspirations.md` "Risk-answer floor"). A reducer with live workers
-leaves it to a worker. `risk_answer_floor.enabled: false` in `aspirations.yaml` turns that off.
+(`apply_risk_answer_floor` in `goal-selector.py`; `aspirations.md` "Risk-answer floor"). The floor lifts the answer for a
+reducer as for any other Body. With enough live workers a reducer that has reducer-only work still picks that first:
+the reducer-only floor runs later and does not yield to a held answer, so the answer is left to a worker.
+`risk_answer_floor.enabled: false` in `aspirations.yaml` turns the floor off.
 
 The job ships off. A world tries it on one box and then turns it on everywhere from its own registry
 (`world-tick-jobs.md` "Trying a cadence on one box first"). While it is off the reviews still read the list, and

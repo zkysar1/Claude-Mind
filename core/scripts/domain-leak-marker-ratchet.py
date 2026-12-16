@@ -41,7 +41,7 @@ if str(_HERE) not in sys.path:
 
 from _paths import META_DIR  # type: ignore  # noqa: E402
 from _fileops import locked_modify_yaml  # type: ignore  # noqa: E402
-from _ratchet_delta import box_name, describe, since_last_reading  # type: ignore  # noqa: E402
+from _ratchet_delta import box_name, describe, reading_is_news, since_last_reading  # type: ignore  # noqa: E402
 import _domain_leak_marker_census as marker_census  # noqa: E402
 
 import yaml  # type: ignore  # noqa: E402
@@ -132,6 +132,13 @@ def main() -> int:
         # Read this box's previous reading BEFORE the new row is appended.
         host = box_name()
         captured["since"] = since_last_reading(history, current, host, now_iso)
+        if (not reading_is_news(history, host, current, verdict, now_iso,
+                                breakdown=breakdown)
+                and new_baseline == prior_baseline):
+            # Non-news reading, unmoved baseline: write NOTHING (). The
+            # STABLE/REGRESSED line and the since-last-reading line still print.
+            captured.update(verdict=verdict, new_baseline=new_baseline, message=message)
+            return baselines
         history.append({
             "recorded_at": now_iso,
             "drift_total": current,
@@ -153,7 +160,9 @@ def main() -> int:
         return baselines
 
     try:
-        locked_modify_yaml(BASELINES_PATH, _modify, initial={})
+        # skip_if_unchanged: a non-news reading with an unmoved baseline returns the data
+        # untouched and nothing is written — no rewrite, no snapshot, no changelog ().
+        locked_modify_yaml(BASELINES_PATH, _modify, initial={}, skip_if_unchanged=True)
     except Exception as e:  # noqa: BLE001
         print(f"WARN: could not persist baseline to {BASELINES_PATH}: {e}",
               file=sys.stderr)

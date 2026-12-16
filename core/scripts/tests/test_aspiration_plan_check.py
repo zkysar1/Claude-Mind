@@ -283,19 +283,19 @@ def test_the_command_refuses_a_plan_that_leans_on_a_line_in_trouble(cli, world, 
     crossed(world)
     w = ["--world-dir", str(world)]
     rc, io_ = said(cli, monkeypatch, capsys, json.dumps(project()), *w, "--output", "human")
-    assert rc == 1 and "PLAN CHECK: WOULD BLOCK" in io_.out
+    assert rc == 3 and "PLAN CHECK: WOULD BLOCK" in io_.out
     assert "leans_on_line_in_trouble: it leans on rl-pile, which is in trouble now (%s)" % STANDS["rl-pile"] in io_.out
     ok = planned(meanwhile="We count by hand each morning until the pile is small")
     rc, io_ = said(cli, monkeypatch, capsys, json.dumps(ok), *w, "--output", "human")
     assert rc == 0 and io_.out.strip() == "PLAN CHECK: PASS"
     rc, io_ = said(cli, monkeypatch, capsys, json.dumps(project()), *w)
-    assert rc == 1 and [f["check"] for f in json.loads(io_.out)["failures"]] == ["leans_on_line_in_trouble"]
+    assert rc == 3 and [f["check"] for f in json.loads(io_.out)["failures"]] == ["leans_on_line_in_trouble"]
 
 
 def test_the_command_checks_a_decomposition(cli, world, monkeypatch, capsys):
     doc = {"parent": PARENT, "children": GOALS[:1]}
     rc, io_ = said(cli, monkeypatch, capsys, json.dumps(doc), "--children", "--output", "human", "--world-dir", str(world))
-    assert rc == 1 and "parent_outcome_uncarried" in io_.out and "1 carried, 0 withdrawn" in io_.out
+    assert rc == 3 and "parent_outcome_uncarried" in io_.out and "1 carried, 0 withdrawn" in io_.out
     doc["withdrawn"] = {"2": "the shops closed, so nobody reads it"}
     rc, io_ = said(cli, monkeypatch, capsys, json.dumps(doc), "--children", "--output", "human", "--world-dir", str(world))
     assert rc == 0 and io_.out.splitlines() == ["PLAN CHECK: PASS", "PLAN-CHECK: 2 parent outcome(s): 1 carried, 1 withdrawn"]
@@ -342,9 +342,9 @@ def run(world, text, *args):
 
 def test_the_wrapper_runs_end_to_end(world):
     got = run(world, json.dumps(project(plan=None)), "--output", "human")
-    assert got.returncode == 1 and "plan_missing" in got.stdout, got.stderr
+    assert got.returncode == 3 and "plan_missing" in got.stdout, got.stderr
     got = run(world, json.dumps(planned(leans_on=["rl-roof"])), "--output", "human")
-    assert got.returncode == 1 and "the active lines are: rl-door, rl-pile" in got.stdout, got.stderr
+    assert got.returncode == 3 and "the active lines are: rl-door, rl-pile" in got.stdout, got.stderr
     got = run(world, json.dumps(project(scope="sprint", plan=None)), "--output", "human")
     assert got.returncode == 0 and got.stdout.strip() == "PLAN CHECK: not checked (not a project-sized aspiration)", got.stderr
     assert run(world, "", "--help").stdout.startswith("# aspiration-plan-check.sh")
@@ -356,3 +356,88 @@ def test_the_two_skills_call_the_check():
     decompose = (skills / "decompose" / "SKILL.md").read_text(encoding="utf-8")
     assert "bash core/scripts/aspiration-plan-check.sh --output human" in create and '"plan"' in create
     assert "bash core/scripts/aspiration-plan-check.sh --children --output human" in decompose
+
+
+# -- review fixes, 2026-12-16 (): the exit codes, the call shape, short outcomes ---------------------------
+
+def test_a_one_word_outcome_is_carried_by_its_copy_and_by_nothing_else():
+    cfg = ap.DEFAULT_CONFIG
+    assert len(ap.tokens("Deployed")) == 1                       # the case: one distinctive word
+    same = [{"title": "Ship it", "verification": {"outcomes": ["Deployed"]}}]
+    other = [{"title": "Ship it", "verification": {"outcomes": ["Reviewed"]}}]
+    assert ap.carriers("Deployed", same, cfg) == [0]
+    assert ap.carriers("Deployed", other, cfg) == []
+    parent = {"title": "Ship the counter", "verification": {"outcomes": ["Deployed"]}}
+    got = ap.evaluate_children(parent, same, config=cfg)
+    assert "parent_outcome_uncarried" not in [f["check"] for f in got["failures"]]
+    # the floor still holds above one word: one shared word of several carries nothing
+    long = "Counter installed in every shop"
+    assert len(ap.tokens(long)) >= 2 and len(ap.tokens(long) & ap.tokens("Counter ordered")) == 1
+    assert ap.carriers(long, [{"title": "Order", "verification": {"outcomes": ["Counter ordered"]}}], cfg) == []
+
+
+def test_a_digit_that_is_no_number_is_not_a_position():
+    kids = [{"title": "First"}, {"title": "Second"}]
+    assert ap._named("2", kids) == [1] and ap._named(" 2 ", kids) == [1] and ap._named(2, kids) == [1]
+    sup2 = chr(0xB2)
+    assert sup2.isdigit() and not sup2.isdecimal()               # why isdigit was the wrong test
+    assert ap._named(sup2, kids) == []
+
+
+def test_a_superscript_pointer_gets_a_verdict_not_a_crash(cli, world, monkeypatch, capsys):
+    doc = {"parent": PARENT, "children": GOALS, "carried_by": {"1": chr(0xB2)}}
+    rc, io_ = said(cli, monkeypatch, capsys, json.dumps(doc), "--children", "--world-dir", str(world))
+    assert rc in (0, 3) and "did NOT run" not in io_.err, io_.err
+
+
+def test_a_crash_is_never_a_verdict(cli, world, monkeypatch, capsys):
+    def boom(*args, **kwargs):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(cli, "evaluate", boom)
+    rc, io_ = said(cli, monkeypatch, capsys, json.dumps(project()), "--world-dir", str(world))
+    assert rc == 2 and io_.out == "" and "RuntimeError: boom" in io_.err and "did NOT run" in io_.err
+
+
+def test_a_usage_error_says_the_check_did_not_run(cli, world, monkeypatch, capsys):
+    rc, io_ = said(cli, monkeypatch, capsys, "not json", "--world-dir", str(world))
+    assert rc == 2 and "did NOT run" in io_.err and "not a pass and not a block" in io_.err
+
+
+def test_a_check_that_cannot_be_imported_exits_1_and_1_is_no_verdict(cli, tmp_path):
+    lone = tmp_path / "aspiration-plan-check.py"
+    lone.write_bytes((SCRIPTS / "aspiration-plan-check.py").read_bytes())
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    got = subprocess.run([sys.executable, str(lone)], input="{}", capture_output=True, text=True, encoding="utf-8",
+                         env=env, cwd=str(tmp_path), timeout=120)
+    assert got.returncode == 1 and "ModuleNotFoundError" in got.stderr
+    assert cli.WOULD_BLOCK == 3 and got.returncode != cli.WOULD_BLOCK
+
+
+def test_the_documented_call_survives_an_apostrophe_and_the_old_one_never_started(world, tmp_path):
+    wrapper = (SCRIPTS / "aspiration-plan-check.sh").as_posix()
+    doc = json.dumps(project(title="Don't lose the pile count"))
+    env = dict(os.environ, MIND_WORLD=str(world), STORAGE_BACKEND="local", MIND_AGENT="tester")
+
+    def sh(name, text):
+        path = tmp_path / name
+        path.write_bytes(text.encode("utf-8"))
+        return subprocess.run([BASH, path.as_posix()], capture_output=True, text=True, encoding="utf-8", env=env,
+                              timeout=120)
+
+    got = sh("new.sh", "bash %s --output human <<'JSON'\n%s\nJSON\n" % (wrapper, doc))
+    assert got.returncode in (0, 3) and "PLAN CHECK" in got.stdout, got.stdout + got.stderr
+    bad = sh("old.sh", "echo '%s' | bash %s --output human\n" % (doc, wrapper))
+    assert bad.returncode not in (0, 3) and "PLAN CHECK" not in bad.stdout, bad.stdout + bad.stderr
+
+
+def test_the_skills_hand_the_json_in_a_quoted_here_document_and_act_on_3_only():
+    skills = SCRIPTS.parents[1] / ".claude" / "skills"
+    create = (skills / "create-aspiration" / "SKILL.md").read_text(encoding="utf-8")
+    decompose = (skills / "decompose" / "SKILL.md").read_text(encoding="utf-8")
+    for text in (create, decompose):
+        call = [ln for ln in text.splitlines() if "aspiration-plan-check.sh" in ln and "Bash:" in ln]
+        assert len(call) == 1 and call[0].rstrip().endswith("<<'JSON'") and "echo" not in call[0], call
+    step = create.split("## Step 5.8")[1].split("## Step 6")[0]
+    assert "# rc 3 (would block):" in step and "rc 1" not in step and "exit codes: aspirations.md" in step
+    sec = decompose.split("### Step 5.7")[1].split("\n### ")[0]
+    assert "IF rc == 3:" in sec and "IF rc == 1:" not in sec and "any other rc = the check did not run" in sec

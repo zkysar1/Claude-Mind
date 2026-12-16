@@ -56,6 +56,25 @@ def _age(previous_at: str, now_at: str):
     return f"{seconds}s"
 
 
+def _newest(mine: list) -> dict:
+    """The newest row of `mine` (this box's rows, each with a recorded_at).
+
+    Tie-break is the LAST list position among rows sharing the max recorded_at, not the
+    first: `max` with a key returns the first maximal element, so two rows stamped in the
+    same second would resolve by list order and the newest-reading lookup would be
+    position-dependent. The merge that feeds these histories sorts by canonical content,
+    so a position tie carries no time meaning — but a tie must still resolve the SAME way
+    on every call, or a run whose stamp collides with its predecessor's reads the wrong
+    row as its predecessor and suppresses a genuine change (or writes a redundant one).
+    """
+    best, best_key = mine[0], str(mine[0]["recorded_at"])
+    for row in mine[1:]:
+        key = str(row["recorded_at"])
+        if key >= best_key:   # >= keeps the LAST tied row: deterministic on ties
+            best, best_key = row, key
+    return best
+
+
 def since_last_reading(history, current: int, host: str, now_at: str) -> dict:
     """Compare `current` with this box's newest earlier reading in `history`.
 
@@ -76,13 +95,73 @@ def since_last_reading(history, current: int, host: str, now_at: str) -> dict:
            "unattributed": sum(1 for r in rows if not r.get("hostname"))}
     if not mine:
         return out
-    last = max(mine, key=lambda r: str(r["recorded_at"]))
+    last = _newest(mine)
     previous = last["drift_total"]
     out.update(previous=previous, previous_at=str(last["recorded_at"]),
                age=_age(last["recorded_at"], now_at), delta=current - previous)
     out["state"] = ("unchanged" if current == previous
                     else "worsened" if current > previous else "improved")
     return out
+
+
+def _parse(at):
+    """Naive stamp -> datetime, or None when it will not parse."""
+    try:
+        return datetime.strptime(str(at)[:19], STAMP_FORMAT)
+    except (TypeError, ValueError):
+        return None
+
+
+def reading_is_news(history, host: str, drift_total, verdict, now_at: str,
+                    heartbeat_hours: float = 24.0, breakdown=None) -> bool:
+    """Whether this reading is NEW information worth a history row ().
+
+    Every ratchet lane re-PUT the whole ~203 KB meta/audit-baselines.yaml on every run and
+    appended one row per run even when the reading repeated the box's previous one, so
+    ~96% of the store's version bytes were rows saying what the last row already said. The
+    lanes call this inside their lock, BEFORE appending the row they are about to write, and
+    when it returns False AND the computed baseline equals the stored one they leave the
+    data untouched and pass skip_if_unchanged=True to locked_modify_yaml: no row, no
+    last_recorded/last_verdict bump, no write, no history snapshot, no changelog line.
+
+    A row IS news when any of these holds:
+      * this box has no earlier attributable row (first reading, or every earlier row is
+        another box's or carries no hostname);
+      * this box's newest earlier row (found by recorded_at, NEVER by list position: the
+        merge sorts by canonical content) differs in drift_total or verdict;
+      * that row carries a breakdown and it differs from this reading's breakdown, so an
+        equal count with a different composition still records;
+      * that row is at least heartbeat_hours old — the per-box liveness signal: a box whose
+        newest row is older than the heartbeat has stopped, and the row is the evidence;
+      * that row's stamp is unparseable or in the future (it cannot be aged, so it cannot
+        suppress anything).
+
+    Per box exactly as since_last_reading is: another box's newer row never suppresses this
+    box's row, because the populations differ per box.
+
+    `breakdown` is the breakdown dict this reading would write, or None when the lane's rows
+    carry none. A row WITH a breakdown is compared even when this reading has none (the
+    mismatch is news); a row without one is not compared.
+    """
+    rows = [r for r in (history or []) if isinstance(r, dict)]
+    mine = [r for r in rows
+            if r.get("hostname") == host and r.get("recorded_at")
+            and isinstance(r.get("drift_total"), int)
+            and not isinstance(r.get("drift_total"), bool)]
+    if not mine:
+        return True
+    last = _newest(mine)
+    if last.get("drift_total") != drift_total or last.get("verdict") != verdict:
+        return True
+    if "breakdown" in last and last["breakdown"] != breakdown:
+        return True
+    last_at = _parse(last["recorded_at"])
+    now = _parse(now_at)
+    if last_at is None or now is None:
+        return True
+    if last_at > now:
+        return True  # a future stamp cannot be aged; treat it as news, never as a floor
+    return (now - last_at).total_seconds() >= heartbeat_hours * 3600.0
 
 
 def describe(since: dict) -> str:

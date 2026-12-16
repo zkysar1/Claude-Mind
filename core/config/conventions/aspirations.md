@@ -809,8 +809,11 @@ reader, or a script, can check it:
 | `adds_to` | Optional: lines this project's own work makes worse. |
 | `meanwhile` | Needed when a line in `leans_on` is in trouble now: what the project does until the line is back inside its limit. |
 
-Check it before filing: `echo '<aspiration-json>' | bash core/scripts/aspiration-plan-check.sh --output human`
-(exit 0 pass or not checked, 1 would block, 2 usage). It reads the risk list as it stands now and refuses: a
+Check it before filing: `bash core/scripts/aspiration-plan-check.sh --output human <<'JSON'`, then the aspiration JSON,
+then a line `JSON`. Give it as a quoted here-document, never inside `echo '...'`: an apostrophe in a title ends that
+quote and the check never starts. Exit codes: 0 pass or not checked; 3 would block, the only verdict; 2 the check did
+not run (usage, unreadable input, an unexpected error). Any code other than 0 or 3 (a crash exits 1) means the check did
+not run: fix the call and run it again, and never read it as a pass or as a block. It reads the risk list as it stands now and refuses: a
 project with no plan; a `done_when` no goal carries; a line id the list does not have; a project that leans on a
 line in trouble and says nothing about the meanwhile; a project whose own work adds to a line in trouble (it
 waits; one a person directed (its `origin_signal` reads as `user` to `_goal_source.infer`) is filed, with a note). Where the world has no readable risk list the line ids are

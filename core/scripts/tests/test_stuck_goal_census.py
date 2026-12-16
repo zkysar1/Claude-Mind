@@ -1,0 +1,161 @@
+"""test_stuck_goal_census.py — the stuck-goal census (core/scripts/stuck-goal-census.py).
+
+The census gives every open goal ONE cause, so each cause is tested on the record shape
+that defines it, beside a control that differs in the one field the cause reads. The
+alarms are what the scheduled post acts on, so each alarm has a control that must stay
+quiet. The run refuses an empty read: a zero-row table would read as a clean queue.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+CORE_SCRIPTS = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("stuck_goal_census",
+                                               CORE_SCRIPTS / "stuck-goal-census.py")
+SGC = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(SGC)
+
+NOW = datetime(2026, 12, 16, 12, 0, 0)
+
+
+def _at(hours_ago: float) -> str:
+    return (NOW - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _rel(kind, box="box-a", hours_ago=100.0, reason=""):
+    return {"box": box, "agent": "agent-a", "kind": kind, "role": "worker",
+            "reason": reason, "at": _at(hours_ago)}
+
+
+def _goal(gid="g-1", status="pending", priority="HIGH", age_h=10.0, rel=(), pre=(), **kw):
+    g = {"id": gid, "goal_id": gid, "asp_id": "asp-1", "status": status, "priority": priority,
+         "title": f"title of {gid}", "created_at": _at(age_h), "release_negatives": list(rel)}
+    if pre:
+        g["verification"] = {"preconditions": list(pre)}
+    g.update(kw)
+    return g
+
+
+PIN = {"id": "pc-host", "type": "host_is", "host": "box-a", "box_local": True}
+WAIT = {"id": "pc-w", "type": "command_succeeds", "command": "probe --after 2026-12-20"}
+
+
+def _cause(goal, asp=None):
+    return SGC.classify(goal, NOW, asp)[0]
+
+
+def test_a_goal_under_a_paused_aspiration_is_paused_whatever_else_holds():
+    g = _goal(rel=[_rel("not-due")] * 4)
+    assert _cause(g, {"asp-1": "PAUSED"}) == "PAUSED"
+    assert _cause(g, {"asp-1": "ACTIVE"}) == "LOOPING", "control: active aspiration"
+
+
+def test_a_pin_handed_back_by_its_own_box_as_role_is_orphaned():
+    assert _cause(_goal(pre=[PIN], rel=[_rel("role", box="box-a")])) == "ORPHANED"
+    assert _cause(_goal(pre=[PIN], rel=[_rel("locus", box="box-a")])) == "ORPHANED"
+
+
+def test_a_role_release_from_another_box_or_a_later_progress_is_not_orphaned():
+    assert _cause(_goal(pre=[PIN], rel=[_rel("role", box="box-b")])) != "ORPHANED"
+    later = [_rel("role", box="box-a", hours_ago=50), _rel("progress", box="box-a", hours_ago=5)]
+    assert _cause(_goal(pre=[PIN], rel=later)) != "ORPHANED"
+
+
+def test_three_hand_backs_with_no_progress_loop():
+    assert _cause(_goal(rel=[_rel("not-due"), _rel("other"), _rel("not-due")])) == "LOOPING"
+
+
+def test_two_recent_hand_backs_loop():
+    assert _cause(_goal(rel=[_rel("other", hours_ago=30), _rel("other", hours_ago=2)])) == "LOOPING"
+
+
+def test_progress_hand_backs_never_count_toward_a_loop():
+    """The owner's rule: a release with the progress written down is neutral."""
+    assert _cause(_goal(rel=[_rel("progress", hours_ago=h) for h in (90, 60, 30, 5, 1)])) == "MOVING"
+
+
+def test_a_last_hand_back_naming_another_actor_waits():
+    assert _cause(_goal(rel=[_rel("other", reason="needs the reducer's consume pass")])) == "WAITING"
+    assert _cause(_goal(rel=[_rel("not-due")])) == "WAITING"
+
+
+def test_status_and_defer_causes():
+    assert _cause(_goal(status="candidate")) == "PARKED"
+    assert _cause(_goal(status="blocked")) == "BLOCKED"
+    assert _cause(_goal(defer_reason="human_blocked: a signature")) == "BLOCKED"
+
+
+def test_an_old_untouched_pending_goal_starves_unless_a_stored_wait_holds_it():
+    assert _cause(_goal(age_h=100)) == "STARVED"
+    assert _cause(_goal(age_h=100, pre=[WAIT])) == "WAITING"
+    assert _cause(_goal(age_h=100, pre=[PIN])) == "STARVED", "a pin is a place, not a wait"
+    assert _cause(_goal(age_h=10)) == "MOVING"
+
+
+def _kinds(goal, cause):
+    return [k for k, _ in SGC.alarms(goal, cause, NOW)]
+
+
+def test_the_not_due_flag_fires_only_without_a_machine_wait():
+    bare = _goal(rel=[_rel("not-due"), _rel("not-due")])
+    assert "NOT-DUE-UNCHECKED" in _kinds(bare, "LOOPING")
+    nmc = _goal(rel=[_rel("not-due")] * 2,
+                pre=[{"id": "pc-n", "type": "not_machine_checkable"}])
+    assert "NOT-DUE-UNCHECKED" in _kinds(nmc, "LOOPING"), "not_machine_checkable settles nothing"
+    assert "NOT-DUE-UNCHECKED" not in _kinds(_goal(rel=[_rel("not-due")] * 2, pre=[WAIT]), "LOOPING")
+    assert "NOT-DUE-UNCHECKED" not in _kinds(_goal(rel=[_rel("not-due")]), "WAITING"), "once is allowed"
+
+
+def test_high_starved_and_parked_alarms_with_their_controls():
+    assert "STARVED" in _kinds(_goal(age_h=100), "STARVED")
+    assert "STARVED" not in _kinds(_goal(age_h=100, priority="MEDIUM"), "STARVED")
+    assert "PARKED" in _kinds(_goal(status="candidate", age_h=13), "PARKED")
+    assert "PARKED" not in _kinds(_goal(status="candidate", age_h=11), "PARKED")
+    assert "ORPHANED" in _kinds(_goal(pre=[PIN], rel=[_rel("role")]), "ORPHANED")
+
+
+def test_summary_parser_reads_the_last_bracket_before_the_counts():
+    text = ("asp-1: Ship [beta] work [ACTIVE] (3 pending, 1 done of 4 + 0 recurring)\n"
+            "asp-2: Exit plan [PAUSED] (5 pending, 0 done of 5 + 0 recurring)\n"
+            "noise line\n")
+    assert SGC.parse_summary(text) == {"asp-1": "ACTIVE", "asp-2": "PAUSED"}
+
+
+def test_recurring_goals_and_duplicate_ids_are_skipped():
+    rep = SGC.census([_goal("g-1"), _goal("g-1"), _goal("g-2", recurring=True)], NOW)
+    assert rep["goals"] == 1
+
+
+def _write(tmp_path, name, obj):
+    p = tmp_path / name
+    p.write_text(obj if isinstance(obj, str) else json.dumps(obj), encoding="utf-8")
+    return str(p)
+
+
+def test_main_refuses_an_empty_read(tmp_path, capsys):
+    f = _write(tmp_path, "pending.json", [])
+    assert SGC.main(["--from", f]) == 2
+    assert "REFUSED" in capsys.readouterr().err
+
+
+def test_main_prints_the_table_and_alarms_from_files(tmp_path, capsys):
+    rows = [_goal("g-orph", pre=[PIN], rel=[_rel("role", box="box-a")]),
+            _goal("g-paused", rel=[_rel("not-due")] * 3, asp_id="asp-2"),
+            _goal("g-new", age_h=1)]
+    f = _write(tmp_path, "pending.json", rows)
+    s = _write(tmp_path, "summary.txt", "asp-1: A [ACTIVE] (1 pending)\nasp-2: B [PAUSED] (1 pending)\n")
+    assert SGC.main(["--from", f, "--asp-summary", s]) == 0
+    out = capsys.readouterr().out
+    assert "ALARM ORPHANED g-orph" in out
+    assert "g-paused" not in [ln.split()[2] for ln in out.splitlines() if ln.startswith("ALARM")]
+    row = {ln.split()[0]: ln.split()[1:] for ln in out.splitlines() if ln.split()[:1] in (
+        ["PAUSED"], ["ORPHANED"], ["MOVING"])}
+    assert row["PAUSED"][0] == "1" and row["ORPHANED"][0] == "1" and row["MOVING"][0] == "1"
+    assert SGC.main(["--from", f, "--asp-summary", s, "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["table"]["ORPHANED"]["HIGH"] == 1 and rep["read"]["pending.json"]["rows"] == 3

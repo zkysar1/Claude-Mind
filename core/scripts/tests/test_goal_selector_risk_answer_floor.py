@@ -570,3 +570,16 @@ def test_select_hoists_the_re_detected_goal_while_the_line_reads_inside_its_limi
     emitted, err, _ = _select(monkeypatch, tmp_path, capsys, REDETECTED,
                               notes=_two_agents_re_detected())
     assert [g["goal_id"] for g in emitted] == ["g-owned", "g-top", "g-ans"]
+
+
+def test_a_row_that_is_no_record_costs_the_floor_nothing(monkeypatch, capsys):
+    """Review fix, 2026-12-16: a null entry in one aspiration's goals raised inside the reader, and the
+    fail-open handler then turned the floor off for every other answer, on every select."""
+    import _risk_lines as rl
+    monkeypatch.setattr(rl, "read_world", lambda world, now: ({"lines": [{"id": "rl-x"}]}, [], None))
+    monkeypatch.setattr(rl, "active", lambda lines: list(lines))
+    monkeypatch.setattr(rl, "state_of", lambda ln, rows, now: {"state": sorted(rl.TROUBLE)[0]})
+    monkeypatch.setattr(rl, "is_answer", lambda ln, gid, origin: gid == "g-x")
+    asps = [{"id": "asp-1", "goals": [None, "junk", {"id": "g-x"}, {"id": "g-y"}]}]
+    assert gs._risk_answer_goal_ids(asps) == {"g-x": ["rl-x"]}
+    assert capsys.readouterr().err == ""

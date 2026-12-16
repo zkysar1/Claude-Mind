@@ -300,9 +300,24 @@ KEPT_ENTRY_FIELD = "body_entry"
 KEPT_REACTION_FIELD = "reaction"
 #: The characters that say a line quotes someone instead of saying it in the Mind's own words. The
 #: reaction rule's third condition (no quote) is the one part of it a line can be checked against;
-#: the whisper and the player's name are not (an envelope id names no sender), so they stay with the
-#: skill and the convention.
+#: the whisper and the player's name are not checked from an envelope id (it names no sender), so
+#: learn() reads the line's own words for them instead ( F1): _player_speech for a line
+#: that reports what a named person said or told the Mind, _whispered for a line that names the
+#: whisper it came from. An unmarked whisper's text carries neither, so that one case stays with
+#: the skill's rule and the convention.
 QUOTED_MARKS = "\"'“”‘’»«"
+#: A line that reports what a named person said or told the Mind names a player and repeats the
+#: member's words instead of saying the lesson ( F1). A capitalised word followed by a
+#: reporting verb; the pronouns and stand-in nouns are excluded, so "he said" and "the member
+#: told" are not mistaken for a name. What it cannot see is stated in learn()'s docstring.
+_PLAYER_SPEECH_RE = re.compile(
+    r"\b([A-Z][a-z]{1,31})\s+(?:told|said|asked|instructed|replied|answered|reminded|whispered)\b")
+_PLAYER_WORDS = frozenset({"i", "he", "she", "it", "we", "they", "you", "someone", "somebody",
+                           "person", "member", "owner", "operator", "user", "one", "everyone"})
+#: A line that names the whisper it came from ( F1): a whisper is private (perception-
+#: reaction rule 7), so a kept line that says it came from one repeats the member's words. The
+#: word alone marks it; an unmarked whisper's text carries no marker and stays with the rule.
+_WHISPER_RE = re.compile(r"\bwhisper(?:ed|s|ing)?\b", re.IGNORECASE)
 CONSOLIDATE_DO = ("Keep for good only what you would still want weeks from now: bash core/scripts/character-record.sh "
                   "--promote <id> [<id> ...]. Promote nothing if nothing is. Then run character-next.sh again.")
 WORLD_NAME_MAX_CHARS = 40
@@ -2016,8 +2031,49 @@ def _reaction_ref(ref):
 
 def _quoted(line):
     """True when the line carries a quotation mark, so it repeats someone's words instead of saying them in
-    the Mind's own: the reaction rule's third condition, the one part of it a line can be checked against."""
-    return any(mark in line for mark in QUOTED_MARKS)
+    the Mind's own: the reaction rule's third condition, the one part of it a line can be checked against.
+    The double, curly-double and guillemet marks always mark a quotation. An apostrophe counts only when it
+    delimits a quoted span — an opening one at a line start or after a non-word character, and a closing one
+    at a line end or before a non-word character, a later closing after an earlier opening. An apostrophe
+    inside a word (didn't, it's, member's, river's) delimits no span, so a contraction or a possessive is
+    kept with a reaction cited (g-391-263 F2)."""
+    for mark in ("\"", "\u201c", "\u201d", "\u00bb", "\u00ab"):
+        if mark in line:
+            return True
+    size = len(line)
+    opened = -1
+    for i, ch in enumerate(line):
+        if ch not in ("'", "\u2019"):
+            continue
+        before = line[i - 1] if i else ""
+        after = line[i + 1] if i + 1 < size else ""
+        opens = not before or not before.isalnum()
+        closes = not after or not after.isalnum()
+        if opened >= 0 and closes:
+            return True
+        if opens and not closes:
+            opened = i
+    return False
+
+
+def _player_speech(line):
+    """True when the line reports what a named person said or told the Mind ( F1): a
+    capitalised word that is not a pronoun or stand-in noun, followed by a reporting verb. That
+    names a player and repeats the member's words, so it is not the Mind's own. What it cannot
+    see is stated in learn()'s docstring: an unmarked whisper's text, and a name it never
+    capitalises, stay with the skill's rule and the convention."""
+    for match in _PLAYER_SPEECH_RE.finditer(line):
+        if match.group(1).lower() not in _PLAYER_WORDS:
+            return True
+    return False
+
+
+def _whispered(line):
+    """True when the line names the whisper it came from ( F1): a whisper is private
+    (perception-reaction rule 7), so a kept line that says it came from one repeats the member's
+    words instead of saying the lesson. An unmarked whisper's text carries no marker and stays
+    with the rule."""
+    return bool(_WHISPER_RE.search(line))
 
 
 def _entry_ref(ref):
@@ -2445,9 +2501,16 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
 
     A reaction (g-391-181) is the member's answer to the act the line is about. It arrives as the envelope's id and is
     kept beside the entry citation, never in place of it and never as words: a reaction alone proves nothing, a quoted
-    reaction is not the Mind's own words, and neither the whisper nor the player's name can be checked from an id, so
-    they stay with the skill's rule and the convention. The kept line stays in the Mind's own stores
+    reaction is not the Mind's own words. The kept line stays in the Mind's own stores
     (.claude/skills/character-loop/SKILL.md, "Keep it light").
+
+    A reaction also refuses what the Mind's own words must not repeat (g-391-263 F1): a line that carries a quotation
+    mark (_quoted), a line that names a player and repeats what that person said or told the Mind (_player_speech),
+    and a line that names the whisper it came from (_whispered, perception-reaction rule 7 — a whisper is private).
+    What this can and cannot recognise: the player and whisper checks read the line's own words, not the cited entry
+    (the entry carries no sender field), so they see a capitalised name before a reporting verb and the word "whisper"
+    in the line. They cannot see an unmarked whisper's text (the key is under the third stone), a name the Mind never
+    capitalises, or a player's identity behind a pronoun; those stay with the skill's rule and the convention.
 
     NOTHING REPLACES a kept line. The one bank writer is reasoning-bank-add.sh, and it refuses a line whose title is
     0.75 or more similar to ANY active record, not only to the Mind's own copy. _bank_wrote reads that refusal against
@@ -2498,6 +2561,18 @@ def learn(line, body_entry=None, not_an_act=False, reaction=None):
                          "detail": "a kept line is in the Mind's own words: the line carries a quotation mark, so it "
                                    "repeats someone's answer instead of saying the lesson. Say it in your own words "
                                    "and cite the reaction by its envelope id. Nothing was kept"}, rc=RC_NO_PROOF)
+        if _player_speech(line):
+            return emit({"recorded": False, "state": "no-proof",
+                         "detail": "a kept line is in the Mind's own words: the line names a player and repeats what "
+                                   "that person said or told the Mind, so it is not the Mind's own lesson. Say it in "
+                                   "your own words and cite the reaction by its envelope id. Nothing was kept"},
+                        rc=RC_NO_PROOF)
+        if _whispered(line):
+            return emit({"recorded": False, "state": "no-proof",
+                         "detail": "a kept line is in the Mind's own words: the line names a whisper it came from, "
+                                   "and a whisper is private (perception-reaction rule 7), so the line repeats the "
+                                   "member's words instead of saying the lesson. Say it in your own words and cite "
+                                   "the reaction by its envelope id. Nothing was kept"}, rc=RC_NO_PROOF)
     if len(line) + len(cite) > LEARN_MAX_CHARS:
         line = line[:LEARN_MAX_CHARS - len(cite) - 1].rstrip() + "\u2026"
     line += cite

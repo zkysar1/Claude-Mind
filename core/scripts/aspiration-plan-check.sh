@@ -5,7 +5,7 @@
 #   echo '{"parent": {...}, "children": [...]}' | aspiration-plan-check.sh --children [--output json|human]
 #   aspiration-plan-check.sh --leans [--output json|human]     what the open projects lean on
 #
-# Exit: 0 pass or not checked | 1 would block | 2 usage. Convention: core/config/conventions/aspirations.md.
+# Exit: 0 pass or not checked | 3 would block | 2 did not run (usage, error) | 1 a crash, never a verdict. Convention: core/config/conventions/aspirations.md.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/_paths.sh"

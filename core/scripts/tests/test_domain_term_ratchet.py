@@ -126,7 +126,7 @@ def test_empty_registry_is_skipped_and_leaves_the_baseline_untouched(
 def test_failed_persist_reports_error_not_the_computed_verdict(
         dtr, monkeypatch, capsys, tmp_path):
     """ family contract: never claim a write that did not land."""
-    def _boom(path, modifier_fn, initial=None):
+    def _boom(path, modifier_fn, initial=None, **kw):
         modifier_fn(dict(initial or {}))      # populate `captured` first
         raise OSError("simulated write failure AFTER the modifier ran")
 
